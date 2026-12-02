@@ -14,8 +14,18 @@ use ess_core::Result;
 pub const BEGIN: &str = "# >>> EasySecureSSH cwd tracking >>>";
 pub const END: &str = "# <<< EasySecureSSH cwd tracking <<<";
 
+/// Remote scripts must use plain `\n`. A Windows checkout can turn the string literals below into
+/// `\r\n`, and a stray `\r` in a server's `.bashrc` makes every login print errors.
+pub(crate) fn lf(s: &str) -> String {
+    s.replace('\r', "")
+}
+
 /// The block that is appended to the rc file(s). Works in bash and zsh; prints nothing by itself.
 pub fn snippet() -> String {
+    lf(&snippet_raw())
+}
+
+fn snippet_raw() -> String {
     format!(
         r###"{BEGIN}
 # Tells EasySecureSSH (through the standard OSC 7 escape sequence) which directory you are in,
@@ -98,7 +108,7 @@ if [ -f "$f" ] && grep -qF -- '{BEGIN}' "$f"; then echo ESS_YES; else echo ESS_N
 
 async fn exec(server: &Server, key: &KeyEntry, script: &str, timeouts: Timeouts) -> Result<Output> {
     let h = connect(server, key, timeouts.connect, false).await?;
-    let out = run(&h, "sh -s", script.as_bytes(), timeouts.command).await;
+    let out = run(&h, "sh -s", lf(script).as_bytes(), timeouts.command).await;
     let _ = h.disconnect(russh::Disconnect::ByApplication, "", "en").await;
     out
 }
@@ -129,12 +139,22 @@ mod tests {
     }
 
     #[test]
+    fn remote_text_never_contains_carriage_returns() {
+        // Runs on every platform, including Windows CI where a CRLF checkout could sneak `\r` in.
+        assert_eq!(lf("a\r\nb\rc\n"), "a\nbc\n");
+        assert!(!snippet().contains('\r'), "the block written into .bashrc must be LF-only");
+        assert_eq!(lf("x\r\ny"), "x\ny");
+        assert_eq!(lf("no change\n"), "no change\n");
+    }
+
+    #[test]
     fn scripts_are_valid_sh() {
         sh_syntax_ok(&install_script());
         sh_syntax_ok(&remove_script());
         sh_syntax_ok(&status_script());
     }
 
+    #[cfg(unix)] // runs bash; the snippet itself only ever runs on the Linux server
     #[test]
     fn snippet_is_valid_bash_and_has_both_markers() {
         let s = snippet();
@@ -143,6 +163,7 @@ mod tests {
         assert!(st.success(), "bash syntax error:\n{s}");
     }
 
+    #[cfg(unix)] // runs bash; the snippet itself only ever runs on the Linux server
     #[test]
     fn snippet_emits_a_properly_encoded_osc7() {
         let dir = tempfile::tempdir().unwrap();
@@ -156,6 +177,7 @@ mod tests {
         assert_eq!(got, format!("\x1b]7;file://box{enc}\x1b\\"));
     }
 
+    #[cfg(unix)] // runs bash; the snippet itself only ever runs on the Linux server
     #[test]
     fn simple_paths_are_not_encoded() {
         let script = format!("{}\ncd /tmp\n__ess_osc7\n", snippet());
@@ -163,6 +185,7 @@ mod tests {
         assert_eq!(String::from_utf8(out.stdout).unwrap(), "\x1b]7;file://h/tmp\x1b\\");
     }
 
+    #[cfg(unix)] // runs bash; the snippet itself only ever runs on the Linux server
     #[test]
     fn prompt_command_hook_is_added_once_and_keeps_existing_hooks() {
         let script = format!("PROMPT_COMMAND='echo hi'\n{s}\n{s}\necho \"$PROMPT_COMMAND\"\n", s = snippet());

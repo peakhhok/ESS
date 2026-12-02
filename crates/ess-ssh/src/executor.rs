@@ -147,7 +147,7 @@ impl SshExecutor {
     fn exec(&self, server: &Server, key: &KeyEntry, script: &str, what: &str) -> Result<()> {
         self.rt.block_on(async {
             let h = connect(server, key, self.timeouts.connect, false).await?;
-            let out = run(&h, "sh -s", script.as_bytes(), self.timeouts.command).await;
+            let out = run(&h, "sh -s", crate::cwd::lf(script).as_bytes(), self.timeouts.command).await;
             let _ = h.disconnect(russh::Disconnect::ByApplication, "", "en").await;
             check_ok(out?, what)
         })
