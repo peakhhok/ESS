@@ -3,6 +3,7 @@ import { FitAddon } from "@xterm/addon-fit";
 import "@xterm/xterm/css/xterm.css";
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import { api, errText, events, type Overview, type Server, type ServerInput } from "./api";
+import { handleDrop, initTransfers, resetTransfers, showCwd, statusBar, type UploadTarget } from "./transfers";
 import { b64decode, b64encode, clear, copyText, field, h, modal, toast } from "./util";
 
 interface Session {
@@ -15,15 +16,20 @@ interface Session {
   unlisten: UnlistenFn | null;
   ro: ResizeObserver;
   closed: boolean;
+  /** Directory reported by the remote shell (OSC 7). Null when the server has no folder tracking. */
+  cwd: string | null;
 }
 
 const sessions = new Map<string, Session>();
 let activeId: string | null = null;
+/** Servers a connection attempt is currently running for. */
+const connecting = new Set<string>();
 
 // The terminal area outlives view switches so running sessions are not torn down.
 const tabs = h("div", { class: "tabs" });
-const panes = h("div", { class: "panes" });
-const termArea = h("div", { class: "term-area" }, tabs, panes);
+const dropzone = h("div", { class: "dropzone" }, h("div", {}, "⬆ 여기에 놓으면 이 서버로 업로드합니다"));
+const panes = h("div", { class: "panes" }, dropzone);
+const termArea = h("div", { class: "term-area" }, tabs, panes, statusBar);
 
 let ov: Overview;
 let reload: () => Promise<void> = async () => {};
@@ -31,12 +37,18 @@ let query = "";
 let tagFilter: string | null = null;
 let selectedId: string | null = null;
 
+/** How many connections are open (for the "quit" confirmation). */
+export function openSessionCount(): number {
+  return [...sessions.values()].filter((s) => !s.closed).length;
+}
+
 /** Close every session and wipe terminal contents (used when the vault locks). */
 export function disposeAllSessions() {
   for (const s of [...sessions.values()]) destroy(s);
   activeId = null;
   clear(tabs);
-  clear(panes);
+  for (const p of [...panes.querySelectorAll(".pane, .empty")]) p.remove();
+  resetTransfers();
 }
 
 function destroy(s: Session) {
@@ -57,6 +69,8 @@ function activate(id: string | null) {
     s.tab.classList.toggle("active", on);
     if (on) requestAnimationFrame(() => { s.fit.fit(); s.term.focus(); });
   }
+  const cur = id ? sessions.get(id) : undefined;
+  showCwd(cur ? { cwd: cur.cwd } : null);
   renderEmptyHint();
 }
 
@@ -64,18 +78,23 @@ function renderEmptyHint() {
   panes.querySelector(".empty")?.remove();
   if (sessions.size === 0) {
     panes.append(h("div", { class: "empty" }, h("div", {},
-      h("p", {}, h("b", {}, "서버를 더블클릭"), "하면 바로 접속합니다."),
-      h("p", {}, "접속은 이 앱 안에서 이뤄지며, 개인키는 앱 밖으로 나가지 않습니다."))));
+      h("p", {}, h("b", {}, "서버의 '연결' 버튼"), "을 누르거나 더블클릭하면 접속합니다."),
+      h("p", {}, "접속한 터미널에 파일이나 폴더를 끌어다 놓으면 SFTP로 업로드합니다."),
+      h("p", { class: "muted" }, "접속은 이 앱 안에서 이뤄지며, 개인키는 앱 밖으로 나가지 않습니다."))));
   }
 }
 
-function openTabs(): Server[] {
-  return [...sessions.values()].map((s) => s.server);
+/** Servers with at least one open (not dropped) connection. */
+function liveServerIds(): Set<string> {
+  return new Set([...sessions.values()].filter((s) => !s.closed).map((s) => s.server.id));
 }
 
 // ---- connecting -----------------------------------------------------------------------
 
 async function connect(server: Server) {
+  if (connecting.has(server.id)) return;
+  connecting.add(server.id);
+  renderList();
   try {
     if (!server.host_key_fingerprint) {
       if (!(await confirmHostKey(server))) return;
@@ -92,7 +111,17 @@ async function connect(server: Server) {
     }
   } catch (e) {
     toast(`${server.name}: ${errText(e)}`, "err");
+  } finally {
+    connecting.delete(server.id);
+    renderList();
   }
+}
+
+/** Close every connection to one server (other servers stay connected). */
+function disconnect(server: Server) {
+  const mine = [...sessions.values()].filter((s) => s.server.id === server.id);
+  for (const s of mine) closeSession(s.id);
+  if (mine.length) toast(`${server.name} 연결을 끊었습니다`);
 }
 
 /** Show the server's current host key and let the user pin it. Returns true if trusted. */
@@ -117,6 +146,20 @@ async function confirmHostKey(server: Server): Promise<boolean> {
   await api.trustHostKey(server.id, scan.fingerprint);
   await reload();
   return true;
+}
+
+/** `file://host/some%20dir` (OSC 7) -> `/some dir`. Null if it is not a usable absolute path. */
+export function parseOsc7(data: string): string | null {
+  const m = /^file:\/\/[^/]*(\/.*)$/.exec(data);
+  if (!m) return null;
+  let path = m[1];
+  try {
+    path = decodeURIComponent(path);
+  } catch {
+    /* keep the raw text */
+  }
+  // Never trust the remote side with control characters in something we display or reuse.
+  return /[\u0000-\u001f\u007f]/.test(path) ? null : path;
 }
 
 async function openSession(server: Server) {
@@ -146,11 +189,21 @@ async function openSession(server: Server) {
     h("button", { class: "x", title: "닫기", onclick: (e: Event) => { e.stopPropagation(); closeSession(id); } }, "✕"));
   tabs.append(tab);
 
-  const s: Session = { id, server: fresh, term, fit, pane, tab, unlisten: null, ro: new ResizeObserver(() => {
+  const s: Session = { id, server: fresh, term, fit, pane, tab, unlisten: null, cwd: null, ro: new ResizeObserver(() => {
     if (activeId === id) { fit.fit(); void api.terminalResize(id, term.cols, term.rows).catch(() => {}); }
   }), closed: false };
   sessions.set(id, s);
   s.ro.observe(pane);
+
+  // The shell tells us its directory with OSC 7 once folder tracking is installed on the server.
+  term.parser.registerOscHandler(7, (data) => {
+    const p = parseOsc7(data);
+    if (p !== null) {
+      s.cwd = p;
+      if (activeId === id) showCwd({ cwd: p });
+    }
+    return true;
+  });
 
   // Subscribe BEFORE connecting so the first bytes cannot be lost.
   s.unlisten = await events.onTerminal(id, (m) => {
@@ -208,6 +261,44 @@ function closeSession(id: string) {
   renderList();
 }
 
+// ---- drag & drop upload -----------------------------------------------------------------------
+
+/** The terminal files would be uploaded to right now, or null if none is in front. */
+function currentTarget(): UploadTarget | null {
+  const s = activeId ? sessions.get(activeId) : undefined;
+  if (!s || s.closed) return null;
+  return {
+    serverId: s.server.id,
+    serverName: s.server.name,
+    cwd: s.cwd,
+    type: (text) => { void api.terminalWrite(s.id, b64encode(text)).catch(() => {}); },
+    isOpen: () => sessions.has(s.id) && !s.closed,
+  };
+}
+
+const workspaceVisible = () => termArea.isConnected && termArea.getClientRects().length > 0;
+const dialogOpen = () => document.querySelector(".overlay") !== null;
+
+let dragReady = false;
+async function initDragDrop() {
+  if (dragReady) return;
+  dragReady = true;
+  await initTransfers();
+  await events.onDrag("enter", () => {
+    if (workspaceVisible() && currentTarget() && !dialogOpen()) dropzone.classList.add("show");
+  });
+  await events.onDrag("leave", () => dropzone.classList.remove("show"));
+  await events.onDrag("drop", (p) => {
+    dropzone.classList.remove("show");
+    const paths = p.paths ?? [];
+    if (paths.length === 0 || dialogOpen()) return;
+    if (!workspaceVisible()) return void toast("'서버' 화면에서 연결된 터미널에 놓아 주세요", "err");
+    const target = currentTarget();
+    if (!target) return void toast("먼저 업로드할 서버에 연결하세요 (서버의 '연결' 버튼)", "err");
+    void handleDrop(paths, target);
+  });
+}
+
 // ---- server list ----------------------------------------------------------------------
 
 const listEl = h("div", { class: "items" });
@@ -222,7 +313,7 @@ function renderList() {
     tagEl.append(h("span", { class: `tag ${tagFilter === t ? "on" : ""}`, onclick: () => { tagFilter = tagFilter === t ? null : t; renderList(); } }, t));
   }
   const q = query.trim().toLowerCase();
-  const live = new Set(openTabs().map((s) => s.id));
+  const live = liveServerIds();
   const shown = ov.servers
     .filter((s) => !tagFilter || s.tags.includes(tagFilter))
     .filter((s) => !q || [s.name, s.host, s.user, ...s.tags].some((x) => x.toLowerCase().includes(q)))
@@ -234,8 +325,16 @@ function renderList() {
     return;
   }
   for (const s of shown) {
-    const dotClass = live.has(s.id) ? "live" : s.host_key_fingerprint ? "" : "untrusted";
-    const row = h("div", { class: `server ${selectedId === s.id ? "sel" : ""}`, title: s.host_key_fingerprint ? "더블클릭하여 접속" : "처음 접속 시 호스트 키를 확인합니다",
+    const isLive = live.has(s.id);
+    const isBusy = connecting.has(s.id);
+    const dotClass = isLive ? "live" : s.host_key_fingerprint ? "" : "untrusted";
+    const toggle = h("button", {
+      class: `btn small conn ${isLive ? "danger" : "primary"}`,
+      disabled: isBusy,
+      title: isLive ? "이 서버와의 연결을 모두 끊습니다" : "이 서버에 연결합니다",
+      onclick: (e: Event) => { e.stopPropagation(); if (isLive) disconnect(s); else void connect(s); },
+    }, isBusy ? "연결 중…" : isLive ? "연결 끊기" : "연결");
+    const row = h("div", { class: `server ${selectedId === s.id ? "sel" : ""}`, title: s.host_key_fingerprint ? "더블클릭하여 새 터미널 열기" : "처음 접속 시 호스트 키를 확인합니다",
       onclick: () => { selectedId = s.id; renderList(); },
       ondblclick: () => { void connect(s); } },
       h("span", { class: `dot ${dotClass}` }),
@@ -243,12 +342,50 @@ function renderList() {
         h("div", { class: "name" }, s.name),
         h("div", { class: "addr mono" }, `${s.user}@${s.host}${s.port === 22 ? "" : ":" + s.port}`),
         s.tags.length ? h("div", {}, ...s.tags.map((t) => h("span", { class: "tag" }, t))) : null),
-      h("button", { class: "btn small ghost edit", title: "편집", onclick: (e: Event) => { e.stopPropagation(); void serverDialog(s); } }, "✎"));
+      h("div", { class: "actions" },
+        h("button", { class: "btn small ghost edit", title: "편집", onclick: (e: Event) => { e.stopPropagation(); void serverDialog(s); } }, "✎"),
+        toggle));
     listEl.append(row);
   }
 }
 
 // ---- add / edit dialog ----------------------------------------------------------------
+
+/** Optional server setup so the terminal knows the shell's current directory. */
+function trackingSection(server: Server): HTMLElement {
+  const status = h("span", { class: "muted" }, "아직 확인하지 않았습니다");
+  const setStatus = (t: string, kind: "muted" | "ok" | "bad" = "muted") => { status.className = kind === "muted" ? "muted" : `pill ${kind}`; status.textContent = t; };
+  const snippetBox = h("pre", { class: "mono snippet" }, "불러오는 중…");
+  void api.cwdSnippet().then((t) => { snippetBox.textContent = t; });
+
+  const busy = async (label: string, work: () => Promise<void>) => {
+    setStatus(label);
+    try { await work(); } catch (e) { setStatus(errText(e), "bad"); }
+  };
+  const check = () => busy("확인 중…", async () => {
+    const on = await api.cwdStatus(server.id);
+    setStatus(on ? "✓ 설치되어 있음" : "설치되어 있지 않음", on ? "ok" : "muted");
+  });
+  const install = () => {
+    if (!confirm(`'${server.name}' 서버의 ~/.bashrc 끝에 '폴더 추적' 블록을 추가합니다.\n(백업이 .bashrc.ess-backup 으로 남고, 언제든 '제거'할 수 있습니다)\n\n계속할까요?`)) return;
+    void busy("설치 중…", async () => { await api.cwdInstall(server.id); setStatus("✓ 설치했습니다. 이미 열린 터미널은 새로 연결해야 적용됩니다", "ok"); });
+  };
+  const remove = () => {
+    if (!confirm(`'${server.name}' 서버에서 '폴더 추적' 블록을 제거할까요?`)) return;
+    void busy("제거 중…", async () => { await api.cwdRemove(server.id); setStatus("제거했습니다", "muted"); });
+  };
+
+  return h("div", { class: "callout", style: "margin-top:14px" },
+    h("div", { style: "font-weight:600;margin-bottom:4px" }, "📁 폴더 추적 (업로드 위치 자동 인식)"),
+    h("div", { class: "muted", style: "font-size:12px;margin-bottom:8px" },
+      "서버 셸이 '지금 어느 폴더에 있는지'를 터미널에 알려 주도록 ~/.bashrc 에 표시된 블록을 한 번 추가합니다. 설치하면 파일을 끌어다 놓을 때 업로드 위치가 현재 폴더로 자동 채워집니다."),
+    h("details", { style: "margin-bottom:8px" }, h("summary", { class: "muted", style: "cursor:pointer" }, "추가될 내용 보기"), snippetBox),
+    h("div", { style: "display:flex;gap:8px;align-items:center;flex-wrap:wrap" },
+      h("button", { class: "btn small", type: "button", onclick: () => void check() }, "상태 확인"),
+      h("button", { class: "btn small primary", type: "button", onclick: install }, "서버에 설치"),
+      h("button", { class: "btn small", type: "button", onclick: remove }, "제거"),
+      status));
+}
 
 export async function serverDialog(existing?: Server) {
   const activeKeys = ov.keys.filter((k) => k.retired_at === null);
@@ -269,6 +406,7 @@ export async function serverDialog(existing?: Server) {
     field("태그", tags),
     field("서버 측 제한 (authorized_keys 옵션)", opts, '키를 회전할 때 서버에 함께 심어집니다. 예: from="10.0.0.0/16" → 허용 IP 밖에서는 키가 유출돼도 쓸 수 없음'),
     field("메모", note),
+    existing ? trackingSection(existing) : null,
   );
   const collect = (): ServerInput => ({
     name: name.value, host: host.value, port: Number(port.value), user: user.value, key_id: key.value,
@@ -303,6 +441,7 @@ export function renderWorkspace(container: HTMLElement, overview: Overview, onRe
   const head = h("div", { class: "head" }, search, h("button", { class: "btn primary", title: "서버 추가", onclick: () => void serverDialog() }, "＋"));
   container.append(h("div", { class: "work" }, h("div", { class: "slist" }, head, tagEl, listEl), termArea));
   renderList();
+  void initDragDrop();
   if (!panes.querySelector(".pane")) renderEmptyHint();
   if (activeId) activate(activeId);
 }

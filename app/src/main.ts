@@ -4,8 +4,8 @@ import { renderKeys } from "./keys";
 import { showLock } from "./lock";
 import { renderSettings } from "./settings";
 import { checkSilently, getAvailableUpdate, onUpdateChange, updateDialog } from "./updates";
-import { clear, h, toast } from "./util";
-import { disposeAllSessions, renderWorkspace } from "./workspace";
+import { clear, h, modal, toast } from "./util";
+import { disposeAllSessions, openSessionCount, renderWorkspace } from "./workspace";
 
 type View = "servers" | "keys" | "settings";
 
@@ -44,7 +44,7 @@ function paintNav() {
   if (upd) {
     nav.append(h("button", { class: "btn primary", style: "margin-bottom:8px", title: "새 버전이 있습니다", onclick: () => void updateDialog(upd) }, `⬆ 새 버전 v${upd.version}`));
   }
-  nav.append(h("button", { class: "btn", onclick: () => void lockNow() }, "🔒 지금 잠그기"));
+  nav.append(h("button", { class: "btn quit", title: "볼트를 잠그고 연결을 모두 끊은 뒤 프로그램을 완전히 종료합니다", onclick: () => void quitApp() }, "⏻ 프로그램 종료"));
 }
 
 function paintContent() {
@@ -76,13 +76,23 @@ async function lockedScreen(notice?: string) {
   showLock(root, st.exists, () => void showApp(), notice);
 }
 
-async function lockNow() {
+/** Fully close the program: wipes keys from memory and drops every connection. */
+async function quitApp() {
+  const open = openSessionCount();
+  const body = h("div", {},
+    h("p", { style: "margin-top:0" }, "프로그램을 완전히 종료합니다."),
+    open > 0 ? h("div", { class: "callout warn" }, `열려 있는 서버 연결 ${open}개가 끊깁니다. 진행 중인 업로드도 취소됩니다.`) : null,
+    h("div", { class: "muted" }, "볼트는 잠기며, 다음에 실행할 때 마스터 비밀번호가 필요합니다."));
+  const choice = await modal("프로그램 종료", body, [
+    { label: "취소", kind: "ghost" },
+    { label: "종료", kind: "danger" },
+  ]);
+  if (choice !== 1) return;
   try {
-    await api.lock();
+    await api.quitApp(); // the process exits; an error only comes back when quitting is refused
   } catch (e) {
-    return void toast(String(e), "err");
+    toast(String(e), "err");
   }
-  await lockedScreen();
 }
 
 async function boot() {

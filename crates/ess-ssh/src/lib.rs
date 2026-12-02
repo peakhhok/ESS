@@ -3,12 +3,16 @@
 //! authentication is done in memory, so no ssh-agent or temp key files are needed.
 
 mod conn;
+mod cwd;
 mod executor;
 mod hostkey;
+mod sftp;
 mod terminal;
 
+pub use cwd::{cwd_tracking_installed, install_cwd_tracking, remove_cwd_tracking, snippet as cwd_tracking_snippet};
 pub use executor::SshExecutor;
 pub use hostkey::{scan_host_key, HostKeyInfo};
+pub use sftp::{plan_local, upload, Failure, LocalEntry, Overwrite, Plan, Progress, UploadReport, UploadRequest};
 pub use terminal::{open_terminal, TerminalEvent, TerminalHandle};
 
 use std::time::Duration;

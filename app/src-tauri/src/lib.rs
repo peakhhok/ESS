@@ -254,6 +254,111 @@ async fn rotate_key(
     .await
 }
 
+// ---- file upload (SFTP) -------------------------------------------------------------
+
+#[derive(serde::Serialize)]
+struct DropInfo {
+    files: usize,
+    dirs: usize,
+    total_bytes: u64,
+    /// Top-level names only (for the confirmation dialog).
+    names: Vec<String>,
+    left_out: Vec<String>,
+}
+
+fn to_paths(paths: Vec<String>) -> Vec<std::path::PathBuf> {
+    paths.into_iter().map(std::path::PathBuf::from).collect()
+}
+
+/// Describe what was dropped so the UI can ask for confirmation.
+#[tauri::command]
+async fn drop_info(paths: Vec<String>) -> R<DropInfo> {
+    let paths = to_paths(paths);
+    let plan = blocking(move || ess_ssh::plan_local(&paths)).await?;
+    let names = plan
+        .entries
+        .iter()
+        .filter(|en| !en.remote_rel.contains('/'))
+        .map(|en| if en.is_dir { format!("{}/", en.remote_rel) } else { en.remote_rel.clone() })
+        .take(12)
+        .collect();
+    Ok(DropInfo { files: plan.files, dirs: plan.dirs, total_bytes: plan.total_bytes, names, left_out: plan.skipped })
+}
+
+/// Upload dropped files/folders. Progress is pushed as `transfer-progress` events.
+#[tauri::command]
+async fn sftp_upload(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    transfer_id: String,
+    server_id: String,
+    paths: Vec<String>,
+    dest: String,
+    replace: bool,
+) -> R<ess_ssh::UploadReport> {
+    let (server, key) = state.svc.terminal_target(&server_id).map_err(e)?;
+    let paths = to_paths(paths);
+    let plan = blocking(move || ess_ssh::plan_local(&paths)).await?;
+    let cancel = state.svc.begin_transfer(&transfer_id).map_err(e)?;
+    let policy = if replace { ess_ssh::Overwrite::Replace } else { ess_ssh::Overwrite::Skip };
+
+    let id = transfer_id.clone();
+    let mut last_emit = std::time::Instant::now() - Duration::from_secs(1);
+    let req = ess_ssh::UploadRequest { plan: &plan, dest: &dest, policy, timeouts: ess_ssh::Timeouts::default() };
+    let result = ess_ssh::upload(&server, &key, &req, &cancel, &mut |p| {
+        // The UI does not need every 256 KiB chunk.
+        if last_emit.elapsed() >= Duration::from_millis(80) || p.bytes_done == p.bytes_total {
+            last_emit = std::time::Instant::now();
+            let _ = app.emit("transfer-progress", json!({ "id": id, "progress": p }));
+        }
+    })
+    .await;
+    state.svc.end_transfer(&transfer_id);
+    result.map_err(e)
+}
+
+#[tauri::command]
+fn sftp_cancel(state: State<AppState>, transfer_id: String) -> bool {
+    state.svc.cancel_transfer(&transfer_id)
+}
+
+// ---- folder tracking on the server (OSC 7) ----------------------------------------
+
+#[tauri::command]
+fn cwd_snippet() -> String {
+    ess_ssh::cwd_tracking_snippet()
+}
+
+#[tauri::command]
+async fn cwd_status(state: State<'_, AppState>, server_id: String) -> R<bool> {
+    let (server, key) = state.svc.terminal_target(&server_id).map_err(e)?;
+    ess_ssh::cwd_tracking_installed(&server, &key, ess_ssh::Timeouts::default()).await.map_err(e)
+}
+
+#[tauri::command]
+async fn cwd_install(state: State<'_, AppState>, server_id: String) -> R<()> {
+    let (server, key) = state.svc.terminal_target(&server_id).map_err(e)?;
+    ess_ssh::install_cwd_tracking(&server, &key, ess_ssh::Timeouts::default()).await.map_err(e)
+}
+
+#[tauri::command]
+async fn cwd_remove(state: State<'_, AppState>, server_id: String) -> R<()> {
+    let (server, key) = state.svc.terminal_target(&server_id).map_err(e)?;
+    ess_ssh::remove_cwd_tracking(&server, &key, ess_ssh::Timeouts::default()).await.map_err(e)
+}
+
+// ---- quit ---------------------------------------------------------------------------
+
+/// Lock the vault (wiping keys from memory), close every connection and exit the program.
+/// Refused while a key rotation is running, because quitting mid-rotation is risky.
+#[tauri::command]
+async fn quit_app(app: AppHandle, state: State<'_, AppState>) -> R<()> {
+    state.svc.lock().map_err(e)?;
+    state.svc.close_all_terminals().await;
+    app.exit(0);
+    Ok(())
+}
+
 // ---- updates ------------------------------------------------------------------------
 
 #[tauri::command]
@@ -364,6 +469,14 @@ pub fn run() {
             terminal_resize,
             terminal_close,
             rotate_key,
+            drop_info,
+            sftp_upload,
+            sftp_cancel,
+            cwd_snippet,
+            cwd_status,
+            cwd_install,
+            cwd_remove,
+            quit_app,
         ])
         .run(tauri::generate_context!())
         .expect("error while running EasySecureSSH");

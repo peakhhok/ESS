@@ -150,3 +150,42 @@ textarea { resize: vertical; min-height: 90px; }
 progress { width: 100%; height: 10px; accent-color: var(--accent); }
 table.report { width: 100%; border-collapse: collapse; font-size: 13px; }
 table.report td, table.report th { text-align: left; padding: 5px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+
+/* ---- per-server connect/disconnect ---- */
+.server .actions { display: flex; align-items: center; gap: 6px; flex: none; }
+.server .actions .conn { min-width: 64px; }
+.server .actions .edit { opacity: 0; }
+.server:hover .actions .edit, .server .actions .edit:focus-visible { opacity: 1; }
+.nav .btn.quit { color: var(--muted); }
+.nav .btn.quit:hover:not(:disabled) { color: var(--danger); border-color: #7f1d1d; }
+
+/* ---- status bar, transfers, drop zone ---- */
+.statusbar { border-top: 1px solid var(--line); background: var(--panel); font-size: 12px; max-height: 40%; overflow: auto; flex: none; }
+.cwdline { padding: 6px 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cwdline:empty { display: none; }
+.transfers { display: flex; flex-direction: column; }
+.tx { padding: 8px 12px; border-top: 1px solid var(--line); }
+.tx-head { display: flex; align-items: center; gap: 10px; margin-bottom: 4px; }
+.tx-name { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 40%; }
+.tx-dest { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tx-buttons { display: flex; gap: 6px; flex: none; }
+.tx progress { width: 100%; height: 8px; display: block; margin-bottom: 4px; }
+.tx progress.hidden { display: none; }
+.tx.ok { background: rgba(52, 211, 153, .06); }
+.tx.ok .tx-text { color: var(--accent); }
+.tx.warn { background: rgba(251, 191, 36, .06); }
+.tx.warn .tx-text { color: var(--warn); }
+.tx.bad { background: rgba(248, 113, 113, .07); }
+.tx.bad .tx-text { color: var(--danger); }
+.tx-text { font-size: 12px; }
+.dropzone { position: absolute; inset: 0; z-index: 5; display: none; place-items: center; pointer-events: none;
+  background: rgba(10, 14, 26, .78); border: 2px dashed var(--accent); border-radius: 10px; margin: 6px;
+  color: var(--accent); font-size: 18px; font-weight: 600; }
+.dropzone.show { display: grid; }
+.droplist { max-height: 160px; overflow: auto; background: #0d1424; border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; font-size: 12px; }
+pre.snippet { margin: 6px 0 0; max-height: 200px; overflow: auto; background: #0d1424; border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; font-size: 11px; white-space: pre; }
+
+/* toasts go to the top so they never cover the transfer panel at the bottom */
+.toast { bottom: auto; top: 16px; transform: translateY(-8px); }
+.toast.show { transform: none; }
+.cwdline { white-space: normal; line-height: 1.4; }

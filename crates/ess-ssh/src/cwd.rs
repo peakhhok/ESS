@@ -1,0 +1,203 @@
+//! Optional, user-approved server setup that makes the remote shell report its current
+//! directory to the terminal with the standard OSC 7 escape sequence. EasySecureSSH uses it
+//! to know where dropped files should go.
+//!
+//! It appends one clearly marked block to `~/.bashrc` (and `~/.zshrc` if present), keeps a
+//! one-time backup (`*.ess-backup`), is idempotent, and can be removed again completely.
+
+use crate::conn::connect;
+use crate::executor::{check_ok, run, Output};
+use crate::Timeouts;
+use ess_core::model::{KeyEntry, Server};
+use ess_core::Result;
+
+pub const BEGIN: &str = "# >>> EasySecureSSH cwd tracking >>>";
+pub const END: &str = "# <<< EasySecureSSH cwd tracking <<<";
+
+/// The block that is appended to the rc file(s). Works in bash and zsh; prints nothing by itself.
+pub fn snippet() -> String {
+    format!(
+        r###"{BEGIN}
+# Tells EasySecureSSH (through the standard OSC 7 escape sequence) which directory you are in,
+# so files dropped onto the terminal land here. To remove: delete everything between the two
+# marker lines, or use "Remove" in EasySecureSSH.
+__ess_osc7() {{
+  [ -n "${{ZSH_VERSION-}}" ] && setopt localoptions nomultibyte 2>/dev/null
+  local LC_ALL=C s="$PWD" o="" c i
+  case "$s" in
+    *[!a-zA-Z0-9/._~-]*)
+      for ((i = 0; i < ${{#s}}; i++)); do
+        c="${{s:i:1}}"
+        case "$c" in
+          [a-zA-Z0-9/._~-]) o="$o$c" ;;
+          *) o="$o$(printf '%%%02X' "'$c")" ;;
+        esac
+      done ;;
+    *) o="$s" ;;
+  esac
+  printf '\033]7;file://%s%s\033\\' "${{HOSTNAME:-${{HOST:-localhost}}}}" "$o"
+}}
+if [ -n "${{BASH_VERSION-}}" ]; then
+  case ";${{PROMPT_COMMAND-}};" in
+    *";__ess_osc7;"*) ;;
+    *) PROMPT_COMMAND="__ess_osc7${{PROMPT_COMMAND:+;$PROMPT_COMMAND}}" ;;
+  esac
+elif [ -n "${{ZSH_VERSION-}}" ]; then
+  precmd_functions+=(__ess_osc7)
+fi
+{END}"###
+    )
+}
+
+pub(crate) fn install_script() -> String {
+    format!(
+        r###"set -e
+BEGIN='{BEGIN}'
+add_block() {{
+  f="$1"
+  if [ -f "$f" ] && grep -qF -- "$BEGIN" "$f"; then return 0; fi
+  if [ -f "$f" ]; then
+    [ -e "$f.ess-backup" ] || cp -p "$f" "$f.ess-backup"
+    if [ -s "$f" ] && [ -n "$(tail -c 1 "$f")" ]; then echo >> "$f"; fi
+  fi
+  cat >> "$f" <<'ESS_BLOCK'
+{snippet}
+ESS_BLOCK
+}}
+add_block "$HOME/.bashrc"
+if [ -f "$HOME/.zshrc" ]; then add_block "$HOME/.zshrc"; fi
+echo ESS_OK
+"###,
+        snippet = snippet()
+    )
+}
+
+pub(crate) fn remove_script() -> String {
+    format!(
+        r###"set -e
+for f in "$HOME/.bashrc" "$HOME/.zshrc"; do
+  [ -f "$f" ] || continue
+  grep -qF -- '{BEGIN}' "$f" || continue
+  t="$f.ess-tmp.$$"
+  awk -v b='{BEGIN}' -v e='{END}' 'index($0, b) {{ skip = 1 }} !skip {{ print }} index($0, e) {{ skip = 0 }}' "$f" > "$t"
+  cat "$t" > "$f"
+  rm -f "$t"
+done
+echo ESS_OK
+"###
+    )
+}
+
+pub(crate) fn status_script() -> String {
+    format!(
+        r###"f="$HOME/.bashrc"
+if [ -f "$f" ] && grep -qF -- '{BEGIN}' "$f"; then echo ESS_YES; else echo ESS_NO; fi
+"###
+    )
+}
+
+async fn exec(server: &Server, key: &KeyEntry, script: &str, timeouts: Timeouts) -> Result<Output> {
+    let h = connect(server, key, timeouts.connect, false).await?;
+    let out = run(&h, "sh -s", script.as_bytes(), timeouts.command).await;
+    let _ = h.disconnect(russh::Disconnect::ByApplication, "", "en").await;
+    out
+}
+
+/// Add the tracking block on the server (idempotent).
+pub async fn install_cwd_tracking(server: &Server, key: &KeyEntry, timeouts: Timeouts) -> Result<()> {
+    check_ok(exec(server, key, &install_script(), timeouts).await?, "installing folder tracking")
+}
+
+/// Remove the tracking block again.
+pub async fn remove_cwd_tracking(server: &Server, key: &KeyEntry, timeouts: Timeouts) -> Result<()> {
+    check_ok(exec(server, key, &remove_script(), timeouts).await?, "removing folder tracking")
+}
+
+/// Is the block currently present in the server's `~/.bashrc`?
+pub async fn cwd_tracking_installed(server: &Server, key: &KeyEntry, timeouts: Timeouts) -> Result<bool> {
+    let out = exec(server, key, &status_script(), timeouts).await?;
+    Ok(out.stdout.lines().any(|l| l.trim() == "ESS_YES"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sh_syntax_ok(script: &str) {
+        let st = std::process::Command::new("sh").arg("-n").arg("-c").arg(script).status().unwrap();
+        assert!(st.success(), "syntax error in:\n{script}");
+    }
+
+    #[test]
+    fn scripts_are_valid_sh() {
+        sh_syntax_ok(&install_script());
+        sh_syntax_ok(&remove_script());
+        sh_syntax_ok(&status_script());
+    }
+
+    #[test]
+    fn snippet_is_valid_bash_and_has_both_markers() {
+        let s = snippet();
+        assert!(s.starts_with(BEGIN) && s.ends_with(END));
+        let st = std::process::Command::new("bash").arg("-n").arg("-c").arg(&s).status().unwrap();
+        assert!(st.success(), "bash syntax error:\n{s}");
+    }
+
+    #[test]
+    fn snippet_emits_a_properly_encoded_osc7() {
+        let dir = tempfile::tempdir().unwrap();
+        let tricky = dir.path().join("a b").join("한글%x");
+        std::fs::create_dir_all(&tricky).unwrap();
+        let script = format!("{}\ncd '{}'\n__ess_osc7\n", snippet(), tricky.display());
+        let out = std::process::Command::new("bash").arg("-c").arg(&script).env("HOSTNAME", "box").output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        let got = String::from_utf8(out.stdout).unwrap();
+        let enc = format!("{}/a%20b/%ED%95%9C%EA%B8%80%25x", dir.path().display());
+        assert_eq!(got, format!("\x1b]7;file://box{enc}\x1b\\"));
+    }
+
+    #[test]
+    fn simple_paths_are_not_encoded() {
+        let script = format!("{}\ncd /tmp\n__ess_osc7\n", snippet());
+        let out = std::process::Command::new("bash").arg("-c").arg(&script).env("HOSTNAME", "h").output().unwrap();
+        assert_eq!(String::from_utf8(out.stdout).unwrap(), "\x1b]7;file://h/tmp\x1b\\");
+    }
+
+    #[test]
+    fn prompt_command_hook_is_added_once_and_keeps_existing_hooks() {
+        let script = format!("PROMPT_COMMAND='echo hi'\n{s}\n{s}\necho \"$PROMPT_COMMAND\"\n", s = snippet());
+        let out = std::process::Command::new("bash").arg("-c").arg(&script).output().unwrap();
+        assert_eq!(String::from_utf8(out.stdout).unwrap().trim(), "__ess_osc7;echo hi");
+    }
+
+    #[test]
+    fn remove_script_cuts_only_the_block() {
+        let dir = tempfile::tempdir().unwrap();
+        let rc = dir.path().join(".bashrc");
+        std::fs::write(&rc, format!("before\n{}\nafter\n", snippet())).unwrap();
+        let st = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(remove_script())
+            .env("HOME", dir.path())
+            .output()
+            .unwrap();
+        assert!(String::from_utf8_lossy(&st.stdout).contains("ESS_OK"));
+        assert_eq!(std::fs::read_to_string(&rc).unwrap(), "before\nafter\n");
+    }
+
+    #[test]
+    fn install_script_is_idempotent_backs_up_and_fixes_missing_newline() {
+        let dir = tempfile::tempdir().unwrap();
+        let rc = dir.path().join(".bashrc");
+        std::fs::write(&rc, "alias ll='ls -l'").unwrap(); // no trailing newline
+        let run = || {
+            std::process::Command::new("sh").arg("-c").arg(install_script()).env("HOME", dir.path()).output().unwrap()
+        };
+        assert!(String::from_utf8_lossy(&run().stdout).contains("ESS_OK"));
+        assert!(String::from_utf8_lossy(&run().stdout).contains("ESS_OK"));
+        let text = std::fs::read_to_string(&rc).unwrap();
+        assert!(text.starts_with("alias ll='ls -l'\n# >>> EasySecureSSH"), "{text}");
+        assert_eq!(text.matches(BEGIN).count(), 1, "installed twice");
+        assert_eq!(std::fs::read_to_string(dir.path().join(".bashrc.ess-backup")).unwrap(), "alias ll='ls -l'");
+    }
+}

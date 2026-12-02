@@ -6,7 +6,11 @@ use ess_core::keys::{authorized_line, generate_key, key_blob};
 use ess_core::model::{NewServer, VaultData};
 use ess_core::rotate::{rotate_key, Outcome, RotateOptions};
 use ess_core::Error;
-use ess_ssh::{open_terminal, scan_host_key, SshExecutor, TerminalEvent, Timeouts};
+use ess_ssh::{
+    cwd_tracking_installed, install_cwd_tracking, open_terminal, plan_local, remove_cwd_tracking, scan_host_key, upload,
+    Overwrite, Plan, Progress, SshExecutor, TerminalEvent, Timeouts, UploadReport, UploadRequest,
+};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::net::TcpListener;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
@@ -59,7 +63,7 @@ fn start_sshd(initial_pub: &str) -> Option<Sshd> {
         format!(
             "Port {port}\nListenAddress 127.0.0.1\nHostKey {d}/host_key\nPidFile {d}/sshd.pid\n\
              PasswordAuthentication no\nPubkeyAuthentication yes\nUsePAM no\nStrictModes yes\n\
-             AllowUsers {user}\nLogLevel ERROR\n"
+             AllowUsers {user}\nLogLevel ERROR\nSubsystem sftp /usr/lib/openssh/sftp-server\n"
         ),
     )
     .unwrap();
@@ -280,4 +284,211 @@ fn interactive_terminal_runs_commands_and_resizes() {
         }
         assert_eq!(exit, Some(3));
     });
+}
+
+// ---- SFTP upload --------------------------------------------------------------------------
+
+struct Up {
+    sshd: Sshd,
+    server: ess_core::model::Server,
+    key: ess_core::model::KeyEntry,
+}
+
+fn up_fixture() -> Option<Up> {
+    let (sshd, data, sid) = fixture(None)?;
+    let server = data.server(&sid).unwrap().clone();
+    let key = data.keys[0].clone();
+    Some(Up { sshd, server, key })
+}
+
+fn req<'a>(plan: &'a Plan, dest: &'a str, policy: Overwrite) -> UploadRequest<'a> {
+    UploadRequest { plan, dest, policy, timeouts: Timeouts::default() }
+}
+
+fn do_upload(u: &Up, paths: &[std::path::PathBuf], dest: &str, policy: Overwrite) -> (UploadReport, Vec<Progress>) {
+    let plan = plan_local(paths).unwrap();
+    let mut seen: Vec<Progress> = vec![];
+    let cancel = AtomicBool::new(false);
+    let report = rt()
+        .block_on(upload(&u.server, &u.key, &req(&plan, dest, policy), &cancel, &mut |p| seen.push(p.clone())))
+        .unwrap();
+    (report, seen)
+}
+
+fn home(u: &Up) -> std::path::PathBuf {
+    std::path::PathBuf::from(&u.sshd.home)
+}
+
+fn leftover_parts(dir: &std::path::Path) -> Vec<String> {
+    let mut out = vec![];
+    for e in std::fs::read_dir(dir).unwrap().flatten() {
+        let n = e.file_name().to_string_lossy().into_owned();
+        if n.contains(".ess-part-") {
+            out.push(n);
+        }
+        if e.path().is_dir() {
+            out.extend(leftover_parts(&e.path()));
+        }
+    }
+    out
+}
+
+#[test]
+fn sftp_uploads_a_file_with_monotonic_progress_and_no_temp_leftovers() {
+    let Some(u) = up_fixture() else { return };
+    let tmp = tempfile::tempdir().unwrap();
+    let f = tmp.path().join("big.bin");
+    let data: Vec<u8> = (0..1_300_000u32).map(|i| (i % 251) as u8).collect();
+    std::fs::write(&f, &data).unwrap();
+
+    let (r, seen) = do_upload(&u, &[f], "~", Overwrite::Skip);
+    assert_eq!((r.uploaded, r.failed.len(), r.cancelled), (1, 0, false), "{r:?}");
+    assert_eq!(r.dest, u.sshd.home);
+    assert_eq!(std::fs::read(home(&u).join("big.bin")).unwrap(), data, "content identical");
+    assert!(leftover_parts(&home(&u)).is_empty());
+
+    assert!(seen.len() >= 4, "progress reported per chunk, got {}", seen.len());
+    assert!(seen.windows(2).all(|w| w[0].bytes_done <= w[1].bytes_done), "monotonic");
+    let last = seen.last().unwrap();
+    assert_eq!((last.bytes_done, last.bytes_total, last.files_done), (1_300_000, 1_300_000, 1));
+    // the file must belong to the login user, not root
+    use std::os::unix::fs::MetadataExt;
+    let owner = std::fs::metadata(home(&u).join("big.bin")).unwrap().uid();
+    assert_eq!(owner, std::fs::metadata(&u.sshd.home).unwrap().uid());
+}
+
+#[test]
+fn sftp_uploads_a_folder_tree_with_unicode_and_spaces_into_a_new_destination() {
+    let Some(u) = up_fixture() else { return };
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("내 프로젝트");
+    std::fs::create_dir_all(root.join("src/하위 폴더")).unwrap();
+    std::fs::create_dir_all(root.join("empty")).unwrap();
+    std::fs::write(root.join("README 한글.md"), "hello").unwrap();
+    std::fs::write(root.join("src/하위 폴더/main.rs"), "fn main() {}").unwrap();
+
+    let (r, _) = do_upload(&u, &[root], "~/deploy dir/v 1", Overwrite::Skip);
+    assert_eq!((r.uploaded, r.failed.len()), (2, 0), "{r:?}");
+    let base = home(&u).join("deploy dir/v 1/내 프로젝트");
+    assert_eq!(std::fs::read_to_string(base.join("README 한글.md")).unwrap(), "hello");
+    assert_eq!(std::fs::read_to_string(base.join("src/하위 폴더/main.rs")).unwrap(), "fn main() {}");
+    assert!(base.join("empty").is_dir(), "empty folders are kept");
+}
+
+#[test]
+fn sftp_skip_keeps_existing_files_and_replace_overwrites_them() {
+    let Some(u) = up_fixture() else { return };
+    let tmp = tempfile::tempdir().unwrap();
+    let f = tmp.path().join("conf.txt");
+    std::fs::write(&f, "NEW").unwrap();
+    std::fs::write(home(&u).join("conf.txt"), "OLD").unwrap();
+    // chown so the login user may replace it
+    sh(&format!("chown {0}: {1}/conf.txt", u.sshd.user, u.sshd.home));
+
+    let (r, seen) = do_upload(&u, std::slice::from_ref(&f), "~", Overwrite::Skip);
+    assert_eq!((r.uploaded, r.skipped_existing), (0, 1));
+    assert_eq!(std::fs::read_to_string(home(&u).join("conf.txt")).unwrap(), "OLD");
+    assert_eq!(seen.last().unwrap().bytes_done, 3, "skipped files still advance the bar");
+
+    let (r, _) = do_upload(&u, &[f], "~", Overwrite::Replace);
+    assert_eq!((r.uploaded, r.skipped_existing, r.failed.len()), (1, 0, 0), "{r:?}");
+    assert_eq!(std::fs::read_to_string(home(&u).join("conf.txt")).unwrap(), "NEW");
+    assert!(leftover_parts(&home(&u)).is_empty());
+}
+
+#[test]
+fn sftp_reports_per_file_failures_without_aborting_or_panicking() {
+    let Some(u) = up_fixture() else { return };
+    let tmp = tempfile::tempdir().unwrap();
+    let f = tmp.path().join("x.txt");
+    std::fs::write(&f, "x").unwrap();
+
+    // a directory is in the way of the file name
+    std::fs::create_dir(home(&u).join("x.txt")).unwrap();
+    sh(&format!("chown {0}: {1}/x.txt", u.sshd.user, u.sshd.home));
+    let (r, _) = do_upload(&u, std::slice::from_ref(&f), "~", Overwrite::Replace);
+    assert_eq!(r.uploaded, 0);
+    assert!(r.failed[0].error.contains("folder"), "{r:?}");
+
+    // destination the login user may not write to
+    let plan = plan_local(&[f]).unwrap();
+    let cancel = AtomicBool::new(false);
+    let res = rt().block_on(upload(&u.server, &u.key, &req(&plan, "/proc/nope", Overwrite::Skip), &cancel, &mut |_| {}));
+    assert!(res.is_err() || !res.unwrap().failed.is_empty(), "must fail cleanly");
+}
+
+#[test]
+fn sftp_cancel_stops_midway_and_leaves_no_partial_file() {
+    let Some(u) = up_fixture() else { return };
+    let tmp = tempfile::tempdir().unwrap();
+    let f = tmp.path().join("huge.bin");
+    std::fs::write(&f, vec![7u8; 40_000_000]).unwrap();
+    let plan = plan_local(&[f]).unwrap();
+
+    let cancel = AtomicBool::new(false);
+    let mut chunks = 0;
+    let report = rt()
+        .block_on(upload(&u.server, &u.key, &req(&plan, "~", Overwrite::Skip), &cancel, &mut |_| {
+            chunks += 1;
+            if chunks == 3 {
+                cancel.store(true, Ordering::Relaxed);
+            }
+        }))
+        .unwrap();
+    assert!(report.cancelled, "{report:?}");
+    assert_eq!(report.uploaded, 0);
+    assert!(!home(&u).join("huge.bin").exists(), "final name must not exist");
+    assert!(leftover_parts(&home(&u)).is_empty(), "temp file cleaned up");
+    assert!(chunks < 100, "stopped early, saw {chunks} chunks");
+}
+
+#[test]
+fn sftp_refuses_unpinned_or_changed_host_keys() {
+    let Some(mut u) = up_fixture() else { return };
+    let tmp = tempfile::tempdir().unwrap();
+    let f = tmp.path().join("a.txt");
+    std::fs::write(&f, "a").unwrap();
+    let plan = plan_local(&[f]).unwrap();
+    let cancel = AtomicBool::new(false);
+    let try_upload = |srv: &ess_core::model::Server| {
+        rt().block_on(upload(srv, &u.key, &req(&plan, "~", Overwrite::Skip), &cancel, &mut |_| {}))
+    };
+    u.server.host_key_fingerprint = Some("SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA".into());
+    assert!(matches!(try_upload(&u.server), Err(Error::HostKey(m)) if m.contains("CHANGED")));
+    u.server.host_key_fingerprint = None;
+    assert!(matches!(try_upload(&u.server), Err(Error::HostKey(m)) if m.contains("not trusted")));
+    assert!(!home(&u).join("a.txt").exists());
+}
+
+// ---- folder tracking (OSC 7) --------------------------------------------------------------
+
+fn as_user(u: &Up, cmd: &str) -> String {
+    let out = Command::new("su").args(["-s", "/bin/bash", &u.sshd.user, "-c", cmd]).output().unwrap();
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+#[test]
+fn cwd_tracking_installs_works_and_removes_cleanly() {
+    let Some(u) = up_fixture() else { return };
+    let rc = home(&u).join(".bashrc");
+    let original = std::fs::read_to_string(&rc).unwrap();
+    let t = Timeouts::default();
+
+    assert!(!rt().block_on(cwd_tracking_installed(&u.server, &u.key, t)).unwrap());
+    rt().block_on(install_cwd_tracking(&u.server, &u.key, t)).unwrap();
+    rt().block_on(install_cwd_tracking(&u.server, &u.key, t)).unwrap(); // idempotent
+    assert!(rt().block_on(cwd_tracking_installed(&u.server, &u.key, t)).unwrap());
+    let text = std::fs::read_to_string(&rc).unwrap();
+    assert!(text.starts_with(&original), "existing content untouched");
+    assert_eq!(text.matches("EasySecureSSH cwd tracking >>>").count(), 1);
+    assert!(home(&u).join(".bashrc.ess-backup").exists());
+
+    // A real interactive bash of that user now reports its directory at the prompt.
+    sh(&format!("mkdir -p '{h}/work dir' && chown {u}: '{h}/work dir'", h = u.sshd.home, u = u.sshd.user));
+    let out = as_user(&u, "cd \"$HOME/work dir\" && bash -i -c '__ess_osc7' 2>/dev/null");
+    assert!(out.contains("\x1b]7;file://") && out.contains("/work%20dir\x1b\\"), "{out:?}");
+
+    rt().block_on(remove_cwd_tracking(&u.server, &u.key, t)).unwrap();
+    assert!(!rt().block_on(cwd_tracking_installed(&u.server, &u.key, t)).unwrap());
+    assert_eq!(std::fs::read_to_string(&rc).unwrap(), original, ".bashrc is back to the original");
 }

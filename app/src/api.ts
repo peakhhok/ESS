@@ -77,6 +77,37 @@ export interface HostKeyScan {
   pinned: string | null;
 }
 
+export interface DropInfo {
+  files: number;
+  dirs: number;
+  total_bytes: number;
+  names: string[];
+  left_out: string[];
+}
+
+export interface TransferProgress {
+  bytes_done: number;
+  bytes_total: number;
+  files_done: number;
+  files_total: number;
+  current: string;
+}
+
+export interface UploadReport {
+  dest: string;
+  uploaded: number;
+  skipped_existing: number;
+  bytes: number;
+  failed: { path: string; error: string }[];
+  left_out: string[];
+  cancelled: boolean;
+}
+
+export interface DragPayload {
+  paths?: string[];
+  position?: { x: number; y: number };
+}
+
 export type TerminalMsg =
   | { kind: "data"; data: string }
   | { kind: "exit"; code: number | null }
@@ -118,12 +149,26 @@ export const api = {
   terminalWrite: (id: string, data: string) => invoke<void>("terminal_write", { id, data }),
   terminalResize: (id: string, cols: number, rows: number) => invoke<void>("terminal_resize", { id, cols, rows }),
   terminalClose: (id: string) => invoke<void>("terminal_close", { id }),
+  dropInfo: (paths: string[]) => invoke<DropInfo>("drop_info", { paths }),
+  sftpUpload: (transferId: string, serverId: string, paths: string[], dest: string, replace: boolean) =>
+    invoke<UploadReport>("sftp_upload", { transferId, serverId, paths, dest, replace }),
+  sftpCancel: (transferId: string) => invoke<boolean>("sftp_cancel", { transferId }),
+  cwdSnippet: () => invoke<string>("cwd_snippet"),
+  cwdStatus: (serverId: string) => invoke<boolean>("cwd_status", { serverId }),
+  cwdInstall: (serverId: string) => invoke<void>("cwd_install", { serverId }),
+  cwdRemove: (serverId: string) => invoke<void>("cwd_remove", { serverId }),
+  quitApp: () => invoke<void>("quit_app"),
   rotate: (keyId: string, resumeKeyId: string | null) =>
     invoke<RotationReport>("rotate_key", { keyId, resumeKeyId }),
 };
 
 export const events = {
   onLocked: (f: () => void): Promise<UnlistenFn> => listen("locked", f),
+  onTransferProgress: (f: (p: { id: string; progress: TransferProgress }) => void): Promise<UnlistenFn> =>
+    listen<{ id: string; progress: TransferProgress }>("transfer-progress", (e) => f(e.payload)),
+  /** OS-level file drag & drop over the window (Tauri delivers real file paths). */
+  onDrag: (kind: "enter" | "leave" | "drop", f: (p: DragPayload) => void): Promise<UnlistenFn> =>
+    listen<DragPayload>(`tauri://drag-${kind}`, (e) => f(e.payload ?? {})),
   onUpdateProgress: (f: (p: { downloaded: number; total: number | null }) => void): Promise<UnlistenFn> =>
     listen<{ downloaded: number; total: number | null }>("update-progress", (e) => f(e.payload)),
   onRotateProgress: (f: (p: { done: number; total: number }) => void): Promise<UnlistenFn> =>

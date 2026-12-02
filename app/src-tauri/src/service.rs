@@ -11,7 +11,8 @@ use ess_ssh::{SshExecutor, TerminalHandle, Timeouts};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 pub const MIN_PASSWORD_LEN: usize = 10;
@@ -76,6 +77,8 @@ pub struct Service {
     path: PathBuf,
     inner: Mutex<Inner>,
     terminals: tokio::sync::Mutex<HashMap<String, TerminalHandle>>,
+    /// Running file transfers: id -> cancel flag.
+    transfers: Mutex<HashMap<String, Arc<AtomicBool>>>,
 }
 
 fn check_new_password(p: &str) -> Result<()> {
@@ -91,7 +94,62 @@ impl Service {
             path,
             inner: Mutex::new(Inner { vault: None, last_activity: Instant::now(), rotating: false }),
             terminals: tokio::sync::Mutex::new(HashMap::new()),
+            transfers: Mutex::new(HashMap::new()),
         }
+    }
+
+    // ---- file transfers ----------------------------------------------------------------
+
+    fn transfers(&self) -> std::sync::MutexGuard<'_, HashMap<String, Arc<AtomicBool>>> {
+        self.transfers.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Register a transfer. Returns its cancel flag. The vault must be unlocked.
+    pub fn begin_transfer(&self, id: &str) -> Result<Arc<AtomicBool>> {
+        if id.is_empty() || id.len() > 64 || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+            return Err(Error::Invalid("invalid transfer id".into()));
+        }
+        {
+            let mut g = self.inner();
+            if g.vault.is_none() {
+                return Err(Error::Invalid("vault is locked".into()));
+            }
+            g.last_activity = Instant::now();
+        }
+        // Check before inserting: a rejected duplicate must not replace the running transfer's flag.
+        let mut transfers = self.transfers();
+        if transfers.contains_key(id) {
+            return Err(Error::Invalid("duplicate transfer id".into()));
+        }
+        let flag = Arc::new(AtomicBool::new(false));
+        transfers.insert(id.to_string(), flag.clone());
+        Ok(flag)
+    }
+
+    /// Unregister a transfer; the idle timer starts over so auto-lock does not fire right away.
+    pub fn end_transfer(&self, id: &str) {
+        self.transfers().remove(id);
+        self.touch();
+    }
+
+    pub fn cancel_transfer(&self, id: &str) -> bool {
+        match self.transfers().get(id) {
+            Some(f) => {
+                f.store(true, Ordering::Relaxed);
+                true
+            }
+            None => false,
+        }
+    }
+
+    pub fn cancel_all_transfers(&self) {
+        for f in self.transfers().values() {
+            f.store(true, Ordering::Relaxed);
+        }
+    }
+
+    pub fn active_transfers(&self) -> usize {
+        self.transfers().len()
     }
 
     fn inner(&self) -> std::sync::MutexGuard<'_, Inner> {
@@ -170,11 +228,18 @@ impl Service {
             return Err(Error::Invalid("a key rotation is running; wait until it finishes".into()));
         }
         g.vault = None; // Vault's Drop zeroizes the data-encryption key and secrets
+        drop(g);
+        self.cancel_all_transfers();
         Ok(())
     }
 
     /// Called periodically. Returns true if the vault was auto-locked just now.
     pub fn tick(&self) -> bool {
+        // A running upload keeps the vault open (bounded by the upload itself); the idle timer
+        // restarts when it finishes.
+        if self.active_transfers() > 0 {
+            return false;
+        }
         let mut g = self.inner();
         let Some(v) = g.vault.as_ref() else { return false };
         let secs = v.data.settings.auto_lock_secs;
@@ -583,6 +648,53 @@ mod tests {
         assert!(s2.status().exists && !s2.status().unlocked);
         s2.unlock("a-long-password").unwrap();
         assert_eq!(s2.overview().unwrap().servers.len(), 1);
+    }
+
+    #[test]
+    fn transfers_need_an_unlocked_vault_and_a_clean_id() {
+        let (s, _d) = svc();
+        s.create("a-long-password").unwrap();
+        assert!(s.begin_transfer("").is_err());
+        assert!(s.begin_transfer("a b").is_err());
+        assert!(s.begin_transfer("../x").is_err());
+        assert!(s.begin_transfer(&"a".repeat(65)).is_err());
+        let flag = s.begin_transfer("t-1").unwrap();
+        assert!(s.begin_transfer("t-1").is_err(), "duplicate id");
+        assert!(!flag.load(Ordering::Relaxed));
+        assert!(s.cancel_transfer("t-1"));
+        assert!(flag.load(Ordering::Relaxed));
+        assert!(!s.cancel_transfer("nope"));
+        s.end_transfer("t-1");
+        assert_eq!(s.active_transfers(), 0);
+        s.lock().unwrap();
+        assert!(s.begin_transfer("t-2").is_err(), "locked");
+    }
+
+    #[test]
+    fn locking_cancels_running_transfers() {
+        let (s, _d) = svc();
+        s.create("a-long-password").unwrap();
+        let a = s.begin_transfer("a").unwrap();
+        let b = s.begin_transfer("b").unwrap();
+        s.lock().unwrap();
+        assert!(a.load(Ordering::Relaxed) && b.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn auto_lock_waits_for_transfers_then_restarts_the_idle_timer() {
+        let (s, _d) = svc();
+        s.create("a-long-password").unwrap();
+        let mut st = s.overview().unwrap().settings;
+        st.auto_lock_secs = 1;
+        s.update_settings(st).unwrap();
+        s.begin_transfer("up").unwrap();
+        std::thread::sleep(Duration::from_millis(1200));
+        assert!(!s.tick(), "an upload is running: do not lock");
+        assert!(s.status().unlocked);
+        s.end_transfer("up");
+        assert!(!s.tick(), "idle timer restarted when the upload ended");
+        std::thread::sleep(Duration::from_millis(1200));
+        assert!(s.tick(), "and still locks afterwards");
     }
 
     #[test]

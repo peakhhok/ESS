@@ -32,13 +32,13 @@ impl SshExecutor {
     }
 }
 
-struct Output {
-    code: Option<u32>,
-    stdout: String,
-    stderr: String,
+pub(crate) struct Output {
+    pub(crate) code: Option<u32>,
+    pub(crate) stdout: String,
+    pub(crate) stderr: String,
 }
 
-async fn run<H>(handle: &Handle<H>, command: &str, stdin: &[u8], timeout: std::time::Duration) -> Result<Output>
+pub(crate) async fn run<H>(handle: &Handle<H>, command: &str, stdin: &[u8], timeout: std::time::Duration) -> Result<Output>
 where
     H: russh::client::Handler,
 {
@@ -69,7 +69,7 @@ where
         .map_err(|_| Error::Remote("command timed out".into()))?
 }
 
-fn check_ok(out: Output, what: &str) -> Result<()> {
+pub(crate) fn check_ok(out: Output, what: &str) -> Result<()> {
     if out.code == Some(0) && out.stdout.lines().any(|l| l.trim() == OK_MARK) {
         Ok(())
     } else {
