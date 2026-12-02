@@ -24,13 +24,24 @@ export function renderSettings(container: HTMLElement, ov: Overview, version: st
       toast(errText(e), "err");
     }
   } });
+  const autoTrack = h("input", { type: "checkbox", checked: s.auto_cwd_tracking, onchange: async () => {
+    try {
+      await api.updateSettings({ ...s, auto_cwd_tracking: autoTrack.checked });
+      s.auto_cwd_tracking = autoTrack.checked;
+      toast("저장했습니다");
+    } catch (e) {
+      autoTrack.checked = !autoTrack.checked;
+      toast(errText(e), "err");
+    }
+  } });
   const save = h("button", { class: "btn primary", onclick: async () => {
     try {
+      // Start from the current settings so options saved elsewhere on this page are never reset.
       await api.updateSettings({
+        ...s,
         auto_lock_secs: Number(lock.value),
         rotation_reminder_days: Math.max(0, Math.floor(Number(days.value) || 0)),
         default_authorized_options: opts.value.trim() || null,
-        check_updates: autoCheck.checked,
       });
       await reload();
       toast("저장했습니다");
@@ -45,6 +56,12 @@ export function renderSettings(container: HTMLElement, ov: Overview, version: st
       field("키 회전 권장 주기 (일)", days, "이 기간이 지난 키에 '회전 권장' 표시와 알림 배지가 뜹니다. 0 = 알리지 않음."),
       field("서버 측 제한 기본값 (authorized_keys 옵션)", opts, '서버별 설정이 없을 때 회전 시 심는 옵션입니다. 예: from="10.0.0.0/16",no-port-forwarding'),
       save),
+    h("h3", { style: "margin:28px 0 10px" }, "터미널 / 파일 업로드"),
+    h("div", { style: "max-width:560px" },
+      h("label", { style: "display:flex;gap:8px;align-items:flex-start;margin-bottom:6px" }, autoTrack,
+        h("span", {}, "서버에 접속할 때 '폴더 추적'을 자동으로 설치")),
+      h("div", { class: "muted", style: "font-size:12px;margin-left:24px" },
+        "서버의 ~/.bashrc 에 표시된 블록을 한 번 추가해, 파일을 끌어다 놓으면 터미널의 현재 폴더로 올라가게 합니다. 이미 있으면 건드리지 않고, 서버 편집(✎)에서 '제거'한 서버에는 다시 설치하지 않습니다.")),
     h("h3", { style: "margin:28px 0 10px" }, "업데이트"),
     h("div", { style: "max-width:520px" },
       h("p", { class: "muted", style: "margin-top:0" }, `현재 버전 v${version}`),

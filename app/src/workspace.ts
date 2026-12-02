@@ -18,6 +18,8 @@ interface Session {
   closed: boolean;
   /** Directory reported by the remote shell (OSC 7). Null when the server has no folder tracking. */
   cwd: string | null;
+  /** Why automatic folder tracking could not be installed on this server (shown in the status line). */
+  trackingError?: string;
 }
 
 const sessions = new Map<string, Session>();
@@ -70,7 +72,7 @@ function activate(id: string | null) {
     if (on) requestAnimationFrame(() => { s.fit.fit(); s.term.focus(); });
   }
   const cur = id ? sessions.get(id) : undefined;
-  showCwd(cur ? { cwd: cur.cwd } : null);
+  showCwd(cur ? { cwd: cur.cwd, trackingError: cur.trackingError } : null);
   renderEmptyHint();
 }
 
@@ -200,7 +202,7 @@ async function openSession(server: Server) {
     const p = parseOsc7(data);
     if (p !== null) {
       s.cwd = p;
-      if (activeId === id) showCwd({ cwd: p });
+      if (activeId === id) showCwd({ cwd: p, trackingError: s.trackingError });
     }
     return true;
   });
@@ -243,7 +245,14 @@ async function openSession(server: Server) {
 
   activate(id);
   try {
-    await api.openTerminal(id, fresh.id, term.cols, term.rows);
+    const info = await api.openTerminal(id, fresh.id, term.cols, term.rows);
+    const t = info.tracking;
+    if (t.state === "installed") {
+      toast(`${fresh.name}: 폴더 추적을 설치했습니다 (서버 편집 ✎ 에서 제거할 수 있어요)`);
+    } else if (t.state === "failed") {
+      s.trackingError = t.detail.split("\n")[0].slice(0, 80) || "알 수 없는 오류";
+      if (activeId === id) showCwd({ cwd: s.cwd, trackingError: s.trackingError });
+    }
   } catch (e) {
     destroy(s);
     activate(sessions.size ? [...sessions.keys()].pop()! : null);
@@ -378,7 +387,7 @@ function trackingSection(server: Server): HTMLElement {
   return h("div", { class: "callout", style: "margin-top:14px" },
     h("div", { style: "font-weight:600;margin-bottom:4px" }, "📁 폴더 추적 (업로드 위치 자동 인식)"),
     h("div", { class: "muted", style: "font-size:12px;margin-bottom:8px" },
-      "서버 셸이 '지금 어느 폴더에 있는지'를 터미널에 알려 주도록 ~/.bashrc 에 표시된 블록을 한 번 추가합니다. 설치하면 파일을 끌어다 놓을 때 업로드 위치가 현재 폴더로 자동 채워집니다."),
+      "서버 셸이 '지금 어느 폴더에 있는지'를 터미널에 알려 주도록 ~/.bashrc 에 표시된 블록을 추가합니다. 평소에는 이 서버에 접속할 때 자동으로 설치되고(설정에서 끌 수 있음), 이미 있으면 건드리지 않습니다. 여기서 '제거'하면 이 서버에는 다시 자동 설치하지 않으며, '서버에 설치'를 누르면 자동 설치가 다시 켜집니다."),
     h("details", { style: "margin-bottom:8px" }, h("summary", { class: "muted", style: "cursor:pointer" }, "추가될 내용 보기"), snippetBox),
     h("div", { style: "display:flex;gap:8px;align-items:center;flex-wrap:wrap" },
       h("button", { class: "btn small", type: "button", onclick: () => void check() }, "상태 확인"),

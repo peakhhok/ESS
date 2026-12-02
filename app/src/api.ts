@@ -33,6 +33,16 @@ export interface Settings {
   rotation_reminder_days: number;
   default_authorized_options: string | null;
   check_updates: boolean;
+  auto_cwd_tracking: boolean;
+}
+
+/** Result of "make sure folder tracking is installed" when a terminal opens. */
+export type Tracking =
+  | { state: "skipped" | "installed" | "already_present" }
+  | { state: "failed"; detail: string };
+
+export interface OpenInfo {
+  tracking: Tracking;
 }
 
 export interface UpdateInfo {
@@ -145,7 +155,7 @@ export const api = {
   trustHostKey: (serverId: string, fingerprint: string) =>
     invoke<void>("trust_host_key", { serverId, fingerprint }),
   openTerminal: (sessionId: string, serverId: string, cols: number, rows: number) =>
-    invoke<void>("open_terminal", { sessionId, serverId, cols, rows }),
+    invoke<OpenInfo>("open_terminal", { sessionId, serverId, cols, rows }),
   terminalWrite: (id: string, data: string) => invoke<void>("terminal_write", { id, data }),
   terminalResize: (id: string, cols: number, rows: number) => invoke<void>("terminal_resize", { id, cols, rows }),
   terminalClose: (id: string) => invoke<void>("terminal_close", { id }),

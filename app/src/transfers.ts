@@ -44,13 +44,15 @@ function refreshBarVisibility() {
 }
 
 /** Show the current directory of the active terminal (null = no terminal in front). */
-export function showCwd(session: { cwd: string | null } | null) {
+export function showCwd(session: { cwd: string | null; trackingError?: string } | null) {
   clear(cwdLine);
   if (session) {
     cwdLine.append(
       session.cwd
         ? h("span", {}, "📁 ", h("span", { class: "mono" }, session.cwd), h("span", { class: "muted" }, "  · 여기로 파일을 끌어다 놓으면 업로드됩니다"))
-        : h("span", { class: "muted" }, "📁 현재 폴더를 알 수 없음 — 업로드 기본 위치는 홈(~)입니다. 서버 편집(✎)에서 '폴더 추적'을 설치하면 자동으로 인식합니다."),
+        : session.trackingError
+          ? h("span", { class: "muted" }, `📁 이 서버에는 폴더 추적을 설치하지 못했습니다 (${session.trackingError}) — 업로드는 홈(~)으로 올라갑니다.`)
+          : h("span", { class: "muted" }, "📁 현재 폴더를 알 수 없음 — 업로드는 홈(~)으로 올라갑니다. (이 서버에서 폴더 추적을 제거했거나 설정에서 자동 설치를 껐다면 서버 편집 ✎ 에서 설치하세요)"),
     );
   }
   refreshBarVisibility();

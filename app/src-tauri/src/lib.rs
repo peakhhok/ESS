@@ -174,6 +174,13 @@ fn trust_host_key(state: State<AppState>, server_id: String, fingerprint: String
 
 // ---- terminals ----------------------------------------------------------------------
 
+/// What the UI learns when a terminal opens.
+#[derive(serde::Serialize)]
+struct OpenInfo {
+    /// Folder tracking: `skipped`, `installed` (just now), `already_present` or `failed`.
+    tracking: ess_ssh::Tracking,
+}
+
 #[tauri::command]
 async fn open_terminal(
     app: AppHandle,
@@ -182,7 +189,7 @@ async fn open_terminal(
     server_id: String,
     cols: u16,
     rows: u16,
-) -> R<()> {
+) -> R<OpenInfo> {
     // The UI picks the id and subscribes to `terminal-<id>` *before* calling us, so the
     // first output (banner/prompt) cannot be lost. Restrict it to the event-name charset.
     if session_id.is_empty()
@@ -192,9 +199,13 @@ async fn open_terminal(
         return Err("invalid session id".into());
     }
     let (server, key) = state.svc.terminal_target(&server_id).map_err(e)?;
-    let (handle, mut rx) = ess_ssh::open_terminal(&server, &key, cols, rows, ess_ssh::Timeouts::default())
+    // Install folder tracking on first connect unless the user switched it off (globally, or by
+    // removing it from this server). It is idempotent, so a server that has it is left untouched.
+    let ensure = state.svc.should_auto_track(&server_id).map_err(e)?;
+    let opened = ess_ssh::open_terminal_with(&server, &key, cols, rows, ess_ssh::Timeouts::default(), ensure)
         .await
         .map_err(e)?;
+    let (handle, mut rx, tracking) = (opened.handle, opened.events, opened.tracking);
     let id = session_id;
     state.svc.register_terminal(id.clone(), handle).await;
 
@@ -212,7 +223,7 @@ async fn open_terminal(
         }
         svc.forget_terminal(&sid).await;
     });
-    Ok(())
+    Ok(OpenInfo { tracking })
 }
 
 #[tauri::command]
@@ -338,13 +349,17 @@ async fn cwd_status(state: State<'_, AppState>, server_id: String) -> R<bool> {
 #[tauri::command]
 async fn cwd_install(state: State<'_, AppState>, server_id: String) -> R<()> {
     let (server, key) = state.svc.terminal_target(&server_id).map_err(e)?;
-    ess_ssh::install_cwd_tracking(&server, &key, ess_ssh::Timeouts::default()).await.map_err(e)
+    ess_ssh::install_cwd_tracking(&server, &key, ess_ssh::Timeouts::default()).await.map_err(e)?;
+    // Installing on purpose cancels an earlier "removed, do not reinstall".
+    state.svc.set_auto_tracking_off(&server_id, false).map_err(e)
 }
 
 #[tauri::command]
 async fn cwd_remove(state: State<'_, AppState>, server_id: String) -> R<()> {
     let (server, key) = state.svc.terminal_target(&server_id).map_err(e)?;
-    ess_ssh::remove_cwd_tracking(&server, &key, ess_ssh::Timeouts::default()).await.map_err(e)
+    ess_ssh::remove_cwd_tracking(&server, &key, ess_ssh::Timeouts::default()).await.map_err(e)?;
+    // Removing on purpose must stick: do not put it back the next time the user connects.
+    state.svc.set_auto_tracking_off(&server_id, true).map_err(e)
 }
 
 // ---- quit ---------------------------------------------------------------------------

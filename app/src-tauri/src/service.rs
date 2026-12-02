@@ -442,6 +442,25 @@ impl Service {
         })
     }
 
+    /// Should connecting to this server install folder tracking if it is missing?
+    /// Yes when the setting is on and the user did not remove it from this server on purpose.
+    pub fn should_auto_track(&self, server_id: &str) -> Result<bool> {
+        self.with_vault(|v| {
+            // Look the server up first so an unknown id is an error whatever the setting says.
+            let opted_out = v.data.server(server_id)?.auto_tracking_off;
+            Ok(v.data.settings.auto_cwd_tracking && !opted_out)
+        })
+    }
+
+    /// Remember that the user removed (`off = true`) or deliberately installed (`false`) folder
+    /// tracking on this server, so connecting does not undo their choice.
+    pub fn set_auto_tracking_off(&self, server_id: &str, off: bool) -> Result<()> {
+        self.with_vault_mut(|v| {
+            v.data.server_mut(server_id)?.auto_tracking_off = off;
+            v.save(&self.path)
+        })
+    }
+
     // ---- rotation ----------------------------------------------------------------------
 
     /// Rotate `old_key_id` across all servers using it. Blocking; run on a worker thread.
@@ -648,6 +667,35 @@ mod tests {
         assert!(s2.status().exists && !s2.status().unlocked);
         s2.unlock("a-long-password").unwrap();
         assert_eq!(s2.overview().unwrap().servers.len(), 1);
+    }
+
+    #[test]
+    fn auto_tracking_respects_the_setting_and_a_deliberate_removal() {
+        let (s, _d) = svc();
+        s.create("a-long-password").unwrap();
+        s.generate_key("k").unwrap();
+        let kid = first_key(&s);
+        let sid = s.add_server(input(&kid)).unwrap();
+        let other = s.add_server(ServerInput { name: "other".into(), host: "10.0.0.9".into(), ..input(&kid) }).unwrap();
+
+        assert!(s.should_auto_track(&sid).unwrap(), "on by default");
+        s.set_auto_tracking_off(&sid, true).unwrap();
+        assert!(!s.should_auto_track(&sid).unwrap(), "removed on purpose: never put back");
+        assert!(s.should_auto_track(&other).unwrap(), "other servers are unaffected");
+        s.set_auto_tracking_off(&sid, false).unwrap();
+        assert!(s.should_auto_track(&sid).unwrap(), "installing again clears the opt-out");
+
+        let mut st = s.overview().unwrap().settings;
+        st.auto_cwd_tracking = false;
+        s.update_settings(st).unwrap();
+        assert!(!s.should_auto_track(&sid).unwrap() && !s.should_auto_track(&other).unwrap(), "global switch off");
+
+        // the choice survives a restart
+        s.set_auto_tracking_off(&other, true).unwrap();
+        s.lock().unwrap();
+        s.unlock("a-long-password").unwrap();
+        assert!(s.overview().unwrap().servers.iter().find(|x| x.id == other).unwrap().auto_tracking_off);
+        assert!(s.should_auto_track("nope").is_err());
     }
 
     #[test]

@@ -1396,7 +1396,7 @@ dependencies = [
 
 [[package]]
 name = "ess-app"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "base64 0.22.1",
  "ess-core",
@@ -1412,7 +1412,7 @@ dependencies = [
 
 [[package]]
 name = "ess-core"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "argon2 0.5.3",
  "base64 0.22.1",
@@ -1431,7 +1431,7 @@ dependencies = [
 
 [[package]]
 name = "ess-ssh"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "ess-core",
  "russh",

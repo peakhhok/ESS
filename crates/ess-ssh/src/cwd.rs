@@ -63,6 +63,7 @@ pub(crate) fn install_script() -> String {
     format!(
         r###"set -e
 BEGIN='{BEGIN}'
+NEW=0
 add_block() {{
   f="$1"
   if [ -f "$f" ] && grep -qF -- "$BEGIN" "$f"; then return 0; fi
@@ -73,9 +74,11 @@ add_block() {{
   cat >> "$f" <<'ESS_BLOCK'
 {snippet}
 ESS_BLOCK
+  NEW=1
 }}
 add_block "$HOME/.bashrc"
 if [ -f "$HOME/.zshrc" ]; then add_block "$HOME/.zshrc"; fi
+if [ "$NEW" = 1 ]; then echo ESS_NEW; else echo ESS_HAVE; fi
 echo ESS_OK
 "###,
         snippet = snippet()
@@ -113,6 +116,35 @@ async fn exec(server: &Server, key: &KeyEntry, script: &str, timeouts: Timeouts)
     out
 }
 
+/// What happened when a terminal was opened with "make sure folder tracking is installed".
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(tag = "state", content = "detail", rename_all = "snake_case")]
+pub enum Tracking {
+    /// Not attempted (switched off for this server or in the settings).
+    Skipped,
+    /// The block was added just now.
+    Installed,
+    /// The block was already there; nothing was changed.
+    AlreadyPresent,
+    /// Best effort failed (unusual shell, read-only home, ...). The terminal still opens.
+    Failed(String),
+}
+
+/// Install the block over an already authenticated connection, before the shell starts, so the very
+/// first prompt already reports the directory. Never fails the connection: problems are returned.
+pub(crate) async fn ensure_installed<H: russh::client::Handler>(handle: &russh::client::Handle<H>) -> Tracking {
+    let limit = std::time::Duration::from_secs(8);
+    match run(handle, "sh -s", lf(&install_script()).as_bytes(), limit).await {
+        Ok(out) if out.code == Some(0) && out.stdout.lines().any(|l| l.trim() == "ESS_NEW") => Tracking::Installed,
+        Ok(out) if out.code == Some(0) && out.stdout.lines().any(|l| l.trim() == "ESS_HAVE") => Tracking::AlreadyPresent,
+        Ok(out) => {
+            let err = out.stderr.trim();
+            Tracking::Failed(if err.is_empty() { format!("exit {:?}", out.code) } else { err.to_string() })
+        }
+        Err(e) => Tracking::Failed(e.to_string()),
+    }
+}
+
 /// Add the tracking block on the server (idempotent).
 pub async fn install_cwd_tracking(server: &Server, key: &KeyEntry, timeouts: Timeouts) -> Result<()> {
     check_ok(exec(server, key, &install_script(), timeouts).await?, "installing folder tracking")
@@ -136,6 +168,22 @@ mod tests {
     fn sh_syntax_ok(script: &str) {
         let st = std::process::Command::new("sh").arg("-n").arg("-c").arg(script).status().unwrap();
         assert!(st.success(), "syntax error in:\n{script}");
+    }
+
+    #[test]
+    fn install_script_says_whether_it_changed_anything() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(".bashrc"), "# mine\n").unwrap();
+        let run = || {
+            let o = std::process::Command::new("sh").arg("-c").arg(install_script()).env("HOME", dir.path()).output().unwrap();
+            String::from_utf8_lossy(&o.stdout).into_owned()
+        };
+        let first = run();
+        assert!(first.contains("ESS_NEW") && !first.contains("ESS_HAVE") && first.contains("ESS_OK"), "{first}");
+        let second = run();
+        assert!(second.contains("ESS_HAVE") && !second.contains("ESS_NEW") && second.contains("ESS_OK"), "{second}");
+        // a second run really did not touch the file again
+        assert_eq!(std::fs::read_to_string(dir.path().join(".bashrc")).unwrap().matches(BEGIN).count(), 1);
     }
 
     #[test]

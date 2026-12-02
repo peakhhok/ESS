@@ -7,8 +7,8 @@ use ess_core::model::{NewServer, VaultData};
 use ess_core::rotate::{rotate_key, Outcome, RotateOptions};
 use ess_core::Error;
 use ess_ssh::{
-    cwd_tracking_installed, install_cwd_tracking, open_terminal, plan_local, remove_cwd_tracking, scan_host_key, upload,
-    Overwrite, Plan, Progress, SshExecutor, TerminalEvent, Timeouts, UploadReport, UploadRequest,
+    cwd_tracking_installed, install_cwd_tracking, open_terminal, open_terminal_with, plan_local, remove_cwd_tracking, scan_host_key, upload,
+    Overwrite, Plan, Progress, SshExecutor, TerminalEvent, Timeouts, Tracking, UploadReport, UploadRequest,
 };
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::net::TcpListener;
@@ -45,7 +45,7 @@ fn start_sshd(initial_pub: &str) -> Option<Sshd> {
     let dir = tempfile::tempdir().unwrap();
     static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let user = format!("esst{}x{}", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::SeqCst));
-    sh(&format!("useradd -m -s /bin/sh {user} && usermod -p '*' {user}"));
+    sh(&format!("useradd -m -s /bin/bash {user} && usermod -p '*' {user}"));
     let home = format!("/home/{user}");
     sh(&format!(
         "mkdir -p {home}/.ssh && chmod 700 {home}/.ssh && cat > {home}/.ssh/authorized_keys <<'EOF'\n{initial_pub}\nEOF\n\
@@ -491,4 +491,82 @@ fn cwd_tracking_installs_works_and_removes_cleanly() {
     rt().block_on(remove_cwd_tracking(&u.server, &u.key, t)).unwrap();
     assert!(!rt().block_on(cwd_tracking_installed(&u.server, &u.key, t)).unwrap());
     assert_eq!(std::fs::read_to_string(&rc).unwrap(), original, ".bashrc is back to the original");
+}
+
+// ---- auto-install of folder tracking when a terminal opens ---------------------------------
+
+/// Read terminal output until `needle` appears (or fail after a timeout).
+async fn read_until(rx: &mut tokio::sync::mpsc::Receiver<TerminalEvent>, out: &mut String, needle: &str) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while !out.contains(needle) {
+        match tokio::time::timeout_at(deadline, rx.recv()).await {
+            Ok(Some(TerminalEvent::Data(d))) => out.push_str(&String::from_utf8_lossy(&d)),
+            Ok(Some(_)) => {}
+            Ok(None) | Err(_) => panic!("never saw {needle:?}; output so far:\n{out:?}"),
+        }
+    }
+}
+
+#[test]
+fn opening_a_terminal_installs_folder_tracking_once_and_the_first_prompt_reports_the_directory() {
+    let Some(u) = up_fixture() else { return };
+    let t = Timeouts::default();
+    let rc = home(&u).join(".bashrc");
+    let original = std::fs::read_to_string(&rc).unwrap();
+
+    rt().block_on(async {
+        // 1st connection: installed, and it takes effect for THIS shell already.
+        let mut o = open_terminal_with(&u.server, &u.key, 80, 24, t, true).await.unwrap();
+        assert_eq!(o.tracking, Tracking::Installed);
+        let mut out = String::new();
+        read_until(&mut o.events, &mut out, "\x1b]7;file://").await;
+        assert!(out.contains(&format!("{}\x1b\\", u.sshd.home)), "first prompt reports the home folder: {out:?}");
+        o.handle.write(b"cd /tmp\n".to_vec()).await.unwrap();
+        read_until(&mut o.events, &mut out, "/tmp\x1b\\").await;
+        o.handle.close().await;
+
+        // 2nd connection: nothing to do, nothing touched.
+        let o2 = open_terminal_with(&u.server, &u.key, 80, 24, t, true).await.unwrap();
+        assert_eq!(o2.tracking, Tracking::AlreadyPresent);
+        o2.handle.close().await;
+
+        // Switched off: the server is not touched at all.
+        let o3 = open_terminal_with(&u.server, &u.key, 80, 24, t, false).await.unwrap();
+        assert_eq!(o3.tracking, Tracking::Skipped);
+        o3.handle.close().await;
+    });
+
+    let text = std::fs::read_to_string(&rc).unwrap();
+    assert!(text.starts_with(&original), "existing .bashrc content untouched");
+    assert_eq!(text.matches("EasySecureSSH cwd tracking >>>").count(), 1, "installed exactly once");
+}
+
+#[test]
+fn opening_a_terminal_without_the_request_never_modifies_the_server() {
+    let Some(u) = up_fixture() else { return };
+    let rc = home(&u).join(".bashrc");
+    let before = std::fs::read_to_string(&rc).unwrap();
+    rt().block_on(async {
+        let o = open_terminal_with(&u.server, &u.key, 80, 24, Timeouts::default(), false).await.unwrap();
+        assert_eq!(o.tracking, Tracking::Skipped);
+        o.handle.close().await;
+    });
+    assert_eq!(std::fs::read_to_string(&rc).unwrap(), before);
+    assert!(!home(&u).join(".bashrc.ess-backup").exists());
+}
+
+#[test]
+fn a_server_that_cannot_be_modified_still_gives_a_working_terminal() {
+    let Some(u) = up_fixture() else { return };
+    // Make .bashrc and the home directory unwritable for the login user.
+    sh(&format!("chown root: {h}/.bashrc && chmod 444 {h}/.bashrc && chown root: {h} && chmod 755 {h}", h = u.sshd.home));
+    rt().block_on(async {
+        let mut o = open_terminal_with(&u.server, &u.key, 80, 24, Timeouts::default(), true).await.unwrap();
+        assert!(matches!(o.tracking, Tracking::Failed(_)), "{:?}", o.tracking);
+        o.handle.write(b"echo STILL-WORKS-$((6*7))\n".to_vec()).await.unwrap();
+        let mut out = String::new();
+        read_until(&mut o.events, &mut out, "STILL-WORKS-42").await;
+        o.handle.close().await;
+    });
+    sh(&format!("chown {u}: {h} {h}/.bashrc", u = u.sshd.user, h = u.sshd.home));
 }

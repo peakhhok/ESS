@@ -73,6 +73,10 @@ pub struct Server {
     pub stale_key_ids: Vec<String>,
     #[serde(default)]
     pub note: String,
+    /// Set when the user removed folder tracking from this server on purpose, so connecting
+    /// never installs it again behind their back. Installing it manually clears the flag.
+    #[serde(default)]
+    pub auto_tracking_off: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -97,6 +101,10 @@ pub struct Settings {
     /// Look for a new app version after unlocking. Older vaults lack this field: default on.
     #[serde(default = "default_true")]
     pub check_updates: bool,
+    /// Install the folder-tracking block (`~/.bashrc`) on a server when connecting, unless it is
+    /// already there or the user removed it from that server. Older vaults: default on.
+    #[serde(default = "default_true")]
+    pub auto_cwd_tracking: bool,
 }
 
 fn default_true() -> bool {
@@ -110,6 +118,7 @@ impl Default for Settings {
             rotation_reminder_days: 90,
             default_authorized_options: None,
             check_updates: true,
+            auto_cwd_tracking: true,
         }
     }
 }
@@ -215,6 +224,7 @@ impl VaultData {
             authorized_options: new.authorized_options,
             stale_key_ids: vec![],
             note: String::new(),
+            auto_tracking_off: false,
         });
         Ok(id)
     }
@@ -252,5 +262,13 @@ mod tests {
         let s: Settings = serde_json::from_str(old).unwrap();
         assert_eq!(s.auto_lock_secs, 60);
         assert!(s.check_updates, "new field must default to on");
+        assert!(s.auto_cwd_tracking, "new field must default to on");
+    }
+
+    #[test]
+    fn servers_from_an_older_vault_do_not_opt_out_of_tracking() {
+        let old = r#"{"id":"a","name":"n","host":"h","port":22,"user":"u","key_id":"k"}"#;
+        let s: Server = serde_json::from_str(old).unwrap();
+        assert!(!s.auto_tracking_off);
     }
 }
