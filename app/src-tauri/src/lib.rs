@@ -11,9 +11,31 @@ use service::{Overview, ServerInput, Service, Status};
 use std::sync::Arc;
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager, State};
+use tauri_plugin_updater::UpdaterExt;
 
 struct AppState {
     svc: Arc<Service>,
+}
+
+/// Public key that update signatures are verified against. It is compiled into the app, so
+/// an attacker who controls the update server still cannot make this build accept their file.
+const UPDATER_PUBKEY: &str = include_str!("../updater.pub");
+
+fn updater_pubkey() -> Option<&'static str> {
+    let k = UPDATER_PUBKEY.trim();
+    (!k.is_empty() && !k.starts_with("UNCONFIGURED")).then_some(k)
+}
+
+/// The update found by the last check, waiting for the user to confirm installation.
+#[derive(Default)]
+struct PendingUpdate(tokio::sync::Mutex<Option<tauri_plugin_updater::Update>>);
+
+#[derive(serde::Serialize)]
+struct UpdateInfo {
+    version: String,
+    current_version: String,
+    notes: Option<String>,
+    date: Option<String>,
 }
 
 type R<T> = std::result::Result<T, String>;
@@ -225,10 +247,74 @@ async fn rotate_key(
     .await
 }
 
+// ---- updates ------------------------------------------------------------------------
+
+#[tauri::command]
+fn app_version(app: AppHandle) -> String {
+    app.package_info().version.to_string()
+}
+
+/// Ask the release feed whether a newer, correctly signed version exists.
+#[tauri::command]
+async fn check_update(app: AppHandle, pending: State<'_, PendingUpdate>) -> R<Option<UpdateInfo>> {
+    if updater_pubkey().is_none() {
+        return Err("이 빌드에는 업데이트 서명 키가 설정되어 있지 않아 업데이트를 확인할 수 없습니다".into());
+    }
+    let updater = app.updater().map_err(|e| e.to_string())?;
+    let found = updater.check().await.map_err(|e| format!("업데이트 확인 실패: {e}"))?;
+    let info = found.as_ref().map(|u| UpdateInfo {
+        version: u.version.clone(),
+        current_version: u.current_version.clone(),
+        notes: u.body.clone(),
+        date: u.date.map(|d| d.to_string()),
+    });
+    *pending.0.lock().await = found;
+    Ok(info)
+}
+
+/// Download (signature verified), then lock the vault, close terminals and run the installer.
+/// On Windows the installer ends this process and starts the new version.
+#[tauri::command]
+async fn install_update(app: AppHandle, state: State<'_, AppState>, pending: State<'_, PendingUpdate>) -> R<()> {
+    if state.svc.is_rotating() {
+        return Err("키 회전이 진행 중입니다. 끝난 뒤에 업데이트하세요".into());
+    }
+    let update = pending
+        .0
+        .lock()
+        .await
+        .take()
+        .ok_or_else(|| "확인된 업데이트가 없습니다. 먼저 업데이트를 확인하세요".to_string())?;
+
+    let mut downloaded = 0usize;
+    let bytes = update
+        .download(
+            |chunk, total| {
+                downloaded += chunk;
+                let _ = app.emit("update-progress", json!({ "downloaded": downloaded, "total": total }));
+            },
+            || {},
+        )
+        .await
+        .map_err(|e| format!("다운로드/서명 검증 실패: {e}"))?;
+
+    // Verified. From here the app is about to be replaced: nothing may stay unlocked or connected.
+    state.svc.lock().map_err(e)?;
+    state.svc.close_all_terminals().await;
+    update.install(bytes).map_err(|e| format!("설치 실패: {e}"))?;
+    Ok(())
+}
+
 // ---- app ----------------------------------------------------------------------------
 
 pub fn run() {
+    let mut updater = tauri_plugin_updater::Builder::new();
+    if let Some(key) = updater_pubkey() {
+        updater = updater.pubkey(key);
+    }
     tauri::Builder::default()
+        .plugin(updater.build())
+        .manage(PendingUpdate::default())
         .setup(|app| {
             let dir = app.path().app_data_dir()?;
             let svc = Arc::new(Service::new(dir.join("vault.ess")));
@@ -249,6 +335,9 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             touch,
+            app_version,
+            check_update,
+            install_update,
             vault_status,
             create_vault,
             unlock,

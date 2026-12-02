@@ -94,11 +94,23 @@ pub struct Settings {
     pub rotation_reminder_days: u32,
     /// Default `authorized_keys` options applied when rotating (can be overridden per server).
     pub default_authorized_options: Option<String>,
+    /// Look for a new app version after unlocking. Older vaults lack this field: default on.
+    #[serde(default = "default_true")]
+    pub check_updates: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { auto_lock_secs: 300, rotation_reminder_days: 90, default_authorized_options: None }
+        Self {
+            auto_lock_secs: 300,
+            rotation_reminder_days: 90,
+            default_authorized_options: None,
+            check_updates: true,
+        }
     }
 }
 
@@ -227,5 +239,18 @@ impl VaultData {
             .filter(|k| k.is_active() && now.saturating_sub(k.created_at) > days * 86_400)
             .filter(|k| self.servers.iter().any(|s| s.key_id == k.id))
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_from_an_older_vault_get_defaults_for_new_fields() {
+        let old = r#"{"auto_lock_secs":60,"rotation_reminder_days":30,"default_authorized_options":null}"#;
+        let s: Settings = serde_json::from_str(old).unwrap();
+        assert_eq!(s.auto_lock_secs, 60);
+        assert!(s.check_updates, "new field must default to on");
     }
 }

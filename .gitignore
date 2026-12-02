@@ -6,3 +6,7 @@
 node_modules/
 app/dist/
 app/src-tauri/gen/
+# Updater signing keys must NEVER be committed (only app/src-tauri/updater.pub is public).
+*.key
+*.key.pub
+!scripts/fixtures/*.key.pub

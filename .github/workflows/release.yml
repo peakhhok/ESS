@@ -1,0 +1,91 @@
+name: Release
+
+# Publishes a signed Windows installer and the `latest.json` feed that the in-app updater reads.
+# Trigger: push a tag such as v0.2.0 (see docs/RELEASING.md).
+on:
+  push:
+    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  release:
+    name: Build, sign and publish
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Make sure the tag message is available
+        run: git fetch --force --tags origin "+refs/tags/${GITHUB_REF_NAME}:refs/tags/${GITHUB_REF_NAME}"
+
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+
+      - name: Tag and every version field must agree
+        run: node scripts/check-version.mjs "${GITHUB_REF_NAME#v}"
+
+      - name: Signing secrets must exist
+        env:
+          KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+        run: |
+          if [ -z "$KEY" ]; then
+            echo "::error::Secret TAURI_SIGNING_PRIVATE_KEY is not set (see docs/RELEASING.md)"; exit 1
+          fi
+
+      - name: Tests
+        run: |
+          node --test scripts/release.test.mjs
+          cargo test --workspace
+
+      - name: Build signed installer
+        working-directory: app
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          npm ci
+          npx tauri build --config src-tauri/tauri.release.conf.json
+
+      - name: Assemble release files
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          VERSION="${TAG#v}"
+          EXE="$(ls target/release/bundle/nsis/*-setup.exe | head -n 1)"
+          SIG="${EXE}.sig"
+          test -f "$EXE" && test -f "$SIG"
+
+          # A signature from a different key than the one compiled into the app would make
+          # every installed copy reject this release. Stop before publishing.
+          node scripts/check-updater-key.mjs app/src-tauri/updater.pub "$SIG"
+
+          git tag -l --format='%(contents)' "$TAG" > notes.txt
+          if [ ! -s notes.txt ]; then echo "EasySecureSSH ${TAG}" > notes.txt; fi
+
+          mkdir release-files
+          cp "$EXE" "$SIG" release-files/
+          URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/$(basename "$EXE")"
+          node scripts/make-latest-json.mjs --version "$VERSION" --notes-file notes.txt \
+            --url "$URL" --sig-file "$SIG" --out release-files/latest.json
+          (cd release-files && sha256sum -- * > SHA256SUMS.txt)
+          ls -l release-files
+
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          # Create as a draft, then publish, so `latest.json` never points at files that are not there yet.
+          gh release create "$TAG" release-files/* --draft --title "EasySecureSSH ${TAG}" --notes-file notes.txt
+          gh release edit "$TAG" --draft=false

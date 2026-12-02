@@ -44,6 +44,8 @@ npm run tauri dev           # 개발 모드로 앱 실행
 npm run tauri build         # 설치 파일 생성 (Windows: NSIS)
 ```
 
+릴리즈와 자동 업데이트(서명 검증)는 [docs/RELEASING.md](docs/RELEASING.md) 를 참고하세요.
+
 CI(`.github/workflows/ci.yml`)가 푸시마다 Linux 테스트를 돌리고, Windows 설치 파일을 아티팩트로 만듭니다.
 
 ## 라이선스

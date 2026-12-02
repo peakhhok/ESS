@@ -33,6 +33,8 @@ jobs:
         run: |
           npm ci
           npm run build
+      - name: Release scripts
+        run: node --test scripts/release.test.mjs
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Tests

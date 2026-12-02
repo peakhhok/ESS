@@ -32,6 +32,14 @@ export interface Settings {
   auto_lock_secs: number;
   rotation_reminder_days: number;
   default_authorized_options: string | null;
+  check_updates: boolean;
+}
+
+export interface UpdateInfo {
+  version: string;
+  current_version: string;
+  notes: string | null;
+  date: string | null;
 }
 
 export interface Overview {
@@ -81,6 +89,9 @@ export function errText(e: unknown): string {
 
 export const api = {
   touch: () => invoke<void>("touch"),
+  appVersion: () => invoke<string>("app_version"),
+  checkUpdate: () => invoke<UpdateInfo | null>("check_update"),
+  installUpdate: () => invoke<void>("install_update"),
   status: () => invoke<{ exists: boolean; unlocked: boolean }>("vault_status"),
   create: (password: string) => invoke<string>("create_vault", { password }),
   unlock: (password: string) => invoke<void>("unlock", { password }),
@@ -113,6 +124,8 @@ export const api = {
 
 export const events = {
   onLocked: (f: () => void): Promise<UnlistenFn> => listen("locked", f),
+  onUpdateProgress: (f: (p: { downloaded: number; total: number | null }) => void): Promise<UnlistenFn> =>
+    listen<{ downloaded: number; total: number | null }>("update-progress", (e) => f(e.payload)),
   onRotateProgress: (f: (p: { done: number; total: number }) => void): Promise<UnlistenFn> =>
     listen<{ done: number; total: number }>("rotate-progress", (e) => f(e.payload)),
   onTerminal: (id: string, f: (m: TerminalMsg) => void): Promise<UnlistenFn> =>

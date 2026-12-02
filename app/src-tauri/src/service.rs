@@ -185,6 +185,10 @@ impl Service {
         true
     }
 
+    pub fn is_rotating(&self) -> bool {
+        self.inner().rotating
+    }
+
     pub fn touch(&self) {
         self.inner().last_activity = Instant::now();
     }

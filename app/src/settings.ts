@@ -1,10 +1,11 @@
 import { api, errText, type Overview } from "./api";
 import { showRecoveryKey } from "./lock";
+import { checkManually } from "./updates";
 import { clear, field, h, modal, strengthHint, toast } from "./util";
 
 const LOCK_CHOICES: [number, string][] = [[60, "1분"], [300, "5분"], [900, "15분"], [1800, "30분"], [3600, "1시간"], [0, "자동 잠금 안 함 (비권장)"]];
 
-export function renderSettings(container: HTMLElement, ov: Overview, reload: () => Promise<void>) {
+export function renderSettings(container: HTMLElement, ov: Overview, version: string, reload: () => Promise<void>) {
   clear(container);
   const s = ov.settings;
   const lock = h("select", {}, ...LOCK_CHOICES.map(([v, l]) => h("option", { value: String(v), selected: v === s.auto_lock_secs }, l)));
@@ -12,12 +13,24 @@ export function renderSettings(container: HTMLElement, ov: Overview, reload: () 
   const days = h("input", { type: "number", min: "0", max: "3650", value: String(s.rotation_reminder_days) });
   const opts = h("input", { type: "text", spellcheck: false, placeholder: '예: from="10.0.0.0/16"', value: s.default_authorized_options ?? "" });
 
+  // Lives in its own section, so it saves immediately instead of waiting for the form's button.
+  const autoCheck = h("input", { type: "checkbox", checked: s.check_updates, onchange: async () => {
+    try {
+      await api.updateSettings({ ...s, check_updates: autoCheck.checked });
+      s.check_updates = autoCheck.checked;
+      toast("저장했습니다");
+    } catch (e) {
+      autoCheck.checked = !autoCheck.checked;
+      toast(errText(e), "err");
+    }
+  } });
   const save = h("button", { class: "btn primary", onclick: async () => {
     try {
       await api.updateSettings({
         auto_lock_secs: Number(lock.value),
         rotation_reminder_days: Math.max(0, Math.floor(Number(days.value) || 0)),
         default_authorized_options: opts.value.trim() || null,
+        check_updates: autoCheck.checked,
       });
       await reload();
       toast("저장했습니다");
@@ -32,6 +45,11 @@ export function renderSettings(container: HTMLElement, ov: Overview, reload: () 
       field("키 회전 권장 주기 (일)", days, "이 기간이 지난 키에 '회전 권장' 표시와 알림 배지가 뜹니다. 0 = 알리지 않음."),
       field("서버 측 제한 기본값 (authorized_keys 옵션)", opts, '서버별 설정이 없을 때 회전 시 심는 옵션입니다. 예: from="10.0.0.0/16",no-port-forwarding'),
       save),
+    h("h3", { style: "margin:28px 0 10px" }, "업데이트"),
+    h("div", { style: "max-width:520px" },
+      h("p", { class: "muted", style: "margin-top:0" }, `현재 버전 v${version}`),
+      h("label", { style: "display:flex;gap:8px;align-items:center;margin-bottom:10px" }, autoCheck, "잠금을 풀 때 새 버전을 자동으로 확인"),
+      h("button", { class: "btn", onclick: () => void checkManually() }, "지금 업데이트 확인")),
     h("h3", { style: "margin:28px 0 10px" }, "마스터 비밀번호 / 복구 키"),
     h("div", { class: "toolbar" },
       h("button", { class: "btn", onclick: () => void changePasswordDialog() }, "마스터 비밀번호 변경"),
