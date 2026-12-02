@@ -295,8 +295,11 @@ async function openSession(server: Server) {
       if (activeId === id) showCwd({ cwd: s.cwd, trackingError: s.trackingError });
     }
     if (info.vi === "compat") {
+      // Could not be repaired automatically (switched off, or the server refused): explain instead.
       s.viCompat = true;
       if (activeId === id) showTip(viTip(s));
+    } else if (info.vi === "fixed") {
+      toast(`${fresh.name}: vi 입력 문제를 고쳤습니다 (~/.vimrc 생성, 서버 편집 ✎ 에서 되돌릴 수 있어요)`);
     }
   } catch (e) {
     destroy(s);
@@ -470,18 +473,18 @@ function viSection(server: Server): HTMLElement {
       setStatus(r === "removed" ? "되돌렸습니다" : r === "absent" ? "되돌릴 파일이 없습니다" : "직접 수정한 파일이라 그대로 두었습니다");
     });
   };
-  const again = () => busy("저장 중…", async () => { viHintClosed.delete(server.id); await api.viHintOff(server.id, false); setStatus("다음 접속부터 안내를 다시 보여 줍니다"); });
+  const again = () => busy("저장 중…", async () => { viHintClosed.delete(server.id); await api.viHintOff(server.id, false); setStatus("다음 접속부터 다시 자동으로 고치고 안내합니다"); });
 
   return h("div", { class: "callout", style: "margin-top:14px" },
     h("div", { style: "font-weight:600;margin-bottom:4px" }, "⌨ vi 입력 문제 (Debian 기본 vi)"),
     h("div", { class: "muted", style: "font-size:12px;margin-bottom:8px" },
-      "설정 파일(~/.vimrc)이 없는 서버의 vi는 옛 Vi 호환 모드로 동작해서, 입력 중에 Insert·방향키가 늦게 반응하거나 A/B/C/D 같은 글자가 찍힐 수 있습니다. 접속할 때 이 상태를 감지하면 터미널 아래에 안내가 뜨고, 여기서도 고칠 수 있습니다."),
+      "설정 파일(~/.vimrc)이 없는 서버의 vi는 옛 Vi 호환 모드로 동작해서, 입력 중에 Insert·방향키가 늦게 반응하거나 A/B/C/D 같은 글자가 찍힐 수 있습니다. 접속할 때 이 상태를 감지하면 셸이 시작되기 전에 ~/.vimrc 를 자동으로 만들어 고칩니다(설정 파일이 이미 있으면 건드리지 않음, 설정에서 끌 수 있음). 여기서 '되돌리기'를 하면 이 서버는 다시 자동으로 고치지 않습니다."),
     h("details", { style: "margin-bottom:8px" }, h("summary", { class: "muted", style: "cursor:pointer" }, "만들어질 ~/.vimrc 내용 보기"), text),
     h("div", { style: "display:flex;gap:8px;align-items:center;flex-wrap:wrap" },
       h("button", { class: "btn small", type: "button", onclick: () => void check() }, "상태 확인"),
       h("button", { class: "btn small primary", type: "button", onclick: fix }, "~/.vimrc 만들기"),
       h("button", { class: "btn small", type: "button", onclick: undo }, "되돌리기"),
-      h("button", { class: "btn small ghost", type: "button", onclick: () => void again() }, "안내 다시 켜기"),
+      h("button", { class: "btn small ghost", type: "button", onclick: () => void again() }, "자동 수정·안내 다시 켜기"),
       status));
 }
 

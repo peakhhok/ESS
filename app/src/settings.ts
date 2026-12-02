@@ -34,6 +34,16 @@ export function renderSettings(container: HTMLElement, ov: Overview, version: st
       toast(errText(e), "err");
     }
   } });
+  const autoVi = h("input", { type: "checkbox", checked: s.auto_fix_vi, onchange: async () => {
+    try {
+      await api.updateSettings({ ...s, auto_fix_vi: autoVi.checked });
+      s.auto_fix_vi = autoVi.checked;
+      toast("저장했습니다");
+    } catch (e) {
+      autoVi.checked = !autoVi.checked;
+      toast(errText(e), "err");
+    }
+  } });
   const save = h("button", { class: "btn primary", onclick: async () => {
     try {
       // Start from the current settings so options saved elsewhere on this page are never reset.
@@ -62,6 +72,11 @@ export function renderSettings(container: HTMLElement, ov: Overview, version: st
         h("span", {}, "서버에 접속할 때 '폴더 추적'을 자동으로 설치")),
       h("div", { class: "muted", style: "font-size:12px;margin-left:24px" },
         "서버의 ~/.bashrc 에 표시된 블록을 한 번 추가해, 파일을 끌어다 놓으면 터미널의 현재 폴더로 올라가게 합니다. 이미 있으면 건드리지 않고, 서버 편집(✎)에서 '제거'한 서버에는 다시 설치하지 않습니다.")),
+    h("div", { style: "max-width:560px;margin-top:14px" },
+      h("label", { style: "display:flex;gap:8px;align-items:flex-start;margin-bottom:6px" }, autoVi,
+        h("span", {}, "서버의 vi가 Vi 호환 모드이면 접속할 때 자동으로 고침")),
+      h("div", { class: "muted", style: "font-size:12px;margin-left:24px" },
+        "Debian 계열 서버의 기본 vi는 ~/.vimrc 가 없으면 입력 중 Insert·방향키가 이상하게 동작합니다. 감지하면 셸이 시작되기 전에 ~/.vimrc (set nocompatible, set showmode)를 만듭니다. 설정 파일이 이미 있으면 건드리지 않고, 서버 편집(✎)에서 되돌릴 수 있습니다. 끄면 안내만 표시합니다.")),
     h("h3", { style: "margin:28px 0 10px" }, "업데이트"),
     h("div", { style: "max-width:520px" },
       h("p", { class: "muted", style: "margin-top:0" }, `현재 버전 v${version}`),

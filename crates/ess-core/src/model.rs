@@ -108,6 +108,10 @@ pub struct Settings {
     /// already there or the user removed it from that server. Older vaults: default on.
     #[serde(default = "default_true")]
     pub auto_cwd_tracking: bool,
+    /// When connecting, create `~/.vimrc` on a server whose `vi` runs in Vi-compatible mode
+    /// (only if no vim config exists). Older vaults: default on.
+    #[serde(default = "default_true")]
+    pub auto_fix_vi: bool,
 }
 
 fn default_true() -> bool {
@@ -122,6 +126,7 @@ impl Default for Settings {
             default_authorized_options: None,
             check_updates: true,
             auto_cwd_tracking: true,
+            auto_fix_vi: true,
         }
     }
 }
@@ -267,6 +272,7 @@ mod tests {
         assert_eq!(s.auto_lock_secs, 60);
         assert!(s.check_updates, "new field must default to on");
         assert!(s.auto_cwd_tracking, "new field must default to on");
+        assert!(s.auto_fix_vi, "new field must default to on");
     }
 
     #[test]

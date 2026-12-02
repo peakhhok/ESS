@@ -24,6 +24,8 @@ pub enum ViState {
     Ok,
     /// `vi` runs in Vi-compatible mode: Insert/arrow keys misbehave while typing.
     Compat,
+    /// It was Vi-compatible and `~/.vimrc` was created just now (before the shell started).
+    Fixed,
     /// No `vi` on this server.
     Missing,
     /// Could not tell (unusual `vi`, timeout, ...). Treated as "do nothing".
@@ -81,11 +83,22 @@ fn classify(out: &Output) -> ViState {
 }
 
 /// Look at the server's `vi` over an already authenticated connection. Never fails the connection.
-pub(crate) async fn probe<H: russh::client::Handler>(handle: &russh::client::Handle<H>) -> ViState {
+///
+/// With `fix`, a Vi-compatible `vi` is repaired on the spot by creating `~/.vimrc` (only when no
+/// vim config exists; the script refuses otherwise). If that does not work the state stays
+/// `Compat`, so the UI can still explain the problem.
+pub(crate) async fn probe<H: russh::client::Handler>(handle: &russh::client::Handle<H>, fix: bool) -> ViState {
     let limit = std::time::Duration::from_secs(8);
-    match run(handle, "sh -s", lf(&probe_script()).as_bytes(), limit).await {
+    let state = match run(handle, "sh -s", lf(&probe_script()).as_bytes(), limit).await {
         Ok(out) => classify(&out),
         Err(_) => ViState::Unknown,
+    };
+    if state != ViState::Compat || !fix {
+        return state;
+    }
+    match run(handle, "sh -s", lf(&create_script()).as_bytes(), limit).await {
+        Ok(out) if out.code == Some(0) && out.stdout.lines().any(|l| l.trim() == "ESS_VIMRC_CREATED") => ViState::Fixed,
+        _ => ViState::Compat,
     }
 }
 

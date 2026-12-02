@@ -457,6 +457,15 @@ impl Service {
         self.with_vault(|v| Ok(!v.data.server(server_id)?.vi_hint_off))
     }
 
+    /// Should connecting repair a Vi-compatible `vi` by creating `~/.vimrc`? Yes when the setting is on
+    /// and the user did not switch it off for this server (by undoing the fix or silencing the hint).
+    pub fn should_auto_fix_vi(&self, server_id: &str) -> Result<bool> {
+        self.with_vault(|v| {
+            let off = v.data.server(server_id)?.vi_hint_off;
+            Ok(v.data.settings.auto_fix_vi && !off)
+        })
+    }
+
     /// "Don't show the vi hint again" for this server.
     pub fn set_vi_hint_off(&self, server_id: &str, off: bool) -> Result<()> {
         self.with_vault_mut(|v| {
@@ -729,6 +738,34 @@ mod tests {
         s.set_vi_hint_off(&a, false).unwrap();
         assert!(s.should_probe_vi(&a).unwrap());
         assert!(s.should_probe_vi("nope").is_err());
+    }
+
+    #[test]
+    fn auto_fixing_vi_respects_the_setting_and_a_servers_opt_out() {
+        let (s, _d) = svc();
+        s.create("a-long-password").unwrap();
+        s.generate_key("k").unwrap();
+        let kid = first_key(&s);
+        let a = s.add_server(input(&kid)).unwrap();
+        let b = s.add_server(ServerInput { name: "b".into(), host: "10.0.0.8".into(), ..input(&kid) }).unwrap();
+        assert!(s.should_auto_fix_vi(&a).unwrap(), "on by default");
+
+        // undoing the fix / silencing the hint on one server stops automatic repair there only
+        s.set_vi_hint_off(&a, true).unwrap();
+        assert!(!s.should_auto_fix_vi(&a).unwrap());
+        assert!(s.should_auto_fix_vi(&b).unwrap());
+
+        // global switch
+        let mut st = s.overview().unwrap().settings;
+        st.auto_fix_vi = false;
+        s.update_settings(st).unwrap();
+        assert!(!s.should_auto_fix_vi(&b).unwrap());
+        s.set_vi_hint_off(&a, false).unwrap();
+        assert!(!s.should_auto_fix_vi(&a).unwrap(), "global off wins");
+        // unknown servers are an error whatever the setting says
+        assert!(s.should_auto_fix_vi("nope").is_err());
+        // the hint still works independently of the repair switch
+        assert!(s.should_probe_vi(&a).unwrap());
     }
 
     #[test]

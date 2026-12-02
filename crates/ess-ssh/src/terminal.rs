@@ -63,6 +63,8 @@ pub struct OpenOptions {
     pub ensure_tracking: bool,
     /// Look (read-only) at whether the server's `vi` runs in Vi-compatible mode.
     pub probe_vi: bool,
+    /// If it does, create `~/.vimrc` right away (only when no vim config exists). Needs `probe_vi`.
+    pub fix_vi: bool,
 }
 
 /// A terminal that was just opened.
@@ -88,7 +90,7 @@ pub async fn open_terminal_with(
 ) -> Result<OpenedTerminal> {
     let session = connect(server, key, timeouts.connect, true).await?;
     let tracking = if options.ensure_tracking { ensure_installed(&session).await } else { Tracking::Skipped };
-    let vi = if options.probe_vi { probe_vi(&session).await } else { ViState::Skipped };
+    let vi = if options.probe_vi { probe_vi(&session, options.fix_vi).await } else { ViState::Skipped };
     let mut ch = session.channel_open_session().await.map_err(remote)?;
     ch.request_pty(false, "xterm-256color", cols as u32, rows as u32, 0, 0, &[]).await.map_err(remote)?;
     ch.request_shell(true).await.map_err(remote)?;

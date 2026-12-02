@@ -13,7 +13,7 @@ use ess_ssh::{
 };
 use std::sync::atomic::{AtomicBool, Ordering};
 
-const TRACK: OpenOptions = OpenOptions { ensure_tracking: true, probe_vi: false };
+const TRACK: OpenOptions = OpenOptions { ensure_tracking: true, probe_vi: false, fix_vi: false };
 use std::net::TcpListener;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
@@ -630,7 +630,7 @@ fn vi_compatible_mode_is_detected_fixed_and_undone_over_ssh() {
     let t = Timeouts::default();
     let probe = |u: &Up| {
         rt().block_on(async {
-            let o = open_terminal_with(&u.server, &u.key, 80, 24, t, OpenOptions { ensure_tracking: false, probe_vi: true }).await.unwrap();
+            let o = open_terminal_with(&u.server, &u.key, 80, 24, t, OpenOptions { ensure_tracking: false, probe_vi: true, fix_vi: false }).await.unwrap();
             let v = o.vi;
             o.handle.close().await;
             v
@@ -673,6 +673,37 @@ fn vi_compatible_mode_is_detected_fixed_and_undone_over_ssh() {
     assert!(!vimrc.exists());
     assert_eq!(rt().block_on(remove_vimrc(&u.server, &u.key, t)).unwrap(), VimrcOutcome::Absent);
     assert_eq!(probe(&u), ViState::Compat);
+
+    // ---- automatic fix when a terminal opens (before the shell starts) ----
+    let probe_fix = |u: &Up| {
+        rt().block_on(async {
+            let o = open_terminal_with(&u.server, &u.key, 80, 24, t, OpenOptions { ensure_tracking: false, probe_vi: true, fix_vi: true })
+                .await
+                .unwrap();
+            let v = o.vi;
+            o.handle.close().await;
+            v
+        })
+    };
+    assert_eq!(probe_fix(&u), ViState::Fixed, "a Vi-compatible vi is repaired on connect");
+    assert_eq!(std::fs::read_to_string(&vimrc).unwrap(), ess_ssh::vimrc_text());
+    assert_eq!(probe_fix(&u), ViState::Ok, "next connect: already fine, nothing touched");
+
+    // The user's own config is never replaced, even if vi is still Vi-compatible with it.
+    std::fs::write(&vimrc, "set number\n").unwrap();
+    assert_eq!(probe_fix(&u), ViState::Compat, "left alone and still reported");
+    assert_eq!(std::fs::read_to_string(&vimrc).unwrap(), "set number\n");
+
+    // Without the request the server is not modified at all.
+    std::fs::remove_file(&vimrc).unwrap();
+    assert_eq!(probe(&u), ViState::Compat);
+    assert!(!vimrc.exists(), "probing alone never writes");
+
+    // A server that cannot be written to: the repair fails quietly, the state stays Compat for the UI hint.
+    sh(&format!("chown root: {h} && chmod 755 {h}", h = u.sshd.home));
+    assert_eq!(probe_fix(&u), ViState::Compat);
+    assert!(!vimrc.exists());
+    sh(&format!("chown {u}: {h}", u = u.sshd.user, h = u.sshd.home));
 }
 
 #[test]

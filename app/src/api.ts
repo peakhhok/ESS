@@ -34,6 +34,7 @@ export interface Settings {
   default_authorized_options: string | null;
   check_updates: boolean;
   auto_cwd_tracking: boolean;
+  auto_fix_vi: boolean;
 }
 
 /** Result of "make sure folder tracking is installed" when a terminal opens. */
@@ -41,8 +42,8 @@ export type Tracking =
   | { state: "skipped" | "installed" | "already_present" }
   | { state: "failed"; detail: string };
 
-/** The server's `vi`: "compat" = Vi-compatible mode, where Insert/arrow keys misbehave while typing. */
-export type ViState = "skipped" | "ok" | "compat" | "missing" | "unknown";
+/** The server's `vi`: "compat" = Vi-compatible mode (Insert/arrow keys misbehave while typing); "fixed" = it was, and ~/.vimrc was created just now. */
+export type ViState = "skipped" | "ok" | "compat" | "fixed" | "missing" | "unknown";
 export type VimrcOutcome = "created" | "already_exists" | "removed" | "absent" | "changed_by_user";
 
 export interface OpenInfo {

@@ -205,8 +205,11 @@ async fn open_terminal(
     // removing it from this server). It is idempotent, so a server that has it is left untouched.
     let options = ess_ssh::OpenOptions {
         ensure_tracking: state.svc.should_auto_track(&server_id).map_err(e)?,
-        // Read-only look at `vi`, so the UI can explain the Vi-compatible-mode trap (unless dismissed).
+        // Look at `vi` (read-only) so the Vi-compatible-mode trap can be explained or repaired.
         probe_vi: state.svc.should_probe_vi(&server_id).map_err(e)?,
+        // Repair it before the shell starts (creates ~/.vimrc only if no vim config exists), unless the
+        // user switched that off globally or for this server.
+        fix_vi: state.svc.should_auto_fix_vi(&server_id).map_err(e)?,
     };
     let opened = ess_ssh::open_terminal_with(&server, &key, cols, rows, ess_ssh::Timeouts::default(), options)
         .await
@@ -394,7 +397,10 @@ async fn vi_fix(state: State<'_, AppState>, server_id: String) -> R<ess_ssh::Vim
 #[tauri::command]
 async fn vi_undo(state: State<'_, AppState>, server_id: String) -> R<ess_ssh::VimrcOutcome> {
     let (server, key) = state.svc.terminal_target(&server_id).map_err(e)?;
-    ess_ssh::remove_vimrc(&server, &key, ess_ssh::Timeouts::default()).await.map_err(e)
+    let outcome = ess_ssh::remove_vimrc(&server, &key, ess_ssh::Timeouts::default()).await.map_err(e)?;
+    // Undoing on purpose must stick: do not repair this server again behind the user's back.
+    state.svc.set_vi_hint_off(&server_id, true).map_err(e)?;
+    Ok(outcome)
 }
 
 /// "Don't show the vi hint again" (`off = true`) or show it again (`false`).
