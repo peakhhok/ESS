@@ -7,10 +7,13 @@ use ess_core::model::{NewServer, VaultData};
 use ess_core::rotate::{rotate_key, Outcome, RotateOptions};
 use ess_core::Error;
 use ess_ssh::{
-    cwd_tracking_installed, install_cwd_tracking, open_terminal, open_terminal_with, plan_local, remove_cwd_tracking, scan_host_key, upload,
-    Overwrite, Plan, Progress, SshExecutor, TerminalEvent, Timeouts, Tracking, UploadReport, UploadRequest,
+    create_vimrc, cwd_tracking_installed, install_cwd_tracking, open_terminal, open_terminal_with, plan_local, remove_cwd_tracking,
+    remove_vimrc, scan_host_key, upload,
+    OpenOptions, Overwrite, Plan, Progress, SshExecutor, TerminalEvent, Timeouts, Tracking, UploadReport, UploadRequest, ViState, VimrcOutcome,
 };
 use std::sync::atomic::{AtomicBool, Ordering};
+
+const TRACK: OpenOptions = OpenOptions { ensure_tracking: true, probe_vi: false };
 use std::net::TcpListener;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
@@ -516,7 +519,7 @@ fn opening_a_terminal_installs_folder_tracking_once_and_the_first_prompt_reports
 
     rt().block_on(async {
         // 1st connection: installed, and it takes effect for THIS shell already.
-        let mut o = open_terminal_with(&u.server, &u.key, 80, 24, t, true).await.unwrap();
+        let mut o = open_terminal_with(&u.server, &u.key, 80, 24, t, TRACK).await.unwrap();
         assert_eq!(o.tracking, Tracking::Installed);
         let mut out = String::new();
         read_until(&mut o.events, &mut out, "\x1b]7;file://").await;
@@ -526,12 +529,12 @@ fn opening_a_terminal_installs_folder_tracking_once_and_the_first_prompt_reports
         o.handle.close().await;
 
         // 2nd connection: nothing to do, nothing touched.
-        let o2 = open_terminal_with(&u.server, &u.key, 80, 24, t, true).await.unwrap();
+        let o2 = open_terminal_with(&u.server, &u.key, 80, 24, t, TRACK).await.unwrap();
         assert_eq!(o2.tracking, Tracking::AlreadyPresent);
         o2.handle.close().await;
 
         // Switched off: the server is not touched at all.
-        let o3 = open_terminal_with(&u.server, &u.key, 80, 24, t, false).await.unwrap();
+        let o3 = open_terminal_with(&u.server, &u.key, 80, 24, t, OpenOptions::default()).await.unwrap();
         assert_eq!(o3.tracking, Tracking::Skipped);
         o3.handle.close().await;
     });
@@ -547,7 +550,7 @@ fn opening_a_terminal_without_the_request_never_modifies_the_server() {
     let rc = home(&u).join(".bashrc");
     let before = std::fs::read_to_string(&rc).unwrap();
     rt().block_on(async {
-        let o = open_terminal_with(&u.server, &u.key, 80, 24, Timeouts::default(), false).await.unwrap();
+        let o = open_terminal_with(&u.server, &u.key, 80, 24, Timeouts::default(), OpenOptions::default()).await.unwrap();
         assert_eq!(o.tracking, Tracking::Skipped);
         o.handle.close().await;
     });
@@ -561,7 +564,7 @@ fn a_server_that_cannot_be_modified_still_gives_a_working_terminal() {
     // Make .bashrc and the home directory unwritable for the login user.
     sh(&format!("chown root: {h}/.bashrc && chmod 444 {h}/.bashrc && chown root: {h} && chmod 755 {h}", h = u.sshd.home));
     rt().block_on(async {
-        let mut o = open_terminal_with(&u.server, &u.key, 80, 24, Timeouts::default(), true).await.unwrap();
+        let mut o = open_terminal_with(&u.server, &u.key, 80, 24, Timeouts::default(), TRACK).await.unwrap();
         assert!(matches!(o.tracking, Tracking::Failed(_)), "{:?}", o.tracking);
         o.handle.write(b"echo STILL-WORKS-$((6*7))\n".to_vec()).await.unwrap();
         let mut out = String::new();
@@ -577,7 +580,7 @@ fn a_server_that_cannot_be_modified_still_gives_a_working_terminal() {
 fn a_keystroke_round_trip_over_the_terminal_is_fast() {
     let Some(u) = up_fixture() else { return };
     rt().block_on(async {
-        let mut o = open_terminal_with(&u.server, &u.key, 80, 24, Timeouts::default(), false).await.unwrap();
+        let mut o = open_terminal_with(&u.server, &u.key, 80, 24, Timeouts::default(), OpenOptions::default()).await.unwrap();
         let mut out = String::new();
         read_until(&mut o.events, &mut out, "$ ").await; // wait for the first prompt
         o.handle.write(b"cat\n".to_vec()).await.unwrap();
@@ -601,6 +604,83 @@ fn a_keystroke_round_trip_over_the_terminal_is_fast() {
         let (p50, p95, max) = (times[100], times[190], times[199]);
         println!("keystroke round trip over loopback: p50={p50:?} p95={p95:?} max={max:?}");
         assert!(p95 < Duration::from_millis(100), "p95 too slow: {p95:?}");
+        o.handle.close().await;
+    });
+}
+
+// ---- vi in Vi-compatible mode (Debian's default `vi` is vim-tiny) -----------------------------
+
+/// Puts a Debian-style `vi` first on the sshd sessions' PATH for one test, and removes it afterwards.
+struct ViShim(std::path::PathBuf);
+impl Drop for ViShim {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+#[test]
+fn vi_compatible_mode_is_detected_fixed_and_undone_over_ssh() {
+    let Some(u) = up_fixture() else { return };
+    let vim = Path::new("/usr/bin/vim");
+    let shim = Path::new("/usr/local/bin/vi");
+    if !vim.exists() || shim.exists() {
+        eprintln!("SKIP: needs /usr/bin/vim and no existing /usr/local/bin/vi");
+        return;
+    }
+    let t = Timeouts::default();
+    let probe = |u: &Up| {
+        rt().block_on(async {
+            let o = open_terminal_with(&u.server, &u.key, 80, 24, t, OpenOptions { ensure_tracking: false, probe_vi: true }).await.unwrap();
+            let v = o.vi;
+            o.handle.close().await;
+            v
+        })
+    };
+
+    assert_eq!(probe(&u), ViState::Ok, "this machine's normal vi is not Vi-compatible");
+
+    // A `vi` that behaves like Debian's default (vim-tiny with `set compatible` in the system vimrc):
+    // Vi-compatible until the user has a ~/.vimrc, after which it follows that file.
+    std::fs::write(
+        shim,
+        "#!/bin/sh\nif [ -e \"$HOME/.vimrc\" ]; then exec /usr/bin/vim -u \"$HOME/.vimrc\" \"$@\"; else exec /usr/bin/vim -C -u NONE \"$@\"; fi\n",
+    )
+    .unwrap();
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(shim, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let _restore = ViShim(shim.to_path_buf());
+    assert_eq!(probe(&u), ViState::Compat, "Debian-style vi with no ~/.vimrc");
+
+    let vimrc = home(&u).join(".vimrc");
+    assert_eq!(rt().block_on(create_vimrc(&u.server, &u.key, t)).unwrap(), VimrcOutcome::Created);
+    assert_eq!(std::fs::read_to_string(&vimrc).unwrap(), ess_ssh::vimrc_text());
+    use std::os::unix::fs::MetadataExt;
+    assert_eq!(std::fs::metadata(&vimrc).unwrap().uid(), std::fs::metadata(&u.sshd.home).unwrap().uid(), "owned by the login user");
+    assert_eq!(probe(&u), ViState::Ok, "the generated file really leaves compatible mode");
+    assert_eq!(rt().block_on(create_vimrc(&u.server, &u.key, t)).unwrap(), VimrcOutcome::AlreadyExists);
+
+    // A user's edit is never destroyed by "undo".
+    let ours = std::fs::read_to_string(&vimrc).unwrap();
+    std::fs::write(&vimrc, format!("{ours}set number\n")).unwrap();
+    assert_eq!(rt().block_on(remove_vimrc(&u.server, &u.key, t)).unwrap(), VimrcOutcome::ChangedByUser);
+    assert!(std::fs::read_to_string(&vimrc).unwrap().contains("set number"));
+
+    // Untouched, it is removed again.
+    std::fs::write(&vimrc, &ours).unwrap();
+    assert_eq!(rt().block_on(remove_vimrc(&u.server, &u.key, t)).unwrap(), VimrcOutcome::Removed);
+    assert!(!vimrc.exists());
+    assert_eq!(rt().block_on(remove_vimrc(&u.server, &u.key, t)).unwrap(), VimrcOutcome::Absent);
+    assert_eq!(probe(&u), ViState::Compat);
+}
+
+#[test]
+fn the_vi_probe_is_off_unless_requested() {
+    let Some(u) = up_fixture() else { return };
+    rt().block_on(async {
+        let o = open_terminal_with(&u.server, &u.key, 80, 24, Timeouts::default(), OpenOptions::default()).await.unwrap();
+        assert_eq!(o.vi, ViState::Skipped);
         o.handle.close().await;
     });
 }

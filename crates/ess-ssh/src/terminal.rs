@@ -4,6 +4,7 @@
 
 use crate::conn::{connect, remote};
 use crate::cwd::{ensure_installed, Tracking};
+use crate::vi::{probe as probe_vi, ViState};
 use crate::Timeouts;
 use ess_core::model::{KeyEntry, Server};
 use ess_core::{Error, Result};
@@ -51,8 +52,17 @@ pub async fn open_terminal(
     rows: u16,
     timeouts: Timeouts,
 ) -> Result<(TerminalHandle, mpsc::Receiver<TerminalEvent>)> {
-    let o = open_terminal_with(server, key, cols, rows, timeouts, false).await?;
+    let o = open_terminal_with(server, key, cols, rows, timeouts, OpenOptions::default()).await?;
     Ok((o.handle, o.events))
+}
+
+/// Optional extra steps when a terminal opens. All of them are best effort and never fail the connection.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct OpenOptions {
+    /// Install the folder-tracking block first if it is missing (idempotent).
+    pub ensure_tracking: bool,
+    /// Look (read-only) at whether the server's `vi` runs in Vi-compatible mode.
+    pub probe_vi: bool,
 }
 
 /// A terminal that was just opened.
@@ -61,21 +71,24 @@ pub struct OpenedTerminal {
     pub events: mpsc::Receiver<TerminalEvent>,
     /// What happened with folder tracking (`Skipped` unless it was requested).
     pub tracking: Tracking,
+    /// The server's `vi` state (`Skipped` unless it was requested).
+    pub vi: ViState,
 }
 
-/// Like [`open_terminal`], optionally making sure folder tracking is installed on the server first.
-/// That step runs over the same authenticated connection *before* the shell starts, so even the
-/// first prompt reports its directory, and it never makes the connection fail.
+/// Like [`open_terminal`], plus the optional steps in [`OpenOptions`]. They run over the same
+/// authenticated connection *before* the shell starts, so even the first prompt reports its
+/// directory, and none of them can make the connection fail.
 pub async fn open_terminal_with(
     server: &Server,
     key: &KeyEntry,
     cols: u16,
     rows: u16,
     timeouts: Timeouts,
-    ensure_tracking: bool,
+    options: OpenOptions,
 ) -> Result<OpenedTerminal> {
     let session = connect(server, key, timeouts.connect, true).await?;
-    let tracking = if ensure_tracking { ensure_installed(&session).await } else { Tracking::Skipped };
+    let tracking = if options.ensure_tracking { ensure_installed(&session).await } else { Tracking::Skipped };
+    let vi = if options.probe_vi { probe_vi(&session).await } else { ViState::Skipped };
     let mut ch = session.channel_open_session().await.map_err(remote)?;
     ch.request_pty(false, "xterm-256color", cols as u32, rows as u32, 0, 0, &[]).await.map_err(remote)?;
     ch.request_shell(true).await.map_err(remote)?;
@@ -109,5 +122,5 @@ pub async fn open_terminal_with(
         let _ = ev_tx.send(TerminalEvent::Closed).await;
     });
 
-    Ok(OpenedTerminal { handle: TerminalHandle { tx: cmd_tx }, events: ev_rx, tracking })
+    Ok(OpenedTerminal { handle: TerminalHandle { tx: cmd_tx }, events: ev_rx, tracking, vi })
 }

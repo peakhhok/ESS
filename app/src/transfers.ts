@@ -32,15 +32,26 @@ interface Job {
 
 // ---- status bar under the terminal ----------------------------------------------------
 
+const tipLine = h("div", { class: "tipline" });
 const cwdLine = h("div", { class: "cwdline" });
 const rows = h("div", { class: "transfers" });
 /** Mounted under the terminal panes. */
-export const statusBar = h("div", { class: "statusbar hidden" }, cwdLine, rows);
+export const statusBar = h("div", { class: "statusbar hidden" }, tipLine, cwdLine, rows);
 
 const live = new Map<string, Row>();
 
 function refreshBarVisibility() {
-  statusBar.classList.toggle("hidden", cwdLine.childNodes.length === 0 && rows.childNodes.length === 0);
+  statusBar.classList.toggle(
+    "hidden",
+    tipLine.childNodes.length === 0 && cwdLine.childNodes.length === 0 && rows.childNodes.length === 0,
+  );
+}
+
+/** A one-line hint above the status line (null clears it). */
+export function showTip(el: HTMLElement | null) {
+  clear(tipLine);
+  if (el) tipLine.append(el);
+  refreshBarVisibility();
 }
 
 /** Show the current directory of the active terminal (null = no terminal in front). */
@@ -219,5 +230,6 @@ export function resetTransfers() {
   live.clear();
   clear(rows);
   clear(cwdLine);
+  clear(tipLine);
   refreshBarVisibility();
 }

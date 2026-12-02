@@ -3,7 +3,7 @@ import { FitAddon } from "@xterm/addon-fit";
 import "@xterm/xterm/css/xterm.css";
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import { api, errText, events, type Overview, type Server, type ServerInput } from "./api";
-import { handleDrop, initTransfers, resetTransfers, showCwd, statusBar, type UploadTarget } from "./transfers";
+import { handleDrop, initTransfers, resetTransfers, showCwd, showTip, statusBar, type UploadTarget } from "./transfers";
 import { b64decode, b64encode, clear, copyText, field, h, modal, toast } from "./util";
 
 interface Session {
@@ -20,7 +20,12 @@ interface Session {
   cwd: string | null;
   /** Why automatic folder tracking could not be installed on this server (shown in the status line). */
   trackingError?: string;
+  /** The server's vi runs in Vi-compatible mode (Insert/arrow keys misbehave while typing). */
+  viCompat?: boolean;
 }
+
+/** Servers whose vi hint was closed during this run (the permanent choice is saved in the vault). */
+const viHintClosed = new Set<string>();
 
 const sessions = new Map<string, Session>();
 let activeId: string | null = null;
@@ -73,7 +78,43 @@ function activate(id: string | null) {
   }
   const cur = id ? sessions.get(id) : undefined;
   showCwd(cur ? { cwd: cur.cwd, trackingError: cur.trackingError } : null);
+  showTip(cur ? viTip(cur) : null);
   renderEmptyHint();
+}
+
+/** The hint about Vi-compatible mode for this terminal, or null when there is nothing to say. */
+function viTip(s: Session): HTMLElement | null {
+  if (!s.viCompat || s.closed || viHintClosed.has(s.server.id)) return null;
+  const hide = () => { viHintClosed.add(s.server.id); if (activeId === s.id) showTip(null); };
+  return h("div", { class: "tip" },
+    h("span", {}, "💡 이 서버의 ", h("b", {}, "vi"), "는 Vi 호환 모드입니다. 글자를 입력하는 중에 Insert·방향키·Home/End가 늦게 반응하거나 엉뚱하게 동작할 수 있어요."),
+    h("span", { class: "tip-buttons" },
+      h("button", { class: "btn small primary", onclick: () => void fixVi(s) }, "고치기"),
+      h("button", { class: "btn small ghost", title: "이 서버에서는 이 안내를 다시 보지 않습니다", onclick: () => { void api.viHintOff(s.server.id, true).catch(() => {}); hide(); } }, "다시 보지 않기"),
+      h("button", { class: "btn small ghost", onclick: hide }, "닫기")));
+}
+
+/** Ask first (showing the exact text), then create ~/.vimrc if the server has no vim config. */
+async function fixVi(s: Session) {
+  const text = await api.viVimrcText().catch(() => "");
+  const body = h("div", {},
+    h("p", { style: "margin-top:0" }, `'${s.server.name}' 서버의 vi는 설정 파일이 없어서 옛 Vi 방식(호환 모드)으로 동작합니다. 아래 내용의 `, h("span", { class: "mono" }, "~/.vimrc"), " 를 만들어 이 문제를 없앱니다."),
+    h("pre", { class: "mono snippet" }, text),
+    h("div", { class: "callout" }, "이미 ~/.vimrc 나 ~/.vim/vimrc 가 있으면 아무것도 바꾸지 않습니다. 만든 파일은 서버 편집(✎)에서 언제든 되돌릴 수 있어요."));
+  const choice = await modal("vi 입력 문제 고치기", body, [{ label: "취소", kind: "ghost" }, { label: "~/.vimrc 만들기", kind: "primary" }]);
+  if (choice !== 1) return;
+  try {
+    const r = await api.viFix(s.server.id);
+    if (r === "created") {
+      toast("~/.vimrc 를 만들었습니다. 지금부터 여는 vi에 적용됩니다 (이미 열려 있는 vi는 :q 후 다시 여세요)");
+    } else {
+      toast("이미 vim 설정 파일이 있어 아무것도 바꾸지 않았습니다");
+    }
+    s.viCompat = false;
+    if (activeId === s.id) showTip(null);
+  } catch (e) {
+    toast(errText(e), "err");
+  }
 }
 
 function renderEmptyHint() {
@@ -253,6 +294,10 @@ async function openSession(server: Server) {
       s.trackingError = t.detail.split("\n")[0].slice(0, 80) || "알 수 없는 오류";
       if (activeId === id) showCwd({ cwd: s.cwd, trackingError: s.trackingError });
     }
+    if (info.vi === "compat") {
+      s.viCompat = true;
+      if (activeId === id) showTip(viTip(s));
+    }
   } catch (e) {
     destroy(s);
     activate(sessions.size ? [...sessions.keys()].pop()! : null);
@@ -396,6 +441,50 @@ function trackingSection(server: Server): HTMLElement {
       status));
 }
 
+/** Optional server setup for vi's Vi-compatible mode (Debian's default `vi` starts in it). */
+function viSection(server: Server): HTMLElement {
+  const status = h("span", { class: "muted" }, "아직 확인하지 않았습니다");
+  const setStatus = (t: string, kind: "muted" | "ok" | "bad" = "muted") => { status.className = kind === "muted" ? "muted" : `pill ${kind}`; status.textContent = t; };
+  const text = h("pre", { class: "mono snippet" }, "불러오는 중…");
+  void api.viVimrcText().then((t) => { text.textContent = t; });
+  const busy = async (label: string, work: () => Promise<void>) => { setStatus(label); try { await work(); } catch (e) { setStatus(errText(e), "bad"); } };
+
+  const check = () => busy("확인 중…", async () => {
+    const v = await api.viStatus(server.id);
+    if (v === "compat") setStatus("⚠ Vi 호환 모드입니다 (입력 중 Insert·방향키가 이상할 수 있음)", "bad");
+    else if (v === "ok") setStatus("✓ 문제 없음", "ok");
+    else if (v === "missing") setStatus("이 서버에는 vi 가 없습니다");
+    else setStatus("알 수 없는 vi 입니다 (건드리지 않습니다)");
+  });
+  const fix = () => {
+    if (!confirm(`'${server.name}' 서버에 ~/.vimrc 를 만듭니다. (이미 vim 설정이 있으면 아무것도 바꾸지 않습니다)\n\n계속할까요?`)) return;
+    void busy("만드는 중…", async () => {
+      const r = await api.viFix(server.id);
+      setStatus(r === "created" ? "✓ ~/.vimrc 를 만들었습니다" : "이미 vim 설정 파일이 있어 바꾸지 않았습니다", r === "created" ? "ok" : "muted");
+    });
+  };
+  const undo = () => {
+    if (!confirm("앱이 만든 ~/.vimrc 를 삭제할까요? (직접 고친 파일은 삭제하지 않습니다)")) return;
+    void busy("되돌리는 중…", async () => {
+      const r = await api.viUndo(server.id);
+      setStatus(r === "removed" ? "되돌렸습니다" : r === "absent" ? "되돌릴 파일이 없습니다" : "직접 수정한 파일이라 그대로 두었습니다");
+    });
+  };
+  const again = () => busy("저장 중…", async () => { viHintClosed.delete(server.id); await api.viHintOff(server.id, false); setStatus("다음 접속부터 안내를 다시 보여 줍니다"); });
+
+  return h("div", { class: "callout", style: "margin-top:14px" },
+    h("div", { style: "font-weight:600;margin-bottom:4px" }, "⌨ vi 입력 문제 (Debian 기본 vi)"),
+    h("div", { class: "muted", style: "font-size:12px;margin-bottom:8px" },
+      "설정 파일(~/.vimrc)이 없는 서버의 vi는 옛 Vi 호환 모드로 동작해서, 입력 중에 Insert·방향키가 늦게 반응하거나 A/B/C/D 같은 글자가 찍힐 수 있습니다. 접속할 때 이 상태를 감지하면 터미널 아래에 안내가 뜨고, 여기서도 고칠 수 있습니다."),
+    h("details", { style: "margin-bottom:8px" }, h("summary", { class: "muted", style: "cursor:pointer" }, "만들어질 ~/.vimrc 내용 보기"), text),
+    h("div", { style: "display:flex;gap:8px;align-items:center;flex-wrap:wrap" },
+      h("button", { class: "btn small", type: "button", onclick: () => void check() }, "상태 확인"),
+      h("button", { class: "btn small primary", type: "button", onclick: fix }, "~/.vimrc 만들기"),
+      h("button", { class: "btn small", type: "button", onclick: undo }, "되돌리기"),
+      h("button", { class: "btn small ghost", type: "button", onclick: () => void again() }, "안내 다시 켜기"),
+      status));
+}
+
 export async function serverDialog(existing?: Server) {
   const activeKeys = ov.keys.filter((k) => k.retired_at === null);
   if (activeKeys.length === 0) { toast("먼저 '키' 탭에서 SSH 키를 만들거나 가져오세요", "err"); return; }
@@ -416,6 +505,7 @@ export async function serverDialog(existing?: Server) {
     field("서버 측 제한 (authorized_keys 옵션)", opts, '키를 회전할 때 서버에 함께 심어집니다. 예: from="10.0.0.0/16" → 허용 IP 밖에서는 키가 유출돼도 쓸 수 없음'),
     field("메모", note),
     existing ? trackingSection(existing) : null,
+    existing ? viSection(existing) : null,
   );
   const collect = (): ServerInput => ({
     name: name.value, host: host.value, port: Number(port.value), user: user.value, key_id: key.value,

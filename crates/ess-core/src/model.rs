@@ -77,6 +77,9 @@ pub struct Server {
     /// never installs it again behind their back. Installing it manually clears the flag.
     #[serde(default)]
     pub auto_tracking_off: bool,
+    /// The user chose "don't show again" for the Vi-compatible-mode hint on this server.
+    #[serde(default)]
+    pub vi_hint_off: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -225,6 +228,7 @@ impl VaultData {
             stale_key_ids: vec![],
             note: String::new(),
             auto_tracking_off: false,
+            vi_hint_off: false,
         });
         Ok(id)
     }
@@ -270,5 +274,6 @@ mod tests {
         let old = r#"{"id":"a","name":"n","host":"h","port":22,"user":"u","key_id":"k"}"#;
         let s: Server = serde_json::from_str(old).unwrap();
         assert!(!s.auto_tracking_off);
+        assert!(!s.vi_hint_off, "older vaults must still show the hint");
     }
 }

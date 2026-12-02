@@ -41,8 +41,13 @@ export type Tracking =
   | { state: "skipped" | "installed" | "already_present" }
   | { state: "failed"; detail: string };
 
+/** The server's `vi`: "compat" = Vi-compatible mode, where Insert/arrow keys misbehave while typing. */
+export type ViState = "skipped" | "ok" | "compat" | "missing" | "unknown";
+export type VimrcOutcome = "created" | "already_exists" | "removed" | "absent" | "changed_by_user";
+
 export interface OpenInfo {
   tracking: Tracking;
+  vi: ViState;
 }
 
 export interface UpdateInfo {
@@ -167,6 +172,11 @@ export const api = {
   cwdStatus: (serverId: string) => invoke<boolean>("cwd_status", { serverId }),
   cwdInstall: (serverId: string) => invoke<void>("cwd_install", { serverId }),
   cwdRemove: (serverId: string) => invoke<void>("cwd_remove", { serverId }),
+  viVimrcText: () => invoke<string>("vi_vimrc_text"),
+  viStatus: (serverId: string) => invoke<ViState>("vi_status", { serverId }),
+  viFix: (serverId: string) => invoke<VimrcOutcome>("vi_fix", { serverId }),
+  viUndo: (serverId: string) => invoke<VimrcOutcome>("vi_undo", { serverId }),
+  viHintOff: (serverId: string, off: boolean) => invoke<void>("vi_hint_off", { serverId, off }),
   quitApp: () => invoke<void>("quit_app"),
   rotate: (keyId: string, resumeKeyId: string | null) =>
     invoke<RotationReport>("rotate_key", { keyId, resumeKeyId }),

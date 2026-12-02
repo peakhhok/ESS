@@ -8,12 +8,14 @@ mod executor;
 mod hostkey;
 mod sftp;
 mod terminal;
+mod vi;
 
 pub use cwd::{cwd_tracking_installed, install_cwd_tracking, remove_cwd_tracking, snippet as cwd_tracking_snippet, Tracking};
 pub use executor::SshExecutor;
 pub use hostkey::{scan_host_key, HostKeyInfo};
 pub use sftp::{plan_local, upload, Failure, LocalEntry, Overwrite, Plan, Progress, UploadReport, UploadRequest};
-pub use terminal::{open_terminal, open_terminal_with, OpenedTerminal, TerminalEvent, TerminalHandle};
+pub use terminal::{open_terminal, open_terminal_with, OpenOptions, OpenedTerminal, TerminalEvent, TerminalHandle};
+pub use vi::{create_vimrc, remove_vimrc, vi_state, vimrc_text, ViState, VimrcOutcome};
 
 use std::time::Duration;
 

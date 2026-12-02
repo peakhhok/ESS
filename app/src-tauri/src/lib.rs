@@ -179,6 +179,8 @@ fn trust_host_key(state: State<AppState>, server_id: String, fingerprint: String
 struct OpenInfo {
     /// Folder tracking: `skipped`, `installed` (just now), `already_present` or `failed`.
     tracking: ess_ssh::Tracking,
+    /// The server's `vi`: `compat` means Insert/arrow keys misbehave while typing (see the UI hint).
+    vi: ess_ssh::ViState,
 }
 
 #[tauri::command]
@@ -201,11 +203,15 @@ async fn open_terminal(
     let (server, key) = state.svc.terminal_target(&server_id).map_err(e)?;
     // Install folder tracking on first connect unless the user switched it off (globally, or by
     // removing it from this server). It is idempotent, so a server that has it is left untouched.
-    let ensure = state.svc.should_auto_track(&server_id).map_err(e)?;
-    let opened = ess_ssh::open_terminal_with(&server, &key, cols, rows, ess_ssh::Timeouts::default(), ensure)
+    let options = ess_ssh::OpenOptions {
+        ensure_tracking: state.svc.should_auto_track(&server_id).map_err(e)?,
+        // Read-only look at `vi`, so the UI can explain the Vi-compatible-mode trap (unless dismissed).
+        probe_vi: state.svc.should_probe_vi(&server_id).map_err(e)?,
+    };
+    let opened = ess_ssh::open_terminal_with(&server, &key, cols, rows, ess_ssh::Timeouts::default(), options)
         .await
         .map_err(e)?;
-    let (handle, mut rx, tracking) = (opened.handle, opened.events, opened.tracking);
+    let (handle, mut rx, tracking, vi) = (opened.handle, opened.events, opened.tracking, opened.vi);
     let id = session_id;
     state.svc.register_terminal(id.clone(), handle).await;
 
@@ -223,7 +229,7 @@ async fn open_terminal(
         }
         svc.forget_terminal(&sid).await;
     });
-    Ok(OpenInfo { tracking })
+    Ok(OpenInfo { tracking, vi })
 }
 
 #[tauri::command]
@@ -362,6 +368,41 @@ async fn cwd_remove(state: State<'_, AppState>, server_id: String) -> R<()> {
     state.svc.set_auto_tracking_off(&server_id, true).map_err(e)
 }
 
+// ---- vi in Vi-compatible mode -------------------------------------------------------
+
+/// The exact text that "fix" would put into `~/.vimrc` (shown to the user first).
+#[tauri::command]
+fn vi_vimrc_text() -> String {
+    ess_ssh::vimrc_text()
+}
+
+/// Look at the server's `vi` on demand (the check that also runs when a terminal opens).
+#[tauri::command]
+async fn vi_status(state: State<'_, AppState>, server_id: String) -> R<ess_ssh::ViState> {
+    let (server, key) = state.svc.terminal_target(&server_id).map_err(e)?;
+    ess_ssh::vi_state(&server, &key, ess_ssh::Timeouts::default()).await.map_err(e)
+}
+
+/// Create `~/.vimrc` on the server. Never overwrites an existing vim configuration.
+#[tauri::command]
+async fn vi_fix(state: State<'_, AppState>, server_id: String) -> R<ess_ssh::VimrcOutcome> {
+    let (server, key) = state.svc.terminal_target(&server_id).map_err(e)?;
+    ess_ssh::create_vimrc(&server, &key, ess_ssh::Timeouts::default()).await.map_err(e)
+}
+
+/// Undo [`vi_fix`]; only removes a file that is exactly what was created.
+#[tauri::command]
+async fn vi_undo(state: State<'_, AppState>, server_id: String) -> R<ess_ssh::VimrcOutcome> {
+    let (server, key) = state.svc.terminal_target(&server_id).map_err(e)?;
+    ess_ssh::remove_vimrc(&server, &key, ess_ssh::Timeouts::default()).await.map_err(e)
+}
+
+/// "Don't show the vi hint again" (`off = true`) or show it again (`false`).
+#[tauri::command]
+fn vi_hint_off(state: State<AppState>, server_id: String, off: bool) -> R<()> {
+    state.svc.set_vi_hint_off(&server_id, off).map_err(e)
+}
+
 // ---- quit ---------------------------------------------------------------------------
 
 /// Lock the vault (wiping keys from memory), close every connection and exit the program.
@@ -491,6 +532,11 @@ pub fn run() {
             cwd_status,
             cwd_install,
             cwd_remove,
+            vi_vimrc_text,
+            vi_status,
+            vi_fix,
+            vi_undo,
+            vi_hint_off,
             quit_app,
         ])
         .run(tauri::generate_context!())
