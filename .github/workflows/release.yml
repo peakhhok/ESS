@@ -111,7 +111,7 @@ jobs:
 
           # A signature from a different key than the one compiled into the app would make
           # every installed copy reject this release. Stop before publishing.
-          node scripts/check-updater-key.mjs app/src-tauri/updater.pub "$SIG"
+          node scripts/check-updater-key.mjs app/src-tauri/tauri.conf.json "$SIG"
 
           mkdir release-files
           cp "$EXE" "$SIG" release-files/

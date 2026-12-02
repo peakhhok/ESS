@@ -17,13 +17,20 @@ struct AppState {
     svc: Arc<Service>,
 }
 
-/// Public key that update signatures are verified against. It is compiled into the app, so
-/// an attacker who controls the update server still cannot make this build accept their file.
-const UPDATER_PUBKEY: &str = include_str!("../updater.pub");
-
-fn updater_pubkey() -> Option<&'static str> {
-    let k = UPDATER_PUBKEY.trim();
-    (!k.is_empty() && !k.starts_with("UNCONFIGURED")).then_some(k)
+/// Public key that update signatures are verified against: `plugins.updater.pubkey` in
+/// `tauri.conf.json`, which is compiled into the app. An attacker who controls the update
+/// server still cannot make this build accept their file. Empty = updates not configured.
+/// (The Tauri CLI reads the very same value when it signs the installer.)
+fn updater_pubkey(app: &AppHandle) -> Option<String> {
+    app.config()
+        .plugins
+        .0
+        .get("updater")?
+        .get("pubkey")?
+        .as_str()
+        .map(str::trim)
+        .filter(|k| !k.is_empty())
+        .map(str::to_string)
 }
 
 /// The update found by the last check, waiting for the user to confirm installation.
@@ -257,7 +264,7 @@ fn app_version(app: AppHandle) -> String {
 /// Ask the release feed whether a newer, correctly signed version exists.
 #[tauri::command]
 async fn check_update(app: AppHandle, pending: State<'_, PendingUpdate>) -> R<Option<UpdateInfo>> {
-    if updater_pubkey().is_none() {
+    if updater_pubkey(&app).is_none() {
         return Err("이 빌드에는 업데이트 서명 키가 설정되어 있지 않아 업데이트를 확인할 수 없습니다".into());
     }
     let updater = app.updater().map_err(|e| e.to_string())?;
@@ -308,12 +315,8 @@ async fn install_update(app: AppHandle, state: State<'_, AppState>, pending: Sta
 // ---- app ----------------------------------------------------------------------------
 
 pub fn run() {
-    let mut updater = tauri_plugin_updater::Builder::new();
-    if let Some(key) = updater_pubkey() {
-        updater = updater.pubkey(key);
-    }
     tauri::Builder::default()
-        .plugin(updater.build())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(PendingUpdate::default())
         .setup(|app| {
             let dir = app.path().app_data_dir()?;

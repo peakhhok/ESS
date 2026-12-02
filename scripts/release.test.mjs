@@ -97,7 +97,7 @@ test("make-latest-json CLI end to end", () => {
   assert.notEqual(fail.status, 0);
 });
 
-import { check, publicKeyId, signatureKeyId } from "./check-updater-key.mjs";
+import { check, publicKeyId, pubkeyFromConfig, signatureKeyId } from "./check-updater-key.mjs";
 
 const fx = (n) => fs.readFileSync(path.join(repo, "scripts/fixtures", n), "utf8");
 
@@ -114,12 +114,36 @@ test("updater key guard rejects a different key, the placeholder and garbage", (
   pubText[1] = raw.toString("base64");
   const otherPub = Buffer.from(pubText.join("\n")).toString("base64");
   assert.throws(() => check(otherPub, fx("test-signature.sig")), /mismatch/);
-  assert.throws(() => check("UNCONFIGURED - paste key", fx("test-signature.sig")), /placeholder/);
+  assert.throws(() => check("", fx("test-signature.sig")), /no updater public key/);
   assert.throws(() => check("bm90IGEga2V5", fx("test-signature.sig")), /not a valid minisign/);
 });
 
-test("the committed updater.pub is either the placeholder or a valid minisign public key", () => {
-  const pub = fs.readFileSync(path.join(repo, "app/src-tauri/updater.pub"), "utf8");
-  if (pub.startsWith("UNCONFIGURED")) return;
-  assert.match(publicKeyId(pub), /^[0-9a-f]{16}$/);
+test("tauri.conf.json carries a real minisign public key (the Tauri CLI needs it to sign)", () => {
+  // A previous release failed at the signing step because this value was empty.
+  const conf = fs.readFileSync(path.join(repo, "app/src-tauri/tauri.conf.json"), "utf8");
+  const key = pubkeyFromConfig(conf);
+  assert.notEqual(key, "", "plugins.updater.pubkey must be set");
+  assert.match(publicKeyId(key), /^[0-9a-f]{16}$/);
+  const text = Buffer.from(key, "base64").toString("utf8");
+  assert.match(text, /^untrusted comment: minisign public key: /, "must be a PUBLIC key");
+  assert.ok(!/secret/i.test(text), "must not be a secret key");
+});
+
+test("the requireSignedVersion downgrade guard stays enabled", () => {
+  const conf = JSON.parse(fs.readFileSync(path.join(repo, "app/src-tauri/tauri.conf.json"), "utf8"));
+  assert.equal(conf.plugins.updater.requireSignedVersion, true);
+  assert.ok(conf.plugins.updater.endpoints.every((e) => e.startsWith("https://")));
+});
+
+test("check-updater-key CLI reads the key from tauri.conf.json", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ess-key-"));
+  const conf = path.join(dir, "tauri.conf.json");
+  fs.writeFileSync(conf, JSON.stringify({ plugins: { updater: { pubkey: fx("test-public.key.pub").trim() } } }));
+  const cli = path.join(repo, "scripts/check-updater-key.mjs");
+  const sig = path.join(repo, "scripts/fixtures/test-signature.sig");
+  assert.equal(spawnSync("node", [cli, conf, sig], { encoding: "utf8" }).status, 0);
+  fs.writeFileSync(conf, JSON.stringify({ plugins: { updater: { pubkey: "" } } }));
+  const empty = spawnSync("node", [cli, conf, sig], { encoding: "utf8" });
+  assert.equal(empty.status, 1);
+  assert.match(empty.stderr, /no updater public key/);
 });
