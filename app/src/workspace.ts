@@ -159,12 +159,33 @@ async function openSession(server: Server) {
     else { s.closed = true; term.write("\r\n\x1b[90m[연결이 종료되었습니다. ✕ 로 탭을 닫으세요]\x1b[0m"); tab.style.opacity = "0.6"; renderList(); }
   });
   term.onData((d) => { if (!s.closed) void api.terminalWrite(id, b64encode(d)).catch(() => {}); });
+  // Clipboard, Windows-Terminal style:
+  //  - Ctrl+C copies when text is selected (otherwise it stays the usual interrupt); Ctrl+Shift+C always copies
+  //  - Ctrl+V / Ctrl+Shift+V / Shift+Insert paste. We return false WITHOUT preventDefault so the browser
+  //    fires a native `paste` event that xterm handles (bracketed paste, no clipboard permission prompt)
+  //  - right-click (or Shift+right-click): copy the selection if there is one, otherwise paste
   term.attachCustomKeyEventHandler((e) => {
-    if (e.type === "keydown" && e.ctrlKey && e.key.toLowerCase() === "c" && term.hasSelection()) {
-      void copyText(term.getSelection(), "복사했습니다");
+    if (e.type !== "keydown") return true;
+    const key = e.key.toLowerCase();
+    if (e.ctrlKey && key === "c" && (term.hasSelection() || e.shiftKey)) {
+      if (term.hasSelection()) void copyText(term.getSelection(), "복사했습니다");
       return false;
     }
+    if ((e.ctrlKey && key === "v") || (e.shiftKey && e.key === "Insert")) return false;
     return true;
+  });
+  pane.addEventListener("contextmenu", (e) => {
+    e.preventDefault();
+    if (term.hasSelection()) {
+      void copyText(term.getSelection(), "복사했습니다");
+      term.clearSelection();
+    } else if (!s.closed) {
+      navigator.clipboard.readText().then(
+        (t) => { if (t) term.paste(t); },
+        () => toast("클립보드를 읽을 수 없습니다. Ctrl+V 를 사용해 보세요", "err"),
+      );
+    }
+    term.focus();
   });
 
   activate(id);
