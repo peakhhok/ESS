@@ -62,9 +62,26 @@ revoke(old, via new) ───실패──> RotatedOldKeyStillAuthorized (stale 
 - 연결 중인 키 자신을 revoke 하려는 요청은 거부
 - 실제 OpenSSH sshd 를 띄워 회전(2회 연속), 외부 키 보존, 호스트 키 불일치, 접속 불가, 인증 거부, PTY 입출력·리사이즈·종료코드를 통합 테스트로 검증
 
-## 다음 단계
+## GUI (`app/`, 구현 완료)
 
-1. (완료) `ess-ssh`
+- **Tauri 2** 셸 + 프레임워크 없는 TypeScript UI. 앱 로직은 Tauri에 의존하지 않는 `service.rs` 에 두고 단위 테스트한다
+- **개인키는 IPC 경계를 넘지 않는다**: UI에는 `KeyInfo`(지문·공개키만)만 전달되고, 테스트가 직렬화 결과에 `PRIVATE KEY` 가 없음을 확인한다
+- **자동 잠금**: 유휴 시간이 지나면 볼트를 드롭(zeroize)하고 모든 터미널 연결을 끊는다. 회전 중에는 잠금·편집을 막는다
+- **터미널 이벤트 유실 방지**: UI가 세션 ID를 정하고 리스너를 먼저 등록한 뒤 연결한다
+- **CSP**: `default-src 'self'`, 외부 리소스 없음. 모든 사용자 문자열은 `textContent` 로만 렌더링(innerHTML 미사용). 권한(capability)은 이벤트 수신만 허용
+- 호스트/포트를 바꾸면 고정된 호스트 키 지문을 자동으로 폐기한다
+- 검증: Linux에서 서비스 단위 테스트 + Playwright(목 IPC)로 생성→복구 키→키 생성→서버 추가→호스트 키 확인→터미널→회전(부분 실패·재시도)→잠금 흐름 확인. **Windows 실기 동작은 CI 빌드 산출물로 확인 필요**
+
+## 알려진 한계 / 다음 단계
+
+- Ed25519 키만 지원 (RSA 가져오기는 `rsa` 크레이트의 타이밍 부채널 이슈 때문에 보류)
+- 옛 키 제거에 실패한 서버(`stale_key_ids`)를 다시 정리하는 전용 흐름 없음 (현재는 표시만)
+- 호스트 키 인증서(certificate) 미지원
+- 이 앱은 키 회전을 위해 서버의 `authorized_keys` 를 수정하므로, 서버 사용자 홈의 `~/.ssh/authorized_keys` 를 쓰는 표준 OpenSSH 구성을 전제한다
+
+## 이후 계획
+
+1. (완료) `ess-ssh`, (완료) GUI
 2. Windows 보강: DPAPI/Windows Hello로 볼트 키 한 겹 더 감싸기
 3. Tauri GUI: 서버 목록 → 더블클릭 접속(Windows Terminal에서 `ssh`) / 회전 화면 / 복구 키 표시 / 자동 잠금
 4. GitHub Actions: Windows 설치 파일 빌드

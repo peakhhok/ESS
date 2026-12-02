@@ -1,0 +1,70 @@
+import { api, errText, type Overview } from "./api";
+import { showRecoveryKey } from "./lock";
+import { clear, field, h, modal, strengthHint, toast } from "./util";
+
+const LOCK_CHOICES: [number, string][] = [[60, "1분"], [300, "5분"], [900, "15분"], [1800, "30분"], [3600, "1시간"], [0, "자동 잠금 안 함 (비권장)"]];
+
+export function renderSettings(container: HTMLElement, ov: Overview, reload: () => Promise<void>) {
+  clear(container);
+  const s = ov.settings;
+  const lock = h("select", {}, ...LOCK_CHOICES.map(([v, l]) => h("option", { value: String(v), selected: v === s.auto_lock_secs }, l)));
+  if (!LOCK_CHOICES.some(([v]) => v === s.auto_lock_secs)) lock.append(h("option", { value: String(s.auto_lock_secs), selected: true }, `${s.auto_lock_secs}초`));
+  const days = h("input", { type: "number", min: "0", max: "3650", value: String(s.rotation_reminder_days) });
+  const opts = h("input", { type: "text", spellcheck: false, placeholder: '예: from="10.0.0.0/16"', value: s.default_authorized_options ?? "" });
+
+  const save = h("button", { class: "btn primary", onclick: async () => {
+    try {
+      await api.updateSettings({
+        auto_lock_secs: Number(lock.value),
+        rotation_reminder_days: Math.max(0, Math.floor(Number(days.value) || 0)),
+        default_authorized_options: opts.value.trim() || null,
+      });
+      await reload();
+      toast("저장했습니다");
+    } catch (e) { toast(errText(e), "err"); }
+  } }, "저장");
+
+  container.append(h("div", { class: "page" },
+    h("h1", {}, "설정"),
+    h("div", { class: "sub" }, "보안 관련 기본값을 조정합니다."),
+    h("div", { style: "max-width:520px" },
+      field("자동 잠금", lock, "아무 입력이 없으면 볼트를 잠그고 열려 있는 터미널 연결을 모두 끊습니다."),
+      field("키 회전 권장 주기 (일)", days, "이 기간이 지난 키에 '회전 권장' 표시와 알림 배지가 뜹니다. 0 = 알리지 않음."),
+      field("서버 측 제한 기본값 (authorized_keys 옵션)", opts, '서버별 설정이 없을 때 회전 시 심는 옵션입니다. 예: from="10.0.0.0/16",no-port-forwarding'),
+      save),
+    h("h3", { style: "margin:28px 0 10px" }, "마스터 비밀번호 / 복구 키"),
+    h("div", { class: "toolbar" },
+      h("button", { class: "btn", onclick: () => void changePasswordDialog() }, "마스터 비밀번호 변경"),
+      h("button", { class: "btn", onclick: () => void newRecoveryDialog() }, "복구 키 다시 발급")),
+    h("h3", { style: "margin:28px 0 10px" }, "보안 정보"),
+    h("div", { class: "muted", style: "max-width:620px" },
+      "볼트는 Argon2id(64 MiB)로 강화한 마스터 비밀번호에서 만든 키로 XChaCha20-Poly1305 암호화됩니다. 키는 이 앱의 프로세스 밖으로 나가지 않으며(ssh-agent·임시 파일 없음), 서버의 호스트 키는 처음 확인한 지문에 고정됩니다."),
+  ));
+}
+
+async function changePasswordDialog() {
+  const cur = h("input", { type: "password", autocomplete: "current-password" });
+  const n1 = h("input", { type: "password", autocomplete: "new-password" });
+  const n2 = h("input", { type: "password", autocomplete: "new-password" });
+  const hint = h("div", { class: "pw-hint" });
+  n1.addEventListener("input", () => (hint.textContent = strengthHint(n1.value)));
+  await modal("마스터 비밀번호 변경", h("div", {}, field("현재 비밀번호", cur), field("새 비밀번호", n1), hint, field("새 비밀번호 확인", n2)), [
+    { label: "취소", kind: "ghost" },
+    { label: "변경", kind: "primary", run: async () => {
+      if (n1.value !== n2.value) { toast("새 비밀번호가 일치하지 않습니다", "err"); return false; }
+      try { await api.changePassword(cur.value, n1.value); toast("변경했습니다"); } catch (e) { toast(errText(e), "err"); return false; }
+    } },
+  ]);
+}
+
+async function newRecoveryDialog() {
+  const cur = h("input", { type: "password", autocomplete: "current-password" });
+  let key: string | null = null;
+  await modal("복구 키 다시 발급", h("div", {}, h("div", { class: "callout warn" }, "새 복구 키를 발급하면 이전 복구 키는 즉시 무효가 됩니다."), field("현재 마스터 비밀번호", cur)), [
+    { label: "취소", kind: "ghost" },
+    { label: "발급", kind: "primary", run: async () => {
+      try { key = await api.newRecoveryKey(cur.value); } catch (e) { toast(errText(e), "err"); return false; }
+    } },
+  ]);
+  if (key) await showRecoveryKey(key, "새 복구 키");
+}

@@ -1,3 +1,4 @@
+#![cfg(unix)]
 //! End-to-end tests against a real OpenSSH `sshd` started on a random port with a
 //! throw-away system user. Skipped automatically when sshd / root is unavailable.
 

@@ -1,0 +1,120 @@
+import { invoke } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+
+export interface Server {
+  id: string;
+  name: string;
+  host: string;
+  port: number;
+  user: string;
+  key_id: string;
+  tags: string[];
+  host_key_fingerprint: string | null;
+  authorized_options: string | null;
+  stale_key_ids: string[];
+  note: string;
+}
+
+export interface KeyInfo {
+  id: string;
+  label: string;
+  algorithm: string;
+  fingerprint: string;
+  public_openssh: string;
+  created_at: number;
+  retired_at: number | null;
+  servers_using: number;
+  stale_on: number;
+  due_for_rotation: boolean;
+}
+
+export interface Settings {
+  auto_lock_secs: number;
+  rotation_reminder_days: number;
+  default_authorized_options: string | null;
+}
+
+export interface Overview {
+  servers: Server[];
+  keys: KeyInfo[];
+  settings: Settings;
+}
+
+export interface ServerInput {
+  name: string;
+  host: string;
+  port: number;
+  user: string;
+  key_id: string;
+  tags: string[];
+  authorized_options: string | null;
+  note: string;
+}
+
+export type Outcome =
+  | "Rotated"
+  | "Skipped"
+  | { RotatedOldKeyStillAuthorized: { error: string } }
+  | { Failed: { stage: "Authorize" | "Verify"; error: string; cleaned_up: boolean } };
+
+export interface RotationReport {
+  new_key_id: string | null;
+  old_key_retired: boolean;
+  servers: { server_id: string; server_name: string; outcome: Outcome }[];
+}
+
+export interface HostKeyScan {
+  algorithm: string;
+  fingerprint: string;
+  pinned: string | null;
+}
+
+export type TerminalMsg =
+  | { kind: "data"; data: string }
+  | { kind: "exit"; code: number | null }
+  | { kind: "closed" };
+
+/** Tauri rejects with the error string produced by the backend. */
+export function errText(e: unknown): string {
+  return typeof e === "string" ? e : e instanceof Error ? e.message : String(e);
+}
+
+export const api = {
+  touch: () => invoke<void>("touch"),
+  status: () => invoke<{ exists: boolean; unlocked: boolean }>("vault_status"),
+  create: (password: string) => invoke<string>("create_vault", { password }),
+  unlock: (password: string) => invoke<void>("unlock", { password }),
+  unlockWithRecovery: (recoveryKey: string, newPassword: string) =>
+    invoke<string>("unlock_with_recovery", { recoveryKey, newPassword }),
+  lock: () => invoke<void>("lock"),
+  changePassword: (current: string, next: string) => invoke<void>("change_password", { current, new: next }),
+  newRecoveryKey: (currentPassword: string) => invoke<string>("new_recovery_key", { currentPassword }),
+  overview: () => invoke<Overview>("overview"),
+  generateKey: (label: string) => invoke<void>("generate_key", { label }),
+  importKey: (label: string, text: string, passphrase: string | null) =>
+    invoke<void>("import_key", { label, text, passphrase }),
+  renameKey: (id: string, label: string) => invoke<void>("rename_key", { id, label }),
+  deleteKey: (id: string) => invoke<void>("delete_key", { id }),
+  addServer: (input: ServerInput) => invoke<string>("add_server", { input }),
+  updateServer: (id: string, input: ServerInput) => invoke<void>("update_server", { id, input }),
+  removeServer: (id: string) => invoke<void>("remove_server", { id }),
+  updateSettings: (settings: Settings) => invoke<void>("update_settings", { settings }),
+  scanHostKey: (serverId: string) => invoke<HostKeyScan>("scan_server_host_key", { serverId }),
+  trustHostKey: (serverId: string, fingerprint: string) =>
+    invoke<void>("trust_host_key", { serverId, fingerprint }),
+  openTerminal: (sessionId: string, serverId: string, cols: number, rows: number) =>
+    invoke<void>("open_terminal", { sessionId, serverId, cols, rows }),
+  terminalWrite: (id: string, data: string) => invoke<void>("terminal_write", { id, data }),
+  terminalResize: (id: string, cols: number, rows: number) => invoke<void>("terminal_resize", { id, cols, rows }),
+  terminalClose: (id: string) => invoke<void>("terminal_close", { id }),
+  rotate: (keyId: string, resumeKeyId: string | null) =>
+    invoke<RotationReport>("rotate_key", { keyId, resumeKeyId }),
+};
+
+export const events = {
+  onLocked: (f: () => void): Promise<UnlistenFn> => listen("locked", f),
+  onRotateProgress: (f: (p: { done: number; total: number }) => void): Promise<UnlistenFn> =>
+    listen<{ done: number; total: number }>("rotate-progress", (e) => f(e.payload)),
+  onTerminal: (id: string, f: (m: TerminalMsg) => void): Promise<UnlistenFn> =>
+    listen<TerminalMsg>(`terminal-${id}`, (e) => f(e.payload)),
+};

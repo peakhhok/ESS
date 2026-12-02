@@ -1,0 +1,627 @@
+//! Application logic, independent of Tauri so it can be unit-tested.
+//!
+//! The vault is held unlocked in memory only while the user is active: it is
+//! dropped (and thereby zeroized) on manual lock or after the idle timeout.
+
+use ess_core::keys::{generate_key, import_private_key};
+use ess_core::model::{validate_authorized_options, KeyEntry, NewServer, Server, Settings};
+use ess_core::rotate::{rotate_key, RotateOptions, RotationReport};
+use ess_core::{Error, Result, Vault};
+use ess_ssh::{SshExecutor, TerminalHandle, Timeouts};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+pub const MIN_PASSWORD_LEN: usize = 10;
+
+fn now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+#[derive(Debug, Serialize)]
+pub struct Status {
+    pub exists: bool,
+    pub unlocked: bool,
+}
+
+/// Key metadata for the UI. Never contains the private key.
+#[derive(Debug, Serialize)]
+pub struct KeyInfo {
+    pub id: String,
+    pub label: String,
+    pub algorithm: String,
+    pub fingerprint: String,
+    pub public_openssh: String,
+    pub created_at: u64,
+    pub retired_at: Option<u64>,
+    pub servers_using: usize,
+    pub stale_on: usize,
+    pub due_for_rotation: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Overview {
+    pub servers: Vec<Server>,
+    pub keys: Vec<KeyInfo>,
+    pub settings: Settings,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ServerInput {
+    pub name: String,
+    pub host: String,
+    pub port: u16,
+    pub user: String,
+    pub key_id: String,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub authorized_options: Option<String>,
+    #[serde(default)]
+    pub note: String,
+}
+
+struct Inner {
+    vault: Option<Vault>,
+    last_activity: Instant,
+    rotating: bool,
+}
+
+pub struct Service {
+    path: PathBuf,
+    inner: Mutex<Inner>,
+    terminals: tokio::sync::Mutex<HashMap<String, TerminalHandle>>,
+}
+
+fn check_new_password(p: &str) -> Result<()> {
+    if p.chars().count() < MIN_PASSWORD_LEN {
+        return Err(Error::Invalid(format!("master password must be at least {MIN_PASSWORD_LEN} characters")));
+    }
+    Ok(())
+}
+
+impl Service {
+    pub fn new(path: PathBuf) -> Self {
+        Self {
+            path,
+            inner: Mutex::new(Inner { vault: None, last_activity: Instant::now(), rotating: false }),
+            terminals: tokio::sync::Mutex::new(HashMap::new()),
+        }
+    }
+
+    fn inner(&self) -> std::sync::MutexGuard<'_, Inner> {
+        // A panic while holding the lock must not brick the app.
+        self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn status(&self) -> Status {
+        Status { exists: self.path.exists(), unlocked: self.inner().vault.is_some() }
+    }
+
+    fn install(&self, vault: Vault) {
+        let mut g = self.inner();
+        g.vault = Some(vault);
+        g.last_activity = Instant::now();
+    }
+
+    // ---- lifecycle -------------------------------------------------------------------
+
+    /// Create the vault. Returns the one-time recovery key.
+    pub fn create(&self, password: &str) -> Result<String> {
+        if self.path.exists() {
+            return Err(Error::Invalid("a vault already exists".into()));
+        }
+        check_new_password(password)?;
+        if let Some(dir) = self.path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        let (vault, recovery) = Vault::create(password)?;
+        vault.save(&self.path)?;
+        self.install(vault);
+        Ok(recovery)
+    }
+
+    pub fn unlock(&self, password: &str) -> Result<()> {
+        let vault = Vault::load(&self.path, password)?;
+        self.install(vault);
+        Ok(())
+    }
+
+    /// Forgotten password: open with the recovery key, set a new password and issue a new recovery key.
+    pub fn unlock_with_recovery(&self, recovery_key: &str, new_password: &str) -> Result<String> {
+        check_new_password(new_password)?;
+        let bytes = std::fs::read(&self.path)?;
+        let mut vault = Vault::open_with_recovery(&bytes, recovery_key)?;
+        vault.change_password(new_password)?;
+        let new_recovery = vault.rotate_recovery_key()?;
+        vault.save(&self.path)?;
+        self.install(vault);
+        Ok(new_recovery)
+    }
+
+    pub fn change_password(&self, current: &str, new: &str) -> Result<()> {
+        check_new_password(new)?;
+        // Re-verify the current password against the file, not just the unlocked session.
+        drop(Vault::load(&self.path, current)?);
+        self.with_vault_mut(|v| {
+            v.change_password(new)?;
+            v.save(&self.path)
+        })
+    }
+
+    pub fn new_recovery_key(&self, current_password: &str) -> Result<String> {
+        drop(Vault::load(&self.path, current_password)?);
+        self.with_vault_mut(|v| {
+            let rk = v.rotate_recovery_key()?;
+            v.save(&self.path)?;
+            Ok(rk)
+        })
+    }
+
+    /// Lock now. Returns the terminal handles that must be closed (async) by the caller.
+    pub fn lock(&self) -> Result<()> {
+        let mut g = self.inner();
+        if g.rotating {
+            return Err(Error::Invalid("a key rotation is running; wait until it finishes".into()));
+        }
+        g.vault = None; // Vault's Drop zeroizes the data-encryption key and secrets
+        Ok(())
+    }
+
+    /// Called periodically. Returns true if the vault was auto-locked just now.
+    pub fn tick(&self) -> bool {
+        let mut g = self.inner();
+        let Some(v) = g.vault.as_ref() else { return false };
+        let secs = v.data.settings.auto_lock_secs;
+        if secs == 0 || g.rotating || g.last_activity.elapsed() < Duration::from_secs(secs) {
+            return false;
+        }
+        g.vault = None;
+        true
+    }
+
+    pub fn touch(&self) {
+        self.inner().last_activity = Instant::now();
+    }
+
+    // ---- vault access ------------------------------------------------------------------
+
+    fn with_vault<T>(&self, f: impl FnOnce(&Vault) -> Result<T>) -> Result<T> {
+        let mut g = self.inner();
+        g.last_activity = Instant::now();
+        let v = g.vault.as_ref().ok_or_else(|| Error::Invalid("vault is locked".into()))?;
+        f(v)
+    }
+
+    fn with_vault_mut<T>(&self, f: impl FnOnce(&mut Vault) -> Result<T>) -> Result<T> {
+        let mut g = self.inner();
+        g.last_activity = Instant::now();
+        if g.rotating {
+            return Err(Error::Invalid("a key rotation is running; try again when it finishes".into()));
+        }
+        let v = g.vault.as_mut().ok_or_else(|| Error::Invalid("vault is locked".into()))?;
+        f(v)
+    }
+
+    pub fn overview(&self) -> Result<Overview> {
+        self.with_vault(|v| {
+            let now = now();
+            let due: Vec<&str> = v.data.keys_due_for_rotation(now).iter().map(|k| k.id.as_str()).collect();
+            let keys = v
+                .data
+                .keys
+                .iter()
+                .map(|k| KeyInfo {
+                    id: k.id.clone(),
+                    label: k.label.clone(),
+                    algorithm: k.algorithm.clone(),
+                    fingerprint: k.fingerprint.clone(),
+                    public_openssh: k.public_openssh.clone(),
+                    created_at: k.created_at,
+                    retired_at: k.retired_at,
+                    servers_using: v.data.servers.iter().filter(|s| s.key_id == k.id).count(),
+                    stale_on: v.data.servers.iter().filter(|s| s.stale_key_ids.contains(&k.id)).count(),
+                    due_for_rotation: due.contains(&k.id.as_str()),
+                })
+                .collect();
+            Ok(Overview { servers: v.data.servers.clone(), keys, settings: v.data.settings.clone() })
+        })
+    }
+
+    // ---- keys ----------------------------------------------------------------------------
+
+    pub fn generate_key(&self, label: &str) -> Result<()> {
+        self.with_vault_mut(|v| {
+            v.data.add_key(generate_key(label, now())?);
+            v.save(&self.path)
+        })
+    }
+
+    pub fn import_key(&self, label: &str, text: &str, passphrase: Option<&str>) -> Result<()> {
+        self.with_vault_mut(|v| {
+            let key = import_private_key(label, text, passphrase, now())?;
+            if v.data.keys.iter().any(|k| k.fingerprint == key.fingerprint) {
+                return Err(Error::Invalid("this key is already in the vault".into()));
+            }
+            v.data.add_key(key);
+            v.save(&self.path)
+        })
+    }
+
+    pub fn rename_key(&self, id: &str, label: &str) -> Result<()> {
+        if label.trim().is_empty() {
+            return Err(Error::Invalid("label is empty".into()));
+        }
+        self.with_vault_mut(|v| {
+            let k = v.data.keys.iter_mut().find(|k| k.id == id).ok_or_else(|| Error::NotFound(format!("key {id}")))?;
+            k.label = label.trim().to_string();
+            v.save(&self.path)
+        })
+    }
+
+    /// Permanently delete a key. Only allowed when no server uses or still has it authorized.
+    pub fn delete_key(&self, id: &str) -> Result<()> {
+        self.with_vault_mut(|v| {
+            v.data.key(id)?;
+            if v.data.servers.iter().any(|s| s.key_id == id || s.stale_key_ids.iter().any(|k| k == id)) {
+                return Err(Error::Invalid("this key is still used by (or authorized on) a server".into()));
+            }
+            v.data.keys.retain(|k| k.id != id);
+            v.save(&self.path)
+        })
+    }
+
+    // ---- servers -----------------------------------------------------------------------
+
+    fn clean_options(o: Option<String>) -> Result<Option<String>> {
+        match o.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+            Some(s) => {
+                validate_authorized_options(&s)?;
+                Ok(Some(s))
+            }
+            None => Ok(None),
+        }
+    }
+
+    pub fn add_server(&self, input: ServerInput) -> Result<String> {
+        self.with_vault_mut(|v| {
+            let id = v.data.add_server(NewServer {
+                name: input.name,
+                host: input.host.trim().to_string(),
+                port: input.port,
+                user: input.user.trim().to_string(),
+                key_id: input.key_id,
+                tags: input.tags,
+                authorized_options: Self::clean_options(input.authorized_options)?,
+            })?;
+            v.data.server_mut(&id)?.note = input.note;
+            v.save(&self.path)?;
+            Ok(id)
+        })
+    }
+
+    pub fn update_server(&self, id: &str, input: ServerInput) -> Result<()> {
+        self.with_vault_mut(|v| {
+            // Validate through the same path as creation, on a scratch copy.
+            let mut scratch = v.data.clone();
+            scratch.remove_server(id)?;
+            let probe = scratch.add_server(NewServer {
+                name: input.name.clone(),
+                host: input.host.trim().to_string(),
+                port: input.port,
+                user: input.user.trim().to_string(),
+                key_id: input.key_id.clone(),
+                tags: input.tags.clone(),
+                authorized_options: Self::clean_options(input.authorized_options.clone())?,
+            })?;
+            let validated = scratch.server(&probe)?.clone();
+            let s = v.data.server_mut(id)?;
+            // A changed host/port invalidates the pinned host key.
+            if s.host != validated.host || s.port != validated.port {
+                s.host_key_fingerprint = None;
+            }
+            s.name = validated.name;
+            s.host = validated.host;
+            s.port = validated.port;
+            s.user = validated.user;
+            s.key_id = validated.key_id;
+            s.tags = validated.tags;
+            s.authorized_options = validated.authorized_options;
+            s.note = input.note;
+            v.save(&self.path)
+        })
+    }
+
+    pub fn remove_server(&self, id: &str) -> Result<()> {
+        self.with_vault_mut(|v| {
+            v.data.remove_server(id)?;
+            v.save(&self.path)
+        })
+    }
+
+    /// Store the host key fingerprint the user confirmed.
+    pub fn trust_host_key(&self, server_id: &str, fingerprint: &str) -> Result<()> {
+        if !fingerprint.starts_with("SHA256:") || fingerprint.len() > 100 || fingerprint.contains(char::is_whitespace) {
+            return Err(Error::Invalid("malformed host key fingerprint".into()));
+        }
+        self.with_vault_mut(|v| {
+            v.data.server_mut(server_id)?.host_key_fingerprint = Some(fingerprint.to_string());
+            v.save(&self.path)
+        })
+    }
+
+    pub fn update_settings(&self, settings: Settings) -> Result<()> {
+        if let Some(o) = &settings.default_authorized_options {
+            validate_authorized_options(o)?;
+        }
+        self.with_vault_mut(|v| {
+            v.data.settings = settings;
+            v.save(&self.path)
+        })
+    }
+
+    pub fn terminal_target(&self, server_id: &str) -> Result<(Server, KeyEntry)> {
+        self.with_vault(|v| {
+            let s = v.data.server(server_id)?.clone();
+            let k = v.data.key(&s.key_id)?.clone();
+            Ok((s, k))
+        })
+    }
+
+    // ---- rotation ----------------------------------------------------------------------
+
+    /// Rotate `old_key_id` across all servers using it. Blocking; run on a worker thread.
+    /// `progress(done, total)` is called after every server.
+    pub fn rotate(
+        &self,
+        old_key_id: &str,
+        resume_key_id: Option<String>,
+        concurrency: usize,
+        timeouts: Timeouts,
+        mut progress: impl FnMut(usize, usize) + Send,
+    ) -> Result<RotationReport> {
+        // Take a working copy; block other mutations while the rotation runs.
+        let mut data = {
+            let mut g = self.inner();
+            if g.rotating {
+                return Err(Error::Invalid("a rotation is already running".into()));
+            }
+            let v = g.vault.as_ref().ok_or_else(|| Error::Invalid("vault is locked".into()))?;
+            let data = v.data.clone();
+            g.rotating = true;
+            g.last_activity = Instant::now();
+            data
+        };
+        let total = data.servers.iter().filter(|s| s.key_id == old_key_id).count();
+        let old = old_key_id.to_string();
+
+        let result = (|| {
+            let exec = SshExecutor::new(timeouts)?;
+            let mut opts = RotateOptions::new(now());
+            opts.concurrency = concurrency;
+            opts.resume_key_id = resume_key_id;
+            let mut persist = |d: &ess_core::VaultData| -> Result<()> {
+                let mut g = self.inner();
+                g.last_activity = Instant::now();
+                let v = g.vault.as_mut().ok_or_else(|| Error::Invalid("vault was locked during rotation".into()))?;
+                v.data = d.clone();
+                v.save(&self.path)?;
+                let done = total - d.servers.iter().filter(|s| s.key_id == old).count();
+                progress(done, total);
+                Ok(())
+            };
+            rotate_key(&mut data, old_key_id, &exec, &opts, &mut persist)
+        })();
+
+        self.inner().rotating = false;
+        result
+    }
+
+    // ---- terminals ---------------------------------------------------------------------
+
+    pub async fn register_terminal(&self, id: String, handle: TerminalHandle) {
+        self.terminals.lock().await.insert(id, handle);
+    }
+
+    pub async fn terminal(&self, id: &str) -> Result<TerminalHandle> {
+        self.touch();
+        self.terminals.lock().await.get(id).cloned().ok_or_else(|| Error::NotFound("terminal session".into()))
+    }
+
+    pub async fn forget_terminal(&self, id: &str) {
+        self.terminals.lock().await.remove(id);
+    }
+
+    pub async fn close_all_terminals(&self) {
+        let all: Vec<_> = self.terminals.lock().await.drain().map(|(_, h)| h).collect();
+        for h in all {
+            h.close().await;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn svc() -> (Service, tempfile::TempDir) {
+        let dir = tempfile::tempdir().unwrap();
+        (Service::new(dir.path().join("vault.ess")), dir)
+    }
+
+    fn input(key_id: &str) -> ServerInput {
+        ServerInput {
+            name: "web".into(),
+            host: "10.0.0.1".into(),
+            port: 22,
+            user: "root".into(),
+            key_id: key_id.into(),
+            tags: vec![],
+            authorized_options: None,
+            note: String::new(),
+        }
+    }
+
+    fn first_key(s: &Service) -> String {
+        s.overview().unwrap().keys[0].id.clone()
+    }
+
+    #[test]
+    fn create_lock_unlock_cycle() {
+        let (s, _d) = svc();
+        assert!(!s.status().exists);
+        let rk = s.create("a-long-password").unwrap();
+        assert!(!rk.is_empty() && s.status().unlocked && s.status().exists);
+        s.generate_key("main").unwrap();
+        s.lock().unwrap();
+        assert!(!s.status().unlocked);
+        assert!(s.overview().is_err(), "locked vault serves nothing");
+        assert!(s.unlock("wrong-password!!").is_err());
+        s.unlock("a-long-password").unwrap();
+        assert_eq!(s.overview().unwrap().keys.len(), 1);
+        assert!(s.create("another-long-password").is_err(), "must not overwrite an existing vault");
+    }
+
+    #[test]
+    fn weak_passwords_rejected() {
+        let (s, _d) = svc();
+        assert!(s.create("short").is_err());
+        assert!(!s.status().exists);
+    }
+
+    #[test]
+    fn recovery_flow_resets_password_and_recovery_key() {
+        let (s, _d) = svc();
+        let rk = s.create("first-password-1").unwrap();
+        s.generate_key("k").unwrap();
+        s.lock().unwrap();
+        let rk2 = s.unlock_with_recovery(&rk, "second-password-2").unwrap();
+        assert_ne!(rk, rk2);
+        s.lock().unwrap();
+        assert!(s.unlock("first-password-1").is_err());
+        s.unlock("second-password-2").unwrap();
+        assert_eq!(s.overview().unwrap().keys.len(), 1);
+        s.lock().unwrap();
+        assert!(s.unlock_with_recovery(&rk, "third-password-3").is_err(), "old recovery key is dead");
+    }
+
+    #[test]
+    fn change_password_requires_current() {
+        let (s, _d) = svc();
+        s.create("original-password").unwrap();
+        assert!(s.change_password("not-the-password", "new-password-123").is_err());
+        s.change_password("original-password", "new-password-123").unwrap();
+        s.lock().unwrap();
+        assert!(s.unlock("original-password").is_err());
+        assert!(s.unlock("new-password-123").is_ok());
+    }
+
+    #[test]
+    fn auto_lock_after_idle() {
+        let (s, _d) = svc();
+        s.create("a-long-password").unwrap();
+        assert!(!s.tick(), "fresh activity keeps it open");
+        let mut st = s.overview().unwrap().settings;
+        st.auto_lock_secs = 1;
+        s.update_settings(st).unwrap();
+        std::thread::sleep(Duration::from_millis(1100));
+        assert!(s.tick());
+        assert!(!s.status().unlocked);
+        s.unlock("a-long-password").unwrap();
+        let mut st = s.overview().unwrap().settings;
+        st.auto_lock_secs = 0;
+        s.update_settings(st).unwrap();
+        s.inner().last_activity -= Duration::from_secs(10_000);
+        assert!(!s.tick(), "0 disables auto-lock");
+    }
+
+    #[test]
+    fn server_crud_and_validation() {
+        let (s, _d) = svc();
+        s.create("a-long-password").unwrap();
+        s.generate_key("k").unwrap();
+        let kid = first_key(&s);
+        assert!(s.add_server(ServerInput { host: "-oProxyCommand=evil".into(), ..input(&kid) }).is_err());
+        assert!(s.add_server(ServerInput { user: "a b".into(), ..input(&kid) }).is_err());
+        assert!(s.add_server(ServerInput { authorized_options: Some("a b".into()), ..input(&kid) }).is_err());
+        assert!(s.add_server(input("nonexistent")).is_err());
+        let id = s.add_server(ServerInput { authorized_options: Some("  from=\"10.0.0.0/8\" ".into()), ..input(&kid) }).unwrap();
+        s.trust_host_key(&id, "SHA256:abc").unwrap();
+        assert!(s.trust_host_key(&id, "md5:xx").is_err());
+
+        // editing the name keeps the pinned key; changing the host drops it
+        s.update_server(&id, ServerInput { name: "renamed".into(), ..input(&kid) }).unwrap();
+        assert_eq!(s.overview().unwrap().servers[0].host_key_fingerprint.as_deref(), Some("SHA256:abc"));
+        s.update_server(&id, ServerInput { host: "10.9.9.9".into(), ..input(&kid) }).unwrap();
+        let o = s.overview().unwrap();
+        assert_eq!(o.servers[0].host_key_fingerprint, None);
+        assert_eq!(o.servers[0].name, "web");
+        assert_eq!(o.keys[0].servers_using, 1);
+
+        s.remove_server(&id).unwrap();
+        assert!(s.overview().unwrap().servers.is_empty());
+    }
+
+    #[test]
+    fn changes_survive_restart() {
+        let (s, d) = svc();
+        s.create("a-long-password").unwrap();
+        s.generate_key("k").unwrap();
+        let kid = first_key(&s);
+        s.add_server(input(&kid)).unwrap();
+        drop(s);
+        let s2 = Service::new(d.path().join("vault.ess"));
+        assert!(s2.status().exists && !s2.status().unlocked);
+        s2.unlock("a-long-password").unwrap();
+        assert_eq!(s2.overview().unwrap().servers.len(), 1);
+    }
+
+    #[test]
+    fn key_deletion_rules_and_import_dedup() {
+        let (s, _d) = svc();
+        s.create("a-long-password").unwrap();
+        s.generate_key("k").unwrap();
+        let kid = first_key(&s);
+        s.add_server(input(&kid)).unwrap();
+        assert!(s.delete_key(&kid).is_err(), "in use");
+        s.generate_key("spare").unwrap();
+        let spare = s.overview().unwrap().keys.iter().find(|k| k.label == "spare").unwrap().id.clone();
+        s.delete_key(&spare).unwrap();
+        assert_eq!(s.overview().unwrap().keys.len(), 1);
+
+        // importing the same key twice is refused
+        let (state, _) = {
+            let g = s.inner();
+            let k = g.vault.as_ref().unwrap().data.keys[0].private_openssh.expose().to_string();
+            (k, ())
+        };
+        assert!(s.import_key("again", &state, None).is_err());
+    }
+
+    #[test]
+    fn overview_never_leaks_private_keys() {
+        let (s, _d) = svc();
+        s.create("a-long-password").unwrap();
+        s.generate_key("k").unwrap();
+        let json = serde_json::to_string(&s.overview().unwrap()).unwrap();
+        assert!(!json.contains("PRIVATE KEY"));
+        assert!(json.contains("ssh-ed25519"));
+    }
+
+    #[test]
+    fn rotating_blocks_mutation_and_lock() {
+        let (s, _d) = svc();
+        s.create("a-long-password").unwrap();
+        s.inner().rotating = true;
+        assert!(s.generate_key("x").is_err());
+        assert!(s.lock().is_err());
+        assert!(!s.tick());
+        s.inner().rotating = false;
+        assert!(s.generate_key("x").is_ok());
+    }
+}
