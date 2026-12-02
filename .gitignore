@@ -1,0 +1,6 @@
+/target
+*.ess
+*.bak
+*.tmp
+.env
+node_modules/
