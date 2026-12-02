@@ -1,0 +1,27 @@
+//! EasySecureSSH SSH layer: host key pinning, remote execution for key rotation,
+//! and interactive terminal sessions. Private keys never leave this process:
+//! authentication is done in memory, so no ssh-agent or temp key files are needed.
+
+mod conn;
+mod executor;
+mod hostkey;
+mod terminal;
+
+pub use executor::SshExecutor;
+pub use hostkey::{scan_host_key, HostKeyInfo};
+pub use terminal::{open_terminal, TerminalEvent, TerminalHandle};
+
+use std::time::Duration;
+
+/// Network timeouts used for every connection.
+#[derive(Debug, Clone, Copy)]
+pub struct Timeouts {
+    pub connect: Duration,
+    pub command: Duration,
+}
+
+impl Default for Timeouts {
+    fn default() -> Self {
+        Self { connect: Duration::from_secs(10), command: Duration::from_secs(30) }
+    }
+}

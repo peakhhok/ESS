@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/ess-core"]
+members = ["crates/ess-core", "crates/ess-ssh"]
 
 [workspace.package]
 version = "0.1.0"

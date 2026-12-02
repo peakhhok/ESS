@@ -1,0 +1,282 @@
+//! End-to-end tests against a real OpenSSH `sshd` started on a random port with a
+//! throw-away system user. Skipped automatically when sshd / root is unavailable.
+
+use ess_core::keys::{authorized_line, generate_key, key_blob};
+use ess_core::model::{NewServer, VaultData};
+use ess_core::rotate::{rotate_key, Outcome, RotateOptions};
+use ess_core::Error;
+use ess_ssh::{open_terminal, scan_host_key, SshExecutor, TerminalEvent, Timeouts};
+use std::net::TcpListener;
+use std::path::Path;
+use std::process::{Child, Command, Stdio};
+use std::time::Duration;
+
+struct Sshd {
+    child: Child,
+    user: String,
+    home: String,
+    port: u16,
+    _dir: tempfile::TempDir,
+}
+
+impl Drop for Sshd {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        let _ = Command::new("userdel").args(["-r", &self.user]).output();
+    }
+}
+
+fn sh(cmd: &str) {
+    let st = Command::new("sh").arg("-c").arg(cmd).status().unwrap();
+    assert!(st.success(), "failed: {cmd}");
+}
+
+fn start_sshd(initial_pub: &str) -> Option<Sshd> {
+    if !Path::new("/usr/sbin/sshd").exists() || Command::new("id").arg("-u").output().ok()?.stdout != b"0\n" {
+        eprintln!("SKIP: sshd or root not available");
+        return None;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let user = format!("esst{}x{}", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::SeqCst));
+    sh(&format!("useradd -m -s /bin/sh {user} && usermod -p '*' {user}"));
+    let home = format!("/home/{user}");
+    sh(&format!(
+        "mkdir -p {home}/.ssh && chmod 700 {home}/.ssh && cat > {home}/.ssh/authorized_keys <<'EOF'\n{initial_pub}\nEOF\n\
+         chmod 600 {home}/.ssh/authorized_keys && chown -R {user}: {home}/.ssh"
+    ));
+    let d = dir.path().display();
+    sh(&format!("ssh-keygen -q -t ed25519 -N '' -f {d}/host_key"));
+    sh("mkdir -p /run/sshd");
+    let port = {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        l.local_addr().unwrap().port()
+    };
+    std::fs::write(
+        format!("{d}/sshd_config"),
+        format!(
+            "Port {port}\nListenAddress 127.0.0.1\nHostKey {d}/host_key\nPidFile {d}/sshd.pid\n\
+             PasswordAuthentication no\nPubkeyAuthentication yes\nUsePAM no\nStrictModes yes\n\
+             AllowUsers {user}\nLogLevel ERROR\n"
+        ),
+    )
+    .unwrap();
+    #[allow(clippy::zombie_processes)] // reaped in `Sshd::drop`
+    let child = Command::new("/usr/sbin/sshd")
+        .args(["-D", "-e", "-f", &format!("{d}/sshd_config")])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    for _ in 0..100 {
+        if std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() {
+            return Some(Sshd { child, user, home, port, _dir: dir });
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    panic!("sshd did not start");
+}
+
+fn authorized(s: &Sshd) -> String {
+    std::fs::read_to_string(format!("{}/.ssh/authorized_keys", s.home)).unwrap()
+}
+
+fn rt() -> tokio::runtime::Runtime {
+    tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap()
+}
+
+fn fixture(initial_pub_override: Option<&str>) -> Option<(Sshd, VaultData, String)> {
+    let key = generate_key("it", 1_700_000_000).unwrap();
+    let sshd = start_sshd(initial_pub_override.unwrap_or(&key.public_openssh))?;
+    let mut data = VaultData::default();
+    let kid = data.add_key(key);
+    let host_key = rt()
+        .block_on(scan_host_key("127.0.0.1", sshd.port, Duration::from_secs(5)))
+        .unwrap();
+    let sid = data
+        .add_server(NewServer {
+            name: "local".into(),
+            host: "127.0.0.1".into(),
+            port: sshd.port,
+            user: sshd.user.clone(),
+            key_id: kid,
+            tags: vec![],
+            authorized_options: Some("from=\"127.0.0.1\"".into()),
+        })
+        .unwrap();
+    data.server_mut(&sid).unwrap().host_key_fingerprint = Some(host_key.fingerprint);
+    Some((sshd, data, sid))
+}
+
+#[test]
+fn scan_reports_the_same_fingerprint_as_ssh_keygen() {
+    let Some((sshd, data, _)) = fixture(None) else { return };
+    let expected = String::from_utf8(
+        Command::new("ssh-keygen").args(["-lf", &format!("{}/host_key.pub", sshd._dir.path().display())]).output().unwrap().stdout,
+    )
+    .unwrap();
+    let fp = data.servers[0].host_key_fingerprint.clone().unwrap();
+    assert!(expected.contains(&fp), "ssh-keygen says {expected}, we say {fp}");
+}
+
+#[test]
+fn rotation_over_real_ssh_replaces_the_key_and_keeps_access() {
+    // Seed the server with the key *including* the server-side option, as a rotation would.
+    let seed = generate_key("seed", 1_700_000_000).unwrap();
+    let Some((sshd, mut data, sid)) = fixture(Some(&authorized_line(&seed.public_openssh, Some("from=\"127.0.0.1\"")).unwrap())) else { return };
+    // make the vault's key be the seeded one
+    data.keys[0] = seed;
+    let old_id = data.keys[0].id.clone();
+    data.servers[0].key_id = old_id.clone();
+    let old_blob = key_blob(&data.keys[0].public_openssh).unwrap();
+
+    let exec = SshExecutor::new(Timeouts::default()).unwrap();
+    let report = rotate_key(&mut data, &old_id, &exec, &RotateOptions::new(1_800_000_000), &mut |_| Ok(())).unwrap();
+
+    assert!(report.is_clean(), "{report:#?}");
+    let new_id = report.new_key_id.clone().unwrap();
+    let new_blob = key_blob(&data.key(&new_id).unwrap().public_openssh).unwrap();
+    let file = authorized(&sshd);
+    assert!(file.contains(&new_blob), "new key installed");
+    assert!(!file.contains(&old_blob), "old key removed");
+    assert!(file.contains("from=\"127.0.0.1\" ssh-ed25519"), "server-side option installed: {file}");
+    assert_eq!(file.lines().count(), 1, "{file}");
+    assert_eq!(data.server(&sid).unwrap().key_id, new_id);
+    // file modes preserved
+    let mode = std::fs::metadata(format!("{}/.ssh/authorized_keys", sshd.home)).unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    assert_eq!(mode.permissions().mode() & 0o777, 0o600);
+
+    // The old key is really dead and the new one works.
+    use ess_core::rotate::RemoteExecutor;
+    let server = data.server(&sid).unwrap().clone();
+    assert!(exec.verify(&server, data.key(&new_id).unwrap()).is_ok());
+    assert!(exec.verify(&server, data.key(&old_id).unwrap()).is_err());
+
+    // A second rotation (new -> newer) also works.
+    let r2 = rotate_key(&mut data, &new_id, &exec, &RotateOptions::new(1_900_000_000), &mut |_| Ok(())).unwrap();
+    assert!(r2.is_clean(), "{r2:#?}");
+}
+
+#[test]
+fn rotation_survives_authorized_keys_without_trailing_newline_and_keeps_other_keys() {
+    let key = generate_key("it", 1).unwrap();
+    let other = generate_key("someone-else", 1).unwrap();
+    // no trailing newline, an unrelated key we must not touch
+    let content = format!("{}\n{}", other.public_openssh, key.public_openssh);
+    let Some((sshd, mut data, _)) = fixture(None) else { return };
+    std::fs::write(format!("{}/.ssh/authorized_keys", sshd.home), content.trim_end()).unwrap();
+    // make `key` the vault key and (re)authorize it in the file
+    data.keys[0] = key;
+    let old_id = data.keys[0].id.clone();
+    data.servers[0].key_id = old_id.clone();
+    data.servers[0].authorized_options = None;
+
+    let exec = SshExecutor::new(Timeouts::default()).unwrap();
+    let report = rotate_key(&mut data, &old_id, &exec, &RotateOptions::new(5), &mut |_| Ok(())).unwrap();
+    assert!(report.is_clean(), "{report:#?}");
+    let file = authorized(&sshd);
+    assert!(file.contains(&key_blob(&other.public_openssh).unwrap()), "foreign key preserved:\n{file}");
+    assert_eq!(file.lines().count(), 2, "{file}");
+}
+
+#[test]
+fn unreachable_or_unauthorized_server_fails_cleanly_and_keeps_old_key() {
+    let Some((sshd, mut data, _)) = fixture(None) else { return };
+    // Wrong key in the vault: the server will reject authentication.
+    let bogus = generate_key("bogus", 1).unwrap();
+    let bogus_id = data.add_key(bogus);
+    data.servers[0].key_id = bogus_id.clone();
+    let exec = SshExecutor::new(Timeouts::default()).unwrap();
+    let report = rotate_key(&mut data, &bogus_id, &exec, &RotateOptions::new(5), &mut |_| Ok(())).unwrap();
+    assert!(matches!(report.servers[0].outcome, Outcome::Failed { .. }), "{report:#?}");
+    assert_eq!(data.servers[0].key_id, bogus_id);
+    assert_eq!(data.keys.len(), 2, "unused new key discarded");
+    drop(sshd);
+}
+
+#[test]
+fn changed_or_missing_host_key_is_refused() {
+    let Some((_sshd, mut data, sid)) = fixture(None) else { return };
+    let exec = SshExecutor::new(Timeouts::default()).unwrap();
+    use ess_core::rotate::RemoteExecutor;
+    let key = data.keys[0].clone();
+
+    data.server_mut(&sid).unwrap().host_key_fingerprint = Some("SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA".into());
+    let err = exec.verify(data.server(&sid).unwrap(), &key).unwrap_err();
+    assert!(matches!(err, Error::HostKey(ref m) if m.contains("CHANGED")), "{err}");
+
+    data.server_mut(&sid).unwrap().host_key_fingerprint = None;
+    let err = exec.verify(data.server(&sid).unwrap(), &key).unwrap_err();
+    assert!(matches!(err, Error::HostKey(ref m) if m.contains("not trusted")), "{err}");
+}
+
+#[test]
+fn connection_refused_is_reported_not_hung() {
+    let key = generate_key("k", 1).unwrap();
+    let mut data = VaultData::default();
+    let kid = data.add_key(key.clone());
+    let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port(); // closed again
+    let sid = data
+        .add_server(NewServer { name: "gone".into(), host: "127.0.0.1".into(), port, user: "x".into(), key_id: kid, tags: vec![], authorized_options: None })
+        .unwrap();
+    data.server_mut(&sid).unwrap().host_key_fingerprint = Some("SHA256:x".into());
+    let exec = SshExecutor::new(Timeouts { connect: Duration::from_secs(3), command: Duration::from_secs(3) }).unwrap();
+    use ess_core::rotate::RemoteExecutor;
+    assert!(exec.verify(data.server(&sid).unwrap(), &key).is_err());
+}
+
+#[test]
+fn interactive_terminal_runs_commands_and_resizes() {
+    let Some((sshd, data, sid)) = fixture(None) else { return };
+    let server = data.server(&sid).unwrap().clone();
+    let key = data.keys[0].clone();
+    let user = sshd.user.clone();
+
+    rt().block_on(async {
+        let (h, mut rx) = open_terminal(&server, &key, 80, 24, Timeouts::default()).await.unwrap();
+        let mut out = String::new();
+        let mut exit = None;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+
+        // Read events until `needle` shows up in the output (or the session ends).
+        async fn until(
+            rx: &mut tokio::sync::mpsc::Receiver<TerminalEvent>,
+            out: &mut String,
+            exit: &mut Option<u32>,
+            needle: &str,
+            deadline: tokio::time::Instant,
+        ) {
+            while !out.contains(needle) {
+                match tokio::time::timeout_at(deadline, rx.recv()).await {
+                    Ok(Some(TerminalEvent::Data(d))) => out.push_str(&String::from_utf8_lossy(&d)),
+                    Ok(Some(TerminalEvent::Exit(c))) => *exit = c,
+                    Ok(Some(TerminalEvent::Closed)) | Ok(None) => return,
+                    Err(_) => panic!("timeout waiting for {needle:?}, output so far:\n{out}"),
+                }
+            }
+        }
+
+        h.write(b"echo MARK$((20+22)); whoami; echo SZ $(stty size)\n".to_vec()).await.unwrap();
+        until(&mut rx, &mut out, &mut exit, "SZ 24 80", deadline).await;
+        assert!(out.contains("MARK42"), "{out}");
+        assert!(out.contains(&user), "{out}");
+
+        h.resize(120, 40).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        h.write(b"echo SZ2 $(stty size); exit 3\n".to_vec()).await.unwrap();
+        until(&mut rx, &mut out, &mut exit, "SZ2 40 120", deadline).await;
+
+        // drain until the session closes
+        loop {
+            match tokio::time::timeout_at(deadline, rx.recv()).await {
+                Ok(Some(TerminalEvent::Exit(c))) => exit = c,
+                Ok(Some(TerminalEvent::Closed)) | Ok(None) => break,
+                Ok(Some(TerminalEvent::Data(_))) => {}
+                Err(_) => panic!("session did not close"),
+            }
+        }
+        assert_eq!(exit, Some(3));
+    });
+}

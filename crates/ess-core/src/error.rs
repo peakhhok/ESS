@@ -23,6 +23,9 @@ pub enum Error {
     SshKey(String),
     #[error("remote error: {0}")]
     Remote(String),
+    /// The server's host key is unknown or does not match the pinned fingerprint.
+    #[error("host key problem: {0}")]
+    HostKey(String),
     #[error("io error: {0}")]
     Io(#[from] std::io::Error),
     #[error("serialization error: {0}")]

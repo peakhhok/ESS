@@ -54,9 +54,17 @@ revoke(old, via new) ───실패──> RotatedOldKeyStillAuthorized (stale 
 - 구키는 어떤 서버도 사용/stale 로 참조하지 않을 때만 `retired_at` 설정(삭제 아님, 롤백용)
 - `resume_key_id` + `only_servers` 로 실패한 서버만 같은 신규 키로 재시도
 
+## SSH 계층 (`ess-ssh`, 구현 완료)
+
+- **호스트 키 고정**: 저장된 지문이 없으면 접속 거부(`not trusted yet`), 다르면 `CHANGED` 오류로 거부. 최초 지문은 `scan_host_key`로 가져와 **사용자가 확인한 뒤에만** 저장한다. 지문 형식은 `ssh-keygen -lf` 와 동일(`SHA256:...`)
+- **키는 프로세스 밖으로 나가지 않음**: 볼트의 개인키로 메모리에서 직접 인증한다. ssh-agent도 임시 키 파일도 쓰지 않으므로 Windows의 agent 서비스 설정에 의존하지 않는다. 그래서 접속은 외부 터미널 호출 대신 **내장 터미널**(PTY 세션, GUI에서 xterm.js로 렌더링)로 한다
+- **원격 편집**: `sh -s` 의 stdin 으로 POSIX 스크립트를 보내므로 로그인 셸·따옴표에 영향받지 않는다. 키 본문은 base64 문자만 허용. authorize 는 같은 키의 기존 줄을 지우고 다시 추가(옵션 변경 반영, 중복 방지), 마지막 줄 개행 누락·다른 사람 키 보존·파일 모드(600) 유지
+- 연결 중인 키 자신을 revoke 하려는 요청은 거부
+- 실제 OpenSSH sshd 를 띄워 회전(2회 연속), 외부 키 보존, 호스트 키 불일치, 접속 불가, 인증 거부, PTY 입출력·리사이즈·종료코드를 통합 테스트로 검증
+
 ## 다음 단계
 
-1. `ess-ssh`: `RemoteExecutor` 구현(russh, 호스트 키 검증), ssh-agent(Windows 명명된 파이프) 연동
+1. (완료) `ess-ssh`
 2. Windows 보강: DPAPI/Windows Hello로 볼트 키 한 겹 더 감싸기
 3. Tauri GUI: 서버 목록 → 더블클릭 접속(Windows Terminal에서 `ssh`) / 회전 화면 / 복구 키 표시 / 자동 잠금
 4. GitHub Actions: Windows 설치 파일 빌드
