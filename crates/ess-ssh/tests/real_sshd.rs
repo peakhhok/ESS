@@ -570,3 +570,37 @@ fn a_server_that_cannot_be_modified_still_gives_a_working_terminal() {
     });
     sh(&format!("chown {u}: {h} {h}/.bashrc", u = u.sshd.user, h = u.sshd.home));
 }
+
+// ---- latency ---------------------------------------------------------------------------------
+
+#[test]
+fn a_keystroke_round_trip_over_the_terminal_is_fast() {
+    let Some(u) = up_fixture() else { return };
+    rt().block_on(async {
+        let mut o = open_terminal_with(&u.server, &u.key, 80, 24, Timeouts::default(), false).await.unwrap();
+        let mut out = String::new();
+        read_until(&mut o.events, &mut out, "$ ").await; // wait for the first prompt
+        o.handle.write(b"cat\n".to_vec()).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        while let Ok(Some(TerminalEvent::Data(_))) = tokio::time::timeout(Duration::from_millis(50), o.events.recv()).await {}
+
+        let mut times = vec![];
+        for _ in 0..200 {
+            let t0 = std::time::Instant::now();
+            o.handle.write(b"x".to_vec()).await.unwrap();
+            loop {
+                match tokio::time::timeout(Duration::from_secs(5), o.events.recv()).await {
+                    Ok(Some(TerminalEvent::Data(d))) if d.contains(&b'x') => break,
+                    Ok(Some(_)) => {}
+                    other => panic!("no echo within 5s: {other:?}"),
+                }
+            }
+            times.push(t0.elapsed());
+        }
+        times.sort();
+        let (p50, p95, max) = (times[100], times[190], times[199]);
+        println!("keystroke round trip over loopback: p50={p50:?} p95={p95:?} max={max:?}");
+        assert!(p95 < Duration::from_millis(100), "p95 too slow: {p95:?}");
+        o.handle.close().await;
+    });
+}
