@@ -1,5 +1,5 @@
 import { api, errText, events, type UploadReport } from "./api";
-import { clear, field, h, modal, toast } from "./util";
+import { clear, h, toast } from "./util";
 
 /** Where a dropped file goes: the terminal that is currently in front. */
 export interface UploadTarget {
@@ -18,7 +18,16 @@ interface Row {
   bar: HTMLProgressElement;
   text: HTMLElement;
   buttons: HTMLElement;
+  destEl: HTMLElement;
   startedAt: number;
+}
+
+/** What a transfer was started with, so "overwrite and retry" can run it again. */
+interface Job {
+  paths: string[];
+  names: string[];
+  itemCount: number;
+  target: UploadTarget;
 }
 
 // ---- status bar under the terminal ----------------------------------------------------
@@ -100,41 +109,25 @@ export async function handleDrop(paths: string[], target: UploadTarget) {
     return;
   }
 
-  const dest = h("input", { type: "text", value: target.cwd ?? "~", spellcheck: false, class: "mono" });
-  const replace = h("input", { type: "checkbox" });
-  const more = info.names.length < info.files + info.dirs ? `  … 외 ${info.files + info.dirs - info.names.length}개` : "";
-  const body = h("div", {},
-    h("p", { style: "margin-top:0" }, h("b", {}, target.serverName), " 서버로 업로드합니다."),
-    h("div", { class: "droplist mono" }, ...info.names.map((n) => h("div", {}, n)), more ? h("div", { class: "muted" }, more.trim()) : null),
-    h("div", { class: "muted", style: "margin:6px 0 12px" },
-      `파일 ${info.files}개${info.dirs ? ` · 폴더 ${info.dirs}개` : ""} · ${fmtBytes(info.total_bytes)}`),
-    info.left_out.length
-      ? h("div", { class: "callout warn" }, `제외됨 ${info.left_out.length}개: 바로가기(심볼릭 링크) 등은 보안상 따라가지 않습니다.`)
-      : null,
-    field("업로드 위치", dest, target.cwd
-      ? "터미널의 현재 폴더입니다. 없는 폴더는 만들어집니다."
-      : "폴더 추적이 꺼져 있어 홈(~)이 기본값입니다. 없는 폴더는 만들어집니다."),
-    h("label", { style: "display:flex;gap:8px;align-items:center" }, replace, "같은 이름의 파일이 있으면 덮어쓰기 (끄면 건너뜀)"),
-  );
-  const choice = await modal("파일 업로드", body, [
-    { label: "취소", kind: "ghost" },
-    { label: "업로드", kind: "primary", run: () => (dest.value.trim() ? true : (dest.focus(), false)) },
-  ]);
-  if (choice !== 1) return;
-  void startUpload(paths, dest.value.trim(), replace.checked, info.names, info.files + info.dirs, target);
+  // No confirmation dialog: the files go straight to the terminal's current folder (or the home
+  // folder when the server has no folder tracking). Existing files are never overwritten silently;
+  // the result row offers "overwrite" when something was skipped. The row's cancel button stops it.
+  void startUpload({ paths, names: info.names, itemCount: info.files + info.dirs, target }, target.cwd ?? "~", false);
 }
 
-async function startUpload(paths: string[], dest: string, replace: boolean, names: string[], itemCount: number, target: UploadTarget) {
+async function startUpload(job: Job, dest: string, replace: boolean) {
+  const { paths, names, itemCount, target } = job;
   const id = crypto.randomUUID();
   const label = names.length === 0 ? "파일" : names[0] + (itemCount > 1 ? ` 외 ${itemCount - 1}개` : "");
 
   const bar = h("progress", { max: "1", value: "0" }) as HTMLProgressElement;
   const text = h("div", { class: "tx-text muted" }, "연결하는 중…");
   const buttons = h("div", { class: "tx-buttons" });
+  const destEl = h("span", { class: "muted tx-dest mono" }, `→ ${dest}`);
   const el = h("div", { class: "tx" },
-    h("div", { class: "tx-head" }, h("span", { class: "tx-name" }, `↑ ${label}`), h("span", { class: "muted tx-dest mono" }, `→ ${dest}`), buttons),
+    h("div", { class: "tx-head" }, h("span", { class: "tx-name" }, `↑ ${label}`), destEl, buttons),
     bar, text);
-  const row: Row = { id, el, bar, text, buttons, startedAt: Date.now() };
+  const row: Row = { id, el, bar, text, buttons, destEl, startedAt: Date.now() };
   live.set(id, row);
   buttons.append(h("button", { class: "btn small danger", onclick: () => void api.sftpCancel(id) }, "취소"));
   rows.append(el);
@@ -142,7 +135,7 @@ async function startUpload(paths: string[], dest: string, replace: boolean, name
 
   try {
     const report = await api.sftpUpload(id, target.serverId, paths, dest, replace);
-    finish(row, report, target);
+    finish(row, report, job);
   } catch (e) {
     fail(row, errText(e));
   }
@@ -161,13 +154,16 @@ function fail(row: Row, message: string) {
   row.buttons.append(closeButton(row));
 }
 
-function finish(row: Row, r: UploadReport, target: UploadTarget) {
+function finish(row: Row, r: UploadReport, job: Job) {
+  const { target } = job;
   clear(row.buttons);
   row.text.className = "tx-text";
+  row.destEl.textContent = `→ ${r.dest}`; // the resolved absolute path (`~` expanded)
   const parts: string[] = [];
   if (r.uploaded) parts.push(`${r.uploaded}개 업로드 (${fmtBytes(r.bytes)})`);
   if (r.skipped_existing) parts.push(`${r.skipped_existing}개 이미 있어 건너뜀`);
   if (r.failed.length) parts.push(`${r.failed.length}개 실패`);
+  if (r.left_out.length) parts.push(`${r.left_out.length}개 제외(바로가기 등)`);
   const summary = parts.join(" · ") || "변경 없음";
 
   if (r.cancelled) {
@@ -184,6 +180,19 @@ function finish(row: Row, r: UploadReport, target: UploadTarget) {
     row.bar.value = row.bar.max;
     row.el.classList.add("ok");
     row.text.textContent = `✓ ${summary}`;
+  }
+
+  if (!r.cancelled && r.skipped_existing > 0) {
+    // Files that already existed were left alone; replacing them is a deliberate second step.
+    row.buttons.append(h("button", {
+      class: "btn small",
+      title: "서버에 이미 있던 같은 이름의 파일을 새 파일로 바꿉니다",
+      onclick: () => {
+        live.delete(row.id);
+        row.el.remove();
+        void startUpload(job, r.dest, true);
+      },
+    }, "덮어쓰기로 다시"));
   }
 
   if (!r.cancelled && (r.uploaded > 0 || r.skipped_existing > 0)) {
