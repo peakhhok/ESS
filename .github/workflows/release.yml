@@ -1,10 +1,23 @@
 name: Release
 
 # Publishes a signed Windows installer and the `latest.json` feed that the in-app updater reads.
-# Trigger: push a tag such as v0.2.0 (see docs/RELEASING.md).
+#
+# Two ways to start it (see docs/RELEASING.md):
+#   1. Actions tab -> Release -> "Run workflow", enter the version and release notes. No local git needed.
+#   2. Push an annotated tag such as v0.2.0; the tag message becomes the release notes.
 on:
   push:
     tags: ["v[0-9]+.[0-9]+.[0-9]+"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to release, e.g. 0.2.0 (must equal the version in the repository files)"
+        required: true
+        type: string
+      notes:
+        description: "Release notes (shown to users in the app's update dialog)"
+        required: true
+        type: string
 
 permissions:
   contents: write
@@ -22,8 +35,36 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Make sure the tag message is available
-        run: git fetch --force --tags origin "+refs/tags/${GITHUB_REF_NAME}:refs/tags/${GITHUB_REF_NAME}"
+      # User-supplied inputs are passed through env vars (never interpolated into the script).
+      - name: Decide tag, version and release notes
+        env:
+          EVENT: ${{ github.event_name }}
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_NOTES: ${{ inputs.notes }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "$EVENT" = "workflow_dispatch" ]; then
+            if ! [[ "$INPUT_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              echo "::error::version must look like 1.2.3"; exit 1
+            fi
+            VERSION="$INPUT_VERSION"
+            printf '%s\n' "$INPUT_NOTES" > notes.txt
+          else
+            git fetch --force --tags origin "+refs/tags/${GITHUB_REF_NAME}:refs/tags/${GITHUB_REF_NAME}"
+            VERSION="${GITHUB_REF_NAME#v}"
+            git tag -l --format='%(contents)' "${GITHUB_REF_NAME}" > notes.txt
+          fi
+          TAG="v${VERSION}"
+          if [ ! -s notes.txt ] || [ -z "$(tr -d '[:space:]' < notes.txt)" ]; then
+            echo "EasySecureSSH ${TAG}" > notes.txt
+          fi
+          echo "TAG=${TAG}" >> "$GITHUB_ENV"
+          echo "VERSION=${VERSION}" >> "$GITHUB_ENV"
+          # Fail fast (before a long build) if this version was already published.
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "::error::A release for ${TAG} already exists. Bump the version first."; exit 1
+          fi
+          echo "Releasing ${TAG} from ${GITHUB_SHA}"
 
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
@@ -33,15 +74,19 @@ jobs:
           cache: npm
           cache-dependency-path: app/package-lock.json
 
-      - name: Tag and every version field must agree
-        run: node scripts/check-version.mjs "${GITHUB_REF_NAME#v}"
+      - name: Version in the files must equal the version being released
+        run: node scripts/check-version.mjs "$VERSION"
 
       - name: Signing secrets must exist
         env:
           KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          PASS: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
           if [ -z "$KEY" ]; then
             echo "::error::Secret TAURI_SIGNING_PRIVATE_KEY is not set (see docs/RELEASING.md)"; exit 1
+          fi
+          if [ -z "$PASS" ]; then
+            echo "::error::Secret TAURI_SIGNING_PRIVATE_KEY_PASSWORD is not set (see docs/RELEASING.md)"; exit 1
           fi
 
       - name: Tests
@@ -60,8 +105,6 @@ jobs:
 
       - name: Assemble release files
         run: |
-          TAG="${GITHUB_REF_NAME}"
-          VERSION="${TAG#v}"
           EXE="$(ls target/release/bundle/nsis/*-setup.exe | head -n 1)"
           SIG="${EXE}.sig"
           test -f "$EXE" && test -f "$SIG"
@@ -69,9 +112,6 @@ jobs:
           # A signature from a different key than the one compiled into the app would make
           # every installed copy reject this release. Stop before publishing.
           node scripts/check-updater-key.mjs app/src-tauri/updater.pub "$SIG"
-
-          git tag -l --format='%(contents)' "$TAG" > notes.txt
-          if [ ! -s notes.txt ]; then echo "EasySecureSSH ${TAG}" > notes.txt; fi
 
           mkdir release-files
           cp "$EXE" "$SIG" release-files/
@@ -85,7 +125,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          TAG="${GITHUB_REF_NAME}"
           # Create as a draft, then publish, so `latest.json` never points at files that are not there yet.
-          gh release create "$TAG" release-files/* --draft --title "EasySecureSSH ${TAG}" --notes-file notes.txt
+          # `--target` creates the tag on this exact commit when the release is published, so no tag
+          # has to be pushed beforehand.
+          gh release create "$TAG" release-files/* --draft --target "$GITHUB_SHA" \
+            --title "EasySecureSSH ${TAG}" --notes-file notes.txt
           gh release edit "$TAG" --draft=false
