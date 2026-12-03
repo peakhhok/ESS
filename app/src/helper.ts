@@ -87,7 +87,12 @@ export type Help =
   | { kind: "idle" }
   | { kind: "cmds"; typed: string; items: { name: string; d: string }[]; total: number; exact: Cmd | null }
   | { kind: "unknown"; name: string }
-  | { kind: "args"; name: string; sub: Sub | null; cmd: Cmd; word: string; subs: Sub[] | null; opts: Opt[]; used: Set<string>; hint: string | null };
+  | { kind: "args"; name: string; sub: Sub | null; cmd: Cmd; word: string; subs: Sub[] | null; opts: Opt[]; used: Set<string>; hint: string | null;
+    /** The command name is complete but no space has been typed yet: options show right away, and a click must add the space. */
+    lead: boolean;
+    /** Other commands that start with what is typed (only when `lead`). */
+    others: string[];
+  };
 
 /** The spellings of an option label: "-a, --all" -> ["-a", "--all"]. */
 export function spellings(label: string): string[] {
@@ -136,6 +141,11 @@ export function analyze(line: string | null): Help {
     // typing the command name itself
     if (cur === "" || /[/~$.]/.test(cur[0])) return { kind: "idle" };
     const exact = COMMAND_MAP.get(cur) ?? null;
+    if (exact && ((exact.o?.length ?? 0) > 0 || (exact.s?.length ?? 0) > 0)) {
+      // "df" is already a whole command: show its options now instead of "df" again
+      const others = COMMANDS.filter(([n]) => n !== cur && n.startsWith(cur)).map(([n]) => n);
+      return { kind: "args", name: cur, sub: null, cmd: exact, word: "", subs: exact.s ? exact.s : null, opts: exact.o ?? [], used: new Set(), hint: null, lead: true, others };
+    }
     const matches = COMMANDS.filter(([n]) => n.startsWith(cur)).map(([name, c]) => ({ name, d: c.d }));
     if (exact) matches.sort((a, b) => (a.name === cur ? -1 : b.name === cur ? 1 : 0));
     if (matches.length === 0) return { kind: "unknown", name: cur };
@@ -160,7 +170,7 @@ export function analyze(line: string | null): Help {
   }
   if (cmd.s && plain.length === 0 && !cur.startsWith("-")) {
     const subs = cmd.s.filter((s) => s.n.startsWith(cur));
-    return { kind: "args", name, sub: null, cmd, word: cur, subs, opts: [], used, hint: subs.length === 0 ? "목록에 없는 하위 명령이에요" : null };
+    return { kind: "args", name, sub: null, cmd, word: cur, subs, opts: [], used, hint: subs.length === 0 ? "목록에 없는 하위 명령이에요" : null, lead: false, others: [] };
   }
 
   const pool: Opt[] = [...(sub?.o ?? []), ...(cmd.o ?? [])];
@@ -173,7 +183,7 @@ export function analyze(line: string | null): Help {
     if (opts.length === 0 && pool.length > 0) hint = "파일·값을 입력하는 중이에요. -를 입력하면 옵션이 나와요";
   }
   if (pool.length === 0) hint = `이 명령의 옵션은 ${name} --help 또는 man ${name} 으로 볼 수 있어요`;
-  return { kind: "args", name, sub, cmd, word: cur, subs: null, opts, used, hint };
+  return { kind: "args", name, sub, cmd, word: cur, subs: null, opts, used, hint, lead: false, others: [] };
 }
 
 // ---------------------------------------------------------------- the strip
@@ -223,7 +233,7 @@ export function createHelper(insert: (text: string) => void): HelperUi {
     raf = 0;
     const help = analyze(term ? typedText(term) : null);
     const cap = capacity();
-    const s = JSON.stringify([help.kind, "typed" in help ? help.typed : "", "word" in help ? help.word : "", "name" in help ? help.name : "", "sub" in help ? help.sub?.n : "", "used" in help ? [...help.used] : "", cap]);
+    const s = JSON.stringify([help.kind, "typed" in help ? help.typed : "", "word" in help ? help.word : "", "name" in help ? help.name : "", "sub" in help ? help.sub?.n : "", "lead" in help ? help.lead : "", "used" in help ? [...help.used] : "", cap]);
     if (s === sig) return;
     sig = s;
     list.replaceChildren();
@@ -262,18 +272,23 @@ export function createHelper(insert: (text: string) => void): HelperUi {
         note.textContent = help.hint ?? (help.cmd.ex && !help.sub ? `예) ${help.cmd.ex}` : help.subs ? "하위 명령을 골라 보세요" : "");
         let n = 0;
         const total = (help.subs?.length ?? 0) + help.opts.length;
+        const lead = help.lead ? " " : ""; // the space the user has not typed yet
         for (const sb of help.subs ?? []) {
           if (n >= cap) break;
-          list.append(item(h("span", {}, h("b", {}, sb.n.slice(0, help.word.length)), sb.n.slice(help.word.length)), sb.d, sb.n.slice(help.word.length) + " "));
+          list.append(item(h("span", {}, h("b", {}, sb.n.slice(0, help.word.length)), sb.n.slice(help.word.length)), sb.d, lead + sb.n.slice(help.word.length) + " "));
           n++;
         }
         for (const [label, desc] of help.opts) {
           if (n >= cap) break;
           const used = isUsed(label, help.used);
-          list.append(item(label, used ? `${desc}  (이미 입력함)` : desc, optionText(label, help.word), { used, title: desc }));
+          list.append(item(label, used ? `${desc}  (이미 입력함)` : desc, lead + optionText(label, help.word), { used, title: desc }));
           n++;
         }
         more(n, total);
+        if (help.others.length > 0) {
+          const o = `다른 후보: ${help.others.slice(0, 5).join(", ")}${help.others.length > 5 ? " …" : ""}`;
+          moreEl.textContent = moreEl.textContent ? `${o} · ${moreEl.textContent.replace(/^… /, "")}` : o;
+        }
         break;
       }
     }
