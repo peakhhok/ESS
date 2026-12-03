@@ -85,6 +85,7 @@ const SUDO_VALUE = new Set(["-u", "-g", "-h", "-p", "-C", "-U", "-r", "-t"]);
 
 export type Help =
   | { kind: "idle" }
+  | { kind: "start" }
   | { kind: "cmds"; typed: string; items: { name: string; d: string }[]; total: number; exact: Cmd | null }
   | { kind: "unknown"; name: string }
   | { kind: "args"; name: string; sub: Sub | null; cmd: Cmd; word: string; subs: Sub[] | null; opts: Opt[]; used: Set<string>; hint: string | null;
@@ -139,7 +140,8 @@ export function analyze(line: string | null): Help {
 
   if (start === last) {
     // typing the command name itself
-    if (cur === "" || /[/~$.]/.test(cur[0])) return { kind: "idle" };
+    if (cur === "") return { kind: "start" }; // an empty command line: suggest where to begin
+    if (/[/~$.]/.test(cur[0])) return { kind: "idle" };
     const exact = COMMAND_MAP.get(cur) ?? null;
     if (exact && ((exact.o?.length ?? 0) > 0 || (exact.s?.length ?? 0) > 0)) {
       // "df" is already a whole command: show its options now instead of "df" again
@@ -188,6 +190,10 @@ export function analyze(line: string | null): Help {
 
 // ---------------------------------------------------------------- the strip
 
+/** What a beginner may want to try first, in this order (the strip shows as many as fit). */
+const STARTERS = ["ls", "cd", "pwd", "cat", "nano", "mkdir", "cp", "mv", "rm", "grep", "find", "df", "free", "top", "ps", "sudo", "systemctl", "tail", "git", "ssh"];
+
+const START_TEXT = "명령어를 클릭하면 입력돼요(Enter로 실행). 앞글자를 입력하면 후보가 좁혀지고, 이름을 다 입력하면 옵션 설명이 나와요.";
 const IDLE_TEXT = "명령어의 앞글자를 입력해 보세요 (예: c → cd, cp, cat …). 명령어 뒤에 공백을 입력하면 옵션 설명이 나와요. 항목을 클릭하면 입력됩니다.";
 
 export interface HelperUi {
@@ -246,6 +252,17 @@ export function createHelper(insert: (text: string) => void): HelperUi {
         head.append(h("b", {}, "💡 리눅스 도우미"));
         note.textContent = IDLE_TEXT;
         break;
+      case "start": {
+        head.append(h("b", {}, "💡 처음이라면 이 명령부터 해 보세요"));
+        note.textContent = START_TEXT;
+        const shown = STARTERS.slice(0, cap);
+        for (const n of shown) {
+          const c = COMMAND_MAP.get(n);
+          if (c) list.append(item(n, c.d, n + " ", { title: c.ex ? `${c.d}\n예) ${c.ex}` : c.d }));
+        }
+        more(shown.length, STARTERS.length);
+        break;
+      }
       case "unknown":
         head.append(h("b", {}, help.name), h("span", { class: "muted" }, " — 도우미 목록에 없는 명령이에요"));
         note.textContent = `설명서: man ${help.name} · 간단 도움말: ${help.name} --help (직접 만든 스크립트나 새 프로그램일 수 있어요)`;
