@@ -122,6 +122,34 @@ export interface UploadReport {
   cancelled: boolean;
 }
 
+export interface FileEntry {
+  name: string;
+  is_dir: boolean;
+  is_symlink: boolean;
+  size: number;
+  /** Unix seconds, if the server reports it. */
+  modified: number | null;
+}
+
+export interface Listing {
+  /** Absolute path that was listed. */
+  path: string;
+  entries: FileEntry[];
+  /** Entries left out because the listing limit was reached. */
+  hidden: number;
+}
+
+export interface DownloadReport {
+  /** Local folder the items were saved in. */
+  dest: string;
+  downloaded: number;
+  skipped_existing: number;
+  bytes: number;
+  failed: { path: string; error: string }[];
+  left_out: string[];
+  cancelled: boolean;
+}
+
 export interface DragPayload {
   paths?: string[];
   position?: { x: number; y: number };
@@ -172,6 +200,16 @@ export const api = {
   dropInfo: (paths: string[]) => invoke<DropInfo>("drop_info", { paths }),
   sftpUpload: (transferId: string, serverId: string, paths: string[], dest: string, replace: boolean) =>
     invoke<UploadReport>("sftp_upload", { transferId, serverId, paths, dest, replace }),
+  browserOpen: (serverId: string) => invoke<{ id: string; home: string }>("browser_open", { serverId }),
+  browserList: (id: string, path: string) => invoke<Listing>("browser_list", { id, path }),
+  browserMkdir: (id: string, dir: string, name: string) => invoke<void>("browser_mkdir", { id, dir, name }),
+  browserRename: (id: string, dir: string, old: string, newName: string) =>
+    invoke<void>("browser_rename", { id, dir, old, new: newName }),
+  browserRemove: (id: string, dir: string, name: string) => invoke<number>("browser_remove", { id, dir, name }),
+  browserClose: (id: string) => invoke<void>("browser_close", { id }),
+  /** Opens a native folder picker (null = the user closed it without choosing). */
+  sftpDownload: (transferId: string, serverId: string, dir: string, names: string[], replace: boolean, reuseDir: boolean) =>
+    invoke<DownloadReport | null>("sftp_download", { transferId, serverId, dir, names, replace, reuseDir }),
   sftpCancel: (transferId: string) => invoke<boolean>("sftp_cancel", { transferId }),
   cwdSnippet: () => invoke<string>("cwd_snippet"),
   cwdStatus: (serverId: string) => invoke<boolean>("cwd_status", { serverId }),
@@ -192,7 +230,7 @@ export const events = {
   onTransferProgress: (f: (p: { id: string; progress: TransferProgress }) => void): Promise<UnlistenFn> =>
     listen<{ id: string; progress: TransferProgress }>("transfer-progress", (e) => f(e.payload)),
   /** OS-level file drag & drop over the window (Tauri delivers real file paths). */
-  onDrag: (kind: "enter" | "leave" | "drop", f: (p: DragPayload) => void): Promise<UnlistenFn> =>
+  onDrag: (kind: "enter" | "over" | "leave" | "drop", f: (p: DragPayload) => void): Promise<UnlistenFn> =>
     listen<DragPayload>(`tauri://drag-${kind}`, (e) => f(e.payload ?? {})),
   onUpdateProgress: (f: (p: { downloaded: number; total: number | null }) => void): Promise<UnlistenFn> =>
     listen<{ downloaded: number; total: number | null }>("update-progress", (e) => f(e.payload)),

@@ -1,4 +1,4 @@
-import { api, errText, events, type UploadReport } from "./api";
+import { api, errText, events, type DownloadReport, type UploadReport } from "./api";
 import { clear, h, toast } from "./util";
 
 /** Where a dropped file goes: the terminal that is currently in front. */
@@ -10,6 +10,10 @@ export interface UploadTarget {
   /// Type into the remote shell (only used when the user clicks "ls").
   type: (text: string) => void;
   isOpen: () => boolean;
+  /// Upload here instead of the terminal's folder (e.g. the folder shown in the file panel).
+  dest?: string;
+  /// Called when something was uploaded, so a file listing can refresh.
+  onDone?: () => void;
 }
 
 interface Row {
@@ -125,7 +129,7 @@ export async function handleDrop(paths: string[], target: UploadTarget) {
   // No confirmation dialog: the files go straight to the terminal's current folder (or the home
   // folder when the server has no folder tracking). Existing files are never overwritten silently;
   // the result row offers "overwrite" when something was skipped. The row's cancel button stops it.
-  void startUpload({ paths, names: info.names, itemCount: info.files + info.dirs, target }, target.cwd ?? "~", false);
+  void startUpload({ paths, names: info.names, itemCount: info.files + info.dirs, target }, target.dest ?? target.cwd ?? "~", false);
 }
 
 async function startUpload(job: Job, dest: string, replace: boolean) {
@@ -169,6 +173,7 @@ function fail(row: Row, message: string) {
 
 function finish(row: Row, r: UploadReport, job: Job) {
   const { target } = job;
+  if (!r.cancelled && r.uploaded > 0) target.onDone?.();
   clear(row.buttons);
   row.text.className = "tx-text";
   row.destEl.textContent = `→ ${r.dest}`; // the resolved absolute path (`~` expanded)
@@ -221,6 +226,87 @@ function finish(row: Row, r: UploadReport, job: Job) {
       },
     }, "ls 실행");
     row.buttons.append(ls);
+  }
+  row.buttons.append(closeButton(row));
+}
+
+// ---- download -----------------------------------------------------------------------------
+
+export interface DownloadJob {
+  serverId: string;
+  /// Remote folder the names are in (absolute).
+  dir: string;
+  names: string[];
+}
+
+/// Download files/folders from a server's folder. A native folder picker asks where to save them
+/// (the app, not this page, picks the local path); `reuseDir` repeats the previous choice.
+export async function startDownload(job: DownloadJob, replace = false, reuseDir = false) {
+  const id = crypto.randomUUID();
+  const label = job.names[0] + (job.names.length > 1 ? ` 외 ${job.names.length - 1}개` : "");
+  const bar = h("progress", { max: "1", value: "0" }) as HTMLProgressElement;
+  const text = h("div", { class: "tx-text muted" }, reuseDir ? "연결하는 중…" : "저장할 폴더를 선택하세요…");
+  const buttons = h("div", { class: "tx-buttons" });
+  const destEl = h("span", { class: "muted tx-dest mono" }, `← ${job.dir}`);
+  const el = h("div", { class: "tx" },
+    h("div", { class: "tx-head" }, h("span", { class: "tx-name" }, `↓ ${label}`), destEl, buttons),
+    bar, text);
+  const row: Row = { id, el, bar, text, buttons, destEl, startedAt: Date.now() };
+  live.set(id, row);
+  buttons.append(h("button", { class: "btn small danger", onclick: () => void api.sftpCancel(id) }, "취소"));
+  rows.append(el);
+  refreshBarVisibility();
+  try {
+    const report = await api.sftpDownload(id, job.serverId, job.dir, job.names, replace, reuseDir);
+    if (report === null) {
+      // The user closed the folder picker: nothing happened.
+      live.delete(id);
+      el.remove();
+      refreshBarVisibility();
+      return;
+    }
+    finishDownload(row, report, job);
+  } catch (e) {
+    row.bar.classList.add("hidden");
+    row.el.classList.add("bad");
+    row.text.className = "tx-text";
+    row.text.textContent = `✗ 받기 실패: ${errText(e)}`;
+    clear(row.buttons);
+    row.buttons.append(closeButton(row));
+  }
+}
+
+function finishDownload(row: Row, r: DownloadReport, job: DownloadJob) {
+  clear(row.buttons);
+  row.text.className = "tx-text";
+  row.destEl.textContent = `→ ${r.dest}`;
+  const parts: string[] = [];
+  if (r.downloaded) parts.push(`${r.downloaded}개 저장 (${fmtBytes(r.bytes)})`);
+  if (r.skipped_existing) parts.push(`${r.skipped_existing}개 이미 있어 건너뜀`);
+  if (r.failed.length) parts.push(`${r.failed.length}개 실패`);
+  if (r.left_out.length) parts.push(`${r.left_out.length}개 제외(바로가기·저장할 수 없는 이름 등)`);
+  const summary = parts.join(" · ") || "변경 없음";
+  if (r.cancelled) {
+    row.bar.classList.add("hidden");
+    row.el.classList.add("warn");
+    row.text.textContent = `⏹ 취소됨 — ${summary}. 중간 파일은 지웠습니다.`;
+  } else if (r.failed.length) {
+    row.bar.value = row.bar.max;
+    row.el.classList.add("warn");
+    row.text.textContent = `⚠ ${summary}`;
+    const first = r.failed[0];
+    row.text.append(h("div", { class: "muted" }, `${first.path}: ${first.error}${r.failed.length > 1 ? ` … 외 ${r.failed.length - 1}건` : ""}`));
+  } else {
+    row.bar.value = row.bar.max;
+    row.el.classList.add("ok");
+    row.text.textContent = `✓ ${summary}`;
+  }
+  if (!r.cancelled && r.skipped_existing > 0) {
+    row.buttons.append(h("button", {
+      class: "btn small",
+      title: "이 PC에 이미 있던 같은 이름의 파일을 새로 받은 파일로 바꿉니다",
+      onclick: () => { live.delete(row.id); row.el.remove(); void startDownload(job, true, true); },
+    }, "덮어쓰기로 다시"));
   }
   row.buttons.append(closeButton(row));
 }

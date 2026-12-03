@@ -2,6 +2,7 @@
 //! and interactive terminal sessions. Private keys never leave this process:
 //! authentication is done in memory, so no ssh-agent or temp key files are needed.
 
+mod browse;
 mod conn;
 mod cwd;
 mod executor;
@@ -10,6 +11,7 @@ mod sftp;
 mod terminal;
 mod vi;
 
+pub use browse::{download, safe_local_component, Browser, DownloadReport, DownloadRequest, Entry, Listing};
 pub use cwd::{cwd_tracking_installed, install_cwd_tracking, remove_cwd_tracking, snippet as cwd_tracking_snippet, Tracking};
 pub use executor::SshExecutor;
 pub use hostkey::{scan_host_key, HostKeyInfo};

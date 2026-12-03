@@ -7,6 +7,7 @@ use ess_core::model::{NewServer, VaultData};
 use ess_core::rotate::{rotate_key, Outcome, RotateOptions};
 use ess_core::Error;
 use ess_ssh::{
+    download, Browser, DownloadReport, DownloadRequest,
     create_vimrc, cwd_tracking_installed, install_cwd_tracking, open_terminal, open_terminal_with, plan_local, remove_cwd_tracking,
     remove_vimrc, scan_host_key, upload,
     OpenOptions, Overwrite, Plan, Progress, SshExecutor, TerminalEvent, Timeouts, Tracking, UploadReport, UploadRequest, ViState, VimrcOutcome,
@@ -905,4 +906,208 @@ fn rotation_through_a_jump_host_rotates_both_and_keeps_access() {
     // Everything still works with the new keys, through the tunnel.
     let j = Jump { bastion, target, data, bid, tid: tid.clone() };
     assert_eq!(whoami_via(&j, &tid).unwrap(), j.target.user);
+}
+
+// ---- folder browsing and download -----------------------------------------------------------
+
+fn browser(u: &Up, rt: &tokio::runtime::Runtime) -> Browser {
+    rt.block_on(Browser::open(&u.server, &u.key, &[], Timeouts::default())).unwrap()
+}
+
+fn dl(u: &Up, dir: &str, names: &[&str], local: &Path, policy: Overwrite) -> (DownloadReport, Vec<Progress>) {
+    let names: Vec<String> = names.iter().map(|n| n.to_string()).collect();
+    let mut seen = vec![];
+    let cancel = AtomicBool::new(false);
+    let r = rt()
+        .block_on(download(&u.server, &u.key, &[], &DownloadRequest { dir, names: &names, local_dir: local, policy, timeouts: Timeouts::default() }, &cancel, &mut |p| seen.push(p.clone())))
+        .unwrap();
+    (r, seen)
+}
+
+#[test]
+fn browsing_lists_folders_first_resolves_paths_and_never_confuses_links() {
+    let Some(u) = up_fixture() else { return };
+    let rt = rt();
+    let h = &u.sshd.home;
+    sh(&format!(
+        "cd {h} && mkdir -p zeta alpha/inner && echo hi > Beta.txt && echo x > apple.txt && ln -s alpha linkdir && ln -s apple.txt linkfile && chown -R {user}: {h}",
+        user = u.sshd.user
+    ));
+    let b = browser(&u, &rt);
+    assert_eq!(b.home(), *h);
+
+    let l = rt.block_on(b.list("~")).unwrap();
+    assert_eq!(l.path, *h);
+    let names: Vec<_> = l.entries.iter().map(|e| (e.name.as_str(), e.is_dir)).collect();
+    // folders first (a link to a folder counts as a folder), then files, case-insensitive order
+    let pos = |n: &str| names.iter().position(|(x, _)| *x == n).unwrap();
+    assert!(pos("alpha") < pos("linkdir") && pos("linkdir") < pos("zeta") && pos("zeta") < pos("apple.txt"), "{names:?}");
+    assert!(pos("apple.txt") < pos("Beta.txt") && pos("Beta.txt") < pos("linkfile"), "{names:?}");
+    assert!(l.entries.iter().find(|e| e.name == "linkdir").unwrap().is_symlink);
+    assert!(!l.entries.iter().find(|e| e.name == "linkfile").unwrap().is_dir);
+    assert_eq!(l.entries.iter().find(|e| e.name == "Beta.txt").unwrap().size, 3);
+    assert!(l.entries.iter().find(|e| e.name == "Beta.txt").unwrap().modified.is_some());
+
+    // the same folder by different spellings; a link resolves to its target; ".." climbs
+    assert_eq!(rt.block_on(b.list("alpha")).unwrap().path, format!("{h}/alpha"));
+    assert_eq!(rt.block_on(b.list(&format!("{h}/alpha/inner"))).unwrap().path, format!("{h}/alpha/inner"));
+    assert_eq!(rt.block_on(b.list("linkdir")).unwrap().path, format!("{h}/alpha"));
+    assert_eq!(rt.block_on(b.list(&format!("{h}/alpha/.."))).unwrap().path, *h);
+    assert!(rt.block_on(b.list("nope")).is_err());
+    assert!(rt.block_on(b.list(&format!("{h}/Beta.txt"))).is_err(), "a file is not a folder");
+    rt.block_on(b.close());
+}
+
+#[test]
+fn mkdir_rename_and_remove_are_careful() {
+    let Some(u) = up_fixture() else { return };
+    let rt = rt();
+    let h = u.sshd.home.clone();
+    let outside = tempfile::tempdir().unwrap();
+    std::fs::write(outside.path().join("precious.txt"), "keep me").unwrap();
+    std::fs::set_permissions(outside.path(), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    std::fs::set_permissions(outside.path().join("precious.txt"), std::os::unix::fs::PermissionsExt::from_mode(0o644)).unwrap();
+    let b = browser(&u, &rt);
+
+    rt.block_on(b.mkdir(&h, "new dir")).unwrap();
+    assert!(Path::new(&format!("{h}/new dir")).is_dir());
+    assert!(rt.block_on(b.mkdir(&h, "new dir")).is_err(), "no silent reuse of an existing name");
+    for bad in ["", ".", "..", "a/b", "a\\b", "x\nname"] {
+        assert!(rt.block_on(b.mkdir(&h, bad)).is_err(), "{bad:?}");
+    }
+
+    std::fs::write(format!("{h}/a.txt"), "a").unwrap();
+    std::fs::write(format!("{h}/b.txt"), "b").unwrap();
+    sh(&format!("chown -R {}: {h}", u.sshd.user));
+    rt.block_on(b.rename(&h, "a.txt", "renamed.txt")).unwrap();
+    assert!(Path::new(&format!("{h}/renamed.txt")).exists() && !Path::new(&format!("{h}/a.txt")).exists());
+    assert!(rt.block_on(b.rename(&h, "renamed.txt", "b.txt")).is_err(), "never overwrites");
+    assert_eq!(std::fs::read_to_string(format!("{h}/b.txt")).unwrap(), "b");
+    assert!(rt.block_on(b.rename(&h, "renamed.txt", "../escape")).is_err());
+
+    // a folder with files, a nested folder and a symlink pointing OUTSIDE it
+    sh(&format!(
+        "mkdir -p {h}/tree/sub && echo 1 > {h}/tree/f1 && echo 2 > {h}/tree/sub/f2 && ln -s {o} {h}/tree/outlink && ln -s {o}/precious.txt {h}/tree/filelink && chown -R {u}: {h}",
+        o = outside.path().display(), u = u.sshd.user
+    ));
+    let n = rt.block_on(b.remove(&h, "tree")).unwrap();
+    assert!(n >= 6, "{n}");
+    assert!(!Path::new(&format!("{h}/tree")).exists());
+    assert_eq!(std::fs::read_to_string(outside.path().join("precious.txt")).unwrap(), "keep me", "a symlink must be removed, never followed");
+
+    // the login folder and its ancestors are refused, as are bad names
+    let parent = Path::new(&h).parent().unwrap().to_str().unwrap().to_string();
+    let hname = Path::new(&h).file_name().unwrap().to_str().unwrap().to_string();
+    assert!(rt.block_on(b.remove(&parent, &hname)).is_err());
+    assert!(rt.block_on(b.remove("/", "home")).is_err());
+    assert!(rt.block_on(b.remove(&h, "..")).is_err());
+    assert!(Path::new(&h).is_dir());
+    rt.block_on(b.close());
+}
+
+#[test]
+fn download_copies_files_and_folders_and_skips_what_exists() {
+    let Some(u) = up_fixture() else { return };
+    let h = &u.sshd.home;
+    sh(&format!(
+        "mkdir -p {h}/proj/src/deep {h}/proj/empty && printf 'one' > {h}/proj/a.txt && printf 'two!' > {h}/proj/src/deep/b.bin && printf 'solo' > {h}/solo.txt && ln -s /etc/passwd {h}/proj/link && chown -R {u}: {h}",
+        u = u.sshd.user
+    ));
+    let local = tempfile::tempdir().unwrap();
+    let (r, seen) = dl(&u, h, &["proj", "solo.txt"], local.path(), Overwrite::Skip);
+    assert_eq!((r.downloaded, r.skipped_existing, r.failed.len()), (3, 0, 0), "{r:?}");
+    assert_eq!(r.bytes, 3 + 4 + 4);
+    assert_eq!(std::fs::read(local.path().join("proj/a.txt")).unwrap(), b"one");
+    assert_eq!(std::fs::read(local.path().join("proj/src/deep/b.bin")).unwrap(), b"two!");
+    assert_eq!(std::fs::read(local.path().join("solo.txt")).unwrap(), b"solo");
+    assert!(local.path().join("proj/empty").is_dir(), "empty folders are kept");
+    assert!(!local.path().join("proj/link").exists(), "symlinks are not followed or copied");
+    assert!(r.left_out.iter().any(|l| l.contains("link") && l.contains("symlink")), "{:?}", r.left_out);
+    let last = seen.last().unwrap();
+    assert_eq!((last.bytes_done, last.bytes_total, last.files_done, last.files_total), (11, 11, 3, 3));
+
+    // no temp files left behind
+    fn all_files(p: &Path, out: &mut Vec<String>) {
+        for e in std::fs::read_dir(p).unwrap() {
+            let e = e.unwrap();
+            if e.path().is_dir() { all_files(&e.path(), out) } else { out.push(e.file_name().to_string_lossy().into_owned()) }
+        }
+    }
+    let mut names = vec![];
+    all_files(local.path(), &mut names);
+    assert!(names.iter().all(|n| !n.contains("ess-part")), "{names:?}");
+
+    // second time: everything exists -> skipped, local edits survive; replace overwrites
+    std::fs::write(local.path().join("solo.txt"), "EDITED").unwrap();
+    let (r2, _) = dl(&u, h, &["solo.txt"], local.path(), Overwrite::Skip);
+    assert_eq!((r2.downloaded, r2.skipped_existing), (0, 1));
+    assert_eq!(std::fs::read(local.path().join("solo.txt")).unwrap(), b"EDITED");
+    let (r3, _) = dl(&u, h, &["solo.txt"], local.path(), Overwrite::Replace);
+    assert_eq!((r3.downloaded, r3.skipped_existing), (1, 0));
+    assert_eq!(std::fs::read(local.path().join("solo.txt")).unwrap(), b"solo");
+}
+
+#[test]
+fn a_hostile_server_cannot_pick_local_file_names() {
+    let Some(u) = up_fixture() else { return };
+    let h = &u.sshd.home;
+    // names that would be dangerous or invalid as local paths on Windows/Linux
+    sh(&format!(
+        "cd {h} && mkdir evil && cd evil && printf x > 'a:stream' && printf x > CON && printf x > 'trail.' && printf x > 'q?' && printf x > ok.txt && chown -R {u}: {h}",
+        u = u.sshd.user
+    ));
+    let local = tempfile::tempdir().unwrap();
+    let (r, _) = dl(&u, h, &["evil"], local.path(), Overwrite::Skip);
+    assert_eq!(r.downloaded, 1, "{r:?}");
+    let got: Vec<_> = std::fs::read_dir(local.path().join("evil")).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+    assert_eq!(got, ["ok.txt"], "{got:?}");
+    assert_eq!(r.left_out.len(), 4, "{:?}", r.left_out);
+    // asking for a bad name directly is refused without touching the disk
+    let (r2, _) = dl(&u, h, &["../etc"], local.path(), Overwrite::Skip);
+    assert_eq!(r2.downloaded, 0);
+    assert!(r2.left_out.iter().any(|l| l.contains("cannot be saved")), "{:?}", r2.left_out);
+    assert!(!local.path().parent().unwrap().join("etc").exists());
+}
+
+#[test]
+fn download_cancel_leaves_nothing_half_written_and_a_missing_destination_is_refused() {
+    let Some(u) = up_fixture() else { return };
+    let h = &u.sshd.home;
+    sh(&format!("head -c 3000000 /dev/zero > {h}/big.bin && chown {u}: {h}/big.bin", u = u.sshd.user));
+    let local = tempfile::tempdir().unwrap();
+    let cancel = AtomicBool::new(false);
+    let names = vec!["big.bin".to_string()];
+    let r = rt()
+        .block_on(download(&u.server, &u.key, &[], &DownloadRequest { dir: h, names: &names, local_dir: local.path(), policy: Overwrite::Skip, timeouts: Timeouts::default() }, &cancel, &mut |p| {
+            if p.bytes_done > 0 { cancel.store(true, Ordering::Relaxed); }
+        }))
+        .unwrap();
+    assert!(r.cancelled, "{r:?}");
+    assert_eq!(std::fs::read_dir(local.path()).unwrap().count(), 0, "no partial file may remain");
+
+    let gone = local.path().join("does-not-exist");
+    let res = rt().block_on(download(&u.server, &u.key, &[], &DownloadRequest { dir: h, names: &names, local_dir: &gone, policy: Overwrite::Skip, timeouts: Timeouts::default() }, &AtomicBool::new(false), &mut |_| {}));
+    assert!(res.is_err());
+}
+
+#[test]
+fn browsing_and_download_work_through_a_jump_host() {
+    let Some(j) = jump(|_| None, "") else { return };
+    let rt = rt();
+    std::fs::write(format!("{}/inside.txt", j.target.home), "via tunnel").unwrap();
+    sh(&format!("chown {}: {}/inside.txt", j.target.user, j.target.home));
+    let server = j.data.server(&j.tid).unwrap().clone();
+    let key = j.data.key(&server.key_id).unwrap().clone();
+    let via = j.data.route_for(&j.tid).unwrap();
+    let b = rt.block_on(Browser::open(&server, &key, &via, Timeouts::default())).unwrap();
+    let l = rt.block_on(b.list("~")).unwrap();
+    assert!(l.entries.iter().any(|e| e.name == "inside.txt"), "{l:?}");
+    rt.block_on(b.close());
+    let local = tempfile::tempdir().unwrap();
+    let names = vec!["inside.txt".to_string()];
+    let r = rt
+        .block_on(download(&server, &key, &via, &DownloadRequest { dir: &j.target.home, names: &names, local_dir: local.path(), policy: Overwrite::Skip, timeouts: Timeouts::default() }, &AtomicBool::new(false), &mut |_| {}))
+        .unwrap();
+    assert_eq!(r.downloaded, 1);
+    assert_eq!(std::fs::read(local.path().join("inside.txt")).unwrap(), b"via tunnel");
 }

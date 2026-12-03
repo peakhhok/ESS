@@ -7,7 +7,7 @@ use ess_core::keys::{generate_key, import_private_key};
 use ess_core::model::{validate_authorized_options, Hop, KeyEntry, NewServer, Server, Settings};
 use ess_core::rotate::{rotate_key, RotateOptions, RotationReport};
 use ess_core::{Error, Result, Vault};
-use ess_ssh::{SshExecutor, TerminalHandle, Timeouts};
+use ess_ssh::{Browser, SshExecutor, TerminalHandle, Timeouts};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::io::Write;
@@ -106,6 +106,11 @@ pub struct Service {
     path: PathBuf,
     inner: Mutex<Inner>,
     terminals: tokio::sync::Mutex<HashMap<String, TerminalHandle>>,
+    /// Open folder panels (one SFTP connection each): id -> browser.
+    browsers: tokio::sync::Mutex<HashMap<String, Arc<Browser>>>,
+    /// The local folder the user last picked for a download, so "overwrite and retry" does not
+    /// have to ask again (the UI never supplies a local path for downloads).
+    last_download_dir: Mutex<Option<PathBuf>>,
     /// Running file transfers: id -> cancel flag.
     transfers: Mutex<HashMap<String, Arc<AtomicBool>>>,
 }
@@ -123,6 +128,8 @@ impl Service {
             path,
             inner: Mutex::new(Inner { vault: None, last_activity: Instant::now(), rotating: false }),
             terminals: tokio::sync::Mutex::new(HashMap::new()),
+            browsers: tokio::sync::Mutex::new(HashMap::new()),
+            last_download_dir: Mutex::new(None),
             transfers: Mutex::new(HashMap::new()),
         }
     }
@@ -620,11 +627,46 @@ impl Service {
         self.terminals.lock().await.remove(id);
     }
 
+    /// Close every terminal and folder panel (lock, quit, auto-lock).
     pub async fn close_all_terminals(&self) {
         let all: Vec<_> = self.terminals.lock().await.drain().map(|(_, h)| h).collect();
         for h in all {
             h.close().await;
         }
+        let browsers: Vec<_> = self.browsers.lock().await.drain().map(|(_, b)| b).collect();
+        for b in browsers {
+            if let Some(b) = Arc::into_inner(b) {
+                b.close().await;
+            }
+        }
+    }
+
+    // ---- folder panels ---------------------------------------------------------------
+
+    pub async fn register_browser(&self, browser: Browser) -> String {
+        let id = ess_core::model::new_id();
+        self.browsers.lock().await.insert(id.clone(), Arc::new(browser));
+        id
+    }
+
+    pub async fn browser(&self, id: &str) -> Result<Arc<Browser>> {
+        self.touch();
+        self.browsers.lock().await.get(id).cloned().ok_or_else(|| Error::NotFound("folder panel".into()))
+    }
+
+    pub async fn close_browser(&self, id: &str) {
+        let b = self.browsers.lock().await.remove(id);
+        if let Some(b) = b.and_then(Arc::into_inner) {
+            b.close().await;
+        }
+    }
+
+    pub fn set_download_dir(&self, dir: PathBuf) {
+        *self.last_download_dir.lock().unwrap_or_else(|e| e.into_inner()) = Some(dir);
+    }
+
+    pub fn download_dir(&self) -> Option<PathBuf> {
+        self.last_download_dir.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 }
 

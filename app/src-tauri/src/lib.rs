@@ -11,6 +11,7 @@ use service::{Overview, ServerInput, Service, Status};
 use std::sync::Arc;
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager, State};
+use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_updater::UpdaterExt;
 
 struct AppState {
@@ -352,6 +353,98 @@ fn sftp_cancel(state: State<AppState>, transfer_id: String) -> bool {
     state.svc.cancel_transfer(&transfer_id)
 }
 
+// ---- folder panel -------------------------------------------------------------------
+
+#[derive(serde::Serialize)]
+struct BrowserInfo {
+    id: String,
+    home: String,
+}
+
+#[tauri::command]
+async fn browser_open(state: State<'_, AppState>, server_id: String) -> R<BrowserInfo> {
+    let (server, key, via) = state.svc.terminal_target(&server_id).map_err(e)?;
+    let browser = ess_ssh::Browser::open(&server, &key, &via, ess_ssh::Timeouts::default()).await.map_err(e)?;
+    let home = browser.home().to_string();
+    let id = state.svc.register_browser(browser).await;
+    Ok(BrowserInfo { id, home })
+}
+
+#[tauri::command]
+async fn browser_list(state: State<'_, AppState>, id: String, path: String) -> R<ess_ssh::Listing> {
+    state.svc.browser(&id).await.map_err(e)?.list(&path).await.map_err(e)
+}
+
+#[tauri::command]
+async fn browser_mkdir(state: State<'_, AppState>, id: String, dir: String, name: String) -> R<()> {
+    state.svc.browser(&id).await.map_err(e)?.mkdir(&dir, &name).await.map_err(e)
+}
+
+#[tauri::command]
+async fn browser_rename(state: State<'_, AppState>, id: String, dir: String, old: String, new: String) -> R<()> {
+    state.svc.browser(&id).await.map_err(e)?.rename(&dir, &old, &new).await.map_err(e)
+}
+
+#[tauri::command]
+async fn browser_remove(state: State<'_, AppState>, id: String, dir: String, name: String) -> R<usize> {
+    state.svc.browser(&id).await.map_err(e)?.remove(&dir, &name).await.map_err(e)
+}
+
+#[tauri::command]
+async fn browser_close(state: State<'_, AppState>, id: String) -> R<()> {
+    state.svc.close_browser(&id).await;
+    Ok(())
+}
+
+/// Download `names` from the remote folder `dir`. The local folder is chosen by the user in a native
+/// dialog opened from here (the UI never names a local path); `reuse_dir` repeats the last choice.
+/// Returns `None` when the user closed the dialog without choosing.
+#[tauri::command]
+#[allow(clippy::too_many_arguments)] // each one is a separate field of the command's JSON arguments
+async fn sftp_download(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    transfer_id: String,
+    server_id: String,
+    dir: String,
+    names: Vec<String>,
+    replace: bool,
+    reuse_dir: bool,
+) -> R<Option<ess_ssh::DownloadReport>> {
+    let (server, key, via) = state.svc.terminal_target(&server_id).map_err(e)?;
+    let local = match state.svc.download_dir().filter(|_| reuse_dir) {
+        Some(d) => d,
+        None => {
+            let app2 = app.clone();
+            let picked = tauri::async_runtime::spawn_blocking(move || {
+                app2.dialog().file().set_title("받은 파일을 저장할 폴더").blocking_pick_folder()
+            })
+            .await
+            .map_err(|e| e.to_string())?;
+            match picked.and_then(|p| p.into_path().ok()) {
+                Some(p) => p,
+                None => return Ok(None),
+            }
+        }
+    };
+    state.svc.set_download_dir(local.clone());
+    let cancel = state.svc.begin_transfer(&transfer_id).map_err(e)?;
+    let policy = if replace { ess_ssh::Overwrite::Replace } else { ess_ssh::Overwrite::Skip };
+
+    let id = transfer_id.clone();
+    let mut last_emit = std::time::Instant::now() - Duration::from_secs(1);
+    let req = ess_ssh::DownloadRequest { dir: &dir, names: &names, local_dir: &local, policy, timeouts: ess_ssh::Timeouts::default() };
+    let result = ess_ssh::download(&server, &key, &via, &req, &cancel, &mut |p| {
+        if last_emit.elapsed() >= Duration::from_millis(80) || p.bytes_done == p.bytes_total {
+            last_emit = std::time::Instant::now();
+            let _ = app.emit("transfer-progress", json!({ "id": id, "progress": p }));
+        }
+    })
+    .await;
+    state.svc.end_transfer(&transfer_id);
+    result.map(Some).map_err(e)
+}
+
 // ---- folder tracking on the server (OSC 7) ----------------------------------------
 
 #[tauri::command]
@@ -494,6 +587,7 @@ async fn install_update(app: AppHandle, state: State<'_, AppState>, pending: Sta
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_dialog::init())
         .manage(PendingUpdate::default())
         .setup(|app| {
             let dir = app.path().app_data_dir()?;
@@ -531,6 +625,13 @@ pub fn run() {
             rename_key,
             delete_key,
             export_key,
+            browser_open,
+            browser_list,
+            browser_mkdir,
+            browser_rename,
+            browser_remove,
+            browser_close,
+            sftp_download,
             add_server,
             update_server,
             remove_server,

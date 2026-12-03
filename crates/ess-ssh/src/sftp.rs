@@ -44,7 +44,7 @@ pub struct Plan {
     pub skipped: Vec<String>,
 }
 
-fn name_ok(n: &str) -> bool {
+pub(crate) fn name_ok(n: &str) -> bool {
     !n.is_empty() && n != "." && n != ".." && !n.contains(['/', '\0', '\n', '\r'])
 }
 
@@ -137,13 +137,13 @@ pub struct UploadReport {
     pub cancelled: bool,
 }
 
-fn sftp_err<E: std::fmt::Display>(e: E) -> Error {
+pub(crate) fn sftp_err<E: std::fmt::Display>(e: E) -> Error {
     remote(e)
 }
 
 /// Turn the user's destination into an absolute remote directory.
 /// `~`, `~/x` and relative paths are relative to the login home; absolute paths stay as they are.
-fn resolve_dest(home: &str, dest: &str) -> Result<String> {
+pub(crate) fn resolve_dest(home: &str, dest: &str) -> Result<String> {
     let d = dest.trim();
     if d.contains(['\0', '\n', '\r']) {
         return Err(Error::Invalid("invalid destination".into()));
@@ -162,11 +162,11 @@ fn resolve_dest(home: &str, dest: &str) -> Result<String> {
     Ok(if trimmed.is_empty() { "/".into() } else { trimmed.to_string() })
 }
 
-fn join(dir: &str, rel: &str) -> String {
+pub(crate) fn join(dir: &str, rel: &str) -> String {
     if dir == "/" { format!("/{rel}") } else { format!("{dir}/{rel}") }
 }
 
-async fn is_dir(sftp: &SftpSession, path: &str) -> bool {
+pub(crate) async fn is_dir(sftp: &SftpSession, path: &str) -> bool {
     sftp.metadata(path).await.map(|m| m.is_dir()).unwrap_or(false)
 }
 
@@ -199,6 +199,23 @@ pub struct UploadRequest<'a> {
     pub timeouts: Timeouts,
 }
 
+/// Connect (through `via`) and start the SFTP subsystem.
+pub(crate) async fn open_sftp(
+    server: &Server,
+    key: &KeyEntry,
+    via: &[Hop],
+    timeouts: Timeouts,
+) -> Result<(crate::conn::Session, SftpSession)> {
+    let session = connect(server, key, via, timeouts.connect, true).await?;
+    let channel = session.channel_open_session().await.map_err(remote)?;
+    channel.request_subsystem(true, "sftp").await.map_err(|_| {
+        Error::Remote("이 서버는 SFTP를 지원하지 않습니다 (sshd 설정의 `Subsystem sftp`를 확인하세요)".into())
+    })?;
+    let sftp = SftpSession::new(channel.into_stream()).await.map_err(sftp_err)?;
+    sftp.set_timeout(60);
+    Ok((session, sftp))
+}
+
 /// Upload `req.plan` to the server. Per-file problems are collected in the report;
 /// only connection-level problems return `Err`.
 pub async fn upload(
@@ -210,13 +227,7 @@ pub async fn upload(
     progress: &mut (dyn FnMut(&Progress) + Send),
 ) -> Result<UploadReport> {
     let UploadRequest { plan, dest, policy, timeouts } = *req;
-    let session = connect(server, key, via, timeouts.connect, true).await?;
-    let channel = session.channel_open_session().await.map_err(remote)?;
-    channel.request_subsystem(true, "sftp").await.map_err(|_| {
-        Error::Remote("이 서버는 SFTP를 지원하지 않습니다 (sshd 설정의 `Subsystem sftp`를 확인하세요)".into())
-    })?;
-    let sftp = SftpSession::new(channel.into_stream()).await.map_err(sftp_err)?;
-    sftp.set_timeout(60);
+    let (session, sftp) = open_sftp(server, key, via, timeouts).await?;
 
     let result = upload_inner(&sftp, plan, dest, policy, cancel, progress).await;
     let _ = sftp.close().await;

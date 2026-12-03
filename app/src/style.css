@@ -111,7 +111,12 @@ textarea { resize: vertical; min-height: 90px; }
 .tag-filter .tag.on { background: var(--accent); color: var(--accent-ink); border-color: transparent; }
 
 .term-area { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
-.tabs { display: flex; background: var(--panel); border-bottom: 1px solid var(--line); overflow-x: auto; }
+.tabbar { display: flex; background: var(--panel); border-bottom: 1px solid var(--line); align-items: stretch; min-width: 0; }
+.tabs { display: flex; flex: 1; min-width: 0; overflow-x: auto; }
+.files-toggle { align-self: center; margin: 0 8px; flex: none; }
+.files-toggle.on { background: var(--accent); color: var(--accent-ink); border-color: transparent; }
+.term-body { flex: 1; min-height: 0; display: flex; min-width: 0; }
+.term-body .panes { flex: 1; min-width: 0; }
 .tab { padding: 8px 12px; border-right: 1px solid var(--line); cursor: pointer; display: flex; gap: 8px; align-items: center; white-space: nowrap; color: var(--muted); }
 .tab.active { background: var(--bg); color: var(--text); box-shadow: inset 0 -2px 0 var(--accent); }
 .tab .x { opacity: .6; border: 0; background: none; cursor: pointer; padding: 0 2px; }
@@ -215,3 +220,25 @@ pre.snippet { margin: 6px 0 0; max-height: 200px; overflow: auto; background: #0
 
 /* toasts sit just below the tab bar so they never hide a tab title */
 .toast { top: 48px; }
+
+/* ---- file panel ---- */
+.files-panel { width: 340px; flex: none; min-width: 240px; overflow: hidden;
+  display: flex; flex-direction: column; background: var(--panel); border-left: 1px solid var(--line); font-size: 13px; }
+.files-panel.hidden { display: none; }
+.files-panel.dropping { box-shadow: inset 0 0 0 2px var(--accent); }
+.fhead { display: flex; align-items: center; justify-content: space-between; padding: 6px 8px 6px 12px; border-bottom: 1px solid var(--line); }
+.ftitle { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fbar { display: flex; gap: 4px; padding: 6px 8px; }
+.fpath { flex: 1; min-width: 0; padding: 3px 8px; font-size: 12px; }
+.ftools { display: flex; gap: 4px; padding: 0 8px 6px; flex-wrap: wrap; }
+.flist { flex: 1; min-height: 0; overflow-y: auto; outline: none; border-top: 1px solid var(--line); }
+.frow { display: grid; grid-template-columns: 22px 1fr auto auto; gap: 6px; align-items: center; padding: 3px 10px; cursor: default; user-select: none; }
+.frow:hover { background: var(--panel-2); }
+.frow.sel { background: #12354a; }
+.frow.drop { background: #0f3d36; outline: 2px solid var(--accent); outline-offset: -2px; }
+.fname { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fsize, .ftime { font-size: 11px; white-space: nowrap; }
+.ftime { display: none; }
+.fmsg { padding: 18px 14px; text-align: center; }
+.ffoot { padding: 5px 10px; border-top: 1px solid var(--line); font-size: 11px; }
+.ferror { margin: 8px; display: flex; gap: 8px; align-items: center; justify-content: space-between; }

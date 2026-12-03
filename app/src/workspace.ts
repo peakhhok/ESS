@@ -4,6 +4,7 @@ import "@xterm/xterm/css/xterm.css";
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import { api, errText, events, type Overview, type Server, type ServerInput } from "./api";
 import { handleDrop, initTransfers, resetTransfers, showCwd, showTip, statusBar, type UploadTarget } from "./transfers";
+import * as files from "./files";
 import { b64decode, b64encode, clear, contextMenu, copyText, field, h, modal, toast, type MenuEntry } from "./util";
 
 interface Session {
@@ -38,7 +39,14 @@ const connecting = new Set<string>();
 const tabs = h("div", { class: "tabs" });
 const dropzone = h("div", { class: "dropzone" }, h("div", {}, "⬆ 여기에 놓으면 이 서버로 업로드합니다"));
 const panes = h("div", { class: "panes" }, dropzone);
-const termArea = h("div", { class: "term-area" }, tabs, panes, statusBar);
+const filesBtn = h("button", { class: "btn small files-toggle", title: "연결된 서버의 폴더를 파일 탐색기처럼 보기", onclick: () => files.toggle() }, "📁 파일");
+const tabbar = h("div", { class: "tabbar" }, tabs, filesBtn);
+const termBody = h("div", { class: "term-body" }, panes, files.panel);
+const termArea = h("div", { class: "term-area" }, tabbar, termBody, statusBar);
+files.onPanelToggle((open) => {
+  filesBtn.classList.toggle("on", open);
+  for (const s of sessions.values()) if (s.id === activeId) requestAnimationFrame(() => s.fit.fit());
+});
 
 let ov: Overview;
 let reload: () => Promise<void> = async () => {};
@@ -58,6 +66,7 @@ export function disposeAllSessions() {
   clear(tabs);
   for (const p of [...panes.querySelectorAll(".pane, .empty")]) p.remove();
   resetTransfers();
+  files.reset();
 }
 
 function destroy(s: Session) {
@@ -69,6 +78,7 @@ function destroy(s: Session) {
   s.tab.remove();
   sessions.delete(s.id);
   refreshTabs();
+  if (sessionsOf(s.server.id).length === 0) files.serverGone(s.server.id);
 }
 
 /** All sessions of one server, in the order they were opened. */
@@ -102,6 +112,7 @@ function activate(id: string | null) {
   const cur = id ? sessions.get(id) : undefined;
   showCwd(cur ? { cwd: cur.cwd, trackingError: cur.trackingError } : null);
   showTip(cur ? viTip(cur) : null);
+  files.setSession(cur && !cur.closed ? { id: cur.id, serverId: cur.server.id, serverName: cur.server.name, cwd: cur.cwd } : null);
   renderEmptyHint();
 }
 
@@ -295,6 +306,7 @@ async function openSession(server: Server) {
       s.cwd = p;
       tab.title = p;
       if (activeId === id) showCwd({ cwd: p, trackingError: s.trackingError });
+      files.onCwd(id, p);
     }
     return true;
   });
@@ -440,18 +452,42 @@ async function initDragDrop() {
   if (dragReady) return;
   dragReady = true;
   await initTransfers();
-  await events.onDrag("enter", () => {
-    if (workspaceVisible() && currentTarget() && !dialogOpen()) dropzone.classList.add("show");
+  // Tauri reports the pointer in physical pixels.
+  const at = (p: { position?: { x: number; y: number } }) =>
+    p.position ? { x: p.position.x / window.devicePixelRatio, y: p.position.y / window.devicePixelRatio } : null;
+  const hover = (p: { position?: { x: number; y: number } }) => {
+    const pt = at(p);
+    const onPanel = !!pt && files.dropTarget(pt.x, pt.y) !== null;
+    // The whole-terminal hint gives way to the panel's own highlight.
+    dropzone.classList.toggle("show", workspaceVisible() && !!currentTarget() && !dialogOpen() && !onPanel);
+    files.dragOver(pt && onPanel ? pt.x : null, pt && onPanel ? pt.y : null);
+  };
+  await events.onDrag("enter", (p) => {
+    if (workspaceVisible() && !dialogOpen()) hover(p);
   });
-  await events.onDrag("leave", () => dropzone.classList.remove("show"));
+  await events.onDrag("over", (p) => {
+    if (workspaceVisible() && !dialogOpen()) hover(p);
+  });
+  await events.onDrag("leave", () => {
+    dropzone.classList.remove("show");
+    files.dragOver(null, null);
+  });
   await events.onDrag("drop", (p) => {
     dropzone.classList.remove("show");
+    files.dragOver(null, null);
     const paths = p.paths ?? [];
     if (paths.length === 0 || dialogOpen()) return;
     if (!workspaceVisible()) return void toast("'서버' 화면에서 연결된 터미널에 놓아 주세요", "err");
     const target = currentTarget();
     if (!target) return void toast("먼저 업로드할 서버에 연결하세요 (서버의 '연결' 버튼)", "err");
-    void handleDrop(paths, target);
+    // Dropped on the file panel: upload into the folder shown there (or the folder row under the pointer).
+    const pt = at(p);
+    const spot = pt ? files.dropTarget(pt.x, pt.y) : null;
+    if (spot && spot.serverId === target.serverId) {
+      void handleDrop(paths, { ...target, dest: spot.dir, onDone: () => files.refresh() });
+    } else {
+      void handleDrop(paths, { ...target, onDone: () => files.refresh() });
+    }
   });
 }
 
