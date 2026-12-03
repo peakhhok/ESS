@@ -10,7 +10,8 @@ use ess_core::{Error, Result, Vault};
 use ess_ssh::{SshExecutor, TerminalHandle, Timeouts};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::io::Write;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -22,6 +23,31 @@ fn now() -> u64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0)
+}
+
+/// File name for an exported key: `ess_<label>_<id>`, restricted to characters that are safe on
+/// every filesystem (the label is user-supplied and must not be able to escape the directory).
+fn export_file_name(label: &str, id: &str) -> String {
+    let mut safe: String = label
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c.to_ascii_lowercase() } else { '-' })
+        .take(40)
+        .collect();
+    safe = safe.trim_matches('-').to_string();
+    if safe.is_empty() {
+        safe = "key".into();
+    }
+    let id: String = id.chars().filter(|c| c.is_ascii_alphanumeric()).take(16).collect();
+    format!("ess_{safe}_{id}")
+}
+
+/// Create a new file readable only by the current user; fails if it already exists.
+fn create_private_file(path: &Path) -> std::io::Result<std::fs::File> {
+    let mut o = std::fs::OpenOptions::new();
+    o.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
+    o.open(path)
 }
 
 #[derive(Debug, Serialize)]
@@ -343,6 +369,37 @@ impl Service {
             v.data.keys.retain(|k| k.id != id);
             v.save(&self.path)
         })
+    }
+
+    /// Write a key's private half to `dir` as a standard OpenSSH file (`ssh -i`, PuTTYgen, …),
+    /// after re-verifying the master password. The key goes straight from the vault to the file:
+    /// it is never returned to the UI. An existing file is never overwritten. Returns the path.
+    pub fn export_key(&self, id: &str, password: &str, dir: &Path) -> Result<PathBuf> {
+        // Re-verify against the vault file, not just the unlocked session (like change_password).
+        drop(Vault::load(&self.path, password)?);
+        let (label, private, public) = self.with_vault_mut(|v| {
+            let k = v.data.key(id)?;
+            Ok((k.label.clone(), k.private_openssh.expose().to_string(), k.public_openssh.clone()))
+        })?;
+        let mut private = zeroize::Zeroizing::new(private);
+        if !private.ends_with('\n') {
+            private.push('\n');
+        }
+        std::fs::create_dir_all(dir)?;
+        let path = dir.join(export_file_name(&label, id));
+        let mut f = create_private_file(&path).map_err(|e| match e.kind() {
+            std::io::ErrorKind::AlreadyExists => Error::Invalid(format!("{} already exists; move or delete it first", path.display())),
+            _ => e.into(),
+        })?;
+        let written = f.write_all(private.as_bytes()).and_then(|()| f.sync_all());
+        drop(f);
+        if let Err(e) = written {
+            let _ = std::fs::remove_file(&path); // never leave a truncated key behind
+            return Err(e.into());
+        }
+        // The public half is not secret and handy next to it; failure to write it is harmless.
+        let _ = std::fs::write(path.with_extension("pub"), format!("{public}\n"));
+        Ok(path)
     }
 
     // ---- servers -----------------------------------------------------------------------
@@ -857,5 +914,52 @@ mod tests {
         assert!(!s.tick());
         s.inner().rotating = false;
         assert!(s.generate_key("x").is_ok());
+    }
+
+    #[test]
+    fn export_writes_a_usable_key_file_after_password_check() {
+        let (s, d) = svc();
+        s.create("a-long-password").unwrap();
+        s.generate_key("My Key/../x").unwrap();
+        let k = s.overview().unwrap().keys.remove(0);
+        let out = d.path().join("ssh");
+
+        assert!(s.export_key(&k.id, "wrong-password!!", &out).is_err(), "password is re-checked");
+        assert!(!out.exists(), "nothing is written on a wrong password");
+        assert!(s.export_key("nope", "a-long-password", &out).is_err(), "unknown key");
+
+        let path = s.export_key(&k.id, "a-long-password", &out).unwrap();
+        assert_eq!(path.parent().unwrap(), out, "file name cannot escape the directory");
+        let name = path.file_name().unwrap().to_str().unwrap();
+        assert!(name.starts_with("ess_my-key-") && !name.contains(['/', '\\']), "{name}");
+
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.starts_with("-----BEGIN OPENSSH PRIVATE KEY-----") && text.ends_with('\n'));
+        // It is the very same key: parsing it gives back the stored public key.
+        let parsed = ssh_key::PrivateKey::from_openssh(&text).unwrap();
+        assert_eq!(parsed.public_key().to_openssh().unwrap().split(' ').nth(1), k.public_openssh.split(' ').nth(1));
+        assert!(std::fs::read_to_string(path.with_extension("pub")).unwrap().starts_with("ssh-ed25519 "));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        }
+
+        // Never overwrites: a second export fails and leaves the first file intact.
+        let err = s.export_key(&k.id, "a-long-password", &out).unwrap_err().to_string();
+        assert!(err.contains("already exists"), "{err}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+
+        s.lock().unwrap();
+        assert!(s.export_key(&k.id, "a-long-password", &out).is_err(), "locked vault exports nothing");
+    }
+
+    #[test]
+    fn export_file_names_are_safe() {
+        assert_eq!(export_file_name("prod fleet", "ab12"), "ess_prod-fleet_ab12");
+        assert_eq!(export_file_name("../../etc/passwd", "ab12"), "ess_etc-passwd_ab12");
+        assert_eq!(export_file_name("한글", "ab12"), "ess_key_ab12");
+        assert_eq!(export_file_name("", "../x"), "ess_key_x");
+        assert!(export_file_name(&"a".repeat(500), "ab12").len() < 70);
     }
 }

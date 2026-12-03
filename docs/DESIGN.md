@@ -66,6 +66,7 @@ revoke(old, via new) ───실패──> RotatedOldKeyStillAuthorized (stale 
 
 - **Tauri 2** 셸 + 프레임워크 없는 TypeScript UI. 앱 로직은 Tauri에 의존하지 않는 `service.rs` 에 두고 단위 테스트한다
 - **개인키는 IPC 경계를 넘지 않는다**: UI에는 `KeyInfo`(지문·공개키만)만 전달되고, 테스트가 직렬화 결과에 `PRIVATE KEY` 가 없음을 확인한다
+- **내보내기도 IPC를 넘지 않는다**: `export_key`는 마스터 비밀번호를 다시 검증한 뒤 볼트에서 `~/.ssh/ess_<이름>_<ID>`(unix 0600, 이름은 영숫자·`-`·`_`로 정제)로 **곧바로 파일에 쓰고 경로만** UI에 돌려준다. `create_new`라 기존 파일을 덮어쓰지 않으며, 쓰기 실패 시 잘린 파일을 지운다. 내보낸 파일은 평문이므로 이후의 보관·삭제는 사용자 책임이다(회전해도 따라 바뀌지 않음)
 - **자동 잠금**: 유휴 시간이 지나면 볼트를 드롭(zeroize)하고 모든 터미널 연결을 끊는다. 회전 중에는 잠금·편집을 막는다
 - **터미널 이벤트 유실 방지**: UI가 세션 ID를 정하고 리스너를 먼저 등록한 뒤 연결한다
 - **CSP**: `default-src 'self'`, 외부 리소스 없음. 모든 사용자 문자열은 `textContent` 로만 렌더링(innerHTML 미사용). 권한(capability)은 이벤트 수신만 허용

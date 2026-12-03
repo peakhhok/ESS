@@ -152,6 +152,7 @@ export const api = {
   importKey: (label: string, text: string, passphrase: string | null) =>
     invoke<void>("import_key", { label, text, passphrase }),
   renameKey: (id: string, label: string) => invoke<void>("rename_key", { id, label }),
+  exportKey: (id: string, password: string) => invoke<string>("export_key", { id, password }),
   deleteKey: (id: string) => invoke<void>("delete_key", { id }),
   addServer: (input: ServerInput) => invoke<string>("add_server", { input }),
   updateServer: (id: string, input: ServerInput) => invoke<void>("update_server", { id, input }),

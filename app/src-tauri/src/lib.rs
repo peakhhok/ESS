@@ -123,6 +123,16 @@ fn import_key(state: State<AppState>, label: String, text: String, passphrase: O
     state.svc.import_key(&label, &text, passphrase.as_deref()).map_err(e)
 }
 
+/// Write the key to `~/.ssh/ess_<label>_<id>` (+ `.pub`) after re-checking the master password.
+/// The private key goes vault -> file; it is never sent to the UI. Returns the file path.
+#[tauri::command]
+async fn export_key(app: AppHandle, state: State<'_, AppState>, id: String, password: String) -> R<String> {
+    let dir = app.path().home_dir().map_err(|e| e.to_string())?.join(".ssh");
+    let svc = state.svc.clone();
+    let path = blocking(move || svc.export_key(&id, &password, &dir)).await?;
+    Ok(path.display().to_string())
+}
+
 #[tauri::command]
 fn rename_key(state: State<AppState>, id: String, label: String) -> R<()> {
     state.svc.rename_key(&id, &label).map_err(e)
@@ -520,6 +530,7 @@ pub fn run() {
             import_key,
             rename_key,
             delete_key,
+            export_key,
             add_server,
             update_server,
             remove_server,

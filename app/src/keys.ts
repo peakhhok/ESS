@@ -31,6 +31,7 @@ function card(k: KeyInfo): HTMLElement {
   const btns = h("div", { class: "btns" },
     h("button", { class: "btn small", onclick: () => void copyText(k.public_openssh, "공개키를 복사했습니다") }, "공개키 복사"),
     h("button", { class: "btn small", onclick: () => void renameDialog(k) }, "이름 변경"),
+    h("button", { class: "btn small", onclick: () => void exportDialog(k) }, "개인키 내보내기"),
   );
   if (k.retired_at === null && k.servers_using > 0) {
     btns.append(h("button", { class: `btn small ${k.due_for_rotation ? "primary" : ""}`, onclick: () => void rotateDialog(k) }, `🔄 회전 (${k.servers_using}대)`));
@@ -83,6 +84,21 @@ async function renameDialog(k: KeyInfo) {
   const label = h("input", { type: "text", value: k.label });
   await modal("키 이름 변경", field("이름", label), [{ label: "취소", kind: "ghost" }, { label: "저장", kind: "primary", run: async () => {
     try { await api.renameKey(k.id, label.value); await reload(); } catch (e) { toast(errText(e), "err"); return false; }
+  } }]);
+}
+
+async function exportDialog(k: KeyInfo) {
+  const pass = h("input", { type: "password", placeholder: "마스터 비밀번호", autocomplete: "off" });
+  const body = h("div", {},
+    h("p", {}, `'${k.label}' 키의 개인키를 이 PC의 파일로 저장합니다. ESS 없이 ssh -i 등으로 로그인할 때 쓸 수 있습니다.`),
+    h("div", { class: "callout warn" }, "내보낸 파일은 암호화되지 않은 평문입니다. 가진 사람은 누구나 이 키로 로그인할 수 있으니, 보관과 삭제는 직접 책임져야 합니다. 이 키를 회전해도 이미 내보낸 파일은 따라 바뀌지 않습니다."),
+    field("마스터 비밀번호", pass, "저장 위치: 내 사용자 폴더의 .ssh 폴더 (같은 이름의 파일이 있으면 덮어쓰지 않습니다)"));
+  await modal("개인키 내보내기", body, [{ label: "취소", kind: "ghost" }, { label: "내보내기", kind: "primary", run: async () => {
+    try {
+      const path = await api.exportKey(k.id, pass.value);
+      pass.value = "";
+      toast(`저장했습니다: ${path}`);
+    } catch (e) { toast(errText(e), "err"); return false; }
   } }]);
 }
 
