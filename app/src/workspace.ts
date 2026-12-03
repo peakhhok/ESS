@@ -3,7 +3,7 @@ import { FitAddon } from "@xterm/addon-fit";
 import "@xterm/xterm/css/xterm.css";
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import { api, errText, events, type Overview, type Server, type ServerInput } from "./api";
-import { handleDrop, initTransfers, resetTransfers, showCwd, showTip, statusBar, type UploadTarget } from "./transfers";
+import { handleDrop, initTransfers, resetTransfers, shQuote, showCwd, showTip, statusBar, type UploadTarget } from "./transfers";
 import * as files from "./files";
 import { b64decode, b64encode, clear, contextMenu, copyText, field, h, modal, toast, type MenuEntry } from "./util";
 
@@ -39,7 +39,8 @@ const connecting = new Set<string>();
 const tabs = h("div", { class: "tabs" });
 const dropzone = h("div", { class: "dropzone" }, h("div", {}, "⬆ 여기에 놓으면 이 서버로 업로드합니다"));
 const panes = h("div", { class: "panes" }, dropzone);
-const filesBtn = h("button", { class: "btn small files-toggle", title: "연결된 서버의 폴더를 파일 탐색기처럼 보기", onclick: () => files.toggle() }, "📁 파일");
+const filesBtn = h("button", { class: "btn small files-toggle", title: "연결된 서버의 디렉토리를 탐색기처럼 보기", onclick: () => files.toggle() }, "📁 디렉토리");
+filesBtn.classList.toggle("on", files.isOpen());
 const tabbar = h("div", { class: "tabbar" }, tabs, filesBtn);
 const termBody = h("div", { class: "term-body" }, panes, files.panel);
 const termArea = h("div", { class: "term-area" }, tabbar, termBody, statusBar);
@@ -112,7 +113,16 @@ function activate(id: string | null) {
   const cur = id ? sessions.get(id) : undefined;
   showCwd(cur ? { cwd: cur.cwd, trackingError: cur.trackingError } : null);
   showTip(cur ? viTip(cur) : null);
-  files.setSession(cur && !cur.closed ? { id: cur.id, serverId: cur.server.id, serverName: cur.server.name, cwd: cur.cwd } : null);
+  files.setSession(cur && !cur.closed ? {
+    id: cur.id, serverId: cur.server.id, serverName: cur.server.name, cwd: cur.cwd,
+    cd: (path) => {
+      // Never type into an editor / pager / top (alternate screen) or a dead session.
+      if (cur.closed || cur.term.buffer.active.type !== "normal") return false;
+      // ^U clears a half-typed command first; the folder is quoted so no name can add a command.
+      void api.terminalWrite(cur.id, b64encode(`\x15cd -- ${shQuote(path)}\r`)).catch(() => {});
+      return true;
+    },
+  } : null);
   renderEmptyHint();
 }
 

@@ -242,3 +242,4 @@ pre.snippet { margin: 6px 0 0; max-height: 200px; overflow: auto; background: #0
 .fmsg { padding: 18px 14px; text-align: center; }
 .ffoot { padding: 5px 10px; border-top: 1px solid var(--line); font-size: 11px; }
 .ferror { margin: 8px; display: flex; gap: 8px; align-items: center; justify-content: space-between; }
+.ftools .btn.small { padding: 2px 7px; }

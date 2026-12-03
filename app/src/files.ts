@@ -9,6 +9,8 @@ export interface PanelSession {
   serverName: string;
   /** Directory reported by the shell (OSC 7), if the server has folder tracking. */
   cwd: string | null;
+  /** Types `cd` into this terminal. Returns false when that is not safe (editor open, session closed). */
+  cd: (path: string) => boolean;
 }
 
 /** What the panel keeps per server (its SFTP connection and where it is looking). */
@@ -27,12 +29,24 @@ interface State {
 }
 
 const states = new Map<string, State>();
-let isOpenFlag = false;
+/** Open unless the user closed it last time. */
+let isOpenFlag = (() => { try { return localStorage.getItem("ess.files.open") !== "0"; } catch { return true; } })();
+function rememberOpen() { try { localStorage.setItem("ess.files.open", isOpenFlag ? "1" : "0"); } catch { /* not saved */ } }
 let current: PanelSession | null = null;
-let dropHint: string | null = null; // name of the folder row being hovered by a drag, or "" for the panel
+let dropHint: string | null = null;
+/** Moving in the panel also moves the terminal (remembered between runs). */
+let syncTerm = (() => { try { return localStorage.getItem("ess.files.syncTerm") !== "0"; } catch { return true; } })();
+function setSync(on: boolean) {
+  syncTerm = on;
+  try { localStorage.setItem("ess.files.syncTerm", on ? "1" : "0"); } catch { /* not saved */ }
+  render();
+}
+/** A path is only typed into a shell when it cannot smuggle in a second command. */
+const typeable = (p: string) => p.startsWith("/") && !/[\u0000-\u001f\u007f]/.test(p);
+ // name of the folder row being hovered by a drag, or "" for the panel
 
 /** Mounted next to the terminals. */
-export const panel = h("div", { class: "files-panel hidden", "aria-label": "파일" });
+export const panel = h("div", { class: `files-panel ${isOpenFlag ? "" : "hidden"}`, "aria-label": "디렉토리" });
 const onToggle: Array<(open: boolean) => void> = [];
 
 export function onPanelToggle(f: (open: boolean) => void) {
@@ -69,6 +83,7 @@ const cur = () => (current ? stateOf(current.serverId) : null);
 
 export function toggle() {
   isOpenFlag = !isOpenFlag;
+  rememberOpen();
   panel.classList.toggle("hidden", !isOpenFlag);
   for (const f of onToggle) f(isOpenFlag);
   if (isOpenFlag) void show();
@@ -108,12 +123,8 @@ export function serverGone(serverId: string) {
 export function reset() {
   states.clear();
   current = null;
-  if (isOpenFlag) {
-    isOpenFlag = false;
-    panel.classList.add("hidden");
-    for (const f of onToggle) f(false);
-  }
   clear(panel);
+  if (isOpenFlag) render();
 }
 
 async function show() {
@@ -181,6 +192,9 @@ async function go(path: string, opts: { manual: boolean }) {
     st.selected.clear();
     st.anchor = null;
     st.error = null;
+    // Keep following when the terminal went along: its next prompt reports the same folder
+    // (and pulls the panel back if the `cd` failed).
+    if (opts.manual && syncTerm && typeable(l.path) && sess.cd(l.path)) st.follow = true;
   } catch (e) {
     if (st.gen !== gen) return;
     st.error = errText(e);
@@ -343,7 +357,7 @@ function render() {
   clear(panel);
   if (!isOpenFlag) return;
   if (!current) {
-    panel.append(header("파일"), h("div", { class: "fmsg muted" }, "연결된 서버가 없습니다. 서버에 연결하면 그 서버의 폴더를 여기서 볼 수 있어요."));
+    panel.append(header("디렉토리"), h("div", { class: "fmsg muted" }, "연결된 서버가 없습니다. 서버에 연결하면 그 서버의 폴더를 여기서 볼 수 있어요."));
     return;
   }
   const st = stateOf(current.serverId);
@@ -372,6 +386,9 @@ function render() {
   // toolbar
   const sel = selectedEntries(st);
   panel.append(h("div", { class: "ftools" },
+    h("button", { class: `btn small ${syncTerm ? "primary" : "ghost"}`, title: syncTerm
+      ? "폴더를 옮기면 터미널에도 cd를 입력합니다 (vi 등 전체 화면 프로그램 중에는 입력하지 않음). 누르면 끕니다."
+      : "켜면 폴더를 옮길 때 터미널에도 cd를 입력합니다", onclick: () => setSync(!syncTerm) }, "⇄ 터미널도 이동"),
     h("button", { class: "btn small", disabled: sel.length === 0, title: "선택한 항목을 이 PC로 받기", onclick: () => download(sel.map((e) => e.name)) }, "⬇ 받기"),
     h("button", { class: "btn small", title: "새 폴더", onclick: () => void newFolder() }, "＋ 폴더"),
     h("button", { class: "btn small", disabled: sel.length !== 1, onclick: () => sel[0] && void rename(sel[0]) }, "✎ 이름"),
@@ -421,7 +438,7 @@ function render() {
 function header(title: string): HTMLElement {
   return h("div", { class: "fhead" },
     h("span", { class: "ftitle" }, `📁 ${title}`),
-    h("button", { class: "btn small ghost", title: "파일 패널 닫기", onclick: () => toggle() }, "✕"));
+    h("button", { class: "btn small ghost", title: "디렉토리 패널 닫기", onclick: () => toggle() }, "✕"));
 }
 
 function errorBox(msg: string): HTMLElement {
@@ -429,3 +446,5 @@ function errorBox(msg: string): HTMLElement {
     h("div", {}, msg),
     h("button", { class: "btn small", onclick: () => void reconnect() }, "다시 연결"));
 }
+
+if (isOpenFlag) render(); // open by default: show the hint before any server is connected
