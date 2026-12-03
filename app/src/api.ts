@@ -129,6 +129,45 @@ export interface FileEntry {
   size: number;
   /** Unix seconds, if the server reports it. */
   modified: number | null;
+  /** Permission bits (e.g. 0o755 = 493), if the server reports them. */
+  mode: number | null;
+  uid: number | null;
+  gid: number | null;
+  /** Owner / group names (from `getent` on the server); null = only the numbers are known. */
+  owner: string | null;
+  group: string | null;
+}
+
+export interface TextFile {
+  /** All line breaks as "\n"; see `crlf`. */
+  content: string;
+  size: number;
+  mtime: number | null;
+  mode: number | null;
+  readonly: boolean;
+  crlf: boolean;
+  mixed_eol: boolean;
+}
+
+export interface SaveOutcome {
+  saved: boolean;
+  conflict: boolean;
+  size: number;
+  mtime: number | null;
+  backup: string | null;
+}
+
+export interface SearchHit {
+  path: string;
+  is_dir: boolean;
+  line: number | null;
+  snippet: string | null;
+}
+
+export interface SearchResult {
+  hits: SearchHit[];
+  truncated: boolean;
+  timed_out: boolean;
 }
 
 export interface Listing {
@@ -206,6 +245,11 @@ export const api = {
   browserRename: (id: string, dir: string, old: string, newName: string) =>
     invoke<void>("browser_rename", { id, dir, old, new: newName }),
   browserRemove: (id: string, dir: string, name: string) => invoke<number>("browser_remove", { id, dir, name }),
+  browserReadText: (id: string, dir: string, name: string) => invoke<TextFile>("browser_read_text", { id, dir, name }),
+  browserWriteText: (id: string, dir: string, name: string, content: string, seen: { size: number; mtime: number | null }, crlf: boolean, force: boolean, backup: boolean) =>
+    invoke<SaveOutcome>("browser_write_text", { id, dir, name, content, seenSize: seen.size, seenMtime: seen.mtime, crlf, force, backup }),
+  browserSearch: (id: string, dir: string, query: string, kind: "name" | "content") =>
+    invoke<SearchResult>("browser_search", { id, dir, query, kind }),
   browserClose: (id: string) => invoke<void>("browser_close", { id }),
   /** Opens a native folder picker (null = the user closed it without choosing). */
   sftpDownload: (transferId: string, serverId: string, dir: string, names: string[], replace: boolean, reuseDir: boolean) =>

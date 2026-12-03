@@ -12,6 +12,7 @@ use ess_core::{Error, Result};
 use russh_sftp::client::SftpSession;
 use russh_sftp::protocol::OpenFlags;
 use serde::Serialize;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -29,6 +30,13 @@ pub struct Entry {
     pub size: u64,
     /// Unix seconds, if the server reports it.
     pub modified: Option<u64>,
+    /// Permission bits (`0o755`), if the server reports them.
+    pub mode: Option<u32>,
+    pub uid: Option<u32>,
+    pub gid: Option<u32>,
+    /// Owner / group names, when the server can tell them (`getent`); otherwise only the numbers.
+    pub owner: Option<String>,
+    pub group: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -43,17 +51,48 @@ pub struct Listing {
 
 /// A long-lived SFTP connection for browsing one server.
 pub struct Browser {
-    sftp: SftpSession,
+    pub(crate) sftp: SftpSession,
     home: String,
+    /// user / group names by number, asked from the server once (lazily).
+    names: tokio::sync::OnceCell<Names>,
     // Declared after `sftp`: the SFTP channel goes first, then the connection (and jump hosts).
-    session: Session,
+    pub(crate) session: Session,
+}
+
+#[derive(Default)]
+struct Names {
+    users: HashMap<u32, String>,
+    groups: HashMap<u32, String>,
+}
+
+/// `getent` prints `name:x:uid:...`; `cut` keeps `name:uid`. Servers without `getent` just give numbers.
+async fn fetch_names(session: &Session) -> Names {
+    const CMD: &str = "getent passwd | cut -d: -f1,3 | head -n 5000; echo '#--'; getent group | cut -d: -f1,3 | head -n 5000";
+    let Ok(out) = crate::executor::run(&**session, CMD, b"", std::time::Duration::from_secs(15)).await else {
+        return Names::default();
+    };
+    let mut names = Names::default();
+    let mut groups = false;
+    for line in out.stdout.lines() {
+        if line == "#--" {
+            groups = true;
+            continue;
+        }
+        if let Some((name, id)) = line.rsplit_once(':') {
+            if let Ok(id) = id.trim().parse::<u32>() {
+                let map = if groups { &mut names.groups } else { &mut names.users };
+                map.entry(id).or_insert_with(|| name.to_string());
+            }
+        }
+    }
+    names
 }
 
 fn bad_name(n: &str) -> Error {
     Error::Invalid(format!("invalid file name: {n:?}"))
 }
 
-fn check_name(n: &str) -> Result<()> {
+pub(crate) fn check_name(n: &str) -> Result<()> {
     if name_ok(n) && !n.contains('\\') { Ok(()) } else { Err(bad_name(n)) }
 }
 
@@ -61,7 +100,7 @@ impl Browser {
     pub async fn open(server: &Server, key: &KeyEntry, via: &[Hop], timeouts: Timeouts) -> Result<Browser> {
         let (session, sftp) = open_sftp(server, key, via, timeouts).await?;
         let home = sftp.canonicalize(".").await.map_err(sftp_err)?;
-        Ok(Browser { sftp, home, session })
+        Ok(Browser { sftp, home, names: tokio::sync::OnceCell::new(), session })
     }
 
     /// The login directory.
@@ -80,6 +119,7 @@ impl Browser {
         let want = resolve_dest(&self.home, path)?;
         let abs = self.sftp.canonicalize(want.clone()).await.map_err(sftp_err)?;
         let dir = self.sftp.read_dir(abs.clone()).await.map_err(sftp_err)?;
+        let names = self.names.get_or_init(|| fetch_names(&self.session)).await;
         let mut entries = Vec::new();
         let mut hidden = 0usize;
         for e in dir {
@@ -98,6 +138,11 @@ impl Browser {
                 is_symlink,
                 size: meta.len(),
                 modified: meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs()),
+                mode: meta.permissions.map(|m| m & 0o7777),
+                uid: meta.uid,
+                gid: meta.gid,
+                owner: meta.user.clone().or_else(|| meta.uid.and_then(|u| names.users.get(&u).cloned())),
+                group: meta.group.clone().or_else(|| meta.gid.and_then(|g| names.groups.get(&g).cloned())),
             });
         }
         entries.sort_by(|a, b| b.is_dir.cmp(&a.is_dir).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()).then(a.name.cmp(&b.name))));

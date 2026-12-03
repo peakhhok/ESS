@@ -1,4 +1,4 @@
-import { api, errText, type FileEntry, type Listing } from "./api";
+import { api, errText, type FileEntry, type Listing, type SearchResult } from "./api";
 import { clear, contextMenu, field, h, modal, toast, type MenuEntry } from "./util";
 import { fmtBytes, startDownload } from "./transfers";
 
@@ -26,6 +26,11 @@ interface State {
   loading: boolean;
   /** Bumped by every request so a slow answer cannot overwrite a newer one. */
   gen: number;
+  /** Text and kind in the search box (kept while the panel redraws). */
+  searchText: string;
+  searchKind: "name" | "content";
+  /** The search being shown instead of the folder list, if any. */
+  search: { query: string; kind: "name" | "content"; dir: string; result: SearchResult | null; error: string | null; gen: number } | null;
 }
 
 const states = new Map<string, State>();
@@ -43,7 +48,13 @@ function setSync(on: boolean) {
 }
 /** A path is only typed into a shell when it cannot smuggle in a second command. */
 const typeable = (p: string) => p.startsWith("/") && !/[\u0000-\u001f\u007f]/.test(p);
- // name of the folder row being hovered by a drag, or "" for the panel
+/** Show permissions, owner and date under each name (remembered). */
+let showPerms = (() => { try { return localStorage.getItem("ess.files.perms") === "1"; } catch { return false; } })();
+function setPerms(on: boolean) {
+  showPerms = on;
+  try { localStorage.setItem("ess.files.perms", on ? "1" : "0"); } catch { /* not saved */ }
+  render();
+}
 
 /** Mounted next to the terminals. */
 export const panel = h("div", { class: `files-panel ${isOpenFlag ? "" : "hidden"}`, "aria-label": "디렉토리" });
@@ -71,13 +82,52 @@ function fmtTime(unix: number | null): string {
 function stateOf(serverId: string): State {
   let s = states.get(serverId);
   if (!s) {
-    s = { browserId: null, path: "", listing: null, selected: new Set(), anchor: null, follow: true, error: null, loading: false, gen: 0 };
+    s = { browserId: null, path: "", listing: null, selected: new Set(), anchor: null, follow: true, error: null, loading: false, gen: 0, searchText: "", searchKind: "name", search: null };
     states.set(serverId, s);
   }
   return s;
 }
 
 const cur = () => (current ? stateOf(current.serverId) : null);
+
+// ---- the editor (loaded the first time it is needed) -------------------------------------------
+
+let editorMod: typeof import("./editor") | null = null;
+/** The panel connection an open editor is saving through: it must outlive the panel until the editor closes. */
+let editing: { browserId: string; orphan: boolean } | null = null;
+const MAX_EDIT = 2 * 1024 * 1024;
+
+function closeBrowser(id: string | null | undefined) {
+  if (!id) return;
+  if (editing && editing.browserId === id) editing.orphan = true; // closed when the editor is
+  else void api.browserClose(id).catch(() => {});
+}
+
+async function edit(dir: string, name: string, line?: number) {
+  const st = cur();
+  if (!current || !st?.browserId) return;
+  const browserId = st.browserId;
+  try {
+    editorMod ??= await import("./editor");
+  } catch (e) {
+    return void toast(`편집기를 불러오지 못했습니다: ${errText(e)}`, "err");
+  }
+  editing = { browserId, orphan: false };
+  const serverName = current.serverName;
+  try {
+    await editorMod.openEditor({ browserId, serverName, dir, name, line, onSaved: () => refresh() });
+  } finally {
+    const e = editing;
+    editing = null;
+    if (e?.orphan) void api.browserClose(e.browserId).catch(() => {});
+  }
+}
+
+function editEntry(st: State, e: FileEntry) {
+  if (!st.listing || e.is_dir) return;
+  if (e.size > MAX_EDIT) return void toast(`${fmtBytes(e.size)} 파일은 편집기로 열 수 없습니다 (최대 2 MB). 우클릭 → 받기로 가져오세요`, "err");
+  void edit(st.listing.path, e.name);
+}
 
 // ---- opening / closing --------------------------------------------------------------------
 
@@ -94,7 +144,7 @@ async function closeAll() {
   const ids = [...states.values()].map((s) => s.browserId).filter((x): x is string => !!x);
   states.clear();
   clear(panel);
-  await Promise.all(ids.map((id) => api.browserClose(id).catch(() => {})));
+  ids.forEach(closeBrowser);
 }
 
 /** The terminal in front changed (or there is none). */
@@ -115,12 +165,14 @@ export function onCwd(sessionId: string, cwd: string) {
 export function serverGone(serverId: string) {
   const st = states.get(serverId);
   states.delete(serverId);
-  if (st?.browserId) void api.browserClose(st.browserId).catch(() => {});
+  closeBrowser(st?.browserId);
   if (isOpenFlag) render();
 }
 
 /** The vault locked: the backend already closed every connection. */
 export function reset() {
+  editorMod?.discardEditor(); // unsaved text must not stay on screen behind the lock screen
+  editing = null;
   states.clear();
   current = null;
   clear(panel);
@@ -170,13 +222,13 @@ async function reconnect() {
   if (!st) return;
   const old = st.browserId;
   st.browserId = null;
-  if (old) void api.browserClose(old).catch(() => {});
+  closeBrowser(old);
   await connectBrowser();
 }
 
 // ---- navigation ---------------------------------------------------------------------------
 
-async function go(path: string, opts: { manual: boolean }) {
+async function go(path: string, opts: { manual: boolean; select?: string }) {
   const sess = current;
   const st = cur();
   if (!sess || !st || !st.browserId) return;
@@ -187,10 +239,15 @@ async function go(path: string, opts: { manual: boolean }) {
   try {
     const l = await api.browserList(st.browserId, path);
     if (st.gen !== gen) return;
+    if (st.path !== l.path) st.search = null; // looking somewhere else: the results no longer apply
     st.listing = l;
     st.path = l.path;
     st.selected.clear();
     st.anchor = null;
+    if (opts.select) {
+      st.selected.add(opts.select);
+      st.anchor = opts.select;
+    }
     st.error = null;
     // Keep following when the terminal went along: its next prompt reports the same folder
     // (and pulls the panel back if the `cd` failed).
@@ -206,6 +263,53 @@ async function go(path: string, opts: { manual: boolean }) {
 export function refresh() {
   const st = cur();
   if (st?.browserId && st.path) void go(st.path, { manual: false });
+}
+
+// ---- search ---------------------------------------------------------------------------------
+
+async function runSearch() {
+  const st = cur();
+  if (!st?.browserId || !st.listing) return;
+  const query = st.searchText.trim();
+  if (!query) {
+    st.search = null;
+    return render();
+  }
+  const s = { query, kind: st.searchKind, dir: st.listing.path, result: null as SearchResult | null, error: null as string | null, gen: (st.search?.gen ?? 0) + 1 };
+  st.search = s;
+  render();
+  try {
+    const r = await api.browserSearch(st.browserId, s.dir, query, s.kind);
+    if (st.search?.gen !== s.gen) return; // a newer search (or closing it) replaced this one
+    s.result = r;
+  } catch (e) {
+    if (st.search?.gen !== s.gen) return;
+    s.error = errText(e);
+  }
+  render();
+}
+
+function closeSearch() {
+  const st = cur();
+  if (!st) return;
+  st.search = null;
+  render();
+}
+
+/** `/a/b/c.txt` shown relative to the folder that was searched. */
+const relTo = (dir: string, path: string) => (path.startsWith(dir === "/" ? "/" : dir + "/") ? path.slice(dir === "/" ? 1 : dir.length + 1) : path);
+
+function hitMenu(x: number, y: number, h0: { path: string; is_dir: boolean; line: number | null }) {
+  const dir = parentOf(h0.path);
+  const name = h0.path.slice(h0.path.lastIndexOf("/") + 1);
+  const entries: MenuEntry[] = [];
+  if (h0.is_dir) entries.push({ label: "열기", onClick: () => void go(h0.path, { manual: true }) });
+  else {
+    entries.push({ label: "📝 편집", onClick: () => void edit(dir, name, h0.line ?? undefined) });
+    entries.push({ label: "⬇ 받기", onClick: () => { if (current) void startDownload({ serverId: current.serverId, dir, names: [name] }); } });
+    entries.push({ label: "📂 이 파일이 있는 폴더 열기", onClick: () => void go(dir, { manual: true, select: name }) });
+  }
+  contextMenu(x, y, entries);
 }
 
 // ---- actions ------------------------------------------------------------------------------
@@ -300,7 +404,7 @@ function select(st: State, name: string, ev: { ctrlKey: boolean; metaKey: boolea
 function openEntry(st: State, e: FileEntry) {
   if (!st.listing) return;
   if (e.is_dir) void go(join(st.listing.path, e.name), { manual: true });
-  else download([e.name]);
+  else editEntry(st, e);
 }
 
 function rowMenu(x: number, y: number, st: State, e: FileEntry | null) {
@@ -308,6 +412,7 @@ function rowMenu(x: number, y: number, st: State, e: FileEntry | null) {
   const many = sel.length > 1;
   const entries: MenuEntry[] = [];
   if (e) {
+    if (!many && !e.is_dir) entries.push({ label: "📝 편집", hint: "Enter", onClick: () => editEntry(st, e) });
     entries.push(
       e.is_dir && !many
         ? { label: "열기", onClick: () => openEntry(st, e) }
@@ -353,7 +458,43 @@ export function dragOver(clientX: number | null, clientY: number | null) {
 
 // ---- rendering ----------------------------------------------------------------------------
 
+/** `drwxr-xr-x`-style text (with setuid/setgid/sticky shown as `s`/`t`). */
+function modeText(e: FileEntry): string {
+  if (e.mode === null) return "";
+  const m = e.mode;
+  const bit = (b: number, ch: string) => (m & b ? ch : "-");
+  const x = (xb: number, sb: number, low: string, up: string) => (m & sb ? (m & xb ? low : up) : m & xb ? "x" : "-");
+  return (e.is_symlink ? "l" : e.is_dir ? "d" : "-") +
+    bit(0o400, "r") + bit(0o200, "w") + x(0o100, 0o4000, "s", "S") +
+    bit(0o040, "r") + bit(0o020, "w") + x(0o010, 0o2000, "s", "S") +
+    bit(0o004, "r") + bit(0o002, "w") + x(0o001, 0o1000, "t", "T");
+}
+
+function ownerText(e: FileEntry): string {
+  const o = e.owner ?? (e.uid !== null ? String(e.uid) : "");
+  const g = e.group ?? (e.gid !== null ? String(e.gid) : "");
+  return o || g ? `${o}:${g}` : "";
+}
+
+function hitRow(dir: string, hit: { path: string; is_dir: boolean; line: number | null; snippet: string | null }): HTMLElement {
+  const name = hit.path.slice(hit.path.lastIndexOf("/") + 1);
+  const where = relTo(dir, parentOf(hit.path));
+  return h("div", {
+    class: "frow hit",
+    title: hit.path,
+    ondblclick: () => (hit.is_dir ? void go(hit.path, { manual: true }) : void edit(parentOf(hit.path), name, hit.line ?? undefined)),
+    onclick: () => { for (const r of panel.querySelectorAll(".frow.hit.sel")) r.classList.remove("sel"); },
+    oncontextmenu: (ev: MouseEvent) => { ev.preventDefault(); ev.stopPropagation(); hitMenu(ev.clientX, ev.clientY, hit); },
+  },
+    h("span", { class: "ficon" }, hit.is_dir ? "📁" : "📄"),
+    h("span", { class: "fname" }, name),
+    h("span", { class: "fsize muted" }, hit.line !== null ? `줄 ${hit.line}` : ""),
+    h("span", { class: "fsub muted mono" }, where === "" ? "(이 폴더)" : where),
+    hit.snippet ? h("span", { class: "fsnip mono" }, hit.snippet) : null);
+}
+
 function render() {
+  searchHadFocus = document.activeElement instanceof HTMLElement && document.activeElement.classList.contains("fsearch-in");
   clear(panel);
   if (!isOpenFlag) return;
   if (!current) {
@@ -383,11 +524,26 @@ function render() {
   const reload = h("button", { class: "btn small ghost", title: "새로고침", onclick: () => refresh() }, "↻");
   panel.append(h("div", { class: "fbar" }, up, path, follow, reload));
 
+  // search box: Enter looks below this folder; "이름" matches file/folder names, "내용" looks inside text files
+  const searchIn = h("input", { class: "fsearch-in", type: "text", placeholder: "이 폴더 아래에서 검색 (Enter)", value: st.searchText, spellcheck: false,
+    oninput: (e: Event) => { st.searchText = (e.target as HTMLInputElement).value; },
+    onkeydown: (e: KeyboardEvent) => {
+      if (e.key === "Enter") { e.preventDefault(); void runSearch(); }
+      else if (e.key === "Escape") { e.preventDefault(); st.searchText = ""; if (st.search) closeSearch(); else render(); }
+    } });
+  const kind = h("select", { class: "fsearch-kind", title: "이름: 파일·폴더 이름에 들어 있는 글자\n내용: 텍스트 파일 안에 들어 있는 글자 (바이너리·3MB 초과 파일, 다른 디스크는 제외)",
+    onchange: (e: Event) => { st.searchKind = (e.target as HTMLSelectElement).value as "name" | "content"; if (st.searchText.trim()) void runSearch(); } },
+    h("option", { value: "name", selected: st.searchKind === "name" }, "이름"),
+    h("option", { value: "content", selected: st.searchKind === "content" }, "내용"));
+  panel.append(h("div", { class: "fsearch" }, searchIn, kind,
+    h("button", { class: "btn small", title: "검색", onclick: () => void runSearch() }, "🔍")));
+
   // toolbar
   const sel = selectedEntries(st);
   panel.append(h("div", { class: "ftools" },
 
     h("button", { class: "btn small", disabled: sel.length === 0, title: "선택한 항목을 이 PC로 받기", onclick: () => download(sel.map((e) => e.name)) }, "⬇ 받기"),
+    h("button", { class: "btn small", disabled: sel.length !== 1 || sel[0].is_dir, title: "서버의 파일을 바로 편집 (Enter)", onclick: () => sel[0] && editEntry(st, sel[0]) }, "📝 편집"),
     h("button", { class: "btn small", title: "새 폴더", onclick: () => void newFolder() }, "＋ 폴더"),
     h("button", { class: "btn small", disabled: sel.length !== 1, onclick: () => sel[0] && void rename(sel[0]) }, "✎ 이름"),
     h("button", { class: "btn small danger", disabled: sel.length === 0, onclick: () => void remove(sel) }, "🗑 삭제")));
@@ -405,6 +561,26 @@ function render() {
       else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "a") { e.preventDefault(); st.selected = new Set((st.listing?.entries ?? []).map((x) => x.name)); render(); }
     } });
   const entries = st.listing?.entries ?? [];
+  const sr = st.search;
+  if (sr) {
+    const r = sr.result;
+    const head = sr.error
+      ? h("div", { class: "callout bad fsr" }, h("span", {}, sr.error), h("button", { class: "btn small ghost", onclick: () => closeSearch() }, "✕"))
+      : h("div", { class: "fsr" },
+          h("span", {}, r === null ? `‘${sr.query}’ ${sr.kind === "name" ? "이름" : "내용"} 검색 중…` : `‘${sr.query}’ ${sr.kind === "name" ? "이름" : "내용"} 검색 결과 ${r.hits.length}개${r.truncated ? " 이상" : ""}`),
+          h("button", { class: "btn small ghost", title: "검색 닫기 (Esc)", onclick: () => closeSearch() }, "✕ 닫기"));
+    list.append(head);
+    if (r) {
+      if (r.truncated) list.append(h("div", { class: "callout warn fsr" }, `결과가 많아 ${r.hits.length}개만 보여 줍니다. 검색어를 더 구체적으로 입력하거나 더 안쪽 폴더에서 검색해 보세요.`));
+      if (r.timed_out) list.append(h("div", { class: "callout warn fsr" }, "시간 제한(20초)에 걸려 일부만 검색했을 수 있습니다. 더 안쪽 폴더에서 검색해 보세요."));
+      for (const hit of r.hits) list.append(hitRow(sr.dir, hit));
+      if (r.hits.length === 0) list.append(h("div", { class: "fmsg muted" }, "찾은 항목이 없습니다."));
+    }
+    panel.append(list);
+    panel.append(h("div", { class: "ffoot muted" }, "더블클릭: 열기/편집 · 우클릭: 받기, 폴더 열기"));
+    refocusSearch(searchIn);
+    return;
+  }
   for (const e of entries) {
     const row = h("div", {
       class: `frow ${st.selected.has(e.name) ? "sel" : ""}`,
@@ -423,14 +599,28 @@ function render() {
       h("span", { class: "ficon" }, e.is_dir ? "📁" : e.is_symlink ? "🔗" : "📄"),
       h("span", { class: "fname" }, e.name),
       h("span", { class: "fsize muted" }, e.is_dir ? "" : fmtBytes(e.size)),
-      h("span", { class: "ftime muted" }, fmtTime(e.modified)));
+      showPerms ? h("span", { class: "fsub muted mono", title: e.mode !== null ? `권한 ${e.mode.toString(8).padStart(3, "0")}` : "" },
+        [modeText(e), ownerText(e), fmtTime(e.modified)].filter(Boolean).join("  ")) : null);
     list.append(row);
   }
   if (!st.loading && entries.length === 0 && !st.error) list.append(h("div", { class: "fmsg muted" }, "비어 있는 폴더입니다. 파일을 끌어다 놓으면 올라갑니다."));
   panel.append(list);
   panel.append(h("div", { class: "ffoot muted" },
-    st.loading ? "불러오는 중…" : `${entries.length}개 항목${st.listing?.hidden ? ` (+${st.listing.hidden}개 생략)` : ""}${sel.length ? ` · ${sel.length}개 선택` : ""} · 파일을 끌어다 놓으면 이 폴더로 올라갑니다`));
+    h("label", { class: "fperm", title: "각 항목 아래에 권한(rwx), 소유자:그룹, 수정 시각을 보여 줍니다" },
+      h("input", { type: "checkbox", checked: showPerms, onchange: (e: Event) => setPerms((e.target as HTMLInputElement).checked) }), "권한·소유자"),
+    h("span", {}, st.loading ? "불러오는 중…" : `${entries.length}개 항목${st.listing?.hidden ? ` (+${st.listing.hidden}개 생략)` : ""}${sel.length ? ` · ${sel.length}개 선택` : ""} · 끌어다 놓으면 업로드`)));
   if (dropHint !== null) panel.classList.add("dropping");
+  refocusSearch(searchIn);
+}
+
+/** A redraw must not take the cursor out of the search box while the user is typing. */
+let searchHadFocus = false;
+function refocusSearch(input: HTMLInputElement) {
+  if (!searchHadFocus) return;
+  searchHadFocus = false;
+  input.focus();
+  const n = input.value.length;
+  input.setSelectionRange(n, n);
 }
 
 function header(title: string): HTMLElement {

@@ -390,6 +390,39 @@ async fn browser_remove(state: State<'_, AppState>, id: String, dir: String, nam
     state.svc.browser(&id).await.map_err(e)?.remove(&dir, &name).await.map_err(e)
 }
 
+/// Open a small UTF-8 text file in the built-in editor (see `ess_ssh::TextFile` for the limits).
+#[tauri::command]
+async fn browser_read_text(state: State<'_, AppState>, id: String, dir: String, name: String) -> R<ess_ssh::TextFile> {
+    state.svc.browser(&id).await.map_err(e)?.read_text(&dir, &name).await.map_err(e)
+}
+
+/// Save the editor's text. `seen_size`/`seen_mtime` describe the file as it was opened: a file that
+/// changed on the server since is reported as a conflict instead of being overwritten (unless `force`).
+#[tauri::command]
+#[allow(clippy::too_many_arguments)] // each one is a separate field of the command's JSON arguments
+async fn browser_write_text(
+    state: State<'_, AppState>,
+    id: String,
+    dir: String,
+    name: String,
+    content: String,
+    seen_size: u64,
+    seen_mtime: Option<u32>,
+    crlf: bool,
+    force: bool,
+    backup: bool,
+) -> R<ess_ssh::SaveOutcome> {
+    let seen = ess_ssh::Seen { size: seen_size, mtime: seen_mtime };
+    let req = ess_ssh::SaveRequest { dir: &dir, name: &name, content: &content, seen, crlf, force, backup };
+    state.svc.browser(&id).await.map_err(e)?.write_text(&req).await.map_err(e)
+}
+
+/// Search below `dir` by file name or by file contents (runs `find`/`grep` on the server).
+#[tauri::command]
+async fn browser_search(state: State<'_, AppState>, id: String, dir: String, query: String, kind: ess_ssh::SearchKind) -> R<ess_ssh::SearchResult> {
+    state.svc.browser(&id).await.map_err(e)?.search(&dir, &query, kind).await.map_err(e)
+}
+
 #[tauri::command]
 async fn browser_close(state: State<'_, AppState>, id: String) -> R<()> {
     state.svc.close_browser(&id).await;
@@ -630,6 +663,9 @@ pub fn run() {
             browser_mkdir,
             browser_rename,
             browser_remove,
+            browser_read_text,
+            browser_write_text,
+            browser_search,
             browser_close,
             sftp_download,
             add_server,

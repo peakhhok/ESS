@@ -7,7 +7,7 @@ use ess_core::model::{NewServer, VaultData};
 use ess_core::rotate::{rotate_key, Outcome, RotateOptions};
 use ess_core::Error;
 use ess_ssh::{
-    download, Browser, DownloadReport, DownloadRequest,
+    download, Browser, DownloadReport, DownloadRequest, SaveRequest, SearchKind, Seen,
     create_vimrc, cwd_tracking_installed, install_cwd_tracking, open_terminal, open_terminal_with, plan_local, remove_cwd_tracking,
     remove_vimrc, scan_host_key, upload,
     OpenOptions, Overwrite, Plan, Progress, SshExecutor, TerminalEvent, Timeouts, Tracking, UploadReport, UploadRequest, ViState, VimrcOutcome,
@@ -1110,4 +1110,158 @@ fn browsing_and_download_work_through_a_jump_host() {
         .unwrap();
     assert_eq!(r.downloaded, 1);
     assert_eq!(std::fs::read(local.path().join("inside.txt")).unwrap(), b"via tunnel");
+}
+
+
+// ---- permissions / owners, the text editor backend, and search ---------------------------------
+
+fn seen(t: &ess_ssh::TextFile) -> Seen {
+    Seen { size: t.size, mtime: t.mtime }
+}
+
+#[test]
+fn listing_shows_permissions_and_owner_names() {
+    let Some(u) = up_fixture() else { return };
+    let rt = rt();
+    let h = &u.sshd.home;
+    sh(&format!("cd {h} && echo s > secret.txt && chmod 640 secret.txt && mkdir pub && chmod 755 pub && chown -R {user}: {h}", user = u.sshd.user));
+    let b = browser(&u, &rt);
+    let l = rt.block_on(b.list("~")).unwrap();
+    let f = l.entries.iter().find(|e| e.name == "secret.txt").unwrap();
+    assert_eq!(f.mode, Some(0o640));
+    assert!(f.uid.is_some() && f.gid.is_some());
+    // names come from `getent` on the server
+    assert_eq!(f.owner.as_deref(), Some(u.sshd.user.as_str()), "{f:?}");
+    assert!(f.group.is_some(), "{f:?}");
+    assert_eq!(l.entries.iter().find(|e| e.name == "pub").unwrap().mode, Some(0o755));
+    rt.block_on(b.close());
+}
+
+#[test]
+fn text_files_are_read_and_saved_carefully() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let Some(u) = up_fixture() else { return };
+    let rt = rt();
+    let h = &u.sshd.home;
+    sh(&format!("cd {h} && printf 'x=1\\ny=2\\n' > a.conf && chmod 600 a.conf && printf 'a\\r\\nb\\r\\n' > win.txt && printf 'a\\r\\nb\\n' > mixed.txt && printf 'a\\0b' > bin.dat && printf '\\377\\376x' > latin.txt && head -c 3000000 /dev/zero | tr '\\0' a > big.txt && mkfifo pipe && printf 'ro' > ro.txt && chmod 444 ro.txt && mkdir folder && ln -s a.conf lnk && chown -R {user}: {h}", user = u.sshd.user));
+    let b = browser(&u, &rt);
+
+    // reading
+    let t = rt.block_on(b.read_text(h, "a.conf")).unwrap();
+    assert_eq!((t.content.as_str(), t.crlf, t.mixed_eol, t.readonly), ("x=1\ny=2\n", false, false, false));
+    assert_eq!(t.mode, Some(0o600));
+    let w = rt.block_on(b.read_text(h, "win.txt")).unwrap();
+    assert!(w.crlf && !w.mixed_eol && w.content == "a\nb\n", "{w:?}");
+    let m = rt.block_on(b.read_text(h, "mixed.txt")).unwrap();
+    assert!(!m.crlf && m.mixed_eol, "{m:?}");
+    for bad in ["bin.dat", "latin.txt", "big.txt", "pipe", "folder", "nope", "../etc/passwd", "a/b"] {
+        assert!(rt.block_on(b.read_text(h, bad)).is_err(), "{bad} must not open");
+    }
+    assert!(rt.block_on(b.read_text(h, "ro.txt")).unwrap().readonly);
+
+    // saving keeps owner and mode, and the content really changes
+    let before = std::fs::metadata(format!("{h}/a.conf")).unwrap();
+    let r = rt.block_on(b.write_text(&SaveRequest { dir: h, name: "a.conf", content: "x=1\ny=3\nz=4\n", seen: seen(&t), crlf: false, force: false, backup: false })).unwrap();
+    assert!(r.saved && !r.conflict && r.backup.is_none());
+    assert_eq!(std::fs::read_to_string(format!("{h}/a.conf")).unwrap(), "x=1\ny=3\nz=4\n");
+    let after = std::fs::metadata(format!("{h}/a.conf")).unwrap();
+    assert_eq!((after.uid(), after.gid(), after.mode() & 0o7777, after.ino()), (before.uid(), before.gid(), 0o600, before.ino()), "rewritten in place");
+
+    // a change on the server since it was opened is a conflict; nothing is written until forced
+    let t2 = rt.block_on(b.read_text(h, "a.conf")).unwrap();
+    sh(&format!("sleep 1.1; printf 'changed elsewhere\\n' > {h}/a.conf"));
+    let c = rt.block_on(b.write_text(&SaveRequest { dir: h, name: "a.conf", content: "mine\n", seen: seen(&t2), crlf: false, force: false, backup: false })).unwrap();
+    assert!(!c.saved && c.conflict);
+    assert_eq!(std::fs::read_to_string(format!("{h}/a.conf")).unwrap(), "changed elsewhere\n");
+    let r = rt.block_on(b.write_text(&SaveRequest { dir: h, name: "a.conf", content: "mine\n", seen: seen(&t2), crlf: false, force: true, backup: true })).unwrap();
+    assert!(r.saved && r.backup.as_deref() == Some("a.conf.ess-bak"), "{r:?}");
+    assert_eq!(std::fs::read_to_string(format!("{h}/a.conf.ess-bak")).unwrap(), "changed elsewhere\n", "the backup holds what was overwritten");
+    assert_eq!(std::fs::metadata(format!("{h}/a.conf.ess-bak")).unwrap().permissions().mode() & 0o777, 0o600, "a secret's backup is as private as the original");
+
+    // CRLF files get their CRLF back; a second save replaces the backup
+    let w = rt.block_on(b.read_text(h, "win.txt")).unwrap();
+    rt.block_on(b.write_text(&SaveRequest { dir: h, name: "win.txt", content: "a\nb\nc\n", seen: seen(&w), crlf: true, force: false, backup: true })).unwrap();
+    assert_eq!(std::fs::read(format!("{h}/win.txt")).unwrap(), b"a\r\nb\r\nc\r\n");
+    let w2 = rt.block_on(b.read_text(h, "win.txt")).unwrap();
+    rt.block_on(b.write_text(&SaveRequest { dir: h, name: "win.txt", content: "d\n", seen: seen(&w2), crlf: true, force: false, backup: true })).unwrap();
+    assert_eq!(std::fs::read(format!("{h}/win.txt.ess-bak")).unwrap(), b"a\r\nb\r\nc\r\n");
+
+    // a read-only file, odd names and a missing file are refused
+    let ro = rt.block_on(b.read_text(h, "ro.txt")).unwrap();
+    assert!(rt.block_on(b.write_text(&SaveRequest { dir: h, name: "ro.txt", content: "no", seen: seen(&ro), crlf: false, force: false, backup: false })).is_err());
+    assert_eq!(std::fs::read_to_string(format!("{h}/ro.txt")).unwrap(), "ro");
+    assert!(rt.block_on(b.write_text(&SaveRequest { dir: h, name: "../x", content: "x", seen: seen(&ro), crlf: false, force: true, backup: false })).is_err());
+    assert!(rt.block_on(b.write_text(&SaveRequest { dir: h, name: "a/b", content: "x", seen: seen(&ro), crlf: false, force: true, backup: false })).is_err());
+    assert!(rt.block_on(b.write_text(&SaveRequest { dir: h, name: "gone.txt", content: "x", seen: Seen { size: 0, mtime: None }, crlf: false, force: false, backup: false })).is_err());
+    assert!(rt.block_on(b.write_text(&SaveRequest { dir: h, name: "gone.txt", content: "created", seen: Seen { size: 0, mtime: None }, crlf: false, force: true, backup: false })).unwrap().saved);
+    assert_eq!(std::fs::read_to_string(format!("{h}/gone.txt")).unwrap(), "created");
+
+    // editing a link edits its target and leaves the link a link
+    let l = rt.block_on(b.read_text(h, "lnk")).unwrap();
+    rt.block_on(b.write_text(&SaveRequest { dir: h, name: "lnk", content: "via link\n", seen: seen(&l), crlf: false, force: false, backup: false })).unwrap();
+    assert!(std::fs::symlink_metadata(format!("{h}/lnk")).unwrap().file_type().is_symlink());
+    assert_eq!(std::fs::read_to_string(format!("{h}/a.conf")).unwrap(), "via link\n");
+    rt.block_on(b.close());
+}
+
+#[test]
+fn search_finds_names_and_contents_and_never_runs_what_was_typed() {
+    let Some(u) = up_fixture() else { return };
+    let rt = rt();
+    let h = &u.sshd.home;
+    let pwn = format!("/tmp/ess-pwn-{}", std::process::id());
+    sh(&format!(
+        "cd {h} && mkdir -p proj/sub proj/x && printf 'listen 8080;\\n' > proj/App.conf && printf 'hello\\n' > 'proj/sub/app notes.txt' \
+         && printf 'q\\n' > \"proj/it's \\\"q\\\".txt\" && printf 'g\\n' > 'proj/glob*star.txt' && printf 'g\\n' > proj/globXstar.txt \
+         && printf 'a.b\\n' > proj/dot.txt && printf 'ab\\n' > proj/nodot.txt && printf 'x -v y\\n' > proj/dash.txt \
+         && printf 'needle in binary\\0\\n' > proj/bin.dat && printf 'NEEDLE upper\\n' > proj/x/up.txt && ln -s /etc proj/etclink && chown -R {user}: {h}",
+        user = u.sshd.user
+    ));
+    let b = browser(&u, &rt);
+    let proj = format!("{h}/proj");
+    let name = |q: &str| rt.block_on(b.search(&proj, q, SearchKind::Name)).unwrap();
+    let content = |q: &str| rt.block_on(b.search(&proj, q, SearchKind::Content)).unwrap();
+    let paths = |r: &ess_ssh::SearchResult| r.hits.iter().map(|x| x.path.strip_prefix(&format!("{proj}/")).unwrap_or(&x.path).to_string()).collect::<Vec<_>>();
+
+    // names: case-insensitive, nested, folders flagged, the folder itself left out
+    let r = name("APP");
+    assert_eq!(paths(&r), vec!["App.conf", "sub/app notes.txt"], "{r:?}");
+    let r = name("sub");
+    assert!(r.hits.len() == 1 && r.hits[0].is_dir, "{r:?}");
+    // plain text, not patterns / shell syntax
+    assert_eq!(paths(&name("it's \"q\"")), vec!["it's \"q\".txt"]);
+    assert_eq!(paths(&name("glob*star")), vec!["glob*star.txt"], "a star is a star");
+    assert_eq!(paths(&name("*")), vec!["glob*star.txt"]);
+    assert!(name("$(touch /tmp/x)").hits.is_empty());
+    for evil in [format!("$(touch {pwn})"), format!("`touch {pwn}`"), format!("'; touch {pwn}; '"), format!("\"; touch {pwn}; \"")] {
+        for kind in [SearchKind::Name, SearchKind::Content] {
+            let r = rt.block_on(b.search(&proj, &evil, kind)).unwrap();
+            assert!(r.hits.is_empty(), "{evil}: {r:?}");
+        }
+    }
+    assert!(!Path::new(&pwn).exists(), "typed text was executed");
+
+    // contents: literal, case-insensitive, text files only, line number + snippet, links not followed
+    let r = content("listen 8080");
+    assert_eq!(paths(&r), vec!["App.conf"]);
+    assert_eq!((r.hits[0].line, r.hits[0].snippet.as_deref()), (Some(1), Some("listen 8080;")));
+    assert_eq!(paths(&content("a.b")), vec!["dot.txt"], "a dot is a dot");
+    assert_eq!(paths(&content("-v")), vec!["dash.txt"], "text starting with a dash is still text");
+    assert_eq!(paths(&content("needle")), vec!["x/up.txt"], "case-insensitive, binary file skipped");
+    assert!(content("root").hits.is_empty(), "the link to /etc was followed");
+
+    // bad input
+    for bad in ["", "   ", "a\nb"] {
+        assert!(rt.block_on(b.search(&proj, bad, SearchKind::Name)).is_err(), "{bad:?}");
+    }
+    assert!(rt.block_on(b.search(&format!("{proj}/App.conf"), "x", SearchKind::Name)).is_err(), "a file is not a folder");
+    assert!(rt.block_on(b.search(&format!("{proj}/missing"), "x", SearchKind::Name)).is_err());
+    assert!(rt.block_on(b.search(&proj, &"x".repeat(300), SearchKind::Name)).is_err());
+
+    // a long match list is cut and says so
+    sh(&format!("cd {h} && mkdir -p many && cd many && i=0; while [ $i -lt 650 ]; do : > m$i; i=$((i+1)); done; chown -R {user}: {h}", user = u.sshd.user));
+    let r = rt.block_on(b.search(&format!("{h}/many"), "m", SearchKind::Name)).unwrap();
+    assert_eq!(r.hits.len(), ess_ssh::MAX_HITS);
+    assert!(r.truncated);
+    rt.block_on(b.close());
 }
