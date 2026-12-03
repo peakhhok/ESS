@@ -23,6 +23,8 @@ interface Session {
   trackingError?: string;
   /** The server's vi runs in Vi-compatible mode (Insert/arrow keys misbehave while typing). */
   viCompat?: boolean;
+  /** While set (and not past), terminal output is held back so the `cd` the panel typed is not shown. */
+  quiet?: { held: Uint8Array[]; timer: number };
   /** Text of the tab title (kept up to date so sibling sessions of one server get "#2", "#3"...). */
   label: HTMLElement;
 }
@@ -70,7 +72,45 @@ export function disposeAllSessions() {
   files.reset();
 }
 
+const OSC7 = [0x1b, 0x5d, 0x37, 0x3b]; // ESC ] 7 ;
+function indexOfOsc7(b: Uint8Array): number {
+  for (let i = 0; i + 3 < b.length; i++) if (OSC7.every((c, k) => b[i + k] === c)) return i;
+  return -1;
+}
+
+/** Output from the shell. Right after the panel typed a `cd`, the echo of that command is dropped (the
+ *  prompt line is redrawn in place) — unless the shell complained, so a failed `cd` stays visible. */
+function writeData(s: Session, bytes: Uint8Array) {
+  const q = s.quiet;
+  if (!q) return void s.term.write(bytes);
+  const at = indexOfOsc7(bytes);
+  if (at < 0) {
+    q.held.push(bytes);
+    return;
+  }
+  // The shell reports its folder just before it prints the new prompt: the echo is everything before.
+  window.clearTimeout(q.timer);
+  s.quiet = undefined;
+  const before = [...q.held, bytes.subarray(0, at)];
+  const text = new TextDecoder().decode(new Uint8Array(before.flatMap((b) => [...b])));
+  // eslint-disable-next-line no-control-regex
+  const plain = text.replace(/\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07]*\x07/g, "");
+  if (/cd:|denied|No such|Not a directory/i.test(plain)) for (const b of before) s.term.write(b);
+  else s.term.write("\x1b[2K\r");
+  s.term.write(bytes.subarray(at));
+}
+
+/** Give up hiding after a moment (the shell did not report a folder), showing what was held. */
+function endQuiet(s: Session) {
+  const q = s.quiet;
+  if (!q) return;
+  window.clearTimeout(q.timer);
+  s.quiet = undefined;
+  for (const b of q.held) s.term.write(b);
+}
+
 function destroy(s: Session) {
+  if (s.quiet) window.clearTimeout(s.quiet.timer);
   s.unlisten?.();
   s.ro.disconnect();
   void api.terminalClose(s.id).catch(() => {});
@@ -119,6 +159,8 @@ function activate(id: string | null) {
       // Never type into an editor / pager / top (alternate screen) or a dead session.
       if (cur.closed || cur.term.buffer.active.type !== "normal") return false;
       // ^U clears a half-typed command first; the folder is quoted so no name can add a command.
+      // With folder tracking the shell reports the new folder, which is what ends the hiding.
+      if (cur.cwd !== null && !cur.quiet) cur.quiet = { held: [], timer: window.setTimeout(() => endQuiet(cur), 1500) };
       void api.terminalWrite(cur.id, b64encode(`\x15cd -- ${shQuote(path)}\r`)).catch(() => {});
       return true;
     },
@@ -323,7 +365,7 @@ async function openSession(server: Server) {
 
   // Subscribe BEFORE connecting so the first bytes cannot be lost.
   s.unlisten = await events.onTerminal(id, (m) => {
-    if (m.kind === "data") term.write(b64decode(m.data));
+    if (m.kind === "data") writeData(s, b64decode(m.data));
     else if (m.kind === "exit") term.write(`\r\n\x1b[90m[프로세스 종료: ${m.code ?? "?"}]\x1b[0m`);
     else { s.closed = true; term.write("\r\n\x1b[90m[연결이 종료되었습니다. ✕ 로 탭을 닫으세요]\x1b[0m"); tab.style.opacity = "0.6"; renderList(); }
   });
