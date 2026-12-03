@@ -3,7 +3,7 @@ import { FitAddon } from "@xterm/addon-fit";
 import "@xterm/xterm/css/xterm.css";
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import { api, errText, events, type Overview, type Server, type ServerInput } from "./api";
-import { handleDrop, initTransfers, resetTransfers, shQuote, showCwd, showTip, statusBar, type UploadTarget } from "./transfers";
+import { handleDrop, initTransfers, resetTransfers, showCwd, showTip, statusBar, type UploadTarget } from "./transfers";
 import { b64decode, b64encode, clear, contextMenu, copyText, field, h, modal, toast, type MenuEntry } from "./util";
 
 interface Session {
@@ -24,17 +24,6 @@ interface Session {
   viCompat?: boolean;
   /** Text of the tab title (kept up to date so sibling sessions of one server get "#2", "#3"...). */
   label: HTMLElement;
-  /** For a cloned session: the folder to change into once the new shell reports its first prompt. */
-  pendingCd?: string;
-}
-
-/** How long a cloned session waits for its first prompt before giving up on `cd` (slow login scripts). */
-export const CLONE_CD_WINDOW_MS = 8000;
-
-/** Options when opening a session. */
-interface OpenOpts {
-  /** Open the new session in the same folder as this one (needs folder tracking to know it). */
-  cloneFrom?: Session;
 }
 
 /** Servers whose vi hint was closed during this run (the permanent choice is saved in the vault). */
@@ -169,7 +158,7 @@ function liveServerIds(): Set<string> {
 
 // ---- connecting -----------------------------------------------------------------------
 
-async function connect(server: Server, opts: OpenOpts = {}) {
+async function connect(server: Server) {
   if (connecting.has(server.id)) return;
   connecting.add(server.id);
   renderList();
@@ -178,11 +167,11 @@ async function connect(server: Server, opts: OpenOpts = {}) {
       if (!(await confirmHostKey(server))) return;
     }
     try {
-      await openSession(server, opts);
+      await openSession(server);
     } catch (e) {
       const msg = errText(e);
       if (msg.includes("CHANGED")) {
-        if (await confirmHostKey(server)) await openSession(server, opts);
+        if (await confirmHostKey(server)) await openSession(server);
       } else {
         throw e;
       }
@@ -240,7 +229,7 @@ export function parseOsc7(data: string): string | null {
   return /[\u0000-\u001f\u007f]/.test(path) ? null : path;
 }
 
-async function openSession(server: Server, opts: OpenOpts = {}) {
+async function openSession(server: Server) {
   // Always use the freshest copy (host key may have just been pinned).
   const fresh = ov.servers.find((s) => s.id === server.id) ?? server;
   const id = crypto.randomUUID();
@@ -276,13 +265,6 @@ async function openSession(server: Server, opts: OpenOpts = {}) {
   refreshTabs();
   tab.addEventListener("contextmenu", (e) => { e.preventDefault(); tabMenu(e.clientX, e.clientY, s); });
 
-  // A clone starts in the folder of the session it was cloned from. The directory is only known once
-  // the new shell prints its first prompt (OSC 7), which is also the moment it is safe to type.
-  if (opts.cloneFrom?.cwd) {
-    s.pendingCd = opts.cloneFrom.cwd;
-    setTimeout(() => { s.pendingCd = undefined; }, CLONE_CD_WINDOW_MS);
-  }
-
   // The shell tells us its directory with OSC 7 once folder tracking is installed on the server.
   term.parser.registerOscHandler(7, (data) => {
     const p = parseOsc7(data);
@@ -290,12 +272,6 @@ async function openSession(server: Server, opts: OpenOpts = {}) {
       s.cwd = p;
       tab.title = p;
       if (activeId === id) showCwd({ cwd: p, trackingError: s.trackingError });
-      if (s.pendingCd !== undefined) {
-        const target = s.pendingCd;
-        s.pendingCd = undefined;
-        // `--` and single quotes: the path is data, never shell syntax.
-        if (target !== p && !s.closed) void api.terminalWrite(id, b64encode(`cd -- ${shQuote(target)}\n`)).catch(() => {});
-      }
     }
     return true;
   });
@@ -380,22 +356,12 @@ function closeSession(id: string) {
 
 // ---- context menus (multi-session) -------------------------------------------------------
 
-/** Right-click on a server: open / clone / close sessions of that server. */
+/** Right-click on a server: open another session, or close sessions of that server. */
 function serverMenu(x: number, y: number, server: Server) {
   const mine = sessionsOf(server.id);
-  const live = mine.filter((m) => !m.closed);
-  const front = activeId ? sessions.get(activeId) : undefined;
-  // Clone what the user is looking at if it belongs to this server, otherwise the newest session.
-  const source = front && front.server.id === server.id && !front.closed ? front : live[live.length - 1];
   const busy = connecting.has(server.id);
   const entries: MenuEntry[] = [
-    { label: "＋ 새 세션", hint: busy ? "연결 중…" : "새 탭에서 연결", disabled: busy, onClick: () => void connect(server) },
-    {
-      label: "⧉ 세션 복제",
-      hint: source ? (source.cwd ? `📁 ${shortPath(source.cwd)}` : "같은 서버에 한 개 더") : "열린 세션 없음",
-      disabled: busy || !source,
-      onClick: () => source && void connect(server, { cloneFrom: source }),
-    },
+    { label: "＋ 새 세션", hint: busy ? "연결 중…" : "새 탭에서 로그인", disabled: busy, onClick: () => void connect(server) },
   ];
   if (mine.length > 0) {
     entries.push("sep", { heading: `열린 세션 ${mine.length}개` });
@@ -411,15 +377,14 @@ function serverMenu(x: number, y: number, server: Server) {
   contextMenu(x, y, entries);
 }
 
-/** Right-click on a tab: clone it, close it, or close its siblings. */
+/** Right-click on a tab: open another session of that server, close it, or close its siblings. */
 function tabMenu(x: number, y: number, s: Session) {
   const others = sessionsOf(s.server.id).filter((o) => o.id !== s.id);
   const entries: MenuEntry[] = [
     {
-      label: s.closed ? "↻ 다시 연결" : "⧉ 세션 복제",
-      hint: s.cwd ? `📁 ${shortPath(s.cwd)}` : "",
+      label: s.closed ? "↻ 다시 연결" : "＋ 이 서버에 새 세션",
       disabled: connecting.has(s.server.id),
-      onClick: () => void connect(s.server, { cloneFrom: s }),
+      onClick: () => void connect(s.server),
     },
     { label: "✕ 이 세션 닫기", onClick: () => closeSession(s.id) },
   ];
