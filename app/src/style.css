@@ -215,7 +215,6 @@ pre.snippet { margin: 6px 0 0; max-height: 200px; overflow: auto; background: #0
 .ctx-secondary:hover { color: var(--danger); }
 .ctx-sep { height: 1px; margin: 5px 4px; background: var(--line); }
 .ctx-heading { padding: 5px 10px 3px; color: var(--muted); font-size: 11px; }
-.sess-count { margin-left: 6px; font-size: 10px; padding: 0 6px; color: var(--accent); border-color: #14513c; }
 .tab-label { pointer-events: none; }
 
 /* toasts sit just below the tab bar so they never hide a tab title */
@@ -227,7 +226,8 @@ pre.snippet { margin: 6px 0 0; max-height: 200px; overflow: auto; background: #0
 .files-panel.hidden { display: none; }
 .files-panel.dropping { box-shadow: inset 0 0 0 2px var(--accent); }
 .fhead { display: flex; align-items: center; justify-content: space-between; padding: 6px 8px 6px 12px; border-bottom: 1px solid var(--line); }
-.ftitle { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fsync { margin-left: auto; margin-right: 6px; flex: none; }
+.ftitle { font-weight: 600; flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .fbar { display: flex; gap: 4px; padding: 6px 8px; }
 .fpath { flex: 1; min-width: 0; padding: 3px 8px; font-size: 12px; }
 .ftools { display: flex; gap: 4px; padding: 0 8px 6px; flex-wrap: wrap; }
@@ -243,3 +243,17 @@ pre.snippet { margin: 6px 0 0; max-height: 200px; overflow: auto; background: #0
 .ffoot { padding: 5px 10px; border-top: 1px solid var(--line); font-size: 11px; }
 .ferror { margin: 8px; display: flex; gap: 8px; align-items: center; justify-content: space-between; }
 .ftools .btn.small { padding: 2px 7px; }
+
+/* ---- session rows under a server ---- */
+.sess { display: flex; align-items: center; gap: 8px; margin: 0 10px 0 22px; padding: 4px 8px; border-left: 2px solid var(--line); cursor: pointer; font-size: 12px; }
+.sess:hover { background: var(--panel-2); }
+.sess.active { border-left-color: var(--accent); background: #12354a; }
+.sess.dead { opacity: .6; }
+.sess .dot { width: 6px; height: 6px; border-radius: 50%; background: #475569; flex: none; }
+.sess .dot.live { background: var(--accent); }
+.sess .sname { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sess .scwd { font-size: 10px; max-width: 80px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sess .btn.small { padding: 0 6px; font-size: 11px; }
+.sess .edit { opacity: 0; }
+.sess:hover .edit, .sess .edit:focus-visible { opacity: 1; }
+.sess-edit { flex: 1; min-width: 0; padding: 1px 6px; font-size: 12px; }

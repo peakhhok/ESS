@@ -386,9 +386,7 @@ function render() {
   // toolbar
   const sel = selectedEntries(st);
   panel.append(h("div", { class: "ftools" },
-    h("button", { class: `btn small ${syncTerm ? "primary" : "ghost"}`, title: syncTerm
-      ? "폴더를 옮기면 터미널에도 cd를 입력합니다 (vi 등 전체 화면 프로그램 중에는 입력하지 않음). 누르면 끕니다."
-      : "켜면 폴더를 옮길 때 터미널에도 cd를 입력합니다", onclick: () => setSync(!syncTerm) }, "⇄ 터미널도 이동"),
+
     h("button", { class: "btn small", disabled: sel.length === 0, title: "선택한 항목을 이 PC로 받기", onclick: () => download(sel.map((e) => e.name)) }, "⬇ 받기"),
     h("button", { class: "btn small", title: "새 폴더", onclick: () => void newFolder() }, "＋ 폴더"),
     h("button", { class: "btn small", disabled: sel.length !== 1, onclick: () => sel[0] && void rename(sel[0]) }, "✎ 이름"),
@@ -438,6 +436,9 @@ function render() {
 function header(title: string): HTMLElement {
   return h("div", { class: "fhead" },
     h("span", { class: "ftitle" }, `📁 ${title}`),
+    current ? h("button", { class: `btn small fsync ${syncTerm ? "primary" : "ghost"}`, title: syncTerm
+      ? "켜짐: 여기서 디렉토리를 옮기면 터미널에도 cd를 입력합니다 (vi 등 전체 화면 프로그램 중에는 입력하지 않음). 누르면 끕니다."
+      : "꺼짐: 켜면 여기서 옮길 때 터미널에도 cd를 입력합니다", onclick: () => setSync(!syncTerm) }, "⇄ 터미널 동기화") : null,
     h("button", { class: "btn small ghost", title: "디렉토리 패널 닫기", onclick: () => toggle() }, "✕"));
 }
 

@@ -25,6 +25,10 @@ interface Session {
   viCompat?: boolean;
   /** While set (and not past), terminal output is held back so the `cd` the panel typed is not shown. */
   quiet?: { held: Uint8Array[]; timer: number };
+  /** "세션 N": the smallest number not used by another session of the same server. */
+  num: number;
+  /** Name the user gave this session (null = "세션 N"). */
+  title: string | null;
   /** Text of the tab title (kept up to date so sibling sessions of one server get "#2", "#3"...). */
   label: HTMLElement;
 }
@@ -127,13 +131,31 @@ function sessionsOf(serverId: string): Session[] {
   return [...sessions.values()].filter((s) => s.server.id === serverId);
 }
 
-/** Tab titles: `user@server`, with `#2`, `#3`... when a server has several sessions. */
+function freeNumber(serverId: string): number {
+  const used = new Set(sessionsOf(serverId).map((x) => x.num));
+  let n = 1;
+  while (used.has(n)) n++;
+  return n;
+}
+
+const sessionName = (s: Session) => s.title ?? `세션 ${s.num}`;
+
+/** Tab titles: `user@server` for a lone session, `서버 - 세션 N` (or the name the user gave) otherwise. */
 function refreshTabs() {
   for (const s of sessions.values()) {
-    const mine = sessionsOf(s.server.id);
-    const base = `${s.server.user}@${s.server.name}`;
-    s.label.textContent = mine.length > 1 ? `${base} #${mine.indexOf(s) + 1}` : base;
+    const lone = sessionsOf(s.server.id).length === 1 && s.title === null;
+    s.label.textContent = lone ? `${s.server.user}@${s.server.name}` : `${s.server.name} - ${sessionName(s)}`;
   }
+}
+
+/** Session being renamed in the server list (its row shows a text box). */
+let renamingId: string | null = null;
+function renameSession(s: Session, name: string | null) {
+  const t = name?.trim() ?? "";
+  if (name !== null) s.title = t === "" || t === `세션 ${s.num}` ? null : t.slice(0, 40);
+  renamingId = null;
+  refreshTabs();
+  renderList();
 }
 
 /** `/very/long/path/to/dir` -> `…/to/dir` for menu hints. */
@@ -143,16 +165,18 @@ function shortPath(p: string): string {
 }
 
 function activate(id: string | null) {
+  const changed = activeId !== id;
   activeId = id;
   for (const s of sessions.values()) {
     const on = s.id === id;
     s.pane.classList.toggle("hidden", !on);
     s.tab.classList.toggle("active", on);
-    if (on) requestAnimationFrame(() => { s.fit.fit(); s.term.focus(); });
+    if (on) requestAnimationFrame(() => { s.fit.fit(); if (renamingId === null) s.term.focus(); });
   }
   const cur = id ? sessions.get(id) : undefined;
   showCwd(cur ? { cwd: cur.cwd, trackingError: cur.trackingError } : null);
   showTip(cur ? viTip(cur) : null);
+  if (ov && changed) renderList();
   files.setSession(cur && !cur.closed ? {
     id: cur.id, serverId: cur.server.id, serverName: cur.server.name, cwd: cur.cwd,
     cd: (path) => {
@@ -343,7 +367,7 @@ async function openSession(server: Server) {
     h("button", { class: "x", title: "닫기", onclick: (e: Event) => { e.stopPropagation(); closeSession(id); } }, "✕"));
   tabs.append(tab);
 
-  const s: Session = { id, server: fresh, term, fit, pane, tab, label, unlisten: null, cwd: null, ro: new ResizeObserver(() => {
+  const s: Session = { id, server: fresh, num: freeNumber(fresh.id), title: null, term, fit, pane, tab, label, unlisten: null, cwd: null, ro: new ResizeObserver(() => {
     if (activeId === id) { fit.fit(); void api.terminalResize(id, term.cols, term.rows).catch(() => {}); }
   }), closed: false };
   sessions.set(id, s);
@@ -452,8 +476,8 @@ function serverMenu(x: number, y: number, server: Server) {
   ];
   if (mine.length > 0) {
     entries.push("sep", { heading: `열린 세션 ${mine.length}개` });
-    mine.forEach((m, i) => entries.push({
-      label: `${mine.length > 1 ? `세션 #${i + 1}` : "세션"}${m.closed ? " (끊김)" : ""}`,
+    mine.forEach((m) => entries.push({
+      label: `${sessionName(m)}${m.closed ? " (끊김)" : ""}`,
       hint: m.cwd ? shortPath(m.cwd) : "",
       onClick: () => activate(m.id),
       secondary: { label: "✕", title: "이 세션 종료", onClick: () => closeSession(m.id) },
@@ -473,6 +497,7 @@ function tabMenu(x: number, y: number, s: Session) {
       disabled: connecting.has(s.server.id),
       onClick: () => void connect(s.server),
     },
+    { label: "✎ 세션 이름 바꾸기", onClick: () => { renamingId = s.id; renderList(); } },
     { label: "✕ 이 세션 닫기", onClick: () => closeSession(s.id) },
   ];
   if (others.length > 0) {
@@ -570,7 +595,6 @@ function renderList() {
   }
   for (const s of shown) {
     const isLive = live.has(s.id);
-    const count = sessionsOf(s.id).filter((x) => !x.closed).length;
     const isBusy = connecting.has(s.id);
     const dotClass = isLive ? "live" : s.host_key_fingerprint ? "" : "untrusted";
     const toggle = h("button", {
@@ -590,7 +614,7 @@ function renderList() {
       ondblclick: () => { void connect(s); } },
       h("span", { class: `dot ${dotClass}` }),
       h("div", { class: "meta" },
-        h("div", { class: "name" }, s.name, count > 1 ? h("span", { class: "pill sess-count", title: `열린 세션 ${count}개` }, `×${count}`) : null),
+        h("div", { class: "name" }, s.name),
         h("div", { class: "addr mono" }, `${s.user}@${s.host}${s.port === 22 ? "" : ":" + s.port}`),
         s.via ? h("div", { class: "via", title: "이 서버는 경유 서버를 거쳐 접속합니다" }, `↳ ${ov.servers.find((x) => x.id === s.via)?.name ?? "(없는 서버)"} 경유`) : null,
         s.tags.length ? h("div", {}, ...s.tags.map((t) => h("span", { class: "tag" }, t))) : null),
@@ -598,7 +622,44 @@ function renderList() {
         h("button", { class: "btn small ghost edit", title: "편집", onclick: (e: Event) => { e.stopPropagation(); void serverDialog(s); } }, "✎"),
         toggle));
     listEl.append(row);
+    // Several sessions (or a named one): one numbered row each, under the server.
+    const mine = sessionsOf(s.id);
+    if (mine.length > 1 || mine.some((x) => x.title !== null || x.id === renamingId)) {
+      for (const m of mine) listEl.append(sessionRow(m));
+    }
   }
+}
+
+function sessionRow(m: Session): HTMLElement {
+  let name: HTMLElement;
+  if (renamingId === m.id) {
+    const input = h("input", { class: "sess-edit", type: "text", value: sessionName(m), maxlength: "40", spellcheck: false });
+    let done = false;
+    const finish = (save: boolean) => { if (done || !input.isConnected) return; done = true; renameSession(m, save ? input.value : null); };
+    input.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") finish(true);
+      else if (e.key === "Escape") finish(false);
+      e.stopPropagation();
+    });
+    input.addEventListener("blur", () => finish(true));
+    input.addEventListener("click", (e) => e.stopPropagation());
+    name = input;
+    queueMicrotask(() => { input.focus(); input.select(); });
+  } else {
+    name = h("span", { class: "sname" }, `${m.server.name} - ${sessionName(m)}`);
+  }
+  return h("div", {
+    class: `sess ${activeId === m.id ? "active" : ""} ${m.closed ? "dead" : ""}`,
+    title: "클릭: 이 세션으로 이동 · 더블클릭: 이름 바꾸기",
+    onclick: () => activate(m.id),
+    ondblclick: (e: Event) => { e.stopPropagation(); renamingId = m.id; renderList(); },
+    oncontextmenu: (e: MouseEvent) => { e.preventDefault(); e.stopPropagation(); tabMenu(e.clientX, e.clientY, m); },
+  },
+    h("span", { class: `dot ${m.closed ? "" : "live"}` }),
+    name,
+    h("span", { class: "scwd muted mono" }, m.closed ? "끊김" : m.cwd ? shortPath(m.cwd) : ""),
+    h("button", { class: "btn small ghost edit", title: "세션 이름 바꾸기", onclick: (e: Event) => { e.stopPropagation(); renamingId = m.id; renderList(); } }, "✎"),
+    h("button", { class: "btn small ghost", title: "이 세션 종료", onclick: (e: Event) => { e.stopPropagation(); closeSession(m.id); } }, "✕"));
 }
 
 // ---- add / edit dialog ----------------------------------------------------------------
