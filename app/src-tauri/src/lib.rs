@@ -168,8 +168,8 @@ fn update_settings(state: State<AppState>, settings: Settings) -> R<()> {
 /// Fetch the server's current host key so the user can compare and confirm it.
 #[tauri::command]
 async fn scan_server_host_key(state: State<'_, AppState>, server_id: String) -> R<serde_json::Value> {
-    let (server, _) = state.svc.terminal_target(&server_id).map_err(e)?;
-    let info = ess_ssh::scan_host_key(&server.host, server.port, Duration::from_secs(10)).await.map_err(e)?;
+    let (server, _, via) = state.svc.terminal_target(&server_id).map_err(e)?;
+    let info = ess_ssh::scan_host_key(&via, &server.host, server.port, Duration::from_secs(10)).await.map_err(e)?;
     Ok(json!({
         "algorithm": info.algorithm,
         "fingerprint": info.fingerprint,
@@ -210,7 +210,7 @@ async fn open_terminal(
     {
         return Err("invalid session id".into());
     }
-    let (server, key) = state.svc.terminal_target(&server_id).map_err(e)?;
+    let (server, key, via) = state.svc.terminal_target(&server_id).map_err(e)?;
     // Install folder tracking on first connect unless the user switched it off (globally, or by
     // removing it from this server). It is idempotent, so a server that has it is left untouched.
     let options = ess_ssh::OpenOptions {
@@ -221,7 +221,7 @@ async fn open_terminal(
         // user switched that off globally or for this server.
         fix_vi: state.svc.should_auto_fix_vi(&server_id).map_err(e)?,
     };
-    let opened = ess_ssh::open_terminal_with(&server, &key, cols, rows, ess_ssh::Timeouts::default(), options)
+    let opened = ess_ssh::open_terminal_with(&server, &key, &via, cols, rows, ess_ssh::Timeouts::default(), options)
         .await
         .map_err(e)?;
     let (handle, mut rx, tracking, vi) = (opened.handle, opened.events, opened.tracking, opened.vi);
@@ -326,7 +326,7 @@ async fn sftp_upload(
     dest: String,
     replace: bool,
 ) -> R<ess_ssh::UploadReport> {
-    let (server, key) = state.svc.terminal_target(&server_id).map_err(e)?;
+    let (server, key, via) = state.svc.terminal_target(&server_id).map_err(e)?;
     let paths = to_paths(paths);
     let plan = blocking(move || ess_ssh::plan_local(&paths)).await?;
     let cancel = state.svc.begin_transfer(&transfer_id).map_err(e)?;
@@ -335,7 +335,7 @@ async fn sftp_upload(
     let id = transfer_id.clone();
     let mut last_emit = std::time::Instant::now() - Duration::from_secs(1);
     let req = ess_ssh::UploadRequest { plan: &plan, dest: &dest, policy, timeouts: ess_ssh::Timeouts::default() };
-    let result = ess_ssh::upload(&server, &key, &req, &cancel, &mut |p| {
+    let result = ess_ssh::upload(&server, &key, &via, &req, &cancel, &mut |p| {
         // The UI does not need every 256 KiB chunk.
         if last_emit.elapsed() >= Duration::from_millis(80) || p.bytes_done == p.bytes_total {
             last_emit = std::time::Instant::now();
@@ -361,22 +361,22 @@ fn cwd_snippet() -> String {
 
 #[tauri::command]
 async fn cwd_status(state: State<'_, AppState>, server_id: String) -> R<bool> {
-    let (server, key) = state.svc.terminal_target(&server_id).map_err(e)?;
-    ess_ssh::cwd_tracking_installed(&server, &key, ess_ssh::Timeouts::default()).await.map_err(e)
+    let (server, key, via) = state.svc.terminal_target(&server_id).map_err(e)?;
+    ess_ssh::cwd_tracking_installed(&server, &key, &via, ess_ssh::Timeouts::default()).await.map_err(e)
 }
 
 #[tauri::command]
 async fn cwd_install(state: State<'_, AppState>, server_id: String) -> R<()> {
-    let (server, key) = state.svc.terminal_target(&server_id).map_err(e)?;
-    ess_ssh::install_cwd_tracking(&server, &key, ess_ssh::Timeouts::default()).await.map_err(e)?;
+    let (server, key, via) = state.svc.terminal_target(&server_id).map_err(e)?;
+    ess_ssh::install_cwd_tracking(&server, &key, &via, ess_ssh::Timeouts::default()).await.map_err(e)?;
     // Installing on purpose cancels an earlier "removed, do not reinstall".
     state.svc.set_auto_tracking_off(&server_id, false).map_err(e)
 }
 
 #[tauri::command]
 async fn cwd_remove(state: State<'_, AppState>, server_id: String) -> R<()> {
-    let (server, key) = state.svc.terminal_target(&server_id).map_err(e)?;
-    ess_ssh::remove_cwd_tracking(&server, &key, ess_ssh::Timeouts::default()).await.map_err(e)?;
+    let (server, key, via) = state.svc.terminal_target(&server_id).map_err(e)?;
+    ess_ssh::remove_cwd_tracking(&server, &key, &via, ess_ssh::Timeouts::default()).await.map_err(e)?;
     // Removing on purpose must stick: do not put it back the next time the user connects.
     state.svc.set_auto_tracking_off(&server_id, true).map_err(e)
 }
@@ -392,22 +392,22 @@ fn vi_vimrc_text() -> String {
 /// Look at the server's `vi` on demand (the check that also runs when a terminal opens).
 #[tauri::command]
 async fn vi_status(state: State<'_, AppState>, server_id: String) -> R<ess_ssh::ViState> {
-    let (server, key) = state.svc.terminal_target(&server_id).map_err(e)?;
-    ess_ssh::vi_state(&server, &key, ess_ssh::Timeouts::default()).await.map_err(e)
+    let (server, key, via) = state.svc.terminal_target(&server_id).map_err(e)?;
+    ess_ssh::vi_state(&server, &key, &via, ess_ssh::Timeouts::default()).await.map_err(e)
 }
 
 /// Create `~/.vimrc` on the server. Never overwrites an existing vim configuration.
 #[tauri::command]
 async fn vi_fix(state: State<'_, AppState>, server_id: String) -> R<ess_ssh::VimrcOutcome> {
-    let (server, key) = state.svc.terminal_target(&server_id).map_err(e)?;
-    ess_ssh::create_vimrc(&server, &key, ess_ssh::Timeouts::default()).await.map_err(e)
+    let (server, key, via) = state.svc.terminal_target(&server_id).map_err(e)?;
+    ess_ssh::create_vimrc(&server, &key, &via, ess_ssh::Timeouts::default()).await.map_err(e)
 }
 
 /// Undo [`vi_fix`]; only removes a file that is exactly what was created.
 #[tauri::command]
 async fn vi_undo(state: State<'_, AppState>, server_id: String) -> R<ess_ssh::VimrcOutcome> {
-    let (server, key) = state.svc.terminal_target(&server_id).map_err(e)?;
-    let outcome = ess_ssh::remove_vimrc(&server, &key, ess_ssh::Timeouts::default()).await.map_err(e)?;
+    let (server, key, via) = state.svc.terminal_target(&server_id).map_err(e)?;
+    let outcome = ess_ssh::remove_vimrc(&server, &key, &via, ess_ssh::Timeouts::default()).await.map_err(e)?;
     // Undoing on purpose must stick: do not repair this server again behind the user's back.
     state.svc.set_vi_hint_off(&server_id, true).map_err(e)?;
     Ok(outcome)

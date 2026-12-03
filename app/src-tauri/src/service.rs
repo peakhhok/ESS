@@ -4,7 +4,7 @@
 //! dropped (and thereby zeroized) on manual lock or after the idle timeout.
 
 use ess_core::keys::{generate_key, import_private_key};
-use ess_core::model::{validate_authorized_options, KeyEntry, NewServer, Server, Settings};
+use ess_core::model::{validate_authorized_options, Hop, KeyEntry, NewServer, Server, Settings};
 use ess_core::rotate::{rotate_key, RotateOptions, RotationReport};
 use ess_core::{Error, Result, Vault};
 use ess_ssh::{SshExecutor, TerminalHandle, Timeouts};
@@ -91,6 +91,9 @@ pub struct ServerInput {
     pub authorized_options: Option<String>,
     #[serde(default)]
     pub note: String,
+    /// Id of the jump host this server is reached through (`None` = direct).
+    #[serde(default)]
+    pub via: Option<String>,
 }
 
 struct Inner {
@@ -416,7 +419,9 @@ impl Service {
 
     pub fn add_server(&self, input: ServerInput) -> Result<String> {
         self.with_vault_mut(|v| {
-            let id = v.data.add_server(NewServer {
+            // Work on a copy so a rejected jump host leaves no half-added server behind.
+            let mut data = v.data.clone();
+            let id = data.add_server(NewServer {
                 name: input.name,
                 host: input.host.trim().to_string(),
                 port: input.port,
@@ -425,7 +430,9 @@ impl Service {
                 tags: input.tags,
                 authorized_options: Self::clean_options(input.authorized_options)?,
             })?;
-            v.data.server_mut(&id)?.note = input.note;
+            data.server_mut(&id)?.note = input.note;
+            data.set_via(&id, input.via)?;
+            v.data = data;
             v.save(&self.path)?;
             Ok(id)
         })
@@ -435,7 +442,8 @@ impl Service {
         self.with_vault_mut(|v| {
             // Validate through the same path as creation, on a scratch copy.
             let mut scratch = v.data.clone();
-            scratch.remove_server(id)?;
+            scratch.server(id)?;
+            scratch.servers.retain(|s| s.id != id);
             let probe = scratch.add_server(NewServer {
                 name: input.name.clone(),
                 host: input.host.trim().to_string(),
@@ -446,6 +454,7 @@ impl Service {
                 authorized_options: Self::clean_options(input.authorized_options.clone())?,
             })?;
             let validated = scratch.server(&probe)?.clone();
+            let before = v.data.server(id)?.clone();
             let s = v.data.server_mut(id)?;
             // A changed host/port invalidates the pinned host key.
             if s.host != validated.host || s.port != validated.port {
@@ -459,6 +468,11 @@ impl Service {
             s.tags = validated.tags;
             s.authorized_options = validated.authorized_options;
             s.note = input.note;
+            // Rejected (loop, too deep, unknown) -> restore what was there, nothing is saved.
+            if let Err(e) = v.data.set_via(id, input.via) {
+                *v.data.server_mut(id)? = before;
+                return Err(e);
+            }
             v.save(&self.path)
         })
     }
@@ -491,11 +505,13 @@ impl Service {
         })
     }
 
-    pub fn terminal_target(&self, server_id: &str) -> Result<(Server, KeyEntry)> {
+    /// What a connection needs: the server, its key and the jump hosts (with their keys) in front of it.
+    pub fn terminal_target(&self, server_id: &str) -> Result<(Server, KeyEntry, Vec<Hop>)> {
         self.with_vault(|v| {
             let s = v.data.server(server_id)?.clone();
             let k = v.data.key(&s.key_id)?.clone();
-            Ok((s, k))
+            let via = v.data.route_for(server_id)?;
+            Ok((s, k, via))
         })
     }
 
@@ -631,6 +647,7 @@ mod tests {
             tags: vec![],
             authorized_options: None,
             note: String::new(),
+            via: None,
         }
     }
 
@@ -952,6 +969,41 @@ mod tests {
 
         s.lock().unwrap();
         assert!(s.export_key(&k.id, "a-long-password", &out).is_err(), "locked vault exports nothing");
+    }
+
+    #[test]
+    fn jump_host_is_validated_and_a_rejected_change_changes_nothing() {
+        let (s, _d) = svc();
+        s.create("a-long-password").unwrap();
+        s.generate_key("k").unwrap();
+        let kid = first_key(&s);
+        let bastion = s.add_server(ServerInput { name: "bastion".into(), ..input(&kid) }).unwrap();
+        let inner = s.add_server(ServerInput { name: "inner".into(), via: Some(bastion.clone()), ..input(&kid) }).unwrap();
+
+        let (server, _, route) = s.terminal_target(&inner).unwrap();
+        assert_eq!(server.via.as_deref(), Some(bastion.as_str()));
+        assert_eq!(route.len(), 1);
+        assert_eq!(route[0].server.name, "bastion");
+        assert!(s.terminal_target(&bastion).unwrap().2.is_empty());
+
+        // unknown jump host on create: nothing is added
+        let n = s.overview().unwrap().servers.len();
+        assert!(s.add_server(ServerInput { via: Some("nope".into()), ..input(&kid) }).is_err());
+        assert_eq!(s.overview().unwrap().servers.len(), n);
+
+        // loop: bastion via inner is refused and bastion stays as it was
+        let err = s.update_server(&bastion, ServerInput { name: "renamed".into(), via: Some(inner.clone()), ..input(&kid) });
+        assert!(err.is_err());
+        let after = s.overview().unwrap().servers.into_iter().find(|x| x.id == bastion).unwrap();
+        assert_eq!((after.name.as_str(), after.via.as_deref()), ("bastion", None), "rejected edit must not stick");
+
+        // editing the jump host itself (not its via) is fine
+        s.update_server(&bastion, ServerInput { name: "bastion2".into(), ..input(&kid) }).unwrap();
+
+        // a jump host in use cannot be removed; once nothing uses it, it can
+        assert!(s.remove_server(&bastion).is_err());
+        s.update_server(&inner, ServerInput { name: "inner".into(), via: None, ..input(&kid) }).unwrap();
+        s.remove_server(&bastion).unwrap();
     }
 
     #[test]

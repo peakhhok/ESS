@@ -6,7 +6,7 @@ use crate::conn::{connect, remote};
 use crate::cwd::{ensure_installed, Tracking};
 use crate::vi::{probe as probe_vi, ViState};
 use crate::Timeouts;
-use ess_core::model::{KeyEntry, Server};
+use ess_core::model::{Hop, KeyEntry, Server};
 use ess_core::{Error, Result};
 use russh::ChannelMsg;
 use tokio::sync::mpsc;
@@ -48,11 +48,12 @@ impl TerminalHandle {
 pub async fn open_terminal(
     server: &Server,
     key: &KeyEntry,
+    via: &[Hop],
     cols: u16,
     rows: u16,
     timeouts: Timeouts,
 ) -> Result<(TerminalHandle, mpsc::Receiver<TerminalEvent>)> {
-    let o = open_terminal_with(server, key, cols, rows, timeouts, OpenOptions::default()).await?;
+    let o = open_terminal_with(server, key, via, cols, rows, timeouts, OpenOptions::default()).await?;
     Ok((o.handle, o.events))
 }
 
@@ -83,12 +84,13 @@ pub struct OpenedTerminal {
 pub async fn open_terminal_with(
     server: &Server,
     key: &KeyEntry,
+    via: &[Hop],
     cols: u16,
     rows: u16,
     timeouts: Timeouts,
     options: OpenOptions,
 ) -> Result<OpenedTerminal> {
-    let session = connect(server, key, timeouts.connect, true).await?;
+    let session = connect(server, key, via, timeouts.connect, true).await?;
     let tracking = if options.ensure_tracking { ensure_installed(&session).await } else { Tracking::Skipped };
     let vi = if options.probe_vi { probe_vi(&session, options.fix_vi).await } else { ViState::Skipped };
     let mut ch = session.channel_open_session().await.map_err(remote)?;

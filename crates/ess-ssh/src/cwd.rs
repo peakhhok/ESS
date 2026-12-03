@@ -8,7 +8,7 @@
 use crate::conn::connect;
 use crate::executor::{check_ok, run, Output};
 use crate::Timeouts;
-use ess_core::model::{KeyEntry, Server};
+use ess_core::model::{Hop, KeyEntry, Server};
 use ess_core::Result;
 
 pub const BEGIN: &str = "# >>> EasySecureSSH cwd tracking >>>";
@@ -109,8 +109,8 @@ if [ -f "$f" ] && grep -qF -- '{BEGIN}' "$f"; then echo ESS_YES; else echo ESS_N
     )
 }
 
-async fn exec(server: &Server, key: &KeyEntry, script: &str, timeouts: Timeouts) -> Result<Output> {
-    let h = connect(server, key, timeouts.connect, false).await?;
+async fn exec(server: &Server, key: &KeyEntry, via: &[Hop], script: &str, timeouts: Timeouts) -> Result<Output> {
+    let h = connect(server, key, via, timeouts.connect, false).await?;
     let out = run(&h, "sh -s", lf(script).as_bytes(), timeouts.command).await;
     let _ = h.disconnect(russh::Disconnect::ByApplication, "", "en").await;
     out
@@ -146,18 +146,18 @@ pub(crate) async fn ensure_installed<H: russh::client::Handler>(handle: &russh::
 }
 
 /// Add the tracking block on the server (idempotent).
-pub async fn install_cwd_tracking(server: &Server, key: &KeyEntry, timeouts: Timeouts) -> Result<()> {
-    check_ok(exec(server, key, &install_script(), timeouts).await?, "installing folder tracking")
+pub async fn install_cwd_tracking(server: &Server, key: &KeyEntry, via: &[Hop], timeouts: Timeouts) -> Result<()> {
+    check_ok(exec(server, key, via, &install_script(), timeouts).await?, "installing folder tracking")
 }
 
 /// Remove the tracking block again.
-pub async fn remove_cwd_tracking(server: &Server, key: &KeyEntry, timeouts: Timeouts) -> Result<()> {
-    check_ok(exec(server, key, &remove_script(), timeouts).await?, "removing folder tracking")
+pub async fn remove_cwd_tracking(server: &Server, key: &KeyEntry, via: &[Hop], timeouts: Timeouts) -> Result<()> {
+    check_ok(exec(server, key, via, &remove_script(), timeouts).await?, "removing folder tracking")
 }
 
 /// Is the block currently present in the server's `~/.bashrc`?
-pub async fn cwd_tracking_installed(server: &Server, key: &KeyEntry, timeouts: Timeouts) -> Result<bool> {
-    let out = exec(server, key, &status_script(), timeouts).await?;
+pub async fn cwd_tracking_installed(server: &Server, key: &KeyEntry, via: &[Hop], timeouts: Timeouts) -> Result<bool> {
+    let out = exec(server, key, via, &status_script(), timeouts).await?;
     Ok(out.stdout.lines().any(|l| l.trim() == "ESS_YES"))
 }
 

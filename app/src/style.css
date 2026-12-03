@@ -101,6 +101,7 @@ textarea { resize: vertical; min-height: 90px; }
 .server .dot.untrusted { background: var(--warn); }
 .server .name { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .server .addr { color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.server .via { color: var(--muted); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; opacity: .85; }
 .server .meta { min-width: 0; flex: 1; }
 .server .edit { opacity: 0; }
 .server:hover .edit { opacity: 1; }
@@ -139,7 +140,7 @@ textarea { resize: vertical; min-height: 90px; }
 .modal { width: 100%; max-width: 480px; max-height: 90vh; overflow: auto; background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 22px; }
 .modal.wide { max-width: 720px; }
 .modal h2 { font-size: 17px; margin-bottom: 12px; }
-.modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
+.modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; position: sticky; bottom: -22px; padding: 10px 0 22px; margin-bottom: -22px; background: var(--panel); }
 .callout { border-radius: 8px; padding: 10px 12px; margin: 10px 0; font-size: 13px; border: 1px solid var(--line); background: var(--panel-2); }
 .callout.warn { border-color: #6b5313; background: #2a2208; }
 .callout.bad { border-color: #7f1d1d; background: #2a1013; }

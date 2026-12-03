@@ -9,7 +9,7 @@
 
 use crate::conn::{connect, remote};
 use crate::Timeouts;
-use ess_core::model::{KeyEntry, Server};
+use ess_core::model::{Hop, KeyEntry, Server};
 use ess_core::{Error, Result};
 use russh_sftp::client::SftpSession;
 use russh_sftp::protocol::OpenFlags;
@@ -204,12 +204,13 @@ pub struct UploadRequest<'a> {
 pub async fn upload(
     server: &Server,
     key: &KeyEntry,
+    via: &[Hop],
     req: &UploadRequest<'_>,
     cancel: &AtomicBool,
     progress: &mut (dyn FnMut(&Progress) + Send),
 ) -> Result<UploadReport> {
     let UploadRequest { plan, dest, policy, timeouts } = *req;
-    let session = connect(server, key, timeouts.connect, true).await?;
+    let session = connect(server, key, via, timeouts.connect, true).await?;
     let channel = session.channel_open_session().await.map_err(remote)?;
     channel.request_subsystem(true, "sftp").await.map_err(|_| {
         Error::Remote("이 서버는 SFTP를 지원하지 않습니다 (sshd 설정의 `Subsystem sftp`를 확인하세요)".into())

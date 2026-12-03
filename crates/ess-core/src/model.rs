@@ -80,6 +80,20 @@ pub struct Server {
     /// The user chose "don't show again" for the Vi-compatible-mode hint on this server.
     #[serde(default)]
     pub vi_hint_off: bool,
+    /// Jump host: id of the server this one is reached through (like `ssh -J`). `host`/`port`
+    /// are then as seen from that server. `None` = direct connection.
+    #[serde(default)]
+    pub via: Option<String>,
+}
+
+/// Most jump hosts one connection may pass through.
+pub const MAX_HOPS: usize = 3;
+
+/// One jump host on the way to a server: where to log in and with which key.
+#[derive(Debug, Clone)]
+pub struct Hop {
+    pub server: Server,
+    pub key: KeyEntry,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -234,11 +248,54 @@ impl VaultData {
             note: String::new(),
             auto_tracking_off: false,
             vi_hint_off: false,
+            via: None,
         });
         Ok(id)
     }
 
+    /// The jump hosts to pass through to reach `server_id`, first one to connect to first.
+    /// Empty = direct. Fails on a dangling reference, a loop or more than [`MAX_HOPS`] hops.
+    pub fn route_for(&self, server_id: &str) -> Result<Vec<Hop>> {
+        let mut hops = Vec::new();
+        let mut seen = vec![server_id.to_string()];
+        let mut cur = self.server(server_id)?;
+        while let Some(via) = cur.via.as_deref() {
+            if seen.iter().any(|s| s == via) {
+                return Err(Error::Invalid(format!("jump hosts of {} form a loop", self.server(server_id)?.name)));
+            }
+            let hop = self
+                .server(via)
+                .map_err(|_| Error::Invalid(format!("jump host of {} no longer exists", cur.name)))?;
+            if hops.len() >= MAX_HOPS {
+                return Err(Error::Invalid(format!("{} needs more than {MAX_HOPS} jump hosts", self.server(server_id)?.name)));
+            }
+            hops.push(Hop { server: hop.clone(), key: self.key(&hop.key_id)?.clone() });
+            seen.push(via.to_string());
+            cur = hop;
+        }
+        hops.reverse();
+        Ok(hops)
+    }
+
+    /// Set (or clear) a server's jump host. Rejected, and nothing changed, if any server's
+    /// route would become invalid (unknown host, loop, too many hops).
+    pub fn set_via(&mut self, id: &str, via: Option<String>) -> Result<()> {
+        let via = via.map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
+        if let Some(v) = &via {
+            self.server(v).map_err(|_| Error::Invalid("the chosen jump host does not exist".into()))?;
+        }
+        let old = std::mem::replace(&mut self.server_mut(id)?.via, via);
+        let checked = self.servers.iter().try_for_each(|s| self.route_for(&s.id).map(|_| ()));
+        if checked.is_err() {
+            self.server_mut(id)?.via = old;
+        }
+        checked
+    }
+
     pub fn remove_server(&mut self, id: &str) -> Result<()> {
+        if let Some(user) = self.servers.iter().find(|s| s.via.as_deref() == Some(id)) {
+            return Err(Error::Invalid(format!("{} is the jump host of {}; change that first", self.server(id).map(|s| s.name.as_str()).unwrap_or(id), user.name)));
+        }
         let before = self.servers.len();
         self.servers.retain(|s| s.id != id);
         if self.servers.len() == before {
@@ -281,5 +338,72 @@ mod tests {
         let s: Server = serde_json::from_str(old).unwrap();
         assert!(!s.auto_tracking_off);
         assert!(!s.vi_hint_off, "older vaults must still show the hint");
+    }
+}
+
+#[cfg(test)]
+mod route_tests {
+    use super::*;
+    use crate::keys::generate_key;
+
+    fn data(names: &[&str]) -> VaultData {
+        let mut d = VaultData::default();
+        let k = d.add_key(generate_key("k", 1).unwrap());
+        for n in names {
+            d.add_server(NewServer { name: (*n).into(), host: format!("{n}.lan"), port: 22, user: "u".into(), key_id: k.clone(), tags: vec![], authorized_options: None }).unwrap();
+        }
+        d
+    }
+    fn id(d: &VaultData, name: &str) -> String {
+        d.servers.iter().find(|s| s.name == name).unwrap().id.clone()
+    }
+
+    #[test]
+    fn direct_servers_have_no_route() {
+        let d = data(&["a"]);
+        assert!(d.route_for(&id(&d, "a")).unwrap().is_empty());
+    }
+
+    #[test]
+    fn route_lists_hops_outermost_first() {
+        let mut d = data(&["inner", "mid", "edge"]);
+        let (inner, mid, edge) = (id(&d, "inner"), id(&d, "mid"), id(&d, "edge"));
+        d.set_via(&inner, Some(mid.clone())).unwrap();
+        d.set_via(&mid, Some(edge)).unwrap();
+        let names: Vec<_> = d.route_for(&inner).unwrap().into_iter().map(|h| h.server.name).collect();
+        assert_eq!(names, ["edge", "mid"]);
+    }
+
+    #[test]
+    fn loops_self_reference_unknown_and_too_deep_are_rejected_without_change() {
+        let mut d = data(&["a", "b", "c", "d", "e"]);
+        let ids: Vec<String> = ["a", "b", "c", "d", "e"].iter().map(|n| id(&d, n)).collect();
+        assert!(d.set_via(&ids[0], Some(ids[0].clone())).is_err(), "self");
+        assert!(d.set_via(&ids[0], Some("nope".into())).is_err(), "unknown");
+        d.set_via(&ids[0], Some(ids[1].clone())).unwrap();
+        assert!(d.set_via(&ids[1], Some(ids[0].clone())).is_err(), "loop");
+        assert_eq!(d.server(&ids[1]).unwrap().via, None, "rejected change must not stick");
+        // a -> b -> c -> d is 3 hops (b, c, d): fine; adding e makes 4: too many.
+        d.set_via(&ids[1], Some(ids[2].clone())).unwrap();
+        d.set_via(&ids[2], Some(ids[3].clone())).unwrap();
+        assert_eq!(d.route_for(&ids[0]).unwrap().len(), 3);
+        assert!(d.set_via(&ids[3], Some(ids[4].clone())).is_err(), "would deepen a's route to 4");
+        assert_eq!(d.server(&ids[3]).unwrap().via, None);
+    }
+
+    #[test]
+    fn a_jump_host_in_use_cannot_be_removed() {
+        let mut d = data(&["inner", "edge"]);
+        let (inner, edge) = (id(&d, "inner"), id(&d, "edge"));
+        d.set_via(&inner, Some(edge.clone())).unwrap();
+        assert!(d.remove_server(&edge).is_err());
+        d.set_via(&inner, None).unwrap();
+        d.remove_server(&edge).unwrap();
+    }
+
+    #[test]
+    fn servers_from_an_older_vault_are_direct() {
+        let old = r#"{"id":"a","name":"n","host":"h","port":22,"user":"u","key_id":"k"}"#;
+        assert_eq!(serde_json::from_str::<Server>(old).unwrap().via, None);
     }
 }

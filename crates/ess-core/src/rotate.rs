@@ -10,20 +10,23 @@
 
 use crate::error::{Error, Result};
 use crate::keys::{authorized_line, generate_key, key_blob};
-use crate::model::{KeyEntry, Server, VaultData};
+use crate::model::{Hop, KeyEntry, Server, VaultData};
 use serde::Serialize;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
 /// Remote operations needed for rotation. Implementations connect over SSH.
 /// All methods must be idempotent: calling them twice must be harmless.
+///
+/// `via` is the chain of jump hosts to go through to reach `server` (empty = direct); the hops
+/// authenticate with their own keys, only the final login uses the rotated key.
 pub trait RemoteExecutor: Sync {
     /// Log in with `using` and make sure `line` is present in `authorized_keys`.
-    fn authorize(&self, server: &Server, using: &KeyEntry, line: &str) -> Result<()>;
+    fn authorize(&self, server: &Server, using: &KeyEntry, via: &[Hop], line: &str) -> Result<()>;
     /// Prove that `key` can log in to the server.
-    fn verify(&self, server: &Server, key: &KeyEntry) -> Result<()>;
+    fn verify(&self, server: &Server, key: &KeyEntry, via: &[Hop]) -> Result<()>;
     /// Log in with `using` and remove every `authorized_keys` line whose key body is `key_blob`.
-    fn revoke(&self, server: &Server, using: &KeyEntry, key_blob: &str) -> Result<()>;
+    fn revoke(&self, server: &Server, using: &KeyEntry, via: &[Hop], key_blob: &str) -> Result<()>;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -151,61 +154,86 @@ pub fn rotate_key(
     let new_blob = key_blob(&new.public_openssh)?;
 
     let default_options = data.settings.default_authorized_options.clone();
+
+    // Jump-host routes, fixed before anything changes. A server that is itself a jump host for
+    // another one must be rotated AFTER the servers behind it: those still need to log in to it
+    // with its current key. So go deepest-first, one tier (= route length) at a time; servers in
+    // the same tier cannot depend on each other.
+    type Target = (Server, std::result::Result<Vec<Hop>, String>);
+    let routes: Vec<Target> = targets
+        .into_iter()
+        .map(|s| {
+            let r = data.route_for(&s.id).map_err(|e| e.to_string());
+            (s, r)
+        })
+        .collect();
+    let mut tiers: std::collections::BTreeMap<std::cmp::Reverse<usize>, Vec<&Target>> = std::collections::BTreeMap::new();
+    for t in &routes {
+        let depth = t.1.as_ref().map(Vec::len).unwrap_or(0);
+        tiers.entry(std::cmp::Reverse(depth)).or_default().push(t);
+    }
+
     let shared = Mutex::new(Shared { data, persist, reports: Vec::new(), persist_error: None });
-    let next = AtomicUsize::new(0);
-    let workers = opts.concurrency.clamp(1, 64).min(targets.len());
 
-    std::thread::scope(|scope| {
-        for _ in 0..workers {
-            scope.spawn(|| loop {
-                let i = next.fetch_add(1, Ordering::SeqCst);
-                let Some(server) = targets.get(i) else { break };
+    for tier in tiers.values() {
+        let next = AtomicUsize::new(0);
+        let workers = opts.concurrency.clamp(1, 64).min(tier.len());
+        std::thread::scope(|scope| {
+            for _ in 0..workers {
+                scope.spawn(|| loop {
+                    let i = next.fetch_add(1, Ordering::SeqCst);
+                    let Some((server, route)) = tier.get(i).copied() else { break };
 
-                {
-                    let mut g = shared.lock().unwrap();
-                    if g.persist_error.is_some() {
-                        g.reports.push(ServerReport {
-                            server_id: server.id.clone(),
-                            server_name: server.name.clone(),
-                            outcome: Outcome::Skipped,
-                        });
-                        continue;
-                    }
-                }
-
-                let outcome = rotate_one(
-                    exec,
-                    server,
-                    &old,
-                    &new,
-                    &old_blob,
-                    &new_blob,
-                    server.authorized_options.as_ref().or(default_options.as_ref()),
-                );
-
-                let mut g = shared.lock().unwrap();
-                if matches!(outcome, Outcome::Rotated | Outcome::RotatedOldKeyStillAuthorized { .. }) {
-                    if let Ok(s) = g.data.server_mut(&server.id) {
-                        s.key_id = new.id.clone();
-                        if matches!(outcome, Outcome::RotatedOldKeyStillAuthorized { .. })
-                            && !s.stale_key_ids.contains(&old.id)
-                        {
-                            s.stale_key_ids.push(old.id.clone());
+                    {
+                        let mut g = shared.lock().unwrap();
+                        if g.persist_error.is_some() {
+                            g.reports.push(ServerReport {
+                                server_id: server.id.clone(),
+                                server_name: server.name.clone(),
+                                outcome: Outcome::Skipped,
+                            });
+                            continue;
                         }
                     }
-                    let Shared { data, persist, .. } = &mut *g;
-                    if let Err(e) = persist(data) {
-                        g.persist_error = Some(e);
+
+                    let outcome = match route {
+                        Err(error) => Outcome::Failed { stage: Stage::Authorize, error: error.clone(), cleaned_up: true },
+                        Ok(via) => rotate_one(
+                            exec,
+                            server,
+                            via,
+                            &old,
+                            &new,
+                            &old_blob,
+                            &new_blob,
+                            server.authorized_options.as_ref().or(default_options.as_ref()),
+                        ),
+                    };
+
+                    let mut g = shared.lock().unwrap();
+                    if matches!(outcome, Outcome::Rotated | Outcome::RotatedOldKeyStillAuthorized { .. }) {
+                        if let Ok(s) = g.data.server_mut(&server.id) {
+                            s.key_id = new.id.clone();
+                            if matches!(outcome, Outcome::RotatedOldKeyStillAuthorized { .. })
+                                && !s.stale_key_ids.contains(&old.id)
+                            {
+                                s.stale_key_ids.push(old.id.clone());
+                            }
+                        }
+                        let Shared { data, persist, .. } = &mut *g;
+                        if let Err(e) = persist(data) {
+                            g.persist_error = Some(e);
+                        }
                     }
-                }
-                g.reports.push(ServerReport {
-                    server_id: server.id.clone(),
-                    server_name: server.name.clone(),
-                    outcome,
+                    g.reports.push(ServerReport {
+                        server_id: server.id.clone(),
+                        server_name: server.name.clone(),
+                        outcome,
+                    });
                 });
-            });
-        }
-    });
+            }
+        });
+    }
 
     let Shared { data, persist, mut reports, persist_error } = shared.into_inner().unwrap();
     if let Some(e) = persist_error {
@@ -241,9 +269,11 @@ pub fn rotate_key(
     Ok(RotationReport { new_key_id: Some(new.id), old_key_retired: retired, servers: reports })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn rotate_one(
     exec: &dyn RemoteExecutor,
     server: &Server,
+    via: &[Hop],
     old: &KeyEntry,
     new: &KeyEntry,
     old_blob: &str,
@@ -256,16 +286,16 @@ fn rotate_one(
     };
 
     // Best-effort removal of the new key after a failure, using the still-working old key.
-    let cleanup = || exec.revoke(server, old, new_blob).is_ok();
+    let cleanup = || exec.revoke(server, old, via, new_blob).is_ok();
 
-    if let Err(e) = exec.authorize(server, old, &line) {
+    if let Err(e) = exec.authorize(server, old, via, &line) {
         return Outcome::Failed { stage: Stage::Authorize, error: e.to_string(), cleaned_up: cleanup() };
     }
-    if let Err(e) = exec.verify(server, new) {
+    if let Err(e) = exec.verify(server, new, via) {
         return Outcome::Failed { stage: Stage::Verify, error: e.to_string(), cleaned_up: cleanup() };
     }
     // New key proven. Only now is it safe to remove the old one (using the NEW key to log in).
-    match exec.revoke(server, new, old_blob) {
+    match exec.revoke(server, new, via, old_blob) {
         Ok(()) => Outcome::Rotated,
         Err(e) => Outcome::RotatedOldKeyStillAuthorized { error: e.to_string() },
     }
@@ -285,6 +315,8 @@ mod tests {
         fail_verify: HashSet<String>,
         fail_revoke_old: HashSet<String>,
         log: Mutex<Vec<String>>,
+        /// (host, jump hosts it was reached through) for every authorize call
+        routes: Mutex<Vec<(String, Vec<String>)>>,
     }
 
     impl MockFleet {
@@ -305,12 +337,13 @@ mod tests {
     }
 
     impl RemoteExecutor for MockFleet {
-        fn authorize(&self, s: &Server, using: &KeyEntry, line: &str) -> Result<()> {
+        fn authorize(&self, s: &Server, using: &KeyEntry, _via: &[Hop], line: &str) -> Result<()> {
             let ub = key_blob(&using.public_openssh)?;
             if !self.has(&s.host, &ub) {
                 return Err(Error::Remote("permission denied".into()));
             }
             self.log.lock().unwrap().push(format!("authorize {}", s.host));
+            self.routes.lock().unwrap().push((s.host.clone(), _via.iter().map(|h| h.server.host.clone()).collect()));
             if self.fail_authorize.contains(&s.host) {
                 return Err(Error::Remote("connection timed out".into()));
             }
@@ -321,7 +354,7 @@ mod tests {
             }
             Ok(())
         }
-        fn verify(&self, s: &Server, key: &KeyEntry) -> Result<()> {
+        fn verify(&self, s: &Server, key: &KeyEntry, _via: &[Hop]) -> Result<()> {
             self.log.lock().unwrap().push(format!("verify {}", s.host));
             let b = key_blob(&key.public_openssh)?;
             if self.fail_verify.contains(&s.host) || !self.has(&s.host, &b) {
@@ -329,7 +362,7 @@ mod tests {
             }
             Ok(())
         }
-        fn revoke(&self, s: &Server, using: &KeyEntry, blob: &str) -> Result<()> {
+        fn revoke(&self, s: &Server, using: &KeyEntry, _via: &[Hop], blob: &str) -> Result<()> {
             let ub = key_blob(&using.public_openssh)?;
             if !self.has(&s.host, &ub) {
                 return Err(Error::Remote("permission denied".into()));
@@ -374,6 +407,32 @@ mod tests {
             Ok(())
         });
         (r, saves)
+    }
+
+    #[test]
+    fn jump_hosts_are_rotated_after_the_servers_behind_them() {
+        let (mut d, old_id) = setup(4); // srv-00 is the jump host of the other three
+        let bastion = d.servers[0].id.clone();
+        for i in 1..4 {
+            let id = d.servers[i].id.clone();
+            d.set_via(&id, Some(bastion.clone())).unwrap();
+        }
+        let fleet = MockFleet::with_servers(&d);
+        let (r, _) = run(&mut d, &old_id, &fleet, &RotateOptions::new(7));
+        let r = r.unwrap();
+        assert!(r.is_clean() && r.rotated() == 4);
+
+        let log = fleet.log.lock().unwrap();
+        let first_bastion = log.iter().position(|l| l == "authorize 10.0.0.0").unwrap();
+        let last_behind = log.iter().rposition(|l| l.ends_with("10.0.0.1") || l.ends_with("10.0.0.2") || l.ends_with("10.0.0.3")).unwrap();
+        assert!(last_behind < first_bastion, "servers behind the jump host first: {log:?}");
+        drop(log);
+
+        let routes = fleet.routes.lock().unwrap();
+        for (host, via) in routes.iter() {
+            let expect: Vec<String> = if host == "10.0.0.0" { vec![] } else { vec!["10.0.0.0".into()] };
+            assert_eq!(via, &expect, "route used for {host}");
+        }
     }
 
     #[test]
@@ -536,8 +595,8 @@ mod tests {
         let fleet = MockFleet::with_servers(&d);
         let k = d.key(&d.servers[0].key_id).unwrap();
         let line = k.public_openssh.clone();
-        fleet.authorize(&d.servers[0], k, &line).unwrap();
-        fleet.authorize(&d.servers[0], k, &line).unwrap();
+        fleet.authorize(&d.servers[0], k, &[], &line).unwrap();
+        fleet.authorize(&d.servers[0], k, &[], &line).unwrap();
         assert_eq!(fleet.lines("10.0.0.0").len(), 1);
     }
 

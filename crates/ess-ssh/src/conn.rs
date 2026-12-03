@@ -1,6 +1,6 @@
 //! Connection setup: host key pinning + in-memory public key authentication.
 
-use ess_core::model::{KeyEntry, Server};
+use ess_core::model::{Hop, KeyEntry, Server};
 use ess_core::{Error, Result};
 use russh::client::{self, Handle};
 use russh::keys::{HashAlg, PrivateKey, PrivateKeyWithHashAlg, PublicKeyOrCertificate};
@@ -70,11 +70,71 @@ fn explain(server: &Server, seen: &Seen, e: russh::Error) -> Error {
     }
 }
 
-/// Connect, verify the pinned host key, authenticate with `key`. Refuses servers
-/// whose host key has not been trusted yet.
-pub(crate) async fn connect(
+/// An authenticated connection, possibly through jump hosts. The jump host connections must
+/// stay open as long as the connection that is tunnelled through them, so they live here.
+/// Field order matters: the inner connection is dropped before the ones carrying it.
+pub(crate) struct Session {
+    handle: Handle<Pinned>,
+    _hops: Vec<Handle<Pinned>>,
+}
+
+impl std::ops::Deref for Session {
+    type Target = Handle<Pinned>;
+    fn deref(&self) -> &Handle<Pinned> {
+        &self.handle
+    }
+}
+
+/// Same error kind, with the jump host named so the user knows which leg failed.
+fn in_hop(e: Error, hop: &Server) -> Error {
+    let tag = |m: String| format!("경유 서버 '{}': {m}", hop.name);
+    match e {
+        Error::Remote(m) => Error::Remote(tag(m)),
+        Error::HostKey(m) => Error::HostKey(tag(m)),
+        Error::Invalid(m) => Error::Invalid(tag(m)),
+        other => other,
+    }
+}
+
+/// Why a leg failed to come up: the tunnel could not be opened, or the SSH handshake failed.
+enum DialError {
+    Tunnel(Error),
+    Ssh(russh::Error),
+}
+
+/// Open a TCP-like stream to `host:port` and run the SSH handshake on it: directly, or as a
+/// channel of the previous hop (`direct-tcpip`, i.e. `ssh -J`).
+async fn dial<H>(
+    via: Option<(&Handle<Pinned>, &Server)>,
+    host: &str,
+    port: u16,
+    keepalive: bool,
+    handler: H,
+) -> std::result::Result<Handle<H>, DialError>
+where
+    H: client::Handler<Error = russh::Error> + Send + 'static,
+{
+    let host = host.trim_matches(|c| c == '[' || c == ']').to_string();
+    match via {
+        None => client::connect(client_config(keepalive), (host, port), handler).await.map_err(DialError::Ssh),
+        Some((hop, hop_server)) => {
+            let ch = hop.channel_open_direct_tcpip(host.clone(), port as u32, "127.0.0.1", 0).await.map_err(|e| {
+                DialError::Tunnel(Error::Remote(format!(
+                    "경유 서버 '{}'가 {host}:{port} 로의 연결을 열어 주지 않았습니다 \
+                     (그 서버의 sshd 포트 전달이 막혀 있거나 허용 대상이 아닙니다): {e}",
+                    hop_server.name
+                )))
+            })?;
+            client::connect_stream(client_config(keepalive), ch.into_stream(), handler).await.map_err(DialError::Ssh)
+        }
+    }
+}
+
+/// Connect, verify the pinned host key, authenticate with `key` - one leg, direct or via `prev`.
+async fn connect_one(
     server: &Server,
     key: &KeyEntry,
+    prev: Option<(&Handle<Pinned>, &Server)>,
     connect_timeout: Duration,
     keepalive: bool,
 ) -> Result<Handle<Pinned>> {
@@ -89,16 +149,12 @@ pub(crate) async fn connect(
 
     let seen = Arc::new(Mutex::new(Seen::default()));
     let handler = Pinned { pinned: Some(pinned), accept_any: false, seen: seen.clone() };
-    let addr = (server.host.trim_matches(|c| c == '[' || c == ']').to_string(), server.port);
 
-    let mut session = match tokio::time::timeout(
-        connect_timeout,
-        client::connect(client_config(keepalive), addr, handler),
-    )
-    .await
-    {
+    let attempt = tokio::time::timeout(connect_timeout, dial(prev, &server.host, server.port, keepalive, handler)).await;
+    let mut session = match attempt {
         Err(_) => return Err(Error::Remote(format!("connection to {} timed out", server.name))),
-        Ok(Err(e)) => return Err(explain(server, &seen.lock().unwrap(), e)),
+        Ok(Err(DialError::Tunnel(e))) => return Err(e),
+        Ok(Err(DialError::Ssh(e))) => return Err(explain(server, &seen.lock().unwrap(), e)),
         Ok(Ok(s)) => s,
     };
 
@@ -110,4 +166,55 @@ pub(crate) async fn connect(
         return Err(Error::Remote(format!("authentication rejected by {} (permission denied)", server.name)));
     }
     Ok(session)
+}
+
+/// Log in to every jump host in order, each one through the previous.
+async fn open_hops(via: &[Hop], connect_timeout: Duration, keepalive: bool) -> Result<Vec<Handle<Pinned>>> {
+    let mut hops: Vec<Handle<Pinned>> = Vec::with_capacity(via.len());
+    for (i, hop) in via.iter().enumerate() {
+        let prev = i.checked_sub(1).map(|j| (&hops[j], &via[j].server));
+        let h = connect_one(&hop.server, &hop.key, prev, connect_timeout, keepalive)
+            .await
+            .map_err(|e| in_hop(e, &hop.server))?;
+        hops.push(h);
+    }
+    Ok(hops)
+}
+
+/// Connect (through the jump hosts `via`, if any), verify the pinned host key of every leg and
+/// authenticate each with its own key. Refuses servers whose host key has not been trusted yet.
+pub(crate) async fn connect(
+    server: &Server,
+    key: &KeyEntry,
+    via: &[Hop],
+    connect_timeout: Duration,
+    keepalive: bool,
+) -> Result<Session> {
+    let hops = open_hops(via, connect_timeout, keepalive).await?;
+    let prev = hops.last().zip(via.last()).map(|(h, s)| (h, &s.server));
+    let handle = connect_one(server, key, prev, connect_timeout, keepalive).await?;
+    Ok(Session { handle, _hops: hops })
+}
+
+/// Connect to `host:port` (through `via`) without authenticating and report its host key.
+pub(crate) async fn scan(
+    via: &[Hop],
+    host: &str,
+    port: u16,
+    timeout: Duration,
+) -> Result<(Option<String>, Option<String>)> {
+    let hops = open_hops(via, timeout, false).await?;
+    let prev = hops.last().zip(via.last()).map(|(h, s)| (h, &s.server));
+    let seen = Arc::new(Mutex::new(Seen::default()));
+    let handler = Pinned { pinned: None, accept_any: true, seen: seen.clone() };
+    let session = tokio::time::timeout(timeout, dial(prev, host, port, false, handler))
+        .await
+        .map_err(|_| Error::Remote(format!("connection to {host}:{port} timed out")))?
+        .map_err(|e| match e {
+            DialError::Tunnel(e) => e,
+            DialError::Ssh(e) => remote(e),
+        })?;
+    let _ = session.disconnect(russh::Disconnect::ByApplication, "", "en").await;
+    let s = seen.lock().unwrap();
+    Ok((s.algorithm.clone(), s.fingerprint.clone()))
 }

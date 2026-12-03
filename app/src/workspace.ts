@@ -158,11 +158,31 @@ function liveServerIds(): Set<string> {
 
 // ---- connecting -----------------------------------------------------------------------
 
+/** The jump hosts in front of `s`, first one to connect to first (like the backend's route). */
+function routeOf(s: Server): Server[] {
+  const out: Server[] = [];
+  const seen = new Set([s.id]);
+  let cur = s;
+  while (cur.via) {
+    const next = ov.servers.find((x) => x.id === cur.via);
+    if (!next || seen.has(next.id)) break;
+    out.unshift(next);
+    seen.add(next.id);
+    cur = next;
+  }
+  return out;
+}
+
 async function connect(server: Server) {
   if (connecting.has(server.id)) return;
   connecting.add(server.id);
   renderList();
   try {
+    // Jump hosts first, outermost first: each leg's host key is confirmed on its own.
+    const route = routeOf(server);
+    for (const hop of route) {
+      if (!hop.host_key_fingerprint && !(await confirmHostKey(hop))) return;
+    }
     if (!server.host_key_fingerprint) {
       if (!(await confirmHostKey(server))) return;
     }
@@ -171,7 +191,9 @@ async function connect(server: Server) {
     } catch (e) {
       const msg = errText(e);
       if (msg.includes("CHANGED")) {
-        if (await confirmHostKey(server)) await openSession(server);
+        // The error names the leg whose key changed: a jump host, or the server itself.
+        const culprit = route.find((hop) => msg.includes(`경유 서버 '${hop.name}'`)) ?? server;
+        if (await confirmHostKey(culprit)) await openSession(server);
       } else {
         throw e;
       }
@@ -202,6 +224,7 @@ async function confirmHostKey(server: Server): Promise<boolean> {
       ? h("div", { class: "callout bad" }, h("b", {}, "⚠ 호스트 키가 바뀌었습니다. "), "서버를 재설치한 게 아니라면 중간자 공격일 수 있습니다. 확실하지 않으면 접속하지 마세요.")
       : h("p", {}, "이 서버에 처음 접속합니다. 아래 지문이 맞는지 서버 관리자(또는 서버 콘솔의 ", h("span", { class: "mono" }, "ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub"), ")와 비교하세요."),
     field("서버", h("div", { class: "mono" }, `${server.host}:${server.port}`)),
+    server.via ? field("경유", h("div", {}, [...routeOf(server).map((x) => x.name), server.name].join(" → "))) : null,
     changed ? field("기존에 신뢰한 지문", h("div", { class: "mono", style: "word-break:break-all" }, scan.pinned ?? "")) : null,
     field(`${changed ? "지금 서버가 제시한 지문" : "서버 지문"} (${scan.algorithm})`, h("div", { class: "mono", style: "word-break:break-all" }, scan.fingerprint)),
   );
@@ -481,6 +504,7 @@ function renderList() {
       h("div", { class: "meta" },
         h("div", { class: "name" }, s.name, count > 1 ? h("span", { class: "pill sess-count", title: `열린 세션 ${count}개` }, `×${count}`) : null),
         h("div", { class: "addr mono" }, `${s.user}@${s.host}${s.port === 22 ? "" : ":" + s.port}`),
+        s.via ? h("div", { class: "via", title: "이 서버는 경유 서버를 거쳐 접속합니다" }, `↳ ${ov.servers.find((x) => x.id === s.via)?.name ?? "(없는 서버)"} 경유`) : null,
         s.tags.length ? h("div", {}, ...s.tags.map((t) => h("span", { class: "tag" }, t))) : null),
       h("div", { class: "actions" },
         h("button", { class: "btn small ghost edit", title: "편집", onclick: (e: Event) => { e.stopPropagation(); void serverDialog(s); } }, "✎"),
@@ -582,10 +606,14 @@ export async function serverDialog(existing?: Server) {
   const tags = h("input", { type: "text", value: existing?.tags.join(", ") ?? "", placeholder: "쉼표로 구분: prod, web" });
   const opts = h("input", { type: "text", value: existing?.authorized_options ?? "", placeholder: 'from="10.0.0.0/16"', spellcheck: false });
   const note = h("input", { type: "text", value: existing?.note ?? "" });
+  const via = h("select", {},
+    h("option", { value: "" }, "없음 (직접 연결)"),
+    ...ov.servers.filter((x) => x.id !== existing?.id).map((x) => h("option", { value: x.id, selected: x.id === existing?.via }, `${x.name} (${x.host})`)));
 
   const body = h("div", {},
     h("div", { class: "row" }, field("이름", name), field("사용자", user)),
     h("div", { class: "row" }, field("호스트", host), h("div", { class: "narrow" }, field("포트", port))),
+    field("경유 서버 (바스티온)", via, "고르면 그 서버에 먼저 접속한 뒤 거기서 이 서버로 이어집니다(ssh -J와 같음). 이때 위의 호스트·포트는 경유 서버에서 본 주소입니다(예: 경유 서버 자신이면 127.0.0.1). 경유 서버의 키는 이 서버로 전달되지 않습니다."),
     field("접속에 쓸 키", key),
     field("태그", tags),
     field("서버 측 제한 (authorized_keys 옵션)", opts, '키를 회전할 때 서버에 함께 심어집니다. 예: from="10.0.0.0/16" → 허용 IP 밖에서는 키가 유출돼도 쓸 수 없음'),
@@ -597,6 +625,7 @@ export async function serverDialog(existing?: Server) {
     name: name.value, host: host.value, port: Number(port.value), user: user.value, key_id: key.value,
     tags: tags.value.split(",").map((t) => t.trim()).filter(Boolean),
     authorized_options: opts.value.trim() || null, note: note.value,
+    via: via.value || null,
   });
   const actions = [
     { label: "취소", kind: "ghost" as const },

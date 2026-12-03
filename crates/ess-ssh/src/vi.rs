@@ -10,7 +10,7 @@ use crate::conn::connect;
 use crate::cwd::lf;
 use crate::executor::{check_ok, run, Output};
 use crate::Timeouts;
-use ess_core::model::{KeyEntry, Server};
+use ess_core::model::{Hop, KeyEntry, Server};
 use ess_core::{Error, Result};
 use serde::Serialize;
 
@@ -147,8 +147,8 @@ pub enum VimrcOutcome {
     ChangedByUser,
 }
 
-async fn exec(server: &Server, key: &KeyEntry, script: &str, timeouts: Timeouts) -> Result<Output> {
-    let h = connect(server, key, timeouts.connect, false).await?;
+async fn exec(server: &Server, key: &KeyEntry, via: &[Hop], script: &str, timeouts: Timeouts) -> Result<Output> {
+    let h = connect(server, key, via, timeouts.connect, false).await?;
     let out = run(&h, "sh -s", lf(script).as_bytes(), timeouts.command).await;
     let _ = h.disconnect(russh::Disconnect::ByApplication, "", "en").await;
     out
@@ -163,14 +163,14 @@ fn outcome(out: Output, what: &str, map: &[(&str, VimrcOutcome)]) -> Result<Vimr
 }
 
 /// Create `~/.vimrc` (only if no vim config exists).
-pub async fn create_vimrc(server: &Server, key: &KeyEntry, timeouts: Timeouts) -> Result<VimrcOutcome> {
-    let out = exec(server, key, &create_script(), timeouts).await?;
+pub async fn create_vimrc(server: &Server, key: &KeyEntry, via: &[Hop], timeouts: Timeouts) -> Result<VimrcOutcome> {
+    let out = exec(server, key, via, &create_script(), timeouts).await?;
     outcome(out, "creating ~/.vimrc", &[("ESS_VIMRC_CREATED", VimrcOutcome::Created), ("ESS_VIMRC_EXISTS", VimrcOutcome::AlreadyExists)])
 }
 
 /// Undo [`create_vimrc`]: removes `~/.vimrc` only if it is exactly what we created.
-pub async fn remove_vimrc(server: &Server, key: &KeyEntry, timeouts: Timeouts) -> Result<VimrcOutcome> {
-    let out = exec(server, key, &remove_script(), timeouts).await?;
+pub async fn remove_vimrc(server: &Server, key: &KeyEntry, via: &[Hop], timeouts: Timeouts) -> Result<VimrcOutcome> {
+    let out = exec(server, key, via, &remove_script(), timeouts).await?;
     outcome(
         out,
         "removing ~/.vimrc",
@@ -179,8 +179,8 @@ pub async fn remove_vimrc(server: &Server, key: &KeyEntry, timeouts: Timeouts) -
 }
 
 /// Check the server's `vi` on demand (the same probe that runs when a terminal opens).
-pub async fn vi_state(server: &Server, key: &KeyEntry, timeouts: Timeouts) -> Result<ViState> {
-    Ok(classify(&exec(server, key, &probe_script(), timeouts).await?))
+pub async fn vi_state(server: &Server, key: &KeyEntry, via: &[Hop], timeouts: Timeouts) -> Result<ViState> {
+    Ok(classify(&exec(server, key, via, &probe_script(), timeouts).await?))
 }
 
 #[cfg(test)]

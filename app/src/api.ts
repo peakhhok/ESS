@@ -13,6 +13,8 @@ export interface Server {
   authorized_options: string | null;
   stale_key_ids: string[];
   note: string;
+  /** Id of the jump host this server is reached through, or null for a direct connection. */
+  via: string | null;
 }
 
 export interface KeyInfo {
@@ -73,6 +75,7 @@ export interface ServerInput {
   tags: string[];
   authorized_options: string | null;
   note: string;
+  via: string | null;
 }
 
 export type Outcome =

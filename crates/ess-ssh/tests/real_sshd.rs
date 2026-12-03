@@ -45,6 +45,11 @@ fn sh(cmd: &str) {
 }
 
 fn start_sshd(initial_pub: &str) -> Option<Sshd> {
+    start_sshd_conf(initial_pub, "")
+}
+
+/// `extra` is appended to sshd_config (e.g. `AllowTcpForwarding no`).
+fn start_sshd_conf(initial_pub: &str, extra: &str) -> Option<Sshd> {
     if !Path::new("/usr/sbin/sshd").exists() || Command::new("id").arg("-u").output().ok()?.stdout != b"0\n" {
         eprintln!("SKIP: sshd or root not available");
         return None;
@@ -78,7 +83,7 @@ fn start_sshd(initial_pub: &str) -> Option<Sshd> {
             format!(
                 "Port {port}\nListenAddress 127.0.0.1\nHostKey {d}/host_key\nPidFile {d}/sshd.pid\n\
                  PasswordAuthentication no\nPubkeyAuthentication yes\nUsePAM no\nStrictModes yes\n\
-                 AllowUsers {user}\nLogLevel ERROR\nSubsystem sftp /usr/lib/openssh/sftp-server\n"
+                 AllowUsers {user}\nLogLevel ERROR\nSubsystem sftp /usr/lib/openssh/sftp-server\n{extra}\n"
             ),
         )
         .unwrap();
@@ -118,7 +123,7 @@ fn fixture(initial_pub_override: Option<&str>) -> Option<(Sshd, VaultData, Strin
     let mut data = VaultData::default();
     let kid = data.add_key(key);
     let host_key = rt()
-        .block_on(scan_host_key("127.0.0.1", sshd.port, Duration::from_secs(5)))
+        .block_on(scan_host_key(&[], "127.0.0.1", sshd.port, Duration::from_secs(5)))
         .unwrap();
     let sid = data
         .add_server(NewServer {
@@ -177,8 +182,8 @@ fn rotation_over_real_ssh_replaces_the_key_and_keeps_access() {
     // The old key is really dead and the new one works.
     use ess_core::rotate::RemoteExecutor;
     let server = data.server(&sid).unwrap().clone();
-    assert!(exec.verify(&server, data.key(&new_id).unwrap()).is_ok());
-    assert!(exec.verify(&server, data.key(&old_id).unwrap()).is_err());
+    assert!(exec.verify(&server, data.key(&new_id).unwrap(), &[]).is_ok());
+    assert!(exec.verify(&server, data.key(&old_id).unwrap(), &[]).is_err());
 
     // A second rotation (new -> newer) also works.
     let r2 = rotate_key(&mut data, &new_id, &exec, &RotateOptions::new(1_900_000_000), &mut |_| Ok(())).unwrap();
@@ -230,11 +235,11 @@ fn changed_or_missing_host_key_is_refused() {
     let key = data.keys[0].clone();
 
     data.server_mut(&sid).unwrap().host_key_fingerprint = Some("SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA".into());
-    let err = exec.verify(data.server(&sid).unwrap(), &key).unwrap_err();
+    let err = exec.verify(data.server(&sid).unwrap(), &key, &[]).unwrap_err();
     assert!(matches!(err, Error::HostKey(ref m) if m.contains("CHANGED")), "{err}");
 
     data.server_mut(&sid).unwrap().host_key_fingerprint = None;
-    let err = exec.verify(data.server(&sid).unwrap(), &key).unwrap_err();
+    let err = exec.verify(data.server(&sid).unwrap(), &key, &[]).unwrap_err();
     assert!(matches!(err, Error::HostKey(ref m) if m.contains("not trusted")), "{err}");
 }
 
@@ -250,7 +255,7 @@ fn connection_refused_is_reported_not_hung() {
     data.server_mut(&sid).unwrap().host_key_fingerprint = Some("SHA256:x".into());
     let exec = SshExecutor::new(Timeouts { connect: Duration::from_secs(3), command: Duration::from_secs(3) }).unwrap();
     use ess_core::rotate::RemoteExecutor;
-    assert!(exec.verify(data.server(&sid).unwrap(), &key).is_err());
+    assert!(exec.verify(data.server(&sid).unwrap(), &key, &[]).is_err());
 }
 
 #[test]
@@ -261,7 +266,7 @@ fn interactive_terminal_runs_commands_and_resizes() {
     let user = sshd.user.clone();
 
     rt().block_on(async {
-        let (h, mut rx) = open_terminal(&server, &key, 80, 24, Timeouts::default()).await.unwrap();
+        let (h, mut rx) = open_terminal(&server, &key, &[], 80, 24, Timeouts::default()).await.unwrap();
         let mut out = String::new();
         let mut exit = None;
         let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
@@ -331,7 +336,7 @@ fn do_upload(u: &Up, paths: &[std::path::PathBuf], dest: &str, policy: Overwrite
     let mut seen: Vec<Progress> = vec![];
     let cancel = AtomicBool::new(false);
     let report = rt()
-        .block_on(upload(&u.server, &u.key, &req(&plan, dest, policy), &cancel, &mut |p| seen.push(p.clone())))
+        .block_on(upload(&u.server, &u.key, &[], &req(&plan, dest, policy), &cancel, &mut |p| seen.push(p.clone())))
         .unwrap();
     (report, seen)
 }
@@ -434,7 +439,7 @@ fn sftp_reports_per_file_failures_without_aborting_or_panicking() {
     // destination the login user may not write to
     let plan = plan_local(&[f]).unwrap();
     let cancel = AtomicBool::new(false);
-    let res = rt().block_on(upload(&u.server, &u.key, &req(&plan, "/proc/nope", Overwrite::Skip), &cancel, &mut |_| {}));
+    let res = rt().block_on(upload(&u.server, &u.key, &[], &req(&plan, "/proc/nope", Overwrite::Skip), &cancel, &mut |_| {}));
     assert!(res.is_err() || !res.unwrap().failed.is_empty(), "must fail cleanly");
 }
 
@@ -449,7 +454,7 @@ fn sftp_cancel_stops_midway_and_leaves_no_partial_file() {
     let cancel = AtomicBool::new(false);
     let mut chunks = 0;
     let report = rt()
-        .block_on(upload(&u.server, &u.key, &req(&plan, "~", Overwrite::Skip), &cancel, &mut |_| {
+        .block_on(upload(&u.server, &u.key, &[], &req(&plan, "~", Overwrite::Skip), &cancel, &mut |_| {
             chunks += 1;
             if chunks == 3 {
                 cancel.store(true, Ordering::Relaxed);
@@ -472,7 +477,7 @@ fn sftp_refuses_unpinned_or_changed_host_keys() {
     let plan = plan_local(&[f]).unwrap();
     let cancel = AtomicBool::new(false);
     let try_upload = |srv: &ess_core::model::Server| {
-        rt().block_on(upload(srv, &u.key, &req(&plan, "~", Overwrite::Skip), &cancel, &mut |_| {}))
+        rt().block_on(upload(srv, &u.key, &[], &req(&plan, "~", Overwrite::Skip), &cancel, &mut |_| {}))
     };
     u.server.host_key_fingerprint = Some("SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA".into());
     assert!(matches!(try_upload(&u.server), Err(Error::HostKey(m)) if m.contains("CHANGED")));
@@ -495,10 +500,10 @@ fn cwd_tracking_installs_works_and_removes_cleanly() {
     let original = std::fs::read_to_string(&rc).unwrap();
     let t = Timeouts::default();
 
-    assert!(!rt().block_on(cwd_tracking_installed(&u.server, &u.key, t)).unwrap());
-    rt().block_on(install_cwd_tracking(&u.server, &u.key, t)).unwrap();
-    rt().block_on(install_cwd_tracking(&u.server, &u.key, t)).unwrap(); // idempotent
-    assert!(rt().block_on(cwd_tracking_installed(&u.server, &u.key, t)).unwrap());
+    assert!(!rt().block_on(cwd_tracking_installed(&u.server, &u.key, &[], t)).unwrap());
+    rt().block_on(install_cwd_tracking(&u.server, &u.key, &[], t)).unwrap();
+    rt().block_on(install_cwd_tracking(&u.server, &u.key, &[], t)).unwrap(); // idempotent
+    assert!(rt().block_on(cwd_tracking_installed(&u.server, &u.key, &[], t)).unwrap());
     let text = std::fs::read_to_string(&rc).unwrap();
     assert!(text.starts_with(&original), "existing content untouched");
     assert_eq!(text.matches("EasySecureSSH cwd tracking >>>").count(), 1);
@@ -509,8 +514,8 @@ fn cwd_tracking_installs_works_and_removes_cleanly() {
     let out = as_user(&u, "cd \"$HOME/work dir\" && bash -i -c '__ess_osc7' 2>/dev/null");
     assert!(out.contains("\x1b]7;file://") && out.contains("/work%20dir\x1b\\"), "{out:?}");
 
-    rt().block_on(remove_cwd_tracking(&u.server, &u.key, t)).unwrap();
-    assert!(!rt().block_on(cwd_tracking_installed(&u.server, &u.key, t)).unwrap());
+    rt().block_on(remove_cwd_tracking(&u.server, &u.key, &[], t)).unwrap();
+    assert!(!rt().block_on(cwd_tracking_installed(&u.server, &u.key, &[], t)).unwrap());
     assert_eq!(std::fs::read_to_string(&rc).unwrap(), original, ".bashrc is back to the original");
 }
 
@@ -537,7 +542,7 @@ fn opening_a_terminal_installs_folder_tracking_once_and_the_first_prompt_reports
 
     rt().block_on(async {
         // 1st connection: installed, and it takes effect for THIS shell already.
-        let mut o = open_terminal_with(&u.server, &u.key, 80, 24, t, TRACK).await.unwrap();
+        let mut o = open_terminal_with(&u.server, &u.key, &[], 80, 24, t, TRACK).await.unwrap();
         assert_eq!(o.tracking, Tracking::Installed);
         let mut out = String::new();
         read_until(&mut o.events, &mut out, "\x1b]7;file://").await;
@@ -547,12 +552,12 @@ fn opening_a_terminal_installs_folder_tracking_once_and_the_first_prompt_reports
         o.handle.close().await;
 
         // 2nd connection: nothing to do, nothing touched.
-        let o2 = open_terminal_with(&u.server, &u.key, 80, 24, t, TRACK).await.unwrap();
+        let o2 = open_terminal_with(&u.server, &u.key, &[], 80, 24, t, TRACK).await.unwrap();
         assert_eq!(o2.tracking, Tracking::AlreadyPresent);
         o2.handle.close().await;
 
         // Switched off: the server is not touched at all.
-        let o3 = open_terminal_with(&u.server, &u.key, 80, 24, t, OpenOptions::default()).await.unwrap();
+        let o3 = open_terminal_with(&u.server, &u.key, &[], 80, 24, t, OpenOptions::default()).await.unwrap();
         assert_eq!(o3.tracking, Tracking::Skipped);
         o3.handle.close().await;
     });
@@ -568,7 +573,7 @@ fn opening_a_terminal_without_the_request_never_modifies_the_server() {
     let rc = home(&u).join(".bashrc");
     let before = std::fs::read_to_string(&rc).unwrap();
     rt().block_on(async {
-        let o = open_terminal_with(&u.server, &u.key, 80, 24, Timeouts::default(), OpenOptions::default()).await.unwrap();
+        let o = open_terminal_with(&u.server, &u.key, &[], 80, 24, Timeouts::default(), OpenOptions::default()).await.unwrap();
         assert_eq!(o.tracking, Tracking::Skipped);
         o.handle.close().await;
     });
@@ -582,7 +587,7 @@ fn a_server_that_cannot_be_modified_still_gives_a_working_terminal() {
     // Make .bashrc and the home directory unwritable for the login user.
     sh(&format!("chown root: {h}/.bashrc && chmod 444 {h}/.bashrc && chown root: {h} && chmod 755 {h}", h = u.sshd.home));
     rt().block_on(async {
-        let mut o = open_terminal_with(&u.server, &u.key, 80, 24, Timeouts::default(), TRACK).await.unwrap();
+        let mut o = open_terminal_with(&u.server, &u.key, &[], 80, 24, Timeouts::default(), TRACK).await.unwrap();
         assert!(matches!(o.tracking, Tracking::Failed(_)), "{:?}", o.tracking);
         o.handle.write(b"echo STILL-WORKS-$((6*7))\n".to_vec()).await.unwrap();
         let mut out = String::new();
@@ -598,7 +603,7 @@ fn a_server_that_cannot_be_modified_still_gives_a_working_terminal() {
 fn a_keystroke_round_trip_over_the_terminal_is_fast() {
     let Some(u) = up_fixture() else { return };
     rt().block_on(async {
-        let mut o = open_terminal_with(&u.server, &u.key, 80, 24, Timeouts::default(), OpenOptions::default()).await.unwrap();
+        let mut o = open_terminal_with(&u.server, &u.key, &[], 80, 24, Timeouts::default(), OpenOptions::default()).await.unwrap();
         let mut out = String::new();
         read_until(&mut o.events, &mut out, "$ ").await; // wait for the first prompt
         o.handle.write(b"cat\n".to_vec()).await.unwrap();
@@ -648,7 +653,7 @@ fn vi_compatible_mode_is_detected_fixed_and_undone_over_ssh() {
     let t = Timeouts::default();
     let probe = |u: &Up| {
         rt().block_on(async {
-            let o = open_terminal_with(&u.server, &u.key, 80, 24, t, OpenOptions { ensure_tracking: false, probe_vi: true, fix_vi: false }).await.unwrap();
+            let o = open_terminal_with(&u.server, &u.key, &[], 80, 24, t, OpenOptions { ensure_tracking: false, probe_vi: true, fix_vi: false }).await.unwrap();
             let v = o.vi;
             o.handle.close().await;
             v
@@ -672,30 +677,30 @@ fn vi_compatible_mode_is_detected_fixed_and_undone_over_ssh() {
     assert_eq!(probe(&u), ViState::Compat, "Debian-style vi with no ~/.vimrc");
 
     let vimrc = home(&u).join(".vimrc");
-    assert_eq!(rt().block_on(create_vimrc(&u.server, &u.key, t)).unwrap(), VimrcOutcome::Created);
+    assert_eq!(rt().block_on(create_vimrc(&u.server, &u.key, &[], t)).unwrap(), VimrcOutcome::Created);
     assert_eq!(std::fs::read_to_string(&vimrc).unwrap(), ess_ssh::vimrc_text());
     use std::os::unix::fs::MetadataExt;
     assert_eq!(std::fs::metadata(&vimrc).unwrap().uid(), std::fs::metadata(&u.sshd.home).unwrap().uid(), "owned by the login user");
     assert_eq!(probe(&u), ViState::Ok, "the generated file really leaves compatible mode");
-    assert_eq!(rt().block_on(create_vimrc(&u.server, &u.key, t)).unwrap(), VimrcOutcome::AlreadyExists);
+    assert_eq!(rt().block_on(create_vimrc(&u.server, &u.key, &[], t)).unwrap(), VimrcOutcome::AlreadyExists);
 
     // A user's edit is never destroyed by "undo".
     let ours = std::fs::read_to_string(&vimrc).unwrap();
     std::fs::write(&vimrc, format!("{ours}set number\n")).unwrap();
-    assert_eq!(rt().block_on(remove_vimrc(&u.server, &u.key, t)).unwrap(), VimrcOutcome::ChangedByUser);
+    assert_eq!(rt().block_on(remove_vimrc(&u.server, &u.key, &[], t)).unwrap(), VimrcOutcome::ChangedByUser);
     assert!(std::fs::read_to_string(&vimrc).unwrap().contains("set number"));
 
     // Untouched, it is removed again.
     std::fs::write(&vimrc, &ours).unwrap();
-    assert_eq!(rt().block_on(remove_vimrc(&u.server, &u.key, t)).unwrap(), VimrcOutcome::Removed);
+    assert_eq!(rt().block_on(remove_vimrc(&u.server, &u.key, &[], t)).unwrap(), VimrcOutcome::Removed);
     assert!(!vimrc.exists());
-    assert_eq!(rt().block_on(remove_vimrc(&u.server, &u.key, t)).unwrap(), VimrcOutcome::Absent);
+    assert_eq!(rt().block_on(remove_vimrc(&u.server, &u.key, &[], t)).unwrap(), VimrcOutcome::Absent);
     assert_eq!(probe(&u), ViState::Compat);
 
     // ---- automatic fix when a terminal opens (before the shell starts) ----
     let probe_fix = |u: &Up| {
         rt().block_on(async {
-            let o = open_terminal_with(&u.server, &u.key, 80, 24, t, OpenOptions { ensure_tracking: false, probe_vi: true, fix_vi: true })
+            let o = open_terminal_with(&u.server, &u.key, &[], 80, 24, t, OpenOptions { ensure_tracking: false, probe_vi: true, fix_vi: true })
                 .await
                 .unwrap();
             let v = o.vi;
@@ -728,8 +733,176 @@ fn vi_compatible_mode_is_detected_fixed_and_undone_over_ssh() {
 fn the_vi_probe_is_off_unless_requested() {
     let Some(u) = up_fixture() else { return };
     rt().block_on(async {
-        let o = open_terminal_with(&u.server, &u.key, 80, 24, Timeouts::default(), OpenOptions::default()).await.unwrap();
+        let o = open_terminal_with(&u.server, &u.key, &[], 80, 24, Timeouts::default(), OpenOptions::default()).await.unwrap();
         assert_eq!(o.vi, ViState::Skipped);
         o.handle.close().await;
     });
+}
+
+// ---- jump hosts -------------------------------------------------------------------------
+
+/// A bastion and a target sshd (each with its own user and key) plus a vault describing them:
+/// the target is reached *through* the bastion. `bastion_opts` is put in front of the bastion's
+/// key in its authorized_keys; `bastion_conf` is appended to its sshd_config.
+struct Jump {
+    bastion: Sshd,
+    target: Sshd,
+    data: VaultData,
+    bid: String,
+    tid: String,
+}
+
+fn jump(bastion_opts: impl Fn(u16) -> Option<String>, bastion_conf: &str) -> Option<Jump> {
+    let kt = generate_key("target", 1_700_000_000).unwrap();
+    let kb = generate_key("bastion", 1_700_000_000).unwrap();
+    let target = start_sshd(&kt.public_openssh)?;
+    let line = authorized_line(&kb.public_openssh, bastion_opts(target.port).as_deref()).unwrap();
+    let bastion = start_sshd_conf(&line, bastion_conf)?;
+    let mut data = VaultData::default();
+    let (kb_id, kt_id) = (data.add_key(kb), data.add_key(kt));
+    let mut add = |name: &str, s: &Sshd, key: String| {
+        let id = data
+            .add_server(NewServer { name: name.into(), host: "127.0.0.1".into(), port: s.port, user: s.user.clone(), key_id: key, tags: vec![], authorized_options: None })
+            .unwrap();
+        let fp = rt().block_on(scan_host_key(&[], "127.0.0.1", s.port, Duration::from_secs(5))).unwrap().fingerprint;
+        data.server_mut(&id).unwrap().host_key_fingerprint = Some(fp);
+        id
+    };
+    let (bid, tid) = (add("bastion", &bastion, kb_id), add("target", &target, kt_id));
+    data.set_via(&tid, Some(bid.clone())).unwrap();
+    Some(Jump { bastion, target, data, bid, tid })
+}
+
+fn whoami_via(j: &Jump, id: &str) -> Result<String, Error> {
+    let server = j.data.server(id).unwrap().clone();
+    let key = j.data.key(&server.key_id).unwrap().clone();
+    let via = j.data.route_for(id).unwrap();
+    rt().block_on(async {
+        let o = open_terminal_with(&server, &key, &via, 80, 24, Timeouts::default(), OpenOptions::default()).await?;
+        o.handle.write(b"echo ME=$(whoami); exit\n".to_vec()).await.unwrap();
+        let mut rx = o.events;
+        let mut out = String::new();
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while std::time::Instant::now() < deadline {
+            match tokio::time::timeout(Duration::from_secs(5), rx.recv()).await {
+                Ok(Some(TerminalEvent::Data(d))) => {
+                    out.push_str(&String::from_utf8_lossy(&d));
+                    // The terminal echoes the command (`ME=$(whoami)`) and then prints the answer (`ME=user`)
+                    // after a bare CR, so split on both line ends and skip the echo.
+                    if let Some(l) = out.split(['\r', '\n']).find(|l| l.starts_with("ME=") && !l.contains('$') && l.len() > 3) {
+                        return Ok(l.trim_start_matches("ME=").trim().to_string());
+                    }
+                }
+                Ok(Some(_)) => {}
+                _ => break,
+            }
+        }
+        Err(Error::Remote(format!("no answer, saw: {out}")))
+    })
+}
+
+#[test]
+fn terminal_through_a_jump_host_reaches_the_target() {
+    // The bastion only lets this key tunnel to the target's port and gives it no shell.
+    let Some(j) = jump(|port| Some(format!("restrict,port-forwarding,permitopen=\"127.0.0.1:{port}\"")), "") else { return };
+    assert_eq!(whoami_via(&j, &j.tid).unwrap(), j.target.user, "the shell must be the TARGET's user");
+}
+
+#[test]
+fn host_key_scan_through_a_jump_host_sees_the_target_not_the_bastion() {
+    let Some(j) = jump(|_| None, "") else { return };
+    let via = j.data.route_for(&j.tid).unwrap();
+    let direct = rt().block_on(scan_host_key(&[], "127.0.0.1", j.target.port, Duration::from_secs(5))).unwrap();
+    let tunnelled = rt().block_on(scan_host_key(&via, "127.0.0.1", j.target.port, Duration::from_secs(5))).unwrap();
+    assert_eq!(direct, tunnelled);
+    let bastion = rt().block_on(scan_host_key(&[], "127.0.0.1", j.bastion.port, Duration::from_secs(5))).unwrap();
+    assert_ne!(tunnelled.fingerprint, bastion.fingerprint);
+}
+
+#[test]
+fn a_jump_host_that_forbids_forwarding_gives_a_clear_error() {
+    let Some(j) = jump(|_| None, "AllowTcpForwarding no") else { return };
+    let err = whoami_via(&j, &j.tid).unwrap_err().to_string();
+    assert!(err.contains("경유 서버 'bastion'") && err.contains("열어 주지 않았습니다"), "{err}");
+}
+
+#[test]
+fn permitopen_on_the_jump_host_limits_where_the_key_can_go() {
+    // Only some OTHER port is allowed: the tunnel to the target must be refused by the bastion.
+    let Some(j) = jump(|port| Some(format!("restrict,port-forwarding,permitopen=\"127.0.0.1:{}\"", port.wrapping_add(1))), "") else { return };
+    let err = whoami_via(&j, &j.tid).unwrap_err().to_string();
+    assert!(err.contains("열어 주지 않았습니다"), "{err}");
+}
+
+#[test]
+fn each_leg_checks_its_own_host_key_and_names_the_culprit() {
+    let Some(mut j) = jump(|_| None, "") else { return };
+    let good = j.data.server(&j.tid).unwrap().host_key_fingerprint.clone();
+    // target leg: pinned fingerprint no longer matches
+    j.data.server_mut(&j.tid).unwrap().host_key_fingerprint = Some("SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA".into());
+    let err = whoami_via(&j, &j.tid).unwrap_err();
+    assert!(matches!(&err, Error::HostKey(m) if m.contains("CHANGED") && m.contains("target") && !m.contains("경유")), "{err}");
+    // jump host leg
+    j.data.server_mut(&j.tid).unwrap().host_key_fingerprint = good;
+    j.data.server_mut(&j.bid).unwrap().host_key_fingerprint = Some("SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA".into());
+    let err = whoami_via(&j, &j.tid).unwrap_err();
+    assert!(matches!(&err, Error::HostKey(m) if m.contains("경유 서버 'bastion'") && m.contains("CHANGED")), "{err}");
+    // an untrusted jump host is refused outright
+    j.data.server_mut(&j.bid).unwrap().host_key_fingerprint = None;
+    let err = whoami_via(&j, &j.tid).unwrap_err();
+    assert!(matches!(&err, Error::HostKey(m) if m.contains("경유 서버 'bastion'") && m.contains("not trusted")), "{err}");
+}
+
+#[test]
+fn upload_through_a_jump_host() {
+    let Some(j) = jump(|_| None, "") else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let f = dir.path().join("hello.txt");
+    std::fs::write(&f, b"through the tunnel").unwrap();
+    let plan = plan_local(&[f]).unwrap();
+    let server = j.data.server(&j.tid).unwrap().clone();
+    let key = j.data.key(&server.key_id).unwrap().clone();
+    let via = j.data.route_for(&j.tid).unwrap();
+    let cancel = AtomicBool::new(false);
+    let r = rt().block_on(upload(&server, &key, &via, &req(&plan, "~", Overwrite::Skip), &cancel, &mut |_| {})).unwrap();
+    assert_eq!(r.uploaded, 1, "{r:?}");
+    assert_eq!(std::fs::read(format!("{}/hello.txt", j.target.home)).unwrap(), b"through the tunnel");
+    assert!(!Path::new(&format!("{}/hello.txt", j.bastion.home)).exists(), "must not land on the bastion");
+}
+
+#[test]
+fn rotation_through_a_jump_host_rotates_both_and_keeps_access() {
+    // Both servers use the SAME key, so rotating it must also move the jump host's own login
+    // without cutting the way to the target on the way.
+    let k = generate_key("shared", 1_700_000_000).unwrap();
+    let Some(target) = start_sshd(&k.public_openssh) else { return };
+    let Some(bastion) = start_sshd(&k.public_openssh) else { return };
+    let mut data = VaultData::default();
+    let kid = data.add_key(k);
+    let mut add = |name: &str, s: &Sshd| {
+        let id = data
+            .add_server(NewServer { name: name.into(), host: "127.0.0.1".into(), port: s.port, user: s.user.clone(), key_id: kid.clone(), tags: vec![], authorized_options: None })
+            .unwrap();
+        let fp = rt().block_on(scan_host_key(&[], "127.0.0.1", s.port, Duration::from_secs(5))).unwrap().fingerprint;
+        data.server_mut(&id).unwrap().host_key_fingerprint = Some(fp);
+        id
+    };
+    let (bid, tid) = (add("bastion", &bastion), add("target", &target));
+    data.set_via(&tid, Some(bid.clone())).unwrap();
+    let old_blob = key_blob(&data.key(&kid).unwrap().public_openssh).unwrap();
+
+    let exec = SshExecutor::new(Timeouts::default()).unwrap();
+    let report = rotate_key(&mut data, &kid, &exec, &RotateOptions::new(1_800_000_000), &mut |_| Ok(())).unwrap();
+    assert!(report.is_clean(), "{report:#?}");
+    assert_eq!(report.rotated(), 2);
+
+    let new_id = report.new_key_id.unwrap();
+    let new_blob = key_blob(&data.key(&new_id).unwrap().public_openssh).unwrap();
+    for s in [&bastion, &target] {
+        let f = authorized(s);
+        assert!(f.contains(&new_blob) && !f.contains(&old_blob), "{f}");
+    }
+    // Everything still works with the new keys, through the tunnel.
+    let j = Jump { bastion, target, data, bid, tid: tid.clone() };
+    assert_eq!(whoami_via(&j, &tid).unwrap(), j.target.user);
 }

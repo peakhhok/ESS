@@ -4,7 +4,7 @@
 use crate::conn::{connect, remote};
 use crate::Timeouts;
 use ess_core::keys::key_blob;
-use ess_core::model::{KeyEntry, Server};
+use ess_core::model::{Hop, KeyEntry, Server};
 use ess_core::rotate::RemoteExecutor;
 use ess_core::{Error, Result};
 use russh::client::Handle;
@@ -144,9 +144,9 @@ if [ ! -f "$f" ]; then echo {OK_MARK}; exit 0; fi
 }
 
 impl SshExecutor {
-    fn exec(&self, server: &Server, key: &KeyEntry, script: &str, what: &str) -> Result<()> {
+    fn exec(&self, server: &Server, key: &KeyEntry, via: &[Hop], script: &str, what: &str) -> Result<()> {
         self.rt.block_on(async {
-            let h = connect(server, key, self.timeouts.connect, false).await?;
+            let h = connect(server, key, via, self.timeouts.connect, false).await?;
             let out = run(&h, "sh -s", crate::cwd::lf(script).as_bytes(), self.timeouts.command).await;
             let _ = h.disconnect(russh::Disconnect::ByApplication, "", "en").await;
             check_ok(out?, what)
@@ -155,25 +155,25 @@ impl SshExecutor {
 }
 
 impl RemoteExecutor for SshExecutor {
-    fn authorize(&self, server: &Server, using: &KeyEntry, line: &str) -> Result<()> {
+    fn authorize(&self, server: &Server, using: &KeyEntry, via: &[Hop], line: &str) -> Result<()> {
         // `line` is "<options> <type> <blob> <comment>"; recover the blob of the key being added.
         let blob = line
             .split_whitespace()
             .find(|t| t.starts_with("AAAA"))
             .ok_or_else(|| Error::Invalid("no key body in authorized_keys line".into()))?;
-        self.exec(server, using, &authorize_script(line, blob)?, "authorizing new key")
+        self.exec(server, using, via, &authorize_script(line, blob)?, "authorizing new key")
     }
 
-    fn verify(&self, server: &Server, key: &KeyEntry) -> Result<()> {
-        self.exec(server, key, &format!("echo {OK_MARK}\n"), "login check")
+    fn verify(&self, server: &Server, key: &KeyEntry, via: &[Hop]) -> Result<()> {
+        self.exec(server, key, via, &format!("echo {OK_MARK}\n"), "login check")
     }
 
-    fn revoke(&self, server: &Server, using: &KeyEntry, blob: &str) -> Result<()> {
+    fn revoke(&self, server: &Server, using: &KeyEntry, via: &[Hop], blob: &str) -> Result<()> {
         // Never saw off the branch we are sitting on.
         if key_blob(&using.public_openssh)? == blob {
             return Err(Error::Invalid("refusing to revoke the key used for this connection".into()));
         }
-        self.exec(server, using, &revoke_script(blob)?, "revoking key")
+        self.exec(server, using, via, &revoke_script(blob)?, "revoking key")
     }
 }
 
