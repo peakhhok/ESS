@@ -187,7 +187,7 @@ export async function openEditor(t: EditorTarget): Promise<void> {
     backupBox.checked = backup;
     backupBox.addEventListener("change", () => { backup = backupBox.checked; setPref("ess.edit.backup", backup); });
     const wrapBox = h("input", { type: "checkbox", id: "ed-wrap" });
-    wrapBox.checked = pref("ess.edit.wrap", false);
+    wrapBox.checked = pref("ess.edit.wrap", true);
     wrapBox.addEventListener("change", () => {
       setPref("ess.edit.wrap", wrapBox.checked);
       view.dispatch({ effects: wrapC.reconfigure(wrapBox.checked ? EditorView.lineWrapping : []) });

@@ -56,8 +56,44 @@ function setPerms(on: boolean) {
   render();
 }
 
+const DEFAULT_WIDTH = 340;
+const MIN_WIDTH = 260;
+const savedWidth = (() => { try { return Number(localStorage.getItem("ess.files.width")) || DEFAULT_WIDTH; } catch { return DEFAULT_WIDTH; } })();
+
 /** Mounted next to the terminals. */
-export const panel = h("div", { class: `files-panel ${isOpenFlag ? "" : "hidden"}`, "aria-label": "디렉토리" });
+export const panel = h("div", { class: `files-panel ${isOpenFlag ? "" : "hidden"}`, "aria-label": "디렉토리", style: `width:${Math.max(MIN_WIDTH, savedWidth)}px` });
+
+/** Drag handle on the panel's left edge (it sits beside the panel, so a redraw of the panel keeps it). */
+export const handle = h("div", { class: `files-resize ${isOpenFlag ? "" : "hidden"}`, title: "끌어서 너비 조절 · 더블클릭: 기본 너비", role: "separator", "aria-orientation": "vertical" });
+{
+  const setWidth = (w: number, save: boolean) => {
+    const room = (panel.parentElement?.clientWidth ?? 1200) - 300; // keep some room for the terminal
+    const width = Math.round(Math.min(Math.max(w, MIN_WIDTH), Math.max(MIN_WIDTH, room)));
+    panel.style.width = `${width}px`;
+    if (save) { try { localStorage.setItem("ess.files.width", String(width)); } catch { /* not saved */ } }
+  };
+  handle.addEventListener("pointerdown", (e) => {
+    e.preventDefault();
+    handle.setPointerCapture(e.pointerId);
+    handle.classList.add("dragging");
+    document.body.classList.add("resizing");
+  });
+  handle.addEventListener("pointermove", (e) => {
+    if (!handle.hasPointerCapture(e.pointerId)) return;
+    const right = panel.parentElement?.getBoundingClientRect().right ?? window.innerWidth;
+    setWidth(right - e.clientX, false);
+  });
+  const end = (e: PointerEvent) => {
+    if (!handle.hasPointerCapture(e.pointerId)) return;
+    handle.releasePointerCapture(e.pointerId);
+    handle.classList.remove("dragging");
+    document.body.classList.remove("resizing");
+    setWidth(panel.getBoundingClientRect().width, true);
+  };
+  handle.addEventListener("pointerup", end);
+  handle.addEventListener("pointercancel", end);
+  handle.addEventListener("dblclick", () => setWidth(DEFAULT_WIDTH, true));
+}
 const onToggle: Array<(open: boolean) => void> = [];
 
 export function onPanelToggle(f: (open: boolean) => void) {
@@ -135,6 +171,7 @@ export function toggle() {
   isOpenFlag = !isOpenFlag;
   rememberOpen();
   panel.classList.toggle("hidden", !isOpenFlag);
+  handle.classList.toggle("hidden", !isOpenFlag);
   for (const f of onToggle) f(isOpenFlag);
   if (isOpenFlag) void show();
   else void closeAll();
@@ -470,6 +507,14 @@ function modeText(e: FileEntry): string {
     bit(0o004, "r") + bit(0o002, "w") + x(0o001, 0o1000, "t", "T");
 }
 
+function accessNote(e: FileEntry): string {
+  switch (e.access) {
+    case "none": return e.is_dir ? "\n🚫 권한이 없어 들어갈 수 없습니다" : "\n🚫 권한이 없어 읽을 수 없습니다";
+    case "read": return e.is_dir ? "\n🔒 볼 수만 있고 바꿀 수는 없습니다" : "\n🔒 읽기만 가능합니다(저장할 수 없음)";
+    default: return "";
+  }
+}
+
 function ownerText(e: FileEntry): string {
   const o = e.owner ?? (e.uid !== null ? String(e.uid) : "");
   const g = e.group ?? (e.gid !== null ? String(e.gid) : "");
@@ -493,7 +538,13 @@ function hitRow(dir: string, hit: { path: string; is_dir: boolean; line: number 
     hit.snippet ? h("span", { class: "fsnip mono" }, hit.snippet) : null);
 }
 
+/** Where the list was scrolled to, so a redraw (a click, a refresh) does not throw the user back to the top. */
+let listScroll: { key: string; top: number } = { key: "", top: 0 };
+const scrollKey = (st: State) => `${current?.serverId}|${st.path}|${st.search?.gen ?? 0}`;
+
 function render() {
+  const oldList = panel.querySelector<HTMLElement>(".flist");
+  if (oldList) listScroll.top = oldList.scrollTop;
   searchHadFocus = document.activeElement instanceof HTMLElement && document.activeElement.classList.contains("fsearch-in");
   clear(panel);
   if (!isOpenFlag) return;
@@ -577,17 +628,18 @@ function render() {
       if (r.hits.length === 0) list.append(h("div", { class: "fmsg muted" }, "찾은 항목이 없습니다."));
     }
     panel.append(list);
+    restoreScroll(st, list);
     panel.append(h("div", { class: "ffoot muted" }, "더블클릭: 열기/편집 · 우클릭: 받기, 폴더 열기"));
     refocusSearch(searchIn);
     return;
   }
   for (const e of entries) {
     const row = h("div", {
-      class: `frow ${st.selected.has(e.name) ? "sel" : ""}`,
+      class: `frow ${st.selected.has(e.name) ? "sel" : ""}${e.access === "none" ? " noacc" : ""}`,
       "data-name": e.name,
       "data-dir": e.is_dir ? "1" : null,
-      title: (e.is_symlink ? `${e.name} (바로가기 — 받기에서는 제외됩니다)` : e.name) + (e.modified !== null ? `\n수정: ${fmtTime(e.modified)}` : ""),
-      onclick: (ev: MouseEvent) => { select(st, e.name, ev); render(); (panel.querySelector(".flist") as HTMLElement | null)?.focus(); },
+      title: (e.is_symlink ? `${e.name} (바로가기 — 받기에서는 제외됩니다)` : e.name) + (e.is_dir ? "" : `\n크기: ${fmtBytes(e.size)}`) + (e.modified !== null ? `\n수정: ${fmtTime(e.modified)}` : "") + accessNote(e),
+      onclick: (ev: MouseEvent) => { select(st, e.name, ev); render(); (panel.querySelector(".flist") as HTMLElement | null)?.focus({ preventScroll: true }); },
       ondblclick: () => openEntry(st, e),
       oncontextmenu: (ev: MouseEvent) => {
         ev.preventDefault();
@@ -597,20 +649,28 @@ function render() {
       },
     },
       h("span", { class: "ficon" }, e.is_dir ? "📁" : e.is_symlink ? "🔗" : "📄"),
-      h("span", { class: "fname" }, e.name),
+      h("span", { class: `fname${e.access === "none" ? " acc-none" : ""}` }, e.name),
       h("span", { class: "fsize muted" }, e.is_dir ? "" : fmtBytes(e.size)),
       showPerms ? h("span", { class: "fsub muted mono", title: e.mode !== null ? `권한 ${e.mode.toString(8).padStart(3, "0")}` : "" },
-        [modeText(e), ownerText(e), fmtTime(e.modified)].filter(Boolean).join("  ")) : null);
+        h("span", { class: "fmode" }, modeText(e)), " ", h("span", { class: "fowner" }, ownerText(e)), " ", h("span", { class: "ftime" }, fmtTime(e.modified))) : null);
     list.append(row);
   }
   if (!st.loading && entries.length === 0 && !st.error) list.append(h("div", { class: "fmsg muted" }, "비어 있는 폴더입니다. 파일을 끌어다 놓으면 올라갑니다."));
   panel.append(list);
+  restoreScroll(st, list);
   panel.append(h("div", { class: "ffoot muted" },
     h("label", { class: "fperm", title: "각 항목 아래에 권한(rwx), 소유자:그룹, 수정 시각을 보여 줍니다" },
       h("input", { type: "checkbox", checked: showPerms, onchange: (e: Event) => setPerms((e.target as HTMLInputElement).checked) }), "권한·소유자"),
     h("span", {}, st.loading ? "불러오는 중…" : `${entries.length}개 항목${st.listing?.hidden ? ` (+${st.listing.hidden}개 생략)` : ""}${sel.length ? ` · ${sel.length}개 선택` : ""} · 끌어다 놓으면 업로드`)));
   if (dropHint !== null) panel.classList.add("dropping");
   refocusSearch(searchIn);
+}
+
+/** Same folder (or same search) as the last drawing: keep the scroll position; somewhere else: start at the top. */
+function restoreScroll(st: State, list: HTMLElement) {
+  const key = scrollKey(st);
+  if (listScroll.key !== key) listScroll = { key, top: 0 };
+  list.scrollTop = listScroll.top;
 }
 
 /** A redraw must not take the cursor out of the search box while the user is typing. */

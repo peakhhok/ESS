@@ -221,7 +221,7 @@ pre.snippet { margin: 6px 0 0; max-height: 200px; overflow: auto; background: #0
 .toast { top: 48px; }
 
 /* ---- file panel ---- */
-.files-panel { width: 340px; flex: none; min-width: 240px; overflow: hidden;
+.files-panel { width: 340px; flex: none; min-width: 260px; overflow: hidden; container: fpanel / inline-size;
   display: flex; flex-direction: column; background: var(--panel); border-left: 1px solid var(--line); font-size: 13px; }
 .files-panel.hidden { display: none; }
 .files-panel.dropping { box-shadow: inset 0 0 0 2px var(--accent); }
@@ -238,7 +238,6 @@ pre.snippet { margin: 6px 0 0; max-height: 200px; overflow: auto; background: #0
 .frow.drop { background: #0f3d36; outline: 2px solid var(--accent); outline-offset: -2px; }
 .fname { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .fsize, .ftime { font-size: 11px; white-space: nowrap; }
-.ftime { display: none; }
 .fmsg { padding: 18px 14px; text-align: center; }
 .ffoot { padding: 5px 10px; border-top: 1px solid var(--line); font-size: 11px; }
 .ferror { margin: 8px; display: flex; gap: 8px; align-items: center; justify-content: space-between; }
@@ -282,3 +281,30 @@ pre.snippet { margin: 6px 0 0; max-height: 200px; overflow: auto; background: #0
 .ed-host { flex: 1; min-height: 0; overflow: hidden; }
 .ed-host .cm-editor { height: 100%; }
 .ed-foot { flex: none; padding: 4px 12px; font-size: 11px; border-top: 1px solid var(--line); }
+
+/* resizing the panel */
+.files-resize { flex: none; width: 5px; margin-left: -2px; margin-right: -3px; cursor: col-resize; background: transparent; z-index: 3; touch-action: none; }
+.files-resize:hover, .files-resize.dragging { background: var(--accent); opacity: .55; }
+.files-resize.hidden { display: none; }
+body.resizing { cursor: col-resize; user-select: none; }
+.frow.hit .fsub { display: flex; gap: 12px; }
+/* permissions on: everything stays on the name's line (size and date are in the tooltip, and show in the wide layout) */
+.frow:not(.hit):has(.fsub) { grid-template-columns: 22px minmax(0, 1fr) auto auto; }
+.frow:not(.hit):has(.fsub) .fsize { display: none; }
+.frow:not(.hit) .fsub { display: contents; }
+.frow:not(.hit) .fsub .ftime { display: none; }
+.frow:not(.hit) .fsub .fmode, .frow:not(.hit) .fsub .fowner { font-size: 10.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--muted); max-width: 90px; }
+/* what the logged-in user may do: red = cannot open it */
+.frow .fname.acc-none { color: var(--danger, #f87171); }
+.frow.noacc .ficon { opacity: .55; }
+.frow.noacc .fmode { color: var(--danger, #f87171); }
+
+/* wide panel: permissions, owner and date become columns on the name's own line */
+@container fpanel (min-width: 540px) {
+  .frow:not(.hit) { grid-template-columns: 22px minmax(120px, 1fr) 72px; }
+  .frow:not(.hit):has(.fsub) { grid-template-columns: 22px minmax(120px, 1fr) 72px 92px minmax(70px, 130px) 128px; column-gap: 10px; }
+  .frow:not(.hit):has(.fsub) .fsize { display: block; }
+  .frow:not(.hit) .fsub .ftime { display: block; }
+  .frow:not(.hit) .fsub .fmode, .frow:not(.hit) .fsub .fowner, .frow:not(.hit) .fsub .ftime { font-size: 11px; max-width: none; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--muted); }
+  .frow:not(.hit) .fsize { text-align: right; }
+}

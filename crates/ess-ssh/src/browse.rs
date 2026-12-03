@@ -37,6 +37,51 @@ pub struct Entry {
     /// Owner / group names, when the server can tell them (`getent`); otherwise only the numbers.
     pub owner: Option<String>,
     pub group: Option<String>,
+    /// What the logged-in user may do with it, when that can be worked out (not for links).
+    pub access: Option<Access>,
+}
+
+/// How far the login user gets with an entry: `None` = cannot open it (no read for a file, no
+/// search/`x` for a folder), `Read` = can open but not change, `Full` = can also change it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Access {
+    None,
+    Read,
+    Full,
+}
+
+/// The classic Unix permission check for the user `uid` with groups `gids` (the owner's bits apply
+/// to the owner only, then the group's, then everybody else's; root may read and write anything).
+/// ACLs are not looked at, so this is a good guide, not a guarantee.
+pub(crate) fn access_for(mode: u32, owner: u32, group: u32, is_dir: bool, me: &Me) -> Access {
+    let (r, w, x) = if me.uid == 0 {
+        (true, true, mode & 0o111 != 0)
+    } else {
+        let bits = if me.uid == owner {
+            (mode >> 6) & 7
+        } else if me.gids.contains(&group) {
+            (mode >> 3) & 7
+        } else {
+            mode & 7
+        };
+        (bits & 4 != 0, bits & 2 != 0, bits & 1 != 0)
+    };
+    let can_open = if is_dir { x } else { r };
+    // Changing things in a folder needs write *and* search; a file needs write.
+    let can_change = if is_dir { w && x } else { w };
+    match (can_open, can_change) {
+        (false, _) => Access::None,
+        (true, false) => Access::Read,
+        (true, true) => Access::Full,
+    }
+}
+
+/// The logged-in user, from `id`.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub(crate) struct Me {
+    pub uid: u32,
+    pub gids: Vec<u32>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -63,26 +108,42 @@ pub struct Browser {
 struct Names {
     users: HashMap<u32, String>,
     groups: HashMap<u32, String>,
+    /// Who we are; `None` when the server has no `id`.
+    me: Option<Me>,
 }
 
 /// `getent` prints `name:x:uid:...`; `cut` keeps `name:uid`. Servers without `getent` just give numbers.
+/// The last two lines are `id -u` and `id -G` (our own user and groups).
 async fn fetch_names(session: &Session) -> Names {
-    const CMD: &str = "getent passwd | cut -d: -f1,3 | head -n 5000; echo '#--'; getent group | cut -d: -f1,3 | head -n 5000";
+    const CMD: &str = "getent passwd | cut -d: -f1,3 | head -n 5000; echo '#--'; getent group | cut -d: -f1,3 | head -n 5000; echo '#--'; id -u; id -G";
     let Ok(out) = crate::executor::run(&**session, CMD, b"", std::time::Duration::from_secs(15)).await else {
         return Names::default();
     };
+    parse_names(&out.stdout)
+}
+
+fn parse_names(text: &str) -> Names {
     let mut names = Names::default();
-    let mut groups = false;
-    for line in out.stdout.lines() {
+    let mut section = 0;
+    let mut ids: Vec<&str> = Vec::new();
+    for line in text.lines() {
         if line == "#--" {
-            groups = true;
+            section += 1;
             continue;
         }
-        if let Some((name, id)) = line.rsplit_once(':') {
+        if section >= 2 {
+            ids.push(line.trim());
+        } else if let Some((name, id)) = line.rsplit_once(':') {
             if let Ok(id) = id.trim().parse::<u32>() {
-                let map = if groups { &mut names.groups } else { &mut names.users };
+                let map = if section == 1 { &mut names.groups } else { &mut names.users };
                 map.entry(id).or_insert_with(|| name.to_string());
             }
+        }
+    }
+    if let [uid, gids, ..] = ids.as_slice() {
+        if let Ok(uid) = uid.parse::<u32>() {
+            let gids = gids.split_whitespace().filter_map(|g| g.parse().ok()).collect();
+            names.me = Some(Me { uid, gids });
         }
     }
     names
@@ -143,6 +204,10 @@ impl Browser {
                 gid: meta.gid,
                 owner: meta.user.clone().or_else(|| meta.uid.and_then(|u| names.users.get(&u).cloned())),
                 group: meta.group.clone().or_else(|| meta.gid.and_then(|g| names.groups.get(&g).cloned())),
+                access: match (is_symlink, meta.permissions, meta.uid, meta.gid, &names.me) {
+                    (false, Some(mode), Some(uid), Some(gid), Some(me)) => Some(access_for(mode & 0o7777, uid, gid, is_dir_, me)),
+                    _ => None,
+                },
             });
         }
         entries.sort_by(|a, b| b.is_dir.cmp(&a.is_dir).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()).then(a.name.cmp(&b.name))));
@@ -470,6 +535,44 @@ async fn download_inner(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn access_follows_the_unix_rules() {
+        let me = Me { uid: 1000, gids: vec![1000, 27] };
+        // my own file: the owner bits count, even when the group/other bits are wider
+        assert_eq!(access_for(0o600, 1000, 1000, false, &me), Access::Full);
+        assert_eq!(access_for(0o400, 1000, 1000, false, &me), Access::Read);
+        assert_eq!(access_for(0o077, 1000, 1000, false, &me), Access::None);
+        // someone else's file: group bits if I am in the group, else the "other" bits
+        assert_eq!(access_for(0o640, 0, 27, false, &me), Access::Read);
+        assert_eq!(access_for(0o660, 0, 27, false, &me), Access::Full);
+        assert_eq!(access_for(0o600, 0, 27, false, &me), Access::None);
+        assert_eq!(access_for(0o640, 0, 5, false, &me), Access::None);
+        assert_eq!(access_for(0o644, 0, 5, false, &me), Access::Read);
+        // a folder needs the search bit to be entered, and write+search to be changed
+        assert_eq!(access_for(0o700, 0, 0, true, &me), Access::None);
+        assert_eq!(access_for(0o755, 0, 0, true, &me), Access::Read);
+        assert_eq!(access_for(0o744, 0, 0, true, &me), Access::None);
+        assert_eq!(access_for(0o777, 0, 0, true, &me), Access::Full);
+        assert_eq!(access_for(0o722, 1000, 0, true, &me), Access::Full);
+        assert_eq!(access_for(0o666, 0, 0, true, &me), Access::None);
+        // root reads and writes everything; a folder is always enterable, a plain file needs an x bit only to run
+        let root = Me { uid: 0, gids: vec![0] };
+        assert_eq!(access_for(0o000, 1000, 1000, false, &root), Access::Full);
+        assert_eq!(access_for(0o000, 1000, 1000, true, &root), Access::None);
+        assert_eq!(access_for(0o100, 1000, 1000, true, &root), Access::Full);
+    }
+
+    #[test]
+    fn who_am_i_is_read_from_the_end_of_the_output() {
+        let n = parse_names("root:0\nhhok:1000\n#--\nroot:0\nsudo:27\n#--\n1000\n1000 27 100\n");
+        assert_eq!(n.users.get(&1000).map(String::as_str), Some("hhok"));
+        assert_eq!(n.groups.get(&27).map(String::as_str), Some("sudo"));
+        assert_eq!(n.me, Some(Me { uid: 1000, gids: vec![1000, 27, 100] }));
+        // a server without `id` still gives names
+        let n = parse_names("hhok:1000\n#--\nusers:100\n#--\n");
+        assert!(n.me.is_none() && n.users.len() == 1 && n.groups.len() == 1);
+    }
 
     #[test]
     fn hostile_server_names_are_never_local_paths() {

@@ -48,7 +48,7 @@ const panes = h("div", { class: "panes" }, dropzone);
 const filesBtn = h("button", { class: "btn small files-toggle", title: "연결된 서버의 디렉토리를 탐색기처럼 보기", onclick: () => files.toggle() }, "📁 디렉토리");
 filesBtn.classList.toggle("on", files.isOpen());
 const tabbar = h("div", { class: "tabbar" }, tabs, filesBtn);
-const termBody = h("div", { class: "term-body" }, panes, files.panel);
+const termBody = h("div", { class: "term-body" }, panes, files.handle, files.panel);
 const termArea = h("div", { class: "term-area" }, tabbar, termBody, statusBar);
 files.onPanelToggle((open) => {
   filesBtn.classList.toggle("on", open);

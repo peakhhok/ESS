@@ -136,6 +136,8 @@ export interface FileEntry {
   /** Owner / group names (from `getent` on the server); null = only the numbers are known. */
   owner: string | null;
   group: string | null;
+  /** What the logged-in user may do: none = cannot open, read = view only, full; null = unknown (links, no `id` on the server). */
+  access: "none" | "read" | "full" | null;
 }
 
 export interface TextFile {

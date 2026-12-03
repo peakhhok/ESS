@@ -1124,9 +1124,16 @@ fn listing_shows_permissions_and_owner_names() {
     let Some(u) = up_fixture() else { return };
     let rt = rt();
     let h = &u.sshd.home;
-    sh(&format!("cd {h} && echo s > secret.txt && chmod 640 secret.txt && mkdir pub && chmod 755 pub && chown -R {user}: {h}", user = u.sshd.user));
+    sh(&format!("cd {h} && echo s > secret.txt && chmod 640 secret.txt && mkdir pub && chmod 755 pub && chown -R {user}: {h} && echo r > rootonly && chmod 600 rootonly && chown root:root rootonly && echo r > rootread && chmod 644 rootread && chown root:root rootread && ln -s rootonly lnk", user = u.sshd.user));
     let b = browser(&u, &rt);
     let l = rt.block_on(b.list("~")).unwrap();
+    // what this login may do, worked out from `id` on the server (the test login is not root)
+    let acc = |n: &str| l.entries.iter().find(|e| e.name == n).unwrap().access;
+    assert_eq!(acc("secret.txt"), Some(ess_ssh::Access::Full));
+    assert_eq!(acc("pub"), Some(ess_ssh::Access::Full));
+    assert_eq!(acc("rootonly"), Some(ess_ssh::Access::None));
+    assert_eq!(acc("rootread"), Some(ess_ssh::Access::Read));
+    assert_eq!(acc("lnk"), None, "links are not judged");
     let f = l.entries.iter().find(|e| e.name == "secret.txt").unwrap();
     assert_eq!(f.mode, Some(0o640));
     assert!(f.uid.is_some() && f.gid.is_some());
