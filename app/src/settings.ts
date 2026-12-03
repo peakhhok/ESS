@@ -1,5 +1,6 @@
 import { api, errText, type Overview } from "./api";
 import { showRecoveryKey } from "./lock";
+import { helperEnabled, setHelperEnabled } from "./helper";
 import { checkManually } from "./updates";
 import { clear, field, h, modal, strengthHint, toast } from "./util";
 
@@ -44,6 +45,7 @@ export function renderSettings(container: HTMLElement, ov: Overview, version: st
       toast(errText(e), "err");
     }
   } });
+  const helperBox = h("input", { type: "checkbox", checked: helperEnabled(), onchange: () => setHelperEnabled(helperBox.checked) });
   const save = h("button", { class: "btn primary", onclick: async () => {
     try {
       // Start from the current settings so options saved elsewhere on this page are never reset.
@@ -77,6 +79,11 @@ export function renderSettings(container: HTMLElement, ov: Overview, version: st
         h("span", {}, "서버의 vi가 Vi 호환 모드이면 접속할 때 자동으로 고침")),
       h("div", { class: "muted", style: "font-size:12px;margin-left:24px" },
         "Debian 계열 서버의 기본 vi는 ~/.vimrc 가 없으면 입력 중 Insert·방향키가 이상하게 동작합니다. 감지하면 셸이 시작되기 전에 ~/.vimrc (set nocompatible, set showmode)를 만듭니다. 설정 파일이 이미 있으면 건드리지 않고, 서버 편집(✎)에서 되돌릴 수 있습니다. 끄면 안내만 표시합니다.")),
+    h("div", { style: "max-width:560px;margin-top:14px" },
+      h("label", { style: "display:flex;gap:8px;align-items:flex-start;margin-bottom:6px" }, helperBox,
+        h("span", {}, "리눅스 도우미 (터미널 아래에 명령어·옵션 설명 보기)")),
+      h("div", { class: "muted", style: "font-size:12px;margin-left:24px" },
+        "명령어의 앞글자를 입력하면 후보와 설명이, 명령어 뒤에 공백을 입력하면 옵션 설명이 나옵니다. 항목을 클릭하면 입력돼요. 화면에 보이는 글자만 읽으며 어디에도 저장·전송하지 않습니다. 터미널 아래 ✕ 로도 끌 수 있어요.")),
     h("h3", { style: "margin:28px 0 10px" }, "업데이트"),
     h("div", { style: "max-width:520px" },
       h("p", { class: "muted", style: "margin-top:0" }, `현재 버전 v${version}`),

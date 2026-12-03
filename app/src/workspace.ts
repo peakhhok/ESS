@@ -5,6 +5,7 @@ import type { UnlistenFn } from "@tauri-apps/api/event";
 import { api, errText, events, type Overview, type Server, type ServerInput } from "./api";
 import { handleDrop, initTransfers, resetTransfers, shQuote, showCwd, showTip, statusBar, type UploadTarget } from "./transfers";
 import * as files from "./files";
+import { createHelper, helperEnabled, onHelperEnabled } from "./helper";
 import { b64decode, b64encode, clear, contextMenu, copyText, field, h, modal, toast, type MenuEntry } from "./util";
 
 interface Session {
@@ -48,7 +49,23 @@ const panes = h("div", { class: "panes" }, dropzone);
 const filesBtn = h("button", { class: "btn small files-toggle", title: "연결된 서버의 디렉토리를 탐색기처럼 보기", onclick: () => files.toggle() }, "📁 디렉토리");
 filesBtn.classList.toggle("on", files.isOpen());
 const tabbar = h("div", { class: "tabbar" }, tabs, filesBtn);
-const termBody = h("div", { class: "term-body" }, panes, files.handle, files.panel);
+// The Linux helper strip sits under the terminal (not under the directory panel).
+const helper = createHelper((text) => {
+  const s = activeId ? sessions.get(activeId) : undefined;
+  if (!s || s.closed) return;
+  void api.terminalWrite(s.id, b64encode(text)).catch(() => {});
+  s.term.focus();
+});
+const termMain = h("div", { class: "term-main" }, panes, helper.el);
+const termBody = h("div", { class: "term-body" }, termMain, files.handle, files.panel);
+const applyHelper = () => {
+  helper.el.classList.toggle("hidden", !helperEnabled());
+  helper.refresh();
+  // the terminal got taller or shorter: refit it (the ResizeObserver on the pane sends the new size)
+  requestAnimationFrame(() => { const s = activeId ? sessions.get(activeId) : undefined; s?.fit.fit(); });
+};
+onHelperEnabled(applyHelper);
+applyHelper();
 const termArea = h("div", { class: "term-area" }, tabbar, termBody, statusBar);
 files.onPanelToggle((open) => {
   filesBtn.classList.toggle("on", open);
@@ -174,6 +191,7 @@ function activate(id: string | null) {
     if (on) requestAnimationFrame(() => { s.fit.fit(); if (renamingId === null) s.term.focus(); });
   }
   const cur = id ? sessions.get(id) : undefined;
+  helper.schedule(cur && !cur.closed ? cur.term : null);
   showCwd(cur ? { cwd: cur.cwd, trackingError: cur.trackingError } : null);
   showTip(cur ? viTip(cur) : null);
   if (ov && changed) renderList();
@@ -393,6 +411,7 @@ async function openSession(server: Server) {
     else if (m.kind === "exit") term.write(`\r\n\x1b[90m[프로세스 종료: ${m.code ?? "?"}]\x1b[0m`);
     else { s.closed = true; term.write("\r\n\x1b[90m[연결이 종료되었습니다. ✕ 로 탭을 닫으세요]\x1b[0m"); tab.style.opacity = "0.6"; renderList(); }
   });
+  term.onWriteParsed(() => { if (activeId === id) helper.schedule(term); });
   term.onData((d) => { if (!s.closed) void api.terminalWrite(id, b64encode(d)).catch(() => {}); });
   // Clipboard, Windows-Terminal style:
   //  - Ctrl+C copies when text is selected (otherwise it stays the usual interrupt); Ctrl+Shift+C always copies

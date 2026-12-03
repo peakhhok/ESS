@@ -308,3 +308,24 @@ body.resizing { cursor: col-resize; user-select: none; }
   .frow:not(.hit) .fsub .fmode, .frow:not(.hit) .fsub .fowner, .frow:not(.hit) .fsub .ftime { font-size: 11px; max-width: none; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--muted); }
   .frow:not(.hit) .fsize { text-align: right; }
 }
+
+/* ---- Linux helper strip (fixed height, so the terminal does not jump while typing) ---- */
+.term-main { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+.term-body .term-main .panes { flex: 1; }
+.helper { flex: none; height: 142px; box-sizing: border-box; display: flex; flex-direction: column; padding: 6px 10px 4px; background: var(--panel); border-top: 1px solid var(--line); overflow: hidden; font-size: 12px; }
+.helper.hidden { display: none; }
+.hp-top { display: flex; align-items: center; gap: 8px; min-height: 20px; }
+.hp-head { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hp-head b { color: var(--accent); }
+.hp-x { flex: none; background: none; border: 0; color: var(--muted); cursor: pointer; padding: 0 4px; font-size: 12px; }
+.hp-x:hover { color: var(--text, #e5e9f2); }
+.hp-note { min-height: 16px; font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-bottom: 3px; }
+.hp-list { flex: 1; min-height: 0; display: grid; grid-auto-flow: column; grid-template-rows: repeat(4, 20px); grid-auto-columns: minmax(300px, 1fr); column-gap: 14px; overflow: hidden; align-content: start; }
+.hp-item { display: flex; align-items: center; gap: 8px; min-width: 0; height: 20px; padding: 0 6px; background: none; border: 0; border-radius: 4px; color: inherit; text-align: left; cursor: pointer; font: inherit; }
+.hp-item:hover { background: var(--panel-2); }
+.hp-k { flex: none; min-width: 52px; max-width: 150px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: Consolas, "Cascadia Mono", ui-monospace, monospace; font-size: 12px; color: #a7f3d0; }
+.hp-k b { color: #fff; }
+.hp-d { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
+.hp-item.used .hp-k { color: var(--muted); text-decoration: line-through; }
+.hp-item.used .hp-d { opacity: .6; }
+.hp-more { flex: none; font-size: 11px; white-space: nowrap; }
