@@ -3,8 +3,8 @@ import { FitAddon } from "@xterm/addon-fit";
 import "@xterm/xterm/css/xterm.css";
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import { api, errText, events, type Overview, type Server, type ServerInput } from "./api";
-import { handleDrop, initTransfers, resetTransfers, showCwd, showTip, statusBar, type UploadTarget } from "./transfers";
-import { b64decode, b64encode, clear, copyText, field, h, modal, toast } from "./util";
+import { handleDrop, initTransfers, resetTransfers, shQuote, showCwd, showTip, statusBar, type UploadTarget } from "./transfers";
+import { b64decode, b64encode, clear, contextMenu, copyText, field, h, modal, toast, type MenuEntry } from "./util";
 
 interface Session {
   id: string;
@@ -22,6 +22,19 @@ interface Session {
   trackingError?: string;
   /** The server's vi runs in Vi-compatible mode (Insert/arrow keys misbehave while typing). */
   viCompat?: boolean;
+  /** Text of the tab title (kept up to date so sibling sessions of one server get "#2", "#3"...). */
+  label: HTMLElement;
+  /** For a cloned session: the folder to change into once the new shell reports its first prompt. */
+  pendingCd?: string;
+}
+
+/** How long a cloned session waits for its first prompt before giving up on `cd` (slow login scripts). */
+export const CLONE_CD_WINDOW_MS = 8000;
+
+/** Options when opening a session. */
+interface OpenOpts {
+  /** Open the new session in the same folder as this one (needs folder tracking to know it). */
+  cloneFrom?: Session;
 }
 
 /** Servers whose vi hint was closed during this run (the permanent choice is saved in the vault). */
@@ -66,6 +79,27 @@ function destroy(s: Session) {
   s.pane.remove();
   s.tab.remove();
   sessions.delete(s.id);
+  refreshTabs();
+}
+
+/** All sessions of one server, in the order they were opened. */
+function sessionsOf(serverId: string): Session[] {
+  return [...sessions.values()].filter((s) => s.server.id === serverId);
+}
+
+/** Tab titles: `user@server`, with `#2`, `#3`... when a server has several sessions. */
+function refreshTabs() {
+  for (const s of sessions.values()) {
+    const mine = sessionsOf(s.server.id);
+    const base = `${s.server.user}@${s.server.name}`;
+    s.label.textContent = mine.length > 1 ? `${base} #${mine.indexOf(s) + 1}` : base;
+  }
+}
+
+/** `/very/long/path/to/dir` -> `…/to/dir` for menu hints. */
+function shortPath(p: string): string {
+  const parts = p.split("/").filter(Boolean);
+  return parts.length > 2 ? `…/${parts.slice(-2).join("/")}` : p;
 }
 
 function activate(id: string | null) {
@@ -122,6 +156,7 @@ function renderEmptyHint() {
   if (sessions.size === 0) {
     panes.append(h("div", { class: "empty" }, h("div", {},
       h("p", {}, h("b", {}, "서버의 '연결' 버튼"), "을 누르거나 더블클릭하면 접속합니다."),
+      h("p", { class: "muted" }, "서버를 우클릭하면 세션을 더 열거나 복제하고, 하나씩 종료할 수 있습니다."),
       h("p", {}, "접속한 터미널에 파일이나 폴더를 끌어다 놓으면 SFTP로 업로드합니다."),
       h("p", { class: "muted" }, "접속은 이 앱 안에서 이뤄지며, 개인키는 앱 밖으로 나가지 않습니다."))));
   }
@@ -134,7 +169,7 @@ function liveServerIds(): Set<string> {
 
 // ---- connecting -----------------------------------------------------------------------
 
-async function connect(server: Server) {
+async function connect(server: Server, opts: OpenOpts = {}) {
   if (connecting.has(server.id)) return;
   connecting.add(server.id);
   renderList();
@@ -143,11 +178,11 @@ async function connect(server: Server) {
       if (!(await confirmHostKey(server))) return;
     }
     try {
-      await openSession(server);
+      await openSession(server, opts);
     } catch (e) {
       const msg = errText(e);
       if (msg.includes("CHANGED")) {
-        if (await confirmHostKey(server)) await openSession(server);
+        if (await confirmHostKey(server)) await openSession(server, opts);
       } else {
         throw e;
       }
@@ -205,7 +240,7 @@ export function parseOsc7(data: string): string | null {
   return /[\u0000-\u001f\u007f]/.test(path) ? null : path;
 }
 
-async function openSession(server: Server) {
+async function openSession(server: Server, opts: OpenOpts = {}) {
   // Always use the freshest copy (host key may have just been pinned).
   const fresh = ov.servers.find((s) => s.id === server.id) ?? server;
   const id = crypto.randomUUID();
@@ -227,23 +262,40 @@ async function openSession(server: Server) {
   for (const s of sessions.values()) { s.pane.classList.add("hidden"); s.tab.classList.remove("active"); }
   fit.fit();
 
+  const label = h("span", { class: "tab-label" }, `${fresh.user}@${fresh.name}`);
   const tab = h("div", { class: "tab", onclick: () => activate(id) },
-    h("span", {}, `${fresh.user}@${fresh.name}`),
+    label,
     h("button", { class: "x", title: "닫기", onclick: (e: Event) => { e.stopPropagation(); closeSession(id); } }, "✕"));
   tabs.append(tab);
 
-  const s: Session = { id, server: fresh, term, fit, pane, tab, unlisten: null, cwd: null, ro: new ResizeObserver(() => {
+  const s: Session = { id, server: fresh, term, fit, pane, tab, label, unlisten: null, cwd: null, ro: new ResizeObserver(() => {
     if (activeId === id) { fit.fit(); void api.terminalResize(id, term.cols, term.rows).catch(() => {}); }
   }), closed: false };
   sessions.set(id, s);
   s.ro.observe(pane);
+  refreshTabs();
+  tab.addEventListener("contextmenu", (e) => { e.preventDefault(); tabMenu(e.clientX, e.clientY, s); });
+
+  // A clone starts in the folder of the session it was cloned from. The directory is only known once
+  // the new shell prints its first prompt (OSC 7), which is also the moment it is safe to type.
+  if (opts.cloneFrom?.cwd) {
+    s.pendingCd = opts.cloneFrom.cwd;
+    setTimeout(() => { s.pendingCd = undefined; }, CLONE_CD_WINDOW_MS);
+  }
 
   // The shell tells us its directory with OSC 7 once folder tracking is installed on the server.
   term.parser.registerOscHandler(7, (data) => {
     const p = parseOsc7(data);
     if (p !== null) {
       s.cwd = p;
+      tab.title = p;
       if (activeId === id) showCwd({ cwd: p, trackingError: s.trackingError });
+      if (s.pendingCd !== undefined) {
+        const target = s.pendingCd;
+        s.pendingCd = undefined;
+        // `--` and single quotes: the path is data, never shell syntax.
+        if (target !== p && !s.closed) void api.terminalWrite(id, b64encode(`cd -- ${shQuote(target)}\n`)).catch(() => {});
+      }
     }
     return true;
   });
@@ -312,10 +364,69 @@ async function openSession(server: Server) {
 function closeSession(id: string) {
   const s = sessions.get(id);
   if (!s) return;
+  const order = [...sessions.keys()];
+  const wasActive = activeId === id;
+  const at = order.indexOf(id);
   destroy(s);
   const rest = [...sessions.keys()];
-  activate(rest.length ? rest[rest.length - 1] : null);
+  if (wasActive) {
+    // Like a browser: move to the neighbour on the right, else on the left.
+    activate(rest.length ? rest[Math.min(at, rest.length - 1)] : null);
+  } else {
+    activate(activeId); // closing a background tab must not change what the user is looking at
+  }
   renderList();
+}
+
+// ---- context menus (multi-session) -------------------------------------------------------
+
+/** Right-click on a server: open / clone / close sessions of that server. */
+function serverMenu(x: number, y: number, server: Server) {
+  const mine = sessionsOf(server.id);
+  const live = mine.filter((m) => !m.closed);
+  const front = activeId ? sessions.get(activeId) : undefined;
+  // Clone what the user is looking at if it belongs to this server, otherwise the newest session.
+  const source = front && front.server.id === server.id && !front.closed ? front : live[live.length - 1];
+  const busy = connecting.has(server.id);
+  const entries: MenuEntry[] = [
+    { label: "＋ 새 세션", hint: busy ? "연결 중…" : "새 탭에서 연결", disabled: busy, onClick: () => void connect(server) },
+    {
+      label: "⧉ 세션 복제",
+      hint: source ? (source.cwd ? `📁 ${shortPath(source.cwd)}` : "같은 서버에 한 개 더") : "열린 세션 없음",
+      disabled: busy || !source,
+      onClick: () => source && void connect(server, { cloneFrom: source }),
+    },
+  ];
+  if (mine.length > 0) {
+    entries.push("sep", { heading: `열린 세션 ${mine.length}개` });
+    mine.forEach((m, i) => entries.push({
+      label: `${mine.length > 1 ? `세션 #${i + 1}` : "세션"}${m.closed ? " (끊김)" : ""}`,
+      hint: m.cwd ? shortPath(m.cwd) : "",
+      onClick: () => activate(m.id),
+      secondary: { label: "✕", title: "이 세션 종료", onClick: () => closeSession(m.id) },
+    }));
+    if (mine.length > 1) entries.push({ label: "✕ 모든 세션 종료", danger: true, onClick: () => disconnect(server) });
+  }
+  entries.push("sep", { label: "✎ 서버 편집…", onClick: () => void serverDialog(server) });
+  contextMenu(x, y, entries);
+}
+
+/** Right-click on a tab: clone it, close it, or close its siblings. */
+function tabMenu(x: number, y: number, s: Session) {
+  const others = sessionsOf(s.server.id).filter((o) => o.id !== s.id);
+  const entries: MenuEntry[] = [
+    {
+      label: s.closed ? "↻ 다시 연결" : "⧉ 세션 복제",
+      hint: s.cwd ? `📁 ${shortPath(s.cwd)}` : "",
+      disabled: connecting.has(s.server.id),
+      onClick: () => void connect(s.server, { cloneFrom: s }),
+    },
+    { label: "✕ 이 세션 닫기", onClick: () => closeSession(s.id) },
+  ];
+  if (others.length > 0) {
+    entries.push("sep", { label: `✕ 같은 서버의 다른 세션 ${others.length}개 닫기`, danger: true, onClick: () => others.forEach((o) => closeSession(o.id)) });
+  }
+  contextMenu(x, y, entries);
 }
 
 // ---- drag & drop upload -----------------------------------------------------------------------
@@ -383,6 +494,7 @@ function renderList() {
   }
   for (const s of shown) {
     const isLive = live.has(s.id);
+    const count = sessionsOf(s.id).filter((x) => !x.closed).length;
     const isBusy = connecting.has(s.id);
     const dotClass = isLive ? "live" : s.host_key_fingerprint ? "" : "untrusted";
     const toggle = h("button", {
@@ -391,12 +503,18 @@ function renderList() {
       title: isLive ? "이 서버와의 연결을 모두 끊습니다" : "이 서버에 연결합니다",
       onclick: (e: Event) => { e.stopPropagation(); if (isLive) disconnect(s); else void connect(s); },
     }, isBusy ? "연결 중…" : isLive ? "연결 끊기" : "연결");
-    const row = h("div", { class: `server ${selectedId === s.id ? "sel" : ""}`, title: s.host_key_fingerprint ? "더블클릭하여 새 터미널 열기" : "처음 접속 시 호스트 키를 확인합니다",
+    const row = h("div", { class: `server ${selectedId === s.id ? "sel" : ""}`, title: s.host_key_fingerprint ? "더블클릭: 새 세션 · 우클릭: 세션 메뉴(복제·종료)" : "처음 접속 시 호스트 키를 확인합니다",
       onclick: () => { selectedId = s.id; renderList(); },
+      oncontextmenu: (e: MouseEvent) => {
+        e.preventDefault();
+        selectedId = s.id;
+        renderList();
+        serverMenu(e.clientX, e.clientY, s);
+      },
       ondblclick: () => { void connect(s); } },
       h("span", { class: `dot ${dotClass}` }),
       h("div", { class: "meta" },
-        h("div", { class: "name" }, s.name),
+        h("div", { class: "name" }, s.name, count > 1 ? h("span", { class: "pill sess-count", title: `열린 세션 ${count}개` }, `×${count}`) : null),
         h("div", { class: "addr mono" }, `${s.user}@${s.host}${s.port === 22 ? "" : ":" + s.port}`),
         s.tags.length ? h("div", {}, ...s.tags.map((t) => h("span", { class: "tag" }, t))) : null),
       h("div", { class: "actions" },

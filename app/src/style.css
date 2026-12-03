@@ -194,3 +194,23 @@ pre.snippet { margin: 6px 0 0; max-height: 200px; overflow: auto; background: #0
 .tipline:empty { display: none; }
 .tip { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 7px 12px; background: rgba(251, 191, 36, .08); border-bottom: 1px solid #6b5313; font-size: 12px; }
 .tip-buttons { display: flex; gap: 6px; flex: none; }
+
+/* ---- context menu ---- */
+.ctxmenu { position: fixed; z-index: 80; min-width: 230px; max-width: 360px; padding: 5px; background: var(--panel-2); border: 1px solid #34425f;
+  border-radius: 10px; box-shadow: 0 14px 40px rgba(0, 0, 0, .55); font-size: 13px; }
+.ctx-row { display: flex; align-items: stretch; gap: 2px; }
+.ctx-item { flex: 1; min-width: 0; display: flex; justify-content: space-between; align-items: center; gap: 14px; text-align: left; background: none; border: 0; border-radius: 6px; padding: 6px 10px; color: var(--text); cursor: pointer; }
+.ctx-item:hover:not(:disabled), .ctx-item:focus-visible, .ctx-secondary:hover, .ctx-secondary:focus-visible { background: #223052; outline: none; }
+.ctx-item:disabled { color: #566178; cursor: default; }
+.ctx-item.danger { color: var(--danger); }
+.ctx-label { white-space: nowrap; }
+.ctx-hint { color: var(--muted); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 150px; }
+.ctx-secondary { flex: none; width: 30px; background: none; border: 0; border-radius: 6px; color: var(--muted); cursor: pointer; }
+.ctx-secondary:hover { color: var(--danger); }
+.ctx-sep { height: 1px; margin: 5px 4px; background: var(--line); }
+.ctx-heading { padding: 5px 10px 3px; color: var(--muted); font-size: 11px; }
+.sess-count { margin-left: 6px; font-size: 10px; padding: 0 6px; color: var(--accent); border-color: #14513c; }
+.tab-label { pointer-events: none; }
+
+/* toasts sit just below the tab bar so they never hide a tab title */
+.toast { top: 48px; }

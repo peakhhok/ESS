@@ -31,7 +31,11 @@ impl Drop for Sshd {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
-        let _ = Command::new("userdel").args(["-r", &self.user]).output();
+        // The per-connection sshd processes of this user can outlive the master for a moment, and
+        // `userdel` refuses to remove a user that still has a process. End them and force the removal,
+        // otherwise every run leaves a stray account behind.
+        let _ = Command::new("pkill").args(["-KILL", "-u", &self.user]).output();
+        let _ = Command::new("userdel").args(["-f", "-r", &self.user]).output();
     }
 }
 
@@ -54,36 +58,50 @@ fn start_sshd(initial_pub: &str) -> Option<Sshd> {
         "mkdir -p {home}/.ssh && chmod 700 {home}/.ssh && cat > {home}/.ssh/authorized_keys <<'EOF'\n{initial_pub}\nEOF\n\
          chmod 600 {home}/.ssh/authorized_keys && chown -R {user}: {home}/.ssh"
     ));
-    let d = dir.path().display();
+    let d = dir.path().display().to_string();
     sh(&format!("ssh-keygen -q -t ed25519 -N '' -f {d}/host_key"));
     sh("mkdir -p /run/sshd");
-    let port = {
-        let l = TcpListener::bind("127.0.0.1:0").unwrap();
-        l.local_addr().unwrap().port()
-    };
-    std::fs::write(
-        format!("{d}/sshd_config"),
-        format!(
-            "Port {port}\nListenAddress 127.0.0.1\nHostKey {d}/host_key\nPidFile {d}/sshd.pid\n\
-             PasswordAuthentication no\nPubkeyAuthentication yes\nUsePAM no\nStrictModes yes\n\
-             AllowUsers {user}\nLogLevel ERROR\nSubsystem sftp /usr/lib/openssh/sftp-server\n"
-        ),
-    )
-    .unwrap();
-    #[allow(clippy::zombie_processes)] // reaped in `Sshd::drop`
-    let child = Command::new("/usr/sbin/sshd")
-        .args(["-D", "-e", "-f", &format!("{d}/sshd_config")])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
+
+    // "Pick a free port, then start sshd on it" must not interleave between parallel tests: another test
+    // could be handed the same port number, and then "something accepts connections on that port" would
+    // be mistaken for "my sshd is up" until the other sshd exits (a rare, random `Connection refused`).
+    // So start-up is serialised, and we only accept the port when OUR sshd process is still alive.
+    static STARTUP: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = STARTUP.lock().unwrap_or_else(|e| e.into_inner());
+    for attempt in 1..=5 {
+        let port = {
+            let l = TcpListener::bind("127.0.0.1:0").unwrap();
+            l.local_addr().unwrap().port()
+        };
+        std::fs::write(
+            format!("{d}/sshd_config"),
+            format!(
+                "Port {port}\nListenAddress 127.0.0.1\nHostKey {d}/host_key\nPidFile {d}/sshd.pid\n\
+                 PasswordAuthentication no\nPubkeyAuthentication yes\nUsePAM no\nStrictModes yes\n\
+                 AllowUsers {user}\nLogLevel ERROR\nSubsystem sftp /usr/lib/openssh/sftp-server\n"
+            ),
+        )
         .unwrap();
-    for _ in 0..100 {
-        if std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() {
-            return Some(Sshd { child, user, home, port, _dir: dir });
+        let mut child = Command::new("/usr/sbin/sshd")
+            .args(["-D", "-e", "-f", &format!("{d}/sshd_config")])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        for _ in 0..100 {
+            if let Ok(Some(status)) = child.try_wait() {
+                eprintln!("sshd exited early ({status}) on port {port}, attempt {attempt}: port was taken, retrying");
+                break;
+            }
+            if std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() && matches!(child.try_wait(), Ok(None)) {
+                return Some(Sshd { child, user, home, port, _dir: dir });
+            }
+            std::thread::sleep(Duration::from_millis(50));
         }
-        std::thread::sleep(Duration::from_millis(50));
+        let _ = child.kill();
+        let _ = child.wait();
     }
-    panic!("sshd did not start");
+    panic!("sshd did not start after 5 attempts");
 }
 
 fn authorized(s: &Sshd) -> String {

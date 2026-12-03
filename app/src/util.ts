@@ -127,3 +127,90 @@ export function b64decode(s: string): Uint8Array {
   for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
   return out;
 }
+
+// ---- context menu -----------------------------------------------------------------------
+
+export interface MenuItem {
+  label: string;
+  /** Small muted text on the right (e.g. a folder). */
+  hint?: string;
+  disabled?: boolean;
+  danger?: boolean;
+  onClick?: () => void;
+  /** A second, small button at the end of the row (e.g. "✕" to close that one session). */
+  secondary?: { label: string; title: string; onClick: () => void };
+}
+export type MenuEntry = MenuItem | "sep" | { heading: string };
+
+let closeMenu: (() => void) | null = null;
+
+/** Show a context menu at (x, y). Closes on outside click, Escape, resize, scroll or window blur. */
+export function contextMenu(x: number, y: number, entries: MenuEntry[]): void {
+  closeMenu?.();
+  const prevFocus = document.activeElement as HTMLElement | null;
+  const menu = h("div", { class: "ctxmenu", role: "menu" });
+  // A right-click on our own menu must not pop up the browser's default menu (Inspect, Reload...).
+  menu.addEventListener("contextmenu", (e) => e.preventDefault());
+  const buttons: HTMLButtonElement[] = [];
+
+  const close = () => {
+    menu.remove();
+    closeMenu = null;
+    document.removeEventListener("pointerdown", onOutside, true);
+    document.removeEventListener("keydown", onKey, true);
+    window.removeEventListener("resize", close);
+    window.removeEventListener("blur", close);
+    window.removeEventListener("wheel", close, true);
+  };
+  const run = (f?: () => void) => () => { close(); prevFocus?.focus?.(); f?.(); };
+  const onOutside = (e: Event) => { if (!menu.contains(e.target as Node)) close(); };
+  const onKey = (e: KeyboardEvent) => {
+    if (e.key === "Escape") { e.preventDefault(); close(); prevFocus?.focus?.(); return; }
+    if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+    e.preventDefault();
+    const enabled = buttons.filter((b) => !b.disabled);
+    if (!enabled.length) return;
+    const i = enabled.indexOf(document.activeElement as HTMLButtonElement);
+    const next = e.key === "ArrowDown" ? (i + 1) % enabled.length : (i - 1 + enabled.length) % enabled.length;
+    enabled[i < 0 ? 0 : next].focus();
+  };
+
+  for (const entry of entries) {
+    if (entry === "sep") {
+      menu.append(h("div", { class: "ctx-sep", role: "separator" }));
+    } else if ("heading" in entry) {
+      menu.append(h("div", { class: "ctx-heading" }, entry.heading));
+    } else {
+      const main = h("button", { class: `ctx-item ${entry.danger ? "danger" : ""}`, role: "menuitem", type: "button", disabled: entry.disabled === true, onclick: run(entry.onClick) },
+        h("span", { class: "ctx-label" }, entry.label), entry.hint ? h("span", { class: "ctx-hint mono" }, entry.hint) : null);
+      buttons.push(main);
+      const row = h("div", { class: "ctx-row" }, main);
+      if (entry.secondary) {
+        const sec = h("button", { class: "ctx-secondary", type: "button", role: "menuitem", title: entry.secondary.title, "aria-label": entry.secondary.title, onclick: run(entry.secondary.onClick) }, entry.secondary.label);
+        buttons.push(sec);
+        row.append(sec);
+      }
+      menu.append(row);
+    }
+  }
+
+  document.body.append(menu);
+  // Keep it inside the window (and survive a missing/odd position, e.g. a keyboard-opened menu).
+  const r = menu.getBoundingClientRect();
+  const px = Number.isFinite(x) ? x : 4;
+  const py = Number.isFinite(y) ? y : 4;
+  menu.style.left = `${Math.max(4, Math.min(px, window.innerWidth - r.width - 4))}px`;
+  menu.style.top = `${Math.max(4, Math.min(py, window.innerHeight - r.height - 4))}px`;
+
+  closeMenu = close;
+  document.addEventListener("pointerdown", onOutside, true);
+  document.addEventListener("keydown", onKey, true);
+  window.addEventListener("resize", close);
+  window.addEventListener("blur", close);
+  window.addEventListener("wheel", close, true);
+  buttons.find((b) => !b.disabled)?.focus();
+}
+
+export function closeContextMenu() {
+  closeMenu?.();
+}
