@@ -1,0 +1,1375 @@
+//! The 보안 리포트 page: one read-only look at the basics of a server's security — SSH settings,
+//! firewall, accounts and file permissions, login protection (faillock / fail2ban / failed logins),
+//! updates, listening ports and a few system settings — turned into plain-language checks and a
+//! rough score.
+//!
+//! Nothing is changed on the server. One shell script collects *facts* (`ESS_KEY=value` lines);
+//! everything is judged here, in Rust, where it is unit-tested. Whatever the server prints is
+//! untrusted text: it is only ever shown, never executed. SSH settings and the firewall come from
+//! the existing readers (`sshd_status`, `firewall_status`). Administrator rights are used only when
+//! a sudo password is given (or the login is root); without them the facts that need root are
+//! reported as "could not check" instead of being guessed.
+
+use crate::conn::connect;
+use crate::cwd::lf;
+use crate::executor::run;
+use crate::firewall::{firewall_status, FirewallStatus};
+use crate::sshd::{admin_text, run_root, sshd_status, Admin, Level, RootRun, SshdStatus};
+use crate::Timeouts;
+use ess_core::model::{Hop, KeyEntry, Server};
+use ess_core::Result;
+use serde::Serialize;
+use std::collections::BTreeMap;
+use std::time::Duration;
+
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Grade {
+    Good,
+    Info,
+    Warn,
+    Bad,
+    /// Could not be checked (usually: needs administrator rights).
+    Unknown,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Check {
+    pub grade: Grade,
+    pub title: String,
+    pub detail: String,
+    /// What to do about it, in words (may name a command).
+    pub fix: Option<String>,
+    /// Where in the app the fix can be done: `firewall` or `tools`.
+    pub page: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Section {
+    pub id: String,
+    pub title: String,
+    pub checks: Vec<Check>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SecurityReport {
+    /// Whether administrator rights worked (`sudo`/`root`), or why not.
+    pub admin: Admin,
+    /// The facts were read with administrator rights.
+    pub privileged: bool,
+    pub os: Option<String>,
+    pub kernel: Option<String>,
+    /// 0..=100, rough: Bad −12, Warn −4. Only a guide to what to look at first.
+    pub score: u8,
+    pub good: u32,
+    pub info: u32,
+    pub warn: u32,
+    pub bad: u32,
+    pub unknown: u32,
+    pub sections: Vec<Section>,
+    /// Things worth saying about the report as a whole (no admin rights, a reader failed, …).
+    pub notes: Vec<String>,
+}
+
+// ---------------------------------------------------------------------------------------------
+// The script
+// ---------------------------------------------------------------------------------------------
+
+/// Read-only. Every line it prints that matters starts with `ESS_`.
+pub(crate) const SCRIPT: &str = r##"LC_ALL=C; export LC_ALL
+PATH="$PATH:/usr/sbin:/sbin:/usr/local/sbin:/usr/local/bin"
+have() { command -v "$1" >/dev/null 2>&1; }
+echo "ESS_UID=$(id -u)"
+echo ESS_BEGIN
+if [ -r /etc/os-release ]; then ( . /etc/os-release 2>/dev/null; echo "ESS_OS=${PRETTY_NAME:-$NAME}" ); fi
+echo "ESS_KERNEL=$(uname -r 2>/dev/null)"
+echo "ESS_NOW=$(date +%s 2>/dev/null)"
+
+# --- accounts ---
+awk -F: '$3==0 && $1!="root" {print "ESS_UID0=" $1}' /etc/passwd 2>/dev/null
+if [ -r /etc/shadow ]; then
+  echo ESS_SHADOW=1
+  awk -F: '$2=="" {print "ESS_EMPTYPW=" $1}' /etc/shadow 2>/dev/null
+  awk -F: '$1=="root" { p=substr($2,1,1); if ($2=="") s="empty"; else if (p=="!" || p=="*") s="locked"; else s="set"; print "ESS_ROOTPW=" s }' /etc/shadow 2>/dev/null
+fi
+awk -F: '$3>=1000 && $3<60000 && $7!~/(nologin|false)$/ {print "ESS_LOGINUSER=" $1}' /etc/passwd 2>/dev/null
+for g in sudo wheel admin; do getent group $g 2>/dev/null | awk -F: '$4!="" {print "ESS_SUDOGRP=" $1 ":" $4}'; done
+if [ -r /etc/sudoers ]; then
+  echo ESS_SUDOERS_READ=1
+  grep -rhE '^[[:space:]]*[^#[:space:]].*NOPASSWD' /etc/sudoers /etc/sudoers.d 2>/dev/null | head -10 | sed 's/^[[:space:]]*//;s/^/ESS_NOPASSWD=/'
+fi
+
+# --- file permissions ---
+for f in /etc/passwd /etc/shadow /etc/gshadow /etc/sudoers /etc/ssh/sshd_config; do
+  if [ -e "$f" ]; then stat -c "ESS_PERM=%n %a %U:%G" "$f" 2>/dev/null; fi
+done
+find /etc -xdev -type f -perm -0002 2>/dev/null | head -5 | sed 's/^/ESS_WW=/'
+{ echo "root:/root"; awk -F: '$3>=1000 && $3<60000 && $7!~/(nologin|false)$/ {print $1 ":" $6}' /etc/passwd 2>/dev/null; } | while IFS=: read u h; do
+  [ -n "$h" ] && [ -d "$h/.ssh" ] || continue
+  d=$(stat -c %a "$h/.ssh" 2>/dev/null)
+  m=-; n=0
+  if [ -f "$h/.ssh/authorized_keys" ]; then
+    m=$(stat -c %a "$h/.ssh/authorized_keys" 2>/dev/null)
+    if [ -r "$h/.ssh/authorized_keys" ]; then n=$(grep -cE '^[[:space:]]*(ssh-|ecdsa-|sk-)' "$h/.ssh/authorized_keys" 2>/dev/null); else n="?"; fi
+  fi
+  echo "ESS_SSHDIR=$u ${d:--} ${m:--} $n"
+done
+if have timeout; then T="timeout 20"; else T=; fi
+$T find / -xdev -type f -perm -4000 2>/dev/null | grep -vE '^/(usr/)?(s?bin|lib(exec|64)?)/|^/usr/lib' | head -10 | sed 's/^/ESS_SUID_ODD=/'
+
+# --- login protection ---
+if have faillock; then echo ESS_FAILLOCK_BIN=1; fi
+if [ -r /etc/security/faillock.conf ]; then grep -E '^[[:space:]]*(deny|unlock_time|fail_interval|even_deny_root)' /etc/security/faillock.conf 2>/dev/null | sed 's/^[[:space:]]*//;s/[[:space:]]//g;s/^/ESS_FAILLOCK_CONF=/'; fi
+grep -lE 'pam_faillock|pam_tally2|pam_tally\.so' /etc/pam.d/* 2>/dev/null | head -5 | sed 's/^/ESS_FAILLOCK_PAM=/'
+grep -hE 'pam_faillock' /etc/pam.d/* 2>/dev/null | grep -oE '(deny|unlock_time|fail_interval)=[0-9]+' | sort -u | sed 's/^/ESS_FAILLOCK_OPT=/'
+if have fail2ban-client; then
+  echo ESS_F2B_BIN=1
+  if have systemctl; then echo "ESS_F2B_ACTIVE=$(systemctl is-active fail2ban 2>/dev/null)"; fi
+  fail2ban-client status 2>/dev/null | sed -n 's/.*Jail list:[[:space:]]*/ESS_F2B_JAILS=/p'
+  fail2ban-client status sshd 2>/dev/null | sed -n 's/.*Currently banned:[[:space:]]*/ESS_F2B_BANNED=/p;s/.*Total banned:[[:space:]]*/ESS_F2B_TOTAL=/p'
+fi
+src=""
+t=$(mktemp 2>/dev/null || echo /tmp/ess_fl.$$)
+: > "$t"
+if have journalctl; then
+  journalctl -u ssh -u sshd --since "-1 day" --no-pager -o cat > "$t" 2>/dev/null
+  if [ -s "$t" ]; then src=journal; fi
+fi
+if [ -z "$src" ]; then
+  for f in /var/log/auth.log /var/log/secure; do
+    if [ -r "$f" ]; then tail -n 5000 "$f" > "$t" 2>/dev/null; src=file; break; fi
+  done
+fi
+if [ -n "$src" ]; then
+  echo "ESS_FAILED_SRC=$src"
+  echo "ESS_FAILED_N=$(grep -cE 'Failed (password|publickey)|Invalid user|authentication failure|maximum authentication attempts' "$t")"
+  echo "ESS_ACCEPTED_PW=$(grep -cE 'Accepted (password|keyboard-interactive)' "$t")"
+  echo "ESS_ACCEPTED_KEY=$(grep -cE 'Accepted publickey' "$t")"
+  grep -E 'Failed password|Invalid user' "$t" | grep -oE 'from [0-9a-fA-F:.]+' | sed 's/from //' | sort | uniq -c | sort -rn | head -5 | awk '{print "ESS_FAILED_IP=" $2 " " $1}'
+  grep -E 'Failed password|Invalid user' "$t" | grep -oE '(Invalid user|Failed password for( invalid user)?) [^ ]+' | awk '{print $NF}' | sort | uniq -c | sort -rn | head -5 | awk '{print "ESS_FAILED_USER=" $2 " " $1}'
+fi
+rm -f "$t"
+who 2>/dev/null | head -10 | awk '{print "ESS_WHO=" $1 " " $NF}'
+
+# --- updates ---
+if have apt-get; then
+  echo ESS_PM=apt
+  if [ -f /var/run/reboot-required ]; then echo ESS_REBOOT=1; fi
+  s=$(apt-get -s -o Debug::NoLocking=1 upgrade 2>/dev/null | grep '^Inst')
+  echo "ESS_UPG_N=$(printf '%s\n' "$s" | grep -c '^Inst')"
+  echo "ESS_UPG_SEC=$(printf '%s\n' "$s" | grep -ci security)"
+  if [ -f /var/lib/apt/periodic/update-success-stamp ]; then echo "ESS_APT_STAMP=$(stat -c %Y /var/lib/apt/periodic/update-success-stamp 2>/dev/null)"
+  elif [ -d /var/lib/apt/lists ]; then echo "ESS_APT_STAMP=$(stat -c %Y /var/lib/apt/lists 2>/dev/null)"; fi
+  if dpkg -s unattended-upgrades >/dev/null 2>&1; then echo ESS_UNATT_BIN=1; fi
+  grep -rhE 'Unattended-Upgrade[[:space:]]+"1"' /etc/apt/apt.conf.d 2>/dev/null | head -1 | sed 's/^/ESS_UNATT_ON=/'
+elif have dnf; then
+  echo ESS_PM=dnf
+  if rpm -q dnf-automatic >/dev/null 2>&1; then echo ESS_UNATT_BIN=1; fi
+elif have yum; then
+  echo ESS_PM=yum
+fi
+
+# --- listening ports ---
+if have ss; then
+  ss -tulnp 2>/dev/null | grep -v '^Netid' | head -150 | sed 's/^/ESS_LISTEN=/'
+elif have netstat; then
+  netstat -tulnp 2>/dev/null | grep -E '^(tcp|udp)' | head -150 | sed 's/^/ESS_NETSTAT=/'
+else
+  for p in tcp tcp6 udp udp6; do
+    [ -r /proc/net/$p ] && awk -v proto=$p 'function h2d(s,  i,n){n=0;for(i=1;i<=length(s);i++)n=n*16+index("0123456789ABCDEF",substr(s,i,1))-1;return n}
+      FNR>1 { split($2,a,":"); st=$4; if (proto ~ /^tcp/ && st!="0A") next; if (proto ~ /^udp/ && st!="07") next;
+        addr=a[1]; scope="ip";
+        if (length(addr)==8) { if (addr=="00000000") scope="wild"; else if (substr(addr,7,2)=="7F") scope="lo" }
+        else if (length(addr)==32) { if (addr=="00000000000000000000000000000000") scope="wild"; else if (addr=="00000000000000000000000001000000") scope="lo" }
+        print "ESS_PROCNET=" proto " " scope " " h2d(a[2]) }' /proc/net/$p 2>/dev/null
+  done
+fi
+
+# --- system ---
+for k in kernel.randomize_va_space net.ipv4.tcp_syncookies net.ipv4.ip_forward; do
+  v=$(sysctl -n $k 2>/dev/null) && echo "ESS_SYSCTL=$k $v"
+done
+if have getenforce; then echo "ESS_SELINUX=$(getenforce 2>/dev/null)"; fi
+if have aa-status; then aa-status --enabled >/dev/null 2>&1 && echo ESS_APPARMOR=1; elif [ -d /sys/kernel/security/apparmor ]; then echo ESS_APPARMOR=1; fi
+if have timedatectl; then echo "ESS_NTP=$(timedatectl show -p NTPSynchronized --value 2>/dev/null)"; fi
+df -P 2>/dev/null | awk 'NR>1 && $5+0>=85 && $1 !~ /^(tmpfs|devtmpfs|overlay|squashfs|none)/ {print "ESS_DISK=" $6 " " $5}' | head -5
+echo ESS_END
+"##;
+
+// ---------------------------------------------------------------------------------------------
+// Facts
+// ---------------------------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Scope {
+    Wild,
+    Loopback,
+    Specific,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Listen {
+    pub proto: String,
+    pub scope: Scope,
+    pub port: u16,
+    pub process: Option<String>,
+}
+
+/// One user's `~/.ssh`: its mode, the mode of `authorized_keys`, and how many keys it holds
+/// (`None` = no such file / could not read).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SshDir {
+    pub user: String,
+    pub dir_mode: Option<u32>,
+    pub keys_mode: Option<u32>,
+    pub keys: Option<u32>,
+}
+
+#[derive(Debug, Default, Clone)]
+pub(crate) struct Facts {
+    pub complete: bool,
+    pub root: bool,
+    pub os: Option<String>,
+    pub kernel: Option<String>,
+    pub now: Option<u64>,
+    pub uid0: Vec<String>,
+    pub shadow: bool,
+    pub empty_pw: Vec<String>,
+    pub root_pw: Option<String>,
+    pub login_users: Vec<String>,
+    pub sudo_groups: Vec<(String, Vec<String>)>,
+    pub sudoers_read: bool,
+    pub nopasswd: Vec<String>,
+    pub perms: Vec<(String, u32, String)>,
+    pub world_writable: Vec<String>,
+    pub ssh_dirs: Vec<SshDir>,
+    pub suid_odd: Vec<String>,
+    pub faillock_bin: bool,
+    pub faillock_conf: BTreeMap<String, String>,
+    pub faillock_pam: bool,
+    pub f2b_bin: bool,
+    pub f2b_active: Option<String>,
+    pub f2b_jails: Option<String>,
+    pub f2b_banned: Option<u32>,
+    pub f2b_total: Option<u32>,
+    pub failed_src: Option<String>,
+    pub failed_n: u32,
+    pub accepted_pw: u32,
+    pub accepted_key: u32,
+    pub failed_ips: Vec<(String, u32)>,
+    pub failed_users: Vec<(String, u32)>,
+    pub who: Vec<String>,
+    pub pm: Option<String>,
+    pub reboot: bool,
+    pub upgrades: Option<u32>,
+    pub security_upgrades: Option<u32>,
+    pub apt_stamp: Option<u64>,
+    pub unatt_bin: bool,
+    pub unatt_on: bool,
+    pub listens: Vec<Listen>,
+    pub listens_known: bool,
+    pub sysctl: BTreeMap<String, String>,
+    pub selinux: Option<String>,
+    pub apparmor: bool,
+    pub ntp: Option<bool>,
+    pub disks: Vec<(String, u32)>,
+}
+
+fn clip(s: &str) -> String {
+    s.trim().chars().take(300).collect()
+}
+
+fn num<T: std::str::FromStr>(s: &str) -> Option<T> {
+    s.trim().parse().ok()
+}
+
+fn mode(s: &str) -> Option<u32> {
+    u32::from_str_radix(s.trim(), 8).ok()
+}
+
+fn split_port(local: &str) -> Option<(String, u16)> {
+    let (addr, port) = local.rsplit_once(':')?;
+    Some((addr.to_string(), port.parse().ok()?))
+}
+
+fn scope_of(addr: &str) -> Scope {
+    let a = addr.trim_start_matches('[').trim_end_matches(']');
+    let a = a.split('%').next().unwrap_or(a);
+    if a == "*" || a == "0.0.0.0" || a == "::" || a.is_empty() {
+        Scope::Wild
+    } else if a.starts_with("127.") || a == "::1" {
+        Scope::Loopback
+    } else {
+        Scope::Specific
+    }
+}
+
+/// `users:(("sshd",pid=614,fd=3))` -> `sshd`
+fn process_of(text: &str) -> Option<String> {
+    let i = text.find("((\"")?;
+    let rest = &text[i + 3..];
+    let end = rest.find('"')?;
+    let p = &rest[..end];
+    (!p.is_empty()).then(|| p.to_string())
+}
+
+pub(crate) fn parse_facts(out: &str) -> Facts {
+    let mut f = Facts::default();
+    for l in out.replace('\r', "").lines() {
+        let l = l.trim_end();
+        if l == "ESS_END" {
+            f.complete = true;
+            continue;
+        }
+        let Some((k, v)) = l.split_once('=') else { continue };
+        if !k.starts_with("ESS_") {
+            continue;
+        }
+        let v = clip(v);
+        match k {
+            "ESS_UID" => f.root = v == "0",
+            "ESS_OS" => f.os = Some(v).filter(|s| !s.is_empty()),
+            "ESS_KERNEL" => f.kernel = Some(v).filter(|s| !s.is_empty()),
+            "ESS_NOW" => f.now = num(&v),
+            "ESS_UID0" => f.uid0.push(v),
+            "ESS_SHADOW" => f.shadow = true,
+            "ESS_EMPTYPW" => f.empty_pw.push(v),
+            "ESS_ROOTPW" => f.root_pw = Some(v),
+            "ESS_LOGINUSER" => f.login_users.push(v),
+            "ESS_SUDOGRP" => {
+                if let Some((g, members)) = v.split_once(':') {
+                    f.sudo_groups.push((g.to_string(), members.split(',').filter(|m| !m.is_empty()).map(str::to_string).collect()));
+                }
+            }
+            "ESS_SUDOERS_READ" => f.sudoers_read = true,
+            "ESS_NOPASSWD" => f.nopasswd.push(v),
+            "ESS_PERM" => {
+                let p: Vec<&str> = v.split(' ').collect();
+                if let [path, m, owner] = p[..] {
+                    if let Some(m) = mode(m) {
+                        f.perms.push((path.to_string(), m, owner.to_string()));
+                    }
+                }
+            }
+            "ESS_WW" => f.world_writable.push(v),
+            "ESS_SSHDIR" => {
+                let p: Vec<&str> = v.split(' ').collect();
+                if let [user, d, m, n] = p[..] {
+                    f.ssh_dirs.push(SshDir { user: user.to_string(), dir_mode: mode(d), keys_mode: mode(m), keys: num(n) });
+                }
+            }
+            "ESS_SUID_ODD" => f.suid_odd.push(v),
+            "ESS_FAILLOCK_BIN" => f.faillock_bin = true,
+            "ESS_FAILLOCK_CONF" | "ESS_FAILLOCK_OPT" => {
+                if let Some((a, b)) = v.split_once('=') {
+                    f.faillock_conf.insert(a.to_string(), b.to_string());
+                }
+            }
+            "ESS_FAILLOCK_PAM" => f.faillock_pam = true,
+            "ESS_F2B_BIN" => f.f2b_bin = true,
+            "ESS_F2B_ACTIVE" => f.f2b_active = Some(v),
+            "ESS_F2B_JAILS" => f.f2b_jails = Some(v),
+            "ESS_F2B_BANNED" => f.f2b_banned = num(&v),
+            "ESS_F2B_TOTAL" => f.f2b_total = num(&v),
+            "ESS_FAILED_SRC" => f.failed_src = Some(v),
+            "ESS_FAILED_N" => f.failed_n = num(&v).unwrap_or(0),
+            "ESS_ACCEPTED_PW" => f.accepted_pw = num(&v).unwrap_or(0),
+            "ESS_ACCEPTED_KEY" => f.accepted_key = num(&v).unwrap_or(0),
+            "ESS_FAILED_IP" | "ESS_FAILED_USER" => {
+                if let Some((who, n)) = v.rsplit_once(' ') {
+                    if let Some(n) = num(n) {
+                        if k == "ESS_FAILED_IP" { f.failed_ips.push((who.to_string(), n)) } else { f.failed_users.push((who.to_string(), n)) }
+                    }
+                }
+            }
+            "ESS_WHO" => f.who.push(v),
+            "ESS_PM" => f.pm = Some(v),
+            "ESS_REBOOT" => f.reboot = true,
+            "ESS_UPG_N" => f.upgrades = num(&v),
+            "ESS_UPG_SEC" => f.security_upgrades = num(&v),
+            "ESS_APT_STAMP" => f.apt_stamp = num(&v),
+            "ESS_UNATT_BIN" => f.unatt_bin = true,
+            "ESS_UNATT_ON" => f.unatt_on = true,
+            "ESS_LISTEN" => {
+                // ss: Netid State Recv-Q Send-Q Local:Port Peer:Port [Process]
+                let p: Vec<&str> = v.split_whitespace().collect();
+                if p.len() >= 5 {
+                    if let Some((addr, port)) = split_port(p[4]) {
+                        f.listens_known = true;
+                        f.listens.push(Listen { proto: p[0].trim_end_matches('6').to_string(), scope: scope_of(&addr), port, process: process_of(&v) });
+                    }
+                }
+            }
+            "ESS_NETSTAT" => {
+                // netstat: Proto Recv-Q Send-Q Local Foreign [State] [PID/Program]
+                let p: Vec<&str> = v.split_whitespace().collect();
+                if p.len() >= 4 {
+                    if let Some((addr, port)) = split_port(p[3]) {
+                        f.listens_known = true;
+                        // "812/nginx: master": the token that starts with the PID and a slash
+                        let process = p
+                            .iter()
+                            .rev()
+                            .find_map(|t| t.split_once('/').filter(|(pid, _)| !pid.is_empty() && pid.chars().all(|c| c.is_ascii_digit())))
+                            .map(|(_, n)| n.trim_end_matches(':').to_string())
+                            .filter(|n| !n.is_empty());
+                        f.listens.push(Listen { proto: p[0].trim_end_matches('6').to_string(), scope: scope_of(&addr), port, process });
+                    }
+                }
+            }
+            "ESS_PROCNET" => {
+                let p: Vec<&str> = v.split(' ').collect();
+                if let [proto, scope, port] = p[..] {
+                    if let Some(port) = num::<u16>(port) {
+                        f.listens_known = true;
+                        let scope = match scope {
+                            "wild" => Scope::Wild,
+                            "lo" => Scope::Loopback,
+                            _ => Scope::Specific,
+                        };
+                        f.listens.push(Listen { proto: proto.trim_end_matches('6').to_string(), scope, port, process: None });
+                    }
+                }
+            }
+            "ESS_SYSCTL" => {
+                if let Some((a, b)) = v.split_once(' ') {
+                    f.sysctl.insert(a.to_string(), b.trim().to_string());
+                }
+            }
+            "ESS_SELINUX" => f.selinux = Some(v).filter(|s| !s.is_empty()),
+            "ESS_APPARMOR" => f.apparmor = true,
+            "ESS_NTP" => f.ntp = match v.as_str() {
+                "yes" => Some(true),
+                "no" => Some(false),
+                _ => None,
+            },
+            "ESS_DISK" => {
+                if let Some((m, p)) = v.rsplit_once(' ') {
+                    if let Some(p) = num::<u32>(p.trim_end_matches('%')) {
+                        f.disks.push((m.to_string(), p));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    f
+}
+
+// ---------------------------------------------------------------------------------------------
+// Firewall rules vs. ports
+// ---------------------------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Cover {
+    /// Reachable from anywhere (no firewall, or an allow rule for everyone).
+    Open,
+    /// Reachable only from certain addresses.
+    Limited,
+    /// Blocked by the firewall.
+    Closed,
+    /// A rule is written in a way we cannot read (application profile, unknown service).
+    Unknown,
+}
+
+fn service_ports(name: &str) -> Option<&'static [u16]> {
+    Some(match name {
+        "ssh" => &[22],
+        "http" => &[80],
+        "https" => &[443],
+        "mysql" => &[3306],
+        "postgresql" => &[5432],
+        "dns" => &[53],
+        "smtp" => &[25],
+        "ftp" => &[21],
+        "cockpit" => &[9090],
+        "samba" => &[139, 445],
+        "nfs" => &[2049],
+        "dhcpv6-client" => &[546],
+        _ => return None,
+    })
+}
+
+/// Does the rule target `to` (as the firewall lists it) cover `port`/`proto`?
+/// `None`: cannot tell.
+fn covers(to: &str, port: u16, proto: &str) -> Option<bool> {
+    let to = to.trim();
+    if to.is_empty() || to.eq_ignore_ascii_case("anywhere") {
+        return Some(true);
+    }
+    let (ports, p) = match to.split_once('/') {
+        Some((a, b)) => (a, Some(b)),
+        None => (to, None),
+    };
+    if let Some(p) = p {
+        if (p == "tcp" || p == "udp") && p != proto {
+            return Some(false);
+        }
+    }
+    if ports.chars().all(|c| c.is_ascii_digit() || matches!(c, ',' | ':' | '-')) && !ports.is_empty() {
+        for part in ports.split(',') {
+            let hit = match part.split_once([':', '-']) {
+                Some((a, b)) => match (a.parse::<u16>(), b.parse::<u16>()) {
+                    (Ok(a), Ok(b)) => (a..=b).contains(&port),
+                    _ => return None,
+                },
+                None => part.parse::<u16>().map(|x| x == port).unwrap_or(false),
+            };
+            if hit {
+                return Some(true);
+            }
+        }
+        return Some(false);
+    }
+    if p.is_none() {
+        if let Some(list) = service_ports(ports) {
+            return Some(list.contains(&port));
+        }
+    }
+    None
+}
+
+pub(crate) fn cover(fw: Option<&FirewallStatus>, port: u16, proto: &str) -> Cover {
+    let Some(fw) = fw else { return Cover::Unknown };
+    if fw.backend.is_none() || !fw.active {
+        return Cover::Open;
+    }
+    let mut open = false;
+    let mut limited = false;
+    let mut unreadable = false;
+    for r in &fw.rules {
+        let act = r.action.to_ascii_lowercase();
+        let allow = act.starts_with("allow") || act.starts_with("accept");
+        let deny = act.starts_with("deny") || act.starts_with("reject") || act.starts_with("drop");
+        if !allow && !deny {
+            continue;
+        }
+        match covers(&r.to, port, proto) {
+            Some(true) => {
+                if deny {
+                    return Cover::Closed;
+                }
+                if r.from == "Anywhere" || r.from.is_empty() {
+                    open = true;
+                } else {
+                    limited = true;
+                }
+            }
+            Some(false) => {}
+            None => unreadable = true,
+        }
+    }
+    if open {
+        return Cover::Open;
+    }
+    if limited {
+        return Cover::Limited;
+    }
+    let default_deny = fw.default_in.as_deref().is_some_and(|d| matches!(d, "deny" | "reject" | "drop"));
+    if default_deny {
+        if unreadable { Cover::Unknown } else { Cover::Closed }
+    } else {
+        Cover::Open
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Judging
+// ---------------------------------------------------------------------------------------------
+
+fn check(grade: Grade, title: impl Into<String>, detail: impl Into<String>) -> Check {
+    Check { grade, title: title.into(), detail: detail.into(), fix: None, page: None }
+}
+
+impl Check {
+    fn fix(mut self, text: &str) -> Self {
+        self.fix = Some(text.to_string());
+        self
+    }
+    fn page(mut self, page: &str) -> Self {
+        self.page = Some(page.to_string());
+        self
+    }
+}
+
+fn list(items: &[String], max: usize) -> String {
+    if items.len() <= max {
+        items.join(", ")
+    } else {
+        format!("{} 외 {}개", items[..max].join(", "), items.len() - max)
+    }
+}
+
+fn effective<'a>(ssh: Option<&'a SshdStatus>, key: &str) -> Option<&'a str> {
+    ssh?.effective.as_ref()?.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str())
+}
+
+/// Is SSH password login on? `None` when the SSH settings could not be read.
+fn password_login(ssh: Option<&SshdStatus>) -> Option<bool> {
+    effective(ssh, "passwordauthentication").map(|v| v == "yes")
+}
+
+fn ssh_section(ssh: Option<&SshdStatus>, privileged: bool) -> Section {
+    let mut checks = Vec::new();
+    match ssh {
+        Some(s) if s.effective.is_some() => {
+            for f in &s.findings {
+                let grade = match f.level {
+                    Level::Good => Grade::Good,
+                    Level::Info => Grade::Info,
+                    Level::Warn => Grade::Warn,
+                    Level::Bad => Grade::Bad,
+                };
+                let mut c = check(grade, f.title.clone(), f.detail.clone());
+                if matches!(grade, Grade::Warn | Grade::Bad) {
+                    c = c.fix("서버 목록에서 이 서버를 우클릭 → 'SSH 설정'에서 값을 골라 바꿀 수 있습니다(바꾸기 전 백업, 실패하면 자동 복구).");
+                }
+                checks.push(c);
+            }
+        }
+        Some(s) if s.sshd_path.is_none() && !matches!(s.admin, Admin::NeedPassword | Admin::WrongPassword | Admin::NoSudo) => {
+            checks.push(check(Grade::Info, "이 서버에서 sshd 를 찾지 못했습니다", "SSH 서버 프로그램이 없거나 일반적인 위치에 없습니다."));
+        }
+        _ => {
+            let why = if privileged { "sshd 설정을 읽지 못했습니다." } else { "SSH 설정의 실제 적용값은 관리자 권한이 있어야 읽을 수 있습니다." };
+            checks.push(check(Grade::Unknown, "SSH 설정을 확인하지 못했습니다", why));
+        }
+    }
+    Section { id: "ssh".into(), title: "SSH 설정".into(), checks }
+}
+
+fn firewall_section(fw: Option<&FirewallStatus>) -> Section {
+    let mut checks = Vec::new();
+    match fw {
+        None => checks.push(check(Grade::Unknown, "방화벽을 확인하지 못했습니다", "읽는 중 문제가 생겼습니다.")),
+        Some(f) if !matches!(f.admin, Admin::Root | Admin::Sudo) => {
+            checks.push(check(Grade::Unknown, "방화벽을 확인하지 못했습니다", "방화벽은 관리자 권한이 있어야 읽을 수 있습니다. sudo 비밀번호를 입력하고 다시 점검하세요."));
+        }
+        Some(f) if f.backend.is_none() => {
+            checks.push(
+                check(Grade::Warn, "방화벽 프로그램이 없습니다", "ufw·firewalld 가 설치되어 있지 않아 모든 포트가 서버 안의 프로그램 설정에만 맡겨져 있습니다.")
+                    .fix("방화벽 메뉴에서 ufw 를 설치하고 켤 수 있습니다(켜기 전에는 아무것도 막지 않으며, SSH 포트는 먼저 허용됩니다).")
+                    .page("firewall"),
+            );
+        }
+        Some(f) => {
+            if !f.active {
+                checks.push(
+                    check(Grade::Warn, "방화벽이 꺼져 있습니다", "허용하지 않은 포트도 모두 열려 있는 상태입니다. 공유기 뒤의 집 안 장비라면 위험이 작지만, 인터넷에 직접 연결된 서버라면 켜는 것이 좋습니다.")
+                        .fix("방화벽 메뉴에서 '켜기'를 누르면 SSH 포트를 먼저 허용한 뒤 켭니다.")
+                        .page("firewall"),
+                );
+            } else {
+                let deny = f.default_in.as_deref().is_some_and(|d| matches!(d, "deny" | "reject" | "drop"));
+                if deny {
+                    checks.push(check(Grade::Good, "방화벽이 켜져 있고 기본이 '차단'입니다", format!("허용한 것만 통과합니다. 규칙 {}개.", f.rules.len())));
+                } else {
+                    checks.push(
+                        check(Grade::Warn, "방화벽은 켜져 있지만 들어오는 연결의 기본이 '허용'입니다", "차단 규칙을 넣은 것만 막힙니다. 기본을 차단으로 바꾸고 필요한 포트만 허용하는 것이 안전합니다.")
+                            .fix("방화벽 메뉴에서 필요한 포트를 허용한 뒤, 서버에서 기본 정책을 '차단'으로 바꾸세요(sudo ufw default deny incoming).")
+                            .page("firewall"),
+                    );
+                }
+                let ssh_open = f.rules.iter().any(|r| {
+                    r.action.to_ascii_lowercase().starts_with("allow") && r.from == "Anywhere" && f.ssh_ports.iter().any(|p| covers(&r.to, *p, "tcp") == Some(true))
+                });
+                if ssh_open {
+                    checks.push(check(Grade::Info, "SSH 포트가 모든 곳에 열려 있습니다", "접속하는 장소가 정해져 있다면(집·사무실 IP) 그 주소에서만 허용하면 무차별 대입 시도가 아예 닿지 않습니다.").page("firewall"));
+                }
+            }
+        }
+    }
+    Section { id: "firewall".into(), title: "방화벽".into(), checks }
+}
+
+fn mode_text(m: u32) -> String {
+    format!("{m:o}")
+}
+
+fn accounts_section(f: &Facts, login_user: &str) -> Section {
+    let mut c = Vec::new();
+    if f.uid0.is_empty() {
+        c.push(check(Grade::Good, "root 말고 관리자(UID 0) 계정이 없습니다", ""));
+    } else {
+        c.push(check(Grade::Bad, format!("root 와 같은 권한(UID 0)을 가진 계정이 있습니다: {}", list(&f.uid0, 5)), "UID 0 계정은 root 와 똑같이 무엇이든 할 수 있습니다. 직접 만든 게 아니라면 침입 흔적일 수 있습니다.").fix("계정 목록(/etc/passwd)을 확인하고, 필요 없으면 지우거나 UID 를 바꾸세요."));
+    }
+    if !f.shadow {
+        c.push(check(Grade::Unknown, "비밀번호가 비어 있는 계정을 확인하지 못했습니다", "/etc/shadow 는 관리자 권한이 있어야 읽을 수 있습니다."));
+    } else if f.empty_pw.is_empty() {
+        c.push(check(Grade::Good, "비밀번호가 비어 있는 계정이 없습니다", ""));
+    } else {
+        c.push(check(Grade::Bad, format!("비밀번호가 비어 있는 계정이 있습니다: {}", list(&f.empty_pw, 5)), "비밀번호 없이 로그인할 수 있는 계정입니다.").fix("sudo passwd -l 계정이름 (잠그기) 또는 sudo passwd 계정이름 (비밀번호 설정)"));
+    }
+    if let Some(p) = &f.root_pw {
+        c.push(match p.as_str() {
+            "locked" => check(Grade::Good, "root 계정의 비밀번호 로그인이 잠겨 있습니다", "root 는 sudo 로만 쓰는 구성입니다."),
+            "empty" => check(Grade::Bad, "root 계정의 비밀번호가 비어 있습니다", "누구나 root 로 들어올 수 있는 상태입니다.").fix("sudo passwd -l root"),
+            _ => check(Grade::Info, "root 계정에 비밀번호가 설정되어 있습니다", "SSH 에서 root 로그인을 막아 두면(SSH 설정) 큰 위험은 아니지만, 쓰지 않는다면 잠가 두는 편이 안전합니다."),
+        });
+    }
+    if f.sudoers_read {
+        if f.nopasswd.is_empty() {
+            c.push(check(Grade::Good, "비밀번호 없이 sudo 가 되는 설정이 없습니다", ""));
+        } else {
+            c.push(
+                check(Grade::Warn, format!("비밀번호 없이 sudo 가 되는 설정이 {}개 있습니다", f.nopasswd.len()), f.nopasswd.iter().take(3).cloned().collect::<Vec<_>>().join("\n"))
+                    .fix("키(또는 그 계정)가 노출되면 곧바로 root 권한이 됩니다. 꼭 필요한 명령만 지정하세요: NOPASSWD: /usr/sbin/ufw, /usr/bin/journalctl"),
+            );
+        }
+    } else {
+        c.push(check(Grade::Unknown, "sudo 설정(NOPASSWD)을 확인하지 못했습니다", "/etc/sudoers 는 관리자 권한이 있어야 읽을 수 있습니다."));
+    }
+    let mut admins: Vec<String> = f.sudo_groups.iter().flat_map(|(_, m)| m.iter().cloned()).collect();
+    admins.sort();
+    admins.dedup();
+    if !admins.is_empty() {
+        c.push(check(Grade::Info, format!("관리자(sudo) 권한을 가진 계정: {}", list(&admins, 6)), "꼭 필요한 사람만 있는지 확인하세요."));
+    }
+    if !f.login_users.is_empty() {
+        c.push(check(Grade::Info, format!("로그인할 수 있는 일반 계정 {}개: {}", f.login_users.len(), list(&f.login_users, 6)), "쓰지 않는 계정은 잠그거나 지우는 것이 좋습니다."));
+    }
+
+    // permissions of the files that matter
+    let mut bad_perm: Vec<String> = Vec::new();
+    for (path, m, owner) in &f.perms {
+        let (g, o) = ((m >> 3) & 7, m & 7);
+        let wrong = match path.as_str() {
+            "/etc/shadow" | "/etc/gshadow" => o != 0 || (g & 2) != 0,
+            "/etc/sudoers" => o != 0 || (g & 2) != 0 || (m & 0o200) == 0o200 && !owner.starts_with("root"),
+            "/etc/passwd" | "/etc/ssh/sshd_config" => (g & 2) != 0 || (o & 2) != 0,
+            _ => false,
+        };
+        if wrong {
+            bad_perm.push(format!("{path} ({}, {owner})", mode_text(*m)));
+        }
+    }
+    if !f.world_writable.is_empty() {
+        bad_perm.extend(f.world_writable.iter().map(|p| format!("{p} (누구나 수정 가능)")));
+    }
+    if bad_perm.is_empty() {
+        if f.perms.is_empty() {
+            c.push(check(Grade::Unknown, "중요 파일의 권한을 확인하지 못했습니다", ""));
+        } else {
+            c.push(check(Grade::Good, "중요 파일(/etc/passwd·shadow·sudoers·sshd_config)의 권한이 정상입니다", ""));
+        }
+    } else {
+        c.push(check(Grade::Bad, "권한이 위험하게 열려 있는 중요 파일이 있습니다", bad_perm.join("\n")).fix("예: sudo chmod 640 /etc/shadow · sudo chmod 644 /etc/passwd · sudo chmod 440 /etc/sudoers"));
+    }
+
+    // ~/.ssh
+    let mut ssh_problems = Vec::new();
+    let mut key_counts = Vec::new();
+    for SshDir { user, dir_mode: d, keys_mode: m, keys: n } in &f.ssh_dirs {
+        if let Some(d) = d {
+            if d & 0o077 != 0 {
+                ssh_problems.push(format!("{user}: ~/.ssh 권한 {} (700 이어야 함)", mode_text(*d)));
+            }
+        }
+        if let Some(m) = m {
+            if m & 0o022 != 0 {
+                ssh_problems.push(format!("{user}: authorized_keys 권한 {} (다른 사람이 수정할 수 있음)", mode_text(*m)));
+            }
+        }
+        if let Some(n) = n {
+            key_counts.push((user.clone(), *n));
+        }
+    }
+    if !ssh_problems.is_empty() {
+        c.push(check(Grade::Warn, "SSH 키 폴더의 권한이 느슨합니다", ssh_problems.join("\n")).fix("chmod 700 ~/.ssh && chmod 600 ~/.ssh/authorized_keys (권한이 느슨하면 sshd 가 그 키를 거부하기도 합니다)"));
+    } else if !f.ssh_dirs.is_empty() {
+        c.push(check(Grade::Good, "SSH 키 폴더(~/.ssh)의 권한이 정상입니다", ""));
+    }
+    for (user, n) in &key_counts {
+        if *n > 5 {
+            c.push(check(Grade::Info, format!("{user} 에 등록된 SSH 키가 {n}개입니다", ), "예전 키나 안 쓰는 키가 남아 있지 않은지 확인하세요. 키·비밀번호 메뉴의 '키 교체'는 옛 키를 서버에서 자동으로 제거합니다."));
+        }
+    }
+    if let Some(n) = key_counts.iter().find(|(u, _)| u == login_user).map(|(_, n)| *n) {
+        if n == 0 {
+            c.push(check(Grade::Info, format!("{login_user} 의 authorized_keys 에 키가 없습니다"), "이 계정은 키로 로그인하지 않고 있을 수 있습니다(비밀번호 로그인)."));
+        }
+    }
+    if !f.suid_odd.is_empty() {
+        c.push(check(Grade::Warn, "일반적인 위치 밖에 setuid 파일이 있습니다", f.suid_odd.join("\n")).fix("직접 설치한 프로그램이 아니라면 확인하세요. 필요 없으면 sudo chmod u-s 파일"));
+    }
+    Section { id: "accounts".into(), title: "계정 · 권한".into(), checks: c }
+}
+
+fn threshold_text(f: &Facts) -> String {
+    let mut parts = Vec::new();
+    if let Some(d) = f.faillock_conf.get("deny") {
+        parts.push(format!("{d}번 실패하면"));
+    }
+    if let Some(u) = f.faillock_conf.get("unlock_time") {
+        parts.push(if u == "0" { "자동으로 풀리지 않음".to_string() } else { format!("{u}초 잠금") });
+    }
+    parts.join(" · ")
+}
+
+fn login_section(f: &Facts, pw_login: Option<bool>) -> Section {
+    let mut c = Vec::new();
+    let pw_on = pw_login != Some(false);
+    // faillock
+    if f.faillock_pam {
+        let t = threshold_text(f);
+        c.push(check(Grade::Good, "로그인 실패 횟수 제한(faillock)이 켜져 있습니다", if t.is_empty() { "PAM 에 설정되어 있습니다.".to_string() } else { t }));
+    } else if pw_login == Some(false) {
+        c.push(check(Grade::Info, "로그인 실패 횟수 제한(faillock)이 설정되어 있지 않습니다", "SSH 가 키 전용이라 비밀번호 대입 공격이 통하지 않으므로 영향은 작습니다. 콘솔·su·sudo 비밀번호에는 적용되지 않는 점만 알아 두세요."));
+    } else {
+        let have = if f.faillock_bin { "faillock 프로그램은 있지만 PAM 에 연결되어 있지 않습니다." } else { "이 서버에는 설정이 없습니다." };
+        c.push(
+            check(Grade::Warn, "로그인 실패 횟수 제한(faillock)이 설정되어 있지 않습니다", format!("{have} 비밀번호 로그인이 켜져 있어서, 비밀번호를 계속 바꿔 가며 시도하는 공격을 막지 못합니다."))
+                .fix("가장 쉬운 방법은 SSH 를 키 전용으로 바꾸는 것입니다(서버 우클릭 → SSH 설정). 비밀번호를 계속 쓴다면 fail2ban 을 설치하거나 PAM 에 pam_faillock 을 설정하세요."),
+        );
+    }
+    // fail2ban
+    if f.f2b_bin {
+        let active = f.f2b_active.as_deref() == Some("active");
+        if active {
+            let mut d = String::new();
+            if let Some(j) = &f.f2b_jails {
+                d.push_str(&format!("감시 항목(jail): {j}. "));
+            }
+            if let Some(b) = f.f2b_banned {
+                d.push_str(&format!("지금 차단 중 {b}개"));
+                if let Some(t) = f.f2b_total {
+                    d.push_str(&format!(", 지금까지 {t}개"));
+                }
+                d.push('.');
+            }
+            c.push(check(Grade::Good, "fail2ban 이 동작 중입니다", d));
+        } else {
+            c.push(check(Grade::Warn, "fail2ban 이 설치되어 있지만 꺼져 있습니다", "접속 실패를 반복하는 주소를 자동으로 차단하는 서비스가 멈춰 있습니다.").fix("sudo systemctl enable --now fail2ban"));
+        }
+    } else if pw_on {
+        c.push(check(Grade::Warn, "fail2ban 이 없습니다", "접속 실패를 반복하는 주소를 자동으로 막아 주는 도구입니다. 비밀번호 로그인이 켜져 있다면 특히 유용합니다.").fix("도구 메뉴에서 fail2ban 을 설치할 수 있습니다.").page("tools"));
+    } else {
+        c.push(check(Grade::Info, "fail2ban 이 없습니다", "SSH 가 키 전용이라 필수는 아니지만, 로그가 시도로 채워지는 것을 줄이려면 쓸 만합니다.").page("tools"));
+    }
+    // failed logins
+    match f.failed_src.as_deref() {
+        None => c.push(check(Grade::Unknown, "최근 로그인 실패 기록을 확인하지 못했습니다", "로그를 읽으려면 관리자 권한이 필요하거나, 이 서버에 SSH 로그가 없습니다.")),
+        Some(src) => {
+            let span = if src == "journal" { "최근 24시간" } else { "최근 로그(약 5000줄)" };
+            let mut d = String::new();
+            if !f.failed_ips.is_empty() {
+                d.push_str(&format!("많이 시도한 주소: {}\n", f.failed_ips.iter().map(|(ip, n)| format!("{ip} ({n}회)")).collect::<Vec<_>>().join(", ")));
+            }
+            if !f.failed_users.is_empty() {
+                d.push_str(&format!("많이 시도한 계정: {}\n", f.failed_users.iter().map(|(u, n)| format!("{u} ({n}회)")).collect::<Vec<_>>().join(", ")));
+            }
+            let note = if pw_login == Some(false) { "SSH 가 키 전용이므로 이 시도들은 모두 실패합니다." } else if pw_login == Some(true) { "비밀번호 로그인이 켜져 있어 이런 시도가 실제로 위험할 수 있습니다." } else { "" };
+            d.push_str(note);
+            let d = d.trim().to_string();
+            if f.failed_n == 0 {
+                c.push(check(Grade::Good, format!("{span}에 로그인 실패 기록이 없습니다"), ""));
+            } else if f.failed_n < 50 || pw_login == Some(false) {
+                c.push(check(Grade::Info, format!("{span}에 로그인 실패가 {}번 있었습니다", f.failed_n), d));
+            } else {
+                c.push(check(Grade::Warn, format!("{span}에 로그인 실패가 {}번 있었습니다", f.failed_n), d).fix("fail2ban 설치, SSH 키 전용 전환, 방화벽에서 SSH 허용 범위 축소 중 하나 이상을 권합니다."));
+            }
+            if f.accepted_pw > 0 {
+                c.push(check(Grade::Info, format!("{span}에 비밀번호로 로그인한 기록이 {}번 있습니다", f.accepted_pw), "키로 바꾸면 비밀번호 유출·대입 공격 걱정이 사라집니다(키·비밀번호 메뉴, 서버 우클릭의 '키 로그인으로 전환')."));
+            }
+        }
+    }
+    if !f.who.is_empty() {
+        c.push(check(Grade::Info, format!("지금 접속 중인 세션 {}개", f.who.len()), f.who.join("\n")));
+    }
+    Section { id: "login".into(), title: "로그인 보호".into(), checks: c }
+}
+
+fn updates_section(f: &Facts) -> Section {
+    let mut c = Vec::new();
+    match f.pm.as_deref() {
+        Some("apt") => {
+            if f.reboot {
+                c.push(check(Grade::Warn, "재시작해야 적용되는 업데이트가 있습니다", "커널 등이 바뀌었지만 아직 옛 버전으로 돌고 있습니다.").fix("서비스에 영향이 없는 시간에 sudo reboot"));
+            }
+            let stale = match (f.now, f.apt_stamp) {
+                (Some(n), Some(s)) if n > s => Some((n - s) / 86400),
+                _ => None,
+            };
+            match (f.security_upgrades, f.upgrades) {
+                (Some(s), Some(u)) if s > 0 => c.push(check(Grade::Warn, format!("보안 업데이트 {s}개가 대기 중입니다 (전체 {u}개)"), "알려진 취약점이 고쳐진 버전이 나와 있습니다.").fix("sudo apt update && sudo apt upgrade")),
+                (Some(_), Some(u)) if u > 0 => c.push(check(Grade::Info, format!("일반 업데이트 {u}개가 대기 중입니다"), "보안 업데이트는 없습니다.").fix("sudo apt upgrade")),
+                (Some(_), Some(_)) => c.push(check(Grade::Good, "대기 중인 업데이트가 없습니다", "")),
+                _ => c.push(check(Grade::Unknown, "업데이트 상태를 확인하지 못했습니다", "")),
+            }
+            if let Some(d) = stale {
+                if d >= 14 {
+                    c.push(check(Grade::Info, format!("패키지 목록을 마지막으로 갱신한 지 {d}일이 지났습니다"), "목록이 오래되면 위의 '대기 중인 업데이트' 수가 실제보다 적게 보입니다.").fix("sudo apt update"));
+                }
+            }
+            if f.unatt_bin && f.unatt_on {
+                c.push(check(Grade::Good, "보안 업데이트 자동 설치가 켜져 있습니다 (unattended-upgrades)", ""));
+            } else if f.unatt_bin {
+                c.push(check(Grade::Warn, "unattended-upgrades 가 설치되어 있지만 자동 실행이 꺼져 있습니다", "").fix("sudo dpkg-reconfigure -plow unattended-upgrades"));
+            } else {
+                c.push(check(Grade::Warn, "보안 업데이트가 자동으로 설치되지 않습니다", "직접 업데이트하는 것을 잊으면 취약점이 오래 남습니다. unattended-upgrades 를 설치하면 보안 업데이트만 자동으로 적용합니다.").fix("도구 메뉴에서 unattended-upgrades 를 설치하세요.").page("tools"));
+            }
+        }
+        Some(pm) => {
+            let (cmd, auto) = if pm == "dnf" { ("sudo dnf check-update --security", "dnf-automatic") } else { ("sudo yum check-update --security", "yum-cron") };
+            c.push(check(Grade::Unknown, "대기 중인 업데이트는 이 화면에서 확인하지 못합니다", "저장소에 접속해야 알 수 있어 읽기 전용 점검에서는 건너뜁니다.").fix(&format!("서버에서 직접: {cmd}")));
+            if f.unatt_bin {
+                c.push(check(Grade::Good, format!("자동 업데이트({auto})가 설치되어 있습니다"), ""));
+            } else {
+                c.push(check(Grade::Info, "자동 업데이트가 설치되어 있지 않습니다", format!("{auto} 를 설치하면 보안 업데이트를 자동으로 적용할 수 있습니다.")));
+            }
+        }
+        None => c.push(check(Grade::Unknown, "패키지 관리자를 알 수 없어 업데이트를 확인하지 못했습니다", "")),
+    }
+    Section { id: "updates".into(), title: "업데이트".into(), checks: c }
+}
+
+struct Risky {
+    port: u16,
+    name: &'static str,
+    /// Dangerous to leave open to everybody (Bad) rather than just worth a look (Warn).
+    severe: bool,
+}
+
+const RISKY: &[Risky] = &[
+    Risky { port: 21, name: "FTP", severe: true },
+    Risky { port: 23, name: "Telnet", severe: true },
+    Risky { port: 111, name: "rpcbind", severe: false },
+    Risky { port: 139, name: "Samba(NetBIOS)", severe: false },
+    Risky { port: 445, name: "Samba(SMB)", severe: false },
+    Risky { port: 2049, name: "NFS", severe: false },
+    Risky { port: 2375, name: "Docker API(암호화 없음)", severe: true },
+    Risky { port: 3306, name: "MySQL/MariaDB", severe: true },
+    Risky { port: 3389, name: "원격 데스크톱(RDP)", severe: false },
+    Risky { port: 5432, name: "PostgreSQL", severe: true },
+    Risky { port: 5900, name: "VNC", severe: false },
+    Risky { port: 6379, name: "Redis", severe: true },
+    Risky { port: 9200, name: "Elasticsearch", severe: true },
+    Risky { port: 11211, name: "Memcached", severe: true },
+    Risky { port: 27017, name: "MongoDB", severe: true },
+];
+
+/// Ports of UDP chatter that every desktop-ish server has; not worth a line.
+const UDP_QUIET: &[u16] = &[68, 123, 323, 546, 1900, 5353];
+
+fn well_known(port: u16) -> Option<&'static str> {
+    Some(match port {
+        22 => "SSH",
+        25 => "메일(SMTP)",
+        53 => "DNS",
+        80 => "웹(HTTP)",
+        443 => "웹(HTTPS)",
+        8080 | 8000 | 8888 => "웹",
+        631 => "프린터(CUPS)",
+        _ => return RISKY.iter().find(|r| r.port == port).map(|r| r.name),
+    })
+}
+
+/// How a (protocol, port) can be reached, and by which program.
+type Exposure = (Scope, Option<String>);
+
+fn ports_section(f: &Facts, fw: Option<&FirewallStatus>) -> Section {
+    let mut c = Vec::new();
+    if !f.listens_known {
+        c.push(check(Grade::Unknown, "열려 있는 포트를 확인하지 못했습니다", "ss·netstat 이 없고 /proc 도 읽지 못했습니다."));
+        return Section { id: "ports".into(), title: "열린 포트".into(), checks: c };
+    }
+    // merge IPv4/IPv6 and duplicates: (proto, port) -> (scope, process)
+    let mut map: BTreeMap<(String, u16), Exposure> = BTreeMap::new();
+    for l in &f.listens {
+        let e = map.entry((l.proto.clone(), l.port)).or_insert((Scope::Loopback, None));
+        if l.scope != Scope::Loopback && e.0 == Scope::Loopback {
+            e.0 = l.scope;
+        } else if l.scope == Scope::Wild {
+            e.0 = Scope::Wild;
+        }
+        if e.1.is_none() {
+            e.1 = l.process.clone();
+        }
+    }
+    let exposed: Vec<(&(String, u16), &Exposure)> = map.iter().filter(|(k, v)| v.0 != Scope::Loopback && !(k.0 == "udp" && UDP_QUIET.contains(&k.1))).collect();
+    let mut risky_seen = false;
+    for ((proto, port), (_, _)) in &exposed {
+        let Some(r) = RISKY.iter().find(|r| r.port == *port) else { continue };
+        if proto == "udp" && !matches!(*port, 111 | 2049) {
+            continue;
+        }
+        risky_seen = true;
+        let title = format!("{}({port})이(가) 서버 밖에서 접근할 수 있게 열려 있습니다", r.name);
+        match cover(fw, *port, proto) {
+            Cover::Closed => c.push(check(Grade::Info, format!("{}({port})은(는) 열려 있지만 방화벽이 막고 있습니다", r.name), "프로그램은 모든 곳에서 받도록 되어 있지만 방화벽이 바깥 연결을 막습니다. 방화벽을 끄면 곧바로 노출됩니다.")),
+            Cover::Limited => c.push(check(Grade::Info, format!("{}({port})은(는) 특정 주소에서만 접근할 수 있습니다", r.name), "방화벽이 일부 주소만 허용합니다.")),
+            Cover::Unknown => c.push(check(Grade::Warn, title, "방화벽이 막고 있는지 확인하지 못했습니다(관리자 권한 필요, 또는 규칙을 해석하지 못함).").fix("프로그램이 이 서버 안에서만 받도록 설정하세요(예: 127.0.0.1 로 바인드). 방화벽 메뉴에서 규칙도 확인하세요.").page("firewall")),
+            Cover::Open => c.push(
+                check(if r.severe { Grade::Bad } else { Grade::Warn }, title, if r.severe { "인터넷에서 누구나 접속을 시도할 수 있습니다. 이런 서비스는 보통 같은 서버 안에서만 쓰는 것이 안전합니다." } else { "필요 없는 서비스라면 끄는 것이 좋습니다." })
+                    .fix("서비스 설정에서 127.0.0.1 에서만 받도록 바꾸거나, 방화벽 메뉴에서 이 포트를 차단·제한하세요.")
+                    .page("firewall"),
+            ),
+        }
+    }
+    if !risky_seen {
+        c.push(check(Grade::Good, "위험하다고 알려진 서비스(DB·Redis·Telnet·FTP 등)가 바깥에 열려 있지 않습니다", ""));
+    }
+    let mut names: Vec<String> = exposed
+        .iter()
+        .filter(|((proto, _), _)| proto == "tcp")
+        .map(|((_, port), (_, process))| {
+            let label = process.clone().or_else(|| well_known(*port).map(str::to_string));
+            match label {
+                Some(l) => format!("{port} {l}"),
+                None => format!("{port}"),
+            }
+        })
+        .collect();
+    names.sort_by_key(|s| s.split(' ').next().and_then(|p| p.parse::<u32>().ok()).unwrap_or(0));
+    let udp = exposed.iter().filter(|((proto, _), _)| proto == "udp").count();
+    let mut d = String::new();
+    if !f.root {
+        d.push_str("(관리자 권한이 없어 프로그램 이름은 일부만 보입니다) ");
+    }
+    if udp > 0 {
+        d.push_str(&format!("그 밖에 UDP {udp}개."));
+    }
+    if names.is_empty() {
+        c.push(check(Grade::Good, "바깥에서 접속할 수 있는 TCP 포트가 없습니다", d.trim().to_string()));
+    } else {
+        c.push(check(Grade::Info, format!("바깥에서 접속할 수 있는 TCP 포트 {}개: {}", names.len(), list(&names, 12)), d.trim().to_string()).page("firewall"));
+    }
+    Section { id: "ports".into(), title: "열린 포트".into(), checks: c }
+}
+
+fn system_section(f: &Facts) -> Section {
+    let mut c = Vec::new();
+    match f.sysctl.get("kernel.randomize_va_space").map(String::as_str) {
+        Some("2") => c.push(check(Grade::Good, "메모리 주소 무작위화(ASLR)가 완전히 켜져 있습니다", "")),
+        Some(v) => c.push(check(Grade::Warn, format!("메모리 주소 무작위화(ASLR)가 약합니다 (값 {v})"), "공격 프로그램이 메모리 위치를 짐작하기 쉬워집니다.").fix("sudo sysctl -w kernel.randomize_va_space=2")),
+        None => {}
+    }
+    if f.sysctl.get("net.ipv4.tcp_syncookies").map(String::as_str) == Some("0") {
+        c.push(check(Grade::Info, "SYN 쿠키가 꺼져 있습니다", "대량의 접속 시도(SYN 폭주)에 약해집니다.").fix("sudo sysctl -w net.ipv4.tcp_syncookies=1"));
+    }
+    if f.sysctl.get("net.ipv4.ip_forward").map(String::as_str) == Some("1") {
+        c.push(check(Grade::Info, "패킷 전달(ip_forward)이 켜져 있습니다", "Docker·VPN·라우터 용도라면 정상입니다. 아니라면 끄는 것이 좋습니다."));
+    }
+    match f.selinux.as_deref() {
+        Some("Enforcing") => c.push(check(Grade::Good, "SELinux 가 강제(Enforcing) 모드입니다", "")),
+        Some("Permissive") => c.push(check(Grade::Warn, "SELinux 가 허용(Permissive) 모드입니다", "위반을 기록만 하고 막지는 않습니다.").fix("sudo setenforce 1 (영구: /etc/selinux/config 의 SELINUX=enforcing)")),
+        Some(v) => c.push(check(Grade::Warn, format!("SELinux 가 꺼져 있습니다 ({v})"), "").fix("/etc/selinux/config 의 SELINUX=enforcing 후 재부팅")),
+        None => {
+            if f.apparmor {
+                c.push(check(Grade::Good, "AppArmor 가 켜져 있습니다", "프로그램이 건드릴 수 있는 범위를 제한합니다."));
+            } else {
+                c.push(check(Grade::Info, "SELinux·AppArmor 같은 접근 제한 장치가 확인되지 않습니다", "있으면 한 프로그램이 뚫려도 피해 범위를 줄여 줍니다."));
+            }
+        }
+    }
+    match f.ntp {
+        Some(true) => c.push(check(Grade::Good, "시간이 자동으로 맞춰지고 있습니다", "")),
+        Some(false) => c.push(check(Grade::Warn, "시간 동기화가 되고 있지 않습니다", "시간이 틀어지면 로그를 맞춰 보기 어렵고 인증서·2단계 인증이 실패할 수 있습니다.").fix("도구 메뉴에서 chrony 를 설치하거나 sudo timedatectl set-ntp true").page("tools")),
+        None => {}
+    }
+    for (mount, pct) in &f.disks {
+        if *pct >= 97 {
+            c.push(check(Grade::Bad, format!("디스크 {mount} 가 {pct}% 찼습니다"), "가득 차면 로그 기록·서비스·로그인이 실패할 수 있습니다.").fix("도구 메뉴의 ncdu 로 큰 폴더를 찾아 정리하세요.").page("tools"));
+        } else if *pct >= 90 {
+            c.push(check(Grade::Warn, format!("디스크 {mount} 가 {pct}% 찼습니다"), "곧 가득 찰 수 있습니다.").fix("도구 메뉴의 ncdu 로 큰 폴더를 찾아 정리하세요.").page("tools"));
+        }
+    }
+    if c.is_empty() {
+        c.push(check(Grade::Unknown, "시스템 설정을 확인하지 못했습니다", ""));
+    }
+    Section { id: "system".into(), title: "시스템".into(), checks: c }
+}
+
+fn score_of(sections: &[Section]) -> (u8, [u32; 5]) {
+    let mut n = [0u32; 5];
+    let mut score: i32 = 100;
+    for c in sections.iter().flat_map(|s| &s.checks) {
+        match c.grade {
+            Grade::Good => n[0] += 1,
+            Grade::Info => n[1] += 1,
+            Grade::Warn => {
+                n[2] += 1;
+                score -= 4;
+            }
+            Grade::Bad => {
+                n[3] += 1;
+                score -= 12;
+            }
+            Grade::Unknown => n[4] += 1,
+        }
+    }
+    (score.clamp(0, 100) as u8, n)
+}
+
+/// Put the pieces together. `ssh`/`fw` are `None` when their reader failed outright.
+pub(crate) fn build_report(
+    facts: &Facts,
+    ssh: Option<&SshdStatus>,
+    fw: Option<&FirewallStatus>,
+    admin: Admin,
+    privileged: bool,
+    login_user: &str,
+    mut notes: Vec<String>,
+) -> SecurityReport {
+    let pw = password_login(ssh);
+    let mut sections = vec![ssh_section(ssh, privileged), firewall_section(fw)];
+    if facts.complete {
+        sections.push(accounts_section(facts, login_user));
+        sections.push(login_section(facts, pw));
+        sections.push(updates_section(facts));
+        sections.push(ports_section(facts, fw));
+        sections.push(system_section(facts));
+    } else {
+        notes.push("서버가 점검 내용을 끝까지 돌려주지 않아 계정·로그인·업데이트·포트 항목은 건너뛰었습니다.".into());
+    }
+    let (score, n) = score_of(&sections);
+    SecurityReport {
+        admin,
+        privileged,
+        os: facts.os.clone(),
+        kernel: facts.kernel.clone(),
+        score,
+        good: n[0],
+        info: n[1],
+        warn: n[2],
+        bad: n[3],
+        unknown: n[4],
+        sections,
+        notes,
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Running it
+// ---------------------------------------------------------------------------------------------
+
+/// Read the security basics of one server. `sudo_password` (or a root login) lets the script see
+/// everything; without it the facts that need root are marked "could not check". Read-only.
+pub async fn security_report(
+    server: &Server,
+    key: &KeyEntry,
+    via: &[Hop],
+    sudo_password: Option<&str>,
+    timeouts: Timeouts,
+) -> Result<SecurityReport> {
+    let want_root = server.user == "root" || sudo_password.is_some_and(|p| !p.is_empty());
+    let pw = if want_root { sudo_password } else { None };
+    let facts_job = async {
+        let h = connect(server, key, via, timeouts.connect, false).await?;
+        let long = Duration::from_secs(90).max(timeouts.command);
+        let result: Result<(String, bool, Admin)> = async {
+            if want_root {
+                match run_root(&h, SCRIPT, pw, long).await? {
+                    RootRun::Output(out) => return Ok((out, true, if server.user == "root" { Admin::Root } else { Admin::Sudo })),
+                    RootRun::NoAdmin(a) => {
+                        // wrong password and the like: still give the user what can be read without it
+                        let o = run(&h, "sh -s", lf(SCRIPT).as_bytes(), long).await?;
+                        return Ok((o.stdout, false, a));
+                    }
+                }
+            }
+            let o = run(&h, "sh -s", lf(SCRIPT).as_bytes(), long).await?;
+            Ok((o.stdout, false, Admin::NeedPassword))
+        }
+        .await;
+        let _ = h.disconnect(russh::Disconnect::ByApplication, "", "en").await;
+        result
+    };
+    let (facts_res, ssh_res, fw_res) = tokio::join!(facts_job, sshd_status(server, key, via, pw, timeouts), firewall_status(server, key, via, pw, timeouts));
+    let (out, privileged, admin) = facts_res?;
+    let mut notes = Vec::new();
+    if !privileged {
+        notes.push(match &admin {
+            Admin::NeedPassword => "관리자 권한 없이 읽을 수 있는 것만 점검했습니다. sudo 비밀번호를 입력하면 방화벽·계정·sudo 설정·로그까지 전체를 점검합니다.".to_string(),
+            a => format!("{} 관리자 권한 없이 읽을 수 있는 것만 점검했습니다.", admin_text(a)),
+        });
+    }
+    let ssh = match ssh_res {
+        Ok(s) => Some(s),
+        Err(e) => {
+            notes.push(format!("SSH 설정을 읽지 못했습니다: {e}"));
+            None
+        }
+    };
+    let fw = match fw_res {
+        Ok(f) => Some(f),
+        Err(e) => {
+            notes.push(format!("방화벽을 읽지 못했습니다: {e}"));
+            None
+        }
+    };
+    Ok(build_report(&parse_facts(&out), ssh.as_ref(), fw.as_ref(), admin, privileged, &server.user, notes))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::firewall::{FwBackend, FwRule};
+
+    fn rule(to: &str, action: &str, from: &str) -> FwRule {
+        FwRule { id: "1".into(), to: to.into(), action: action.into(), from: from.into(), v6: false, text: String::new() }
+    }
+
+    fn fw(active: bool, default_in: &str, rules: Vec<FwRule>) -> FirewallStatus {
+        FirewallStatus { admin: Admin::Sudo, tools: vec!["ufw".into()], backend: Some(FwBackend::Ufw), active, default_in: Some(default_in.into()), ssh_ports: vec![22], rules, note: None }
+    }
+
+    const SAMPLE: &str = "ESS_UID=0\nESS_BEGIN\nESS_OS=Debian GNU/Linux 13 (trixie)\nESS_KERNEL=6.12.0\nESS_NOW=2000000\n\
+ESS_UID0=toor\nESS_SHADOW=1\nESS_EMPTYPW=guest\nESS_ROOTPW=locked\nESS_LOGINUSER=hhok\nESS_SUDOGRP=sudo:hhok,claude\nESS_SUDOERS_READ=1\nESS_NOPASSWD=hhok ALL=(ALL) NOPASSWD: ALL\n\
+ESS_PERM=/etc/shadow 644 root:shadow\nESS_PERM=/etc/passwd 644 root:root\nESS_PERM=/etc/sudoers 440 root:root\nESS_WW=/etc/cron.d/leaky\n\
+ESS_SSHDIR=hhok 755 600 2\nESS_SSHDIR=root 700 - 0\nESS_SUID_ODD=/opt/odd/su2\n\
+ESS_FAILLOCK_BIN=1\nESS_F2B_BIN=1\nESS_F2B_ACTIVE=inactive\n\
+ESS_FAILED_SRC=journal\nESS_FAILED_N=412\nESS_ACCEPTED_PW=3\nESS_ACCEPTED_KEY=9\nESS_FAILED_IP=203.0.113.9 300\nESS_FAILED_USER=admin 200\nESS_WHO=hhok (10.0.0.2)\n\
+ESS_PM=apt\nESS_REBOOT=1\nESS_UPG_N=12\nESS_UPG_SEC=4\nESS_APT_STAMP=100000\n\
+ESS_LISTEN=tcp   LISTEN 0      128          0.0.0.0:22         0.0.0.0:*    users:((\"sshd\",pid=614,fd=3))\n\
+ESS_LISTEN=tcp   LISTEN 0      128             [::]:22            [::]:*    users:((\"sshd\",pid=614,fd=4))\n\
+ESS_LISTEN=tcp   LISTEN 0      511          0.0.0.0:3306       0.0.0.0:*    users:((\"mysqld\",pid=900,fd=21))\n\
+ESS_LISTEN=tcp   LISTEN 0      511        127.0.0.1:6379       0.0.0.0:*    users:((\"redis-server\",pid=901,fd=6))\n\
+ESS_LISTEN=udp   UNCONN 0      0         127.0.0.54:53         0.0.0.0:*\n\
+ESS_LISTEN=udp   UNCONN 0      0            0.0.0.0:68         0.0.0.0:*\n\
+ESS_SYSCTL=kernel.randomize_va_space 1\nESS_SYSCTL=net.ipv4.ip_forward 1\nESS_NTP=no\nESS_DISK=/var 93%\nESS_END\n";
+
+    fn find<'a>(r: &'a SecurityReport, section: &str, needle: &str) -> Option<&'a Check> {
+        r.sections.iter().find(|s| s.id == section)?.checks.iter().find(|c| c.title.contains(needle))
+    }
+
+    #[test]
+    fn facts_are_read_back() {
+        let f = parse_facts(SAMPLE);
+        assert!(f.complete && f.root && f.shadow);
+        assert_eq!(f.os.as_deref(), Some("Debian GNU/Linux 13 (trixie)"));
+        assert_eq!(f.uid0, vec!["toor"]);
+        assert_eq!(f.empty_pw, vec!["guest"]);
+        assert_eq!(f.sudo_groups, vec![("sudo".to_string(), vec!["hhok".to_string(), "claude".to_string()])]);
+        assert_eq!(f.perms[0], ("/etc/shadow".to_string(), 0o644, "root:shadow".to_string()));
+        assert_eq!(f.ssh_dirs[0], SshDir { user: "hhok".into(), dir_mode: Some(0o755), keys_mode: Some(0o600), keys: Some(2) });
+        assert_eq!(f.ssh_dirs[1].keys_mode, None, "'-' means no authorized_keys file");
+        assert_eq!(f.failed_ips, vec![("203.0.113.9".to_string(), 300)]);
+        assert_eq!(f.listens.len(), 6);
+        assert_eq!(f.listens[0], Listen { proto: "tcp".into(), scope: Scope::Wild, port: 22, process: Some("sshd".into()) });
+        assert_eq!(f.listens[1].scope, Scope::Wild, "[::] is the wildcard");
+        assert_eq!(f.listens[3].scope, Scope::Loopback);
+        assert_eq!(f.disks, vec![("/var".to_string(), 93)]);
+        assert!(!parse_facts("ESS_BEGIN\nESS_OS=x\n").complete, "no ESS_END: the script did not finish");
+    }
+
+    #[test]
+    fn the_other_port_readers_agree() {
+        let f = parse_facts("ESS_NETSTAT=tcp6       0      0 :::80                   :::*                    LISTEN      812/nginx: master\nESS_NETSTAT=udp        0      0 127.0.0.53:53           0.0.0.0:*                           400/systemd-resolve\nESS_PROCNET=tcp wild 22\nESS_PROCNET=tcp6 lo 631\nESS_END\n");
+        assert_eq!(f.listens[0], Listen { proto: "tcp".into(), scope: Scope::Wild, port: 80, process: Some("nginx".into()) });
+        assert_eq!(f.listens[1].scope, Scope::Loopback);
+        assert_eq!((f.listens[2].port, f.listens[2].process.clone()), (22, None));
+        assert_eq!(f.listens[3].scope, Scope::Loopback);
+    }
+
+    #[test]
+    fn rules_are_matched_to_ports() {
+        assert_eq!(covers("22/tcp", 22, "tcp"), Some(true));
+        assert_eq!(covers("22/tcp", 22, "udp"), Some(false));
+        assert_eq!(covers("22", 22, "udp"), Some(true));
+        assert_eq!(covers("80,443/tcp", 443, "tcp"), Some(true));
+        assert_eq!(covers("6000:6007/tcp", 6003, "tcp"), Some(true));
+        assert_eq!(covers("6000:6007/tcp", 6008, "tcp"), Some(false));
+        assert_eq!(covers("ssh", 22, "tcp"), Some(true));
+        assert_eq!(covers("http", 22, "tcp"), Some(false));
+        assert_eq!(covers("Nginx Full", 80, "tcp"), None, "application profiles cannot be read");
+        assert_eq!(covers("Anywhere", 1234, "tcp"), Some(true));
+    }
+
+    #[test]
+    fn the_firewall_decides_whether_a_port_is_reachable() {
+        let on = fw(true, "deny", vec![rule("22/tcp", "ALLOW IN", "Anywhere"), rule("5432/tcp", "ALLOW IN", "10.0.0.0/24")]);
+        assert_eq!(cover(Some(&on), 22, "tcp"), Cover::Open);
+        assert_eq!(cover(Some(&on), 3306, "tcp"), Cover::Closed);
+        assert_eq!(cover(Some(&on), 5432, "tcp"), Cover::Limited);
+        let off = fw(false, "deny", vec![]);
+        assert_eq!(cover(Some(&off), 3306, "tcp"), Cover::Open, "a firewall that is off blocks nothing");
+        let allow_default = fw(true, "allow", vec![rule("3306/tcp", "DENY IN", "Anywhere")]);
+        assert_eq!(cover(Some(&allow_default), 3306, "tcp"), Cover::Closed);
+        assert_eq!(cover(Some(&allow_default), 80, "tcp"), Cover::Open);
+        let profile = fw(true, "deny", vec![rule("Nginx Full", "ALLOW IN", "Anywhere")]);
+        assert_eq!(cover(Some(&profile), 3306, "tcp"), Cover::Unknown);
+        assert_eq!(cover(None, 22, "tcp"), Cover::Unknown);
+    }
+
+    #[test]
+    fn a_neglected_server_gets_a_low_score_and_clear_findings() {
+        let f = parse_facts(SAMPLE);
+        let firewall = fw(false, "allow", vec![]);
+        let r = build_report(&f, None, Some(&firewall), Admin::Sudo, true, "hhok", vec![]);
+        assert!(find(&r, "accounts", "UID 0").unwrap().grade == Grade::Bad);
+        assert!(find(&r, "accounts", "비어 있는").unwrap().grade == Grade::Bad);
+        assert!(find(&r, "accounts", "비밀번호 없이 sudo").unwrap().grade == Grade::Warn);
+        assert!(find(&r, "accounts", "권한이 위험하게").unwrap().detail.contains("/etc/shadow") && find(&r, "accounts", "권한이 위험하게").unwrap().detail.contains("leaky"));
+        assert!(find(&r, "accounts", "키 폴더").unwrap().detail.contains("755"));
+        assert!(find(&r, "accounts", "setuid").is_some());
+        assert!(find(&r, "login", "faillock").unwrap().grade == Grade::Warn, "password login state unknown counts as on");
+        assert!(find(&r, "login", "fail2ban").unwrap().grade == Grade::Warn);
+        assert!(find(&r, "login", "412").unwrap().detail.contains("203.0.113.9"));
+        assert!(find(&r, "updates", "보안 업데이트 4개").is_some());
+        assert!(find(&r, "updates", "재시작").is_some());
+        assert!(find(&r, "updates", "자동").unwrap().grade == Grade::Warn);
+        let mysql = find(&r, "ports", "MySQL").unwrap();
+        assert!(mysql.grade == Grade::Bad && mysql.page.as_deref() == Some("firewall"), "an open DB port with no firewall is the worst case");
+        assert!(find(&r, "ports", "Redis").is_none(), "redis listens on loopback only");
+        assert!(find(&r, "ports", "TCP 포트 2개").unwrap().title.contains("22 sshd"));
+        assert!(find(&r, "system", "ASLR").unwrap().grade == Grade::Warn);
+        assert!(find(&r, "system", "시간").unwrap().grade == Grade::Warn);
+        assert!(find(&r, "system", "디스크 /var").unwrap().grade == Grade::Warn);
+        assert!(find(&r, "firewall", "꺼져").unwrap().page.as_deref() == Some("firewall"));
+        assert!(r.score < 40, "score {}", r.score);
+        assert!(r.bad >= 4 && r.warn >= 8);
+        assert_eq!(r.os.as_deref(), Some("Debian GNU/Linux 13 (trixie)"));
+    }
+
+    #[test]
+    fn a_firewalled_key_only_server_with_updates_is_clean() {
+        let good = "ESS_UID=0\nESS_BEGIN\nESS_SHADOW=1\nESS_ROOTPW=locked\nESS_LOGINUSER=hhok\nESS_SUDOERS_READ=1\n\
+ESS_PERM=/etc/shadow 640 root:shadow\nESS_PERM=/etc/passwd 644 root:root\nESS_PERM=/etc/sudoers 440 root:root\nESS_SSHDIR=hhok 700 600 1\n\
+ESS_F2B_BIN=1\nESS_F2B_ACTIVE=active\nESS_F2B_JAILS=sshd\nESS_F2B_BANNED=2\nESS_FAILED_SRC=journal\nESS_FAILED_N=0\nESS_ACCEPTED_PW=0\n\
+ESS_PM=apt\nESS_UPG_N=0\nESS_UPG_SEC=0\nESS_NOW=100\nESS_APT_STAMP=90\nESS_UNATT_BIN=1\nESS_UNATT_ON=Unattended-Upgrade \"1\";\n\
+ESS_LISTEN=tcp LISTEN 0 128 0.0.0.0:22 0.0.0.0:* users:((\"sshd\",pid=1,fd=3))\nESS_LISTEN=tcp LISTEN 0 128 0.0.0.0:3306 0.0.0.0:* users:((\"mysqld\",pid=2,fd=3))\n\
+ESS_SYSCTL=kernel.randomize_va_space 2\nESS_NTP=yes\nESS_APPARMOR=1\nESS_END\n";
+        let ssh = SshdStatus { admin: Admin::Sudo, sshd_path: Some("/usr/sbin/sshd".into()), version: None, effective: Some(vec![("passwordauthentication".into(), "no".into())]), lines: vec![], has_match: false, findings: vec![crate::sshd::Finding { level: Level::Good, title: "비밀번호 로그인이 꺼져 있습니다".into(), detail: String::new() }] };
+        let firewall = fw(true, "deny", vec![rule("22/tcp", "ALLOW IN", "Anywhere")]);
+        let r = build_report(&parse_facts(good), Some(&ssh), Some(&firewall), Admin::Sudo, true, "hhok", vec![]);
+        assert_eq!((r.bad, r.warn), (0, 0), "{:#?}", r.sections.iter().flat_map(|s| s.checks.iter().filter(|c| matches!(c.grade, Grade::Warn | Grade::Bad)).map(|c| &c.title)).collect::<Vec<_>>());
+        assert_eq!(r.score, 100);
+        assert!(find(&r, "ports", "MySQL").unwrap().grade == Grade::Info, "closed by the firewall: noted, not penalised");
+        assert!(find(&r, "login", "faillock").unwrap().grade == Grade::Info, "key-only SSH: faillock matters little");
+        assert!(find(&r, "login", "fail2ban 이 동작").unwrap().detail.contains("sshd"));
+    }
+
+    #[test]
+    fn without_administrator_rights_unreadable_things_are_unknown_not_guessed() {
+        let f = parse_facts("ESS_UID=1000\nESS_BEGIN\nESS_PERM=/etc/passwd 644 root:root\nESS_PM=apt\nESS_UPG_N=0\nESS_UPG_SEC=0\nESS_PROCNET=tcp wild 22\nESS_END\n");
+        let denied = FirewallStatus { admin: Admin::NeedPassword, tools: vec![], backend: None, active: false, default_in: None, ssh_ports: vec![], rules: vec![], note: None };
+        let r = build_report(&f, None, Some(&denied), Admin::NeedPassword, false, "hhok", vec![]);
+        for (sec, needle) in [("ssh", "SSH 설정을 확인하지"), ("firewall", "방화벽을 확인하지"), ("accounts", "비어 있는 계정을 확인하지"), ("accounts", "sudo 설정"), ("login", "로그인 실패 기록을 확인하지")] {
+            assert_eq!(find(&r, sec, needle).map(|c| c.grade), Some(Grade::Unknown), "{sec}/{needle}");
+        }
+        assert!(r.unknown >= 5);
+        assert!(find(&r, "ports", "TCP 포트 1개").unwrap().detail.contains("관리자 권한이 없어"));
+        assert_eq!(i32::from(r.score), 100 - 4 * r.warn as i32 - 12 * r.bad as i32, "only warnings and problems cost points, never what could not be checked");
+    }
+
+    #[test]
+    fn a_script_that_did_not_finish_is_reported_not_trusted() {
+        let r = build_report(&parse_facts("ESS_UID=0\nESS_BEGIN\nESS_OS=x\n"), None, None, Admin::Root, true, "root", vec![]);
+        assert!(r.sections.iter().all(|s| s.id == "ssh" || s.id == "firewall"));
+        assert!(r.notes.iter().any(|n| n.contains("끝까지")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_script_really_runs_here() {
+        let o = std::process::Command::new("/bin/sh").arg("-c").arg(SCRIPT).output().unwrap();
+        let out = String::from_utf8_lossy(&o.stdout);
+        let f = parse_facts(&out);
+        assert!(f.complete, "the script must reach its end: {out}");
+        assert!(f.kernel.is_some() && f.now.is_some());
+        assert!(f.perms.iter().any(|(p, _, _)| p == "/etc/passwd"));
+        let r = build_report(&f, None, None, Admin::Root, f.root, "root", vec![]);
+        assert!(r.sections.len() == 7 && r.score <= 100);
+    }
+}

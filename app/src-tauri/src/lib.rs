@@ -582,6 +582,15 @@ async fn fetch_logs(
     ess_ssh::fetch_logs(&server, &key, &via, pw.as_deref(), &query, ess_ssh::Timeouts::default()).await.map_err(e)
 }
 
+/// The security basics of one server in one report (SSH, firewall, accounts, login protection,
+/// updates, open ports). Read-only; uses the kept (or typed) sudo password when there is one.
+#[tauri::command]
+async fn security_report(state: State<'_, AppState>, server_id: String, sudo_password: Option<String>) -> R<ess_ssh::SecurityReport> {
+    let (server, key, via) = state.svc.terminal_target(&server_id).map_err(e)?;
+    let pw = pick_sudo(&state.svc, &server_id, &key, sudo_password, false);
+    ess_ssh::security_report(&server, &key, &via, pw.as_deref(), ess_ssh::Timeouts::default()).await.map_err(e)
+}
+
 fn outcome_key(o: ess_ssh::ChangeOutcome) -> &'static str {
     use ess_ssh::ChangeOutcome::*;
     match o {
@@ -970,6 +979,7 @@ pub fn run() {
             install_tools,
             log_sources,
             fetch_logs,
+            security_report,
             sshd_status,
             sshd_register_sudo,
             sshd_forget_sudo,

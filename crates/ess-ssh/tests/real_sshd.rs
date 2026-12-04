@@ -1939,3 +1939,44 @@ fn the_firewalld_firewall_keeps_changes_only_after_the_login_check() {
     assert!(fw_status(&f, Some(SUDO_PW)).active);
     assert!(read("perm", "ports").contains("22/tcp") && read("perm", "ports").contains("2222/tcp"), "ssh ports kept: {}", read("perm", "ports"));
 }
+
+#[test]
+fn the_security_report_reads_a_real_server_and_says_what_it_could_not_check() {
+    use ess_ssh::{Admin, Grade};
+    let Some(f) = change_fixture() else { return };
+    let user = f.sshd.user.clone();
+    // a sudo rule without a password, which the report must point out
+    let nopw = format!("/etc/sudoers.d/ess-test-nopw-{user}");
+    std::fs::write(&nopw, format!("{user} ALL=(ALL) NOPASSWD: /usr/bin/ess-report-test\n")).unwrap();
+    sh(&format!("chmod 440 {nopw}"));
+    let report = |pw: Option<&str>| rt().block_on(ess_ssh::security_report(&f.server, &f.key, &[], pw, Timeouts::default())).unwrap();
+    let grade = |r: &ess_ssh::SecurityReport, sec: &str, needle: &str| r.sections.iter().find(|s| s.id == sec).and_then(|s| s.checks.iter().find(|c| c.title.contains(needle))).map(|c| c.grade);
+
+    // With the sudo password everything is read.
+    let r = report(Some(SUDO_PW));
+    assert!(r.privileged && r.admin == Admin::Sudo, "{:?} {:?}", r.admin, r.notes);
+    assert_eq!(r.sections.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["ssh", "firewall", "accounts", "login", "updates", "ports", "system"]);
+    assert!(r.os.is_some() && r.kernel.is_some());
+    assert_eq!(grade(&r, "accounts", "비밀번호 없이 sudo"), Some(Grade::Warn), "{:#?}", r.sections[2]);
+    assert!(r.sections[2].checks.iter().any(|c| c.detail.contains("ess-report-test")));
+    assert!(grade(&r, "accounts", "비어 있는 계정을 확인하지").is_none(), "shadow was readable as root");
+    assert!(r.sections.iter().flat_map(|s| &s.checks).all(|c| c.grade != Grade::Unknown || c.title.contains("확인하지") || c.title.contains("알 수 없") || c.title.contains("못합니다")), "unknowns are always worded as such");
+    assert!(r.score <= 100 && r.good + r.info + r.warn + r.bad + r.unknown > 10);
+    assert!(!r.sections[0].checks.is_empty() && r.sections[0].checks.iter().all(|c| c.grade != Grade::Unknown), "sshd -T was readable as root: {:?}", r.sections[0]);
+
+    // Without a password the user still gets what can be read, and is told what was skipped.
+    let r = report(None);
+    assert!(!r.privileged && r.admin == Admin::NeedPassword, "{:?}", r.admin);
+    assert_eq!(grade(&r, "accounts", "sudo 설정"), Some(Grade::Unknown), "{:#?}", r.sections[2]);
+    assert_eq!(grade(&r, "firewall", "방화벽을 확인하지"), Some(Grade::Unknown));
+    assert!(r.notes.iter().any(|n| n.contains("sudo 비밀번호")), "{:?}", r.notes);
+    assert!(r.sections.len() == 7, "the readable half is still reported");
+
+    // A wrong password is explained, and the readable half is still reported.
+    let r = report(Some("not-the-password"));
+    assert!(!r.privileged && r.admin == Admin::WrongPassword, "{:?}", r.admin);
+    assert!(r.notes.iter().any(|n| n.contains("맞지 않습니다")), "{:?}", r.notes);
+    assert!(r.sections.len() == 7);
+
+    let _ = std::fs::remove_file(&nopw);
+}

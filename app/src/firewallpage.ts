@@ -16,6 +16,9 @@ const PRESETS: [string, string, "tcp" | "udp"][] = [
 
 let chosen: string | null = null;
 
+/** Open the page on this server (used by the security report's shortcuts). */
+export function chooseFirewallServer(id: string) { chosen = id; }
+
 const HIST_OUTCOME: Record<string, [string, string]> = {
   applied: ["ok", "적용됨"], rolled_back: ["bad", "되돌림"], auto_restore_pending: ["bad", "확인 못 함"], not_applied: ["warn", "바꾸지 않음"], error: ["bad", "실패"],
 };

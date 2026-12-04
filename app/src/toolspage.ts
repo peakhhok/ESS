@@ -9,6 +9,9 @@ import { activeServerId, fetchTools } from "./workspace";
 import { clear, copyText, h, toast } from "./util";
 
 let chosen: string | null = null;
+
+/** Open the page on this server (used by the security report's shortcuts). */
+export function chooseToolsServer(id: string) { chosen = id; }
 let filter = "";
 let onlyMissing = false;
 

@@ -284,6 +284,24 @@ export interface ChangeRecord {
   detail: string;
 }
 
+export type Grade = "good" | "info" | "warn" | "bad" | "unknown";
+export interface SecurityCheck { grade: Grade; title: string; detail: string; fix: string | null; page: "firewall" | "tools" | null }
+export interface SecuritySection { id: string; title: string; checks: SecurityCheck[] }
+export interface SecurityReport {
+  admin: SshdAdmin;
+  privileged: boolean;
+  os: string | null;
+  kernel: string | null;
+  score: number;
+  good: number;
+  info: number;
+  warn: number;
+  bad: number;
+  unknown: number;
+  sections: SecuritySection[];
+  notes: string[];
+}
+
 export interface LogSources { journal: boolean; root: boolean; units: string[]; files: string[] }
 export type LogSource = { kind: "system" } | { kind: "ssh" } | { kind: "kernel" } | { kind: "unit"; value: string } | { kind: "file"; value: string };
 export interface LogQuery { source: LogSource; lines: number; priority: number | null; since: "all" | "hour" | "day" | "week" | "boot" }
@@ -374,6 +392,7 @@ export const api = {
     invoke<ChangeReport>("firewall_change", { serverId, backend, action, sudoPassword, useLoginPassword }),
   changeHistory: (serverId: string) => invoke<ChangeRecord[]>("change_history", { serverId }),
   clearChangeHistory: (serverId: string) => invoke<void>("clear_change_history", { serverId }),
+  securityReport: (serverId: string, sudoPassword: string | null) => invoke<SecurityReport>("security_report", { serverId, sudoPassword }),
   logSources: (serverId: string) => invoke<LogSources>("log_sources", { serverId }),
   fetchLogs: (serverId: string, query: LogQuery, sudoPassword: string | null) =>
     invoke<LogReport>("fetch_logs", { serverId, query, sudoPassword }),
