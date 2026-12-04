@@ -1,9 +1,12 @@
 // The AI helper: a drawer on the right side with a plain chat to the user's own Claude Code.
 // It can only advise. It cannot run anything on this PC or on a server.
-import { api, errText, events, type AiEvent, type AiStatus, type AiWindow, type Chat, type ChatInfo, type ChatMessage, type Overview } from "./api";
+import { api, errText, events, type AiEvent, type AiStatus, type AiWindow, type Chat, type ChatInfo, type ChatMessage, type ExecOut, type Overview, type PlannedCommand } from "./api";
 import { renderMarkdown } from "./md";
-import { clear, copyText, fmtDateTime, h, modal, toast } from "./util";
-import { pasteToActiveTerminal, terminalText } from "./workspace";
+import { clear, copyText, field, fmtDateTime, h, modal, toast } from "./util";
+import { activeServerId, pasteToActiveTerminal, terminalText } from "./workspace";
+
+/** Most rounds of "AI asks for commands → results go back" for one question. */
+const MAX_ROUNDS = 6;
 
 interface Msg extends ChatMessage {
   /** Shown under the answer; not saved. */
@@ -31,6 +34,13 @@ let cur: { id: string; title: string; created: number; messages: Msg[] } = fresh
 let pending: Attach[] = [];
 let draft = "";
 let busyId: string | null = null;
+let execServers: string[] = [];
+let execTarget = "";
+let abortExec = false;
+let execLive = "";
+/** Bumped when the vault locks, so a loop that was running stops. */
+let gen = 0;
+let execEl: HTMLElement | null = null;
 let limits: { five_hour: AiWindow | null; seven_day: AiWindow | null; status: string | null } = readLimits();
 
 function fresh() {
@@ -83,7 +93,12 @@ export function repaintAi() {
 
 /** Forget everything in memory (the vault was locked). Saved conversations stay in the vault. */
 export function resetAi() {
-  if (busyId) void api.aiCancel(busyId).catch(() => {});
+  gen++;
+  abortExec = true;
+  execServers = [];
+  execTarget = "";
+  execLive = "";
+  if (busyId && busyId !== "exec") void api.aiCancel(busyId).catch(() => {});
   busyId = null;
   open = false;
   status = null;
@@ -137,7 +152,10 @@ export async function setAiEnabled(on: boolean): Promise<boolean> {
     return !on;
   }
   if (!on) {
-    if (busyId) void api.aiCancel(busyId).catch(() => {});
+    for (const sid of execServers) void api.aiExecSet(sid, false).catch(() => {});
+    execServers = [];
+    if (busyId && busyId !== "exec") void api.aiCancel(busyId).catch(() => {});
+    abortExec = true;
     if (open) toggleAi(false);
   } else {
     status = null;
@@ -190,6 +208,7 @@ async function check() {
     status = { available: false, version: null, logged_in: null, auth_method: null, api_key_env: false, platform: "" };
   }
   checking = false;
+  try { execServers = await api.aiExecServers(); } catch { execServers = []; }
   if (status.available && status.logged_in !== false) void loadChats();
   paint();
 }
@@ -282,13 +301,14 @@ function paintChat(into: HTMLElement, ov: Overview, st: AiStatus) {
       void send();
     }
   });
-  sendBtn = h("button", { class: "btn primary", type: "button", onclick: () => (busyId ? void api.aiCancel(busyId) : void send()) }, busyId ? "■ 중지" : "보내기");
+  sendBtn = h("button", { class: "btn primary", type: "button", onclick: () => (busyId === "exec" ? (abortExec = true) : busyId ? void api.aiCancel(busyId) : void send()) }, busyId ? "■ 중지" : "보내기");
 
   into.append(
     head([
       h("button", { class: "btn small ghost", type: "button", title: "이 대화 삭제", onclick: () => void deleteCurrent() }, "🗑"),
     ]),
     h("div", { class: "ai-sub" }, selectEl, limitEl),
+    execEl = h("div", { class: "ai-exec" }),
     ...warns,
     msgsEl,
     chipsEl,
@@ -306,6 +326,7 @@ function paintChat(into: HTMLElement, ov: Overview, st: AiStatus) {
   paintLimits();
   paintChips();
   paintMsgs();
+  paintExec();
   if (ov.settings.ai_model) hintEl.textContent = `모델 ${ov.settings.ai_model}`;
   if (!chats.length && !checking) void loadChats();
 }
@@ -332,6 +353,10 @@ function pasteCode(code: string) {
 }
 
 function msgNode(m: Msg): HTMLElement {
+  if (m.kind === "exec") {
+    const n = m.text.split("\n").filter((l) => l.startsWith("$ ")).length;
+    return h("details", { class: "ai-msg exec" }, h("summary", {}, `🖥 서버 명령 결과 (${n}개)`), h("pre", { class: "ai-pre" }, m.text));
+  }
   if (m.role === "user") {
     return h("div", { class: "ai-msg user" },
       h("div", { class: "ai-text" }, m.text),
@@ -359,7 +384,8 @@ function paintMsgs(stick = true) {
     return;
   }
   for (const m of cur.messages) el.append(msgNode(m));
-  if (busyId && !cur.messages[cur.messages.length - 1].text) el.append(h("div", { class: "ai-typing muted" }, "답변을 만드는 중…"));
+  if (execLive) el.append(h("div", { class: "ai-typing muted" }, execLive));
+  else if (busyId && busyId !== "exec" && !cur.messages[cur.messages.length - 1].text) el.append(h("div", { class: "ai-typing muted" }, "답변을 만드는 중…"));
   if (stick || nearEnd) el.scrollTop = el.scrollHeight;
 }
 
@@ -396,7 +422,7 @@ async function deleteCurrent() {
 async function persist() {
   const ov = getOv();
   if (!ov?.settings.ai_save_history) return;
-  const messages = cur.messages.filter((m) => m.text.trim()).map(({ role, text, at, attachments, input_tokens, output_tokens }) => ({ role, text, at, attachments, input_tokens, output_tokens }));
+  const messages = cur.messages.filter((m) => m.text.trim()).map(({ role, text, at, attachments, input_tokens, output_tokens, kind }) => ({ role, text, at, attachments, input_tokens, output_tokens, kind }));
   if (!messages.length) return;
   const chat: Chat = { id: cur.id, title: cur.title, created: cur.created, updated: Math.floor(Date.now() / 1000), messages };
   try {
@@ -407,6 +433,135 @@ async function persist() {
   }
 }
 
+// ---- running commands for the AI ----------------------------------------------------
+
+/** Servers the AI could be given (jump hosts are for passing through, not for working on). */
+function execChoices(): { id: string; name: string }[] {
+  return (getOv()?.servers ?? []).filter((x) => !x.jump_only).map((x) => ({ id: x.id, name: x.name }));
+}
+
+function paintExec() {
+  if (!execEl) return;
+  clear(execEl);
+  const list = execChoices();
+  if (!list.length) return;
+  if (!list.some((x) => x.id === execTarget)) execTarget = list.find((x) => x.id === activeServerId())?.id ?? list[0].id;
+  const on = execServers.includes(execTarget);
+  const name = list.find((x) => x.id === execTarget)?.name ?? "";
+  const sel = h("select", { class: "ai-select", disabled: !!busyId, onchange: async () => {
+    if (execServers.includes(execTarget)) { await api.aiExecSet(execTarget, false).catch(() => {}); execServers = await api.aiExecServers().catch(() => []); }
+    execTarget = sel.value;
+    paintExec();
+  } }, ...list.map((x) => h("option", { value: x.id, selected: x.id === execTarget }, x.name))) as HTMLSelectElement;
+  const box = h("input", { type: "checkbox", checked: on, disabled: !!busyId, onchange: async () => {
+    try {
+      if (box.checked) {
+        if (!(await execConsent(name))) { box.checked = false; return; }
+        await api.aiExecSet(execTarget, true);
+      } else {
+        await api.aiExecSet(execTarget, false);
+      }
+    } catch (e) {
+      box.checked = !box.checked;
+      toast(errText(e), "err");
+    }
+    execServers = await api.aiExecServers().catch(() => []);
+    paintExec();
+  } }) as HTMLInputElement;
+  execEl.append(
+    h("label", { class: "ai-exec-row", title: "켜면 AI 가 이 서버에서 명령을 실행해 달라고 요청할 수 있습니다. 읽기 전용 명령만 자동 실행되고, 그 밖의 것은 매번 승인을 받습니다. 잠그거나 종료하면 꺼집니다." },
+      box, h("span", {}, "AI 가 서버에서 명령 실행"), sel),
+    ...(on ? [h("div", { class: "ai-exec-on" }, `⚡ “${name}” 에서 AI 가 명령을 요청할 수 있습니다 — 읽기 전용은 자동, 그 외는 매번 승인`)] : []));
+}
+
+async function execConsent(server: string): Promise<boolean> {
+  const body = h("div", {},
+    h("p", { style: "margin-top:0" }, `AI 가 서버 “${server}” 에서 명령을 실행해 달라고 요청할 수 있게 합니다. AI 가 직접 실행하는 것은 아니고, 요청을 ESS 가 받아 아래 규칙대로 처리합니다.`),
+    h("div", { class: "callout" }, h("b", {}, "자동으로 실행되는 것"),
+      h("div", { style: "margin-top:4px" }, "정해진 읽기 전용 명령만 (df, free, ss, journalctl, systemctl status, ufw status, /var/log·/etc 파일 읽기 등). 셸 기호(; && > $() 등)가 들어 있으면 자동 실행되지 않습니다.")),
+    h("div", { class: "callout warn" }, h("b", {}, "매번 승인을 받는 것"),
+      h("div", { style: "margin-top:4px" }, "그 밖의 모든 명령. 정확한 명령이 창에 뜨고 ‘실행’ 을 눌러야만 실행됩니다. 승인은 그 명령 한 번에만 적용되며 ‘앞으로 전부 허용’ 같은 옵션은 없습니다. sudo·삭제·재시작·방화벽/SSH 변경은 빨간색으로 경고합니다.")),
+    h("div", { class: "callout bad" }, h("b", {}, "아예 실행하지 않는 것"),
+      h("div", { style: "margin-top:4px" }, "시스템 폴더 통째 삭제, 디스크 포맷·직접 쓰기, 여러 줄 스크립트, 옵션 붙은 sudo 등.")),
+    h("ul", { class: "ai-list muted" },
+      h("li", {}, "명령 결과(비밀번호·키·해시는 가림)가 Anthropic 으로 전송됩니다."),
+      h("li", {}, "실행한 명령과 거부한 명령은 모두 방화벽 화면의 변경 기록에 남습니다."),
+      h("li", {}, "이 설정은 앱을 잠그거나 종료하면 꺼집니다. 한 질문에서 최대 6번까지만 이어서 실행합니다.")));
+  return (await modal("AI 명령 실행 켜기", body, [{ label: "취소", kind: "ghost" }, { label: "이해했고 켭니다", kind: "primary" }], { wide: true })) === 1;
+}
+
+/** The dialog for a command that needs the user's say. Resolves to the sudo password (or null) when approved, `false` when refused. */
+async function approval(serverId: string, p: PlannedCommand): Promise<{ sudo: string | null } | false> {
+  const server = getOv()?.servers.find((x) => x.id === serverId);
+  const kept = (getOv()?.sudo_servers ?? []).includes(serverId);
+  const needPw = p.root && !kept && server?.user !== "root";
+  const pw = needPw ? (h("input", { type: "password", autocomplete: "off", placeholder: "이번 한 번만 사용합니다" }) as HTMLInputElement) : null;
+  const body = h("div", {},
+    h("p", { style: "margin-top:0" }, `AI 가 서버 “${server?.name ?? ""}” 에서 아래 명령을 실행하려고 합니다.`),
+    h("pre", { class: "ai-pre" }, p.command),
+    p.level === "danger" ? h("div", { class: "callout bad" }, `⚠ 위험: ${p.reason}`) : h("div", { class: "callout" }, p.reason),
+    p.root ? h("div", { class: "callout warn" }, "관리자(sudo) 권한으로 실행합니다. 줄 전체가 root 로 실행됩니다.") : null,
+    pw ? field("sudo 비밀번호", pw) : null,
+    h("div", { class: "muted", style: "font-size:12px" }, "‘실행’ 을 눌러야만 실행됩니다. 이 승인은 이 명령 한 번에만 적용되고, 결과는 변경 기록에 남습니다."));
+  const c = await modal("AI 명령 승인", body, [
+    { label: "거부", kind: "ghost" },
+    { label: "실행", kind: p.level === "danger" ? "danger" : "primary", run: () => { if (pw && !pw.value) { toast("sudo 비밀번호를 입력하세요", "err"); return false; } } },
+  ], { wide: true });
+  return c === 1 ? { sudo: pw?.value || null } : false;
+}
+
+interface Result {
+  command: string;
+  how: string;
+  out: ExecOut | null;
+  text: string;
+}
+
+async function runPlan(serverId: string, plan: PlannedCommand[], myGen: number): Promise<Result[]> {
+  const results: Result[] = [];
+  for (const p of plan) {
+    if (abortExec || gen !== myGen) break;
+    if (p.level === "blocked") {
+      results.push({ command: p.command, how: "실행하지 않음", out: null, text: `실행할 수 없는 명령입니다: ${p.reason}` });
+      continue;
+    }
+    let approved = false;
+    let sudo: string | null = null;
+    if (p.level !== "auto") {
+      execLive = "승인을 기다리는 중…";
+      paintMsgs();
+      const a = await approval(serverId, p);
+      if (gen !== myGen) break;
+      if (!a) {
+        await api.aiExecDeny(serverId, p.command).catch(() => {});
+        results.push({ command: p.command, how: "사용자가 거부함", out: null, text: "사용자가 이 명령의 실행을 거부했습니다. 다른 방법을 제안하거나 이유를 물어보세요." });
+        continue;
+      }
+      approved = true;
+      sudo = a.sudo;
+    }
+    execLive = `서버에서 실행 중: ${p.command.length > 70 ? p.command.slice(0, 70) + "…" : p.command}`;
+    paintMsgs();
+    const how = approved ? "승인 후 실행" : "자동 실행";
+    try {
+      const out = await api.aiExecRun(serverId, p.command, approved, sudo);
+      results.push({ command: p.command, how, out, text: out.output });
+    } catch (e) {
+      results.push({ command: p.command, how: "실행 실패", out: null, text: errText(e) });
+    }
+  }
+  execLive = "";
+  return results;
+}
+
+function formatResults(server: string, results: Result[]): string {
+  const parts = results.map((r) => {
+    const meta = r.out ? `${r.how} · ${r.out.timed_out ? "시간 제한" : r.out.ran ? `종료 코드 ${r.out.code ?? "?"}` : "실행하지 못함"}${r.out.truncated ? " · 가운데 생략" : ""}` : r.how;
+    return `$ ${r.command}\n(${meta})\n${r.text.trim() ? r.text : "(출력 없음)"}`;
+  });
+  return `[서버 명령 실행 결과 — ${server}]\n\n${parts.join("\n\n")}`;
+}
+
 // ---- asking -------------------------------------------------------------------------
 
 function applyLimits(e: Extract<AiEvent, { t: "limits" }>) {
@@ -415,26 +570,20 @@ function applyLimits(e: Extract<AiEvent, { t: "limits" }>) {
   paintLimits();
 }
 
-async function send() {
-  if (busyId || !inputEl) return;
-  const question = inputEl.value.trim();
-  if (!question) return;
-  const now = () => Math.floor(Date.now() / 1000);
-  const atts = pending;
-  const history = cur.messages.filter((m) => m.text.trim()).map((m) => ({ role: m.role, text: m.text }));
+const now = () => Math.floor(Date.now() / 1000);
+
+function historyOf(msgs: Msg[]) {
+  return msgs.filter((m) => m.text.trim()).map((m) => ({ role: m.role, text: m.text }));
+}
+
+/** One question to the AI; streams the answer into a new assistant message. */
+async function answerTurn(question: string, atts: Attach[], history: { role: string; text: string }[], execServerId: string | null): Promise<{ answer: Msg; failure: string; stopped: boolean }> {
+  const answer: Msg = { role: "assistant", text: "", at: now(), attachments: [], input_tokens: 0, output_tokens: 0, kind: "" };
+  cur.messages.push(answer);
   const id = `q${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`;
-  const userMsg: Msg = { role: "user", text: question, at: now(), attachments: atts.map((a) => a.title), input_tokens: 0, output_tokens: 0 };
-  const answer: Msg = { role: "assistant", text: "", at: now(), attachments: [], input_tokens: 0, output_tokens: 0 };
-  if (!cur.title) cur.title = question.replace(/\s+/g, " ").slice(0, 40);
-  cur.messages.push(userMsg, answer);
-  pending = [];
-  draft = "";
-  inputEl.value = "";
   busyId = id;
   if (sendBtn) sendBtn.textContent = "■ 중지";
-  paintChips();
   paintMsgs();
-
   let failure = "";
   let raf = 0;
   const redraw = () => {
@@ -461,7 +610,7 @@ async function send() {
   });
   let stopped = false;
   try {
-    const r = await api.aiAsk({ id, question, history, attachments: atts });
+    const r = await api.aiAsk({ id, question, history, attachments: atts, exec_server_id: execServerId });
     stopped = r.cancelled;
     if (r.failed && !failure) failure = "답변을 받지 못했습니다.";
   } catch (e) {
@@ -471,19 +620,89 @@ async function send() {
     if (raf) cancelAnimationFrame(raf);
   }
   busyId = null;
-  if (sendBtn) sendBtn.textContent = "보내기";
-  if ((failure || stopped) && !answer.text.trim()) {
+  return { answer, failure, stopped };
+}
+
+async function send() {
+  if (busyId || !inputEl) return;
+  const question = inputEl.value.trim();
+  if (!question) return;
+  const myGen = gen;
+  const atts = pending;
+  const history = historyOf(cur.messages);
+  const userMsg: Msg = { role: "user", text: question, at: now(), attachments: atts.map((a) => a.title), input_tokens: 0, output_tokens: 0, kind: "" };
+  if (!cur.title) cur.title = question.replace(/\s+/g, " ").slice(0, 40);
+  cur.messages.push(userMsg);
+  pending = [];
+  draft = "";
+  inputEl.value = "";
+  abortExec = false;
+  paintChips();
+  paintExec();
+
+  const execId = execServers.includes(execTarget) ? execTarget : null;
+  let r = await answerTurn(question, atts, history, execId);
+  if (gen !== myGen) return;
+  if ((r.failure || r.stopped) && !r.answer.text.trim()) {
     // nothing came back: take the question back out so the conversation stays clean, and give it back to edit
     cur.messages.splice(cur.messages.indexOf(userMsg), 2);
     pending = atts;
     draft = question;
     if (inputEl) inputEl.value = question;
+    finish();
     paintChips();
-    paintMsgs();
-    return void (failure && toast(failure, "err"));
+    return void (r.failure && toast(r.failure, "err"));
   }
-  if (stopped) answer.stopped = true;
-  if (failure) answer.note = [answer.note, failure].filter(Boolean).join(" · ");
-  paintMsgs();
+  settle(r);
   void persist();
+
+  // The AI may ask for commands; run them (as allowed) and hand the results back, a few rounds at most.
+  if (execId && !r.failure && !r.stopped) {
+    const serverName = execChoices().find((x) => x.id === execId)?.name ?? "";
+    for (let round = 1; ; round++) {
+      let plan: PlannedCommand[] = [];
+      try { plan = await api.aiExecPlan(r.answer.text); } catch { break; }
+      if (!plan.length || gen !== myGen) break;
+      if (round > MAX_ROUNDS) {
+        r.answer.note = [r.answer.note, `한 질문에서 이어서 실행할 수 있는 최대 ${MAX_ROUNDS}번을 넘어 멈췄습니다.`].filter(Boolean).join(" · ");
+        break;
+      }
+      busyId = "exec";
+      if (sendBtn) sendBtn.textContent = "■ 중지";
+      const results = await runPlan(execId, plan, myGen);
+      if (gen !== myGen) return;
+      if (!results.length) { busyId = null; break; }
+      const before = historyOf(cur.messages);
+      const text = formatResults(serverName, results);
+      cur.messages.push({ role: "user", text, at: now(), attachments: [], input_tokens: 0, output_tokens: 0, kind: "exec" });
+      paintMsgs();
+      if (abortExec) { busyId = null; r.answer.note = [r.answer.note, "중지해서 결과를 AI 에게 보내지 않았습니다."].filter(Boolean).join(" · "); break; }
+      r = await answerTurn("위 서버 명령 실행 결과를 보고 이어서 진행하세요. 더 필요한 명령이 없으면 결과를 정리해 설명하세요.", [{ title: "명령 결과", text }], before, execId);
+      if (gen !== myGen) return;
+      if ((r.failure || r.stopped) && !r.answer.text.trim()) {
+        cur.messages.splice(cur.messages.indexOf(r.answer), 1);
+        if (r.failure) toast(r.failure, "err");
+        break;
+      }
+      settle(r);
+      void persist();
+      if (r.failure || r.stopped) break;
+    }
+  }
+  finish();
+  void persist();
+}
+
+function settle(r: { answer: Msg; failure: string; stopped: boolean }) {
+  if (r.stopped) r.answer.stopped = true;
+  if (r.failure) r.answer.note = [r.answer.note, r.failure].filter(Boolean).join(" · ");
+  paintMsgs();
+}
+
+function finish() {
+  busyId = null;
+  execLive = "";
+  if (sendBtn) sendBtn.textContent = "보내기";
+  paintExec();
+  paintMsgs();
 }

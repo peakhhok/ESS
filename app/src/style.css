@@ -557,3 +557,11 @@ ol.steps { margin: 8px 0 8px 18px; padding: 0; font-size: 13px; line-height: 1.6
 .ai-cmd { margin: 8px 0; }
 .ai-cmdline { display: flex; align-items: center; gap: 6px; background: #0b1020; border: 1px solid var(--line); border-radius: 8px; padding: 4px 6px 4px 10px; }
 .ai-cmdline code { flex: 1; overflow-x: auto; white-space: nowrap; font-family: Consolas, "Cascadia Mono", monospace; font-size: 12.5px; }
+.ai-exec { padding: 6px 12px 0; }
+.ai-exec-row { display: flex; align-items: center; gap: 8px; font-size: 12.5px; }
+.ai-exec-row .ai-select { flex: 1; min-width: 80px; }
+.ai-exec-on { margin-top: 6px; font-size: 12px; color: var(--warn); }
+.ai-msg.exec { align-self: stretch; background: #0b1020; border: 1px dashed var(--line); font-size: 12px; }
+.ai-msg.exec summary { cursor: pointer; color: var(--muted); }
+.ai-msg.exec .ai-pre { margin: 6px 0 0; max-height: 260px; }
+.md-run { color: var(--warn); font-weight: 600; }

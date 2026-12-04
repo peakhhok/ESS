@@ -17,6 +17,8 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::Notify;
 
+pub mod exec;
+
 // ---------------------------------------------------------------------------------------------
 // Finding Claude Code and asking whether it is ready
 // ---------------------------------------------------------------------------------------------
@@ -265,9 +267,37 @@ pub fn redact(text: &str, secrets: &[String]) -> (String, u32) {
         }
     }
 
-    // 3. well-known key shapes
+    // 3. well-known key shapes, then password hashes (`/etc/shadow` lines)
     let (o, c) = redact_tokens(&out);
-    (o, n + c)
+    let (o, h) = redact_hashes(&o);
+    (o, n + c + h)
+}
+
+/// `$6$salt$hash`, `$y$…`, `$2b$…` and friends: what `/etc/shadow` keeps.
+fn redact_hashes(text: &str) -> (String, u32) {
+    const IDS: &[&str] = &["$1$", "$5$", "$6$", "$y$", "$gy$", "$2a$", "$2b$", "$2y$", "$7$", "$argon2id$", "$argon2i$"];
+    let mut out = String::with_capacity(text.len());
+    let mut n = 0u32;
+    let mut rest = text;
+    'outer: while let Some(i) = rest.find('$') {
+        let tail = &rest[i..];
+        for id in IDS {
+            if tail.starts_with(id) {
+                let body: usize = tail.char_indices().take_while(|(_, c)| c.is_ascii_alphanumeric() || matches!(c, '.' | '/' | '$' | '=' | ',' | '+' | '-')).map(|(j, c)| j + c.len_utf8()).last().unwrap_or(0);
+                if body >= id.len() + 16 {
+                    out.push_str(&rest[..i]);
+                    out.push_str("[hidden: hash]");
+                    n += 1;
+                    rest = &tail[body..];
+                    continue 'outer;
+                }
+            }
+        }
+        out.push_str(&rest[..i + 1]);
+        rest = &rest[i + 1..];
+    }
+    out.push_str(rest);
+    (out, n)
 }
 
 fn is_key_char(c: char) -> bool {
@@ -592,6 +622,11 @@ mod tests {
         let (o, n) = redact("key sk-ant-api03-AbCdEfGhIjKlMnOpQrStUv and AKIAABCDEFGHIJKLMNOP ok, ghp_abcdefghijklmnopqrstuvwxyz0123456789 here", &[]);
         assert_eq!(n, 3, "{o}");
         assert!(!o.contains("AbCdEf") && !o.contains("AKIAABCD") && !o.contains("ghp_abc"));
+        let (o, n) = redact("root:$6$abcdefgh$AbCdEfGhIjKlMnOpQrStUvWxYz0123456789.:19000:0:99999:7:::\nme:$y$j9T$saltsaltsalt$hashhashhashhashhashhashhashhashhash:1:2::", &[]);
+        assert_eq!(n, 2, "{o}");
+        assert!(o.starts_with("root:[hidden: hash]:19000") && !o.contains("AbCdEf") && !o.contains("hashhash"), "{o}");
+        let (o, n) = redact("costs $5 and $PATH and $6$x", &[]);
+        assert_eq!((o.as_str(), n), ("costs $5 and $PATH and $6$x", 0), "short or ordinary dollar words stay");
         let (o, n) = redact("the task-ant-farm and sk-short are fine", &[]);
         assert_eq!((o.as_str(), n), ("the task-ant-farm and sk-short are fine", 0), "only whole tokens of the right length");
     }

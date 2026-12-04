@@ -2,6 +2,7 @@
 //! and interactive terminal sessions. Private keys never leave this process:
 //! authentication is done in memory, so no ssh-agent or temp key files are needed.
 
+mod aiexec;
 mod audit;
 mod browse;
 mod conn;
@@ -19,6 +20,7 @@ mod tools;
 mod terminal;
 mod vi;
 
+pub use aiexec::{run_command, ExecResult, RunRequest};
 pub use audit::{security_report, Check, Grade, SecurityReport, Section};
 pub use browse::{download, Access, safe_local_component, Browser, DownloadReport, DownloadRequest, Entry, Listing};
 pub use cwd::{cwd_tracking_installed, install_cwd_tracking, remove_cwd_tracking, snippet as cwd_tracking_snippet, Tracking};

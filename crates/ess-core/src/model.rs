@@ -236,6 +236,10 @@ pub struct ChatMessage {
     pub input_tokens: u64,
     #[serde(default)]
     pub output_tokens: u64,
+    /// Empty for an ordinary message; `exec` for the results of commands run on a server (sent
+    /// back to the AI as data).
+    #[serde(default)]
+    pub kind: String,
 }
 
 /// Most entries kept in [`VaultData::history`]; the oldest go first.
@@ -272,6 +276,7 @@ impl VaultData {
                 m.text = m.text.chars().take(CHAT_TEXT_MAX).collect();
             }
             m.role = if m.role == "assistant" { "assistant".into() } else { "user".into() };
+            m.kind = if m.kind == "exec" { "exec".into() } else { String::new() };
             m.attachments.truncate(10);
         }
         match self.chats.iter_mut().find(|c| c.id == chat.id) {
@@ -519,7 +524,7 @@ mod tests {
         assert!(old.chats.is_empty());
         let old_settings: Settings = serde_json::from_str(r#"{"auto_lock_secs":1,"rotation_reminder_days":1,"default_authorized_options":null}"#).unwrap();
         assert!(!old_settings.ai_enabled && old_settings.ai_save_history && old_settings.ai_model.is_empty());
-        let msg = |i: u64, role: &str| ChatMessage { role: role.into(), text: "x".repeat(if i == 0 { CHAT_TEXT_MAX + 5 } else { 1 }), at: i, attachments: vec!["a".into(); 20], input_tokens: 0, output_tokens: 0 };
+        let msg = |i: u64, role: &str| ChatMessage { role: role.into(), text: "x".repeat(if i == 0 { CHAT_TEXT_MAX + 5 } else { 1 }), at: i, attachments: vec!["a".into(); 20], input_tokens: 0, output_tokens: 0, kind: String::new() };
         let chat = Chat { id: "c1".into(), title: "t\nitle".into(), created: 1, updated: 1, messages: (0..CHAT_MESSAGES_MAX as u64 + 3).map(|i| msg(i, if i % 2 == 0 { "user" } else { "robot" })).collect() };
         d.save_chat(chat.clone());
         assert_eq!(d.chats[0].messages.len(), CHAT_MESSAGES_MAX, "the oldest messages go first");

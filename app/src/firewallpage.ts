@@ -71,7 +71,7 @@ export function renderFirewall(container: HTMLElement, ov: Overview) {
         const [cls, label] = HIST_OUTCOME[r.outcome] ?? ["", r.outcome];
         box.append(h("div", { class: "fw-hrow", title: r.detail },
           h("span", { class: "mono muted" }, fmtDateTime(r.at)),
-          h("span", { class: "pill" }, r.kind === "firewall" ? "🛡 방화벽" : "🔐 SSH"),
+          h("span", { class: "pill" }, r.kind === "firewall" ? "🛡 방화벽" : r.kind === "ai" ? "🤖 AI 명령" : "🔐 SSH"),
           h("span", { class: "fw-hsum" }, r.summary, r.detail ? h("div", { class: "muted fw-hdet" }, r.detail) : null),
           h("span", { class: `pill ${cls}` }, label)));
       }

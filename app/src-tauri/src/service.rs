@@ -129,6 +129,9 @@ pub struct Service {
     last_download_dir: Mutex<Option<PathBuf>>,
     /// Running file transfers: id -> cancel flag.
     transfers: Mutex<HashMap<String, Arc<AtomicBool>>>,
+    /// Servers on which the user switched on "the AI may run commands". Memory only: gone when
+    /// the vault locks and when the app quits.
+    ai_exec: Mutex<std::collections::HashSet<String>>,
 }
 
 fn check_new_password(p: &str) -> Result<()> {
@@ -147,7 +150,29 @@ impl Service {
             browsers: tokio::sync::Mutex::new(HashMap::new()),
             last_download_dir: Mutex::new(None),
             transfers: Mutex::new(HashMap::new()),
+            ai_exec: Mutex::new(std::collections::HashSet::new()),
         }
+    }
+
+    // ---- AI command execution switch ---------------------------------------------------
+
+    /// Switch "the AI may run commands" on or off for one server (only while the vault is open).
+    pub fn ai_exec_set(&self, server_id: &str, on: bool) -> Result<()> {
+        if on {
+            self.with_vault(|v| v.data.server(server_id).map(|_| ()))?;
+            self.ai_exec.lock().unwrap_or_else(|e| e.into_inner()).insert(server_id.to_string());
+        } else {
+            self.ai_exec.lock().unwrap_or_else(|e| e.into_inner()).remove(server_id);
+        }
+        Ok(())
+    }
+
+    pub fn ai_exec_enabled(&self, server_id: &str) -> bool {
+        self.ai_exec.lock().unwrap_or_else(|e| e.into_inner()).contains(server_id)
+    }
+
+    pub fn ai_exec_servers(&self) -> Vec<String> {
+        self.ai_exec.lock().unwrap_or_else(|e| e.into_inner()).iter().cloned().collect()
     }
 
     // ---- file transfers ----------------------------------------------------------------
@@ -281,6 +306,7 @@ impl Service {
         }
         g.vault = None; // Vault's Drop zeroizes the data-encryption key and secrets
         drop(g);
+        self.ai_exec.lock().unwrap_or_else(|e| e.into_inner()).clear();
         self.cancel_all_transfers();
         Ok(())
     }
@@ -299,6 +325,7 @@ impl Service {
             return false;
         }
         g.vault = None;
+        self.ai_exec.lock().unwrap_or_else(|e| e.into_inner()).clear();
         true
     }
 
@@ -1141,7 +1168,7 @@ mod tests {
         s.set_sudo_password(&id, Some("sudo-secret-1")).unwrap();
         let secrets = s.ai_secrets().unwrap();
         assert!(secrets.contains(&"sudo-secret-1".to_string()), "kept sudo passwords are never sent");
-        let chat = ess_core::Chat { id: "c1".into(), title: "첫 대화".into(), created: 5, updated: 9, messages: vec![ess_core::ChatMessage { role: "user".into(), text: "hi".into(), at: 5, attachments: vec![], input_tokens: 0, output_tokens: 0 }] };
+        let chat = ess_core::Chat { id: "c1".into(), title: "첫 대화".into(), created: 5, updated: 9, messages: vec![ess_core::ChatMessage { role: "user".into(), text: "hi".into(), at: 5, attachments: vec![], input_tokens: 0, output_tokens: 0, kind: String::new() }] };
         s.chat_save(chat.clone()).unwrap();
         assert_eq!(s.chat_list().unwrap().iter().map(|c| (c.id.as_str(), c.count)).collect::<Vec<_>>(), vec![("c1", 1)]);
         drop(s);
@@ -1159,6 +1186,29 @@ mod tests {
         st.ai_model = " sonnet ".into();
         s2.update_settings(st).unwrap();
         assert_eq!(s2.settings().unwrap().ai_model, "sonnet");
+    }
+
+    #[test]
+    fn the_ai_may_run_commands_only_where_switched_on_and_never_after_a_lock() {
+        let (s, _d) = svc();
+        s.create("a-long-password").unwrap();
+        s.generate_key("k").unwrap();
+        let kid = first_key(&s);
+        let id = s.add_server(input(&kid)).unwrap();
+        assert!(!s.ai_exec_enabled(&id), "off by default");
+        assert!(s.ai_exec_set("no-such-server", true).is_err(), "only a known server can be switched on");
+        s.ai_exec_set(&id, true).unwrap();
+        assert!(s.ai_exec_enabled(&id) && s.ai_exec_servers() == vec![id.clone()]);
+        s.ai_exec_set(&id, false).unwrap();
+        assert!(!s.ai_exec_enabled(&id));
+        s.ai_exec_set(&id, true).unwrap();
+        s.lock().unwrap();
+        assert!(!s.ai_exec_enabled(&id), "locking the vault switches it off");
+        s.unlock("a-long-password").unwrap();
+        assert!(!s.ai_exec_enabled(&id), "and it stays off after unlocking");
+        // the history keeps what the AI did
+        s.record_change(&id, "ai", "df -h", "applied", "자동 실행(읽기 전용) · 종료 코드 0");
+        assert_eq!(s.change_history(&id).unwrap()[0].kind, "ai");
     }
 
     #[test]

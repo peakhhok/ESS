@@ -1980,3 +1980,38 @@ fn the_security_report_reads_a_real_server_and_says_what_it_could_not_check() {
 
     let _ = std::fs::remove_file(&nopw);
 }
+
+#[test]
+fn ai_commands_run_on_a_real_server_with_limits_and_as_administrator_only_with_the_password() {
+    let Some(f) = change_fixture() else { return };
+    let go = |cmd: &str, root: bool, pw: Option<&str>, secs: u64| rt().block_on(ess_ssh::run_command(&f.server, &f.key, &[], ess_ssh::RunRequest { command: cmd, root, sudo_password: pw, limit: Duration::from_secs(secs) }, Timeouts::default())).unwrap();
+
+    let r = go("echo hello; echo oops >&2; exit 3", false, None, 20);
+    assert!(r.ran && r.code == Some(3) && r.output == "hello\noops", "stdout and stderr, and the exit code: {r:?}");
+    let r = go("id -un", false, None, 20);
+    assert_eq!(r.output, f.sshd.user, "runs as the login user");
+    let r = go("cat", false, None, 20);
+    assert!(r.ran && r.code == Some(0) && r.output.is_empty(), "standard input is closed, so a stray `cat` ends at once: {r:?}");
+
+    // a long output keeps its beginning and its end
+    let r = go("seq 1 30000", false, None, 20);
+    assert!(r.truncated && r.output.starts_with("1\n2\n") && r.output.ends_with("30000") && r.output.contains("가운데 생략"), "{}", &r.output[..r.output.len().min(80)]);
+    assert!(r.output.len() < 20_000, "cut to a fixed size: {}", r.output.len());
+    // an endless output cannot fill memory: it is cut at the source
+    let r = go("yes", false, None, 20);
+    assert!(r.truncated && r.output.len() < 20_000, "{}", r.output.len());
+
+    // time limit
+    let started = std::time::Instant::now();
+    let r = go("sleep 60; echo late", false, None, 6);
+    assert!(r.timed_out && !r.output.contains("late") && started.elapsed() < Duration::from_secs(15), "{r:?} {:?}", started.elapsed());
+
+    // administrator: needs the password, never prints it, and says so when it is wrong
+    let r = go("id -u", true, Some(SUDO_PW), 20);
+    assert!(r.ran && r.code == Some(0) && r.output == "0", "{r:?}");
+    assert!(!r.output.contains(SUDO_PW));
+    let r = go("id -u", true, Some("wrong"), 20);
+    assert!(!r.ran && r.output.contains("맞지 않"), "{r:?}");
+    let r = go("id -u", true, None, 20);
+    assert!(!r.ran && r.output.contains("비밀번호"), "{r:?}");
+}

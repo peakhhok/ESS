@@ -111,6 +111,27 @@ export interface ChatMessage {
   attachments: string[];
   input_tokens: number;
   output_tokens: number;
+  /** "exec" = results of commands run on a server (data for the AI). */
+  kind: string;
+}
+
+export type ExecLevel = "auto" | "approve" | "danger" | "blocked";
+
+/** One command the AI asked for, and what would happen to it. */
+export interface PlannedCommand {
+  command: string;
+  level: ExecLevel;
+  root: boolean;
+  reason: string;
+  run: string;
+}
+
+export interface ExecOut {
+  ran: boolean;
+  code: number | null;
+  output: string;
+  truncated: boolean;
+  timed_out: boolean;
 }
 
 export interface Chat {
@@ -133,6 +154,7 @@ export interface AiAsk {
   question: string;
   history: { role: string; text: string }[];
   attachments: { title: string; text: string }[];
+  exec_server_id: string | null;
 }
 
 /** Result of "make sure folder tracking is installed" when a terminal opens. */
@@ -337,7 +359,7 @@ export interface ChangeRecord {
   at: number;
   server_id: string;
   server_name: string;
-  kind: "firewall" | "sshd";
+  kind: "firewall" | "sshd" | "ai";
   summary: string;
   outcome: "applied" | "rolled_back" | "auto_restore_pending" | "not_applied" | "error";
   detail: string;
@@ -458,6 +480,12 @@ export const api = {
   aiStatus: () => invoke<AiStatus>("ai_status"),
   aiAsk: (ask: AiAsk) => invoke<{ text: string; cancelled: boolean; failed: boolean }>("ai_ask", { ask }),
   aiCancel: (id: string) => invoke<void>("ai_cancel", { id }),
+  aiExecSet: (serverId: string, on: boolean) => invoke<void>("ai_exec_set", { serverId, on }),
+  aiExecServers: () => invoke<string[]>("ai_exec_servers"),
+  aiExecPlan: (text: string) => invoke<PlannedCommand[]>("ai_exec_plan", { text }),
+  aiExecRun: (serverId: string, command: string, approved: boolean, sudoPassword: string | null) =>
+    invoke<ExecOut>("ai_exec_run", { serverId, command, approved, sudoPassword }),
+  aiExecDeny: (serverId: string, command: string) => invoke<void>("ai_exec_deny", { serverId, command }),
   chatList: () => invoke<ChatInfo[]>("chat_list"),
   chatGet: (id: string) => invoke<Chat | null>("chat_get", { id }),
   chatSave: (chat: Chat) => invoke<void>("chat_save", { chat }),

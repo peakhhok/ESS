@@ -198,6 +198,9 @@ struct AiAsk {
     history: Vec<ess_ai::HistoryItem>,
     #[serde(default)]
     attachments: Vec<ess_ai::Attachment>,
+    /// The server the AI may run commands on (only honoured while the user has switched it on).
+    #[serde(default)]
+    exec_server_id: Option<String>,
 }
 
 #[derive(serde::Serialize)]
@@ -232,7 +235,12 @@ async fn ai_ask(app: AppHandle, state: State<'_, AppState>, cancels: State<'_, A
     let model = Some(settings.ai_model.trim().to_string()).filter(|m| !m.is_empty());
     let handle = app.clone();
     let ev2 = event.clone();
-    let r = ess_ai::ask(&cli, &ess_ai::system_prompt(), model.as_deref(), &prepared.prompt, &cancel, ess_ai::ASK_TIMEOUT, move |x| {
+    let mut system = ess_ai::system_prompt();
+    if let Some(sid) = ask.exec_server_id.as_deref().filter(|sid| state.svc.ai_exec_enabled(sid)) {
+        let (server, _, _) = state.svc.terminal_target(sid).map_err(e)?;
+        system.push_str(&ess_ai::exec::exec_prompt(&server.name, &server.user));
+    }
+    let r = ess_ai::ask(&cli, &system, model.as_deref(), &prepared.prompt, &cancel, ess_ai::ASK_TIMEOUT, move |x| {
         let _ = handle.emit(&ev2, &x);
     })
     .await;
@@ -247,6 +255,96 @@ fn ai_cancel(cancels: State<AiCancels>, id: String) {
     if let Some(n) = cancels.0.lock().unwrap().get(&id) {
         n.notify_one();
     }
+}
+
+/// Switch "the AI may run commands on this server" on or off. Off by default, per server, and
+/// forgotten when the vault locks or the app quits.
+#[tauri::command]
+fn ai_exec_set(state: State<AppState>, server_id: String, on: bool) -> R<()> {
+    state.svc.ai_exec_set(&server_id, on).map_err(e)
+}
+
+#[tauri::command]
+fn ai_exec_servers(state: State<AppState>) -> Vec<String> {
+    state.svc.ai_exec_servers()
+}
+
+/// What would happen to each command the AI asked for in `text` (nothing is run).
+#[tauri::command]
+fn ai_exec_plan(text: String) -> Vec<ess_ai::exec::Planned> {
+    ess_ai::exec::plan(&text)
+}
+
+#[derive(serde::Serialize)]
+struct ExecOut {
+    ran: bool,
+    code: Option<i32>,
+    output: String,
+    truncated: bool,
+    timed_out: bool,
+}
+
+fn clip_chars(s: &str, n: usize) -> String {
+    let mut t: String = s.chars().take(n).collect();
+    if s.chars().count() > n {
+        t.push('…');
+    }
+    t
+}
+
+/// Run one command the AI asked for. The judgement is made again here: an automatic command runs
+/// by itself, anything else only with `approved` (the user pressed the button in the dialog), and
+/// a refused command never runs. Output is cleaned of secrets before it is returned, and every
+/// run (or refusal) is written to the change history.
+#[tauri::command]
+async fn ai_exec_run(state: State<'_, AppState>, server_id: String, command: String, approved: bool, sudo_password: Option<String>) -> R<ExecOut> {
+    use ess_ai::exec::{classify, Level};
+    if !state.svc.ai_exec_enabled(&server_id) {
+        return Err("이 서버에서는 AI 명령 실행이 꺼져 있습니다.".into());
+    }
+    let v = classify(&command);
+    match v.level {
+        Level::Blocked => return Err(format!("실행할 수 없는 명령입니다: {}", v.reason)),
+        Level::Auto => {}
+        Level::Approve | Level::Danger if approved => {}
+        _ => return Err("사용자의 승인이 필요한 명령입니다.".into()),
+    }
+    let secrets = state.svc.ai_secrets().map_err(e)?;
+    let shown = clip_chars(&ess_ai::redact(&command, &secrets).0, 200);
+    let (server, key, via) = state.svc.terminal_target(&server_id).map_err(e)?;
+    let pw = if v.root { pick_sudo(&state.svc, &server_id, &key, sudo_password, false) } else { zeroize::Zeroizing::new(None) };
+    let limit = Duration::from_secs(if v.level == Level::Auto { 30 } else { 60 });
+    let how = if v.level == Level::Auto { "자동 실행(읽기 전용)" } else { "사용자 승인 후 실행" };
+    let r = ess_ssh::run_command(&server, &key, &via, ess_ssh::RunRequest { command: &v.run, root: v.root, sudo_password: pw.as_deref(), limit }, ess_ssh::Timeouts::default()).await;
+    match r {
+        Ok(res) => {
+            let (output, _) = ess_ai::redact(&res.output, &secrets);
+            let (outcome, detail) = if !res.ran {
+                ("not_applied", format!("{how} · 실행하지 못함: {}", clip_chars(&output, 200)))
+            } else if res.timed_out {
+                ("error", format!("{how} · 시간 제한으로 끝남"))
+            } else if res.code == Some(0) {
+                ("applied", format!("{how} · 종료 코드 0"))
+            } else {
+                ("error", format!("{how} · 종료 코드 {}", res.code.map(|c| c.to_string()).unwrap_or_else(|| "?".into())))
+            };
+            state.svc.record_change(&server_id, "ai", &shown, outcome, &detail);
+            Ok(ExecOut { ran: res.ran, code: res.code, output, truncated: res.truncated, timed_out: res.timed_out })
+        }
+        Err(err) => {
+            state.svc.record_change(&server_id, "ai", &shown, "error", &format!("{how} · {}", clip_chars(&err.to_string(), 200)));
+            Err(e(err))
+        }
+    }
+}
+
+/// The user refused a command the AI asked for: note it in the history.
+#[tauri::command]
+fn ai_exec_deny(state: State<AppState>, server_id: String, command: String) -> R<()> {
+    let secrets = state.svc.ai_secrets().map_err(e)?;
+    let shown = clip_chars(&ess_ai::redact(&command, &secrets).0, 200);
+    state.svc.record_change(&server_id, "ai", &shown, "not_applied", "사용자가 거부했습니다");
+    Ok(())
 }
 
 #[tauri::command]
@@ -1090,6 +1188,11 @@ pub fn run() {
             ai_status,
             ai_ask,
             ai_cancel,
+            ai_exec_set,
+            ai_exec_servers,
+            ai_exec_plan,
+            ai_exec_run,
+            ai_exec_deny,
             chat_list,
             chat_get,
             chat_save,
