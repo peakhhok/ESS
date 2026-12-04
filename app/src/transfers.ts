@@ -67,7 +67,7 @@ export function showCwd(session: { cwd: string | null; trackingError?: string } 
         ? h("span", {}, "📁 ", h("span", { class: "mono" }, session.cwd), h("span", { class: "muted" }, "  · 여기로 파일을 끌어다 놓으면 업로드됩니다"))
         : session.trackingError
           ? h("span", { class: "muted" }, `📁 이 서버에는 폴더 추적을 설치하지 못했습니다 (${session.trackingError}) — 업로드는 홈(~)으로 올라갑니다.`)
-          : h("span", { class: "muted" }, "📁 현재 폴더를 알 수 없음 — 업로드는 홈(~)으로 올라갑니다. (이 서버에서 폴더 추적을 제거했거나 설정에서 자동 설치를 껐다면 서버 편집 ✎ 에서 설치하세요)"),
+          : h("span", { class: "muted" }, "📁 현재 폴더를 알 수 없음 — 업로드는 홈(~)으로 올라갑니다. (이 서버에서 폴더 추적을 제거했거나 설정에서 자동 설치를 껐다면 서버 우클릭 → 자동 설정 관리에서 설치하세요)"),
     );
   }
   refreshBarVisibility();

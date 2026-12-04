@@ -17,14 +17,51 @@ export function renderKeys(container: HTMLElement, overview: Overview, onReload:
       h("button", { class: "btn primary", onclick: () => void generateDialog() }, "＋ 새 키 생성"),
       h("button", { class: "btn", onclick: () => void importDialog() }, "기존 키 가져오기"),
       h("button", { class: "btn", onclick: () => void passwordDialog() }, "＋ 비밀번호 저장"),
+      h("button", { class: "btn", title: "회전하고 남은 옛 키를 며칠 보관한 뒤 지울지", onclick: () => void retiredDialog() }, "🗄 퇴역 키 보관 설정"),
     ),
     active.length === 0 ? h("div", { class: "callout" }, "아직 키가 없습니다. 새로 만들거나, 서버에서 이미 쓰고 있는 키를 가져오세요 (현재 Ed25519 키만 지원).") : null,
     ...active.map(card),
     retired.length ? h("h3", { style: "margin:22px 0 10px" }, "퇴역한 키") : null,
-    retired.length ? h("div", { class: "sub" }, "회전 직후 문제가 생겼을 때를 대비한 보관본입니다. 필요 없어지면 삭제하세요.") : null,
+    retired.length ? h("div", { class: "sub" }, retentionText()) : null,
     ...retired.map(card),
   );
   container.append(page);
+}
+
+const DAY = 86_400;
+
+function retentionText(): string {
+  const d = ov.settings.retired_key_days ?? 0;
+  return d > 0
+    ? `회전 직후 문제가 생겼을 때를 대비한 보관본입니다. 퇴역 ${d}일 뒤 자동으로 삭제됩니다(서버가 아직 쓰는 키는 제외). 위의 '퇴역 키 보관 설정'에서 바꿀 수 있어요.`
+    : "회전 직후 문제가 생겼을 때를 대비한 보관본입니다. 필요 없어지면 삭제하세요. 위의 '퇴역 키 보관 설정'에서 자동 삭제일을 정할 수 있어요.";
+}
+
+/** "3일 뒤 자동 삭제 (2026-01-02)" for a retired key, or "" when auto-delete is off or a server still needs it. */
+function expiryLabel(k: KeyInfo): string {
+  const d = ov.settings.retired_key_days ?? 0;
+  if (d <= 0 || k.retired_at === null || k.servers_using > 0 || k.stale_on > 0) return "";
+  const at = k.retired_at + d * DAY;
+  const left = Math.ceil((at - Date.now() / 1000) / DAY);
+  return left > 0 ? `${left}일 뒤 자동 삭제 (${fmtDate(at)})` : "곧 자동 삭제";
+}
+
+async function retiredDialog() {
+  const cur = ov.settings.retired_key_days ?? 0;
+  const days = h("input", { type: "number", min: "0", max: "3650", value: String(cur), style: "width:110px" });
+  const preset = (d: number, label: string) => h("button", { class: "btn small ghost", type: "button", onclick: () => { days.value = String(d); } }, label);
+  const body = h("div", {},
+    field("퇴역한 지 며칠 뒤에 자동 삭제할까요?", days, "0 = 자동 삭제 안 함 (직접 삭제할 때까지 보관). 삭제는 되돌릴 수 없으니, 회전한 뒤 문제가 없는지 확인할 기간을 넉넉히 잡으세요."),
+    h("div", { style: "display:flex;gap:6px;flex-wrap:wrap;margin:-4px 0 12px" }, preset(0, "자동 삭제 안 함"), preset(7, "7일"), preset(30, "30일"), preset(90, "90일")),
+    h("div", { class: "callout" }, "자동 삭제 대상은 '퇴역'한 키뿐이며, 서버가 아직 쓰고 있거나 서버에 옛 키가 남아 있는 키는 기간이 지나도 지우지 않습니다. 지우는 시점은 앱을 쓰는 중에 확인됩니다."));
+  await modal("퇴역 키 보관 설정", body, [{ label: "취소", kind: "ghost" }, { label: "저장", kind: "primary", run: async () => {
+    const n = Math.max(0, Math.min(3650, Math.floor(Number(days.value) || 0)));
+    try {
+      await api.updateSettings({ ...ov.settings, retired_key_days: n });
+      await reload();
+      toast(n > 0 ? `퇴역 ${n}일 뒤 자동 삭제합니다` : "자동 삭제를 껐습니다");
+    } catch (e) { toast(errText(e), "err"); return false; }
+  } }]);
 }
 
 function card(k: KeyInfo): HTMLElement {
@@ -47,6 +84,7 @@ function card(k: KeyInfo): HTMLElement {
       h("h3", {}, k.label),
       pw ? h("span", { class: "pill warn" }, "비밀번호") : null,
       k.retired_at !== null ? h("span", { class: "pill" }, `퇴역 ${fmtDate(k.retired_at)}`) : null,
+      k.retired_at !== null && expiryLabel(k) ? h("span", { class: "pill warn" }, expiryLabel(k)) : null,
       k.due_for_rotation ? h("span", { class: "pill warn" }, `${days}일 경과 · 회전 권장`) : null,
       k.stale_on > 0 ? h("span", { class: "pill bad" }, `서버 ${k.stale_on}대에 옛 키 잔존`) : null),
     pw ? h("div", { class: "fp" }, "계정 비밀번호 · 암호화된 볼트에만 저장됩니다. 키보다 약하므로 가능하면 키로 바꾸세요.")

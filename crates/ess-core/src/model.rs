@@ -146,6 +146,10 @@ pub struct Settings {
     /// (only if no vim config exists). Older vaults: default on.
     #[serde(default = "default_true")]
     pub auto_fix_vi: bool,
+    /// Delete a retired key this many days after it was retired. 0 = keep until deleted by hand
+    /// (the default: deleting is permanent, so it must be chosen).
+    #[serde(default)]
+    pub retired_key_days: u32,
 }
 
 fn default_true() -> bool {
@@ -161,6 +165,7 @@ impl Default for Settings {
             check_updates: true,
             auto_cwd_tracking: true,
             auto_fix_vi: true,
+            retired_key_days: 0,
         }
     }
 }
@@ -330,6 +335,21 @@ impl VaultData {
         Ok(())
     }
 
+    /// Retired keys whose keep period (`retired_key_days`) is over. A key that a server still uses
+    /// or still has authorized is never listed, same rule as a manual delete.
+    pub fn expired_retired_keys(&self, now: u64) -> Vec<String> {
+        let days = self.settings.retired_key_days as u64;
+        if days == 0 {
+            return vec![];
+        }
+        self.keys
+            .iter()
+            .filter(|k| matches!(k.retired_at, Some(at) if now.saturating_sub(at) >= days * 86_400))
+            .filter(|k| !self.servers.iter().any(|s| s.key_id == k.id || s.stale_key_ids.contains(&k.id)))
+            .map(|k| k.id.clone())
+            .collect()
+    }
+
     /// Keys older than the configured reminder threshold that are still in use.
     pub fn keys_due_for_rotation(&self, now: u64) -> Vec<&KeyEntry> {
         let days = self.settings.rotation_reminder_days as u64;
@@ -356,6 +376,28 @@ mod tests {
         assert!(s.check_updates, "new field must default to on");
         assert!(s.auto_cwd_tracking, "new field must default to on");
         assert!(s.auto_fix_vi, "new field must default to on");
+        assert_eq!(s.retired_key_days, 0, "deleting keys by itself must be opt-in");
+    }
+
+    #[test]
+    fn retired_keys_expire_only_when_chosen_and_unused() {
+        use crate::keys::generate_key;
+        let mut d = VaultData::default();
+        let old = d.add_key(generate_key("old", 1).unwrap());
+        let fresh = d.add_key(generate_key("fresh", 1).unwrap());
+        let held = d.add_key(generate_key("held", 1).unwrap());
+        let live = d.add_key(generate_key("live", 1).unwrap());
+        let day = 86_400;
+        for (id, at) in [(&old, 1_000), (&fresh, 1_000 + 29 * day), (&held, 1_000)] {
+            d.keys.iter_mut().find(|k| &k.id == id).unwrap().retired_at = Some(at);
+        }
+        let srv = d.add_server(NewServer { name: "s".into(), host: "h".into(), port: 22, user: "u".into(), key_id: live.clone(), tags: vec![], authorized_options: None }).unwrap();
+        d.servers.iter_mut().find(|s| s.id == srv).unwrap().stale_key_ids.push(held.clone());
+        let now = 1_000 + 30 * day;
+        assert!(d.expired_retired_keys(now).is_empty(), "0 days = never");
+        d.settings.retired_key_days = 30;
+        assert_eq!(d.expired_retired_keys(now), vec![old.clone()], "only the old, unused, retired key");
+        assert!(d.expired_retired_keys(now - 1).is_empty(), "not a second early");
     }
 
     #[test]

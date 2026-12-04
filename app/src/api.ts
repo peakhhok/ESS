@@ -72,6 +72,8 @@ export interface Settings {
   check_updates: boolean;
   auto_cwd_tracking: boolean;
   auto_fix_vi: boolean;
+  /** Delete a retired key this many days after retirement; 0 = keep until deleted by hand. */
+  retired_key_days: number;
 }
 
 /** Result of "make sure folder tracking is installed" when a terminal opens. */

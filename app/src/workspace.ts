@@ -264,7 +264,7 @@ async function fixVi(s: Session) {
   const body = h("div", {},
     h("p", { style: "margin-top:0" }, `'${s.server.name}' 서버의 vi는 설정 파일이 없어서 옛 Vi 방식(호환 모드)으로 동작합니다. 아래 내용의 `, h("span", { class: "mono" }, "~/.vimrc"), " 를 만들어 이 문제를 없앱니다."),
     h("pre", { class: "mono snippet" }, text),
-    h("div", { class: "callout" }, "이미 ~/.vimrc 나 ~/.vim/vimrc 가 있으면 아무것도 바꾸지 않습니다. 만든 파일은 서버 편집(✎)에서 언제든 되돌릴 수 있어요."));
+    h("div", { class: "callout" }, "이미 ~/.vimrc 나 ~/.vim/vimrc 가 있으면 아무것도 바꾸지 않습니다. 만든 파일은 서버 우클릭 → 자동 설정 관리에서 언제든 되돌릴 수 있어요."));
   const choice = await modal("vi 입력 문제 고치기", body, [{ label: "취소", kind: "ghost" }, { label: "~/.vimrc 만들기", kind: "primary" }]);
   if (choice !== 1) return;
   try {
@@ -507,7 +507,7 @@ async function openSession(server: Server) {
     const info = await api.openTerminal(id, fresh.id, term.cols, term.rows);
     const t = info.tracking;
     if (t.state === "installed") {
-      toast(`${fresh.name}: 폴더 추적을 설치했습니다 (서버 편집 ✎ 에서 제거할 수 있어요)`);
+      toast(`${fresh.name}: 폴더 추적을 설치했습니다 (서버 우클릭 → 자동 설정 관리에서 제거할 수 있어요)`);
     } else if (t.state === "failed") {
       s.trackingError = t.detail.split("\n")[0].slice(0, 80) || "알 수 없는 오류";
       if (activeId === id) showCwd({ cwd: s.cwd, trackingError: s.trackingError });
@@ -517,7 +517,7 @@ async function openSession(server: Server) {
       s.viCompat = true;
       if (activeId === id) showTip(viTip(s));
     } else if (info.vi === "fixed") {
-      toast(`${fresh.name}: vi 입력 문제를 고쳤습니다 (~/.vimrc 생성, 서버 편집 ✎ 에서 되돌릴 수 있어요)`);
+      toast(`${fresh.name}: vi 입력 문제를 고쳤습니다 (~/.vimrc 생성, 서버 우클릭 → 자동 설정 관리에서 되돌릴 수 있어요)`);
     }
   } catch (e) {
     destroy(s);
@@ -571,6 +571,7 @@ function serverMenu(x: number, y: number, server: Server) {
   }
   entries.push("sep", sshEntry(server));
   entries.push("sep", { label: "✎ 서버 편집…", onClick: () => void serverDialog(server) },
+    { label: "⚙ 자동 설정 관리…", hint: "폴더 추적 · vi 입력 문제", onClick: () => void autoSetupDialog(server) },
     { label: "🚪 경유 서버로 옮기기", hint: "서버 목록 → 경유 서버 메뉴", onClick: () => void setJumpOnly(server, true) });
   contextMenu(x, y, entries);
 }
@@ -833,6 +834,13 @@ function viSection(server: Server): HTMLElement {
       status));
 }
 
+/** Check or undo the two automatic server setups (they are installed on their own when connecting). */
+async function autoSetupDialog(server: Server) {
+  await modal(`자동 설정 관리 · ${server.name}`, h("div", {},
+    h("div", { class: "muted", style: "font-size:12px" }, "아래 두 가지는 접속할 때 알아서 설치·수정됩니다(설정에서 끌 수 있음). 이 서버에서만 확인하거나 되돌리고 싶을 때 쓰세요."),
+    trackingSection(server), viSection(server)), [{ label: "닫기", kind: "primary" }]);
+}
+
 function sshdSection(server: Server, onKeyChanged: () => void): HTMLElement {
   const isPw = ov.keys.find((k) => k.id === server.key_id)?.kind === "password";
   return h("div", { class: "callout", style: "margin-top:14px" },
@@ -885,10 +893,9 @@ export async function serverDialog(existing?: Server, preset: { jumpOnly?: boole
     field("태그", tags),
     field("서버 측 제한 (authorized_keys 옵션)", opts, '키를 회전할 때 서버에 함께 심어집니다. 예: from="10.0.0.0/16" → 허용 IP 밖에서는 키가 유출돼도 쓸 수 없음'),
     field("메모", note),
-    // These are on by default (see 설정), so they stay folded away: only for checking or undoing one server.
-    existing ? h("details", { style: "margin-top:14px" },
-      h("summary", { class: "muted", style: "cursor:pointer" }, "자동 설정 · 고급 (폴더 추적, vi 입력 문제, SSH 보안)"),
-      trackingSection(existing), viSection(existing), sshdSection(existing, () => { keyChanged = true; })) : null,
+    // Folder tracking and the vi fix are automatic (on by default, see 설정), so they are not shown
+    // here; the right-click menu has "자동 설정 관리" for checking or undoing them on one server.
+    existing ? sshdSection(existing, () => { keyChanged = true; }) : null,
   );
   // Converting to a key (from the SSH-status dialog) changes the server's key behind this form's
   // back: saving the form would put the old password entry back.

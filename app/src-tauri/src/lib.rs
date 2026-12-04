@@ -111,6 +111,9 @@ async fn new_recovery_key(state: State<'_, AppState>, current_password: String) 
 
 #[tauri::command]
 fn overview(state: State<AppState>) -> R<Overview> {
+    // Retired keys past their keep period (off unless chosen). Best effort: a running rotation or a
+    // locked vault just means "not now"; the next call tries again.
+    let _ = state.svc.purge_retired_keys();
     state.svc.overview().map_err(e)
 }
 

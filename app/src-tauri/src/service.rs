@@ -538,10 +538,26 @@ impl Service {
         })
     }
 
+    /// Delete the retired keys whose keep period is over (`Settings::retired_key_days`, off by default).
+    /// Only keys no server uses or still has authorized go, like a manual delete. Returns how many.
+    pub fn purge_retired_keys(&self) -> Result<usize> {
+        self.with_vault_mut(|v| {
+            let gone = v.data.expired_retired_keys(now());
+            if gone.is_empty() {
+                return Ok(0);
+            }
+            v.data.keys.retain(|k| !gone.contains(&k.id));
+            v.save(&self.path)?;
+            Ok(gone.len())
+        })
+    }
+
     pub fn update_settings(&self, settings: Settings) -> Result<()> {
         if let Some(o) = &settings.default_authorized_options {
             validate_authorized_options(o)?;
         }
+        let mut settings = settings;
+        settings.retired_key_days = settings.retired_key_days.min(3650);
         self.with_vault_mut(|v| {
             v.data.settings = settings;
             v.save(&self.path)
@@ -1041,6 +1057,35 @@ mod tests {
         let json = serde_json::to_string(&s.overview().unwrap()).unwrap();
         assert!(!json.contains("PRIVATE KEY"));
         assert!(json.contains("ssh-ed25519"));
+    }
+
+    #[test]
+    fn retired_keys_are_purged_after_their_keep_period_and_survive_a_restart() {
+        let (s, _d) = svc();
+        s.create("a-long-password").unwrap();
+        s.generate_key("old").unwrap();
+        s.generate_key("kept").unwrap();
+        let ids: Vec<String> = s.overview().unwrap().keys.iter().map(|k| k.id.clone()).collect();
+        {
+            let mut g = s.inner();
+            let v = g.vault.as_mut().unwrap();
+            v.data.keys[0].retired_at = Some(1_000); // retired long ago
+            v.data.keys[1].retired_at = Some(now()); // retired just now
+        }
+        assert_eq!(s.purge_retired_keys().unwrap(), 0, "off by default: nothing is ever deleted by itself");
+        let mut st = s.overview().unwrap().settings;
+        st.retired_key_days = 30;
+        s.update_settings(st).unwrap();
+        assert_eq!(s.purge_retired_keys().unwrap(), 1);
+        let left: Vec<String> = s.overview().unwrap().keys.iter().map(|k| k.id.clone()).collect();
+        assert_eq!(left, vec![ids[1].clone()], "only the one past its keep period went");
+        s.lock().unwrap();
+        s.unlock("a-long-password").unwrap();
+        assert_eq!(s.overview().unwrap().keys.len(), 1, "the deletion was saved");
+        let mut st = s.overview().unwrap().settings;
+        st.retired_key_days = 999_999;
+        s.update_settings(st).unwrap();
+        assert_eq!(s.overview().unwrap().settings.retired_key_days, 3650, "capped");
     }
 
     #[test]
