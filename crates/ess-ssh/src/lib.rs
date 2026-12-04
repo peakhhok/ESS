@@ -7,6 +7,7 @@ mod conn;
 mod cwd;
 mod executor;
 mod hostkey;
+mod firewall;
 mod install;
 mod logs;
 mod search;
@@ -22,6 +23,7 @@ pub use cwd::{cwd_tracking_installed, install_cwd_tracking, remove_cwd_tracking,
 pub use executor::SshExecutor;
 pub use hostkey::{scan_host_key, HostKeyInfo};
 pub use search::{Hit, SearchKind, SearchResult, MAX_HITS};
+pub use firewall::{firewall_change, firewall_change_with, firewall_status, firewall_status_with, FirewallStatus, FwAction, FwBackend, FwDeleteItem, FwPaths, FwRule};
 pub use logs::{fetch_logs, log_sources, LogQuery, LogReport, LogSince, LogSource, LogSources};
 pub use install::{install_packages, InstallReport};
 pub use tools::{probe_tools, ToolsReport};

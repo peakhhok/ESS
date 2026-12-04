@@ -582,6 +582,34 @@ async fn fetch_logs(
     ess_ssh::fetch_logs(&server, &key, &via, pw.as_deref(), &query, ess_ssh::Timeouts::default()).await.map_err(e)
 }
 
+/// Read a server's firewall (ufw / firewalld). Needs administrator rights: the kept or typed sudo password.
+#[tauri::command]
+async fn firewall_status(
+    state: State<'_, AppState>,
+    server_id: String,
+    sudo_password: Option<String>,
+    use_login_password: bool,
+) -> R<ess_ssh::FirewallStatus> {
+    let (server, key, via) = state.svc.terminal_target(&server_id).map_err(e)?;
+    let pw = pick_sudo(&state.svc, &server_id, &key, sudo_password, use_login_password);
+    ess_ssh::firewall_status(&server, &key, &via, pw.as_deref(), ess_ssh::Timeouts::default()).await.map_err(e)
+}
+
+/// Change a server's firewall with the safe procedure (backup, new-login check, automatic undo).
+#[tauri::command]
+async fn firewall_change(
+    state: State<'_, AppState>,
+    server_id: String,
+    backend: ess_ssh::FwBackend,
+    action: ess_ssh::FwAction,
+    sudo_password: Option<String>,
+    use_login_password: bool,
+) -> R<ess_ssh::ChangeReport> {
+    let (server, key, via) = state.svc.terminal_target(&server_id).map_err(e)?;
+    let pw = pick_sudo(&state.svc, &server_id, &key, sudo_password, use_login_password);
+    ess_ssh::firewall_change(&server, &key, &via, pw.as_deref(), backend, &action, ess_ssh::Timeouts::default()).await.map_err(e)
+}
+
 /// Install tools on a server with its own package manager (needs administrator rights). The
 /// package manager and package names come from the page; the library validates them again.
 #[tauri::command]
@@ -910,6 +938,8 @@ pub fn run() {
             set_sudo,
             sshd_change,
             sshd_set,
+            firewall_status,
+            firewall_change,
             convert_to_key,
             vi_fix,
             vi_undo,

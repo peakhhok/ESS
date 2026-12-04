@@ -255,6 +255,24 @@ export interface InstallReport {
   detail: string;
 }
 
+export type FwBackend = "ufw" | "firewalld";
+export interface FwRule { id: string; to: string; action: string; from: string; v6: boolean; text: string }
+export interface FirewallStatus {
+  admin: SshdAdmin;
+  tools: string[];
+  backend: FwBackend | null;
+  active: boolean;
+  default_in: string | null;
+  ssh_ports: number[];
+  rules: FwRule[];
+  note: string | null;
+}
+export type FwAction =
+  | { kind: "allow" | "deny"; port: string; proto: "tcp" | "udp" | "any"; from: string | null }
+  | { kind: "delete"; items: { id: string; expect: string }[] }
+  | { kind: "enable" }
+  | { kind: "disable" };
+
 export interface LogSources { journal: boolean; root: boolean; units: string[]; files: string[] }
 export type LogSource = { kind: "system" } | { kind: "ssh" } | { kind: "kernel" } | { kind: "unit"; value: string } | { kind: "file"; value: string };
 export interface LogQuery { source: LogSource; lines: number; priority: number | null; since: "all" | "hour" | "day" | "week" | "boot" }
@@ -339,6 +357,10 @@ export const api = {
     invoke<{ package_manager: string | null; root: boolean; os: string | null; missing: string[]; sbin: string[] }>("server_tools", { serverId, names }),
   installTools: (serverId: string, pm: string, packages: string[], commands: string[], sudoPassword: string | null, useLoginPassword: boolean) =>
     invoke<InstallReport>("install_tools", { serverId, pm, packages, commands, sudoPassword, useLoginPassword }),
+  firewallStatus: (serverId: string, sudoPassword: string | null, useLoginPassword: boolean) =>
+    invoke<FirewallStatus>("firewall_status", { serverId, sudoPassword, useLoginPassword }),
+  firewallChange: (serverId: string, backend: FwBackend, action: FwAction, sudoPassword: string | null, useLoginPassword: boolean) =>
+    invoke<ChangeReport>("firewall_change", { serverId, backend, action, sudoPassword, useLoginPassword }),
   logSources: (serverId: string) => invoke<LogSources>("log_sources", { serverId }),
   fetchLogs: (serverId: string, query: LogQuery, sudoPassword: string | null) =>
     invoke<LogReport>("fetch_logs", { serverId, query, sudoPassword }),

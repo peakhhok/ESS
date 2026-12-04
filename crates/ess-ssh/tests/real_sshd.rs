@@ -1702,3 +1702,240 @@ fn logs_are_listed_and_read_with_and_without_administrator_rights() {
     std::fs::remove_file(&open).ok();
     std::fs::remove_file(&secret).ok();
 }
+
+// ---- firewall (ufw / firewalld), with stand-in programs on the server ------------------------------
+
+/// A stateful stand-in for `ufw`: rules and the on/off flag live in files of its own state dir (which
+/// is also what the app backs up and restores as `/etc/ufw`).
+const FAKE_UFW: &str = r#"#!/bin/sh
+ST='@ST@'
+rules="$ST/rules"; active="$ST/active"
+[ -f "$rules" ] || : > "$rules"
+if [ "$1" = --force ]; then shift; fi
+case "$1" in
+  status)
+    if [ -f "$active" ]; then st=active; else st=inactive; fi
+    echo "Status: $st"
+    if [ "$st" = active ]; then
+      if [ "$2" = numbered ]; then
+        echo; echo "     To                         Action      From"; echo "     --                         ------      ----"
+        n=0; while IFS='|' read -r to act from; do n=$((n+1)); printf '[%2d] %-26s %-11s %s\n' "$n" "$to" "$act" "$from"; done < "$rules"
+      elif [ "$2" = verbose ]; then echo "Logging: on (low)"; echo "Default: deny (incoming), allow (outgoing), disabled (routed)"; fi
+    fi ;;
+  allow|deny)
+    verb=$1; shift; proto=; src=Anywhere
+    if [ "$1" = proto ]; then proto=$2; shift; shift; fi
+    if [ "$1" = from ]; then src=$2; port=$6
+    else spec=$1; port=${spec%/*}; case "$spec" in */*) proto=${spec#*/} ;; esac; fi
+    if [ -n "$proto" ]; then to="$port/$proto"; else to="$port"; fi
+    if [ "$verb" = allow ]; then act="ALLOW IN"; else act="DENY IN"; fi
+    grep -qxF "$to|$act|$src" "$rules" || echo "$to|$act|$src" >> "$rules"
+    echo "Rule added" ;;
+  delete)
+    n=$2; total=$(wc -l < "$rules")
+    if [ "$n" -lt 1 ] || [ "$n" -gt "$total" ]; then echo "ERROR: Could not find rule '$n'"; exit 1; fi
+    sed -i "${n}d" "$rules"; echo "Rule deleted" ;;
+  enable) : > "$active"; echo "Firewall is active and enabled on system startup" ;;
+  disable) rm -f "$active"; echo "Firewall stopped and disabled on system startup" ;;
+  reload) echo "Firewall reloaded" ;;
+  *) echo "ERROR: unknown command"; exit 1 ;;
+esac
+"#;
+
+/// A stand-in `firewall-cmd` + `systemctl` with a runtime and a permanent configuration.
+const FAKE_FIREWALLD: &str = r#"#!/bin/sh
+ST='@ST@'
+R="$ST/run"; P="$ST/perm"
+mkdir -p "$R" "$P"
+for f in services ports rich; do [ -f "$R/$f" ] || : > "$R/$f"; [ -f "$P/$f" ] || : > "$P/$f"; done
+running() { [ -f "$ST/running" ]; }
+case "$1" in
+  --state) if running; then echo running; else echo "not running"; exit 252; fi ;;
+  --list-services) running || exit 252; tr '\n' ' ' < "$R/services"; echo ;;
+  --list-ports) running || exit 252; tr '\n' ' ' < "$R/ports"; echo ;;
+  --list-rich-rules) running || exit 252; cat "$R/rich" ;;
+  --add-port=*) v=${1#--add-port=}; grep -qxF "$v" "$R/ports" || echo "$v" >> "$R/ports"; echo success ;;
+  --remove-port=*) v=${1#--remove-port=}; grep -vxF "$v" "$R/ports" > "$R/ports.n"; mv "$R/ports.n" "$R/ports"; echo success ;;
+  --query-port=*) v=${1#--query-port=}; grep -qxF "$v" "$R/ports" && echo yes || { echo no; exit 1; } ;;
+  --add-service=*) v=${1#--add-service=}; grep -qxF "$v" "$R/services" || echo "$v" >> "$R/services"; echo success ;;
+  --remove-service=*) v=${1#--remove-service=}; grep -vxF "$v" "$R/services" > "$R/services.n"; mv "$R/services.n" "$R/services"; echo success ;;
+  --query-service=*) v=${1#--query-service=}; grep -qxF "$v" "$R/services" && echo yes || { echo no; exit 1; } ;;
+  --add-rich-rule=*) v=${1#--add-rich-rule=}; grep -qxF "$v" "$R/rich" || echo "$v" >> "$R/rich"; echo success ;;
+  --remove-rich-rule=*) v=${1#--remove-rich-rule=}; grep -vxF "$v" "$R/rich" > "$R/rich.n"; mv "$R/rich.n" "$R/rich"; echo success ;;
+  --query-rich-rule=*) v=${1#--query-rich-rule=}; grep -qxF "$v" "$R/rich" && echo yes || { echo no; exit 1; } ;;
+  --reload) running || exit 252; for f in services ports rich; do cp "$P/$f" "$R/$f"; done; echo success ;;
+  --runtime-to-permanent) for f in services ports rich; do cp "$R/$f" "$P/$f"; done; echo success ;;
+  *) echo "usage error"; exit 2 ;;
+esac
+"#;
+
+const FAKE_SYSTEMCTL: &str = r#"#!/bin/sh
+ST='@ST@'
+if [ "$2" = --now ] && [ "$3" = firewalld ]; then
+  case "$1" in
+    enable) : > "$ST/running"; [ -d "$ST/perm" ] && for f in services ports rich; do cp "$ST/perm/$f" "$ST/run/$f" 2>/dev/null; done; exit 0 ;;
+    disable) rm -f "$ST/running"; exit 0 ;;
+  esac
+fi
+exit 0
+"#;
+
+struct FwFx {
+    fx: ChangeFx,
+    paths: ess_ssh::FwPaths,
+    state: String,
+}
+
+fn write_exe(path: &str, text: &str, state: &str) {
+    std::fs::write(path, text.replace("@ST@", state)).unwrap();
+    sh(&format!("chmod 755 {path}"));
+}
+
+fn fw_fixture(scripts: &[(&str, &str)]) -> Option<FwFx> {
+    let fx = change_fixture()?;
+    let d = fx.sshd._dir.path().display().to_string();
+    let (bin, state) = (format!("{d}/fwbin"), format!("{d}/fwstate"));
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::create_dir_all(&state).unwrap();
+    for (name, text) in scripts {
+        write_exe(&format!("{bin}/{name}"), text, &state);
+    }
+    let paths = ess_ssh::FwPaths { backup_dir: format!("{d}/fw-backup"), ufw_dir: state.clone(), bin_dir: bin, ssh_ports: "22 2222".into(), restore_after_secs: 8 };
+    Some(FwFx { fx, paths, state })
+}
+
+fn fw_status(f: &FwFx, pw: Option<&str>) -> ess_ssh::FirewallStatus {
+    rt().block_on(ess_ssh::firewall_status_with(&f.paths, &f.fx.server, &f.fx.key, &[], pw, Timeouts::default())).unwrap()
+}
+
+fn fw_change(f: &FwFx, verify_with: Option<&ess_core::model::KeyEntry>, pw: Option<&str>, backend: ess_ssh::FwBackend, action: ess_ssh::FwAction) -> ess_ssh::ChangeReport {
+    rt().block_on(ess_ssh::firewall_change_with(&f.paths, &f.fx.server, &f.fx.key, verify_with, &[], pw, backend, &action, Timeouts::default())).unwrap()
+}
+
+fn rules_text(f: &FwFx) -> String {
+    std::fs::read_to_string(format!("{}/rules", f.state)).unwrap_or_default()
+}
+
+#[test]
+fn the_ufw_firewall_is_read_and_changed_with_the_safety_net() {
+    use ess_ssh::{ChangeOutcome, FwAction, FwBackend, FwDeleteItem};
+    let Some(f) = fw_fixture(&[("ufw", FAKE_UFW)]) else { return };
+    let allow = |port: &str, proto: &str, from: Option<&str>| FwAction::Allow { port: port.into(), proto: proto.into(), from: from.map(String::from) };
+
+    // Without administrator rights nothing is shown or changed.
+    let st = fw_status(&f, None);
+    assert!(st.backend.is_none() && st.rules.is_empty() && st.note.is_some(), "{st:?}");
+    let r = fw_change(&f, None, None, FwBackend::Ufw, FwAction::Enable);
+    assert_eq!(r.outcome, ChangeOutcome::NotApplied, "{r:?}");
+    assert!(!std::path::Path::new(&format!("{}/active", f.state)).exists());
+
+    let st = fw_status(&f, Some(SUDO_PW));
+    assert_eq!(st.backend, Some(FwBackend::Ufw));
+    assert!(!st.active && st.rules.is_empty() && st.ssh_ports == vec![22, 2222], "{st:?}");
+
+    // Turning it on first allows sshd's ports.
+    let r = fw_change(&f, None, Some(SUDO_PW), FwBackend::Ufw, FwAction::Enable);
+    assert_eq!(r.outcome, ChangeOutcome::Applied, "{r:?}");
+    let st = fw_status(&f, Some(SUDO_PW));
+    assert!(st.active && st.default_in.as_deref() == Some("deny"), "{st:?}");
+    let to: Vec<&str> = st.rules.iter().map(|r| r.to.as_str()).collect();
+    assert_eq!(to, ["22/tcp", "2222/tcp"], "{st:?}");
+    settle(&f.fx);
+
+    // Allow a port for a network only, and another for everyone.
+    let r = fw_change(&f, None, Some(SUDO_PW), FwBackend::Ufw, allow("3306", "tcp", Some("192.168.0.0/24")));
+    assert_eq!(r.outcome, ChangeOutcome::Applied, "{r:?}");
+    let r = fw_change(&f, None, Some(SUDO_PW), FwBackend::Ufw, allow("80", "any", None));
+    assert_eq!(r.outcome, ChangeOutcome::Applied, "{r:?}");
+    let st = fw_status(&f, Some(SUDO_PW));
+    let line = |t: &str| st.rules.iter().find(|r| r.to == t).unwrap_or_else(|| panic!("no rule {t}: {st:?}")).clone();
+    assert_eq!(line("3306/tcp").from, "192.168.0.0/24");
+    assert_eq!(line("80").from, "Anywhere");
+
+    // A change that locks the login check out is undone at once: the old rules are back.
+    let before = rules_text(&f);
+    let bogus = ess_core::keys::new_password_entry("bogus", "not-the-password", 1).unwrap();
+    let r = fw_change(&f, Some(&bogus), Some(SUDO_PW), FwBackend::Ufw, FwAction::Deny { port: "8080".into(), proto: "tcp".into(), from: None });
+    assert_eq!(r.outcome, ChangeOutcome::RolledBack, "{r:?}");
+    assert_eq!(rules_text(&f), before, "rules restored");
+    assert!(std::path::Path::new(&format!("{}/active", f.state)).exists(), "still on, as before");
+    settle(&f.fx);
+
+    // Deleting checks that the rule is still what the user saw, and goes from the highest number.
+    let st = fw_status(&f, Some(SUDO_PW));
+    let r80 = st.rules.iter().find(|r| r.to == "80").unwrap();
+    let r3306 = st.rules.iter().find(|r| r.to == "3306/tcp").unwrap();
+    let stale = FwAction::Delete { items: vec![FwDeleteItem { id: r80.id.clone(), expect: "9999/tcp ALLOW IN Anywhere".into() }] };
+    let r = fw_change(&f, None, Some(SUDO_PW), FwBackend::Ufw, stale);
+    assert_eq!(r.outcome, ChangeOutcome::NotApplied, "{r:?}");
+    assert_eq!(rules_text(&f), before, "nothing deleted when the text differs");
+    let both = FwAction::Delete { items: vec![FwDeleteItem { id: r80.id.clone(), expect: r80.text.clone() }, FwDeleteItem { id: r3306.id.clone(), expect: r3306.text.clone() }] };
+    let r = fw_change(&f, None, Some(SUDO_PW), FwBackend::Ufw, both);
+    assert_eq!(r.outcome, ChangeOutcome::Applied, "{r:?}");
+    assert_eq!(rules_text(&f).lines().count(), 2, "only the two ssh rules are left: {}", rules_text(&f));
+    settle(&f.fx);
+
+    // Turning it off again.
+    let r = fw_change(&f, None, Some(SUDO_PW), FwBackend::Ufw, FwAction::Disable);
+    assert_eq!(r.outcome, ChangeOutcome::Applied, "{r:?}");
+    assert!(!fw_status(&f, Some(SUDO_PW)).active);
+    // A rejected command (unknown rule number) reports why and leaves things as they were.
+    let r = fw_change(&f, None, Some(SUDO_PW), FwBackend::Ufw, FwAction::Delete { items: vec![FwDeleteItem { id: "9".into(), expect: "x".into() }] });
+    assert_eq!(r.outcome, ChangeOutcome::NotApplied, "{r:?}");
+}
+
+#[test]
+fn the_firewalld_firewall_keeps_changes_only_after_the_login_check() {
+    use ess_ssh::{ChangeOutcome, FwAction, FwBackend, FwDeleteItem};
+    let Some(f) = fw_fixture(&[("firewall-cmd", FAKE_FIREWALLD), ("systemctl", FAKE_SYSTEMCTL)]) else { return };
+    let read = |dir: &str, file: &str| std::fs::read_to_string(format!("{}/{dir}/{file}", f.state)).unwrap_or_default();
+    // firewalld is running with the ssh service allowed, in memory and on disk.
+    std::fs::create_dir_all(format!("{}/run", f.state)).unwrap();
+    std::fs::create_dir_all(format!("{}/perm", f.state)).unwrap();
+    for d in ["run", "perm"] {
+        std::fs::write(format!("{}/{d}/services", f.state), "ssh\n").unwrap();
+    }
+    std::fs::write(format!("{}/running", f.state), "").unwrap();
+    let allow = |port: &str, proto: &str, from: Option<&str>| FwAction::Allow { port: port.into(), proto: proto.into(), from: from.map(String::from) };
+
+    let st = fw_status(&f, Some(SUDO_PW));
+    assert_eq!(st.backend, Some(FwBackend::Firewalld));
+    assert!(st.active && st.rules.len() == 1 && st.rules[0].id == "service:ssh", "{st:?}");
+
+    // Allowed: live and kept (written to the permanent configuration after the check).
+    let r = fw_change(&f, None, Some(SUDO_PW), FwBackend::Firewalld, allow("443", "tcp", None));
+    assert_eq!(r.outcome, ChangeOutcome::Applied, "{r:?}");
+    assert!(read("run", "ports").contains("443/tcp") && read("perm", "ports").contains("443/tcp"));
+    let r = fw_change(&f, None, Some(SUDO_PW), FwBackend::Firewalld, allow("3306", "tcp", Some("10.0.0.0/8")));
+    assert_eq!(r.outcome, ChangeOutcome::Applied, "{r:?}");
+    let st = fw_status(&f, Some(SUDO_PW));
+    let rich = st.rules.iter().find(|r| r.id.starts_with("rich:")).unwrap_or_else(|| panic!("{st:?}"));
+    assert_eq!((rich.to.as_str(), rich.action.as_str(), rich.from.as_str()), ("3306/tcp", "ALLOW", "10.0.0.0/8"));
+    settle(&f.fx);
+
+    // The login check fails: the in-memory change is dropped by a reload, the permanent file never got it.
+    let bogus = ess_core::keys::new_password_entry("bogus", "not-the-password", 1).unwrap();
+    let r = fw_change(&f, Some(&bogus), Some(SUDO_PW), FwBackend::Firewalld, allow("8080", "tcp", None));
+    assert_eq!(r.outcome, ChangeOutcome::RolledBack, "{r:?}");
+    assert!(!read("run", "ports").contains("8080") && !read("perm", "ports").contains("8080"));
+    assert!(read("run", "ports").contains("443/tcp"), "earlier, kept changes survive the reload");
+    settle(&f.fx);
+
+    // Deleting uses the rule ids from the listing; one that is gone is reported, not guessed at.
+    let r = fw_change(&f, None, Some(SUDO_PW), FwBackend::Firewalld, FwAction::Delete { items: vec![FwDeleteItem { id: "port:443/tcp".into(), expect: String::new() }, FwDeleteItem { id: rich.id.clone(), expect: String::new() }] });
+    assert_eq!(r.outcome, ChangeOutcome::Applied, "{r:?}");
+    assert!(!read("run", "ports").contains("443") && !read("perm", "ports").contains("443") && read("perm", "rich").trim().is_empty());
+    let r = fw_change(&f, None, Some(SUDO_PW), FwBackend::Firewalld, FwAction::Delete { items: vec![FwDeleteItem { id: "port:443/tcp".into(), expect: String::new() }] });
+    assert_eq!(r.outcome, ChangeOutcome::NotApplied, "{r:?}");
+    settle(&f.fx);
+
+    // Switching it off, then on again (sshd's ports are allowed before it starts filtering).
+    let r = fw_change(&f, None, Some(SUDO_PW), FwBackend::Firewalld, FwAction::Disable);
+    assert_eq!(r.outcome, ChangeOutcome::Applied, "{r:?}");
+    assert!(!fw_status(&f, Some(SUDO_PW)).active);
+    settle(&f.fx);
+    let r = fw_change(&f, None, Some(SUDO_PW), FwBackend::Firewalld, FwAction::Enable);
+    assert_eq!(r.outcome, ChangeOutcome::Applied, "{r:?}");
+    assert!(fw_status(&f, Some(SUDO_PW)).active);
+    assert!(read("perm", "ports").contains("22/tcp") && read("perm", "ports").contains("2222/tcp"), "ssh ports kept: {}", read("perm", "ports"));
+}
