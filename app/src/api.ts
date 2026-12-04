@@ -382,6 +382,31 @@ export interface SecurityReport {
   bad: number;
   unknown: number;
   sections: SecuritySection[];
+  /** The short "기본 점검" checklist. */
+  baseline: SecurityBaseline[];
+  accounts: ServerAccount[];
+  notes: string[];
+}
+
+export interface SecurityBaseline { label: string; state: "ok" | "bad" | "unknown" | "na"; note: string }
+export interface AccountKey { bits: number; kind: string; fingerprint: string; comment: string }
+export interface ServerAccount {
+  name: string;
+  uid: number;
+  shell: string;
+  home: string;
+  can_login: boolean;
+  roles: string[];
+  password: "set" | "locked" | "empty" | "none" | "unknown";
+  pw_changed: number | null;
+  expires: number | null;
+  last_login: string | null;
+  last_checked: boolean;
+  /** null: authorized_keys exists but could not be read. */
+  keys: AccountKey[] | null;
+  home_created: number | null;
+  logged_in: boolean;
+  flags: string[];
   notes: string[];
 }
 

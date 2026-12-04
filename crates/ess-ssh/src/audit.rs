@@ -67,9 +67,18 @@ pub struct SecurityReport {
     pub bad: u32,
     pub unknown: u32,
     pub sections: Vec<Section>,
+    /// The short "기본 점검" checklist shown at the top.
+    pub baseline: Vec<Baseline>,
+    /// Every account worth knowing about (root, regular accounts, anything with a shell).
+    pub accounts: Vec<Account>,
     /// Things worth saying about the report as a whole (no admin rights, a reader failed, …).
     pub notes: Vec<String>,
 }
+
+#[path = "audit_extra.rs"]
+mod extra;
+pub use extra::{Account, AccountKey, Baseline};
+use extra::*;
 
 // ---------------------------------------------------------------------------------------------
 // The script
@@ -98,6 +107,43 @@ if [ -r /etc/sudoers ]; then
   echo ESS_SUDOERS_READ=1
   grep -rhE '^[[:space:]]*[^#[:space:]].*NOPASSWD' /etc/sudoers /etc/sudoers.d 2>/dev/null | head -10 | sed 's/^[[:space:]]*//;s/^/ESS_NOPASSWD=/'
 fi
+
+# --- account inventory ---
+awk -F: '{print "ESS_ACCT=" $1 ":" $3 ":" $4 ":" $6 ":" $7}' /etc/passwd 2>/dev/null
+getent group sudo wheel admin adm docker lxd libvirt disk 2>/dev/null | sed 's/^/ESS_GRP=/'
+if [ -r /etc/shadow ]; then
+  awk -F: '{ s = ($2=="") ? "empty" : (substr($2,1,1)=="!" || substr($2,1,1)=="*") ? "locked" : "set"; print "ESS_SH=" $1 ":" s ":" $3 ":" $8 }' /etc/shadow 2>/dev/null
+fi
+if [ -r /etc/sudoers ]; then
+  cat /etc/sudoers /etc/sudoers.d/* 2>/dev/null | grep -vE '^[[:space:]]*(#|$|Defaults|[A-Z_]+_Alias|@include)' | head -40 | sed 's/^[[:space:]]*//;s/^/ESS_SUDORULE=/'
+fi
+have last && last -n 1 >/dev/null 2>&1 && echo ESS_LASTCMD=1
+awk -F: '($3>=1000 && $3<60000) || $3==0 || $7 ~ /\/(bash|sh|zsh|fish|ksh|csh|tcsh|dash|ash|rbash|mksh)$/ {print $1 ":" $6}' /etc/passwd 2>/dev/null | while IFS=: read u h; do
+  l=$(last -w -n 1 "$u" 2>/dev/null | head -1)
+  [ -n "$l" ] || l=$(last -n 1 "$u" 2>/dev/null | head -1)
+  case "$l" in "$u "*) echo "ESS_LAST=$u|$l";; esac
+  if [ -n "$h" ] && [ -d "$h" ]; then
+    b=$(stat -c %W "$h" 2>/dev/null)
+    case "$b" in ''|0|-|*[!0-9]*) ;; *) echo "ESS_HOMEBIRTH=$u $b";; esac
+  fi
+  for k in "$h/.ssh/authorized_keys" "$h/.ssh/authorized_keys2"; do
+    [ -n "$h" ] && [ -f "$k" ] || continue
+    if [ -r "$k" ]; then
+      echo "ESS_AKFILE=$u|ok"
+      if have ssh-keygen; then ssh-keygen -lf "$k" 2>/dev/null | sed "s/^/ESS_AK=$u|/"; fi
+    else
+      echo "ESS_AKFILE=$u|unreadable"
+    fi
+  done
+done
+if have journalctl; then
+  journalctl _COMM=sudo --since "-7 days" --no-pager -o short-iso 2>/dev/null | grep 'COMMAND=' | tail -n 300 | sed 's/^/ESS_SUDOLOG=/'
+else
+  for lf in /var/log/auth.log /var/log/secure; do
+    [ -r "$lf" ] && grep 'sudo:.*COMMAND=' "$lf" 2>/dev/null | tail -n 300 | sed 's/^/ESS_SUDOLOG=/' && break
+  done
+fi
+if [ -r /etc/default/ufw ]; then sed -n 's/^IPV6=\(.*\)/ESS_UFW_IPV6=\1/p' /etc/default/ufw | tr -d '"'; fi
 
 # --- password policy ---
 if [ -r /etc/login.defs ]; then
@@ -199,7 +245,7 @@ else
 fi
 
 # --- system ---
-for k in kernel.randomize_va_space net.ipv4.tcp_syncookies net.ipv4.ip_forward; do
+for k in kernel.randomize_va_space net.ipv4.tcp_syncookies net.ipv4.ip_forward net.ipv6.conf.all.disable_ipv6; do
   v=$(sysctl -n $k 2>/dev/null) && echo "ESS_SYSCTL=$k $v"
 done
 if have getenforce; then echo "ESS_SELINUX=$(getenforce 2>/dev/null)"; fi
@@ -226,6 +272,10 @@ pub(crate) struct Listen {
     pub scope: Scope,
     pub port: u16,
     pub process: Option<String>,
+    /// The socket is IPv6 (`[::]`, `*`, `tcp6`).
+    pub v6: bool,
+    /// The local address as listed (`0.0.0.0`, `[::]`, `192.168.0.16`).
+    pub addr: String,
 }
 
 /// One user's `~/.ssh`: its mode, the mode of `authorized_keys`, and how many keys it holds
@@ -292,6 +342,22 @@ pub(crate) struct Facts {
     pub apparmor: bool,
     pub ntp: Option<bool>,
     pub disks: Vec<(String, u32)>,
+    /// /etc/passwd: (name, uid, gid, home, shell)
+    pub accts: Vec<(String, u32, u32, String, String)>,
+    /// (group, gid, members)
+    pub groups: Vec<(String, u32, Vec<String>)>,
+    /// /etc/shadow, without hashes: name -> (set|locked|empty, last change day, account end day)
+    pub sh: BTreeMap<String, (String, Option<u64>, Option<u64>)>,
+    pub sudo_rules: Vec<String>,
+    pub last: BTreeMap<String, String>,
+    /// `last` exists and its login record could be read
+    pub last_ok: bool,
+    pub home_birth: BTreeMap<String, u64>,
+    /// user -> every authorized_keys file could be read
+    pub ak_files: BTreeMap<String, bool>,
+    pub akeys: Vec<(String, AccountKey)>,
+    pub sudo_log: Vec<String>,
+    pub ufw_ipv6: Option<bool>,
 }
 
 fn clip(s: &str) -> String {
@@ -420,6 +486,64 @@ pub(crate) fn parse_facts(out: &str) -> Facts {
                 }
             }
             "ESS_WHO" => f.who.push(v),
+            "ESS_ACCT" => {
+                let p: Vec<&str> = v.splitn(5, ':').collect();
+                if let [name, uid, gid, home, shell] = p[..] {
+                    if let (Ok(uid), Ok(gid)) = (uid.parse(), gid.parse()) {
+                        f.accts.push((name.to_string(), uid, gid, home.to_string(), shell.to_string()));
+                    }
+                }
+            }
+            "ESS_GRP" => {
+                let p: Vec<&str> = v.split(':').collect();
+                if p.len() >= 3 {
+                    if let Ok(gid) = p[2].parse() {
+                        let members = p.get(3).map(|m| m.split(',').filter(|x| !x.is_empty()).map(str::to_string).collect()).unwrap_or_default();
+                        f.groups.push((p[0].to_string(), gid, members));
+                    }
+                }
+            }
+            "ESS_SH" => {
+                let p: Vec<&str> = v.split(':').collect();
+                if p.len() >= 2 {
+                    f.sh.insert(p[0].to_string(), (p[1].to_string(), p.get(2).and_then(|x| x.parse().ok()), p.get(3).and_then(|x| x.parse().ok())));
+                }
+            }
+            "ESS_SUDORULE" => f.sudo_rules.push(v),
+            "ESS_LASTCMD" => f.last_ok = true,
+            "ESS_LAST" => {
+                if let Some((u, l)) = v.split_once('|') {
+                    let rest = l.trim().strip_prefix(u).unwrap_or(l).split_whitespace().collect::<Vec<_>>().join(" ");
+                    f.last.insert(u.to_string(), rest);
+                }
+            }
+            "ESS_HOMEBIRTH" => {
+                if let Some((u, b)) = v.split_once(' ') {
+                    if let Ok(b) = b.trim().parse() {
+                        f.home_birth.insert(u.to_string(), b);
+                    }
+                }
+            }
+            "ESS_AKFILE" => {
+                if let Some((u, st)) = v.split_once('|') {
+                    let ok = st == "ok";
+                    let e = f.ak_files.entry(u.to_string()).or_insert(true);
+                    *e = *e && ok;
+                }
+            }
+            "ESS_AK" => {
+                // "user|256 SHA256:abc comment words (ED25519)"
+                if let Some((u, l)) = v.split_once('|') {
+                    let t: Vec<&str> = l.split_whitespace().collect();
+                    if t.len() >= 3 {
+                        let kind = t[t.len() - 1].trim_start_matches('(').trim_end_matches(')').to_string();
+                        let comment = t[2..t.len() - 1].join(" ");
+                        f.akeys.push((u.to_string(), AccountKey { bits: t[0].parse().unwrap_or(0), kind, fingerprint: t[1].to_string(), comment: if comment == "no comment" { String::new() } else { comment } }));
+                    }
+                }
+            }
+            "ESS_SUDOLOG" => f.sudo_log.push(v),
+            "ESS_UFW_IPV6" => f.ufw_ipv6 = Some(v.trim().eq_ignore_ascii_case("yes")),
             "ESS_PM" => f.pm = Some(v),
             "ESS_REBOOT" => f.reboot = true,
             "ESS_UPG_N" => f.upgrades = num(&v),
@@ -433,7 +557,8 @@ pub(crate) fn parse_facts(out: &str) -> Facts {
                 if p.len() >= 5 {
                     if let Some((addr, port)) = split_port(p[4]) {
                         f.listens_known = true;
-                        f.listens.push(Listen { proto: p[0].trim_end_matches('6').to_string(), scope: scope_of(&addr), port, process: process_of(&v) });
+                        let v6 = addr.starts_with('[') || addr == "*";
+                        f.listens.push(Listen { proto: p[0].trim_end_matches('6').to_string(), scope: scope_of(&addr), port, process: process_of(&v), v6, addr });
                     }
                 }
             }
@@ -450,7 +575,7 @@ pub(crate) fn parse_facts(out: &str) -> Facts {
                             .find_map(|t| t.split_once('/').filter(|(pid, _)| !pid.is_empty() && pid.chars().all(|c| c.is_ascii_digit())))
                             .map(|(_, n)| n.trim_end_matches(':').to_string())
                             .filter(|n| !n.is_empty());
-                        f.listens.push(Listen { proto: p[0].trim_end_matches('6').to_string(), scope: scope_of(&addr), port, process });
+                        f.listens.push(Listen { proto: p[0].trim_end_matches('6').to_string(), scope: scope_of(&addr), port, process, v6: p[0].ends_with('6'), addr });
                     }
                 }
             }
@@ -464,7 +589,7 @@ pub(crate) fn parse_facts(out: &str) -> Facts {
                             "lo" => Scope::Loopback,
                             _ => Scope::Specific,
                         };
-                        f.listens.push(Listen { proto: proto.trim_end_matches('6').to_string(), scope, port, process: None });
+                        f.listens.push(Listen { proto: proto.trim_end_matches('6').to_string(), scope, port, process: None, v6: proto.ends_with('6'), addr: String::new() });
                     }
                 }
             }
@@ -789,18 +914,8 @@ fn accounts_section(f: &Facts, login_user: &str) -> Section {
             _ => check(Grade::Info, "root 계정에 비밀번호가 설정되어 있습니다", "SSH 에서 root 로그인을 막아 두면(SSH 설정) 큰 위험은 아니지만, 쓰지 않는다면 잠가 두는 편이 안전합니다."),
         });
     }
-    if f.sudoers_read {
-        if f.nopasswd.is_empty() {
-            c.push(check(Grade::Good, "비밀번호 없이 sudo 가 되는 설정이 없습니다", ""));
-        } else {
-            c.push(
-                check(Grade::Warn, format!("비밀번호 없이 sudo 가 되는 설정이 {}개 있습니다", f.nopasswd.len()), f.nopasswd.iter().take(3).cloned().collect::<Vec<_>>().join("\n"))
-                    .fix("키(또는 그 계정)가 노출되면 곧바로 root 권한이 됩니다. 꼭 필요한 명령만 지정하세요: NOPASSWD: /usr/sbin/ufw, /usr/bin/journalctl"),
-            );
-        }
-    } else {
-        c.push(check(Grade::Unknown, "sudo 설정(NOPASSWD)을 확인하지 못했습니다", "/etc/sudoers 는 관리자 권한이 있어야 읽을 수 있습니다."));
-    }
+    nopasswd_checks(f, &mut c);
+    sudo_log_check(f, &mut c);
     let mut admins: Vec<String> = f.sudo_groups.iter().flat_map(|(_, m)| m.iter().cloned()).collect();
     admins.sort();
     admins.dedup();
@@ -1012,6 +1127,13 @@ fn login_section(f: &Facts, pw_login: Option<bool>) -> Section {
     // failed logins
     match f.failed_src.as_deref() {
         None => c.push(check(Grade::Unknown, "최근 로그인 실패 기록을 확인하지 못했습니다", "로그를 읽으려면 관리자 권한이 필요하거나, 이 서버에 SSH 로그가 없습니다.")),
+        // the login this very check came in on is always logged: if even that is missing, the log
+        // was not really readable, and "no failures" would be a false all-clear
+        Some(_) if f.accepted_key + f.accepted_pw == 0 => c.push(check(
+            Grade::Unknown,
+            "최근 로그인 실패 기록을 제대로 읽지 못했습니다",
+            "이 점검을 위해 방금 접속한 기록조차 보이지 않아, 로그를 일부만 읽은 것으로 봅니다. '실패 없음'으로 판단하지 않았습니다. sudo 비밀번호를 넣고 다시 점검하세요.",
+        )),
         Some(src) => {
             let span = if src == "journal" { "최근 24시간" } else { "최근 로그(약 5000줄)" };
             let mut d = String::new();
@@ -1251,10 +1373,14 @@ fn ports_section(f: &Facts, fw: Option<&FirewallStatus>) -> Section {
         })
         .collect();
     udp_names.sort_by_key(|s| s.split(' ').next().and_then(|p| p.parse::<u32>().ok()).unwrap_or(0));
+    // the addresses each port listens on, and whether the firewall lets the outside reach it
+    let gap = ipv6_gap(f, fw) == Some(true);
     let mut d = String::new();
     if !f.root {
         d.push_str("(관리자 권한이 없어 프로그램 이름은 일부만 보입니다)\n");
     }
+    let (mut reach, mut blocked, mut unsure) = (0, 0, 0);
+    let mut lines: Vec<(u8, String)> = Vec::new();
     for ((proto, port), (_, process)) in &outside {
         let mut line = format!("{} {port}", proto.to_uppercase());
         if let Some(p) = process {
@@ -1263,10 +1389,53 @@ fn ports_section(f: &Facts, fw: Option<&FirewallStatus>) -> Section {
         if let Some(i) = port_info(*port, proto) {
             line.push_str(&format!(" — {i}"));
         }
-        d.push_str(&line);
+        let mine: Vec<&Listen> = f.listens.iter().filter(|l| l.proto == *proto && l.port == *port && l.scope != Scope::Loopback).collect();
+        let mut addrs: Vec<String> = mine.iter().map(|l| l.addr.clone()).filter(|a| !a.is_empty()).collect();
+        addrs.dedup();
+        let v6 = mine.iter().any(|l| l.v6);
+        let (rank, fwtext) = match cover(fw, *port, proto) {
+            _ if fw.is_none() => (2, "방화벽: 확인 못 함 (관리자 권한 필요)".to_string()),
+            Cover::Open if fw.is_some_and(|x| x.backend.is_none() || !x.active) => (0, "방화벽: 없음/꺼짐 → 어디서나 접속 가능".to_string()),
+            Cover::Open => (0, "방화벽: 허용 → 어디서나 접속 가능".to_string()),
+            Cover::Limited => (0, "방화벽: 일부 주소만 허용".to_string()),
+            Cover::Closed if gap && v6 => (0, "방화벽: IPv4 는 막힘, IPv6 는 검사 안 함 → IPv6 로는 닿음".to_string()),
+            Cover::Closed => (1, "방화벽: 막힘 → 바깥에서 닿지 않음".to_string()),
+            Cover::Unknown => (2, "방화벽: 규칙을 해석하지 못해 확인 못 함".to_string()),
+        };
+        match rank {
+            0 => reach += 1,
+            1 => blocked += 1,
+            _ => unsure += 1,
+        }
+        let addr = if addrs.is_empty() { String::new() } else { format!("주소 {} · ", addrs.join(", ")) };
+        lines.push((rank, format!("{line}\n   {addr}{fwtext}")));
+    }
+    lines.sort_by_key(|(r, _)| *r);
+    if fw.is_some() && !outside.is_empty() {
+        let mut sum = vec![format!("실제로 바깥에서 닿음 {reach}개")];
+        if blocked > 0 {
+            sum.push(format!("방화벽이 막음 {blocked}개"));
+        }
+        if unsure > 0 {
+            sum.push(format!("확인 못 함 {unsure}개"));
+        }
+        d.push_str(&format!("방화벽까지 따져 보면: {}\n(주소 0.0.0.0·[::]·* 는 '모든 네트워크에서 받음', 127.0.0.1·[::1] 은 '이 서버 안에서만')\n", sum.join(" · ")));
+    }
+    for (_, l) in &lines {
+        d.push_str(l);
         d.push('\n');
     }
+    if gap {
+        let v6ports: Vec<String> = f.listens.iter().filter(|l| l.v6 && l.scope != Scope::Loopback).map(|l| format!("{} {}", l.proto.to_uppercase(), l.port)).collect::<std::collections::BTreeSet<_>>().into_iter().collect();
+        c.push(
+            check(Grade::Warn, "IPv6 로 오는 연결은 방화벽(ufw)이 검사하지 않습니다", format!("ufw 설정이 IPV6=no 인데, IPv6 로도 받는 포트가 있습니다: {}\n방화벽 규칙은 IPv4 에만 적용되므로, 서버에 IPv6 주소가 있으면 막아 둔 포트도 IPv6 로는 열려 있을 수 있습니다.", list(&v6ports, 10)))
+                .fix("/etc/default/ufw 에서 IPV6=yes 로 바꾼 뒤 sudo ufw reload (규칙이 IPv6 에도 함께 적용됩니다)")
+                .page("firewall"),
+        );
+    }
+    let blocked_part = if blocked > 0 { format!(" (그중 방화벽이 막는 것 {blocked}개)") } else { String::new() };
     let udp_part = if udp_names.is_empty() { String::new() } else { format!(" · UDP 포트 {}개: {}", udp_names.len(), list(&udp_names, 8)) };
+    let udp_part = format!("{udp_part}{blocked_part}");
     if names.is_empty() {
         c.push(check(Grade::Good, format!("바깥에서 접속할 수 있는 TCP 포트가 없습니다{udp_part}"), d.trim().to_string()));
     } else {
@@ -1364,6 +1533,13 @@ pub(crate) fn build_report(
     } else {
         notes.push("서버가 점검 내용을 끝까지 돌려주지 않아 계정·로그인·업데이트·포트 항목은 건너뛰었습니다.".into());
     }
+    let accounts = if facts.complete { accounts_of(facts) } else { Vec::new() };
+    if facts.complete {
+        if let Some(sec) = sections.iter_mut().find(|s| s.id == "accounts") {
+            account_checks(&accounts, &mut sec.checks);
+        }
+    }
+    let baseline = baseline(facts, ssh, fw, &accounts);
     let (score, n) = score_of(&sections);
     SecurityReport {
         admin,
@@ -1377,6 +1553,8 @@ pub(crate) fn build_report(
         bad: n[3],
         unknown: n[4],
         sections,
+        baseline,
+        accounts,
         notes,
     }
 }
@@ -1488,7 +1666,8 @@ ESS_SYSCTL=kernel.randomize_va_space 1\nESS_SYSCTL=net.ipv4.ip_forward 1\nESS_NT
         assert_eq!(f.ssh_dirs[1].keys_mode, None, "'-' means no authorized_keys file");
         assert_eq!(f.failed_ips, vec![("203.0.113.9".to_string(), 300)]);
         assert_eq!(f.listens.len(), 6);
-        assert_eq!(f.listens[0], Listen { proto: "tcp".into(), scope: Scope::Wild, port: 22, process: Some("sshd".into()) });
+        assert_eq!((f.listens[0].proto.as_str(), f.listens[0].scope, f.listens[0].port, f.listens[0].process.as_deref(), f.listens[0].v6, f.listens[0].addr.as_str()), ("tcp", Scope::Wild, 22, Some("sshd"), false, "0.0.0.0"));
+        assert!(f.listens[1].v6 && f.listens[1].addr == "[::]", "{:?}", f.listens[1]);
         assert_eq!(f.listens[1].scope, Scope::Wild, "[::] is the wildcard");
         assert_eq!(f.listens[3].scope, Scope::Loopback);
         assert_eq!(f.disks, vec![("/var".to_string(), 93)]);
@@ -1498,7 +1677,7 @@ ESS_SYSCTL=kernel.randomize_va_space 1\nESS_SYSCTL=net.ipv4.ip_forward 1\nESS_NT
     #[test]
     fn the_other_port_readers_agree() {
         let f = parse_facts("ESS_NETSTAT=tcp6       0      0 :::80                   :::*                    LISTEN      812/nginx: master\nESS_NETSTAT=udp        0      0 127.0.0.53:53           0.0.0.0:*                           400/systemd-resolve\nESS_PROCNET=tcp wild 22\nESS_PROCNET=tcp6 lo 631\nESS_END\n");
-        assert_eq!(f.listens[0], Listen { proto: "tcp".into(), scope: Scope::Wild, port: 80, process: Some("nginx".into()) });
+        assert_eq!((f.listens[0].proto.as_str(), f.listens[0].scope, f.listens[0].port, f.listens[0].process.as_deref(), f.listens[0].v6), ("tcp", Scope::Wild, 80, Some("nginx"), true));
         assert_eq!(f.listens[1].scope, Scope::Loopback);
         assert_eq!((f.listens[2].port, f.listens[2].process.clone()), (22, None));
         assert_eq!(f.listens[3].scope, Scope::Loopback);
@@ -1608,7 +1787,8 @@ ESS_SYSCTL=kernel.randomize_va_space 1\nESS_SYSCTL=net.ipv4.ip_forward 1\nESS_NT
         let r = build_report(&f, None, Some(&firewall), Admin::Sudo, true, "hhok", vec![]);
         assert!(find(&r, "accounts", "UID 0").unwrap().grade == Grade::Bad);
         assert!(find(&r, "accounts", "비어 있는").unwrap().grade == Grade::Bad);
-        assert!(find(&r, "accounts", "비밀번호 없이 sudo").unwrap().grade == Grade::Warn);
+        assert!(find(&r, "accounts", "비밀번호 없이 모든 명령을 sudo").unwrap().grade == Grade::Warn);
+        assert!(find(&r, "accounts", "비밀번호 없이 모든 명령을 sudo").unwrap().detail.contains("→ hhok 계정 은(는) 비밀번호 없이 어떤 명령이든"));
         assert!(find(&r, "accounts", "권한이 위험하게").unwrap().detail.contains("/etc/shadow") && find(&r, "accounts", "권한이 위험하게").unwrap().detail.contains("leaky"));
         assert!(find(&r, "accounts", "키 폴더").unwrap().detail.contains("755"));
         assert!(find(&r, "accounts", "setuid").is_some());
@@ -1687,5 +1867,132 @@ ESS_SYSCTL=kernel.randomize_va_space 2\nESS_NTP=yes\nESS_APPARMOR=1\nESS_END\n";
         assert!(f.perms.iter().any(|(p, _, _)| p == "/etc/passwd"));
         let r = build_report(&f, None, None, Admin::Root, f.root, "root", vec![]);
         assert!(r.sections.len() == 8 && r.score <= 100, "{}", r.sections.len());
+    }
+
+    #[test]
+    fn sudo_rules_are_sorted_by_how_dangerous_they_are() {
+        let all = sudo_rule("hhok ALL=(ALL:ALL) NOPASSWD: ALL").unwrap();
+        assert!(all.nopasswd && all.all && all.runas == "ALL:ALL");
+        assert!(explain(&all).contains("비밀번호 없이 어떤 명령이든"));
+        let mc = sudo_rule("claude ALL=(root) NOPASSWD: /usr/bin/mc, /usr/sbin/ufw status").unwrap();
+        assert_eq!(mc.cmds, vec!["/usr/bin/mc", "/usr/sbin/ufw status"]);
+        assert!(escapes(&mc.cmds[0]) && !escapes(&mc.cmds[1]));
+        let pw = sudo_rule("%sudo   ALL=(ALL:ALL) ALL").unwrap();
+        assert!(!pw.nopasswd && pw.all && explain(&pw).contains("sudo 그룹의 모든 계정") && explain(&pw).contains("자기 비밀번호"));
+        let tags = sudo_rule("ops ALL=(root) NOPASSWD:SETENV: /usr/bin/systemctl restart nginx").unwrap();
+        assert!(tags.nopasswd && tags.cmds == vec!["/usr/bin/systemctl restart nginx"]);
+        assert!(sudo_rule("garbage").is_none());
+
+        let mut f = parse_facts("ESS_UID=0\nESS_BEGIN\nESS_SUDOERS_READ=1\nESS_END\n");
+        let mut c = vec![];
+        nopasswd_checks(&f, &mut c);
+        assert!(c[0].grade == Grade::Good);
+        f.sudo_rules = vec!["%sudo ALL=(ALL:ALL) ALL".into(), "claude ALL=(root) NOPASSWD: /usr/bin/mc".into(), "backup ALL=(root) NOPASSWD: /usr/bin/rsync-snap".into()];
+        let mut c = vec![];
+        nopasswd_checks(&f, &mut c);
+        assert!(c.iter().all(|x| !x.title.contains("모든 명령을")), "a rule that asks for a password is not a NOPASSWD problem");
+        let esc = c.iter().find(|x| x.title.contains("빠져나갈")).unwrap();
+        assert!(esc.grade == Grade::Warn && esc.title.contains("mc") && esc.detail.contains("→ claude 계정"));
+        let narrow = c.iter().find(|x| x.title.contains("정해진 명령만")).unwrap();
+        assert!(narrow.grade == Grade::Info && narrow.detail.contains("rsync-snap"));
+        f.sudoers_read = false;
+        let mut c = vec![];
+        nopasswd_checks(&f, &mut c);
+        assert!(c[0].grade == Grade::Unknown, "unreadable sudoers is never 'no problem'");
+    }
+
+    const ACCTS: &str = "ESS_UID=0\nESS_BEGIN\nESS_NOW=1000000000\nESS_SHADOW=1\nESS_SUDOERS_READ=1\n\
+ESS_ACCT=root:0:0:/root:/bin/bash\nESS_ACCT=daemon:1:1:/usr/sbin:/usr/sbin/nologin\nESS_ACCT=hhok:1000:1000:/home/hhok:/bin/bash\n\
+ESS_ACCT=claude:1001:1001:/home/claude:/bin/bash\nESS_ACCT=games:5:60:/usr/games:/bin/sh\nESS_ACCT=toor:0:0:/root:/bin/bash\nESS_ACCT=www-data:33:33:/var/www:/usr/sbin/nologin\n\
+ESS_ACCT=nixbld1:30001:30000:/var/empty:/sbin/nologin\nESS_ACCT=svc:1005:1005:/home/svc:/usr/sbin/nologin\nESS_SH=nixbld1:locked:11000:\nESS_SH=svc:set:11000:\n\
+ESS_GRP=sudo:x:27:hhok\nESS_GRP=docker:x:990:claude\n\
+ESS_SH=root:locked:19000:\nESS_SH=hhok:set:11570:\nESS_SH=claude:locked:11573:\nESS_SH=games:empty:11000:\nESS_SH=toor:set:11570:11000\n\
+ESS_SUDORULE=claude ALL=(ALL) NOPASSWD: ALL\nESS_LASTCMD=1\n\
+ESS_LAST=hhok|hhok     pts/0        192.168.0.10     Tue Nov  3 21:10   still logged in\n\
+ESS_HOMEBIRTH=claude 999900000\n\
+ESS_AKFILE=hhok|ok\nESS_AK=hhok|256 SHA256:abcDEF hhok@pc (ED25519)\nESS_AK=hhok|1024 SHA256:old no comment (RSA)\nESS_AKFILE=claude|unreadable\n\
+ESS_WHO=hhok (192.168.0.10)\nESS_END\n";
+
+    #[test]
+    fn the_account_inventory_shows_who_can_do_what() {
+        let f = parse_facts(ACCTS);
+        let a = accounts_of(&f);
+        let names: Vec<&str> = a.iter().map(|x| x.name.as_str()).collect();
+        assert_eq!(names, vec!["root", "toor", "games", "hhok", "claude", "svc"], "locked accounts without a shell are left out (a usable password keeps one in); root first");
+        let hhok = a.iter().find(|x| x.name == "hhok").unwrap();
+        assert!(hhok.roles.iter().any(|r| r.contains("sudo 그룹")) && hhok.password == "set" && hhok.logged_in);
+        assert_eq!(hhok.last_login.as_deref(), Some("pts/0 192.168.0.10 Tue Nov 3 21:10 still logged in"));
+        let keys = hhok.keys.as_ref().unwrap();
+        assert_eq!(keys[0], AccountKey { bits: 256, kind: "ED25519".into(), fingerprint: "SHA256:abcDEF".into(), comment: "hhok@pc".into() });
+        assert!(keys[1].comment.is_empty() && hhok.flags.iter().any(|x| x.contains("RSA 1024")));
+        let claude = a.iter().find(|x| x.name == "claude").unwrap();
+        assert!(claude.keys.is_none(), "an unreadable authorized_keys is 'unknown', not 'no keys'");
+        assert!(claude.roles.iter().any(|r| r.contains("docker")) && claude.roles.iter().any(|r| r.contains("비밀번호 없이 모든 명령")));
+        assert!(claude.notes.iter().any(|n| n.contains("홈 폴더")) && claude.notes.iter().any(|n| n.contains("비밀번호가 설정")));
+        assert!(claude.last_login.is_none());
+        let toor = a.iter().find(|x| x.name == "toor").unwrap();
+        assert!(toor.flags.iter().any(|x| x.contains("UID 0")) && toor.notes.iter().any(|n| n.contains("끝났습니다")));
+        let games = a.iter().find(|x| x.name == "games").unwrap();
+        assert!(games.flags.iter().any(|x| x.contains("시스템 계정 번호")) && games.flags.iter().any(|x| x.contains("비어")));
+        assert_eq!(a.iter().find(|x| x.name == "root").unwrap().password, "locked");
+
+        let r = build_report(&f, None, None, Admin::Root, true, "root", vec![]);
+        assert_eq!(r.accounts.len(), 6);
+        let w = find(&r, "accounts", "확인이 필요한 계정").unwrap();
+        assert!(w.grade == Grade::Warn && w.detail.contains("toor") && w.detail.contains("games"));
+        let b = |l: &str| r.baseline.iter().find(|x| x.label.contains(l)).unwrap().state.clone();
+        assert_eq!(b("모든 명령을 sudo"), "bad");
+        assert_eq!(b("확인이 필요한 계정"), "bad");
+        assert_eq!(b("SSH 비밀번호"), "unknown");
+        assert_eq!(b("방화벽"), "unknown");
+    }
+
+    #[test]
+    fn recent_sudo_use_leaves_out_what_ess_did_itself() {
+        let j = sudo_log_entry("2026-11-03T21:10:05+0900 hhok sudo[1234]:     hhok : TTY=pts/0 ; PWD=/home/hhok ; USER=root ; COMMAND=/usr/bin/apt upgrade").unwrap();
+        assert_eq!(j, ("2026-11-03 21:10".into(), "hhok".into(), "/usr/bin/apt upgrade".into(), false));
+        let e = sudo_log_entry("2026-11-03T21:11:00+0900 hhok sudo[99]:   claude : PWD=/home/claude ; USER=root ; COMMAND=/usr/bin/sh /tmp/tmp.AbC123").unwrap();
+        assert!(e.3 && e.1 == "claude");
+        let a = sudo_log_entry("Nov  3 21:10:05 hhok sudo:     hhok : TTY=pts/0 ; PWD=/ ; USER=root ; COMMAND=/bin/ls").unwrap();
+        assert_eq!((a.0.as_str(), a.1.as_str()), ("Nov 3 21:10:05", "hhok"));
+        let mut f = parse_facts("ESS_UID=0\nESS_BEGIN\nESS_END\n");
+        f.sudo_log = vec!["2026-11-03T21:10:05+0900 h sudo[1]:     hhok : USER=root ; COMMAND=/usr/bin/apt upgrade".into(), "2026-11-03T21:11:00+0900 h sudo[2]:   claude : USER=root ; COMMAND=/usr/bin/sh /tmp/tmp.AbC123".into()];
+        let mut c = vec![];
+        sudo_log_check(&f, &mut c);
+        assert!(c[0].title.contains("1번 (hhok)") && c[0].detail.contains("apt upgrade") && c[0].detail.contains("ESS 가 점검·설정을 위해 실행한 것 1번"));
+        f.root = false;
+        let mut c = vec![];
+        sudo_log_check(&f, &mut c);
+        assert!(c[0].grade == Grade::Unknown);
+    }
+
+    #[test]
+    fn ipv6_left_open_by_ufw_is_found() {
+        let mut f = parse_facts(SAMPLE);
+        let on = fw(true, "deny", vec![rule("22/tcp", "ALLOW IN", "Anywhere")]);
+        assert_eq!(ipv6_gap(&f, Some(&on)), None, "IPV6= not read: cannot tell");
+        f.ufw_ipv6 = Some(false);
+        assert_eq!(ipv6_gap(&f, Some(&on)), Some(true), "sshd listens on [::] and ufw ignores IPv6");
+        let r = build_report(&f, None, Some(&on), Admin::Sudo, true, "hhok", vec![]);
+        let g = find(&r, "ports", "IPv6").unwrap();
+        assert!(g.grade == Grade::Warn && g.fix.as_deref().unwrap_or("").contains("IPV6=yes"));
+        assert_eq!(r.baseline.iter().find(|b| b.label.contains("IPv6")).unwrap().state, "bad");
+        f.sysctl.insert("net.ipv6.conf.all.disable_ipv6".into(), "1".into());
+        assert_eq!(ipv6_gap(&f, Some(&on)), None, "IPv6 switched off: nothing to filter");
+        f.sysctl.remove("net.ipv6.conf.all.disable_ipv6");
+        f.ufw_ipv6 = Some(true);
+        assert_eq!(ipv6_gap(&f, Some(&on)), Some(false));
+    }
+
+    #[test]
+    fn a_log_that_does_not_even_show_this_login_is_not_trusted() {
+        let mut f = parse_facts(SAMPLE);
+        f.failed_n = 0;
+        f.failed_ips.clear();
+        f.failed_users.clear();
+        f.accepted_key = 0;
+        f.accepted_pw = 0;
+        let r = build_report(&f, None, None, Admin::Root, true, "root", vec![]);
+        assert!(find(&r, "login", "제대로 읽지 못했습니다").unwrap().grade == Grade::Unknown);
     }
 }

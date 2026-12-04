@@ -285,6 +285,18 @@ Debian/Ubuntu의 기본 `vi`는 `vim-tiny`이고, 사용자 `~/.vimrc`(또는 `~
 - 등급: 만료 무제한은 *참고*(요즘은 주기 변경보다 길고 유일한 비밀번호가 권장), 기간이 지난 계정은 *주의*, MD5/DES 저장은 *문제*, 강도 검사 없음은 비밀번호 로그인이 확실히 켜져 있을 때만 *주의*(모르면 참고), 재사용 방지 없음은 *참고*. `/etc/shadow` 를 못 읽으면 계정별 항목은 "확인 못 함".
 - faillock 이 없는 것은 어떤 경우에도 경고가 아니라 *추천*(참고)으로만 표시한다.
 
+## v0.26: 보안 리포트 보강 — 기본 점검 · 계정 현황 · 확실한 표시
+
+- **기본 점검**(`baseline`): 리포트 맨 위 체크리스트. SSH 비밀번호 대입 대비(키 전용, 또는 비밀번호 + sshd 를 지키는 fail2ban), root 직접 로그인 불가, 방화벽 켜짐·기본 차단, 위험 서비스(DB·Redis·Telnet·FTP…)가 방화벽까지 따져 바깥에서 닿지 않음, 대기 중인 보안 업데이트 없음, 자동 보안 업데이트, 빈 비밀번호·숨은 UID 0 없음, 비밀번호 없이 모든 명령(또는 셸 탈출 가능한 명령)을 sudo 하는 계정 없음, 확인이 필요한 계정 없음, (해당할 때만) IPv6 도 방화벽이 검사. 상태는 `ok`/`bad`/`unknown`/`na` 이고 `unknown` 은 "문제 없음"으로 세지 않는다.
+- **계정 현황**(`accounts`): `/etc/passwd`·그룹·`/etc/shadow`(해시는 읽지 않고 상태만: set/locked/empty)·sudoers·`last`·홈 폴더 생성 시각(`stat -c %W`)·`authorized_keys`(`ssh-keygen -lf`, 지문은 ESS 와 같은 `SHA256:` 형식). 대상은 root, 로그인 셸이 있는 계정, 그리고 일반 UID 범위에서 쓸 수 있는 비밀번호나 키가 있는 계정(잠긴 빌드·서비스 계정은 제외). 표시: 권한(sudo/docker/lxd/disk/adm 그룹, sudo 규칙), 비밀번호 상태·변경일, 키별로 "ESS 키 '이름'" / "ESS 퇴역 키" / "ESS에 없는 키", 마지막 로그인(터미널 로그인만; `last` 가 없거나 못 읽으면 "확인 못 함" — Debian 13 은 wtmpdb), 의심 신호(UID 0, UID<1000 인데 로그인 셸, 빈 비밀번호, DSA·짧은 RSA 키)와 최근 7일 안의 비밀번호 변경·홈 생성.
+- **sudo 규칙을 위험도로 나눔**: NOPASSWD ALL(주의) / 셸로 빠져나갈 수 있는 명령(vi·less·mc·find·python·systemctl·docker… — 주의) / 정해진 명령만(참고). 규칙마다 "→ hhok 계정은 비밀번호 없이 …" 처럼 풀어 쓴다. 최근 7일 sudo 사용 기록도 보여 주되 ESS 자신의 점검(`sh /tmp/tmp.*`)은 따로 센다.
+- **열린 포트 × 방화벽**: 포트마다 바인드 주소와 "허용 → 어디서나" / "일부 주소만" / "막힘" / "확인 못 함"을 붙이고, 실제로 닿는 것과 방화벽이 막는 것을 나눠 센다. ufw 가 `IPV6=no` 인데 IPv6 로 받는 포트가 있으면(그리고 `disable_ipv6` 가 아니면) 주의.
+- **SSH 추가 항목**: X11 전달, MaxAuthTries > 6, PermitUserEnvironment(주의), GatewayPorts, 에이전트 전달, 포트 전달 허용(경유 서버면 정상), 약한 Cipher/MAC/KEX(주의), DSA 호스트 키(주의).
+- **로그를 다 읽었는지 검증**: 점검하러 들어온 이 접속의 `Accepted` 기록조차 없으면 로그를 일부만 읽은 것으로 보고 "실패 없음" 대신 "확인 못 함".
+- **AI 프롬프트**: 서버에 대한 추측을 사실처럼 말하지 말 것(추측이면 그렇다고 밝히고 확인할 읽기 전용 명령을 제시), "확인 못 함"을 "문제 없음"으로 보지 말 것, 전문 용어는 처음 나올 때 한 문장으로 풀 것. 명령 실행이 켜져 있으면 먼저 확인하고 결과가 온 뒤에 결론.
+- 리포트 아래 **용어 풀이**(NOPASSWD, 셸 탈출, UID 0, authorized_keys, 바인드 주소, IPv6, fail2ban/faillock, PAM …).
+- 리눅스 도우미에 **#보안경로** 태그: sshd_config(.d), authorized_keys, sudoers(.d), passwd/shadow/group, login.defs, pwquality.conf, faillock.conf, pam.d, fail2ban jail.local, /etc/default/ufw, unattended-upgrades, sysctl, cron, systemd 서비스, auth.log 등 22곳. 누르면 내용을 *보는* 명령(`less`, `sudo ls -la` …)이 입력되고 툴팁에 무엇을 정하는 파일인지 설명한다.
+
 ## 알려진 한계 / 다음 단계
 
 - Ed25519 키만 지원 (RSA 가져오기는 `rsa` 크레이트의 타이밍 부채널 이슈 때문에 보류)

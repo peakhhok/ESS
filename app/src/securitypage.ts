@@ -3,7 +3,7 @@
 // open ports and a few system settings — as plain-language checks with a rough score.
 // Strictly read-only; the fixes are only suggested (with a shortcut to the page that can do them).
 
-import { api, errText, type Grade, type Overview, type SecurityCheck, type SecurityReport } from "./api";
+import { api, errText, type AccountKey, type Grade, type KeyInfo, type Overview, type SecurityCheck, type SecurityReport, type ServerAccount } from "./api";
 import { adminProblem } from "./sshd";
 import { attachToAi } from "./aichat";
 import { clear, copyText, h } from "./util";
@@ -31,9 +31,47 @@ const ago = (at: number) => {
 const scoreLabel = (n: number) => (n >= 90 ? "양호" : n >= 70 ? "보통" : n >= 40 ? "주의" : "위험");
 const scoreClass = (n: number) => (n >= 90 ? "good" : n >= 70 ? "info" : n >= 40 ? "warn" : "bad");
 
+const BL: Record<string, { icon: string; cls: string }> = { ok: { icon: "✓", cls: "good" }, bad: { icon: "✕", cls: "bad" }, unknown: { icon: "?", cls: "unknown" }, na: { icon: "–", cls: "info" } };
+
+const day = (secs: number) => new Date(secs * 1000).toLocaleDateString();
+
+const PW: Record<ServerAccount["password"], string> = { set: "있음", locked: "잠김 (비밀번호로는 로그인 불가)", empty: "비어 있음!", none: "없음", unknown: "확인 못 함 (관리자 권한 필요)" };
+
+/** Which ESS key (if any) a key found on the server is. */
+function essKey(k: AccountKey, keys: KeyInfo[]): { text: string; cls: string; tip: string } {
+  const mine = keys.find((x) => x.kind === "key" && x.fingerprint === k.fingerprint);
+  if (!mine) return { text: "ESS에 없는 키", cls: "warn", tip: "ESS 볼트에 없는 키입니다. 다른 PC 에서 쓰는 키일 수 있지만, 모르는 키라면 누군가 심어 둔 것일 수 있으니 꼭 확인하세요." };
+  if (mine.retired_at) return { text: `ESS 퇴역 키 '${mine.label}'`, cls: "warn", tip: "이미 교체(퇴역)한 키인데 아직 서버에 남아 있습니다. 서버 편집에서 키를 다시 배포하면 정리됩니다." };
+  return { text: `ESS 키 '${mine.label}'`, cls: "good", tip: "ESS 볼트에 있는 키입니다." };
+}
+
+const keyLine = (k: AccountKey) => `${k.kind}${k.bits ? " " + k.bits : ""} ${k.comment || "(설명 없음)"}`;
+
+const lastText = (a: ServerAccount) => a.last_login ?? (a.last_checked ? "기록 없음" : "확인 못 함");
+
 /** The report as plain text (to paste into a note or a chat). */
-export function reportText(name: string, r: SecurityReport, at: number): string {
+export function reportText(name: string, r: SecurityReport, at: number, keys: KeyInfo[] = []): string {
   const lines = [`보안 리포트 — ${name}${r.os ? ` (${r.os})` : ""}`, `점검 시각: ${new Date(at).toLocaleString()}`, `점수 ${r.score}/100 (${scoreLabel(r.score)}) — 문제 ${r.bad} · 주의 ${r.warn} · 확인 못 함 ${r.unknown} · 참고 ${r.info} · 양호 ${r.good}`, ""];
+  const bl = r.baseline ?? [];
+  if (bl.length) {
+    const counted = bl.filter((b) => b.state !== "na");
+    lines.push(`[기본 점검 ${counted.filter((b) => b.state === "ok").length}/${counted.length}]`);
+    for (const b of bl) lines.push(`  ${BL[b.state].icon} ${b.label}${b.note ? ` — ${b.note}` : ""}`);
+    lines.push("");
+  }
+  const accts = r.accounts ?? [];
+  if (accts.length) {
+    lines.push(`[계정 현황 ${accts.length}개]`);
+    for (const a of accts) {
+      lines.push(`  ${a.name} (UID ${a.uid}, ${a.can_login ? a.shell : "로그인 셸 없음"})${a.logged_in ? " · 지금 접속 중" : ""}`);
+      lines.push(`      권한: ${a.roles.length ? a.roles.join(", ") : "일반"} · 비밀번호: ${PW[a.password]}${a.pw_changed ? ` (변경 ${day(a.pw_changed)})` : ""}`);
+      lines.push(`      SSH 키: ${a.keys === null ? "확인 못 함 (읽기 권한 없음)" : a.keys.length ? a.keys.map((k) => `${keyLine(k)} [${essKey(k, keys).text}]`).join(" / ") : "없음"}`);
+      lines.push(`      마지막 로그인: ${lastText(a)}`);
+      for (const f of a.flags) lines.push(`      ⚠ ${f}`);
+      for (const n of a.notes) lines.push(`      · ${n}`);
+    }
+    lines.push("");
+  }
   for (const s of r.sections) {
     lines.push(`[${s.title}]`);
     for (const c of [...s.checks].sort((a, b) => ORDER.indexOf(a.grade) - ORDER.indexOf(b.grade))) {
@@ -101,8 +139,8 @@ export function renderSecurity(container: HTMLElement, ov: Overview, go: (page: 
     clear(mainEl);
     const body = h("div", { class: "sr-body" });
     const rerun = h("button", { class: "btn small primary", type: "button", onclick: () => void run(id, "") }, "다시 점검");
-    const copy = h("button", { class: "btn small", type: "button", onclick: () => void copyText(reportText(server.name, r, at), "리포트를 복사했습니다") }, "리포트 복사");
-    const ask = h("button", { class: "btn small", type: "button", title: "이 리포트를 AI 질문에 붙입니다", onclick: () => attachToAi(`보안 리포트 (${server.name})`, reportText(server.name, r, at)) }, "🤖 AI에게 물어보기");
+    const copy = h("button", { class: "btn small", type: "button", onclick: () => void copyText(reportText(server.name, r, at, ov.keys), "리포트를 복사했습니다") }, "리포트 복사");
+    const ask = h("button", { class: "btn small", type: "button", title: "이 리포트를 AI 질문에 붙입니다", onclick: () => attachToAi(`보안 리포트 (${server.name})`, reportText(server.name, r, at, ov.keys)) }, "🤖 AI에게 물어보기");
     const only = h("input", { type: "checkbox", checked: onlyProblems, onchange: () => { onlyProblems = only.checked; paintBody(); } }) as HTMLInputElement;
 
     mainEl.append(
@@ -131,6 +169,8 @@ export function renderSecurity(container: HTMLElement, ov: Overview, go: (page: 
 
     function paintBody() {
       clear(body);
+      const bl = r.baseline ?? [];
+      if (bl.length) body.append(baselineCard(bl));
       for (const s of r.sections) {
         let checks = [...s.checks].sort((a, b) => ORDER.indexOf(a.grade) - ORDER.indexOf(b.grade));
         if (onlyProblems) checks = checks.filter((c) => c.grade === "bad" || c.grade === "warn" || c.grade === "unknown");
@@ -140,7 +180,9 @@ export function renderSecurity(container: HTMLElement, ov: Overview, go: (page: 
         if (!checks.length) card.append(h("div", { class: "muted sr-none" }, "표시할 문제가 없습니다."));
         for (const c of checks) card.append(row(c));
         body.append(card);
+        if (s.id === "accounts" && (r.accounts ?? []).length) body.append(accountsCard(r.accounts));
       }
+      body.append(glossary());
     }
     const row = (c: SecurityCheck) => h("div", { class: `sr-row ${c.grade}` },
       h("span", { class: `sr-ic ${c.grade}`, title: GRADE[c.grade].label }, GRADE[c.grade].icon),
@@ -150,4 +192,56 @@ export function renderSecurity(container: HTMLElement, ov: Overview, go: (page: 
         c.fix ? h("div", { class: "sr-fix" }, h("span", {}, `→ ${c.fix} `), c.page ? h("button", { class: "btn small", type: "button", onclick: () => go(c.page!, id) }, c.page === "firewall" ? "방화벽 열기" : "도구 열기") : null) : null));
     paintBody();
   }
+
+  function baselineCard(bl: SecurityReport["baseline"]) {
+    const counted = bl.filter((b) => b.state !== "na");
+    const ok = counted.filter((b) => b.state === "ok").length;
+    const bad = counted.filter((b) => b.state === "bad").length;
+    const unk = counted.filter((b) => b.state === "unknown").length;
+    const verdict = bad === 0 && unk === 0 ? "기본은 갖췄습니다." : bad === 0 ? `빠진 것은 없지만 ${unk}개는 확인하지 못했습니다.` : `기본 중 ${bad}개가 빠져 있습니다${unk ? ` (확인 못 함 ${unk}개)` : ""}.`;
+    return h("div", { class: `sr-card sr-base ${bad ? "bad" : unk ? "unknown" : "good"}` },
+      h("div", { class: "sr-card-h" }, h("b", {}, `✅ 기본 점검 ${ok}/${counted.length}`), h("span", { class: "muted" }, ` ${verdict}`)),
+      h("div", { class: "sr-base-list" }, ...bl.map((b) => h("div", { class: `sr-base-i ${BL[b.state].cls}` },
+        h("span", { class: `sr-ic ${BL[b.state].cls}` }, BL[b.state].icon),
+        h("span", {}, b.label, b.note ? h("span", { class: "muted" }, ` — ${b.note}`) : null)))),
+      h("div", { class: "muted sr-base-foot" }, "이것만으로 완벽해지지는 않지만, 모두 ✓ 이면 흔한 공격 대부분은 막을 수 있는 기본 상태입니다. ? 는 문제가 없다는 뜻이 아니라 읽지 못했다는 뜻입니다."));
+  }
+
+  function accountsCard(accts: ServerAccount[]) {
+    const head = h("tr", {}, ...["계정", "권한", "비밀번호", "SSH 키", "마지막 로그인", "비고"].map((t) => h("th", {}, t)));
+    const rows = accts.map((a) => h("tr", { class: a.flags.length ? "flag" : "" },
+      h("td", {}, h("b", {}, a.name), a.logged_in ? h("span", { class: "pill ok sr-on" }, "접속 중") : null,
+        h("div", { class: "muted" }, `UID ${a.uid} · ${a.can_login ? a.shell.split("/").pop() : "로그인 셸 없음"}`)),
+      h("td", {}, a.roles.length ? h("div", { class: "sr-roles" }, ...a.roles.map((x) => h("div", { class: /비밀번호 없이 모든|UID 0|root 와 거의/.test(x) ? "warn" : "" }, x))) : h("span", { class: "muted" }, "일반")),
+      h("td", { class: a.password === "empty" ? "bad" : a.password === "unknown" ? "muted" : "" }, PW[a.password], a.pw_changed ? h("div", { class: "muted" }, `변경 ${day(a.pw_changed)}`) : null),
+      h("td", {}, a.keys === null ? h("span", { class: "muted" }, "확인 못 함 (읽기 권한 없음)") : a.keys.length === 0 ? h("span", { class: "muted" }, "없음") :
+        h("div", { class: "sr-keys" }, ...a.keys.map((k) => { const m = essKey(k, ov.keys); return h("div", { title: `${k.fingerprint}\n${m.tip}` }, h("span", { class: "mono" }, keyLine(k)), " ", h("span", { class: `sr-tag ${m.cls}` }, m.text)); }))),
+      h("td", { class: a.last_login || a.last_checked ? "" : "muted" }, lastText(a)),
+      h("td", {}, ...a.flags.map((x) => h("div", { class: "bad" }, `⚠ ${x}`)), ...a.notes.map((x) => h("div", { class: "muted" }, x)),
+        a.home_created ? h("div", { class: "muted" }, `홈 폴더 생성 ${day(a.home_created)}`) : null,
+        a.expires ? h("div", { class: "muted" }, `계정 종료일 ${day(a.expires)}`) : null)));
+    const flagged = accts.filter((a) => a.flags.length).length;
+    return h("div", { class: "sr-card sr-accts" },
+      h("div", { class: "sr-card-h" }, h("span", { class: `sr-dot ${flagged ? "warn" : "good"}` }, flagged ? "⚠" : "✓"), h("b", {}, "👤 계정 현황"), h("span", { class: "muted" }, ` ${accts.length}개 · root, 일반 계정, 로그인 셸이 있는 계정`)),
+      h("div", { class: "sr-acct-wrap" }, h("table", { class: "sr-acct" }, h("thead", {}, head), h("tbody", {}, ...rows))),
+      h("div", { class: "muted sr-base-foot" }, "모르는 계정이 있다면 직접 만든 것인지 꼭 확인하세요. 마지막 로그인은 터미널 접속만 기록됩니다(ESS 의 점검·파일 작업은 남지 않음). 키에 마우스를 올리면 지문(SHA256)이 보입니다."));
+  }
+}
+
+const TERMS: [string, string][] = [
+  ["sudo / NOPASSWD", "sudo 는 일반 계정이 관리자(root) 권한으로 명령을 실행하는 방법입니다. NOPASSWD 가 붙으면 비밀번호를 묻지 않아서, 그 계정이 털리면 곧바로 root 까지 넘어갑니다."],
+  ["셸 탈출", "vi·less·mc·find 처럼 안에서 다른 명령을 실행할 수 있는 프로그램을 sudo 로 허용하면, 그 안에서 root 셸을 열 수 있어 사실상 모든 명령을 허용한 것과 같습니다."],
+  ["UID 0", "리눅스는 이름이 아니라 번호(UID)로 사람을 구분합니다. UID 0 은 root 이고, 이름이 달라도 UID 가 0 이면 root 와 똑같은 권한입니다."],
+  ["authorized_keys", "계정 홈의 ~/.ssh/authorized_keys 에 적힌 공개키를 가진 사람은 그 계정으로 들어올 수 있습니다. 모르는 키가 있으면 뒷문일 수 있습니다."],
+  ["바인드 주소", "프로그램이 연결을 받는 주소입니다. 0.0.0.0·[::]·* 는 모든 네트워크에서, 127.0.0.1·[::1] 은 이 서버 안에서만 받습니다."],
+  ["방화벽 기본 차단", "규칙에 없는 연결은 모두 막는 설정입니다. 필요한 포트만 허용 규칙으로 엽니다."],
+  ["IPv6", "새 인터넷 주소 방식입니다. ufw 의 IPV6=no 면 IPv6 로 오는 연결은 방화벽 규칙을 거치지 않습니다."],
+  ["fail2ban / faillock", "fail2ban 은 로그인 실패가 반복되는 IP 를 방화벽으로 막고, faillock 은 실패가 반복된 계정을 잠급니다. 키로만 로그인하면 둘 다 덜 중요합니다."],
+  ["PAM", "리눅스의 로그인 인증 모듈입니다. 비밀번호 규칙(pwquality)·계정 잠금(faillock)이 여기서 동작합니다."],
+  ["unattended-upgrades", "보안 업데이트를 매일 자동으로 설치하는 데비안·우분투의 기본 도구입니다."],
+];
+
+function glossary() {
+  return h("details", { class: "sr-card sr-terms" }, h("summary", { class: "sr-card-h" }, h("b", {}, "📖 용어 풀이"), h("span", { class: "muted" }, " 리포트에 나오는 말을 쉽게 설명합니다")),
+    h("dl", {}, ...TERMS.flatMap(([t, d]) => [h("dt", {}, t), h("dd", { class: "muted" }, d)])));
 }

@@ -420,3 +420,35 @@ export function commandsWithTag(tag: string): string[] {
 export function tagsOf(name: string): string[] {
   return TAG_GROUPS.filter(([, names]) => names.split(" ").includes(name)).map(([t]) => t);
 }
+
+// ---- 보안경로: not commands but the files and folders where security settings live ----
+
+export const SEC_TAG = "보안경로";
+
+/** p: path · d: what is in it · v: the command typed when clicked (to look, not to change) · t: more detail */
+export interface SecPath { p: string; d: string; v: string; t: string }
+
+export const SEC_PATHS: SecPath[] = [
+  { p: "/etc/ssh/sshd_config", d: "SSH 서버 설정 (포트·비밀번호 로그인·root 로그인·허용 사용자)", v: "less /etc/ssh/sshd_config", t: "PasswordAuthentication, PermitRootLogin, AllowUsers, Port 같은 SSH 접속 규칙이 있습니다.\n고친 뒤에는 sudo sshd -t 로 검사하고 sudo systemctl reload ssh. ESS 의 SSH 설정 메뉴로 바꾸면 잠김 방지가 됩니다." },
+  { p: "/etc/ssh/sshd_config.d/", d: "SSH 설정 조각 파일 (본 설정보다 먼저 읽혀 우선함)", v: "ls -la /etc/ssh/sshd_config.d/", t: "*.conf 파일들이 sshd_config 의 Include 로 먼저 읽힙니다. 같은 항목은 먼저 읽힌 값이 이깁니다.\n클라우드 이미지가 여기에 PasswordAuthentication yes 를 넣어 두는 경우가 많습니다." },
+  { p: "~/.ssh/authorized_keys", d: "이 계정에 키로 들어올 수 있는 공개키 목록", v: "cat ~/.ssh/authorized_keys", t: "한 줄이 키 하나입니다. 여기 있는 키의 주인은 이 계정으로 로그인할 수 있으니 모르는 줄이 없는지 확인하세요.\n폴더는 700, 파일은 600 권한이어야 합니다." },
+  { p: "/etc/sudoers", d: "sudo 권한 규칙 (누가 어떤 명령을 root 로 실행하나)", v: "sudo cat /etc/sudoers", t: "직접 편집하지 말고 sudo visudo 로 고치세요(문법 오류가 나면 sudo 를 아예 못 쓰게 됩니다).\nNOPASSWD 가 붙은 줄은 비밀번호 없이 실행됩니다." },
+  { p: "/etc/sudoers.d/", d: "sudo 규칙 조각 파일 (계정별 NOPASSWD 등이 흔히 여기 있음)", v: "sudo ls -la /etc/sudoers.d/", t: "파일 하나씩 sudo cat 으로 보고, 고칠 때는 sudo visudo -f /etc/sudoers.d/파일." },
+  { p: "/etc/passwd", d: "계정 목록 (이름·UID·홈·로그인 셸)", v: "less /etc/passwd", t: "이름:x:UID:GID:설명:홈:셸 형식입니다. UID 0 은 root 와 같은 권한이고, 셸이 nologin·false 면 로그인할 수 없는 계정입니다." },
+  { p: "/etc/shadow", d: "계정별 비밀번호(해시)와 만료 정보 — root 만 읽기", v: "sudo less /etc/shadow", t: "두 번째 칸이 비밀번호 해시입니다. ! 나 * 로 시작하면 잠김, 비어 있으면 비밀번호 없이 로그인될 수 있습니다.\n내용을 남에게 보여 주지 마세요." },
+  { p: "/etc/group", d: "그룹과 구성원 (sudo·docker 그룹 = 관리자급)", v: "less /etc/group", t: "sudo, wheel, docker, lxd, disk 그룹에 든 계정은 root 와 거의 같은 권한입니다." },
+  { p: "/etc/login.defs", d: "비밀번호 만료 기본값 (며칠마다 바꾸나 등)", v: "grep -E '^PASS_|^UMASK|^ENCRYPT' /etc/login.defs", t: "PASS_MAX_DAYS(최대 사용 일수), PASS_MIN_DAYS, PASS_WARN_AGE, 기본 umask 가 있습니다. 새로 만드는 계정에만 적용되고, 기존 계정은 chage 로 바꿉니다." },
+  { p: "/etc/security/pwquality.conf", d: "비밀번호 강도 규칙 (최소 길이·문자 종류)", v: "less /etc/security/pwquality.conf", t: "minlen(최소 길이), minclass(문자 종류 수), dcredit 등. PAM 에 pam_pwquality 가 걸려 있어야 동작합니다(libpam-pwquality 패키지)." },
+  { p: "/etc/security/faillock.conf", d: "로그인 실패 시 계정 잠금 규칙", v: "less /etc/security/faillock.conf", t: "deny(몇 번 틀리면 잠글지), unlock_time(몇 초 뒤 풀릴지). 잠긴 계정 확인: sudo faillock --user 계정." },
+  { p: "/etc/pam.d/", d: "로그인 인증 단계 설정 (PAM)", v: "ls -la /etc/pam.d/", t: "common-auth, common-password, sshd, sudo 같은 파일이 로그인·비밀번호 변경 때 어떤 검사를 거칠지 정합니다. 잘못 고치면 아무도 로그인 못 할 수 있으니 열어 둔 세션을 유지한 채 고치세요." },
+  { p: "/etc/fail2ban/jail.local", d: "fail2ban 감시 대상·차단 시간 (직접 바꾸는 파일)", v: "sudo less /etc/fail2ban/jail.local", t: "jail.conf 는 기본값, jail.local 에 바꿀 값만 적습니다. [sshd] 의 maxretry·bantime·findtime. 상태: sudo fail2ban-client status sshd." },
+  { p: "/etc/default/ufw", d: "ufw 기본 설정 (IPv6 사용 여부 등)", v: "less /etc/default/ufw", t: "IPV6=yes 여야 방화벽 규칙이 IPv6 에도 적용됩니다. 바꾼 뒤 sudo ufw reload." },
+  { p: "/etc/ufw/", d: "ufw 규칙 파일 (user.rules 등)", v: "sudo ls -la /etc/ufw/", t: "user.rules / user6.rules 에 ufw allow 로 넣은 규칙이 저장됩니다. 보통은 sudo ufw status numbered 로 보는 편이 쉽습니다." },
+  { p: "/etc/apt/apt.conf.d/50unattended-upgrades", d: "자동 보안 업데이트 대상·자동 재부팅 설정", v: "less /etc/apt/apt.conf.d/50unattended-upgrades", t: "어떤 저장소를 자동으로 올릴지, Automatic-Reboot 여부. 켜짐 여부는 20auto-upgrades 의 Unattended-Upgrade \"1\"." },
+  { p: "/etc/apt/apt.conf.d/20auto-upgrades", d: "자동 업데이트 켜짐/꺼짐", v: "cat /etc/apt/apt.conf.d/20auto-upgrades", t: "APT::Periodic::Unattended-Upgrade \"1\"; 이면 매일 자동 설치합니다. sudo dpkg-reconfigure unattended-upgrades 로 켤 수 있습니다." },
+  { p: "/etc/hosts.allow · /etc/hosts.deny", d: "오래된 접속 허용/차단 목록 (TCP Wrappers)", v: "cat /etc/hosts.allow /etc/hosts.deny", t: "최신 OpenSSH 는 이 파일을 보지 않습니다. 지금은 방화벽으로 막는 것이 맞습니다." },
+  { p: "/etc/sysctl.conf · /etc/sysctl.d/", d: "커널 보안 설정 (ASLR·IP 전달·IPv6 끄기)", v: "ls -la /etc/sysctl.d/", t: "kernel.randomize_va_space, net.ipv4.ip_forward, net.ipv6.conf.all.disable_ipv6 같은 값. 지금 값 보기: sysctl 이름." },
+  { p: "/etc/crontab · /etc/cron.d/", d: "정해진 시간에 자동 실행되는 작업 (침입자가 숨기 좋은 곳)", v: "ls -la /etc/cron.d/ /etc/cron.daily/", t: "모르는 작업이 있는지 가끔 확인하세요. 계정별 작업: sudo crontab -l -u 계정." },
+  { p: "/etc/systemd/system/", d: "직접 추가된 서비스 (부팅 때 자동 실행)", v: "ls -la /etc/systemd/system/", t: "패키지가 아닌, 누군가 직접 만든 서비스 파일이 여기에 생깁니다. 모르는 .service 가 있으면 내용을 확인하세요." },
+  { p: "/var/log/auth.log", d: "로그인·sudo 기록 (journal 이 없는 서버)", v: "sudo tail -n 100 /var/log/auth.log", t: "Accepted(성공), Failed password(실패), sudo: ... COMMAND= (sudo 사용). journal 을 쓰는 서버는 sudo journalctl -u ssh." },
+];

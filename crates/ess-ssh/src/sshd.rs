@@ -262,10 +262,54 @@ pub(crate) fn assess(eff: &[(String, String)]) -> Vec<Finding> {
     }
     match first(eff, "allowtcpforwarding") {
         Some("no") => out.push(f(Level::Info, "포트 전달 막힘", "이 서버는 경유 서버(바스티온)로 쓸 수 없습니다.")),
-        Some("local") | Some("yes") | Some("all") => {}
+        Some("yes") | Some("all") => out.push(f(Level::Info, "포트 전달(터널) 허용", "SSH 로 들어온 사람이 이 서버를 거쳐 다른 곳에 연결할 수 있습니다. 경유 서버(바스티온)로 쓰려면 필요하니, 그렇게 쓰고 있다면 정상입니다. 아니라면 AllowTcpForwarding no 로 끌 수 있습니다.")),
         _ => {}
     }
+    extra_findings(eff, &mut out);
     out
+}
+
+/// Weak algorithms: anything still listed here is broken or close to it.
+const WEAK_CIPHERS: &[&str] = &["3des-cbc", "aes128-cbc", "aes192-cbc", "aes256-cbc", "blowfish-cbc", "cast128-cbc", "arcfour", "arcfour128", "arcfour256", "rijndael-cbc@lysator.liu.se"];
+const WEAK_MACS: &[&str] = &["hmac-md5", "hmac-md5-96", "hmac-md5-etm@openssh.com", "hmac-md5-96-etm@openssh.com", "hmac-sha1-96", "hmac-sha1-96-etm@openssh.com", "umac-64@openssh.com", "hmac-ripemd160", "hmac-ripemd160@openssh.com"];
+const WEAK_KEX: &[&str] = &["diffie-hellman-group1-sha1", "diffie-hellman-group14-sha1", "diffie-hellman-group-exchange-sha1", "gss-group1-sha1-", "gss-gex-sha1-"];
+
+fn weak_in(eff: &[(String, String)], key: &str, weak: &[&str]) -> Vec<String> {
+    names_of(eff, key).iter().flat_map(|v| v.split(',')).filter(|a| weak.iter().any(|w| a == w || (w.ends_with('-') && a.starts_with(w)))).map(str::to_string).collect()
+}
+
+/// The less common settings, each said in plain words.
+fn extra_findings(eff: &[(String, String)], out: &mut Vec<Finding>) {
+    let yes = |k: &str| first(eff, k) == Some("yes");
+    if yes("x11forwarding") {
+        out.push(f(Level::Info, "X11 전달(원격 GUI 창) 허용", "서버의 그래픽 프로그램 창을 내 PC 에 띄우는 기능입니다. 쓰지 않는다면 X11Forwarding no 로 끄는 것이 좋습니다(공격 경로가 하나 줄어듭니다)."));
+    }
+    if let Some(n) = first(eff, "maxauthtries").and_then(|v| v.parse::<u32>().ok()) {
+        if n > 6 {
+            out.push(f(Level::Info, &format!("한 번 접속에 인증 시도 {n}번까지 허용"), "MaxAuthTries 가 기본(6)보다 큽니다. 비밀번호 대입 공격에 시도 기회를 더 주는 셈이니 3~6 정도로 줄이는 것이 좋습니다."));
+        }
+    }
+    if yes("permituserenvironment") {
+        out.push(f(Level::Warn, "사용자가 접속 환경 변수를 바꿀 수 있음", "PermitUserEnvironment yes: 사용자가 ~/.ssh/environment 로 LD_PRELOAD 같은 값을 넣어 제한을 우회할 수 있습니다. 특별한 이유가 없다면 no 가 맞습니다."));
+    }
+    match first(eff, "gatewayports") {
+        Some("yes") | Some("clientspecified") => out.push(f(Level::Info, "원격 포트 전달을 바깥에 공개할 수 있음", "GatewayPorts 가 켜져 있어 ssh -R 로 만든 터널이 다른 컴퓨터에서도 접속됩니다. 의도한 것이 아니라면 GatewayPorts no 로 두세요.")),
+        _ => {}
+    }
+    if yes("allowagentforwarding") {
+        out.push(f(Level::Info, "에이전트 전달 허용", "ssh -A 로 내 PC 의 키를 이 서버에서 빌려 쓸 수 있습니다. 서버의 root 가 그동안 그 키를 쓸 수도 있으니, 쓰지 않는다면 AllowAgentForwarding no 가 안전합니다. (ESS 의 경유 접속은 이 기능을 쓰지 않습니다.)"));
+    }
+    let weak: Vec<String> = [("ciphers", WEAK_CIPHERS, "암호"), ("macs", WEAK_MACS, "무결성 검사(MAC)"), ("kexalgorithms", WEAK_KEX, "키 교환")]
+        .iter()
+        .flat_map(|(k, w, label)| weak_in(eff, k, w).into_iter().map(move |a| format!("{label}: {a}")))
+        .collect();
+    if !weak.is_empty() {
+        out.push(f(Level::Warn, "약한 암호 방식이 허용되어 있음", &format!("{}\n오래되어 깨졌거나 약한 방식입니다. sshd_config 의 Ciphers·MACs·KexAlgorithms 줄을 지우면 안전한 기본값으로 돌아갑니다.", weak.join("\n"))));
+    }
+    let dsa: Vec<&str> = all(eff, "hostkey").into_iter().filter(|p| p.contains("_dsa_")).collect();
+    if !dsa.is_empty() {
+        out.push(f(Level::Warn, "DSA 호스트 키를 쓰고 있음", &format!("{}: DSA 는 오래되어 안전하지 않고 최신 OpenSSH 는 지원하지 않습니다. 이 HostKey 줄을 지우세요.", dsa.join(", "))));
+    }
 }
 
 /// Ask the server for its sshd status. `sudo_password` is used for this call only.
@@ -1019,5 +1063,30 @@ mod tests {
         assert!(many.iter().any(|x| x.title == "접속 차단 사용자: mallory"), "{many:#?}");
         let good = assess(&eff(&[("passwordauthentication", "no"), ("kbdinteractiveauthentication", "no"), ("permitrootlogin", "prohibit-password")]));
         assert!(good.iter().all(|x| x.level != Level::Bad && x.level != Level::Warn), "{good:#?}");
+    }
+
+    #[test]
+    fn the_less_common_settings_are_explained() {
+        let x = assess(&eff(&[
+            ("x11forwarding", "yes"),
+            ("maxauthtries", "10"),
+            ("permituserenvironment", "yes"),
+            ("gatewayports", "clientspecified"),
+            ("allowagentforwarding", "yes"),
+            ("allowtcpforwarding", "yes"),
+            ("ciphers", "chacha20-poly1305@openssh.com,aes256-ctr,3des-cbc"),
+            ("macs", "hmac-sha2-256-etm@openssh.com,hmac-md5"),
+            ("kexalgorithms", "curve25519-sha256,diffie-hellman-group1-sha1"),
+            ("hostkey", "/etc/ssh/ssh_host_ed25519_key"),
+            ("hostkey", "/etc/ssh/ssh_host_dsa_key"),
+        ]));
+        for t in ["X11", "인증 시도 10번", "환경 변수", "원격 포트 전달", "에이전트 전달", "포트 전달(터널) 허용", "약한 암호", "DSA 호스트 키"] {
+            assert!(x.iter().any(|f| f.title.contains(t)), "{t}: {x:#?}");
+        }
+        let weak = x.iter().find(|f| f.title.contains("약한 암호")).unwrap();
+        assert!(weak.detail.contains("3des-cbc") && weak.detail.contains("hmac-md5") && weak.detail.contains("group1-sha1") && !weak.detail.contains("aes256-ctr"));
+        // modern defaults say nothing
+        let quiet = assess(&eff(&[("x11forwarding", "no"), ("maxauthtries", "6"), ("permituserenvironment", "no"), ("gatewayports", "no"), ("allowagentforwarding", "no"), ("ciphers", "chacha20-poly1305@openssh.com,aes128-gcm@openssh.com"), ("hostkey", "/etc/ssh/ssh_host_ed25519_key")]));
+        assert!(quiet.is_empty(), "{quiet:#?}");
     }
 }

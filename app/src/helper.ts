@@ -5,7 +5,7 @@
 // and editing all just work, and a password prompt (which echoes nothing) shows nothing.
 import { installCommand, notFoundCommand, type ToolsInfo } from "./install-help";
 import { commandWord, detectProgram, PROGRAMS, type Program, type ProgramId } from "./screen-help";
-import { COMMANDS, COMMAND_MAP, TAGS, commandsWithTag, tagsOf, type Cmd, type Opt, type Sub } from "./cmd-help";
+import { COMMANDS, COMMAND_MAP, SEC_PATHS, SEC_TAG, TAGS, commandsWithTag, tagsOf, type Cmd, type Opt, type Sub } from "./cmd-help";
 import { analyzeSql, SQL_NAME, sqlStarters, sqlTags, sqlWithTag, type Ctx, type SqlCtx, type SqlRow } from "./sql-help";
 import { h } from "./util";
 
@@ -372,8 +372,13 @@ export function createHelper(insert: (text: string) => void): HelperUi {
       case "start": {
         const tag = picked[help.ctx] ?? null;
         if (help.ctx === "shell") {
+          tagsEl.append(chip("shell", "추천", null), ...TAGS.map((t) => chip("shell", t, t)), chip("shell", SEC_TAG, SEC_TAG));
+          if (tag === SEC_TAG) {
+            head.append(h("b", {}, `#${SEC_TAG}`), h("span", { class: "muted" }, ` 보안 설정이 들어 있는 파일·폴더 ${SEC_PATHS.length}곳 — 누르면 내용을 보는 명령이 입력됩니다`));
+            for (const sp of SEC_PATHS) list.append(item(sp.p, sp.d, sp.v + " ", { title: `${sp.p}\n${sp.d}\n\n${sp.t}\n\n입력되는 명령: ${sp.v}` }));
+            break;
+          }
           head.append(h("b", {}, tag === null ? "자주 쓰는 명령어" : `#${tag}`), h("span", { class: "muted" }, tag === null ? "" : ` ${commandsWithTag(tag).length}개`));
-          tagsEl.append(chip("shell", "추천", null), ...TAGS.map((t) => chip("shell", t, t)));
           const names = tag === null ? STARTERS : commandsWithTag(tag);
           for (const n of names) {
             const c = COMMAND_MAP.get(n);

@@ -1957,10 +1957,16 @@ fn the_security_report_reads_a_real_server_and_says_what_it_could_not_check() {
     assert!(r.privileged && r.admin == Admin::Sudo, "{:?} {:?}", r.admin, r.notes);
     assert_eq!(r.sections.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["ssh", "firewall", "accounts", "login", "password", "updates", "ports", "system"]);
     assert!(r.os.is_some() && r.kernel.is_some());
-    assert_eq!(grade(&r, "accounts", "비밀번호 없이 sudo"), Some(Grade::Warn), "{:#?}", r.sections[2]);
+    assert_eq!(grade(&r, "accounts", "정해진 명령만 sudo"), Some(Grade::Info), "a NOPASSWD rule for one harmless command is only noted: {:#?}", r.sections[2]);
     assert!(r.sections[2].checks.iter().any(|c| c.detail.contains("ess-report-test")));
     assert!(grade(&r, "accounts", "비어 있는 계정을 확인하지").is_none(), "shadow was readable as root");
-    assert!(r.sections.iter().flat_map(|s| &s.checks).all(|c| c.grade != Grade::Unknown || c.title.contains("확인하지") || c.title.contains("알 수 없") || c.title.contains("못합니다")), "unknowns are always worded as such");
+    assert!(r.sections.iter().flat_map(|s| &s.checks).all(|c| c.grade != Grade::Unknown || c.title.contains("확인하지") || c.title.contains("알 수 없") || c.title.contains("못합니다") || c.title.contains("읽지 못")), "unknowns are always worded as such");
+    // the account inventory finds the login user, with the very key ESS logged in with
+    let me = r.accounts.iter().find(|a| a.name == user).unwrap_or_else(|| panic!("{user} in {:?}", r.accounts.iter().map(|a| &a.name).collect::<Vec<_>>()));
+    assert!(me.can_login && me.keys.as_ref().is_some_and(|k| k.iter().any(|k| k.fingerprint == f.key.fingerprint)), "{me:?} vs {}", f.key.fingerprint);
+    assert!(me.roles.iter().any(|x| x.contains("ess-report-test")), "{:?}", me.roles);
+    assert!(r.accounts[0].name == "root");
+    assert!(r.baseline.len() >= 9 && r.baseline.iter().all(|b| ["ok", "bad", "unknown", "na"].contains(&b.state.as_str())), "{:?}", r.baseline);
     assert!(r.score <= 100 && r.good + r.info + r.warn + r.bad + r.unknown > 10);
     assert!(!r.sections[0].checks.is_empty() && r.sections[0].checks.iter().all(|c| c.grade != Grade::Unknown), "sshd -T was readable as root: {:?}", r.sections[0]);
 

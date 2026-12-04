@@ -1,0 +1,500 @@
+//! More of the security report: the account inventory, sudo rules read in plain words, recent
+//! sudo use, and the short "기본 점검" checklist at the top. Everything here only interprets facts
+//! the read-only script printed; when a fact could not be read it says so instead of guessing.
+
+use super::*;
+
+/// One line of the "기본 점검" checklist.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct Baseline {
+    pub label: String,
+    /// `ok`, `bad`, `unknown` (could not read) or `na` (does not apply here).
+    pub state: String,
+    pub note: String,
+}
+
+/// One key in an account's `authorized_keys`, as `ssh-keygen -l` reads it.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct AccountKey {
+    pub bits: u32,
+    /// `ED25519`, `RSA`, `ECDSA`, `DSA`, …
+    pub kind: String,
+    /// `SHA256:…` (the same form ESS shows for its own keys).
+    pub fingerprint: String,
+    pub comment: String,
+}
+
+/// One account worth knowing about: root, every regular account, and anything else with a shell.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct Account {
+    pub name: String,
+    pub uid: u32,
+    pub shell: String,
+    pub home: String,
+    /// Has a login shell (not nologin/false).
+    pub can_login: bool,
+    /// What it may do beyond a normal user (`관리자(sudo 그룹)`, `docker 그룹`, …).
+    pub roles: Vec<String>,
+    /// `set`, `locked`, `empty` or `unknown` (no administrator rights).
+    pub password: String,
+    /// When the password was last changed (unix seconds).
+    pub pw_changed: Option<u64>,
+    /// When the account stops working (unix seconds), if an end date is set.
+    pub expires: Option<u64>,
+    /// The newest line of `last` for it (terminal logins; plain command runs are not recorded).
+    pub last_login: Option<String>,
+    /// The login record could be read (`false`: `last_login` empty means "could not check").
+    pub last_checked: bool,
+    /// `None`: `authorized_keys` exists but could not be read.
+    pub keys: Option<Vec<AccountKey>>,
+    /// When the home folder was created, where the filesystem records it (unix seconds).
+    pub home_created: Option<u64>,
+    pub logged_in: bool,
+    /// Things that need a look (shown in yellow/red).
+    pub flags: Vec<String>,
+    /// Facts worth seeing (recent changes and such).
+    pub notes: Vec<String>,
+}
+
+const SHELLS: &[&str] = &["bash", "sh", "zsh", "fish", "ksh", "csh", "tcsh", "dash", "ash", "rbash", "mksh"];
+
+pub(crate) fn is_login_shell(shell: &str) -> bool {
+    let base = shell.rsplit('/').next().unwrap_or(shell);
+    SHELLS.contains(&base)
+}
+
+/// Groups that make an account an administrator, or nearly one.
+const ADMIN_GROUPS: &[(&str, &str)] = &[
+    ("sudo", "관리자(sudo 그룹)"),
+    ("wheel", "관리자(wheel 그룹)"),
+    ("admin", "관리자(admin 그룹)"),
+    ("docker", "docker 그룹 (root 와 거의 같은 권한)"),
+    ("lxd", "lxd 그룹 (root 와 거의 같은 권한)"),
+    ("libvirt", "libvirt 그룹 (가상 머신 관리)"),
+    ("disk", "disk 그룹 (디스크 직접 접근: root 와 거의 같은 권한)"),
+    ("adm", "adm 그룹 (시스템 로그 읽기)"),
+];
+
+// ---- sudo rules ---------------------------------------------------------------------------
+
+/// One sudoers rule, read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SudoRule {
+    pub line: String,
+    /// `hhok`, `%sudo` (a group), or an alias name.
+    pub who: String,
+    /// As whom the commands run (`ALL`, `root`, `ALL:ALL`).
+    pub runas: String,
+    pub nopasswd: bool,
+    pub all: bool,
+    pub cmds: Vec<String>,
+}
+
+pub(crate) fn sudo_rule(line: &str) -> Option<SudoRule> {
+    let line = line.trim();
+    let (who, rest) = line.split_once(char::is_whitespace)?;
+    let (_, spec) = rest.split_once('=')?;
+    let mut spec = spec.trim();
+    let mut runas = "root".to_string();
+    if let Some(r) = spec.strip_prefix('(') {
+        let (inner, after) = r.split_once(')')?;
+        runas = inner.trim().to_string();
+        spec = after.trim();
+    }
+    let mut nopasswd = false;
+    while let Some((tag, after)) = spec.split_once(':') {
+        let tag = tag.trim();
+        if !tag.is_empty() && tag.chars().all(|c| c.is_ascii_uppercase() || c == '_') && !after.starts_with(':') {
+            if tag == "NOPASSWD" {
+                nopasswd = true;
+            }
+            if tag == "PASSWD" {
+                nopasswd = false;
+            }
+            spec = after.trim();
+        } else {
+            break;
+        }
+    }
+    let cmds: Vec<String> = spec.split(',').map(|c| c.trim().to_string()).filter(|c| !c.is_empty()).collect();
+    if cmds.is_empty() {
+        return None;
+    }
+    let all = cmds.iter().any(|c| c == "ALL");
+    Some(SudoRule { line: line.to_string(), who: who.to_string(), runas, nopasswd, all, cmds })
+}
+
+/// Programs that can open a root shell (or write any file) when run through sudo.
+const ESCAPES: &[&str] = &[
+    "vi", "vim", "nvim", "view", "vimdiff", "rvim", "nano", "pico", "emacs", "less", "more", "most", "man", "mc", "find", "awk", "gawk", "mawk", "nawk",
+    "perl", "python", "python2", "python3", "ruby", "lua", "php", "node", "bash", "sh", "dash", "zsh", "ksh", "csh", "tcsh", "fish", "env", "tee", "cp", "mv",
+    "dd", "tar", "zip", "unzip", "rsync", "git", "systemctl", "journalctl", "service", "docker", "podman", "chmod", "chown", "chgrp", "su", "sudo", "crontab",
+    "apt", "apt-get", "aptitude", "dpkg", "rpm", "yum", "dnf", "pip", "pip3", "npm", "ssh", "scp", "mount", "nmap", "ed", "sed", "xargs", "nice", "timeout",
+    "strace", "gdb", "wget", "curl", "install", "ln", "socat", "nc", "ncat", "openssl", "screen", "tmux", "script", "watch", "visudo", "passwd", "useradd",
+    "usermod", "chpasswd", "make", "ftp", "zsh", "busybox", "nohup", "setsid", "stdbuf", "taskset", "ionice", "flock", "time", "expect",
+];
+
+pub(crate) fn escapes(cmd: &str) -> bool {
+    let prog = cmd.split_whitespace().next().unwrap_or(cmd);
+    let base = prog.rsplit('/').next().unwrap_or(prog);
+    ESCAPES.contains(&base)
+}
+
+fn who_text(who: &str) -> String {
+    match who.strip_prefix('%') {
+        Some(g) => format!("{g} 그룹의 모든 계정"),
+        None => format!("{who} 계정"),
+    }
+}
+
+/// The rule in plain words.
+pub(crate) fn explain(r: &SudoRule) -> String {
+    let as_whom = match r.runas.as_str() {
+        "ALL" | "ALL:ALL" | "ALL : ALL" => "root(또는 다른 누구든)로",
+        "root" | "root:root" => "root 로",
+        other => return format!("{} 은(는) {other} 권한으로 {} 를 실행할 수 있습니다{}.", who_text(&r.who), r.cmds.join(", "), if r.nopasswd { " (비밀번호 없이)" } else { "" }),
+    };
+    let pw = if r.nopasswd { "비밀번호 없이" } else { "자기 비밀번호를 넣고" };
+    if r.all {
+        format!("{} 은(는) {pw} 어떤 명령이든 {as_whom} 실행할 수 있습니다.", who_text(&r.who))
+    } else {
+        format!("{} 은(는) {pw} {} 만 {as_whom} 실행할 수 있습니다.", who_text(&r.who), r.cmds.join(", "))
+    }
+}
+
+pub(crate) fn rules_of(f: &Facts) -> Vec<SudoRule> {
+    let src = if f.sudo_rules.is_empty() { &f.nopasswd } else { &f.sudo_rules };
+    let mut out: Vec<SudoRule> = Vec::new();
+    for l in src {
+        if let Some(r) = sudo_rule(l) {
+            if !out.iter().any(|x| x.line == r.line) {
+                out.push(r);
+            }
+        }
+    }
+    out
+}
+
+/// Checks about sudo rules that need no password (replaces the plain count).
+pub(crate) fn nopasswd_checks(f: &Facts, c: &mut Vec<Check>) {
+    if !f.sudoers_read {
+        c.push(check(Grade::Unknown, "sudo 설정(NOPASSWD)을 확인하지 못했습니다", "/etc/sudoers 는 관리자 권한이 있어야 읽을 수 있습니다."));
+        return;
+    }
+    let rules: Vec<SudoRule> = rules_of(f).into_iter().filter(|r| r.nopasswd).collect();
+    if rules.is_empty() {
+        c.push(check(Grade::Good, "비밀번호 없이 sudo 가 되는 설정이 없습니다", "sudo 를 쓸 때마다 자기 비밀번호를 넣어야 합니다."));
+        return;
+    }
+    let all: Vec<&SudoRule> = rules.iter().filter(|r| r.all).collect();
+    let risky: Vec<(&SudoRule, Vec<&String>)> = rules.iter().filter(|r| !r.all).map(|r| (r, r.cmds.iter().filter(|c| escapes(c)).collect::<Vec<_>>())).filter(|(_, v)| !v.is_empty()).collect();
+    let narrow: Vec<&SudoRule> = rules.iter().filter(|r| !r.all && !r.cmds.iter().any(|c| escapes(c))).collect();
+    let lines = |rs: &[&SudoRule]| rs.iter().map(|r| format!("{}\n  → {}", r.line, explain(r))).collect::<Vec<_>>().join("\n");
+    if !all.is_empty() {
+        let who: Vec<String> = all.iter().map(|r| r.who.clone()).collect();
+        c.push(
+            check(Grade::Warn, format!("비밀번호 없이 모든 명령을 sudo 로 실행할 수 있습니다: {}", list(&who, 5)), lines(&all))
+                .fix("이 계정(또는 그 SSH 키)이 털리면 곧바로 root 권한까지 넘어갑니다. 꼭 필요한 명령만 적거나(예: NOPASSWD: /usr/sbin/ufw), NOPASSWD: 를 지워 비밀번호를 묻게 하세요. 파일은 보통 /etc/sudoers.d/ 아래에 있고, sudo visudo -f 파일 로 고칩니다."),
+        );
+    }
+    if !risky.is_empty() {
+        let names: Vec<String> = risky.iter().flat_map(|(_, v)| v.iter().map(|c| c.split_whitespace().next().unwrap_or(c).rsplit('/').next().unwrap_or(c).to_string())).collect::<std::collections::BTreeSet<_>>().into_iter().collect();
+        let rs: Vec<&SudoRule> = risky.iter().map(|(r, _)| *r).collect();
+        c.push(
+            check(Grade::Warn, format!("비밀번호 없이 sudo 되는 명령 중 root 셸로 빠져나갈 수 있는 것이 있습니다: {}", list(&names, 6)), format!("{}\n이 프로그램들은 안에서 셸을 열거나 아무 파일이나 쓸 수 있어서, 사실상 모든 명령을 허용한 것과 같습니다.", lines(&rs)))
+                .fix("정말 필요한 동작만 하는 명령(예: /usr/bin/systemctl restart nginx 처럼 인자까지 고정)으로 바꾸거나 NOPASSWD: 를 지우세요."),
+        );
+    }
+    if !narrow.is_empty() {
+        c.push(check(Grade::Info, format!("비밀번호 없이 정해진 명령만 sudo 로 실행할 수 있는 설정 {}개", narrow.len()), lines(&narrow)));
+    }
+}
+
+// ---- recent sudo use ------------------------------------------------------------------------
+
+/// (time, user, command, done by ESS itself)
+pub(crate) fn sudo_log_entry(line: &str) -> Option<(String, String, String, bool)> {
+    let cmd = line.split("COMMAND=").nth(1)?.trim().to_string();
+    let first = line.split_whitespace().next()?;
+    let time = if first.contains('T') { first.chars().take(16).collect::<String>().replace('T', " ") } else { line.split_whitespace().take(3).collect::<Vec<_>>().join(" ") };
+    // "... sudo[123]:     hhok : TTY=pts/0 ; ..." or "... sudo:     hhok : ..."
+    let after = line.split_once("sudo[").map(|(_, r)| r.split_once("]:").map(|(_, x)| x).unwrap_or(r)).or_else(|| line.split_once("sudo:").map(|(_, r)| r))?;
+    let user = after.split(':').next()?.trim().to_string();
+    let ess = cmd.contains(" /tmp/tmp.") && (cmd.ends_with(char::is_alphanumeric)) && cmd.split_whitespace().count() == 2 && cmd.split_whitespace().next().is_some_and(|p| p.ends_with("/sh") || p == "sh");
+    Some((time, user, cmd, ess))
+}
+
+pub(crate) fn sudo_log_check(f: &Facts, c: &mut Vec<Check>) {
+    if !f.root {
+        c.push(check(Grade::Unknown, "최근 sudo 사용 기록을 확인하지 못했습니다", "기록(저널·auth.log)은 관리자 권한이 있어야 읽을 수 있습니다."));
+        return;
+    }
+    let entries: Vec<_> = f.sudo_log.iter().filter_map(|l| sudo_log_entry(l)).collect();
+    if entries.is_empty() {
+        c.push(check(Grade::Info, "최근 7일 동안 sudo 사용 기록이 없습니다", "기록을 남기지 않는 서버이거나 정말로 쓰지 않았습니다."));
+        return;
+    }
+    let ess = entries.iter().filter(|e| e.3).count();
+    let mine: Vec<&(String, String, String, bool)> = entries.iter().filter(|e| !e.3).collect();
+    let mut d = String::new();
+    for (t, u, cmd, _) in mine.iter().rev().take(10) {
+        d.push_str(&format!("{t} · {u} → {}\n", cmd.chars().take(120).collect::<String>()));
+    }
+    if ess > 0 {
+        d.push_str(&format!("(이 밖에 ESS 가 점검·설정을 위해 실행한 것 {ess}번)"));
+    }
+    let users: Vec<String> = mine.iter().map(|e| e.1.clone()).collect::<std::collections::BTreeSet<_>>().into_iter().collect();
+    let title = if mine.is_empty() { "최근 7일 sudo 사용: ESS 작업만 있었습니다".to_string() } else { format!("최근 7일 sudo 사용 {}번 ({})", mine.len(), list(&users, 4)) };
+    c.push(check(Grade::Info, title, d.trim().to_string()));
+}
+
+// ---- accounts ----------------------------------------------------------------------------
+
+const DAY: u64 = 86_400;
+
+pub(crate) fn accounts_of(f: &Facts) -> Vec<Account> {
+    let rules = rules_of(f);
+    let now = f.now.unwrap_or(0);
+    let mut out = Vec::new();
+    for (name, uid, gid, home, shell) in &f.accts {
+        let can_login = is_login_shell(shell);
+        let regular = (1000..60000).contains(uid);
+        // an account without a login shell is only worth a row when something else could let it in
+        // (a usable password or SSH keys); locked service accounts such as build users are noise
+        let usable_pw = f.sh.get(name).is_some_and(|(st, _, _)| st == "set" || st == "empty");
+        let has_keys = f.akeys.iter().any(|(u, _)| u == name) || f.ak_files.contains_key(name);
+        if !(*uid == 0 || can_login || (regular && (usable_pw || has_keys))) {
+            continue;
+        }
+        let mut roles = Vec::new();
+        let mut flags = Vec::new();
+        let mut notes = Vec::new();
+        if *uid == 0 && name == "root" {
+            roles.push("최고 관리자(root)".to_string());
+        }
+        if *uid == 0 && name != "root" {
+            roles.push("UID 0 (root 와 같음)".to_string());
+            flags.push("root 가 아닌데 UID 0 입니다 — root 와 똑같은 권한".to_string());
+        }
+        let mut my_groups: Vec<String> = Vec::new();
+        for (g, ggid, members) in &f.groups {
+            if members.iter().any(|m| m == name) || ggid == gid {
+                my_groups.push(g.clone());
+                if let Some((_, label)) = ADMIN_GROUPS.iter().find(|(n, _)| n == g) {
+                    roles.push(label.to_string());
+                }
+            }
+        }
+        for r in &rules {
+            let applies = r.who == *name || r.who.strip_prefix('%').is_some_and(|g| my_groups.iter().any(|m| m == g));
+            if applies && r.nopasswd {
+                roles.push(if r.all { "sudo: 비밀번호 없이 모든 명령".to_string() } else { format!("sudo: 비밀번호 없이 {}", r.cmds.join(", ")) });
+            } else if applies && r.who == *name && r.all {
+                roles.push("sudo: 모든 명령 (비밀번호 필요)".to_string());
+            }
+        }
+        roles.dedup();
+        if *uid != 0 && *uid < 1000 && can_login {
+            flags.push(format!("시스템 계정 번호(UID {uid})인데 로그인 셸({shell})이 있습니다 — 직접 만든 게 아니라면 확인하세요"));
+        }
+        let (password, pw_changed, expires) = match f.sh.get(name) {
+            Some((state, ch, exp)) => (state.clone(), ch.filter(|d| *d > 0).map(|d| d * DAY), exp.filter(|d| *d > 0).map(|d| d * DAY)),
+            None => ((if f.shadow { "none" } else { "unknown" }).to_string(), None, None),
+        };
+        if password == "empty" {
+            flags.push("비밀번호가 비어 있습니다 — 비밀번호 없이 로그인될 수 있습니다".to_string());
+        }
+        if let Some(e) = expires {
+            notes.push(if e <= now { "계정 사용 기간이 끝났습니다 (로그인 불가)".to_string() } else { "계정 종료일이 정해져 있습니다".to_string() });
+        }
+        if let Some(ch) = pw_changed {
+            if now > 0 && ch + 7 * DAY >= now {
+                notes.push("최근 7일 안에 비밀번호가 설정·변경되었습니다".to_string());
+            }
+        }
+        let home_created = f.home_birth.get(name).copied();
+        if let Some(b) = home_created {
+            if now > 0 && b + 7 * DAY >= now {
+                notes.push("최근 7일 안에 홈 폴더가 만들어졌습니다".to_string());
+            }
+        }
+        let keys = match f.ak_files.get(name) {
+            Some(false) => None,
+            _ => Some(f.akeys.iter().filter(|(u, _)| u == name).map(|(_, k)| k.clone()).collect::<Vec<_>>()),
+        };
+        if let Some(ks) = &keys {
+            for k in ks {
+                if k.kind == "DSA" {
+                    flags.push(format!("DSA 키가 있습니다 ({}): 오래되어 안전하지 않은 방식", k.comment));
+                } else if k.kind == "RSA" && k.bits < 2048 {
+                    flags.push(format!("RSA {}비트 키가 있습니다 ({}): 너무 짧습니다", k.bits, k.comment));
+                }
+            }
+        }
+        let logged_in = f.who.iter().any(|w| w.split_whitespace().next() == Some(name.as_str()));
+        out.push(Account {
+            name: name.clone(),
+            uid: *uid,
+            shell: shell.clone(),
+            home: home.clone(),
+            can_login,
+            roles,
+            password,
+            pw_changed,
+            expires,
+            last_login: f.last.get(name).cloned(),
+            last_checked: f.last_ok,
+            keys,
+            home_created,
+            logged_in,
+            flags,
+            notes,
+        });
+    }
+    // root first, then by UID
+    out.sort_by_key(|a| (a.uid != 0, a.uid));
+    out
+}
+
+pub(crate) fn account_checks(accts: &[Account], c: &mut Vec<Check>) {
+    if accts.is_empty() {
+        return;
+    }
+    let flagged: Vec<&Account> = accts.iter().filter(|a| !a.flags.is_empty()).collect();
+    if flagged.is_empty() {
+        c.push(check(Grade::Good, format!("계정 {}개를 살펴봤고 이상한 점이 없습니다", accts.len()), "아래 '계정 현황'에서 각 계정의 권한·키·마지막 로그인을 확인하세요. 모르는 계정이 있다면 직접 만든 것인지 꼭 확인하세요."));
+    } else {
+        let d = flagged.iter().map(|a| format!("{}: {}", a.name, a.flags.join(" / "))).collect::<Vec<_>>().join("\n");
+        c.push(check(Grade::Warn, format!("확인이 필요한 계정이 있습니다: {}", list(&flagged.iter().map(|a| a.name.clone()).collect::<Vec<_>>(), 5)), d).fix("직접 만든 계정이 아니라면 침입 흔적일 수 있습니다. 잠그기: sudo usermod -L -e 1 계정 · 지우기: sudo userdel -r 계정"));
+    }
+}
+
+// ---- the checklist ---------------------------------------------------------------------------
+
+fn item(label: &str, state: &str, note: impl Into<String>) -> Baseline {
+    Baseline { label: label.to_string(), state: state.to_string(), note: note.into() }
+}
+
+pub(crate) fn baseline(f: &Facts, ssh: Option<&SshdStatus>, fw: Option<&FirewallStatus>, accts: &[Account]) -> Vec<Baseline> {
+    let mut b = Vec::new();
+    let pw = password_login(ssh);
+    let f2b_ssh = f.complete && f.f2b_bin && f.f2b_active.as_deref() == Some("active") && f.f2b_jails.as_deref().map_or(true, |j| j.contains("sshd"));
+    b.push(match pw {
+        Some(false) => item("SSH 비밀번호 대입 공격에 대비됨", "ok", "SSH 는 키로만 로그인합니다"),
+        Some(true) if f2b_ssh => item("SSH 비밀번호 대입 공격에 대비됨", "ok", "비밀번호 로그인이 켜져 있지만 fail2ban 이 반복 시도를 막습니다"),
+        Some(true) => item("SSH 비밀번호 대입 공격에 대비됨", "bad", "비밀번호 로그인이 켜져 있고 반복 시도를 막는 장치(fail2ban)가 없습니다"),
+        None => item("SSH 비밀번호 대입 공격에 대비됨", "unknown", "SSH 설정을 읽지 못했습니다"),
+    });
+    b.push(match effective(ssh, "permitrootlogin") {
+        Some("yes") => item("root 로 바로 로그인할 수 없음", "bad", "PermitRootLogin yes"),
+        Some("no") => item("root 로 바로 로그인할 수 없음", "ok", "PermitRootLogin no"),
+        Some(v) => item("root 로 바로 로그인할 수 없음", "ok", format!("PermitRootLogin {v}: 비밀번호로는 불가, 키로만")),
+        None => item("root 로 바로 로그인할 수 없음", "unknown", "SSH 설정을 읽지 못했습니다"),
+    });
+    b.push(match fw {
+        Some(x) if matches!(x.admin, Admin::Root | Admin::Sudo) => {
+            let deny = x.default_in.as_deref().is_some_and(|d| matches!(d, "deny" | "reject" | "drop"));
+            if x.backend.is_none() {
+                item("방화벽이 켜져 있고 기본이 차단", "bad", "방화벽 프로그램이 없습니다")
+            } else if !x.active {
+                item("방화벽이 켜져 있고 기본이 차단", "bad", "방화벽이 꺼져 있습니다")
+            } else if !deny {
+                item("방화벽이 켜져 있고 기본이 차단", "bad", "들어오는 연결의 기본이 허용입니다")
+            } else {
+                item("방화벽이 켜져 있고 기본이 차단", "ok", format!("허용 규칙 {}개", x.rules.iter().filter(|r| !r.v6).count()))
+            }
+        }
+        _ => item("방화벽이 켜져 있고 기본이 차단", "unknown", "관리자 권한이 있어야 읽을 수 있습니다"),
+    });
+    if !f.complete {
+        for l in ["위험한 서비스가 바깥에 열려 있지 않음", "대기 중인 보안 업데이트 없음", "보안 업데이트 자동 설치", "비밀번호 없는 계정·숨은 root 계정 없음", "비밀번호 없이 모든 명령을 sudo 하는 계정 없음", "확인이 필요한 계정 없음"] {
+            b.push(item(l, "unknown", "점검이 끝까지 돌지 않았습니다"));
+        }
+        return b;
+    }
+    // dangerous services reachable from outside
+    if !f.listens_known {
+        b.push(item("위험한 서비스가 바깥에 열려 있지 않음", "unknown", "열린 포트를 읽지 못했습니다"));
+    } else {
+        let mut open = Vec::new();
+        let mut unsure = Vec::new();
+        for l in f.listens.iter().filter(|l| l.scope != Scope::Loopback) {
+            let Some(r) = RISKY.iter().find(|r| r.port == l.port) else { continue };
+            if l.proto == "udp" && !matches!(l.port, 111 | 2049) {
+                continue;
+            }
+            match cover(fw, l.port, &l.proto) {
+                Cover::Open => open.push(format!("{}({})", r.name, l.port)),
+                Cover::Unknown => unsure.push(format!("{}({})", r.name, l.port)),
+                _ => {}
+            }
+        }
+        open.dedup();
+        unsure.dedup();
+        b.push(if !open.is_empty() {
+            item("위험한 서비스가 바깥에 열려 있지 않음", "bad", format!("열려 있음: {}", open.join(", ")))
+        } else if !unsure.is_empty() {
+            item("위험한 서비스가 바깥에 열려 있지 않음", "unknown", format!("방화벽이 막는지 확인 못 함: {}", unsure.join(", ")))
+        } else {
+            item("위험한 서비스가 바깥에 열려 있지 않음", "ok", "DB·Redis·Telnet·FTP 등이 바깥에서 닿지 않습니다")
+        });
+    }
+    match (f.pm.as_deref(), f.security_upgrades) {
+        (Some("apt"), Some(0)) => b.push(item("대기 중인 보안 업데이트 없음", "ok", "")),
+        (Some("apt"), Some(n)) => b.push(item("대기 중인 보안 업데이트 없음", "bad", format!("보안 업데이트 {n}개가 기다리고 있습니다"))),
+        _ => b.push(item("대기 중인 보안 업데이트 없음", "unknown", "apt 를 쓰는 서버에서만 셉니다")),
+    }
+    match f.pm.as_deref() {
+        Some("apt") if f.unatt_bin && f.unatt_on => b.push(item("보안 업데이트 자동 설치", "ok", "unattended-upgrades 가 켜져 있습니다")),
+        Some("apt") => b.push(item("보안 업데이트 자동 설치", "bad", if f.unatt_bin { "unattended-upgrades 가 설치되어 있지만 꺼져 있습니다" } else { "unattended-upgrades 가 없습니다" })),
+        Some("dnf") if f.unatt_bin => b.push(item("보안 업데이트 자동 설치", "unknown", "dnf-automatic 은 설치되어 있습니다(켜져 있는지는 확인하지 않음)")),
+        _ => b.push(item("보안 업데이트 자동 설치", "unknown", "확인하지 못했습니다")),
+    }
+    b.push(if !f.uid0.is_empty() || !f.empty_pw.is_empty() {
+        let mut v: Vec<String> = f.uid0.iter().map(|u| format!("{u}(UID 0)")).collect();
+        v.extend(f.empty_pw.iter().map(|u| format!("{u}(빈 비밀번호)")));
+        item("비밀번호 없는 계정·숨은 root 계정 없음", "bad", v.join(", "))
+    } else if !f.shadow {
+        item("비밀번호 없는 계정·숨은 root 계정 없음", "unknown", "/etc/shadow 를 읽으려면 관리자 권한이 필요합니다")
+    } else {
+        item("비밀번호 없는 계정·숨은 root 계정 없음", "ok", "")
+    });
+    b.push(if !f.sudoers_read {
+        item("비밀번호 없이 모든 명령을 sudo 하는 계정 없음", "unknown", "/etc/sudoers 를 읽으려면 관리자 권한이 필요합니다")
+    } else {
+        let who: Vec<String> = rules_of(f).into_iter().filter(|r| r.nopasswd && (r.all || r.cmds.iter().any(|c| escapes(c)))).map(|r| r.who).collect();
+        if who.is_empty() {
+            item("비밀번호 없이 모든 명령을 sudo 하는 계정 없음", "ok", "")
+        } else {
+            item("비밀번호 없이 모든 명령을 sudo 하는 계정 없음", "bad", format!("해당: {}", who.join(", ")))
+        }
+    });
+    let flagged: Vec<String> = accts.iter().filter(|a| !a.flags.is_empty()).map(|a| a.name.clone()).collect();
+    b.push(if accts.is_empty() {
+        item("확인이 필요한 계정 없음", "unknown", "계정 목록을 읽지 못했습니다")
+    } else if flagged.is_empty() {
+        item("확인이 필요한 계정 없음", "ok", format!("계정 {}개 확인", accts.len()))
+    } else {
+        item("확인이 필요한 계정 없음", "bad", format!("확인 필요: {}", flagged.join(", ")))
+    });
+    if let Some(g) = ipv6_gap(f, fw) {
+        b.push(if g { item("IPv6 연결도 방화벽이 검사", "bad", "ufw 의 IPV6=no: IPv6 로 오는 연결은 검사하지 않습니다") } else { item("IPv6 연결도 방화벽이 검사", "ok", "") });
+    }
+    b
+}
+
+/// `Some(true)`: ufw is on but leaves IPv6 alone while something listens on IPv6.
+/// `None`: does not apply (no ufw, IPv6 off, nothing on IPv6) or cannot tell.
+pub(crate) fn ipv6_gap(f: &Facts, fw: Option<&FirewallStatus>) -> Option<bool> {
+    let fw = fw?;
+    if fw.backend != Some(crate::firewall::FwBackend::Ufw) || !fw.active {
+        return None;
+    }
+    if f.sysctl.get("net.ipv6.conf.all.disable_ipv6").map(String::as_str) == Some("1") {
+        return None;
+    }
+    if !f.listens.iter().any(|l| l.v6 && l.scope != Scope::Loopback) {
+        return None;
+    }
+    Some(!f.ufw_ipv6?)
+}
