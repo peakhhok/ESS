@@ -199,7 +199,7 @@ export async function fetchTools(serverId: string): Promise<ToolsInfo> {
   toolsCache.set(serverId, { at: Date.now(), info: c?.info ?? null, loading: true });
   try {
     const r = await api.serverTools(serverId, PROBE_NAMES);
-    const info: ToolsInfo = { pm: r.package_manager, root: r.root, os: r.os, missing: new Set(r.missing) };
+    const info: ToolsInfo = { pm: r.package_manager, root: r.root, os: r.os, missing: new Set(r.missing), sbin: new Set(r.sbin ?? []) };
     toolsCache.set(serverId, { at: Date.now(), info, loading: false });
     const cur = activeId ? sessions.get(activeId) : undefined;
     if (cur && cur.server.id === serverId) helper.setTools(info);

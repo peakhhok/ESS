@@ -253,6 +253,11 @@ export interface InstallReport {
   detail: string;
 }
 
+export interface LogSources { journal: boolean; root: boolean; units: string[]; files: string[] }
+export type LogSource = { kind: "system" } | { kind: "ssh" } | { kind: "kernel" } | { kind: "unit"; value: string } | { kind: "file"; value: string };
+export interface LogQuery { source: LogSource; lines: number; priority: number | null; since: "all" | "hour" | "day" | "week" | "boot" }
+export interface LogReport { admin: SshdAdmin; privileged: boolean; lines: string[]; note: string | null }
+
 export const api = {
   touch: () => invoke<void>("touch"),
   appVersion: () => invoke<string>("app_version"),
@@ -326,9 +331,12 @@ export const api = {
   setSudo: (serverId: string, password: string | null) => invoke<void>("set_sudo", { serverId, password }),
   sshdForgetSudo: (serverId: string) => invoke<void>("sshd_forget_sudo", { serverId }),
   serverTools: (serverId: string, names: string[]) =>
-    invoke<{ package_manager: string | null; root: boolean; os: string | null; missing: string[] }>("server_tools", { serverId, names }),
+    invoke<{ package_manager: string | null; root: boolean; os: string | null; missing: string[]; sbin: string[] }>("server_tools", { serverId, names }),
   installTools: (serverId: string, pm: string, packages: string[], commands: string[], sudoPassword: string | null, useLoginPassword: boolean) =>
     invoke<InstallReport>("install_tools", { serverId, pm, packages, commands, sudoPassword, useLoginPassword }),
+  logSources: (serverId: string) => invoke<LogSources>("log_sources", { serverId }),
+  fetchLogs: (serverId: string, query: LogQuery, sudoPassword: string | null) =>
+    invoke<LogReport>("fetch_logs", { serverId, query, sudoPassword }),
   quitApp: () => invoke<void>("quit_app"),
   rotate: (keyId: string, resumeKeyId: string | null) =>
     invoke<RotationReport>("rotate_key", { keyId, resumeKeyId }),

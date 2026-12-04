@@ -1,0 +1,319 @@
+//! Reading a server's logs (the 로그 page): the systemd journal (everything, SSH logins, kernel, one
+//! service) and plain files under `/var/log`. Strictly read-only. Every value that ends up in the
+//! remote script is checked first; the free-text search happens in the app, never on the server.
+//! Administrator rights (root, or `sudo -S` with the kept/typed password) are used only when the
+//! caller has a password or the login is root; otherwise the logs are read as the login user and the
+//! report says so.
+
+use crate::conn::connect;
+use crate::cwd::lf;
+use crate::executor::run;
+use crate::sshd::{admin_text, run_root, Admin, RootRun};
+use crate::Timeouts;
+use ess_core::model::{Hop, KeyEntry, Server};
+use ess_core::{Error, Result};
+use serde::{Deserialize, Serialize};
+use std::time::Duration;
+
+/// What the server offers to read.
+#[derive(Debug, Clone, Serialize, Default, PartialEq, Eq)]
+pub struct LogSources {
+    /// `journalctl` exists (systemd).
+    pub journal: bool,
+    /// The login user is root.
+    pub root: bool,
+    /// Running (or failed) services, for the per-service view.
+    pub units: Vec<String>,
+    /// Plain log files under /var/log (rotated and compressed ones left out).
+    pub files: Vec<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[serde(tag = "kind", content = "value", rename_all = "snake_case")]
+pub enum LogSource {
+    /// The whole journal.
+    System,
+    /// SSH logins (the `ssh`/`sshd` service).
+    Ssh,
+    /// Kernel messages.
+    Kernel,
+    /// One service, e.g. `nginx`.
+    Unit(String),
+    /// A file under /var/log.
+    File(String),
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum LogSince {
+    All,
+    Hour,
+    Day,
+    Week,
+    /// Since the last boot.
+    Boot,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct LogQuery {
+    pub source: LogSource,
+    /// How many of the newest lines (1..=5000).
+    pub lines: u32,
+    /// Journal priority: 0 (emergency) .. 7 (debug); only this level and worse are shown.
+    #[serde(default)]
+    pub priority: Option<u8>,
+    #[serde(default = "since_all")]
+    pub since: LogSince,
+}
+
+fn since_all() -> LogSince {
+    LogSince::All
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct LogReport {
+    /// Why administrator rights could not be used (`sudo`/`root` = fine).
+    pub admin: Admin,
+    /// The logs were read with administrator rights.
+    pub privileged: bool,
+    pub lines: Vec<String>,
+    /// Something the user should know (no journal, file missing, nothing found, …).
+    pub note: Option<String>,
+}
+
+fn unit_ok(u: &str) -> bool {
+    !u.is_empty() && u.len() <= 100 && u.chars().next().is_some_and(|c| c.is_ascii_alphanumeric()) && u.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '@' | '.' | '_' | ':' | '-'))
+}
+
+fn path_ok(p: &str) -> bool {
+    p.len() <= 200
+        && p.starts_with("/var/log/")
+        && !p.contains("..")
+        && !p.contains("//")
+        && !p.ends_with('/')
+        && p.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '/' | '-' | '+'))
+}
+
+pub(crate) fn script(q: &LogQuery) -> Result<String> {
+    if q.lines == 0 || q.lines > 5000 {
+        return Err(Error::Invalid("line count must be 1-5000".into()));
+    }
+    if q.priority.is_some_and(|p| p > 7) {
+        return Err(Error::Invalid("priority must be 0-7".into()));
+    }
+    let n = q.lines;
+    let head = r#"PATH="$PATH:/usr/sbin:/sbin:/usr/local/sbin:/usr/local/bin"
+"#;
+    let mut s = String::from(head);
+    let journal = |units: &str, extra: &str| -> String {
+        let since = match q.since {
+            LogSince::All => "",
+            LogSince::Hour => " --since \"-1 hour\"",
+            LogSince::Day => " --since \"-1 day\"",
+            LogSince::Week => " --since \"-7 day\"",
+            LogSince::Boot => " -b",
+        };
+        let prio = q.priority.map(|p| format!(" -p {p}")).unwrap_or_default();
+        format!(
+            "command -v journalctl >/dev/null 2>&1 || {{ echo ESS_NO_JOURNAL; exit 0; }}\necho ESS_BEGIN\njournalctl --no-pager -o short-iso -n {n}{units}{extra}{since}{prio} 2>&1 | cut -c1-2000\necho ESS_END\n"
+        )
+    };
+    match &q.source {
+        LogSource::System => s.push_str(&journal("", "")),
+        LogSource::Ssh => s.push_str(&journal(" -u ssh -u sshd", "")),
+        LogSource::Kernel => s.push_str(&journal("", " -k")),
+        LogSource::Unit(u) => {
+            if !unit_ok(u) {
+                return Err(Error::Invalid("unusual service name".into()));
+            }
+            s.push_str(&journal(&format!(" -u \"{u}\""), ""));
+        }
+        LogSource::File(f) => {
+            if !path_ok(f) {
+                return Err(Error::Invalid("only plain files under /var/log can be read".into()));
+            }
+            s.push_str(&format!(
+                "f=\"{f}\"\nif [ ! -f \"$f\" ]; then echo ESS_NO_FILE; exit 0; fi\necho ESS_BEGIN\ntail -n {n} -- \"$f\" 2>&1 | cut -c1-2000\necho ESS_END\n"
+            ));
+        }
+    }
+    Ok(s)
+}
+
+pub(crate) fn parse(out: &str, privileged: bool, admin: Admin) -> LogReport {
+    let mut lines = Vec::new();
+    let mut inside = false;
+    let mut note = None;
+    for l in out.replace('\r', "").lines() {
+        if l == "ESS_BEGIN" {
+            inside = true;
+        } else if l == "ESS_END" {
+            inside = false;
+        } else if l == "ESS_NO_JOURNAL" {
+            note = Some("이 서버에는 systemd 저널(journalctl)이 없습니다. '파일' 로그를 이용하세요.".to_string());
+        } else if l == "ESS_NO_FILE" {
+            note = Some("이 파일을 찾지 못했습니다.".to_string());
+        } else if inside && !l.starts_with("ESS_RC=") {
+            lines.push(l.to_string());
+        }
+    }
+    if note.is_none() && lines.iter().all(|l| l.trim().starts_with("-- No entries") || l.trim().is_empty()) {
+        note = Some("조건에 맞는 로그가 없습니다.".into());
+    }
+    if note.is_none() && !privileged && lines.iter().any(|l| l.contains("not seeing messages from other users") || l.contains("Permission denied")) {
+        note = Some("관리자 권한이 없어 일부 로그가 보이지 않습니다. 서버 편집에서 sudo 비밀번호를 저장하면 전체를 볼 수 있습니다.".into());
+    }
+    LogReport { admin, privileged, lines, note }
+}
+
+const SOURCES_SCRIPT: &str = r##"PATH="$PATH:/usr/sbin:/sbin:/usr/local/sbin:/usr/local/bin"
+echo "ESS_UID=$(id -u)"
+command -v journalctl >/dev/null 2>&1 && echo ESS_JOURNAL=1
+if command -v systemctl >/dev/null 2>&1; then
+  systemctl list-units --type=service --state=running,failed --no-legend --plain --no-pager 2>/dev/null | awk '{print "ESS_UNIT=" $1}'
+fi
+find /var/log -maxdepth 2 -type f ! -name "*.gz" ! -name "*.xz" ! -name "*.bz2" ! -name "*.zst" ! -name "*.[0-9]" ! -name "*.old" ! -name "*.journal" ! -name "*.journal~" ! -name "wtmp*" ! -name "btmp*" ! -name lastlog ! -name faillog 2>/dev/null | sort | head -300 | sed "s/^/ESS_FILE=/"
+echo ESS_DONE
+"##;
+
+pub(crate) fn parse_sources(out: &str) -> Result<LogSources> {
+    if !out.lines().any(|l| l.trim() == "ESS_DONE") {
+        return Err(Error::Remote("log sources: unexpected answer from the server".into()));
+    }
+    let mut r = LogSources::default();
+    for l in out.lines() {
+        let l = l.trim_end();
+        if let Some(v) = l.strip_prefix("ESS_UID=") {
+            r.root = v.trim() == "0";
+        } else if l == "ESS_JOURNAL=1" {
+            r.journal = true;
+        } else if let Some(v) = l.strip_prefix("ESS_UNIT=") {
+            let u = v.trim().trim_end_matches(".service");
+            if unit_ok(u) {
+                r.units.push(u.to_string());
+            }
+        } else if let Some(v) = l.strip_prefix("ESS_FILE=") {
+            if path_ok(v.trim()) {
+                r.files.push(v.trim().to_string());
+            }
+        }
+    }
+    r.units.sort();
+    r.units.dedup();
+    Ok(r)
+}
+
+/// What can be read on the server (no administrator rights needed).
+pub async fn log_sources(server: &Server, key: &KeyEntry, via: &[Hop], timeouts: Timeouts) -> Result<LogSources> {
+    let h = connect(server, key, via, timeouts.connect, false).await?;
+    let out = run(&h, "sh -s", lf(SOURCES_SCRIPT).as_bytes(), timeouts.command).await;
+    let _ = h.disconnect(russh::Disconnect::ByApplication, "", "en").await;
+    parse_sources(&out?.stdout)
+}
+
+/// Read the newest lines of one log. `sudo_password` (when given, or when the login is root) makes
+/// the read run as administrator so that everything is visible; it is used for this call only.
+pub async fn fetch_logs(
+    server: &Server,
+    key: &KeyEntry,
+    via: &[Hop],
+    sudo_password: Option<&str>,
+    query: &LogQuery,
+    timeouts: Timeouts,
+) -> Result<LogReport> {
+    let script = script(query)?;
+    let h = connect(server, key, via, timeouts.connect, false).await?;
+    let long = Duration::from_secs(60).max(timeouts.command);
+    let want_root = server.user == "root" || sudo_password.is_some_and(|p| !p.is_empty());
+    let result = if want_root {
+        match run_root(&h, &script, sudo_password, long).await {
+            Ok(RootRun::Output(out)) => Ok(parse(&out, true, if server.user == "root" { Admin::Root } else { Admin::Sudo })),
+            Ok(RootRun::NoAdmin(a)) => {
+                let note = Some(admin_text(&a));
+                Ok(LogReport { admin: a, privileged: false, lines: vec![], note })
+            }
+            Err(e) => Err(e),
+        }
+    } else {
+        run(&h, "sh -s", lf(&script).as_bytes(), long).await.map(|o| parse(&o.stdout, false, Admin::NeedPassword))
+    };
+    let _ = h.disconnect(russh::Disconnect::ByApplication, "", "en").await;
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn q(source: LogSource) -> LogQuery {
+        LogQuery { source, lines: 200, priority: None, since: LogSince::All }
+    }
+
+    #[test]
+    fn journal_queries_are_built_from_checked_parts() {
+        let s = script(&q(LogSource::System)).unwrap();
+        assert!(s.contains("journalctl --no-pager -o short-iso -n 200 2>&1"));
+        let s = script(&LogQuery { priority: Some(4), since: LogSince::Day, ..q(LogSource::Ssh) }).unwrap();
+        assert!(s.contains("-n 200 -u ssh -u sshd --since \"-1 day\" -p 4 2>&1"), "{s}");
+        assert!(script(&q(LogSource::Kernel)).unwrap().contains(" -k "));
+        assert!(script(&LogQuery { since: LogSince::Boot, ..q(LogSource::System) }).unwrap().contains(" -b "));
+        assert!(script(&q(LogSource::Unit("nginx".into()))).unwrap().contains("-u \"nginx\""));
+        assert!(script(&q(LogSource::Unit("user@1000.service".into()))).is_ok());
+    }
+
+    #[test]
+    fn nothing_unchecked_reaches_the_script() {
+        for bad in ["", "-x", "a b", "a;b", "$(id)", "a\"b", "a`b`"] {
+            assert!(script(&q(LogSource::Unit(bad.into()))).is_err(), "{bad:?}");
+        }
+        for bad in ["/etc/shadow", "/var/log/../etc/passwd", "/var/log/a b", "/var/log/x;id", "/var/log/", "/var/log//x", "var/log/x", "/var/logx/a", "/var/log/$(id)"] {
+            assert!(script(&q(LogSource::File(bad.into()))).is_err(), "{bad:?}");
+        }
+        assert!(script(&q(LogSource::File("/var/log/auth.log".into()))).unwrap().contains("tail -n 200 -- \"$f\""));
+        assert!(script(&q(LogSource::File("/var/log/nginx/error.log".into()))).is_ok());
+        assert!(script(&LogQuery { lines: 0, ..q(LogSource::System) }).is_err());
+        assert!(script(&LogQuery { lines: 5001, ..q(LogSource::System) }).is_err());
+        assert!(script(&LogQuery { priority: Some(8), ..q(LogSource::System) }).is_err());
+    }
+
+    #[test]
+    fn output_is_read_back() {
+        let r = parse("ESS_BEGIN\n2026-12-04T10:00:00+0900 hhok sshd[1]: Accepted publickey\nline two\nESS_END\nESS_RC=0\n", true, Admin::Sudo);
+        assert_eq!(r.lines.len(), 2);
+        assert!(r.note.is_none() && r.privileged);
+        let r = parse("ESS_NO_JOURNAL\n", false, Admin::NeedPassword);
+        assert!(r.lines.is_empty() && r.note.as_deref().unwrap().contains("journalctl"));
+        assert!(parse("ESS_NO_FILE\n", false, Admin::NeedPassword).note.unwrap().contains("파일"));
+        let r = parse("ESS_BEGIN\n-- No entries --\nESS_END\n", false, Admin::NeedPassword);
+        assert!(r.note.unwrap().contains("없습니다"));
+        let r = parse("ESS_BEGIN\nHint: You are currently not seeing messages from other users and the system.\nsome line\nESS_END\n", false, Admin::NeedPassword);
+        assert!(r.note.unwrap().contains("관리자 권한"));
+    }
+
+    #[test]
+    fn sources_are_read_back() {
+        let r = parse_sources("ESS_UID=1000\nESS_JOURNAL=1\nESS_UNIT=ssh.service\nESS_UNIT=cron.service\nESS_UNIT=ssh.service\nESS_FILE=/var/log/auth.log\nESS_FILE=/etc/passwd\nESS_FILE=/var/log/a b\nESS_DONE\n").unwrap();
+        assert!(r.journal && !r.root);
+        assert_eq!(r.units, vec!["cron", "ssh"]);
+        assert_eq!(r.files, vec!["/var/log/auth.log"], "paths outside /var/log or with odd characters are dropped");
+        assert!(parse_sources("junk").is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_scripts_really_run_here() {
+        let s = std::process::Command::new("/bin/sh").arg("-c").arg(SOURCES_SCRIPT).output().unwrap();
+        let r = parse_sources(&String::from_utf8_lossy(&s.stdout)).unwrap();
+        assert!(r.units.iter().all(|u| unit_ok(u)) && r.files.iter().all(|f| path_ok(f)));
+        let dir = std::path::Path::new("/var/log");
+        if dir.is_dir() {
+            // tail a file that exists in any Linux container
+            if let Some(f) = r.files.first() {
+                let sc = script(&q(LogSource::File(f.clone()))).unwrap();
+                let o = std::process::Command::new("/bin/sh").arg("-c").arg(&sc).output().unwrap();
+                let rep = parse(&String::from_utf8_lossy(&o.stdout), false, Admin::NeedPassword);
+                assert!(rep.note.is_none() || rep.lines.is_empty());
+            }
+        }
+    }
+}

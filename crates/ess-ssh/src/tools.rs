@@ -19,6 +19,9 @@ pub struct ToolsReport {
     pub os: Option<String>,
     /// The asked-for commands that are not installed.
     pub missing: Vec<String>,
+    /// Programs in the administrator folders (`/usr/sbin`, `/sbin`, `/usr/local/sbin`): installed, but
+    /// usually not on an ordinary user's `PATH` ("command not found" until run with `sudo`).
+    pub sbin: Vec<String>,
 }
 
 fn valid_name(n: &str) -> bool {
@@ -41,6 +44,7 @@ echo "ESS_OS=$( . /etc/os-release 2>/dev/null && printf '%s' "$PRETTY_NAME" )"
 for c in {names}; do
   command -v "$c" >/dev/null 2>&1 || echo "ESS_MISSING=$c"
 done
+for d in /usr/sbin /sbin /usr/local/sbin; do ls -1 "$d" 2>/dev/null; done | sort -u | sed 's/^/ESS_SBIN=/'
 echo ESS_DONE
 "#,
         names = names.join(" ")
@@ -66,6 +70,10 @@ pub(crate) fn parse(out: &str) -> Result<ToolsReport> {
             r.os = Some(v.trim().to_string()).filter(|s| !s.is_empty());
         } else if let Some(v) = l.strip_prefix("ESS_MISSING=") {
             r.missing.push(v.trim().to_string());
+        } else if let Some(v) = l.strip_prefix("ESS_SBIN=") {
+            if !v.trim().is_empty() {
+                r.sbin.push(v.trim().to_string());
+            }
         }
     }
     Ok(r)
@@ -113,5 +121,12 @@ mod tests {
         let out = std::process::Command::new("/bin/sh").arg("-c").arg(&s).output().unwrap();
         let r = parse(&String::from_utf8_lossy(&out.stdout)).unwrap();
         assert_eq!(r.missing, vec!["definitely-not-a-command-xyz"]);
+        assert!(r.sbin.iter().any(|n| n == "sshd" || n == "ldconfig"), "the administrator folders are listed: {:?}", &r.sbin[..r.sbin.len().min(5)]);
+    }
+
+    #[test]
+    fn administrator_programs_are_collected() {
+        let r = parse("ESS_UID=1000\nESS_PM=apt-get\nESS_SBIN=faillock\nESS_SBIN=ufw\nESS_SBIN=\nESS_DONE\n").unwrap();
+        assert_eq!(r.sbin, vec!["faillock", "ufw"]);
     }
 }

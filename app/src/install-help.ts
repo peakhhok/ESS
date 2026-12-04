@@ -81,4 +81,6 @@ export interface ToolsInfo {
   root: boolean;
   os: string | null;
   missing: Set<string>;
+  /** Programs in /usr/sbin & co.: installed, but not on an ordinary user's PATH. */
+  sbin: Set<string>;
 }

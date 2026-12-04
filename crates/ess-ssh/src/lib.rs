@@ -8,6 +8,7 @@ mod cwd;
 mod executor;
 mod hostkey;
 mod install;
+mod logs;
 mod search;
 mod sshd;
 mod sftp;
@@ -21,6 +22,7 @@ pub use cwd::{cwd_tracking_installed, install_cwd_tracking, remove_cwd_tracking,
 pub use executor::SshExecutor;
 pub use hostkey::{scan_host_key, HostKeyInfo};
 pub use search::{Hit, SearchKind, SearchResult, MAX_HITS};
+pub use logs::{fetch_logs, log_sources, LogQuery, LogReport, LogSince, LogSource, LogSources};
 pub use install::{install_packages, InstallReport};
 pub use tools::{probe_tools, ToolsReport};
 pub use sshd::{sshd_apply_unconfirmed, sshd_change, sshd_change_with, sshd_status, Admin, ChangeOutcome, ChangeReport, ConfigLine, Finding, Level, Paths as SshdPaths, SshdChange, SshdStatus};

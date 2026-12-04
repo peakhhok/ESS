@@ -1628,3 +1628,43 @@ fn tools_are_installed_through_sudo_and_failures_are_told() {
     assert!(std::path::Path::new("/usr/bin/ncdu").exists());
     sh("apt-get remove -y -q ncdu >/dev/null 2>&1; true");
 }
+
+#[test]
+fn logs_are_listed_and_read_with_and_without_administrator_rights() {
+    use ess_ssh::{LogQuery, LogSince, LogSource};
+    let Some(fx) = change_fixture() else { return };
+    let t = Timeouts::default();
+    let open = format!("/var/log/ess-logtest-open-{}.log", std::process::id());
+    let secret = format!("/var/log/ess-logtest-secret-{}.log", std::process::id());
+    std::fs::write(&open, (1..=10).map(|i| format!("open line {i}\n")).collect::<String>()).unwrap();
+    std::fs::write(&secret, "secret line 1\nsecret line 2\n").unwrap();
+    sh(&format!("chmod 644 {open}; chmod 600 {secret}; chown root:root {secret}"));
+    let q = |f: &str, n: u32| LogQuery { source: LogSource::File(f.to_string()), lines: n, priority: None, since: LogSince::All };
+
+    let src = rt().block_on(ess_ssh::log_sources(&fx.server, &fx.key, &[], t)).unwrap();
+    assert!(src.files.contains(&open), "the readable log file is offered: {:?}", src.files.len());
+    assert!(!src.root);
+
+    // newest lines only
+    let r = rt().block_on(ess_ssh::fetch_logs(&fx.server, &fx.key, &[], None, &q(&open, 3), t)).unwrap();
+    assert_eq!(r.lines, vec!["open line 8", "open line 9", "open line 10"]);
+    assert!(!r.privileged);
+
+    // a root-only file: not readable as the login user, readable with the sudo password
+    let r = rt().block_on(ess_ssh::fetch_logs(&fx.server, &fx.key, &[], None, &q(&secret, 10), t)).unwrap();
+    assert!(r.lines.iter().any(|l| l.contains("Permission denied")) && !r.lines.iter().any(|l| l.contains("secret line")), "{:?}", r.lines);
+    let r = rt().block_on(ess_ssh::fetch_logs(&fx.server, &fx.key, &[], Some(SUDO_PW), &q(&secret, 10), t)).unwrap();
+    assert!(r.privileged && r.lines == vec!["secret line 1", "secret line 2"], "{r:?}");
+
+    // a wrong password is reported, not guessed around
+    let r = rt().block_on(ess_ssh::fetch_logs(&fx.server, &fx.key, &[], Some("wrong"), &q(&secret, 10), t)).unwrap();
+    assert!(matches!(r.admin, ess_ssh::Admin::WrongPassword) && r.lines.is_empty() && r.note.is_some());
+
+    // a missing file and a path outside /var/log
+    let r = rt().block_on(ess_ssh::fetch_logs(&fx.server, &fx.key, &[], None, &q("/var/log/ess-no-such-file.log", 5), t)).unwrap();
+    assert!(r.note.as_deref().unwrap().contains("찾지 못"));
+    assert!(rt().block_on(ess_ssh::fetch_logs(&fx.server, &fx.key, &[], None, &q("/etc/shadow", 5), t)).is_err());
+
+    std::fs::remove_file(&open).ok();
+    std::fs::remove_file(&secret).ok();
+}

@@ -558,6 +558,27 @@ async fn server_tools(state: State<'_, AppState>, server_id: String, names: Vec<
     ess_ssh::probe_tools(&server, &key, &via, &names, ess_ssh::Timeouts::default()).await.map_err(e)
 }
 
+/// What logs a server offers (journal, services, files under /var/log). Read-only.
+#[tauri::command]
+async fn log_sources(state: State<'_, AppState>, server_id: String) -> R<ess_ssh::LogSources> {
+    let (server, key, via) = state.svc.terminal_target(&server_id).map_err(e)?;
+    ess_ssh::log_sources(&server, &key, &via, ess_ssh::Timeouts::default()).await.map_err(e)
+}
+
+/// Read the newest lines of one log. Uses the kept (or typed) sudo password, if any, so that every
+/// log is visible; without one the logs are read as the login user. Read-only.
+#[tauri::command]
+async fn fetch_logs(
+    state: State<'_, AppState>,
+    server_id: String,
+    query: ess_ssh::LogQuery,
+    sudo_password: Option<String>,
+) -> R<ess_ssh::LogReport> {
+    let (server, key, via) = state.svc.terminal_target(&server_id).map_err(e)?;
+    let pw = pick_sudo(&state.svc, &server_id, &key, sudo_password, false);
+    ess_ssh::fetch_logs(&server, &key, &via, pw.as_deref(), &query, ess_ssh::Timeouts::default()).await.map_err(e)
+}
+
 /// Install tools on a server with its own package manager (needs administrator rights). The
 /// package manager and package names come from the page; the library validates them again.
 #[tauri::command]
@@ -863,6 +884,8 @@ pub fn run() {
             vi_status,
             server_tools,
             install_tools,
+            log_sources,
+            fetch_logs,
             sshd_status,
             sshd_register_sudo,
             sshd_forget_sudo,

@@ -323,7 +323,7 @@ export function createHelper(insert: (text: string) => void): HelperUi {
       const nf = notFoundAbove(term);
       if (nf) help = { kind: "notfound", cmd: nf };
     }
-    const s = JSON.stringify([help.kind, help.kind === "program" ? help.id : "", help.kind === "notfound" ? help.cmd : "", tools ? [tools.pm, tools.root, [...tools.missing].join(",")] : "", "ctx" in help ? help.ctx : "", help.kind === "start" ? picked[help.ctx] ?? null : "", help.kind === "sql" ? [help.title, help.desc, help.rows.map((r) => r.k + (r.used ? "*" : "") + r.ins).join("|")] : "", "typed" in help ? help.typed : "", "word" in help ? help.word : "", "name" in help ? help.name : "", "sub" in help ? help.sub?.n : "", "lead" in help ? help.lead : "", "used" in help ? [...help.used] : ""]);
+    const s = JSON.stringify([help.kind, help.kind === "program" ? help.id : "", help.kind === "notfound" ? help.cmd : "", tools ? [tools.pm, tools.root, [...tools.missing].join(","), tools.sbin.size] : "", "ctx" in help ? help.ctx : "", help.kind === "start" ? picked[help.ctx] ?? null : "", help.kind === "sql" ? [help.title, help.desc, help.rows.map((r) => r.k + (r.used ? "*" : "") + r.ins).join("|")] : "", "typed" in help ? help.typed : "", "word" in help ? help.word : "", "name" in help ? help.name : "", "sub" in help ? help.sub?.n : "", "lead" in help ? help.lead : "", "used" in help ? [...help.used] : ""]);
     if (s === sig) return;
     sig = s;
     list.replaceChildren();
@@ -345,6 +345,13 @@ export function createHelper(insert: (text: string) => void): HelperUi {
         }
         break;
       case "notfound": {
+        if (tools?.sbin.has(help.cmd) && !tools.root) {
+          // Installed, just in an administrator folder that an ordinary user's PATH does not include.
+          head.append(h("b", {}, help.cmd), h("span", { class: "muted" }, " — 설치되어 있습니다. 관리자용 폴더(/usr/sbin)에 있어서 sudo 로 실행해야 합니다"));
+          note.textContent = "일반 계정의 PATH 에 /usr/sbin 이 없어서 이름만으로는 찾지 못합니다";
+          list.append(item("sudo", `sudo ${help.cmd}`, `sudo ${help.cmd} `, { title: `sudo ${help.cmd}\n클릭하면 입력됩니다` }));
+          break;
+        }
         const i = installCommand(help.cmd, tools?.pm ?? null, tools?.root ?? false);
         head.append(h("b", {}, help.cmd), h("span", { class: "muted" }, " — 이 서버에 설치되어 있지 않은 명령입니다"));
         note.textContent = [tools?.os, i?.guess ? "패키지 이름은 다를 수 있어요" : ""].filter(Boolean).join(" · ");
