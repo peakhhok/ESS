@@ -279,6 +279,12 @@ Debian/Ubuntu의 기본 `vi`는 `vim-tiny`이고, 사용자 `~/.vimrc`(또는 `~
 - **서버 상태**(`stats.rs`, `statuspage.ts`): 로그인 사용자 권한으로 `sh -s` 한 번에 `/proc`·`/sys` 를 1초 간격으로 두 번 읽는다(CPU 틱, 네트워크 바이트, 프로세스별 틱). 백분율·속도는 앱에서 계산하고(프로세스 CPU 100% = 코어 1개), 메모리는 total − available, 온도는 thermal_zone·hwmon, 디스크는 `df -PT`(tmpfs 등 제외), 프로세스 이름은 `/proc/<pid>/stat`(괄호 안 공백 허용) 과 `ps` 로 사용자·명령줄을 붙인다. 화면은 몇 초(2~10)마다 다시 읽고, 그래프(CPU·메모리·네트워크 60개)는 페이지를 열어 둔 동안만 앱 메모리에 둔다. 읽을 때마다 서버에 새로 접속하므로(로그 화면의 자동 갱신과 같음) 서버의 접속 기록이 그 간격으로 쌓인다.
 - **faillock 과 fail2ban**: fail2ban 이 sshd 를 감시 중이면 faillock 이 없어도 경고하지 않고 정보로만 알린다(IP 단위 차단 vs 계정 잠금).
 
+## v0.25: 비밀번호 정책 (보안 리포트)
+
+- 새 섹션 `password`("비밀번호 정책"): SSH 가 키 전용(`PasswordAuthentication no`)이면 만들지 않고, 비밀번호 로그인이 켜져 있거나 모르면 보여 준다. 읽는 것: `/etc/login.defs`(PASS_MAX_DAYS·WARN_AGE·ENCRYPT_METHOD), `/etc/security/pwquality.conf` 와 PAM(pwquality·cracklib·passwdqc·pwhistory), 그리고 관리자 권한이 있을 때 `/etc/shadow` 에서 로그인 가능한 계정의 마지막 변경일·최대 사용 기간·해시 접두사(`$y$`·`$6$`·`$1$`·DES).
+- 등급: 만료 무제한은 *참고*(요즘은 주기 변경보다 길고 유일한 비밀번호가 권장), 기간이 지난 계정은 *주의*, MD5/DES 저장은 *문제*, 강도 검사 없음은 비밀번호 로그인이 확실히 켜져 있을 때만 *주의*(모르면 참고), 재사용 방지 없음은 *참고*. `/etc/shadow` 를 못 읽으면 계정별 항목은 "확인 못 함".
+- faillock 이 없는 것은 어떤 경우에도 경고가 아니라 *추천*(참고)으로만 표시한다.
+
 ## 알려진 한계 / 다음 단계
 
 - Ed25519 키만 지원 (RSA 가져오기는 `rsa` 크레이트의 타이밍 부채널 이슈 때문에 보류)

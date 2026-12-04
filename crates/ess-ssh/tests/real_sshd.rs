@@ -1955,7 +1955,7 @@ fn the_security_report_reads_a_real_server_and_says_what_it_could_not_check() {
     // With the sudo password everything is read.
     let r = report(Some(SUDO_PW));
     assert!(r.privileged && r.admin == Admin::Sudo, "{:?} {:?}", r.admin, r.notes);
-    assert_eq!(r.sections.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["ssh", "firewall", "accounts", "login", "updates", "ports", "system"]);
+    assert_eq!(r.sections.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["ssh", "firewall", "accounts", "login", "password", "updates", "ports", "system"]);
     assert!(r.os.is_some() && r.kernel.is_some());
     assert_eq!(grade(&r, "accounts", "비밀번호 없이 sudo"), Some(Grade::Warn), "{:#?}", r.sections[2]);
     assert!(r.sections[2].checks.iter().any(|c| c.detail.contains("ess-report-test")));
@@ -1970,13 +1970,13 @@ fn the_security_report_reads_a_real_server_and_says_what_it_could_not_check() {
     assert_eq!(grade(&r, "accounts", "sudo 설정"), Some(Grade::Unknown), "{:#?}", r.sections[2]);
     assert_eq!(grade(&r, "firewall", "방화벽을 확인하지"), Some(Grade::Unknown));
     assert!(r.notes.iter().any(|n| n.contains("sudo 비밀번호")), "{:?}", r.notes);
-    assert!(r.sections.len() == 7, "the readable half is still reported");
+    assert!(r.sections.len() == 8, "the readable half is still reported");
 
     // A wrong password is explained, and the readable half is still reported.
     let r = report(Some("not-the-password"));
     assert!(!r.privileged && r.admin == Admin::WrongPassword, "{:?}", r.admin);
     assert!(r.notes.iter().any(|n| n.contains("맞지 않습니다")), "{:?}", r.notes);
-    assert!(r.sections.len() == 7);
+    assert!(r.sections.len() == 8);
 
     let _ = std::fs::remove_file(&nopw);
 }

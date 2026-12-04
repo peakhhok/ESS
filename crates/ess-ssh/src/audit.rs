@@ -99,6 +99,19 @@ if [ -r /etc/sudoers ]; then
   grep -rhE '^[[:space:]]*[^#[:space:]].*NOPASSWD' /etc/sudoers /etc/sudoers.d 2>/dev/null | head -10 | sed 's/^[[:space:]]*//;s/^/ESS_NOPASSWD=/'
 fi
 
+# --- password policy ---
+if [ -r /etc/login.defs ]; then
+  grep -E '^[[:space:]]*(PASS_MAX_DAYS|PASS_MIN_DAYS|PASS_WARN_AGE|ENCRYPT_METHOD)[[:space:]]' /etc/login.defs 2>/dev/null | awk '{print "ESS_LOGINDEFS=" $1 "=" $2}'
+fi
+if [ -r /etc/security/pwquality.conf ]; then
+  grep -E '^[[:space:]]*(minlen|minclass|dcredit|ucredit|lcredit|ocredit|maxrepeat|dictcheck)[[:space:]]*=' /etc/security/pwquality.conf 2>/dev/null | sed 's/[[:space:]]//g;s/^/ESS_PWQ=/'
+fi
+grep -lE 'pam_pwquality|pam_cracklib|pam_passwdqc' /etc/pam.d/* 2>/dev/null | head -3 | sed 's/^/ESS_PWQ_PAM=/'
+grep -lE 'pam_pwhistory|pam_unix.*remember=' /etc/pam.d/* 2>/dev/null | head -3 | sed 's/^/ESS_PWHIST=/'
+if [ -r /etc/shadow ]; then
+  awk -F: 'NR==FNR { if (($3>=1000 && $3<60000 && $7!~/(nologin|false)$/) || $1=="root") ok[$1]=1; next } ($1 in ok) && $2!="" && $2!~/^[!*]/ { h=(substr($2,1,1)=="$") ? substr($2,1,3) : "des"; print "ESS_PWACCT=" $1 " " $3 " " ($5==""?"-":$5) " " h }' /etc/passwd /etc/shadow 2>/dev/null
+fi
+
 # --- file permissions ---
 for f in /etc/passwd /etc/shadow /etc/gshadow /etc/sudoers /etc/ssh/sshd_config; do
   if [ -e "$f" ]; then stat -c "ESS_PERM=%n %a %U:%G" "$f" 2>/dev/null; fi
@@ -244,6 +257,12 @@ pub(crate) struct Facts {
     pub world_writable: Vec<String>,
     pub ssh_dirs: Vec<SshDir>,
     pub suid_odd: Vec<String>,
+    pub login_defs: BTreeMap<String, String>,
+    pub pwq: BTreeMap<String, String>,
+    pub pwq_pam: bool,
+    pub pw_history: bool,
+    /// (user, days since the password was changed, max days (None = never), hash prefix)
+    pub pw_accts: Vec<(String, Option<u64>, Option<i64>, String)>,
     pub faillock_bin: bool,
     pub faillock_conf: BTreeMap<String, String>,
     pub faillock_pam: bool,
@@ -333,6 +352,24 @@ pub(crate) fn parse_facts(out: &str) -> Facts {
             "ESS_NOW" => f.now = num(&v),
             "ESS_UID0" => f.uid0.push(v),
             "ESS_SHADOW" => f.shadow = true,
+            "ESS_LOGINDEFS" => {
+                if let Some((a, b)) = v.split_once('=') {
+                    f.login_defs.insert(a.to_string(), b.to_string());
+                }
+            }
+            "ESS_PWQ" => {
+                if let Some((a, b)) = v.split_once('=') {
+                    f.pwq.insert(a.to_string(), b.to_string());
+                }
+            }
+            "ESS_PWQ_PAM" => f.pwq_pam = true,
+            "ESS_PWHIST" => f.pw_history = true,
+            "ESS_PWACCT" => {
+                let t: Vec<&str> = v.split_whitespace().collect();
+                if t.len() == 4 {
+                    f.pw_accts.push((t[0].to_string(), t[1].parse().ok(), t[2].parse().ok(), t[3].to_string()));
+                }
+            }
             "ESS_EMPTYPW" => f.empty_pw.push(v),
             "ESS_ROOTPW" => f.root_pw = Some(v),
             "ESS_LOGINUSER" => f.login_users.push(v),
@@ -851,25 +888,100 @@ fn threshold_text(f: &Facts) -> String {
     parts.join(" · ")
 }
 
+fn password_section(f: &Facts, pw_login: Option<bool>) -> Section {
+    let mut c = Vec::new();
+    let sure = pw_login == Some(true); // password logins are known to be on
+    let weak = |g: Grade| if sure { g } else { Grade::Info };
+    let days = |k: &str| f.login_defs.get(k).and_then(|v| v.parse::<i64>().ok());
+    let max = days("PASS_MAX_DAYS");
+    let warn_age = days("PASS_WARN_AGE").map(|d| format!(" 만료 {d}일 전부터 알려 줍니다.")).unwrap_or_default();
+    // how long a password lives
+    match max {
+        Some(m) if (1..99999).contains(&m) => c.push(check(Grade::Good, format!("비밀번호는 {m}일마다 바꾸게 되어 있습니다"), format!("새로 만드는 계정과 비밀번호를 바꿀 때 적용되는 기본값입니다.{warn_age}"))),
+        _ => c.push(check(
+            Grade::Info,
+            "비밀번호가 만료되지 않습니다 (최대 사용 기간 없음)",
+            "새 계정의 기본값(PASS_MAX_DAYS)이 무제한입니다. 요즘 권장은 '주기적으로 바꾸기'보다 길고 겹치지 않는 비밀번호 + 유출이 의심될 때 바꾸기입니다. 주기를 두고 싶다면 /etc/login.defs 의 PASS_MAX_DAYS 와 기존 계정의 `sudo chage -M 일수 계정` 을 쓰세요.",
+        )),
+    }
+    // each account (needs administrator rights to read /etc/shadow)
+    if !f.shadow {
+        c.push(check(Grade::Unknown, "계정별 비밀번호 만료·암호 방식을 확인하지 못했습니다", "/etc/shadow 는 관리자 권한이 있어야 읽을 수 있습니다. sudo 비밀번호를 입력하고 다시 점검하세요."));
+    } else if f.pw_accts.is_empty() {
+        c.push(check(Grade::Info, "비밀번호로 로그인할 수 있는 계정이 없습니다", "비밀번호가 잠겨 있거나 로그인 셸이 없는 계정뿐입니다."));
+    } else {
+        let today = f.now.map(|n| (n / 86400) as i64);
+        let mut never = Vec::new();
+        let mut expired = Vec::new();
+        let mut weak_hash = Vec::new();
+        for (user, changed, maxd, hash) in &f.pw_accts {
+            match (maxd, changed, today) {
+                (Some(m), Some(ch), Some(t)) if *m < 99999 && (*ch as i64) + m < t => expired.push(format!("{user} ({}일 지남)", t - (*ch as i64) - m)),
+                (Some(m), _, _) if *m < 99999 => {}
+                _ => never.push(user.clone()),
+            }
+            if matches!(hash.as_str(), "$1$" | "des" | "$2a" | "$3$") {
+                weak_hash.push(format!("{user} ({})", if hash == "$1$" { "MD5" } else if hash == "des" { "DES" } else { "오래된 방식" }));
+            }
+        }
+        if !expired.is_empty() {
+            c.push(check(Grade::Warn, format!("비밀번호 사용 기간이 지난 계정이 있습니다: {}", list(&expired, 5)), "다음 로그인 때 바꾸라고 하거나, 설정에 따라 로그인이 막힐 수 있습니다.").fix("sudo passwd 계정이름 (바꾸기) 또는 sudo chage -M 99999 계정이름 (기간 없애기)"));
+        }
+        if !weak_hash.is_empty() {
+            c.push(check(Grade::Bad, format!("약한 방식으로 저장된 비밀번호가 있습니다: {}", list(&weak_hash, 5)), "MD5·DES 로 저장된 비밀번호는 유출되면 빠르게 풀립니다.").fix("sudo passwd 계정이름 으로 다시 설정하면 새 방식(SHA-512/yescrypt)으로 저장됩니다."));
+        }
+        if never.is_empty() && expired.is_empty() {
+            c.push(check(Grade::Good, "모든 로그인 계정에 비밀번호 만료 기간이 있습니다", ""));
+        } else if !never.is_empty() {
+            c.push(check(Grade::Info, format!("비밀번호가 만료되지 않는 계정: {}", list(&never, 6)), "이 계정들은 비밀번호 사용 기간이 무제한입니다. 의도한 것이면 그대로 두어도 됩니다.").fix("기간을 두려면 sudo chage -M 90 계정이름"));
+        }
+        if weak_hash.is_empty() {
+            c.push(check(Grade::Good, "비밀번호가 안전한 방식(SHA-512/yescrypt 등)으로 저장되어 있습니다", ""));
+        }
+    }
+    // new passwords: strength rules
+    if f.pwq_pam {
+        let minlen = f.pwq.get("minlen").and_then(|v| v.parse::<i64>().ok());
+        let d = f.pwq.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join(", ");
+        let d = if d.is_empty() { "기본 규칙(8자 이상, 흔한 단어·사전 단어 거부)".to_string() } else { d };
+        match minlen {
+            Some(m) if m < 8 => c.push(check(weak(Grade::Warn), format!("비밀번호 최소 길이가 짧습니다 ({m}자)"), format!("{d}\n8자 미만은 쉽게 풀립니다. 12자 이상을 권장합니다.")).fix("/etc/security/pwquality.conf 에서 minlen = 12")),
+            Some(m) if m < 12 => c.push(check(Grade::Info, format!("비밀번호 검사가 켜져 있습니다 (최소 {m}자)"), format!("{d}\n12자 이상이면 더 안전합니다."))),
+            _ => c.push(check(Grade::Good, "새 비밀번호의 강도를 검사합니다 (pwquality)", d)),
+        }
+    } else {
+        c.push(
+            check(weak(Grade::Warn), "새 비밀번호의 강도를 검사하지 않습니다", "짧거나 흔한 비밀번호도 그대로 만들 수 있습니다.").fix("sudo apt install libpam-pwquality (Debian·Ubuntu) / sudo dnf install libpwquality (RHEL 계열) 후 /etc/security/pwquality.conf 에서 minlen = 12"),
+        );
+    }
+    // reuse
+    if f.pw_history {
+        c.push(check(Grade::Good, "이전에 쓴 비밀번호를 다시 쓰지 못하게 기억합니다", ""));
+    } else {
+        c.push(check(Grade::Info, "같은 비밀번호를 다시 쓰는 것을 막지 않습니다 (선택)", "pam_pwhistory 의 remember=5 같은 설정으로 최근 비밀번호 재사용을 막을 수 있습니다. 비밀번호를 주기적으로 바꾸게 할 때 의미가 큽니다."));
+    }
+    Section { id: "password".into(), title: "비밀번호 정책".into(), checks: c }
+}
+
 fn login_section(f: &Facts, pw_login: Option<bool>) -> Section {
     let mut c = Vec::new();
     let pw_on = pw_login != Some(false);
-    // faillock
+    // faillock: a recommendation, never a warning (fail2ban or key-only SSH cover most of it)
     if f.faillock_pam {
         let t = threshold_text(f);
         c.push(check(Grade::Good, "로그인 실패 횟수 제한(faillock)이 켜져 있습니다", if t.is_empty() { "PAM 에 설정되어 있습니다.".to_string() } else { t }));
     } else if f.f2b_bin && f.f2b_active.as_deref() == Some("active") && f.f2b_jails.as_deref().map_or(true, |j| j.contains("sshd")) {
         c.push(check(
             Grade::Info,
-            "로그인 실패 횟수 제한(faillock)은 설정되어 있지 않지만 fail2ban 이 SSH 를 지키고 있습니다",
+            "로그인 실패 횟수 제한(faillock): 없어도 fail2ban 이 SSH 를 지키고 있습니다 (선택)",
             "둘 다 '실패를 반복하면 막는다'는 비슷한 일을 하지만 지키는 곳이 다릅니다. fail2ban 은 SSH 접속 실패가 쌓인 주소(IP)를 방화벽으로 막고, faillock 은 서버 안의 계정(콘솔·su·sudo 비밀번호 포함)을 잠깐 잠급니다. SSH 만 인터넷에 열려 있다면 fail2ban 하나로 충분하고, 둘을 함께 쓰면 더 촘촘할 뿐 필수는 아닙니다.",
         ));
     } else if pw_login == Some(false) {
-        c.push(check(Grade::Info, "로그인 실패 횟수 제한(faillock)이 설정되어 있지 않습니다", "SSH 가 키 전용이라 비밀번호 대입 공격이 통하지 않으므로 영향은 작습니다. 콘솔·su·sudo 비밀번호에는 적용되지 않는 점만 알아 두세요."));
+        c.push(check(Grade::Info, "로그인 실패 횟수 제한(faillock): 설정하지 않아도 됩니다 (SSH 가 키 전용)", "SSH 가 키 전용이라 비밀번호 대입 공격이 통하지 않으므로 영향은 작습니다. 콘솔·su·sudo 비밀번호에는 적용되지 않는 점만 알아 두세요."));
     } else {
         let have = if f.faillock_bin { "faillock 프로그램은 있지만 PAM 에 연결되어 있지 않습니다." } else { "이 서버에는 설정이 없습니다." };
         c.push(
-            check(Grade::Warn, "로그인 실패 횟수 제한(faillock)이 설정되어 있지 않습니다", format!("{have} 비밀번호 로그인이 켜져 있어서, 비밀번호를 계속 바꿔 가며 시도하는 공격을 막지 못합니다."))
+            check(Grade::Info, "로그인 실패 횟수 제한(faillock) 설정을 추천합니다", format!("{have} 비밀번호 로그인이 켜져 있다면 비밀번호를 계속 바꿔 가며 시도하는 공격을 늦추는 데 도움이 됩니다."))
                 .fix("가장 쉬운 방법은 SSH 를 키 전용으로 바꾸는 것입니다(서버 우클릭 → SSH 설정). 비밀번호를 계속 쓴다면 fail2ban 을 설치하거나 PAM 에 pam_faillock 을 설정하세요."),
         );
     }
@@ -1242,6 +1354,10 @@ pub(crate) fn build_report(
     if facts.complete {
         sections.push(accounts_section(facts, login_user));
         sections.push(login_section(facts, pw));
+        // a server that only takes keys has no passwords worth grading; leave the section out
+        if pw != Some(false) {
+            sections.push(password_section(facts, pw));
+        }
         sections.push(updates_section(facts));
         sections.push(ports_section(facts, fw));
         sections.push(system_section(facts));
@@ -1423,7 +1539,7 @@ ESS_SYSCTL=kernel.randomize_va_space 1\nESS_SYSCTL=net.ipv4.ip_forward 1\nESS_NT
         let mut f = parse_facts(SAMPLE);
         f.faillock_pam = false;
         let sec = login_section(&f, Some(true));
-        assert!(sec.checks.iter().any(|c| c.title.contains("faillock") && c.grade == Grade::Warn), "without fail2ban the password-login warning stays");
+        assert!(sec.checks.iter().any(|c| c.title.contains("faillock") && c.grade == Grade::Info && c.title.contains("추천")), "without fail2ban it is a recommendation, not a warning");
         f.f2b_bin = true;
         f.f2b_active = Some("active".into());
         f.f2b_jails = Some("sshd".into());
@@ -1432,7 +1548,42 @@ ESS_SYSCTL=kernel.randomize_va_space 1\nESS_SYSCTL=net.ipv4.ip_forward 1\nESS_NT
         assert!(c.grade == Grade::Info && c.title.contains("fail2ban") && c.detail.contains("IP"), "{c:?}");
         f.f2b_jails = Some("nginx-http-auth".into());
         let sec = login_section(&f, Some(true));
-        assert!(sec.checks.iter().any(|c| c.title.contains("faillock") && c.grade == Grade::Warn), "a fail2ban that does not watch sshd does not count");
+        assert!(sec.checks.iter().any(|c| c.title.contains("faillock") && c.title.contains("추천")), "a fail2ban that does not watch sshd does not count");
+    }
+
+    #[test]
+    fn the_password_policy_is_read_and_graded() {
+        let sample = format!(
+            "{SAMPLE}ESS_LOGINDEFS=PASS_MAX_DAYS=99999\nESS_LOGINDEFS=PASS_WARN_AGE=7\nESS_PWACCT=hhok 20000 99999 $y$\nESS_PWACCT=old 100 90 $1$\nESS_PWACCT=bob 100 - des\n"
+        );
+        let f = parse_facts(&sample);
+        assert_eq!(f.login_defs.get("PASS_MAX_DAYS").map(String::as_str), Some("99999"));
+        assert_eq!(f.pw_accts.len(), 3);
+        assert_eq!(f.pw_accts[2], ("bob".to_string(), Some(100), None, "des".to_string()));
+        let mut f = f;
+        f.now = Some(20_000 * 86400);
+        let sec = password_section(&f, Some(true));
+        let by = |t: &str| sec.checks.iter().find(|c| c.title.contains(t));
+        assert!(by("만료되지 않습니다").unwrap().grade == Grade::Info, "no expiry is information, not a warning");
+        assert!(by("사용 기간이 지난").unwrap().detail.contains("로그인"), "old (expired 19810 days ago) is flagged");
+        assert!(by("old").is_some() && by("약한 방식").unwrap().grade == Grade::Bad && by("약한 방식").unwrap().title.contains("MD5") && by("약한 방식").unwrap().title.contains("DES"));
+        assert!(by("만료되지 않는 계정").unwrap().title.contains("hhok") && by("만료되지 않는 계정").unwrap().title.contains("bob"));
+        assert!(by("강도를 검사하지 않습니다").unwrap().grade == Grade::Warn, "no pwquality with password logins on is a warning");
+        assert!(by("같은 비밀번호").unwrap().grade == Grade::Info);
+        let unknown = password_section(&f, None);
+        assert!(unknown.checks.iter().find(|c| c.title.contains("강도를")).unwrap().grade == Grade::Info, "unknown password-login state: only a hint");
+        let mut g = f.clone();
+        g.pwq_pam = true;
+        g.pwq.insert("minlen".into(), "6".into());
+        g.pw_history = true;
+        let sec = password_section(&g, Some(true));
+        assert!(sec.checks.iter().any(|c| c.title.contains("최소 길이가 짧습니다") && c.grade == Grade::Warn));
+        assert!(sec.checks.iter().any(|c| c.title.contains("다시 쓰지 못하게") && c.grade == Grade::Good));
+        let mut h = g.clone();
+        h.shadow = false;
+        assert!(password_section(&h, Some(true)).checks.iter().any(|c| c.grade == Grade::Unknown), "without /etc/shadow the per-account part is 'could not check'");
+        let r = build_report(&parse_facts(SAMPLE), None, None, Admin::Root, true, "root", vec![]);
+        assert!(r.sections.iter().any(|s| s.id == "password"), "password logins unknown: the section is shown");
     }
 
     #[test]
@@ -1461,7 +1612,7 @@ ESS_SYSCTL=kernel.randomize_va_space 1\nESS_SYSCTL=net.ipv4.ip_forward 1\nESS_NT
         assert!(find(&r, "accounts", "권한이 위험하게").unwrap().detail.contains("/etc/shadow") && find(&r, "accounts", "권한이 위험하게").unwrap().detail.contains("leaky"));
         assert!(find(&r, "accounts", "키 폴더").unwrap().detail.contains("755"));
         assert!(find(&r, "accounts", "setuid").is_some());
-        assert!(find(&r, "login", "faillock").unwrap().grade == Grade::Warn, "password login state unknown counts as on");
+        assert!(find(&r, "login", "faillock").unwrap().grade == Grade::Info && find(&r, "login", "faillock").unwrap().title.contains("추천"), "faillock is only ever a recommendation");
         assert!(find(&r, "login", "fail2ban").unwrap().grade == Grade::Warn);
         assert!(find(&r, "login", "412").unwrap().detail.contains("203.0.113.9"));
         assert!(find(&r, "updates", "보안 업데이트 4개").is_some());
@@ -1501,6 +1652,7 @@ ESS_SYSCTL=kernel.randomize_va_space 2\nESS_NTP=yes\nESS_APPARMOR=1\nESS_END\n";
         assert_eq!(r.score, 100);
         assert!(find(&r, "ports", "MySQL").unwrap().grade == Grade::Info, "closed by the firewall: noted, not penalised");
         assert!(find(&r, "login", "faillock").unwrap().grade == Grade::Info, "key-only SSH: faillock matters little");
+        assert!(!r.sections.iter().any(|s| s.id == "password"), "key-only SSH: no password policy section");
         assert!(find(&r, "login", "fail2ban 이 동작").unwrap().detail.contains("sshd"));
     }
 
@@ -1534,6 +1686,6 @@ ESS_SYSCTL=kernel.randomize_va_space 2\nESS_NTP=yes\nESS_APPARMOR=1\nESS_END\n";
         assert!(f.kernel.is_some() && f.now.is_some());
         assert!(f.perms.iter().any(|(p, _, _)| p == "/etc/passwd"));
         let r = build_report(&f, None, None, Admin::Root, f.root, "root", vec![]);
-        assert!(r.sections.len() == 7 && r.score <= 100);
+        assert!(r.sections.len() == 8 && r.score <= 100, "{}", r.sections.len());
     }
 }
