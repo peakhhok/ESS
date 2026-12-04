@@ -558,6 +558,24 @@ async fn server_tools(state: State<'_, AppState>, server_id: String, names: Vec<
     ess_ssh::probe_tools(&server, &key, &via, &names, ess_ssh::Timeouts::default()).await.map_err(e)
 }
 
+/// Install tools on a server with its own package manager (needs administrator rights). The
+/// package manager and package names come from the page; the library validates them again.
+#[tauri::command]
+async fn install_tools(
+    state: State<'_, AppState>,
+    server_id: String,
+    pm: String,
+    packages: Vec<String>,
+    commands: Vec<String>,
+    sudo_password: Option<String>,
+    use_login_password: bool,
+) -> R<ess_ssh::InstallReport> {
+    let (server, key, via) = state.svc.terminal_target(&server_id).map_err(e)?;
+    let pw = pick_sudo(&state.svc, &server_id, &key, sudo_password, use_login_password);
+    let rep = ess_ssh::install_packages(&server, &key, &via, pw.as_deref(), &pm, &packages, &commands, ess_ssh::Timeouts::default().connect).await.map_err(e)?;
+    Ok(rep)
+}
+
 /// Read the server's effective sshd settings. The sudo password (or, with `use_login_password`,
 /// the stored login password) lives only for this call.
 #[tauri::command]
@@ -836,6 +854,7 @@ pub fn run() {
             vi_vimrc_text,
             vi_status,
             server_tools,
+            install_tools,
             sshd_status,
             sshd_register_sudo,
             sshd_forget_sudo,

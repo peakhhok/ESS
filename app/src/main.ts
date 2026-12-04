@@ -3,11 +3,12 @@ import { api, events, type Overview } from "./api";
 import { renderKeys } from "./keys";
 import { showLock } from "./lock";
 import { renderSettings } from "./settings";
+import { renderTools } from "./toolspage";
 import { checkSilently, getAvailableUpdate, onUpdateChange, updateDialog } from "./updates";
 import { clear, h, modal, toast } from "./util";
 import { disposeAllSessions, openSessionCount, renderWorkspace } from "./workspace";
 
-type View = "servers" | "keys" | "settings";
+type View = "servers" | "keys" | "tools" | "settings";
 
 const root = document.getElementById("app")!;
 let view: View = "servers";
@@ -39,7 +40,7 @@ function paintNav() {
   nav.append(h("div", { class: "logo" }, "Easy", h("b", {}, "Secure"), "SSH"));
   const item = (v: View, label: string, badge = 0) =>
     h("button", { class: `item ${view === v ? "active" : ""}`, onclick: () => { view = v; paintContent(); paintNav(); } }, h("span", {}, label), badge ? h("span", { class: "badge", title: `회전 권장 키 ${badge}개` }, String(badge)) : null);
-  nav.append(item("servers", "🖥  서버"), item("keys", "🔑 키", due), item("settings", "⚙  설정"), h("div", { class: "spacer" }));
+  nav.append(item("servers", "🖥  서버"), item("keys", "🔑 키", due), item("tools", "🧰 도구"), item("settings", "⚙  설정"), h("div", { class: "spacer" }));
   const upd = getAvailableUpdate();
   if (upd) {
     nav.append(h("button", { class: "btn primary", style: "margin-bottom:8px", title: "새 버전이 있습니다", onclick: () => void updateDialog(upd) }, `⬆ 새 버전 v${upd.version}`));
@@ -51,6 +52,7 @@ function paintContent() {
   if (!overview) return;
   if (view === "servers") renderWorkspace(content, overview, reload);
   else if (view === "keys") renderKeys(content, overview, reload);
+  else if (view === "tools") renderTools(content, overview);
   else renderSettings(content, overview, appVersion, reload);
 }
 

@@ -35,6 +35,9 @@ const PKG: Record<string, string | Partial<Record<PM, string>>> = {
   "pip3": { apt: "python3-pip", dnf: "python3-pip", yum: "python3-pip", pacman: "python-pip", apk: "py3-pip", zypper: "python3-pip" },
   node: { apt: "nodejs", dnf: "nodejs", yum: "nodejs", pacman: "nodejs", apk: "nodejs", zypper: "nodejs" },
   npm: "npm",
+  btop: "btop", nethogs: "nethogs", pv: "pv", mc: "mc", dos2unix: "dos2unix", iperf3: "iperf3",
+  pstree: { apt: "psmisc", dnf: "psmisc", yum: "psmisc", pacman: "psmisc", apk: "psmisc", zypper: "psmisc" },
+  "fail2ban-client": "fail2ban",
   mtr: { apt: "mtr-tiny", dnf: "mtr", yum: "mtr", pacman: "mtr", apk: "mtr", zypper: "mtr" },
 };
 

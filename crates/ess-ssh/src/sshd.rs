@@ -524,12 +524,12 @@ rm -f "$t"
 }
 
 /// Result of one root payload: its output lines, or why we could not become root.
-enum RootRun {
+pub(crate) enum RootRun {
     Output(String),
     NoAdmin(Admin),
 }
 
-async fn run_root<H: russh::client::Handler>(
+pub(crate) async fn run_root<H: russh::client::Handler>(
     handle: &russh::client::Handle<H>,
     payload: &str,
     sudo_password: Option<&str>,
@@ -560,7 +560,7 @@ fn after(out: &str, marker: &str) -> String {
     it.filter(|l| !l.starts_with("ESS_")).collect::<Vec<_>>().join("\n").trim().to_string()
 }
 
-fn admin_text(a: &Admin) -> String {
+pub(crate) fn admin_text(a: &Admin) -> String {
     adminish(a).unwrap_or_else(|| "관리자 권한으로 실행하지 못했습니다.".into())
 }
 

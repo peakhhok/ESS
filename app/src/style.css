@@ -385,3 +385,32 @@ ol.steps { margin: 8px 0 8px 18px; padding: 0; font-size: 13px; line-height: 1.6
 .hp-item.missing .hp-k { color: var(--warn); }
 .hp-item.missing .hp-k::after { content: " ⬇"; font-size: 10px; }
 .hp-note.lack { color: var(--warn); }
+
+/* ---- 도구 page ---- */
+.tl-head { display: flex; flex-direction: column; gap: 8px; margin-bottom: 10px; }
+.tl-pick { display: flex; align-items: center; gap: 8px; max-width: 560px; }
+.tl-pick select { flex: 1; }
+.tl-env { font-size: 12px; min-height: 16px; }
+.tl-tools { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.tl-tools input[type=text] { max-width: 240px; }
+.tl-tools .ssh-check { white-space: nowrap; }
+.tl-pw { margin: 8px 0; max-width: 360px; }
+.tl-group { margin-bottom: 16px; }
+.tl-group h3 { font-size: 14px; margin-bottom: 6px; }
+.tl-group h3 .muted { font-weight: 400; font-size: 12px; }
+.tl-row { display: flex; align-items: flex-start; gap: 10px; padding: 8px 12px; border: 1px solid var(--line); border-radius: 8px; margin-bottom: 5px; background: var(--panel); }
+.tl-row.missing { border-color: #6b5313; background: #1d1a0c; }
+.tl-row input[type=checkbox] { width: auto; margin-top: 3px; }
+.tl-nobox { width: 13px; flex: none; }
+.tl-main { flex: 1; min-width: 0; }
+.tl-title { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.tl-cmd { color: var(--muted); font-size: 12px; }
+.tl-install { display: flex; align-items: center; gap: 8px; margin-top: 4px; flex-wrap: wrap; }
+.tl-install code { background: #0d1424; border: 1px solid var(--line); border-radius: 6px; padding: 2px 8px; font-size: 12px; color: var(--warn); }
+.tl-ex { font-size: 12px; color: var(--muted); margin-top: 2px; }
+.tl-act { flex: none; min-width: 74px; text-align: right; }
+.tl-ok { color: var(--accent); font-size: 12px; }
+.tl-log pre { max-height: 220px; overflow: auto; background: #0d1424; padding: 8px; border-radius: 6px; font-size: 11px; white-space: pre-wrap; }
+.tl-spin { display: inline-block; width: 10px; height: 10px; border: 2px solid var(--muted); border-top-color: var(--accent); border-radius: 50%; animation: tlspin 0.8s linear infinite; vertical-align: -1px; }
+@keyframes tlspin { to { transform: rotate(360deg); } }
+.tl-copy { white-space: nowrap; flex: none; }

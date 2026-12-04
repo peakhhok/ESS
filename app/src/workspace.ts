@@ -190,15 +190,30 @@ function loadTools(serverId: string) {
   if (!helperEnabled()) return;
   const c = toolsCache.get(serverId);
   if (c && (c.loading || Date.now() - c.at < 10 * 60_000)) return;
+  void fetchTools(serverId).catch(() => {});
+}
+
+/** Ask the server what it has (the 도구 page asks again after an install); the helper follows if it is that server's session. */
+export async function fetchTools(serverId: string): Promise<ToolsInfo> {
+  const c = toolsCache.get(serverId);
   toolsCache.set(serverId, { at: Date.now(), info: c?.info ?? null, loading: true });
-  api.serverTools(serverId, PROBE_NAMES).then((r) => {
+  try {
+    const r = await api.serverTools(serverId, PROBE_NAMES);
     const info: ToolsInfo = { pm: r.package_manager, root: r.root, os: r.os, missing: new Set(r.missing) };
     toolsCache.set(serverId, { at: Date.now(), info, loading: false });
     const cur = activeId ? sessions.get(activeId) : undefined;
     if (cur && cur.server.id === serverId) helper.setTools(info);
-  }).catch(() => {
+    return info;
+  } catch (e) {
     toolsCache.set(serverId, { at: Date.now(), info: c?.info ?? null, loading: false });
-  });
+    throw e;
+  }
+}
+
+/** The server of the session that is in front, if any (the 도구 page starts there). */
+export function activeServerId(): string | null {
+  const cur = activeId ? sessions.get(activeId) : undefined;
+  return cur && !cur.closed ? cur.server.id : null;
 }
 
 function activate(id: string | null) {

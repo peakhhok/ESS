@@ -241,6 +241,15 @@ export function errText(e: unknown): string {
   return typeof e === "string" ? e : e instanceof Error ? e.message : String(e);
 }
 
+export interface InstallReport {
+  ok: boolean;
+  admin: SshdAdmin;
+  have: string[];
+  missing: string[];
+  log: string;
+  detail: string;
+}
+
 export const api = {
   touch: () => invoke<void>("touch"),
   appVersion: () => invoke<string>("app_version"),
@@ -314,6 +323,8 @@ export const api = {
   sshdForgetSudo: (serverId: string) => invoke<void>("sshd_forget_sudo", { serverId }),
   serverTools: (serverId: string, names: string[]) =>
     invoke<{ package_manager: string | null; root: boolean; os: string | null; missing: string[] }>("server_tools", { serverId, names }),
+  installTools: (serverId: string, pm: string, packages: string[], commands: string[], sudoPassword: string | null, useLoginPassword: boolean) =>
+    invoke<InstallReport>("install_tools", { serverId, pm, packages, commands, sudoPassword, useLoginPassword }),
   quitApp: () => invoke<void>("quit_app"),
   rotate: (keyId: string, resumeKeyId: string | null) =>
     invoke<RotationReport>("rotate_key", { keyId, resumeKeyId }),

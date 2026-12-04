@@ -1366,6 +1366,17 @@ fn password_login_works(fx: &ChangeFx, pw: &str) -> bool {
     exec.verify(&fx.server, &new_password_entry("pw", pw, 1).unwrap(), &[]).is_ok()
 }
 
+/// After a reload sshd re-executes itself and refuses connections for a moment: wait until it has
+/// accepted twice in a row before the test talks to it directly.
+fn settle(fx: &ChangeFx) {
+    let mut good = 0;
+    for _ in 0..100 {
+        if std::net::TcpStream::connect(("127.0.0.1", fx.server.port)).is_ok() { good += 1 } else { good = 0 }
+        if good >= 2 { return; }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
 fn dropin(fx: &ChangeFx) -> String {
     std::fs::read_to_string(format!("{}/00-ess.conf", fx.paths.dropin_dir)).unwrap_or_default()
 }
@@ -1424,7 +1435,9 @@ fn a_change_that_breaks_the_login_check_is_rolled_back() {
         .unwrap();
     assert_eq!(r.outcome, ChangeOutcome::RolledBack, "{r:?}");
     assert!(dropin(&fx).is_empty(), "drop-in removed again");
+    settle(&fx);
     assert!(password_login_works(&fx, SUDO_PW), "old settings are live again");
+    settle(&fx);
     // A new attempt is possible right away (no stale 'pending' marker).
     let r = rt()
         .block_on(ess_ssh::sshd_change_with(&fx.paths, &fx.server, &fx.key, None, &[], Some(SUDO_PW), SshdChange::PasswordLoginOff, t))
@@ -1442,7 +1455,9 @@ fn the_server_restores_the_old_settings_by_itself_when_nobody_confirms() {
         .unwrap();
     assert_eq!(r.outcome, ChangeOutcome::AutoRestorePending, "{r:?}");
     assert!(dropin(&fx).contains("PasswordAuthentication no"));
+    settle(&fx);
     assert!(!password_login_works(&fx, SUDO_PW), "the unconfirmed change is live");
+    settle(&fx);
     // A second change is refused while one is pending.
     let r2 = rt()
         .block_on(ess_ssh::sshd_apply_unconfirmed(&fx.paths, &fx.server, &fx.key, &[], Some(SUDO_PW), SshdChange::RootLoginOff, t))
@@ -1582,4 +1597,34 @@ fn password_login_and_root_login_can_be_switched_back_on() {
     assert_eq!(r.outcome, ChangeOutcome::Applied, "{r:?}");
     let conf = dropin(&fx);
     assert!(conf.contains("PermitRootLogin prohibit-password") && !conf.contains("PermitRootLogin no"), "{conf}");
+}
+
+#[test]
+fn tools_are_installed_through_sudo_and_failures_are_told() {
+    use ess_ssh::Admin;
+    let Some(fx) = change_fixture() else { return };
+    if std::process::Command::new("apt-get").arg("--version").output().is_err() {
+        return;
+    }
+    let pkgs = vec!["ncdu".to_string()];
+    let cmds = vec!["ncdu".to_string()];
+    let t = Timeouts::default();
+    let go = |pw: Option<&str>, pk: &[String], cm: &[String]| {
+        rt().block_on(ess_ssh::install_packages(&fx.server, &fx.key, &[], pw, "apt", pk, cm, t.connect)).unwrap()
+    };
+    sh("apt-get remove -y -q ncdu >/dev/null 2>&1; true");
+    // Without or with a wrong sudo password nothing is installed and the reason is plain.
+    let r = go(None, &pkgs, &cmds);
+    assert!(!r.ok && matches!(r.admin, Admin::NeedPassword), "{:?}", r.admin);
+    let r = go(Some("wrong"), &pkgs, &cmds);
+    assert!(!r.ok && matches!(r.admin, Admin::WrongPassword));
+    assert!(!std::path::Path::new("/usr/bin/ncdu").exists());
+    // A package that does not exist is reported as missing, with the manager's own words.
+    let r = go(Some(SUDO_PW), &["ess-no-such-package".to_string()], &["ess-no-such-package".to_string()]);
+    assert!(!r.ok && r.missing == ["ess-no-such-package"] && !r.log.is_empty(), "{r:?}");
+    // The real thing.
+    let r = go(Some(SUDO_PW), &pkgs, &cmds);
+    assert!(r.ok && r.have == ["ncdu"], "{r:?}");
+    assert!(std::path::Path::new("/usr/bin/ncdu").exists());
+    sh("apt-get remove -y -q ncdu >/dev/null 2>&1; true");
 }
