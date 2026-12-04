@@ -670,6 +670,9 @@ fn firewall_section(fw: Option<&FirewallStatus>) -> Section {
                             .page("firewall"),
                     );
                 }
+                if let Some(c) = rules_check(f) {
+                    checks.push(c);
+                }
                 let ssh_open = f.rules.iter().any(|r| {
                     r.action.to_ascii_lowercase().starts_with("allow") && r.from == "Anywhere" && f.ssh_ports.iter().any(|p| covers(&r.to, *p, "tcp") == Some(true))
                 });
@@ -680,6 +683,48 @@ fn firewall_section(fw: Option<&FirewallStatus>) -> Section {
         }
     }
     Section { id: "firewall".into(), title: "방화벽".into(), checks }
+}
+
+/// The rules in a short form (`ufw tcp/25525 allow`), one per line. The IPv6 twin of a rule is not
+/// listed again.
+fn rules_check(f: &FirewallStatus) -> Option<Check> {
+    if f.rules.is_empty() {
+        return None;
+    }
+    let tool = match f.backend {
+        Some(crate::firewall::FwBackend::Firewalld) => "firewalld",
+        _ => "ufw",
+    };
+    let short = |to: &str| match to.split_once('/') {
+        Some((n, p)) if p == "tcp" || p == "udp" => format!("{p}/{n}"),
+        _ => to.to_string(),
+    };
+    let mut seen: Vec<(String, String, String)> = Vec::new();
+    let mut lines: Vec<String> = Vec::new();
+    for r in &f.rules {
+        let action = r.action.split_whitespace().next().unwrap_or("").to_ascii_lowercase();
+        let key = (r.to.clone(), r.action.clone(), r.from.clone());
+        if seen.contains(&key) {
+            continue;
+        }
+        seen.push(key);
+        let from = if r.from.eq_ignore_ascii_case("anywhere") { String::new() } else { format!(" 출발지 {}", r.from) };
+        lines.push(format!("{tool} {} {action}{from}", short(&r.to)));
+    }
+    let n = lines.len();
+    if n > 30 {
+        lines.truncate(30);
+        lines.push(format!("… 외 {}개 (방화벽 메뉴에서 전체 확인)", n - 30));
+    }
+    let mut d = String::new();
+    if let Some(def) = &f.default_in {
+        d.push_str(&format!("기본(들어오는 연결): {def}\n"));
+    }
+    if !f.active {
+        d.push_str("(방화벽이 꺼져 있어 아래 규칙은 아직 적용되지 않습니다)\n");
+    }
+    d.push_str(&lines.join("\n"));
+    Some(check(Grade::Info, format!("방화벽 규칙 {n}개"), d).page("firewall"))
 }
 
 fn mode_text(m: u32) -> String {
@@ -964,6 +1009,61 @@ fn well_known(port: u16) -> Option<&'static str> {
     })
 }
 
+/// What a well-known port is for, in a sentence (`None`: not a registered or common number).
+fn port_info(port: u16, proto: &str) -> Option<&'static str> {
+    let udp = proto == "udp";
+    Some(match port {
+        20 | 21 => "FTP: 파일 전송. 암호화가 없어 비밀번호가 그대로 지나갑니다",
+        22 => "SSH: 암호화된 원격 접속",
+        23 => "Telnet: 암호화 없는 원격 접속(오래된 방식)",
+        25 => "SMTP: 메일 보내기",
+        53 => "DNS: 도메인 이름을 주소로 바꿔 주는 서비스",
+        67 | 68 => "DHCP: 네트워크 주소를 자동으로 받는 통신",
+        80 => "HTTP: 웹(암호화 없음)",
+        110 => "POP3: 메일 받기(암호화 없음)",
+        111 => "rpcbind: NFS 같은 원격 호출 서비스의 안내 창구",
+        123 => "NTP: 시계 맞추기",
+        137..=139 => "NetBIOS: 윈도우 파일 공유(Samba)",
+        143 => "IMAP: 메일 받기",
+        161 => "SNMP: 장비 상태 모니터링",
+        323 => "chrony: 시계 맞추기",
+        443 if udp => "HTTP/3(QUIC): 웹",
+        443 => "HTTPS: 암호화된 웹",
+        445 => "SMB: 윈도우 파일 공유(Samba)",
+        465 | 587 => "SMTP: 메일 보내기(암호화)",
+        514 => "syslog: 로그 전송",
+        546 | 547 => "DHCPv6: 네트워크 주소를 자동으로 받는 통신(IPv6)",
+        631 => "CUPS: 프린터 공유",
+        993 => "IMAPS: 메일 받기(암호화)",
+        995 => "POP3S: 메일 받기(암호화)",
+        1194 => "OpenVPN: VPN",
+        1883 => "MQTT: IoT 메시지",
+        1900 => "SSDP/UPnP: 네트워크 기기 자동 발견",
+        2049 => "NFS: 리눅스 파일 공유",
+        2375 => "Docker API: 암호화·인증 없음, 열려 있으면 서버를 통째로 넘겨주는 셈입니다",
+        2376 => "Docker API(TLS)",
+        3000 => "개발용 웹 서버에 흔한 번호(Node.js·Grafana 등)",
+        3306 => "MySQL/MariaDB: 데이터베이스",
+        3389 => "RDP: 윈도우 원격 데스크톱",
+        5000 => "개발용 웹 서버에 흔한 번호(Flask·Docker 레지스트리 등)",
+        5353 => "mDNS: 같은 네트워크의 기기 이름 찾기(Avahi·Bonjour)",
+        5432 => "PostgreSQL: 데이터베이스",
+        5900 => "VNC: 화면 원격 제어",
+        6379 => "Redis: 메모리 데이터베이스",
+        8000 | 8080 | 8888 => "웹 서버(개발용·프록시)에 흔한 번호",
+        8443 => "HTTPS 대체 포트",
+        9090 => "Prometheus 또는 웹 관리 화면에 흔한 번호",
+        9100 => "node_exporter: 서버 상태 수집(Prometheus)",
+        9200 => "Elasticsearch: 검색 엔진 데이터베이스",
+        11211 => "Memcached: 캐시 서버",
+        25565 => "마인크래프트 서버",
+        25575 => "마인크래프트 RCON: 원격 관리 명령",
+        27017 => "MongoDB: 데이터베이스",
+        51820 => "WireGuard: VPN",
+        _ => return None,
+    })
+}
+
 /// How a (protocol, port) can be reached, and by which program.
 type Exposure = (Scope, Option<String>);
 
@@ -1021,18 +1121,38 @@ fn ports_section(f: &Facts, fw: Option<&FirewallStatus>) -> Section {
         })
         .collect();
     names.sort_by_key(|s| s.split(' ').next().and_then(|p| p.parse::<u32>().ok()).unwrap_or(0));
-    let udp = exposed.iter().filter(|((proto, _), _)| proto == "udp").count();
+    // every port that can be reached from outside, one line each (quiet UDP chatter included, so the
+    // numbers add up to what `ss` shows)
+    let outside: Vec<(&(String, u16), &Exposure)> = map.iter().filter(|(_, v)| v.0 != Scope::Loopback).collect();
+    let mut udp_names: Vec<String> = outside
+        .iter()
+        .filter(|((proto, _), _)| proto == "udp")
+        .map(|((_, port), (_, process))| match process.clone().or_else(|| well_known(*port).map(str::to_string)) {
+            Some(l) => format!("{port} {l}"),
+            None => format!("{port}"),
+        })
+        .collect();
+    udp_names.sort_by_key(|s| s.split(' ').next().and_then(|p| p.parse::<u32>().ok()).unwrap_or(0));
     let mut d = String::new();
     if !f.root {
-        d.push_str("(관리자 권한이 없어 프로그램 이름은 일부만 보입니다) ");
+        d.push_str("(관리자 권한이 없어 프로그램 이름은 일부만 보입니다)\n");
     }
-    if udp > 0 {
-        d.push_str(&format!("그 밖에 UDP {udp}개."));
+    for ((proto, port), (_, process)) in &outside {
+        let mut line = format!("{} {port}", proto.to_uppercase());
+        if let Some(p) = process {
+            line.push_str(&format!(" · {p}"));
+        }
+        if let Some(i) = port_info(*port, proto) {
+            line.push_str(&format!(" — {i}"));
+        }
+        d.push_str(&line);
+        d.push('\n');
     }
+    let udp_part = if udp_names.is_empty() { String::new() } else { format!(" · UDP 포트 {}개: {}", udp_names.len(), list(&udp_names, 8)) };
     if names.is_empty() {
-        c.push(check(Grade::Good, "바깥에서 접속할 수 있는 TCP 포트가 없습니다", d.trim().to_string()));
+        c.push(check(Grade::Good, format!("바깥에서 접속할 수 있는 TCP 포트가 없습니다{udp_part}"), d.trim().to_string()));
     } else {
-        c.push(check(Grade::Info, format!("바깥에서 접속할 수 있는 TCP 포트 {}개: {}", names.len(), list(&names, 12)), d.trim().to_string()).page("firewall"));
+        c.push(check(Grade::Info, format!("바깥에서 접속할 수 있는 TCP 포트 {}개: {}{udp_part}", names.len(), list(&names, 12)), d.trim().to_string()).page("firewall"));
     }
     Section { id: "ports".into(), title: "열린 포트".into(), checks: c }
 }
@@ -1293,6 +1413,21 @@ ESS_SYSCTL=kernel.randomize_va_space 1\nESS_SYSCTL=net.ipv4.ip_forward 1\nESS_NT
     }
 
     #[test]
+    fn firewall_rules_are_listed_in_short_form_without_ipv6_twins() {
+        let mut on = fw(true, "deny", vec![rule("25525/tcp", "ALLOW IN", "Anywhere"), rule("80/tcp", "ALLOW IN", "192.168.0.0/24"), rule("53", "DENY IN", "10.0.0.5")]);
+        let mut twin = rule("25525/tcp", "ALLOW IN", "Anywhere");
+        twin.v6 = true;
+        on.rules.push(twin);
+        let c = rules_check(&on).unwrap();
+        assert_eq!(c.title, "방화벽 규칙 3개");
+        assert!(c.detail.contains("ufw tcp/25525 allow"), "{}", c.detail);
+        assert!(c.detail.contains("ufw tcp/80 allow 출발지 192.168.0.0/24") && c.detail.contains("ufw 53 deny 출발지 10.0.0.5"), "{}", c.detail);
+        assert!(c.detail.contains("기본(들어오는 연결): deny"));
+        assert_eq!(c.detail.matches("25525").count(), 1);
+        assert!(rules_check(&fw(true, "deny", vec![])).is_none());
+    }
+
+    #[test]
     fn a_neglected_server_gets_a_low_score_and_clear_findings() {
         let f = parse_facts(SAMPLE);
         let firewall = fw(false, "allow", vec![]);
@@ -1313,6 +1448,12 @@ ESS_SYSCTL=kernel.randomize_va_space 1\nESS_SYSCTL=net.ipv4.ip_forward 1\nESS_NT
         assert!(mysql.grade == Grade::Bad && mysql.page.as_deref() == Some("firewall"), "an open DB port with no firewall is the worst case");
         assert!(find(&r, "ports", "Redis").is_none(), "redis listens on loopback only");
         assert!(find(&r, "ports", "TCP 포트 2개").unwrap().title.contains("22 sshd"));
+        let ports = find(&r, "ports", "TCP 포트 2개").unwrap();
+        assert!(ports.title.contains("UDP 포트 1개: 68"), "UDP is named, not counted: {}", ports.title);
+        assert!(ports.detail.contains("TCP 22 · sshd — SSH: 암호화된 원격 접속"), "{}", ports.detail);
+        assert!(ports.detail.contains("TCP 3306 · mysqld — MySQL/MariaDB"), "{}", ports.detail);
+        assert!(ports.detail.contains("UDP 68 — DHCP"), "{}", ports.detail);
+        assert!(!ports.detail.contains("6379") && !ports.detail.contains("UDP 53"), "loopback ports are not outside");
         assert!(find(&r, "system", "ASLR").unwrap().grade == Grade::Warn);
         assert!(find(&r, "system", "시간").unwrap().grade == Grade::Warn);
         assert!(find(&r, "system", "디스크 /var").unwrap().grade == Grade::Warn);

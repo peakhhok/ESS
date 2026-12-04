@@ -87,6 +87,7 @@ export function renderLogs(container: HTMLElement, ov: Overview) {
     let typedSudo = "";
     let token = 0;
     let last: LogReport | null = null;
+    let shownLines: { n: number; l: string }[] = [];
 
     const kinds: SourceKind[] = src.journal ? ["system", "ssh", "kernel", ...(src.units.length ? ["unit" as const] : []), ...(src.files.length ? ["file" as const] : [])] : ["file"];
     const kindSel = h("select", { onchange: () => { v.kind = kindSel.value as SourceKind; sync(); void load(true); } },
@@ -128,17 +129,19 @@ export function renderLogs(container: HTMLElement, ov: Overview) {
     const paintLines = (scroll: boolean) => {
       const q = v.search.trim().toLowerCase();
       const all = last?.lines ?? [];
-      const shown = q ? all.filter((l) => l.toLowerCase().includes(q)) : all;
+      // the number is the line's place in the loaded log, so it stays the same while searching
+      const shown = all.map((l, i) => ({ n: i + 1, l })).filter((e) => !q || e.l.toLowerCase().includes(q));
+      shownLines = shown;
       const atBottom = view$.scrollHeight - view$.scrollTop - view$.clientHeight < 40;
       const frag = document.createDocumentFragment();
-      for (const l of shown) {
+      for (const { n, l } of shown) {
         const lv = levelOf(l);
-        const row = h("div", { class: `lg-line ${lv}` });
+        const text = h("span", { class: "lg-t" });
         if (q) {
           const i = l.toLowerCase().indexOf(q);
-          row.append(l.slice(0, i), h("mark", {}, l.slice(i, i + q.length)), l.slice(i + q.length));
-        } else row.textContent = l;
-        frag.append(row);
+          text.append(l.slice(0, i), h("mark", {}, l.slice(i, i + q.length)), l.slice(i + q.length));
+        } else text.textContent = l;
+        frag.append(h("div", { class: `lg-line ${lv}`, "data-n": String(n) }, text));
       }
       view$.replaceChildren(frag);
       if (!shown.length) view$.append(h("div", { class: "muted lg-pad" }, last ? (q ? "검색어가 들어간 줄이 없습니다." : "표시할 로그가 없습니다.") : ""));
@@ -191,7 +194,12 @@ export function renderLogs(container: HTMLElement, ov: Overview) {
           h("button", { class: "btn small", type: "button", onclick: () => void load(true) }, "↻ 새로고침"),
           h("label", { class: "ssh-check" }, auto, h("span", {}, "5초마다 자동 갱신")),
           h("button", { class: "btn small ghost", type: "button", onclick: () => void copyText((last?.lines ?? []).join("\n"), "로그를 복사했습니다") }, "복사"),
-          h("button", { class: "btn small ghost", type: "button", title: "보이는 로그를 AI 질문에 붙입니다", onclick: () => attachToAi(`로그 (${server.name})`, (last?.lines ?? []).slice(-400).join("\n")) }, "🤖 AI에게 물어보기")),
+          h("button", { class: "btn small ghost", type: "button", title: "보이는 로그를 AI 질문에 붙입니다", onclick: () => {
+            const rows = shownLines.slice(-600);
+            if (!rows.length) return;
+            const w = String(rows[rows.length - 1].n).length;
+            attachToAi(`화면: 로그 (${server.name}) ${rows[0].n}~${rows[rows.length - 1].n}번째 줄`, rows.map((e) => `${String(e.n).padStart(w)}: ${e.l}`).join("\n"));
+          } }, "🤖 AI에게 물어보기")),
         h("div", { class: "lg-bar" }, search, chips)),
       sudoBox, noteEl, info, view$);
     paintSudo();

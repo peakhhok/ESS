@@ -282,6 +282,8 @@ struct ExecOut {
     output: String,
     truncated: bool,
     timed_out: bool,
+    /// `grep` found nothing (exit 1, no output): an answer, not a failure.
+    no_match: bool,
 }
 
 fn clip_chars(s: &str, n: usize) -> String {
@@ -319,17 +321,20 @@ async fn ai_exec_run(state: State<'_, AppState>, server_id: String, command: Str
     match r {
         Ok(res) => {
             let (output, _) = ess_ai::redact(&res.output, &secrets);
+            let no_match = res.ran && !res.timed_out && ess_ai::exec::no_match(&v.run, res.code, &output);
             let (outcome, detail) = if !res.ran {
                 ("not_applied", format!("{how} · 실행하지 못함: {}", clip_chars(&output, 200)))
             } else if res.timed_out {
                 ("error", format!("{how} · 시간 제한으로 끝남"))
             } else if res.code == Some(0) {
                 ("applied", format!("{how} · 종료 코드 0"))
+            } else if no_match {
+                ("applied", format!("{how} · 일치하는 결과 없음 (grep 종료 코드 1)"))
             } else {
                 ("error", format!("{how} · 종료 코드 {}", res.code.map(|c| c.to_string()).unwrap_or_else(|| "?".into())))
             };
             state.svc.record_change(&server_id, "ai", &shown, outcome, &detail);
-            Ok(ExecOut { ran: res.ran, code: res.code, output, truncated: res.truncated, timed_out: res.timed_out })
+            Ok(ExecOut { ran: res.ran, code: res.code, output, truncated: res.truncated, timed_out: res.timed_out, no_match })
         }
         Err(err) => {
             state.svc.record_change(&server_id, "ai", &shown, "error", &format!("{how} · {}", clip_chars(&err.to_string(), 200)));

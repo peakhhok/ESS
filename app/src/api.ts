@@ -132,6 +132,8 @@ export interface ExecOut {
   output: string;
   truncated: boolean;
   timed_out: boolean;
+  /** `grep` found nothing: an answer, not a failure. */
+  no_match: boolean;
 }
 
 export interface Chat {

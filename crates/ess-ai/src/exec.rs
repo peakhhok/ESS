@@ -664,6 +664,27 @@ pub fn classify(cmd: &str) -> Verdict {
     verdict(Level::Approve, root, auto.err().unwrap_or_default(), run)
 }
 
+/// `grep` found nothing: it exits with 1 and prints nothing, which is an answer, not a failure.
+/// True when the last stage of the command is a `grep` that ended that way.
+pub fn no_match(command: &str, code: Option<i32>, output: &str) -> bool {
+    if code != Some(1) || !output.trim().is_empty() {
+        return false;
+    }
+    // the last `|` outside quotes starts the last stage
+    let (mut q, mut start) = (None::<char>, 0usize);
+    for (i, c) in command.char_indices() {
+        match (q, c) {
+            (None, '\'' | '"') => q = Some(c),
+            (Some(open), c) if c == open => q = None,
+            (None, '|') => start = i + 1,
+            _ => {}
+        }
+    }
+    let last = command[start..].trim();
+    let last = last.strip_prefix("sudo ").unwrap_or(last).trim_start();
+    matches!(last.split_whitespace().next(), Some("grep" | "egrep" | "fgrep"))
+}
+
 /// Everything about the commands in one answer, ready for the UI.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct Planned {
@@ -796,6 +817,18 @@ mod tests {
         }
         assert!(!planned.is_empty(), "the model must ask with ess-run blocks");
         assert!(planned.iter().all(|p| p.verdict.level != Level::Blocked));
+    }
+
+    #[test]
+    fn a_grep_without_a_match_is_an_answer_not_a_failure() {
+        assert!(no_match("ss -tlnp | grep -E \"25565|25575\"", Some(1), ""));
+        assert!(no_match("grep -i failed /var/log/auth.log", Some(1), "\n"));
+        assert!(no_match("sudo grep x /etc/y", Some(1), ""));
+        assert!(!no_match("grep x /etc/y", Some(2), ""), "exit 2 is a real error");
+        assert!(!no_match("grep x /etc/y", Some(1), "something"), "output means something else went wrong");
+        assert!(!no_match("grep x /etc/y | wc -l", Some(1), ""), "the last stage decides");
+        assert!(!no_match("ls /nonexistent", Some(1), ""));
+        assert!(!no_match("grep x f", None, ""));
     }
 
     #[test]

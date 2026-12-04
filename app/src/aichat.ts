@@ -111,6 +111,51 @@ export function resetAi() {
   shellEl = null;
 }
 
+const SCREEN_KEY = "ess.ai.screen";
+function autoScreenOn(): boolean {
+  try { return localStorage.getItem(SCREEN_KEY) === "1"; } catch { return false; }
+}
+function setAutoScreen(on: boolean) {
+  try { localStorage.setItem(SCREEN_KEY, on ? "1" : "0"); } catch { /* ignore */ }
+}
+
+/** The text of the ESS page the user is looking at (not the AI drawer): the terminal when one is in
+ * front, the numbered lines on the log page, otherwise the page's visible text. */
+export function screenText(): { title: string; text: string } | null {
+  const main = document.querySelector<HTMLElement>(".shell .main");
+  if (!main) return null;
+  const active = document.querySelector(".nav button.item.active:not([title^='AI'])")?.textContent ?? "";
+  const label = active.replace(/^[^\p{L}\p{N}]+/u, "").trim() || "화면";
+  if (main.querySelector(".term-area")) {
+    const t = terminalText();
+    if (t) return { title: `화면: ${label} · ${t.title}`, text: t.text };
+  }
+  const rows = [...main.querySelectorAll<HTMLElement>(".lg-line")];
+  if (rows.length) {
+    const shown = rows.slice(-600);
+    const n = (r: HTMLElement) => Number(r.dataset.n);
+    const w = String(n(shown[shown.length - 1])).length;
+    const head = (main.querySelector<HTMLElement>(".lg-name")?.innerText ?? "").replace(/\s+/g, " ").trim();
+    return { title: `화면: ${label} ${n(shown[0])}~${n(shown[shown.length - 1])}번째 줄`, text: `${head}\n${shown.map((r) => `${String(n(r)).padStart(w)}: ${r.textContent ?? ""}`).join("\n")}`.trim() };
+  }
+  let text = main.innerText.replace(/[ \t]+/g, " ").replace(/\n{3,}/g, "\n\n").trim();
+  if (!text) return null;
+  if (text.length > 30000) text = `[… 앞부분 생략 …]\n${text.slice(-30000)}`;
+  return { title: `화면: ${label}`, text };
+}
+
+/** Put the current screen into the next question (replacing an earlier screen). */
+function attachScreen(quiet = false): boolean {
+  const t = screenText();
+  if (!t) {
+    if (!quiet) toast("붙일 화면 내용이 없습니다", "err");
+    return false;
+  }
+  pending = [...pending.filter((a) => !a.title.startsWith("화면")), t];
+  paintChips();
+  return true;
+}
+
 /** Add text (a report, log lines…) to the next question and open the drawer. */
 export function attachToAi(title: string, text: string) {
   if (!text.trim()) return toast("붙일 내용이 없습니다", "err");
@@ -128,7 +173,7 @@ export async function consentDialog(): Promise<boolean> {
     h("div", { class: "callout" }, h("b", {}, "Anthropic 으로 전송되는 것"),
       h("ul", { class: "ai-list" },
         h("li", {}, "내가 쓴 질문과 이전 대화 내용"),
-        h("li", {}, "내가 직접 첨부한 것 (보안 리포트, 로그, 터미널 화면)"))),
+        h("li", {}, "내가 직접 첨부한 것 (보안 리포트, 로그, 터미널·ESS 화면)"))),
     h("div", { class: "callout" }, h("b", {}, "보내기 전에 가려지는 것"),
       h("ul", { class: "ai-list" },
         h("li", {}, "보관 중인 sudo·로그인 비밀번호, 개인키 본문, 흔한 API 키 모양 (자동으로 [hidden] 처리)"),
@@ -319,6 +364,9 @@ function paintChat(into: HTMLElement, ov: Overview, st: AiStatus) {
           if (!t) return toast("열려 있는 터미널이 없습니다", "err");
           attachToAi(t.title, t.text);
         } }, "📎 터미널"),
+        h("button", { class: "btn small ghost", type: "button", title: "지금 보고 있는 ESS 화면의 글자(로그 화면이면 줄 번호 포함)를 질문에 붙입니다", onclick: () => void attachScreen() }, "📎 화면"),
+        h("label", { class: "ai-screen", title: "질문을 보낼 때마다 지금 보고 있는 화면을 같이 보냅니다" },
+          h("input", { type: "checkbox", checked: autoScreenOn(), onchange: (e: Event) => setAutoScreen((e.target as HTMLInputElement).checked) }), "화면 자동 첨부"),
         hintEl,
         h("span", { class: "spacer" }),
         sendBtn)));
@@ -556,7 +604,7 @@ async function runPlan(serverId: string, plan: PlannedCommand[], myGen: number):
 
 function formatResults(server: string, results: Result[]): string {
   const parts = results.map((r) => {
-    const meta = r.out ? `${r.how} · ${r.out.timed_out ? "시간 제한" : r.out.ran ? `종료 코드 ${r.out.code ?? "?"}` : "실행하지 못함"}${r.out.truncated ? " · 가운데 생략" : ""}` : r.how;
+    const meta = r.out ? `${r.how} · ${r.out.timed_out ? "시간 제한" : r.out.ran ? (r.out.no_match ? "일치하는 결과 없음 (grep 종료 코드 1, 오류 아님)" : `종료 코드 ${r.out.code ?? "?"}`) : "실행하지 못함"}${r.out.truncated ? " · 가운데 생략" : ""}` : r.how;
     return `$ ${r.command}\n(${meta})\n${r.text.trim() ? r.text : "(출력 없음)"}`;
   });
   return `[서버 명령 실행 결과 — ${server}]\n\n${parts.join("\n\n")}`;
@@ -628,6 +676,7 @@ async function send() {
   const question = inputEl.value.trim();
   if (!question) return;
   const myGen = gen;
+  if (autoScreenOn() && !pending.some((a) => a.title.startsWith("화면"))) attachScreen(true);
   const atts = pending;
   const history = historyOf(cur.messages);
   const userMsg: Msg = { role: "user", text: question, at: now(), attachments: atts.map((a) => a.title), input_tokens: 0, output_tokens: 0, kind: "" };
