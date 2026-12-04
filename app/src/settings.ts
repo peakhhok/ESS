@@ -83,7 +83,7 @@ export function renderSettings(container: HTMLElement, ov: Overview, version: st
       h("label", { style: "display:flex;gap:8px;align-items:flex-start;margin-bottom:6px" }, helperBox,
         h("span", {}, "리눅스 도우미 (터미널 아래에 명령어·옵션 설명 보기)")),
       h("div", { class: "muted", style: "font-size:12px;margin-left:24px" },
-        "명령어의 앞글자를 입력하면 후보와 설명이, 명령어 뒤에 공백을 입력하면 옵션 설명이 나옵니다. 항목을 클릭하면 입력돼요. 화면에 보이는 글자만 읽으며 어디에도 저장·전송하지 않습니다. 터미널 아래 ✕ 로도 끌 수 있어요.")),
+        "명령어의 앞글자를 입력하면 후보와 설명이, 명령어를 다 입력하면 옵션 설명이 나옵니다. mysql·psql·sqlite3 안에서는 SQL 명령을 보여 줘요. 항목을 클릭하면 입력됩니다. 화면에 보이는 글자만 읽으며 어디에도 저장·전송하지 않습니다. 터미널 아래 ✕ 로도 끌 수 있어요.")),
     h("h3", { style: "margin:28px 0 10px" }, "업데이트"),
     h("div", { style: "max-width:520px" },
       h("p", { class: "muted", style: "margin-top:0" }, `현재 버전 v${version}`),

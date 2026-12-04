@@ -4,6 +4,7 @@
 // the cursor, minus the prompt (text up to the first "$ ", "# ", "% " …). That way history, Tab completion
 // and editing all just work, and a password prompt (which echoes nothing) shows nothing.
 import { COMMANDS, COMMAND_MAP, TAGS, commandsWithTag, tagsOf, type Cmd, type Opt, type Sub } from "./cmd-help";
+import { analyzeSql, SQL_NAME, sqlStarters, sqlTags, sqlWithTag, type Ctx, type SqlCtx, type SqlRow } from "./sql-help";
 import { h } from "./util";
 
 // ---------------------------------------------------------------- on/off
@@ -32,8 +33,20 @@ interface TermLike {
 
 const PROMPT = /[$#%❯➜»] /;
 
-/** What has been typed after the prompt on the cursor's line; null when no prompt is in sight. */
-export function typedText(term: TermLike): string | null {
+/** Database client prompts (they begin the line): mysql / MariaDB, psql, sqlite3; `true` = a continuation line. */
+const DB_PROMPTS: [SqlCtx, RegExp, boolean][] = [
+  ["mysql", /^(?:mysql|MariaDB \[[^\]]*\])> /, false],
+  ["mysql", /^\s+(?:->|'>|">|`>|\/\*>) /, true],
+  ["psql", /^[\w.-]*=[#>] /, false],
+  ["psql", /^[\w.-]*[-(][#>] /, true],
+  ["sqlite", /^sqlite> /, false],
+  ["sqlite", /^\s*\.\.\.> /, true],
+];
+
+/** What is being typed and where: the text after the prompt on the cursor's line; null when no prompt is in sight. */
+export interface Input { ctx: Ctx; text: string; cont: boolean }
+
+export function readInput(term: TermLike): Input | null {
   const buf = term.buffer.active;
   if (buf.type !== "normal") return null;
   let y = buf.baseY + buf.cursorY;
@@ -48,8 +61,12 @@ export function typedText(term: TermLike): string | null {
     text = prev.translateToString(false) + text;
     line = prev;
   }
+  for (const [ctx, re, cont] of DB_PROMPTS) {
+    const m = re.exec(text);
+    if (m) return { ctx, text: text.slice(m[0].length), cont };
+  }
   const m = PROMPT.exec(text);
-  return m ? text.slice(m.index + 2) : null;
+  return m ? { ctx: "shell", text: text.slice(m.index + 2), cont: false } : null;
 }
 
 // ---------------------------------------------------------------- understanding it
@@ -85,7 +102,8 @@ const SUDO_VALUE = new Set(["-u", "-g", "-h", "-p", "-C", "-U", "-r", "-t"]);
 
 export type Help =
   | { kind: "idle" }
-  | { kind: "start" }
+  | { kind: "start"; ctx: Ctx }
+  | { kind: "sql"; ctx: SqlCtx; title: string; desc: string; note: string; rows: SqlRow[] }
   | { kind: "cmds"; typed: string; items: { name: string; d: string }[]; total: number; exact: Cmd | null }
   | { kind: "unknown"; name: string }
   | { kind: "args"; name: string; sub: Sub | null; cmd: Cmd; word: string; subs: Sub[] | null; opts: Opt[]; used: Set<string>; hint: string | null;
@@ -120,7 +138,16 @@ export function isUsed(label: string, used: Set<string>): boolean {
   return spellings(label).some((s) => used.has(s) || (/^-[A-Za-z]$/.test(s) && [...used].some((u) => /^-[A-Za-z]+$/.test(u) && u.includes(s[1]))));
 }
 
-export function analyze(line: string | null): Help {
+export function analyze(input: Input | null): Help {
+  if (input === null) return { kind: "idle" };
+  if (input.ctx === "shell") return analyzeShell(input.text);
+  const r = analyzeSql(input.ctx, input.text, input.cont);
+  if (r.kind === "idle") return r;
+  if (r.kind === "start") return { kind: "start", ctx: input.ctx };
+  return { ...r, ctx: input.ctx };
+}
+
+function analyzeShell(line: string | null): Help {
   if (line === null) return { kind: "idle" };
   const words = wordsOf(line);
   if (words === null) return { kind: "idle" };
@@ -140,7 +167,7 @@ export function analyze(line: string | null): Help {
 
   if (start === last) {
     // typing the command name itself
-    if (cur === "") return { kind: "start" }; // an empty command line: suggest where to begin
+    if (cur === "") return { kind: "start", ctx: "shell" }; // an empty command line: suggest where to begin
     if (/[/~$.]/.test(cur[0])) return { kind: "idle" };
     const exact = COMMAND_MAP.get(cur) ?? null;
     if (exact && ((exact.o?.length ?? 0) > 0 || (exact.s?.length ?? 0) > 0)) {
@@ -214,8 +241,8 @@ export function createHelper(insert: (text: string) => void): HelperUi {
   let term: TermLike | null = null;
   let raf = 0;
   let sig = "";
-  /** The tag picked on the empty-prompt view; null = the recommended list. */
-  let tag: string | null = null;
+  /** The tag picked on the empty-prompt view (per client); null = the recommended list. */
+  const picked: Record<string, string | null> = {};
 
   function item(key: HTMLElement | string, desc: string, text: string, opts: { used?: boolean; title?: string } = {}): HTMLElement {
     return h("button", {
@@ -227,18 +254,18 @@ export function createHelper(insert: (text: string) => void): HelperUi {
     }, h("code", { class: "hp-k" }, key), h("span", { class: "hp-d" }, desc));
   }
 
-  function chip(label: string, value: string | null): HTMLElement {
+  function chip(ctx: Ctx, label: string, value: string | null): HTMLElement {
     return h("button", {
-      class: `hp-chip${tag === value ? " on" : ""}`,
+      class: `hp-chip${(picked[ctx] ?? null) === value ? " on" : ""}`,
       onmousedown: (e: Event) => e.preventDefault(),
-      onclick: () => { tag = value; sig = ""; render(); },
+      onclick: () => { picked[ctx] = value; sig = ""; render(); },
     }, label);
   }
 
   function render() {
     raf = 0;
-    const help = analyze(term ? typedText(term) : null);
-    const s = JSON.stringify([help.kind, help.kind === "start" ? tag : "", "typed" in help ? help.typed : "", "word" in help ? help.word : "", "name" in help ? help.name : "", "sub" in help ? help.sub?.n : "", "lead" in help ? help.lead : "", "used" in help ? [...help.used] : ""]);
+    const help = analyze(term ? readInput(term) : null);
+    const s = JSON.stringify([help.kind, "ctx" in help ? help.ctx : "", help.kind === "start" ? picked[help.ctx] ?? null : "", help.kind === "sql" ? [help.title, help.desc, help.rows.map((r) => r.k + (r.used ? "*" : "") + r.ins).join("|")] : "", "typed" in help ? help.typed : "", "word" in help ? help.word : "", "name" in help ? help.name : "", "sub" in help ? help.sub?.n : "", "lead" in help ? help.lead : "", "used" in help ? [...help.used] : ""]);
     if (s === sig) return;
     sig = s;
     list.replaceChildren();
@@ -255,14 +282,32 @@ export function createHelper(insert: (text: string) => void): HelperUi {
         note.textContent = "프롬프트에서 명령어를 입력하면 설명이 나옵니다";
         break;
       case "start": {
-        head.append(h("b", {}, tag === null ? "자주 쓰는 명령어" : `#${tag}`), h("span", { class: "muted" }, tag === null ? "" : ` ${commandsWithTag(tag).length}개`));
-        tagsEl.append(chip("추천", null), ...TAGS.map((t) => chip(t, t)));
-        const names = tag === null ? STARTERS : commandsWithTag(tag);
-        for (const n of names) {
-          const c = COMMAND_MAP.get(n);
-          if (!c) continue;
-          const tags = tagsOf(n).map((t) => `#${t}`).join(" ");
-          list.append(item(n, c.d, n + " ", { title: `${c.d}${c.ex ? `\n예) ${c.ex}` : ""}\n${tags}` }));
+        const tag = picked[help.ctx] ?? null;
+        if (help.ctx === "shell") {
+          head.append(h("b", {}, tag === null ? "자주 쓰는 명령어" : `#${tag}`), h("span", { class: "muted" }, tag === null ? "" : ` ${commandsWithTag(tag).length}개`));
+          tagsEl.append(chip("shell", "추천", null), ...TAGS.map((t) => chip("shell", t, t)));
+          const names = tag === null ? STARTERS : commandsWithTag(tag);
+          for (const n of names) {
+            const c = COMMAND_MAP.get(n);
+            if (!c) continue;
+            const tags = tagsOf(n).map((t) => `#${t}`).join(" ");
+            list.append(item(n, c.d, n + " ", { title: `${c.d}${c.ex ? `\n예) ${c.ex}` : ""}\n${tags}` }));
+          }
+        } else {
+          const ctx: SqlCtx = help.ctx;
+          const items = tag === null ? sqlStarters(ctx) : sqlWithTag(ctx, tag);
+          head.append(h("b", {}, tag === null ? `${SQL_NAME[ctx]} 자주 쓰는 명령` : `${SQL_NAME[ctx]} #${tag}`), h("span", { class: "muted" }, tag === null ? "" : ` ${items.length}개`));
+          tagsEl.append(chip(ctx, "추천", null), ...sqlTags(ctx).map((t) => chip(ctx, t, t)));
+          for (const it of items) list.append(item(it.k, it.d, it.ins, { title: `${it.d}${it.ex ? `\n예) ${it.ex}` : ""}` }));
+        }
+        break;
+      }
+      case "sql": {
+        head.append(h("b", {}, help.title), h("span", { class: "muted" }, help.desc === "" ? "" : help.title.startsWith("“") ? ` ${help.desc}` : ` — ${help.desc}`));
+        note.textContent = help.note;
+        for (const r of help.rows) {
+          const key = h("span", {}, h("b", {}, r.k.slice(0, r.hl)), r.k.slice(r.hl));
+          list.append(item(key, r.used ? `${r.d}  (이미 입력함)` : r.d, r.ins, { used: r.used, title: r.d }));
         }
         break;
       }
