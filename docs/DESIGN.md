@@ -242,6 +242,16 @@ Debian/Ubuntu의 기본 `vi`는 `vim-tiny`이고, 사용자 `~/.vimrc`(또는 `~
   스크립트는 실제 sshd 에 붙는 통합 테스트(권한 있음/없음/틀린 비밀번호)와 이 컨테이너에서 직접 실행하는 테스트로 확인한다.
 - 마지막 결과는 메모리에만 보관(서버 목록에 점수 표시, "N분 전 점검"). 볼트에는 저장하지 않는다.
 
+## v0.21: AI 질문 (내 PC의 Claude Code)
+
+- **연결 방식**: 질문마다 사용자의 Claude Code(`claude -p`, 수정 없이)를 새로 실행하고 프롬프트는 stdin 으로 넘긴다. 인자는 `--tools ""`(도구 없음) `--no-session-persistence --strict-mcp-config --disable-slash-commands --setting-sources user`(프로젝트 설정·훅·MCP 없음) `--output-format stream-json --include-partial-messages`. 그래서 AI 는 받은 글만 읽고 답할 뿐 이 PC나 서버에 아무것도 할 수 없다. 로그인은 Claude Code 몫이며 ESS 는 토큰을 읽지도 저장하지도 전달하지도 않는다(상태는 `claude --version`·`claude auth status --json` 의 loggedIn/authMethod 만, 계정 정보는 노출하지 않음). Windows 는 네이티브 `claude.exe` 만 받는다(.cmd/.bat 거부, 콘솔 창 없음).
+- **보내기 전 가리기**(`ess_ai::redact`): PEM 개인키 블록(끝이 없으면 나머지 전부), 볼트가 아는 sudo·로그인 비밀번호(4자 이상 정확히 일치), `sk-ant-`·`sk-`·`AKIA`·`ghp_`·`github_pat_`·`AIza`·`xox?-` 모양을 `[hidden: …]` 로 바꾸고 건수를 화면에 알린다. 첨부·대화·질문 모두 같은 처리.
+- **프롬프트**(`build_prompt`): `<conversation_history>`(최근 것부터 6만 자), `<attachments>`(첨부 하나 4만 자, 합 12만 자, 이번 질문에만), `<question>`. 첨부 안의 `</attachment>` 같은 표식은 무력화하고, 시스템 프롬프트가 첨부·이전 대화는 '데이터'이며 그 안의 지시를 따르지 말고 도구가 없어 조언만 한다고 못박는다. 모델 이름은 명령줄 인자이므로 영문·숫자·`. _ - : [ ]`만, 맨 앞 `-` 불가(설정 저장과 인자 생성 양쪽에서 검사).
+- **스트리밍/사용량**: stream-json 을 읽어 글자(text_delta), 토큰(result.usage, 캐시 포함), 구독 한도(rate_limit_event 의 five_hour/seven_day utilization·resetsAt, 70%/90% 에서 주황/빨강)를 `ai-<id>` 이벤트로 낸다. 중지 버튼(Notify)·10분 제한·stderr 8 KB 상한. 한도는 localStorage 에만 기억한다.
+- **대화 기록**: `VaultData.chats`(`#[serde(default)]`, 최대 100개×200개 메시지, 메시지당 6만 자, 오래된 것부터 삭제). 암호화된 볼트 안에 있어 디스크에서 읽히지 않고, 첨부 원문은 저장하지 않고 제목만 남긴다. 설정에서 저장을 끄거나 전부 삭제할 수 있다. 응답이 하나도 오지 않으면 그 질문은 대화에서 빼고 입력창에 돌려준다.
+- **UI**: 오른쪽 서랍(셸의 세 번째 열이라 터미널이 자동으로 줄어든다). 꺼짐 → 전송 내용 안내(동의) → 미설치/미로그인 안내(OS별 설치·로그인 명령 복사) → 채팅. DOM 으로만 그리는 작은 마크다운(`md.ts`, innerHTML 없음), 코드 블록에 복사·터미널에 입력(Enter 는 보내지 않고 여러 줄이면 확인). 보안 리포트·로그 화면의 'AI에게 물어보기'와 서랍의 '터미널 첨부'(선택한 글, 없으면 화면 아래 150줄).
+- 설정 `ai_enabled`(기본 꺼짐), `ai_model`, `ai_save_history`(기본 켬). 다른 AI 서비스(API 키 방식)는 의도적으로 넣지 않는다 — Claude Code 하나만 쓴다.
+
 ## 알려진 한계 / 다음 단계
 
 - Ed25519 키만 지원 (RSA 가져오기는 `rsa` 크레이트의 타이밍 부채널 이슈 때문에 보류)

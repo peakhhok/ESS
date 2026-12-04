@@ -216,6 +216,30 @@ export function activeServerId(): string | null {
   return cur && !cur.closed ? cur.server.id : null;
 }
 
+/** Text typed into the terminal in front, as if pasted (never sends Enter by itself). */
+export function pasteToActiveTerminal(text: string): boolean {
+  const s = activeId ? sessions.get(activeId) : undefined;
+  if (!s || s.closed) return false;
+  s.term.paste(text);
+  s.term.focus();
+  return true;
+}
+
+/** What the terminal in front shows: the selected text, else the last lines of the screen. */
+export function terminalText(): { title: string; text: string } | null {
+  const s = activeId ? sessions.get(activeId) : undefined;
+  if (!s || s.closed) return null;
+  const sel = s.term.getSelection();
+  if (sel.trim()) return { title: `터미널 선택 (${s.server.name})`, text: sel };
+  const buf = s.term.buffer.active;
+  const from = Math.max(0, buf.length - 150);
+  const lines: string[] = [];
+  for (let i = from; i < buf.length; i++) lines.push(buf.getLine(i)?.translateToString(true) ?? "");
+  while (lines.length && !lines[lines.length - 1].trim()) lines.pop();
+  if (!lines.length) return null;
+  return { title: `터미널 화면 (${s.server.name})`, text: lines.join("\n") };
+}
+
 function activate(id: string | null) {
   const changed = activeId !== id;
   activeId = id;

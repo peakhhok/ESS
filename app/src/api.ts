@@ -74,6 +74,65 @@ export interface Settings {
   auto_fix_vi: boolean;
   /** Delete a retired key this many days after retirement; 0 = keep until deleted by hand. */
   retired_key_days: number;
+  /** The AI helper (the user's own Claude Code) is on. */
+  ai_enabled: boolean;
+  /** Model name for Claude Code; empty = its default. */
+  ai_model: string;
+  /** Keep conversations in the vault. */
+  ai_save_history: boolean;
+}
+
+export interface AiStatus {
+  available: boolean;
+  version: string | null;
+  logged_in: boolean | null;
+  auth_method: string | null;
+  api_key_env: boolean;
+  platform: string;
+}
+
+export interface AiWindow {
+  utilization: number;
+  resets_at: number | null;
+}
+
+export type AiEvent =
+  | { t: "prepared"; redacted: number; truncated: boolean }
+  | { t: "text"; text: string }
+  | { t: "usage"; input_tokens: number; output_tokens: number }
+  | { t: "limits"; five_hour: AiWindow | null; seven_day: AiWindow | null; status: "ok" | "warning" | "rejected" | null }
+  | { t: "error"; message: string }
+  | { t: "done" };
+
+export interface ChatMessage {
+  role: "user" | "assistant";
+  text: string;
+  at: number;
+  attachments: string[];
+  input_tokens: number;
+  output_tokens: number;
+}
+
+export interface Chat {
+  id: string;
+  title: string;
+  created: number;
+  updated: number;
+  messages: ChatMessage[];
+}
+
+export interface ChatInfo {
+  id: string;
+  title: string;
+  updated: number;
+  count: number;
+}
+
+export interface AiAsk {
+  id: string;
+  question: string;
+  history: { role: string; text: string }[];
+  attachments: { title: string; text: string }[];
 }
 
 /** Result of "make sure folder tracking is installed" when a terminal opens. */
@@ -396,6 +455,13 @@ export const api = {
   logSources: (serverId: string) => invoke<LogSources>("log_sources", { serverId }),
   fetchLogs: (serverId: string, query: LogQuery, sudoPassword: string | null) =>
     invoke<LogReport>("fetch_logs", { serverId, query, sudoPassword }),
+  aiStatus: () => invoke<AiStatus>("ai_status"),
+  aiAsk: (ask: AiAsk) => invoke<{ text: string; cancelled: boolean; failed: boolean }>("ai_ask", { ask }),
+  aiCancel: (id: string) => invoke<void>("ai_cancel", { id }),
+  chatList: () => invoke<ChatInfo[]>("chat_list"),
+  chatGet: (id: string) => invoke<Chat | null>("chat_get", { id }),
+  chatSave: (chat: Chat) => invoke<void>("chat_save", { chat }),
+  chatDelete: (id: string | null) => invoke<void>("chat_delete", { id }),
   quitApp: () => invoke<void>("quit_app"),
   rotate: (keyId: string, resumeKeyId: string | null) =>
     invoke<RotationReport>("rotate_key", { keyId, resumeKeyId }),
@@ -412,6 +478,7 @@ export const events = {
     listen<{ downloaded: number; total: number | null }>("update-progress", (e) => f(e.payload)),
   onRotateProgress: (f: (p: { done: number; total: number }) => void): Promise<UnlistenFn> =>
     listen<{ done: number; total: number }>("rotate-progress", (e) => f(e.payload)),
+  onAi: (id: string, f: (e: AiEvent) => void): Promise<UnlistenFn> => listen<AiEvent>(`ai-${id}`, (e) => f(e.payload)),
   onTerminal: (id: string, f: (m: TerminalMsg) => void): Promise<UnlistenFn> =>
     listen<TerminalMsg>(`terminal-${id}`, (e) => f(e.payload)),
 };

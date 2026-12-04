@@ -507,3 +507,53 @@ ol.steps { margin: 8px 0 8px 18px; padding: 0; font-size: 13px; line-height: 1.6
 .sr-d { font-size: 12px; white-space: pre-wrap; word-break: break-word; }
 .sr-fix { font-size: 12px; color: #a7f3d0; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .sr-none { padding: 10px 12px; }
+
+/* AI helper drawer */
+.shell.ai-open { grid-template-columns: 200px 1fr 400px; }
+.ai { display: none; min-width: 0; height: 100%; flex-direction: column; background: var(--panel); border-left: 1px solid var(--line); overflow: hidden; }
+.shell.ai-open .ai { display: flex; }
+.ai-head { display: flex; align-items: center; gap: 6px; padding: 10px 12px; border-bottom: 1px solid var(--line); }
+.ai-head .spacer, .ai-actions .spacer { flex: 1; }
+.ai-body { padding: 14px; overflow: auto; }
+.ai-list { margin: 6px 0 0 18px; padding: 0; }
+.ai-list li { margin: 3px 0; }
+.ai-sub { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--line); }
+.ai-select { flex: 1; min-width: 120px; max-width: 100%; }
+.ai-limits { display: flex; align-items: center; gap: 6px; }
+.ai-lim { font-size: 11px; padding: 1px 7px; border-radius: 999px; border: 1px solid var(--line); background: var(--panel-2); }
+.ai-lim.warn { border-color: #b45309; color: #fdba74; }
+.ai-lim.bad { border-color: #b91c1c; color: var(--danger); }
+.ai-warn { margin: 8px 12px 0; }
+.ai-msgs { flex: 1; min-height: 0; overflow: auto; padding: 12px; display: flex; flex-direction: column; gap: 10px; }
+.ai-empty { margin: auto 0; text-align: center; padding: 20px; }
+.ai-msg { border-radius: 10px; padding: 8px 11px; max-width: 100%; overflow-wrap: anywhere; }
+.ai-msg.user { align-self: flex-end; background: #1d3b34; border: 1px solid #25584b; white-space: pre-wrap; }
+.ai-msg.assistant { background: var(--panel-2); border: 1px solid var(--line); }
+.ai-atts { margin-top: 6px; display: flex; flex-wrap: wrap; gap: 4px; }
+.ai-note { margin-top: 6px; font-size: 12px; color: var(--warn); }
+.ai-foot { margin-top: 6px; font-size: 11px; display: flex; align-items: center; gap: 8px; }
+.ai-typing { font-size: 12px; padding-left: 4px; }
+.ai-md p { margin: 0 0 8px; }
+.ai-md p:last-child { margin-bottom: 0; }
+.ai-md .md-list { margin: 4px 0 8px 20px; padding: 0; }
+.ai-md blockquote { margin: 4px 0 8px; padding-left: 10px; border-left: 3px solid var(--line); color: var(--muted); }
+.md-h { font-weight: 700; margin: 8px 0 4px; }
+.md-h1, .md-h2 { font-size: 15px; }
+.md-code { background: #0b1020; border: 1px solid var(--line); border-radius: 4px; padding: 0 4px; font-family: Consolas, "Cascadia Mono", monospace; font-size: 12.5px; }
+.md-block { margin: 6px 0 8px; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; background: #0b1020; }
+.md-bar { display: flex; align-items: center; gap: 6px; padding: 3px 6px 3px 10px; background: var(--panel); font-size: 12px; }
+.md-bar .spacer { flex: 1; }
+.md-block pre { margin: 0; padding: 8px 10px; overflow: auto; font: 12.5px/1.45 Consolas, "Cascadia Mono", monospace; white-space: pre; }
+.ai-pre { max-height: 50vh; overflow: auto; background: #0b1020; border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; font: 12.5px/1.45 Consolas, monospace; }
+.ai-chips { display: flex; flex-wrap: wrap; gap: 4px; padding: 0 12px; }
+.ai-chip { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; padding: 2px 8px; border-radius: 999px; background: var(--panel-2); border: 1px solid var(--line); max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ai-chip.small { font-size: 11px; padding: 0 7px; }
+.ai-x { background: none; border: 0; color: var(--muted); cursor: pointer; padding: 0 2px; }
+.ai-x:hover { color: var(--danger); }
+.ai-composer { padding: 8px 12px 12px; border-top: 1px solid var(--line); margin-top: 8px; }
+.ai-input { width: 100%; resize: vertical; min-height: 54px; max-height: 40vh; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; }
+.ai-actions { display: flex; align-items: center; gap: 8px; margin-top: 6px; }
+.ai-hint { font-size: 11px; }
+.ai-cmd { margin: 8px 0; }
+.ai-cmdline { display: flex; align-items: center; gap: 6px; background: #0b1020; border: 1px solid var(--line); border-radius: 8px; padding: 4px 6px 4px 10px; }
+.ai-cmdline code { flex: 1; overflow-x: auto; white-space: nowrap; font-family: Consolas, "Cascadia Mono", monospace; font-size: 12.5px; }

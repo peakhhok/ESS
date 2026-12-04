@@ -5,6 +5,7 @@
 
 import { api, errText, type Grade, type Overview, type SecurityCheck, type SecurityReport } from "./api";
 import { adminProblem } from "./sshd";
+import { attachToAi } from "./aichat";
 import { clear, copyText, h } from "./util";
 
 type Target = "firewall" | "tools";
@@ -101,12 +102,13 @@ export function renderSecurity(container: HTMLElement, ov: Overview, go: (page: 
     const body = h("div", { class: "sr-body" });
     const rerun = h("button", { class: "btn small primary", type: "button", onclick: () => void run(id, "") }, "다시 점검");
     const copy = h("button", { class: "btn small", type: "button", onclick: () => void copyText(reportText(server.name, r, at), "리포트를 복사했습니다") }, "리포트 복사");
+    const ask = h("button", { class: "btn small", type: "button", title: "이 리포트를 AI 질문에 붙입니다", onclick: () => attachToAi(`보안 리포트 (${server.name})`, reportText(server.name, r, at)) }, "🤖 AI에게 물어보기");
     const only = h("input", { type: "checkbox", checked: onlyProblems, onchange: () => { onlyProblems = only.checked; paintBody(); } }) as HTMLInputElement;
 
     mainEl.append(
       h("div", { class: "fw-head" },
         h("div", { class: "fw-title" }, `${server.name} 의 보안 리포트`, r.os ? h("span", { class: "muted" }, ` · ${r.os}`) : null),
-        h("span", { class: "spacer" }), h("span", { class: "muted", style: "font-size:12px" }, `${ago(at)} 점검`), copy, rerun),
+        h("span", { class: "spacer" }), h("span", { class: "muted", style: "font-size:12px" }, `${ago(at)} 점검`), ask, copy, rerun),
       h("div", { class: "sr-score" },
         h("div", { class: `sr-num ${scoreClass(r.score)}` }, h("b", {}, String(r.score)), h("span", {}, `/100 ${scoreLabel(r.score)}`)),
         h("div", { class: "sr-counts" },

@@ -57,6 +57,15 @@ pub struct Status {
 }
 
 /// Key metadata for the UI. Never contains the private key.
+/// A saved AI conversation, as listed.
+#[derive(Debug, Serialize)]
+pub struct ChatInfo {
+    pub id: String,
+    pub title: String,
+    pub updated: u64,
+    pub count: usize,
+}
+
 #[derive(Debug, Serialize)]
 pub struct KeyInfo {
     pub id: String,
@@ -552,12 +561,21 @@ impl Service {
         })
     }
 
+    pub fn settings(&self) -> Result<Settings> {
+        self.with_vault(|v| Ok(v.data.settings.clone()))
+    }
+
     pub fn update_settings(&self, settings: Settings) -> Result<()> {
         if let Some(o) = &settings.default_authorized_options {
             validate_authorized_options(o)?;
         }
         let mut settings = settings;
         settings.retired_key_days = settings.retired_key_days.min(3650);
+        // the model name ends up on a command line: keep only a plain name
+        settings.ai_model = settings.ai_model.trim().to_string();
+        if !settings.ai_model.is_empty() && !ess_ai::model_ok(&settings.ai_model) {
+            return Err(Error::Invalid("모델 이름은 영문·숫자와 . _ - : 만 쓸 수 있습니다.".into()));
+        }
         self.with_vault_mut(|v| {
             v.data.settings = settings;
             v.save(&self.path)
@@ -621,6 +639,47 @@ impl Service {
     pub fn clear_history(&self, server_id: &str) -> Result<()> {
         self.with_vault_mut(|v| {
             v.data.history.retain(|r| r.server_id != server_id);
+            v.save(&self.path)
+        })
+    }
+
+    /// Everything the app holds that must never be sent to an AI: kept sudo passwords and the
+    /// passwords of password-type entries. (Private keys are caught by their own armour.)
+    pub fn ai_secrets(&self) -> Result<Vec<String>> {
+        self.with_vault(|v| {
+            let mut out: Vec<String> = v.data.sudo.values().map(|p| p.expose().to_string()).collect();
+            out.extend(v.data.keys.iter().filter(|k| k.is_password()).map(|k| k.private_openssh.expose().to_string()));
+            Ok(out)
+        })
+    }
+
+    /// Saved conversations, most recently used first (without their messages).
+    pub fn chat_list(&self) -> Result<Vec<ChatInfo>> {
+        self.with_vault(|v| {
+            let mut l: Vec<ChatInfo> = v.data.chats.iter().map(|c| ChatInfo { id: c.id.clone(), title: c.title.clone(), updated: c.updated, count: c.messages.len() }).collect();
+            l.sort_by_key(|c| std::cmp::Reverse(c.updated));
+            Ok(l)
+        })
+    }
+
+    pub fn chat_get(&self, id: &str) -> Result<Option<ess_core::Chat>> {
+        self.with_vault(|v| Ok(v.data.chats.iter().find(|c| c.id == id).cloned()))
+    }
+
+    pub fn chat_save(&self, chat: ess_core::Chat) -> Result<()> {
+        self.with_vault_mut(|v| {
+            v.data.save_chat(chat);
+            v.save(&self.path)
+        })
+    }
+
+    /// Delete one conversation (`Some(id)`) or all of them (`None`).
+    pub fn chat_delete(&self, id: Option<&str>) -> Result<()> {
+        self.with_vault_mut(|v| {
+            match id {
+                Some(id) => v.data.chats.retain(|c| c.id != id),
+                None => v.data.chats.clear(),
+            }
             v.save(&self.path)
         })
     }
@@ -1070,6 +1129,36 @@ mod tests {
             (k, ())
         };
         assert!(s.import_key("again", &state, None).is_err());
+    }
+
+    #[test]
+    fn conversations_are_kept_in_the_vault_and_what_must_not_be_sent_is_listed() {
+        let (s, d) = svc();
+        s.create("a-long-password").unwrap();
+        s.generate_key("k").unwrap();
+        let kid = first_key(&s);
+        let id = s.add_server(input(&kid)).unwrap();
+        s.set_sudo_password(&id, Some("sudo-secret-1")).unwrap();
+        let secrets = s.ai_secrets().unwrap();
+        assert!(secrets.contains(&"sudo-secret-1".to_string()), "kept sudo passwords are never sent");
+        let chat = ess_core::Chat { id: "c1".into(), title: "첫 대화".into(), created: 5, updated: 9, messages: vec![ess_core::ChatMessage { role: "user".into(), text: "hi".into(), at: 5, attachments: vec![], input_tokens: 0, output_tokens: 0 }] };
+        s.chat_save(chat.clone()).unwrap();
+        assert_eq!(s.chat_list().unwrap().iter().map(|c| (c.id.as_str(), c.count)).collect::<Vec<_>>(), vec![("c1", 1)]);
+        drop(s);
+        let s2 = Service::new(d.path().join("vault.ess"));
+        s2.unlock("a-long-password").unwrap();
+        assert_eq!(s2.chat_get("c1").unwrap(), Some(chat), "saved in the encrypted vault");
+        let raw = std::fs::read(d.path().join("vault.ess")).unwrap();
+        assert!(!String::from_utf8_lossy(&raw).contains("첫 대화"), "not readable on disk");
+        s2.chat_delete(Some("c1")).unwrap();
+        assert!(s2.chat_get("c1").unwrap().is_none());
+        let mut st = s2.settings().unwrap();
+        assert!(!st.ai_enabled, "off until chosen");
+        st.ai_model = "--tools".into();
+        assert!(s2.update_settings(st.clone()).is_err(), "a model name cannot be an option");
+        st.ai_model = " sonnet ".into();
+        s2.update_settings(st).unwrap();
+        assert_eq!(s2.settings().unwrap().ai_model, "sonnet");
     }
 
     #[test]

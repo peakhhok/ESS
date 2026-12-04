@@ -150,6 +150,16 @@ pub struct Settings {
     /// (the default: deleting is permanent, so it must be chosen).
     #[serde(default)]
     pub retired_key_days: u32,
+    /// The AI helper (the user's own Claude Code) is switched on. Off until the user has read what
+    /// is sent and agreed.
+    #[serde(default)]
+    pub ai_enabled: bool,
+    /// Model name passed to Claude Code (`sonnet`, `opus`, …). Empty = Claude Code's own default.
+    #[serde(default)]
+    pub ai_model: String,
+    /// Keep conversations (in this encrypted vault). Older vaults: on.
+    #[serde(default = "default_true")]
+    pub ai_save_history: bool,
 }
 
 fn default_true() -> bool {
@@ -166,6 +176,9 @@ impl Default for Settings {
             auto_cwd_tracking: true,
             auto_fix_vi: true,
             retired_key_days: 0,
+            ai_enabled: false,
+            ai_model: String::new(),
+            ai_save_history: true,
         }
     }
 }
@@ -186,6 +199,43 @@ pub struct VaultData {
     /// it is encrypted and stays on this PC. Capped at [`HISTORY_MAX`] entries.
     #[serde(default)]
     pub history: Vec<ChangeRecord>,
+    /// Conversations with the AI helper, oldest first. Encrypted with the rest of the vault.
+    #[serde(default)]
+    pub chats: Vec<Chat>,
+}
+
+/// Most conversations kept; the least recently used go first.
+pub const CHATS_MAX: usize = 100;
+/// Most messages kept in one conversation; the oldest go first.
+pub const CHAT_MESSAGES_MAX: usize = 200;
+/// Longest text of one message kept (characters).
+pub const CHAT_TEXT_MAX: usize = 60_000;
+
+/// One conversation with the AI helper.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Chat {
+    pub id: String,
+    pub title: String,
+    /// Unix seconds.
+    pub created: u64,
+    pub updated: u64,
+    #[serde(default)]
+    pub messages: Vec<ChatMessage>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ChatMessage {
+    /// `user` or `assistant`.
+    pub role: String,
+    pub text: String,
+    pub at: u64,
+    /// Titles of what was attached to this question (the attached text itself is not kept).
+    #[serde(default)]
+    pub attachments: Vec<String>,
+    #[serde(default)]
+    pub input_tokens: u64,
+    #[serde(default)]
+    pub output_tokens: u64,
 }
 
 /// Most entries kept in [`VaultData::history`]; the oldest go first.
@@ -210,6 +260,31 @@ pub struct ChangeRecord {
 }
 
 impl VaultData {
+    /// Insert or replace a conversation, trimming it and the list to their limits.
+    pub fn save_chat(&mut self, mut chat: Chat) {
+        chat.title = chat.title.chars().filter(|c| !c.is_control()).take(80).collect();
+        if chat.messages.len() > CHAT_MESSAGES_MAX {
+            let extra = chat.messages.len() - CHAT_MESSAGES_MAX;
+            chat.messages.drain(..extra);
+        }
+        for m in &mut chat.messages {
+            if m.text.chars().count() > CHAT_TEXT_MAX {
+                m.text = m.text.chars().take(CHAT_TEXT_MAX).collect();
+            }
+            m.role = if m.role == "assistant" { "assistant".into() } else { "user".into() };
+            m.attachments.truncate(10);
+        }
+        match self.chats.iter_mut().find(|c| c.id == chat.id) {
+            Some(c) => *c = chat,
+            None => self.chats.push(chat),
+        }
+        if self.chats.len() > CHATS_MAX {
+            self.chats.sort_by_key(|c| std::cmp::Reverse(c.updated));
+            self.chats.truncate(CHATS_MAX);
+            self.chats.sort_by_key(|c| c.created);
+        }
+    }
+
     /// Add a record and drop the oldest ones beyond [`HISTORY_MAX`].
     pub fn push_history(&mut self, rec: ChangeRecord) {
         self.history.push(rec);
@@ -434,6 +509,33 @@ mod tests {
         d.settings.retired_key_days = 30;
         assert_eq!(d.expired_retired_keys(now), vec![old.clone()], "only the old, unused, retired key");
         assert!(d.expired_retired_keys(now - 1).is_empty(), "not a second early");
+    }
+
+    #[test]
+    fn conversations_are_limited_and_older_vaults_have_none() {
+        let mut d = VaultData::default();
+        assert!(d.chats.is_empty() && !d.settings.ai_enabled && d.settings.ai_save_history, "the helper is off until chosen");
+        let old: VaultData = serde_json::from_str(r#"{"servers":[],"keys":[]}"#).unwrap();
+        assert!(old.chats.is_empty());
+        let old_settings: Settings = serde_json::from_str(r#"{"auto_lock_secs":1,"rotation_reminder_days":1,"default_authorized_options":null}"#).unwrap();
+        assert!(!old_settings.ai_enabled && old_settings.ai_save_history && old_settings.ai_model.is_empty());
+        let msg = |i: u64, role: &str| ChatMessage { role: role.into(), text: "x".repeat(if i == 0 { CHAT_TEXT_MAX + 5 } else { 1 }), at: i, attachments: vec!["a".into(); 20], input_tokens: 0, output_tokens: 0 };
+        let chat = Chat { id: "c1".into(), title: "t\nitle".into(), created: 1, updated: 1, messages: (0..CHAT_MESSAGES_MAX as u64 + 3).map(|i| msg(i, if i % 2 == 0 { "user" } else { "robot" })).collect() };
+        d.save_chat(chat.clone());
+        assert_eq!(d.chats[0].messages.len(), CHAT_MESSAGES_MAX, "the oldest messages go first");
+        assert_eq!(d.chats[0].messages[0].at, 3);
+        assert_eq!(d.chats[0].title, "title");
+        assert!(d.chats[0].messages.iter().all(|m| m.role == "user" || m.role == "assistant") && d.chats[0].messages[0].attachments.len() == 10);
+        let mut again = chat;
+        again.title = "new".into();
+        d.save_chat(again);
+        assert_eq!(d.chats.len(), 1, "same id: replaced");
+        for i in 0..CHATS_MAX as u64 + 5 {
+            d.save_chat(Chat { id: format!("n{i}"), title: String::new(), created: 10 + i, updated: 10 + i, messages: vec![] });
+        }
+        assert_eq!(d.chats.len(), CHATS_MAX);
+        assert!(!d.chats.iter().any(|c| c.id == "c1"), "the least recently used conversation went");
+        assert!(d.chats.iter().any(|c| c.id == format!("n{}", CHATS_MAX + 4)));
     }
 
     #[test]

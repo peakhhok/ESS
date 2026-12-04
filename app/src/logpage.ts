@@ -3,6 +3,7 @@
 // sent to the server.
 
 import { api, errText, type LogQuery, type LogReport, type LogSource, type LogSources, type Overview } from "./api";
+import { attachToAi } from "./aichat";
 import { clear, copyText, h } from "./util";
 
 type SourceKind = "system" | "ssh" | "kernel" | "unit" | "file";
@@ -189,7 +190,8 @@ export function renderLogs(container: HTMLElement, ov: Overview) {
         h("div", { class: "lg-bar" }, kindSel, unitSel, fileSel, sinceSel, prioSel, linesSel,
           h("button", { class: "btn small", type: "button", onclick: () => void load(true) }, "↻ 새로고침"),
           h("label", { class: "ssh-check" }, auto, h("span", {}, "5초마다 자동 갱신")),
-          h("button", { class: "btn small ghost", type: "button", onclick: () => void copyText((last?.lines ?? []).join("\n"), "로그를 복사했습니다") }, "복사")),
+          h("button", { class: "btn small ghost", type: "button", onclick: () => void copyText((last?.lines ?? []).join("\n"), "로그를 복사했습니다") }, "복사"),
+          h("button", { class: "btn small ghost", type: "button", title: "보이는 로그를 AI 질문에 붙입니다", onclick: () => attachToAi(`로그 (${server.name})`, (last?.lines ?? []).slice(-400).join("\n")) }, "🤖 AI에게 물어보기")),
         h("div", { class: "lg-bar" }, search, chips)),
       sudoBox, noteEl, info, view$);
     paintSudo();

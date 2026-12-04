@@ -177,6 +177,103 @@ fn update_settings(state: State<AppState>, settings: Settings) -> R<()> {
     state.svc.update_settings(settings).map_err(e)
 }
 
+// ---- AI helper (the user's own Claude Code) --------------------------------------------
+
+/// Running questions, so the stop button can reach them.
+#[derive(Default)]
+struct AiCancels(std::sync::Mutex<std::collections::HashMap<String, Arc<tokio::sync::Notify>>>);
+
+/// Is Claude Code installed and logged in on this PC? (Costs no usage.)
+#[tauri::command]
+async fn ai_status() -> ess_ai::AiStatus {
+    ess_ai::status(ess_ai::find_claude().as_deref()).await
+}
+
+#[derive(serde::Deserialize)]
+struct AiAsk {
+    /// Names the stream: events arrive as `ai-<id>`.
+    id: String,
+    question: String,
+    #[serde(default)]
+    history: Vec<ess_ai::HistoryItem>,
+    #[serde(default)]
+    attachments: Vec<ess_ai::Attachment>,
+}
+
+#[derive(serde::Serialize)]
+struct AiAnswer {
+    text: String,
+    cancelled: bool,
+    failed: bool,
+}
+
+/// Ask one question. Secrets the vault knows are blanked out first; the answer streams back as
+/// `ai-<id>` events (`{t:"text"|"usage"|"limits"|"error"|"prepared"}`).
+#[tauri::command]
+async fn ai_ask(app: AppHandle, state: State<'_, AppState>, cancels: State<'_, AiCancels>, ask: AiAsk) -> R<AiAnswer> {
+    let settings = state.svc.settings().map_err(e)?;
+    if !settings.ai_enabled {
+        return Err("AI 도우미가 꺼져 있습니다. 설정에서 켜세요.".into());
+    }
+    if ask.id.is_empty() || ask.id.len() > 64 || !ask.id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+        return Err("잘못된 요청입니다.".into());
+    }
+    if ask.question.trim().is_empty() {
+        return Err("질문이 비어 있습니다.".into());
+    }
+    let cli = ess_ai::find_claude().ok_or("Claude Code 를 찾지 못했습니다. 먼저 설치하세요.")?;
+    let secrets = state.svc.ai_secrets().map_err(e)?;
+    let prepared = ess_ai::build_prompt(&ask.history, &ask.attachments, &ask.question, &secrets);
+    drop(secrets);
+    let event = format!("ai-{}", ask.id);
+    let _ = app.emit(&event, json!({ "t": "prepared", "redacted": prepared.redacted, "truncated": prepared.truncated }));
+    let cancel = Arc::new(tokio::sync::Notify::new());
+    cancels.0.lock().unwrap().insert(ask.id.clone(), cancel.clone());
+    let model = Some(settings.ai_model.trim().to_string()).filter(|m| !m.is_empty());
+    let handle = app.clone();
+    let ev2 = event.clone();
+    let r = ess_ai::ask(&cli, &ess_ai::system_prompt(), model.as_deref(), &prepared.prompt, &cancel, ess_ai::ASK_TIMEOUT, move |x| {
+        let _ = handle.emit(&ev2, &x);
+    })
+    .await;
+    cancels.0.lock().unwrap().remove(&ask.id);
+    let a = r?;
+    let _ = app.emit(&event, json!({ "t": "done" }));
+    Ok(AiAnswer { text: a.text, cancelled: a.cancelled, failed: a.failed })
+}
+
+#[tauri::command]
+fn ai_cancel(cancels: State<AiCancels>, id: String) {
+    if let Some(n) = cancels.0.lock().unwrap().get(&id) {
+        n.notify_one();
+    }
+}
+
+#[tauri::command]
+fn chat_list(state: State<AppState>) -> R<Vec<service::ChatInfo>> {
+    state.svc.chat_list().map_err(e)
+}
+
+#[tauri::command]
+fn chat_get(state: State<AppState>, id: String) -> R<Option<ess_core::Chat>> {
+    state.svc.chat_get(&id).map_err(e)
+}
+
+/// Keep a conversation (only if the user keeps history).
+#[tauri::command]
+fn chat_save(state: State<AppState>, chat: ess_core::Chat) -> R<()> {
+    if !state.svc.settings().map_err(e)?.ai_save_history {
+        return Ok(());
+    }
+    state.svc.chat_save(chat).map_err(e)
+}
+
+/// Delete one conversation, or all of them when no id is given.
+#[tauri::command]
+fn chat_delete(state: State<AppState>, id: Option<String>) -> R<()> {
+    state.svc.chat_delete(id.as_deref()).map_err(e)
+}
+
 // ---- host keys ----------------------------------------------------------------------
 
 /// Fetch the server's current host key so the user can compare and confirm it.
@@ -907,6 +1004,7 @@ pub fn run() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_dialog::init())
         .manage(PendingUpdate::default())
+        .manage(AiCancels::default())
         .setup(|app| {
             let dir = app.path().app_data_dir()?;
             let svc = Arc::new(Service::new(dir.join("vault.ess")));
@@ -989,6 +1087,13 @@ pub fn run() {
             firewall_status,
             firewall_change,
             change_history,
+            ai_status,
+            ai_ask,
+            ai_cancel,
+            chat_list,
+            chat_get,
+            chat_save,
+            chat_delete,
             clear_change_history,
             convert_to_key,
             vi_fix,

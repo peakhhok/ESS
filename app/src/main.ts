@@ -1,5 +1,6 @@
 import "./style.css";
 import { api, events, type Overview } from "./api";
+import { aiIsOpen, mountAi, resetAi, toggleAi } from "./aichat";
 import { renderJumpHosts } from "./jumppage";
 import { renderKeys } from "./keys";
 import { chooseFirewallServer, renderFirewall } from "./firewallpage";
@@ -44,7 +45,8 @@ function paintNav() {
   nav.append(h("div", { class: "logo" }, "Easy", h("b", {}, "Secure"), "SSH"));
   const item = (v: View, label: string, badge = 0) =>
     h("button", { class: `item ${view === v ? "active" : ""}`, onclick: () => { view = v; paintContent(); paintNav(); } }, h("span", {}, label), badge ? h("span", { class: "badge", title: `회전 권장 키 ${badge}개` }, String(badge)) : null);
-  nav.append(item("servers", "🖥  서버"), item("jump", "🚪 경유 서버"), item("logs", "📜 로그"), item("security", "🔍 보안 리포트"), item("firewall", "🛡 방화벽"), item("keys", "🔑 키", due), item("tools", "🧰 도구"), item("settings", "⚙  설정"), h("div", { class: "spacer" }));
+  const ai = h("button", { class: `item ${aiIsOpen() ? "active" : ""}`, title: "AI 에게 바로 물어보기 (내 PC의 Claude Code)", onclick: () => toggleAi() }, h("span", {}, "🤖 AI 질문"));
+  nav.append(item("servers", "🖥  서버"), item("jump", "🚪 경유 서버"), item("logs", "📜 로그"), item("security", "🔍 보안 리포트"), item("firewall", "🛡 방화벽"), item("keys", "🔑 키", due), item("tools", "🧰 도구"), ai, item("settings", "⚙  설정"), h("div", { class: "spacer" }));
   const upd = getAvailableUpdate();
   if (upd) {
     nav.append(h("button", { class: "btn primary", style: "margin-bottom:8px", title: "새 버전이 있습니다", onclick: () => void updateDialog(upd) }, `⬆ 새 버전 v${upd.version}`));
@@ -72,7 +74,9 @@ async function showApp() {
   clear(root);
   nav = h("div", { class: "nav" });
   content = h("div", { class: "main" });
-  root.append(h("div", { class: "shell" }, nav, content));
+  const shell = h("div", { class: "shell" }, nav, content);
+  root.append(shell);
+  mountAi(shell, () => overview, () => { if (overview) paintNav(); });
   try {
     await load();
   } catch (e) {
@@ -85,6 +89,7 @@ async function showApp() {
 
 async function lockedScreen(notice?: string) {
   disposeAllSessions();
+  resetAi();
   overview = null;
   const st = await api.status();
   showLock(root, st.exists, () => void showApp(), notice);
