@@ -753,8 +753,8 @@ function trackingSection(server: Server): HTMLElement {
 
   return h("div", { class: "callout", style: "margin-top:14px" },
     h("div", { style: "font-weight:600;margin-bottom:4px" }, "📁 폴더 추적 (업로드 위치 자동 인식)"),
-    h("div", { class: "muted", style: "font-size:12px;margin-bottom:8px" },
-      "서버 셸이 '지금 어느 폴더에 있는지'를 터미널에 알려 주도록 ~/.bashrc 에 표시된 블록을 추가합니다. 평소에는 이 서버에 접속할 때 자동으로 설치되고(설정에서 끌 수 있음), 이미 있으면 건드리지 않습니다. 여기서 '제거'하면 이 서버에는 다시 자동 설치하지 않으며, '서버에 설치'를 누르면 자동 설치가 다시 켜집니다."),
+    h("details", { style: "margin-bottom:8px" }, h("summary", { class: "muted", style: "cursor:pointer" }, "설명 보기"), h("div", { class: "muted", style: "font-size:12px;margin-top:4px" },
+      "서버 셸이 '지금 어느 폴더에 있는지'를 터미널에 알려 주도록 ~/.bashrc 에 표시된 블록을 추가합니다. 평소에는 이 서버에 접속할 때 자동으로 설치되고(설정에서 끌 수 있음), 이미 있으면 건드리지 않습니다. 여기서 '제거'하면 이 서버에는 다시 자동 설치하지 않으며, '서버에 설치'를 누르면 자동 설치가 다시 켜집니다.")),
     h("details", { style: "margin-bottom:8px" }, h("summary", { class: "muted", style: "cursor:pointer" }, "추가될 내용 보기"), snippetBox),
     h("div", { style: "display:flex;gap:8px;align-items:center;flex-wrap:wrap" },
       h("button", { class: "btn small", type: "button", onclick: () => void check() }, "상태 확인"),
@@ -796,8 +796,8 @@ function viSection(server: Server): HTMLElement {
 
   return h("div", { class: "callout", style: "margin-top:14px" },
     h("div", { style: "font-weight:600;margin-bottom:4px" }, "⌨ vi 입력 문제 (Debian 기본 vi)"),
-    h("div", { class: "muted", style: "font-size:12px;margin-bottom:8px" },
-      "설정 파일(~/.vimrc)이 없는 서버의 vi는 옛 Vi 호환 모드로 동작해서, 입력 중에 Insert·방향키가 늦게 반응하거나 A/B/C/D 같은 글자가 찍힐 수 있습니다. 접속할 때 이 상태를 감지하면 셸이 시작되기 전에 ~/.vimrc 를 자동으로 만들어 고칩니다(설정 파일이 이미 있으면 건드리지 않음, 설정에서 끌 수 있음). 여기서 '되돌리기'를 하면 이 서버는 다시 자동으로 고치지 않습니다."),
+    h("details", { style: "margin-bottom:8px" }, h("summary", { class: "muted", style: "cursor:pointer" }, "설명 보기"), h("div", { class: "muted", style: "font-size:12px;margin-top:4px" },
+      "설정 파일(~/.vimrc)이 없는 서버의 vi는 옛 Vi 호환 모드로 동작해서, 입력 중에 Insert·방향키가 늦게 반응하거나 A/B/C/D 같은 글자가 찍힐 수 있습니다. 접속할 때 이 상태를 감지하면 셸이 시작되기 전에 ~/.vimrc 를 자동으로 만들어 고칩니다(설정 파일이 이미 있으면 건드리지 않음, 설정에서 끌 수 있음). 여기서 '되돌리기'를 하면 이 서버는 다시 자동으로 고치지 않습니다.")),
     h("details", { style: "margin-bottom:8px" }, h("summary", { class: "muted", style: "cursor:pointer" }, "만들어질 ~/.vimrc 내용 보기"), text),
     h("div", { style: "display:flex;gap:8px;align-items:center;flex-wrap:wrap" },
       h("button", { class: "btn small", type: "button", onclick: () => void check() }, "상태 확인"),
@@ -811,8 +811,8 @@ function sshdSection(server: Server, onKeyChanged: () => void): HTMLElement {
   const isPw = ov.keys.find((k) => k.id === server.key_id)?.kind === "password";
   return h("div", { class: "callout", style: "margin-top:14px" },
     h("div", { style: "font-weight:600;margin-bottom:4px" }, "🔐 서버 SSH 보안 상태"),
-    h("div", { class: "muted", style: "font-size:12px;margin-bottom:8px" },
-      "이 서버의 sshd가 비밀번호 로그인·root 로그인을 허용하는지 등 실제 적용된 설정을 보기 쉽게 보여 줍니다. 조회만으로는 아무것도 바뀌지 않으며, 바꿀 때는 백업·확인·자동 복구 절차를 거칩니다. 비밀번호로 접속 중인 서버를 키로 바꾸는 것도 여기서 합니다."),
+    h("details", { style: "margin-bottom:8px" }, h("summary", { class: "muted", style: "cursor:pointer" }, "설명 보기"), h("div", { class: "muted", style: "font-size:12px;margin-top:4px" },
+      "이 서버의 sshd가 비밀번호 로그인·root 로그인을 허용하는지 등 실제 적용된 설정을 보기 쉽게 보여 줍니다. 조회만으로는 아무것도 바뀌지 않으며, 바꿀 때는 백업·확인·자동 복구 절차를 거칩니다. 비밀번호로 접속 중인 서버를 키로 바꾸는 것도 여기서 합니다.")),
     h("button", { class: "btn small", type: "button", onclick: () => void sshdDialog(server, isPw, async () => { onKeyChanged(); await reload(); }) }, "상태 보기 · 설정"));
 }
 
@@ -827,6 +827,9 @@ export async function serverDialog(existing?: Server) {
   const tags = h("input", { type: "text", value: existing?.tags.join(", ") ?? "", placeholder: "쉼표로 구분: prod, web" });
   const opts = h("input", { type: "text", value: existing?.authorized_options ?? "", placeholder: 'from="10.0.0.0/16"', spellcheck: false });
   const note = h("input", { type: "text", value: existing?.note ?? "" });
+  const hasSudo = !!existing && ov.sudo_servers.includes(existing.id);
+  const sudo = h("input", { type: "password", autocomplete: "off", placeholder: hasSudo ? "저장되어 있음 — 바꾸려면 새로 입력" : "비워 두면 필요할 때 묻습니다" });
+  const sudoClear = h("input", { type: "checkbox" });
   const via = h("select", {},
     h("option", { value: "" }, "없음 (직접 연결)"),
     ...ov.servers.filter((x) => x.id !== existing?.id).map((x) => h("option", { value: x.id, selected: x.id === existing?.via }, `${x.name} (${x.host})`)));
@@ -836,12 +839,15 @@ export async function serverDialog(existing?: Server) {
     h("div", { class: "row" }, field("호스트", host), h("div", { class: "narrow" }, field("포트", port))),
     field("경유 서버 (바스티온)", via, "고르면 그 서버에 먼저 접속한 뒤 거기서 이 서버로 이어집니다(ssh -J와 같음). 이때 위의 호스트·포트는 경유 서버에서 본 주소입니다(예: 경유 서버 자신이면 127.0.0.1). 경유 서버의 키는 이 서버로 전달되지 않습니다."),
     field("접속에 쓸 키 / 비밀번호", key),
+    field("sudo 비밀번호 (선택)", sudo, "도구 설치·SSH 설정 변경처럼 관리자 권한이 필요한 일에 씁니다. 입력하면 암호화된 볼트에 이 서버용으로만 보관되고 터미널에는 입력되지 않습니다. root 로 접속하거나 sudo 가 비밀번호를 요구하지 않으면 필요 없습니다."),
+    hasSudo ? h("label", { class: "ssh-check", style: "margin:-6px 0 10px" }, sudoClear, h("span", {}, "저장된 sudo 비밀번호 지우기")) : null,
     field("태그", tags),
     field("서버 측 제한 (authorized_keys 옵션)", opts, '키를 회전할 때 서버에 함께 심어집니다. 예: from="10.0.0.0/16" → 허용 IP 밖에서는 키가 유출돼도 쓸 수 없음'),
     field("메모", note),
-    existing ? trackingSection(existing) : null,
-    existing ? viSection(existing) : null,
-    existing ? sshdSection(existing, () => { keyChanged = true; }) : null,
+    // These are on by default (see 설정), so they stay folded away: only for checking or undoing one server.
+    existing ? h("details", { style: "margin-top:14px" },
+      h("summary", { class: "muted", style: "cursor:pointer" }, "자동 설정 · 고급 (폴더 추적, vi 입력 문제, SSH 보안)"),
+      trackingSection(existing), viSection(existing), sshdSection(existing, () => { keyChanged = true; })) : null,
   );
   // Converting to a key (from the SSH-status dialog) changes the server's key behind this form's
   // back: saving the form would put the old password entry back.
@@ -857,7 +863,13 @@ export async function serverDialog(existing?: Server) {
     { label: existing ? "저장" : "추가", kind: "primary" as const, run: async () => {
       if (keyChanged) { toast("접속 방식이 바뀌었습니다. 이 창을 닫고 서버 편집을 다시 열어 주세요", "err"); return false; }
       try {
-        if (existing) await api.updateServer(existing.id, collect()); else await api.addServer(collect());
+        const id = existing ? existing.id : await api.addServer(collect());
+        if (existing) await api.updateServer(id, collect());
+        // After the server is saved (the keep needs its id); a failure here must not hide that the server was saved.
+        try {
+          if (sudo.value) await api.setSudo(id, sudo.value);
+          else if (sudoClear.checked) await api.setSudo(id, null);
+        } catch (e) { toast(`서버는 저장했지만 sudo 비밀번호는 저장하지 못했습니다: ${errText(e)}`, "err"); }
         await reload();
       } catch (e) { toast(errText(e), "err"); return false; }
     } },

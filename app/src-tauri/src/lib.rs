@@ -615,6 +615,14 @@ async fn sshd_register_sudo(
     Ok(st)
 }
 
+/// Keep (or, with an empty value, forget) a server's `sudo` password without testing it: the server
+/// form saves it before any connection exists. A wrong one is reported the first time it is used.
+#[tauri::command]
+fn set_sudo(state: State<AppState>, server_id: String, password: Option<String>) -> R<()> {
+    let pw = password.filter(|p| !p.is_empty());
+    state.svc.set_sudo_password(&server_id, pw.as_deref()).map_err(e)
+}
+
 /// Forget the kept `sudo` password of a server.
 #[tauri::command]
 fn sshd_forget_sudo(state: State<AppState>, server_id: String) -> R<()> {
@@ -858,6 +866,7 @@ pub fn run() {
             sshd_status,
             sshd_register_sudo,
             sshd_forget_sudo,
+            set_sudo,
             sshd_change,
             convert_to_key,
             vi_fix,

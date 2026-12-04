@@ -320,6 +320,7 @@ export const api = {
     invoke<ConvertReport>("convert_to_key", { serverId, disablePasswordLogin, sudoPassword, useLoginPassword }),
   sshdRegisterSudo: (serverId: string, sudoPassword: string | null, useLoginPassword: boolean) =>
     invoke<SshdStatus>("sshd_register_sudo", { serverId, sudoPassword, useLoginPassword }),
+  setSudo: (serverId: string, password: string | null) => invoke<void>("set_sudo", { serverId, password }),
   sshdForgetSudo: (serverId: string) => invoke<void>("sshd_forget_sudo", { serverId }),
   serverTools: (serverId: string, names: string[]) =>
     invoke<{ package_manager: string | null; root: boolean; os: string | null; missing: string[] }>("server_tools", { serverId, names }),
