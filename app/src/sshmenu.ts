@@ -42,6 +42,12 @@ const EDIT: Record<string, Editor> = {
 const SAYS = (e: Editor, v: string) => e.choices?.find(([x]) => x === v)?.[1] ?? (e.int ? `${v}${e.unit?.split(" ")[0] ?? ""}` : v);
 
 const val = (st: SshdStatus, key: string) => st.effective?.find(([k]) => k === key)?.[1];
+/** `sshd -T` prints a list option (AllowUsers a b) once per name: gather every line, not just the first. */
+const LISTS = new Set(["port", "allowusers", "allowgroups", "denyusers", "denygroups"]);
+const valAll = (st: SshdStatus, key: string) => {
+  const lines = st.effective?.filter(([k]) => k === key).map(([, v]) => v) ?? [];
+  return lines.length ? [...new Set(lines.flatMap((v) => v.split(/\s+/)).filter(Boolean))].join(", ") : undefined;
+};
 const passwordsAllowed = (st: SshdStatus) => val(st, "passwordauthentication") === "yes" || val(st, "kbdinteractiveauthentication") === "yes";
 
 const WHAT: Record<SshdChangeKind, { title: string; text: string; weaker?: boolean }> = {
@@ -199,7 +205,7 @@ export function sshSettingsEntry(server: Server, loginIsPassword: boolean, onDet
         );
         if (hasEss) body.append(h("button", { class: "btn small ghost", type: "button", onclick: () => ask("revert") }, "ESS가 바꾼 설정 되돌리기"));
         body.append(result);
-        const rows = ROWS.map(([k, label, fmt]) => ({ k, label, fmt, v: val(st, k) })).filter((r) => r.v !== undefined && r.v !== "");
+        const rows = ROWS.map(([k, label, fmt]) => ({ k, label, fmt, v: LISTS.has(k) ? valAll(st, k) : val(st, k) })).filter((r) => r.v !== undefined && r.v !== "");
         // Values the user changed in the list but has not saved yet: key -> new value.
         const pending = new Map<string, string>();
         const saveBox = h("div", {});

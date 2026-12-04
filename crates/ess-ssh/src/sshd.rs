@@ -187,6 +187,19 @@ fn first<'a>(eff: &'a [(String, String)], key: &str) -> Option<&'a str> {
     eff.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str())
 }
 
+/// Every name of a list option, whether sshd printed them on one line or one line each.
+fn names_of(eff: &[(String, String)], key: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for v in all(eff, key) {
+        for n in v.split_whitespace() {
+            if !out.iter().any(|x| x == n) {
+                out.push(n.to_string());
+            }
+        }
+    }
+    out
+}
+
 fn all<'a>(eff: &'a [(String, String)], key: &str) -> Vec<&'a str> {
     eff.iter().filter(|(k, _)| k == key).map(|(_, v)| v.as_str()).collect()
 }
@@ -234,9 +247,17 @@ pub(crate) fn assess(eff: &[(String, String)]) -> Vec<Finding> {
     if !ports.is_empty() && ports != ["22"] {
         out.push(f(Level::Info, &format!("포트 {}", ports.join(", ")), "기본 포트(22)가 아닙니다."));
     }
+    // `sshd -T` prints one line per name (`allowusers claude`, `allowusers hhok`): read them all
     for (k, label) in [("allowusers", "접속 허용 사용자"), ("allowgroups", "접속 허용 그룹")] {
-        if let Some(v) = first(eff, k) {
-            out.push(f(Level::Info, &format!("{label} 제한: {v}"), "이 목록에 없는 계정은 들어올 수 없습니다."));
+        let names = names_of(eff, k);
+        if !names.is_empty() {
+            out.push(f(Level::Info, &format!("{label} 제한: {}", names.join(", ")), "이 목록에 없는 계정은 들어올 수 없습니다."));
+        }
+    }
+    for (k, label) in [("denyusers", "접속 차단 사용자"), ("denygroups", "접속 차단 그룹")] {
+        let names = names_of(eff, k);
+        if !names.is_empty() {
+            out.push(f(Level::Info, &format!("{label}: {}", names.join(", ")), "이 목록의 계정은 들어올 수 없습니다."));
         }
     }
     match first(eff, "allowtcpforwarding") {
@@ -991,6 +1012,11 @@ mod tests {
         assert_eq!(bad, 3, "{f:#?}");
         assert!(f.iter().any(|x| x.title.contains("2222")));
         assert!(f.iter().any(|x| x.title.contains("hhok")));
+        // several users: sshd -T prints one `allowusers` line per name (a real report showed only the first)
+        let many = assess(&eff(&[("allowusers", "claude"), ("allowusers", "hhok"), ("allowgroups", "ops staff"), ("denyusers", "mallory")]));
+        assert!(many.iter().any(|x| x.title == "접속 허용 사용자 제한: claude, hhok"), "{many:#?}");
+        assert!(many.iter().any(|x| x.title == "접속 허용 그룹 제한: ops, staff"), "{many:#?}");
+        assert!(many.iter().any(|x| x.title == "접속 차단 사용자: mallory"), "{many:#?}");
         let good = assess(&eff(&[("passwordauthentication", "no"), ("kbdinteractiveauthentication", "no"), ("permitrootlogin", "prohibit-password")]));
         assert!(good.iter().all(|x| x.level != Level::Bad && x.level != Level::Warn), "{good:#?}");
     }
