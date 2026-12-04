@@ -525,7 +525,7 @@ function closeSession(id: string) {
 /** The collapsed "SSH 설정" entry shared by the server and tab menus. */
 function sshEntry(server: Server) {
   const isPw = ov.keys.find((k) => k.id === server.key_id)?.kind === "password";
-  return sshSettingsEntry(server, isPw, () => void sshdDialog(server, isPw, () => reload()));
+  return sshSettingsEntry(server, isPw, () => void sshdDialog(server, isPw, ov.sudo_servers.includes(server.id), () => reload()));
 }
 
 /** Right-click on a server: open another session, or close sessions of that server. */
@@ -813,7 +813,7 @@ function sshdSection(server: Server, onKeyChanged: () => void): HTMLElement {
     h("div", { style: "font-weight:600;margin-bottom:4px" }, "🔐 서버 SSH 보안 상태"),
     h("details", { style: "margin-bottom:8px" }, h("summary", { class: "muted", style: "cursor:pointer" }, "설명 보기"), h("div", { class: "muted", style: "font-size:12px;margin-top:4px" },
       "이 서버의 sshd가 비밀번호 로그인·root 로그인을 허용하는지 등 실제 적용된 설정을 보기 쉽게 보여 줍니다. 조회만으로는 아무것도 바뀌지 않으며, 바꿀 때는 백업·확인·자동 복구 절차를 거칩니다. 비밀번호로 접속 중인 서버를 키로 바꾸는 것도 여기서 합니다.")),
-    h("button", { class: "btn small", type: "button", onclick: () => void sshdDialog(server, isPw, async () => { onKeyChanged(); await reload(); }) }, "상태 보기 · 설정"));
+    h("button", { class: "btn small", type: "button", onclick: () => void sshdDialog(server, isPw, ov.sudo_servers.includes(server.id), async () => { onKeyChanged(); await reload(); }) }, "상태 보기 · 설정"));
 }
 
 export async function serverDialog(existing?: Server) {

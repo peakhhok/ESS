@@ -6,7 +6,7 @@ const ICON = { good: "✓", info: "ℹ", warn: "⚠", bad: "✕" } as const;
 /** Plain-language reason when we could not read the effective settings. */
 export function adminProblem(a: SshdAdmin): string | null {
   if (a === "root" || a === "sudo") return null;
-  if (a === "need_password") return "이 계정은 sudo에 비밀번호가 필요합니다. 아래에 sudo 비밀번호를 입력하고 다시 조회하세요.";
+  if (a === "need_password") return "이 계정은 sudo에 비밀번호가 필요합니다. 서버 편집 창에서 저장해 두거나, 이 창에서 입력하고 다시 조회하세요.";
   if (a === "wrong_password") return "sudo 비밀번호가 맞지 않습니다.";
   if (a === "no_sudo") return "이 계정은 sudo(관리자 권한)를 쓸 수 없어서 서버의 실제 설정을 읽을 수 없습니다.";
   if (a === "no_sshd") return "이 서버에서 sshd(SSH 서버 프로그램)를 찾지 못했습니다. 접속만 받는 쪽이 아닐 수 있습니다.";
@@ -30,12 +30,13 @@ const SAFETY = "안전 장치: 바꾸기 전에 설정을 백업하고, sshd가 
 /**
  * The server's SSH security status, with the option to change it (safely) and to turn a password
  * login into a key login. `loginIsPassword`: the stored login of this server is a password.
+ * `stored`: a sudo password is kept for this server (then it is used without asking).
  */
-export async function sshdDialog(server: Server, loginIsPassword: boolean, onChanged: () => Promise<void> = async () => {}) {
+export async function sshdDialog(server: Server, loginIsPassword: boolean, stored: boolean, onChanged: () => Promise<void> = async () => {}) {
   let isPw = loginIsPassword;
   const sudoPw = h("input", { type: "password", autocomplete: "off", placeholder: "비워 두면 sudo 비밀번호 없이 시도" });
   const useLogin = h("input", { type: "checkbox" });
-  const result = h("div", {}, h("div", { class: "muted" }, "아래 '조회'를 누르면 서버의 현재 SSH 설정을 읽어 옵니다. 조회만으로는 아무것도 바뀌지 않습니다."));
+  const result = h("div", {}, h("div", { class: "muted" }, stored || server.user === "root" ? "" : "아래 '조회'를 누르면 서버의 현재 SSH 설정을 읽어 옵니다. 조회만으로는 아무것도 바뀌지 않습니다."));
   const actions = h("div", { class: "sshd-actions" });
   const outcome = h("div", {});
   const pwArg = () => (sudoPw.value || null);
@@ -152,14 +153,21 @@ export async function sshdDialog(server: Server, loginIsPassword: boolean, onCha
   };
 
   renderActions(null);
+  const sudoField = field("sudo 비밀번호 (선택)", sudoPw, "서버의 실제 설정을 읽고 바꾸려면 관리자 권한이 필요합니다. 비워 두면 sudo 비밀번호 없이 시도합니다. 여기에 입력한 값은 저장되지 않고 이 창을 닫으면 사라집니다. (서버 편집 창에서 저장해 두면 다음부터 묻지 않습니다)");
+  // With a kept password there is nothing to ask: say so, and only offer a different one on request.
+  const keptNote = h("div", { class: "callout" }, "✓ 저장된 sudo 비밀번호를 사용합니다. ",
+    h("button", { class: "btn small ghost", type: "button", onclick: () => { keptNote.classList.add("hidden"); sudoField.classList.remove("hidden"); sudoPw.focus(); } }, "다른 비밀번호 입력"));
+  sudoField.classList.toggle("hidden", stored);
+  keptNote.classList.toggle("hidden", !stored);
   const body = h("div", {},
     h("div", { class: "sub" }, `${server.name} (${server.user}@${server.host})`),
-    field("sudo 비밀번호 (선택)", sudoPw, "서버의 실제 설정을 읽고 바꾸려면 관리자 권한이 필요합니다. 비워 두면 서버 우클릭 메뉴의 SSH 설정에서 보관해 둔 sudo 비밀번호를 씁니다. 여기에 입력한 값은 저장되지 않고 이 창을 닫으면 사라집니다."),
+    keptNote, sudoField,
     loginIsPassword
       ? h("label", { class: "check" }, useLogin, " 저장된 로그인 비밀번호를 sudo 비밀번호로 사용 (대부분 같은 비밀번호입니다)")
       : null,
-    h("div", { style: "margin:8px 0" }, h("button", { class: "btn primary", type: "button", onclick: () => void query() }, "조회")),
+    h("div", { style: "margin:8px 0" }, h("button", { class: "btn primary", type: "button", onclick: () => void query() }, stored ? "다시 조회" : "조회")),
     outcome, result, actions);
+  if (stored || server.user === "root") void query();
   await modal("서버 SSH 보안 상태", body, [{ label: "닫기", kind: "ghost" }], { wide: true });
   sudoPw.value = "";
 }
