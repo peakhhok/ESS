@@ -15,6 +15,8 @@ export interface Server {
   note: string;
   /** Id of the jump host this server is reached through, or null for a direct connection. */
   via: string | null;
+  /** Marked as a jump host (bastion): listed apart from the servers one logs into. */
+  jump_only: boolean;
 }
 
 export type SshdAdmin = "root" | "sudo" | "need_password" | "wrong_password" | "no_sudo" | "no_sshd" | { failed: string };
@@ -111,6 +113,7 @@ export interface ServerInput {
   authorized_options: string | null;
   note: string;
   via: string | null;
+  jump_only: boolean;
 }
 
 export type Outcome =

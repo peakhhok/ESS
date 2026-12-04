@@ -100,6 +100,10 @@ pub struct Server {
     /// are then as seen from that server. `None` = direct connection.
     #[serde(default)]
     pub via: Option<String>,
+    /// A server that exists to be jumped through (a bastion): listed apart from the ones people log
+    /// into, since one rarely opens a terminal on it.
+    #[serde(default)]
+    pub jump_only: bool,
 }
 
 /// Most jump hosts one connection may pass through.
@@ -269,6 +273,7 @@ impl VaultData {
             auto_tracking_off: false,
             vi_hint_off: false,
             via: None,
+            jump_only: false,
         });
         Ok(id)
     }

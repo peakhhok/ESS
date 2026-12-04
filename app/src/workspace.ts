@@ -314,6 +314,18 @@ function routeOf(s: Server): Server[] {
   return out;
 }
 
+/** Other pages (경유 서버) open the server dialog, which needs the current overview and the reload hook. */
+export function bindWorkspace(overview: Overview, onReload: () => Promise<void>) {
+  ov = overview;
+  reload = onReload;
+}
+
+/** Open a terminal on a server by id (the 경유 서버 page uses it). */
+export function connectById(id: string) {
+  const s = ov.servers.find((x) => x.id === id);
+  if (s) void connect(s);
+}
+
 async function connect(server: Server) {
   if (connecting.has(server.id)) return;
   connecting.add(server.id);
@@ -647,11 +659,12 @@ function renderList() {
   const q = query.trim().toLowerCase();
   const live = liveServerIds();
   const shown = ov.servers
+    .filter((s) => !s.jump_only) // jump hosts have their own page (경유 서버)
     .filter((s) => !tagFilter || s.tags.includes(tagFilter))
     .filter((s) => !q || [s.name, s.host, s.user, ...s.tags].some((x) => x.toLowerCase().includes(q)))
     .sort((a, b) => a.name.localeCompare(b.name));
   if (shown.length === 0) {
-    listEl.append(h("div", { class: "empty" }, ov.servers.length === 0
+    listEl.append(h("div", { class: "empty" }, ov.servers.filter((s) => !s.jump_only).length === 0
       ? h("div", {}, h("p", {}, h("b", {}, "아직 서버가 없습니다")), h("p", {}, "먼저 '키' 탭에서 키를 만들거나 가져온 뒤, 서버를 추가하세요."))
       : h("div", {}, "검색 결과가 없습니다")));
     return;
@@ -816,7 +829,7 @@ function sshdSection(server: Server, onKeyChanged: () => void): HTMLElement {
     h("button", { class: "btn small", type: "button", onclick: () => void sshdDialog(server, isPw, ov.sudo_servers.includes(server.id), async () => { onKeyChanged(); await reload(); }) }, "상태 보기 · 설정"));
 }
 
-export async function serverDialog(existing?: Server) {
+export async function serverDialog(existing?: Server, preset: { jumpOnly?: boolean } = {}) {
   const activeKeys = ov.keys.filter((k) => k.retired_at === null);
   if (activeKeys.length === 0) { toast("먼저 '키' 탭에서 SSH 키를 만들거나 비밀번호를 저장하세요", "err"); return; }
   const name = h("input", { type: "text", value: existing?.name ?? "", placeholder: "예: web-01" });
@@ -832,12 +845,15 @@ export async function serverDialog(existing?: Server) {
   const sudoClear = h("input", { type: "checkbox" });
   const via = h("select", {},
     h("option", { value: "" }, "없음 (직접 연결)"),
-    ...ov.servers.filter((x) => x.id !== existing?.id).map((x) => h("option", { value: x.id, selected: x.id === existing?.via }, `${x.name} (${x.host})`)));
+    ...[...ov.servers].filter((x) => x.id !== existing?.id).sort((a, b) => Number(b.jump_only) - Number(a.jump_only) || a.name.localeCompare(b.name))
+      .map((x) => h("option", { value: x.id, selected: x.id === existing?.via }, `${x.jump_only ? "🚪 " : ""}${x.name} (${x.host})`)));
+  const jumpOnly = h("input", { type: "checkbox", checked: existing?.jump_only ?? preset.jumpOnly ?? false });
 
   const body = h("div", {},
     h("div", { class: "row" }, field("이름", name), field("사용자", user)),
     h("div", { class: "row" }, field("호스트", host), h("div", { class: "narrow" }, field("포트", port))),
     field("경유 서버 (바스티온)", via, "고르면 그 서버에 먼저 접속한 뒤 거기서 이 서버로 이어집니다(ssh -J와 같음). 이때 위의 호스트·포트는 경유 서버에서 본 주소입니다(예: 경유 서버 자신이면 127.0.0.1). 경유 서버의 키는 이 서버로 전달되지 않습니다."),
+    h("label", { class: "ssh-check", style: "margin:2px 0 10px" }, jumpOnly, h("span", {}, "🚪 경유 서버로 지정 (바스티온) — 다른 서버로 가는 길목으로만 쓰는 서버입니다. 왼쪽 '경유 서버' 메뉴에 따로 모이고, 이 목록에서는 빠집니다.")),
     field("접속에 쓸 키 / 비밀번호", key),
     field("sudo 비밀번호 (선택)", sudo, "도구 설치·SSH 설정 변경처럼 관리자 권한이 필요한 일에 씁니다. 입력하면 암호화된 볼트에 이 서버용으로만 보관되고 터미널에는 입력되지 않습니다. root 로 접속하거나 sudo 가 비밀번호를 요구하지 않으면 필요 없습니다."),
     hasSudo ? h("label", { class: "ssh-check", style: "margin:-6px 0 10px" }, sudoClear, h("span", {}, "저장된 sudo 비밀번호 지우기")) : null,
@@ -856,7 +872,7 @@ export async function serverDialog(existing?: Server) {
     name: name.value, host: host.value, port: Number(port.value), user: user.value, key_id: key.value,
     tags: tags.value.split(",").map((t) => t.trim()).filter(Boolean),
     authorized_options: opts.value.trim() || null, note: note.value,
-    via: via.value || null,
+    via: via.value || null, jump_only: jumpOnly.checked,
   });
   const actions = [
     { label: "취소", kind: "ghost" as const },

@@ -414,3 +414,10 @@ ol.steps { margin: 8px 0 8px 18px; padding: 0; font-size: 13px; line-height: 1.6
 .tl-spin { display: inline-block; width: 10px; height: 10px; border: 2px solid var(--muted); border-top-color: var(--accent); border-radius: 50%; animation: tlspin 0.8s linear infinite; vertical-align: -1px; }
 @keyframes tlspin { to { transform: rotate(360deg); } }
 .tl-copy { white-space: nowrap; flex: none; }
+
+/* 경유 서버 page */
+.jp-row { display: flex; align-items: center; gap: 12px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); margin-bottom: 8px; }
+.jp-main { flex: 1; min-width: 0; }
+.jp-main .name { font-weight: 600; }
+.jp-uses { color: var(--muted); font-size: 12px; margin-top: 2px; }
+.jp-btns { display: flex; gap: 8px; flex: none; }

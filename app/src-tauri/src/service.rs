@@ -98,6 +98,9 @@ pub struct ServerInput {
     /// Id of the jump host this server is reached through (`None` = direct).
     #[serde(default)]
     pub via: Option<String>,
+    /// Marked as a jump host that is rarely logged into directly.
+    #[serde(default)]
+    pub jump_only: bool,
 }
 
 struct Inner {
@@ -469,6 +472,7 @@ impl Service {
                 authorized_options: Self::clean_options(input.authorized_options)?,
             })?;
             data.server_mut(&id)?.note = input.note;
+            data.server_mut(&id)?.jump_only = input.jump_only;
             data.set_via(&id, input.via)?;
             v.data = data;
             v.save(&self.path)?;
@@ -506,6 +510,7 @@ impl Service {
             s.tags = validated.tags;
             s.authorized_options = validated.authorized_options;
             s.note = input.note;
+            s.jump_only = input.jump_only;
             // Rejected (loop, too deep, unknown) -> restore what was there, nothing is saved.
             if let Err(e) = v.data.set_via(id, input.via) {
                 *v.data.server_mut(id)? = before;
@@ -764,6 +769,7 @@ mod tests {
             authorized_options: None,
             note: String::new(),
             via: None,
+            jump_only: false,
         }
     }
 
@@ -1191,6 +1197,11 @@ mod tests {
         let after = s.overview().unwrap().servers.into_iter().find(|x| x.id == bastion).unwrap();
         assert_eq!((after.name.as_str(), after.via.as_deref()), ("bastion", None), "rejected edit must not stick");
 
+        // marking a server as a jump host is stored, can be changed, and older vaults default to false
+        assert!(!s.overview().unwrap().servers.iter().find(|x| x.id == bastion).unwrap().jump_only);
+        s.update_server(&bastion, ServerInput { jump_only: true, ..input(&kid) }).unwrap();
+        assert!(s.overview().unwrap().servers.iter().find(|x| x.id == bastion).unwrap().jump_only);
+        s.update_server(&bastion, ServerInput { jump_only: false, ..input(&kid) }).unwrap();
         // editing the jump host itself (not its via) is fine
         s.update_server(&bastion, ServerInput { name: "bastion2".into(), ..input(&kid) }).unwrap();
 
