@@ -1905,6 +1905,7 @@ ESS_SYSCTL=kernel.randomize_va_space 2\nESS_NTP=yes\nESS_APPARMOR=1\nESS_END\n";
 ESS_ACCT=root:0:0:/root:/bin/bash\nESS_ACCT=daemon:1:1:/usr/sbin:/usr/sbin/nologin\nESS_ACCT=hhok:1000:1000:/home/hhok:/bin/bash\n\
 ESS_ACCT=claude:1001:1001:/home/claude:/bin/bash\nESS_ACCT=games:5:60:/usr/games:/bin/sh\nESS_ACCT=toor:0:0:/root:/bin/bash\nESS_ACCT=www-data:33:33:/var/www:/usr/sbin/nologin\n\
 ESS_ACCT=nixbld1:30001:30000:/var/empty:/sbin/nologin\nESS_ACCT=svc:1005:1005:/home/svc:/usr/sbin/nologin\nESS_SH=nixbld1:locked:11000:\nESS_SH=svc:set:11000:\n\
+ESS_ACCT=postgres:105:110:/var/lib/postgresql:/bin/bash\nESS_SH=postgres:locked:11000:\n\
 ESS_GRP=sudo:x:27:hhok\nESS_GRP=docker:x:990:claude\n\
 ESS_SH=root:locked:19000:\nESS_SH=hhok:set:11570:\nESS_SH=claude:locked:11573:\nESS_SH=games:empty:11000:\nESS_SH=toor:set:11570:11000\n\
 ESS_SUDORULE=claude ALL=(ALL) NOPASSWD: ALL\nESS_LASTCMD=1\n\
@@ -1918,7 +1919,7 @@ ESS_WHO=hhok (192.168.0.10)\nESS_END\n";
         let f = parse_facts(ACCTS);
         let a = accounts_of(&f);
         let names: Vec<&str> = a.iter().map(|x| x.name.as_str()).collect();
-        assert_eq!(names, vec!["root", "toor", "games", "hhok", "claude", "svc"], "locked accounts without a shell are left out (a usable password keeps one in); root first");
+        assert_eq!(names, vec!["root", "toor", "games", "postgres", "hhok", "claude", "svc"], "locked accounts without a shell are left out (a usable password keeps one in); root first");
         let hhok = a.iter().find(|x| x.name == "hhok").unwrap();
         assert!(hhok.roles.iter().any(|r| r.contains("sudo 그룹")) && hhok.password == "set" && hhok.logged_in);
         assert_eq!(hhok.last_login.as_deref(), Some("pts/0 192.168.0.10 Tue Nov 3 21:10 still logged in"));
@@ -1935,15 +1936,27 @@ ESS_WHO=hhok (192.168.0.10)\nESS_END\n";
         let games = a.iter().find(|x| x.name == "games").unwrap();
         assert!(games.flags.iter().any(|x| x.contains("시스템 계정 번호")) && games.flags.iter().any(|x| x.contains("비어")));
         assert_eq!(a.iter().find(|x| x.name == "root").unwrap().password, "locked");
+        let pg = a.iter().find(|x| x.name == "postgres").unwrap();
+        assert!(pg.flags.is_empty() && pg.notes.iter().any(|n| n.contains("PostgreSQL 패키지")), "{pg:?}");
+        let mut g = f.clone();
+        g.sh.insert("postgres".into(), ("set".into(), None, None));
+        let pg = accounts_of(&g).into_iter().find(|x| x.name == "postgres").unwrap();
+        assert!(pg.flags.iter().any(|x| x.contains("로그인할 수 있습니다")), "a postgres account with a password is still flagged: {pg:?}");
 
         let r = build_report(&f, None, None, Admin::Root, true, "root", vec![]);
-        assert_eq!(r.accounts.len(), 6);
+        assert_eq!(r.accounts.len(), 7);
         let w = find(&r, "accounts", "확인이 필요한 계정").unwrap();
+        assert!(!w.detail.contains("postgres"), "postgres with a shell, locked and without keys, is how the package makes it");
         assert!(w.grade == Grade::Warn && w.detail.contains("toor") && w.detail.contains("games"));
         let b = |l: &str| r.baseline.iter().find(|x| x.label.contains(l)).unwrap().state.clone();
         assert_eq!(b("모든 명령을 sudo"), "bad");
         assert_eq!(b("확인이 필요한 계정"), "bad");
         assert_eq!(b("SSH 비밀번호"), "unknown");
+        // the wording follows the state: a problem reads as a problem, not as "없음" with a cross
+        let flagged = r.baseline.iter().find(|x| x.state == "bad" && x.label.contains("확인이 필요한 계정")).unwrap();
+        assert_eq!((flagged.label.as_str(), flagged.section.as_str()), ("확인이 필요한 계정 있음", "accounts-table"));
+        assert!(r.baseline.iter().filter(|x| x.state == "bad").all(|x| !x.label.ends_with("없음") && !x.section.is_empty()), "{:?}", r.baseline);
+        assert_eq!(r.baseline.iter().find(|x| x.label.contains("SSH 비밀번호")).unwrap().label, "SSH 비밀번호 대입 공격 대비", "unknown: just the topic");
         assert_eq!(b("방화벽"), "unknown");
     }
 

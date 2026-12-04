@@ -11,6 +11,10 @@ pub struct Baseline {
     /// `ok`, `bad`, `unknown` (could not read) or `na` (does not apply here).
     pub state: String,
     pub note: String,
+    /// Where the details are: a section id, and title fragments (`|`-separated) of the check to
+    /// jump to (`accounts-table` means the account inventory).
+    pub section: String,
+    pub find: String,
 }
 
 /// One key in an account's `authorized_keys`, as `ssh-keygen -l` reads it.
@@ -74,6 +78,9 @@ const ADMIN_GROUPS: &[(&str, &str)] = &[
     ("disk", "disk 그룹 (디스크 직접 접근: root 와 거의 같은 권한)"),
     ("adm", "adm 그룹 (시스템 로그 읽기)"),
 ];
+
+/// Accounts that packages create with a login shell on purpose.
+const PKG_SHELL: &[(&str, &str)] = &[("postgres", "PostgreSQL")];
 
 // ---- sudo rules ---------------------------------------------------------------------------
 
@@ -294,13 +301,21 @@ pub(crate) fn accounts_of(f: &Facts) -> Vec<Account> {
             }
         }
         roles.dedup();
-        if *uid != 0 && *uid < 1000 && can_login {
-            flags.push(format!("시스템 계정 번호(UID {uid})인데 로그인 셸({shell})이 있습니다 — 직접 만든 게 아니라면 확인하세요"));
-        }
         let (password, pw_changed, expires) = match f.sh.get(name) {
             Some((state, ch, exp)) => (state.clone(), ch.filter(|d| *d > 0).map(|d| d * DAY), exp.filter(|d| *d > 0).map(|d| d * DAY)),
             None => ((if f.shadow { "none" } else { "unknown" }).to_string(), None, None),
         };
+        if *uid != 0 && *uid < 1000 && can_login {
+            // some packages create their account with a shell on purpose; such an account is only
+            // suspicious when it could actually be logged into (a password or SSH keys)
+            let pkg = PKG_SHELL.iter().find(|(n, _)| n == name);
+            let usable = matches!(password.as_str(), "set" | "empty") || f.akeys.iter().any(|(u, _)| u == name) || f.ak_files.get(name) == Some(&false);
+            match pkg {
+                Some((_, what)) if !usable && f.shadow => notes.push(format!("{what} 패키지가 만드는 계정이라 로그인 셸이 있는 것이 정상입니다 (비밀번호 잠김, SSH 키 없음)")),
+                Some((_, what)) => flags.push(format!("{what} 패키지 계정인데 {} — 직접 설정한 게 아니라면 확인하세요", if f.shadow { "비밀번호나 SSH 키로 로그인할 수 있습니다" } else { "로그인 가능한지 확인하지 못했습니다" })),
+                None => flags.push(format!("시스템 계정 번호(UID {uid})인데 로그인 셸({shell})이 있습니다 — 직접 만든 게 아니라면 확인하세요")),
+            }
+        }
         if password == "empty" {
             flags.push("비밀번호가 비어 있습니다 — 비밀번호 없이 로그인될 수 있습니다".to_string());
         }
@@ -371,8 +386,35 @@ pub(crate) fn account_checks(accts: &[Account], c: &mut Vec<Check>) {
 
 // ---- the checklist ---------------------------------------------------------------------------
 
+/// Each item, by its "all good" wording: how it reads when it is a problem, how it reads when it
+/// could not be checked, and where its details are.
+const ITEMS: &[(&str, &str, &str, &str, &str)] = &[
+    ("SSH 비밀번호 대입 공격에 대비됨", "SSH 비밀번호 대입 공격에 대비되지 않음", "SSH 비밀번호 대입 공격 대비", "ssh", "비밀번호 로그인|키보드 입력"),
+    ("root 로 바로 로그인할 수 없음", "root 로 바로 로그인할 수 있음", "root 직접 로그인", "ssh", "root"),
+    ("방화벽이 켜져 있고 기본이 차단", "방화벽이 제대로 막고 있지 않음", "방화벽", "firewall", "방화벽"),
+    ("위험한 서비스가 바깥에 열려 있지 않음", "위험한 서비스가 바깥에 열려 있음", "바깥에 열린 위험한 서비스", "ports", "서버 밖에서|막고 있는지"),
+    ("대기 중인 보안 업데이트 없음", "설치하지 않은 보안 업데이트 있음", "대기 중인 보안 업데이트", "updates", "보안 업데이트|업데이트"),
+    ("보안 업데이트 자동 설치", "보안 업데이트를 자동으로 설치하지 않음", "보안 업데이트 자동 설치", "updates", "자동"),
+    ("비밀번호 없는 계정·숨은 root 계정 없음", "비밀번호 없는 계정이나 숨은 root 계정 있음", "비밀번호 없는 계정·숨은 root 계정", "accounts", "UID 0|비어 있는"),
+    ("비밀번호 없이 모든 명령을 sudo 하는 계정 없음", "비밀번호 없이 모든 명령을 sudo 하는 계정 있음", "비밀번호 없는 sudo", "accounts", "비밀번호 없이 모든 명령|빠져나갈|sudo 설정"),
+    ("확인이 필요한 계정 없음", "확인이 필요한 계정 있음", "확인이 필요한 계정", "accounts-table", "확인이 필요한 계정"),
+    ("IPv6 연결도 방화벽이 검사", "IPv6 연결은 방화벽이 검사하지 않음", "IPv6 방화벽", "ports", "IPv6"),
+];
+
 fn item(label: &str, state: &str, note: impl Into<String>) -> Baseline {
-    Baseline { label: label.to_string(), state: state.to_string(), note: note.into() }
+    let (label, section, find) = match ITEMS.iter().find(|i| i.0 == label) {
+        Some((ok, bad, topic, sec, find)) => (
+            match state {
+                "ok" => *ok,
+                "bad" => *bad,
+                _ => *topic,
+            },
+            *sec,
+            *find,
+        ),
+        None => (label, "", ""),
+    };
+    Baseline { label: label.to_string(), state: state.to_string(), note: note.into(), section: section.to_string(), find: find.to_string() }
 }
 
 pub(crate) fn baseline(f: &Facts, ssh: Option<&SshdStatus>, fw: Option<&FirewallStatus>, accts: &[Account]) -> Vec<Baseline> {

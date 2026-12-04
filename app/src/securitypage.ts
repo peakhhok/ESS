@@ -3,7 +3,7 @@
 // open ports and a few system settings — as plain-language checks with a rough score.
 // Strictly read-only; the fixes are only suggested (with a shortcut to the page that can do them).
 
-import { api, errText, type AccountKey, type Grade, type KeyInfo, type Overview, type SecurityCheck, type SecurityReport, type ServerAccount } from "./api";
+import { api, errText, type AccountKey, type Grade, type KeyInfo, type Overview, type SecurityCheck, type SecurityBaseline, type SecurityReport, type ServerAccount } from "./api";
 import { adminProblem } from "./sshd";
 import { attachToAi } from "./aichat";
 import { clear, copyText, h } from "./util";
@@ -175,7 +175,7 @@ export function renderSecurity(container: HTMLElement, ov: Overview, go: (page: 
         let checks = [...s.checks].sort((a, b) => ORDER.indexOf(a.grade) - ORDER.indexOf(b.grade));
         if (onlyProblems) checks = checks.filter((c) => c.grade === "bad" || c.grade === "warn" || c.grade === "unknown");
         const worst = s.checks.reduce<Grade>((w, c) => (ORDER.indexOf(c.grade) < ORDER.indexOf(w) ? c.grade : w), "good");
-        const card = h("div", { class: "sr-card" },
+        const card = h("div", { class: "sr-card", "data-sec": s.id },
           h("div", { class: "sr-card-h" }, h("span", { class: `sr-dot ${worst}` }, GRADE[worst].icon), h("b", {}, s.title), h("span", { class: "muted" }, ` ${s.checks.length}개 항목`)));
         if (!checks.length) card.append(h("div", { class: "muted sr-none" }, "표시할 문제가 없습니다."));
         for (const c of checks) card.append(row(c));
@@ -184,7 +184,7 @@ export function renderSecurity(container: HTMLElement, ov: Overview, go: (page: 
       }
       body.append(glossary());
     }
-    const row = (c: SecurityCheck) => h("div", { class: `sr-row ${c.grade}` },
+    const row = (c: SecurityCheck) => h("div", { class: `sr-row ${c.grade}`, "data-title": c.title },
       h("span", { class: `sr-ic ${c.grade}`, title: GRADE[c.grade].label }, GRADE[c.grade].icon),
       h("div", { class: "sr-txt" },
         h("div", { class: "sr-t" }, c.title),
@@ -201,10 +201,34 @@ export function renderSecurity(container: HTMLElement, ov: Overview, go: (page: 
     const verdict = bad === 0 && unk === 0 ? "기본은 갖췄습니다." : bad === 0 ? `빠진 것은 없지만 ${unk}개는 확인하지 못했습니다.` : `기본 중 ${bad}개가 빠져 있습니다${unk ? ` (확인 못 함 ${unk}개)` : ""}.`;
     return h("div", { class: `sr-card sr-base ${bad ? "bad" : unk ? "unknown" : "good"}` },
       h("div", { class: "sr-card-h" }, h("b", {}, `✅ 기본 점검 ${ok}/${counted.length}`), h("span", { class: "muted" }, ` ${verdict}`)),
-      h("div", { class: "sr-base-list" }, ...bl.map((b) => h("div", { class: `sr-base-i ${BL[b.state].cls}` },
-        h("span", { class: `sr-ic ${BL[b.state].cls}` }, BL[b.state].icon),
-        h("span", {}, b.label, b.note ? h("span", { class: "muted" }, ` — ${b.note}`) : null)))),
+      h("div", { class: "sr-base-list" }, ...bl.map((b) => {
+        const go = (b.state === "bad" || b.state === "unknown") && !!b.section;
+        return h(go ? "button" : "div", { class: `sr-base-i ${BL[b.state].cls}${go ? " go" : ""}`, type: go ? "button" : undefined, title: go ? "눌러서 자세한 내용으로 이동" : undefined, onclick: go ? () => jumpTo(b) : undefined },
+          h("span", { class: `sr-ic ${BL[b.state].cls}` }, BL[b.state].icon),
+          h("span", {}, b.label, b.note ? h("span", { class: "muted" }, ` — ${b.note}`) : null),
+          go ? h("span", { class: "sr-go" }, "›") : null);
+      })),
       h("div", { class: "muted sr-base-foot" }, "이것만으로 완벽해지지는 않지만, 모두 ✓ 이면 흔한 공격 대부분은 막을 수 있는 기본 상태입니다. ? 는 문제가 없다는 뜻이 아니라 읽지 못했다는 뜻입니다."));
+  }
+
+  /** Scroll to the check (or account row) behind a checklist item and make it blink once. */
+  function jumpTo(b: SecurityBaseline) {
+    const needles = b.find.split("|").filter(Boolean);
+    let target: HTMLElement | null = null;
+    if (b.section === "accounts-table") {
+      target = mainEl.querySelector<HTMLElement>(".sr-acct tr.flag") ?? mainEl.querySelector<HTMLElement>(".sr-accts");
+    } else {
+      const card = mainEl.querySelector<HTMLElement>(`.sr-card[data-sec="${b.section}"]`);
+      const rows = card ? [...card.querySelectorAll<HTMLElement>(".sr-row")] : [];
+      const hit = (pick: (r: HTMLElement) => boolean) => { for (const n of needles) { const r = rows.find((x) => pick(x) && (x.dataset.title ?? "").includes(n)); if (r) return r; } return null; };
+      target = hit((r) => !r.classList.contains("good")) ?? hit(() => true) ?? card;
+    }
+    if (!target) return;
+    target.scrollIntoView({ behavior: "smooth", block: "center" });
+    target.classList.remove("sr-flash");
+    void target.offsetWidth;
+    target.classList.add("sr-flash");
+    setTimeout(() => target!.classList.remove("sr-flash"), 1800);
   }
 
   function accountsCard(accts: ServerAccount[]) {

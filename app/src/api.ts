@@ -388,7 +388,14 @@ export interface SecurityReport {
   notes: string[];
 }
 
-export interface SecurityBaseline { label: string; state: "ok" | "bad" | "unknown" | "na"; note: string }
+export interface SecurityBaseline {
+  label: string;
+  state: "ok" | "bad" | "unknown" | "na";
+  note: string;
+  /** Where the details are: a section id (or `accounts-table`) and `|`-separated title fragments. */
+  section: string;
+  find: string;
+}
 export interface AccountKey { bits: number; kind: string; fingerprint: string; comment: string }
 export interface ServerAccount {
   name: string;

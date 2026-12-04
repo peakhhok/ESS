@@ -514,6 +514,11 @@ ol.steps { margin: 8px 0 8px 18px; padding: 0; font-size: 13px; line-height: 1.6
 .sr-base.bad { border-color: #7f1d1d; }
 .sr-base-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 4px 16px; padding: 10px 12px; font-size: 13px; }
 .sr-base-i { display: flex; gap: 8px; align-items: flex-start; }
+button.sr-base-i { background: none; border: 0; color: inherit; font: inherit; text-align: left; padding: 2px 4px; margin: -2px -4px; border-radius: 6px; cursor: pointer; }
+button.sr-base-i:hover { background: var(--panel-2); }
+.sr-go { margin-left: auto; color: var(--muted); padding-left: 6px; }
+@keyframes sr-flash { 0%, 60% { box-shadow: inset 0 0 0 2px var(--warn); background: rgba(251, 191, 36, 0.15); } 100% { box-shadow: none; } }
+.sr-flash, tr.sr-flash td { animation: sr-flash 1.8s ease-out; }
 .sr-base-foot { font-size: 12px; padding: 6px 12px 10px; }
 .sr-acct-wrap { overflow-x: auto; }
 .sr-acct { width: 100%; border-collapse: collapse; font-size: 12px; }
