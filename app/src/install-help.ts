@@ -1,0 +1,81 @@
+// What to type to install a command that the server does not have, for that server's package manager.
+
+export type PM = "apt" | "dnf" | "yum" | "pacman" | "apk" | "zypper";
+
+/** Package names that differ from the command name (or between distributions). A plain string = same on every distribution. */
+const PKG: Record<string, string | Partial<Record<PM, string>>> = {
+  tree: "tree", htop: "htop", curl: "curl", wget: "wget", git: "git", vim: "vim", nano: "nano", rsync: "rsync",
+  tmux: "tmux", screen: "screen", jq: "jq", unzip: "unzip", zip: "zip", lsof: "lsof", strace: "strace", ncdu: "ncdu",
+  iotop: "iotop", nmap: "nmap", tcpdump: "tcpdump", traceroute: "traceroute", telnet: "telnet", bc: "bc", less: "less",
+  file: "file", make: "make", python3: "python3", sudo: "sudo", bzip2: "bzip2", ethtool: "ethtool", iftop: "iftop",
+  nload: "nload", lynx: "lynx", rg: "ripgrep", fzf: "fzf", ufw: "ufw", iptables: "iptables", emacs: "emacs",
+  dig: { apt: "dnsutils", dnf: "bind-utils", yum: "bind-utils", pacman: "bind", apk: "bind-tools", zypper: "bind-utils" },
+  nslookup: { apt: "dnsutils", dnf: "bind-utils", yum: "bind-utils", pacman: "bind", apk: "bind-tools", zypper: "bind-utils" },
+  host: { apt: "bind9-host", dnf: "bind-utils", yum: "bind-utils", pacman: "bind", apk: "bind-tools", zypper: "bind-utils" },
+  ifconfig: "net-tools", netstat: "net-tools", route: "net-tools", arp: "net-tools",
+  ping: { apt: "iputils-ping", dnf: "iputils", yum: "iputils", pacman: "iputils", apk: "iputils", zypper: "iputils" },
+  nc: { apt: "netcat-openbsd", dnf: "nmap-ncat", yum: "nmap-ncat", pacman: "openbsd-netcat", apk: "netcat-openbsd", zypper: "netcat-openbsd" },
+  ip: { apt: "iproute2", dnf: "iproute", yum: "iproute", pacman: "iproute2", apk: "iproute2", zypper: "iproute2" },
+  ss: { apt: "iproute2", dnf: "iproute", yum: "iproute", pacman: "iproute2", apk: "iproute2", zypper: "iproute2" },
+  iostat: "sysstat", mpstat: "sysstat", sar: "sysstat", pidstat: "sysstat",
+  watch: { apt: "procps", dnf: "procps-ng", yum: "procps-ng", pacman: "procps-ng", apk: "procps", zypper: "procps" },
+  pgrep: { apt: "procps", dnf: "procps-ng", yum: "procps-ng", pacman: "procps-ng", apk: "procps", zypper: "procps" },
+  pkill: { apt: "procps", dnf: "procps-ng", yum: "procps-ng", pacman: "procps-ng", apk: "procps", zypper: "procps" },
+  free: { apt: "procps", dnf: "procps-ng", yum: "procps-ng", pacman: "procps-ng", apk: "procps", zypper: "procps" },
+  locate: { apt: "plocate", dnf: "plocate", yum: "mlocate", pacman: "plocate", apk: "mlocate", zypper: "mlocate" },
+  xz: { apt: "xz-utils", dnf: "xz", yum: "xz", pacman: "xz", apk: "xz", zypper: "xz" },
+  "7z": { apt: "p7zip-full", dnf: "p7zip", yum: "p7zip", pacman: "p7zip", apk: "p7zip", zypper: "p7zip" },
+  gcc: "gcc",
+  "g++": { apt: "g++", dnf: "gcc-c++", yum: "gcc-c++", pacman: "gcc", apk: "g++", zypper: "gcc-c++" },
+  ssh: { apt: "openssh-client", dnf: "openssh-clients", yum: "openssh-clients", pacman: "openssh", apk: "openssh-client", zypper: "openssh" },
+  scp: { apt: "openssh-client", dnf: "openssh-clients", yum: "openssh-clients", pacman: "openssh", apk: "openssh-client", zypper: "openssh" },
+  sftp: { apt: "openssh-client", dnf: "openssh-clients", yum: "openssh-clients", pacman: "openssh", apk: "openssh-client", zypper: "openssh" },
+  crontab: { apt: "cron", dnf: "cronie", yum: "cronie", pacman: "cronie", apk: "dcron", zypper: "cron" },
+  sqlite3: { apt: "sqlite3", dnf: "sqlite", yum: "sqlite", pacman: "sqlite", apk: "sqlite", zypper: "sqlite3" },
+  "pip3": { apt: "python3-pip", dnf: "python3-pip", yum: "python3-pip", pacman: "python-pip", apk: "py3-pip", zypper: "python3-pip" },
+  node: { apt: "nodejs", dnf: "nodejs", yum: "nodejs", pacman: "nodejs", apk: "nodejs", zypper: "nodejs" },
+  npm: "npm",
+  mtr: { apt: "mtr-tiny", dnf: "mtr", yum: "mtr", pacman: "mtr", apk: "mtr", zypper: "mtr" },
+};
+
+/** The commands worth checking on a server. */
+export const PROBE_NAMES: string[] = Object.keys(PKG);
+
+/** The package that provides `cmd`; `guess` = it is not in the table, so the command name is assumed. */
+export function packageFor(cmd: string, pm: string | null): { name: string; guess: boolean } {
+  const e = PKG[cmd];
+  if (e === undefined) return { name: cmd, guess: true };
+  if (typeof e === "string") return { name: e, guess: false };
+  return { name: (pm && e[pm as PM]) || cmd, guess: !(pm && e[pm as PM]) };
+}
+
+const VERB: Record<PM, string> = { apt: "apt install", dnf: "dnf install", yum: "yum install", pacman: "pacman -S", apk: "apk add", zypper: "zypper install" };
+
+/** The install command for `cmd`, or null when the package manager is unknown. */
+export function installCommand(cmd: string, pm: string | null, root: boolean): { text: string; guess: boolean } | null {
+  if (!pm || !(pm in VERB)) return null;
+  const { name, guess } = packageFor(cmd, pm);
+  return { text: `${root ? "" : "sudo "}${VERB[pm as PM]} ${name}`, guess };
+}
+
+/** "bash: tree: command not found" and its relatives (bash/zsh/dash, English/Korean, Ubuntu's hint). */
+const NOT_FOUND: RegExp[] = [
+  /(?:^|\s)([A-Za-z0-9._+-]+): (?:command not found|명령어를 찾을 수 없음|명령을 찾을 수 없습니다|not found)\s*$/,
+  /command not found: ([A-Za-z0-9._+-]+)\s*$/,
+  /Command '([A-Za-z0-9._+-]+)' not found/,
+];
+
+export function notFoundCommand(line: string): string | null {
+  for (const re of NOT_FOUND) {
+    const m = re.exec(line);
+    if (m) return m[1];
+  }
+  return null;
+}
+
+export interface ToolsInfo {
+  pm: string | null;
+  root: boolean;
+  os: string | null;
+  missing: Set<string>;
+}

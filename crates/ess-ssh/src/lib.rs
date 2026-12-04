@@ -11,6 +11,7 @@ mod search;
 mod sshd;
 mod sftp;
 mod textfile;
+mod tools;
 mod terminal;
 mod vi;
 
@@ -19,6 +20,7 @@ pub use cwd::{cwd_tracking_installed, install_cwd_tracking, remove_cwd_tracking,
 pub use executor::SshExecutor;
 pub use hostkey::{scan_host_key, HostKeyInfo};
 pub use search::{Hit, SearchKind, SearchResult, MAX_HITS};
+pub use tools::{probe_tools, ToolsReport};
 pub use sshd::{sshd_apply_unconfirmed, sshd_change, sshd_change_with, sshd_status, Admin, ChangeOutcome, ChangeReport, ConfigLine, Finding, Level, Paths as SshdPaths, SshdChange, SshdStatus};
 pub use sftp::{plan_local, upload, Failure, LocalEntry, Overwrite, Plan, Progress, UploadReport, UploadRequest};
 pub use terminal::{open_terminal, open_terminal_with, OpenOptions, OpenedTerminal, TerminalEvent, TerminalHandle};

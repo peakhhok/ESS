@@ -18,7 +18,7 @@
 | 호스트 위조(MITM) | 서버별 호스트 키 지문 저장 및 변경 시 경고 (ess-ssh 단계에서 구현) |
 | 키 유출 후 악용 | `authorized_keys`의 `from=` 등 서버 측 옵션으로 제한 |
 | 명령행 인자 주입 | 호스트/사용자명 화이트리스트 검증 (`-`로 시작 불가 등), `authorized_keys` 옵션은 한 줄·따옴표 균형 검증 |
-| sudo 비밀번호 유출 | 볼트·디스크·로그에 저장하지 않음. 명령행이 아니라 stdin으로 전달하고 호출이 끝나면 `Zeroizing`으로 소거 |
+| sudo 비밀번호 유출 | 사용자가 보관을 선택한 경우에만 `VaultData.sudo`(서버 id → 비밀번호)에 암호화되어 저장되고 UI로는 id 목록(`sudo_servers`)만 나간다. 명령행이 아니라 stdin으로 전달하고 호출이 끝나면 `Zeroizing`으로 소거. 서버를 지우면 함께 삭제 |
 | sshd 설정 변경으로 접속 불능 | 백업 + `sshd -t`/`-T` 검증 + 서버측 90초 자동 복원 타이머 + 새 연결 성공 시에만 확정 |
 | 메모리 잔류 | `zeroize`로 DEK/KEK/개인키 문자열 소거. 로그·Debug 출력에서 비밀값 마스킹 |
 
@@ -148,12 +148,19 @@ Debian/Ubuntu의 기본 `vi`는 `vim-tiny`이고, 사용자 `~/.vimrc`(또는 `~
 ## 비밀번호 항목과 서버 SSH 설정 (v0.11)
 
 - **비밀번호 항목**: `KeyEntry.kind`(`key`/`password`, 기본 `key`라 옛 볼트는 그대로 열린다). 비밀번호는 `private_openssh` 자리에 저장돼 볼트와 함께 암호화되고 `Secret`으로 다뤄진다. 접속(`conn.rs::password_login`)은 `password` 방식을 먼저, 거절되면 `keyboard-interactive`로 모든 질문에 같은 비밀번호를 답한다(PAM 구성은 이 방식만 여는 경우가 많다, 최대 4번 질문). 회전(`rotate_key`는 오류), 개인키 내보내기, 회전 알림(`keys_due_for_rotation`)에서 제외. UI의 `KeyInfo`에는 비밀번호가 실리지 않는다.
-- **상태 읽기**(`ess-ssh/src/sshd.rs`): `sh -c '<스크립트>'`로 실행하고 sudo 비밀번호는 **stdin 한 줄**로만 넘긴다(명령행·`ps`에 안 보임, 호출이 끝나면 버림, `Zeroizing`). 비루트는 `sudo -S -k -p "" sshd -T -C user=<접속 계정>,host=localhost,addr=127.0.0.1`, 루트는 직접. `LC_ALL=C`로 sudo 메시지를 영어로 고정해 `NeedPassword/WrongPassword/NoSudo`를 구분한다. root가 아니어도 `sshd_config`·`sshd_config.d`의 관련 줄(`file:line`)과 `Match` 유무는 보여 준다. 평가(`assess`)는 좋음/참고/주의/위험 4단계의 쉬운 말.
+- **상태 읽기**(`ess-ssh/src/sshd.rs`): `sh -c '<스크립트>'`로 실행하고 sudo 비밀번호는 **stdin 한 줄**로만 넘긴다(명령행·`ps`에 안 보임, 호출 뒤 `Zeroizing`으로 소거). 비루트는 `sudo -S -k -p "" sshd -T -C user=<접속 계정>,host=localhost,addr=127.0.0.1`, 루트는 직접. `LC_ALL=C`로 sudo 메시지를 영어로 고정해 `NeedPassword/WrongPassword/NoSudo`를 구분한다. root가 아니어도 `sshd_config`·`sshd_config.d`의 관련 줄(`file:line`)과 `Match` 유무는 보여 준다. 평가(`assess`)는 좋음/참고/주의/위험 4단계의 쉬운 말.
 - **설정 변경 절차**(`sshd_change`): ① 현재 설정이 `sshd -t`를 통과하는지(이미 깨졌으면 손대지 않음) ② `00-ess.conf`와 `sshd_config`를 `/etc/ssh/ess-backup/`에 백업하고 자기완결 `rollback.sh` 작성 ③ `sshd_config.d/00-ess.conf`에 지시어를 합쳐 쓴다(같은 지시어는 교체, `00-`이라 다른 조각보다 먼저 읽힘) ④ `sshd -t` ⑤ `sshd -T -C user=…`에 기대한 값이 실제로 나오는지(앞쪽 줄·`Match`가 덮으면 여기서 되돌리고 멈춤) ⑥ `pending` 표시 + **분리된 타이머**(`setsid nohup sh rollback.sh delayed`, 기본 90초 뒤 `pending`이 남아 있으면 복원+reload) ⑦ reload(`systemctl reload ssh|sshd` → `service` → pid 파일 SIGHUP) ⑧ **새 연결**로 로그인 확인(reload 직후 리스닝 소켓이 잠깐 닫히므로 0.6초 간격 5회 재시도) ⑨ 성공 → `pending` 삭제(확정) / 실패 → 지금 연결로 `rollback.sh`, 그것도 안 되면 타이머가 되돌림. 모든 페이로드는 임시 파일로 써서 `sudo sh <파일>`로 실행하므로 sudo가 읽는 stdin은 비밀번호뿐이다. 바꾸는 값은 고정 목록(`SshdChange`: `PasswordAuthentication no` + `ChallengeResponseAuthentication no`(= `KbdInteractiveAuthentication`의 옛 이름, 모든 버전에서 통함), `PermitRootLogin no`, 되돌리기)이며 자유 입력은 없다.
 - **잠금 방지**: 비밀번호로 접속 중인 서버에서 비밀번호 로그인을 끄는 것, root로 접속 중인데 root 로그인을 막는 것은 시작 전에 거절한다. 드롭인 방식이므로 `sshd_config`에 `Include /etc/ssh/sshd_config.d/*.conf`가 없는 오래된 서버에서는 ⑤에서 "적용 안 됨"으로 멈춘다(자동 수정 안 함).
 - **키로 전환**(`convert_to_key`): 새 Ed25519 키를 만들어 비밀번호 로그인으로 `authorized_keys`에 등록(서버의 `authorized_options` 포함) → 새 키로 로그인 확인(실패하면 방금 넣은 키를 지움) → 확인된 뒤에야 볼트에 키를 저장하고 서버의 `key_id`를 바꾼다(`finish_conversion`). 비밀번호 항목은 남긴다. 옵션으로 이어서 비밀번호 로그인 끄기. 서버 편집 창이 열려 있는 동안 전환하면 그 창의 저장은 막는다(옛 `key_id`로 되돌리는 것 방지).
 - **테스트**: 진짜 `sshd`(+sudo 계정)로 적용·확정·되돌리기, 확인 실패 시 롤백, 확정 없이 두면 서버 타이머가 복원, 앞쪽 줄이 덮는 경우·깨진 설정, 잠금 조합 거절, 비밀번호 서버→키→비밀번호 끄기 전체 흐름, PAM(keyboard-interactive) 비밀번호 로그인.
 - **한계**: `keyboard-interactive`(PAM) 경로는 `PasswordAuthentication no` + `UsePAM yes` 서버로 시험했다(PAM이 다른 질문을 하거나 2단계 인증을 요구하는 서버는 대상이 아니다). Windows 서버·비-`sshd` 서버는 대상이 아니다. 서버 비밀번호 자동 회전은 만들지 않았다.
+
+## 우클릭 SSH 설정·전체 화면 도우미·미설치 명령 (v0.12)
+
+- **우클릭 메뉴의 SSH 설정**(`sshmenu.ts`): 컨텍스트 메뉴에 `custom` 항목(접이식 패널)을 넣을 수 있게 했다(`MenuCustom`, 메뉴 안 휠 스크롤은 닫지 않음, 내용이 커지면 `fit()`으로 위치 재조정). 펼치면 `sshd_status`(보관된 sudo 비밀번호 사용)를 읽어 체크 상자 + 실제 설정값 목록을 그린다. 체크 상자는 눌러도 바로 바뀌지 않고 확인 줄(`바꾸기/취소`)을 거쳐 서버가 확정해 다시 읽은 뒤에야 바뀐다. 켜기 방향(`PasswordLoginOn`, `RootLoginKeyOnly`)은 "보안이 약해짐" 경고를 붙인다. 잠금 조합(비밀번호로 접속 중 비밀번호 로그인 끄기, root로 접속 중 root 막기)은 체크 상자를 비활성화한다.
+- **sudo 비밀번호 보관**: `sshd_register_sudo`가 비밀번호를 서버에서 실제로 써 보고(`admin == sudo`) 성공했을 때만 볼트에 넣는다. 이후 `sshd_status/sshd_change/convert_to_key`는 `pick_sudo`로 (방금 입력 > 저장된 로그인 비밀번호 > 보관된 sudo) 순서로 고른다.
+- **전체 화면 프로그램 도우미**(`screen-help.ts`): 대체 화면이면 화면 아래 줄·`~` 채움줄·`(END)` 같은 모양과 마지막으로 친 명령(`lastCommand`)으로 nano/vim/less/top/htop을 알아보고 단축키를 정적 목록으로 보여 준다(클릭해도 아무 키도 보내지 않는다). nano는 화면 아래 단축키 줄(`^X`+`^O|^G|^W`+`^K`)로 알아보므로 언어와 상관없다.
+- **미설치 명령**: 세션을 열면 `server_tools`(읽기 전용, sudo 없음)가 helper 사전의 외부 명령 약 70개를 `command -v`로 확인하고 패키지 관리자(`apt-get→apt, dnf, yum, pacman, apk, zypper`)·root 여부·OS 이름을 돌려준다(서버당 10분 캐시). 없는 명령은 목록에서 주황색 + ⬇, 툴팁·노트에 `sudo apt install <패키지>`(root면 sudo 생략). 패키지 이름이 배포판마다 다른 것(`dig`→`dnsutils`/`bind-utils`/`bind`, `ping`→`iputils-ping`…)은 표(`install-help.ts`)에 있고, 표에 없으면 명령 이름을 추측으로 쓰고 "다를 수 있어요"를 붙인다. 프롬프트가 비어 있고 바로 위가 `X: command not found`/`명령어를 찾을 수 없음`/Ubuntu의 `Command 'X' not found`이면 "설치" 항목을 제안한다(클릭하면 입력만, Enter는 사용자가).
 
 ## 알려진 한계 / 다음 단계
 

@@ -3,6 +3,8 @@
 // It never tracks keystrokes. It reads what is on the terminal screen: the line the cursor is on, cut at
 // the cursor, minus the prompt (text up to the first "$ ", "# ", "% " …). That way history, Tab completion
 // and editing all just work, and a password prompt (which echoes nothing) shows nothing.
+import { installCommand, notFoundCommand, type ToolsInfo } from "./install-help";
+import { commandWord, detectProgram, PROGRAMS, type Program, type ProgramId } from "./screen-help";
 import { COMMANDS, COMMAND_MAP, TAGS, commandsWithTag, tagsOf, type Cmd, type Opt, type Sub } from "./cmd-help";
 import { analyzeSql, SQL_NAME, sqlStarters, sqlTags, sqlWithTag, type Ctx, type SqlCtx, type SqlRow } from "./sql-help";
 import { h } from "./util";
@@ -26,7 +28,7 @@ export function onHelperEnabled(f: () => void) { listeners.add(f); }
 /** Minimal view of an xterm `Terminal` (keeps this file testable). */
 interface TermLike {
   buffer: { active: {
-    type: string; baseY: number; cursorY: number; cursorX: number;
+    type: string; baseY: number; cursorY: number; cursorX: number; length: number;
     getLine(y: number): { isWrapped: boolean; translateToString(trimRight?: boolean, start?: number, end?: number): string } | undefined;
   } };
 }
@@ -42,6 +44,30 @@ const DB_PROMPTS: [SqlCtx, RegExp, boolean][] = [
   ["sqlite", /^sqlite> /, false],
   ["sqlite", /^\s*\.\.\.> /, true],
 ];
+
+/** The visible lines of the full-screen (alternate) buffer; null on the normal screen. */
+export function readScreen(term: TermLike): string[] | null {
+  const buf = term.buffer.active;
+  if (buf.type === "normal") return null;
+  const rows: string[] = [];
+  for (let y = 0; y < buf.length; y++) rows.push(buf.getLine(y)?.translateToString(true) ?? "");
+  return rows;
+}
+
+/** The command the shell just said it could not find, when the prompt is empty right below that message. */
+export function notFoundAbove(term: TermLike): string | null {
+  const buf = term.buffer.active;
+  if (buf.type !== "normal") return null;
+  let y = buf.baseY + buf.cursorY - 1;
+  for (let n = 0; n < 6 && y >= 0; n++, y--) {
+    const text = buf.getLine(y)?.translateToString(true) ?? "";
+    if (text.trim() === "") continue;
+    const c = notFoundCommand(text);
+    if (c) return c;
+    if (PROMPT.test(text)) break; // an earlier prompt line: the message (if any) is not about the last command
+  }
+  return null;
+}
 
 /** What is being typed and where: the text after the prompt on the cursor's line; null when no prompt is in sight. */
 export interface Input { ctx: Ctx; text: string; cont: boolean }
@@ -102,6 +128,8 @@ const SUDO_VALUE = new Set(["-u", "-g", "-h", "-p", "-C", "-U", "-r", "-t"]);
 
 export type Help =
   | { kind: "idle" }
+  | { kind: "program"; id: ProgramId; prog: Program }
+  | { kind: "notfound"; cmd: string }
   | { kind: "start"; ctx: Ctx }
   | { kind: "sql"; ctx: SqlCtx; title: string; desc: string; note: string; rows: SqlRow[] }
   | { kind: "cmds"; typed: string; items: { name: string; d: string }[]; total: number; exact: Cmd | null }
@@ -224,6 +252,8 @@ export interface HelperUi {
   el: HTMLElement;
   /** Re-read the terminal (null = no terminal) and redraw soon. */
   schedule(term: TermLike | null): void;
+  /** What the active server has installed (null = unknown): marks missing commands and offers install commands. */
+  setTools(tools: ToolsInfo | null): void;
   refresh(): void;
 }
 
@@ -239,14 +269,34 @@ export function createHelper(insert: (text: string) => void): HelperUi {
   tagsEl.addEventListener("wheel", (e) => { tagsEl.scrollLeft += e.deltaY; e.preventDefault(); }, { passive: false });
 
   let term: TermLike | null = null;
+  /** What the active server has installed (null = not known). */
+  let tools: ToolsInfo | null = null;
+  /** The last command seen at a prompt: tells vi from less when the screen alone does not. */
+  let lastCommand: string | null = null;
   let raf = 0;
   let sig = "";
   /** The tag picked on the empty-prompt view (per client); null = the recommended list. */
   const picked: Record<string, string | null> = {};
 
-  function item(key: HTMLElement | string, desc: string, text: string, opts: { used?: boolean; title?: string } = {}): HTMLElement {
+  /** Install hint for a command this server lacks (null when it is there, or we do not know). */
+  function lacking(name: string): { text: string | null; guess: boolean } | null {
+    if (!tools || !tools.missing.has(name)) return null;
+    const i = installCommand(name, tools.pm, tools.root);
+    return { text: i ? i.text : null, guess: i ? i.guess : false };
+  }
+  const lackTip = (name: string): string => {
+    const l = lacking(name);
+    return l ? `\n⚠ 이 서버에는 설치되어 있지 않습니다${l.text ? `\n설치: ${l.text}${l.guess ? " (패키지 이름은 다를 수 있어요)" : ""}` : ""}` : "";
+  };
+
+  const lackNote = (name: string): string | null => {
+    const l = lacking(name);
+    return l ? `⚠ 이 서버에는 설치되어 있지 않습니다${l.text ? ` — 설치: ${l.text}` : ""}` : null;
+  };
+
+  function item(key: HTMLElement | string, desc: string, text: string, opts: { used?: boolean; title?: string; missing?: boolean } = {}): HTMLElement {
     return h("button", {
-      class: `hp-item${opts.used ? " used" : ""}`,
+      class: `hp-item${opts.used ? " used" : ""}${opts.missing ? " missing" : ""}`,
       title: opts.title ?? desc,
       // keep the terminal focused: a click here must not steal the keyboard
       onmousedown: (e: Event) => e.preventDefault(),
@@ -264,19 +314,50 @@ export function createHelper(insert: (text: string) => void): HelperUi {
 
   function render() {
     raf = 0;
-    const help = analyze(term ? readInput(term) : null);
-    const s = JSON.stringify([help.kind, "ctx" in help ? help.ctx : "", help.kind === "start" ? picked[help.ctx] ?? null : "", help.kind === "sql" ? [help.title, help.desc, help.rows.map((r) => r.k + (r.used ? "*" : "") + r.ins).join("|")] : "", "typed" in help ? help.typed : "", "word" in help ? help.word : "", "name" in help ? help.name : "", "sub" in help ? help.sub?.n : "", "lead" in help ? help.lead : "", "used" in help ? [...help.used] : ""]);
+    const screen = term ? readScreen(term) : null;
+    const input = term && !screen ? readInput(term) : null;
+    if (input && input.ctx === "shell") lastCommand = commandWord(input.text) ?? lastCommand;
+    const program = screen ? detectProgram(screen, lastCommand) : null;
+    let help: Help = program ? { kind: "program", id: program, prog: PROGRAMS[program] } : analyze(input);
+    if (!program && input && input.ctx === "shell" && input.text.trim() === "" && term) {
+      const nf = notFoundAbove(term);
+      if (nf) help = { kind: "notfound", cmd: nf };
+    }
+    const s = JSON.stringify([help.kind, help.kind === "program" ? help.id : "", help.kind === "notfound" ? help.cmd : "", tools ? [tools.pm, tools.root, [...tools.missing].join(",")] : "", "ctx" in help ? help.ctx : "", help.kind === "start" ? picked[help.ctx] ?? null : "", help.kind === "sql" ? [help.title, help.desc, help.rows.map((r) => r.k + (r.used ? "*" : "") + r.ins).join("|")] : "", "typed" in help ? help.typed : "", "word" in help ? help.word : "", "name" in help ? help.name : "", "sub" in help ? help.sub?.n : "", "lead" in help ? help.lead : "", "used" in help ? [...help.used] : ""]);
     if (s === sig) return;
     sig = s;
     list.replaceChildren();
     list.scrollTop = 0;
     note.textContent = "";
+    note.classList.remove("lack");
     moreEl.textContent = "";
     head.replaceChildren();
     tagsEl.replaceChildren();
     el.classList.toggle("with-tags", help.kind === "start");
+    el.classList.toggle("program", help.kind === "program");
 
     switch (help.kind) {
+      case "program":
+        head.append(h("b", {}, help.prog.title), h("span", { class: "muted" }, ` — ${help.prog.desc}`));
+        note.textContent = help.prog.note;
+        for (const [k, d] of help.prog.rows) {
+          list.append(h("div", { class: "hp-item static", title: d }, h("code", { class: "hp-k" }, k), h("span", { class: "hp-d" }, d)));
+        }
+        break;
+      case "notfound": {
+        const i = installCommand(help.cmd, tools?.pm ?? null, tools?.root ?? false);
+        head.append(h("b", {}, help.cmd), h("span", { class: "muted" }, " — 이 서버에 설치되어 있지 않은 명령입니다"));
+        note.textContent = [tools?.os, i?.guess ? "패키지 이름은 다를 수 있어요" : ""].filter(Boolean).join(" · ");
+        if (i) {
+          list.append(item("설치", i.text, i.text, { title: `${i.text}\n클릭하면 입력됩니다 (Enter로 실행)` }));
+        } else {
+          for (const [pm, text] of [["apt", "Debian·Ubuntu"], ["dnf", "Fedora·RHEL"], ["pacman", "Arch"], ["apk", "Alpine"]] as const) {
+            const c = installCommand(help.cmd, pm, false)!;
+            list.append(item(pm, `${c.text}  (${text})`, c.text, { title: c.text }));
+          }
+        }
+        break;
+      }
       case "idle":
         head.append(h("b", {}, "리눅스 도우미"));
         note.textContent = "프롬프트에서 명령어를 입력하면 설명이 나옵니다";
@@ -291,7 +372,7 @@ export function createHelper(insert: (text: string) => void): HelperUi {
             const c = COMMAND_MAP.get(n);
             if (!c) continue;
             const tags = tagsOf(n).map((t) => `#${t}`).join(" ");
-            list.append(item(n, c.d, n + " ", { title: `${c.d}${c.ex ? `\n예) ${c.ex}` : ""}\n${tags}` }));
+            list.append(item(n, c.d, n + " ", { title: `${c.d}${c.ex ? `\n예) ${c.ex}` : ""}\n${tags}${lackTip(n)}`, missing: lacking(n) !== null }));
           }
         } else {
           const ctx: SqlCtx = help.ctx;
@@ -318,20 +399,22 @@ export function createHelper(insert: (text: string) => void): HelperUi {
       case "cmds": {
         if (help.exact) {
           head.append(h("b", {}, help.typed), h("span", { class: "muted" }, ` — ${help.exact.d}`));
-          note.textContent = help.exact.ex ? `예) ${help.exact.ex}` : "";
+          note.textContent = lackNote(help.typed) ?? (help.exact.ex ? `예) ${help.exact.ex}` : "");
+          if (lacking(help.typed)) note.classList.add("lack");
         } else {
           head.append(h("b", {}, `“${help.typed}”`), h("span", { class: "muted" }, ` 로 시작하는 명령어 ${help.total}개`));
         }
         for (const it of help.items) {
           const key = h("span", {}, h("b", {}, it.name.slice(0, help.typed.length)), it.name.slice(help.typed.length));
-          list.append(item(key, it.d, it.name.slice(help.typed.length) + " ", { title: `${it.d}\n${tagsOf(it.name).map((t) => `#${t}`).join(" ")}` }));
+          list.append(item(key, it.d, it.name.slice(help.typed.length) + " ", { title: `${it.d}\n${tagsOf(it.name).map((t) => `#${t}`).join(" ")}${lackTip(it.name)}`, missing: lacking(it.name) !== null }));
         }
         break;
       }
       case "args": {
         const title = help.sub ? `${help.name} ${help.sub.n}` : help.name;
         head.append(h("b", {}, title), h("span", { class: "muted" }, ` — ${help.sub ? help.sub.d : help.cmd.d}`));
-        note.textContent = help.hint ?? (help.cmd.ex && !help.sub ? `예) ${help.cmd.ex}` : "");
+        note.textContent = lackNote(help.name) ?? help.hint ?? (help.cmd.ex && !help.sub ? `예) ${help.cmd.ex}` : "");
+        if (lacking(help.name)) note.classList.add("lack");
         const lead = help.lead ? " " : ""; // the space the user has not typed yet
         for (const sb of help.subs ?? []) {
           list.append(item(h("span", {}, h("b", {}, sb.n.slice(0, help.word.length)), sb.n.slice(help.word.length)), sb.d, lead + sb.n.slice(help.word.length) + " "));
@@ -346,11 +429,17 @@ export function createHelper(insert: (text: string) => void): HelperUi {
     }
   }
 
+  function setTools(t: ToolsInfo | null) {
+    tools = t;
+    sig = "";
+    schedule(term);
+  }
+
   function schedule(t: TermLike | null) {
     term = t;
     if (!helperEnabled()) return;
     if (raf === 0) raf = requestAnimationFrame(render);
   }
 
-  return { el, schedule, refresh: () => { sig = ""; schedule(term); } };
+  return { el, schedule, setTools, refresh: () => { sig = ""; schedule(term); } };
 }

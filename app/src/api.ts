@@ -35,7 +35,7 @@ export interface SshdStatus {
   findings: SshdFinding[];
 }
 
-export type SshdChangeKind = "password_login_off" | "root_login_off" | "revert";
+export type SshdChangeKind = "password_login_off" | "password_login_on" | "root_login_off" | "root_login_key_only" | "revert";
 
 export interface ChangeReport {
   outcome: "applied" | "rolled_back" | "auto_restore_pending" | "not_applied";
@@ -95,6 +95,8 @@ export interface UpdateInfo {
 
 export interface Overview {
   servers: Server[];
+  /** Ids of servers whose sudo password is kept in the vault. */
+  sudo_servers: string[];
   keys: KeyInfo[];
   settings: Settings;
 }
@@ -307,6 +309,11 @@ export const api = {
     invoke<ChangeReport>("sshd_change", { serverId, change, sudoPassword, useLoginPassword }),
   convertToKey: (serverId: string, disablePasswordLogin: boolean, sudoPassword: string | null, useLoginPassword: boolean) =>
     invoke<ConvertReport>("convert_to_key", { serverId, disablePasswordLogin, sudoPassword, useLoginPassword }),
+  sshdRegisterSudo: (serverId: string, sudoPassword: string | null, useLoginPassword: boolean) =>
+    invoke<SshdStatus>("sshd_register_sudo", { serverId, sudoPassword, useLoginPassword }),
+  sshdForgetSudo: (serverId: string) => invoke<void>("sshd_forget_sudo", { serverId }),
+  serverTools: (serverId: string, names: string[]) =>
+    invoke<{ package_manager: string | null; root: boolean; os: string | null; missing: string[] }>("server_tools", { serverId, names }),
   quitApp: () => invoke<void>("quit_app"),
   rotate: (keyId: string, resumeKeyId: string | null) =>
     invoke<RotationReport>("rotate_key", { keyId, resumeKeyId }),

@@ -76,6 +76,8 @@ pub struct KeyInfo {
 #[derive(Debug, Serialize)]
 pub struct Overview {
     pub servers: Vec<Server>,
+    /// Ids of servers whose `sudo` password is stored (the password itself never leaves the vault).
+    pub sudo_servers: Vec<String>,
     pub keys: Vec<KeyInfo>,
     pub settings: Settings,
 }
@@ -337,7 +339,7 @@ impl Service {
                     due_for_rotation: due.contains(&k.id.as_str()),
                 })
                 .collect();
-            Ok(Overview { servers: v.data.servers.clone(), keys, settings: v.data.settings.clone() })
+            Ok(Overview { servers: v.data.servers.clone(), sudo_servers: v.data.sudo.keys().cloned().collect(), keys, settings: v.data.settings.clone() })
         })
     }
 
@@ -569,6 +571,27 @@ impl Service {
             v.data.server(server_id)?;
             let id = v.data.add_key(key);
             v.data.server_mut(server_id)?.key_id = id;
+            v.save(&self.path)
+        })
+    }
+
+    /// The stored `sudo` password of a server, if the user keeps one.
+    pub fn sudo_password(&self, server_id: &str) -> Result<Option<zeroize::Zeroizing<String>>> {
+        self.with_vault(|v| Ok(v.data.sudo.get(server_id).map(|p| zeroize::Zeroizing::new(p.expose().to_string()))))
+    }
+
+    /// Keep (`Some`) or forget (`None`) a server's `sudo` password.
+    pub fn set_sudo_password(&self, server_id: &str, password: Option<&str>) -> Result<()> {
+        self.with_vault_mut(|v| {
+            v.data.server(server_id)?;
+            match password.filter(|p| !p.is_empty()) {
+                Some(p) => {
+                    v.data.sudo.insert(server_id.to_string(), ess_core::model::Secret::new(p));
+                }
+                None => {
+                    v.data.sudo.remove(server_id);
+                }
+            }
             v.save(&self.path)
         })
     }
@@ -1074,6 +1097,34 @@ mod tests {
         assert_eq!(ov.servers.iter().find(|x| x.id == nas).unwrap().key_id, key.id);
         assert!(ov.keys.iter().any(|k| k.id == pw_id), "the password entry stays");
         assert!(s.prepare_conversion(&nas).is_err(), "now a key server");
+    }
+
+    #[test]
+    fn a_kept_sudo_password_stays_in_the_vault_and_goes_with_its_server() {
+        let (s, _d) = svc();
+        s.create("a-long-password").unwrap();
+        s.generate_key("k").unwrap();
+        let kid = s.overview().unwrap().keys[0].id.clone();
+        let a = s.add_server(input(&kid)).unwrap();
+        let b = s.add_server(ServerInput { name: "b".into(), host: "10.0.0.8".into(), ..input(&kid) }).unwrap();
+        assert!(s.sudo_password(&a).unwrap().is_none());
+        s.set_sudo_password(&a, Some("sudo-pw")).unwrap();
+        assert_eq!(s.sudo_password(&a).unwrap().as_deref().map(String::as_str), Some("sudo-pw"));
+        assert!(s.sudo_password(&b).unwrap().is_none(), "per server");
+        assert!(s.set_sudo_password("nope", Some("x")).is_err());
+        let ov = s.overview().unwrap();
+        assert_eq!(ov.sudo_servers, vec![a.clone()]);
+        assert!(!serde_json::to_string(&ov).unwrap().contains("sudo-pw"), "never sent to the UI");
+        // survives lock/unlock
+        s.lock().unwrap();
+        s.unlock("a-long-password").unwrap();
+        assert!(s.sudo_password(&a).unwrap().is_some());
+        // forgetting, and deleting the server, both drop it
+        s.set_sudo_password(&a, None).unwrap();
+        assert!(s.sudo_password(&a).unwrap().is_none());
+        s.set_sudo_password(&b, Some("pw2")).unwrap();
+        s.remove_server(&b).unwrap();
+        assert!(s.overview().unwrap().sudo_servers.is_empty());
     }
 
     #[test]

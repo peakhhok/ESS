@@ -282,8 +282,12 @@ pub async fn sshd_status(
 pub enum SshdChange {
     /// `PasswordAuthentication no` + keyboard-interactive off: only keys get in.
     PasswordLoginOff,
+    /// `PasswordAuthentication yes`.
+    PasswordLoginOn,
     /// `PermitRootLogin no`.
     RootLoginOff,
+    /// `PermitRootLogin prohibit-password`: root may log in, but only with a key.
+    RootLoginKeyOnly,
     /// Remove everything EasySecureSSH put into its drop-in file.
     Revert,
 }
@@ -295,7 +299,9 @@ impl SshdChange {
             // `ChallengeResponseAuthentication` is the old name of `KbdInteractiveAuthentication`:
             // every OpenSSH version understands it (newer ones as an alias).
             SshdChange::PasswordLoginOff => vec![("PasswordAuthentication", "no"), ("ChallengeResponseAuthentication", "no")],
+            SshdChange::PasswordLoginOn => vec![("PasswordAuthentication", "yes")],
             SshdChange::RootLoginOff => vec![("PermitRootLogin", "no")],
+            SshdChange::RootLoginKeyOnly => vec![("PermitRootLogin", "prohibit-password")],
             SshdChange::Revert => vec![],
         }
     }
@@ -304,7 +310,9 @@ impl SshdChange {
     fn expected(self) -> Vec<&'static str> {
         match self {
             SshdChange::PasswordLoginOff => vec!["passwordauthentication no", "(kbdinteractiveauthentication|challengeresponseauthentication) no"],
+            SshdChange::PasswordLoginOn => vec!["passwordauthentication yes"],
             SshdChange::RootLoginOff => vec!["permitrootlogin no"],
+            SshdChange::RootLoginKeyOnly => vec!["permitrootlogin (prohibit-password|without-password)"],
             SshdChange::Revert => vec![],
         }
     }

@@ -140,7 +140,9 @@ export interface MenuItem {
   /** A second, small button at the end of the row (e.g. "✕" to close that one session). */
   secondary?: { label: string; title: string; onClick: () => void };
 }
-export type MenuEntry = MenuItem | "sep" | { heading: string };
+/** A block of our own content inside the menu (e.g. a collapsible panel); `fit` re-places the menu after it grew. */
+export interface MenuCustom { custom: (ctx: { fit: () => void; close: () => void }) => HTMLElement }
+export type MenuEntry = MenuItem | "sep" | { heading: string } | MenuCustom;
 
 let closeMenu: (() => void) | null = null;
 
@@ -160,9 +162,11 @@ export function contextMenu(x: number, y: number, entries: MenuEntry[]): void {
     document.removeEventListener("keydown", onKey, true);
     window.removeEventListener("resize", close);
     window.removeEventListener("blur", close);
-    window.removeEventListener("wheel", close, true);
+    window.removeEventListener("wheel", onWheel, true);
   };
   const run = (f?: () => void) => () => { close(); prevFocus?.focus?.(); f?.(); };
+  // Scrolling inside the menu (a tall panel) must not close it; scrolling anywhere else does.
+  const onWheel = (e: Event) => { if (!menu.contains(e.target as Node)) close(); };
   const onOutside = (e: Event) => { if (!menu.contains(e.target as Node)) close(); };
   const onKey = (e: KeyboardEvent) => {
     if (e.key === "Escape") { e.preventDefault(); close(); prevFocus?.focus?.(); return; }
@@ -178,6 +182,8 @@ export function contextMenu(x: number, y: number, entries: MenuEntry[]): void {
   for (const entry of entries) {
     if (entry === "sep") {
       menu.append(h("div", { class: "ctx-sep", role: "separator" }));
+    } else if ("custom" in entry) {
+      menu.append(entry.custom({ fit, close }));
     } else if ("heading" in entry) {
       menu.append(h("div", { class: "ctx-heading" }, entry.heading));
     } else {
@@ -196,18 +202,21 @@ export function contextMenu(x: number, y: number, entries: MenuEntry[]): void {
 
   document.body.append(menu);
   // Keep it inside the window (and survive a missing/odd position, e.g. a keyboard-opened menu).
-  const r = menu.getBoundingClientRect();
   const px = Number.isFinite(x) ? x : 4;
   const py = Number.isFinite(y) ? y : 4;
-  menu.style.left = `${Math.max(4, Math.min(px, window.innerWidth - r.width - 4))}px`;
-  menu.style.top = `${Math.max(4, Math.min(py, window.innerHeight - r.height - 4))}px`;
+  function fit() {
+    const r = menu.getBoundingClientRect();
+    menu.style.left = `${Math.max(4, Math.min(px, window.innerWidth - r.width - 4))}px`;
+    menu.style.top = `${Math.max(4, Math.min(py, window.innerHeight - r.height - 4))}px`;
+  }
+  fit();
 
   closeMenu = close;
   document.addEventListener("pointerdown", onOutside, true);
   document.addEventListener("keydown", onKey, true);
   window.addEventListener("resize", close);
   window.addEventListener("blur", close);
-  window.addEventListener("wheel", close, true);
+  window.addEventListener("wheel", onWheel, true);
   buttons.find((b) => !b.disabled)?.focus();
 }
 

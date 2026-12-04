@@ -1,4 +1,6 @@
 import { sshdDialog } from "./sshd";
+import { PROBE_NAMES, type ToolsInfo } from "./install-help";
+import { sshSettingsEntry } from "./sshmenu";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import "@xterm/xterm/css/xterm.css";
@@ -182,6 +184,23 @@ function shortPath(p: string): string {
   return parts.length > 2 ? `…/${parts.slice(-2).join("/")}` : p;
 }
 
+// What each server has installed (for the helper): asked once per server and refreshed now and then.
+const toolsCache = new Map<string, { at: number; info: ToolsInfo | null; loading: boolean }>();
+function loadTools(serverId: string) {
+  if (!helperEnabled()) return;
+  const c = toolsCache.get(serverId);
+  if (c && (c.loading || Date.now() - c.at < 10 * 60_000)) return;
+  toolsCache.set(serverId, { at: Date.now(), info: c?.info ?? null, loading: true });
+  api.serverTools(serverId, PROBE_NAMES).then((r) => {
+    const info: ToolsInfo = { pm: r.package_manager, root: r.root, os: r.os, missing: new Set(r.missing) };
+    toolsCache.set(serverId, { at: Date.now(), info, loading: false });
+    const cur = activeId ? sessions.get(activeId) : undefined;
+    if (cur && cur.server.id === serverId) helper.setTools(info);
+  }).catch(() => {
+    toolsCache.set(serverId, { at: Date.now(), info: c?.info ?? null, loading: false });
+  });
+}
+
 function activate(id: string | null) {
   const changed = activeId !== id;
   activeId = id;
@@ -193,6 +212,7 @@ function activate(id: string | null) {
   }
   const cur = id ? sessions.get(id) : undefined;
   helper.schedule(cur && !cur.closed ? cur.term : null);
+  if (cur && !cur.closed) { loadTools(cur.server.id); helper.setTools(toolsCache.get(cur.server.id)?.info ?? null); } else helper.setTools(null);
   showCwd(cur ? { cwd: cur.cwd, trackingError: cur.trackingError } : null);
   showTip(cur ? viTip(cur) : null);
   if (ov && changed) renderList();
@@ -487,6 +507,12 @@ function closeSession(id: string) {
 
 // ---- context menus (multi-session) -------------------------------------------------------
 
+/** The collapsed "SSH 설정" entry shared by the server and tab menus. */
+function sshEntry(server: Server) {
+  const isPw = ov.keys.find((k) => k.id === server.key_id)?.kind === "password";
+  return sshSettingsEntry(server, isPw, () => void sshdDialog(server, isPw, () => reload()));
+}
+
 /** Right-click on a server: open another session, or close sessions of that server. */
 function serverMenu(x: number, y: number, server: Server) {
   const mine = sessionsOf(server.id);
@@ -504,6 +530,7 @@ function serverMenu(x: number, y: number, server: Server) {
     }));
     if (mine.length > 1) entries.push({ label: "✕ 모든 세션 종료", danger: true, onClick: () => disconnect(server) });
   }
+  entries.push("sep", sshEntry(server));
   entries.push("sep", { label: "✎ 서버 편집…", onClick: () => void serverDialog(server) });
   contextMenu(x, y, entries);
 }
@@ -523,6 +550,7 @@ function tabMenu(x: number, y: number, s: Session) {
   if (others.length > 0) {
     entries.push("sep", { label: `✕ 같은 서버의 다른 세션 ${others.length}개 닫기`, danger: true, onClick: () => others.forEach((o) => closeSession(o.id)) });
   }
+  entries.push("sep", sshEntry(s.server));
   contextMenu(x, y, entries);
 }
 

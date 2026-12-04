@@ -1563,3 +1563,23 @@ fn password_login_falls_back_to_keyboard_interactive_when_only_pam_asks() {
     assert!(exec.verify(&server, &new_password_entry("pw", "Correct-Horse-9", 1).unwrap(), &[]).is_ok(), "PAM prompt answered");
     assert!(exec.verify(&server, &new_password_entry("pw", "wrong", 1).unwrap(), &[]).is_err());
 }
+
+#[test]
+fn password_login_and_root_login_can_be_switched_back_on() {
+    use ess_ssh::{ChangeOutcome, SshdChange};
+    let Some(fx) = change_fixture() else { return };
+    let t = Timeouts::default();
+    let go = |change| rt().block_on(ess_ssh::sshd_change_with(&fx.paths, &fx.server, &fx.key, None, &[], Some(SUDO_PW), change, t)).unwrap();
+    assert_eq!(go(SshdChange::PasswordLoginOff).outcome, ChangeOutcome::Applied);
+    assert!(!password_login_works(&fx, SUDO_PW));
+    let r = go(SshdChange::PasswordLoginOn);
+    assert_eq!(r.outcome, ChangeOutcome::Applied, "{r:?}");
+    assert!(password_login_works(&fx, SUDO_PW), "password login is back on");
+    assert_eq!(dropin(&fx).matches("PasswordAuthentication").count(), 1, "{}", dropin(&fx));
+
+    assert_eq!(go(SshdChange::RootLoginOff).outcome, ChangeOutcome::Applied);
+    let r = go(SshdChange::RootLoginKeyOnly);
+    assert_eq!(r.outcome, ChangeOutcome::Applied, "{r:?}");
+    let conf = dropin(&fx);
+    assert!(conf.contains("PermitRootLogin prohibit-password") && !conf.contains("PermitRootLogin no"), "{conf}");
+}

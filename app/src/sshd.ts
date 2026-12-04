@@ -20,6 +20,8 @@ const hasEssFile = (st: SshdStatus) => st.lines.some((l) => l.file.endsWith("/00
 const CHANGE_TEXT: Record<SshdChangeKind, { title: string; what: string }> = {
   password_login_off: { title: "비밀번호 로그인 끄기", what: "이 서버가 비밀번호로는 로그인을 받지 않고 키로만 받도록 바꿉니다." },
   root_login_off: { title: "root 직접 로그인 막기", what: "root 계정으로 바로 로그인하는 것을 막습니다. (일반 계정으로 들어와 sudo 사용)" },
+  password_login_on: { title: "비밀번호 로그인 켜기", what: "비밀번호로도 로그인할 수 있게 합니다." },
+  root_login_key_only: { title: "root 로그인을 키로만 허용", what: "root 로그인을 키가 있을 때만 허용합니다." },
   revert: { title: "ESS가 바꾼 설정 되돌리기", what: "ESS가 만든 설정 파일(00-ess.conf)을 지워 원래대로 돌립니다." },
 };
 
@@ -152,7 +154,7 @@ export async function sshdDialog(server: Server, loginIsPassword: boolean, onCha
   renderActions(null);
   const body = h("div", {},
     h("div", { class: "sub" }, `${server.name} (${server.user}@${server.host})`),
-    field("sudo 비밀번호 (선택)", sudoPw, "서버의 실제 설정을 읽고 바꾸려면 관리자 권한이 필요합니다. 입력한 비밀번호는 어디에도 저장되지 않고, 이 창을 닫으면 사라집니다."),
+    field("sudo 비밀번호 (선택)", sudoPw, "서버의 실제 설정을 읽고 바꾸려면 관리자 권한이 필요합니다. 비워 두면 서버 우클릭 메뉴의 SSH 설정에서 보관해 둔 sudo 비밀번호를 씁니다. 여기에 입력한 값은 저장되지 않고 이 창을 닫으면 사라집니다."),
     loginIsPassword
       ? h("label", { class: "check" }, useLogin, " 저장된 로그인 비밀번호를 sudo 비밀번호로 사용 (대부분 같은 비밀번호입니다)")
       : null,

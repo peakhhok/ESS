@@ -532,6 +532,32 @@ async fn vi_status(state: State<'_, AppState>, server_id: String) -> R<ess_ssh::
     ess_ssh::vi_state(&server, &key, &via, ess_ssh::Timeouts::default()).await.map_err(e)
 }
 
+/// Which password `sudo` gets: one typed just now, else (if asked) the stored login password,
+/// else the one the user keeps for this server. Wiped when dropped.
+fn pick_sudo(
+    svc: &service::Service,
+    server_id: &str,
+    key: &ess_core::model::KeyEntry,
+    typed: Option<String>,
+    use_login_password: bool,
+) -> zeroize::Zeroizing<Option<String>> {
+    if let Some(t) = typed.filter(|t| !t.is_empty()) {
+        return zeroize::Zeroizing::new(Some(t));
+    }
+    if use_login_password && key.is_password() {
+        return zeroize::Zeroizing::new(Some(key.private_openssh.expose().to_string()));
+    }
+    let kept = svc.sudo_password(server_id).ok().flatten().map(|p| p.to_string());
+    zeroize::Zeroizing::new(kept)
+}
+
+/// Which of the helper's known commands are missing on the server, and its package manager.
+#[tauri::command]
+async fn server_tools(state: State<'_, AppState>, server_id: String, names: Vec<String>) -> R<ess_ssh::ToolsReport> {
+    let (server, key, via) = state.svc.terminal_target(&server_id).map_err(e)?;
+    ess_ssh::probe_tools(&server, &key, &via, &names, ess_ssh::Timeouts::default()).await.map_err(e)
+}
+
 /// Read the server's effective sshd settings. The sudo password (or, with `use_login_password`,
 /// the stored login password) lives only for this call.
 #[tauri::command]
@@ -542,12 +568,39 @@ async fn sshd_status(
     use_login_password: bool,
 ) -> R<ess_ssh::SshdStatus> {
     let (server, key, via) = state.svc.terminal_target(&server_id).map_err(e)?;
-    let pw = zeroize::Zeroizing::new(if use_login_password && key.is_password() {
-        Some(key.private_openssh.expose().to_string())
-    } else {
-        sudo_password
-    });
+    let pw = pick_sudo(&state.svc, &server_id, &key, sudo_password, use_login_password);
     ess_ssh::sshd_status(&server, &key, &via, pw.as_deref(), ess_ssh::Timeouts::default()).await.map_err(e)
+}
+
+/// Check a `sudo` password on the server and, if it works, keep it (encrypted in the vault) so the
+/// user need not type it again. With `use_login_password` the stored login password is used.
+#[tauri::command]
+async fn sshd_register_sudo(
+    state: State<'_, AppState>,
+    server_id: String,
+    sudo_password: Option<String>,
+    use_login_password: bool,
+) -> R<ess_ssh::SshdStatus> {
+    let (server, key, via) = state.svc.terminal_target(&server_id).map_err(e)?;
+    let typed = sudo_password.filter(|p| !p.is_empty());
+    let pw = zeroize::Zeroizing::new(match (&typed, use_login_password && key.is_password()) {
+        (Some(t), _) => Some(t.clone()),
+        (None, true) => Some(key.private_openssh.expose().to_string()),
+        (None, false) => None,
+    });
+    let st = ess_ssh::sshd_status(&server, &key, &via, pw.as_deref(), ess_ssh::Timeouts::default()).await.map_err(e)?;
+    if matches!(st.admin, ess_ssh::Admin::Sudo) {
+        if let Some(p) = pw.as_deref() {
+            state.svc.set_sudo_password(&server_id, Some(p)).map_err(e)?;
+        }
+    }
+    Ok(st)
+}
+
+/// Forget the kept `sudo` password of a server.
+#[tauri::command]
+fn sshd_forget_sudo(state: State<AppState>, server_id: String) -> R<()> {
+    state.svc.set_sudo_password(&server_id, None).map_err(e)
 }
 
 /// Change sshd settings with the safe procedure (see `ess_ssh::sshd_change`).
@@ -560,11 +613,7 @@ async fn sshd_change(
     use_login_password: bool,
 ) -> R<ess_ssh::ChangeReport> {
     let (server, key, via) = state.svc.terminal_target(&server_id).map_err(e)?;
-    let pw = zeroize::Zeroizing::new(if use_login_password && key.is_password() {
-        Some(key.private_openssh.expose().to_string())
-    } else {
-        sudo_password
-    });
+    let pw = pick_sudo(&state.svc, &server_id, &key, sudo_password, use_login_password);
     ess_ssh::sshd_change(&server, &key, &via, pw.as_deref(), change, ess_ssh::Timeouts::default()).await.map_err(e)
 }
 
@@ -588,7 +637,7 @@ async fn convert_to_key(
 ) -> R<ConvertReport> {
     use ess_core::rotate::RemoteExecutor;
     let (server, pw_entry, via, key) = state.svc.prepare_conversion(&server_id).map_err(e)?;
-    let sudo_pw = zeroize::Zeroizing::new(if use_login_password { Some(pw_entry.private_openssh.expose().to_string()) } else { sudo_password });
+    let sudo_pw = pick_sudo(&state.svc, &server_id, &pw_entry, sudo_password, use_login_password);
     {
         let (server, pw_entry, via, key) = (server.clone(), pw_entry.clone(), via.clone(), key.clone());
         blocking(move || {
@@ -786,7 +835,10 @@ pub fn run() {
             cwd_remove,
             vi_vimrc_text,
             vi_status,
+            server_tools,
             sshd_status,
+            sshd_register_sudo,
+            sshd_forget_sudo,
             sshd_change,
             convert_to_key,
             vi_fix,

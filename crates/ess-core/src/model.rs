@@ -169,6 +169,10 @@ pub struct VaultData {
     pub keys: Vec<KeyEntry>,
     #[serde(default)]
     pub settings: Settings,
+    /// `sudo` passwords the user chose to keep, by server id (encrypted with the rest of the vault,
+    /// never sent to the UI).
+    #[serde(default)]
+    pub sudo: std::collections::HashMap<String, Secret>,
 }
 
 /// Host names are passed to `ssh`; reject anything that could be parsed as an option.
@@ -317,6 +321,7 @@ impl VaultData {
         if self.servers.len() == before {
             return Err(Error::NotFound(format!("server {id}")));
         }
+        self.sudo.remove(id);
         Ok(())
     }
 

@@ -349,3 +349,39 @@ body.resizing { cursor: col-resize; user-select: none; }
 .check { display: flex; gap: 6px; align-items: center; font-size: 13px; margin: 4px 0; }
 .sshd-actions .callout { margin-top: 10px; }
 ol.steps { margin: 8px 0 8px 18px; padding: 0; font-size: 13px; line-height: 1.6; }
+.hp-item.static { cursor: default; }
+.hp-item.static:hover { background: none; }
+.helper.program .hp-list { grid-template-columns: repeat(auto-fill, minmax(430px, 1fr)); }
+
+/* SSH settings panel inside the server context menu */
+.ctxmenu:has(.ssh-body:not([hidden])) { width: 400px; max-width: 94vw; max-height: 86vh; overflow-y: auto; }
+.ssh-body { padding: 4px 8px 8px; font-size: 12px; }
+.ssh-sec { margin: 8px 0 4px; font-size: 11px; color: var(--muted); font-weight: 600; }
+.ssh-check { display: flex; align-items: center; gap: 6px; }
+.ssh-check.row { padding: 4px 2px; cursor: pointer; }
+.ssh-check.row.off { cursor: default; opacity: .75; }
+.ssh-lbl { flex: none; }
+.ssh-hint { margin-left: auto; color: var(--muted); font-size: 11px; text-align: right; }
+.ssh-list { display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: 6px; }
+.ssh-row { display: flex; justify-content: space-between; gap: 10px; padding: 3px 8px; border-bottom: 1px solid var(--line); }
+.ssh-row:last-child { border-bottom: 0; }
+.ssh-row span { color: var(--muted); }
+.ssh-row b { font-weight: 500; text-align: right; overflow-wrap: anywhere; }
+.ssh-msg { margin: 6px 0; padding: 5px 8px; border-radius: 6px; border: 1px solid var(--line); background: var(--panel); }
+.ssh-msg.ok { border-color: #14513c; color: var(--accent); }
+.ssh-msg.warn { border-color: #6b5313; color: var(--warn); }
+.ssh-msg.bad { border-color: #7f1d1d; color: var(--danger); }
+.ssh-confirm { margin: 6px 0; padding: 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); display: flex; flex-direction: column; gap: 4px; }
+.ssh-confirm-btns { display: flex; gap: 6px; margin-top: 2px; }
+.ssh-foot { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.ssh-body input[type=password] { width: 100%; margin: 6px 0; }
+.ssh-toggle .ctx-hint { max-width: none; }
+.ssh-body input[type=checkbox] { width: auto; flex: none; margin: 0; }
+.ssh-check.row { justify-content: flex-start; width: 100%; }
+.ssh-check.row .ssh-hint { max-width: 55%; }
+.ssh-toggle .ctx-hint { font-size: 12px; }
+
+/* commands the server does not have */
+.hp-item.missing .hp-k { color: var(--warn); }
+.hp-item.missing .hp-k::after { content: " ⬇"; font-size: 10px; }
+.hp-note.lack { color: var(--warn); }
