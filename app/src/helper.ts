@@ -3,7 +3,7 @@
 // It never tracks keystrokes. It reads what is on the terminal screen: the line the cursor is on, cut at
 // the cursor, minus the prompt (text up to the first "$ ", "# ", "% " …). That way history, Tab completion
 // and editing all just work, and a password prompt (which echoes nothing) shows nothing.
-import { COMMANDS, COMMAND_MAP, type Cmd, type Opt, type Sub } from "./cmd-help";
+import { COMMANDS, COMMAND_MAP, TAGS, commandsWithTag, tagsOf, type Cmd, type Opt, type Sub } from "./cmd-help";
 import { h } from "./util";
 
 // ---------------------------------------------------------------- on/off
@@ -172,7 +172,7 @@ export function analyze(line: string | null): Help {
   }
   if (cmd.s && plain.length === 0 && !cur.startsWith("-")) {
     const subs = cmd.s.filter((s) => s.n.startsWith(cur));
-    return { kind: "args", name, sub: null, cmd, word: cur, subs, opts: [], used, hint: subs.length === 0 ? "목록에 없는 하위 명령이에요" : null, lead: false, others: [] };
+    return { kind: "args", name, sub: null, cmd, word: cur, subs, opts: [], used, hint: subs.length === 0 ? "목록에 없는 하위 명령" : null, lead: false, others: [] };
   }
 
   const pool: Opt[] = [...(sub?.o ?? []), ...(cmd.o ?? [])];
@@ -182,19 +182,16 @@ export function analyze(line: string | null): Help {
   else if (cur === "") opts = pool;
   else {
     opts = pool.filter(([l]) => spellings(l).some((s) => !s.startsWith("-") && s.startsWith(cur)));
-    if (opts.length === 0 && pool.length > 0) hint = "파일·값을 입력하는 중이에요. -를 입력하면 옵션이 나와요";
+    if (opts.length === 0 && pool.length > 0) hint = "-를 입력하면 옵션이 나와요";
   }
-  if (pool.length === 0) hint = `이 명령의 옵션은 ${name} --help 또는 man ${name} 으로 볼 수 있어요`;
+  if (pool.length === 0) hint = `옵션: ${name} --help · man ${name}`;
   return { kind: "args", name, sub, cmd, word: cur, subs: null, opts, used, hint, lead: false, others: [] };
 }
 
 // ---------------------------------------------------------------- the strip
 
-/** What a beginner may want to try first, in this order (the strip shows as many as fit). */
+/** The "recommended" view of an empty prompt: what to try first, in this order. */
 const STARTERS = ["ls", "cd", "pwd", "cat", "nano", "mkdir", "cp", "mv", "rm", "grep", "find", "df", "free", "top", "ps", "sudo", "systemctl", "tail", "git", "ssh"];
-
-const START_TEXT = "명령어를 클릭하면 입력돼요(Enter로 실행). 앞글자를 입력하면 후보가 좁혀지고, 이름을 다 입력하면 옵션 설명이 나와요.";
-const IDLE_TEXT = "명령어의 앞글자를 입력해 보세요 (예: c → cd, cp, cat …). 명령어 뒤에 공백을 입력하면 옵션 설명이 나와요. 항목을 클릭하면 입력됩니다.";
 
 export interface HelperUi {
   el: HTMLElement;
@@ -206,14 +203,19 @@ export interface HelperUi {
 export function createHelper(insert: (text: string) => void): HelperUi {
   const head = h("div", { class: "hp-head" });
   const note = h("div", { class: "hp-note muted" });
+  const tagsEl = h("div", { class: "hp-tags" });
   const list = h("div", { class: "hp-list" });
   const close = h("button", { class: "hp-x", title: "도우미 끄기 (설정에서 다시 켤 수 있어요)", onclick: () => setHelperEnabled(false) }, "✕");
   const moreEl = h("span", { class: "hp-more muted" });
-  const el = h("div", { class: "helper" }, h("div", { class: "hp-top" }, head, moreEl, close), note, list);
+  const el = h("div", { class: "helper" }, h("div", { class: "hp-top" }, head, moreEl, close), note, tagsEl, list);
+  // a mouse wheel over the (single line of) tags scrolls them sideways
+  tagsEl.addEventListener("wheel", (e) => { tagsEl.scrollLeft += e.deltaY; e.preventDefault(); }, { passive: false });
 
   let term: TermLike | null = null;
   let raf = 0;
   let sig = "";
+  /** The tag picked on the empty-prompt view; null = the recommended list. */
+  let tag: string | null = null;
 
   function item(key: HTMLElement | string, desc: string, text: string, opts: { used?: boolean; title?: string } = {}): HTMLElement {
     return h("button", {
@@ -225,87 +227,75 @@ export function createHelper(insert: (text: string) => void): HelperUi {
     }, h("code", { class: "hp-k" }, key), h("span", { class: "hp-d" }, desc));
   }
 
-  function capacity(): number {
-    const w = el.clientWidth;
-    const cols = w > 0 ? Math.min(3, Math.max(1, Math.floor(w / 300))) : 2;
-    return cols * 4;
-  }
-
-  function more(shown: number, total: number) {
-    moreEl.textContent = total > shown ? `… 외 ${total - shown}개 (더 입력하면 좁혀져요)` : "";
+  function chip(label: string, value: string | null): HTMLElement {
+    return h("button", {
+      class: `hp-chip${tag === value ? " on" : ""}`,
+      onmousedown: (e: Event) => e.preventDefault(),
+      onclick: () => { tag = value; sig = ""; render(); },
+    }, label);
   }
 
   function render() {
     raf = 0;
     const help = analyze(term ? typedText(term) : null);
-    const cap = capacity();
-    const s = JSON.stringify([help.kind, "typed" in help ? help.typed : "", "word" in help ? help.word : "", "name" in help ? help.name : "", "sub" in help ? help.sub?.n : "", "lead" in help ? help.lead : "", "used" in help ? [...help.used] : "", cap]);
+    const s = JSON.stringify([help.kind, help.kind === "start" ? tag : "", "typed" in help ? help.typed : "", "word" in help ? help.word : "", "name" in help ? help.name : "", "sub" in help ? help.sub?.n : "", "lead" in help ? help.lead : "", "used" in help ? [...help.used] : ""]);
     if (s === sig) return;
     sig = s;
     list.replaceChildren();
+    list.scrollTop = 0;
     note.textContent = "";
     moreEl.textContent = "";
     head.replaceChildren();
+    tagsEl.replaceChildren();
+    el.classList.toggle("with-tags", help.kind === "start");
 
     switch (help.kind) {
       case "idle":
-        head.append(h("b", {}, "💡 리눅스 도우미"));
-        note.textContent = IDLE_TEXT;
+        head.append(h("b", {}, "리눅스 도우미"));
+        note.textContent = "프롬프트에서 명령어를 입력하면 설명이 나옵니다";
         break;
       case "start": {
-        head.append(h("b", {}, "💡 처음이라면 이 명령부터 해 보세요"));
-        note.textContent = START_TEXT;
-        const shown = STARTERS.slice(0, cap);
-        for (const n of shown) {
+        head.append(h("b", {}, tag === null ? "자주 쓰는 명령어" : `#${tag}`), h("span", { class: "muted" }, tag === null ? "" : ` ${commandsWithTag(tag).length}개`));
+        tagsEl.append(chip("추천", null), ...TAGS.map((t) => chip(t, t)));
+        const names = tag === null ? STARTERS : commandsWithTag(tag);
+        for (const n of names) {
           const c = COMMAND_MAP.get(n);
-          if (c) list.append(item(n, c.d, n + " ", { title: c.ex ? `${c.d}\n예) ${c.ex}` : c.d }));
+          if (!c) continue;
+          const tags = tagsOf(n).map((t) => `#${t}`).join(" ");
+          list.append(item(n, c.d, n + " ", { title: `${c.d}${c.ex ? `\n예) ${c.ex}` : ""}\n${tags}` }));
         }
-        more(shown.length, STARTERS.length);
         break;
       }
       case "unknown":
-        head.append(h("b", {}, help.name), h("span", { class: "muted" }, " — 도우미 목록에 없는 명령이에요"));
-        note.textContent = `설명서: man ${help.name} · 간단 도움말: ${help.name} --help (직접 만든 스크립트나 새 프로그램일 수 있어요)`;
+        head.append(h("b", {}, help.name), h("span", { class: "muted" }, " — 도우미 목록에 없는 명령"));
+        note.textContent = `man ${help.name} · ${help.name} --help`;
         break;
       case "cmds": {
-        const shown = help.items.slice(0, cap);
         if (help.exact) {
           head.append(h("b", {}, help.typed), h("span", { class: "muted" }, ` — ${help.exact.d}`));
-          note.textContent = help.exact.ex ? `예) ${help.exact.ex}` : "공백을 입력하면 옵션 설명이 나와요";
+          note.textContent = help.exact.ex ? `예) ${help.exact.ex}` : "";
         } else {
           head.append(h("b", {}, `“${help.typed}”`), h("span", { class: "muted" }, ` 로 시작하는 명령어 ${help.total}개`));
-          note.textContent = "클릭하면 나머지 글자가 입력돼요";
         }
-        for (const it of shown) {
+        for (const it of help.items) {
           const key = h("span", {}, h("b", {}, it.name.slice(0, help.typed.length)), it.name.slice(help.typed.length));
-          list.append(item(key, it.d, it.name.slice(help.typed.length) + " "));
+          list.append(item(key, it.d, it.name.slice(help.typed.length) + " ", { title: `${it.d}\n${tagsOf(it.name).map((t) => `#${t}`).join(" ")}` }));
         }
-        more(shown.length, help.total);
         break;
       }
       case "args": {
         const title = help.sub ? `${help.name} ${help.sub.n}` : help.name;
         head.append(h("b", {}, title), h("span", { class: "muted" }, ` — ${help.sub ? help.sub.d : help.cmd.d}`));
-        note.textContent = help.hint ?? (help.cmd.ex && !help.sub ? `예) ${help.cmd.ex}` : help.subs ? "하위 명령을 골라 보세요" : "");
-        let n = 0;
-        const total = (help.subs?.length ?? 0) + help.opts.length;
+        note.textContent = help.hint ?? (help.cmd.ex && !help.sub ? `예) ${help.cmd.ex}` : "");
         const lead = help.lead ? " " : ""; // the space the user has not typed yet
         for (const sb of help.subs ?? []) {
-          if (n >= cap) break;
           list.append(item(h("span", {}, h("b", {}, sb.n.slice(0, help.word.length)), sb.n.slice(help.word.length)), sb.d, lead + sb.n.slice(help.word.length) + " "));
-          n++;
         }
         for (const [label, desc] of help.opts) {
-          if (n >= cap) break;
           const used = isUsed(label, help.used);
           list.append(item(label, used ? `${desc}  (이미 입력함)` : desc, lead + optionText(label, help.word), { used, title: desc }));
-          n++;
         }
-        more(n, total);
-        if (help.others.length > 0) {
-          const o = `다른 후보: ${help.others.slice(0, 5).join(", ")}${help.others.length > 5 ? " …" : ""}`;
-          moreEl.textContent = moreEl.textContent ? `${o} · ${moreEl.textContent.replace(/^… /, "")}` : o;
-        }
+        if (help.others.length > 0) moreEl.textContent = `다른 후보: ${help.others.slice(0, 5).join(", ")}${help.others.length > 5 ? " …" : ""}`;
         break;
       }
     }
@@ -316,9 +306,6 @@ export function createHelper(insert: (text: string) => void): HelperUi {
     if (!helperEnabled()) return;
     if (raf === 0) raf = requestAnimationFrame(render);
   }
-
-  // a resize changes how many rows fit
-  new ResizeObserver(() => { sig = ""; if (helperEnabled() && raf === 0) raf = requestAnimationFrame(render); }).observe(el);
 
   return { el, schedule, refresh: () => { sig = ""; schedule(term); } };
 }

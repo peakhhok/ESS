@@ -24,14 +24,14 @@ export const COMMANDS: [string, Cmd][] = [
   ["cd", { d: "다른 폴더로 이동", ex: "cd .. 위 폴더 · cd ~ 홈 · cd - 방금 있던 폴더" }],
   ["pwd", { d: "지금 있는 폴더 경로 출력", o: [["-P", "바로가기(심볼릭 링크)를 풀어서 실제 경로로"]] }],
   ["cp", { d: "파일·폴더 복사", ex: "cp 원본 사본 · cp -r 폴더 새폴더", o: [
-    ["-r, -R", "폴더까지 통째로 (하위 포함)"], ["-a", "권한·시간·링크까지 그대로 보관하며 복사"], ["-i", "덮어쓰기 전에 물어보기"], ["-n", "이미 있으면 덮어쓰지 않기"],
+    ["-r, -R", "폴더까지 통째로 (하위 포함)"], ["-a", "권한·시간·링크까지 그대로 보관하며 복사"], ["-i", "덮어쓰기 전에 확인"], ["-n", "이미 있으면 덮어쓰지 않기"],
     ["-u", "원본이 더 새것일 때만 복사"], ["-v", "복사하는 파일 보여 주기"], ["-p", "권한·소유자·시간 유지"], ["--backup", "덮어쓸 파일을 백업해 두기"],
   ] }],
   ["mv", { d: "이동하거나 이름 바꾸기", ex: "mv 옛이름 새이름 · mv 파일 폴더/", o: [
-    ["-i", "덮어쓰기 전에 물어보기"], ["-n", "이미 있으면 덮어쓰지 않기"], ["-f", "묻지 않고 덮어쓰기"], ["-u", "원본이 더 새것일 때만"], ["-v", "옮기는 파일 보여 주기"], ["--backup", "덮어쓸 파일을 백업해 두기"],
+    ["-i", "덮어쓰기 전에 확인"], ["-n", "이미 있으면 덮어쓰지 않기"], ["-f", "묻지 않고 덮어쓰기"], ["-u", "원본이 더 새것일 때만"], ["-v", "옮기는 파일 보여 주기"], ["--backup", "덮어쓸 파일을 백업해 두기"],
   ] }],
-  ["rm", { d: "파일·폴더 삭제 (휴지통 없음! 되돌릴 수 없어요)", ex: "rm 파일 · rm -r 폴더", o: [
-    ["-r, -R", "폴더까지 통째로 삭제"], ["-f", "확인·오류 메시지 없이 강제로"], ["-i", "지울 때마다 물어보기 (안전)"], ["-v", "지우는 파일 보여 주기"], ["-d", "빈 폴더도 삭제"], ["-I", "3개 넘게 지울 때 한 번 물어보기"],
+  ["rm", { d: "파일·폴더 삭제 (휴지통 없음, 복구 불가)", ex: "rm 파일 · rm -r 폴더", o: [
+    ["-r, -R", "폴더까지 통째로 삭제"], ["-f", "확인·오류 메시지 없이 강제로"], ["-i", "지울 때마다 확인"], ["-v", "지우는 파일 보여 주기"], ["-d", "빈 폴더도 삭제"], ["-I", "3개 넘게 지울 때 한 번 물어보기"],
   ] }],
   ["mkdir", { d: "새 폴더 만들기", ex: "mkdir -p a/b/c : 중간 폴더까지 한 번에", o: [
     ["-p", "중간 폴더까지 한꺼번에 (이미 있어도 오류 없음)"], ["-m MODE", "권한 지정 (예: -m 755)"], ["-v", "만든 폴더 알려 주기"],
@@ -50,14 +50,14 @@ export const COMMANDS: [string, Cmd][] = [
   ["find", { d: "조건에 맞는 파일·폴더 찾기", ex: "find . -name \"*.log\" -mtime -7", o: [
     ["-name PATTERN", "이름으로 (대소문자 구분, 예: \"*.txt\")"], ["-iname PATTERN", "이름으로 (대소문자 무시)"], ["-type TYPE", "f=파일, d=폴더, l=링크"], ["-size SIZE", "크기로 (예: +100M 100MB 초과)"],
     ["-mtime DAYS", "N일 전 수정 (-7 = 7일 이내)"], ["-mmin MIN", "N분 전 수정"], ["-maxdepth N", "최대 N단계 폴더까지만"], ["-user NAME", "소유자로"], ["-perm MODE", "권한으로"],
-    ["-empty", "비어 있는 파일·폴더"], ["-exec CMD {} \\;", "찾은 각각에 명령 실행"], ["-delete", "찾은 것 삭제 (주의!)"], ["-print0", "이름을 NUL로 구분 (xargs -0 와 함께)"],
+    ["-empty", "비어 있는 파일·폴더"], ["-exec CMD {} \\;", "찾은 각각에 명령 실행"], ["-delete", "찾은 것 삭제"], ["-print0", "이름을 NUL로 구분 (xargs -0 와 함께)"],
   ] }],
   ["touch", { d: "빈 파일 만들기 / 수정 시각 갱신", o: [["-c", "없으면 만들지 않기"], ["-d STRING", "시각 지정 (예: \"2024-01-01\")"], ["-t STAMP", "시각 지정 [[CC]YY]MMDDhhmm"], ["-r FILE", "다른 파일과 같은 시각으로"]] }],
-  ["nano", { d: "초보자에게 쉬운 터미널 편집기", ex: "Ctrl+O 저장 · Ctrl+X 종료 · Ctrl+W 검색 · Ctrl+K 줄 잘라내기", o: [
+  ["nano", { d: "터미널 텍스트 편집기", ex: "Ctrl+O 저장 · Ctrl+X 종료 · Ctrl+W 검색 · Ctrl+K 줄 잘라내기", o: [
     ["-l, --linenumbers", "줄 번호 표시"], ["-m, --mouse", "마우스 사용"], ["-w, --nowrap", "긴 줄을 자동으로 접지 않기"], ["-B, --backup", "저장할 때 백업 만들기"], ["-i, --autoindent", "자동 들여쓰기"], ["-v, --view", "읽기 전용으로 열기"],
   ] }],
-  ["vi", { d: "터미널 편집기 (모드가 있어요)", ex: "i 입력 시작 · Esc 입력 끝 · :wq 저장 후 종료 · :q! 저장 안 하고 종료", o: [["-R", "읽기 전용으로 열기"], ["+NUM", "N번째 줄로 이동해서 열기"], ["-p", "파일마다 탭으로 열기"]] }],
-  ["vim", { d: "vi의 개선판 편집기", ex: "i 입력 시작 · Esc 입력 끝 · :wq 저장 후 종료 · :q! 저장 안 하고 종료", o: [["-R", "읽기 전용으로 열기"], ["+NUM", "N번째 줄로 이동해서 열기"], ["-p", "파일마다 탭으로 열기"], ["-d", "파일 둘의 차이 비교"]] }],
+  ["vi", { d: "터미널 텍스트 편집기", ex: "i 입력 시작 · Esc 입력 끝 · :wq 저장 후 종료 · :q! 저장 안 하고 종료", o: [["-R", "읽기 전용으로 열기"], ["+NUM", "N번째 줄로 이동해서 열기"], ["-p", "파일마다 탭으로 열기"]] }],
+  ["vim", { d: "터미널 텍스트 편집기 (vi 확장판)", ex: "i 입력 시작 · Esc 입력 끝 · :wq 저장 후 종료 · :q! 저장 안 하고 종료", o: [["-R", "읽기 전용으로 열기"], ["+NUM", "N번째 줄로 이동해서 열기"], ["-p", "파일마다 탭으로 열기"], ["-d", "파일 둘의 차이 비교"]] }],
   ["sudo", { d: "관리자(root) 권한으로 실행", ex: "sudo !! : 방금 친 명령을 sudo로 다시", o: [
     ["-u USER", "다른 사용자 권한으로"], ["-i", "root 로그인 셸로 (환경까지 전환)"], ["-s", "root 셸 열기"], ["-l", "내가 sudo로 할 수 있는 명령 보기"], ["-k", "sudo 인증 기억 지우기"], ["-E", "내 환경변수 유지"],
   ] }],
@@ -71,10 +71,10 @@ export const COMMANDS: [string, Cmd][] = [
     ["-n NUM", "끝에서 N줄 (기본 10)"], ["-f", "계속 따라가며 새 줄 보기 (Ctrl+C로 멈춤)"], ["-F", "파일이 교체돼도 계속 따라가기"], ["-c NUM", "끝에서 N바이트"],
   ] }],
   ["echo", { d: "글자를 그대로 출력", ex: "echo \"글\" > 파일 덮어쓰기 · echo \"글\" >> 파일 이어쓰기", o: [["-n", "마지막 줄바꿈 없이"], ["-e", "\\n 같은 이스케이프 해석"]] }],
-  ["clear", { d: "화면 지우기", ex: "단축키 Ctrl+L 도 같아요" }],
+  ["clear", { d: "화면 지우기", ex: "단축키: Ctrl+L" }],
   ["history", { d: "예전에 친 명령 목록", ex: "!! 직전 명령 · !123 번호로 실행 · Ctrl+R 검색", o: [["-c", "기록 모두 지우기"], ["-d NUM", "N번 기록 지우기"], ["-w", "지금 기록을 파일에 저장"]] }],
   ["man", { d: "명령어 설명서(매뉴얼) 보기", ex: "q 로 나가기 · / 로 검색", o: [["-k KEYWORD", "키워드로 매뉴얼 찾기"], ["-f NAME", "한 줄 설명만"], ["-a", "모든 섹션의 매뉴얼"]] }],
-  ["exit", { d: "현재 셸(접속) 끝내기", ex: "단축키 Ctrl+D 도 같아요" }],
+  ["exit", { d: "현재 셸(접속) 끝내기", ex: "단축키: Ctrl+D" }],
   ["cut", { d: "줄에서 일부 칸만 잘라내기", ex: "cut -d, -f1,3 파일.csv", o: [["-d CHAR", "칸을 나누는 글자"], ["-f LIST", "가져올 칸 번호 (예: 1,3)"], ["-c LIST", "글자 위치로 자르기"]] }],
   ["sort", { d: "줄 정렬", ex: "sort -u : 정렬하면서 중복 제거", o: [["-n", "숫자 크기로"], ["-r", "거꾸로"], ["-u", "중복 줄 제거"], ["-k NUM", "기준 칸 번호"], ["-t CHAR", "칸 구분 글자"], ["-h", "1K·2M 같은 크기 표기로"], ["-f", "대소문자 무시"]] }],
   ["uniq", { d: "이웃한 중복 줄 처리 (보통 sort와 함께)", ex: "sort a | uniq -c", o: [["-c", "몇 번 나왔는지 앞에 표시"], ["-d", "중복된 줄만"], ["-u", "한 번만 나온 줄만"], ["-i", "대소문자 무시"]] }],
@@ -91,11 +91,11 @@ export const COMMANDS: [string, Cmd][] = [
   ["du", { d: "폴더·파일이 차지하는 용량", ex: "du -sh * | sort -h : 용량 큰 순서 보기", o: [
     ["-h", "KB·MB·GB로 읽기 쉽게"], ["-s", "합계만"], ["-d NUM", "N단계 깊이까지"], ["-a", "파일도 모두 표시"], ["-c", "맨 끝에 총합"], ["--max-depth=N", "N단계 깊이까지"], ["-x", "다른 디스크는 건너뛰기"],
   ] }],
-  ["df", { d: "디스크 남은 용량", ex: "df -h", o: [["-h", "읽기 쉬운 단위로"], ["-T", "파일시스템 종류 표시"], ["-i", "inode 사용량"], ["-x TYPE", "해당 종류는 제외 (예: -x tmpfs)"]] }],
+  ["df", { d: "디스크 남은 용량", ex: "df -h", o: [["-h", "KB·MB·GB 단위로"], ["-T", "파일시스템 종류 표시"], ["-i", "inode 사용량"], ["-x TYPE", "해당 종류는 제외 (예: -x tmpfs)"]] }],
   ["tree", { d: "폴더 구조를 나무 모양으로", o: [["-L NUM", "N단계 깊이까지"], ["-a", "숨김 파일 포함"], ["-d", "폴더만"], ["-h", "크기 표시"], ["-I PATTERN", "패턴에 맞는 것 제외"], ["-C", "색 표시"]] }],
   ["tar", { d: "여러 파일을 하나로 묶기/풀기", ex: "tar czf a.tgz 폴더 (묶기) · tar xzf a.tgz (풀기)", o: [
     ["-c", "묶기(만들기)"], ["-x", "풀기"], ["-t", "내용 목록만 보기"], ["-z", "gzip 압축 (.tar.gz)"], ["-j", "bzip2 압축 (.tar.bz2)"], ["-J", "xz 압축 (.tar.xz)"], ["-v", "처리하는 파일 보여 주기"],
-    ["-f FILE", "대상 파일 이름 (바로 뒤에 써요)"], ["-C DIR", "이 폴더로 이동해서 작업"], ["--exclude=PATTERN", "패턴에 맞는 건 제외"], ["-r", "묶음에 파일 추가"],
+    ["-f FILE", "대상 파일 이름 (바로 뒤에 지정)"], ["-C DIR", "이 폴더로 이동해서 작업"], ["--exclude=PATTERN", "패턴에 맞는 건 제외"], ["-r", "묶음에 파일 추가"],
   ] }],
   ["zip", { d: "zip 파일로 압축", ex: "zip -r a.zip 폴더", o: [["-r", "폴더까지 통째로"], ["-e", "비밀번호 걸기"], ["-q", "조용히"], ["-x PATTERN", "제외할 파일"], ["-9", "최대 압축"], ["-j", "폴더 경로 빼고 파일만"]] }],
   ["unzip", { d: "zip 파일 풀기", o: [["-l", "내용 목록만 보기"], ["-d DIR", "이 폴더에 풀기"], ["-o", "묻지 않고 덮어쓰기"], ["-q", "조용히"], ["-n", "있는 파일은 건너뛰기"]] }],
@@ -107,13 +107,13 @@ export const COMMANDS: [string, Cmd][] = [
   // --- system ---
   ["ps", { d: "실행 중인 프로세스 목록", ex: "ps aux | grep 이름", o: [["aux", "모든 사용자의 프로세스 자세히"], ["-ef", "전체 프로세스 (부모 포함)"], ["-u USER", "특정 사용자 것만"], ["-p PID", "특정 PID만"], ["--forest", "부모·자식 관계를 나무로"], ["-e", "모든 프로세스"]] }],
   ["top", { d: "프로세스·CPU·메모리 실시간 보기", ex: "q 종료 · M 메모리순 · P CPU순 · k 프로세스 종료", o: [["-u USER", "특정 사용자만"], ["-p PID", "특정 PID만"], ["-b", "화면 갱신 없이 출력 (저장용)"], ["-d SEC", "갱신 간격(초)"], ["-n NUM", "N번 갱신 후 종료"]] }],
-  ["htop", { d: "top보다 보기 좋은 프로세스 뷰어", ex: "F9 종료시키기 · F6 정렬 · q 나가기", o: [["-u USER", "특정 사용자만"], ["-p PID", "특정 PID만"], ["-d TENTHS", "갱신 간격(0.1초 단위)"]] }],
+  ["htop", { d: "프로세스 모니터 (top 개선판)", ex: "F9 종료시키기 · F6 정렬 · q 나가기", o: [["-u USER", "특정 사용자만"], ["-p PID", "특정 PID만"], ["-d TENTHS", "갱신 간격(0.1초 단위)"]] }],
   ["kill", { d: "프로세스 종료 신호 보내기", ex: "kill PID · kill -9 PID (강제)", o: [["-9", "강제 종료 (SIGKILL)"], ["-15", "정상 종료 요청 (기본)"], ["-HUP", "설정 다시 읽기 요청"], ["-STOP", "일시 정지"], ["-CONT", "일시 정지 해제"], ["-l", "신호 목록 보기"]] }],
-  ["killall", { d: "이름으로 프로세스 종료", o: [["-9", "강제 종료"], ["-i", "하나씩 물어보기"], ["-u USER", "해당 사용자의 것만"], ["-v", "결과 보여 주기"]] }],
+  ["killall", { d: "이름으로 프로세스 종료", o: [["-9", "강제 종료"], ["-i", "하나씩 확인"], ["-u USER", "해당 사용자의 것만"], ["-v", "결과 보여 주기"]] }],
   ["pkill", { d: "이름 패턴으로 프로세스 종료", o: [["-f", "전체 명령줄에서 찾기"], ["-9", "강제 종료"], ["-u USER", "해당 사용자의 것만"], ["-x", "이름이 정확히 같은 것만"]] }],
   ["pgrep", { d: "이름으로 프로세스 PID 찾기", o: [["-a", "명령줄까지 표시"], ["-f", "전체 명령줄에서 찾기"], ["-u USER", "해당 사용자의 것만"], ["-l", "이름도 함께"]] }],
-  ["free", { d: "메모리 사용량", ex: "free -h", o: [["-h", "읽기 쉬운 단위로"], ["-m", "MB 단위"], ["-g", "GB 단위"], ["-s SEC", "N초마다 반복"], ["-t", "합계 줄 추가"]] }],
-  ["uptime", { d: "켜진 지 얼마나 됐는지·부하", o: [["-p", "보기 좋게"], ["-s", "부팅한 시각"]] }],
+  ["free", { d: "메모리 사용량", ex: "free -h", o: [["-h", "KB·MB·GB 단위로"], ["-m", "MB 단위"], ["-g", "GB 단위"], ["-s SEC", "N초마다 반복"], ["-t", "합계 줄 추가"]] }],
+  ["uptime", { d: "켜진 지 얼마나 됐는지·부하", o: [["-p", "읽기 쉬운 형식으로"], ["-s", "부팅한 시각"]] }],
   ["uname", { d: "시스템(커널) 정보", ex: "uname -a", o: [["-a", "전부"], ["-r", "커널 버전"], ["-m", "CPU 구조"], ["-n", "호스트 이름"], ["-s", "커널 이름"]] }],
   ["hostname", { d: "서버 이름 보기", o: [["-I", "IP 주소 모두"], ["-f", "전체 도메인 이름"], ["-i", "IP 주소"]] }],
   ["whoami", { d: "지금 로그인한 사용자 이름" }],
@@ -123,7 +123,7 @@ export const COMMANDS: [string, Cmd][] = [
   ["last", { d: "로그인 기록", o: [["-n NUM", "최근 N개"], ["-x", "재부팅·종료 기록 포함"], ["-a", "접속 호스트를 끝에"]] }],
   ["date", { d: "날짜와 시각", ex: "date +%Y-%m-%d · date -d \"3 days ago\"", o: [["+FORMAT", "출력 형식 (예: +%F %T)"], ["-d STRING", "날짜 계산 (예: \"yesterday\")"], ["-u", "UTC 시각"], ["-s STRING", "시각 설정"], ["-R", "RFC 형식으로"]] }],
   ["cal", { d: "달력 보기", o: [["-3", "지난달·이번 달·다음 달"], ["-y", "올해 전체"], ["-m", "월요일부터 시작"]] }],
-  ["dmesg", { d: "커널 메시지 (하드웨어·부팅 오류 확인)", o: [["-T", "사람이 읽는 시각으로"], ["-w", "새 메시지 계속 보기"], ["-l LEVEL", "수준 지정 (예: err,warn)"], ["-H", "보기 좋게"]] }],
+  ["dmesg", { d: "커널 메시지 (하드웨어·부팅 오류 확인)", o: [["-T", "사람이 읽는 시각으로"], ["-w", "새 메시지 계속 보기"], ["-l LEVEL", "수준 지정 (예: err,warn)"], ["-H", "읽기 쉬운 형식으로"]] }],
   ["lsblk", { d: "디스크·파티션 목록", o: [["-f", "파일시스템·UUID 표시"], ["-a", "빈 장치까지"], ["-p", "전체 경로로"], ["-o COLUMNS", "보여 줄 열 지정"]] }],
   ["lscpu", { d: "CPU 정보" }],
   ["lsusb", { d: "USB 장치 목록", o: [["-v", "자세히"], ["-t", "나무 모양으로"]] }],
@@ -165,8 +165,8 @@ export const COMMANDS: [string, Cmd][] = [
   ["groupadd", { d: "그룹 만들기", o: [["-r", "시스템 그룹"], ["-g GID", "GID 지정"]] }],
   ["groups", { d: "소속 그룹 보기" }],
   ["gpasswd", { d: "그룹 구성원 관리", ex: "gpasswd -a 사용자 그룹", o: [["-a USER", "그룹에 추가"], ["-d USER", "그룹에서 제거"]] }],
-  ["reboot", { d: "서버 재부팅 (접속이 끊겨요)" }],
-  ["poweroff", { d: "서버 전원 끄기 (다시 켜려면 직접 가야 해요!)" }],
+  ["reboot", { d: "서버 재부팅 (접속 끊김)" }],
+  ["poweroff", { d: "서버 전원 끄기 (원격으로 다시 켤 수 없음)" }],
   ["shutdown", { d: "종료·재부팅 예약", ex: "shutdown -r now : 지금 재부팅", o: [["-h now", "지금 종료 (전원 끔)"], ["-r now", "지금 재부팅"], ["-r +5", "5분 뒤 재부팅"], ["-c", "예약 취소"]] }],
   ["hostnamectl", { d: "호스트 이름·OS 정보 관리", s: [{ n: "status", d: "현재 정보 보기" }, { n: "set-hostname", d: "호스트 이름 바꾸기" }] }],
   ["timedatectl", { d: "시각·시간대 관리", s: [{ n: "status", d: "현재 시각 설정 보기" }, { n: "set-timezone", d: "시간대 설정 (예: Asia/Seoul)" }, { n: "list-timezones", d: "시간대 목록" }, { n: "set-ntp", d: "자동 시각 동기화 켜기/끄기 (true/false)" }] }],
@@ -208,8 +208,8 @@ export const COMMANDS: [string, Cmd][] = [
     ["-i FILE", "개인 키 파일 지정"], ["-p PORT", "포트 지정"], ["-L PORT:HOST:PORT", "로컬 포트 포워딩 (터널)"], ["-R PORT:HOST:PORT", "원격 포트 포워딩"], ["-D PORT", "SOCKS 프록시 터널"],
     ["-J HOST", "점프(경유) 서버 거치기"], ["-N", "명령 없이 터널만 유지"], ["-f", "접속 후 백그라운드로"], ["-v", "자세한 디버그 출력"], ["-o OPTION", "설정 옵션 지정"], ["-A", "에이전트 전달"], ["-t", "강제로 터미널 할당"],
   ] }],
-  ["scp", { d: "ssh로 파일 복사", ex: "scp 파일 user@host:/경로 · scp -r user@host:/폴더 .", o: [["-r", "폴더까지 통째로"], ["-P PORT", "포트 (대문자 P!)"], ["-i FILE", "개인 키 파일"], ["-C", "압축 전송"], ["-p", "시각·권한 유지"], ["-q", "진행 표시 끄기"], ["-J HOST", "점프 서버 거치기"]] }],
-  ["sftp", { d: "ssh로 대화형 파일 전송", o: [["-P PORT", "포트 (대문자 P!)"], ["-i FILE", "개인 키 파일"], ["-b FILE", "명령 파일로 일괄 실행"]] }],
+  ["scp", { d: "ssh로 파일 복사", ex: "scp 파일 user@host:/경로 · scp -r user@host:/폴더 .", o: [["-r", "폴더까지 통째로"], ["-P PORT", "포트 (대문자 -P)"], ["-i FILE", "개인 키 파일"], ["-C", "압축 전송"], ["-p", "시각·권한 유지"], ["-q", "진행 표시 끄기"], ["-J HOST", "점프 서버 거치기"]] }],
+  ["sftp", { d: "ssh로 대화형 파일 전송", o: [["-P PORT", "포트 (대문자 -P)"], ["-i FILE", "개인 키 파일"], ["-b FILE", "명령 파일로 일괄 실행"]] }],
   ["rsync", { d: "변경된 부분만 빠르게 동기화·복사", ex: "rsync -avzP 폴더/ user@host:/경로/", o: [
     ["-a", "보관 모드 (권한·시간·링크 유지, 재귀)"], ["-v", "자세히 표시"], ["-z", "전송 중 압축"], ["-P", "진행률 표시 + 끊겨도 이어받기"], ["-n, --dry-run", "실제로 하지 않고 시험만"], ["--delete", "원본에 없는 파일을 대상에서 삭제 (주의)"],
     ["--exclude=PATTERN", "패턴에 맞는 건 제외"], ["-e CMD", "원격 쉘 지정 (예: -e 'ssh -p 2222')"], ["-h", "크기를 읽기 쉽게"], ["--progress", "파일별 진행률"], ["-r", "하위 폴더까지"],
@@ -225,14 +225,14 @@ export const COMMANDS: [string, Cmd][] = [
     { n: "addr", d: "IP 주소 (줄여서 a)" }, { n: "link", d: "네트워크 인터페이스 (줄여서 l)" }, { n: "route", d: "라우팅 경로 (줄여서 r)" }, { n: "neigh", d: "ARP 이웃 목록" }, { n: "rule", d: "라우팅 규칙" },
   ], o: [["-br", "간단히 한 줄씩 (brief)"], ["-c", "색 표시"], ["-4", "IPv4만"], ["-6", "IPv6만"], ["-s", "통계 포함"]] }],
   ["ifconfig", { d: "네트워크 인터페이스 보기 (옛 방식)", o: [["-a", "꺼진 것까지 모두"]] }],
-  ["ss", { d: "열린 포트·연결 보기 (netstat 대체)", ex: "ss -tulnp : 대기 중인 포트와 프로세스", o: [["-t", "TCP"], ["-u", "UDP"], ["-l", "대기(LISTEN) 중인 것만"], ["-n", "이름 대신 숫자로"], ["-p", "프로세스 표시 (sudo 필요할 수 있어요)"], ["-a", "모든 소켓"], ["-4", "IPv4만"], ["-6", "IPv6만"], ["-s", "요약 통계"]] }],
+  ["ss", { d: "열린 포트·연결 보기 (netstat 대체)", ex: "ss -tulnp : 대기 중인 포트와 프로세스", o: [["-t", "TCP"], ["-u", "UDP"], ["-l", "대기(LISTEN) 중인 것만"], ["-n", "이름 대신 숫자로"], ["-p", "프로세스 표시 (sudo 필요할 수 있음)"], ["-a", "모든 소켓"], ["-4", "IPv4만"], ["-6", "IPv6만"], ["-s", "요약 통계"]] }],
   ["netstat", { d: "네트워크 연결 보기 (옛 방식)", o: [["-t", "TCP"], ["-u", "UDP"], ["-l", "대기 중인 것만"], ["-n", "숫자로"], ["-p", "프로세스 표시"], ["-a", "모두"], ["-r", "라우팅 표"]] }],
   ["nslookup", { d: "도메인의 IP 조회" }],
   ["dig", { d: "DNS 조회", ex: "dig +short 도메인", o: [["+short", "답만 짧게"], ["@SERVER", "특정 DNS 서버로 질의"], ["-x IP", "IP로 도메인 역조회"], ["+trace", "조회 경로 추적"]] }],
   ["nc", { d: "단순 TCP/UDP 연결 도구 (netcat)", ex: "nc -zv 호스트 22 : 포트 열렸는지", o: [["-z", "데이터 없이 포트 열림만 확인"], ["-v", "자세히"], ["-l", "연결을 기다리는 서버 모드"], ["-u", "UDP"], ["-w SEC", "시간 제한(초)"]] }],
-  ["nmap", { d: "포트 스캔 (내 서버·허가된 곳만!)", o: [["-p PORTS", "검사할 포트"], ["-sV", "서비스 버전 확인"], ["-sS", "SYN 스캔"], ["-A", "OS·버전·스크립트 종합"], ["-Pn", "핑 생략"]] }],
+  ["nmap", { d: "포트 스캔", o: [["-p PORTS", "검사할 포트"], ["-sV", "서비스 버전 확인"], ["-sS", "SYN 스캔"], ["-A", "OS·버전·스크립트 종합"], ["-Pn", "핑 생략"]] }],
   ["ufw", { d: "간단한 방화벽 (Ubuntu)", ex: "sudo ufw allow 22/tcp", s: [
-    { n: "status", d: "상태 보기", o: [["verbose", "자세히"], ["numbered", "번호 붙여서"]] }, { n: "enable", d: "방화벽 켜기 (먼저 22번 허용!)" }, { n: "disable", d: "방화벽 끄기" }, { n: "allow", d: "허용 (예: allow 80/tcp)" }, { n: "deny", d: "차단" },
+    { n: "status", d: "상태 보기", o: [["verbose", "자세히"], ["numbered", "번호 붙여서"]] }, { n: "enable", d: "방화벽 켜기 (22번 먼저 허용)" }, { n: "disable", d: "방화벽 끄기" }, { n: "allow", d: "허용 (예: allow 80/tcp)" }, { n: "deny", d: "차단" },
     { n: "delete", d: "규칙 삭제 (번호 또는 규칙)" }, { n: "limit", d: "접속 횟수 제한 (무차별 대입 방어)" }, { n: "reload", d: "다시 읽기" }, { n: "reset", d: "모든 규칙 초기화" }, { n: "default", d: "기본 정책 (예: default deny incoming)" },
   ] }],
   ["iptables", { d: "방화벽 규칙 (저수준)", o: [["-L", "규칙 목록"], ["-n", "숫자로 표시"], ["-v", "자세히"], ["-A CHAIN", "규칙 끝에 추가"], ["-I CHAIN", "규칙 앞에 삽입"], ["-D CHAIN", "규칙 삭제"], ["-F", "규칙 모두 비우기 (주의)"], ["-t TABLE", "테이블 지정"], ["--line-numbers", "규칙 번호 표시"]] }],
@@ -261,12 +261,12 @@ export const COMMANDS: [string, Cmd][] = [
     { n: "merge", d: "브랜치 합치기", o: [["--no-ff", "항상 병합 커밋 만들기"], ["--abort", "병합 중단"]] },
     { n: "rebase", d: "커밋을 다른 기준 위로 옮기기", o: [["-i", "대화형으로 정리"], ["--abort", "중단"], ["--continue", "충돌 해결 후 계속"]] },
     { n: "stash", d: "작업 중인 변경 잠시 보관", o: [["pop", "보관한 것 꺼내서 적용"], ["list", "보관 목록"], ["-u", "추적 안 하는 파일도"]] },
-    { n: "reset", d: "커밋·담기 되돌리기", o: [["--soft", "커밋만 취소 (변경 유지)"], ["--hard", "변경까지 모두 버림 (주의!)"], ["HEAD~1", "직전 커밋 기준"]] },
+    { n: "reset", d: "커밋·담기 되돌리기", o: [["--soft", "커밋만 취소 (변경 유지)"], ["--hard", "변경까지 모두 버림"], ["HEAD~1", "직전 커밋 기준"]] },
     { n: "fetch", d: "서버 변경만 가져오기 (합치지 않음)", o: [["--all", "모든 원격"], ["--prune", "삭제된 원격 브랜치 정리"]] },
     { n: "remote", d: "원격 저장소 관리", o: [["-v", "주소까지 보기"]] },
     { n: "tag", d: "태그(버전 표시)" }, { n: "init", d: "새 저장소 만들기" }, { n: "restore", d: "파일을 되돌리기", o: [["--staged", "담기만 취소"]] },
     { n: "show", d: "커밋 하나의 내용 보기" }, { n: "blame", d: "줄마다 누가 고쳤는지" }, { n: "cherry-pick", d: "특정 커밋만 가져오기" }, { n: "revert", d: "커밋을 취소하는 새 커밋 만들기" },
-    { n: "config", d: "설정 보기·변경", o: [["--global", "내 계정 전체에"], ["--list", "설정 목록"]] }, { n: "rm", d: "파일 삭제 + 추적 해제", o: [["--cached", "추적만 해제 (파일은 남김)"]] }, { n: "mv", d: "파일 이동·이름 변경" }, { n: "clean", d: "추적 안 하는 파일 삭제", o: [["-n", "시험만"], ["-fd", "폴더까지 강제 삭제 (주의!)"]] },
+    { n: "config", d: "설정 보기·변경", o: [["--global", "내 계정 전체에"], ["--list", "설정 목록"]] }, { n: "rm", d: "파일 삭제 + 추적 해제", o: [["--cached", "추적만 해제 (파일은 남김)"]] }, { n: "mv", d: "파일 이동·이름 변경" }, { n: "clean", d: "추적 안 하는 파일 삭제", o: [["-n", "시험만"], ["-fd", "폴더까지 강제 삭제"]] },
   ] }],
   ["docker", { d: "컨테이너 실행·관리", ex: "docker run -d --name web -p 8080:80 nginx", s: [
     { n: "ps", d: "실행 중인 컨테이너 목록", o: [["-a", "멈춘 것까지 모두"], ["-q", "ID만"]] },
@@ -284,3 +284,42 @@ export const COMMANDS: [string, Cmd][] = [
 ];
 
 export const COMMAND_MAP: Map<string, Cmd> = new Map(COMMANDS);
+
+// ---- tags: the helper's "dictionary" view (pick a tag, see the commands for that job) ----
+
+/** Tag -> commands. A command may be in several groups; the order of the tags is the order of the chips. */
+export const TAG_GROUPS: [tag: string, names: string][] = [
+  ["파일", "ls cp mv rm touch ln stat file tree cat head tail less"],
+  ["폴더", "cd pwd mkdir ls tree du"],
+  ["편집기", "nano vi vim sed"],
+  ["검색", "grep find which whereis type"],
+  ["텍스트", "cat head tail less cut sort uniq wc tr sed awk tee xargs diff echo grep"],
+  ["압축", "tar zip unzip gzip gunzip xz bzip2"],
+  ["권한", "chmod chown chgrp sudo su id groups"],
+  ["계정", "su passwd adduser deluser useradd usermod userdel groupadd groups gpasswd whoami id who w last"],
+  ["프로세스", "ps top htop kill killall pkill pgrep jobs bg fg nohup screen tmux watch lsof time sleep"],
+  ["시스템", "uname hostname uptime date cal dmesg lscpu lsusb lspci nproc free df vmstat hostnamectl timedatectl reboot poweroff shutdown top htop"],
+  ["디스크", "df du lsblk mount umount fdisk blkid"],
+  ["용량", "df du free"],
+  ["네트워크", "ping traceroute ip ifconfig ss netstat nslookup dig nc nmap ufw iptables hostname curl wget lsof"],
+  ["원격", "ssh scp sftp rsync curl wget nc"],
+  ["서비스", "systemctl service journalctl crontab nginx mysql psql docker docker-compose"],
+  ["로그", "journalctl dmesg tail last less grep"],
+  ["패키지", "apt apt-get dpkg yum dnf snap pip pip3 npm"],
+  ["개발", "git docker docker-compose make python3 node npm pip pip3"],
+  ["보안", "ssh-keygen ssh-copy-id md5sum sha256sum base64 ufw iptables passwd sudo chmod chown"],
+  ["셸", "history clear exit alias export env source man type which jobs bg fg sleep time watch echo"],
+];
+
+export const TAGS: string[] = TAG_GROUPS.map(([t]) => t);
+
+/** The commands with this tag, in the order of `COMMANDS`. */
+export function commandsWithTag(tag: string): string[] {
+  const g = TAG_GROUPS.find(([t]) => t === tag);
+  const set = new Set(g ? g[1].split(" ") : []);
+  return COMMANDS.map(([n]) => n).filter((n) => set.has(n));
+}
+
+export function tagsOf(name: string): string[] {
+  return TAG_GROUPS.filter(([, names]) => names.split(" ").includes(name)).map(([t]) => t);
+}
