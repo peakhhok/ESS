@@ -30,12 +30,25 @@ pub fn new_id() -> String {
     data_encoding::HEXLOWER.encode(&crypto::random_bytes::<8>())
 }
 
+/// What a vault entry holds: an SSH key pair, or a plain account password.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CredKind {
+    #[default]
+    Key,
+    Password,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct KeyEntry {
     pub id: String,
     pub label: String,
+    /// Older vaults have no `kind`: those entries are keys.
+    #[serde(default)]
+    pub kind: CredKind,
     pub algorithm: String,
-    /// OpenSSH-format private key (unencrypted *inside* the encrypted vault).
+    /// OpenSSH-format private key (unencrypted *inside* the encrypted vault). For a password
+    /// entry this holds the password itself.
     pub private_openssh: Secret,
     pub public_openssh: String,
     pub fingerprint: String,
@@ -48,6 +61,9 @@ pub struct KeyEntry {
 impl KeyEntry {
     pub fn is_active(&self) -> bool {
         self.retired_at.is_none()
+    }
+    pub fn is_password(&self) -> bool {
+        self.kind == CredKind::Password
     }
 }
 
@@ -312,7 +328,7 @@ impl VaultData {
         }
         self.keys
             .iter()
-            .filter(|k| k.is_active() && now.saturating_sub(k.created_at) > days * 86_400)
+            .filter(|k| k.is_active() && !k.is_password() && now.saturating_sub(k.created_at) > days * 86_400)
             .filter(|k| self.servers.iter().any(|s| s.key_id == k.id))
             .collect()
     }

@@ -17,9 +17,29 @@ export interface Server {
   via: string | null;
 }
 
+export type SshdAdmin = "root" | "sudo" | "need_password" | "wrong_password" | "no_sudo" | "no_sshd" | { failed: string };
+
+export interface SshdFinding {
+  level: "good" | "info" | "warn" | "bad";
+  title: string;
+  detail: string;
+}
+
+export interface SshdStatus {
+  admin: SshdAdmin;
+  sshd_path: string | null;
+  version: string | null;
+  effective: [string, string][] | null;
+  lines: { file: string; line: number; text: string }[];
+  has_match: boolean;
+  findings: SshdFinding[];
+}
+
 export interface KeyInfo {
   id: string;
   label: string;
+  /** `key` = SSH key pair, `password` = account password. */
+  kind: "key" | "password";
   algorithm: string;
   fingerprint: string;
   public_openssh: string;
@@ -224,6 +244,8 @@ export const api = {
   importKey: (label: string, text: string, passphrase: string | null) =>
     invoke<void>("import_key", { label, text, passphrase }),
   renameKey: (id: string, label: string) => invoke<void>("rename_key", { id, label }),
+  addPassword: (label: string, password: string) => invoke<void>("add_password", { label, password }),
+  setPassword: (id: string, password: string) => invoke<void>("set_password", { id, password }),
   exportKey: (id: string, password: string) => invoke<string>("export_key", { id, password }),
   deleteKey: (id: string) => invoke<void>("delete_key", { id }),
   addServer: (input: ServerInput) => invoke<string>("add_server", { input }),
@@ -266,6 +288,8 @@ export const api = {
   viFix: (serverId: string) => invoke<VimrcOutcome>("vi_fix", { serverId }),
   viUndo: (serverId: string) => invoke<VimrcOutcome>("vi_undo", { serverId }),
   viHintOff: (serverId: string, off: boolean) => invoke<void>("vi_hint_off", { serverId, off }),
+  sshdStatus: (serverId: string, sudoPassword: string | null, useLoginPassword: boolean) =>
+    invoke<SshdStatus>("sshd_status", { serverId, sudoPassword, useLoginPassword }),
   quitApp: () => invoke<void>("quit_app"),
   rotate: (keyId: string, resumeKeyId: string | null) =>
     invoke<RotationReport>("rotate_key", { keyId, resumeKeyId }),

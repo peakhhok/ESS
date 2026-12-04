@@ -120,6 +120,16 @@ fn generate_key(state: State<AppState>, label: String) -> R<()> {
 }
 
 #[tauri::command]
+fn add_password(state: State<AppState>, label: String, password: String) -> R<()> {
+    state.svc.add_password(&label, &password).map_err(e)
+}
+
+#[tauri::command]
+fn set_password(state: State<AppState>, id: String, password: String) -> R<()> {
+    state.svc.set_password(&id, &password).map_err(e)
+}
+
+#[tauri::command]
 fn import_key(state: State<AppState>, label: String, text: String, passphrase: Option<String>) -> R<()> {
     state.svc.import_key(&label, &text, passphrase.as_deref()).map_err(e)
 }
@@ -522,6 +532,24 @@ async fn vi_status(state: State<'_, AppState>, server_id: String) -> R<ess_ssh::
     ess_ssh::vi_state(&server, &key, &via, ess_ssh::Timeouts::default()).await.map_err(e)
 }
 
+/// Read the server's effective sshd settings. The sudo password (or, with `use_login_password`,
+/// the stored login password) lives only for this call.
+#[tauri::command]
+async fn sshd_status(
+    state: State<'_, AppState>,
+    server_id: String,
+    sudo_password: Option<String>,
+    use_login_password: bool,
+) -> R<ess_ssh::SshdStatus> {
+    let (server, key, via) = state.svc.terminal_target(&server_id).map_err(e)?;
+    let pw = zeroize::Zeroizing::new(if use_login_password && key.is_password() {
+        Some(key.private_openssh.expose().to_string())
+    } else {
+        sudo_password
+    });
+    ess_ssh::sshd_status(&server, &key, &via, pw.as_deref(), ess_ssh::Timeouts::default()).await.map_err(e)
+}
+
 /// Create `~/.vimrc` on the server. Never overwrites an existing vim configuration.
 #[tauri::command]
 async fn vi_fix(state: State<'_, AppState>, server_id: String) -> R<ess_ssh::VimrcOutcome> {
@@ -655,6 +683,8 @@ pub fn run() {
             overview,
             generate_key,
             import_key,
+            add_password,
+            set_password,
             rename_key,
             delete_key,
             export_key,
@@ -688,6 +718,7 @@ pub fn run() {
             cwd_remove,
             vi_vimrc_text,
             vi_status,
+            sshd_status,
             vi_fix,
             vi_undo,
             vi_hint_off,

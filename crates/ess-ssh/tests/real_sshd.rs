@@ -83,8 +83,8 @@ fn start_sshd_conf(initial_pub: &str, extra: &str) -> Option<Sshd> {
             format!("{d}/sshd_config"),
             format!(
                 "Port {port}\nListenAddress 127.0.0.1\nHostKey {d}/host_key\nPidFile {d}/sshd.pid\n\
-                 PasswordAuthentication no\nPubkeyAuthentication yes\nUsePAM no\nStrictModes yes\n\
-                 AllowUsers {user}\nLogLevel ERROR\nSubsystem sftp /usr/lib/openssh/sftp-server\n{extra}\n"
+                 {extra}\nPasswordAuthentication no\nPubkeyAuthentication yes\nUsePAM no\nStrictModes yes\n\
+                 AllowUsers {user}\nLogLevel ERROR\nSubsystem sftp /usr/lib/openssh/sftp-server\n"
             ),
         )
         .unwrap();
@@ -1271,4 +1271,47 @@ fn search_finds_names_and_contents_and_never_runs_what_was_typed() {
     assert_eq!(r.hits.len(), ess_ssh::MAX_HITS);
     assert!(r.truncated);
     rt.block_on(b.close());
+}
+
+#[test]
+fn password_login_works_and_a_wrong_password_is_refused() {
+    use ess_core::keys::new_password_entry;
+    use ess_core::rotate::RemoteExecutor;
+    let Some((sshd, mut data, sid)) = fixture(None) else { return };
+    // `extra` comes first in the config, so this overrides the default `PasswordAuthentication no`.
+    // Restart with passwords enabled (the fixture's sshd is key-only).
+    drop(sshd);
+    let key = generate_key("it", 1_700_000_000).unwrap();
+    let Some(sshd) = start_sshd_conf(&key.public_openssh, "PasswordAuthentication yes") else { return };
+    sh(&format!("echo '{}:Correct-Horse-9' | chpasswd", sshd.user));
+    let host_key = rt().block_on(scan_host_key(&[], "127.0.0.1", sshd.port, Duration::from_secs(5))).unwrap();
+    let server = {
+        let s = data.server_mut(&sid).unwrap();
+        s.port = sshd.port;
+        s.user = sshd.user.clone();
+        s.host_key_fingerprint = Some(host_key.fingerprint);
+        s.clone()
+    };
+    let exec = SshExecutor::new(Timeouts::default()).unwrap();
+    let good = new_password_entry("pw", "Correct-Horse-9", 1).unwrap();
+    let bad = new_password_entry("pw", "wrong-password", 1).unwrap();
+    assert!(exec.verify(&server, &good, &[]).is_ok(), "right password logs in");
+    assert!(exec.verify(&server, &bad, &[]).is_err(), "wrong password is refused");
+}
+
+#[test]
+fn sshd_status_without_admin_rights_explains_why_and_still_lists_config_lines() {
+    let Some((_sshd, data, sid)) = fixture(None) else { return };
+    let server = data.server(&sid).unwrap().clone();
+    let key = data.key(&server.key_id).unwrap().clone();
+    let st = rt().block_on(ess_ssh::sshd_status(&server, &key, &[], None, Timeouts::default())).unwrap();
+    // The throw-away user is no sudoer (and the test box may not even have sudo).
+    assert!(
+        matches!(st.admin, ess_ssh::Admin::NoSudo | ess_ssh::Admin::NeedPassword | ess_ssh::Admin::Failed(_)),
+        "{:?}",
+        st.admin
+    );
+    assert!(st.effective.is_none());
+    assert!(st.sshd_path.as_deref().is_some_and(|p| p.ends_with("sshd")), "{:?}", st.sshd_path);
+    assert!(st.version.as_deref().is_some_and(|v| v.starts_with("OpenSSH")), "{:?}", st.version);
 }

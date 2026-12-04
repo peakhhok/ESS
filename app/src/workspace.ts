@@ -1,3 +1,4 @@
+import { sshdDialog } from "./sshd";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import "@xterm/xterm/css/xterm.css";
@@ -763,14 +764,23 @@ function viSection(server: Server): HTMLElement {
       status));
 }
 
+function sshdSection(server: Server): HTMLElement {
+  const isPw = ov.keys.find((k) => k.id === server.key_id)?.kind === "password";
+  return h("div", { class: "callout", style: "margin-top:14px" },
+    h("div", { style: "font-weight:600;margin-bottom:4px" }, "🔐 서버 SSH 보안 상태"),
+    h("div", { class: "muted", style: "font-size:12px;margin-bottom:8px" },
+      "이 서버의 sshd가 비밀번호 로그인·root 로그인을 허용하는지 등 실제 적용된 설정을 보기 쉽게 보여 줍니다. 읽기만 합니다."),
+    h("button", { class: "btn small", type: "button", onclick: () => void sshdDialog(server, isPw) }, "상태 보기"));
+}
+
 export async function serverDialog(existing?: Server) {
   const activeKeys = ov.keys.filter((k) => k.retired_at === null);
-  if (activeKeys.length === 0) { toast("먼저 '키' 탭에서 SSH 키를 만들거나 가져오세요", "err"); return; }
+  if (activeKeys.length === 0) { toast("먼저 '키' 탭에서 SSH 키를 만들거나 비밀번호를 저장하세요", "err"); return; }
   const name = h("input", { type: "text", value: existing?.name ?? "", placeholder: "예: web-01" });
   const host = h("input", { type: "text", value: existing?.host ?? "", placeholder: "IP 또는 호스트명", spellcheck: false });
   const port = h("input", { type: "number", value: String(existing?.port ?? 22), min: "1", max: "65535" });
   const user = h("input", { type: "text", value: existing?.user ?? "root", spellcheck: false });
-  const key = h("select", {}, ...activeKeys.map((k) => h("option", { value: k.id, selected: existing ? k.id === existing.key_id : false }, k.label)));
+  const key = h("select", {}, ...activeKeys.map((k) => h("option", { value: k.id, selected: existing ? k.id === existing.key_id : false }, k.kind === "password" ? `${k.label} (비밀번호)` : k.label)));
   const tags = h("input", { type: "text", value: existing?.tags.join(", ") ?? "", placeholder: "쉼표로 구분: prod, web" });
   const opts = h("input", { type: "text", value: existing?.authorized_options ?? "", placeholder: 'from="10.0.0.0/16"', spellcheck: false });
   const note = h("input", { type: "text", value: existing?.note ?? "" });
@@ -782,12 +792,13 @@ export async function serverDialog(existing?: Server) {
     h("div", { class: "row" }, field("이름", name), field("사용자", user)),
     h("div", { class: "row" }, field("호스트", host), h("div", { class: "narrow" }, field("포트", port))),
     field("경유 서버 (바스티온)", via, "고르면 그 서버에 먼저 접속한 뒤 거기서 이 서버로 이어집니다(ssh -J와 같음). 이때 위의 호스트·포트는 경유 서버에서 본 주소입니다(예: 경유 서버 자신이면 127.0.0.1). 경유 서버의 키는 이 서버로 전달되지 않습니다."),
-    field("접속에 쓸 키", key),
+    field("접속에 쓸 키 / 비밀번호", key),
     field("태그", tags),
     field("서버 측 제한 (authorized_keys 옵션)", opts, '키를 회전할 때 서버에 함께 심어집니다. 예: from="10.0.0.0/16" → 허용 IP 밖에서는 키가 유출돼도 쓸 수 없음'),
     field("메모", note),
     existing ? trackingSection(existing) : null,
     existing ? viSection(existing) : null,
+    existing ? sshdSection(existing) : null,
   );
   const collect = (): ServerInput => ({
     name: name.value, host: host.value, port: Number(port.value), user: user.value, key_id: key.value,

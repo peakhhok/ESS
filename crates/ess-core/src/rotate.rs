@@ -118,6 +118,9 @@ pub fn rotate_key(
     persist: &mut (dyn FnMut(&VaultData) -> Result<()> + Send),
 ) -> Result<RotationReport> {
     let old = data.key(old_key_id)?.clone();
+    if old.is_password() {
+        return Err(Error::Invalid("a password cannot be rotated like a key".into()));
+    }
     if !old.is_active() {
         return Err(Error::Invalid("the key to rotate is already retired".into()));
     }

@@ -8,6 +8,7 @@ mod cwd;
 mod executor;
 mod hostkey;
 mod search;
+mod sshd;
 mod sftp;
 mod textfile;
 mod terminal;
@@ -18,6 +19,7 @@ pub use cwd::{cwd_tracking_installed, install_cwd_tracking, remove_cwd_tracking,
 pub use executor::SshExecutor;
 pub use hostkey::{scan_host_key, HostKeyInfo};
 pub use search::{Hit, SearchKind, SearchResult, MAX_HITS};
+pub use sshd::{sshd_status, Admin, ConfigLine, Finding, Level, SshdStatus};
 pub use sftp::{plan_local, upload, Failure, LocalEntry, Overwrite, Plan, Progress, UploadReport, UploadRequest};
 pub use terminal::{open_terminal, open_terminal_with, OpenOptions, OpenedTerminal, TerminalEvent, TerminalHandle};
 pub use textfile::{SaveOutcome, SaveRequest, Seen, TextFile, MAX_EDIT_BYTES};

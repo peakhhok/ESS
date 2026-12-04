@@ -144,8 +144,11 @@ async fn connect_one(
             server.name
         )));
     };
-    let private = PrivateKey::from_openssh(key.private_openssh.expose())
-        .map_err(|e| Error::SshKey(e.to_string()))?;
+    let private = if key.is_password() {
+        None
+    } else {
+        Some(PrivateKey::from_openssh(key.private_openssh.expose()).map_err(|e| Error::SshKey(e.to_string()))?)
+    };
 
     let seen = Arc::new(Mutex::new(Seen::default()));
     let handler = Pinned { pinned: Some(pinned), accept_any: false, seen: seen.clone() };
@@ -158,14 +161,39 @@ async fn connect_one(
         Ok(Ok(s)) => s,
     };
 
-    let auth = session
-        .authenticate_publickey(&server.user, PrivateKeyWithHashAlg::new(Arc::new(private), None))
-        .await
-        .map_err(remote)?;
-    if !auth.success() {
+    let ok = match private {
+        Some(private) => session
+            .authenticate_publickey(&server.user, PrivateKeyWithHashAlg::new(Arc::new(private), None))
+            .await
+            .map_err(remote)?
+            .success(),
+        None => password_login(&mut session, &server.user, key.private_openssh.expose()).await?,
+    };
+    if !ok {
         return Err(Error::Remote(format!("authentication rejected by {} (permission denied)", server.name)));
     }
     Ok(session)
+}
+
+/// Password login: the plain `password` method first, then `keyboard-interactive` (many sshd
+/// setups, e.g. with PAM, only offer that one) answering every prompt with the password.
+async fn password_login(session: &mut Handle<Pinned>, user: &str, password: &str) -> Result<bool> {
+    if session.authenticate_password(user, password).await.map_err(remote)?.success() {
+        return Ok(true);
+    }
+    let mut reply = session.authenticate_keyboard_interactive_start(user, None).await.map_err(remote)?;
+    // A server may ask a few times; it must never loop forever.
+    for _ in 0..4 {
+        match reply {
+            russh::client::KeyboardInteractiveAuthResponse::Success => return Ok(true),
+            russh::client::KeyboardInteractiveAuthResponse::Failure { .. } => return Ok(false),
+            russh::client::KeyboardInteractiveAuthResponse::InfoRequest { prompts, .. } => {
+                let answers = prompts.iter().map(|_| password.to_string()).collect();
+                reply = session.authenticate_keyboard_interactive_respond(answers).await.map_err(remote)?;
+            }
+        }
+    }
+    Ok(false)
 }
 
 /// Log in to every jump host in order, each one through the previous.

@@ -11,11 +11,12 @@ export function renderKeys(container: HTMLElement, overview: Overview, onReload:
   const active = ov.keys.filter((k) => k.retired_at === null);
   const retired = ov.keys.filter((k) => k.retired_at !== null);
   const page = h("div", { class: "page" },
-    h("h1", {}, "SSH 키"),
+    h("h1", {}, "키 · 비밀번호"),
     h("div", { class: "sub" }, "키는 마스터 비밀번호로 암호화되어 이 PC에만 저장됩니다. 회전하면 새 키를 모든 서버에 배포·검증한 뒤에야 옛 키를 지웁니다."),
     h("div", { class: "toolbar" },
       h("button", { class: "btn primary", onclick: () => void generateDialog() }, "＋ 새 키 생성"),
       h("button", { class: "btn", onclick: () => void importDialog() }, "기존 키 가져오기"),
+      h("button", { class: "btn", onclick: () => void passwordDialog() }, "＋ 비밀번호 저장"),
     ),
     active.length === 0 ? h("div", { class: "callout" }, "아직 키가 없습니다. 새로 만들거나, 서버에서 이미 쓰고 있는 키를 가져오세요 (현재 Ed25519 키만 지원).") : null,
     ...active.map(card),
@@ -28,12 +29,14 @@ export function renderKeys(container: HTMLElement, overview: Overview, onReload:
 
 function card(k: KeyInfo): HTMLElement {
   const days = ageDays(k.created_at);
+  const pw = k.kind === "password";
   const btns = h("div", { class: "btns" },
-    h("button", { class: "btn small", onclick: () => void copyText(k.public_openssh, "공개키를 복사했습니다") }, "공개키 복사"),
+    pw ? h("button", { class: "btn small", onclick: () => void changePasswordDialog(k) }, "저장된 비밀번호 바꾸기")
+       : h("button", { class: "btn small", onclick: () => void copyText(k.public_openssh, "공개키를 복사했습니다") }, "공개키 복사"),
     h("button", { class: "btn small", onclick: () => void renameDialog(k) }, "이름 변경"),
-    h("button", { class: "btn small", onclick: () => void exportDialog(k) }, "개인키 내보내기"),
+    pw ? null : h("button", { class: "btn small", onclick: () => void exportDialog(k) }, "개인키 내보내기"),
   );
-  if (k.retired_at === null && k.servers_using > 0) {
+  if (!pw && k.retired_at === null && k.servers_using > 0) {
     btns.append(h("button", { class: `btn small ${k.due_for_rotation ? "primary" : ""}`, onclick: () => void rotateDialog(k) }, `🔄 회전 (${k.servers_using}대)`));
   }
   if (k.servers_using === 0 && k.stale_on === 0) {
@@ -42,10 +45,12 @@ function card(k: KeyInfo): HTMLElement {
   return h("div", { class: `keycard ${k.retired_at !== null ? "retired" : ""}` },
     h("div", { class: "top" },
       h("h3", {}, k.label),
+      pw ? h("span", { class: "pill warn" }, "비밀번호") : null,
       k.retired_at !== null ? h("span", { class: "pill" }, `퇴역 ${fmtDate(k.retired_at)}`) : null,
       k.due_for_rotation ? h("span", { class: "pill warn" }, `${days}일 경과 · 회전 권장`) : null,
       k.stale_on > 0 ? h("span", { class: "pill bad" }, `서버 ${k.stale_on}대에 옛 키 잔존`) : null),
-    h("div", { class: "fp mono" }, `${k.algorithm} · ${k.fingerprint}`),
+    pw ? h("div", { class: "fp" }, "계정 비밀번호 · 암호화된 볼트에만 저장됩니다. 키보다 약하므로 가능하면 키로 바꾸세요.")
+       : h("div", { class: "fp mono" }, `${k.algorithm} · ${k.fingerprint}`),
     h("div", { class: "stats" },
       h("span", {}, `생성 ${fmtDate(k.created_at)} (${days}일 전)`),
       h("span", {}, `사용 중인 서버 ${k.servers_using}대`)),
@@ -78,6 +83,25 @@ async function importDialog() {
       await reload(); toast("키를 가져왔습니다");
     } catch (e) { toast(errText(e), "err"); return false; }
   } }]);
+}
+
+async function passwordDialog() {
+  const label = h("input", { type: "text", placeholder: "예: 사무실 NAS 비밀번호" });
+  const pass = h("input", { type: "password", autocomplete: "off" });
+  await modal("비밀번호 저장", h("div", {},
+    field("이름", label, "서버를 추가할 때 이 이름으로 고릅니다."),
+    field("계정 비밀번호", pass, "서버 계정의 로그인 비밀번호입니다. 마스터 비밀번호로 암호화된 볼트 안에만 저장되고, 화면에는 다시 표시되지 않습니다. 서버 설정에 따라 일반 비밀번호 방식 또는 키보드 입력(PAM) 방식으로 로그인합니다.")),
+    [{ label: "취소", kind: "ghost" }, { label: "저장", kind: "primary", run: async () => {
+      try { await api.addPassword(label.value, pass.value); pass.value = ""; await reload(); toast("비밀번호를 저장했습니다"); } catch (e) { toast(errText(e), "err"); return false; }
+    } }]);
+}
+
+async function changePasswordDialog(k: KeyInfo) {
+  const pass = h("input", { type: "password", autocomplete: "off" });
+  await modal(`'${k.label}' 비밀번호 바꾸기`, field("새 비밀번호", pass, "서버에서 비밀번호를 바꾼 뒤 여기 저장된 값도 맞춰 주세요. (서버의 비밀번호를 대신 바꿔 주지는 않습니다.)"),
+    [{ label: "취소", kind: "ghost" }, { label: "저장", kind: "primary", run: async () => {
+      try { await api.setPassword(k.id, pass.value); pass.value = ""; await reload(); toast("저장했습니다"); } catch (e) { toast(errText(e), "err"); return false; }
+    } }]);
 }
 
 async function renameDialog(k: KeyInfo) {

@@ -1,7 +1,7 @@
 //! SSH key generation and `authorized_keys` line construction.
 
 use crate::error::{Error, Result};
-use crate::model::{new_id, validate_authorized_options, KeyEntry, Secret};
+use crate::model::{new_id, validate_authorized_options, CredKind, KeyEntry, Secret};
 use rand_core::OsRng;
 use ssh_key::{Algorithm, HashAlg, LineEnding, PrivateKey};
 
@@ -50,10 +50,32 @@ pub fn generate_key(label: &str, now: u64) -> Result<KeyEntry> {
     Ok(KeyEntry {
         id,
         label: label.trim().to_string(),
+        kind: CredKind::Key,
         algorithm: "ssh-ed25519".into(),
         private_openssh: Secret::new(private.as_str()),
         public_openssh: public,
         fingerprint: sk.fingerprint(HashAlg::Sha256).to_string(),
+        created_at: now,
+        retired_at: None,
+    })
+}
+
+/// A vault entry that holds an account password instead of a key pair.
+pub fn new_password_entry(label: &str, password: &str, now: u64) -> Result<KeyEntry> {
+    if label.trim().is_empty() {
+        return Err(Error::Invalid("label is empty".into()));
+    }
+    if password.is_empty() {
+        return Err(Error::Invalid("password is empty".into()));
+    }
+    Ok(KeyEntry {
+        id: new_id(),
+        label: label.trim().to_string(),
+        kind: CredKind::Password,
+        algorithm: "password".into(),
+        private_openssh: Secret::new(password),
+        public_openssh: String::new(),
+        fingerprint: String::new(),
         created_at: now,
         retired_at: None,
     })
@@ -89,6 +111,7 @@ pub fn import_private_key(label: &str, openssh_text: &str, passphrase: Option<&s
     Ok(KeyEntry {
         id,
         label: label.trim().to_string(),
+        kind: CredKind::Key,
         algorithm: "ssh-ed25519".into(),
         private_openssh: Secret::new(private.as_str()),
         public_openssh: sk.public_key().to_openssh().map_err(ssh_err)?,
@@ -136,6 +159,27 @@ mod tests {
         assert_eq!(date_stamp(0), "19700101");
         assert_eq!(date_stamp(951_782_400), "20000229"); // leap day
         assert_eq!(date_stamp(1_764_633_600), "20251202");
+    }
+
+    #[test]
+    fn password_entries_are_marked_and_validated() {
+        let p = new_password_entry(" nas ", "s3cret!", 5).unwrap();
+        assert!(p.is_password() && p.is_active());
+        assert_eq!(p.label, "nas");
+        assert_eq!(p.private_openssh.expose(), "s3cret!");
+        assert!(p.public_openssh.is_empty());
+        assert!(new_password_entry("x", "", 5).is_err(), "empty password");
+        assert!(new_password_entry("  ", "pw", 5).is_err(), "empty label");
+        assert!(!generate_key("k", 1).unwrap().is_password());
+    }
+
+    #[test]
+    fn entries_from_older_vaults_without_kind_are_keys() {
+        let k = generate_key("k", 1).unwrap();
+        let mut v: serde_json::Value = serde_json::to_value(&k).unwrap();
+        v.as_object_mut().unwrap().remove("kind");
+        let back: KeyEntry = serde_json::from_value(v).unwrap();
+        assert_eq!(back.kind, CredKind::Key);
     }
 
     #[test]

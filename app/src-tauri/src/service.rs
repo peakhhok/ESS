@@ -61,6 +61,8 @@ pub struct Status {
 pub struct KeyInfo {
     pub id: String,
     pub label: String,
+    /// `key` or `password`.
+    pub kind: ess_core::model::CredKind,
     pub algorithm: String,
     pub fingerprint: String,
     pub public_openssh: String,
@@ -324,6 +326,7 @@ impl Service {
                 .map(|k| KeyInfo {
                     id: k.id.clone(),
                     label: k.label.clone(),
+                    kind: k.kind,
                     algorithm: k.algorithm.clone(),
                     fingerprint: k.fingerprint.clone(),
                     public_openssh: k.public_openssh.clone(),
@@ -354,6 +357,29 @@ impl Service {
                 return Err(Error::Invalid("this key is already in the vault".into()));
             }
             v.data.add_key(key);
+            v.save(&self.path)
+        })
+    }
+
+    /// Store an account password as a vault entry (it can then be picked for a server like a key).
+    pub fn add_password(&self, label: &str, password: &str) -> Result<()> {
+        self.with_vault_mut(|v| {
+            v.data.add_key(ess_core::keys::new_password_entry(label, password, now())?);
+            v.save(&self.path)
+        })
+    }
+
+    /// Replace the password stored in a password entry (after changing it on the server).
+    pub fn set_password(&self, id: &str, password: &str) -> Result<()> {
+        if password.is_empty() {
+            return Err(Error::Invalid("password is empty".into()));
+        }
+        self.with_vault_mut(|v| {
+            let k = v.data.keys.iter_mut().find(|k| k.id == id).ok_or_else(|| Error::NotFound(format!("key {id}")))?;
+            if !k.is_password() {
+                return Err(Error::Invalid("this entry is a key, not a password".into()));
+            }
+            k.private_openssh = ess_core::model::Secret::new(password);
             v.save(&self.path)
         })
     }
@@ -389,6 +415,9 @@ impl Service {
         drop(Vault::load(&self.path, password)?);
         let (label, private, public) = self.with_vault_mut(|v| {
             let k = v.data.key(id)?;
+            if k.is_password() {
+                return Err(Error::Invalid("a password entry cannot be exported as a key file".into()));
+            }
             Ok((k.label.clone(), k.private_openssh.expose().to_string(), k.public_openssh.clone()))
         })?;
         let mut private = zeroize::Zeroizing::new(private);
@@ -973,6 +1002,27 @@ mod tests {
         assert!(!s.tick());
         s.inner().rotating = false;
         assert!(s.generate_key("x").is_ok());
+    }
+
+    #[test]
+    fn password_entries_can_be_stored_changed_but_not_exported_or_rotated() {
+        let (s, d) = svc();
+        s.create("a-long-password").unwrap();
+        s.add_password("nas", "first-pw").unwrap();
+        assert!(s.add_password("", "x").is_err() && s.add_password("a", "").is_err());
+        let k = s.overview().unwrap().keys.remove(0);
+        assert_eq!(k.kind, ess_core::model::CredKind::Password);
+        assert!(!k.due_for_rotation);
+        assert!(s.export_key(&k.id, "a-long-password", &d.path().join("ssh")).is_err());
+        s.set_password(&k.id, "second-pw").unwrap();
+        assert!(s.set_password(&k.id, "").is_err());
+        s.generate_key("real").unwrap();
+        let real = s.overview().unwrap().keys.into_iter().find(|x| x.label == "real").unwrap();
+        assert!(s.set_password(&real.id, "x").is_err(), "a key is not a password");
+        // survives lock / unlock
+        s.lock().unwrap();
+        s.unlock("a-long-password").unwrap();
+        assert_eq!(s.overview().unwrap().keys.iter().filter(|k| k.kind == ess_core::model::CredKind::Password).count(), 1);
     }
 
     #[test]

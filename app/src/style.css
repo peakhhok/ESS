@@ -335,3 +335,15 @@ body.resizing { cursor: col-resize; user-select: none; }
 .hp-item.used .hp-k { color: var(--muted); text-decoration: line-through; }
 .hp-item.used .hp-d { opacity: .6; }
 .hp-more { flex: none; font-size: 11px; white-space: nowrap; }
+
+/* Server SSH status (read-only list of findings) */
+.sshd-findings { display: flex; flex-direction: column; gap: 6px; margin: 8px 0; }
+.sshd-f { display: flex; gap: 8px; align-items: flex-start; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel-2); }
+.sshd-f .ic { width: 16px; text-align: center; flex: none; }
+.sshd-f .t { font-weight: 600; }
+.sshd-f .d { font-size: 12px; color: var(--muted); }
+.sshd-f.good .ic { color: var(--accent); }
+.sshd-f.warn .ic { color: var(--warn); }
+.sshd-f.bad { border-color: #7f1d1d; }
+.sshd-f.bad .ic { color: var(--danger); }
+.check { display: flex; gap: 6px; align-items: center; font-size: 13px; margin: 4px 0; }
