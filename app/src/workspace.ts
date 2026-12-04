@@ -843,17 +843,22 @@ export async function serverDialog(existing?: Server, preset: { jumpOnly?: boole
   const hasSudo = !!existing && ov.sudo_servers.includes(existing.id);
   const sudo = h("input", { type: "password", autocomplete: "off", placeholder: hasSudo ? "저장되어 있음 — 바꾸려면 새로 입력" : "비워 두면 필요할 때 묻습니다" });
   const sudoClear = h("input", { type: "checkbox" });
+  // Only servers kept in the 경유 서버 menu can be gone through (an existing link to another server stays selectable, so editing never silently drops it).
   const via = h("select", {},
     h("option", { value: "" }, "없음 (직접 연결)"),
-    ...[...ov.servers].filter((x) => x.id !== existing?.id).sort((a, b) => Number(b.jump_only) - Number(a.jump_only) || a.name.localeCompare(b.name))
+    ...[...ov.servers].filter((x) => x.id !== existing?.id && (x.jump_only || x.id === existing?.via)).sort((a, b) => a.name.localeCompare(b.name))
       .map((x) => h("option", { value: x.id, selected: x.id === existing?.via }, `${x.jump_only ? "🚪 " : ""}${x.name} (${x.host})`)));
   const jumpOnly = h("input", { type: "checkbox", checked: existing?.jump_only ?? preset.jumpOnly ?? false });
+  // Adding from (or editing on) the 경유 서버 page: it already is a jump host, so neither the
+  // "go through another jump host" choice nor the "mark as jump host" box makes sense there.
+  const isJump = existing ? existing.jump_only : !!preset.jumpOnly;
 
   const body = h("div", {},
     h("div", { class: "row" }, field("이름", name), field("사용자", user)),
     h("div", { class: "row" }, field("호스트", host), h("div", { class: "narrow" }, field("포트", port))),
-    field("경유 서버 (바스티온)", via, "고르면 그 서버에 먼저 접속한 뒤 거기서 이 서버로 이어집니다(ssh -J와 같음). 이때 위의 호스트·포트는 경유 서버에서 본 주소입니다(예: 경유 서버 자신이면 127.0.0.1). 경유 서버의 키는 이 서버로 전달되지 않습니다."),
-    h("label", { class: "ssh-check", style: "margin:2px 0 10px" }, jumpOnly, h("span", {}, "🚪 경유 서버로 지정 (바스티온) — 다른 서버로 가는 길목으로만 쓰는 서버입니다. 왼쪽 '경유 서버' 메뉴에 따로 모이고, 이 목록에서는 빠집니다.")),
+    isJump ? null : field("경유 서버 (바스티온)", via, "왼쪽 '경유 서버' 메뉴에 등록한 서버만 고를 수 있습니다. 고르면 그 서버에 먼저 접속한 뒤 거기서 이 서버로 이어집니다(ssh -J와 같음). 이때 위의 호스트·포트는 경유 서버에서 본 주소입니다(예: 경유 서버 자신이면 127.0.0.1). 경유 서버의 키는 이 서버로 전달되지 않습니다."),
+    // Only for turning an existing server into a jump host; a new one is added from the 경유 서버 menu.
+    isJump || !existing ? null : h("label", { class: "ssh-check", style: "margin:2px 0 10px" }, jumpOnly, h("span", {}, "🚪 경유 서버로 지정 (바스티온) — 다른 서버로 가는 길목으로만 쓰는 서버입니다. 왼쪽 '경유 서버' 메뉴에 따로 모이고, 이 목록에서는 빠집니다.")),
     field("접속에 쓸 키 / 비밀번호", key),
     field("sudo 비밀번호 (선택)", sudo, "도구 설치·SSH 설정 변경처럼 관리자 권한이 필요한 일에 씁니다. 입력하면 암호화된 볼트에 이 서버용으로만 보관되고 터미널에는 입력되지 않습니다. root 로 접속하거나 sudo 가 비밀번호를 요구하지 않으면 필요 없습니다."),
     hasSudo ? h("label", { class: "ssh-check", style: "margin:-6px 0 10px" }, sudoClear, h("span", {}, "저장된 sudo 비밀번호 지우기")) : null,
@@ -872,7 +877,7 @@ export async function serverDialog(existing?: Server, preset: { jumpOnly?: boole
     name: name.value, host: host.value, port: Number(port.value), user: user.value, key_id: key.value,
     tags: tags.value.split(",").map((t) => t.trim()).filter(Boolean),
     authorized_options: opts.value.trim() || null, note: note.value,
-    via: via.value || null, jump_only: jumpOnly.checked,
+    via: isJump ? (existing?.via ?? null) : (via.value || null), jump_only: isJump || jumpOnly.checked,
   });
   const actions = [
     { label: "취소", kind: "ghost" as const },
@@ -896,7 +901,7 @@ export async function serverDialog(existing?: Server, preset: { jumpOnly?: boole
       try { await api.removeServer(existing.id); await reload(); } catch (e) { toast(errText(e), "err"); return false; }
     } });
   }
-  await modal(existing ? "서버 편집" : "서버 추가", body, actions);
+  await modal(isJump ? (existing ? "경유 서버 편집" : "경유 서버 추가") : existing ? "서버 편집" : "서버 추가", body, actions);
 }
 
 // ---- view -----------------------------------------------------------------------------
