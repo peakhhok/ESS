@@ -1354,7 +1354,7 @@ fn change_fixture() -> Option<ChangeFx> {
         backup_dir: format!("{d}/ess-backup"),
         sshd_args: format!("-f {d}/sshd_config"),
         reload_pidfile: format!("{d}/sshd.pid"),
-        restore_after_secs: 4,
+        restore_after_secs: 8,
     };
     Some(ChangeFx { sshd, server, key, paths })
 }
