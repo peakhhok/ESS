@@ -273,6 +273,17 @@ export type FwAction =
   | { kind: "enable" }
   | { kind: "disable" };
 
+/** One line of the change history kept in the vault (what this app changed on a server, and how it ended). */
+export interface ChangeRecord {
+  at: number;
+  server_id: string;
+  server_name: string;
+  kind: "firewall" | "sshd";
+  summary: string;
+  outcome: "applied" | "rolled_back" | "auto_restore_pending" | "not_applied" | "error";
+  detail: string;
+}
+
 export interface LogSources { journal: boolean; root: boolean; units: string[]; files: string[] }
 export type LogSource = { kind: "system" } | { kind: "ssh" } | { kind: "kernel" } | { kind: "unit"; value: string } | { kind: "file"; value: string };
 export interface LogQuery { source: LogSource; lines: number; priority: number | null; since: "all" | "hour" | "day" | "week" | "boot" }
@@ -361,6 +372,8 @@ export const api = {
     invoke<FirewallStatus>("firewall_status", { serverId, sudoPassword, useLoginPassword }),
   firewallChange: (serverId: string, backend: FwBackend, action: FwAction, sudoPassword: string | null, useLoginPassword: boolean) =>
     invoke<ChangeReport>("firewall_change", { serverId, backend, action, sudoPassword, useLoginPassword }),
+  changeHistory: (serverId: string) => invoke<ChangeRecord[]>("change_history", { serverId }),
+  clearChangeHistory: (serverId: string) => invoke<void>("clear_change_history", { serverId }),
   logSources: (serverId: string) => invoke<LogSources>("log_sources", { serverId }),
   fetchLogs: (serverId: string, query: LogQuery, sudoPassword: string | null) =>
     invoke<LogReport>("fetch_logs", { serverId, query, sudoPassword }),

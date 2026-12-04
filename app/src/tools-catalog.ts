@@ -19,6 +19,10 @@ export const TOOL_GROUPS: { title: string; tools: Tool[] }[] = [
     { cmd: "pstree", name: "pstree", desc: "프로세스를 부모-자식 나무로 보기" },
     { cmd: "lsof", name: "lsof", desc: "어떤 프로그램이 어떤 파일·포트를 열었는지" },
     { cmd: "strace", name: "strace", desc: "프로그램이 왜 멈췄는지 시스템 호출 추적" },
+    { cmd: "glances", name: "glances", desc: "한 화면에 모든 자원 상태 (경고 색 표시)" },
+    { cmd: "fuser", name: "psmisc (fuser·killall)", desc: "이 파일·포트를 누가 쓰는지 찾기" },
+    { cmd: "sensors", name: "lm-sensors", desc: "CPU·메인보드 온도와 팬 속도" },
+    { cmd: "smartctl", name: "smartmontools", desc: "디스크가 고장 나기 전에 건강 상태 확인", admin: true },
   ] },
   { title: "파일 · 디스크", tools: [
     { cmd: "tree", name: "tree", desc: "폴더 구조를 나무 모양으로 출력" },
@@ -34,6 +38,7 @@ export const TOOL_GROUPS: { title: string; tools: Tool[] }[] = [
     { cmd: "xz", name: "xz", desc: ".xz / .tar.xz 다루기" },
     { cmd: "bzip2", name: "bzip2", desc: ".bz2 / .tar.bz2 다루기" },
     { cmd: "7z", name: "7-Zip", desc: "7z·rar 등 여러 형식 압축·해제" },
+    { cmd: "zstd", name: "zstd", desc: "빠르고 압축률 좋은 .zst 압축" },
   ] },
   { title: "네트워크", tools: [
     { cmd: "curl", name: "curl", desc: "주소로 요청 보내고 응답 보기 (API 확인)" },
@@ -50,10 +55,16 @@ export const TOOL_GROUPS: { title: string; tools: Tool[] }[] = [
     { cmd: "nethogs", name: "nethogs", desc: "프로그램별 네트워크 사용량", admin: true },
     { cmd: "iperf3", name: "iperf3", desc: "두 서버 사이 속도 측정" },
     { cmd: "ifconfig", name: "net-tools", desc: "ifconfig·netstat 등 옛 네트워크 명령" },
+    { cmd: "whois", name: "whois", desc: "도메인·IP 등록 정보 조회" },
+    { cmd: "socat", name: "socat", desc: "포트 중계·소켓 연결 등 만능 연결 도구" },
+    { cmd: "vnstat", name: "vnstat", desc: "일·월별 네트워크 사용량 누적 기록" },
+    { cmd: "autossh", name: "autossh", desc: "끊기면 알아서 다시 잇는 SSH 터널" },
+    { cmd: "sshfs", name: "sshfs", desc: "원격 서버 폴더를 내 폴더처럼 붙이기" },
   ] },
   { title: "텍스트 · 데이터", tools: [
     { cmd: "jq", name: "jq", desc: "JSON을 보기 좋게, 필요한 값만 뽑기" },
     { cmd: "rg", name: "ripgrep (rg)", desc: "아주 빠른 글자 검색" },
+    { cmd: "lnav", name: "lnav", desc: "로그 파일을 색·필터로 편하게 읽는 뷰어" },
     { cmd: "fzf", name: "fzf", desc: "목록에서 글자로 골라내는 검색 창" },
     { cmd: "sqlite3", name: "sqlite3", desc: "SQLite 파일 열기" },
     { cmd: "bc", name: "bc", desc: "터미널 계산기" },
@@ -79,7 +90,25 @@ export const TOOL_GROUPS: { title: string; tools: Tool[] }[] = [
   { title: "보안 · 관리", tools: [
     { cmd: "ufw", name: "ufw", desc: "쉬운 방화벽 설정", admin: true },
     { cmd: "fail2ban-client", name: "fail2ban", desc: "접속 실패를 반복하는 상대를 자동 차단", admin: true },
+    { cmd: "lynis", name: "lynis", desc: "서버 보안 점검 — 약한 설정을 찾아 점수와 개선점 제시", admin: true },
+    { cmd: "unattended-upgrade", name: "unattended-upgrades", desc: "보안 업데이트를 자동으로 설치 (Debian·Ubuntu)", admin: true },
+    { cmd: "needrestart", name: "needrestart", desc: "업데이트 뒤 재시작이 필요한 서비스 알려 주기 (Debian·Ubuntu)", admin: true },
     { cmd: "crontab", name: "cron", desc: "정해진 시각에 자동 실행" },
+  ] },
+  { title: "시스템 관리", tools: [
+    { cmd: "chronyc", name: "chrony", desc: "시간 자동 맞춤 — 시간이 틀어지면 인증서·로그가 꼬임", admin: true },
+    { cmd: "logrotate", name: "logrotate", desc: "로그가 디스크를 채우지 않게 돌려 가며 정리" },
+    { cmd: "setfacl", name: "acl (setfacl)", desc: "파일에 사용자별 접근 권한을 세밀하게" },
+  ] },
+  { title: "인증서 · 암호화", tools: [
+    { cmd: "openssl", name: "openssl", desc: "인증서 확인·해시·난수 만들기" },
+    { cmd: "certbot", name: "certbot", desc: "무료 HTTPS 인증서(Let's Encrypt) 발급·자동 갱신", admin: true },
+    { cmd: "gpg", name: "GnuPG (gpg)", desc: "파일 암호화·서명" },
+  ] },
+  { title: "데이터베이스 접속 도구", tools: [
+    { cmd: "psql", name: "PostgreSQL 클라이언트", desc: "PostgreSQL 서버에 접속해 SQL 실행" },
+    { cmd: "mysql", name: "MariaDB/MySQL 클라이언트", desc: "MySQL·MariaDB 서버에 접속해 SQL 실행" },
+    { cmd: "redis-cli", name: "Redis 클라이언트", desc: "Redis 서버에 접속해 명령 실행" },
   ] },
 ];
 

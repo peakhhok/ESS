@@ -293,6 +293,17 @@ pub enum SshdChange {
 }
 
 impl SshdChange {
+    /// What this change does, in words (for the change history).
+    pub fn summary(self) -> &'static str {
+        match self {
+            SshdChange::PasswordLoginOff => "비밀번호 로그인 끄기",
+            SshdChange::PasswordLoginOn => "비밀번호 로그인 켜기",
+            SshdChange::RootLoginOff => "root 직접 로그인 막기",
+            SshdChange::RootLoginKeyOnly => "root 로그인을 키로만 허용",
+            SshdChange::Revert => "ESS가 바꾼 SSH 설정 되돌리기",
+        }
+    }
+
     /// (directive, value) pairs written to the drop-in file.
     fn directives(self) -> Vec<(&'static str, &'static str)> {
         match self {

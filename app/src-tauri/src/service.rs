@@ -602,6 +602,29 @@ impl Service {
     }
 
     /// Keep (`Some`) or forget (`None`) a server's `sudo` password.
+    /// Write one line of the change history (what the app changed on a server). Best effort: it must
+    /// never turn a change that already happened on the server into an error.
+    pub fn record_change(&self, server_id: &str, kind: &str, summary: &str, outcome: &str, detail: &str) {
+        let _ = self.with_vault_mut(|v| {
+            let server_name = v.data.server(server_id).map(|s| s.name.clone()).unwrap_or_else(|_| server_id.to_string());
+            v.data.push_history(ess_core::ChangeRecord { at: now(), server_id: server_id.to_string(), server_name, kind: kind.to_string(), summary: summary.to_string(), outcome: outcome.to_string(), detail: detail.to_string() });
+            v.save(&self.path)
+        });
+    }
+
+    /// The history of one server, newest first.
+    pub fn change_history(&self, server_id: &str) -> Result<Vec<ess_core::ChangeRecord>> {
+        self.with_vault(|v| Ok(v.data.history.iter().rev().filter(|r| r.server_id == server_id).cloned().collect()))
+    }
+
+    /// Forget the history of one server.
+    pub fn clear_history(&self, server_id: &str) -> Result<()> {
+        self.with_vault_mut(|v| {
+            v.data.history.retain(|r| r.server_id != server_id);
+            v.save(&self.path)
+        })
+    }
+
     pub fn set_sudo_password(&self, server_id: &str, password: Option<&str>) -> Result<()> {
         self.with_vault_mut(|v| {
             v.data.server(server_id)?;
@@ -1086,6 +1109,31 @@ mod tests {
         st.retired_key_days = 999_999;
         s.update_settings(st).unwrap();
         assert_eq!(s.overview().unwrap().settings.retired_key_days, 3650, "capped");
+    }
+
+    #[test]
+    fn the_change_history_is_kept_per_server_newest_first_and_survives_a_restart() {
+        let (s, _d) = svc();
+        s.create("a-long-password").unwrap();
+        s.generate_key("k").unwrap();
+        let kid = s.overview().unwrap().keys[0].id.clone();
+        let a = s.add_server(ServerInput { name: "a".into(), ..input(&kid) }).unwrap();
+        let b = s.add_server(ServerInput { name: "b".into(), ..input(&kid) }).unwrap();
+        s.record_change(&a, "firewall", "허용 443/tcp (모든 곳)", "applied", "ok");
+        s.record_change(&b, "sshd", "비밀번호 로그인 끄기", "rolled_back", "되돌렸습니다");
+        s.record_change(&a, "firewall", "방화벽 켜기", "applied", "ok");
+        let h = s.change_history(&a).unwrap();
+        assert_eq!(h.iter().map(|r| r.summary.as_str()).collect::<Vec<_>>(), ["방화벽 켜기", "허용 443/tcp (모든 곳)"], "only this server, newest first");
+        assert_eq!(h[0].server_name, "a");
+        s.lock().unwrap();
+        s.unlock("a-long-password").unwrap();
+        assert_eq!(s.change_history(&a).unwrap().len(), 2, "saved in the vault");
+        s.clear_history(&a).unwrap();
+        assert!(s.change_history(&a).unwrap().is_empty());
+        assert_eq!(s.change_history(&b).unwrap().len(), 1, "the other server's history stays");
+        // a server that no longer exists is still recorded (by id) and never makes recording fail
+        s.record_change("gone", "firewall", "x", "applied", "");
+        assert_eq!(s.change_history("gone").unwrap()[0].server_name, "gone");
     }
 
     #[test]

@@ -32,6 +32,12 @@ export function fmtDate(unix: number): string {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
 }
 
+export function fmtDateTime(unix: number): string {
+  const d = new Date(unix * 1000);
+  const p = (n: number) => String(n).padStart(2, "0");
+  return `${fmtDate(unix)} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+}
+
 export function ageDays(unix: number): number {
   return Math.floor((Date.now() / 1000 - unix) / 86400);
 }

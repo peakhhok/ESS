@@ -213,6 +213,19 @@ Debian/Ubuntu의 기본 `vi`는 `vim-tiny`이고, 사용자 `~/.vimrc`(또는 `~
 - **화면**: 규칙 표(대상·동작·출발지, 허용은 초록·차단은 빨강), 규칙 추가 폼(허용/차단·포트·프로토콜·출발지)과 자주 쓰는 포트 칩(80·443·3306·5432·6379·22), 켜기/끄기. SSH 포트의 허용 규칙을 지우려 하면 경고한다. 변경 결과(적용/되돌림/확정 못 함)는 그대로 보여 준다.
 - **테스트**: 실제 sshd 로 — 서버에서 도는 **stateful 가짜 `ufw`·`firewall-cmd`·`systemctl`** 을 PATH 앞에 두고, 켜기(ssh 포트 자동 허용)·허용·삭제(번호 밀림·글 불일치 거절)·끄기, 새 접속 확인 실패 시 즉시 롤백(ufw 파일 복원 / firewalld 실행 상태 reload, 영구 설정에는 흔적 없음), 관리자 권한 없음, 서버가 명령을 거절하는 경우. 진짜 ufw 를 켜면 이 환경의 네트워크가 끊길 수 있어 켜지 않았다. 파서·검증·스크립트 생성은 단위 테스트.
 
+## v0.19: 변경 기록 · 명령어·도구 보강
+
+- **변경 기록**: 방화벽 변경과 SSH 설정 변경(설정 편집·토글·비밀번호 로그인 끄기 등)이 끝날 때마다 `VaultData.history` 에
+  `ChangeRecord { at, server_id, server_name, kind(firewall|sshd), summary, outcome, detail }` 를 남긴다. 볼트 안(암호화)에 저장되며
+  서버당 최근 `HISTORY_MAX`(1000)건만 유지한다. 기록은 *best effort* — 기록 실패가 변경 결과를 바꾸지 않는다.
+  결과는 `applied / rolled_back / auto_restore_pending / not_applied / error`. 요약 문장은 `FwAction::summary()`, `SshdChange::summary()` 가 만든다
+  (값은 고정 표 검증을 거친 것만 들어가므로 비밀번호 등은 기록되지 않는다).
+- 화면: 방화벽 페이지 아래 "변경 기록" 목록(새것이 위, 시각·종류·요약·결과, 마우스를 올리면 상세) + "기록 지우기"(서버의 실제 설정은 그대로).
+  이 앱에서 바꾼 것만 기록된다 — 서버에서 직접 바꾼 것은 알 수 없다(그건 로그 메뉴의 journal/auth 로그로 본다).
+- 자주 쓰는 명령어 사전에 50여 개 추가(`zcat zgrep fuser timeout sysctl firewall-cmd visudo sshd -t/-T openssl lynis smartctl lnav chronyc redis-cli …`)와
+  태그 재분류. 도구 탭에 *시스템 관리 / 인증서·암호화 / 데이터베이스 접속 도구* 묶음과 `lynis·glances·smartctl·lnav·autossh·sshfs·vnstat·zstd·
+  unattended-upgrades·needrestart` 등을 추가(패키지 이름은 배포판별로 `install-help.ts` 에 정리, 한 배포판에만 있는 것은 그 배포판만 표시).
+
 ## 알려진 한계 / 다음 단계
 
 - Ed25519 키만 지원 (RSA 가져오기는 `rsa` 크레이트의 타이밍 부채널 이슈 때문에 보류)

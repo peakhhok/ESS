@@ -9,5 +9,5 @@ pub mod rotate;
 pub mod vault;
 
 pub use error::{Error, Result};
-pub use model::{Hop, KeyEntry, NewServer, Server, Settings, VaultData, MAX_HOPS};
+pub use model::{ChangeRecord, Hop, KeyEntry, NewServer, Server, Settings, VaultData, MAX_HOPS};
 pub use vault::Vault;

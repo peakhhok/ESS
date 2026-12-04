@@ -182,6 +182,42 @@ pub struct VaultData {
     /// never sent to the UI).
     #[serde(default)]
     pub sudo: std::collections::HashMap<String, Secret>,
+    /// What the app changed on servers (firewall, sshd settings), newest last. Kept in the vault so
+    /// it is encrypted and stays on this PC. Capped at [`HISTORY_MAX`] entries.
+    #[serde(default)]
+    pub history: Vec<ChangeRecord>,
+}
+
+/// Most entries kept in [`VaultData::history`]; the oldest go first.
+pub const HISTORY_MAX: usize = 1000;
+
+/// One change the app made (or tried to make) on a server.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ChangeRecord {
+    /// Unix seconds.
+    pub at: u64,
+    pub server_id: String,
+    /// The name at that time (the server may be renamed or removed later).
+    pub server_name: String,
+    /// `firewall` or `sshd`.
+    pub kind: String,
+    /// What was asked for, in words ("허용 443/tcp (모든 곳)").
+    pub summary: String,
+    /// `applied`, `rolled_back`, `auto_restore_pending`, `not_applied` or `error`.
+    pub outcome: String,
+    /// The explanation shown to the user.
+    pub detail: String,
+}
+
+impl VaultData {
+    /// Add a record and drop the oldest ones beyond [`HISTORY_MAX`].
+    pub fn push_history(&mut self, rec: ChangeRecord) {
+        self.history.push(rec);
+        if self.history.len() > HISTORY_MAX {
+            let extra = self.history.len() - HISTORY_MAX;
+            self.history.drain(..extra);
+        }
+    }
 }
 
 /// Host names are passed to `ssh`; reject anything that could be parsed as an option.
@@ -398,6 +434,18 @@ mod tests {
         d.settings.retired_key_days = 30;
         assert_eq!(d.expired_retired_keys(now), vec![old.clone()], "only the old, unused, retired key");
         assert!(d.expired_retired_keys(now - 1).is_empty(), "not a second early");
+    }
+
+    #[test]
+    fn history_is_capped_and_older_vaults_have_none() {
+        let d: VaultData = serde_json::from_str(r#"{"servers":[],"keys":[]}"#).unwrap();
+        assert!(d.history.is_empty());
+        let mut d = VaultData::default();
+        for i in 0..(HISTORY_MAX as u64 + 5) {
+            d.push_history(ChangeRecord { at: i, server_id: "s".into(), server_name: "n".into(), kind: "firewall".into(), summary: String::new(), outcome: "applied".into(), detail: String::new() });
+        }
+        assert_eq!(d.history.len(), HISTORY_MAX);
+        assert_eq!(d.history[0].at, 5, "the oldest went first");
     }
 
     #[test]

@@ -582,6 +582,36 @@ async fn fetch_logs(
     ess_ssh::fetch_logs(&server, &key, &via, pw.as_deref(), &query, ess_ssh::Timeouts::default()).await.map_err(e)
 }
 
+fn outcome_key(o: ess_ssh::ChangeOutcome) -> &'static str {
+    use ess_ssh::ChangeOutcome::*;
+    match o {
+        Applied => "applied",
+        RolledBack => "rolled_back",
+        AutoRestorePending => "auto_restore_pending",
+        NotApplied => "not_applied",
+    }
+}
+
+/// Note a finished change in the history and hand its result back unchanged.
+fn logged(svc: &service::Service, server_id: &str, kind: &str, summary: &str, r: ess_core::Result<ess_ssh::ChangeReport>) -> R<ess_ssh::ChangeReport> {
+    match &r {
+        Ok(rep) => svc.record_change(server_id, kind, summary, outcome_key(rep.outcome), &rep.detail),
+        Err(err) => svc.record_change(server_id, kind, summary, "error", &err.to_string()),
+    }
+    r.map_err(e)
+}
+
+/// The change history of one server (firewall and sshd changes made from this app), newest first.
+#[tauri::command]
+fn change_history(state: State<AppState>, server_id: String) -> R<Vec<ess_core::ChangeRecord>> {
+    state.svc.change_history(&server_id).map_err(e)
+}
+
+#[tauri::command]
+fn clear_change_history(state: State<AppState>, server_id: String) -> R<()> {
+    state.svc.clear_history(&server_id).map_err(e)
+}
+
 /// Read a server's firewall (ufw / firewalld). Needs administrator rights: the kept or typed sudo password.
 #[tauri::command]
 async fn firewall_status(
@@ -607,7 +637,12 @@ async fn firewall_change(
 ) -> R<ess_ssh::ChangeReport> {
     let (server, key, via) = state.svc.terminal_target(&server_id).map_err(e)?;
     let pw = pick_sudo(&state.svc, &server_id, &key, sudo_password, use_login_password);
-    ess_ssh::firewall_change(&server, &key, &via, pw.as_deref(), backend, &action, ess_ssh::Timeouts::default()).await.map_err(e)
+    let r = ess_ssh::firewall_change(&server, &key, &via, pw.as_deref(), backend, &action, ess_ssh::Timeouts::default()).await;
+    let name = match backend {
+        ess_ssh::FwBackend::Ufw => "ufw",
+        ess_ssh::FwBackend::Firewalld => "firewalld",
+    };
+    logged(&state.svc, &server_id, "firewall", &format!("[{name}] {}", action.summary()), r)
 }
 
 /// Install tools on a server with its own package manager (needs administrator rights). The
@@ -692,7 +727,8 @@ async fn sshd_change(
 ) -> R<ess_ssh::ChangeReport> {
     let (server, key, via) = state.svc.terminal_target(&server_id).map_err(e)?;
     let pw = pick_sudo(&state.svc, &server_id, &key, sudo_password, use_login_password);
-    ess_ssh::sshd_change(&server, &key, &via, pw.as_deref(), change, ess_ssh::Timeouts::default()).await.map_err(e)
+    let r = ess_ssh::sshd_change(&server, &key, &via, pw.as_deref(), change, ess_ssh::Timeouts::default()).await;
+    logged(&state.svc, &server_id, "sshd", change.summary(), r)
 }
 
 /// Edit several sshd settings by hand (yes/no words and numbers from a fixed table) with the same
@@ -707,7 +743,9 @@ async fn sshd_set(
 ) -> R<ess_ssh::ChangeReport> {
     let (server, key, via) = state.svc.terminal_target(&server_id).map_err(e)?;
     let pw = pick_sudo(&state.svc, &server_id, &key, sudo_password, use_login_password);
-    ess_ssh::sshd_set(&server, &key, &via, pw.as_deref(), &settings, ess_ssh::Timeouts::default()).await.map_err(e)
+    let r = ess_ssh::sshd_set(&server, &key, &via, pw.as_deref(), &settings, ess_ssh::Timeouts::default()).await;
+    let what = settings.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join(", ");
+    logged(&state.svc, &server_id, "sshd", &format!("SSH 설정 변경: {what}"), r)
 }
 
 #[derive(serde::Serialize)]
@@ -940,6 +978,8 @@ pub fn run() {
             sshd_set,
             firewall_status,
             firewall_change,
+            change_history,
+            clear_change_history,
             convert_to_key,
             vi_fix,
             vi_undo,

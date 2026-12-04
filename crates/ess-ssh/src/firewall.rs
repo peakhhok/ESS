@@ -81,6 +81,29 @@ pub enum FwAction {
     Disable,
 }
 
+impl FwAction {
+    /// What this action does, in words (for the change history).
+    pub fn summary(&self) -> String {
+        let proto_of = |p: &str| match p.trim().to_ascii_lowercase().as_str() {
+            "tcp" => "/tcp".to_string(),
+            "udp" => "/udp".to_string(),
+            _ => String::new(),
+        };
+        let from_of = |f: &Option<String>| f.as_deref().map(str::trim).filter(|f| !f.is_empty()).map_or("모든 곳".to_string(), |f| format!("{f} 에서"));
+        match self {
+            FwAction::Allow { port, proto, from } => format!("허용 {}{} ({})", port.trim(), proto_of(proto), from_of(from)),
+            FwAction::Deny { port, proto, from } => format!("차단 {}{} ({})", port.trim(), proto_of(proto), from_of(from)),
+            FwAction::Delete { items } => {
+                let mut texts: Vec<String> = items.iter().map(|i| if i.expect.trim().is_empty() { i.id.clone() } else { squeeze(&i.expect.replace(" (v6)", "")) }).collect();
+                texts.dedup();
+                format!("규칙 삭제: {}", texts.join(" / "))
+            }
+            FwAction::Enable => "방화벽 켜기".into(),
+            FwAction::Disable => "방화벽 끄기".into(),
+        }
+    }
+}
+
 /// Where things live on the server. The defaults are the standard locations; the tests point them
 /// at a throw-away copy.
 #[derive(Debug, Clone)]
@@ -816,6 +839,16 @@ mod tests {
         assert!(st.backend.is_none() && st.note.as_deref().unwrap().contains("nftables"));
         let none = parse_status("", Admin::Sudo);
         assert!(none.note.as_deref().unwrap().contains("ufw 를 설치"));
+    }
+
+    #[test]
+    fn actions_are_described_in_words() {
+        assert_eq!(allow("443", "tcp", None).summary(), "허용 443/tcp (모든 곳)");
+        assert_eq!(allow("53", "any", Some("10.0.0.0/8")).summary(), "허용 53 (10.0.0.0/8 에서)");
+        assert_eq!(FwAction::Deny { port: "22".into(), proto: "tcp".into(), from: Some(" ".into()) }.summary(), "차단 22/tcp (모든 곳)");
+        assert_eq!(FwAction::Enable.summary(), "방화벽 켜기");
+        let del = FwAction::Delete { items: vec![FwDeleteItem { id: "3".into(), expect: "80/tcp (v6) ALLOW IN Anywhere (v6)".into() }, FwDeleteItem { id: "1".into(), expect: "80/tcp   ALLOW IN Anywhere".into() }, FwDeleteItem { id: "port:81/tcp".into(), expect: String::new() }] };
+        assert_eq!(del.summary(), "규칙 삭제: 80/tcp ALLOW IN Anywhere / port:81/tcp", "{}", del.summary());
     }
 
     #[test]

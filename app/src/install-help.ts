@@ -38,6 +38,18 @@ const PKG: Record<string, string | Partial<Record<PM, string>>> = {
   btop: "btop", nethogs: "nethogs", pv: "pv", mc: "mc", dos2unix: "dos2unix", iperf3: "iperf3",
   pstree: { apt: "psmisc", dnf: "psmisc", yum: "psmisc", pacman: "psmisc", apk: "psmisc", zypper: "psmisc" },
   "fail2ban-client": "fail2ban",
+  glances: "glances", smartctl: "smartmontools", lnav: "lnav", whois: "whois", socat: "socat", vnstat: "vnstat", zstd: "zstd",
+  autossh: "autossh", lynis: "lynis", openssl: "openssl", certbot: "certbot", chronyc: "chrony", logrotate: "logrotate", acl: "acl",
+  fuser: { apt: "psmisc", dnf: "psmisc", yum: "psmisc", pacman: "psmisc", apk: "psmisc", zypper: "psmisc" },
+  sensors: { apt: "lm-sensors", dnf: "lm_sensors", yum: "lm_sensors", pacman: "lm_sensors", apk: "lm-sensors", zypper: "sensors" },
+  sshfs: { apt: "sshfs", dnf: "fuse-sshfs", yum: "fuse-sshfs", pacman: "sshfs", apk: "sshfs", zypper: "sshfs" },
+  setfacl: "acl",
+  gpg: { apt: "gnupg", dnf: "gnupg2", yum: "gnupg2", pacman: "gnupg", apk: "gnupg", zypper: "gpg2" },
+  needrestart: { apt: "needrestart" },
+  "unattended-upgrade": { apt: "unattended-upgrades" },
+  psql: { apt: "postgresql-client", dnf: "postgresql", yum: "postgresql", pacman: "postgresql", apk: "postgresql-client", zypper: "postgresql" },
+  mysql: { apt: "mariadb-client", dnf: "mariadb", yum: "mariadb", pacman: "mariadb-clients", apk: "mariadb-client", zypper: "mariadb-client" },
+  "redis-cli": { apt: "redis-tools", dnf: "redis", yum: "redis", pacman: "redis", apk: "redis", zypper: "redis" },
   mtr: { apt: "mtr-tiny", dnf: "mtr", yum: "mtr", pacman: "mtr", apk: "mtr", zypper: "mtr" },
 };
 
