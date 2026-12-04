@@ -1558,6 +1558,40 @@ fn a_password_server_can_be_converted_to_a_key_and_then_lose_password_login() {
 }
 
 #[test]
+fn hand_edited_settings_are_written_checked_and_taken_back() {
+    use ess_ssh::{ChangeOutcome, SshdChange, SshdPlan};
+    let Some(fx) = change_fixture() else { return };
+    let t = Timeouts::default();
+    let go = |change: SshdPlan, pw: Option<&str>| rt().block_on(ess_ssh::sshd_change_with(&fx.paths, &fx.server, &fx.key, None, &[], pw, change, t)).unwrap();
+    let plan = |v: &[(&str, &str)]| SshdPlan::for_settings(&v.iter().map(|(k, x)| (k.to_string(), x.to_string())).collect::<Vec<_>>()).unwrap();
+
+    // Several values at once, one number and one word; the server's own `sshd -T` must show them.
+    let r = go(plan(&[("MaxAuthTries", "3"), ("X11Forwarding", "no"), ("ClientAliveInterval", "120")]), Some(SUDO_PW));
+    assert_eq!(r.outcome, ChangeOutcome::Applied, "{r:?}");
+    let file = dropin(&fx);
+    assert!(file.contains("MaxAuthTries 3") && file.contains("X11Forwarding no") && file.contains("ClientAliveInterval 120"), "{file}");
+    settle(&fx);
+
+    // A second edit keeps the first one's lines and replaces only the value it names.
+    let r = go(plan(&[("MaxAuthTries", "5"), ("PermitEmptyPasswords", "no")]), Some(SUDO_PW));
+    assert_eq!(r.outcome, ChangeOutcome::Applied, "{r:?}");
+    let file = dropin(&fx);
+    assert!(file.contains("MaxAuthTries 5") && !file.contains("MaxAuthTries 3") && file.contains("X11Forwarding no") && file.contains("PermitEmptyPasswords no"), "{file}");
+    settle(&fx);
+
+    // Without administrator rights nothing is written.
+    let before = dropin(&fx);
+    let r = go(plan(&[("MaxAuthTries", "2")]), None);
+    assert_eq!(r.outcome, ChangeOutcome::NotApplied, "{r:?}");
+    assert_eq!(dropin(&fx), before);
+
+    // Revert still removes the whole file.
+    let r = go(SshdPlan::from(SshdChange::Revert), Some(SUDO_PW));
+    assert_eq!(r.outcome, ChangeOutcome::Applied, "{r:?}");
+    assert!(dropin(&fx).is_empty());
+}
+
+#[test]
 fn password_login_falls_back_to_keyboard_interactive_when_only_pam_asks() {
     use ess_core::keys::new_password_entry;
     use ess_core::rotate::RemoteExecutor;

@@ -365,6 +365,11 @@ ol.steps { margin: 8px 0 8px 18px; padding: 0; font-size: 13px; line-height: 1.6
 .ssh-list { display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: 6px; }
 .ssh-row { display: flex; justify-content: space-between; gap: 10px; padding: 3px 8px; border-bottom: 1px solid var(--line); }
 .ssh-row:last-child { border-bottom: 0; }
+.ssh-row.editable { align-items: center; }
+.ssh-row select, .ssh-row input[type=number] { width: auto; flex: none; padding: 1px 4px; font-size: 12px; }
+.ssh-row input[type=number] { width: 70px; text-align: right; }
+.ssh-row.changed { background: color-mix(in srgb, var(--accent, #3ecf8e) 12%, transparent); }
+.ssh-save { margin: 6px 0; padding: 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); display: flex; flex-direction: column; gap: 4px; }
 .ssh-row span { color: var(--muted); }
 .ssh-row b { font-weight: 500; text-align: right; overflow-wrap: anywhere; }
 .ssh-msg { margin: 6px 0; padding: 5px 8px; border-radius: 6px; border: 1px solid var(--line); background: var(--panel); }

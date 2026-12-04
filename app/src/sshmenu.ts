@@ -24,6 +24,23 @@ const ROWS: [string, string, (v: string) => string][] = [
   ["maxsessions", "연결당 최대 세션", (v) => v],
 ];
 
+/** Settings that can be edited by hand: the same table the app enforces (ess-ssh `SSHD_OPTIONS`), with plain-language labels. */
+type Editor = { name: string; choices?: [string, string][]; int?: [number, number]; unit?: string };
+const YN: [string, string][] = [["yes", "허용"], ["no", "막힘"]];
+const EDIT: Record<string, Editor> = {
+  passwordauthentication: { name: "PasswordAuthentication", choices: YN },
+  kbdinteractiveauthentication: { name: "KbdInteractiveAuthentication", choices: YN },
+  permitrootlogin: { name: "PermitRootLogin", choices: [["yes", "허용"], ["prohibit-password", "키로만"], ["no", "막힘"]] },
+  permitemptypasswords: { name: "PermitEmptyPasswords", choices: YN },
+  maxauthtries: { name: "MaxAuthTries", int: [1, 20], unit: "번" },
+  logingracetime: { name: "LoginGraceTime", int: [5, 600], unit: "초" },
+  maxsessions: { name: "MaxSessions", int: [1, 100] },
+  clientaliveinterval: { name: "ClientAliveInterval", int: [0, 3600], unit: "초 (0=안 함)" },
+  allowtcpforwarding: { name: "AllowTcpForwarding", choices: [["yes", "허용"], ["local", "로컬만"], ["remote", "원격만"], ["no", "막힘"]] },
+  x11forwarding: { name: "X11Forwarding", choices: YN },
+};
+const SAYS = (e: Editor, v: string) => e.choices?.find(([x]) => x === v)?.[1] ?? (e.int ? `${v}${e.unit?.split(" ")[0] ?? ""}` : v);
+
 const val = (st: SshdStatus, key: string) => st.effective?.find(([k]) => k === key)?.[1];
 const passwordsAllowed = (st: SshdStatus) => val(st, "passwordauthentication") === "yes" || val(st, "kbdinteractiveauthentication") === "yes";
 
@@ -182,10 +199,81 @@ export function sshSettingsEntry(server: Server, loginIsPassword: boolean, onDet
         );
         if (hasEss) body.append(h("button", { class: "btn small ghost", type: "button", onclick: () => ask("revert") }, "ESS가 바꾼 설정 되돌리기"));
         body.append(result);
-        const rows = ROWS.map(([k, label, fmt]) => ({ label, fmt, v: val(st, k) })).filter((r) => r.v !== undefined && r.v !== "");
+        const rows = ROWS.map(([k, label, fmt]) => ({ k, label, fmt, v: val(st, k) })).filter((r) => r.v !== undefined && r.v !== "");
+        // Values the user changed in the list but has not saved yet: key -> new value.
+        const pending = new Map<string, string>();
+        const saveBox = h("div", {});
+        const rowEls = new Map<string, HTMLElement>();
+        const refreshSave = () => {
+          rowEls.forEach((el, k) => el.classList.toggle("changed", pending.has(k)));
+          if (pending.size === 0) { saveBox.replaceChildren(); fit(); return; }
+          const list = [...pending].map(([k, v]) => `${rows.find((r) => r.k === k)!.label}: ${SAYS(EDIT[k], val(st, k)!)} → ${SAYS(EDIT[k], v)}`);
+          const go = h("button", { class: "btn small primary", type: "button" }, `${pending.size}개 서버에 반영`);
+          const no = h("button", { class: "btn small ghost", type: "button" }, "취소");
+          saveBox.replaceChildren(h("div", { class: "ssh-save" },
+            h("div", {}, h("b", {}, "바꿀 내용")),
+            ...list.map((t) => h("div", {}, `· ${t}`)),
+            h("div", { class: "muted", style: "font-size:11px" }, SAFE),
+            h("div", { class: "ssh-confirm-btns" }, go, no)));
+          no.addEventListener("click", () => void load());
+          go.addEventListener("click", async () => {
+            if (busy) return;
+            busy = true;
+            saveBox.replaceChildren(say("muted", "적용하고 새로 접속해 확인하는 중… (최대 1~2분)"));
+            fit();
+            const settings = [...pending].map(([k, v]) => [EDIT[k].name, v] as [string, string]);
+            try {
+              const r = await api.sshdSet(server.id, settings, null, false);
+              const head = { applied: "✓ 적용했습니다", not_applied: "바꾸지 않았습니다", rolled_back: "원래대로 되돌렸습니다", auto_restore_pending: "확정하지 못했습니다" }[r.outcome];
+              busy = false;
+              await load(true);
+              result.replaceChildren(say(r.outcome === "applied" ? "ok" : r.outcome === "not_applied" ? "warn" : "bad", `${head} — ${r.detail}`));
+            } catch (e) {
+              busy = false;
+              await load(true);
+              result.replaceChildren(say("bad", errText(e)));
+            }
+            fit();
+          });
+          fit();
+        };
+        const control = (k: string, cur: string): HTMLElement | null => {
+          const ed = EDIT[k];
+          if (!ed) return null;
+          const set = (v: string) => { if (v === cur || v === "") pending.delete(k); else pending.set(k, v); refreshSave(); };
+          if (ed.choices) {
+            const sel = h("select", {}) as HTMLSelectElement;
+            const list = ed.choices.some(([x]) => x === cur) ? ed.choices : [[cur, cur] as [string, string], ...ed.choices];
+            for (const [x, lbl] of list) {
+              const locked = (k === "passwordauthentication" && x === "no" && loginIsPassword) || (k === "permitrootlogin" && x === "no" && server.user === "root");
+              const o = h("option", { value: x, selected: x === cur, disabled: locked }, locked ? `${lbl} (지금 접속 중이라 불가)` : lbl);
+              sel.append(o);
+            }
+            sel.value = cur;
+            sel.addEventListener("change", () => set(sel.value));
+            return sel;
+          }
+          const [lo, hi] = ed.int!;
+          const inp = h("input", { type: "number", min: String(lo), max: String(hi), value: cur }) as HTMLInputElement;
+          const commit = () => {
+            const n = Math.floor(Number(inp.value));
+            if (inp.value.trim() === "" || !Number.isFinite(n) || n < lo || n > hi) { inp.classList.add("bad"); inp.title = `${lo}~${hi} 사이의 숫자`; pending.delete(k); refreshSave(); return; }
+            inp.classList.remove("bad"); inp.title = "";
+            set(String(n));
+          };
+          inp.addEventListener("input", commit);
+          inp.addEventListener("keydown", (e) => e.stopPropagation());
+          return h("span", {}, inp, ed.unit ? h("span", { class: "muted", style: "margin-left:4px" }, ed.unit) : null);
+        };
         body.append(
-          h("div", { class: "ssh-sec" }, "현재 설정값"),
-          h("div", { class: "ssh-list" }, ...rows.map((r) => h("div", { class: "ssh-row" }, h("span", {}, r.label), h("b", {}, r.fmt(r.v!))))),
+          h("div", { class: "ssh-sec" }, "현재 설정값 (값을 고르면 바꿀 수 있어요)"),
+          h("div", { class: "ssh-list" }, ...rows.map((r) => {
+            const c = control(r.k, r.v!);
+            const row = h("div", { class: `ssh-row${c ? " editable" : ""}` }, h("span", {}, r.label), c ?? h("b", {}, r.fmt(r.v!)));
+            rowEls.set(r.k, row);
+            return row;
+          })),
+          saveBox,
         );
         if (st.has_match) body.append(say("muted", "설정 파일에 Match 블록이 있어 특정 사용자·주소에는 다르게 적용될 수 있습니다. (위는 이 접속 계정 기준)"));
         if (st.version) body.append(h("div", { class: "muted", style: "font-size:11px;margin-top:4px" }, st.version));

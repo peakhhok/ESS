@@ -318,6 +318,100 @@ impl SshdChange {
     }
 }
 
+/// What one change writes into the drop-in file and what `sshd -T` must show afterwards.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Plan {
+    directives: Vec<(String, String)>,
+    expected: Vec<String>,
+    revert: bool,
+}
+
+impl From<SshdChange> for Plan {
+    fn from(c: SshdChange) -> Self {
+        Plan {
+            directives: c.directives().into_iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
+            expected: c.expected().into_iter().map(String::from).collect(),
+            revert: c == SshdChange::Revert,
+        }
+    }
+}
+
+/// How a setting may be edited by hand.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OptionKind {
+    /// One of a fixed list of words.
+    Choice(&'static [&'static str]),
+    /// A whole number in this range.
+    Int(u32, u32),
+}
+
+/// The settings that may be edited one by one. Fixed on purpose: every value is checked against
+/// this table before it goes anywhere near the server's shell, and none of them can lock out
+/// anyone who can log in right now (the few that could are refused in [`sshd_set`]).
+/// (name as `sshd -T` prints it in lower case, kind)
+pub const SSHD_OPTIONS: &[(&str, OptionKind)] = &[
+    ("PasswordAuthentication", OptionKind::Choice(&["yes", "no"])),
+    ("KbdInteractiveAuthentication", OptionKind::Choice(&["yes", "no"])),
+    ("PubkeyAuthentication", OptionKind::Choice(&["yes", "no"])),
+    ("PermitRootLogin", OptionKind::Choice(&["yes", "no", "prohibit-password"])),
+    ("PermitEmptyPasswords", OptionKind::Choice(&["yes", "no"])),
+    ("MaxAuthTries", OptionKind::Int(1, 20)),
+    ("LoginGraceTime", OptionKind::Int(5, 600)),
+    ("MaxSessions", OptionKind::Int(1, 100)),
+    ("ClientAliveInterval", OptionKind::Int(0, 3600)),
+    ("ClientAliveCountMax", OptionKind::Int(0, 100)),
+    ("X11Forwarding", OptionKind::Choice(&["yes", "no"])),
+    ("AllowTcpForwarding", OptionKind::Choice(&["yes", "no", "local", "remote"])),
+    ("AllowAgentForwarding", OptionKind::Choice(&["yes", "no"])),
+];
+
+impl Plan {
+    /// Several settings at once. Unknown names, repeated names and values outside the table are
+    /// refused (`Error::Invalid`).
+    pub fn for_settings(pairs: &[(String, String)]) -> Result<Plan> {
+        if pairs.is_empty() {
+            return Err(Error::Invalid("nothing to change".into()));
+        }
+        let mut directives = Vec::new();
+        let mut expected = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for (name, value) in pairs {
+            let (canon, kind) = SSHD_OPTIONS
+                .iter()
+                .find(|(n, _)| n.eq_ignore_ascii_case(name.trim()))
+                .ok_or_else(|| Error::Invalid(format!("'{name}' cannot be changed here")))?;
+            if !seen.insert(*canon) {
+                return Err(Error::Invalid(format!("'{canon}' given twice")));
+            }
+            let value = value.trim().to_ascii_lowercase();
+            let ok = match kind {
+                OptionKind::Choice(list) => list.contains(&value.as_str()),
+                OptionKind::Int(lo, hi) => !value.is_empty() && value.len() <= 5 && value.bytes().all(|b| b.is_ascii_digit()) && value.parse::<u32>().is_ok_and(|n| (*lo..=*hi).contains(&n)),
+            };
+            if !ok {
+                return Err(Error::Invalid(format!("'{value}' is not an allowed value for {canon}")));
+            }
+            let lower = canon.to_ascii_lowercase();
+            match *canon {
+                // The old name works on every OpenSSH version (newer ones read it as an alias).
+                "KbdInteractiveAuthentication" => {
+                    directives.push(("ChallengeResponseAuthentication".to_string(), value.clone()));
+                    expected.push(format!("(kbdinteractiveauthentication|challengeresponseauthentication) {value}"));
+                }
+                "PermitRootLogin" if value == "prohibit-password" => {
+                    directives.push((canon.to_string(), value));
+                    expected.push("permitrootlogin (prohibit-password|without-password)".to_string());
+                }
+                _ => {
+                    directives.push((canon.to_string(), value.clone()));
+                    expected.push(format!("{lower} {value}"));
+                }
+            }
+        }
+        Ok(Plan { directives, expected, revert: false })
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ChangeOutcome {
@@ -431,14 +525,14 @@ echo ESS_ROLLED_BACK
     )
 }
 
-fn apply_payload(paths: &Paths, user: &str, change: SshdChange) -> String {
+fn apply_payload(paths: &Paths, user: &str, change: &Plan) -> String {
     let set: String = change
-        .directives()
+        .directives
         .iter()
         .map(|(k, v)| format!("set_dir {k} {v}\n"))
         .collect();
     let checks: String = change
-        .expected()
+        .expected
         .iter()
         .map(|re| {
             format!(
@@ -446,7 +540,7 @@ fn apply_payload(paths: &Paths, user: &str, change: SshdChange) -> String {
             )
         })
         .collect();
-    let write_change = if change == SshdChange::Revert {
+    let write_change = if change.revert {
         "rm -f \"$F\"\n".to_string()
     } else {
         format!(
@@ -632,6 +726,30 @@ pub async fn sshd_change(
     sshd_change_with(&Paths::default(), server, key, None, via, sudo_password, change, timeouts).await
 }
 
+/// Edit several settings by hand (values from [`SSHD_OPTIONS`]) with the same safe procedure as
+/// [`sshd_change`]. Refuses the few edits that would lock out the login being used right now.
+pub async fn sshd_set(
+    server: &Server,
+    key: &KeyEntry,
+    via: &[Hop],
+    sudo_password: Option<&str>,
+    settings: &[(String, String)],
+    timeouts: Timeouts,
+) -> Result<ChangeReport> {
+    let plan = Plan::for_settings(settings)?;
+    let wants = |name: &str, v: &str| settings.iter().any(|(n, x)| n.trim().eq_ignore_ascii_case(name) && x.trim().eq_ignore_ascii_case(v));
+    if wants("PasswordAuthentication", "no") && key.is_password() {
+        return Err(Error::Invalid("이 서버는 비밀번호로 접속 중이라 비밀번호 로그인을 끌 수 없습니다. 먼저 키로 전환하세요.".into()));
+    }
+    if wants("PubkeyAuthentication", "no") && !key.is_password() {
+        return Err(Error::Invalid("이 서버는 키로 접속 중이라 키 로그인을 끌 수 없습니다.".into()));
+    }
+    if wants("PermitRootLogin", "no") && server.user == "root" {
+        return Err(Error::Invalid("지금 root 로 접속 중이라 root 로그인을 막을 수 없습니다. 일반 계정으로 접속을 바꾼 뒤에 하세요.".into()));
+    }
+    sshd_change_with(&Paths::default(), server, key, None, via, sudo_password, plan, timeouts).await
+}
+
 /// [`sshd_change`] without the lock-out guards and with configurable paths. `verify_with` is the
 /// credential used for the "can we still log in?" check (default: `key`).
 #[doc(hidden)]
@@ -643,16 +761,17 @@ pub async fn sshd_change_with(
     verify_with: Option<&KeyEntry>,
     via: &[Hop],
     sudo_password: Option<&str>,
-    change: SshdChange,
+    change: impl Into<Plan>,
     timeouts: Timeouts,
 ) -> Result<ChangeReport> {
+    let change: Plan = change.into();
     paths.check()?;
     if !valid_login_name(&server.user) {
         return Err(Error::Invalid("unusual user name".into()));
     }
     let user = server.user.as_str();
     let a = connect(server, key, via, timeouts.connect, false).await?;
-    let result = run_change(&a, paths, server, key, verify_with, via, user, sudo_password, change, timeouts).await;
+    let result = run_change(&a, paths, server, key, verify_with, via, user, sudo_password, &change, timeouts).await;
     let _ = a.disconnect(russh::Disconnect::ByApplication, "", "en").await;
     result
 }
@@ -667,7 +786,7 @@ async fn run_change(
     via: &[Hop],
     user: &str,
     sudo_password: Option<&str>,
-    change: SshdChange,
+    change: &Plan,
     timeouts: Timeouts,
 ) -> Result<ChangeReport> {
     let limit = timeouts.command.max(std::time::Duration::from_secs(60));
@@ -745,12 +864,13 @@ pub async fn sshd_apply_unconfirmed(
     key: &KeyEntry,
     via: &[Hop],
     sudo_password: Option<&str>,
-    change: SshdChange,
+    change: impl Into<Plan>,
     timeouts: Timeouts,
 ) -> Result<ChangeReport> {
+    let change: Plan = change.into();
     paths.check()?;
     let a = connect(server, key, via, timeouts.connect, false).await?;
-    let out = run_root(&a, &apply_payload(paths, &server.user, change), sudo_password, timeouts.command.max(std::time::Duration::from_secs(60))).await;
+    let out = run_root(&a, &apply_payload(paths, &server.user, &change), sudo_password, timeouts.command.max(std::time::Duration::from_secs(60))).await;
     let _ = a.disconnect(russh::Disconnect::ByApplication, "", "en").await;
     Ok(match out? {
         RootRun::NoAdmin(adm) => report(ChangeOutcome::NotApplied, admin_text(&adm)),
@@ -767,6 +887,46 @@ mod tests {
 
     fn eff(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
         pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+    }
+
+    fn pairs(v: &[(&str, &str)]) -> Vec<(String, String)> {
+        v.iter().map(|(k, x)| (k.to_string(), x.to_string())).collect()
+    }
+
+    #[test]
+    fn hand_edited_settings_are_checked_against_the_table() {
+        let ok = Plan::for_settings(&pairs(&[("maxauthtries", "3"), ("X11Forwarding", " NO "), ("KbdInteractiveAuthentication", "no"), ("PermitRootLogin", "prohibit-password")])).unwrap();
+        assert_eq!(ok.directives[0], ("MaxAuthTries".to_string(), "3".to_string()), "names are normalised");
+        assert_eq!(ok.directives[1], ("X11Forwarding".to_string(), "no".to_string()), "values are trimmed and lower-cased");
+        assert_eq!(ok.directives[2].0, "ChallengeResponseAuthentication", "the name every OpenSSH version knows");
+        assert!(ok.expected[2].contains("kbdinteractiveauthentication|challengeresponseauthentication"));
+        assert!(ok.expected[3].contains("without-password"));
+        assert_eq!(ok.expected[0], "maxauthtries 3");
+        // refused: nothing, unknown names, repeats, out-of-range / odd values, anything shell-like
+        for bad in [
+            pairs(&[]),
+            pairs(&[("Port", "2222")]),
+            pairs(&[("AllowUsers", "root")]),
+            pairs(&[("MaxAuthTries", "3"), ("maxauthtries", "4")]),
+            pairs(&[("MaxAuthTries", "0")]),
+            pairs(&[("MaxAuthTries", "21")]),
+            pairs(&[("MaxAuthTries", "-1")]),
+            pairs(&[("MaxAuthTries", "3; reboot")]),
+            pairs(&[("MaxAuthTries", "")]),
+            pairs(&[("LoginGraceTime", "4")]),
+            pairs(&[("PermitRootLogin", "maybe")]),
+            pairs(&[("PasswordAuthentication", "no\nPort 22")]),
+            pairs(&[("PasswordAuthentication", "yes $(id)")]),
+        ] {
+            assert!(Plan::for_settings(&bad).is_err(), "{bad:?} must be refused");
+        }
+    }
+
+    #[test]
+    fn a_plan_from_a_fixed_change_is_the_same_as_before() {
+        let p = Plan::from(SshdChange::PasswordLoginOff);
+        assert_eq!(p.directives, vec![("PasswordAuthentication".to_string(), "no".to_string()), ("ChallengeResponseAuthentication".to_string(), "no".to_string())]);
+        assert!(!p.revert && Plan::from(SshdChange::Revert).revert);
     }
 
     #[test]

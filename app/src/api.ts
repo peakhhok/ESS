@@ -326,6 +326,9 @@ export const api = {
     invoke<SshdStatus>("sshd_status", { serverId, sudoPassword, useLoginPassword }),
   sshdChange: (serverId: string, change: SshdChangeKind, sudoPassword: string | null, useLoginPassword: boolean) =>
     invoke<ChangeReport>("sshd_change", { serverId, change, sudoPassword, useLoginPassword }),
+  /** Hand-edited settings as [name, value] pairs (names/values from the fixed table in sshmenu.ts). */
+  sshdSet: (serverId: string, settings: [string, string][], sudoPassword: string | null, useLoginPassword: boolean) =>
+    invoke<ChangeReport>("sshd_set", { serverId, settings, sudoPassword, useLoginPassword }),
   convertToKey: (serverId: string, disablePasswordLogin: boolean, sudoPassword: string | null, useLoginPassword: boolean) =>
     invoke<ConvertReport>("convert_to_key", { serverId, disablePasswordLogin, sudoPassword, useLoginPassword }),
   sshdRegisterSudo: (serverId: string, sudoPassword: string | null, useLoginPassword: boolean) =>

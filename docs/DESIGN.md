@@ -197,6 +197,14 @@ Debian/Ubuntu의 기본 `vi`는 `vim-tiny`이고, 사용자 `~/.vimrc`(또는 `~
 - **서버 편집창**에서 폴더 추적·vi 입력 문제 카드를 뺐다. 둘 다 접속할 때 알아서 설치·수정되고(설정에서 끌 수 있음) 평소에 볼 이유가 없기 때문이다. 한 서버에서만 확인하거나 되돌리려면 서버 **우클릭 → ⚙ 자동 설정 관리**(같은 카드가 대화상자로 열린다). 편집창에는 SSH 보안 상태만 남는다(경유 서버 편집창도 같다).
 - **퇴역 키 자동 삭제**: `Settings.retired_key_days`(기본 0 = 자동 삭제 안 함, 최대 3650). 삭제는 되돌릴 수 없어서 사용자가 정해야만 켜진다. `VaultData::expired_retired_keys(now)`가 대상을 고른다: 퇴역한 지 N일이 지났고, 어떤 서버도 쓰지 않으며 서버에 옛 키(`stale_key_ids`)로 남아 있지 않은 키 — 수동 삭제와 같은 규칙. `Service::purge_retired_keys`가 지우고 저장하며, `overview` 명령이 부르기 전에 한 번씩 실행한다(회전 중이거나 잠겨 있으면 다음에). 키 페이지의 *🗄 퇴역 키 보관 설정*(0·7·30·90일 단추)에서 정하고, 퇴역 키 카드에 "N일 뒤 자동 삭제 (날짜)"가 표시된다.
 
+## v0.17: SSH 설정 값 직접 편집
+
+- 서버 우클릭 → 🔐 SSH 설정의 "현재 설정값" 목록에서 값을 직접 고른다: yes/no·허용 범위가 정해진 말은 선택 상자, 숫자는 숫자 칸(범위 밖이면 반영 대상에서 빠지고 빨갛게 표시). 바뀐 줄은 강조되고, "N개 서버에 반영"을 누르면 바꿀 내용 목록과 안전 절차 설명이 먼저 나온다.
+- **편집 가능한 설정은 고정 표**(`ess-ssh` `SSHD_OPTIONS`): PasswordAuthentication, KbdInteractiveAuthentication, PubkeyAuthentication(표에는 있지만 화면에서는 읽기 전용), PermitRootLogin, PermitEmptyPasswords, MaxAuthTries(1~20), LoginGraceTime(5~600), MaxSessions(1~100), ClientAliveInterval(0~3600), ClientAliveCountMax, X11Forwarding, AllowTcpForwarding, AllowAgentForwarding. **Port·AllowUsers 같은 접속을 막을 수 있는 설정은 일부러 뺐다.** 이름은 대소문자 무시로 표준 이름에 맞추고, 값은 소문자로 바꿔 목록(또는 숫자 범위)에 있어야만 통과한다 — 서버 셸 스크립트에 들어가는 값이므로 그 밖의 글자는 모두 거절한다(`Plan::for_settings`, 단위 테스트에 `; reboot`·`$(id)`·줄바꿈 시도 포함). 같은 이름 두 번·모르는 이름·빈 목록도 거절.
+- **적용 절차는 기존 변경과 동일**: `Plan`(드롭인 파일에 쓸 줄 + `sshd -T`가 보여야 할 정규식)으로 일반화해서, 고정 변경(`SshdChange`)과 직접 편집이 같은 백업 → `sshd -t` → `sshd -T` 확인 → 90초 자동 복구 타이머 → 새 접속 확인 → 확정 절차를 탄다. 편집은 `00-ess.conf` 의 해당 줄만 바꾸고 다른 줄은 보존한다("ESS가 바꾼 설정 되돌리기"는 파일 전체를 지운다). KbdInteractiveAuthentication 은 모든 OpenSSH 버전이 아는 옛 이름(ChallengeResponseAuthentication)으로 쓴다.
+- 지금 접속에 쓰는 로그인을 끊을 수 있는 편집은 `sshd_set`에서 거절한다: 비밀번호로 접속 중일 때 PasswordAuthentication no, 키로 접속 중일 때 PubkeyAuthentication no, root 로 접속 중일 때 PermitRootLogin no. 화면에서도 해당 선택지를 막아 둔다.
+- **테스트**: 진짜 sshd 로 — 숫자·단어 여러 개를 한 번에 적용해 파일과 `sshd -T` 에 반영되는지, 두 번째 편집이 첫 번째 줄을 보존하는지, 관리자 권한이 없으면 아무것도 쓰지 않는지, 되돌리기.
+
 ## 알려진 한계 / 다음 단계
 
 - Ed25519 키만 지원 (RSA 가져오기는 `rsa` 크레이트의 타이밍 부채널 이슈 때문에 보류)

@@ -667,6 +667,21 @@ async fn sshd_change(
     ess_ssh::sshd_change(&server, &key, &via, pw.as_deref(), change, ess_ssh::Timeouts::default()).await.map_err(e)
 }
 
+/// Edit several sshd settings by hand (yes/no words and numbers from a fixed table) with the same
+/// safe procedure as `sshd_change`.
+#[tauri::command]
+async fn sshd_set(
+    state: State<'_, AppState>,
+    server_id: String,
+    settings: Vec<(String, String)>,
+    sudo_password: Option<String>,
+    use_login_password: bool,
+) -> R<ess_ssh::ChangeReport> {
+    let (server, key, via) = state.svc.terminal_target(&server_id).map_err(e)?;
+    let pw = pick_sudo(&state.svc, &server_id, &key, sudo_password, use_login_password);
+    ess_ssh::sshd_set(&server, &key, &via, pw.as_deref(), &settings, ess_ssh::Timeouts::default()).await.map_err(e)
+}
+
 #[derive(serde::Serialize)]
 struct ConvertReport {
     key_label: String,
@@ -894,6 +909,7 @@ pub fn run() {
             sshd_forget_sudo,
             set_sudo,
             sshd_change,
+            sshd_set,
             convert_to_key,
             vi_fix,
             vi_undo,
