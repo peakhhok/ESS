@@ -202,6 +202,27 @@ pub struct VaultData {
     /// Conversations with the AI helper, oldest first. Encrypted with the rest of the vault.
     #[serde(default)]
     pub chats: Vec<Chat>,
+    /// What the user said about security report findings (fixed, false alarm, risk accepted).
+    #[serde(default)]
+    pub report_notes: Vec<ReportNote>,
+}
+
+/// Most report notes kept; the oldest go first.
+pub const REPORT_NOTES_MAX: usize = 500;
+/// Longest reason kept (characters).
+pub const REPORT_REASON_MAX: usize = 500;
+
+/// The user's verdict on one finding of a security report, matched by section and exact title.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ReportNote {
+    pub server_id: String,
+    pub section: String,
+    pub title: String,
+    /// `fixed` (조치 완료), `false_positive` (오탐) or `accepted` (위험 감수).
+    pub status: String,
+    pub reason: String,
+    /// Unix seconds.
+    pub at: u64,
 }
 
 /// Most conversations kept; the least recently used go first.
@@ -264,6 +285,24 @@ pub struct ChangeRecord {
 }
 
 impl VaultData {
+    /// Insert or replace the note on one finding (`None`: remove it).
+    pub fn set_report_note(&mut self, server_id: &str, section: &str, title: &str, status_reason: Option<(&str, &str)>, at: u64) -> Result<()> {
+        self.server(server_id)?;
+        self.report_notes.retain(|n| !(n.server_id == server_id && n.section == section && n.title == title));
+        if let Some((status, reason)) = status_reason {
+            if !matches!(status, "fixed" | "false_positive" | "accepted") {
+                return Err(Error::Invalid(format!("unknown report note status {status}")));
+            }
+            let clean = |t: &str, n: usize| t.chars().filter(|c| !c.is_control() || *c == '\n').take(n).collect::<String>();
+            self.report_notes.push(ReportNote { server_id: server_id.to_string(), section: clean(section, 40), title: clean(title, 300), status: status.to_string(), reason: clean(reason.trim(), REPORT_REASON_MAX), at });
+            if self.report_notes.len() > REPORT_NOTES_MAX {
+                let extra = self.report_notes.len() - REPORT_NOTES_MAX;
+                self.report_notes.drain(..extra);
+            }
+        }
+        Ok(())
+    }
+
     /// Insert or replace a conversation, trimming it and the list to their limits.
     pub fn save_chat(&mut self, mut chat: Chat) {
         chat.title = chat.title.chars().filter(|c| !c.is_control()).take(80).collect();
@@ -448,6 +487,7 @@ impl VaultData {
             return Err(Error::NotFound(format!("server {id}")));
         }
         self.sudo.remove(id);
+        self.report_notes.retain(|n| n.server_id != id);
         Ok(())
     }
 
@@ -483,6 +523,28 @@ impl VaultData {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn report_notes_replace_validate_and_go_with_their_server() {
+        use crate::keys::generate_key;
+        let mut d = VaultData::default();
+        let k = d.add_key(generate_key("k", 1).unwrap());
+        let srv = d.add_server(NewServer { name: "s".into(), host: "h".into(), port: 22, user: "u".into(), key_id: k, tags: vec![], authorized_options: None }).unwrap();
+        d.set_report_note(&srv, "accounts", "확인이 필요한 계정이 있습니다: postgres", Some(("false_positive", "  패키지 계정\u{7}  ")), 10).unwrap();
+        d.set_report_note(&srv, "accounts", "확인이 필요한 계정이 있습니다: postgres", Some(("accepted", "알고 둠")), 20).unwrap();
+        assert_eq!(d.report_notes.len(), 1, "one note per finding");
+        assert_eq!((d.report_notes[0].status.as_str(), d.report_notes[0].reason.as_str(), d.report_notes[0].at), ("accepted", "알고 둠", 20));
+        assert!(d.set_report_note(&srv, "x", "y", Some(("whatever", "")), 1).is_err());
+        assert!(d.set_report_note("nope", "x", "y", Some(("fixed", "")), 1).is_err());
+        d.set_report_note(&srv, "ssh", "root", Some(("fixed", &"가".repeat(900))), 1).unwrap();
+        assert_eq!(d.report_notes[1].reason.chars().count(), REPORT_REASON_MAX);
+        d.set_report_note(&srv, "ssh", "root", None, 1).unwrap();
+        assert_eq!(d.report_notes.len(), 1);
+        let old: VaultData = serde_json::from_str("{}").unwrap();
+        assert!(old.report_notes.is_empty(), "an older vault has none");
+        d.remove_server(&srv).unwrap();
+        assert!(d.report_notes.is_empty(), "notes go with their server");
+    }
 
     #[test]
     fn settings_from_an_older_vault_get_defaults_for_new_fields() {

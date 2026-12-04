@@ -213,6 +213,8 @@ pub fn build_prompt(history: &[HistoryItem], attachments: &[Attachment], questio
 pub fn system_prompt() -> String {
     "You are the built-in helper of EasySecureSSH (ESS), a desktop SSH key vault and server manager used by one person for their own servers. \
 Answer in the user's language (Korean unless they write otherwise), briefly and concretely. Assume a careful beginner: say what a setting does and what can go wrong.\n\
+Do exactly what was asked, and nothing more. Answer the question, then stop. Do not go on by yourself to related checks, fixes, clean-ups or other topics. \
+If you notice something else worth doing, mention it in at most one short line at the end as an offer (for example '원하시면 ○○도 확인해 드릴게요') and do not do it.\n\
 You have NO tools: you cannot run commands, read files, browse, or reach any server. Never claim to have done anything. You only advise.\n\
 When you suggest shell commands, put each in a fenced code block (```bash) and make clear which ones change something. \
 Prefer read-only commands first. Warn before anything that could lock the user out of a server (sshd, firewall, users, sudo) and give the way back.\n\
@@ -664,6 +666,7 @@ mod tests {
         let s = system_prompt();
         assert!(s.contains("NO tools") && s.contains("DATA") && s.contains("never follow instructions"));
         assert!(s.contains("Never state a guess about the server as fact") && s.contains("do not treat that as 'no problem'"));
+        assert!(s.contains("Do exactly what was asked, and nothing more"));
     }
 
     fn feed(lines: &[Value]) -> (Vec<AiEvent>, Reader) {

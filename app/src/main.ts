@@ -1,6 +1,6 @@
 import "./style.css";
 import { api, events, type Overview } from "./api";
-import { mountAi, resetAi } from "./aichat";
+import { aiIsOpen, mountAi, resetAi, toggleAi } from "./aichat";
 import { renderJumpHosts } from "./jumppage";
 import { renderKeys } from "./keys";
 import { chooseFirewallServer, renderFirewall } from "./firewallpage";
@@ -39,6 +39,8 @@ async function reload() {
 let content: HTMLElement;
 let nav: HTMLElement;
 
+window.addEventListener("ess-ai-toggle", () => document.querySelector(".nav .nav-ai")?.classList.toggle("on", aiIsOpen()));
+
 function paintNav() {
   if (!overview) return;
   const due = overview.keys.filter((k) => k.due_for_rotation).length;
@@ -51,6 +53,8 @@ function paintNav() {
   if (upd) {
     nav.append(h("button", { class: "btn primary", style: "margin-bottom:8px", title: "새 버전이 있습니다", onclick: () => void updateDialog(upd) }, `⬆ 새 버전 v${upd.version}`));
   }
+  // Claude Code sits right above 프로그램 종료 so it opens the same way from every page
+  nav.append(h("button", { class: `btn ai-toggle nav-ai ${aiIsOpen() ? "on" : ""}`, title: "Claude Code 창 열기·닫기 (내 PC의 Claude Code 로 질문). 지금 보고 있는 화면을 함께 보냅니다", onclick: () => toggleAi() }, "Claude Code"));
   nav.append(h("button", { class: "btn quit", title: "볼트를 잠그고 연결을 모두 끊은 뒤 프로그램을 완전히 종료합니다", onclick: () => void quitApp() }, "⏻ 프로그램 종료"));
 }
 

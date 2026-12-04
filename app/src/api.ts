@@ -388,6 +388,9 @@ export interface SecurityReport {
   notes: string[];
 }
 
+/** The user's verdict on one finding (kept in the vault). */
+export interface ReportNote { server_id: string; section: string; title: string; status: "fixed" | "false_positive" | "accepted"; reason: string; at: number }
+
 export interface SecurityBaseline {
   label: string;
   state: "ok" | "bad" | "unknown" | "na";
@@ -520,6 +523,10 @@ export const api = {
   clearChangeHistory: (serverId: string) => invoke<void>("clear_change_history", { serverId }),
   serverStats: (serverId: string) => invoke<ServerStats>("server_stats", { serverId }),
   securityReport: (serverId: string, sudoPassword: string | null) => invoke<SecurityReport>("security_report", { serverId, sudoPassword }),
+  reportNotes: (serverId: string) => invoke<ReportNote[]>("report_notes", { serverId }),
+  /** `status` empty: remove the mark. */
+  setReportNote: (serverId: string, section: string, title: string, status: string, reason: string) =>
+    invoke<void>("set_report_note", { serverId, section, title, status, reason }),
   logSources: (serverId: string) => invoke<LogSources>("log_sources", { serverId }),
   fetchLogs: (serverId: string, query: LogQuery, sudoPassword: string | null) =>
     invoke<LogReport>("fetch_logs", { serverId, query, sudoPassword }),

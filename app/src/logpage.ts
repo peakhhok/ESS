@@ -194,12 +194,12 @@ export function renderLogs(container: HTMLElement, ov: Overview) {
           h("button", { class: "btn small", type: "button", onclick: () => void load(true) }, "↻ 새로고침"),
           h("label", { class: "ssh-check" }, auto, h("span", {}, "5초마다 자동 갱신")),
           h("button", { class: "btn small ghost", type: "button", onclick: () => void copyText((last?.lines ?? []).join("\n"), "로그를 복사했습니다") }, "복사"),
-          h("button", { class: "btn small ghost", type: "button", title: "보이는 로그를 AI 질문에 붙입니다", onclick: () => {
+          h("button", { class: "btn small ghost", type: "button", title: "보이는 로그를 Claude Code 창에 붙입니다", onclick: () => {
             const rows = shownLines.slice(-600);
             if (!rows.length) return;
             const w = String(rows[rows.length - 1].n).length;
             attachToAi(`화면: 로그 (${server.name}) ${rows[0].n}~${rows[rows.length - 1].n}번째 줄`, rows.map((e) => `${String(e.n).padStart(w)}: ${e.l}`).join("\n"));
-          } }, "🤖 AI에게 물어보기")),
+          } }, "Claude Code 에게 묻기")),
         h("div", { class: "lg-bar" }, search, chips)),
       sudoBox, noteEl, info, view$);
     paintSudo();

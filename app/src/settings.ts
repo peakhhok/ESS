@@ -70,7 +70,7 @@ export function renderSettings(container: HTMLElement, ov: Overview, version: st
     }
   });
   const aiWipe = h("button", { class: "btn small danger", type: "button", onclick: async () => {
-    const ok = await modal("대화 기록 모두 삭제", h("p", { style: "margin:0" }, "저장된 AI 대화를 모두 삭제합니다. 되돌릴 수 없습니다."), [{ label: "취소", kind: "ghost" }, { label: "모두 삭제", kind: "danger" }]);
+    const ok = await modal("대화 기록 모두 삭제", h("p", { style: "margin:0" }, "저장된 Claude Code 대화를 모두 삭제합니다. 되돌릴 수 없습니다."), [{ label: "취소", kind: "ghost" }, { label: "모두 삭제", kind: "danger" }]);
     if (ok !== 1) return;
     try { await api.chatDelete(null); repaintAi(); toast("삭제했습니다"); } catch (e) { toast(errText(e), "err"); }
   } }, "대화 기록 모두 삭제");
@@ -113,12 +113,12 @@ export function renderSettings(container: HTMLElement, ov: Overview, version: st
         h("span", {}, "리눅스 도우미 (터미널 아래에 명령어·옵션 설명 보기)")),
       h("div", { class: "muted", style: "font-size:12px;margin-left:24px" },
         "명령어의 앞글자를 입력하면 후보와 설명이, 명령어를 다 입력하면 옵션 설명이 나옵니다. mysql·psql·sqlite3 안에서는 SQL 명령을 보여 줘요. 항목을 클릭하면 입력됩니다. 화면에 보이는 글자만 읽으며 어디에도 저장·전송하지 않습니다. 터미널 아래 ✕ 로도 끌 수 있어요.")),
-    h("h3", { style: "margin:28px 0 10px" }, "AI 도우미"),
+    h("h3", { style: "margin:28px 0 10px" }, "Claude Code"),
     h("div", { style: "max-width:560px" },
       h("label", { style: "display:flex;gap:8px;align-items:flex-start;margin-bottom:6px" }, aiBox,
-        h("span", {}, "AI 도우미 사용 (내 PC의 Claude Code 로 질문)")),
+        h("span", {}, "Claude Code 사용 (내 PC의 Claude Code 로 질문)")),
       h("div", { class: "muted", style: "font-size:12px;margin-left:24px;margin-bottom:12px" },
-        "켜면 왼쪽 메뉴에 ‘AI 질문’ 이 생깁니다. Claude Code 를 그대로 실행하며 ESS 는 로그인 정보를 다루지 않습니다. 조언만 하고 서버에서 명령을 실행하지는 않습니다. 비밀번호·개인키는 보내기 전에 가립니다."),
+        "왼쪽 메뉴 아래 ‘Claude Code’ 버튼(프로그램 종료 위)으로 어느 화면에서든 엽니다. 내 PC 의 Claude Code 를 그대로 실행하며 ESS 는 로그인 정보를 다루지 않습니다. 기본은 조언만 하고, 서버 명령 실행은 Claude Code 창에서 서버별로 따로 켜야 합니다. 비밀번호·개인키는 보내기 전에 가립니다."),
       h("label", { style: "display:flex;gap:8px;align-items:flex-start;margin-bottom:6px" }, aiHist,
         h("span", {}, "대화 기록을 볼트에 저장")),
       h("div", { style: "margin:10px 0 4px" }, field("모델", aiModel, "Claude Code 의 --model 값입니다. 모르면 비워 두세요.")),

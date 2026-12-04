@@ -6,7 +6,7 @@ import { clear, copyText, field, fmtDateTime, h, modal, toast } from "./util";
 import { activeServerId, pasteToActiveTerminal, terminalText } from "./workspace";
 
 /** Most rounds of "AI asks for commands → results go back" for one question. */
-const MAX_ROUNDS = 6;
+const MAX_ROUNDS = 3;
 
 interface Msg extends ChatMessage {
   /** Shown under the answer; not saved. */
@@ -158,7 +158,7 @@ function paintScreen() {
   const t = on ? screenText() : null;
   screenEl.classList.toggle("off", !on);
   screenEl.textContent = !on ? "👁 화면 공유 꺼짐" : t ? `👁 ${t.title.replace(/^화면: /, "")} 보는 중` : "👁 볼 화면 없음";
-  screenEl.title = on ? "질문을 보낼 때 지금 보고 있는 ESS 화면(로그 화면이면 줄 번호 포함)을 AI 에게 같이 보냅니다. 누르면 잠시 끕니다." : "눌러서 다시 켭니다";
+  screenEl.title = on ? "질문을 보낼 때 지금 보고 있는 ESS 화면(로그 화면이면 줄 번호 포함)을 Claude Code 에게 같이 보냅니다. 누르면 잠시 끕니다." : "눌러서 다시 켭니다";
 }
 
 /** Add text (a report, log lines…) to the next question and open the drawer. */
@@ -174,7 +174,7 @@ export function attachToAi(title: string, text: string) {
 /** What is sent, said plainly. Resolves true when the user agrees. */
 export async function consentDialog(): Promise<boolean> {
   const body = h("div", {},
-    h("p", { style: "margin-top:0" }, "AI 도우미는 이 PC에 설치된 Claude Code 를 그대로 실행해 질문을 보냅니다. ESS 는 로그인 정보나 토큰을 읽거나 저장하지 않습니다."),
+    h("p", { style: "margin-top:0" }, "이 창은 이 PC에 설치된 Claude Code 를 그대로 실행해 질문을 보냅니다. ESS 는 로그인 정보나 토큰을 읽거나 저장하지 않습니다."),
     h("div", { class: "callout" }, h("b", {}, "Anthropic 으로 전송되는 것"),
       h("ul", { class: "ai-list" },
         h("li", {}, "내가 쓴 질문과 이전 대화 내용"),
@@ -185,9 +185,9 @@ export async function consentDialog(): Promise<boolean> {
         h("li", {}, "보관 중인 sudo·로그인 비밀번호, 개인키 본문, 흔한 API 키 모양 (자동으로 [hidden] 처리)"),
         h("li", {}, "그 밖의 민감한 내용이 로그에 섞여 있을 수 있으니 첨부 전에 한 번 확인하세요"))),
     h("div", { class: "callout warn" }, h("b", {}, "할 수 없는 것"),
-      h("div", { style: "margin-top:4px" }, "이 버전의 AI 는 조언만 합니다. 서버나 이 PC에서 명령을 실행하거나 파일을 읽을 수 없습니다. 답은 틀릴 수 있으니, 제안된 명령은 이해한 뒤에 직접 실행하세요.")),
+      h("div", { style: "margin-top:4px" }, "Claude Code 는 기본적으로 조언만 합니다. 서버 명령 실행은 서버별로 따로 켜야 하고, 이 PC 의 파일은 읽을 수 없습니다. 답은 틀릴 수 있으니, 제안된 명령은 이해한 뒤에 직접 실행하세요.")),
     h("div", { class: "muted", style: "font-size:12px" }, "대화는 암호화된 볼트에만 저장됩니다 (설정에서 끄거나 삭제할 수 있음). 사용량은 본인의 Claude 구독/계정에서 차감됩니다."));
-  return (await modal("AI 도우미 켜기", body, [{ label: "취소", kind: "ghost" }, { label: "이해했고 사용합니다", kind: "primary" }])) === 1;
+  return (await modal("Claude Code 켜기", body, [{ label: "취소", kind: "ghost" }, { label: "이해했고 사용합니다", kind: "primary" }])) === 1;
 }
 
 /** Turn the helper on (after consent) or off. Returns the resulting state. */
@@ -219,7 +219,7 @@ export async function setAiEnabled(on: boolean): Promise<boolean> {
 
 function head(extra: Node[] = []): HTMLElement {
   return h("div", { class: "ai-head" },
-    h("b", {}, "🤖 AI 질문"),
+    h("b", {}, "Claude Code"),
     h("span", { class: "spacer" }),
     ...extra,
     h("button", { class: "btn small ghost", type: "button", title: "닫기", onclick: () => toggleAi(false) }, "✕"));
@@ -430,7 +430,7 @@ function paintMsgs(stick = true) {
   if (!cur.messages.length) {
     el.append(h("div", { class: "ai-empty muted" },
       h("div", {}, "무엇이든 물어보세요."),
-      h("div", { style: "font-size:12px;margin-top:6px" }, "예: “이 서버 보안 리포트에서 가장 급한 것부터 알려줘” — 보안 리포트·로그 화면의 ‘AI에게 물어보기’ 로 내용을 붙일 수 있어요.")));
+      h("div", { style: "font-size:12px;margin-top:6px" }, "예: “이 서버 보안 리포트에서 가장 급한 것부터 알려줘” — 보안 리포트·로그 화면의 ‘Claude Code 에게 묻기’ 로 내용을 붙일 수 있어요.")));
     return;
   }
   for (const m of cur.messages) el.append(msgNode(m));
@@ -519,14 +519,14 @@ function paintExec() {
     paintExec();
   } }) as HTMLInputElement;
   execEl.append(
-    h("label", { class: "ai-exec-row", title: "켜면 AI 가 이 서버에서 명령을 실행해 달라고 요청할 수 있습니다. 읽기 전용 명령만 자동 실행되고, 그 밖의 것은 매번 승인을 받습니다. 잠그거나 종료하면 꺼집니다." },
-      box, h("span", {}, "AI 가 서버에서 명령 실행"), sel),
-    ...(on ? [h("div", { class: "ai-exec-on" }, `⚡ “${name}” 에서 AI 가 명령을 요청할 수 있습니다 — 읽기 전용은 자동, 그 외는 매번 승인`)] : []));
+    h("label", { class: "ai-exec-row", title: "켜면 Claude Code 가 이 서버에서 명령을 실행해 달라고 요청할 수 있습니다. 읽기 전용 명령만 자동 실행되고, 그 밖의 것은 매번 승인을 받습니다. 잠그거나 종료하면 꺼집니다." },
+      box, h("span", {}, "Claude Code 가 서버에서 명령 실행"), sel),
+    ...(on ? [h("div", { class: "ai-exec-on" }, `⚡ “${name}” 에서 Claude Code 가 명령을 요청할 수 있습니다 — 읽기 전용은 자동, 그 외는 매번 승인`)] : []));
 }
 
 async function execConsent(server: string): Promise<boolean> {
   const body = h("div", {},
-    h("p", { style: "margin-top:0" }, `AI 가 서버 “${server}” 에서 명령을 실행해 달라고 요청할 수 있게 합니다. AI 가 직접 실행하는 것은 아니고, 요청을 ESS 가 받아 아래 규칙대로 처리합니다.`),
+    h("p", { style: "margin-top:0" }, `Claude Code 가 서버 “${server}” 에서 명령을 실행해 달라고 요청할 수 있게 합니다. Claude Code 가 직접 실행하는 것은 아니고, 요청을 ESS 가 받아 아래 규칙대로 처리합니다.`),
     h("div", { class: "callout" }, h("b", {}, "자동으로 실행되는 것"),
       h("div", { style: "margin-top:4px" }, "정해진 읽기 전용 명령만 (df, free, ss, journalctl, systemctl status, ufw status, /var/log·/etc 파일 읽기 등). 셸 기호(; && > $() 등)가 들어 있으면 자동 실행되지 않습니다.")),
     h("div", { class: "callout warn" }, h("b", {}, "매번 승인을 받는 것"),
@@ -537,7 +537,7 @@ async function execConsent(server: string): Promise<boolean> {
       h("li", {}, "명령 결과(비밀번호·키·해시는 가림)가 Anthropic 으로 전송됩니다."),
       h("li", {}, "실행한 명령과 거부한 명령은 모두 방화벽 화면의 변경 기록에 남습니다."),
       h("li", {}, "이 설정은 앱을 잠그거나 종료하면 꺼집니다. 한 질문에서 최대 6번까지만 이어서 실행합니다.")));
-  return (await modal("AI 명령 실행 켜기", body, [{ label: "취소", kind: "ghost" }, { label: "이해했고 켭니다", kind: "primary" }], { wide: true })) === 1;
+  return (await modal("Claude Code 명령 실행 켜기", body, [{ label: "취소", kind: "ghost" }, { label: "이해했고 켭니다", kind: "primary" }], { wide: true })) === 1;
 }
 
 /** The dialog for a command that needs the user's say. Resolves to the sudo password (or null) when approved, `false` when refused. */
@@ -547,13 +547,13 @@ async function approval(serverId: string, p: PlannedCommand): Promise<{ sudo: st
   const needPw = p.root && !kept && server?.user !== "root";
   const pw = needPw ? (h("input", { type: "password", autocomplete: "off", placeholder: "이번 한 번만 사용합니다" }) as HTMLInputElement) : null;
   const body = h("div", {},
-    h("p", { style: "margin-top:0" }, `AI 가 서버 “${server?.name ?? ""}” 에서 아래 명령을 실행하려고 합니다.`),
+    h("p", { style: "margin-top:0" }, `Claude Code 가 서버 “${server?.name ?? ""}” 에서 아래 명령을 실행하려고 합니다.`),
     h("pre", { class: "ai-pre" }, p.command),
     p.level === "danger" ? h("div", { class: "callout bad" }, `⚠ 위험: ${p.reason}`) : h("div", { class: "callout" }, p.reason),
     p.root ? h("div", { class: "callout warn" }, "관리자(sudo) 권한으로 실행합니다. 줄 전체가 root 로 실행됩니다.") : null,
     pw ? field("sudo 비밀번호", pw) : null,
     h("div", { class: "muted", style: "font-size:12px" }, "‘실행’ 을 눌러야만 실행됩니다. 이 승인은 이 명령 한 번에만 적용되고, 결과는 변경 기록에 남습니다."));
-  const c = await modal("AI 명령 승인", body, [
+  const c = await modal("Claude Code 명령 승인", body, [
     { label: "거부", kind: "ghost" },
     { label: "실행", kind: p.level === "danger" ? "danger" : "primary", run: () => { if (pw && !pw.value) { toast("sudo 비밀번호를 입력하세요", "err"); return false; } } },
   ], { wide: true });
@@ -719,7 +719,7 @@ async function send() {
       try { plan = await api.aiExecPlan(r.answer.text); } catch { break; }
       if (!plan.length || gen !== myGen) break;
       if (round > MAX_ROUNDS) {
-        r.answer.note = [r.answer.note, `한 질문에서 이어서 실행할 수 있는 최대 ${MAX_ROUNDS}번을 넘어 멈췄습니다.`].filter(Boolean).join(" · ");
+        r.answer.note = [r.answer.note, `한 질문에서는 명령을 ${MAX_ROUNDS}번까지만 이어서 실행합니다. 더 확인하려면 '계속'이라고 보내 주세요.`].filter(Boolean).join(" · ");
         break;
       }
       busyId = "exec";
@@ -731,8 +731,8 @@ async function send() {
       const text = formatResults(serverName, results);
       cur.messages.push({ role: "user", text, at: now(), attachments: [], input_tokens: 0, output_tokens: 0, kind: "exec" });
       paintMsgs();
-      if (abortExec) { busyId = null; r.answer.note = [r.answer.note, "중지해서 결과를 AI 에게 보내지 않았습니다."].filter(Boolean).join(" · "); break; }
-      r = await answerTurn("위 서버 명령 실행 결과를 보고 이어서 진행하세요. 더 필요한 명령이 없으면 결과를 정리해 설명하세요.", [{ title: "명령 결과", text }], before, execId);
+      if (abortExec) { busyId = null; r.answer.note = [r.answer.note, "중지해서 결과를 Claude Code 에게 보내지 않았습니다."].filter(Boolean).join(" · "); break; }
+      r = await answerTurn(`위 명령 결과로 처음 질문에 답하세요: "${question.slice(0, 300)}"\n결과로 답할 수 있으면 답하고 끝내세요. 이 질문에 답하는 데 꼭 필요한 확인이 아직 남아 있을 때만 명령을 더 요청하고, 다른 것을 더 조사하거나 바꾸지 마세요.`, [{ title: "명령 결과", text }], before, execId);
       if (gen !== myGen) return;
       if ((r.failure || r.stopped) && !r.answer.text.trim()) {
         cur.messages.splice(cur.messages.indexOf(r.answer), 1);

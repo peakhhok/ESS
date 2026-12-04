@@ -216,7 +216,7 @@ struct AiAnswer {
 async fn ai_ask(app: AppHandle, state: State<'_, AppState>, cancels: State<'_, AiCancels>, ask: AiAsk) -> R<AiAnswer> {
     let settings = state.svc.settings().map_err(e)?;
     if !settings.ai_enabled {
-        return Err("AI 도우미가 꺼져 있습니다. 설정에서 켜세요.".into());
+        return Err("Claude Code 가 꺼져 있습니다. 설정에서 켜세요.".into());
     }
     if ask.id.is_empty() || ask.id.len() > 64 || !ask.id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
         return Err("잘못된 요청입니다.".into());
@@ -302,7 +302,7 @@ fn clip_chars(s: &str, n: usize) -> String {
 async fn ai_exec_run(state: State<'_, AppState>, server_id: String, command: String, approved: bool, sudo_password: Option<String>) -> R<ExecOut> {
     use ess_ai::exec::{classify, Level};
     if !state.svc.ai_exec_enabled(&server_id) {
-        return Err("이 서버에서는 AI 명령 실행이 꺼져 있습니다.".into());
+        return Err("이 서버에서는 Claude Code 명령 실행이 꺼져 있습니다.".into());
     }
     let v = classify(&command);
     match v.level {
@@ -824,6 +824,19 @@ fn change_history(state: State<AppState>, server_id: String) -> R<Vec<ess_core::
     state.svc.change_history(&server_id).map_err(e)
 }
 
+/// The user's notes on security report findings of one server (조치 완료 · 오탐 · 위험 감수).
+#[tauri::command]
+fn report_notes(state: State<AppState>, server_id: String) -> R<Vec<ess_core::ReportNote>> {
+    state.svc.report_notes(&server_id).map_err(e)
+}
+
+/// Mark one finding (`status` empty: remove the mark).
+#[tauri::command]
+fn set_report_note(state: State<AppState>, server_id: String, section: String, title: String, status: String, reason: String) -> R<()> {
+    let sr = if status.is_empty() { None } else { Some((status.as_str(), reason.as_str())) };
+    state.svc.set_report_note(&server_id, &section, &title, sr).map_err(e)
+}
+
 #[tauri::command]
 fn clear_change_history(state: State<AppState>, server_id: String) -> R<()> {
     state.svc.clear_history(&server_id).map_err(e)
@@ -1212,6 +1225,8 @@ pub fn run() {
             chat_save,
             chat_delete,
             clear_change_history,
+            report_notes,
+            set_report_note,
             convert_to_key,
             vi_fix,
             vi_undo,

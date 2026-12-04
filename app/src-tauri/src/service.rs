@@ -670,6 +670,18 @@ impl Service {
         })
     }
 
+    /// The user's notes on report findings of one server.
+    pub fn report_notes(&self, server_id: &str) -> Result<Vec<ess_core::ReportNote>> {
+        self.with_vault(|v| Ok(v.data.report_notes.iter().filter(|n| n.server_id == server_id).cloned().collect()))
+    }
+
+    pub fn set_report_note(&self, server_id: &str, section: &str, title: &str, status_reason: Option<(&str, &str)>) -> Result<()> {
+        self.with_vault_mut(|v| {
+            v.data.set_report_note(server_id, section, title, status_reason, now())?;
+            v.save(&self.path)
+        })
+    }
+
     /// Everything the app holds that must never be sent to an AI: kept sudo passwords and the
     /// passwords of password-type entries. (Private keys are caught by their own armour.)
     pub fn ai_secrets(&self) -> Result<Vec<String>> {
