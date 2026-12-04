@@ -8,6 +8,7 @@ import type { UnlistenFn } from "@tauri-apps/api/event";
 import { api, errText, events, type Overview, type Server, type ServerInput } from "./api";
 import { handleDrop, initTransfers, resetTransfers, shQuote, showCwd, showTip, statusBar, type UploadTarget } from "./transfers";
 import * as files from "./files";
+import { aiIsOpen, toggleAi } from "./aichat";
 import { createHelper, helperEnabled, onHelperEnabled } from "./helper";
 import { b64decode, b64encode, clear, contextMenu, copyText, field, h, modal, toast, type MenuEntry } from "./util";
 
@@ -51,7 +52,9 @@ const dropzone = h("div", { class: "dropzone" }, h("div", {}, "⬆ 여기에 놓
 const panes = h("div", { class: "panes" }, dropzone);
 const filesBtn = h("button", { class: "btn small files-toggle", title: "연결된 서버의 디렉토리를 탐색기처럼 보기", onclick: () => files.toggle() }, "📁 디렉토리");
 filesBtn.classList.toggle("on", files.isOpen());
-const tabbar = h("div", { class: "tabbar" }, tabs, filesBtn);
+const aiBtn = h("button", { class: "btn small ai-toggle", title: "AI 에게 바로 물어보기 (내 PC의 Claude Code)", onclick: () => toggleAi() }, "🤖 AI");
+window.addEventListener("ess-ai-toggle", () => aiBtn.classList.toggle("on", aiIsOpen()));
+const tabbar = h("div", { class: "tabbar" }, tabs, filesBtn, aiBtn);
 // The Linux helper strip sits under the terminal (not under the directory panel).
 const helper = createHelper((text) => {
   const s = activeId ? sessions.get(activeId) : undefined;

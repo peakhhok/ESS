@@ -782,6 +782,14 @@ async fn fetch_logs(
     ess_ssh::fetch_logs(&server, &key, &via, pw.as_deref(), &query, ess_ssh::Timeouts::default()).await.map_err(e)
 }
 
+/// One frame of live server status (CPU, memory, temperatures, disks, network, processes).
+/// Read-only, runs as the login user.
+#[tauri::command]
+async fn server_stats(state: State<'_, AppState>, server_id: String) -> R<ess_ssh::Stats> {
+    let (server, key, via) = state.svc.terminal_target(&server_id).map_err(e)?;
+    ess_ssh::server_stats(&server, &key, &via, ess_ssh::Timeouts::default()).await.map_err(e)
+}
+
 /// The security basics of one server in one report (SSH, firewall, accounts, login protection,
 /// updates, open ports). Read-only; uses the kept (or typed) sudo password when there is one.
 #[tauri::command]
@@ -1180,6 +1188,7 @@ pub fn run() {
             install_tools,
             log_sources,
             fetch_logs,
+            server_stats,
             security_report,
             sshd_status,
             sshd_register_sudo,

@@ -1,0 +1,232 @@
+// "서버 상태" page: a small btop for one server — CPU (total and per core), memory, temperatures,
+// disks, network speed and the busiest processes, refreshed every few seconds. Strictly read-only
+// (one script reading /proc and /sys as the login user). The history graphs are kept here only,
+// for as long as the page is open.
+
+import { api, errText, type Overview, type ServerStats, type StatProc } from "./api";
+import { clear, h } from "./util";
+import { fmtBytes } from "./transfers";
+
+const HISTORY = 60;
+let chosen: string | null = null;
+let timer: number | null = null;
+let intervalSecs = 3;
+let paused = false;
+
+interface Hist { cpu: number[]; mem: number[]; rx: number[]; tx: number[] }
+const hist = new Map<string, Hist>();
+const histOf = (id: string): Hist => {
+  let x = hist.get(id);
+  if (!x) hist.set(id, (x = { cpu: [], mem: [], rx: [], tx: [] }));
+  return x;
+};
+const push = (a: number[], v: number) => { a.push(v); while (a.length > HISTORY) a.shift(); };
+
+const grade = (pct: number) => (pct >= 85 ? "bad" : pct >= 60 ? "warn" : "good");
+const tempGrade = (c: number) => (c >= 85 ? "bad" : c >= 70 ? "warn" : "good");
+const fmtPct = (n: number) => `${n >= 100 ? n.toFixed(0) : n.toFixed(1)}%`;
+const fmtRate = (n: number) => `${fmtBytes(Math.round(n))}/s`;
+
+function fmtUptime(s: number): string {
+  const d = Math.floor(s / 86400), hh = Math.floor((s % 86400) / 3600), m = Math.floor((s % 3600) / 60);
+  return d ? `${d}일 ${hh}시간` : hh ? `${hh}시간 ${m}분` : `${m}분`;
+}
+
+const SVG = "http://www.w3.org/2000/svg";
+/** A small filled line graph of `values` (0..max). */
+function spark(values: number[], max: number, cls: string, height = 46): SVGElement {
+  const w = 240;
+  const svg = document.createElementNS(SVG, "svg");
+  svg.setAttribute("viewBox", `0 0 ${w} ${height}`);
+  svg.setAttribute("preserveAspectRatio", "none");
+  svg.setAttribute("class", `st-spark ${cls}`);
+  const top = Math.max(max, 1e-9);
+  const pts = values.map((v, i) => {
+    const x = values.length <= 1 ? w : (i / (HISTORY - 1)) * w + (w - ((values.length - 1) / (HISTORY - 1)) * w);
+    return `${x.toFixed(1)},${(height - 2 - (Math.min(v, top) / top) * (height - 4)).toFixed(1)}`;
+  });
+  if (pts.length >= 2) {
+    const area = document.createElementNS(SVG, "polygon");
+    area.setAttribute("points", `${pts[0].split(",")[0]},${height} ${pts.join(" ")} ${w},${height}`);
+    area.setAttribute("class", "fill");
+    const line = document.createElementNS(SVG, "polyline");
+    line.setAttribute("points", pts.join(" "));
+    line.setAttribute("class", "line");
+    svg.append(area, line);
+  }
+  return svg;
+}
+
+function bar(pct: number, cls = grade(pct), label?: string): HTMLElement {
+  return h("div", { class: `st-bar ${cls}`, title: label ?? fmtPct(pct) }, h("div", { class: "fill", style: `width:${Math.max(0, Math.min(100, pct)).toFixed(1)}%` }));
+}
+
+function card(title: string, ...kids: (Node | null)[]): HTMLElement {
+  return h("div", { class: "st-card" }, h("div", { class: "st-ct" }, title), ...kids);
+}
+
+export function renderStatus(container: HTMLElement, ov: Overview) {
+  clear(container);
+  if (timer !== null) { window.clearInterval(timer); timer = null; }
+  const servers = [...ov.servers].sort((a, b) => Number(a.jump_only) - Number(b.jump_only) || a.name.localeCompare(b.name));
+  if (!servers.length) {
+    container.append(h("div", { class: "page" }, h("h1", {}, "📊 서버 상태"), h("div", { class: "sub" }, "서버를 먼저 추가하세요. 서버를 고르면 CPU·메모리·온도·디스크·프로세스를 한눈에 볼 수 있습니다.")));
+    return;
+  }
+  const listEl = h("div", { class: "lg-servers" });
+  const mainEl = h("div", { class: "lg-main st-main" });
+  container.append(h("div", { class: "lg" }, h("div", { class: "lg-side" }, h("div", { class: "lg-title" }, "📊 서버 상태"), listEl), mainEl));
+
+  const paintList = () => {
+    clear(listEl);
+    for (const s of servers) {
+      listEl.append(h("button", { class: `lg-server ${chosen === s.id ? "on" : ""}`, type: "button", onclick: () => { chosen = s.id; paintList(); open(s.id); } },
+        h("div", { class: "name" }, `${s.jump_only ? "🚪 " : ""}${s.name}`),
+        h("div", { class: "addr mono muted" }, `${s.user}@${s.host}`)));
+    }
+  };
+
+  function open(id: string) {
+    if (timer !== null) { window.clearInterval(timer); timer = null; }
+    const server = servers.find((s) => s.id === id)!;
+    let token = 0;
+    let inflight = false;
+    let last: ServerStats | null = null;
+    let sortKey: "cpu" | "mem" | "pid" = "cpu";
+    let filter = "";
+    let showAll = false;
+
+    const head = h("div", { class: "st-head" });
+    const errEl = h("div", {});
+    const cpuEl = h("div", {});
+    const memEl = h("div", {});
+    const tempEl = h("div", {});
+    const diskEl = h("div", {});
+    const netEl = h("div", {});
+    const procBody = h("tbody", {});
+    const procInfo = h("div", { class: "muted st-pinfo" });
+    const search = h("input", { type: "text", placeholder: "프로세스 이름·사용자·PID 검색", oninput: () => { filter = search.value.trim().toLowerCase(); paintProcs(); } });
+    const sortBtn = (key: typeof sortKey, label: string) => h("th", { class: "sortable", onclick: () => { sortKey = key; paintProcs(); } }, label);
+    const intervalSel = h("select", { onchange: () => { intervalSecs = Number(intervalSel.value); setTimer(); } },
+      ...[[2, "2초"], [3, "3초"], [5, "5초"], [10, "10초"]].map(([n, l]) => h("option", { value: String(n), selected: n === intervalSecs }, String(l))));
+    const pauseBtn = h("button", { class: "btn small", type: "button", onclick: () => { paused = !paused; pauseBtn.textContent = paused ? "▶ 계속" : "⏸ 멈춤"; } }, paused ? "▶ 계속" : "⏸ 멈춤");
+
+    mainEl.replaceChildren(
+      head,
+      errEl,
+      h("div", { class: "st-grid" }, cpuEl, memEl, tempEl, diskEl, netEl),
+      h("div", { class: "st-card st-procs" },
+        h("div", { class: "st-ct" }, "프로세스", h("span", { class: "spacer" }), search),
+        h("div", { class: "st-scroll" }, h("table", { class: "st-table" },
+          h("thead", {}, h("tr", {}, sortBtn("pid", "PID"), h("th", {}, "사용자"), sortBtn("cpu", "CPU %"), sortBtn("mem", "메모리 %"), h("th", {}, "메모리"), h("th", {}, "스레드"), h("th", {}, "명령"))),
+          procBody)),
+        procInfo));
+    head.append(h("b", {}, server.name), h("span", { class: "muted" }, `  ${server.user}@${server.host}`), h("span", { class: "spacer" }),
+      h("span", { class: "muted" }, "갱신 간격"), intervalSel, pauseBtn);
+    cpuEl.append(h("div", { class: "muted st-wait" }, "서버에 연결해 읽는 중…"));
+
+    function paintProcs() {
+      if (!last) return;
+      const q = filter;
+      let rows: StatProc[] = last.procs.filter((p) => !q || `${p.name} ${p.user} ${p.pid} ${p.cmd}`.toLowerCase().includes(q));
+      rows = [...rows].sort((a, b) => (sortKey === "pid" ? a.pid - b.pid : sortKey === "mem" ? b.rss - a.rss : b.cpu - a.cpu || b.rss - a.rss));
+      const total = rows.length;
+      if (!showAll && !q) rows = rows.slice(0, 25);
+      clear(procBody);
+      for (const p of rows) {
+        procBody.append(h("tr", { title: p.cmd || p.name },
+          h("td", { class: "mono" }, String(p.pid)), h("td", {}, p.user || "?"),
+          h("td", { class: `mono num ${p.cpu >= 50 ? "bad" : p.cpu >= 20 ? "warn" : ""}` }, p.cpu.toFixed(1)),
+          h("td", { class: "mono num" }, p.mem.toFixed(1)), h("td", { class: "mono num" }, fmtBytes(p.rss)),
+          h("td", { class: "mono num" }, String(p.threads)), h("td", { class: "mono st-cmd" }, p.cmd || p.name)));
+      }
+      clear(procInfo);
+      procInfo.append(`전체 ${last.proc_total}개 중 ${last.procs.length}개를 읽었고 ${rows.length}개를 표시합니다 (${sortKey === "cpu" ? "CPU" : sortKey === "mem" ? "메모리" : "PID"} 순). CPU 100% = 코어 1개.`);
+      if (!q && total > 25) procInfo.append(h("button", { class: "btn small ghost", type: "button", onclick: () => { showAll = !showAll; paintProcs(); } }, showAll ? "접기" : `전체 ${total}개 보기`));
+    }
+
+    function paint(s: ServerStats) {
+      const hs = histOf(id);
+      const memPct = s.mem.total ? (s.mem.used / s.mem.total) * 100 : 0;
+      clear(head);
+      head.append(h("b", {}, server.name), h("span", { class: "muted" }, `  ${s.host || server.host} · ${s.os || "리눅스"} · 커널 ${s.kernel}`), h("span", { class: "spacer" }),
+        h("span", { class: "muted" }, `가동 ${fmtUptime(s.uptime_secs)} · 부하 ${s.load.map((x) => x.toFixed(2)).join(" ")}`), intervalSel, pauseBtn);
+
+      // CPU
+      const cores = s.cpu.per_core;
+      cpuEl.replaceChildren(card(`CPU${s.cpu_model ? ` · ${s.cpu_model}` : ""} (${s.cores}코어)`,
+        h("div", { class: "st-big" }, h("span", { class: `v ${grade(s.cpu.total)}` }, fmtPct(s.cpu.total)),
+          h("span", { class: "muted st-sub" }, `사용자 ${s.cpu.user.toFixed(1)} · 시스템 ${s.cpu.system.toFixed(1)} · I/O대기 ${s.cpu.iowait.toFixed(1)}${s.cpu.steal > 0.1 ? ` · 도둑 ${s.cpu.steal.toFixed(1)}` : ""}`)),
+        spark(hs.cpu, 100, grade(s.cpu.total)),
+        cores.length > 1 ? h("div", { class: "st-cores" }, ...cores.map((c, i) => h("div", { class: "st-core", title: `코어 ${i}: ${fmtPct(c)}` }, h("span", { class: "muted" }, String(i)), bar(c), h("span", { class: "mono" }, `${Math.round(c)}`)))) : null));
+
+      // memory
+      const m = s.mem;
+      const usedP = m.total ? (m.used / m.total) * 100 : 0, cacheP = m.total ? (Math.min(m.cached + m.buffers, m.total - m.used) / m.total) * 100 : 0;
+      memEl.replaceChildren(card("메모리",
+        h("div", { class: "st-big" }, h("span", { class: `v ${grade(memPct)}` }, fmtPct(memPct)), h("span", { class: "muted st-sub" }, `${fmtBytes(m.used)} 사용 / ${fmtBytes(m.total)} · 여유 ${fmtBytes(m.available)}`)),
+        h("div", { class: "st-stack", title: `프로그램 ${fmtBytes(m.used)} · 캐시 ${fmtBytes(m.cached + m.buffers)}` },
+          h("div", { class: `used ${grade(memPct)}`, style: `width:${usedP.toFixed(1)}%` }), h("div", { class: "cache", style: `width:${cacheP.toFixed(1)}%` })),
+        h("div", { class: "muted st-sub" }, `■ 프로그램 ${fmtBytes(m.used)}  ■ 캐시 ${fmtBytes(m.cached + m.buffers)} (필요하면 비워짐)`),
+        spark(hs.mem, 100, grade(memPct)),
+        m.swap_total ? h("div", { class: "st-row" }, h("span", {}, "스왑"), bar((m.swap_used / m.swap_total) * 100, m.swap_used / m.swap_total > 0.5 ? "warn" : "good"), h("span", { class: "mono" }, `${fmtBytes(m.swap_used)} / ${fmtBytes(m.swap_total)}`)) : h("div", { class: "muted st-sub" }, "스왑 없음")));
+
+      // temperatures
+      tempEl.replaceChildren(card("온도", ...(s.temps.length
+        ? s.temps.slice(0, 10).map((t) => h("div", { class: "st-row" }, h("span", { title: t.name }, `${t.cpu ? "🔥 " : ""}${t.name}`), bar(Math.min(100, (t.celsius / 100) * 100), tempGrade(t.celsius), `${t.celsius}°C`), h("span", { class: `mono ${tempGrade(t.celsius)}` }, `${t.celsius.toFixed(0)}°C`)))
+        : [h("div", { class: "muted st-sub" }, "읽을 수 있는 온도 센서가 없습니다 (가상 머신·일부 장비는 센서를 보여 주지 않습니다).")])));
+
+      // disks
+      diskEl.replaceChildren(card("디스크", ...(s.disks.length
+        ? s.disks.map((d) => {
+          const p = d.total ? (d.used / d.total) * 100 : 0;
+          return h("div", { class: "st-disk", title: `${d.device} (${d.fstype})` },
+            h("div", { class: "st-row" }, h("span", { class: "mono" }, d.mount), bar(p), h("span", { class: "mono" }, fmtPct(p))),
+            h("div", { class: "muted st-sub" }, `${fmtBytes(d.used)} 사용 / ${fmtBytes(d.total)} · ${d.device}`));
+        })
+        : [h("div", { class: "muted st-sub" }, "디스크 정보를 읽지 못했습니다.")])));
+
+      // network
+      const top = Math.max(1024, ...hs.rx, ...hs.tx);
+      netEl.replaceChildren(card("네트워크",
+        h("div", { class: "st-big" }, h("span", { class: "v rx" }, `▼ ${fmtRate(s.net.rx_bps)}`), h("span", { class: "v tx" }, `▲ ${fmtRate(s.net.tx_bps)}`)),
+        h("div", { class: "st-twin" }, spark(hs.rx, top, "rx"), spark(hs.tx, top, "tx")),
+        ...s.net.ifaces.slice(0, 5).map((i) => h("div", { class: "st-row" }, h("span", { class: "mono" }, i.name), h("span", {}), h("span", { class: "mono muted" }, `▼ ${fmtRate(i.rx_bps)}  ▲ ${fmtRate(i.tx_bps)}`)))));
+
+      paintProcs();
+    }
+
+    async function tick() {
+      if (!mainEl.isConnected) { if (timer !== null) { window.clearInterval(timer); timer = null; } return; }
+      if (inflight || paused || chosen !== id) return;
+      inflight = true;
+      const my = ++token;
+      try {
+        const s = await api.serverStats(id);
+        if (my !== token || chosen !== id || !mainEl.isConnected) return;
+        const hs = histOf(id);
+        push(hs.cpu, s.cpu.total);
+        push(hs.mem, s.mem.total ? (s.mem.used / s.mem.total) * 100 : 0);
+        push(hs.rx, s.net.rx_bps);
+        push(hs.tx, s.net.tx_bps);
+        last = s;
+        errEl.replaceChildren();
+        paint(s);
+      } catch (e) {
+        if (chosen === id && mainEl.isConnected) errEl.replaceChildren(h("div", { class: "callout bad" }, `서버 상태를 읽지 못했습니다: ${errText(e)}`));
+      } finally {
+        inflight = false;
+      }
+    }
+    function setTimer() {
+      if (timer !== null) window.clearInterval(timer);
+      timer = window.setInterval(() => void tick(), intervalSecs * 1000);
+    }
+    void tick();
+    setTimer();
+  }
+
+  paintList();
+  if (chosen && servers.some((s) => s.id === chosen)) open(chosen);
+  else mainEl.append(h("div", { class: "muted lg-pad" }, "왼쪽에서 서버를 고르면 실시간 상태가 나옵니다. (읽기 전용 · 약 1초 동안 두 번 읽어 속도를 계산합니다)"));
+}

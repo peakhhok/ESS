@@ -1,11 +1,12 @@
 import "./style.css";
 import { api, events, type Overview } from "./api";
-import { aiIsOpen, mountAi, resetAi, toggleAi } from "./aichat";
+import { mountAi, resetAi } from "./aichat";
 import { renderJumpHosts } from "./jumppage";
 import { renderKeys } from "./keys";
 import { chooseFirewallServer, renderFirewall } from "./firewallpage";
 import { renderSecurity } from "./securitypage";
 import { renderLogs } from "./logpage";
+import { renderStatus } from "./statuspage";
 import { showLock } from "./lock";
 import { renderSettings } from "./settings";
 import { chooseToolsServer, renderTools } from "./toolspage";
@@ -13,7 +14,7 @@ import { checkSilently, getAvailableUpdate, onUpdateChange, updateDialog } from 
 import { clear, h, modal, toast } from "./util";
 import { bindWorkspace, connectById, disposeAllSessions, openSessionCount, renderWorkspace } from "./workspace";
 
-type View = "servers" | "jump" | "logs" | "security" | "firewall" | "keys" | "tools" | "settings";
+type View = "servers" | "jump" | "logs" | "status" | "security" | "firewall" | "keys" | "tools" | "settings";
 
 const root = document.getElementById("app")!;
 let view: View = "servers";
@@ -45,8 +46,7 @@ function paintNav() {
   nav.append(h("div", { class: "logo" }, "Easy", h("b", {}, "Secure"), "SSH"));
   const item = (v: View, label: string, badge = 0) =>
     h("button", { class: `item ${view === v ? "active" : ""}`, onclick: () => { view = v; paintContent(); paintNav(); } }, h("span", {}, label), badge ? h("span", { class: "badge", title: `회전 권장 키 ${badge}개` }, String(badge)) : null);
-  const ai = h("button", { class: `item ${aiIsOpen() ? "active" : ""}`, title: "AI 에게 바로 물어보기 (내 PC의 Claude Code)", onclick: () => toggleAi() }, h("span", {}, "🤖 AI 질문"));
-  nav.append(item("servers", "🖥  서버"), item("jump", "🚪 경유 서버"), item("logs", "📜 로그"), item("security", "🔍 보안 리포트"), item("firewall", "🛡 방화벽"), item("keys", "🔑 키", due), item("tools", "🧰 도구"), ai, item("settings", "⚙  설정"), h("div", { class: "spacer" }));
+  nav.append(item("servers", "🖥  서버"), item("jump", "🚪 경유 서버"), item("logs", "📜 로그"), item("status", "📊 서버 상태"), item("security", "🔍 보안 리포트"), item("firewall", "🛡 방화벽"), item("keys", "🔑 키", due), item("tools", "🧰 도구"), item("settings", "⚙  설정"), h("div", { class: "spacer" }));
   const upd = getAvailableUpdate();
   if (upd) {
     nav.append(h("button", { class: "btn primary", style: "margin-bottom:8px", title: "새 버전이 있습니다", onclick: () => void updateDialog(upd) }, `⬆ 새 버전 v${upd.version}`));
@@ -60,6 +60,7 @@ function paintContent() {
   if (view === "servers") renderWorkspace(content, overview, reload);
   else if (view === "jump") renderJumpHosts(content, overview, (id) => { view = "servers"; paintContent(); paintNav(); connectById(id); });
   else if (view === "logs") renderLogs(content, overview);
+  else if (view === "status") renderStatus(content, overview);
   else if (view === "security") renderSecurity(content, overview, (page, id) => {
     if (page === "firewall") chooseFirewallServer(id); else chooseToolsServer(id);
     view = page; paintContent(); paintNav();

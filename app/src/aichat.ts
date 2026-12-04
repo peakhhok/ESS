@@ -83,6 +83,7 @@ export function toggleAi(force?: boolean) {
     status = null;
     paint();
   }
+  window.dispatchEvent(new Event("ess-ai-toggle"));
   onToggle();
 }
 
@@ -109,14 +110,17 @@ export function resetAi() {
   shellEl?.classList.remove("ai-open");
   drawer = null;
   shellEl = null;
+  window.dispatchEvent(new Event("ess-ai-toggle"));
 }
 
-const SCREEN_KEY = "ess.ai.screen";
-function autoScreenOn(): boolean {
-  try { return localStorage.getItem(SCREEN_KEY) === "1"; } catch { return false; }
+// The AI always sees the page the user is looking at (sent with every question); the small
+// indicator under the box shows what that is and can pause it.
+const SCREEN_KEY = "ess.ai.screen.off";
+function screenShareOn(): boolean {
+  try { return localStorage.getItem(SCREEN_KEY) !== "1"; } catch { return true; }
 }
-function setAutoScreen(on: boolean) {
-  try { localStorage.setItem(SCREEN_KEY, on ? "1" : "0"); } catch { /* ignore */ }
+function setScreenShare(on: boolean) {
+  try { localStorage.setItem(SCREEN_KEY, on ? "0" : "1"); } catch { /* ignore */ }
 }
 
 /** The text of the ESS page the user is looking at (not the AI drawer): the terminal when one is in
@@ -144,16 +148,17 @@ export function screenText(): { title: string; text: string } | null {
   return { title: `화면: ${label}`, text };
 }
 
-/** Put the current screen into the next question (replacing an earlier screen). */
-function attachScreen(quiet = false): boolean {
-  const t = screenText();
-  if (!t) {
-    if (!quiet) toast("붙일 화면 내용이 없습니다", "err");
-    return false;
-  }
-  pending = [...pending.filter((a) => !a.title.startsWith("화면")), t];
-  paintChips();
-  return true;
+let screenEl: HTMLElement | null = null;
+let screenTimer: number | undefined;
+
+/** The indicator: what the AI would see right now. */
+function paintScreen() {
+  if (!screenEl) return;
+  const on = screenShareOn();
+  const t = on ? screenText() : null;
+  screenEl.classList.toggle("off", !on);
+  screenEl.textContent = !on ? "👁 화면 공유 꺼짐" : t ? `👁 ${t.title.replace(/^화면: /, "")} 보는 중` : "👁 볼 화면 없음";
+  screenEl.title = on ? "질문을 보낼 때 지금 보고 있는 ESS 화면(로그 화면이면 줄 번호 포함)을 AI 에게 같이 보냅니다. 누르면 잠시 끕니다." : "눌러서 다시 켭니다";
 }
 
 /** Add text (a report, log lines…) to the next question and open the drawer. */
@@ -173,7 +178,8 @@ export async function consentDialog(): Promise<boolean> {
     h("div", { class: "callout" }, h("b", {}, "Anthropic 으로 전송되는 것"),
       h("ul", { class: "ai-list" },
         h("li", {}, "내가 쓴 질문과 이전 대화 내용"),
-        h("li", {}, "내가 직접 첨부한 것 (보안 리포트, 로그, 터미널·ESS 화면)"))),
+        h("li", {}, "내가 직접 첨부한 것 (보안 리포트, 로그 일부)"),
+        h("li", {}, "질문할 때 내가 보고 있는 ESS 화면의 글자 (터미널이면 화면 아래쪽, 로그면 줄 번호 포함). 입력창 아래의 \"👁 … 보는 중\"을 누르면 끌 수 있습니다"))),
     h("div", { class: "callout" }, h("b", {}, "보내기 전에 가려지는 것"),
       h("ul", { class: "ai-list" },
         h("li", {}, "보관 중인 sudo·로그인 비밀번호, 개인키 본문, 흔한 API 키 모양 (자동으로 [hidden] 처리)"),
@@ -359,19 +365,15 @@ function paintChat(into: HTMLElement, ov: Overview, st: AiStatus) {
     chipsEl,
     h("div", { class: "ai-composer" }, inputEl,
       h("div", { class: "ai-actions" },
-        h("button", { class: "btn small ghost", type: "button", title: "열려 있는 터미널의 선택한 글자(없으면 화면 아래쪽)를 질문에 붙입니다", onclick: () => {
-          const t = terminalText();
-          if (!t) return toast("열려 있는 터미널이 없습니다", "err");
-          attachToAi(t.title, t.text);
-        } }, "📎 터미널"),
-        h("button", { class: "btn small ghost", type: "button", title: "지금 보고 있는 ESS 화면의 글자(로그 화면이면 줄 번호 포함)를 질문에 붙입니다", onclick: () => void attachScreen() }, "📎 화면"),
-        h("label", { class: "ai-screen", title: "질문을 보낼 때마다 지금 보고 있는 화면을 같이 보냅니다" },
-          h("input", { type: "checkbox", checked: autoScreenOn(), onchange: (e: Event) => setAutoScreen((e.target as HTMLInputElement).checked) }), "화면 자동 첨부"),
+        screenEl = h("button", { class: "ai-screen", type: "button", onclick: () => { setScreenShare(!screenShareOn()); paintScreen(); } }),
         hintEl,
         h("span", { class: "spacer" }),
         sendBtn)));
   paintSelect();
   paintLimits();
+  paintScreen();
+  window.clearInterval(screenTimer);
+  screenTimer = window.setInterval(() => (open ? paintScreen() : window.clearInterval(screenTimer)), 1000);
   paintChips();
   paintMsgs();
   paintExec();
@@ -676,7 +678,11 @@ async function send() {
   const question = inputEl.value.trim();
   if (!question) return;
   const myGen = gen;
-  if (autoScreenOn() && !pending.some((a) => a.title.startsWith("화면"))) attachScreen(true);
+  // what is on screen goes along, unless something was attached on purpose (a report, a log excerpt)
+  if (screenShareOn() && !pending.length) {
+    const t = screenText();
+    if (t) pending = [t];
+  }
   const atts = pending;
   const history = historyOf(cur.messages);
   const userMsg: Msg = { role: "user", text: question, at: now(), attachments: atts.map((a) => a.title), input_tokens: 0, output_tokens: 0, kind: "" };

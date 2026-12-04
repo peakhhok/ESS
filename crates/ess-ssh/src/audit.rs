@@ -858,6 +858,12 @@ fn login_section(f: &Facts, pw_login: Option<bool>) -> Section {
     if f.faillock_pam {
         let t = threshold_text(f);
         c.push(check(Grade::Good, "로그인 실패 횟수 제한(faillock)이 켜져 있습니다", if t.is_empty() { "PAM 에 설정되어 있습니다.".to_string() } else { t }));
+    } else if f.f2b_bin && f.f2b_active.as_deref() == Some("active") && f.f2b_jails.as_deref().map_or(true, |j| j.contains("sshd")) {
+        c.push(check(
+            Grade::Info,
+            "로그인 실패 횟수 제한(faillock)은 설정되어 있지 않지만 fail2ban 이 SSH 를 지키고 있습니다",
+            "둘 다 '실패를 반복하면 막는다'는 비슷한 일을 하지만 지키는 곳이 다릅니다. fail2ban 은 SSH 접속 실패가 쌓인 주소(IP)를 방화벽으로 막고, faillock 은 서버 안의 계정(콘솔·su·sudo 비밀번호 포함)을 잠깐 잠급니다. SSH 만 인터넷에 열려 있다면 fail2ban 하나로 충분하고, 둘을 함께 쓰면 더 촘촘할 뿐 필수는 아닙니다.",
+        ));
     } else if pw_login == Some(false) {
         c.push(check(Grade::Info, "로그인 실패 횟수 제한(faillock)이 설정되어 있지 않습니다", "SSH 가 키 전용이라 비밀번호 대입 공격이 통하지 않으므로 영향은 작습니다. 콘솔·su·sudo 비밀번호에는 적용되지 않는 점만 알아 두세요."));
     } else {
@@ -1410,6 +1416,23 @@ ESS_SYSCTL=kernel.randomize_va_space 1\nESS_SYSCTL=net.ipv4.ip_forward 1\nESS_NT
         let profile = fw(true, "deny", vec![rule("Nginx Full", "ALLOW IN", "Anywhere")]);
         assert_eq!(cover(Some(&profile), 3306, "tcp"), Cover::Unknown);
         assert_eq!(cover(None, 22, "tcp"), Cover::Unknown);
+    }
+
+    #[test]
+    fn an_active_fail2ban_makes_a_missing_faillock_unimportant() {
+        let mut f = parse_facts(SAMPLE);
+        f.faillock_pam = false;
+        let sec = login_section(&f, Some(true));
+        assert!(sec.checks.iter().any(|c| c.title.contains("faillock") && c.grade == Grade::Warn), "without fail2ban the password-login warning stays");
+        f.f2b_bin = true;
+        f.f2b_active = Some("active".into());
+        f.f2b_jails = Some("sshd".into());
+        let sec = login_section(&f, Some(true));
+        let c = sec.checks.iter().find(|c| c.title.contains("faillock")).unwrap();
+        assert!(c.grade == Grade::Info && c.title.contains("fail2ban") && c.detail.contains("IP"), "{c:?}");
+        f.f2b_jails = Some("nginx-http-auth".into());
+        let sec = login_section(&f, Some(true));
+        assert!(sec.checks.iter().any(|c| c.title.contains("faillock") && c.grade == Grade::Warn), "a fail2ban that does not watch sshd does not count");
     }
 
     #[test]

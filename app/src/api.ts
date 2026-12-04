@@ -390,6 +390,17 @@ export type LogSource = { kind: "system" } | { kind: "ssh" } | { kind: "kernel" 
 export interface LogQuery { source: LogSource; lines: number; priority: number | null; since: "all" | "hour" | "day" | "week" | "boot" }
 export interface LogReport { admin: SshdAdmin; privileged: boolean; lines: string[]; note: string | null }
 
+export interface CpuStats { total: number; user: number; system: number; iowait: number; steal: number; per_core: number[] }
+export interface MemStats { total: number; used: number; available: number; cached: number; buffers: number; swap_total: number; swap_used: number }
+export interface StatTemp { name: string; celsius: number; cpu: boolean }
+export interface StatDisk { mount: string; device: string; fstype: string; total: number; used: number }
+export interface StatNet { rx_bps: number; tx_bps: number; ifaces: { name: string; rx_bps: number; tx_bps: number }[] }
+export interface StatProc { pid: number; user: string; name: string; cmd: string; cpu: number; mem: number; rss: number; threads: number; state: string }
+export interface ServerStats {
+  host: string; os: string; kernel: string; cpu_model: string; cores: number; uptime_secs: number; load: [number, number, number];
+  cpu: CpuStats; mem: MemStats; temps: StatTemp[]; disks: StatDisk[]; net: StatNet; procs: StatProc[]; proc_total: number;
+}
+
 export const api = {
   touch: () => invoke<void>("touch"),
   appVersion: () => invoke<string>("app_version"),
@@ -475,6 +486,7 @@ export const api = {
     invoke<ChangeReport>("firewall_change", { serverId, backend, action, sudoPassword, useLoginPassword }),
   changeHistory: (serverId: string) => invoke<ChangeRecord[]>("change_history", { serverId }),
   clearChangeHistory: (serverId: string) => invoke<void>("clear_change_history", { serverId }),
+  serverStats: (serverId: string) => invoke<ServerStats>("server_stats", { serverId }),
   securityReport: (serverId: string, sudoPassword: string | null) => invoke<SecurityReport>("security_report", { serverId, sudoPassword }),
   logSources: (serverId: string) => invoke<LogSources>("log_sources", { serverId }),
   fetchLogs: (serverId: string, query: LogQuery, sudoPassword: string | null) =>
