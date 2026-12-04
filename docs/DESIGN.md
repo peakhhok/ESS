@@ -18,6 +18,8 @@
 | 호스트 위조(MITM) | 서버별 호스트 키 지문 저장 및 변경 시 경고 (ess-ssh 단계에서 구현) |
 | 키 유출 후 악용 | `authorized_keys`의 `from=` 등 서버 측 옵션으로 제한 |
 | 명령행 인자 주입 | 호스트/사용자명 화이트리스트 검증 (`-`로 시작 불가 등), `authorized_keys` 옵션은 한 줄·따옴표 균형 검증 |
+| sudo 비밀번호 유출 | 볼트·디스크·로그에 저장하지 않음. 명령행이 아니라 stdin으로 전달하고 호출이 끝나면 `Zeroizing`으로 소거 |
+| sshd 설정 변경으로 접속 불능 | 백업 + `sshd -t`/`-T` 검증 + 서버측 90초 자동 복원 타이머 + 새 연결 성공 시에만 확정 |
 | 메모리 잔류 | `zeroize`로 DEK/KEK/개인키 문자열 소거. 로그·Debug 출력에서 비밀값 마스킹 |
 
 **범위 밖(못 막는 것)**: 볼트가 열려 있는 동안 PC가 완전히 장악된 경우(키로거, 메모리 덤프 등). 어떤 로컬 키 관리자도 동일합니다. 자동 잠금과 짧은 ssh-agent 수명으로 노출 시간을 줄입니다.
@@ -142,6 +144,16 @@ Debian/Ubuntu의 기본 `vi`는 `vim-tiny`이고, 사용자 `~/.vimrc`(또는 `~
 - **권한·소유자 표시**(체크로 켜고 끔, 기억함): 항목 아래에 `drwxr-xr-x  소유자:그룹  수정시각`을 보여 준다(setuid/setgid/sticky는 `s`/`t`, 툴팁에 `755` 같은 숫자). SFTP(v3)는 소유자를 숫자(uid/gid)로만 주므로 연결 뒤 처음 목록을 볼 때 서버에서 `getent passwd/group`을 한 번 읽어 이름으로 바꾼다(없으면 숫자 그대로).
 - **검색**(`browser_search`): 현재 디렉토리 아래를 *이름* 또는 *내용*으로 찾는다. 서버에서 `find`/`grep`을 돌리되 `sh -s`로 보내는 스크립트에 **검색어와 경로를 따옴표 친 here-document 줄로만** 넘긴다(명령 문자열에 끼워 넣지 않음 — 로그인 셸이 무엇이든, `$(...)`·백틱·따옴표를 넣어도 실행되지 않는다. 테스트가 `touch`를 심어 확인). 이름 검색은 `*?[]\`를 이스케이프해 글자 그대로 찾고, 내용 검색은 `grep -F -i`(정규식 아님, 대소문자 무시, 첫 일치 줄과 줄 번호 표시)다. `find -P -xdev`라서 심볼릭 링크를 따라가지 않고 다른 디스크(`/proc`, 네트워크 마운트)로 넘어가지 않는다. 내용 검색은 3 MB 이하 텍스트 파일만 본다(`grep -I`로 바이너리 제외). 결과 500개, 서버 쪽 시간 제한 20초(`timeout`)이고 넘치면 화면에 알린다. 결과 더블클릭은 폴더로 이동/편집기에서 해당 줄 열기, 우클릭은 편집·받기·폴더 열기.
 - **내장 편집기**(`editor.ts`, CodeMirror 6을 앱에 포함 — 외부 접속 없음, 처음 열 때만 불러오는 별도 파일): 파일 내용을 SFTP로 메모리에 읽어 편집하고 저장 때 서버에 다시 쓴다. 내 PC 디스크에는 쓰지 않는다. 읽기는 **일반 파일, UTF-8, 2 MB 이하**만 연다(다른 인코딩은 저장할 때 글자가 깨지므로 거부, 장치·FIFO·폴더 거부). **저장**은 열 때의 크기·수정시각과 지금 서버의 것이 다르면 아무것도 쓰지 않고 충돌로 알린다(덮어쓰기/다시 불러오기/취소). 파일은 **그 자리에 덮어써서**(소유자·그룹·권한·링크 유지, 링크를 편집하면 대상 파일이 바뀐다) 쓰고, 백업을 켜 두면 그 전에 원본을 `이름.ess-bak`로 **원본과 같은 권한으로**(0600 비밀 파일의 백업이 모두에게 읽히지 않게) 만든다 — 남아 있던 같은 이름의 파일·링크는 지우고 `EXCLUDE`로 새로 만든다. CRLF 파일은 화면에서 LF로 보이고 저장 때 CRLF로 되돌리며, 줄바꿈이 섞여 있으면 LF로 통일된다고 경고한다. 쓰기 권한이 없으면 읽기 전용으로 연다(sudo 저장은 지원하지 않는다). 문법 색깔은 이름·폴더·`#!` 줄로 고르고(셸·nginx·ini·YAML·JSON·Python·JS/TS·HTML/CSS·XML·Markdown·SQL 등), 들여쓰기는 파일이 쓰는 방식(탭/공백 수)을 따른다. 편집기가 떠 있는 동안은 업로드 드롭을 받지 않고, **볼트가 잠기면 편집기를 닫고 내용을 버린다**(잠금 화면 뒤에 평문이 남지 않게).
+
+## 비밀번호 항목과 서버 SSH 설정 (v0.11)
+
+- **비밀번호 항목**: `KeyEntry.kind`(`key`/`password`, 기본 `key`라 옛 볼트는 그대로 열린다). 비밀번호는 `private_openssh` 자리에 저장돼 볼트와 함께 암호화되고 `Secret`으로 다뤄진다. 접속(`conn.rs::password_login`)은 `password` 방식을 먼저, 거절되면 `keyboard-interactive`로 모든 질문에 같은 비밀번호를 답한다(PAM 구성은 이 방식만 여는 경우가 많다, 최대 4번 질문). 회전(`rotate_key`는 오류), 개인키 내보내기, 회전 알림(`keys_due_for_rotation`)에서 제외. UI의 `KeyInfo`에는 비밀번호가 실리지 않는다.
+- **상태 읽기**(`ess-ssh/src/sshd.rs`): `sh -c '<스크립트>'`로 실행하고 sudo 비밀번호는 **stdin 한 줄**로만 넘긴다(명령행·`ps`에 안 보임, 호출이 끝나면 버림, `Zeroizing`). 비루트는 `sudo -S -k -p "" sshd -T -C user=<접속 계정>,host=localhost,addr=127.0.0.1`, 루트는 직접. `LC_ALL=C`로 sudo 메시지를 영어로 고정해 `NeedPassword/WrongPassword/NoSudo`를 구분한다. root가 아니어도 `sshd_config`·`sshd_config.d`의 관련 줄(`file:line`)과 `Match` 유무는 보여 준다. 평가(`assess`)는 좋음/참고/주의/위험 4단계의 쉬운 말.
+- **설정 변경 절차**(`sshd_change`): ① 현재 설정이 `sshd -t`를 통과하는지(이미 깨졌으면 손대지 않음) ② `00-ess.conf`와 `sshd_config`를 `/etc/ssh/ess-backup/`에 백업하고 자기완결 `rollback.sh` 작성 ③ `sshd_config.d/00-ess.conf`에 지시어를 합쳐 쓴다(같은 지시어는 교체, `00-`이라 다른 조각보다 먼저 읽힘) ④ `sshd -t` ⑤ `sshd -T -C user=…`에 기대한 값이 실제로 나오는지(앞쪽 줄·`Match`가 덮으면 여기서 되돌리고 멈춤) ⑥ `pending` 표시 + **분리된 타이머**(`setsid nohup sh rollback.sh delayed`, 기본 90초 뒤 `pending`이 남아 있으면 복원+reload) ⑦ reload(`systemctl reload ssh|sshd` → `service` → pid 파일 SIGHUP) ⑧ **새 연결**로 로그인 확인(reload 직후 리스닝 소켓이 잠깐 닫히므로 0.6초 간격 5회 재시도) ⑨ 성공 → `pending` 삭제(확정) / 실패 → 지금 연결로 `rollback.sh`, 그것도 안 되면 타이머가 되돌림. 모든 페이로드는 임시 파일로 써서 `sudo sh <파일>`로 실행하므로 sudo가 읽는 stdin은 비밀번호뿐이다. 바꾸는 값은 고정 목록(`SshdChange`: `PasswordAuthentication no` + `ChallengeResponseAuthentication no`(= `KbdInteractiveAuthentication`의 옛 이름, 모든 버전에서 통함), `PermitRootLogin no`, 되돌리기)이며 자유 입력은 없다.
+- **잠금 방지**: 비밀번호로 접속 중인 서버에서 비밀번호 로그인을 끄는 것, root로 접속 중인데 root 로그인을 막는 것은 시작 전에 거절한다. 드롭인 방식이므로 `sshd_config`에 `Include /etc/ssh/sshd_config.d/*.conf`가 없는 오래된 서버에서는 ⑤에서 "적용 안 됨"으로 멈춘다(자동 수정 안 함).
+- **키로 전환**(`convert_to_key`): 새 Ed25519 키를 만들어 비밀번호 로그인으로 `authorized_keys`에 등록(서버의 `authorized_options` 포함) → 새 키로 로그인 확인(실패하면 방금 넣은 키를 지움) → 확인된 뒤에야 볼트에 키를 저장하고 서버의 `key_id`를 바꾼다(`finish_conversion`). 비밀번호 항목은 남긴다. 옵션으로 이어서 비밀번호 로그인 끄기. 서버 편집 창이 열려 있는 동안 전환하면 그 창의 저장은 막는다(옛 `key_id`로 되돌리는 것 방지).
+- **테스트**: 진짜 `sshd`(+sudo 계정)로 적용·확정·되돌리기, 확인 실패 시 롤백, 확정 없이 두면 서버 타이머가 복원, 앞쪽 줄이 덮는 경우·깨진 설정, 잠금 조합 거절, 비밀번호 서버→키→비밀번호 끄기 전체 흐름, PAM(keyboard-interactive) 비밀번호 로그인.
+- **한계**: `keyboard-interactive`(PAM) 경로는 `PasswordAuthentication no` + `UsePAM yes` 서버로 시험했다(PAM이 다른 질문을 하거나 2단계 인증을 요구하는 서버는 대상이 아니다). Windows 서버·비-`sshd` 서버는 대상이 아니다. 서버 비밀번호 자동 회전은 만들지 않았다.
 
 ## 알려진 한계 / 다음 단계
 

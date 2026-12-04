@@ -170,7 +170,7 @@ impl RemoteExecutor for SshExecutor {
 
     fn revoke(&self, server: &Server, using: &KeyEntry, via: &[Hop], blob: &str) -> Result<()> {
         // Never saw off the branch we are sitting on.
-        if key_blob(&using.public_openssh)? == blob {
+        if !using.is_password() && key_blob(&using.public_openssh)? == blob {
             return Err(Error::Invalid("refusing to revoke the key used for this connection".into()));
         }
         self.exec(server, using, via, &revoke_script(blob)?, "revoking key")

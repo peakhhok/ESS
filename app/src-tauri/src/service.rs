@@ -551,6 +551,28 @@ impl Service {
         })
     }
 
+    /// First half of "password server -> key": checks the server logs in with a stored password and
+    /// makes a fresh key for it (not saved anywhere yet). Returns (server, password entry, route, new key).
+    pub fn prepare_conversion(&self, server_id: &str) -> Result<(Server, KeyEntry, Vec<Hop>, KeyEntry)> {
+        let (server, pw, via) = self.terminal_target(server_id)?;
+        if !pw.is_password() {
+            return Err(Error::Invalid("this server already logs in with a key".into()));
+        }
+        let key = generate_key(&format!("{} 키", server.name), now())?;
+        Ok((server, pw, via, key))
+    }
+
+    /// Second half: the key is installed on the server and proven to work — keep it and make the
+    /// server use it. The password entry stays in the vault (other servers may still use it).
+    pub fn finish_conversion(&self, server_id: &str, key: KeyEntry) -> Result<()> {
+        self.with_vault_mut(|v| {
+            v.data.server(server_id)?;
+            let id = v.data.add_key(key);
+            v.data.server_mut(server_id)?.key_id = id;
+            v.save(&self.path)
+        })
+    }
+
     /// Should connecting to this server install folder tracking if it is missing?
     /// Yes when the setting is on and the user did not remove it from this server on purpose.
     pub fn should_auto_track(&self, server_id: &str) -> Result<bool> {
@@ -1023,6 +1045,35 @@ mod tests {
         s.lock().unwrap();
         s.unlock("a-long-password").unwrap();
         assert_eq!(s.overview().unwrap().keys.iter().filter(|k| k.kind == ess_core::model::CredKind::Password).count(), 1);
+    }
+
+    #[test]
+    fn converting_a_password_server_swaps_in_the_new_key_and_keeps_the_password_entry() {
+        let (s, _d) = svc();
+        s.create("a-long-password").unwrap();
+        s.add_password("nas pw", "pw1").unwrap();
+        s.generate_key("real").unwrap();
+        let ov = s.overview().unwrap();
+        let pw_id = ov.keys.iter().find(|k| k.label == "nas pw").unwrap().id.clone();
+        let key_id = ov.keys.iter().find(|k| k.label == "real").unwrap().id.clone();
+        let nas = s.add_server(ServerInput { name: "nas".into(), ..input(&pw_id) }).unwrap();
+        let keyed = s.add_server(ServerInput { name: "keyed".into(), host: "10.0.0.7".into(), ..input(&key_id) }).unwrap();
+
+        assert!(s.prepare_conversion(&keyed).is_err(), "already a key server");
+        assert!(s.prepare_conversion("nope").is_err());
+        let (server, pw, _via, key) = s.prepare_conversion(&nas).unwrap();
+        assert_eq!(server.id, nas);
+        assert!(pw.is_password() && !key.is_password());
+        assert_eq!(key.label, "nas 키");
+        // Nothing is saved until the key has been proven on the server.
+        assert_eq!(s.overview().unwrap().keys.len(), 2);
+
+        s.finish_conversion(&nas, key.clone()).unwrap();
+        let ov = s.overview().unwrap();
+        assert_eq!(ov.keys.len(), 3);
+        assert_eq!(ov.servers.iter().find(|x| x.id == nas).unwrap().key_id, key.id);
+        assert!(ov.keys.iter().any(|k| k.id == pw_id), "the password entry stays");
+        assert!(s.prepare_conversion(&nas).is_err(), "now a key server");
     }
 
     #[test]

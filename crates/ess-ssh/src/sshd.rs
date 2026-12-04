@@ -71,7 +71,8 @@ pub struct SshdStatus {
 }
 
 /// Everything is read-only. No single quote may appear (the script is passed as `sh -c '...'`).
-const STATUS_SCRIPT: &str = r#"PATH="$PATH:/usr/sbin:/sbin:/usr/local/sbin"
+const STATUS_SCRIPT: &str = r#"LC_ALL=C; export LC_ALL
+PATH="$PATH:/usr/sbin:/sbin:/usr/local/sbin"
 S=$(command -v sshd 2>/dev/null)
 if [ -z "$S" ]; then echo ESS_NO_SSHD; exit 0; fi
 adm() { if [ "$(id -u)" = 0 ]; then "$@"; else sudo -S -k -p "" "$@"; fi; }
@@ -116,9 +117,10 @@ fn classify_sudo_error(msg: &str, gave_password: bool) -> Admin {
     let m = msg.to_lowercase();
     if m.contains("incorrect password") || m.contains("sorry, try again") {
         Admin::WrongPassword
-    } else if m.contains("not in the sudoers") || m.contains("may not run sudo") || m.contains("not allowed to execute") {
-        Admin::NoSudo
-    } else if m.contains("sudo: not found") || m.contains("command not found") || m.contains("sudo: command") {
+    } else if ["not in the sudoers", "may not run sudo", "not allowed to execute", "sudo: not found", "command not found", "sudo: command"]
+        .iter()
+        .any(|p| m.contains(p))
+    {
         Admin::NoSudo
     } else if m.contains("a password is required") || m.contains("no password was provided") || m.contains("a terminal is required") {
         if gave_password { Admin::WrongPassword } else { Admin::NeedPassword }
@@ -266,6 +268,489 @@ pub async fn sshd_status(
         return Err(Error::Remote(format!("sshd status: no answer from the server ({})", out.stderr.trim())));
     }
     Ok(parse_status(&out.stdout, !stdin.is_empty()))
+}
+
+// ---------------------------------------------------------------------------------------------
+// Changing settings (with a safety net)
+// ---------------------------------------------------------------------------------------------
+
+/// What the user may ask for. Deliberately a short, fixed list: each one is explained to the user
+/// and cannot lock them out by itself (the dangerous combinations are refused in
+/// [`sshd_change`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SshdChange {
+    /// `PasswordAuthentication no` + keyboard-interactive off: only keys get in.
+    PasswordLoginOff,
+    /// `PermitRootLogin no`.
+    RootLoginOff,
+    /// Remove everything EasySecureSSH put into its drop-in file.
+    Revert,
+}
+
+impl SshdChange {
+    /// (directive, value) pairs written to the drop-in file.
+    fn directives(self) -> Vec<(&'static str, &'static str)> {
+        match self {
+            // `ChallengeResponseAuthentication` is the old name of `KbdInteractiveAuthentication`:
+            // every OpenSSH version understands it (newer ones as an alias).
+            SshdChange::PasswordLoginOff => vec![("PasswordAuthentication", "no"), ("ChallengeResponseAuthentication", "no")],
+            SshdChange::RootLoginOff => vec![("PermitRootLogin", "no")],
+            SshdChange::Revert => vec![],
+        }
+    }
+
+    /// Extended regexes that `sshd -T` must print once the change is in effect.
+    fn expected(self) -> Vec<&'static str> {
+        match self {
+            SshdChange::PasswordLoginOff => vec!["passwordauthentication no", "(kbdinteractiveauthentication|challengeresponseauthentication) no"],
+            SshdChange::RootLoginOff => vec!["permitrootlogin no"],
+            SshdChange::Revert => vec![],
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChangeOutcome {
+    /// Changed, checked with a brand-new login, and kept.
+    Applied,
+    /// The check failed (or the change did not take hold); the old settings are back.
+    RolledBack,
+    /// Changed, but we lost touch before confirming: the server restores the old settings itself.
+    AutoRestorePending,
+    /// Nothing was changed.
+    NotApplied,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ChangeReport {
+    pub outcome: ChangeOutcome,
+    /// Plain-language explanation for the user.
+    pub detail: String,
+}
+
+fn report(outcome: ChangeOutcome, detail: impl Into<String>) -> ChangeReport {
+    ChangeReport { outcome, detail: detail.into() }
+}
+
+/// Where things live on the server. The defaults are the standard OpenSSH locations; the tests
+/// point them at a throw-away sshd.
+#[derive(Debug, Clone)]
+pub struct Paths {
+    pub conf: String,
+    pub dropin_dir: String,
+    pub backup_dir: String,
+    /// Extra `sshd` arguments, e.g. `-f /path` (empty = the system's own config).
+    pub sshd_args: String,
+    /// Reload by sending SIGHUP to this pid file (empty = `systemctl`/`service`).
+    pub reload_pidfile: String,
+    /// Seconds the server waits for our confirmation before it restores the old settings itself.
+    pub restore_after_secs: u32,
+}
+
+impl Default for Paths {
+    fn default() -> Self {
+        Self {
+            conf: "/etc/ssh/sshd_config".into(),
+            dropin_dir: "/etc/ssh/sshd_config.d".into(),
+            backup_dir: "/etc/ssh/ess-backup".into(),
+            sshd_args: String::new(),
+            reload_pidfile: String::new(),
+            restore_after_secs: 90,
+        }
+    }
+}
+
+impl Paths {
+    fn check(&self) -> Result<()> {
+        let bad = |s: &str| s.chars().any(|c| matches!(c, '\'' | '\n' | '\r' | '\0' | '`' | '$' | '\\'));
+        if [&self.conf, &self.dropin_dir, &self.backup_dir, &self.sshd_args, &self.reload_pidfile].into_iter().any(|s| bad(s)) {
+            return Err(Error::Invalid("unsafe character in a path".into()));
+        }
+        Ok(())
+    }
+
+    fn fill(&self, text: &str, user: &str) -> String {
+        text.replace("@CONF@", &self.conf)
+            .replace("@DIR@", &self.dropin_dir)
+            .replace("@BACKUP@", &self.backup_dir)
+            .replace("@SARGS@", &self.sshd_args)
+            .replace("@PIDFILE@", &self.reload_pidfile)
+            .replace("@DELAY@", &self.restore_after_secs.to_string())
+            .replace("@USER@", user)
+    }
+}
+
+const RELOAD_FN: &str = r#"reload_sshd() {
+  if [ -n "$PIDFILE" ]; then kill -HUP "$(cat "$PIDFILE")"; return; fi
+  if command -v systemctl >/dev/null 2>&1; then
+    for u in ssh sshd; do
+      if systemctl is-active --quiet "$u" 2>/dev/null; then systemctl reload "$u" && return 0; fi
+    done
+  fi
+  if command -v service >/dev/null 2>&1; then
+    for u in ssh sshd; do service "$u" reload >/dev/null 2>&1 && return 0; done
+  fi
+  for p in /run/sshd.pid /var/run/sshd.pid; do
+    if [ -f "$p" ]; then kill -HUP "$(cat "$p")" && return 0; fi
+  done
+  return 1
+}
+"#;
+
+/// Common start of every root payload.
+const PRELUDE: &str = r#"LC_ALL=C; export LC_ALL
+PATH="$PATH:/usr/sbin:/sbin:/usr/local/sbin"
+CONF='@CONF@'; D='@DIR@'; B='@BACKUP@'; SARGS='@SARGS@'; PIDFILE='@PIDFILE@'; DELAY='@DELAY@'
+USERNAME='@USER@'
+F="$D/00-ess.conf"
+S=$(command -v sshd) || { echo ESS_NO_SSHD; exit 0; }
+"#;
+
+/// The script the server runs (detached) if we never confirm, and which also performs a manual
+/// rollback (`sh rollback.sh`). It is self-contained.
+fn rollback_body() -> String {
+    format!(
+        r#"{RELOAD_FN}F="$D/00-ess.conf"
+PATH="$PATH:/usr/sbin:/sbin:/usr/local/sbin"
+if [ "${{1:-}}" = delayed ]; then sleep "$DELAY"; [ -f "$B/pending" ] || exit 0; fi
+if [ -f "$B/00-ess.conf.orig" ]; then cp -p "$B/00-ess.conf.orig" "$F"; else rm -f "$F"; fi
+if "$S" -t $SARGS >/dev/null 2>&1; then reload_sshd; fi
+rm -f "$B/pending"
+echo ESS_ROLLED_BACK
+"#
+    )
+}
+
+fn apply_payload(paths: &Paths, user: &str, change: SshdChange) -> String {
+    let set: String = change
+        .directives()
+        .iter()
+        .map(|(k, v)| format!("set_dir {k} {v}\n"))
+        .collect();
+    let checks: String = change
+        .expected()
+        .iter()
+        .map(|re| {
+            format!(
+                "printf '%s\\n' \"$eff\" | grep -qixE '{re}' || {{ sh \"$B/rollback.sh\" >/dev/null 2>&1; echo ESS_ERR_NOT_EFFECTIVE; exit 0; }}\n"
+            )
+        })
+        .collect();
+    let write_change = if change == SshdChange::Revert {
+        "rm -f \"$F\"\n".to_string()
+    } else {
+        format!(
+            r#"touch "$F.new"
+if [ -f "$F" ]; then cp "$F" "$F.new"; fi
+grep -qi 'EasySecureSSH' "$F.new" || {{ printf '%s\n' '# Managed by EasySecureSSH. Delete this file to undo.' | cat - "$F.new" > "$F.tmp"; mv "$F.tmp" "$F.new"; }}
+set_dir() {{ grep -iv "^[[:space:]]*$1[[:space:]=]" "$F.new" > "$F.tmp"; printf '%s %s\n' "$1" "$2" >> "$F.tmp"; mv "$F.tmp" "$F.new"; }}
+{set}chmod 644 "$F.new"
+mv "$F.new" "$F"
+"#
+        )
+    };
+    let body = format!(
+        r#"{PRELUDE}{RELOAD_FN}[ -f "$CONF" ] || {{ echo ESS_ERR_NOCONF; exit 0; }}
+if [ -f "$B/pending" ]; then echo ESS_ERR_PENDING; exit 0; fi
+if ! o=$("$S" -t $SARGS 2>&1); then echo ESS_ERR_BROKEN; echo "$o"; exit 0; fi
+mkdir -p "$B" "$D"; chmod 700 "$B"
+cp -p "$CONF" "$B/sshd_config.orig"
+if [ -f "$F" ]; then cp -p "$F" "$B/00-ess.conf.orig"; else rm -f "$B/00-ess.conf.orig"; fi
+{{
+  printf "S='%s'\nCONF='%s'\nD='%s'\nB='%s'\nSARGS='%s'\nPIDFILE='%s'\nDELAY='%s'\n" "$S" "$CONF" "$D" "$B" "$SARGS" "$PIDFILE" "$DELAY"
+  cat <<'ESS_RB'
+{rollback}ESS_RB
+}} > "$B/rollback.sh"
+chmod 700 "$B/rollback.sh"
+{write_change}if ! o=$("$S" -t $SARGS 2>&1); then sh "$B/rollback.sh" >/dev/null 2>&1; echo ESS_ERR_INVALID; echo "$o"; exit 0; fi
+eff=$("$S" -T $SARGS -C "user=$USERNAME,host=localhost,addr=127.0.0.1" 2>&1)
+{checks}touch "$B/pending"
+if command -v setsid >/dev/null 2>&1; then SS=setsid; else SS=; fi
+if command -v nohup >/dev/null 2>&1; then NH=nohup; else NH=; fi
+$NH $SS sh "$B/rollback.sh" delayed </dev/null >/dev/null 2>&1 &
+if ! reload_sshd; then sh "$B/rollback.sh" >/dev/null 2>&1; echo ESS_ERR_RELOAD; exit 0; fi
+echo ESS_APPLIED
+"#,
+        rollback = rollback_body()
+    );
+    paths.fill(&body, user)
+}
+
+fn confirm_payload(paths: &Paths, user: &str) -> String {
+    paths.fill(
+        &format!(
+            r#"{PRELUDE}if [ ! -f "$B/pending" ]; then echo ESS_ERR_ROLLED_BACK; exit 0; fi
+rm -f "$B/pending"
+echo ESS_CONFIRMED
+"#
+        ),
+        user,
+    )
+}
+
+fn rollback_payload(paths: &Paths, user: &str) -> String {
+    paths.fill(
+        &format!(
+            r#"{PRELUDE}if [ -f "$B/rollback.sh" ]; then sh "$B/rollback.sh"; else echo ESS_ERR_NOROLLBACK; fi
+"#
+        ),
+        user,
+    )
+}
+
+/// The remote command that runs `payload` as root (directly, or through `sudo -S` reading the
+/// password from stdin) and prints `ESS_RC=<exit code>` at the end.
+fn as_root(payload: &str) -> String {
+    assert!(!payload.contains("ESS_PAYLOAD\n"), "payload must not contain the heredoc terminator");
+    sh_c(&format!(
+        r#"t=$(mktemp) || exit 1
+cat > "$t" <<'ESS_PAYLOAD'
+{payload}ESS_PAYLOAD
+if [ "$(id -u)" = 0 ]; then sh "$t" 2>&1; else sudo -S -k -p "" sh "$t" 2>&1; fi
+echo "ESS_RC=$?"
+rm -f "$t"
+"#
+    ))
+}
+
+/// Result of one root payload: its output lines, or why we could not become root.
+enum RootRun {
+    Output(String),
+    NoAdmin(Admin),
+}
+
+async fn run_root<H: russh::client::Handler>(
+    handle: &russh::client::Handle<H>,
+    payload: &str,
+    sudo_password: Option<&str>,
+    timeout: std::time::Duration,
+) -> Result<RootRun> {
+    let mut stdin = Zeroizing::new(Vec::<u8>::new());
+    if let Some(p) = sudo_password.filter(|p| !p.is_empty()) {
+        stdin.extend_from_slice(p.as_bytes());
+        stdin.push(b'\n');
+    }
+    let out = run(handle, &as_root(payload), &stdin, timeout).await?;
+    let rc = out.stdout.lines().rev().find_map(|l| l.strip_prefix("ESS_RC=")).and_then(|v| v.trim().parse::<i32>().ok());
+    let has_marker = out.stdout.lines().any(|l| l.starts_with("ESS_") && !l.starts_with("ESS_RC="));
+    if rc == Some(0) || has_marker {
+        return Ok(RootRun::Output(out.stdout));
+    }
+    let text: String = out.stdout.lines().filter(|l| !l.starts_with("ESS_RC=")).collect::<Vec<_>>().join("\n");
+    Ok(RootRun::NoAdmin(classify_sudo_error(&text, !stdin.is_empty())))
+}
+
+fn has(out: &str, marker: &str) -> bool {
+    out.lines().any(|l| l.trim() == marker)
+}
+
+fn after(out: &str, marker: &str) -> String {
+    let mut it = out.lines().skip_while(|l| l.trim() != marker);
+    it.next();
+    it.filter(|l| !l.starts_with("ESS_")).collect::<Vec<_>>().join("\n").trim().to_string()
+}
+
+fn admin_text(a: &Admin) -> String {
+    adminish(a).unwrap_or_else(|| "관리자 권한으로 실행하지 못했습니다.".into())
+}
+
+fn adminish(a: &Admin) -> Option<String> {
+    Some(match a {
+        Admin::NeedPassword => "이 계정은 sudo에 비밀번호가 필요합니다. sudo 비밀번호를 입력하세요.".to_string(),
+        Admin::WrongPassword => "sudo 비밀번호가 맞지 않습니다.".to_string(),
+        Admin::NoSudo => "이 계정은 sudo(관리자 권한)를 쓸 수 없습니다.".to_string(),
+        Admin::NoSshd => "이 서버에서 sshd 를 찾지 못했습니다.".to_string(),
+        Admin::Failed(m) => format!("관리자 권한 실행에 실패했습니다: {m}"),
+        Admin::Root | Admin::Sudo => return None,
+    })
+}
+
+/// Why `apply_payload` refused, in plain language.
+fn apply_refusal(out: &str) -> Option<String> {
+    if has(out, "ESS_NO_SSHD") {
+        return Some("이 서버에서 sshd 를 찾지 못했습니다.".into());
+    }
+    if has(out, "ESS_ERR_NOCONF") {
+        return Some("sshd 설정 파일(/etc/ssh/sshd_config)이 없습니다.".into());
+    }
+    if has(out, "ESS_ERR_PENDING") {
+        return Some("이전 변경이 아직 확정되지 않았습니다. 잠시(약 1~2분) 뒤 다시 시도하세요.".into());
+    }
+    if has(out, "ESS_ERR_BROKEN") {
+        return Some(format!("이 서버의 sshd 설정이 이미 올바르지 않아 건드리지 않았습니다: {}", after(out, "ESS_ERR_BROKEN")));
+    }
+    if has(out, "ESS_ERR_INVALID") {
+        return Some(format!("sshd 가 새 설정을 받아들이지 않아 원래대로 두었습니다: {}", after(out, "ESS_ERR_INVALID")));
+    }
+    if has(out, "ESS_ERR_NOT_EFFECTIVE") {
+        return Some(
+            "다른 설정이 우선 적용되어(예: sshd_config 앞부분이나 Match 블록) 바뀌지 않았습니다. 원래대로 두었습니다. '상태 보기'의 '설정 파일에서 관련된 줄'을 확인하세요.".into(),
+        );
+    }
+    if has(out, "ESS_ERR_RELOAD") {
+        return Some("sshd 를 다시 읽게 하지 못해 원래대로 되돌렸습니다.".into());
+    }
+    if !has(out, "ESS_APPLIED") {
+        return Some("서버의 답을 이해하지 못했습니다. 아무것도 확정하지 않았습니다.".into());
+    }
+    None
+}
+
+fn valid_login_name(u: &str) -> bool {
+    !u.is_empty() && u.len() <= 64 && u.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-')) && !u.starts_with('-')
+}
+
+/// Change sshd settings the safe way: remember the old state, write a drop-in, let `sshd -t` and
+/// `sshd -T` prove it is valid *and* effective, arm a server-side timer that restores the old
+/// settings by itself, reload, and only keep the change if a brand-new login still works. If
+/// anything fails the old settings come back. Needs administrator rights (`sudo_password`).
+pub async fn sshd_change(
+    server: &Server,
+    key: &KeyEntry,
+    via: &[Hop],
+    sudo_password: Option<&str>,
+    change: SshdChange,
+    timeouts: Timeouts,
+) -> Result<ChangeReport> {
+    // Combinations that would lock the user out.
+    if change == SshdChange::PasswordLoginOff && key.is_password() {
+        return Err(Error::Invalid("이 서버는 비밀번호로 접속 중이라 비밀번호 로그인을 끌 수 없습니다. 먼저 키로 전환하세요.".into()));
+    }
+    if change == SshdChange::RootLoginOff && server.user == "root" {
+        return Err(Error::Invalid("지금 root 로 접속 중이라 root 로그인을 막을 수 없습니다. 일반 계정으로 접속을 바꾼 뒤에 하세요.".into()));
+    }
+    sshd_change_with(&Paths::default(), server, key, None, via, sudo_password, change, timeouts).await
+}
+
+/// [`sshd_change`] without the lock-out guards and with configurable paths. `verify_with` is the
+/// credential used for the "can we still log in?" check (default: `key`).
+#[doc(hidden)]
+#[allow(clippy::too_many_arguments)]
+pub async fn sshd_change_with(
+    paths: &Paths,
+    server: &Server,
+    key: &KeyEntry,
+    verify_with: Option<&KeyEntry>,
+    via: &[Hop],
+    sudo_password: Option<&str>,
+    change: SshdChange,
+    timeouts: Timeouts,
+) -> Result<ChangeReport> {
+    paths.check()?;
+    if !valid_login_name(&server.user) {
+        return Err(Error::Invalid("unusual user name".into()));
+    }
+    let user = server.user.as_str();
+    let a = connect(server, key, via, timeouts.connect, false).await?;
+    let result = run_change(&a, paths, server, key, verify_with, via, user, sudo_password, change, timeouts).await;
+    let _ = a.disconnect(russh::Disconnect::ByApplication, "", "en").await;
+    result
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_change(
+    a: &russh::client::Handle<crate::conn::Pinned>,
+    paths: &Paths,
+    server: &Server,
+    key: &KeyEntry,
+    verify_with: Option<&KeyEntry>,
+    via: &[Hop],
+    user: &str,
+    sudo_password: Option<&str>,
+    change: SshdChange,
+    timeouts: Timeouts,
+) -> Result<ChangeReport> {
+    let limit = timeouts.command.max(std::time::Duration::from_secs(60));
+    let out = match run_root(a, &apply_payload(paths, user, change), sudo_password, limit).await? {
+        RootRun::NoAdmin(adm) => return Ok(report(ChangeOutcome::NotApplied, admin_text(&adm))),
+        RootRun::Output(o) => o,
+    };
+    if let Some(why) = apply_refusal(&out) {
+        return Ok(report(ChangeOutcome::NotApplied, why));
+    }
+
+    // The change is live (and armed to undo itself). Prove that a new login still works.
+    let checker = verify_with.unwrap_or(key);
+    // sshd closes its listening socket for a moment while it re-reads its config, so a refused
+    // connection right after the reload is retried a few times before we call it a failure.
+    let mut verified = Err(Error::Remote("no attempt".into()));
+    for attempt in 0..5 {
+        if attempt > 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+        }
+        verified = async {
+            let b = connect(server, checker, via, timeouts.connect, false).await?;
+            let r = run(&b, "echo ESS_OK", b"", timeouts.command).await;
+            Ok::<_, Error>((b, r?))
+        }
+        .await;
+        if verified.is_ok() {
+            break;
+        }
+    }
+    match verified {
+        Ok((b, probe)) if probe.stdout.lines().any(|l| l.trim() == "ESS_OK") => {
+            let confirm = run_root(&b, &confirm_payload(paths, user), sudo_password, limit).await;
+            let _ = b.disconnect(russh::Disconnect::ByApplication, "", "en").await;
+            match confirm {
+                Ok(RootRun::Output(o)) if has(&o, "ESS_CONFIRMED") => {
+                    Ok(report(ChangeOutcome::Applied, "새로 접속해서 확인했고, 변경을 확정했습니다."))
+                }
+                Ok(RootRun::Output(o)) if has(&o, "ESS_ERR_ROLLED_BACK") => Ok(report(
+                    ChangeOutcome::RolledBack,
+                    "확인이 너무 오래 걸려 서버가 스스로 원래 설정으로 되돌렸습니다. 다시 시도하세요.",
+                )),
+                _ => Ok(report(
+                    ChangeOutcome::AutoRestorePending,
+                    format!("변경은 적용됐지만 확정하지 못했습니다. 약 {}초 뒤 서버가 스스로 원래 설정으로 되돌립니다. 다시 시도하세요.", paths.restore_after_secs),
+                )),
+            }
+        }
+        other => {
+            let why = match other {
+                Err(e) => e.to_string(),
+                Ok(_) => "unexpected answer".to_string(),
+            };
+            // Undo right away over the connection we still have.
+            match run_root(a, &rollback_payload(paths, user), sudo_password, limit).await {
+                Ok(RootRun::Output(o)) if has(&o, "ESS_ROLLED_BACK") => Ok(report(
+                    ChangeOutcome::RolledBack,
+                    format!("바꾼 뒤 새로 접속해 보니 로그인이 되지 않아({why}) 원래 설정으로 되돌렸습니다."),
+                )),
+                _ => Ok(report(
+                    ChangeOutcome::AutoRestorePending,
+                    format!("바꾼 뒤 새로 접속이 되지 않았고({why}) 바로 되돌리지도 못했습니다. 약 {}초 뒤 서버가 스스로 원래 설정으로 되돌립니다.", paths.restore_after_secs),
+                )),
+            }
+        }
+    }
+}
+
+/// Apply only (no check, no confirm): leaves the change pending so tests can watch the server's
+/// own timer undo it.
+#[doc(hidden)]
+pub async fn sshd_apply_unconfirmed(
+    paths: &Paths,
+    server: &Server,
+    key: &KeyEntry,
+    via: &[Hop],
+    sudo_password: Option<&str>,
+    change: SshdChange,
+    timeouts: Timeouts,
+) -> Result<ChangeReport> {
+    paths.check()?;
+    let a = connect(server, key, via, timeouts.connect, false).await?;
+    let out = run_root(&a, &apply_payload(paths, &server.user, change), sudo_password, timeouts.command.max(std::time::Duration::from_secs(60))).await;
+    let _ = a.disconnect(russh::Disconnect::ByApplication, "", "en").await;
+    Ok(match out? {
+        RootRun::NoAdmin(adm) => report(ChangeOutcome::NotApplied, admin_text(&adm)),
+        RootRun::Output(o) => match apply_refusal(&o) {
+            Some(why) => report(ChangeOutcome::NotApplied, why),
+            None => report(ChangeOutcome::AutoRestorePending, "pending"),
+        },
+    })
 }
 
 #[cfg(test)]

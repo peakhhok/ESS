@@ -550,6 +550,74 @@ async fn sshd_status(
     ess_ssh::sshd_status(&server, &key, &via, pw.as_deref(), ess_ssh::Timeouts::default()).await.map_err(e)
 }
 
+/// Change sshd settings with the safe procedure (see `ess_ssh::sshd_change`).
+#[tauri::command]
+async fn sshd_change(
+    state: State<'_, AppState>,
+    server_id: String,
+    change: ess_ssh::SshdChange,
+    sudo_password: Option<String>,
+    use_login_password: bool,
+) -> R<ess_ssh::ChangeReport> {
+    let (server, key, via) = state.svc.terminal_target(&server_id).map_err(e)?;
+    let pw = zeroize::Zeroizing::new(if use_login_password && key.is_password() {
+        Some(key.private_openssh.expose().to_string())
+    } else {
+        sudo_password
+    });
+    ess_ssh::sshd_change(&server, &key, &via, pw.as_deref(), change, ess_ssh::Timeouts::default()).await.map_err(e)
+}
+
+#[derive(serde::Serialize)]
+struct ConvertReport {
+    key_label: String,
+    /// What happened when asked to turn password login off afterwards (`None` = not asked).
+    password_login: Option<ess_ssh::ChangeReport>,
+    password_login_error: Option<String>,
+}
+
+/// "Password server -> key": install a fresh key over the password login, prove it works, switch
+/// the server to it, and optionally turn password login off.
+#[tauri::command]
+async fn convert_to_key(
+    state: State<'_, AppState>,
+    server_id: String,
+    disable_password_login: bool,
+    sudo_password: Option<String>,
+    use_login_password: bool,
+) -> R<ConvertReport> {
+    use ess_core::rotate::RemoteExecutor;
+    let (server, pw_entry, via, key) = state.svc.prepare_conversion(&server_id).map_err(e)?;
+    let sudo_pw = zeroize::Zeroizing::new(if use_login_password { Some(pw_entry.private_openssh.expose().to_string()) } else { sudo_password });
+    {
+        let (server, pw_entry, via, key) = (server.clone(), pw_entry.clone(), via.clone(), key.clone());
+        blocking(move || {
+            let exec = ess_ssh::SshExecutor::new(ess_ssh::Timeouts::default())?;
+            let line = ess_core::keys::authorized_line(&key.public_openssh, server.authorized_options.as_deref())?;
+            exec.authorize(&server, &pw_entry, &via, &line)?;
+            if let Err(err) = exec.verify(&server, &key, &via) {
+                // Do not leave an unused key behind on the server.
+                if let Ok(blob) = ess_core::keys::key_blob(&key.public_openssh) {
+                    let _ = exec.revoke(&server, &pw_entry, &via, &blob);
+                }
+                return Err(err);
+            }
+            Ok(())
+        })
+        .await?;
+    }
+    let key_label = key.label.clone();
+    state.svc.finish_conversion(&server_id, key.clone()).map_err(e)?;
+    let mut out = ConvertReport { key_label, password_login: None, password_login_error: None };
+    if disable_password_login {
+        match ess_ssh::sshd_change(&server, &key, &via, sudo_pw.as_deref(), ess_ssh::SshdChange::PasswordLoginOff, ess_ssh::Timeouts::default()).await {
+            Ok(r) => out.password_login = Some(r),
+            Err(err) => out.password_login_error = Some(err.to_string()),
+        }
+    }
+    Ok(out)
+}
+
 /// Create `~/.vimrc` on the server. Never overwrites an existing vim configuration.
 #[tauri::command]
 async fn vi_fix(state: State<'_, AppState>, server_id: String) -> R<ess_ssh::VimrcOutcome> {
@@ -719,6 +787,8 @@ pub fn run() {
             vi_vimrc_text,
             vi_status,
             sshd_status,
+            sshd_change,
+            convert_to_key,
             vi_fix,
             vi_undo,
             vi_hint_off,

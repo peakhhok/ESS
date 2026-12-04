@@ -764,13 +764,13 @@ function viSection(server: Server): HTMLElement {
       status));
 }
 
-function sshdSection(server: Server): HTMLElement {
+function sshdSection(server: Server, onKeyChanged: () => void): HTMLElement {
   const isPw = ov.keys.find((k) => k.id === server.key_id)?.kind === "password";
   return h("div", { class: "callout", style: "margin-top:14px" },
     h("div", { style: "font-weight:600;margin-bottom:4px" }, "🔐 서버 SSH 보안 상태"),
     h("div", { class: "muted", style: "font-size:12px;margin-bottom:8px" },
-      "이 서버의 sshd가 비밀번호 로그인·root 로그인을 허용하는지 등 실제 적용된 설정을 보기 쉽게 보여 줍니다. 읽기만 합니다."),
-    h("button", { class: "btn small", type: "button", onclick: () => void sshdDialog(server, isPw) }, "상태 보기"));
+      "이 서버의 sshd가 비밀번호 로그인·root 로그인을 허용하는지 등 실제 적용된 설정을 보기 쉽게 보여 줍니다. 조회만으로는 아무것도 바뀌지 않으며, 바꿀 때는 백업·확인·자동 복구 절차를 거칩니다. 비밀번호로 접속 중인 서버를 키로 바꾸는 것도 여기서 합니다."),
+    h("button", { class: "btn small", type: "button", onclick: () => void sshdDialog(server, isPw, async () => { onKeyChanged(); await reload(); }) }, "상태 보기 · 설정"));
 }
 
 export async function serverDialog(existing?: Server) {
@@ -798,8 +798,11 @@ export async function serverDialog(existing?: Server) {
     field("메모", note),
     existing ? trackingSection(existing) : null,
     existing ? viSection(existing) : null,
-    existing ? sshdSection(existing) : null,
+    existing ? sshdSection(existing, () => { keyChanged = true; }) : null,
   );
+  // Converting to a key (from the SSH-status dialog) changes the server's key behind this form's
+  // back: saving the form would put the old password entry back.
+  let keyChanged = false;
   const collect = (): ServerInput => ({
     name: name.value, host: host.value, port: Number(port.value), user: user.value, key_id: key.value,
     tags: tags.value.split(",").map((t) => t.trim()).filter(Boolean),
@@ -809,6 +812,7 @@ export async function serverDialog(existing?: Server) {
   const actions = [
     { label: "취소", kind: "ghost" as const },
     { label: existing ? "저장" : "추가", kind: "primary" as const, run: async () => {
+      if (keyChanged) { toast("접속 방식이 바뀌었습니다. 이 창을 닫고 서버 편집을 다시 열어 주세요", "err"); return false; }
       try {
         if (existing) await api.updateServer(existing.id, collect()); else await api.addServer(collect());
         await reload();

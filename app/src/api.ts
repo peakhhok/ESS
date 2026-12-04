@@ -35,6 +35,19 @@ export interface SshdStatus {
   findings: SshdFinding[];
 }
 
+export type SshdChangeKind = "password_login_off" | "root_login_off" | "revert";
+
+export interface ChangeReport {
+  outcome: "applied" | "rolled_back" | "auto_restore_pending" | "not_applied";
+  detail: string;
+}
+
+export interface ConvertReport {
+  key_label: string;
+  password_login: ChangeReport | null;
+  password_login_error: string | null;
+}
+
 export interface KeyInfo {
   id: string;
   label: string;
@@ -290,6 +303,10 @@ export const api = {
   viHintOff: (serverId: string, off: boolean) => invoke<void>("vi_hint_off", { serverId, off }),
   sshdStatus: (serverId: string, sudoPassword: string | null, useLoginPassword: boolean) =>
     invoke<SshdStatus>("sshd_status", { serverId, sudoPassword, useLoginPassword }),
+  sshdChange: (serverId: string, change: SshdChangeKind, sudoPassword: string | null, useLoginPassword: boolean) =>
+    invoke<ChangeReport>("sshd_change", { serverId, change, sudoPassword, useLoginPassword }),
+  convertToKey: (serverId: string, disablePasswordLogin: boolean, sudoPassword: string | null, useLoginPassword: boolean) =>
+    invoke<ConvertReport>("convert_to_key", { serverId, disablePasswordLogin, sudoPassword, useLoginPassword }),
   quitApp: () => invoke<void>("quit_app"),
   rotate: (keyId: string, resumeKeyId: string | null) =>
     invoke<RotationReport>("rotate_key", { keyId, resumeKeyId }),

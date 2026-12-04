@@ -37,6 +37,7 @@ impl Drop for Sshd {
         // otherwise every run leaves a stray account behind.
         let _ = Command::new("pkill").args(["-KILL", "-u", &self.user]).output();
         let _ = Command::new("userdel").args(["-f", "-r", &self.user]).output();
+        let _ = std::fs::remove_file(format!("/etc/sudoers.d/ess-test-{}", self.user));
     }
 }
 
@@ -67,6 +68,9 @@ fn start_sshd_conf(initial_pub: &str, extra: &str) -> Option<Sshd> {
     let d = dir.path().display().to_string();
     sh(&format!("ssh-keygen -q -t ed25519 -N '' -f {d}/host_key"));
     sh("mkdir -p /run/sshd");
+    std::fs::create_dir_all(format!("{d}/sshd_config.d")).unwrap();
+    let extra = extra.replace("{d}", &d);
+    let extra = extra.as_str();
 
     // "Pick a free port, then start sshd on it" must not interleave between parallel tests: another test
     // could be handed the same port number, and then "something accepts connections on that port" would
@@ -82,7 +86,7 @@ fn start_sshd_conf(initial_pub: &str, extra: &str) -> Option<Sshd> {
         std::fs::write(
             format!("{d}/sshd_config"),
             format!(
-                "Port {port}\nListenAddress 127.0.0.1\nHostKey {d}/host_key\nPidFile {d}/sshd.pid\n\
+                "Include {d}/sshd_config.d/*.conf\nPort {port}\nListenAddress 127.0.0.1\nHostKey {d}/host_key\nPidFile {d}/sshd.pid\n\
                  {extra}\nPasswordAuthentication no\nPubkeyAuthentication yes\nUsePAM no\nStrictModes yes\n\
                  AllowUsers {user}\nLogLevel ERROR\nSubsystem sftp /usr/lib/openssh/sftp-server\n"
             ),
@@ -1314,4 +1318,248 @@ fn sshd_status_without_admin_rights_explains_why_and_still_lists_config_lines() 
     assert!(st.effective.is_none());
     assert!(st.sshd_path.as_deref().is_some_and(|p| p.ends_with("sshd")), "{:?}", st.sshd_path);
     assert!(st.version.as_deref().is_some_and(|v| v.starts_with("OpenSSH")), "{:?}", st.version);
+}
+
+// ---- changing sshd settings ----------------------------------------------------------------
+
+struct ChangeFx {
+    sshd: Sshd,
+    server: ess_core::model::Server,
+    key: ess_core::model::KeyEntry,
+    paths: ess_ssh::SshdPaths,
+}
+
+const SUDO_PW: &str = "Sudo-pass-1";
+
+/// A sshd that still allows password login, a user who may `sudo` (with a password), the user's key
+/// in the vault and `SshdPaths` pointing at the throw-away sshd's own config.
+fn change_fixture() -> Option<ChangeFx> {
+    let key = generate_key("it", 1_700_000_000).unwrap();
+    let sshd = start_sshd_conf(&key.public_openssh, "PasswordAuthentication yes")?;
+    sh(&format!("echo '{}:{SUDO_PW}' | chpasswd", sshd.user));
+    std::fs::write(format!("/etc/sudoers.d/ess-test-{}", sshd.user), format!("{} ALL=(ALL) ALL\n", sshd.user)).unwrap();
+    sh(&format!("chmod 440 /etc/sudoers.d/ess-test-{}", sshd.user));
+    let d = sshd._dir.path().display().to_string();
+    let host_key = rt().block_on(scan_host_key(&[], "127.0.0.1", sshd.port, Duration::from_secs(5))).unwrap();
+    let mut data = VaultData::default();
+    let kid = data.add_key(key.clone());
+    let sid = data
+        .add_server(NewServer { name: "local".into(), host: "127.0.0.1".into(), port: sshd.port, user: sshd.user.clone(), key_id: kid, tags: vec![], authorized_options: None })
+        .unwrap();
+    data.server_mut(&sid).unwrap().host_key_fingerprint = Some(host_key.fingerprint);
+    let server = data.server(&sid).unwrap().clone();
+    let paths = ess_ssh::SshdPaths {
+        conf: format!("{d}/sshd_config"),
+        dropin_dir: format!("{d}/sshd_config.d"),
+        backup_dir: format!("{d}/ess-backup"),
+        sshd_args: format!("-f {d}/sshd_config"),
+        reload_pidfile: format!("{d}/sshd.pid"),
+        restore_after_secs: 4,
+    };
+    Some(ChangeFx { sshd, server, key, paths })
+}
+
+fn password_login_works(fx: &ChangeFx, pw: &str) -> bool {
+    use ess_core::keys::new_password_entry;
+    use ess_core::rotate::RemoteExecutor;
+    let exec = SshExecutor::new(Timeouts::default()).unwrap();
+    exec.verify(&fx.server, &new_password_entry("pw", pw, 1).unwrap(), &[]).is_ok()
+}
+
+fn dropin(fx: &ChangeFx) -> String {
+    std::fs::read_to_string(format!("{}/00-ess.conf", fx.paths.dropin_dir)).unwrap_or_default()
+}
+
+#[test]
+fn turning_password_login_off_is_checked_confirmed_and_can_be_reverted() {
+    use ess_ssh::{ChangeOutcome, SshdChange};
+    let Some(fx) = change_fixture() else { return };
+    assert!(password_login_works(&fx, SUDO_PW), "password login is on at the start");
+    let t = Timeouts::default();
+    let go = |change, pw: Option<&str>| {
+        rt().block_on(ess_ssh::sshd_change_with(&fx.paths, &fx.server, &fx.key, None, &[], pw, change, t)).unwrap()
+    };
+
+    // No sudo password: nothing happens.
+    let r = go(SshdChange::PasswordLoginOff, None);
+    assert_eq!(r.outcome, ChangeOutcome::NotApplied, "{r:?}");
+    let r = go(SshdChange::PasswordLoginOff, Some("wrong-password"));
+    assert_eq!(r.outcome, ChangeOutcome::NotApplied, "{r:?}");
+    assert!(dropin(&fx).is_empty() && password_login_works(&fx, SUDO_PW));
+
+    // The real thing.
+    let r = go(SshdChange::PasswordLoginOff, Some(SUDO_PW));
+    assert_eq!(r.outcome, ChangeOutcome::Applied, "{r:?}");
+    let conf = dropin(&fx);
+    assert!(conf.contains("PasswordAuthentication no") && conf.contains("EasySecureSSH"), "{conf}");
+    assert!(!password_login_works(&fx, SUDO_PW), "passwords no longer get in");
+    // ... and the key still does, over a fresh connection.
+    let st = rt().block_on(ess_ssh::sshd_status(&fx.server, &fx.key, &[], Some(SUDO_PW), t)).unwrap();
+    assert!(matches!(st.admin, ess_ssh::Admin::Sudo), "{:?}", st.admin);
+
+    // Root login off is added to the same file without losing the first change.
+    let r = go(SshdChange::RootLoginOff, Some(SUDO_PW));
+    assert_eq!(r.outcome, ChangeOutcome::Applied, "{r:?}");
+    let conf = dropin(&fx);
+    assert!(conf.contains("PasswordAuthentication no") && conf.contains("PermitRootLogin no"), "{conf}");
+    assert_eq!(conf.matches("PermitRootLogin").count(), 1);
+
+    // Revert: back to what it was.
+    let r = go(SshdChange::Revert, Some(SUDO_PW));
+    assert_eq!(r.outcome, ChangeOutcome::Applied, "{r:?}");
+    assert!(dropin(&fx).is_empty());
+    assert!(password_login_works(&fx, SUDO_PW), "password login is back");
+}
+
+#[test]
+fn a_change_that_breaks_the_login_check_is_rolled_back() {
+    use ess_core::keys::new_password_entry;
+    use ess_ssh::{ChangeOutcome, SshdChange};
+    let Some(fx) = change_fixture() else { return };
+    let t = Timeouts::default();
+    // Verify with a credential that cannot log in: stands in for "the new settings locked us out".
+    let bogus = new_password_entry("bogus", "not-the-password", 1).unwrap();
+    let r = rt()
+        .block_on(ess_ssh::sshd_change_with(&fx.paths, &fx.server, &fx.key, Some(&bogus), &[], Some(SUDO_PW), SshdChange::PasswordLoginOff, t))
+        .unwrap();
+    assert_eq!(r.outcome, ChangeOutcome::RolledBack, "{r:?}");
+    assert!(dropin(&fx).is_empty(), "drop-in removed again");
+    assert!(password_login_works(&fx, SUDO_PW), "old settings are live again");
+    // A new attempt is possible right away (no stale 'pending' marker).
+    let r = rt()
+        .block_on(ess_ssh::sshd_change_with(&fx.paths, &fx.server, &fx.key, None, &[], Some(SUDO_PW), SshdChange::PasswordLoginOff, t))
+        .unwrap();
+    assert_eq!(r.outcome, ChangeOutcome::Applied, "{r:?}");
+}
+
+#[test]
+fn the_server_restores_the_old_settings_by_itself_when_nobody_confirms() {
+    use ess_ssh::{ChangeOutcome, SshdChange};
+    let Some(fx) = change_fixture() else { return };
+    let t = Timeouts::default();
+    let r = rt()
+        .block_on(ess_ssh::sshd_apply_unconfirmed(&fx.paths, &fx.server, &fx.key, &[], Some(SUDO_PW), SshdChange::PasswordLoginOff, t))
+        .unwrap();
+    assert_eq!(r.outcome, ChangeOutcome::AutoRestorePending, "{r:?}");
+    assert!(dropin(&fx).contains("PasswordAuthentication no"));
+    assert!(!password_login_works(&fx, SUDO_PW), "the unconfirmed change is live");
+    // A second change is refused while one is pending.
+    let r2 = rt()
+        .block_on(ess_ssh::sshd_apply_unconfirmed(&fx.paths, &fx.server, &fx.key, &[], Some(SUDO_PW), SshdChange::RootLoginOff, t))
+        .unwrap();
+    assert_eq!(r2.outcome, ChangeOutcome::NotApplied, "{r2:?}");
+    // The server's own timer (4 s in this test) puts everything back.
+    let mut back = false;
+    for _ in 0..40 {
+        std::thread::sleep(Duration::from_millis(250));
+        if dropin(&fx).is_empty() && password_login_works(&fx, SUDO_PW) {
+            back = true;
+            break;
+        }
+    }
+    assert!(back, "settings were not restored by the server's timer");
+}
+
+#[test]
+fn a_setting_that_another_line_overrides_is_not_pretended_to_work() {
+    use ess_ssh::{ChangeOutcome, SshdChange};
+    let Some(fx) = change_fixture() else { return };
+    // A Match block later does not matter here; what matters is "first value wins": put a line
+    // *before* the Include, so the drop-in cannot win.
+    let conf = std::fs::read_to_string(&fx.paths.conf).unwrap();
+    std::fs::write(&fx.paths.conf, format!("PermitRootLogin yes\n{conf}")).unwrap();
+    let r = rt()
+        .block_on(ess_ssh::sshd_change_with(&fx.paths, &fx.server, &fx.key, None, &[], Some(SUDO_PW), SshdChange::RootLoginOff, Timeouts::default()))
+        .unwrap();
+    assert_eq!(r.outcome, ChangeOutcome::NotApplied, "{r:?}");
+    assert!(dropin(&fx).is_empty(), "nothing left behind");
+}
+
+#[test]
+fn a_broken_config_is_left_alone() {
+    use ess_ssh::{ChangeOutcome, SshdChange};
+    let Some(fx) = change_fixture() else { return };
+    let conf = std::fs::read_to_string(&fx.paths.conf).unwrap();
+    std::fs::write(&fx.paths.conf, format!("{conf}\nThisIsNotAnOption yes\n")).unwrap();
+    let r = rt()
+        .block_on(ess_ssh::sshd_change_with(&fx.paths, &fx.server, &fx.key, None, &[], Some(SUDO_PW), SshdChange::PasswordLoginOff, Timeouts::default()))
+        .unwrap();
+    assert_eq!(r.outcome, ChangeOutcome::NotApplied, "{r:?}");
+    assert!(dropin(&fx).is_empty());
+}
+
+#[test]
+fn lockout_combinations_are_refused_before_touching_anything() {
+    use ess_core::keys::new_password_entry;
+    use ess_ssh::SshdChange;
+    let Some(fx) = change_fixture() else { return };
+    let pw = new_password_entry("pw", SUDO_PW, 1).unwrap();
+    let t = Timeouts::default();
+    let e = rt().block_on(ess_ssh::sshd_change(&fx.server, &pw, &[], Some(SUDO_PW), SshdChange::PasswordLoginOff, t));
+    assert!(e.is_err(), "cannot turn passwords off while logging in with one");
+    let mut as_root = fx.server.clone();
+    as_root.user = "root".into();
+    let e = rt().block_on(ess_ssh::sshd_change(&as_root, &fx.key, &[], Some(SUDO_PW), SshdChange::RootLoginOff, t));
+    assert!(e.is_err(), "cannot block root while logging in as root");
+}
+
+#[test]
+fn a_password_server_can_be_converted_to_a_key_and_then_lose_password_login() {
+    use ess_core::keys::{authorized_line, new_password_entry};
+    use ess_core::rotate::RemoteExecutor;
+    use ess_ssh::{ChangeOutcome, SshdChange};
+    let Some(mut fx) = change_fixture() else { return };
+    let pw = new_password_entry("pw", SUDO_PW, 1).unwrap();
+    let exec = SshExecutor::new(Timeouts::default()).unwrap();
+    let t = Timeouts::default();
+    // The fixture's authorized_keys holds fx.key; empty it, so only the password gets in.
+    std::fs::write(format!("{}/.ssh/authorized_keys", fx.sshd.home), "").unwrap();
+    assert!(exec.verify(&fx.server, &fx.key, &[]).is_err(), "the key does not work yet");
+    assert!(exec.verify(&fx.server, &pw, &[]).is_ok());
+
+    // 1. install a fresh key over the password login, 2. prove it works.
+    let new = generate_key("converted", 1_800_000_000).unwrap();
+    exec.authorize(&fx.server, &pw, &[], &authorized_line(&new.public_openssh, None).unwrap()).unwrap();
+    exec.verify(&fx.server, &new, &[]).unwrap();
+    assert!(authorized(&fx.sshd).contains(&key_blob(&new.public_openssh).unwrap()));
+
+    // 3. with the key as the login, password login can be switched off.
+    fx.key = new;
+    let r = rt()
+        .block_on(ess_ssh::sshd_change_with(&fx.paths, &fx.server, &fx.key, None, &[], Some(SUDO_PW), SshdChange::PasswordLoginOff, t))
+        .unwrap();
+    assert_eq!(r.outcome, ChangeOutcome::Applied, "{r:?}");
+    assert!(exec.verify(&fx.server, &pw, &[]).is_err(), "password refused");
+    assert!(exec.verify(&fx.server, &fx.key, &[]).is_ok(), "key accepted");
+
+    // A failed conversion can remove the key it just added, even when the login is a password
+    // (revoking must not trip over the password entry having no public key).
+    let extra = generate_key("extra", 1).unwrap();
+    let blob = key_blob(&extra.public_openssh).unwrap();
+    exec.authorize(&fx.server, &fx.key, &[], &authorized_line(&extra.public_openssh, None).unwrap()).unwrap();
+    rt().block_on(ess_ssh::sshd_change_with(&fx.paths, &fx.server, &fx.key, None, &[], Some(SUDO_PW), SshdChange::Revert, t)).unwrap();
+    exec.revoke(&fx.server, &pw, &[], &blob).unwrap();
+    assert!(!authorized(&fx.sshd).contains(&blob));
+}
+
+#[test]
+fn password_login_falls_back_to_keyboard_interactive_when_only_pam_asks() {
+    use ess_core::keys::new_password_entry;
+    use ess_core::rotate::RemoteExecutor;
+    // `PasswordAuthentication no` + PAM keyboard-interactive: the plain `password` method is refused
+    // and the password has to be typed into PAM's prompt - what many Debian/Ubuntu servers do.
+    let key = generate_key("it", 1_700_000_000).unwrap();
+    let Some(sshd) = start_sshd_conf(&key.public_openssh, "UsePAM yes\nKbdInteractiveAuthentication yes\nPasswordAuthentication no") else { return };
+    sh(&format!("echo '{}:Correct-Horse-9' | chpasswd", sshd.user));
+    let host_key = rt().block_on(scan_host_key(&[], "127.0.0.1", sshd.port, Duration::from_secs(5))).unwrap();
+    let mut data = VaultData::default();
+    let kid = data.add_key(key);
+    let sid = data
+        .add_server(NewServer { name: "pam".into(), host: "127.0.0.1".into(), port: sshd.port, user: sshd.user.clone(), key_id: kid, tags: vec![], authorized_options: None })
+        .unwrap();
+    data.server_mut(&sid).unwrap().host_key_fingerprint = Some(host_key.fingerprint);
+    let server = data.server(&sid).unwrap().clone();
+    let exec = SshExecutor::new(Timeouts::default()).unwrap();
+    assert!(exec.verify(&server, &new_password_entry("pw", "Correct-Horse-9", 1).unwrap(), &[]).is_ok(), "PAM prompt answered");
+    assert!(exec.verify(&server, &new_password_entry("pw", "wrong", 1).unwrap(), &[]).is_err());
 }

@@ -347,3 +347,5 @@ body.resizing { cursor: col-resize; user-select: none; }
 .sshd-f.bad { border-color: #7f1d1d; }
 .sshd-f.bad .ic { color: var(--danger); }
 .check { display: flex; gap: 6px; align-items: center; font-size: 13px; margin: 4px 0; }
+.sshd-actions .callout { margin-top: 10px; }
+ol.steps { margin: 8px 0 8px 18px; padding: 0; font-size: 13px; line-height: 1.6; }
