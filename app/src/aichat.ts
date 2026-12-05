@@ -247,6 +247,7 @@ function paint() {
   }
   if (!status.available) return void paintSetup(drawer, false);
   if (status.logged_in === false) return void paintSetup(drawer, true);
+  setupNote = "";
   paintChat(drawer, ov, status);
 }
 
@@ -275,6 +276,67 @@ function cmdRow(label: string, command: string): HTMLElement {
     h("div", { class: "ai-cmdline" }, h("code", {}, command), h("button", { class: "btn small ghost", type: "button", onclick: () => void copyText(command, "복사했습니다") }, "복사")));
 }
 
+// ---- sign-in and install, started from the setup screen ----------------------------------------
+/** What the setup screen is doing right now. */
+let setupBusy: "login" | "install" | null = null;
+/** What `claude auth login` printed (the address to open by hand, for example). */
+let loginLines: string[] = [];
+/** Why the last attempt did not finish. */
+let setupNote = "";
+let installTimer: number | null = null;
+
+async function startLogin() {
+  if (setupBusy) return;
+  setupBusy = "login";
+  loginLines = [];
+  setupNote = "";
+  paint();
+  let un: (() => void) | null = null;
+  try { un = await events.onAiLogin((l) => { loginLines.push(l); paint(); }); } catch { /* the lines are only a convenience */ }
+  let end: string = "failed";
+  try { end = await api.aiLogin(); } catch (e) { setupNote = errText(e); }
+  un?.();
+  setupBusy = null;
+  if (end === "cancelled") setupNote = "로그인을 취소했습니다.";
+  else if (end === "timed_out") setupNote = "5분 안에 로그인이 끝나지 않아 멈췄습니다. 다시 시도하세요.";
+  else if (end !== "done" && !setupNote) setupNote = "로그인이 끝나지 않았습니다. 터미널에서 직접 `claude auth login` 을 실행해 보세요.";
+  status = null; // look again: a finished sign-in turns this screen into the chat
+  paint();
+}
+
+function stopInstallWatch() {
+  if (installTimer !== null) { clearInterval(installTimer); installTimer = null; }
+}
+
+async function startInstall() {
+  if (setupBusy) return;
+  let cmd = "";
+  try { cmd = await api.aiInstallCommand(); } catch (e) { return void toast(errText(e), "err"); }
+  const body = h("div", {},
+    h("p", { style: "margin-top:0" }, "Claude 가 안내하는 설치 명령을 새 PowerShell 창에서 실행합니다. 아래 명령 그대로이고, 다른 것은 실행하지 않습니다."),
+    h("pre", { class: "mono snippet" }, cmd),
+    h("p", { class: "muted", style: "font-size:13px" }, "인터넷에서 받은 스크립트를 실행하는 명령입니다. 창에서 진행 상황이 보이고, 닫으면 중단됩니다. 끝나면 이 창이 자동으로 확인합니다."));
+  if ((await modal("Claude Code 설치", body, [{ label: "취소", kind: "ghost" }, { label: "PowerShell 에서 설치", kind: "primary" }])) !== 1) return;
+  try { await api.aiInstallOpen(cmd); } catch (e) { setupNote = errText(e); return paint(); }
+  setupBusy = "install";
+  setupNote = "";
+  paint();
+  const t0 = Date.now();
+  stopInstallWatch();
+  installTimer = window.setInterval(async () => {
+    let s: AiStatus | null = null;
+    try { s = await api.aiStatus(); } catch { /* try again */ }
+    if (s?.available) {
+      stopInstallWatch(); setupBusy = null; status = s; execServers = []; paint();
+      if (s.logged_in !== false) void check();
+    } else if (Date.now() - t0 > 10 * 60 * 1000) {
+      stopInstallWatch(); setupBusy = null;
+      setupNote = "설치가 확인되지 않았습니다. PowerShell 창의 메시지를 확인하세요.";
+      paint();
+    }
+  }, 3000);
+}
+
 function paintSetup(into: HTMLElement, installed: boolean) {
   const plat = status?.platform ?? "";
   const rows: HTMLElement[] = [];
@@ -286,9 +348,26 @@ function paintSetup(into: HTMLElement, installed: boolean) {
     }
   }
   rows.push(cmdRow(installed ? "터미널에서 로그인" : "설치 후 로그인", "claude auth login"));
+  const canInstall = !installed && plat === "windows";
+  const action: HTMLElement[] = [];
+  if (setupBusy === "login") {
+    action.push(h("div", { class: "callout" }, "브라우저가 열립니다. 로그인을 마치면 이 창이 자동으로 바뀝니다."));
+    if (loginLines.length) action.push(h("pre", { class: "mono snippet", style: "max-height:140px;overflow:auto;white-space:pre-wrap;word-break:break-all" }, loginLines.join("\n")));
+    action.push(h("div", { class: "toolbar" }, h("button", { class: "btn ghost", type: "button", onclick: () => void api.aiLoginCancel().catch(() => {}) }, "로그인 취소")));
+  } else if (setupBusy === "install") {
+    action.push(h("div", { class: "callout" }, "PowerShell 창에서 설치가 진행 중입니다. 끝나면 이 창이 자동으로 확인합니다."));
+    action.push(h("div", { class: "toolbar" }, h("button", { class: "btn ghost", type: "button", onclick: () => { stopInstallWatch(); setupBusy = null; paint(); } }, "기다리지 않기")));
+  } else if (installed || canInstall) {
+    action.push(h("div", { class: "toolbar" }, installed
+      ? h("button", { class: "btn primary", type: "button", onclick: () => void startLogin() }, "로그인 시작")
+      : h("button", { class: "btn primary", type: "button", onclick: () => void startInstall() }, "설치 시작")));
+  }
+  if (setupNote) action.push(h("div", { class: "callout warn" }, setupNote));
   into.append(head(), h("div", { class: "ai-body" },
     h("div", { class: "callout warn" }, installed ? "Claude Code 는 설치돼 있지만 아직 로그인하지 않았습니다." : "이 PC에서 Claude Code 를 찾지 못했습니다."),
-    h("p", { class: "muted", style: "font-size:13px" }, "ESS 는 내 PC의 Claude Code 를 그대로 실행할 뿐, 로그인과 요금은 Claude 쪽에서 처리됩니다. 아래 명령을 터미널(PowerShell)에서 실행하세요."),
+    h("p", { class: "muted", style: "font-size:13px" }, "ESS 는 내 PC의 Claude Code 를 그대로 실행할 뿐, 로그인과 요금은 Claude 쪽에서 처리됩니다. 아래 버튼으로 바로 진행하거나, 명령을 터미널(PowerShell)에서 직접 실행해도 됩니다."),
+    ...action,
+    h("div", { class: "muted", style: "font-size:12px;margin:10px 0 2px" }, "직접 하려면"),
     ...rows,
     plat === "windows" ? h("p", { class: "muted", style: "font-size:12px" }, installed ? "Windows 에서는 설치 프로그램(claude.exe)으로 설치한 Claude Code 만 지원합니다 (npm 으로 설치한 .cmd 는 안 됩니다)." : "Windows 에서는 위 방법으로 설치되는 claude.exe 만 지원합니다 (npm 으로 설치한 .cmd 는 안 됩니다).") : null,
     h("div", { class: "toolbar", style: "margin-top:12px" },

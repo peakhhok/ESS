@@ -189,6 +189,58 @@ async fn ai_status() -> ess_ai::AiStatus {
     ess_ai::status(ess_ai::find_claude().as_deref()).await
 }
 
+fn require_ai_on(state: &AppState) -> R<()> {
+    if !state.svc.settings().map_err(e)?.ai_enabled {
+        return Err("Claude Code 가 꺼져 있습니다. 설정에서 켜세요.".into());
+    }
+    Ok(())
+}
+
+/// Sign in to Claude Code from the setup screen: runs the user's own `claude auth login`. Claude
+/// Code opens the browser and keeps the login; the lines it prints stream back as `ai-login`
+/// events. Nothing is typed to it, and no token or code passes through this app.
+#[tauri::command]
+async fn ai_login(app: AppHandle, state: State<'_, AppState>, cancels: State<'_, AiCancels>) -> R<ess_ai::LoginEnd> {
+    require_ai_on(&state)?;
+    let cli = ess_ai::find_claude().ok_or("Claude Code 를 찾지 못했습니다. 먼저 설치하세요.")?;
+    let cancel = Arc::new(tokio::sync::Notify::new());
+    {
+        let mut m = cancels.0.lock().unwrap();
+        if m.contains_key("login") {
+            return Err("이미 로그인이 진행 중입니다.".into());
+        }
+        m.insert("login".into(), cancel.clone());
+    }
+    let handle = app.clone();
+    let r = ess_ai::login(&cli, ess_ai::LOGIN_TIMEOUT, &cancel, move |l| {
+        let _ = handle.emit("ai-login", json!({ "line": l }));
+    })
+    .await;
+    cancels.0.lock().unwrap().remove("login");
+    r
+}
+
+#[tauri::command]
+fn ai_login_cancel(cancels: State<AiCancels>) {
+    if let Some(n) = cancels.0.lock().unwrap().get("login") {
+        n.notify_one();
+    }
+}
+
+/// The one install command this app will open (shown to the user before anything runs).
+#[tauri::command]
+fn ai_install_command() -> &'static str {
+    ess_ai::INSTALL_POWERSHELL
+}
+
+/// Open that install command in its own visible PowerShell window (Windows). The app does not
+/// capture it; it just looks again for Claude Code afterwards.
+#[tauri::command]
+fn ai_install_open(state: State<AppState>, command: String) -> R<()> {
+    require_ai_on(&state)?;
+    ess_ai::open_install_window(&command)
+}
+
 #[derive(serde::Deserialize)]
 struct AiAsk {
     /// Names the stream: events arrive as `ai-<id>`.
@@ -1221,6 +1273,10 @@ pub fn run() {
             firewall_change,
             change_history,
             ai_status,
+            ai_login,
+            ai_login_cancel,
+            ai_install_command,
+            ai_install_open,
             ai_ask,
             ai_cancel,
             ai_exec_set,

@@ -531,6 +531,10 @@ export const api = {
   fetchLogs: (serverId: string, query: LogQuery, sudoPassword: string | null) =>
     invoke<LogReport>("fetch_logs", { serverId, query, sudoPassword }),
   aiStatus: () => invoke<AiStatus>("ai_status"),
+  aiLogin: () => invoke<"done" | "failed" | "cancelled" | "timed_out">("ai_login"),
+  aiLoginCancel: () => invoke<void>("ai_login_cancel"),
+  aiInstallCommand: () => invoke<string>("ai_install_command"),
+  aiInstallOpen: (command: string) => invoke<void>("ai_install_open", { command }),
   aiAsk: (ask: AiAsk) => invoke<{ text: string; cancelled: boolean; failed: boolean }>("ai_ask", { ask }),
   aiCancel: (id: string) => invoke<void>("ai_cancel", { id }),
   aiExecSet: (serverId: string, on: boolean) => invoke<void>("ai_exec_set", { serverId, on }),
@@ -560,6 +564,7 @@ export const events = {
   onRotateProgress: (f: (p: { done: number; total: number }) => void): Promise<UnlistenFn> =>
     listen<{ done: number; total: number }>("rotate-progress", (e) => f(e.payload)),
   onAi: (id: string, f: (e: AiEvent) => void): Promise<UnlistenFn> => listen<AiEvent>(`ai-${id}`, (e) => f(e.payload)),
+  onAiLogin: (f: (line: string) => void): Promise<UnlistenFn> => listen<{ line: string }>("ai-login", (e) => f(e.payload.line)),
   onTerminal: (id: string, f: (m: TerminalMsg) => void): Promise<UnlistenFn> =>
     listen<TerminalMsg>(`terminal-${id}`, (e) => f(e.payload)),
 };
