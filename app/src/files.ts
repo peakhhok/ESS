@@ -547,6 +547,8 @@ function render() {
   if (oldList) listScroll.top = oldList.scrollTop;
   searchHadFocus = document.activeElement instanceof HTMLElement && document.activeElement.classList.contains("fsearch-in");
   clear(panel);
+  panel.classList.toggle("idle", !current);
+  handle.classList.toggle("idle", !current);
   if (!isOpenFlag) return;
   if (!current) {
     panel.append(header("디렉토리"), h("div", { class: "fmsg muted" }, "연결된 서버가 없습니다. 서버에 연결하면 그 서버의 폴더를 여기서 볼 수 있어요."));

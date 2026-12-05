@@ -290,7 +290,7 @@ function paintSetup(into: HTMLElement, installed: boolean) {
     h("div", { class: "callout warn" }, installed ? "Claude Code 는 설치돼 있지만 아직 로그인하지 않았습니다." : "이 PC에서 Claude Code 를 찾지 못했습니다."),
     h("p", { class: "muted", style: "font-size:13px" }, "ESS 는 내 PC의 Claude Code 를 그대로 실행할 뿐, 로그인과 요금은 Claude 쪽에서 처리됩니다. 아래 명령을 터미널(PowerShell)에서 실행하세요."),
     ...rows,
-    plat === "windows" ? h("p", { class: "muted", style: "font-size:12px" }, "Windows 에서는 위 방법으로 설치되는 claude.exe 만 지원합니다 (npm 으로 설치한 .cmd 는 안 됩니다).") : null,
+    plat === "windows" ? h("p", { class: "muted", style: "font-size:12px" }, installed ? "Windows 에서는 설치 프로그램(claude.exe)으로 설치한 Claude Code 만 지원합니다 (npm 으로 설치한 .cmd 는 안 됩니다)." : "Windows 에서는 위 방법으로 설치되는 claude.exe 만 지원합니다 (npm 으로 설치한 .cmd 는 안 됩니다).") : null,
     h("div", { class: "toolbar", style: "margin-top:12px" },
       h("button", { class: "btn primary", type: "button", onclick: () => { status = null; paint(); } }, "다시 확인"),
       h("button", { class: "btn ghost", type: "button", onclick: () => void setAiEnabled(false) }, "끄기"))));

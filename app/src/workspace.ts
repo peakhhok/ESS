@@ -49,7 +49,7 @@ const connecting = new Set<string>();
 const tabs = h("div", { class: "tabs" });
 const dropzone = h("div", { class: "dropzone" }, h("div", {}, "⬆ 여기에 놓으면 이 서버로 업로드합니다"));
 const panes = h("div", { class: "panes" }, dropzone);
-const filesBtn = h("button", { class: "btn small files-toggle", title: "연결된 서버의 디렉토리를 탐색기처럼 보기", onclick: () => files.toggle() }, "📁 디렉토리");
+const filesBtn = h("button", { class: "btn small files-toggle", title: "연결된 서버의 디렉토리를 탐색기처럼 보기", onclick: () => { if (liveServerIds().size === 0) return void toast("서버에 연결하면 그 서버의 디렉토리를 볼 수 있습니다"); files.toggle(); } }, "📁 디렉토리");
 filesBtn.classList.toggle("on", files.isOpen());
 const tabbar = h("div", { class: "tabbar" }, tabs, filesBtn);
 // The Linux helper strip sits under the terminal (not under the directory panel).
