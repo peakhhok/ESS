@@ -121,7 +121,7 @@ export async function sshdDialog(server: Server, loginIsPassword: boolean, store
 
   /** The free-form lines (Match …) kept last in ESS's own file; saved with the same safe procedure. */
   const advancedBox = (st: SshdStatus): HTMLElement => {
-    const ta = h("textarea", { rows: "5", spellcheck: false, class: "mono adv-text", placeholder: "Match User sshtest\n    PasswordAuthentication yes" }) as HTMLTextAreaElement;
+    const ta = h("textarea", { rows: "5", spellcheck: false, class: "mono adv-text", placeholder: "MaxSessions 4" }) as HTMLTextAreaElement;
     ta.value = st.advanced;
     ta.addEventListener("keydown", (e) => e.stopPropagation());
     const go = h("button", { class: "btn small primary", type: "button", onclick: async () => {
@@ -135,8 +135,8 @@ export async function sshdDialog(server: Server, loginIsPassword: boolean, store
       } catch (e) { outcome.replaceChildren(h("div", { class: "callout bad" }, errText(e))); }
     } }, t("반영"));
     return h("details", { open: st.advanced.trim() !== "" },
-      h("summary", { class: "muted", style: "cursor:pointer" }, t("고급: 직접 입력 (Match 등)")),
-      h("div", { class: "muted", style: "font-size:12px;margin:4px 0" }, t("특정 계정에만 다른 설정을 줄 때 씁니다. 예: 'Match User sshtest' 다음 줄에 'PasswordAuthentication yes' 를 쓰면 sshtest 계정만 비밀번호 로그인이 됩니다. 내용은 ESS 전용 파일의 맨 끝에 저장되어 위의 값 편집과 섞이지 않고, 비우고 반영하면 지워집니다. 새 접속 확인은 이 앱이 쓰는 계정({0})으로만 하므로, 다른 계정에 적용되는 규칙은 직접 시험해 보세요.", server.user)),
+      h("summary", { class: "muted", style: "cursor:pointer" }, t("고급: 직접 입력")),
+      h("div", { class: "muted", style: "font-size:12px;margin:4px 0" }, t("위 목록에 없는 설정을 한 줄에 하나씩 직접 적습니다. 위의 값과 따로 저장되고, 비우고 반영하면 지워집니다. 반영 뒤 새 접속 확인은 {0} 계정으로 합니다.", server.user)),
       ta, h("div", { style: "margin-top:6px" }, go));
   };
 
