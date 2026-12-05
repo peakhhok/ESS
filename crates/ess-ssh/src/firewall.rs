@@ -76,6 +76,10 @@ pub enum FwAction {
     Allow { port: String, proto: String, from: Option<String> },
     Deny { port: String, proto: String, from: Option<String> },
     Delete { items: Vec<FwDeleteItem> },
+    /// ufw only: put the rules in a new order (the first rule that matches wins, so the order is the
+    /// priority). `v4` / `v6` list every rule of that family — its number and text as shown — in the
+    /// order wanted. The whole listing must be given, so a list that changed meanwhile is refused.
+    Reorder { v4: Vec<FwDeleteItem>, v6: Vec<FwDeleteItem> },
     /// Turn the firewall on, after allowing the ports sshd listens on.
     Enable,
     Disable,
@@ -97,6 +101,17 @@ impl FwAction {
                 let mut texts: Vec<String> = items.iter().map(|i| if i.expect.trim().is_empty() { i.id.clone() } else { squeeze(&i.expect.replace(" (v6)", "")) }).collect();
                 texts.dedup();
                 format!("규칙 삭제: {}", texts.join(" / "))
+            }
+            FwAction::Reorder { v4, v6 } => {
+                // A rule shown for both families is named once.
+                let mut names: Vec<String> = Vec::new();
+                for i in v4.iter().chain(v6.iter()) {
+                    let n = squeeze(&i.expect.replace(" (v6)", ""));
+                    if !names.contains(&n) {
+                        names.push(n);
+                    }
+                }
+                format!("규칙 순서 변경: {}", names.join(" → "))
             }
             FwAction::Enable => "방화벽 켜기".into(),
             FwAction::Disable => "방화벽 끄기".into(),
@@ -451,6 +466,81 @@ fn commands(backend: FwBackend, action: &FwAction) -> Result<Vec<String>> {
                 v.push(run(format!("ufw --force delete {n}")));
             }
         }
+        (FwBackend::Ufw, FwAction::Reorder { v4, v6 }) => {
+            // Every row of the listing must be present, each number exactly once: IPv4 rows are
+            // 1..=a, IPv6 rows a+1..=a+b (ufw lists the IPv4 rules first).
+            let (a, b) = (v4.len() as u32, v6.len() as u32);
+            if a + b == 0 || a + b >= 10_000 {
+                return Err(Error::Invalid("nothing to reorder".into()));
+            }
+            // (shown number, position inside its file, text shown)
+            let read = |items: &[FwDeleteItem], base: u32| -> Result<Vec<(u32, u32, String)>> {
+                let mut v = Vec::new();
+                for it in items {
+                    let n: u32 = it.id.parse().map_err(|_| Error::Invalid("bad rule number".into()))?;
+                    let expect = squeeze(&it.expect);
+                    if n <= base || n > base + items.len() as u32 || !safe_text(&expect, "") {
+                        return Err(Error::Invalid("bad rule number or text".into()));
+                    }
+                    v.push((n, n - base, expect));
+                }
+                let mut seen: Vec<u32> = v.iter().map(|x| x.0).collect();
+                seen.sort_unstable();
+                seen.dedup();
+                if seen.len() != items.len() {
+                    return Err(Error::Invalid("a rule is listed twice".into()));
+                }
+                Ok(v)
+            };
+            let (r4, r6) = (read(v4, 0)?, read(v6, a)?);
+            let moved = |r: &[(u32, u32, String)]| r.windows(2).any(|w| w[0].0 > w[1].0);
+            if !moved(&r4) && !moved(&r6) {
+                return Err(Error::Invalid("the order is unchanged".into()));
+            }
+            v.push("st=$(ufw status numbered 2>&1)".into());
+            v.push(format!(
+                "c4=$(printf '%s\\n' \"$st\" | grep -E '^\\[ *[0-9]+\\]' | grep -vc '(v6)')\nc6=$(printf '%s\\n' \"$st\" | grep -E '^\\[ *[0-9]+\\]' | grep -c '(v6)')\n[ \"$c4\" = '{a}' ] && [ \"$c6\" = '{b}' ] || fail ESS_ERR_CHANGED"
+            ));
+            for (n, _, expect) in r4.iter().chain(r6.iter()) {
+                v.push(format!(
+                    "cur=$(printf '%s\\n' \"$st\" | grep -E '^\\[ *{n}\\]' | sed -E 's/^\\[ *[0-9]+\\] *//' | tr -s ' ' | sed 's/ *$//')\n[ \"$cur\" = '{expect}' ] || fail ESS_ERR_CHANGED"
+                ));
+            }
+            // Rewrite one rules file with its `### tuple ###` blocks in the new order.
+            v.push(
+                r#"reorder() {
+  [ -f "$1" ] || fail ESS_ERR_CHANGED
+  awk -v ord="$2" -v want="$3" '
+    BEGIN { n = split(ord, o, " ") }
+    /^### tuple ###/ { k++; mode = 1 }
+    /^### END RULES ###/ { mode = 2; ended = 1 }
+    { if (mode == 0) head = head $0 "\n"; else if (mode == 1) blk[k] = blk[k] $0 "\n"; else tail = tail $0 "\n" }
+    END {
+      if (!ended || k != want + 0 || n != k) exit 3
+      for (i = 1; i <= n; i++) { x = o[i] + 0; if (x < 1 || x > k || seen[x]++) exit 3 }
+      printf "%s", head
+      for (i = 1; i <= n; i++) printf "%s", blk[o[i] + 0]
+      printf "%s", tail
+    }' "$1" > "$B/new.rules" || fail ESS_ERR_CHANGED
+  cat "$B/new.rules" > "$1" || fail ESS_ERR_CMD "could not write $1"
+}"#
+                .to_string(),
+            );
+            let list = |r: &[(u32, u32, String)]| r.iter().map(|x| x.1.to_string()).collect::<Vec<_>>().join(" ");
+            if moved(&r4) {
+                v.push(format!("reorder \"$UFWDIR/user.rules\" '{}' {a}", list(&r4)));
+            }
+            if moved(&r6) {
+                v.push(format!("reorder \"$UFWDIR/user6.rules\" '{}' {b}", list(&r6)));
+            }
+            v.push(run("ufw --force reload".into()));
+            // What ufw lists now must be exactly what was asked for.
+            let want: Vec<String> = r4.iter().chain(r6.iter()).map(|x| format!("'{}'", x.2)).collect();
+            v.push(format!(
+                "printf '%s\\n' {} > \"$B/expect.txt\"\nufw status numbered 2>&1 | grep -E '^\\[ *[0-9]+\\]' | sed -E 's/^\\[ *[0-9]+\\] *//' | tr -s ' ' | sed 's/ *$//' > \"$B/got.txt\"\ncmp -s \"$B/expect.txt\" \"$B/got.txt\" || fail ESS_ERR_CHANGED",
+                want.join(" ")
+            ));
+        }
         (FwBackend::Firewalld, FwAction::Delete { items }) => {
             if items.is_empty() {
                 return Err(Error::Invalid("nothing to delete".into()));
@@ -490,6 +580,9 @@ fn commands(backend: FwBackend, action: &FwAction) -> Result<Vec<String>> {
             v.push(run("ufw --force enable".into()));
         }
         (FwBackend::Ufw, FwAction::Disable) => v.push(run("ufw --force disable".into())),
+        (FwBackend::Firewalld, FwAction::Reorder { .. }) => {
+            return Err(Error::Invalid("firewalld rules have no order".into()));
+        }
         (FwBackend::Firewalld, FwAction::Enable) => {
             v.push("ports=$(ssh_ports); [ -n \"$ports\" ] || fail ESS_ERR_NOSSHPORT".into());
             v.push(run("systemctl enable --now firewalld".into()));
@@ -794,6 +887,34 @@ mod tests {
             let r = commands(FwBackend::Firewalld, &FwAction::Delete { items: vec![FwDeleteItem { id: id.into(), expect: String::new() }] });
             assert_eq!(r.is_ok(), ok, "{id}");
         }
+    }
+
+    #[test]
+    fn reordering_needs_the_whole_listing_and_checks_every_row() {
+        let it = |n: u32, t: &str| FwDeleteItem { id: n.to_string(), expect: t.into() };
+        let v4 = |order: &[(u32, &str)]| order.iter().map(|(n, t)| it(*n, t)).collect::<Vec<_>>();
+        let (a, b, c) = ((1, "22/tcp ALLOW IN Anywhere"), (2, "80/tcp ALLOW IN Anywhere"), (3, "3306/tcp DENY IN 10.0.0.9"));
+        let (a6, b6) = ((4, "22/tcp (v6) ALLOW IN Anywhere (v6)"), (5, "80/tcp (v6) ALLOW IN Anywhere (v6)"));
+        let act = |v4: Vec<FwDeleteItem>, v6: Vec<FwDeleteItem>| commands(FwBackend::Ufw, &FwAction::Reorder { v4, v6 });
+        let s = act(v4(&[c, a, b]), v4(&[a6, b6])).unwrap().join("\n");
+        assert!(s.contains("reorder \"$UFWDIR/user.rules\" '3 1 2' 3"), "{s}");
+        assert!(!s.contains("user6.rules"), "an unchanged family is left alone: {s}");
+        assert!(s.contains("[ \"$c4\" = '3' ] && [ \"$c6\" = '2' ]"), "{s}");
+        assert!(s.contains("[ \"$cur\" = '3306/tcp DENY IN 10.0.0.9' ] || fail ESS_ERR_CHANGED"), "{s}");
+        assert!(s.contains("ufw --force reload"), "{s}");
+        // IPv6 rows are positions inside user6.rules, not their shown numbers.
+        let s = act(v4(&[a, b, c]), v4(&[b6, a6])).unwrap().join("\n");
+        assert!(s.contains("reorder \"$UFWDIR/user6.rules\" '2 1' 2") && !s.contains("user.rules\" '"), "{s}");
+        // Nothing moved, a row missing, a number twice, a stray number, odd text: all refused.
+        assert!(act(v4(&[a, b, c]), v4(&[a6, b6])).is_err());
+        assert!(act(v4(&[c, a]), v4(&[a6, b6])).is_err());
+        assert!(act(v4(&[c, c, b]), v4(&[a6, b6])).is_err());
+        assert!(act(v4(&[(9, "x"), a, b]), v4(&[a6, b6])).is_err());
+        assert!(act(v4(&[c, a, (2, "80/tcp $(id)")]), v4(&[a6, b6])).is_err());
+        assert!(act(vec![], vec![]).is_err());
+        assert!(commands(FwBackend::Firewalld, &FwAction::Reorder { v4: v4(&[c, a, b]), v6: vec![] }).is_err());
+        let sum = FwAction::Reorder { v4: v4(&[c, a, b]), v6: v4(&[a6, b6]) }.summary();
+        assert_eq!(sum, "규칙 순서 변경: 3306/tcp DENY IN 10.0.0.9 → 22/tcp ALLOW IN Anywhere → 80/tcp ALLOW IN Anywhere", "{sum}");
     }
 
     const UFW_ON: &str = "ESS_TOOL=ufw\nESS_TOOL=iptables\nESS_SSHPORT=22\nESS_SSHPORT=2222\nESS_UFW_BEGIN\nStatus: active\n\n     To                         Action      From\n     --                         ------      ----\n[ 1] 22/tcp                     ALLOW IN    Anywhere\n[ 2] 80/tcp                     ALLOW IN    192.168.0.0/24\n[ 3] 22/tcp (v6)                ALLOW IN    Anywhere (v6)\n[ 4] 53                         DENY IN     10.0.0.5\nESS_UFW_END\nESS_UFWV_BEGIN\nStatus: active\nLogging: on (low)\nDefault: deny (incoming), allow (outgoing), disabled (routed)\nNew profiles: skip\nESS_UFWV_END\n";

@@ -1742,6 +1742,26 @@ case "$1" in
 esac
 "#;
 
+/// A stand-in `ufw` that, like the real one, keeps its rules in `user.rules` / `user6.rules` (one
+/// `### tuple ###` block per rule, in priority order) and lists them from there.
+const FAKE_UFW_FILES: &str = r#"#!/bin/sh
+ST='@ST@'
+if [ "$1" = --force ]; then shift; fi
+rows() { [ -f "$1" ] || return 0; awk -v suf="$2" '/^### tuple ###/{ to=$6; if ($5!="any") to=to "/" $5; act=($4=="allow")?"ALLOW IN":"DENY IN"; src=$9; if (src=="0.0.0.0/0"||src=="::/0") src="Anywhere"; if (suf!="") { to=to " (v6)"; if (src=="Anywhere") src="Anywhere (v6)" } print to "|" act "|" src }' "$1"; }
+case "$1" in
+  status)
+    if [ -f "$ST/active" ]; then echo "Status: active"; else echo "Status: inactive"; exit 0; fi
+    if [ "$2" = numbered ]; then
+      echo; echo "     To                         Action      From"; echo "     --                         ------      ----"
+      { rows "$ST/user.rules" ""; rows "$ST/user6.rules" v6; } | { n=0; while IFS='|' read -r to act from; do n=$((n+1)); printf '[%2d] %-26s %-11s %s\n' "$n" "$to" "$act" "$from"; done; }
+    elif [ "$2" = verbose ]; then echo "Default: deny (incoming), allow (outgoing), disabled (routed)"; fi ;;
+  reload) echo "Firewall reloaded" ;;
+  enable) : > "$ST/active"; echo "Firewall is active" ;;
+  disable) rm -f "$ST/active"; echo "Firewall stopped" ;;
+  *) echo "ERROR: unknown command"; exit 1 ;;
+esac
+"#;
+
 /// A stand-in `firewall-cmd` + `systemctl` with a runtime and a permanent configuration.
 const FAKE_FIREWALLD: &str = r#"#!/bin/sh
 ST='@ST@'
@@ -1882,6 +1902,62 @@ fn the_ufw_firewall_is_read_and_changed_with_the_safety_net() {
     // A rejected command (unknown rule number) reports why and leaves things as they were.
     let r = fw_change(&f, None, Some(SUDO_PW), FwBackend::Ufw, FwAction::Delete { items: vec![FwDeleteItem { id: "9".into(), expect: "x".into() }] });
     assert_eq!(r.outcome, ChangeOutcome::NotApplied, "{r:?}");
+}
+
+#[test]
+fn ufw_rules_are_put_in_a_new_order_through_the_rules_files() {
+    use ess_ssh::{ChangeOutcome, FwAction, FwBackend, FwDeleteItem};
+    let Some(f) = fw_fixture(&[("ufw", FAKE_UFW_FILES)]) else { return };
+    let tuple = |act: &str, proto: &str, port: &str, src: &str, any: &str| format!("### tuple ### {act} {proto} {port} {any} any {src} in\n-A ufw-user-input -p {proto} --dport {port} -j {}\n\n", if act == "allow" { "ACCEPT" } else { "DROP" });
+    let file = |blocks: &[String]| format!("*filter\n:ufw-user-input - [0:0]\n\n### RULES ###\n\n{}### END RULES ###\n\n### LOGGING ###\nCOMMIT\n", blocks.concat());
+    let v4 = [tuple("allow", "tcp", "22", "0.0.0.0/0", "0.0.0.0/0"), tuple("allow", "tcp", "80", "0.0.0.0/0", "0.0.0.0/0"), tuple("deny", "tcp", "3306", "10.0.0.9", "0.0.0.0/0")];
+    let v6 = [tuple("allow", "tcp", "22", "::/0", "::/0"), tuple("allow", "tcp", "80", "::/0", "::/0")];
+    let (u4, u6) = (format!("{}/user.rules", f.state), format!("{}/user6.rules", f.state));
+    std::fs::write(&u4, file(&v4)).unwrap();
+    std::fs::write(&u6, file(&v6)).unwrap();
+    std::fs::write(format!("{}/active", f.state), "").unwrap();
+    let (orig4, orig6) = (std::fs::read_to_string(&u4).unwrap(), std::fs::read_to_string(&u6).unwrap());
+
+    let st = fw_status(&f, Some(SUDO_PW));
+    assert!(st.active && st.rules.len() == 5, "{st:?}");
+    let item = |i: usize| FwDeleteItem { id: st.rules[i].id.clone(), expect: st.rules[i].text.clone() };
+    let items = |idx: &[usize]| idx.iter().map(|i| item(*i)).collect::<Vec<_>>();
+    let order = |f: &FwFx| fw_status(f, Some(SUDO_PW)).rules.iter().map(|r| format!("{}{}", r.to, if r.v6 { "6" } else { "" })).collect::<Vec<_>>().join(" ");
+    assert_eq!(order(&f), "22/tcp 80/tcp 3306/tcp 22/tcp6 80/tcp6");
+
+    // A listing that changed since it was shown is refused and nothing is touched.
+    let mut stale = items(&[2, 0, 1]);
+    stale[0].expect = "9999/tcp ALLOW IN Anywhere".into();
+    let r = fw_change(&f, None, Some(SUDO_PW), FwBackend::Ufw, FwAction::Reorder { v4: stale, v6: items(&[3, 4]) });
+    assert_eq!(r.outcome, ChangeOutcome::NotApplied, "{r:?}");
+    assert_eq!(std::fs::read_to_string(&u4).unwrap(), orig4);
+    // So is a list that leaves a rule out (a rule added meanwhile would be lost).
+    let short = FwAction::Reorder { v4: items(&[2, 0]), v6: items(&[3, 4]) };
+    assert!(rt().block_on(ess_ssh::firewall_change_with(&f.paths, &f.fx.server, &f.fx.key, None, &[], Some(SUDO_PW), FwBackend::Ufw, &short, Timeouts::default())).is_err());
+    assert_eq!(std::fs::read_to_string(&u4).unwrap(), orig4);
+
+    // A change that cuts the login check off is undone: both files are as they were.
+    let bogus = ess_core::keys::new_password_entry("bogus", "not-the-password", 1).unwrap();
+    let r = fw_change(&f, Some(&bogus), Some(SUDO_PW), FwBackend::Ufw, FwAction::Reorder { v4: items(&[2, 0, 1]), v6: items(&[3, 4]) });
+    assert_eq!(r.outcome, ChangeOutcome::RolledBack, "{r:?}");
+    assert_eq!((std::fs::read_to_string(&u4).unwrap(), std::fs::read_to_string(&u6).unwrap()), (orig4.clone(), orig6.clone()));
+    settle(&f.fx);
+
+    // IPv4 only: the deny moves to the front; the IPv6 file is not rewritten.
+    let r = fw_change(&f, None, Some(SUDO_PW), FwBackend::Ufw, FwAction::Reorder { v4: items(&[2, 0, 1]), v6: items(&[3, 4]) });
+    assert_eq!(r.outcome, ChangeOutcome::Applied, "{r:?}");
+    assert_eq!(std::fs::read_to_string(&u4).unwrap(), file(&[v4[2].clone(), v4[0].clone(), v4[1].clone()]), "blocks moved whole");
+    assert_eq!(std::fs::read_to_string(&u6).unwrap(), orig6);
+    assert_eq!(order(&f), "3306/tcp 22/tcp 80/tcp 22/tcp6 80/tcp6");
+    settle(&f.fx);
+
+    // Both families at once, from the listing as it is now.
+    let st = fw_status(&f, Some(SUDO_PW));
+    let item = |i: usize| FwDeleteItem { id: st.rules[i].id.clone(), expect: st.rules[i].text.clone() };
+    let r = fw_change(&f, None, Some(SUDO_PW), FwBackend::Ufw, FwAction::Reorder { v4: vec![item(1), item(2), item(0)], v6: vec![item(4), item(3)] });
+    assert_eq!(r.outcome, ChangeOutcome::Applied, "{r:?}");
+    assert_eq!(order(&f), "22/tcp 80/tcp 3306/tcp 80/tcp6 22/tcp6");
+    assert_eq!(std::fs::read_to_string(&u6).unwrap(), file(&[v6[1].clone(), v6[0].clone()]));
 }
 
 #[test]

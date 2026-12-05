@@ -79,5 +79,16 @@
  "포트 {0} 로 {1} 에서 오는 연결을 차단하는 규칙을 추가합니다.": "Adds a rule that blocks connections to port {0} from {1}.",
  "포트 {0} 로 오는 모든 연결을 차단하는 규칙을 추가합니다.": "Adds a rule that blocks all connections to port {0}.",
  "웹 HTTP 80": "Web HTTP 80",
- "웹 HTTPS 443": "Web HTTPS 443"
+ "웹 HTTPS 443": "Web HTTPS 443",
+ "먼저 순서 변경을 저장하거나 되돌리세요": "Save or undo the order change first",
+ "\n\n⚠ SSH 포트({0})를 막는 규칙이 허용 규칙보다 위에 있습니다. 접속이 막힐 수 있습니다(바꾼 뒤 확인에 실패하면 자동으로 되돌립니다).": "\n\n⚠ A rule that blocks the SSH port ({0}) is above the rule that allows it. You may lose access (if the check after the change fails, it is undone automatically).",
+ "규칙 순서를 바꿉니다. 위에 있을수록 먼저 검사합니다.\n\n{0}{1}": "Change the order of the rules. The higher a rule is, the earlier it is checked.\n\n{0}{1}",
+ "위에서부터 차례로 검사해 처음 맞는 규칙이 적용됩니다. ⠿ 를 끌거나 ▲▼ 로 순서(우선순위)를 바꾼 뒤 '변경 저장'을 누르세요.": "Rules are checked from the top and the first match applies. Drag ⠿ or use ▲▼ to change the order (priority), then press 'Save changes'.",
+ "순서를 바꿨습니다. 아직 서버에는 적용되지 않았습니다.": "The order has changed. It has not been applied to the server yet.",
+ "변경 저장": "Save changes",
+ "끌어서 순서 바꾸기": "Drag to reorder",
+ "IPv6 전용": "IPv6 only",
+ "IPv4 전용": "IPv4 only",
+ "위로": "Move up",
+ "아래로": "Move down"
 }

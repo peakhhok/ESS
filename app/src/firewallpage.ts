@@ -35,6 +35,29 @@ const actionText = (a: string) => (/^allow/i.test(a) ? t("허용") : /^deny|^dro
 const actionClass = (a: string) => (/^allow/i.test(a) ? "ok" : /^deny|^drop|^reject/i.test(a) ? "bad" : "");
 const fromText = (f: string) => (f === "Anywhere" ? t("모든 곳") : f);
 
+/** One line of the ufw list as the user thinks of it: a rule, with its IPv4 and IPv6 copies together. */
+interface RuleGroup { key: string; v4: FwRule | null; v6: FwRule | null }
+
+function groupRules(rows: FwRule[]): RuleGroup[] {
+  const v4 = rows.filter((r) => !r.v6), v6 = rows.filter((r) => r.v6);
+  const same = (a: FwRule, b: FwRule) => a.to === b.to && a.action === b.action && a.from === b.from;
+  const used = new Set<string>();
+  const groups: RuleGroup[] = v4.map((r) => {
+    const twin = v6.find((x) => !used.has(x.id) && same(r, x)) ?? null;
+    if (twin) used.add(twin.id);
+    return { key: r.id, v4: r, v6: twin };
+  });
+  // A rule that exists for IPv6 only keeps its place after the rule that came before it there.
+  let prev: RuleGroup | null = null;
+  for (const x of v6) {
+    if (used.has(x.id)) { prev = groups.find((g) => g.v6 === x) ?? prev; continue; }
+    const g: RuleGroup = { key: x.id, v4: null, v6: x };
+    groups.splice(prev ? groups.indexOf(prev) + 1 : 0, 0, g);
+    prev = g;
+  }
+  return groups;
+}
+
 export function renderFirewall(container: HTMLElement, ov: Overview) {
   clear(container);
   const servers = [...ov.servers].sort((a, b) => Number(a.jump_only) - Number(b.jump_only) || a.name.localeCompare(b.name));
@@ -119,6 +142,7 @@ export function renderFirewall(container: HTMLElement, ov: Overview) {
     }
 
     let busy = false;
+    let staged = false; // a new rule order is waiting for the save button
     const result = h("div", {});
     if (message) result.append(message);
     const say = (kind: "ok" | "warn" | "bad" | "muted", text: string) => h("div", { class: kind === "muted" ? "muted" : `callout ${kind === "ok" ? "" : kind}` }, text);
@@ -126,6 +150,7 @@ export function renderFirewall(container: HTMLElement, ov: Overview) {
     /** Runs one change and then shows what happened and re-reads the firewall. */
     const apply = async (action: FwAction, ask: string) => {
       if (busy || !st.backend) return;
+      if (staged && action.kind !== "reorder") { toast(t("먼저 순서 변경을 저장하거나 되돌리세요"), "err"); return; }
       if (!confirm(t("{0}\n\n{1}\n\n계속할까요?", ask, SAFE))) return;
       busy = true;
       statusEl.querySelectorAll("button").forEach((b) => ((b as HTMLButtonElement).disabled = true));
@@ -163,9 +188,99 @@ export function renderFirewall(container: HTMLElement, ov: Overview) {
     // ---- rules ----
     const rows = st.rules;
     const table = h("div", { class: "fw-rules" });
+    const remove = (r: FwRule) => {
+      // ufw lists every rule twice (IPv4 and IPv6): delete the twin together with it.
+      const twins = st.backend === "ufw" ? rows.filter((x) => x.to === r.to && x.action === r.action && x.from === r.from) : [r];
+      const items = twins.map((x) => ({ id: x.id, expect: x.text }));
+      const isSsh = /^allow/i.test(r.action) && st.ssh_ports.some((p) => r.to === `${p}` || r.to.startsWith(`${p}/`));
+      void apply({ kind: "delete", items }, t("규칙 '{0} {1} {2}'을(를) 지웁니다.{3}{4}", r.to, actionText(r.action), fromText(r.from), twins.length > 1 ? t(" (IPv4·IPv6 항목을 함께)") : "", isSsh ? t("\n\n⚠ 이 서버의 SSH 포트 허용 규칙입니다. 지우면 접속이 막힐 수 있습니다(바꾼 뒤 확인에 실패하면 자동으로 되돌립니다).") : ""));
+    };
     if (!st.active) table.append(h("div", { class: "muted fw-empty" }, st.backend === "ufw" ? t("방화벽이 꺼져 있어서 지금은 규칙이 적용되지 않습니다. 켜면 허용한 포트만 열립니다.") : t("방화벽이 꺼져 있습니다. 먼저 켜세요.")));
     else if (!rows.length) table.append(h("div", { class: "muted fw-empty" }, t("규칙이 없습니다.")));
-    else {
+    else if (st.backend === "ufw") {
+      // ufw checks the rules from the top and the first one that matches wins: the order is the priority.
+      const groups = groupRules(rows);
+      let order = [...groups];
+      const initial = groups.map((g) => g.key).join();
+      const bar = h("div", {});
+      const dirty = () => order.map((g) => g.key).join() !== initial;
+      const move = (i: number, to: number) => {
+        if (to < 0 || to >= order.length || to === i) return;
+        const [g] = order.splice(i, 1);
+        order.splice(to, 0, g);
+        paint();
+      };
+      const head = (g: RuleGroup) => (g.v4 ?? g.v6)!;
+      /** Would the new order let a block rule catch the SSH port before the rule that allows it? */
+      const sshWarning = (): string => {
+        for (const p of st.ssh_ports) {
+          const hits = (g: RuleGroup) => { const r = head(g); return r.to === `${p}` || r.to === `${p}/tcp`; };
+          const allowAt = order.findIndex((g) => hits(g) && /^allow/i.test(head(g).action));
+          const blockAt = order.findIndex((g) => /^(deny|reject)/i.test(head(g).action) && (hits(g) || head(g).to === "Anywhere"));
+          if (blockAt >= 0 && (allowAt < 0 || blockAt < allowAt) && head(order[blockAt]).from === "Anywhere") return t("\n\n⚠ SSH 포트({0})를 막는 규칙이 허용 규칙보다 위에 있습니다. 접속이 막힐 수 있습니다(바꾼 뒤 확인에 실패하면 자동으로 되돌립니다).", p);
+        }
+        return "";
+      };
+      const save = () => {
+        const list = (pick: (g: RuleGroup) => FwRule | null) => order.map(pick).filter((r): r is FwRule => r !== null).map((r) => ({ id: r.id, expect: r.text }));
+        const summary = order.map((g, i) => `${i + 1}. ${head(g).to} ${actionText(head(g).action)} ${fromText(head(g).from)}`).join("\n");
+        void apply({ kind: "reorder", v4: list((g) => g.v4), v6: list((g) => g.v6) }, t("규칙 순서를 바꿉니다. 위에 있을수록 먼저 검사합니다.\n\n{0}{1}", summary, sshWarning()));
+      };
+      const paintBar = () => {
+        clear(bar);
+        if (!dirty()) { bar.append(h("div", { class: "muted fw-hint" }, t("위에서부터 차례로 검사해 처음 맞는 규칙이 적용됩니다. ⠿ 를 끌거나 ▲▼ 로 순서(우선순위)를 바꾼 뒤 '변경 저장'을 누르세요."))); return; }
+        bar.append(h("div", { class: "callout fw-dirty" },
+          h("span", {}, t("순서를 바꿨습니다. 아직 서버에는 적용되지 않았습니다.")), h("span", { class: "spacer" }),
+          h("button", { class: "btn small ghost", type: "button", onclick: () => { order = [...groups]; paint(); } }, t("되돌리기")),
+          h("button", { class: "btn small primary", type: "button", onclick: save }, t("변경 저장"))));
+      };
+      const paint = () => {
+        staged = dirty();
+        clear(table);
+        table.append(h("div", { class: "fw-row fw-ord fw-th" }, h("span", {}), h("span", {}, "#"), h("span", {}, t("대상 (포트)")), h("span", {}, t("동작")), h("span", {}, t("출발지")), h("span", {})));
+        order.forEach((g, i) => {
+          const r = head(g);
+          const grip = h("span", { class: "fw-grip", title: t("끌어서 순서 바꾸기") }, "⠿");
+          const row = h("div", { class: "fw-row fw-ord", "data-k": g.key },
+            grip, h("span", { class: "muted mono" }, String(i + 1)),
+            h("span", { class: "mono" }, r.to, !g.v4 ? h("span", { class: "pill", style: "margin-left:6px" }, t("IPv6 전용")) : !g.v6 ? h("span", { class: "pill", style: "margin-left:6px" }, t("IPv4 전용")) : null),
+            h("span", { class: `fw-act ${actionClass(r.action)}` }, actionText(r.action)),
+            h("span", { class: "mono" }, fromText(r.from)),
+            h("span", { class: "fw-btns" },
+              h("button", { class: "btn small ghost", type: "button", title: t("위로"), disabled: i === 0, onclick: () => move(i, i - 1) }, "▲"),
+              h("button", { class: "btn small ghost", type: "button", title: t("아래로"), disabled: i === order.length - 1, onclick: () => move(i, i + 1) }, "▼"),
+              h("button", { class: "btn small ghost danger", type: "button", title: t("이 규칙 지우기"), disabled: dirty(), onclick: () => remove(r) }, "🗑")));
+          grip.addEventListener("pointerdown", (ev) => startDrag(ev as PointerEvent, row, g));
+          table.append(row);
+        });
+        paintBar();
+      };
+      /** Drag a row with the pointer (HTML5 drag-and-drop is not available inside the app window). */
+      const startDrag = (ev: PointerEvent, row: HTMLElement, g: RuleGroup) => {
+        if (ev.button !== 0 || busy) return;
+        ev.preventDefault();
+        const rowsEl = () => [...table.querySelectorAll<HTMLElement>(".fw-row.fw-ord:not(.fw-th)")];
+        const startY = ev.clientY;
+        row.classList.add("fw-lift");
+        const target = (y: number) => { let at = 0; for (const x of rowsEl()) { if (x === row) continue; const r = x.getBoundingClientRect(); if (y > r.top + r.height / 2) at++; } return at; };
+        const mv = (e: PointerEvent) => {
+          row.style.transform = `translateY(${e.clientY - startY}px)`;
+          const list = rowsEl().filter((x) => x !== row);
+          list.forEach((x) => x.classList.remove("fw-drop-before", "fw-drop-after"));
+          const at = target(e.clientY);
+          if (at < list.length) list[at].classList.add("fw-drop-before"); else list[list.length - 1]?.classList.add("fw-drop-after");
+        };
+        const up = (e: PointerEvent) => {
+          window.removeEventListener("pointermove", mv); window.removeEventListener("pointerup", up); window.removeEventListener("pointercancel", up);
+          const at = target(e.clientY);
+          row.classList.remove("fw-lift"); row.style.transform = "";
+          if (e.type === "pointerup") { move(order.indexOf(g), at); } else paint();
+        };
+        window.addEventListener("pointermove", mv); window.addEventListener("pointerup", up); window.addEventListener("pointercancel", up);
+      };
+      paint();
+      statusEl.append(table, bar);
+    } else {
       table.append(h("div", { class: "fw-row fw-th" }, h("span", {}, t("대상 (포트)")), h("span", {}, t("동작")), h("span", {}, t("출발지")), h("span", {})));
       for (const r of rows) {
         table.append(h("div", { class: "fw-row" },
@@ -175,14 +290,7 @@ export function renderFirewall(container: HTMLElement, ov: Overview) {
           h("button", { class: "btn small ghost danger", type: "button", title: t("이 규칙 지우기"), onclick: () => void remove(r) }, "🗑")));
       }
     }
-    const remove = (r: FwRule) => {
-      // ufw lists every rule twice (IPv4 and IPv6): delete the twin together with it.
-      const twins = st.backend === "ufw" ? rows.filter((x) => x.to === r.to && x.action === r.action && x.from === r.from) : [r];
-      const items = twins.map((x) => ({ id: x.id, expect: x.text }));
-      const isSsh = /^allow/i.test(r.action) && st.ssh_ports.some((p) => r.to === `${p}` || r.to.startsWith(`${p}/`));
-      void apply({ kind: "delete", items }, t("규칙 '{0} {1} {2}'을(를) 지웁니다.{3}{4}", r.to, actionText(r.action), fromText(r.from), twins.length > 1 ? t(" (IPv4·IPv6 항목을 함께)") : "", isSsh ? t("\n\n⚠ 이 서버의 SSH 포트 허용 규칙입니다. 지우면 접속이 막힐 수 있습니다(바꾼 뒤 확인에 실패하면 자동으로 되돌립니다).") : ""));
-    };
-    statusEl.append(table);
+    if (!(st.backend === "ufw" && st.active && rows.length)) statusEl.append(table);
 
     // ---- add a rule ----
     if (st.backend === "ufw" || st.active) {

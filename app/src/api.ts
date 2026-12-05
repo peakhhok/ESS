@@ -357,6 +357,7 @@ export interface FirewallStatus {
 export type FwAction =
   | { kind: "allow" | "deny"; port: string; proto: "tcp" | "udp" | "any"; from: string | null }
   | { kind: "delete"; items: { id: string; expect: string }[] }
+  | { kind: "reorder"; v4: { id: string; expect: string }[]; v6: { id: string; expect: string }[] }
   | { kind: "enable" }
   | { kind: "disable" };
 

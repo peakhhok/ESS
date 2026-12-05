@@ -377,3 +377,9 @@ Debian/Ubuntu의 기본 `vi`는 `vim-tiny`이고, 사용자 `~/.vimrc`(또는 `~
 - 디스크 카드를 누르면 `diskdetail.ts` 상세 화면(← 서버 상태로 돌아옴). 백엔드 `crates/ess-ssh/src/disk.rs` 의 `server_disks` 가 한 번 읽어 온다(폴링 안 함): `lsblk -b -P`(없으면 /proc/partitions)로 구조 트리, `df -PT`·`df -iP` 로 공간·inode, `/proc/mounts` 로 읽기 전용 여부, `/proc/mdstat` 로 RAID, `smartctl -H -A` 로 SMART.
 - SMART 는 관리자 권한이 필요해서 root 로그인이거나 sudo 비밀번호(저장/입력)가 있을 때만 스크립트에 붙인다. 없으면 나머지는 그대로 보여 주고 "SMART 는 읽지 않았다"고 안내.
 - 요약(findings): 공간 80%↑ 경고/90%↑ 위험, inode 80/90%, 의도치 않은 읽기 전용 마운트, 저하된 RAID([U_]), SMART 실패·불량 섹터·SSD 수명·온도.
+
+## 방화벽 규칙 우선순위 편집 (ufw, 다음 버전)
+- ufw 는 규칙을 위에서부터 검사해 처음 맞는 것을 적용한다(그래서 "허용 뒤에 놓인 차단"은 효과가 없다). 방화벽 화면의 ufw 규칙 표는 IPv4·IPv6 쌍을 한 줄로 묶어(`groupRules`) 번호(우선순위)·⠿ 손잡이·▲▼·🗑 를 보여 준다. IPv6 전용 규칙은 자기 앞 규칙 뒤에 끼워 넣는다.
+- 순서는 **화면에서만 먼저 바꾸고**(드래그는 pointer 이벤트 — Tauri 창에서는 HTML5 drag&drop 이 막힐 수 있다) 위쪽에 "순서를 바꿨습니다 · 되돌리기 / 변경 저장" 띠가 뜬다. 저장 전에는 서버로 아무것도 안 가고, 대기 중에는 삭제·규칙 추가를 막는다. 저장 확인창에 새 순서 전체를 보여 주고, SSH 포트를 막는 규칙이 허용 규칙보다 위로 올라가면 경고한다.
+- 백엔드 `FwAction::Reorder { v4, v6 }`(ufw 전용; firewalld 는 순서가 없다): 각 항목은 보이는 번호+규칙 글(삭제와 같은 `expect`). 번호가 `1..a`(IPv4), `a+1..a+b`(IPv6) 를 정확히 한 번씩 덮는지(= 목록 전체) Rust 에서 검사하고, 서버에서 규칙 수·각 줄 글이 같은지 다시 확인한다(그 사이 규칙이 바뀌었으면 `ESS_ERR_CHANGED`). 그다음 `/etc/ufw/user.rules`·`user6.rules` 의 `### tuple ###` 블록(`### END RULES ###` 앞까지)을 새 순서로 다시 써서(awk, 바뀐 쪽 파일만, 소유자·권한 유지) `ufw --force reload`, 마지막으로 `ufw status numbered` 가 요청한 순서와 정확히 같은지 비교한다. 이 전부가 기존 안전 절차(백업·새 접속 확인·서버의 자동 되돌리기) 안에서 돈다.
+- 테스트: 단위(검증·명령 생성) + 실제 sshd 에 파일 기반 가짜 ufw(`FAKE_UFW_FILES`)로 실제 블록 재배열·옛 목록 거절·접속 확인 실패 시 두 파일 복구, Playwright(`fw-check`: 버튼·드래그·되돌리기·저장·삭제/추가 차단).
