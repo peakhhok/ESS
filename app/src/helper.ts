@@ -5,6 +5,7 @@
 // and editing all just work, and a password prompt (which echoes nothing) shows nothing.
 import { installCommand, notFoundCommand, type ToolsInfo } from "./install-help";
 import { commandWord, detectProgram, programFor, type Program, type ProgramId } from "./screen-help";
+import { completion, matchEntries, pathWord, type Lookup, type PathItem } from "./pathhint";
 import { COMMANDS, COMMAND_MAP, SEC_PATHS, SEC_TAG, TAGS, commandsWithTag, tagsOf, type Cmd, type Opt, type Sub } from "./cmd-help";
 import { analyzeSql, SQL_NAME, sqlStarters, sqlTags, sqlWithTag, type Ctx, type SqlCtx, type SqlRow } from "./sql-help";
 import { h } from "./util";
@@ -130,6 +131,7 @@ export type Help =
   | { kind: "idle" }
   | { kind: "program"; id: ProgramId; prog: Program }
   | { kind: "notfound"; cmd: string }
+  | { kind: "path"; abs: string | null; prefix: string; state: "loading" | "error" | "ready"; items: PathItem[]; more: number }
   | { kind: "start"; ctx: Ctx }
   | { kind: "sql"; ctx: SqlCtx; title: string; desc: string; note: string; rows: SqlRow[] }
   | { kind: "cmds"; typed: string; items: { name: string; d: string }[]; total: number; exact: Cmd | null }
@@ -257,7 +259,21 @@ export interface HelperUi {
   refresh(): void;
 }
 
-export function createHelper(insert: (text: string) => void): HelperUi {
+/** The command a line really runs (after sudo & co.), and whether the last word is one of its arguments. */
+function realCommand(words: string[]): { cmd: string | null; isArg: boolean } {
+  const last = words.length - 1;
+  let i = 0;
+  while (i < last && WRAPPERS.has(words[i])) {
+    i++;
+    if (words[i - 1] === "sudo") while (i < last && words[i].startsWith("-")) i += SUDO_VALUE.has(words[i]) ? 2 : 1;
+  }
+  return { cmd: words[i] ?? null, isArg: i < last };
+}
+
+/** Looks a folder up on the connected server (null = cannot tell, e.g. a relative path without a known current folder). */
+export type PathLookup = (dirPart: string) => Lookup | null;
+
+export function createHelper(insert: (text: string) => void, lookupPath: PathLookup | null = null): HelperUi {
   const head = h("div", { class: "hp-head" });
   const note = h("div", { class: "hp-note muted" });
   const tagsEl = h("div", { class: "hp-tags" });
@@ -323,7 +339,19 @@ export function createHelper(insert: (text: string) => void): HelperUi {
       const nf = notFoundAbove(term);
       if (nf) help = { kind: "notfound", cmd: nf };
     }
-    const s = JSON.stringify([help.kind, help.kind === "program" ? help.id : "", help.kind === "notfound" ? help.cmd : "", tools ? [tools.pm, tools.root, [...tools.missing].join(","), tools.sbin.size] : "", "ctx" in help ? help.ctx : "", help.kind === "start" ? picked[help.ctx] ?? null : "", help.kind === "sql" ? [help.title, help.desc, help.rows.map((r) => r.k + (r.used ? "*" : "") + r.ins).join("|")] : "", "typed" in help ? help.typed : "", "word" in help ? help.word : "", "name" in help ? help.name : "", "sub" in help ? help.sub?.n : "", "lead" in help ? help.lead : "", "used" in help ? [...help.used] : ""]);
+    if (!program && input && input.ctx === "shell" && lookupPath && (help.kind === "args" || help.kind === "unknown" || help.kind === "idle" || help.kind === "cmds")) {
+      const words = wordsOf(input.text);
+      if (words) {
+        const rc = realCommand(words);
+        const pw = pathWord(input.text, words, rc.cmd, rc.isArg);
+        const r = pw ? lookupPath(pw.dirPart) : null;
+        if (pw && r) {
+          const m = r.state === "ready" ? matchEntries(r.entries, pw.prefix, pw.dirsOnly) : { items: [], more: 0 };
+          help = { kind: "path", abs: r.abs, prefix: pw.prefix, state: r.state, items: m.items, more: m.more };
+        }
+      }
+    }
+    const s = JSON.stringify([help.kind, help.kind === "path" ? [help.abs, help.prefix, help.state, help.more, help.items.map((i) => i.name + (i.isDir ? "/" : "")).join("\u0001")] : "", help.kind === "program" ? help.id : "", help.kind === "notfound" ? help.cmd : "", tools ? [tools.pm, tools.root, [...tools.missing].join(","), tools.sbin.size] : "", "ctx" in help ? help.ctx : "", help.kind === "start" ? picked[help.ctx] ?? null : "", help.kind === "sql" ? [help.title, help.desc, help.rows.map((r) => r.k + (r.used ? "*" : "") + r.ins).join("|")] : "", "typed" in help ? help.typed : "", "word" in help ? help.word : "", "name" in help ? help.name : "", "sub" in help ? help.sub?.n : "", "lead" in help ? help.lead : "", "used" in help ? [...help.used] : ""]);
     if (s === sig) return;
     sig = s;
     list.replaceChildren();
@@ -402,6 +430,19 @@ export function createHelper(insert: (text: string) => void): HelperUi {
           const key = h("span", {}, h("b", {}, r.k.slice(0, r.hl)), r.k.slice(r.hl));
           list.append(item(key, r.used ? `${r.d}  (이미 입력함)` : r.d, r.ins, { used: r.used, title: r.d }));
         }
+        break;
+      }
+      case "path": {
+        head.append(h("b", {}, help.abs ?? "~"), h("span", { class: "muted" }, " — 이 서버의 폴더"));
+        if (help.state === "loading") note.textContent = "불러오는 중…";
+        else if (help.state === "error") note.textContent = "없는 폴더이거나 읽을 수 없습니다";
+        else if (help.items.length === 0) note.textContent = help.prefix ? `“${help.prefix}” 로 시작하는 것이 없습니다` : "비어 있습니다";
+        else note.textContent = "눌러서 이어 쓰기 — 폴더는 / 까지 입력됩니다";
+        for (const it of help.items) {
+          const key = h("span", {}, h("b", {}, it.name.slice(0, help.prefix.length)), it.name.slice(help.prefix.length) + (it.isDir ? "/" : ""));
+          list.append(item(key, it.isDir ? "폴더" : it.isLink ? "링크" : "파일", completion(it.name, help.prefix, it.isDir), { title: `${help.abs === "/" ? "" : help.abs}/${it.name}` }));
+        }
+        if (help.more > 0) moreEl.textContent = `…외 ${help.more}개 (더 입력하면 줄어듭니다)`;
         break;
       }
       case "unknown":

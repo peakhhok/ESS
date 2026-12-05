@@ -9,6 +9,7 @@ import { api, errText, events, type Overview, type Server, type ServerInput } fr
 import { handleDrop, initTransfers, resetTransfers, shQuote, showCwd, showTip, statusBar, type UploadTarget } from "./transfers";
 import * as files from "./files";
 import { createHelper, helperEnabled, onHelperEnabled } from "./helper";
+import { DirLister } from "./pathhint";
 import { b64decode, b64encode, clear, contextMenu, copyText, field, h, modal, toast, type MenuEntry } from "./util";
 
 interface Session {
@@ -53,11 +54,15 @@ const filesBtn = h("button", { class: "btn small files-toggle", title: "연결�
 filesBtn.classList.toggle("on", files.isOpen());
 const tabbar = h("div", { class: "tabbar" }, tabs, filesBtn);
 // The Linux helper strip sits under the terminal (not under the directory panel).
+const dirLister = new DirLister(() => helper.refresh());
 const helper = createHelper((text) => {
   const s = activeId ? sessions.get(activeId) : undefined;
   if (!s || s.closed) return;
   void api.terminalWrite(s.id, b64encode(text)).catch(() => {});
   s.term.focus();
+}, (dirPart) => {
+  const s = activeId ? sessions.get(activeId) : undefined;
+  return s && !s.closed ? dirLister.lookup(s.server.id, dirPart, s.cwd) : null;
 });
 const termMain = h("div", { class: "term-main" }, panes, helper.el);
 const termBody = h("div", { class: "term-body" }, termMain, files.handle, files.panel);
@@ -558,6 +563,7 @@ function closeSession(id: string) {
   const wasActive = activeId === id;
   const at = order.indexOf(id);
   destroy(s);
+  if (![...sessions.values()].some((o) => o.server.id === s.server.id)) dirLister.forget(s.server.id);
   const rest = [...sessions.keys()];
   if (wasActive) {
     // Like a browser: move to the neighbour on the right, else on the left.
