@@ -264,7 +264,7 @@ pub(crate) fn assess(eff: &[(String, String)]) -> Vec<Finding> {
     }
     match first(eff, "allowtcpforwarding") {
         Some("no") => out.push(f(Level::Info, "포트 전달 막힘", "이 서버는 경유 서버(바스티온)로 쓸 수 없습니다.")),
-        Some("yes") | Some("all") => out.push(f(Level::Info, "포트 전달(터널) 허용", "SSH 로 들어온 사람이 이 서버를 거쳐 다른 곳에 연결할 수 있습니다. 경유 서버(바스티온)로 쓰려면 필요하니, 그렇게 쓰고 있다면 정상입니다. 아니라면 AllowTcpForwarding no 로 끌 수 있습니다.")),
+        Some("yes") | Some("all") => out.push(f(Level::Info, "포트 전달(터널) 허용", "경유 서버로 쓰려면 필요합니다. 쓰지 않는다면 AllowTcpForwarding no 로 끌 수 있습니다.")),
         _ => {}
     }
     extra_findings(eff, &mut out);
@@ -284,22 +284,22 @@ fn weak_in(eff: &[(String, String)], key: &str, weak: &[&str]) -> Vec<String> {
 fn extra_findings(eff: &[(String, String)], out: &mut Vec<Finding>) {
     let yes = |k: &str| first(eff, k) == Some("yes");
     if yes("x11forwarding") {
-        out.push(f(Level::Info, "X11 전달(원격 GUI 창) 허용", "서버의 그래픽 프로그램 창을 내 PC 에 띄우는 기능입니다. 쓰지 않는다면 X11Forwarding no 로 끄는 것이 좋습니다(공격 경로가 하나 줄어듭니다)."));
+        out.push(f(Level::Info, "X11 전달(원격 GUI 창) 허용", "서버의 그래픽 창을 내 PC 에 띄우는 기능입니다. 쓰지 않는다면 X11Forwarding no 가 좋습니다."));
     }
     if let Some(n) = first(eff, "maxauthtries").and_then(|v| v.parse::<u32>().ok()) {
         if n > 6 {
-            out.push(f(Level::Info, &format!("한 번 접속에 인증 시도 {n}번까지 허용"), "MaxAuthTries 가 기본(6)보다 큽니다. 비밀번호 대입 공격에 시도 기회를 더 주는 셈이니 3~6 정도로 줄이는 것이 좋습니다."));
+            out.push(f(Level::Info, &format!("한 번 접속에 인증 시도 {n}번까지 허용"), "기본(6)보다 큽니다. 3~6 정도로 줄이는 것이 좋습니다."));
         }
     }
     if yes("permituserenvironment") {
         out.push(f(Level::Warn, "사용자가 접속 환경 변수를 바꿀 수 있음", "PermitUserEnvironment yes: 사용자가 ~/.ssh/environment 로 LD_PRELOAD 같은 값을 넣어 제한을 우회할 수 있습니다. 특별한 이유가 없다면 no 가 맞습니다."));
     }
     match first(eff, "gatewayports") {
-        Some("yes") | Some("clientspecified") => out.push(f(Level::Info, "원격 포트 전달을 바깥에 공개할 수 있음", "GatewayPorts 가 켜져 있어 ssh -R 로 만든 터널이 다른 컴퓨터에서도 접속됩니다. 의도한 것이 아니라면 GatewayPorts no 로 두세요.")),
+        Some("yes") | Some("clientspecified") => out.push(f(Level::Info, "원격 포트 전달을 바깥에 공개할 수 있음", "ssh -R 로 만든 터널에 다른 컴퓨터도 접속할 수 있습니다. 의도한 것이 아니라면 GatewayPorts no 로 두세요.")),
         _ => {}
     }
     if yes("allowagentforwarding") {
-        out.push(f(Level::Info, "에이전트 전달 허용", "ssh -A 로 내 PC 의 키를 이 서버에서 빌려 쓸 수 있습니다. 서버의 root 가 그동안 그 키를 쓸 수도 있으니, 쓰지 않는다면 AllowAgentForwarding no 가 안전합니다. (ESS 의 경유 접속은 이 기능을 쓰지 않습니다.)"));
+        out.push(f(Level::Info, "에이전트 전달 허용", "ssh -A 로 내 PC 의 키를 이 서버에서 빌려 쓸 수 있습니다. 쓰지 않는다면 AllowAgentForwarding no 가 안전합니다."));
     }
     let weak: Vec<String> = [("ciphers", WEAK_CIPHERS, "암호"), ("macs", WEAK_MACS, "무결성 검사(MAC)"), ("kexalgorithms", WEAK_KEX, "키 교환")]
         .iter()
