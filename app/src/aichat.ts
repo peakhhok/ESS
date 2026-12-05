@@ -352,8 +352,12 @@ function paintSetup(into: HTMLElement, installed: boolean) {
   const action: HTMLElement[] = [];
   if (setupBusy === "login") {
     action.push(h("div", { class: "callout" }, "브라우저가 열립니다. 로그인을 마치면 이 창이 자동으로 바뀝니다."));
-    if (loginLines.length) action.push(h("pre", { class: "mono snippet", style: "max-height:140px;overflow:auto;white-space:pre-wrap;word-break:break-all" }, loginLines.join("\n")));
-    action.push(h("div", { class: "toolbar" }, h("button", { class: "btn ghost", type: "button", onclick: () => void api.aiLoginCancel().catch(() => {}) }, "로그인 취소")));
+    if (loginLines.length) action.push(h("pre", { class: "mono snippet", style: "max-height:140px;overflow:auto;white-space:pre-wrap;word-break:break-all" }, loginLines.map((l) => (l.length > 110 ? l.slice(0, 110) + "… (전체는 '주소 복사')" : l)).join("\n")));
+    const url = loginLines.map((l) => l.match(/https?:\/\/\S+/)?.[0]).find((u) => !!u);
+    action.push(h("div", { class: "toolbar" },
+      url ? h("button", { class: "btn", type: "button", onclick: () => void copyText(url, "주소를 복사했습니다") }, "주소 복사") : null,
+      h("button", { class: "btn ghost", type: "button", onclick: () => void api.aiLoginCancel().catch(() => {}) }, "로그인 취소")));
+    if (url) action.push(h("p", { class: "muted", style: "font-size:12px" }, "브라우저가 열리지 않았다면 위 주소를 복사해 직접 여세요. 다만 그 주소로 로그인하면 화면에 코드가 나오는데, ESS 는 코드를 받지 않습니다. 그때는 '로그인 취소' 후 PowerShell 에서 claude auth login 을 직접 실행하세요."));
   } else if (setupBusy === "install") {
     action.push(h("div", { class: "callout" }, "PowerShell 창에서 설치가 진행 중입니다. 끝나면 이 창이 자동으로 확인합니다."));
     action.push(h("div", { class: "toolbar" }, h("button", { class: "btn ghost", type: "button", onclick: () => { stopInstallWatch(); setupBusy = null; paint(); } }, "기다리지 않기")));
@@ -371,7 +375,7 @@ function paintSetup(into: HTMLElement, installed: boolean) {
     ...rows,
     plat === "windows" ? h("p", { class: "muted", style: "font-size:12px" }, installed ? "Windows 에서는 설치 프로그램(claude.exe)으로 설치한 Claude Code 만 지원합니다 (npm 으로 설치한 .cmd 는 안 됩니다)." : "Windows 에서는 위 방법으로 설치되는 claude.exe 만 지원합니다 (npm 으로 설치한 .cmd 는 안 됩니다).") : null,
     h("div", { class: "toolbar", style: "margin-top:12px" },
-      h("button", { class: "btn primary", type: "button", onclick: () => { status = null; paint(); } }, "다시 확인"),
+      h("button", { class: "btn primary", type: "button", onclick: () => { setupNote = ""; status = null; paint(); } }, "다시 확인"),
       h("button", { class: "btn ghost", type: "button", onclick: () => void setAiEnabled(false) }, "끄기"))));
 }
 
@@ -408,7 +412,7 @@ function paintSelect() {
   selectEl.append(h("option", { value: "" }, "＋ 새 대화"));
   const known = chats.some((c) => c.id === cur.id);
   if (!known && cur.messages.length) selectEl.append(h("option", { value: cur.id, selected: true }, cur.title || "(제목 없음)"));
-  for (const c of chats) selectEl.append(h("option", { value: c.id, selected: c.id === cur.id }, `${c.title || "(제목 없음)"} · ${c.count}`));
+  for (const c of chats) selectEl.append(h("option", { value: c.id, selected: c.id === cur.id }, `${c.title || "(제목 없음)"} · 메시지 ${c.count}개`));
   if (!cur.messages.length) selectEl.value = "";
 }
 

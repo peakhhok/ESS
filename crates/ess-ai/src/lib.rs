@@ -151,7 +151,7 @@ fn plain_line(raw: &str) -> String {
             out.push(c);
         }
     }
-    out.trim().chars().take(300).collect()
+    out.trim().chars().take(2000).collect()
 }
 
 /// Run `claude auth login`. Claude Code opens the browser, the person signs in there and Claude
