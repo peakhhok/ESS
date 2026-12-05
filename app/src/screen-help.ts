@@ -1,7 +1,8 @@
-// Help for full-screen programs (nano, vi/vim, less/man, top/htop/btop, tmux, screen, mc, ncdu). While one of them is open the
+// Help for full-screen programs (editors, pagers, monitors, multiplexers, file tools). While one of them is open the
 // shell prompt is gone, so the helper explains what is on that program's own screen instead.
 
-export type ProgramId = "nano" | "vim" | "less" | "top" | "htop" | "btop" | "tmux" | "screen" | "mc" | "ncdu";
+export type ProgramId = "nano" | "vim" | "less" | "top" | "htop" | "btop" | "tmux" | "screen" | "mc" | "ncdu"
+  | "iotop" | "iftop" | "nethogs" | "nload" | "glances" | "lnav" | "emacs" | "mtr" | "fzf";
 
 export interface Program {
   title: string;
@@ -199,6 +200,138 @@ export const PROGRAMS: Record<ProgramId, Program> = {
       ["?", "도움말"],
     ],
   },
+  iotop: {
+    title: "iotop",
+    desc: "디스크를 많이 읽고 쓰는 프로세스 찾기",
+    note: "관리자(root) 권한으로 실행해야 합니다 (sudo iotop).",
+    rows: [
+      ["q", "나가기"],
+      ["o", "지금 디스크를 쓰는 것만 보기 / 전부 보기"],
+      ["p", "프로세스 단위 / 스레드 단위 전환"],
+      ["a", "순간 속도 / 켠 뒤의 누적량 전환"],
+      ["← →", "정렬 기준 열 바꾸기"],
+      ["r", "정렬 방향 뒤집기"],
+      ["i", "선택한 프로세스의 입출력 우선순위 바꾸기"],
+    ],
+  },
+  iftop: {
+    title: "iftop",
+    desc: "접속 상대별 네트워크 사용량 실시간 보기",
+    note: "관리자(root) 권한으로 실행해야 합니다. 오른쪽 숫자는 최근 2초·10초·40초 평균입니다.",
+    rows: [
+      ["q", "나가기"],
+      ["n", "이름 대신 IP 로 보기 (이름 조회 켜고 끄기)"],
+      ["N", "포트 번호 대신 서비스 이름 켜고 끄기"],
+      ["p", "포트 표시 켜고 끄기"],
+      ["s / d", "출발지 / 도착지만 표시 켜고 끄기"],
+      ["t", "한 줄 / 두 줄 표시 전환 (보낸 양·받은 양)"],
+      ["1 2 3", "2초 · 10초 · 40초 평균 기준으로 정렬"],
+      ["P", "화면 잠시 멈춤"],
+      ["j / k", "목록 아래 / 위로 스크롤"],
+      ["h", "도움말"],
+    ],
+  },
+  nethogs: {
+    title: "nethogs",
+    desc: "프로그램(프로세스)별 네트워크 사용량",
+    note: "관리자(root) 권한으로 실행해야 합니다.",
+    rows: [
+      ["q", "나가기"],
+      ["m", "단위 바꾸기 (KB/s · KB · B · MB)"],
+      ["r", "받은 양 순으로 정렬"],
+      ["s", "보낸 양 순으로 정렬"],
+    ],
+  },
+  nload: {
+    title: "nload",
+    desc: "네트워크 속도를 그래프로 보기 (들어오는 / 나가는)",
+    note: "윗 그래프가 받는 속도, 아래가 보내는 속도입니다.",
+    rows: [
+      ["q / Ctrl+C", "나가기"],
+      ["← → / Tab", "다른 네트워크 장치로 넘기기"],
+      ["F2", "설정 창"],
+      ["F5", "설정 저장"],
+      ["F6", "저장한 설정 불러오기"],
+    ],
+  },
+  glances: {
+    title: "glances",
+    desc: "CPU·메모리·디스크·네트워크·프로세스를 한 화면에",
+    note: "경고 색: 초록 정상 · 파랑 주의 · 보라 경고 · 빨강 위험.",
+    rows: [
+      ["q / Esc", "나가기"],
+      ["h", "도움말"],
+      ["c / m / i", "프로세스를 CPU 순 / 메모리 순 / 디스크 입출력 순으로 정렬"],
+      ["a", "자동 정렬로 되돌리기"],
+      ["1", "CPU 코어별로 나누어 보기"],
+      ["d / n / f", "디스크 입출력 · 네트워크 · 파일시스템 칸 켜고 끄기"],
+      ["/", "프로세스 이름으로 걸러 보기"],
+      ["w", "경고 메시지 지우기"],
+    ],
+  },
+  lnav: {
+    title: "lnav",
+    desc: "로그 파일을 색과 필터로 읽는 뷰어",
+    note: "시간·수준(에러/경고)을 알아서 해석해 색을 입힙니다. 읽기 전용입니다.",
+    rows: [
+      ["q", "나가기"],
+      ["?", "도움말"],
+      ["e / E", "다음 / 이전 에러로 이동"],
+      ["w / W", "다음 / 이전 경고로 이동"],
+      ["/글자", "찾기 (n 다음 · N 이전)"],
+      [":filter-in 글자", "그 글자가 있는 줄만 보기 (:filter-out 은 제외, :reset-session 으로 되돌리기)"],
+      ["i", "시간대별 막대(히스토그램) 보기 켜고 끄기"],
+      ["p", "JSON 등을 보기 좋게 펼쳐 보기"],
+      ["g / G", "맨 처음 / 맨 끝으로"],
+      ["Ctrl+W", "화면 줄바꿈 켜고 끄기"],
+    ],
+  },
+  emacs: {
+    title: "emacs",
+    desc: "기능이 아주 많은 텍스트 편집기",
+    note: "C- 는 Ctrl, M- 는 Alt(또는 Esc 를 먼저 누르기)입니다. 지금 하던 명령을 멈추려면 Ctrl+G.",
+    rows: [
+      ["C-x C-c", "나가기 — 저장 안 한 것이 있으면 묻습니다"],
+      ["C-x C-s", "저장"],
+      ["C-x C-f", "파일 열기 (없는 이름이면 새 파일)"],
+      ["C-g", "진행 중인 명령 취소 (헤맬 때 가장 먼저)"],
+      ["C-s", "아래로 찾기 (계속 누르면 다음 결과, C-r 은 위로)"],
+      ["C-/", "실행 취소"],
+      ["C-k", "커서부터 줄 끝까지 잘라내기"],
+      ["C-Space", "선택 시작 → 방향키로 범위 지정"],
+      ["M-w / C-w", "선택한 것 복사 / 잘라내기"],
+      ["C-y", "붙여넣기"],
+      ["C-x b", "열려 있는 다른 파일(버퍼)로 전환"],
+      ["M-x", "이름으로 명령 실행"],
+      ["C-h t", "연습용 안내서(튜토리얼) 열기"],
+    ],
+  },
+  mtr: {
+    title: "mtr",
+    desc: "ping + traceroute — 어디서 느려지는지 경로 추적",
+    note: "Loss% 가 높고 그 아래 줄에서도 계속 높으면 그 구간이 문제, 그 줄만 높으면 장비가 응답을 아끼는 것일 수 있습니다.",
+    rows: [
+      ["q", "나가기"],
+      ["p / Space", "멈춤 / 다시 시작"],
+      ["n", "이름 ↔ IP 로 보기"],
+      ["d", "표시 방식 바꾸기 (표 · 그래프)"],
+      ["r", "통계 초기화"],
+      ["h", "도움말"],
+    ],
+  },
+  fzf: {
+    title: "fzf",
+    desc: "목록에서 글자로 골라내는 검색 창",
+    note: "글자를 치면 바로 걸러집니다. 고르면 그 한 줄이 출력됩니다.",
+    rows: [
+      ["글자 입력", "목록을 걸러냄 (띄어쓰기로 여러 단어 · ^앞글자 · 끝글자$ · '정확히)"],
+      ["↑ ↓ / Ctrl+K J", "위 / 아래로 이동"],
+      ["Enter", "고르기"],
+      ["Tab", "여러 개 고르기 (-m 옵션일 때)"],
+      ["Esc / Ctrl+C", "고르지 않고 나가기"],
+      ["Ctrl+R", "(키 연동을 설치했다면) 지난 명령어 검색"],
+    ],
+  },
 };
 
 /** What a person opened it for can change what is worth saying (crontab -e opens an editor). */
@@ -228,6 +361,8 @@ const BY_COMMAND: Record<string, ProgramId> = {
   nano: "nano", pico: "nano", vi: "vim", vim: "vim", nvim: "vim", view: "vim", vimdiff: "vim",
   less: "less", more: "less", man: "less", top: "top", htop: "htop", btop: "btop",
   tmux: "tmux", screen: "screen", mc: "mc", ncdu: "ncdu",
+  iotop: "iotop", iftop: "iftop", nethogs: "nethogs", nload: "nload", glances: "glances", lnav: "lnav",
+  emacs: "emacs", mtr: "mtr", fzf: "fzf",
 };
 
 /**
@@ -247,6 +382,10 @@ export function detectProgram(rows: string[], lastCommand: string | null): Progr
   if (/1Help.*2(Menu|UserMn).*3View.*4Edit/.test(tail)) return "mc";
   if (/^\s*ncdu \S+ ~ Use the arrow keys/m.test(all) || /^\s*--- .* ---+\s*$/m.test(all) && /Total disk usage:/.test(all)) return "ncdu";
   if (/┤cpu├|┤mem├|┤proc├/.test(all)) return "btop";
+  if (/Total DISK READ/.test(all)) return "iotop";
+  if (/\bTX:\s+cum:/.test(all)) return "iftop";
+  if (/NetHogs version/.test(all)) return "nethogs";
+  if (/GNU Emacs/.test(all)) return "emacs";
   // tmux's status line: "[session] 0:bash* ..."
   if (/^\[[^\]]+\]\s+\d+:\S+/.test(rows[rows.length - 1] ?? "")) return "tmux";
   const byCmd = lastCommand ? BY_COMMAND[lastCommand] : undefined;

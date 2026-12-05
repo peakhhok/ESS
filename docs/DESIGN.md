@@ -330,6 +330,8 @@ Debian/Ubuntu의 기본 `vi`는 `vim-tiny`이고, 사용자 `~/.vimrc`(또는 `~
 
 터미널에서 전체 화면 프로그램이 열리면 도우미가 그 프로그램의 단축키를 설명한다(`app/src/screen-help.ts`). 기존 nano·vi/vim·less/man·top·htop 에 **tmux·screen·mc·ncdu·btop** 을 더했다. btop 은 htop 과 키가 달라 따로 둔다. 감지는 화면의 특징(tmux 상태줄, mc 의 F키 줄, ncdu 머리말, btop 의 `┤cpu├` 상자)과, 확실하지 않으면 마지막으로 친 명령으로 한다. tmux·screen 은 프리픽스 키(Ctrl+B / Ctrl+A)를 먼저 설명한다. `crontab -e` 로 편집기가 열리면 그 도움말에 cron 한 줄 형식(분 시 일 월 요일 명령)을 덧붙인다. cron 은 전체 화면 프로그램이 아니라 명령 설명(`crontab` 옵션·형식)은 이미 있었다. 도움말은 설명만 하고 키를 대신 보내지 않는다.
 
+- v0.28.5: 전체 화면 프로그램 도움말을 도구 탭의 대화형 도구까지 넓혔다 — iotop·iftop·nethogs·nload·glances·lnav·emacs·mtr·fzf. 이 프로그램들은 화면 특징이 뚜렷하지 않아 대부분 마지막으로 친 명령으로 판단하고(iotop·iftop·nethogs·emacs 는 화면으로도), 못 알아보면 조용히 있는다. 도구 탭의 나머지(curl·jq·rsync 등)는 대화형 화면이 없어 명령 설명(`cmd-help.ts`)이 전부이며, 77개 모두에 있다.
+
 ## 알려진 한계 / 다음 단계
 
 - Ed25519 키만 지원 (RSA 가져오기는 `rsa` 크레이트의 타이밍 부채널 이슈 때문에 보류)
