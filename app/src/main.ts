@@ -1,7 +1,6 @@
 import "./style.css";
 import { api, events, type Overview } from "./api";
 import { aiIsOpen, mountAi, resetAi, toggleAi } from "./aichat";
-import { renderJumpHosts } from "./jumppage";
 import { renderKeys } from "./keys";
 import { chooseFirewallServer, renderFirewall } from "./firewallpage";
 import { renderSecurity } from "./securitypage";
@@ -12,10 +11,10 @@ import { renderSettings } from "./settings";
 import { chooseToolsServer, renderTools } from "./toolspage";
 import { checkSilently, getAvailableUpdate, onUpdateChange, updateDialog } from "./updates";
 import { clear, h, modal, toast } from "./util";
-import { bindWorkspace, connectById, disposeAllSessions, openSessionCount, renderWorkspace } from "./workspace";
+import { bindWorkspace, disposeAllSessions, openSessionCount, renderWorkspace } from "./workspace";
 
 import { t } from "./i18n";
-type View = "servers" | "jump" | "logs" | "status" | "security" | "firewall" | "keys" | "tools" | "settings";
+type View = "servers" | "logs" | "status" | "security" | "firewall" | "keys" | "tools" | "settings";
 
 const root = document.getElementById("app")!;
 let view: View = "servers";
@@ -44,7 +43,7 @@ window.addEventListener("ess-ai-toggle", () => document.querySelector(".nav .nav
 
 
 // ---- menu order: press and hold an item, then drag it to a new place (saved on this PC) ----
-const NAV_DEFAULT = ["servers", "jump", "logs", "status", "security", "firewall", "keys", "tools", "settings"];
+const NAV_DEFAULT = ["servers", "logs", "status", "security", "firewall", "keys", "tools", "settings"];
 let navDragged = false;
 
 function navOrder(): string[] {
@@ -128,7 +127,7 @@ function paintNav() {
   const item = (v: View, label: string, badge = 0) =>
     h("button", { class: `item ${view === v ? "active" : ""}`, "data-view": v, onclick: () => { if (navDragged) return; view = v; paintContent(); paintNav(); } }, h("span", {}, label), badge ? h("span", { class: "badge", title: t("회전 권장 키 {0}개", badge) }, String(badge)) : null);
   const items: Record<string, HTMLElement> = {
-    servers: item("servers", t("🖥  서버")), jump: item("jump", t("🚪 경유 서버")), logs: item("logs", t("📜 로그")), status: item("status", t("📊 서버 상태")),
+    servers: item("servers", t("🖥  서버")), logs: item("logs", t("📜 로그")), status: item("status", t("📊 서버 상태")),
     security: item("security", t("🔍 보안 리포트")), firewall: item("firewall", t("🛡 방화벽")), keys: item("keys", t("🔑 키"), due), tools: item("tools", t("🧰 도구")), settings: item("settings", t("⚙  설정")),
   };
   const order = navOrder();
@@ -147,7 +146,6 @@ function paintContent() {
   if (!overview) return;
   bindWorkspace(overview, reload);
   if (view === "servers") renderWorkspace(content, overview, reload);
-  else if (view === "jump") renderJumpHosts(content, overview, (id) => { view = "servers"; paintContent(); paintNav(); connectById(id); });
   else if (view === "logs") renderLogs(content, overview);
   else if (view === "status") renderStatus(content, overview);
   else if (view === "security") renderSecurity(content, overview, (page, id) => {

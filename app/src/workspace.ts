@@ -350,7 +350,7 @@ function routeOf(s: Server): Server[] {
   return out;
 }
 
-/** Move a server between the 서버 list and the 경유 서버 menu (everything else about it stays). */
+/** Turn a server into a 경유 서버 (a group that other servers sit in) or back into a plain server; everything else about it stays. */
 export async function setJumpOnly(s: Server, on: boolean) {
   try {
     await api.updateServer(s.id, {
@@ -358,20 +358,14 @@ export async function setJumpOnly(s: Server, on: boolean) {
       authorized_options: s.authorized_options, note: s.note, via: s.via, jump_only: on,
     });
     await reload();
-    toast(on ? t("'{0}'을(를) 경유 서버 메뉴로 옮겼습니다", s.name) : t("'{0}'을(를) 서버 목록으로 옮겼습니다", s.name));
+    toast(on ? t("'{0}'을(를) 경유 서버로 바꿨습니다", s.name) : t("'{0}'을(를) 일반 서버로 되돌렸습니다", s.name));
   } catch (e) { toast(errText(e), "err"); }
 }
 
-/** Other pages (경유 서버) open the server dialog, which needs the current overview and the reload hook. */
+/** Other pages open the server dialog, which needs the current overview and the reload hook. */
 export function bindWorkspace(overview: Overview, onReload: () => Promise<void>) {
   ov = overview;
   reload = onReload;
-}
-
-/** Open a terminal on a server by id (the 경유 서버 page uses it). */
-export function connectById(id: string) {
-  const s = ov.servers.find((x) => x.id === id);
-  if (s) void connect(s);
 }
 
 async function connect(server: Server) {
@@ -607,9 +601,13 @@ function serverMenu(x: number, y: number, server: Server) {
     if (mine.length > 1) entries.push({ label: t("✕ 모든 세션 종료"), danger: true, onClick: () => disconnect(server) });
   }
   entries.push("sep", sshEntry(server));
-  entries.push("sep", { label: t("✎ 서버 편집…"), onClick: () => void serverDialog(server) },
+  entries.push("sep");
+  if (server.jump_only) entries.push({ label: t("＋ 이 경유 서버 안에 서버 추가…"), onClick: () => void serverDialog(undefined, { via: server.id }) });
+  entries.push({ label: t("✎ 서버 편집…"), onClick: () => void serverDialog(server) },
     { label: t("⚙ 자동 설정 관리…"), hint: t("폴더 추적 · vi 입력 문제"), onClick: () => void autoSetupDialog(server) },
-    { label: t("🚪 경유 서버로 옮기기"), hint: t("서버 목록 → 경유 서버 메뉴"), onClick: () => void setJumpOnly(server, true) });
+    server.jump_only
+      ? { label: t("🖥 일반 서버로 되돌리기"), hint: t("폴더가 아닌 서버로"), onClick: () => void setJumpOnly(server, false) }
+      : { label: t("🚪 경유 서버(폴더)로 바꾸기"), hint: t("다른 서버를 그 안에 넣을 수 있게"), onClick: () => void setJumpOnly(server, true) });
   contextMenu(x, y, entries);
 }
 
@@ -697,6 +695,9 @@ async function initDragDrop() {
 // ---- server list ----------------------------------------------------------------------
 
 const listEl = h("div", { class: "items" });
+/** Folded 경유 서버 groups (kept on this PC). */
+const collapsed = new Set<string>((() => { try { const v = JSON.parse(localStorage.getItem("ess.collapsedBastions") ?? "[]") as unknown; return Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []; } catch { return []; } })());
+function saveCollapsed() { try { localStorage.setItem("ess.collapsedBastions", JSON.stringify([...collapsed])); } catch { /* ignore */ } }
 const tagEl = h("div", { class: "tag-filter" });
 
 function renderList() {
@@ -709,18 +710,29 @@ function renderList() {
   }
   const q = query.trim().toLowerCase();
   const live = liveServerIds();
-  const shown = ov.servers
-    .filter((s) => !s.jump_only) // jump hosts have their own page (경유 서버)
-    .filter((s) => !tagFilter || s.tags.includes(tagFilter))
-    .filter((s) => !q || [s.name, s.host, s.user, ...s.tags].some((x) => x.toLowerCase().includes(q)))
-    .sort((a, b) => a.name.localeCompare(b.name));
-  if (shown.length === 0) {
-    listEl.append(h("div", { class: "empty" }, ov.servers.filter((s) => !s.jump_only).length === 0
+  const matches = (s: Server) => (!tagFilter || s.tags.includes(tagFilter))
+    && (!q || [s.name, s.host, s.user, ...s.tags].some((x) => x.toLowerCase().includes(q)));
+  const isGroup = (s: Server) => s.jump_only;
+  // A server sits inside the 경유 서버 (bastion) it goes through; the rest stand alone.
+  const parentOf = (s: Server) => { const p = s.via ? ov.servers.find((x) => x.id === s.via) : undefined; return p && p.jump_only && p.id !== s.id ? p : null; };
+  const byName = (a: Server, b: Server) => a.name.localeCompare(b.name);
+  const childrenOf = (g: Server) => ov.servers.filter((x) => x.id !== g.id && parentOf(x)?.id === g.id).sort(byName);
+  // Groups are shown when they or something inside matches; a matching group shows everything inside it.
+  const seen = new Set<string>();
+  const visible = (s: Server, depth = 0): boolean => {
+    if (matches(s)) return true;
+    if (!isGroup(s) || depth > 8) return false;
+    return childrenOf(s).some((c) => visible(c, depth + 1));
+  };
+  const roots = ov.servers.filter((s) => !parentOf(s)).filter((s) => visible(s)).sort((a, b) => Number(isGroup(b)) - Number(isGroup(a)) || byName(a, b));
+  if (roots.length === 0) {
+    listEl.append(h("div", { class: "empty" }, ov.servers.length === 0
       ? h("div", {}, h("p", {}, h("b", {}, t("아직 서버가 없습니다"))), h("p", {}, t("먼저 '키' 탭에서 키를 만들거나 가져온 뒤, 서버를 추가하세요.")))
       : h("div", {}, t("검색 결과가 없습니다"))));
     return;
   }
-  for (const s of shown) {
+  const rowOf = (s: Server, nested: boolean): HTMLElement => {
+    const group = isGroup(s);
     const isLive = live.has(s.id);
     const isBusy = connecting.has(s.id);
     const dotClass = isLive ? "live" : s.host_key_fingerprint ? "" : "untrusted";
@@ -730,7 +742,8 @@ function renderList() {
       title: isLive ? t("이 서버와의 연결을 모두 끊습니다") : t("이 서버에 연결합니다"),
       onclick: (e: Event) => { e.stopPropagation(); if (isLive) disconnect(s); else void connect(s); },
     }, isBusy ? t("연결 중…") : isLive ? t("연결 끊기") : t("연결"));
-    const row = h("div", { class: `server ${selectedId === s.id ? "sel" : ""}`, title: s.host_key_fingerprint ? t("더블클릭: 새 세션 · 우클릭: 세션 메뉴(복제·종료)") : t("처음 접속 시 호스트 키를 확인합니다"),
+    const open = !collapsed.has(s.id) || !!q || !!tagFilter;
+    return h("div", { class: `server ${group ? "bastion" : ""} ${selectedId === s.id ? "sel" : ""}`, "data-id": s.id, title: s.host_key_fingerprint ? t("더블클릭: 새 세션 · 우클릭: 세션 메뉴(복제·종료)") : t("처음 접속 시 호스트 키를 확인합니다"),
       onclick: () => { selectedId = s.id; renderList(); },
       oncontextmenu: (e: MouseEvent) => {
         e.preventDefault();
@@ -739,22 +752,48 @@ function renderList() {
         serverMenu(e.clientX, e.clientY, s);
       },
       ondblclick: () => { void connect(s); } },
+      group ? h("button", { class: "btn small ghost fold", title: open ? t("접기") : t("펼치기"), onclick: (e: Event) => {
+        e.stopPropagation();
+        if (collapsed.has(s.id)) collapsed.delete(s.id); else collapsed.add(s.id);
+        saveCollapsed();
+        renderList();
+      } }, open ? "▾" : "▸") : null,
       h("span", { class: `dot ${dotClass}` }),
       h("div", { class: "meta" },
-        h("div", { class: "name" }, s.name),
+        h("div", { class: "name" }, group ? `🚪 ${s.name}` : s.name),
         h("div", { class: "addr mono" }, `${s.user}@${s.host}${s.port === 22 ? "" : ":" + s.port}`),
-        s.via ? h("div", { class: "via", title: t("이 서버는 경유 서버를 거쳐 접속합니다") }, t("↳ {0} 경유", ov.servers.find((x) => x.id === s.via)?.name ?? t("(없는 서버)"))) : null,
+        !nested && s.via ? h("div", { class: "via", title: t("이 서버는 경유 서버를 거쳐 접속합니다") }, t("↳ {0} 경유", ov.servers.find((x) => x.id === s.via)?.name ?? t("(없는 서버)"))) : null,
         s.tags.length ? h("div", {}, ...s.tags.map((t) => h("span", { class: "tag" }, t))) : null),
       h("div", { class: "actions" },
+        group ? h("button", { class: "btn small ghost add-in", title: t("이 경유 서버 안에 서버 추가"), onclick: (e: Event) => { e.stopPropagation(); void serverDialog(undefined, { via: s.id }); } }, "＋") : null,
         h("button", { class: "btn small ghost edit", title: t("편집"), onclick: (e: Event) => { e.stopPropagation(); void serverDialog(s); } }, "✎"),
-        toggle));
-    listEl.append(row);
-    // Several sessions (or a named one): one numbered row each, under the server.
-    const mine = sessionsOf(s.id);
-    if (mine.length > 1 || mine.some((x) => x.title !== null || x.id === renamingId)) {
-      for (const m of mine) listEl.append(sessionRow(m));
+        // Nobody logs into a bastion much: its button only shows while it is connected (double-click or the menu opens a session).
+        group && !isLive && !isBusy ? null : toggle));
+  };
+  const addRows = (into: HTMLElement | null, s: Server, nested: boolean, depth: number) => {
+    const out = (el: HTMLElement) => (into ?? listEl).append(el);
+    if (!isGroup(s) || depth > 8 || seen.has(s.id)) {
+      out(rowOf(s, nested));
+      // Several sessions (or a named one): one numbered row each, under the server.
+      const mine = sessionsOf(s.id);
+      if (mine.length > 1 || mine.some((x) => x.title !== null || x.id === renamingId)) for (const m of mine) out(sessionRow(m));
+      return;
     }
-  }
+    seen.add(s.id);
+    const box = h("div", { class: `bgroup ${nested ? "nested" : ""}` });
+    box.append(rowOf(s, nested));
+    const mine = sessionsOf(s.id);
+    if (mine.length > 1 || mine.some((x) => x.title !== null || x.id === renamingId)) for (const m of mine) box.append(sessionRow(m));
+    if (!collapsed.has(s.id) || q || tagFilter) {
+      const kids = childrenOf(s).filter((c) => matches(s) || visible(c));
+      const inner = h("div", { class: "bkids" });
+      if (kids.length === 0 && !q && !tagFilter) inner.append(h("div", { class: "bempty muted" }, t("아직 이 안에 서버가 없습니다 — ＋ 로 추가하세요")));
+      for (const c of kids) addRows(inner, c, true, depth + 1);
+      box.append(inner);
+    }
+    out(box);
+  };
+  for (const s of roots) addRows(null, s, false, 0);
 }
 
 function sessionRow(m: Session): HTMLElement {
@@ -887,7 +926,7 @@ function sshdSection(server: Server, onKeyChanged: () => void): HTMLElement {
     h("button", { class: "btn small", type: "button", onclick: () => void sshdDialog(server, isPw, ov.sudo_servers.includes(server.id), async () => { onKeyChanged(); await reload(); }) }, t("상태 보기 · 설정")));
 }
 
-export async function serverDialog(existing?: Server, preset: { jumpOnly?: boolean } = {}) {
+export async function serverDialog(existing?: Server, preset: { jumpOnly?: boolean; via?: string } = {}) {
   const activeKeys = ov.keys.filter((k) => k.retired_at === null);
   if (activeKeys.length === 0) { toast(t("먼저 '키' 탭에서 SSH 키를 만들거나 비밀번호를 저장하세요"), "err"); return; }
   const name = h("input", { type: "text", value: existing?.name ?? "", placeholder: t("예: web-01") });
@@ -911,19 +950,23 @@ export async function serverDialog(existing?: Server, preset: { jumpOnly?: boole
       toast(t("저장된 sudo 비밀번호를 삭제했습니다"));
     } catch (e) { toast(errText(e), "err"); }
   } }, t("저장된 sudo 비밀번호 삭제"));
-  // Only servers kept in the 경유 서버 menu can be gone through (an existing link to another server stays selectable, so editing never silently drops it).
+  // Only 경유 서버 (groups) can be gone through (an existing link to another server stays selectable, so editing never silently drops it).
   const via = h("select", {},
     h("option", { value: "" }, t("없음 (직접 연결)")),
     ...[...ov.servers].filter((x) => x.id !== existing?.id && (x.jump_only || x.id === existing?.via)).sort((a, b) => a.name.localeCompare(b.name))
       .map((x) => h("option", { value: x.id, selected: x.id === existing?.via }, `${x.jump_only ? "🚪 " : ""}${x.name} (${x.host})`)));
-  // Adding from (or editing on) the 경유 서버 page: it already is a jump host, so neither the
-  // "go through another jump host" choice nor the "mark as jump host" box makes sense there.
+  // A 경유 서버 is a group itself, so it needs neither the "go through another one" choice nor a flag.
   const isJump = existing ? existing.jump_only : !!preset.jumpOnly;
+  // Only editing offers the choice (to move a server to another group); a new server is put in the
+  // group it is added in, or stands alone.
+  const fixedVia = !existing && !isJump ? preset.via ?? null : null;
+  const viaName = fixedVia ? ov.servers.find((x) => x.id === fixedVia)?.name ?? "" : "";
 
   const body = h("div", {},
     h("div", { class: "row" }, field(t("이름"), name), field(t("사용자"), user)),
     h("div", { class: "row" }, field(t("호스트"), host), h("div", { class: "narrow" }, field(t("포트"), port))),
-    isJump ? null : field(t("경유 서버 (바스티온)"), via, t("왼쪽 '경유 서버' 메뉴에 등록한 서버만 고를 수 있습니다. 고르면 그 서버에 먼저 접속한 뒤 거기서 이 서버로 이어집니다(ssh -J와 같음). 이때 위의 호스트·포트는 경유 서버에서 본 주소입니다(예: 경유 서버 자신이면 127.0.0.1). 경유 서버의 키는 이 서버로 전달되지 않습니다.")),
+    fixedVia ? h("div", { class: "callout", style: "margin-bottom:10px" }, t("🚪 {0} 안에 추가합니다. 이 서버에는 {0}에 먼저 접속한 뒤 거기서 이어집니다(ssh -J와 같음). 위의 호스트·포트는 {0}에서 본 주소입니다(예: {0} 자신이면 127.0.0.1). 경유 서버의 키는 이 서버로 전달되지 않습니다.", viaName)) : null,
+    existing && !isJump ? field(t("들어 있는 경유 서버"), via, t("경유 서버(폴더)에 넣어 둔 서버만 고를 수 있습니다. 고르면 그 서버에 먼저 접속한 뒤 거기서 이 서버로 이어집니다(ssh -J와 같음). 이때 위의 호스트·포트는 경유 서버에서 본 주소입니다(예: 경유 서버 자신이면 127.0.0.1). 경유 서버의 키는 이 서버로 전달되지 않습니다. '없음'을 고르면 단독 서버가 됩니다.")) : null,
     field(t("접속에 쓸 키 / 비밀번호"), key),
     field(t("sudo 비밀번호 (선택)"), sudo, t("도구 설치·SSH 설정 변경처럼 관리자 권한이 필요한 일에 씁니다. 입력하면 암호화된 볼트에 이 서버용으로만 보관되고 터미널에는 입력되지 않습니다. root 로 접속하거나 sudo 가 비밀번호를 요구하지 않으면 필요 없습니다.")),
     hasSudo ? sudoDelete : null,
@@ -941,7 +984,7 @@ export async function serverDialog(existing?: Server, preset: { jumpOnly?: boole
     name: name.value, host: host.value, port: Number(port.value), user: user.value, key_id: key.value,
     tags: tags.value.split(",").map((t) => t.trim()).filter(Boolean),
     authorized_options: opts.value.trim() || null, note: note.value,
-    via: isJump ? (existing?.via ?? null) : (via.value || null), jump_only: isJump,
+    via: isJump ? (existing?.via ?? null) : existing ? (via.value || null) : fixedVia, jump_only: isJump,
   });
   const actions = [
     { label: t("취소"), kind: "ghost" as const },
@@ -964,7 +1007,7 @@ export async function serverDialog(existing?: Server, preset: { jumpOnly?: boole
       try { await api.removeServer(existing.id); await reload(); } catch (e) { toast(errText(e), "err"); return false; }
     } });
   }
-  await modal(isJump ? (existing ? t("경유 서버 편집") : t("경유 서버 추가")) : existing ? t("서버 편집") : t("서버 추가"), body, actions);
+  await modal(isJump ? (existing ? t("경유 서버 편집") : t("Bastion 서버 추가")) : existing ? t("서버 편집") : t("서버 추가"), body, actions);
 }
 
 // ---- view -----------------------------------------------------------------------------
@@ -974,7 +1017,13 @@ export function renderWorkspace(container: HTMLElement, overview: Overview, onRe
   reload = onReload;
   clear(container);
   const search = h("input", { type: "text", placeholder: t("검색 (이름, 주소, 태그)"), value: query, oninput: (e: Event) => { query = (e.target as HTMLInputElement).value; renderList(); } });
-  const head = h("div", { class: "head" }, search, h("button", { class: "btn primary", title: t("서버 추가"), onclick: () => void serverDialog() }, "＋"));
+  const head = h("div", { class: "head" }, search, h("button", { class: "btn primary add-menu", title: t("서버 추가"), onclick: (e: MouseEvent) => {
+    const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    contextMenu(r.left, r.bottom + 4, [
+      { label: t("🚪 Bastion 서버 추가"), hint: t("다른 서버를 그 안에 넣는 경유 서버"), onClick: () => void serverDialog(undefined, { jumpOnly: true }) },
+      { label: t("🖥 서버 추가"), hint: t("단독으로 접속하는 서버"), onClick: () => void serverDialog() },
+    ]);
+  } }, "＋"));
   container.append(h("div", { class: "work" }, h("div", { class: "slist" }, head, tagEl, listEl), termArea));
   renderList();
   void initDragDrop();
