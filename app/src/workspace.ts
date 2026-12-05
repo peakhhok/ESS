@@ -606,8 +606,8 @@ function serverMenu(x: number, y: number, server: Server) {
   entries.push({ label: t("✎ 서버 편집…"), onClick: () => void serverDialog(server) },
     { label: t("⚙ 자동 설정 관리…"), hint: t("폴더 추적 · vi 입력 문제"), onClick: () => void autoSetupDialog(server) },
     server.jump_only
-      ? { label: t("🖥 일반 서버로 되돌리기"), hint: t("폴더가 아닌 서버로"), onClick: () => void setJumpOnly(server, false) }
-      : { label: t("🚪 경유 서버(폴더)로 바꾸기"), hint: t("다른 서버를 그 안에 넣을 수 있게"), onClick: () => void setJumpOnly(server, true) });
+      ? { label: t("🖥 일반 서버로 되돌리기"), onClick: () => void setJumpOnly(server, false) }
+      : { label: t("🚪 경유 서버(폴더)로 바꾸기"), onClick: () => void setJumpOnly(server, true) });
   contextMenu(x, y, entries);
 }
 
@@ -1020,8 +1020,8 @@ export function renderWorkspace(container: HTMLElement, overview: Overview, onRe
   const head = h("div", { class: "head" }, search, h("button", { class: "btn primary add-menu", title: t("서버 추가"), onclick: (e: MouseEvent) => {
     const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
     contextMenu(r.left, r.bottom + 4, [
-      { label: t("🚪 Bastion 서버 추가"), hint: t("다른 서버를 그 안에 넣는 경유 서버"), onClick: () => void serverDialog(undefined, { jumpOnly: true }) },
-      { label: t("🖥 서버 추가"), hint: t("단독으로 접속하는 서버"), onClick: () => void serverDialog() },
+      { label: t("🚪 Bastion 서버 추가"), onClick: () => void serverDialog(undefined, { jumpOnly: true }) },
+      { label: t("🖥 서버 추가"), onClick: () => void serverDialog() },
     ]);
   } }, "＋"));
   container.append(h("div", { class: "work" }, h("div", { class: "slist" }, head, tagEl, listEl), termArea));
