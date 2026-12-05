@@ -345,6 +345,22 @@ export function createHelper(insert: (text: string) => void, lookupPath: PathLoo
   const el = h("div", { class: "helper" }, h("div", { class: "hp-top" }, head, moreEl, close), note, tagsEl, list);
   // a mouse wheel over the (single line of) tags scrolls them sideways
   tagsEl.addEventListener("wheel", (e) => { tagsEl.scrollLeft += e.deltaY; e.preventDefault(); }, { passive: false });
+  // … and dragging with the mouse slides them (a click that did not move still picks the tag)
+  {
+    let startX = 0, startLeft = 0, down = false, moved = false;
+    tagsEl.addEventListener("pointerdown", (e) => { if (e.button !== 0) return; down = true; moved = false; startX = e.clientX; startLeft = tagsEl.scrollLeft; });
+    window.addEventListener("pointermove", (e) => {
+      if (!down) return;
+      const dx = e.clientX - startX;
+      if (!moved && Math.abs(dx) > 4) { moved = true; tagsEl.classList.add("dragging"); }
+      if (moved) tagsEl.scrollLeft = startLeft - dx;
+    });
+    const end = () => { down = false; if (moved) setTimeout(() => { moved = false; tagsEl.classList.remove("dragging"); }, 0); };
+    window.addEventListener("pointerup", end);
+    window.addEventListener("pointercancel", end);
+    // the click that ends a drag must not pick the tag under the pointer
+    tagsEl.addEventListener("click", (e) => { if (moved) { e.stopPropagation(); e.preventDefault(); } }, true);
+  }
 
   let term: TermLike | null = null;
   /** What the active server has installed (null = not known). */

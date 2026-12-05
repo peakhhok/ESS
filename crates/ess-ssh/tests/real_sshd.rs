@@ -2097,3 +2097,49 @@ fn ai_commands_run_on_a_real_server_with_limits_and_as_administrator_only_with_t
     let r = go("id -u", true, None, 20);
     assert!(!r.ran && r.output.contains("비밀번호"), "{r:?}");
 }
+
+#[test]
+fn the_allowed_users_list_is_replaced_not_added_to_and_a_lockout_is_taken_back() {
+    use ess_ssh::{ChangeOutcome, SshdPlan};
+    let Some(fx) = change_fixture() else { return };
+    let user = fx.server.user.clone();
+    let conf = fx.paths.conf.clone();
+    // The server already restricts logins in its main file (lines of a list option add up over all files).
+    let orig = std::fs::read_to_string(&conf).unwrap();
+    std::fs::write(&conf, format!("{orig}\nAllowUsers alice\n")).unwrap();
+    let t = Timeouts::default();
+    let go = |names: &str| {
+        let p = SshdPlan::for_settings(&[("AllowUsers".to_string(), names.to_string())]).unwrap();
+        rt().block_on(ess_ssh::sshd_change_with(&fx.paths, &fx.server, &fx.key, None, &[], Some(SUDO_PW), p, t)).unwrap()
+    };
+    let effective = || {
+        let o = std::process::Command::new("sshd").args(["-T", "-f", &conf, "-C", &format!("user={user},host=localhost,addr=127.0.0.1")]).output().unwrap();
+        String::from_utf8_lossy(&o.stdout).lines().filter(|l| l.starts_with("allowusers ")).map(String::from).collect::<Vec<_>>()
+    };
+    assert_eq!(effective().len(), 2, "{:?}", effective());
+
+    let r = go(&format!("{user}, bob"));
+    assert_eq!(r.outcome, ChangeOutcome::Applied, "{r:?}");
+    settle(&fx);
+    assert_eq!(effective(), vec![format!("allowusers {user}"), "allowusers bob".to_string()], "alice is gone, not kept next to bob");
+    let main = std::fs::read_to_string(&conf).unwrap();
+    assert!(main.contains(&"# disabled by EasySecureSSH: AllowUsers alice".to_string()), "{main}");
+    assert!(dropin(&fx).contains(&format!("AllowUsers {user} bob")), "{}", dropin(&fx));
+    assert!(std::fs::read_dir(format!("{}/lists", fx.paths.backup_dir)).unwrap().count() >= 2, "the file it changed is kept");
+
+    // An empty list removes the restriction.
+    let r = go("");
+    assert_eq!(r.outcome, ChangeOutcome::Applied, "{r:?}");
+    settle(&fx);
+    assert!(effective().is_empty(), "{:?}", effective());
+    assert!(!dropin(&fx).to_lowercase().contains("allowusers"), "{}", dropin(&fx));
+
+    // A list without the account being used locks the new login out: everything is put back.
+    std::fs::write(&conf, format!("{orig}\nAllowUsers alice\n")).unwrap();
+    let r = go("bob");
+    assert_eq!(r.outcome, ChangeOutcome::RolledBack, "{r:?}");
+    settle(&fx);
+    let main = std::fs::read_to_string(&conf).unwrap();
+    assert!(main.contains(&"\nAllowUsers alice".to_string()) && !main.contains("disabled by EasySecureSSH"), "{main}");
+    assert_eq!(effective().len(), 2, "{:?}", effective());
+}

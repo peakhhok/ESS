@@ -402,6 +402,16 @@ pub struct Plan {
     directives: Vec<(String, String)>,
     expected: Vec<String>,
     revert: bool,
+    /// List options (`AllowUsers a b`): replaced as a whole. They add up over every line of every file
+    /// (a drop-in cannot override them), so the other lines are taken out of the other files.
+    lists: Vec<ListChange>,
+}
+
+/// One list option to set; an empty `names` removes the restriction.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ListChange {
+    key: String,
+    names: Vec<String>,
 }
 
 impl From<SshdChange> for Plan {
@@ -410,6 +420,7 @@ impl From<SshdChange> for Plan {
             directives: c.directives().into_iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
             expected: c.expected().into_iter().map(String::from).collect(),
             revert: c == SshdChange::Revert,
+            lists: Vec::new(),
         }
     }
 }
@@ -421,6 +432,8 @@ pub enum OptionKind {
     Choice(&'static [&'static str]),
     /// A whole number in this range.
     Int(u32, u32),
+    /// A list of names, written as one option (`AllowUsers a b`); empty = no restriction.
+    List,
 }
 
 /// The settings that may be edited one by one. Fixed on purpose: every value is checked against
@@ -441,7 +454,18 @@ pub const SSHD_OPTIONS: &[(&str, OptionKind)] = &[
     ("X11Forwarding", OptionKind::Choice(&["yes", "no"])),
     ("AllowTcpForwarding", OptionKind::Choice(&["yes", "no", "local", "remote"])),
     ("AllowAgentForwarding", OptionKind::Choice(&["yes", "no"])),
+    ("AllowUsers", OptionKind::List),
 ];
+
+/// One name or pattern of an `AllowUsers` list (`hhok`, `bob@10.0.0.*`, `*`).
+fn valid_list_token(t: &str) -> bool {
+    !t.is_empty() && t.len() <= 96 && !t.starts_with('-') && t.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '@' | '*' | '?' | '!' | ':' | '/'))
+}
+
+/// Regular-expression text matching `t` literally (for the `grep -E` check of `sshd -T`).
+fn ere_escape(t: &str) -> String {
+    t.chars().flat_map(|c| if matches!(c, '.' | '*' | '?' | '+' | '[' | ']' | '(' | ')' | '{' | '}' | '^' | '$' | '|' | '\\') { vec!['\\', c] } else { vec![c] }).collect()
+}
 
 impl Plan {
     /// Several settings at once. Unknown names, repeated names and values outside the table are
@@ -452,6 +476,7 @@ impl Plan {
         }
         let mut directives = Vec::new();
         let mut expected = Vec::new();
+        let mut lists = Vec::new();
         let mut seen = std::collections::HashSet::new();
         for (name, value) in pairs {
             let (canon, kind) = SSHD_OPTIONS
@@ -461,9 +486,20 @@ impl Plan {
             if !seen.insert(*canon) {
                 return Err(Error::Invalid(format!("'{canon}' given twice")));
             }
+            if let OptionKind::List = kind {
+                // names keep their case; commas and spaces both separate them
+                let names: Vec<String> = value.split(|c: char| c.is_whitespace() || c == ',').filter(|x| !x.is_empty()).map(str::to_string).collect();
+                let mut uniq = std::collections::HashSet::new();
+                if names.len() > 100 || names.iter().any(|n| !valid_list_token(n) || !uniq.insert(n.to_ascii_lowercase())) {
+                    return Err(Error::Invalid(format!("'{}' is not a valid list for {canon}", value.trim())));
+                }
+                lists.push(ListChange { key: canon.to_string(), names });
+                continue;
+            }
             let value = value.trim().to_ascii_lowercase();
             let ok = match kind {
                 OptionKind::Choice(list) => list.contains(&value.as_str()),
+                OptionKind::List => false,
                 OptionKind::Int(lo, hi) => !value.is_empty() && value.len() <= 5 && value.bytes().all(|b| b.is_ascii_digit()) && value.parse::<u32>().is_ok_and(|n| (*lo..=*hi).contains(&n)),
             };
             if !ok {
@@ -486,7 +522,7 @@ impl Plan {
                 }
             }
         }
-        Ok(Plan { directives, expected, revert: false })
+        Ok(Plan { directives, expected, revert: false, lists })
     }
 }
 
@@ -590,12 +626,31 @@ S=$(command -v sshd) || { echo ESS_NO_SSHD; exit 0; }
 
 /// The script the server runs (detached) if we never confirm, and which also performs a manual
 /// rollback (`sh rollback.sh`). It is self-contained.
+/// Takes a list option's lines (before the first `Match`) out of the main file and the other drop-ins,
+/// keeping a copy of each file under `$B/lists` (the rollback puts them back).
+const STRIP_LIST_FN: &str = r##"strip_list() {
+  mkdir -p "$B/lists"
+  for f in "$CONF" "$D"/*.conf; do
+    [ -f "$f" ] || continue
+    [ "$f" = "$F" ] && continue
+    if awk -v k="$1" 'BEGIN{k=tolower(k)} {l=tolower($0); if (l ~ /^[ \t]*match[ \t=]/) exit; if (l ~ ("^[ \t]*" k "[ \t=]")) found=1} END{exit !found}' "$f"; then
+      n=$(printf '%s' "$f" | tr '/' '_')
+      cp -p "$f" "$B/lists/$n"
+      printf '%s' "$f" > "$B/lists/$n.path"
+      awk -v k="$1" 'BEGIN{k=tolower(k)} {l=tolower($0); if (l ~ /^[ \t]*match[ \t=]/) m=1; if (!m && l ~ ("^[ \t]*" k "[ \t=]")) {print "# disabled by EasySecureSSH: " $0; next} print}' "$f" > "$f.ess.tmp" && cat "$f.ess.tmp" > "$f"
+      rm -f "$f.ess.tmp"
+    fi
+  done
+}
+"##;
+
 fn rollback_body() -> String {
     format!(
         r#"{RELOAD_FN}F="$D/00-ess.conf"
 PATH="$PATH:/usr/sbin:/sbin:/usr/local/sbin"
 if [ "${{1:-}}" = delayed ]; then sleep "$DELAY"; [ -f "$B/pending" ] || exit 0; fi
 if [ -f "$B/00-ess.conf.orig" ]; then cp -p "$B/00-ess.conf.orig" "$F"; else rm -f "$F"; fi
+for m in "$B"/lists/*.path; do [ -f "$m" ] || continue; n=$(basename "$m" .path); cat "$B/lists/$n" > "$(cat "$m")"; done
 if "$S" -t $SARGS >/dev/null 2>&1; then reload_sshd; fi
 rm -f "$B/pending"
 echo ESS_ROLLED_BACK
@@ -609,6 +664,27 @@ fn apply_payload(paths: &Paths, user: &str, change: &Plan) -> String {
         .iter()
         .map(|(k, v)| format!("set_dir {k} {v}\n"))
         .collect();
+    let mut set = set;
+    let mut extra_checks = String::new();
+    for l in &change.lists {
+        let k = &l.key;
+        set.push_str(&format!("strip_list {k}\nclear_dir {k}\n"));
+        if !l.names.is_empty() {
+            set.push_str(&format!("set_dir {k} '{}'\n", l.names.join(" ")));
+        }
+        let lower = k.to_ascii_lowercase();
+        for n in &l.names {
+            extra_checks.push_str(&format!(
+                "printf '%s\\n' \"$eff\" | grep -qixE '{lower} {}' || {{ sh \"$B/rollback.sh\" >/dev/null 2>&1; echo ESS_ERR_NOT_EFFECTIVE; exit 0; }}\n",
+                ere_escape(n)
+            ));
+        }
+        // nothing else may be left over from the files that were not touched (a Match block, an include …)
+        extra_checks.push_str(&format!(
+            "[ \"$(printf '%s\\n' \"$eff\" | grep -ci '^{lower} ')\" -le {} ] || {{ sh \"$B/rollback.sh\" >/dev/null 2>&1; echo ESS_ERR_NOT_EFFECTIVE; exit 0; }}\n",
+            l.names.len()
+        ));
+    }
     let checks: String = change
         .expected
         .iter()
@@ -617,7 +693,8 @@ fn apply_payload(paths: &Paths, user: &str, change: &Plan) -> String {
                 "printf '%s\\n' \"$eff\" | grep -qixE '{re}' || {{ sh \"$B/rollback.sh\" >/dev/null 2>&1; echo ESS_ERR_NOT_EFFECTIVE; exit 0; }}\n"
             )
         })
-        .collect();
+        .collect::<String>()
+        + &extra_checks;
     let write_change = if change.revert {
         "rm -f \"$F\"\n".to_string()
     } else {
@@ -626,7 +703,8 @@ fn apply_payload(paths: &Paths, user: &str, change: &Plan) -> String {
 if [ -f "$F" ]; then cp "$F" "$F.new"; fi
 grep -qi 'EasySecureSSH' "$F.new" || {{ printf '%s\n' '# Managed by EasySecureSSH. Delete this file to undo.' | cat - "$F.new" > "$F.tmp"; mv "$F.tmp" "$F.new"; }}
 set_dir() {{ grep -iv "^[[:space:]]*$1[[:space:]=]" "$F.new" > "$F.tmp"; printf '%s %s\n' "$1" "$2" >> "$F.tmp"; mv "$F.tmp" "$F.new"; }}
-{set}chmod 644 "$F.new"
+clear_dir() {{ grep -iv "^[[:space:]]*$1[[:space:]=]" "$F.new" > "$F.tmp"; mv "$F.tmp" "$F.new"; }}
+{STRIP_LIST_FN}{set}chmod 644 "$F.new"
 mv "$F.new" "$F"
 "#
         )
@@ -636,6 +714,7 @@ mv "$F.new" "$F"
 if [ -f "$B/pending" ]; then echo ESS_ERR_PENDING; exit 0; fi
 if ! o=$("$S" -t $SARGS 2>&1); then echo ESS_ERR_BROKEN; echo "$o"; exit 0; fi
 mkdir -p "$B" "$D"; chmod 700 "$B"
+rm -rf "$B/lists"
 cp -p "$CONF" "$B/sshd_config.orig"
 if [ -f "$F" ]; then cp -p "$F" "$B/00-ess.conf.orig"; else rm -f "$B/00-ess.conf.orig"; fi
 {{
@@ -825,6 +904,11 @@ pub async fn sshd_set(
     if wants("PermitRootLogin", "no") && server.user == "root" {
         return Err(Error::Invalid("지금 root 로 접속 중이라 root 로그인을 막을 수 없습니다. 일반 계정으로 접속을 바꾼 뒤에 하세요.".into()));
     }
+    for l in &plan.lists {
+        if l.key == "AllowUsers" && !l.names.is_empty() && !l.names.iter().any(|n| n == "*" || *n == server.user || n.strip_prefix(server.user.as_str()).is_some_and(|r| r.starts_with('@'))) {
+            return Err(Error::Invalid(format!("접속 허용 사용자에 지금 접속 중인 계정({})이 들어 있어야 합니다. 빼면 이 앱이 다시 접속하지 못합니다.", server.user)));
+        }
+    }
     sshd_change_with(&Paths::default(), server, key, None, via, sudo_password, plan, timeouts).await
 }
 
@@ -984,7 +1068,7 @@ mod tests {
         for bad in [
             pairs(&[]),
             pairs(&[("Port", "2222")]),
-            pairs(&[("AllowUsers", "root")]),
+            pairs(&[("AllowGroups", "root")]),
             pairs(&[("MaxAuthTries", "3"), ("maxauthtries", "4")]),
             pairs(&[("MaxAuthTries", "0")]),
             pairs(&[("MaxAuthTries", "21")]),
@@ -998,6 +1082,21 @@ mod tests {
         ] {
             assert!(Plan::for_settings(&bad).is_err(), "{bad:?} must be refused");
         }
+    }
+
+    #[test]
+    fn allowed_users_are_a_checked_list_that_keeps_its_case() {
+        let ok = Plan::for_settings(&[("allowusers".to_string(), "Hhok, bob@10.0.0.*  Alice".to_string())]).unwrap();
+        assert_eq!(ok.lists.len(), 1);
+        assert_eq!(ok.lists[0].key, "AllowUsers");
+        assert_eq!(ok.lists[0].names, ["Hhok", "bob@10.0.0.*", "Alice"]);
+        assert!(Plan::for_settings(&[("AllowUsers".to_string(), "  ".to_string())]).unwrap().lists[0].names.is_empty(), "empty = no restriction");
+        for bad in ["a;b", "$(id)", "a b'c", "-x"] {
+            let r = Plan::for_settings(&[("AllowUsers".to_string(), bad.to_string())]);
+            assert!(r.is_err(), "{bad} must be refused");
+        }
+        assert!(Plan::for_settings(&[("AllowUsers".to_string(), "a A".to_string())]).is_err(), "the same name twice");
+        assert_eq!(ere_escape("bob@10.0.0.*"), "bob@10\\.0\\.0\\.\\*");
     }
 
     #[test]

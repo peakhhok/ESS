@@ -733,3 +733,9 @@ button.sr-base-i:hover { background: var(--panel-2); }
 
 /* placeholder in an option label ("-aG GROUP"): shown in another colour so it is not typed as it is */
 .hp-ph { color: var(--warn); font-style: italic; }
+
+.hp-tags { cursor: grab; }
+.hp-tags.dragging { cursor: grabbing; user-select: none; }
+.hp-tags.dragging .hp-chip { pointer-events: none; }
+.ssh-name[title]:not([title=""]) { cursor: help; text-decoration: underline dotted; text-underline-offset: 3px; text-decoration-color: var(--muted); }
+.ssh-sec[title] { cursor: help; }
