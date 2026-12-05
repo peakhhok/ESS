@@ -204,9 +204,14 @@ export function valuesPanel(st: SshdStatus, server: Server, loginIsPassword: boo
   };
   paint();
   const heading = h("div", { class: "ssh-sec-row" },
-    h("div", { class: "ssh-sec", title: o.editable
-      ? t("이 서버의 sshd 가 지금 실제로 적용하고 있는 설정입니다. 항목 이름에 마우스를 올리면 설명이 나옵니다. '편집'을 누르면 값을 고르거나 입력해 바꿀 수 있습니다. (바꾸기 전에 백업하고, 새로 접속해 확인한 뒤에만 확정합니다)")
-      : t("이 서버의 sshd 가 지금 실제로 적용하고 있는 설정의 요약입니다. 항목 이름에 마우스를 올리면 설명이 나옵니다. 전체 값과 편집은 '자세히'에서 합니다.") }, o.title),
+    h("div", { class: "ssh-sec", title: t("이 서버의 sshd 가 지금 실제로 적용하고 있는 설정입니다. 항목 이름에 마우스를 올리면 설명이 나옵니다. '편집'을 누르면 값을 고르거나 입력해 바꿀 수 있습니다. (바꾸기 전에 백업하고, 새로 접속해 확인한 뒤에만 확정합니다)") }, o.title),
     h("span", { class: "spacer" }), o.editable ? editBtn : null, o.headExtra ?? null);
   return h("div", {}, heading, list, saveBox);
+}
+
+const ICON = { good: "✓", info: "ℹ", warn: "⚠", bad: "✕" } as const;
+/** The plain-language findings (✓ 비밀번호 로그인 꺼짐 …): the summary shown in the menu and at the top of the dialog. */
+export function findingsList(st: SshdStatus): HTMLElement {
+  return h("div", { class: "sshd-findings" }, ...st.findings.map((f) =>
+    h("div", { class: `sshd-f ${f.level}` }, h("span", { class: "ic" }, ICON[f.level]), h("div", {}, h("div", { class: "t" }, f.title), h("div", { class: "d" }, f.detail)))));
 }

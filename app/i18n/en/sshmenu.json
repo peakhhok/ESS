@@ -105,5 +105,10 @@
  "계정 이름에 쓸 수 없는 글자가 있습니다": "A name contains a character that is not allowed",
  "같은 이름이 두 번 들어 있습니다": "The same name appears twice",
  "지금 접속 중인 계정({0})을 빼면 이 앱이 다시 접속하지 못합니다": "Leaving out the account in use ({0}) would keep this app from connecting again",
- "이 서버의 sshd 가 지금 실제로 적용하고 있는 설정입니다. 항목 이름에 마우스를 올리면 설명이 나오고, 값을 고르거나 입력해 바꿀 수 있습니다. (바꾸기 전에 백업하고, 새로 접속해 확인한 뒤에만 확정합니다)": "The settings this server's sshd is really using now. Rest the pointer on a name for an explanation; pick or type a value to change it. (Changes are backed up first and only kept once a new login works.)"
+ "이 서버의 sshd 가 지금 실제로 적용하고 있는 설정입니다. 항목 이름에 마우스를 올리면 설명이 나오고, 값을 고르거나 입력해 바꿀 수 있습니다. (바꾸기 전에 백업하고, 새로 접속해 확인한 뒤에만 확정합니다)": "The settings this server's sshd is really using now. Rest the pointer on a name for an explanation; pick or type a value to change it. (Changes are backed up first and only kept once a new login works.)",
+ "✕ 편집 끝내기": "✕ Done editing",
+ "이 서버의 sshd 가 지금 실제로 적용하고 있는 설정입니다. 항목 이름에 마우스를 올리면 설명이 나옵니다. '편집'을 누르면 값을 고르거나 입력해 바꿀 수 있습니다. (바꾸기 전에 백업하고, 새로 접속해 확인한 뒤에만 확정합니다)": "The settings this server's sshd is actually applying right now. Hover a name for an explanation. Press 'Edit' to pick or type new values. (A backup is made first, and the change is only kept after a fresh login works.)",
+ "이 서버의 SSH 설정을 읽어 위험한 점과 괜찮은 점을 요약한 것입니다. 실제 설정값 전체와 편집은 '자세히'에서 합니다.": "A summary of what is risky and what is fine in this server's SSH settings. The full values and editing are under 'Details'.",
+ "현재 설정값 전체 보기 · 편집 · 키 전환": "See all current values · edit · switch to a key",
+ "현재 설정값": "Current settings"
 }

@@ -2,8 +2,7 @@ import { api, errText, type ChangeReport, type Server, type SshdAdmin, type Sshd
 import { field, h, modal, toast } from "./util";
 
 import { t } from "./i18n";
-import { valuesPanel } from "./sshvalues";
-const ICON = { good: "✓", info: "ℹ", warn: "⚠", bad: "✕" } as const;
+import { findingsList, valuesPanel } from "./sshvalues";
 
 /** Plain-language reason when we could not read the effective settings. */
 export function adminProblem(a: SshdAdmin): string | null {
@@ -126,8 +125,7 @@ export async function sshdDialog(server: Server, loginIsPassword: boolean, store
     if (st.version) result.append(h("div", { class: "muted", style: "font-size:12px" }, st.version));
     if (problem) result.append(h("div", { class: "callout warn" }, problem));
     if (st.findings.length) {
-      result.append(h("div", { class: "sshd-findings" }, ...st.findings.map((f) =>
-        h("div", { class: `sshd-f ${f.level}` }, h("span", { class: "ic" }, ICON[f.level]), h("div", {}, h("div", { class: "t" }, f.title), h("div", { class: "d" }, f.detail))))));
+      result.append(findingsList(st));
     }
     if (st.effective) {
       result.append(valuesPanel(st, server, isPw, {

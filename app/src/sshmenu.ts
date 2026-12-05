@@ -1,6 +1,6 @@
 import { api, errText, type Server, type SshdChangeKind, type SshdStatus } from "./api";
 import { h, type MenuCustom } from "./util";
-import { SAFE, valuesPanel, val, passwordsAllowed } from "./sshvalues";
+import { SAFE, findingsList, val, passwordsAllowed } from "./sshvalues";
 
 import { t } from "./i18n";
 const WHAT: Record<SshdChangeKind, { title: string; text: string; weaker?: boolean }> = {
@@ -155,14 +155,11 @@ export function sshSettingsEntry(server: Server, loginIsPassword: boolean, onDet
         );
         if (hasEss) body.append(h("button", { class: "btn small ghost", type: "button", onclick: () => ask("revert") }, t("ESS가 바꾼 설정 되돌리기")));
         body.append(result);
-        body.append(valuesPanel(st, server, loginIsPassword, {
-          editable: false,
-          title: t("현재 설정값 (요약)"),
-          headExtra: h("button", { class: "btn small ghost", type: "button", title: t("전체 설정값 보기 · 편집 · 키 전환"), onclick: () => { close(); onDetails(); } }, t("자세히")),
-          auth: () => ({ sudoPassword: null, useLoginPassword: false }),
-          done: async () => {},
-          fit,
-        }));
+        body.append(h("div", { class: "ssh-sec-row" },
+          h("div", { class: "ssh-sec", title: t("이 서버의 SSH 설정을 읽어 위험한 점과 괜찮은 점을 요약한 것입니다. 실제 설정값 전체와 편집은 '자세히'에서 합니다.") }, t("요약")),
+          h("span", { class: "spacer" }),
+          h("button", { class: "btn small ghost", type: "button", title: t("현재 설정값 전체 보기 · 편집 · 키 전환"), onclick: () => { close(); onDetails(); } }, t("자세히"))));
+        if (st.findings.length) body.append(findingsList(st));
         body.append(footer(st));
         if (st.has_match) body.append(say("muted", t("설정 파일에 Match 블록이 있어 특정 사용자·주소에는 다르게 적용될 수 있습니다. (위는 이 접속 계정 기준)")));
         if (st.version) body.append(h("div", { class: "muted", style: "font-size:11px;margin-top:4px" }, st.version));
