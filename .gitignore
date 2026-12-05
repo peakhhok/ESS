@@ -10,3 +10,4 @@ app/src-tauri/gen/
 *.key
 *.key.pub
 !scripts/fixtures/*.key.pub
+compat-out/

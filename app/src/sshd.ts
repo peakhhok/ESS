@@ -7,7 +7,7 @@ const ICON = { good: "✓", info: "ℹ", warn: "⚠", bad: "✕" } as const;
 export function adminProblem(a: SshdAdmin): string | null {
   if (a === "root" || a === "sudo") return null;
   if (a === "need_password") return "이 계정은 sudo에 비밀번호가 필요합니다. 서버 편집 창에서 저장해 두거나, 이 창에서 입력하고 다시 조회하세요.";
-  if (a === "wrong_password") return "sudo 비밀번호가 맞지 않습니다.";
+  if (a === "wrong_password") return "sudo 비밀번호가 맞지 않습니다. (openSUSE·SLES 는 기본 설정이 root 의 비밀번호를 요구합니다.)";
   if (a === "no_sudo") return "이 계정은 sudo(관리자 권한)를 쓸 수 없어서 서버의 실제 설정을 읽을 수 없습니다.";
   if (a === "no_sshd") return "이 서버에서 sshd(SSH 서버 프로그램)를 찾지 못했습니다. 접속만 받는 쪽이 아닐 수 있습니다.";
   return `조회에 실패했습니다: ${a.failed}`;

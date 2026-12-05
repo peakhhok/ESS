@@ -317,6 +317,15 @@ Debian/Ubuntu의 기본 `vi`는 `vim-tiny`이고, 사용자 `~/.vimrc`(또는 `~
 - v0.28.2: **안내문은 한 번 승인하면 다시 뜨지 않는다.** 설정(`Settings.ai_ack_enable`, `ai_ack_exec`)에 승인한 안내문의 버전을 저장하고(볼트 안), 앱의 현재 버전(`ACK_ENABLE`, `ACK_EXEC`)보다 낮을 때만 보여 준다. 안내문 내용을 바꿀 때 상수를 올리면 다시 나온다. 승인해도 **명령 실행은 서버별 체크박스가 세션마다 꺼진 채로 시작**하는 것은 그대로다(안내문만 생략). 설정의 *안내문 다시 보기*로 되돌릴 수 있다. 체크박스 아래의 주황색 "명령을 요청할 수 있습니다" 줄은 체크된 상자와 같은 말이라 없앴다(체크 상태가 표시 역할).
 - v0.28.2: 변경 기록의 종류·결과 라벨을 한 줄로, 세로 가운데 정렬했다(`Claude Code 명령` 열 124px).
 
+## v0.28.3: 여러 리눅스 배포판 호환성 점검
+
+서버 쪽 기능(상태·도구 감지·로그·방화벽·SSH 설정·보안 리포트)은 전부 서버에서 `sh` 스크립트를 돌려 읽는다. 배포판마다 `sh`·패키지 관리자·로그 위치가 달라서, 실제 OpenSSH 서버가 도는 컨테이너 여러 개에 같은 점검을 돌리는 **호환성 점검판**을 만들었다.
+
+- `scripts/compat-docker.sh [이미지…]` — 배포판마다 컨테이너(sshd+sudo, 일반 계정 `essc`)를 띄우고 `crates/ess-ssh/tests/compat.rs`(무시됨 표시된 통합 테스트)를 실행한다. 출력은 `compat-out/`(커밋 안 함). 프록시 뒤에서는 `HTTPS_PROXY`·`SSL_CERT_FILE` 을 컨테이너에 넘긴다. sudo 비밀번호를 줘서 root 전용 경로(`sudo -S`)까지 돈다.
+- 점검한 배포판: Debian 12·13, Ubuntu 22.04, AlmaLinux 9, Rocky 9, Fedora 41, Amazon Linux 2023, Arch, openSUSE Leap 15, Alpine 3.20 — 모두 상태·도구·로그·SSH 설정·보안 리포트가 동작했다.
+- 이 점검에서 고친 것: (1) sshd 버전을 `ssh -V`(클라이언트)로만 읽어서 `openssh-clients` 가 없는 RHEL 계열에서 오류 문구가 버전으로 나오던 것 → `sshd -?` 로 대체. (2) 보안 리포트의 업데이트 항목이 apt·dnf·yum 만 알아서 Arch·Alpine·openSUSE 에서 "알 수 없음"이던 것 → zypper·pacman·apk 도 수동 확인 명령을 안내. (3) openSUSE·SLES 는 sudo 가 기본으로 *root 비밀번호*를 요구해(`Defaults targetpw`) 본인 비밀번호가 "맞지 않음"으로 보이므로 그 안내를 덧붙임.
+- 컨테이너로는 못 보는 것(실제 VM 필요): systemd 서비스로 도는 sshd·`journalctl` 내용, 실제로 켜진 ufw/firewalld/nftables 규칙, SELinux·AppArmor, 부팅 직후 상태. 방화벽은 도구가 없는 상태의 안내 문구까지만 확인했다.
+
 ## 알려진 한계 / 다음 단계
 
 - Ed25519 키만 지원 (RSA 가져오기는 `rsa` 크레이트의 타이밍 부채널 이슈 때문에 보류)

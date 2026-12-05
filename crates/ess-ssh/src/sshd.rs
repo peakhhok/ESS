@@ -78,7 +78,9 @@ if [ -z "$S" ]; then echo ESS_NO_SSHD; exit 0; fi
 adm() { if [ "$(id -u)" = 0 ]; then "$@"; else sudo -S -k -p "" "$@"; fi; }
 echo "ESS_SSHD=$S"
 echo "ESS_UID=$(id -u)"
-echo "ESS_VER=$(ssh -V 2>&1 | head -n 1)"
+V=$(ssh -V 2>&1 | head -n 1)
+case "$V" in OpenSSH_*) ;; *) V=$("$S" -? 2>&1 | grep -m1 OpenSSH_) ;; esac
+echo "ESS_VER=$V"
 echo ESS_T_BEGIN
 adm "$S" -T -C "user=$(id -un),host=localhost,addr=127.0.0.1" 2>&1
 echo "ESS_T_RC=$?"
@@ -737,7 +739,7 @@ pub(crate) fn admin_text(a: &Admin) -> String {
 fn adminish(a: &Admin) -> Option<String> {
     Some(match a {
         Admin::NeedPassword => "이 계정은 sudo에 비밀번호가 필요합니다. sudo 비밀번호를 입력하세요.".to_string(),
-        Admin::WrongPassword => "sudo 비밀번호가 맞지 않습니다.".to_string(),
+        Admin::WrongPassword => "sudo 비밀번호가 맞지 않습니다. (openSUSE·SLES 는 기본 설정이 root 의 비밀번호를 요구합니다.)".to_string(),
         Admin::NoSudo => "이 계정은 sudo(관리자 권한)를 쓸 수 없습니다.".to_string(),
         Admin::NoSshd => "이 서버에서 sshd 를 찾지 못했습니다.".to_string(),
         Admin::Failed(m) => format!("관리자 권한 실행에 실패했습니다: {m}"),

@@ -226,6 +226,12 @@ elif have dnf; then
   if rpm -q dnf-automatic >/dev/null 2>&1; then echo ESS_UNATT_BIN=1; fi
 elif have yum; then
   echo ESS_PM=yum
+elif have zypper; then
+  echo ESS_PM=zypper
+elif have pacman; then
+  echo ESS_PM=pacman
+elif have apk; then
+  echo ESS_PM=apk
 fi
 
 # --- listening ports ---
@@ -1195,12 +1201,21 @@ fn updates_section(f: &Facts) -> Section {
             }
         }
         Some(pm) => {
-            let (cmd, auto) = if pm == "dnf" { ("sudo dnf check-update --security", "dnf-automatic") } else { ("sudo yum check-update --security", "yum-cron") };
+            let (cmd, auto) = match pm {
+                "dnf" => ("sudo dnf check-update --security", Some("dnf-automatic")),
+                "yum" => ("sudo yum check-update --security", Some("yum-cron")),
+                "zypper" => ("sudo zypper list-patches --category security", None),
+                "pacman" => ("checkupdates  (pacman-contrib)", None),
+                "apk" => ("apk version -l '<'", None),
+                _ => ("", None),
+            };
             c.push(check(Grade::Unknown, "대기 중인 업데이트는 이 화면에서 확인하지 못합니다", "저장소에 접속해야 알 수 있어 읽기 전용 점검에서는 건너뜁니다.").fix(&format!("서버에서 직접: {cmd}")));
-            if f.unatt_bin {
-                c.push(check(Grade::Good, format!("자동 업데이트({auto})가 설치되어 있습니다"), ""));
-            } else {
-                c.push(check(Grade::Info, "자동 업데이트가 설치되어 있지 않습니다", format!("{auto} 를 설치하면 보안 업데이트를 자동으로 적용할 수 있습니다.")));
+            if let Some(auto) = auto {
+                if f.unatt_bin {
+                    c.push(check(Grade::Good, format!("자동 업데이트({auto})가 설치되어 있습니다"), ""));
+                } else {
+                    c.push(check(Grade::Info, "자동 업데이트가 설치되어 있지 않습니다", format!("{auto} 를 설치하면 보안 업데이트를 자동으로 적용할 수 있습니다.")));
+                }
             }
         }
         None => c.push(check(Grade::Unknown, "패키지 관리자를 알 수 없어 업데이트를 확인하지 못했습니다", "")),
@@ -1834,6 +1849,17 @@ ESS_SYSCTL=kernel.randomize_va_space 2\nESS_NTP=yes\nESS_APPARMOR=1\nESS_END\n";
         assert!(find(&r, "login", "faillock").unwrap().grade == Grade::Info, "key-only SSH: faillock matters little");
         assert!(!r.sections.iter().any(|s| s.id == "password"), "key-only SSH: no password policy section");
         assert!(find(&r, "login", "fail2ban 이 동작").unwrap().detail.contains("sshd"));
+    }
+
+    #[test]
+    fn package_managers_beyond_apt_and_dnf_get_a_manual_update_hint() {
+        for (pm, hint) in [("zypper", "zypper list-patches"), ("pacman", "checkupdates"), ("apk", "apk version"), ("yum", "yum check-update")] {
+            let f = parse_facts(&format!("ESS_UID=1000\nESS_BEGIN\nESS_PM={pm}\nESS_END\n"));
+            let sec = updates_section(&f);
+            let first = &sec.checks[0];
+            assert_eq!(first.grade, Grade::Unknown, "{pm}");
+            assert!(first.fix.as_deref().unwrap_or("").contains(hint), "{pm}: {:?}", first.fix);
+        }
     }
 
     #[test]
