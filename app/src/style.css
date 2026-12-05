@@ -671,3 +671,10 @@ button.sr-base-i:hover { background: var(--panel-2); }
 .st-cmd { max-width: 520px; overflow: hidden; text-overflow: ellipsis; }
 .st-pinfo { font-size: 12px; display: flex; align-items: center; gap: 10px; }
 .st-table th:nth-child(n+3):nth-child(-n+6) { text-align: right; }
+
+/* menu reordering (press and hold, then drag) */
+.nav button.item { touch-action: none; }
+.nav.nav-sorting { cursor: grabbing; }
+.nav button.item.nav-lift { position: relative; z-index: 5; background: var(--panel-2); color: var(--text); box-shadow: 0 6px 18px rgba(0,0,0,.35); opacity: .95; pointer-events: none; }
+.nav button.item.nav-drop-before { box-shadow: 0 -2px 0 var(--accent); }
+.nav button.item.nav-drop-after { box-shadow: 0 2px 0 var(--accent); }

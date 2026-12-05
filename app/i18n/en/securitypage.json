@@ -89,7 +89,7 @@
  "\n사유: {0}": "\nReason: {0}",
  "눌러서 자세한 내용으로 이동{0}": "Click to jump to the details{0}",
  "이것만으로 완벽해지지는 않지만, 모두 ✓ 이면 흔한 공격 대부분은 막을 수 있는 기본 상태입니다. ? 는 문제가 없다는 뜻이 아니라 읽지 못했다는 뜻입니다.": "This alone does not make a server perfectly safe, but if everything is ✓ it is a baseline that stops most common attacks. A ? does not mean there is no problem — it means it could not be read.",
- "권한": "Rights",
+ "권한": "Permissions",
  "비밀번호": "Password",
  "SSH 키": "SSH keys",
  "마지막 로그인": "Last login",
