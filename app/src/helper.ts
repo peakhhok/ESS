@@ -4,7 +4,7 @@
 // the cursor, minus the prompt (text up to the first "$ ", "# ", "% " …). That way history, Tab completion
 // and editing all just work, and a password prompt (which echoes nothing) shows nothing.
 import { installCommand, notFoundCommand, type ToolsInfo } from "./install-help";
-import { commandWord, detectProgram, PROGRAMS, type Program, type ProgramId } from "./screen-help";
+import { commandWord, detectProgram, programFor, type Program, type ProgramId } from "./screen-help";
 import { COMMANDS, COMMAND_MAP, SEC_PATHS, SEC_TAG, TAGS, commandsWithTag, tagsOf, type Cmd, type Opt, type Sub } from "./cmd-help";
 import { analyzeSql, SQL_NAME, sqlStarters, sqlTags, sqlWithTag, type Ctx, type SqlCtx, type SqlRow } from "./sql-help";
 import { h } from "./util";
@@ -318,7 +318,7 @@ export function createHelper(insert: (text: string) => void): HelperUi {
     const input = term && !screen ? readInput(term) : null;
     if (input && input.ctx === "shell") lastCommand = commandWord(input.text) ?? lastCommand;
     const program = screen ? detectProgram(screen, lastCommand) : null;
-    let help: Help = program ? { kind: "program", id: program, prog: PROGRAMS[program] } : analyze(input);
+    let help: Help = program ? { kind: "program", id: program, prog: programFor(program, lastCommand) } : analyze(input);
     if (!program && input && input.ctx === "shell" && input.text.trim() === "" && term) {
       const nf = notFoundAbove(term);
       if (nf) help = { kind: "notfound", cmd: nf };

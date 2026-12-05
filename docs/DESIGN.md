@@ -326,6 +326,10 @@ Debian/Ubuntu의 기본 `vi`는 `vim-tiny`이고, 사용자 `~/.vimrc`(또는 `~
 - 이 점검에서 고친 것: (1) sshd 버전을 `ssh -V`(클라이언트)로만 읽어서 `openssh-clients` 가 없는 RHEL 계열에서 오류 문구가 버전으로 나오던 것 → `sshd -?` 로 대체. (2) 보안 리포트의 업데이트 항목이 apt·dnf·yum 만 알아서 Arch·Alpine·openSUSE 에서 "알 수 없음"이던 것 → zypper·pacman·apk 도 수동 확인 명령을 안내. (3) openSUSE·SLES 는 sudo 가 기본으로 *root 비밀번호*를 요구해(`Defaults targetpw`) 본인 비밀번호가 "맞지 않음"으로 보이므로 그 안내를 덧붙임.
 - 컨테이너로는 못 보는 것(실제 VM 필요): systemd 서비스로 도는 sshd·`journalctl` 내용, 실제로 켜진 ufw/firewalld/nftables 규칙, SELinux·AppArmor, 부팅 직후 상태. 방화벽은 도구가 없는 상태의 안내 문구까지만 확인했다.
 
+## v0.28.4: 전체 화면 프로그램 도움말 확대
+
+터미널에서 전체 화면 프로그램이 열리면 도우미가 그 프로그램의 단축키를 설명한다(`app/src/screen-help.ts`). 기존 nano·vi/vim·less/man·top·htop 에 **tmux·screen·mc·ncdu·btop** 을 더했다. btop 은 htop 과 키가 달라 따로 둔다. 감지는 화면의 특징(tmux 상태줄, mc 의 F키 줄, ncdu 머리말, btop 의 `┤cpu├` 상자)과, 확실하지 않으면 마지막으로 친 명령으로 한다. tmux·screen 은 프리픽스 키(Ctrl+B / Ctrl+A)를 먼저 설명한다. `crontab -e` 로 편집기가 열리면 그 도움말에 cron 한 줄 형식(분 시 일 월 요일 명령)을 덧붙인다. cron 은 전체 화면 프로그램이 아니라 명령 설명(`crontab` 옵션·형식)은 이미 있었다. 도움말은 설명만 하고 키를 대신 보내지 않는다.
+
 ## 알려진 한계 / 다음 단계
 
 - Ed25519 키만 지원 (RSA 가져오기는 `rsa` 크레이트의 타이밍 부채널 이슈 때문에 보류)

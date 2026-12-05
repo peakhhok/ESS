@@ -1,7 +1,7 @@
-// Help for full-screen programs (nano, vi/vim, less/man, top/htop). While one of them is open the
+// Help for full-screen programs (nano, vi/vim, less/man, top/htop/btop, tmux, screen, mc, ncdu). While one of them is open the
 // shell prompt is gone, so the helper explains what is on that program's own screen instead.
 
-export type ProgramId = "nano" | "vim" | "less" | "top" | "htop";
+export type ProgramId = "nano" | "vim" | "less" | "top" | "htop" | "btop" | "tmux" | "screen" | "mc" | "ncdu";
 
 export interface Program {
   title: string;
@@ -111,7 +111,107 @@ export const PROGRAMS: Record<ProgramId, Program> = {
       ["F1", "도움말"],
     ],
   },
+  btop: {
+    title: "btop",
+    desc: "CPU·메모리·디스크·네트워크·프로세스를 한 화면에",
+    note: "마우스로도 누를 수 있습니다. 메뉴는 Esc.",
+    rows: [
+      ["q", "나가기"],
+      ["Esc / m", "메뉴 (설정·도움말·종료)"],
+      ["h / F1", "도움말"],
+      ["↑ ↓", "프로세스 선택"],
+      ["Enter", "선택한 프로세스의 상세 보기"],
+      ["k", "선택한 프로세스에 종료 신호 보내기"],
+      ["f", "이름으로 걸러 보기"],
+      ["t", "프로세스를 트리(부모-자식)로 보기"],
+      ["← →", "정렬 기준 바꾸기"],
+      ["r", "정렬 방향 뒤집기"],
+      ["1 2 3 4", "CPU · 메모리 · 네트워크 · 프로세스 칸 켜고 끄기"],
+    ],
+  },
+  tmux: {
+    title: "tmux",
+    desc: "끊겨도 계속되는 터미널 (창·분할)",
+    note: "먼저 Ctrl+B 를 누르고, 손을 뗀 뒤 아래 키를 누릅니다 (예: Ctrl+B 다음 D).",
+    rows: [
+      ["Ctrl+B  D", "빠져나오기 — 세션은 서버에서 계속 돌아갑니다 (다시 들어가기: tmux attach)"],
+      ["Ctrl+B  c", "새 창 만들기"],
+      ["Ctrl+B  n / p", "다음 창 / 이전 창"],
+      ["Ctrl+B  0~9", "그 번호의 창으로"],
+      ["Ctrl+B  ,", "현재 창 이름 바꾸기"],
+      ["Ctrl+B  %", "좌우로 나누기"],
+      ["Ctrl+B  \"", "위아래로 나누기"],
+      ["Ctrl+B  방향키", "나눈 칸 사이 이동"],
+      ["Ctrl+B  z", "현재 칸을 전체 화면으로 키우기 / 되돌리기"],
+      ["Ctrl+B  x", "현재 칸 닫기 (확인 후 y)"],
+      ["Ctrl+B  [", "스크롤 모드 — 방향키·PageUp 으로 위로 보기, q 로 나가기"],
+      ["Ctrl+B  ?", "모든 단축키 목록"],
+      ["exit", "칸·창에서 exit 를 치면 그 칸이 닫히고, 마지막이면 tmux 가 끝납니다"],
+    ],
+  },
+  screen: {
+    title: "screen",
+    desc: "끊겨도 계속되는 터미널",
+    note: "먼저 Ctrl+A 를 누르고, 손을 뗀 뒤 아래 키를 누릅니다 (예: Ctrl+A 다음 D).",
+    rows: [
+      ["Ctrl+A  D", "빠져나오기 — 세션은 서버에서 계속 돌아갑니다 (다시 들어가기: screen -r)"],
+      ["Ctrl+A  c", "새 창 만들기"],
+      ["Ctrl+A  n / p", "다음 창 / 이전 창"],
+      ["Ctrl+A  0~9", "그 번호의 창으로"],
+      ["Ctrl+A  \"", "창 목록에서 고르기"],
+      ["Ctrl+A  A", "현재 창 이름 바꾸기"],
+      ["Ctrl+A  [", "스크롤·복사 모드 — 방향키로 위로 보기, Esc 로 나가기"],
+      ["Ctrl+A  ?", "모든 단축키 목록"],
+      ["Ctrl+A  K", "현재 창 강제 종료"],
+      ["exit", "모든 창에서 exit 를 치면 screen 이 끝납니다"],
+    ],
+  },
+  mc: {
+    title: "Midnight Commander (mc)",
+    desc: "두 칸짜리 터미널 파일 관리자",
+    note: "화면 아래 번호(1~10)가 F1~F10 기능 키입니다.",
+    rows: [
+      ["F10 / Esc Esc", "나가기"],
+      ["Tab", "왼쪽 칸 / 오른쪽 칸 전환"],
+      ["Enter", "폴더로 들어가기 · 파일 실행"],
+      ["F3 / F4", "파일 보기 / 파일 편집"],
+      ["F5 / F6", "다른 칸으로 복사 / 이동(이름 바꾸기)"],
+      ["F7 / F8", "새 폴더 만들기 / 삭제"],
+      ["Insert", "파일 선택·해제 (여러 개를 한꺼번에 복사·삭제)"],
+      ["Ctrl+O", "mc 를 잠시 숨기고 셸 보기 (다시 Ctrl+O)"],
+      ["F9", "위쪽 메뉴"],
+      ["F1", "도움말"],
+    ],
+  },
+  ncdu: {
+    title: "ncdu",
+    desc: "용량 큰 폴더를 찾아 들어가며 보는 도구",
+    note: "처음에 폴더를 훑어 용량을 계산하느라 잠시 걸립니다.",
+    rows: [
+      ["q", "나가기"],
+      ["↑ ↓", "항목 선택"],
+      ["Enter / →", "선택한 폴더로 들어가기"],
+      ["← / h", "위 폴더로 나가기"],
+      ["d", "선택한 파일·폴더 삭제 (확인을 묻습니다)"],
+      ["n / s", "이름순 / 크기순 정렬 (한 번 더 누르면 방향 반대)"],
+      ["g", "막대·퍼센트 표시 바꾸기"],
+      ["i", "선택한 항목의 자세한 정보"],
+      ["?", "도움말"],
+    ],
+  },
 };
+
+/** What a person opened it for can change what is worth saying (crontab -e opens an editor). */
+export function programFor(id: ProgramId, lastCommand: string | null): Program {
+  const base = PROGRAMS[id];
+  if ((id === "nano" || id === "vim") && lastCommand && /^crontab$/.test(lastCommand)) {
+    return {
+      ...base,
+      note: base.note + " 지금은 crontab 을 편집하는 중입니다. 한 줄이 작업 하나: 분 시 일 월 요일 명령 (예: 0 3 * * * /home/me/backup.sh = 매일 새벽 3시). 저장하고 나가면 바로 적용되고, 줄 맨 앞에 # 을 붙이면 그 작업은 꺼집니다.",
+    };
+  }
+  return base;
+}
 
 /** The first real command in typed text (skipping sudo & co. and their options). */
 export function commandWord(text: string): string | null {
@@ -126,7 +226,8 @@ export function commandWord(text: string): string | null {
 
 const BY_COMMAND: Record<string, ProgramId> = {
   nano: "nano", pico: "nano", vi: "vim", vim: "vim", nvim: "vim", view: "vim", vimdiff: "vim",
-  less: "less", more: "less", man: "less", top: "top", htop: "htop", btop: "htop",
+  less: "less", more: "less", man: "less", top: "top", htop: "htop", btop: "btop",
+  tmux: "tmux", screen: "screen", mc: "mc", ncdu: "ncdu",
 };
 
 /**
@@ -143,6 +244,11 @@ export function detectProgram(rows: string[], lastCommand: string | null): Progr
   if (/\(END\)\s*$/m.test(tail) || /^\s*lines \d+-\d+/m.test(tail)) return "less";
   if (/^\s*PID\s+USER/m.test(all) && /load average|Load average/i.test(all)) return /F10/.test(tail) ? "htop" : "top";
   if (/F1.*Help.*F10.*Quit/i.test(tail)) return "htop";
+  if (/1Help.*2(Menu|UserMn).*3View.*4Edit/.test(tail)) return "mc";
+  if (/^\s*ncdu \S+ ~ Use the arrow keys/m.test(all) || /^\s*--- .* ---+\s*$/m.test(all) && /Total disk usage:/.test(all)) return "ncdu";
+  if (/┤cpu├|┤mem├|┤proc├/.test(all)) return "btop";
+  // tmux's status line: "[session] 0:bash* ..."
+  if (/^\[[^\]]+\]\s+\d+:\S+/.test(rows[rows.length - 1] ?? "")) return "tmux";
   const byCmd = lastCommand ? BY_COMMAND[lastCommand] : undefined;
   return byCmd ?? null;
 }
