@@ -1,5 +1,16 @@
-import { invoke } from "@tauri-apps/api/core";
+import { invoke as tauriInvoke } from "@tauri-apps/api/core";
+import { tr, trDeep } from "./i18n";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+
+/** Commands whose answer is data (logs, files, chats) or is translated where it is drawn (the security report). */
+const AS_IS = new Set(["security_report", "report_notes", "fetch_logs", "log_sources", "browser_list", "browser_read_text", "browser_search", "chat_get", "chat_list", "ai_ask", "overview", "command_help", "terminal_write"]);
+
+/** `invoke`, with the sentences the backend wrote (Korean) shown in the language in use. */
+async function invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
+  // Errors are passed on as they are (the screens show them through `errText`, which translates).
+  const r = await tauriInvoke<T>(cmd, args);
+  return AS_IS.has(cmd) ? r : trDeep(r);
+}
 
 export interface Server {
   id: string;
@@ -330,7 +341,7 @@ export type TerminalMsg =
 
 /** Tauri rejects with the error string produced by the backend. */
 export function errText(e: unknown): string {
-  return typeof e === "string" ? e : e instanceof Error ? e.message : String(e);
+  return tr(typeof e === "string" ? e : e instanceof Error ? e.message : String(e));
 }
 
 export interface InstallReport {

@@ -390,7 +390,7 @@ async function connect(server: Server) {
     try {
       await openSession(server);
     } catch (e) {
-      const msg = errText(e);
+      const msg = typeof e === "string" ? e : errText(e); // the backend's own (Korean) text: it is matched below
       if (msg.includes("CHANGED")) {
         // The error names the leg whose key changed: a jump host, or the server itself.
         const culprit = route.find((hop) => msg.includes(`경유 서버 '${hop.name}'`)) ?? server;

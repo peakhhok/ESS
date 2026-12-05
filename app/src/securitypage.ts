@@ -8,7 +8,7 @@ import { adminProblem } from "./sshd";
 import { attachToAi } from "./aichat";
 import { clear, copyText, h, modal, type ModalAction } from "./util";
 
-import { t } from "./i18n";
+import { t, tr } from "./i18n";
 type Target = "firewall" | "tools";
 
 const GRADE: Record<Grade, { icon: string; label: string }> = {
@@ -104,7 +104,7 @@ export function reportText(name: string, r: SecurityReport, at: number, keys: Ke
     for (const b of bl) {
       const hit = b.state === "bad" || b.state === "unknown" ? checkFor(b, r) : null;
       const n = hit ? notes.get(nkey(hit.section, hit.check.title)) : undefined;
-      lines.push(`  ${BL[b.state].icon} ${b.label}${b.note ? ` — ${b.note}` : ""}${waives(n) ? ` ${noteText(n)}` : ""}`);
+      lines.push(`  ${BL[b.state].icon} ${tr(b.label)}${b.note ? ` — ${tr(b.note)}` : ""}${waives(n) ? ` ${noteText(n)}` : ""}`);
     }
     lines.push("");
   }
@@ -116,18 +116,18 @@ export function reportText(name: string, r: SecurityReport, at: number, keys: Ke
       lines.push(t("      권한: {0} · 비밀번호: {1}{2}", a.roles.length ? a.roles.join(", ") : t("일반"), PW[a.password], a.pw_changed ? t(" (변경 {0})", day(a.pw_changed)) : ""));
       lines.push(t("      SSH 키: {0}", a.keys === null ? t("확인 못 함 (읽기 권한 없음)") : a.keys.length ? a.keys.map((k) => `${keyLine(k)} [${essKey(k, keys).text}]`).join(" / ") : t("없음")));
       lines.push(t("      마지막 로그인: {0}", lastText(a)));
-      for (const f of a.flags) lines.push(`      ⚠ ${f}`);
-      for (const n of a.notes) lines.push(`      · ${n}`);
+      for (const f of a.flags) lines.push(`      ⚠ ${tr(f)}`);
+      for (const n of a.notes) lines.push(`      · ${tr(n)}`);
     }
     lines.push("");
   }
   for (const s of r.sections) {
-    lines.push(`[${s.title}]`);
+    lines.push(`[${tr(s.title)}]`);
     for (const c of [...s.checks].sort((a, b) => ORDER.indexOf(a.grade) - ORDER.indexOf(b.grade))) {
       const n = notes.get(nkey(s.id, c.title));
-      lines.push(`  ${GRADE[c.grade].icon} ${c.title}${n ? `  ${noteText(n)}` : ""}`);
-      if (c.detail) lines.push(...c.detail.split("\n").map((l) => `      ${l}`));
-      if (c.fix) lines.push(`      → ${c.fix}`);
+      lines.push(`  ${GRADE[c.grade].icon} ${tr(c.title)}${n ? `  ${noteText(n)}` : ""}`);
+      if (c.detail) lines.push(...tr(c.detail).split("\n").map((l) => `      ${l}`));
+      if (c.fix) lines.push(`      → ${tr(c.fix)}`);
     }
     lines.push("");
   }
@@ -231,7 +231,7 @@ export function renderSecurity(container: HTMLElement, ov: Overview, go: (page: 
           h("label", { class: "sr-only muted" }, only, t(" 문제·주의·확인 못 한 것만 보기"))),
         h("div", { class: "muted", style: "font-size:12px" }, t("점수는 문제 −12, 주의 −4 로 계산한 참고용 값입니다. 서버의 용도에 따라 '주의'가 괜찮은 경우도 있으니 항목별 설명을 읽어 보세요. 주의·문제 항목의 표시(⚠ ✕ ?)를 누르면 조치 완료·오탐·위험 감수로 표시하고 사유를 남길 수 있습니다."),
           adj.waived ? h("span", { class: "sr-waived-note" }, t(" 오탐·위험 감수로 표시한 {0}개는 점수에서 뺐습니다 (원래 {1}점).", adj.waived, r.score)) : null)));
-    if (confirmed.length) mainEl.append(h("div", { class: "callout ok sr-confirmed" }, t("✔ 조치 완료로 표시했던 {0}개가 이번 점검에서 더 이상 나오지 않습니다: {1}", confirmed.length, confirmed.map((n) => n.title).join(" · "))));
+    if (confirmed.length) mainEl.append(h("div", { class: "callout ok sr-confirmed" }, t("✔ 조치 완료로 표시했던 {0}개가 이번 점검에서 더 이상 나오지 않습니다: {1}", confirmed.length, confirmed.map((n) => tr(n.title)).join(" · "))));
 
     // Without administrator rights half of the facts are hidden: offer the password right here.
     if (!r.privileged) {
@@ -243,7 +243,7 @@ export function renderSecurity(container: HTMLElement, ov: Overview, go: (page: 
         h("div", { class: "callout lg-sudo" }, pw, h("button", { class: "btn small primary", type: "button", onclick: go2 }, t("전체 점검")),
           h("span", { class: "muted" }, t(" 서버 편집에서 sudo 비밀번호를 저장해 두면 다음부터 자동으로 전체 점검합니다."))));
     }
-    for (const n of r.notes) if (r.privileged || !n.includes("관리자 권한")) mainEl.append(h("div", { class: "callout warn" }, n));
+    for (const n of r.notes) if (r.privileged || !n.includes("관리자 권한")) mainEl.append(h("div", { class: "callout warn" }, tr(n)));
     mainEl.append(body);
 
     function paintBody() {
@@ -255,7 +255,7 @@ export function renderSecurity(container: HTMLElement, ov: Overview, go: (page: 
         if (onlyProblems) checks = checks.filter((c) => problem(c.grade) && !waives(noteOf(s.id, c)));
         const worst = s.checks.filter((c) => !waives(noteOf(s.id, c))).reduce<Grade>((w, c) => (ORDER.indexOf(c.grade) < ORDER.indexOf(w) ? c.grade : w), "good");
         const card = h("div", { class: "sr-card", "data-sec": s.id },
-          h("div", { class: "sr-card-h" }, h("span", { class: `sr-dot ${worst}` }, GRADE[worst].icon), h("b", {}, s.title), h("span", { class: "muted" }, t(" {0}개 항목", s.checks.length))));
+          h("div", { class: "sr-card-h" }, h("span", { class: `sr-dot ${worst}` }, GRADE[worst].icon), h("b", {}, tr(s.title)), h("span", { class: "muted" }, t(" {0}개 항목", s.checks.length))));
         if (!checks.length) card.append(h("div", { class: "muted sr-none" }, t("표시할 문제가 없습니다.")));
         for (const c of checks) card.append(row(c, s.id));
         body.append(card);
@@ -276,10 +276,10 @@ export function renderSecurity(container: HTMLElement, ov: Overview, go: (page: 
         h("span", { class: "muted" }, ` · ${new Date(n.at * 1000).toLocaleDateString()}`), n.reason ? h("div", {}, t("사유: {0}", n.reason)) : null) : null;
       return h("div", { class: `sr-row ${c.grade}${waives(n) ? " waived" : ""}`, "data-title": c.title }, icon,
       h("div", { class: "sr-txt" },
-        h("div", { class: "sr-t" }, c.title),
+        h("div", { class: "sr-t" }, tr(c.title)),
         noteEl,
-        c.detail ? h("div", { class: "sr-d muted" }, c.detail) : null,
-        c.fix ? h("div", { class: "sr-fix" }, h("span", {}, `→ ${c.fix} `), c.page ? h("button", { class: "btn small", type: "button", onclick: () => go(c.page!, id) }, c.page === "firewall" ? t("방화벽 열기") : t("도구 열기")) : null) : null));
+        c.detail ? h("div", { class: "sr-d muted" }, tr(c.detail)) : null,
+        c.fix ? h("div", { class: "sr-fix" }, h("span", {}, `→ ${tr(c.fix)} `), c.page ? h("button", { class: "btn small", type: "button", onclick: () => go(c.page!, id) }, c.page === "firewall" ? t("방화벽 열기") : t("도구 열기")) : null) : null));
     };
 
     /** Mark a finding as fixed / false alarm / accepted risk, with a reason. */
@@ -299,7 +299,7 @@ export function renderSecurity(container: HTMLElement, ov: Overview, go: (page: 
       const reason = h("textarea", { class: "sr-reason", rows: 3, maxLength: 500, placeholder: t("사유 (예: 경유 서버라서 포트 전달이 필요함 · PostgreSQL 패키지 계정)") }) as HTMLTextAreaElement;
       reason.value = cur?.reason ?? "";
       const content = h("div", { class: "sr-markbox" },
-        h("div", { class: `sr-mark-t ${c.grade}` }, `${GRADE[c.grade].icon} ${c.title}`), ...radios, reason,
+        h("div", { class: `sr-mark-t ${c.grade}` }, `${GRADE[c.grade].icon} ${tr(c.title)}`), ...radios, reason,
         h("div", { class: "muted", style: "font-size:12px" }, t("이 표시는 이 PC 의 볼트에만 저장되며 서버는 바꾸지 않습니다. 항목 제목이 바뀌면(예: 새 계정이 생김) 새 항목으로 다시 나타납니다.")));
       const actions: ModalAction[] = [{ label: t("저장"), kind: "primary", run: async () => { await api.setReportNote(id, sec, c.title, status, reason.value); } }];
       if (cur) actions.push({ label: t("표시 지우기"), kind: "danger", run: async () => { await api.setReportNote(id, sec, c.title, "", ""); } });
@@ -338,7 +338,7 @@ export function renderSecurity(container: HTMLElement, ov: Overview, go: (page: 
         const st = n ? NOTE[n.status] : undefined;
         return h(go ? "button" : "div", { class: `sr-base-i ${BL[b.state].cls}${go ? " go" : ""}${st ? " waived" : ""}`, type: go ? "button" : undefined, title: go ? t("눌러서 자세한 내용으로 이동{0}", n?.reason ? t("\n사유: {0}", n.reason) : "") : undefined, onclick: go ? () => jumpTo(b) : undefined },
           h("span", { class: `sr-ic ${BL[b.state].cls}${st ? ` noted ${st.cls}` : ""}` }, st ? st.icon : BL[b.state].icon),
-          h("span", {}, b.label, b.note ? h("span", { class: "muted" }, ` — ${b.note}`) : null, st ? h("span", { class: `sr-tag ${st.cls}` }, st.label) : null),
+          h("span", {}, tr(b.label), b.note ? h("span", { class: "muted" }, ` — ${tr(b.note)}`) : null, st ? h("span", { class: `sr-tag ${st.cls}` }, st.label) : null),
           go ? h("span", { class: "sr-go" }, "›") : null);
       })),
       h("div", { class: "muted sr-base-foot" }, t("이것만으로 완벽해지지는 않지만, 모두 ✓ 이면 흔한 공격 대부분은 막을 수 있는 기본 상태입니다. ? 는 문제가 없다는 뜻이 아니라 읽지 못했다는 뜻입니다.")));
@@ -369,12 +369,12 @@ export function renderSecurity(container: HTMLElement, ov: Overview, go: (page: 
     const rows = accts.map((a) => h("tr", { class: a.flags.length ? "flag" : "" },
       h("td", {}, h("b", {}, a.name), a.logged_in ? h("span", { class: "pill ok sr-on" }, t("접속 중")) : null,
         h("div", { class: "muted" }, `UID ${a.uid} · ${a.can_login ? a.shell.split("/").pop() : t("로그인 셸 없음")}`)),
-      h("td", {}, a.roles.length ? h("div", { class: "sr-roles" }, ...a.roles.map((x) => h("div", { class: /비밀번호 없이 모든|UID 0|root 와 거의/.test(x) ? "warn" : "" }, x))) : h("span", { class: "muted" }, t("일반"))),
+      h("td", {}, a.roles.length ? h("div", { class: "sr-roles" }, ...a.roles.map((x) => h("div", { class: /비밀번호 없이 모든|UID 0|root 와 거의/.test(x) ? "warn" : "" }, tr(x)))) : h("span", { class: "muted" }, t("일반"))),
       h("td", { class: a.password === "empty" ? "bad" : a.password === "unknown" ? "muted" : "" }, PW[a.password], a.pw_changed ? h("div", { class: "muted" }, t("변경 {0}", day(a.pw_changed))) : null),
       h("td", {}, a.keys === null ? h("span", { class: "muted" }, t("확인 못 함 (읽기 권한 없음)")) : a.keys.length === 0 ? h("span", { class: "muted" }, t("없음")) :
         h("div", { class: "sr-keys" }, ...a.keys.map((k) => { const m = essKey(k, ov.keys); return h("div", { title: `${k.fingerprint}\n${m.tip}` }, h("span", { class: "mono" }, keyLine(k)), " ", h("span", { class: `sr-tag ${m.cls}` }, m.text)); }))),
       h("td", { class: a.last_login || a.last_checked ? "" : "muted" }, lastText(a)),
-      h("td", {}, ...a.flags.map((x) => h("div", { class: "bad" }, `⚠ ${x}`)), ...a.notes.map((x) => h("div", { class: "muted" }, x)),
+      h("td", {}, ...a.flags.map((x) => h("div", { class: "bad" }, `⚠ ${tr(x)}`)), ...a.notes.map((x) => h("div", { class: "muted" }, tr(x))),
         a.home_created ? h("div", { class: "muted" }, t("홈 폴더 생성 {0}", day(a.home_created))) : null,
         a.expires ? h("div", { class: "muted" }, t("계정 종료일 {0}", day(a.expires))) : null)));
     const flagged = accts.filter((a) => a.flags.length).length;

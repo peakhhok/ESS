@@ -50,3 +50,79 @@ export function t(ko: string, ...args: (string | number)[]): string {
 
 /** Korean sentences used with `t()` that are not translated yet (for the check script and the console). */
 export const untranslated = (ko: string): boolean => !(ko in EN);
+
+// ---- text made by the backend ----------------------------------------------------------------------
+// The Rust side builds sentences such as `format!("{} 외 {}개", …)` and sends them to the screen. Their
+// Korean templates are in `i18n-en.ts` too (generated from app/i18n/en/rust.json), with `{0}`, `{1}` …
+// for the holes. `tr()` turns a finished sentence back into its template: it tries the sentence as it
+// is, then line by line, then sentence by sentence, then as a template (the holes are translated again,
+// since they can be Korean words themselves). A text without a match is returned unchanged.
+
+const HANGUL = /[가-힣]/;
+const escRe = (x: string) => x.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+let templates: [RegExp, string, number][] | null = null;
+const memo = new Map<string, string>();
+
+function buildTemplates(): [RegExp, string, number][] {
+  const out: [RegExp, string, number][] = [];
+  for (const [ko, en] of Object.entries(EN)) {
+    if (!/\{\d+\}/.test(ko)) continue;
+    const lit = ko.replace(/\{\d+\}/g, "");
+    if (lit.length < 2) continue;
+    // `{0}` holes → lazy groups, in the order of the holes in the Korean sentence
+    const order: number[] = [];
+    const src = ko.split(/(\{\d+\})/).map((part) => {
+      const m = /^\{(\d+)\}$/.exec(part);
+      if (m) { order.push(Number(m[1])); return "([\\s\\S]*?)"; }
+      return escRe(part);
+    }).join("");
+    out.push([new RegExp("^" + src + "$"), en, lit.length]);
+    void order;
+  }
+  return out.sort((a, b) => b[2] - a[2]);
+}
+
+function trOne(text: string): string | null {
+  const exact = EN[text];
+  if (exact !== undefined) return exact;
+  templates ??= buildTemplates();
+  for (const [re, en] of templates) {
+    const m = re.exec(text);
+    if (m) return en.replace(/\{(\d+)\}/g, (_, i) => tr(m[Number(i) + 1] ?? ""));
+  }
+  return null;
+}
+
+export function tr(text: string): string {
+  if (!isEn || !text || !HANGUL.test(text)) return text;
+  const hit = memo.get(text);
+  if (hit !== undefined) return hit;
+  let out = trOne(text);
+  if (out === null && text.includes("\n")) out = text.split("\n").map(tr).join("\n");
+  if (out === null) {
+    const parts = text.split(/(?<=[.!?。])\s+/);
+    if (parts.length > 1) out = parts.map(tr).join(" ");
+  }
+  if (out === null) {
+    // a trailing/leading space or bracket the template does not have
+    const m = /^(\s*)([\s\S]*?)(\s*)$/.exec(text)!;
+    if (m[1] || m[3]) out = m[1] + tr(m[2]) + m[3];
+  }
+  out ??= text;
+  if (memo.size > 5000) memo.clear();
+  memo.set(text, out);
+  return out;
+}
+
+/** `tr()` for every string inside a value received from the backend (objects and lists are walked). */
+export function trDeep<T>(v: T): T {
+  if (!isEn) return v;
+  if (typeof v === "string") return tr(v) as unknown as T;
+  if (Array.isArray(v)) return v.map(trDeep) as unknown as T;
+  if (v && typeof v === "object") {
+    const o: Record<string, unknown> = {};
+    for (const [k, x] of Object.entries(v)) o[k] = trDeep(x);
+    return o as T;
+  }
+  return v;
+}
