@@ -37,7 +37,7 @@ pub use tools::{account_names, command_help, probe_tools, AccountName, CommandHe
 pub use detail::{process_detail, server_detail, DetailReport, DetailSection};
 pub use disk::{server_disks, BlockDev, DiskFinding, DiskReport, FsUse, SmartDisk};
 pub use stats::{server_stats, CpuStats, Disk, Iface, MemStats, NetStats, Proc, Stats, Temp};
-pub use sshd::{sshd_apply_unconfirmed, sshd_change, sshd_change_with, sshd_set, sshd_status, Admin, ChangeOutcome, ChangeReport, ConfigLine, Finding, Level, Paths as SshdPaths, OptionKind, Plan as SshdPlan, SshdChange, SshdStatus, SSHD_OPTIONS};
+pub use sshd::{sshd_apply_unconfirmed, sshd_change, sshd_change_with, sshd_set, sshd_status, Admin, ChangeOutcome, ChangeReport, ConfigLine, Finding, Level, Paths as SshdPaths, OptionKind, Plan as SshdPlan, SshdChange, SshdStatus, ADVANCED_KEY as SSHD_ADVANCED_KEY, SSHD_OPTIONS};
 pub use sftp::{plan_local, upload, Failure, LocalEntry, Overwrite, Plan, Progress, UploadReport, UploadRequest};
 pub use terminal::{open_terminal, open_terminal_with, OpenOptions, OpenedTerminal, TerminalEvent, TerminalHandle};
 pub use textfile::{SaveOutcome, SaveRequest, Seen, TextFile, MAX_EDIT_BYTES};

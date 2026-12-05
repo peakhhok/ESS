@@ -743,3 +743,7 @@ button.sr-base-i:hover { background: var(--panel-2); }
 .ssh-sec-row .ssh-sec { margin: 0; }
 .ssh-sec-row .spacer { flex: 1; }
 .ssh-sec-row .btn.small { padding: 1px 8px; font-size: 11px; }
+.adv-text { width: 100%; box-sizing: border-box; resize: vertical; }
+.sshd-hrow { display: flex; gap: 8px; align-items: center; padding: 3px 0; border-top: 1px solid var(--line); }
+.sshd-hrow:first-of-type { border-top: 0; }
+.sshd-hsum { flex: 1; min-width: 0; overflow-wrap: anywhere; font-size: 12px; }

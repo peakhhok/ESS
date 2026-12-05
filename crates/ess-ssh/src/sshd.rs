@@ -68,6 +68,8 @@ pub struct SshdStatus {
     /// A `Match` block exists somewhere: settings after it may only apply to some users/addresses.
     pub has_match: bool,
     pub findings: Vec<Finding>,
+    /// The free-form lines (`Match User …`) kept at the end of ESS's own drop-in file.
+    pub advanced: String,
 }
 
 /// Everything is read-only. No single quote may appear (the script is passed as `sh -c '...'`).
@@ -88,6 +90,9 @@ echo ESS_T_END
 echo ESS_F_BEGIN
 grep -rnHiE "^[[:space:]]*(include|match|permitrootlogin|passwordauthentication|kbdinteractiveauthentication|challengeresponseauthentication|pubkeyauthentication|usepam|authenticationmethods|permitemptypasswords|allowusers|allowgroups|denyusers|denygroups|port)[[:space:]=]" /etc/ssh/sshd_config /etc/ssh/sshd_config.d 2>/dev/null
 echo ESS_F_END
+echo ESS_A_BEGIN
+sed -n "/^# ESS-ADVANCED-BEGIN/,/^# ESS-ADVANCED-END/p" /etc/ssh/sshd_config.d/00-ess.conf 2>/dev/null
+echo ESS_A_END
 "#;
 
 /// `sh -c '<script>'`, quoted so it survives the remote login shell.
@@ -141,6 +146,7 @@ pub(crate) fn parse_status(stdout: &str, gave_password: bool) -> SshdStatus {
         lines: vec![],
         has_match: false,
         findings: vec![],
+        advanced: String::new(),
     };
     if stdout.lines().any(|l| l.trim() == "ESS_NO_SSHD") {
         st.admin = Admin::NoSshd;
@@ -163,6 +169,12 @@ pub(crate) fn parse_status(stdout: &str, gave_password: bool) -> SshdStatus {
             }
         }
     }
+
+    st.advanced = between(stdout, "ESS_A_BEGIN", "ESS_A_END")
+        .into_iter()
+        .filter(|l| !l.starts_with("# ESS-ADVANCED-"))
+        .collect::<Vec<_>>()
+        .join("\n");
 
     let t = between(stdout, "ESS_T_BEGIN", "ESS_T_END");
     let rc = t.iter().rev().find_map(|l| l.strip_prefix("ESS_T_RC=")).and_then(|v| v.trim().parse::<i32>().ok());
@@ -405,6 +417,29 @@ pub struct Plan {
     /// List options (`AllowUsers a b`): replaced as a whole. They add up over every line of every file
     /// (a drop-in cannot override them), so the other lines are taken out of the other files.
     lists: Vec<ListChange>,
+    /// Free-form lines kept last in the drop-in file (`Match User …`): `None` leaves them as they are,
+    /// `Some("")` removes them.
+    advanced: Option<String>,
+}
+
+/// The name under which [`Plan::for_settings`] takes the free-form block.
+pub const ADVANCED_KEY: &str = "@advanced";
+
+/// Checks the free-form block (sshd itself judges the syntax with `sshd -t`). Returns the cleaned text.
+fn clean_advanced(text: &str) -> Result<String> {
+    let lines: Vec<String> = text.replace('\r', "").lines().map(|l| l.trim_end().to_string()).collect();
+    let body = lines.join("\n");
+    let body = body.trim_matches('\n').to_string();
+    if body.len() > 4000 || body.lines().count() > 80 || body.lines().any(|l| l.len() > 400) {
+        return Err(Error::Invalid("직접 입력한 내용이 너무 깁니다 (80줄·4000자 이하)".into()));
+    }
+    if body.chars().any(|c| c.is_control() && c != '\n' && c != '\t') {
+        return Err(Error::Invalid("직접 입력한 내용에 쓸 수 없는 문자가 있습니다".into()));
+    }
+    if body.contains("ESS_") || body.contains("ESS-ADVANCED") {
+        return Err(Error::Invalid("직접 입력한 내용에 ESS 가 쓰는 표식이 들어 있습니다".into()));
+    }
+    Ok(body)
 }
 
 /// One list option to set; an empty `names` removes the restriction.
@@ -421,6 +456,7 @@ impl From<SshdChange> for Plan {
             expected: c.expected().into_iter().map(String::from).collect(),
             revert: c == SshdChange::Revert,
             lists: Vec::new(),
+            advanced: None,
         }
     }
 }
@@ -478,7 +514,14 @@ impl Plan {
         let mut expected = Vec::new();
         let mut lists = Vec::new();
         let mut seen = std::collections::HashSet::new();
+        let mut advanced = None;
         for (name, value) in pairs {
+            if name.trim() == ADVANCED_KEY {
+                if advanced.replace(clean_advanced(value)?).is_some() {
+                    return Err(Error::Invalid("'직접 입력' given twice".into()));
+                }
+                continue;
+            }
             let (canon, kind) = SSHD_OPTIONS
                 .iter()
                 .find(|(n, _)| n.eq_ignore_ascii_case(name.trim()))
@@ -522,7 +565,7 @@ impl Plan {
                 }
             }
         }
-        Ok(Plan { directives, expected, revert: false, lists })
+        Ok(Plan { directives, expected, revert: false, lists, advanced })
     }
 }
 
@@ -695,6 +738,16 @@ fn apply_payload(paths: &Paths, user: &str, change: &Plan) -> String {
         })
         .collect::<String>()
         + &extra_checks;
+    // The free-form block lives between two marker lines at the very end of the file, so that lines
+    // added later (`set_dir`) are never swallowed by its `Match`. It is taken out first and put back last.
+    let adv_head = match &change.advanced {
+        None => "adv_split\n".to_string(),
+        Some(t) if t.is_empty() => "adv_split\n: > \"$F.adv\"\n".to_string(),
+        Some(t) => format!("adv_split\ncat > \"$F.adv\" <<'ESS_ADV'\n{t}\nESS_ADV\n"),
+    };
+    let adv_tail = r#"if [ -s "$F.adv" ]; then { echo '# ESS-ADVANCED-BEGIN'; cat "$F.adv"; echo '# ESS-ADVANCED-END'; } >> "$F.new"; fi
+rm -f "$F.adv"
+"#;
     let write_change = if change.revert {
         "rm -f \"$F\"\n".to_string()
     } else {
@@ -704,7 +757,8 @@ if [ -f "$F" ]; then cp "$F" "$F.new"; fi
 grep -qi 'EasySecureSSH' "$F.new" || {{ printf '%s\n' '# Managed by EasySecureSSH. Delete this file to undo.' | cat - "$F.new" > "$F.tmp"; mv "$F.tmp" "$F.new"; }}
 set_dir() {{ grep -iv "^[[:space:]]*$1[[:space:]=]" "$F.new" > "$F.tmp"; printf '%s %s\n' "$1" "$2" >> "$F.tmp"; mv "$F.tmp" "$F.new"; }}
 clear_dir() {{ grep -iv "^[[:space:]]*$1[[:space:]=]" "$F.new" > "$F.tmp"; mv "$F.tmp" "$F.new"; }}
-{STRIP_LIST_FN}{set}chmod 644 "$F.new"
+adv_split() {{ sed -e '/^# ESS-ADVANCED-BEGIN/,/^# ESS-ADVANCED-END/d' "$F.new" > "$F.tmp"; sed -n '/^# ESS-ADVANCED-BEGIN/,/^# ESS-ADVANCED-END/p' "$F.new" | sed -e '1d;$d' > "$F.adv"; mv "$F.tmp" "$F.new"; }}
+{STRIP_LIST_FN}{adv_head}{set}{adv_tail}chmod 644 "$F.new"
 mv "$F.new" "$F"
 "#
         )
@@ -1148,6 +1202,17 @@ mod tests {
         assert_eq!(case("sh: 5: sudo: not found", false), Admin::NoSudo);
         assert!(matches!(case("something odd", false), Admin::Failed(_)));
         assert_eq!(parse_status("ESS_NO_SSHD\n", false).admin, Admin::NoSshd);
+    }
+
+    #[test]
+    fn the_free_form_block_is_cleaned_and_limited() {
+        let ok = Plan::for_settings(&[(ADVANCED_KEY.to_string(), "\r\nMatch User bob  \r\n    PasswordAuthentication yes\r\n\r\n".to_string())]).unwrap();
+        assert_eq!(ok.advanced.as_deref(), Some("Match User bob\n    PasswordAuthentication yes"));
+        assert_eq!(Plan::for_settings(&[(ADVANCED_KEY.to_string(), "  \n".to_string())]).unwrap().advanced.as_deref(), Some(""), "blank = remove the block");
+        for bad in ["a\u{0}b", "# ESS-ADVANCED-END", "x\nESS_ADV\ny", &"a\n".repeat(81), &"b".repeat(401)] {
+            assert!(Plan::for_settings(&[(ADVANCED_KEY.to_string(), bad.to_string())]).is_err(), "{bad:?}");
+        }
+        assert!(Plan::for_settings(&[(ADVANCED_KEY.to_string(), "a".into()), (ADVANCED_KEY.to_string(), "b".into())]).is_err());
     }
 
     #[test]

@@ -292,6 +292,10 @@ pub struct ChangeRecord {
     pub outcome: String,
     /// The explanation shown to the user.
     pub detail: String,
+    /// What the settings were before an applied sshd change (name, old value): handing these back to
+    /// `sshd_set` undoes it. `None` for everything that cannot be undone that way.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revert: Option<Vec<(String, String)>>,
 }
 
 impl VaultData {
@@ -622,7 +626,7 @@ mod tests {
         assert!(d.history.is_empty());
         let mut d = VaultData::default();
         for i in 0..(HISTORY_MAX as u64 + 5) {
-            d.push_history(ChangeRecord { at: i, server_id: "s".into(), server_name: "n".into(), kind: "firewall".into(), summary: String::new(), outcome: "applied".into(), detail: String::new() });
+            d.push_history(ChangeRecord { at: i, server_id: "s".into(), server_name: "n".into(), kind: "firewall".into(), summary: String::new(), outcome: "applied".into(), detail: String::new(), revert: None });
         }
         assert_eq!(d.history.len(), HISTORY_MAX);
         assert_eq!(d.history[0].at, 5, "the oldest went first");

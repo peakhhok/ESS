@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-pub const MIN_PASSWORD_LEN: usize = 10;
+pub const MIN_PASSWORD_LEN: usize = 8;
 
 fn now() -> u64 {
     std::time::SystemTime::now()
@@ -650,9 +650,14 @@ impl Service {
     /// Write one line of the change history (what the app changed on a server). Best effort: it must
     /// never turn a change that already happened on the server into an error.
     pub fn record_change(&self, server_id: &str, kind: &str, summary: &str, outcome: &str, detail: &str) {
+        self.record_change_with(server_id, kind, summary, outcome, detail, None);
+    }
+
+    /// [`record_change`] with the values to hand back to undo it (see `ChangeRecord::revert`).
+    pub fn record_change_with(&self, server_id: &str, kind: &str, summary: &str, outcome: &str, detail: &str, revert: Option<Vec<(String, String)>>) {
         let _ = self.with_vault_mut(|v| {
             let server_name = v.data.server(server_id).map(|s| s.name.clone()).unwrap_or_else(|_| server_id.to_string());
-            v.data.push_history(ess_core::ChangeRecord { at: now(), server_id: server_id.to_string(), server_name, kind: kind.to_string(), summary: summary.to_string(), outcome: outcome.to_string(), detail: detail.to_string() });
+            v.data.push_history(ess_core::ChangeRecord { at: now(), server_id: server_id.to_string(), server_name, kind: kind.to_string(), summary: summary.to_string(), outcome: outcome.to_string(), detail: detail.to_string(), revert });
             v.save(&self.path)
         });
     }

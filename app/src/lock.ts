@@ -51,7 +51,7 @@ function renderUnlock(root: HTMLElement, onUnlocked: () => void, notice?: string
 }
 
 function renderCreate(root: HTMLElement, onUnlocked: () => void) {
-  const pw = h("input", { type: "password", autocomplete: "new-password", placeholder: t("10자 이상") });
+  const pw = h("input", { type: "password", autocomplete: "new-password", placeholder: t("8자 이상") });
   const pw2 = h("input", { type: "password", autocomplete: "new-password", placeholder: t("한 번 더") });
   const hint = h("div", { class: "pw-hint" });
   const err = h("div", { class: "error" });
@@ -85,7 +85,7 @@ function renderCreate(root: HTMLElement, onUnlocked: () => void) {
 function renderRecovery(root: HTMLElement, onUnlocked: () => void) {
   clear(root);
   const rk = h("textarea", { placeholder: "XXXXX-XXXXX-XXXXX-…", rows: 3, spellcheck: false, class: "mono" });
-  const pw = h("input", { type: "password", autocomplete: "new-password", placeholder: t("새 마스터 비밀번호 (10자 이상)") });
+  const pw = h("input", { type: "password", autocomplete: "new-password", placeholder: t("새 마스터 비밀번호 (8자 이상)") });
   const hint = h("div", { class: "pw-hint" });
   const err = h("div", { class: "error" });
   const btn = h("button", { class: "btn primary", type: "submit" }, t("복구하고 열기"));

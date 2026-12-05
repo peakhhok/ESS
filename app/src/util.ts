@@ -115,9 +115,9 @@ export function field(label: string, input: HTMLElement, hint?: string): HTMLEle
 
 export function strengthHint(pw: string): string {
   if (pw.length === 0) return "";
-  if (pw.length < 10) return t("최소 10자 이상이어야 합니다 (현재 {0}자)", pw.length);
+  if (pw.length < 8) return t("최소 8자 이상이어야 합니다 (현재 {0}자)", pw.length);
   const classes = [/[a-z]/, /[A-Z]/, /\d/, /[^A-Za-z0-9]/].filter((r) => r.test(pw)).length;
-  if (pw.length >= 16 || classes >= 3) return t("좋은 비밀번호입니다");
+  if (pw.length >= 16 || (pw.length >= 12 && classes >= 3)) return t("좋은 비밀번호입니다");
   return t("사용 가능하지만, 더 길게 만들면 안전합니다 (문장형 비밀번호를 추천합니다)");
 }
 

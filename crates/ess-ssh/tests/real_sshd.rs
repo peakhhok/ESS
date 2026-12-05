@@ -2143,3 +2143,58 @@ fn the_allowed_users_list_is_replaced_not_added_to_and_a_lockout_is_taken_back()
     assert!(main.contains(&"\nAllowUsers alice".to_string()) && !main.contains("disabled by EasySecureSSH"), "{main}");
     assert_eq!(effective().len(), 2, "{:?}", effective());
 }
+
+#[test]
+fn a_free_form_match_block_stays_last_works_for_that_user_only_and_a_bad_one_is_refused() {
+    use ess_ssh::{ChangeOutcome, SshdPlan};
+    let Some(fx) = change_fixture() else { return };
+    let conf = fx.paths.conf.clone();
+    let t = Timeouts::default();
+    let go = |pairs: &[(&str, &str)]| {
+        let pairs: Vec<(String, String)> = pairs.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect();
+        let p = SshdPlan::for_settings(&pairs).unwrap();
+        rt().block_on(ess_ssh::sshd_change_with(&fx.paths, &fx.server, &fx.key, None, &[], Some(SUDO_PW), p, t)).unwrap()
+    };
+    let tries = |who: &str| {
+        let o = std::process::Command::new("sshd").args(["-T", "-f", &conf, "-C", &format!("user={who},host=localhost,addr=127.0.0.1")]).output().unwrap();
+        String::from_utf8_lossy(&o.stdout).lines().find(|l| l.starts_with("maxauthtries ")).unwrap_or("").to_string()
+    };
+
+    let r = go(&[("MaxAuthTries", "3")]);
+    assert_eq!(r.outcome, ChangeOutcome::Applied, "{r:?}");
+    settle(&fx);
+    let r = go(&[("@advanced", "Match User sshtest\n    MaxAuthTries 2")]);
+    assert_eq!(r.outcome, ChangeOutcome::Applied, "{r:?}");
+    settle(&fx);
+    assert_eq!(tries("sshtest"), "maxauthtries 2");
+    assert_eq!(tries("someone"), "maxauthtries 3", "the Match block does not leak to others");
+
+    // A later ordinary change lands before the block, so the block does not swallow it.
+    let r = go(&[("MaxAuthTries", "4")]);
+    assert_eq!(r.outcome, ChangeOutcome::Applied, "{r:?}");
+    settle(&fx);
+    assert_eq!(tries("someone"), "maxauthtries 4", "{}", dropin(&fx));
+    assert_eq!(tries("sshtest"), "maxauthtries 2");
+    let d = dropin(&fx);
+    assert!(d.find("MaxAuthTries 4").unwrap() < d.find("# ESS-ADVANCED-BEGIN").unwrap(), "{d}");
+    assert!(d.trim_end().ends_with("# ESS-ADVANCED-END"), "{d}");
+
+    // The login being used still works with an unrelated Match in place, and the main file's own
+    // lines (after the Include) are not swallowed by it.
+    let main = std::fs::read_to_string(&conf).unwrap();
+    assert!(main.lines().any(|l| l.trim_start().starts_with("PasswordAuthentication")), "{main}");
+
+    // Nonsense is refused by sshd and nothing changes.
+    let before = dropin(&fx);
+    let r = go(&[("@advanced", "Match Nonsense x\n    NoSuchOption 1")]);
+    assert_ne!(r.outcome, ChangeOutcome::Applied, "{r:?}");
+    settle(&fx);
+    assert_eq!(dropin(&fx), before);
+
+    // Emptying the box removes the block.
+    let r = go(&[("@advanced", "")]);
+    assert_eq!(r.outcome, ChangeOutcome::Applied, "{r:?}");
+    settle(&fx);
+    assert_eq!(tries("sshtest"), "maxauthtries 4");
+    assert!(!dropin(&fx).contains("ESS-ADVANCED"), "{}", dropin(&fx));
+}

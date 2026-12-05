@@ -82,6 +82,22 @@ export const valAll = (st: SshdStatus, key: string) => {
   const lines = st.effective?.filter(([k]) => k === key).map(([, v]) => v) ?? [];
   return lines.length ? [...new Set(lines.flatMap((v) => v.split(/\s+/)).filter(Boolean))].join(", ") : undefined;
 };
+/** The value a setting has now, in the form `sshdSet` takes back (used to undo a change); `undefined` when unknown. */
+export function currentOf(st: SshdStatus, name: string): string | undefined {
+  if (name === ADVANCED) return st.advanced;
+  const k = Object.keys(EDIT).find((x) => EDIT[x].name === name);
+  if (!k) return undefined;
+  if (EDIT[k].list) return (valAll(st, k) ?? "").split(", ").filter(Boolean).join(" ");
+  const v = val(st, k);
+  return v === "all" ? "yes" : v;
+}
+/** The pairs to remember with a change: what the named settings are now (those that cannot be read are left out). */
+export function previousOf(st: SshdStatus, names: string[]): [string, string][] {
+  return names.flatMap((n) => { const v = currentOf(st, n); return v === undefined ? [] : [[n, v] as [string, string]]; });
+}
+/** The name under which the free-form block travels with the other settings. */
+export const ADVANCED = "@advanced";
+
 export const passwordsAllowed = (st: SshdStatus) => val(st, "passwordauthentication") === "yes" || val(st, "kbdinteractiveauthentication") === "yes";
 
 
@@ -139,7 +155,7 @@ export function valuesPanel(st: SshdStatus, server: Server, loginIsPassword: boo
       const settings = [...pending].map(([k, v]) => [EDIT[k].name, v] as [string, string]);
       try {
         const a = o.auth();
-        await o.done(await api.sshdSet(server.id, settings, a.sudoPassword, a.useLoginPassword), null);
+        await o.done(await api.sshdSet(server.id, settings, previousOf(st, settings.map(([n]) => n)), a.sudoPassword, a.useLoginPassword), null);
       } catch (e) {
         await o.done(null, errText(e));
       }

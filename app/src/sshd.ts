@@ -1,8 +1,8 @@
-import { api, errText, type ChangeReport, type Server, type SshdAdmin, type SshdChangeKind, type SshdStatus } from "./api";
-import { field, h, modal, toast } from "./util";
+import { api, errText, type ChangeRecord, type ChangeReport, type Server, type SshdAdmin, type SshdChangeKind, type SshdStatus } from "./api";
+import { field, fmtDateTime, h, modal, toast } from "./util";
 
 import { t } from "./i18n";
-import { findingsList, valuesPanel } from "./sshvalues";
+import { ADVANCED, currentOf, findingsList, previousOf, valuesPanel } from "./sshvalues";
 
 /** Plain-language reason when we could not read the effective settings. */
 export function adminProblem(a: SshdAdmin): string | null {
@@ -114,11 +114,58 @@ export async function sshdDialog(server: Server, loginIsPassword: boolean, store
     if (btns.length) {
       actions.append(h("div", { class: "callout" },
         h("div", {}, h("b", {}, t("설정 바꾸기"))),
-        h("div", { class: "muted", style: "font-size:12px;margin:4px 0 8px" }, SAFETY),
+        h("div", { class: "muted", style: "font-size:12px;margin:4px 0 8px" }, t("바꾸기 전 백업 → 새 접속 확인 → 실패하면 자동 복구")),
         h("div", { style: "display:flex;gap:8px;flex-wrap:wrap" }, ...btns)));
     }
   };
 
+  /** The free-form lines (Match …) kept last in ESS's own file; saved with the same safe procedure. */
+  const advancedBox = (st: SshdStatus): HTMLElement => {
+    const ta = h("textarea", { rows: "5", spellcheck: false, class: "mono adv-text", placeholder: "Match User sshtest\n    PasswordAuthentication yes" }) as HTMLTextAreaElement;
+    ta.value = st.advanced;
+    ta.addEventListener("keydown", (e) => e.stopPropagation());
+    const go = h("button", { class: "btn small primary", type: "button", onclick: async () => {
+      const text = ta.value;
+      if (text.trim() === st.advanced.trim()) { toast(t("바뀐 내용이 없습니다")); return; }
+      if (!confirm(t("서버 설정(ESS 전용 파일의 맨 끝)에 아래 내용을 {0}.\n\n{1}\n\n{2}\n\n계속할까요?", text.trim() ? t("저장합니다") : t("지웁니다(비웁니다)"), text.trim() || t("(비어 있음)"), SAFETY))) return;
+      outcome.replaceChildren(h("div", { class: "muted" }, t("적용하고 확인하는 중… (최대 1~2분)")));
+      try {
+        showReport(await api.sshdSet(server.id, [[ADVANCED, text]], previousOf(st, [ADVANCED]), pwArg(), useLogin.checked));
+        await query(true);
+      } catch (e) { outcome.replaceChildren(h("div", { class: "callout bad" }, errText(e))); }
+    } }, t("반영"));
+    return h("details", { open: st.advanced.trim() !== "" },
+      h("summary", { class: "muted", style: "cursor:pointer" }, t("고급: 직접 입력 (Match 등)")),
+      h("div", { class: "muted", style: "font-size:12px;margin:4px 0" }, t("특정 계정에만 다른 설정을 줄 때 씁니다. 예: 'Match User sshtest' 다음 줄에 'PasswordAuthentication yes' 를 쓰면 sshtest 계정만 비밀번호 로그인이 됩니다. 내용은 ESS 전용 파일의 맨 끝에 저장되어 위의 값 편집과 섞이지 않고, 비우고 반영하면 지워집니다. 새 접속 확인은 이 앱이 쓰는 계정({0})으로만 하므로, 다른 계정에 적용되는 규칙은 직접 시험해 보세요.", server.user)),
+      ta, h("div", { style: "margin-top:6px" }, go));
+  };
+
+  const HIST: Record<string, string> = { applied: t("적용됨"), rolled_back: t("되돌려짐"), auto_restore_pending: t("확정 못 함"), not_applied: t("바꾸지 않음"), error: t("오류") };
+  /** What ESS changed on this server and when, each with an undo that hands the old values back. */
+  const historyBox = (st: SshdStatus, list: ChangeRecord[]): HTMLElement | null => {
+    const rows = list.filter((r) => r.kind === "sshd").slice(0, 8);
+    if (!rows.length) return null;
+    const undo = async (r: ChangeRecord) => {
+      const pairs = r.revert!;
+      const now = (n: string) => currentOf(st, n) ?? "";
+      const lines = pairs.map(([n, v]) => n === ADVANCED ? t("직접 입력한 고급 설정 → 이전 내용") : `${n}: ${now(n) || t("(없음)")} → ${v || t("(없음)")}`);
+      if (!confirm(t("이 변경을 되돌립니다.\n\n{0}\n\n{1}\n\n계속할까요?", lines.join("\n"), SAFETY))) return;
+      outcome.replaceChildren(h("div", { class: "muted" }, t("적용하고 확인하는 중… (최대 1~2분)")));
+      try {
+        showReport(await api.sshdSet(server.id, pairs, previousOf(st, pairs.map(([n]) => n)), pwArg(), useLogin.checked));
+        await query(true);
+      } catch (e) { outcome.replaceChildren(h("div", { class: "callout bad" }, errText(e))); }
+    };
+    return h("div", { class: "callout", style: "margin-top:10px" },
+      h("div", { style: "font-weight:600;margin-bottom:4px" }, t("ESS가 바꾼 기록")),
+      ...rows.map((r) => h("div", { class: "sshd-hrow", title: r.detail },
+        h("span", { class: "mono muted" }, fmtDateTime(r.at)),
+        h("span", { class: "sshd-hsum" }, r.summary.replace(/^SSH 설정 변경: /, "")),
+        h("span", { class: `pill ${r.outcome === "applied" ? "" : "warn"}` }, HIST[r.outcome] ?? r.outcome),
+        r.revert && r.outcome === "applied" ? h("button", { class: "btn small ghost", type: "button", onclick: () => void undo(r) }, t("되돌리기")) : h("span", {}))));
+  };
+
+  let drawn = 0;
   const render = (st: SshdStatus) => {
     result.replaceChildren();
     const problem = adminProblem(st.admin);
@@ -137,6 +184,7 @@ export async function sshdDialog(server: Server, loginIsPassword: boolean, store
           await query(true);
         },
       }));
+      result.append(advancedBox(st));
     }
     if (st.has_match) {
       result.append(h("div", { class: "callout" }, t("설정 파일에 'Match' 블록이 있습니다. 특정 사용자·주소에만 다른 설정이 적용될 수 있습니다. (위 결과는 이 접속 계정 기준입니다.)")));
@@ -151,6 +199,13 @@ export async function sshdDialog(server: Server, loginIsPassword: boolean, store
         h("pre", { class: "mono snippet" }, st.lines.map((l) => `${l.file}:${l.line}  ${l.text}`).join("\n"))));
     }
     renderActions(st);
+    // The history is read afterwards; skip it if the view was redrawn meanwhile.
+    const mine = ++drawn;
+    void api.changeHistory(server.id).then((list) => {
+      if (mine !== drawn) return;
+      const box = historyBox(st, list);
+      if (box) result.append(box);
+    }).catch(() => {});
   };
 
   /** `keep`: keep the previous message (e.g. the result of a change) while refreshing the status. */

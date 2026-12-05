@@ -908,8 +908,16 @@ fn outcome_key(o: ess_ssh::ChangeOutcome) -> &'static str {
 
 /// Note a finished change in the history and hand its result back unchanged.
 fn logged(svc: &service::Service, server_id: &str, kind: &str, summary: &str, r: ess_core::Result<ess_ssh::ChangeReport>) -> R<ess_ssh::ChangeReport> {
+    logged_with(svc, server_id, kind, summary, None, r)
+}
+
+/// [`logged`], keeping `revert` (the old values) with the entry when the change was applied.
+fn logged_with(svc: &service::Service, server_id: &str, kind: &str, summary: &str, revert: Option<Vec<(String, String)>>, r: ess_core::Result<ess_ssh::ChangeReport>) -> R<ess_ssh::ChangeReport> {
     match &r {
-        Ok(rep) => svc.record_change(server_id, kind, summary, outcome_key(rep.outcome), &rep.detail),
+        Ok(rep) => {
+            let undo = if rep.outcome == ess_ssh::ChangeOutcome::Applied { revert } else { None };
+            svc.record_change_with(server_id, kind, summary, outcome_key(rep.outcome), &rep.detail, undo)
+        }
         Err(err) => svc.record_change(server_id, kind, summary, "error", &err.to_string()),
     }
     r.map_err(e)
@@ -1065,14 +1073,30 @@ async fn sshd_set(
     state: State<'_, AppState>,
     server_id: String,
     settings: Vec<(String, String)>,
+    previous: Option<Vec<(String, String)>>,
     sudo_password: Option<String>,
     use_login_password: bool,
 ) -> R<ess_ssh::ChangeReport> {
     let (server, key, via) = state.svc.terminal_target(&server_id).map_err(e)?;
     let pw = pick_sudo(&state.svc, &server_id, &key, sudo_password, use_login_password);
     let r = ess_ssh::sshd_set(&server, &key, &via, pw.as_deref(), &settings, ess_ssh::Timeouts::default()).await;
-    let what = settings.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join(", ");
-    logged(&state.svc, &server_id, "sshd", &format!("SSH 설정 변경: {what}"), r)
+    let old = |k: &str| previous.as_ref().and_then(|p| p.iter().find(|(n, _)| n == k)).map(|(_, v)| v.as_str());
+    let what = settings
+        .iter()
+        .map(|(k, v)| {
+            if k == ess_ssh::SSHD_ADVANCED_KEY {
+                return "직접 입력한 고급 설정".to_string();
+            }
+            match old(k) {
+                Some(o) => format!("{k} {} → {}", if o.is_empty() { "(없음)" } else { o }, if v.trim().is_empty() { "(없음)" } else { v.trim() }),
+                None => format!("{k} → {}", v.trim()),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    // Only a complete "before" can be used to undo it.
+    let revert = previous.filter(|p| settings.iter().all(|(k, _)| p.iter().any(|(n, _)| n == k)));
+    logged_with(&state.svc, &server_id, "sshd", &format!("SSH 설정 변경: {what}"), revert, r)
 }
 
 #[derive(serde::Serialize)]

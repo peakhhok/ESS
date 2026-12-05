@@ -46,6 +46,8 @@ export interface SshdStatus {
   lines: { file: string; line: number; text: string }[];
   has_match: boolean;
   findings: SshdFinding[];
+  /** The free-form lines (Match …) kept at the end of ESS's own sshd drop-in file. */
+  advanced: string;
 }
 
 export type SshdChangeKind = "password_login_off" | "password_login_on" | "root_login_off" | "root_login_key_only" | "revert";
@@ -385,6 +387,8 @@ export interface ChangeRecord {
   summary: string;
   outcome: "applied" | "rolled_back" | "auto_restore_pending" | "not_applied" | "error";
   detail: string;
+  /** (name, old value) pairs that undo an applied sshd setting change when handed back to sshdSet. */
+  revert?: [string, string][];
 }
 
 export type Grade = "good" | "info" | "warn" | "bad" | "unknown";
@@ -529,8 +533,9 @@ export const api = {
   sshdChange: (serverId: string, change: SshdChangeKind, sudoPassword: string | null, useLoginPassword: boolean) =>
     invoke<ChangeReport>("sshd_change", { serverId, change, sudoPassword, useLoginPassword }),
   /** Hand-edited settings as [name, value] pairs (names/values from the fixed table in sshmenu.ts). */
-  sshdSet: (serverId: string, settings: [string, string][], sudoPassword: string | null, useLoginPassword: boolean) =>
-    invoke<ChangeReport>("sshd_set", { serverId, settings, sudoPassword, useLoginPassword }),
+  /** `previous`: the values before (kept with the history entry so the change can be undone). */
+  sshdSet: (serverId: string, settings: [string, string][], previous: [string, string][] | null, sudoPassword: string | null, useLoginPassword: boolean) =>
+    invoke<ChangeReport>("sshd_set", { serverId, settings, previous, sudoPassword, useLoginPassword }),
   convertToKey: (serverId: string, disablePasswordLogin: boolean, sudoPassword: string | null, useLoginPassword: boolean) =>
     invoke<ConvertReport>("convert_to_key", { serverId, disablePasswordLogin, sudoPassword, useLoginPassword }),
   sshdRegisterSudo: (serverId: string, sudoPassword: string | null, useLoginPassword: boolean) =>

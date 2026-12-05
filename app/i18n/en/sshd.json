@@ -62,5 +62,20 @@
  "조회": "Look up",
  "서버 SSH 보안 상태": "Server SSH security status",
  "닫기": "Close",
- "읽기 전용입니다. 바꿀 수 있는 항목은 위 '현재 설정값'의 ✎ 편집에서 바꿉니다.": "Read-only. Settings that can be changed are edited under ✎ Edit in 'Current settings' above."
+ "읽기 전용입니다. 바꿀 수 있는 항목은 위 '현재 설정값'의 ✎ 편집에서 바꿉니다.": "Read-only. Settings that can be changed are edited under ✎ Edit in 'Current settings' above.",
+ "바꾸기 전 백업 → 새 접속 확인 → 실패하면 자동 복구": "Backup first → check with a new login → automatic undo if it fails",
+ "바뀐 내용이 없습니다": "Nothing has changed",
+ "서버 설정(ESS 전용 파일의 맨 끝)에 아래 내용을 {0}.\n\n{1}\n\n{2}\n\n계속할까요?": "{0} the following in the server settings (at the very end of ESS's own file).\n\n{1}\n\n{2}\n\nContinue?",
+ "저장합니다": "Save",
+ "지웁니다(비웁니다)": "Remove",
+ "(비어 있음)": "(empty)",
+ "반영": "Apply",
+ "고급: 직접 입력 (Match 등)": "Advanced: type lines yourself (Match etc.)",
+ "특정 계정에만 다른 설정을 줄 때 씁니다. 예: 'Match User sshtest' 다음 줄에 'PasswordAuthentication yes' 를 쓰면 sshtest 계정만 비밀번호 로그인이 됩니다. 내용은 ESS 전용 파일의 맨 끝에 저장되어 위의 값 편집과 섞이지 않고, 비우고 반영하면 지워집니다. 새 접속 확인은 이 앱이 쓰는 계정({0})으로만 하므로, 다른 계정에 적용되는 규칙은 직접 시험해 보세요.": "For giving only certain accounts different settings. Example: write 'PasswordAuthentication yes' on the line after 'Match User sshtest' and only the sshtest account can log in with a password. The text is saved at the very end of ESS's own file so it does not mix with the value editing above, and applying an empty box removes it. The check with a new login is only made as the account this app uses ({0}), so test rules for other accounts yourself.",
+ "되돌려짐": "Undone",
+ "오류": "Error",
+ "직접 입력한 고급 설정 → 이전 내용": "Typed advanced settings → previous text",
+ "(없음)": "(none)",
+ "이 변경을 되돌립니다.\n\n{0}\n\n{1}\n\n계속할까요?": "This undoes the change.\n\n{0}\n\n{1}\n\nContinue?",
+ "ESS가 바꾼 기록": "Changes made by ESS"
 }
