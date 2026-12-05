@@ -828,6 +828,13 @@ async fn command_help(state: State<'_, AppState>, server_id: String, name: Strin
     ess_ssh::command_help(&server, &key, &via, &name, ess_ssh::Timeouts::default()).await.map_err(e)
 }
 
+/// Group or account names of a server (`what`: "group" | "user") for the helper's suggestions. Read-only.
+#[tauri::command]
+async fn account_names(state: State<'_, AppState>, server_id: String, what: String) -> R<Vec<ess_ssh::AccountName>> {
+    let (server, key, via) = state.svc.terminal_target(&server_id).map_err(e)?;
+    ess_ssh::account_names(&server, &key, &via, &what, ess_ssh::Timeouts::default()).await.map_err(e)
+}
+
 /// What logs a server offers (journal, services, files under /var/log). Read-only.
 #[tauri::command]
 async fn log_sources(state: State<'_, AppState>, server_id: String) -> R<ess_ssh::LogSources> {
@@ -1289,6 +1296,7 @@ pub fn run() {
             vi_status,
             server_tools,
             command_help,
+            account_names,
             install_tools,
             log_sources,
             fetch_logs,

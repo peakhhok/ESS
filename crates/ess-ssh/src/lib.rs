@@ -33,7 +33,7 @@ pub use search::{Hit, SearchKind, SearchResult, MAX_HITS};
 pub use firewall::{firewall_change, firewall_change_with, firewall_status, firewall_status_with, FirewallStatus, FwAction, FwBackend, FwDeleteItem, FwPaths, FwRule};
 pub use logs::{fetch_logs, log_sources, LogQuery, LogReport, LogSince, LogSource, LogSources};
 pub use install::{install_packages, InstallReport};
-pub use tools::{command_help, probe_tools, CommandHelp, ToolsReport};
+pub use tools::{account_names, command_help, probe_tools, AccountName, CommandHelp, ToolsReport};
 pub use detail::{process_detail, server_detail, DetailReport, DetailSection};
 pub use disk::{server_disks, BlockDev, DiskFinding, DiskReport, FsUse, SmartDisk};
 pub use stats::{server_stats, CpuStats, Disk, Iface, MemStats, NetStats, Proc, Stats, Temp};

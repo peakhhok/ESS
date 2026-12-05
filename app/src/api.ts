@@ -3,7 +3,7 @@ import { tr, trDeep } from "./i18n";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 
 /** Commands whose answer is data (logs, files, chats) or is translated where it is drawn (the security report). */
-const AS_IS = new Set(["security_report", "report_notes", "fetch_logs", "log_sources", "browser_list", "browser_read_text", "browser_search", "chat_get", "chat_list", "ai_ask", "overview", "command_help", "terminal_write"]);
+const AS_IS = new Set(["security_report", "report_notes", "fetch_logs", "log_sources", "browser_list", "browser_read_text", "browser_search", "chat_get", "chat_list", "ai_ask", "overview", "command_help", "terminal_write", "account_names"]);
 
 /** `invoke`, with the sentences the backend wrote (Korean) shown in the language in use. */
 async function invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
@@ -537,6 +537,7 @@ export const api = {
     invoke<SshdStatus>("sshd_register_sudo", { serverId, sudoPassword, useLoginPassword }),
   setSudo: (serverId: string, password: string | null) => invoke<void>("set_sudo", { serverId, password }),
   sshdForgetSudo: (serverId: string) => invoke<void>("sshd_forget_sudo", { serverId }),
+  accountNames: (serverId: string, what: string) => invoke<{ name: string; id: number; detail: string }[]>("account_names", { serverId, what }),
   commandHelp: (serverId: string, name: string) => invoke<{ found: boolean; kind: string; text: string }>("command_help", { serverId, name }),
   serverTools: (serverId: string, names: string[]) =>
     invoke<{ package_manager: string | null; root: boolean; os: string | null; missing: string[]; sbin: string[] }>("server_tools", { serverId, names }),

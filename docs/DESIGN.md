@@ -403,3 +403,8 @@ Debian/Ubuntu의 기본 `vi`는 `vim-tiny`이고, 사용자 `~/.vimrc`(또는 `~
 ## 서버 고르는 목록 통일 + 상단 고정 (다음 버전)
 - 로그·서버 상태·보안 리포트·방화벽의 왼쪽 서버 목록도 서버 화면과 같은 모양이다(`serverlist.ts`의 `paintServerList`): 경유 서버는 그룹(▾ 접기, 접힘 상태는 서버 화면과 공유), 그 안에 거치는 서버, 단독 서버는 아래. 도구 화면의 드롭다운은 같은 묶음을 `<optgroup>` 으로 보여 준다(`serverOptions`).
 - 서버 상태 화면의 머리줄(`.st-head`: 뒤로 가기·제목·새로고침 등)은 스크롤해도 맨 위에 붙어 있다(`position: sticky`).
+
+## 도우미: 자리표시자 색 + 그룹·계정 이름 제안 (다음 버전)
+- 옵션 라벨의 대문자 자리표시자(`-aG GROUP` 의 GROUP, `-s SHELL` …)는 다른 색(노랑·기울임)으로 그려 "그대로 입력하는 글자"로 오해하지 않게 한다 (`helper.ts`의 `labelEl`).
+- `usermod -aG` / `-G` / `-g`, `useradd -G`, `groupdel`·`groupmod`·`newgrp`·`chgrp` 의 다음 자리에서는 옵션 대신 **이 서버에 실제로 있는 그룹**을, `su`·`passwd`·`userdel`·`usermod … 그룹 다음` 등에서는 **계정**을 보여 준다(`names.ts`). 서버에서 `getent group|passwd` 를 읽기만 하고(`account_names` 명령, 1분 캐시) 클릭하면 이어 쓸 글자만 입력된다. `-G a,b` 목록은 쉼표 뒤에서 이어진다. `usermod ` 처럼 옵션이 먼저 필요한 자리에서는 글자를 입력하기 전까지 옵션을 보여 준다.
+- 자주 쓰는 그룹(sudo·docker·adm …)은 앞에, 설명(관리자 권한 등)과 GID·구성원을 함께 보여 준다.

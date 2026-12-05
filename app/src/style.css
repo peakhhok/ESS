@@ -730,3 +730,6 @@ button.sr-base-i:hover { background: var(--panel-2); }
 .lg-ghead .lg-server { flex: 1; min-width: 0; border-radius: 0; }
 .lg-servers .bgroup { margin: 4px 0; }
 .lg-servers .bkids { padding: 4px 4px 4px 10px; margin-left: 8px; display: flex; flex-direction: column; gap: 4px; }
+
+/* placeholder in an option label ("-aG GROUP"): shown in another colour so it is not typed as it is */
+.hp-ph { color: var(--warn); font-style: italic; }

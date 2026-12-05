@@ -202,6 +202,71 @@ pub async fn command_help(server: &Server, key: &KeyEntry, via: &[Hop], name: &s
     parse_help(&out?.stdout)
 }
 
+/// One account or group of a server, for the helper's name suggestions (`usermod -aG <group>`).
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct AccountName {
+    pub name: String,
+    /// UID or GID.
+    pub id: u32,
+    /// Group: the members, comma separated. Account: the login shell.
+    pub detail: String,
+}
+
+/// `groups` or `users` as listed by `getent` (falling back to the /etc file). Read-only, no sudo.
+pub async fn account_names(server: &Server, key: &KeyEntry, via: &[Hop], what: &str, timeouts: Timeouts) -> Result<Vec<AccountName>> {
+    let (cmd, file) = match what {
+        "group" => ("group", "/etc/group"),
+        "user" => ("passwd", "/etc/passwd"),
+        _ => return Err(Error::Invalid("unknown kind of name".into())),
+    };
+    let script = format!("echo ESS_BEGIN\n(getent {cmd} 2>/dev/null || cat {file} 2>/dev/null)\necho ESS_END\n");
+    let h = connect(server, key, via, timeouts.connect, false).await?;
+    let out = run(&h, "sh -s", lf(&script).as_bytes(), timeouts.command).await;
+    let _ = h.disconnect(russh::Disconnect::ByApplication, "", "en").await;
+    parse_accounts(&out?.stdout, what == "group")
+}
+
+pub(crate) fn parse_accounts(out: &str, group: bool) -> Result<Vec<AccountName>> {
+    let mut seen_begin = false;
+    let mut done = false;
+    let mut v = Vec::new();
+    for l in out.lines() {
+        let l = l.trim_end();
+        if l == "ESS_BEGIN" {
+            seen_begin = true;
+            continue;
+        }
+        if l == "ESS_END" {
+            done = true;
+            break;
+        }
+        if !seen_begin {
+            continue;
+        }
+        let f: Vec<&str> = l.split(':').collect();
+        // group: name:x:gid:members   passwd: name:x:uid:gid:gecos:home:shell
+        let need = if group { 4 } else { 7 };
+        if f.len() < need || !valid_account(f[0]) {
+            continue;
+        }
+        let Ok(id) = f[2].parse::<u32>() else { continue };
+        let detail = if group { f[3] } else { f[6] };
+        v.push(AccountName { name: f[0].to_string(), id, detail: detail.chars().take(200).collect() });
+        if v.len() >= 2000 {
+            break;
+        }
+    }
+    if !done {
+        return Err(Error::Remote("account list: unexpected answer from the server".into()));
+    }
+    Ok(v)
+}
+
+/// Account and group names as `useradd` accepts them (plus `$` for Samba machine accounts, which we skip).
+fn valid_account(n: &str) -> bool {
+    !n.is_empty() && n.len() <= 64 && n.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -213,6 +278,17 @@ mod tests {
         for bad in ["a;b", "$(x)", "-rf", "", "a b", "reboot", "poweroff", "shutdown", "init"] {
             assert!(help_script(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn groups_and_accounts_are_parsed() {
+        let g = parse_accounts("ESS_BEGIN\nroot:x:0:\nsudo:x:27:hhok,bob\nbad name:x:1:\n+::\nESS_END\n", true).unwrap();
+        assert_eq!(g.len(), 2);
+        assert_eq!((g[1].name.as_str(), g[1].id, g[1].detail.as_str()), ("sudo", 27, "hhok,bob"));
+        let u = parse_accounts("ESS_BEGIN\nhhok:x:1000:1000:H,,,:/home/hhok:/bin/bash\nshort:x:1\nESS_END\n", false).unwrap();
+        assert_eq!(u.len(), 1);
+        assert_eq!((u[0].id, u[0].detail.as_str()), (1000, "/bin/bash"));
+        assert!(parse_accounts("ESS_BEGIN\nroot:x:0:\n", true).is_err(), "no end marker: not trusted");
     }
 
     #[test]

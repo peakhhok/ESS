@@ -6,6 +6,7 @@
 import { installCommand, notFoundCommand, type ToolsInfo } from "./install-help";
 import { commandWord, detectProgram, programFor, type Program, type ProgramId } from "./screen-help";
 import { completion, matchEntries, pathWord, type Lookup, type PathItem } from "./pathhint";
+import { matchNames, nameWord, type NameKind, type NamesLookup } from "./names";
 import { askedCommand, type HelpLookup } from "./helptext";
 import { COMMANDS, COMMAND_MAP, SEC_PATHS, SEC_TAG, TAGS, commandsWithTag, tagsOf, type Cmd, type Opt, type Sub } from "./cmd-help";
 import { analyzeSql, SQL_NAME, sqlStarters, sqlTags, sqlWithTag, type Ctx, type SqlCtx, type SqlRow } from "./sql-help";
@@ -134,6 +135,7 @@ export type Help =
   | { kind: "program"; id: ProgramId; prog: Program }
   | { kind: "notfound"; cmd: string }
   | { kind: "ask"; name: string; known: boolean; res: HelpLookup | null }
+  | { kind: "names"; what: NameKind; cmd: string; prefix: string; lead: string; res: NamesLookup; rows: { name: string; desc: string }[]; more: number }
   | { kind: "path"; abs: string | null; prefix: string; state: "loading" | "error" | "ready"; items: PathItem[]; more: number }
   | { kind: "start"; ctx: Ctx }
   | { kind: "sql"; ctx: SqlCtx; title: string; desc: string; note: string; rows: SqlRow[] }
@@ -151,6 +153,19 @@ export type Help =
 /** The spellings of an option label: "-a, --all" -> ["-a", "--all"]. */
 export function spellings(label: string): string[] {
   return label.split(/,\s*/).map((a) => a.split(/[ =[]/)[0]);
+}
+
+/** An option label with its placeholders ("-aG GROUP": GROUP) in another colour, so they do not read as text to type. */
+export function labelEl(label: string): HTMLElement {
+  const out: (Node | string)[] = [];
+  let last = 0;
+  const re = /([ =])([A-Z][A-Z0-9_]*|\[[^\]]+\])(?![a-z])/g;
+  for (let m = re.exec(label); m; m = re.exec(label)) {
+    out.push(label.slice(last, m.index) + m[1], h("span", { class: "hp-ph", title: t("실제 값으로 바꿔 입력하는 자리입니다") }, m[2]));
+    last = m.index + m[0].length;
+  }
+  out.push(label.slice(last));
+  return h("span", {}, ...out);
 }
 
 /** What to type after `cur` to take this option: "-n NUM" -> "-n ", "--color=auto" -> "--color=auto ". */
@@ -301,14 +316,14 @@ export interface HelperUi {
 }
 
 /** The command a line really runs (after sudo & co.), and whether the last word is one of its arguments. */
-function realCommand(words: string[]): { cmd: string | null; isArg: boolean } {
+function realCommand(words: string[]): { cmd: string | null; isArg: boolean; at: number } {
   const last = words.length - 1;
   let i = 0;
   while (i < last && WRAPPERS.has(words[i])) {
     i++;
     if (words[i - 1] === "sudo") while (i < last && words[i].startsWith("-")) i += SUDO_VALUE.has(words[i]) ? 2 : 1;
   }
-  return { cmd: words[i] ?? null, isArg: i < last };
+  return { cmd: words[i] ?? null, isArg: i < last, at: i };
 }
 
 /** Looks a folder up on the connected server (null = cannot tell, e.g. a relative path without a known current folder). */
@@ -317,7 +332,10 @@ export type PathLookup = (dirPart: string) => Lookup | null;
 /** Reads a command's own help on the connected server (null = no server to ask). */
 export type HelpAsk = (name: string) => HelpLookup | null;
 
-export function createHelper(insert: (text: string) => void, lookupPath: PathLookup | null = null, askHelp: HelpAsk | null = null): HelperUi {
+/** Group / account names of the connected server (null = no server to ask). */
+export type NamesAsk = (kind: NameKind) => NamesLookup | null;
+
+export function createHelper(insert: (text: string) => void, lookupPath: PathLookup | null = null, askHelp: HelpAsk | null = null, askNames: NamesAsk | null = null): HelperUi {
   const head = h("div", { class: "hp-head" });
   const note = h("div", { class: "hp-note muted" });
   const tagsEl = h("div", { class: "hp-tags" });
@@ -392,7 +410,19 @@ export function createHelper(insert: (text: string) => void, lookupPath: PathLoo
         help = { kind: "ask", name, known, res: known ? askHelp(name) : null };
       }
     }
-    if (!program && help.kind !== "ask" && input && input.ctx === "shell" && lookupPath && (help.kind === "args" || help.kind === "unknown" || help.kind === "idle" || help.kind === "cmds")) {
+    if (!program && help.kind !== "ask" && input && input.ctx === "shell" && askNames && (help.kind === "args" || help.kind === "unknown" || help.kind === "idle" || help.kind === "cmds")) {
+      const words = wordsOf(input.text);
+      const rc = words ? realCommand(words) : null;
+      if (words && rc && rc.cmd && rc.isArg) {
+        const nw = nameWord(rc.cmd, words.slice(rc.at + 1, -1), words[words.length - 1]);
+        const res = nw ? askNames(nw.kind) : null;
+        if (nw && res) {
+          const m = res.state === "ready" ? matchNames(nw.kind, res.entries, nw.prefix) : { rows: [], more: 0 };
+          help = { kind: "names", what: nw.kind, cmd: rc.cmd, prefix: nw.prefix, lead: nw.lead, res, rows: m.rows, more: m.more };
+        }
+      }
+    }
+    if (!program && help.kind !== "ask" && help.kind !== "names" && input && input.ctx === "shell" && lookupPath && (help.kind === "args" || help.kind === "unknown" || help.kind === "idle" || help.kind === "cmds")) {
       const words = wordsOf(input.text);
       if (words) {
         const rc = realCommand(words);
@@ -404,7 +434,7 @@ export function createHelper(insert: (text: string) => void, lookupPath: PathLoo
         }
       }
     }
-    const s = JSON.stringify([help.kind, help.kind === "ask" ? [help.name, help.known, help.res?.state, help.res?.state === "ready" ? help.res.text.length : help.res?.state === "error" ? help.res.message : ""] : "", help.kind === "path" ? [help.abs, help.prefix, help.state, help.more, help.items.map((i) => i.name + (i.isDir ? "/" : "")).join("\u0001")] : "", help.kind === "program" ? help.id : "", help.kind === "notfound" ? help.cmd : "", tools ? [tools.pm, tools.root, [...tools.missing].join(","), tools.sbin.size] : "", "ctx" in help ? help.ctx : "", help.kind === "start" ? picked[help.ctx] ?? null : "", help.kind === "sql" ? [help.title, help.desc, help.rows.map((r) => r.k + (r.used ? "*" : "") + r.ins).join("|")] : "", "typed" in help ? help.typed : "", "word" in help ? help.word : "", "name" in help ? help.name : "", "sub" in help ? help.sub?.n : "", "lead" in help ? help.lead : "", "used" in help ? [...help.used] : ""]);
+    const s = JSON.stringify([help.kind, help.kind === "ask" ? [help.name, help.known, help.res?.state, help.res?.state === "ready" ? help.res.text.length : help.res?.state === "error" ? help.res.message : ""] : "", help.kind === "names" ? [help.what, help.cmd, help.prefix, help.res.state, help.more, help.rows.map((r) => r.name + r.desc).join("\u0001")] : "", help.kind === "path" ? [help.abs, help.prefix, help.state, help.more, help.items.map((i) => i.name + (i.isDir ? "/" : "")).join("\u0001")] : "", help.kind === "program" ? help.id : "", help.kind === "notfound" ? help.cmd : "", tools ? [tools.pm, tools.root, [...tools.missing].join(","), tools.sbin.size] : "", "ctx" in help ? help.ctx : "", help.kind === "start" ? picked[help.ctx] ?? null : "", help.kind === "sql" ? [help.title, help.desc, help.rows.map((r) => r.k + (r.used ? "*" : "") + r.ins).join("|")] : "", "typed" in help ? help.typed : "", "word" in help ? help.word : "", "name" in help ? help.name : "", "sub" in help ? help.sub?.n : "", "lead" in help ? help.lead : "", "used" in help ? [...help.used] : ""]);
     if (s === sig) return;
     sig = s;
     list.replaceChildren();
@@ -500,6 +530,21 @@ export function createHelper(insert: (text: string) => void, lookupPath: PathLoo
         }
         break;
       }
+      case "names": {
+        const grp = help.what === "group";
+        head.append(h("b", {}, grp ? t("이 서버의 그룹") : t("이 서버의 계정")), h("span", { class: "muted" }, ` — ${help.cmd}`));
+        const r = help.res;
+        if (r.state === "loading") note.textContent = t("서버에서 읽는 중…");
+        else if (r.state === "error") note.textContent = t("읽지 못했습니다: ") + r.message;
+        else if (help.rows.length === 0) note.textContent = help.prefix ? t("“{0}” 로 시작하는 이름이 없습니다", help.prefix) : t("목록이 비어 있습니다");
+        else note.textContent = grp ? t("눌러서 이어 쓰기 — 자리표시자(GROUP)는 실제 그룹 이름으로 바꿔 입력하는 것입니다") : t("눌러서 이어 쓰기");
+        for (const row of help.rows) {
+          const key = h("span", {}, h("b", {}, row.name.slice(0, help.prefix.length)), row.name.slice(help.prefix.length));
+          list.append(item(key, row.desc, row.name.slice(help.prefix.length) + " ", { title: `${row.name}\n${row.desc}` }));
+        }
+        if (help.more > 0) moreEl.textContent = t("…외 {0}개 (더 입력하면 줄어듭니다)", help.more);
+        break;
+      }
       case "path": {
         head.append(h("b", {}, help.abs ?? "~"), h("span", { class: "muted" }, t(" — 이 서버의 폴더")));
         if (help.state === "loading") note.textContent = t("불러오는 중…");
@@ -549,7 +594,7 @@ export function createHelper(insert: (text: string) => void, lookupPath: PathLoo
         }
         for (const [label, desc] of help.opts) {
           const used = isUsed(label, help.used);
-          list.append(item(label, used ? t("{0}  (이미 입력함)", desc) : desc, lead + optionText(label, help.word), { used, title: desc }));
+          list.append(item(labelEl(label), used ? t("{0}  (이미 입력함)", desc) : desc, lead + optionText(label, help.word), { used, title: desc }));
         }
         if (help.others.length > 0) moreEl.textContent = t("다른 후보: {0}{1}", help.others.slice(0, 5).join(", "), help.others.length > 5 ? " …" : "");
         break;

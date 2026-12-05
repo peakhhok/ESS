@@ -12,6 +12,7 @@ import { createHelper, helperEnabled, onHelperEnabled } from "./helper";
 import { DirLister } from "./pathhint";
 import { HelpReader } from "./helptext";
 import { folded, saveFolded } from "./serverlist";
+import { NameReader } from "./names";
 import { b64decode, b64encode, clear, contextMenu, copyText, field, h, modal, toast, type MenuEntry } from "./util";
 
 import { t } from "./i18n";
@@ -59,6 +60,7 @@ const tabbar = h("div", { class: "tabbar" }, tabs, filesBtn);
 // The Linux helper strip sits under the terminal (not under the directory panel).
 const dirLister = new DirLister(() => helper.refresh());
 const helpReader = new HelpReader(() => helper.refresh());
+const nameReader = new NameReader(() => helper.refresh());
 const helper = createHelper((text) => {
   const s = activeId ? sessions.get(activeId) : undefined;
   if (!s || s.closed) return;
@@ -70,6 +72,9 @@ const helper = createHelper((text) => {
 }, (name) => {
   const s = activeId ? sessions.get(activeId) : undefined;
   return s && !s.closed ? helpReader.lookup(s.server.id, name) : null;
+}, (kind) => {
+  const s = activeId ? sessions.get(activeId) : undefined;
+  return s && !s.closed ? nameReader.lookup(s.server.id, kind) : null;
 });
 const termMain = h("div", { class: "term-main" }, panes, helper.el);
 const termBody = h("div", { class: "term-body" }, termMain, files.handle, files.panel);
