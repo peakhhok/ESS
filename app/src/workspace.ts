@@ -791,6 +791,19 @@ function sshEntry(server: Server, back: () => void, startOpen = false) {
   return sshSettingsEntry(server, isPw, () => void reload().then(() => sshdDialog(server, isPw, ov.sudo_servers.includes(server.id), () => reload(), back)), startOpen);
 }
 
+/** Delete a server from the list (from its right-click menu). Open sessions of it are closed first. */
+async function deleteServer(server: Server) {
+  const open = sessionsOf(server.id).length;
+  const note = open > 0 ? t("\n열려 있는 세션 {0}개도 닫힙니다.", open) : "";
+  if (!confirm(t("'{0}' 서버를 목록에서 삭제할까요?\n(서버의 authorized_keys 는 변경되지 않습니다)", server.name) + note)) return;
+  try {
+    if (open > 0) disconnect(server);
+    await api.removeServer(server.id);
+    await reload();
+    toast(t("'{0}' 서버를 삭제했습니다", server.name));
+  } catch (e) { toast(errText(e), "err"); }
+}
+
 /** Right-click on a server: open another session, or close sessions of that server. */
 function serverMenu(x: number, y: number, server: Server, sshOpen = false) {
   const mine = sessionsOf(server.id);
@@ -813,6 +826,7 @@ function serverMenu(x: number, y: number, server: Server, sshOpen = false) {
   if (server.jump_only) entries.push({ label: t("＋ 이 경유 서버 안에 서버 추가…"), onClick: () => void serverDialog(undefined, { via: server.id }) });
   entries.push({ label: t("✎ 서버 편집…"), onClick: () => void serverDialog(server) },
     ...(server.jump_only ? [{ label: t("🖥 일반 서버로 되돌리기"), onClick: () => void setJumpOnly(server, false) }] : []));
+  entries.push("sep", { label: t("🗑 서버 삭제…"), danger: true, onClick: () => void deleteServer(server) });
   contextMenu(x, y, entries);
 }
 
@@ -1147,7 +1161,7 @@ function sshdSection(server: Server, onKeyChanged: () => void): HTMLElement {
 
 export async function serverDialog(existing?: Server, preset: { jumpOnly?: boolean; via?: string } = {}) {
   const activeKeys = ov.keys.filter((k) => k.retired_at === null);
-  if (activeKeys.length === 0) { toast(t("먼저 '키' 탭에서 SSH 키를 만들거나 비밀번호를 저장하세요"), "err"); return; }
+  if (activeKeys.length === 0) { toast(t("먼저 '키' 탭에서 SSH 키를 만들거나 비밀번호를 등록하세요"), "err"); return; }
   const name = h("input", { type: "text", value: existing?.name ?? "", placeholder: t("예: web-01") });
   const host = h("input", { type: "text", value: existing?.host ?? "", placeholder: t("IP 또는 호스트명"), spellcheck: false });
   const port = h("input", { type: "number", value: String(existing?.port ?? 22), min: "1", max: "65535" });

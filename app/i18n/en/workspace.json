@@ -1,4 +1,7 @@
 {
+ "\n열려 있는 세션 {0}개도 닫힙니다.": "\n The {0} open session(s) will be closed too.",
+ "'{0}' 서버를 삭제했습니다": "Server '{0}' deleted",
+ "🗑 서버 삭제…": "🗑 Delete server…",
  "⬆ 여기에 놓으면 이 서버로 업로드합니다": "⬆ Drop here to upload to this server",
  "연결된 서버의 디렉토리를 탐색기처럼 보기": "Browse the connected server's directories like a file explorer",
  "서버에 연결하면 그 서버의 디렉토리를 볼 수 있습니다": "Connect to a server to see its directories",
@@ -123,7 +126,7 @@
  "🔐 서버 SSH 보안 상태": "🔐 Server SSH security status",
  "이 서버의 sshd가 비밀번호 로그인·root 로그인을 허용하는지 등 실제 적용된 설정을 보기 쉽게 보여 줍니다. 조회만으로는 아무것도 바뀌지 않으며, 바꿀 때는 백업·확인·자동 복구 절차를 거칩니다. 비밀번호로 접속 중인 서버를 키로 바꾸는 것도 여기서 합니다.": "Shows the settings sshd actually applies on this server — for example whether password and root logins are allowed — in an easy-to-read way. Looking changes nothing; changes go through a backup, verification and automatic recovery procedure. You can also switch a server you reach by password over to a key here.",
  "상태 보기 · 설정": "View status · settings",
- "먼저 '키' 탭에서 SSH 키를 만들거나 비밀번호를 저장하세요": "First create an SSH key or save a password in the 'Keys' tab",
+ "먼저 '키' 탭에서 SSH 키를 만들거나 비밀번호를 등록하세요": "First create an SSH key or add a password in the 'Keys' tab",
  "예: web-01": "e.g. web-01",
  "IP 또는 호스트명": "IP or hostname",
  "{0} (비밀번호)": "{0} (password)",

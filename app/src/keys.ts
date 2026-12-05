@@ -17,7 +17,7 @@ export function renderKeys(container: HTMLElement, overview: Overview, onReload:
     h("div", { class: "toolbar" },
       h("button", { class: "btn primary", onclick: () => void generateDialog() }, t("＋ 새 키 생성")),
       h("button", { class: "btn", onclick: () => void importDialog() }, t("기존 키 가져오기")),
-      h("button", { class: "btn", onclick: () => void passwordDialog() }, t("＋ 비밀번호 저장")),
+      h("button", { class: "btn", onclick: () => void passwordDialog() }, t("＋ 비밀번호 등록")),
       h("button", { class: "btn", title: t("회전하고 남은 옛 키를 며칠 보관한 뒤 지울지"), onclick: () => void retiredDialog() }, t("🗄 퇴역 키 보관 설정")),
     ),
     active.length === 0 ? h("div", { class: "callout" }, t("아직 키가 없습니다. 새로 만들거나, 서버에서 이미 쓰고 있는 키를 가져오세요 (현재 Ed25519 키만 지원).")) : null,
@@ -83,7 +83,7 @@ function card(k: KeyInfo): HTMLElement {
   return h("div", { class: `keycard ${k.retired_at !== null ? "retired" : ""}` },
     h("div", { class: "top" },
       h("h3", {}, k.label),
-      pw ? h("span", { class: "pill warn" }, t("비밀번호")) : null,
+      pw ? h("span", { class: "pill warn" }, t("비밀번호 방식")) : h("span", { class: "pill ok" }, t("키 방식")),
       k.retired_at !== null ? h("span", { class: "pill" }, t("퇴역 {0}", fmtDate(k.retired_at))) : null,
       k.retired_at !== null && expiryLabel(k) ? h("span", { class: "pill warn" }, expiryLabel(k)) : null,
       k.due_for_rotation ? h("span", { class: "pill warn" }, t("{0}일 경과 · 회전 권장", days)) : null,
@@ -127,11 +127,11 @@ async function importDialog() {
 async function passwordDialog() {
   const label = h("input", { type: "text", placeholder: t("예: 사무실 NAS 비밀번호") });
   const pass = h("input", { type: "password", autocomplete: "off" });
-  await modal(t("비밀번호 저장"), h("div", {},
+  await modal(t("비밀번호 등록"), h("div", {},
     field(t("이름"), label, t("서버를 추가할 때 이 이름으로 고릅니다.")),
     field(t("계정 비밀번호"), pass, t("서버 계정의 로그인 비밀번호입니다. 마스터 비밀번호로 암호화된 볼트 안에만 저장되고, 화면에는 다시 표시되지 않습니다. 서버 설정에 따라 일반 비밀번호 방식 또는 키보드 입력(PAM) 방식으로 로그인합니다."))),
     [{ label: t("취소"), kind: "ghost" }, { label: t("저장"), kind: "primary", run: async () => {
-      try { await api.addPassword(label.value, pass.value); pass.value = ""; await reload(); toast(t("비밀번호를 저장했습니다")); } catch (e) { toast(errText(e), "err"); return false; }
+      try { await api.addPassword(label.value, pass.value); pass.value = ""; await reload(); toast(t("비밀번호를 등록했습니다")); } catch (e) { toast(errText(e), "err"); return false; }
     } }]);
 }
 
