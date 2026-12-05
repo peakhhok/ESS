@@ -169,8 +169,8 @@ table.report td, table.report th { text-align: left; padding: 5px 8px; border-bo
 .server .actions .conn { min-width: 64px; }
 .server .actions .edit { opacity: 0; }
 .server:hover .actions .edit, .server .actions .edit:focus-visible { opacity: 1; }
-.nav .btn.quit { color: var(--muted); }
-.nav .btn.quit:hover:not(:disabled) { color: var(--danger); border-color: #7f1d1d; }
+.nav .btn.ver { color: var(--muted); font-size: 12px; }
+.nav .btn.ver:hover:not(:disabled) { color: var(--accent); border-color: var(--accent); }
 
 /* ---- status bar, transfers, drop zone ---- */
 .statusbar { border-top: 1px solid var(--line); background: var(--panel); font-size: 12px; max-height: 40%; overflow: auto; flex: none; }

@@ -1150,14 +1150,22 @@ fn vi_hint_off(state: State<AppState>, server_id: String, off: bool) -> R<()> {
 
 // ---- quit ---------------------------------------------------------------------------
 
-/// Lock the vault (wiping keys from memory), close every connection and exit the program.
-/// Refused while a key rotation is running, because quitting mid-rotation is risky.
+/// Open the project page in the default browser. The address is fixed here (the page never passes one in).
 #[tauri::command]
-async fn quit_app(app: AppHandle, state: State<'_, AppState>) -> R<()> {
-    state.svc.lock().map_err(e)?;
-    state.svc.close_all_terminals().await;
-    app.exit(0);
-    Ok(())
+fn open_project_page() -> R<()> {
+    const URL: &str = "https://github.com/peakhhok/ESS";
+    #[cfg(windows)]
+    let mut cmd = {
+        let mut c = std::process::Command::new("cmd");
+        c.args(["/C", "start", "", URL]);
+        std::os::windows::process::CommandExt::creation_flags(&mut c, 0x0800_0000); // CREATE_NO_WINDOW
+        c
+    };
+    #[cfg(target_os = "macos")]
+    let mut cmd = { let mut c = std::process::Command::new("open"); c.arg(URL); c };
+    #[cfg(all(not(windows), not(target_os = "macos")))]
+    let mut cmd = { let mut c = std::process::Command::new("xdg-open"); c.arg(URL); c };
+    cmd.spawn().map(|_| ()).map_err(|x| x.to_string())
 }
 
 // ---- updates ------------------------------------------------------------------------
@@ -1337,7 +1345,7 @@ pub fn run() {
             vi_fix,
             vi_undo,
             vi_hint_off,
-            quit_app,
+            open_project_page,
         ])
         .run(tauri::generate_context!())
         .expect("error while running EasySecureSSH");

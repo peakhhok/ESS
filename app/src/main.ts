@@ -10,8 +10,8 @@ import { showLock } from "./lock";
 import { renderSettings } from "./settings";
 import { chooseToolsServer, renderTools } from "./toolspage";
 import { checkSilently, getAvailableUpdate, onUpdateChange, updateDialog } from "./updates";
-import { clear, h, modal, toast } from "./util";
-import { bindWorkspace, disposeAllSessions, openSessionCount, renderWorkspace } from "./workspace";
+import { clear, h, toast } from "./util";
+import { bindWorkspace, disposeAllSessions, renderWorkspace } from "./workspace";
 
 import { t } from "./i18n";
 type View = "servers" | "logs" | "status" | "security" | "firewall" | "keys" | "tools" | "settings";
@@ -137,9 +137,9 @@ function paintNav() {
   if (upd) {
     nav.append(h("button", { class: "btn primary", style: "margin-bottom:8px", title: t("새 버전이 있습니다"), onclick: () => void updateDialog(upd) }, t("⬆ 새 버전 v{0}", upd.version)));
   }
-  // Claude Code sits right above 프로그램 종료 so it opens the same way from every page
+  // Claude Code sits right above the version button so it opens the same way from every page
   nav.append(h("button", { class: `btn ai-toggle nav-ai ${aiIsOpen() ? "on" : ""}`, title: t("Claude Code 창 열기·닫기 (내 PC의 Claude Code 로 질문). 지금 보고 있는 화면을 함께 보냅니다"), onclick: () => toggleAi() }, "Claude Code"));
-  nav.append(h("button", { class: "btn quit", title: t("볼트를 잠그고 연결을 모두 끊은 뒤 프로그램을 완전히 종료합니다"), onclick: () => void quitApp() }, t("⏻ 프로그램 종료")));
+  nav.append(h("button", { class: "btn ver", title: t("ESS 프로젝트 페이지(GitHub)를 브라우저로 엽니다"), onclick: () => void api.openProjectPage().catch((e) => toast(String(e), "err")) }, `ESS v${appVersion}`));
 }
 
 function paintContent() {
@@ -181,25 +181,6 @@ async function lockedScreen(notice?: string) {
   overview = null;
   const st = await api.status();
   showLock(root, st.exists, () => void showApp(), notice);
-}
-
-/** Fully close the program: wipes keys from memory and drops every connection. */
-async function quitApp() {
-  const open = openSessionCount();
-  const body = h("div", {},
-    h("p", { style: "margin-top:0" }, t("프로그램을 완전히 종료합니다.")),
-    open > 0 ? h("div", { class: "callout warn" }, t("열려 있는 서버 연결 {0}개가 끊깁니다. 진행 중인 업로드도 취소됩니다.", open)) : null,
-    h("div", { class: "muted" }, t("볼트는 잠기며, 다음에 실행할 때 마스터 비밀번호가 필요합니다.")));
-  const choice = await modal(t("프로그램 종료"), body, [
-    { label: t("취소"), kind: "ghost" },
-    { label: t("종료"), kind: "danger" },
-  ]);
-  if (choice !== 1) return;
-  try {
-    await api.quitApp(); // the process exits; an error only comes back when quitting is refused
-  } catch (e) {
-    toast(String(e), "err");
-  }
 }
 
 async function boot() {

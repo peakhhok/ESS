@@ -578,7 +578,7 @@ export const api = {
   chatGet: (id: string) => invoke<Chat | null>("chat_get", { id }),
   chatSave: (chat: Chat) => invoke<void>("chat_save", { chat }),
   chatDelete: (id: string | null) => invoke<void>("chat_delete", { id }),
-  quitApp: () => invoke<void>("quit_app"),
+  openProjectPage: () => invoke<void>("open_project_page"),
   rotate: (keyId: string, resumeKeyId: string | null) =>
     invoke<RotationReport>("rotate_key", { keyId, resumeKeyId }),
 };

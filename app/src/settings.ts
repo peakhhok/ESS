@@ -144,7 +144,7 @@ export function renderSettings(container: HTMLElement, ov: Overview, version: st
       h("label", { style: "display:flex;gap:8px;align-items:flex-start;margin-bottom:6px" }, aiBox,
         h("span", {}, t("Claude Code 사용 (내 PC의 Claude Code 로 질문)"))),
       h("div", { class: "muted", style: "font-size:12px;margin-left:24px;margin-bottom:12px" },
-        t("왼쪽 메뉴 아래 ‘Claude Code’ 버튼(프로그램 종료 위)으로 어느 화면에서든 엽니다. 내 PC 의 Claude Code 를 그대로 실행하며 ESS 는 로그인 정보를 다루지 않습니다. 기본은 조언만 하고, 서버 명령 실행은 Claude Code 창에서 서버별로 따로 켜야 합니다. 비밀번호·개인키는 보내기 전에 가립니다.")),
+        t("왼쪽 메뉴 아래 ‘Claude Code’ 버튼(버전 표시 위)으로 어느 화면에서든 엽니다. 내 PC 의 Claude Code 를 그대로 실행하며 ESS 는 로그인 정보를 다루지 않습니다. 기본은 조언만 하고, 서버 명령 실행은 Claude Code 창에서 서버별로 따로 켜야 합니다. 비밀번호·개인키는 보내기 전에 가립니다.")),
       h("label", { style: "display:flex;gap:8px;align-items:flex-start;margin-bottom:6px" }, aiHist,
         h("span", {}, t("대화 기록을 볼트에 저장"))),
       h("div", { style: "margin:10px 0 4px" }, field(t("모델"), aiModel, t("Claude Code 의 --model 값입니다. 모르면 비워 두세요."))),
