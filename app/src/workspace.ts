@@ -11,6 +11,7 @@ import * as files from "./files";
 import { createHelper, helperEnabled, onHelperEnabled } from "./helper";
 import { DirLister } from "./pathhint";
 import { HelpReader } from "./helptext";
+import { folded, saveFolded } from "./serverlist";
 import { b64decode, b64encode, clear, contextMenu, copyText, field, h, modal, toast, type MenuEntry } from "./util";
 
 import { t } from "./i18n";
@@ -695,9 +696,6 @@ async function initDragDrop() {
 // ---- server list ----------------------------------------------------------------------
 
 const listEl = h("div", { class: "items" });
-/** Folded 경유 서버 groups (kept on this PC). */
-const collapsed = new Set<string>((() => { try { const v = JSON.parse(localStorage.getItem("ess.collapsedBastions") ?? "[]") as unknown; return Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []; } catch { return []; } })());
-function saveCollapsed() { try { localStorage.setItem("ess.collapsedBastions", JSON.stringify([...collapsed])); } catch { /* ignore */ } }
 const tagEl = h("div", { class: "tag-filter" });
 
 function renderList() {
@@ -742,7 +740,7 @@ function renderList() {
       title: isLive ? t("이 서버와의 연결을 모두 끊습니다") : t("이 서버에 연결합니다"),
       onclick: (e: Event) => { e.stopPropagation(); if (isLive) disconnect(s); else void connect(s); },
     }, isBusy ? t("연결 중…") : isLive ? t("연결 끊기") : t("연결"));
-    const open = !collapsed.has(s.id) || !!q || !!tagFilter;
+    const open = !folded.has(s.id) || !!q || !!tagFilter;
     return h("div", { class: `server ${group ? "bastion" : ""} ${selectedId === s.id ? "sel" : ""}`, "data-id": s.id, title: s.host_key_fingerprint ? t("더블클릭: 새 세션 · 우클릭: 세션 메뉴(복제·종료)") : t("처음 접속 시 호스트 키를 확인합니다"),
       onclick: () => { selectedId = s.id; renderList(); },
       oncontextmenu: (e: MouseEvent) => {
@@ -754,8 +752,8 @@ function renderList() {
       ondblclick: () => { void connect(s); } },
       group ? h("button", { class: "btn small ghost fold", title: open ? t("접기") : t("펼치기"), onclick: (e: Event) => {
         e.stopPropagation();
-        if (collapsed.has(s.id)) collapsed.delete(s.id); else collapsed.add(s.id);
-        saveCollapsed();
+        if (folded.has(s.id)) folded.delete(s.id); else folded.add(s.id);
+        saveFolded();
         renderList();
       } }, open ? "▾" : "▸") : null,
       h("span", { class: `dot ${dotClass}` }),
@@ -784,7 +782,7 @@ function renderList() {
     box.append(rowOf(s, nested));
     const mine = sessionsOf(s.id);
     if (mine.length > 1 || mine.some((x) => x.title !== null || x.id === renamingId)) for (const m of mine) box.append(sessionRow(m));
-    if (!collapsed.has(s.id) || q || tagFilter) {
+    if (!folded.has(s.id) || q || tagFilter) {
       const kids = childrenOf(s).filter((c) => matches(s) || visible(c));
       const inner = h("div", { class: "bkids" });
       if (kids.length === 0 && !q && !tagFilter) inner.append(h("div", { class: "bempty muted" }, t("아직 이 안에 서버가 없습니다 — ＋ 로 추가하세요")));

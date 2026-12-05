@@ -5,6 +5,7 @@
 import { api, errText, type LogQuery, type LogReport, type LogSource, type LogSources, type Overview } from "./api";
 import { attachToAi } from "./aichat";
 import { clear, copyText, h } from "./util";
+import { paintServerList } from "./serverlist";
 
 import { t } from "./i18n";
 type SourceKind = "system" | "ssh" | "kernel" | "unit" | "file";
@@ -52,11 +53,7 @@ export function renderLogs(container: HTMLElement, ov: Overview) {
 
   const paintList = () => {
     clear(listEl);
-    for (const s of servers) {
-      listEl.append(h("button", { class: `lg-server ${chosen === s.id ? "on" : ""}`, type: "button", onclick: () => { chosen = s.id; paintList(); void openServer(s.id); } },
-        h("div", { class: "name" }, `${s.jump_only ? "🚪 " : ""}${s.name}`),
-        h("div", { class: "addr mono muted" }, `${s.user}@${s.host}`)));
-    }
+    paintServerList(listEl, servers, chosen, (s) => { chosen = s.id; paintList(); void openServer(s.id); }, paintList);
   };
 
   async function openServer(id: string) {

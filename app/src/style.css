@@ -645,6 +645,8 @@ button.sr-base-i:hover { background: var(--panel-2); }
 /* 서버 상태 */
 .st-main { overflow: auto; }
 .st-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+/* the back button and title stay in view while the page scrolls */
+.st-main > .st-head { position: sticky; top: -12px; z-index: 5; background: var(--bg); margin: -12px -16px 0; padding: 12px 16px 8px; border-bottom: 1px solid var(--line); }
 .st-head select { width: auto; }
 .st-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 12px; }
 .st-card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; min-width: 0; }
@@ -722,3 +724,8 @@ button.sr-base-i:hover { background: var(--panel-2); }
 .dt-click { cursor: pointer; }
 .dt-click:hover { background: var(--panel-2); }
 .dt-proc .st-card { margin-bottom: 8px; }
+.lg-ghead { display: flex; align-items: stretch; background: var(--panel-2); }
+.lg-ghead .fold { width: 24px; padding: 0; flex: none; font-size: 14px; border-radius: 0; }
+.lg-ghead .lg-server { flex: 1; min-width: 0; border-radius: 0; }
+.lg-servers .bgroup { margin: 4px 0; }
+.lg-servers .bkids { padding: 4px 4px 4px 10px; margin-left: 8px; display: flex; flex-direction: column; gap: 4px; }

@@ -6,6 +6,7 @@ import { api, errText, type ChangeRecord, type FirewallStatus, type FwAction, ty
 import { adminProblem } from "./sshd";
 import { fetchTools } from "./workspace";
 import { clear, fmtDateTime, h, toast } from "./util";
+import { paintServerList } from "./serverlist";
 
 import { t } from "./i18n";
 const SAFE = t("바꾸기 전에 현재 상태를 백업하고, 바꾼 뒤 새로 접속해 보아 성공해야만 확정합니다. 실패하면 자동으로 되돌리고, 연결이 끊겨도 서버가 약 90초 뒤 스스로 되돌립니다.");
@@ -73,11 +74,7 @@ export function renderFirewall(container: HTMLElement, ov: Overview) {
 
   const paintList = () => {
     clear(listEl);
-    for (const s of servers) {
-      listEl.append(h("button", { class: `lg-server ${chosen === s.id ? "on" : ""}`, type: "button", onclick: () => { chosen = s.id; paintList(); void openServer(s.id); } },
-        h("div", { class: "name" }, `${s.jump_only ? "🚪 " : ""}${s.name}`),
-        h("div", { class: "addr mono muted" }, `${s.user}@${s.host}`)));
-    }
+    paintServerList(listEl, servers, chosen, (s) => { chosen = s.id; paintList(); void openServer(s.id); }, paintList);
   };
   paintList();
   if (chosen && servers.some((s) => s.id === chosen)) void openServer(chosen);

@@ -7,6 +7,7 @@ import { api, errText, type AccountKey, type Grade, type KeyInfo, type Overview,
 import { adminProblem } from "./sshd";
 import { attachToAi } from "./aichat";
 import { clear, copyText, h, modal, type ModalAction } from "./util";
+import { paintServerList } from "./serverlist";
 
 import { t, tr } from "./i18n";
 type Target = "firewall" | "tools";
@@ -147,12 +148,12 @@ export function renderSecurity(container: HTMLElement, ov: Overview, go: (page: 
 
   const paintList = () => {
     clear(listEl);
-    for (const s of servers) {
+    paintServerList(listEl, servers, chosen, (s) => { chosen = s.id; paintList(); void open(s.id); }, paintList, (s) => {
       const c = cache.get(s.id);
-      listEl.append(h("button", { class: `lg-server ${chosen === s.id ? "on" : ""}`, type: "button", onclick: () => { chosen = s.id; paintList(); void open(s.id); } },
-        h("div", { class: "name" }, `${s.jump_only ? "🚪 " : ""}${s.name}`, c ? (() => { const sc = adjusted(c.report, noteCache.get(s.id) ?? new Map()).score; return h("span", { class: `pill sr-mini ${scoreClass(sc)}`, title: t("{0} 점검", ago(c.at)) }, String(sc)); })() : null),
-        h("div", { class: "addr mono muted" }, `${s.user}@${s.host}`)));
-    }
+      if (!c) return null;
+      const sc = adjusted(c.report, noteCache.get(s.id) ?? new Map()).score;
+      return h("span", { class: `pill sr-mini ${scoreClass(sc)}`, title: t("{0} 점검", ago(c.at)) }, String(sc));
+    });
   };
   paintList();
   if (chosen && servers.some((s) => s.id === chosen)) void open(chosen);

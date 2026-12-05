@@ -7,6 +7,7 @@ import { TOOL_GROUPS, type Tool } from "./tools-catalog";
 import { COMMAND_MAP } from "./cmd-help";
 import { activeServerId, fetchTools } from "./workspace";
 import { clear, copyText, h, toast } from "./util";
+import { serverOptions } from "./serverlist";
 
 import { t } from "./i18n";
 let chosen: string | null = null;
@@ -26,7 +27,7 @@ export function renderTools(container: HTMLElement, ov: Overview) {
   const server = () => ov.servers.find((s) => s.id === chosen)!;
 
   const pick = h("select", { onchange: () => { chosen = pick.value; void check(); } },
-    ...ov.servers.map((s) => h("option", { value: s.id, selected: s.id === chosen }, `${s.name}  (${s.user}@${s.host})`)));
+    ...serverOptions(ov.servers, chosen));
   const env = h("div", { class: "muted tl-env" });
   const sudoBox = h("div", {});
   const list = h("div", {});

@@ -3709,5 +3709,7 @@ export const EN: Record<string, string> = {
  "🚪 Bastion 서버 추가": "🚪 Add bastion server",
  "다른 서버를 그 안에 넣는 경유 서버": "a jump host that other servers sit inside",
  "🖥 서버 추가": "🖥 Add server",
- "단독으로 접속하는 서버": "a server you log into directly"
+ "단독으로 접속하는 서버": "a server you log into directly",
+ "아직 이 안에 서버가 없습니다": "No servers in here yet",
+ "단독 서버": "Standalone servers"
 };

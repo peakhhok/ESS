@@ -5,6 +5,7 @@
 
 import { api, errText, type DetailKind, type Overview, type ServerStats, type StatProc } from "./api";
 import { clear, h } from "./util";
+import { paintServerList } from "./serverlist";
 import { renderDiskDetail } from "./diskdetail";
 import { renderStatDetail, showProcess } from "./statdetail";
 import { fmtBytes } from "./transfers";
@@ -53,11 +54,7 @@ export function renderStatus(container: HTMLElement, ov: Overview) {
 
   const paintList = () => {
     clear(listEl);
-    for (const s of servers) {
-      listEl.append(h("button", { class: `lg-server ${chosen === s.id ? "on" : ""}`, type: "button", onclick: () => { chosen = s.id; detail = null; paintList(); open(s.id); } },
-        h("div", { class: "name" }, `${s.jump_only ? "🚪 " : ""}${s.name}`),
-        h("div", { class: "addr mono muted" }, `${s.user}@${s.host}`)));
-    }
+    paintServerList(listEl, servers, chosen, (s) => { chosen = s.id; detail = null; paintList(); open(s.id); }, paintList);
   };
 
   function open(id: string) {
