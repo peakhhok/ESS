@@ -1,0 +1,7 @@
+{
+ "복사했습니다": "Copied",
+ "클립보드에 복사하지 못했습니다": "Could not copy to the clipboard",
+ "최소 10자 이상이어야 합니다 (현재 {0}자)": "Must be at least 10 characters (now {0})",
+ "좋은 비밀번호입니다": "A good password",
+ "사용 가능하지만, 더 길게 만들면 안전합니다 (문장형 비밀번호를 추천합니다)": "Usable, but longer is safer (a passphrase is recommended)"
+}

@@ -5,22 +5,24 @@ import { helperEnabled, setHelperEnabled } from "./helper";
 import { checkManually } from "./updates";
 import { clear, field, h, modal, strengthHint, toast } from "./util";
 
-const LOCK_CHOICES: [number, string][] = [[60, "1분"], [300, "5분"], [900, "15분"], [1800, "30분"], [3600, "1시간"], [0, "자동 잠금 안 함 (비권장)"]];
+import { langPref, setLangPref, systemLang, t, type LangPref } from "./i18n";
+import { openSessionCount } from "./workspace";
+const LOCK_CHOICES: [number, string][] = [[60, t("1분")], [300, t("5분")], [900, t("15분")], [1800, t("30분")], [3600, t("1시간")], [0, t("자동 잠금 안 함 (비권장)")]];
 
 export function renderSettings(container: HTMLElement, ov: Overview, version: string, reload: () => Promise<void>) {
   clear(container);
   const s = ov.settings;
   const lock = h("select", {}, ...LOCK_CHOICES.map(([v, l]) => h("option", { value: String(v), selected: v === s.auto_lock_secs }, l)));
-  if (!LOCK_CHOICES.some(([v]) => v === s.auto_lock_secs)) lock.append(h("option", { value: String(s.auto_lock_secs), selected: true }, `${s.auto_lock_secs}초`));
+  if (!LOCK_CHOICES.some(([v]) => v === s.auto_lock_secs)) lock.append(h("option", { value: String(s.auto_lock_secs), selected: true }, t("{0}초", s.auto_lock_secs)));
   const days = h("input", { type: "number", min: "0", max: "3650", value: String(s.rotation_reminder_days) });
-  const opts = h("input", { type: "text", spellcheck: false, placeholder: '예: from="10.0.0.0/16"', value: s.default_authorized_options ?? "" });
+  const opts = h("input", { type: "text", spellcheck: false, placeholder: t('예: from="10.0.0.0/16"'), value: s.default_authorized_options ?? "" });
 
   // Lives in its own section, so it saves immediately instead of waiting for the form's button.
   const autoCheck = h("input", { type: "checkbox", checked: s.check_updates, onchange: async () => {
     try {
       await api.updateSettings({ ...s, check_updates: autoCheck.checked });
       s.check_updates = autoCheck.checked;
-      toast("저장했습니다");
+      toast(t("저장했습니다"));
     } catch (e) {
       autoCheck.checked = !autoCheck.checked;
       toast(errText(e), "err");
@@ -30,7 +32,7 @@ export function renderSettings(container: HTMLElement, ov: Overview, version: st
     try {
       await api.updateSettings({ ...s, auto_cwd_tracking: autoTrack.checked });
       s.auto_cwd_tracking = autoTrack.checked;
-      toast("저장했습니다");
+      toast(t("저장했습니다"));
     } catch (e) {
       autoTrack.checked = !autoTrack.checked;
       toast(errText(e), "err");
@@ -40,7 +42,7 @@ export function renderSettings(container: HTMLElement, ov: Overview, version: st
     try {
       await api.updateSettings({ ...s, auto_fix_vi: autoVi.checked });
       s.auto_fix_vi = autoVi.checked;
-      toast("저장했습니다");
+      toast(t("저장했습니다"));
     } catch (e) {
       autoVi.checked = !autoVi.checked;
       toast(errText(e), "err");
@@ -51,37 +53,37 @@ export function renderSettings(container: HTMLElement, ov: Overview, version: st
     try {
       await api.updateSettings({ ...s, ai_save_history: aiHist.checked });
       s.ai_save_history = aiHist.checked;
-      toast("저장했습니다");
+      toast(t("저장했습니다"));
     } catch (e) {
       aiHist.checked = !aiHist.checked;
       toast(errText(e), "err");
     }
   } }) as HTMLInputElement;
-  const aiModel = h("input", { type: "text", spellcheck: false, placeholder: "비워 두면 Claude Code 기본값 (예: sonnet, opus)", value: s.ai_model, style: "max-width:320px" }) as HTMLInputElement;
+  const aiModel = h("input", { type: "text", spellcheck: false, placeholder: t("비워 두면 Claude Code 기본값 (예: sonnet, opus)"), value: s.ai_model, style: "max-width:320px" }) as HTMLInputElement;
   aiModel.addEventListener("change", async () => {
     try {
       await api.updateSettings({ ...s, ai_model: aiModel.value.trim() });
       s.ai_model = aiModel.value.trim();
       repaintAi();
-      toast("저장했습니다");
+      toast(t("저장했습니다"));
     } catch (e) {
       aiModel.value = s.ai_model;
       toast(errText(e), "err");
     }
   });
   const aiWipe = h("button", { class: "btn small danger", type: "button", onclick: async () => {
-    const ok = await modal("대화 기록 모두 삭제", h("p", { style: "margin:0" }, "저장된 Claude Code 대화를 모두 삭제합니다. 되돌릴 수 없습니다."), [{ label: "취소", kind: "ghost" }, { label: "모두 삭제", kind: "danger" }]);
+    const ok = await modal(t("대화 기록 모두 삭제"), h("p", { style: "margin:0" }, t("저장된 Claude Code 대화를 모두 삭제합니다. 되돌릴 수 없습니다.")), [{ label: t("취소"), kind: "ghost" }, { label: t("모두 삭제"), kind: "danger" }]);
     if (ok !== 1) return;
-    try { await api.chatDelete(null); repaintAi(); toast("삭제했습니다"); } catch (e) { toast(errText(e), "err"); }
-  } }, "대화 기록 모두 삭제");
+    try { await api.chatDelete(null); repaintAi(); toast(t("삭제했습니다")); } catch (e) { toast(errText(e), "err"); }
+  } }, t("대화 기록 모두 삭제"));
   const aiAgain = h("button", { class: "btn small", type: "button", onclick: async () => {
     try {
       await api.updateSettings({ ...s, ai_ack_enable: 0, ai_ack_exec: 0 });
       s.ai_ack_enable = 0;
       s.ai_ack_exec = 0;
-      toast("다음에 켤 때 안내문이 다시 나옵니다");
+      toast(t("다음에 켤 때 안내문이 다시 나옵니다"));
     } catch (e) { toast(errText(e), "err"); }
-  } }, "안내문 다시 보기");
+  } }, t("안내문 다시 보기"));
   const helperBox = h("input", { type: "checkbox", checked: helperEnabled(), onchange: () => setHelperEnabled(helperBox.checked) });
   const save = h("button", { class: "btn primary", onclick: async () => {
     try {
@@ -93,57 +95,73 @@ export function renderSettings(container: HTMLElement, ov: Overview, version: st
         default_authorized_options: opts.value.trim() || null,
       });
       await reload();
-      toast("저장했습니다");
+      toast(t("저장했습니다"));
     } catch (e) { toast(errText(e), "err"); }
-  } }, "저장");
+  } }, t("저장"));
 
+  // The language is applied by reloading the window (see i18n.ts); open terminals would be lost, so ask first.
+  const langSel = h("select", {}, 
+    h("option", { value: "auto", selected: langPref() === "auto" }, t("시스템 언어에 맞춤 ({0})", systemLang() === "ko" ? t("한국어") : "English")),
+    h("option", { value: "ko", selected: langPref() === "ko" }, t("한국어")),
+    h("option", { value: "en", selected: langPref() === "en" }, "English")) as HTMLSelectElement;
+  langSel.addEventListener("change", async () => {
+    const next = langSel.value as LangPref;
+    const open = openSessionCount();
+    if (open > 0) {
+      const ok = await modal(t("언어 바꾸기"), h("p", { style: "margin:0" }, t("화면을 다시 불러오므로 열려 있는 서버 연결 {0}개가 끊깁니다. 계속할까요?", open)), [{ label: t("취소"), kind: "ghost" }, { label: t("바꾸기"), kind: "primary" }]);
+      if (ok !== 1) { langSel.value = langPref(); return; }
+    }
+    setLangPref(next);
+    window.location.reload();
+  });
   container.append(h("div", { class: "page" },
-    h("h1", {}, "설정"),
-    h("div", { class: "sub" }, "보안 관련 기본값을 조정합니다."),
+    h("h1", {}, t("설정")),
+    h("div", { class: "sub" }, t("보안 관련 기본값을 조정합니다.")),
     h("div", { style: "max-width:520px" },
-      field("자동 잠금", lock, "아무 입력이 없으면 볼트를 잠그고 열려 있는 터미널 연결을 모두 끊습니다."),
-      field("키 회전 권장 주기 (일)", days, "이 기간이 지난 키에 '회전 권장' 표시와 알림 배지가 뜹니다. 0 = 알리지 않음."),
-      field("서버 측 제한 기본값 (authorized_keys 옵션)", opts, '서버별 설정이 없을 때 회전 시 심는 옵션입니다. 예: from="10.0.0.0/16",no-port-forwarding'),
+      field(t("언어 / Language"), langSel, t("화면 글자를 한국어 또는 English 로 바꿉니다. 바꾸면 화면을 다시 불러옵니다. 기본은 시스템(윈도우) 언어를 따릅니다.")),
+      field(t("자동 잠금"), lock, t("아무 입력이 없으면 볼트를 잠그고 열려 있는 터미널 연결을 모두 끊습니다.")),
+      field(t("키 회전 권장 주기 (일)"), days, t("이 기간이 지난 키에 '회전 권장' 표시와 알림 배지가 뜹니다. 0 = 알리지 않음.")),
+      field(t("서버 측 제한 기본값 (authorized_keys 옵션)"), opts, t('서버별 설정이 없을 때 회전 시 심는 옵션입니다. 예: from="10.0.0.0/16",no-port-forwarding')),
       save),
-    h("h3", { style: "margin:28px 0 10px" }, "터미널 / 파일 업로드"),
+    h("h3", { style: "margin:28px 0 10px" }, t("터미널 / 파일 업로드")),
     h("div", { style: "max-width:560px" },
       h("label", { style: "display:flex;gap:8px;align-items:flex-start;margin-bottom:6px" }, autoTrack,
-        h("span", {}, "서버에 접속할 때 '폴더 추적'을 자동으로 설치")),
+        h("span", {}, t("서버에 접속할 때 '폴더 추적'을 자동으로 설치"))),
       h("div", { class: "muted", style: "font-size:12px;margin-left:24px" },
-        "서버의 ~/.bashrc 에 표시된 블록을 한 번 추가해, 파일을 끌어다 놓으면 터미널의 현재 폴더로 올라가게 합니다. 이미 있으면 건드리지 않고, 서버 우클릭 → 자동 설정 관리에서 '제거'한 서버에는 다시 설치하지 않습니다.")),
+        t("서버의 ~/.bashrc 에 표시된 블록을 한 번 추가해, 파일을 끌어다 놓으면 터미널의 현재 폴더로 올라가게 합니다. 이미 있으면 건드리지 않고, 서버 우클릭 → 자동 설정 관리에서 '제거'한 서버에는 다시 설치하지 않습니다."))),
     h("div", { style: "max-width:560px;margin-top:14px" },
       h("label", { style: "display:flex;gap:8px;align-items:flex-start;margin-bottom:6px" }, autoVi,
-        h("span", {}, "서버의 vi가 Vi 호환 모드이면 접속할 때 자동으로 고침")),
+        h("span", {}, t("서버의 vi가 Vi 호환 모드이면 접속할 때 자동으로 고침"))),
       h("div", { class: "muted", style: "font-size:12px;margin-left:24px" },
-        "Debian 계열 서버의 기본 vi는 ~/.vimrc 가 없으면 입력 중 Insert·방향키가 이상하게 동작합니다. 감지하면 셸이 시작되기 전에 ~/.vimrc (set nocompatible, set showmode)를 만듭니다. 설정 파일이 이미 있으면 건드리지 않고, 서버 우클릭 → 자동 설정 관리에서 되돌릴 수 있습니다. 끄면 안내만 표시합니다.")),
+        t("Debian 계열 서버의 기본 vi는 ~/.vimrc 가 없으면 입력 중 Insert·방향키가 이상하게 동작합니다. 감지하면 셸이 시작되기 전에 ~/.vimrc (set nocompatible, set showmode)를 만듭니다. 설정 파일이 이미 있으면 건드리지 않고, 서버 우클릭 → 자동 설정 관리에서 되돌릴 수 있습니다. 끄면 안내만 표시합니다."))),
     h("div", { style: "max-width:560px;margin-top:14px" },
       h("label", { style: "display:flex;gap:8px;align-items:flex-start;margin-bottom:6px" }, helperBox,
-        h("span", {}, "리눅스 도우미 (터미널 아래에 명령어·옵션 설명 보기)")),
+        h("span", {}, t("리눅스 도우미 (터미널 아래에 명령어·옵션 설명 보기)"))),
       h("div", { class: "muted", style: "font-size:12px;margin-left:24px" },
-        "명령어의 앞글자를 입력하면 후보와 설명이, 명령어를 다 입력하면 옵션 설명이 나옵니다. mysql·psql·sqlite3 안에서는 SQL 명령을 보여 줘요. 항목을 클릭하면 입력됩니다. 화면에 보이는 글자만 읽으며 어디에도 저장·전송하지 않습니다. 터미널 아래 ✕ 로도 끌 수 있어요.")),
+        t("명령어의 앞글자를 입력하면 후보와 설명이, 명령어를 다 입력하면 옵션 설명이 나옵니다. mysql·psql·sqlite3 안에서는 SQL 명령을 보여 줘요. 항목을 클릭하면 입력됩니다. 화면에 보이는 글자만 읽으며 어디에도 저장·전송하지 않습니다. 터미널 아래 ✕ 로도 끌 수 있어요."))),
     h("h3", { style: "margin:28px 0 10px" }, "Claude Code"),
     h("div", { style: "max-width:560px" },
       h("label", { style: "display:flex;gap:8px;align-items:flex-start;margin-bottom:6px" }, aiBox,
-        h("span", {}, "Claude Code 사용 (내 PC의 Claude Code 로 질문)")),
+        h("span", {}, t("Claude Code 사용 (내 PC의 Claude Code 로 질문)"))),
       h("div", { class: "muted", style: "font-size:12px;margin-left:24px;margin-bottom:12px" },
-        "왼쪽 메뉴 아래 ‘Claude Code’ 버튼(프로그램 종료 위)으로 어느 화면에서든 엽니다. 내 PC 의 Claude Code 를 그대로 실행하며 ESS 는 로그인 정보를 다루지 않습니다. 기본은 조언만 하고, 서버 명령 실행은 Claude Code 창에서 서버별로 따로 켜야 합니다. 비밀번호·개인키는 보내기 전에 가립니다."),
+        t("왼쪽 메뉴 아래 ‘Claude Code’ 버튼(프로그램 종료 위)으로 어느 화면에서든 엽니다. 내 PC 의 Claude Code 를 그대로 실행하며 ESS 는 로그인 정보를 다루지 않습니다. 기본은 조언만 하고, 서버 명령 실행은 Claude Code 창에서 서버별로 따로 켜야 합니다. 비밀번호·개인키는 보내기 전에 가립니다.")),
       h("label", { style: "display:flex;gap:8px;align-items:flex-start;margin-bottom:6px" }, aiHist,
-        h("span", {}, "대화 기록을 볼트에 저장")),
-      h("div", { style: "margin:10px 0 4px" }, field("모델", aiModel, "Claude Code 의 --model 값입니다. 모르면 비워 두세요.")),
+        h("span", {}, t("대화 기록을 볼트에 저장"))),
+      h("div", { style: "margin:10px 0 4px" }, field(t("모델"), aiModel, t("Claude Code 의 --model 값입니다. 모르면 비워 두세요."))),
       h("div", { style: "display:flex;gap:8px;flex-wrap:wrap;margin-top:8px" }, aiWipe, aiAgain),
-      h("div", { class: "muted", style: "font-size:12px;margin-top:6px" }, "켜기 안내문은 한 번 승인하면 다시 나오지 않습니다(안내문이 바뀌면 다시 나옵니다). 명령 실행은 승인해도 서버별 체크박스가 매번 꺼진 채로 시작합니다.")),
-    h("h3", { style: "margin:28px 0 10px" }, "업데이트"),
+      h("div", { class: "muted", style: "font-size:12px;margin-top:6px" }, t("켜기 안내문은 한 번 승인하면 다시 나오지 않습니다(안내문이 바뀌면 다시 나옵니다). 명령 실행은 승인해도 서버별 체크박스가 매번 꺼진 채로 시작합니다."))),
+    h("h3", { style: "margin:28px 0 10px" }, t("업데이트")),
     h("div", { style: "max-width:520px" },
-      h("p", { class: "muted", style: "margin-top:0" }, `현재 버전 v${version}`),
-      h("label", { style: "display:flex;gap:8px;align-items:center;margin-bottom:10px" }, autoCheck, "잠금을 풀 때 새 버전을 자동으로 확인"),
-      h("button", { class: "btn", onclick: () => void checkManually() }, "지금 업데이트 확인")),
-    h("h3", { style: "margin:28px 0 10px" }, "마스터 비밀번호 / 복구 키"),
+      h("p", { class: "muted", style: "margin-top:0" }, t("현재 버전 v{0}", version)),
+      h("label", { style: "display:flex;gap:8px;align-items:center;margin-bottom:10px" }, autoCheck, t("잠금을 풀 때 새 버전을 자동으로 확인")),
+      h("button", { class: "btn", onclick: () => void checkManually() }, t("지금 업데이트 확인"))),
+    h("h3", { style: "margin:28px 0 10px" }, t("마스터 비밀번호 / 복구 키")),
     h("div", { class: "toolbar" },
-      h("button", { class: "btn", onclick: () => void changePasswordDialog() }, "마스터 비밀번호 변경"),
-      h("button", { class: "btn", onclick: () => void newRecoveryDialog() }, "복구 키 다시 발급")),
-    h("h3", { style: "margin:28px 0 10px" }, "보안 정보"),
+      h("button", { class: "btn", onclick: () => void changePasswordDialog() }, t("마스터 비밀번호 변경")),
+      h("button", { class: "btn", onclick: () => void newRecoveryDialog() }, t("복구 키 다시 발급"))),
+    h("h3", { style: "margin:28px 0 10px" }, t("보안 정보")),
     h("div", { class: "muted", style: "max-width:620px" },
-      "볼트는 Argon2id(64 MiB)로 강화한 마스터 비밀번호에서 만든 키로 XChaCha20-Poly1305 암호화됩니다. 키는 이 앱의 프로세스 밖으로 나가지 않으며(ssh-agent·임시 파일 없음), 서버의 호스트 키는 처음 확인한 지문에 고정됩니다."),
+      t("볼트는 Argon2id(64 MiB)로 강화한 마스터 비밀번호에서 만든 키로 XChaCha20-Poly1305 암호화됩니다. 키는 이 앱의 프로세스 밖으로 나가지 않으며(ssh-agent·임시 파일 없음), 서버의 호스트 키는 처음 확인한 지문에 고정됩니다.")),
   ));
 }
 
@@ -153,11 +171,11 @@ async function changePasswordDialog() {
   const n2 = h("input", { type: "password", autocomplete: "new-password" });
   const hint = h("div", { class: "pw-hint" });
   n1.addEventListener("input", () => (hint.textContent = strengthHint(n1.value)));
-  await modal("마스터 비밀번호 변경", h("div", {}, field("현재 비밀번호", cur), field("새 비밀번호", n1), hint, field("새 비밀번호 확인", n2)), [
-    { label: "취소", kind: "ghost" },
-    { label: "변경", kind: "primary", run: async () => {
-      if (n1.value !== n2.value) { toast("새 비밀번호가 일치하지 않습니다", "err"); return false; }
-      try { await api.changePassword(cur.value, n1.value); toast("변경했습니다"); } catch (e) { toast(errText(e), "err"); return false; }
+  await modal(t("마스터 비밀번호 변경"), h("div", {}, field(t("현재 비밀번호"), cur), field(t("새 비밀번호"), n1), hint, field(t("새 비밀번호 확인"), n2)), [
+    { label: t("취소"), kind: "ghost" },
+    { label: t("변경"), kind: "primary", run: async () => {
+      if (n1.value !== n2.value) { toast(t("새 비밀번호가 일치하지 않습니다"), "err"); return false; }
+      try { await api.changePassword(cur.value, n1.value); toast(t("변경했습니다")); } catch (e) { toast(errText(e), "err"); return false; }
     } },
   ]);
 }
@@ -165,11 +183,11 @@ async function changePasswordDialog() {
 async function newRecoveryDialog() {
   const cur = h("input", { type: "password", autocomplete: "current-password" });
   let key: string | null = null;
-  await modal("복구 키 다시 발급", h("div", {}, h("div", { class: "callout warn" }, "새 복구 키를 발급하면 이전 복구 키는 즉시 무효가 됩니다."), field("현재 마스터 비밀번호", cur)), [
-    { label: "취소", kind: "ghost" },
-    { label: "발급", kind: "primary", run: async () => {
+  await modal(t("복구 키 다시 발급"), h("div", {}, h("div", { class: "callout warn" }, t("새 복구 키를 발급하면 이전 복구 키는 즉시 무효가 됩니다.")), field(t("현재 마스터 비밀번호"), cur)), [
+    { label: t("취소"), kind: "ghost" },
+    { label: t("발급"), kind: "primary", run: async () => {
       try { key = await api.newRecoveryKey(cur.value); } catch (e) { toast(errText(e), "err"); return false; }
     } },
   ]);
-  if (key) await showRecoveryKey(key, "새 복구 키");
+  if (key) await showRecoveryKey(key, t("새 복구 키"));
 }

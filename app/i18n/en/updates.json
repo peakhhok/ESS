@@ -1,0 +1,13 @@
+{
+ "최신 버전입니다": "You are up to date",
+ "변경 내용이 기재되지 않았습니다.": "No release notes were provided.",
+ "업데이트하면 볼트가 잠기고 열린 터미널 연결이 끊긴 뒤 앱이 다시 시작됩니다. 키 회전 중이라면 끝난 뒤에 하세요.": "Updating locks the vault, closes open terminal connections and restarts the app. If a key rotation is in progress, do it afterwards.",
+ "다운로드한 파일은 앱에 내장된 공개키로 서명을 검증하며, 검증에 실패하면 설치하지 않습니다.": "The downloaded file's signature is verified with the public key built into the app; nothing is installed if verification fails.",
+ "다운로드 중… {0} / {1} MB": "Downloading… {0} / {1} MB",
+ "다운로드 중… {0} MB": "Downloading… {0} MB",
+ "새 버전이 있습니다": "A new version is available",
+ "나중에": "Later",
+ "지금 업데이트": "Update now",
+ "준비 중…": "Preparing…",
+ "설치 중… 잠시 후 앱이 다시 시작됩니다": "Installing… the app restarts shortly"
+}
