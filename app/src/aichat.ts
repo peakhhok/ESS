@@ -5,6 +5,20 @@ import { renderMarkdown } from "./md";
 import { clear, copyText, field, fmtDateTime, h, modal, toast } from "./util";
 import { activeServerId, pasteToActiveTerminal, terminalText } from "./workspace";
 
+/** Versions of the two notices. Raise one when its text changes in a way people must read again. */
+export const ACK_ENABLE = 1;
+export const ACK_EXEC = 1;
+
+/** Remember that a notice was approved (kept in the vault settings, so it survives a restart). */
+async function remember(field: "ai_ack_enable" | "ai_ack_exec", version: number) {
+  const ov = getOv();
+  if (!ov) return;
+  try {
+    await api.updateSettings({ ...ov.settings, [field]: version });
+    ov.settings[field] = version;
+  } catch { /* the notice simply shows again next time */ }
+}
+
 /** Most rounds of "AI asks for commands → results go back" for one question. */
 const MAX_ROUNDS = 1;
 
@@ -194,10 +208,12 @@ export async function consentDialog(): Promise<boolean> {
 export async function setAiEnabled(on: boolean): Promise<boolean> {
   const ov = getOv();
   if (!ov) return false;
-  if (on && !(await consentDialog())) return false;
+  const known = (ov.settings.ai_ack_enable ?? 0) >= ACK_ENABLE;
+  if (on && !known && !(await consentDialog())) return false;
   try {
-    await api.updateSettings({ ...ov.settings, ai_enabled: on });
+    await api.updateSettings({ ...ov.settings, ai_enabled: on, ai_ack_enable: on ? ACK_ENABLE : ov.settings.ai_ack_enable ?? 0 });
     ov.settings.ai_enabled = on;
+    if (on) ov.settings.ai_ack_enable = ACK_ENABLE;
   } catch (e) {
     toast(errText(e), "err");
     return !on;
@@ -589,7 +605,10 @@ function paintExec() {
   const box = h("input", { type: "checkbox", checked: on, disabled: !!busyId, onchange: async () => {
     try {
       if (box.checked) {
-        if (!(await execConsent(name))) { box.checked = false; return; }
+        if ((getOv()?.settings.ai_ack_exec ?? 0) < ACK_EXEC) {
+          if (!(await execConsent(name))) { box.checked = false; return; }
+          void remember("ai_ack_exec", ACK_EXEC);
+        }
         await api.aiExecSet(execTarget, true);
       } else {
         await api.aiExecSet(execTarget, false);
@@ -603,8 +622,7 @@ function paintExec() {
   } }) as HTMLInputElement;
   execEl.append(
     h("label", { class: "ai-exec-row", title: "켜면 Claude Code 가 이 서버에서 명령을 실행해 달라고 요청할 수 있습니다. 읽기 전용 명령만 자동 실행되고, 그 밖의 것은 매번 승인을 받습니다. 잠그거나 종료하면 꺼집니다." },
-      box, h("span", {}, "Claude Code 가 서버에서 명령 실행"), sel),
-    ...(on ? [h("div", { class: "ai-exec-on" }, `⚡ “${name}” 에서 Claude Code 가 명령을 요청할 수 있습니다 — 읽기 전용은 자동, 그 외는 매번 승인`)] : []));
+      box, h("span", {}, "Claude Code 가 서버에서 명령 실행"), sel));
 }
 
 async function execConsent(server: string): Promise<boolean> {

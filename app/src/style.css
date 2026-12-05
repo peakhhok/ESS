@@ -460,7 +460,9 @@ ol.steps { margin: 8px 0 8px 18px; padding: 0; font-size: 13px; line-height: 1.6
 .fw-status { display: flex; flex-direction: column; gap: 8px; }
 .fw-hist { display: flex; flex-direction: column; gap: 6px; margin-top: 14px; padding-top: 10px; border-top: 1px solid var(--line); }
 .fw-histlist { max-height: 260px; overflow: auto; }
-.fw-hrow { display: grid; grid-template-columns: 150px 84px 1fr 78px; gap: 10px; align-items: start; padding: 6px 10px; border-bottom: 1px solid var(--line); font-size: 13px; }
+.fw-hrow { display: grid; grid-template-columns: 150px 124px 1fr 84px; gap: 10px; align-items: center; padding: 6px 10px; border-bottom: 1px solid var(--line); font-size: 13px; }
+/* the two labels are table-like cells: one line, centred, same width in every row */
+.fw-hrow .pill { display: block; text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .fw-hrow:last-child { border-bottom: 0; }
 .fw-hdet { font-size: 11px; margin-top: 2px; }
 .fw-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
@@ -614,7 +616,6 @@ button.sr-base-i:hover { background: var(--panel-2); }
 .ai-exec { padding: 6px 12px 0; }
 .ai-exec-row { display: flex; align-items: center; gap: 8px; font-size: 12.5px; }
 .ai-exec-row .ai-select { flex: 1; min-width: 80px; }
-.ai-exec-on { margin-top: 6px; font-size: 12px; color: var(--warn); }
 .ai-msg.exec { align-self: stretch; background: #0b1020; border: 1px dashed var(--line); font-size: 12px; }
 .ai-msg.exec summary { cursor: pointer; color: var(--muted); }
 .ai-msg.exec .ai-pre { margin: 6px 0 0; max-height: 260px; }

@@ -74,6 +74,14 @@ export function renderSettings(container: HTMLElement, ov: Overview, version: st
     if (ok !== 1) return;
     try { await api.chatDelete(null); repaintAi(); toast("삭제했습니다"); } catch (e) { toast(errText(e), "err"); }
   } }, "대화 기록 모두 삭제");
+  const aiAgain = h("button", { class: "btn small", type: "button", onclick: async () => {
+    try {
+      await api.updateSettings({ ...s, ai_ack_enable: 0, ai_ack_exec: 0 });
+      s.ai_ack_enable = 0;
+      s.ai_ack_exec = 0;
+      toast("다음에 켤 때 안내문이 다시 나옵니다");
+    } catch (e) { toast(errText(e), "err"); }
+  } }, "안내문 다시 보기");
   const helperBox = h("input", { type: "checkbox", checked: helperEnabled(), onchange: () => setHelperEnabled(helperBox.checked) });
   const save = h("button", { class: "btn primary", onclick: async () => {
     try {
@@ -122,7 +130,8 @@ export function renderSettings(container: HTMLElement, ov: Overview, version: st
       h("label", { style: "display:flex;gap:8px;align-items:flex-start;margin-bottom:6px" }, aiHist,
         h("span", {}, "대화 기록을 볼트에 저장")),
       h("div", { style: "margin:10px 0 4px" }, field("모델", aiModel, "Claude Code 의 --model 값입니다. 모르면 비워 두세요.")),
-      aiWipe),
+      h("div", { style: "display:flex;gap:8px;flex-wrap:wrap;margin-top:8px" }, aiWipe, aiAgain),
+      h("div", { class: "muted", style: "font-size:12px;margin-top:6px" }, "켜기 안내문은 한 번 승인하면 다시 나오지 않습니다(안내문이 바뀌면 다시 나옵니다). 명령 실행은 승인해도 서버별 체크박스가 매번 꺼진 채로 시작합니다.")),
     h("h3", { style: "margin:28px 0 10px" }, "업데이트"),
     h("div", { style: "max-width:520px" },
       h("p", { class: "muted", style: "margin-top:0" }, `현재 버전 v${version}`),

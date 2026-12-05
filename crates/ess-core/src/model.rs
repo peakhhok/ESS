@@ -160,6 +160,14 @@ pub struct Settings {
     /// Keep conversations (in this encrypted vault). Older vaults: on.
     #[serde(default = "default_true")]
     pub ai_save_history: bool,
+    /// Version of the "turn Claude Code on" notice the user approved. 0 = never; the notice is
+    /// shown again when the app's current version is newer (its text changed).
+    #[serde(default)]
+    pub ai_ack_enable: u32,
+    /// Same for the "let Claude Code ask to run commands" notice. Approving it never switches the
+    /// feature on by itself: the per-server checkbox still starts off in every session.
+    #[serde(default)]
+    pub ai_ack_exec: u32,
 }
 
 fn default_true() -> bool {
@@ -179,6 +187,8 @@ impl Default for Settings {
             ai_enabled: false,
             ai_model: String::new(),
             ai_save_history: true,
+            ai_ack_enable: 0,
+            ai_ack_exec: 0,
         }
     }
 }
@@ -586,6 +596,7 @@ mod tests {
         assert!(old.chats.is_empty());
         let old_settings: Settings = serde_json::from_str(r#"{"auto_lock_secs":1,"rotation_reminder_days":1,"default_authorized_options":null}"#).unwrap();
         assert!(!old_settings.ai_enabled && old_settings.ai_save_history && old_settings.ai_model.is_empty());
+        assert!(old_settings.ai_ack_enable == 0 && old_settings.ai_ack_exec == 0, "older vaults have approved no notice yet");
         let msg = |i: u64, role: &str| ChatMessage { role: role.into(), text: "x".repeat(if i == 0 { CHAT_TEXT_MAX + 5 } else { 1 }), at: i, attachments: vec!["a".into(); 20], input_tokens: 0, output_tokens: 0, kind: String::new() };
         let chat = Chat { id: "c1".into(), title: "t\nitle".into(), created: 1, updated: 1, messages: (0..CHAT_MESSAGES_MAX as u64 + 3).map(|i| msg(i, if i % 2 == 0 { "user" } else { "robot" })).collect() };
         d.save_chat(chat.clone());

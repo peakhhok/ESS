@@ -80,6 +80,10 @@ export interface Settings {
   ai_model: string;
   /** Keep conversations in the vault. */
   ai_save_history: boolean;
+  /** Version of the 'turn Claude Code on' notice the user approved (0 = never). */
+  ai_ack_enable?: number;
+  /** Version of the 'run commands' notice the user approved (0 = never). */
+  ai_ack_exec?: number;
 }
 
 export interface AiStatus {
