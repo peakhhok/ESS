@@ -1396,7 +1396,7 @@ dependencies = [
 
 [[package]]
 name = "ess-ai"
-version = "0.36.0"
+version = "0.36.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -1406,7 +1406,7 @@ dependencies = [
 
 [[package]]
 name = "ess-app"
-version = "0.36.0"
+version = "0.36.1"
 dependencies = [
  "base64 0.22.1",
  "ess-ai",
@@ -1426,7 +1426,7 @@ dependencies = [
 
 [[package]]
 name = "ess-core"
-version = "0.36.0"
+version = "0.36.1"
 dependencies = [
  "argon2 0.5.3",
  "base64 0.22.1",
@@ -1445,7 +1445,7 @@ dependencies = [
 
 [[package]]
 name = "ess-ssh"
-version = "0.36.0"
+version = "0.36.1"
 dependencies = [
  "ess-core",
  "russh",

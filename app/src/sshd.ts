@@ -143,6 +143,7 @@ export async function sshdDialog(server: Server, loginIsPassword: boolean, store
     }
     if (st.effective) {
       result.append(h("details", {}, h("summary", { class: "muted", style: "cursor:pointer" }, t("실제 적용된 설정 전체 ({0}개)", st.effective.length)),
+        h("div", { class: "muted", style: "font-size:11px;margin:4px 0" }, t("읽기 전용입니다. 바꿀 수 있는 항목은 위 '현재 설정값'의 ✎ 편집에서 바꿉니다.")),
         h("pre", { class: "mono snippet" }, st.effective.map(([k, v]) => `${k} ${v}`).join("\n"))));
     }
     if (st.lines.length) {

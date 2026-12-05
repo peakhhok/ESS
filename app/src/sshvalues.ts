@@ -24,8 +24,10 @@ export const ROWS: [string, string, (v: string) => string][] = [
   ["maxauthtries", t("로그인 시도 허용 횟수"), (v) => t("{0}번", v)],
   ["logingracetime", t("로그인 제한 시간"), (v) => t("{0}초", v)],
   ["allowtcpforwarding", t("포트 전달(터널)"), (v) => (v === "yes" || v === "all" ? t("허용") : v === "no" ? t("막힘") : v)],
+  ["allowagentforwarding", t("에이전트 전달"), YES_NO],
   ["x11forwarding", t("X11 화면 전달"), YES_NO],
   ["clientaliveinterval", t("접속 유지 확인 간격"), (v) => (v === "0" ? t("안 함") : t("{0}초", v))],
+  ["clientalivecountmax", t("접속 유지 확인 무응답 허용 횟수"), (v) => t("{0}번", v)],
   ["maxsessions", t("연결당 최대 세션"), (v) => v],
 ];
 
@@ -43,6 +45,8 @@ export const EDIT: Record<string, Editor> = {
   clientaliveinterval: { name: "ClientAliveInterval", int: [0, 3600], unit: t("초 (0=안 함)") },
   allowtcpforwarding: { name: "AllowTcpForwarding", choices: [["yes", t("허용")], ["local", t("로컬만")], ["remote", t("원격만")], ["no", t("막힘")]] },
   x11forwarding: { name: "X11Forwarding", choices: YN },
+  allowagentforwarding: { name: "AllowAgentForwarding", choices: YN },
+  clientalivecountmax: { name: "ClientAliveCountMax", int: [0, 100], unit: t("번") },
   allowusers: { name: "AllowUsers", list: true },
 };
 
@@ -64,6 +68,8 @@ export const DESC: Record<string, string> = {
   logingracetime: t("접속한 뒤 로그인을 끝내야 하는 제한 시간입니다. 넘으면 연결이 끊깁니다."),
   allowtcpforwarding: t("ssh 로 포트를 터널로 연결하는 기능입니다. 경유 서버(바스티온)를 거쳐 가려면 경유 서버에서 켜져 있어야 합니다."),
   x11forwarding: t("원격 프로그램의 창을 내 화면에 띄우는 기능(X11)입니다. 쓰지 않으면 막아 두는 것이 안전합니다."),
+  allowagentforwarding: t("ssh -A 로 내 PC 의 키를 이 서버에서 빌려 쓰는 기능입니다. 쓰지 않으면 막아 두는 것이 안전합니다."),
+  clientalivecountmax: t("확인 신호에 응답이 없어도 기다리는 횟수입니다. 넘으면 연결을 끊습니다. (간격 × 횟수 = 끊기까지의 시간)"),
   clientaliveinterval: t("접속이 살아 있는지 서버가 확인 신호를 보내는 간격입니다. 0 이면 보내지 않습니다."),
   maxsessions: t("하나의 연결 안에서 열 수 있는 세션(터미널·파일 전송 등) 수입니다."),
 };
@@ -195,7 +201,7 @@ export function valuesPanel(st: SshdStatus, server: Server, loginIsPassword: boo
     rowEls.clear();
     editBtn.textContent = editing ? t("✕ 편집 끝내기") : t("✎ 편집");
     list.replaceChildren(...rows.map((r) => {
-      const c = editing ? control(r.k, r.v ?? "") : null;
+      const c = editing ? control(r.k, r.k === "allowtcpforwarding" && r.v === "all" ? "yes" : (r.v ?? "")) : null;
       const row = h("div", { class: `ssh-row${c ? " editable" : ""}` }, h("span", { class: "ssh-name", title: DESC[r.k] ?? "" }, r.label), c ?? h("b", {}, r.v ? r.fmt(r.v) : r.k === "allowusers" ? t("제한 없음") : r.fmt("")));
       rowEls.set(r.k, row);
       return row;

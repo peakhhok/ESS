@@ -110,5 +110,9 @@
  "이 서버의 sshd 가 지금 실제로 적용하고 있는 설정입니다. 항목 이름에 마우스를 올리면 설명이 나옵니다. '편집'을 누르면 값을 고르거나 입력해 바꿀 수 있습니다. (바꾸기 전에 백업하고, 새로 접속해 확인한 뒤에만 확정합니다)": "The settings this server's sshd is actually applying right now. Hover a name for an explanation. Press 'Edit' to pick or type new values. (A backup is made first, and the change is only kept after a fresh login works.)",
  "이 서버의 SSH 설정을 읽어 위험한 점과 괜찮은 점을 요약한 것입니다. 실제 설정값 전체와 편집은 '자세히'에서 합니다.": "A summary of what is risky and what is fine in this server's SSH settings. The full values and editing are under 'Details'.",
  "현재 설정값 전체 보기 · 편집 · 키 전환": "See all current values · edit · switch to a key",
- "현재 설정값": "Current settings"
+ "현재 설정값": "Current settings",
+ "에이전트 전달": "Agent forwarding",
+ "접속 유지 확인 무응답 허용 횟수": "Keep-alive misses allowed",
+ "ssh -A 로 내 PC 의 키를 이 서버에서 빌려 쓰는 기능입니다. 쓰지 않으면 막아 두는 것이 안전합니다.": "Lets this server borrow your PC's key via ssh -A. If you do not use it, blocking it is safer.",
+ "확인 신호에 응답이 없어도 기다리는 횟수입니다. 넘으면 연결을 끊습니다. (간격 × 횟수 = 끊기까지의 시간)": "How many keep-alive checks may go unanswered before the connection is dropped. (interval × count = time until it drops)"
 }
