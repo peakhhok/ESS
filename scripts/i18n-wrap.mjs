@@ -28,6 +28,7 @@ function cook(raw, q) {
     if (n === "n") out += "\n";
     else if (n === "t") out += "\t";
     else if (n === "r") out += "\r";
+    else if (n === "x") { out += String.fromCharCode(parseInt(raw.slice(i + 1, i + 3), 16)); i += 2; }
     else if (n === "u") { out += String.fromCharCode(parseInt(raw.slice(i + 1, i + 5), 16)); i += 4; }
     else if (n === "\n") { /* line continuation */ }
     else out += n;

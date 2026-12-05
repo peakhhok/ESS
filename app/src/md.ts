@@ -2,6 +2,7 @@
 // so nothing an answer contains can run as script or load anything. Links are shown as text.
 import { copyText, h } from "./util";
 
+import { t } from "./i18n";
 export interface MdOptions {
   /** Show "터미널에 붙여넣기" under shell code blocks. */
   onPaste?: (code: string) => void;
@@ -28,10 +29,10 @@ function inline(text: string): Node[] {
 
 function codeBlock(lang: string, code: string, opts: MdOptions): HTMLElement {
   const run = lang === "ess-run";
-  const bar = h("div", { class: "md-bar" }, h("span", { class: run ? "md-run" : "muted" }, run ? "▶ 서버에서 실행 요청" : lang || "코드"), h("span", { class: "spacer" }),
-    h("button", { class: "btn small ghost", type: "button", onclick: () => void copyText(code, "복사했습니다") }, "복사"));
+  const bar = h("div", { class: "md-bar" }, h("span", { class: run ? "md-run" : "muted" }, run ? t("▶ 서버에서 실행 요청") : lang || t("코드")), h("span", { class: "spacer" }),
+    h("button", { class: "btn small ghost", type: "button", onclick: () => void copyText(code, t("복사했습니다")) }, t("복사")));
   if (opts.onPaste && SHELL.has(lang.toLowerCase())) {
-    bar.append(h("button", { class: "btn small", type: "button", title: "터미널에 입력만 해 둡니다 (Enter 는 직접 누르세요)", onclick: () => opts.onPaste!(code) }, "터미널에 붙여넣기"));
+    bar.append(h("button", { class: "btn small", type: "button", title: t("터미널에 입력만 해 둡니다 (Enter 는 직접 누르세요)"), onclick: () => opts.onPaste!(code) }, t("터미널에 붙여넣기")));
   }
   return h("div", { class: "md-block" }, bar, h("pre", {}, h("code", {}, code)));
 }

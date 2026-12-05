@@ -4,6 +4,7 @@
 
 import { api } from "./api";
 
+import { t } from "./i18n";
 export type HelpLookup =
   | { state: "loading" }
   | { state: "error"; message: string }
@@ -32,7 +33,7 @@ export class HelpReader {
     this.cache.set(key, { state: "loading" });
     void api.commandHelp(serverId, name).then(
       (r) => { this.cache.set(key, { state: "ready", found: r.found, kind: r.kind, text: r.text }); this.onChange(); },
-      (e) => { this.cache.set(key, { state: "error", message: typeof e === "string" ? e : (e?.message ?? "읽지 못했습니다") }); this.onChange(); },
+      (e) => { this.cache.set(key, { state: "error", message: typeof e === "string" ? e : (e?.message ?? t("읽지 못했습니다")) }); this.onChange(); },
     );
     return { state: "loading" };
   }

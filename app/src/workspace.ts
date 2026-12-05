@@ -13,6 +13,7 @@ import { DirLister } from "./pathhint";
 import { HelpReader } from "./helptext";
 import { b64decode, b64encode, clear, contextMenu, copyText, field, h, modal, toast, type MenuEntry } from "./util";
 
+import { t } from "./i18n";
 interface Session {
   id: string;
   server: Server;
@@ -49,9 +50,9 @@ const connecting = new Set<string>();
 
 // The terminal area outlives view switches so running sessions are not torn down.
 const tabs = h("div", { class: "tabs" });
-const dropzone = h("div", { class: "dropzone" }, h("div", {}, "⬆ 여기에 놓으면 이 서버로 업로드합니다"));
+const dropzone = h("div", { class: "dropzone" }, h("div", {}, t("⬆ 여기에 놓으면 이 서버로 업로드합니다")));
 const panes = h("div", { class: "panes" }, dropzone);
-const filesBtn = h("button", { class: "btn small files-toggle", title: "연결된 서버의 디렉토리를 탐색기처럼 보기", onclick: () => { if (liveServerIds().size === 0) return void toast("서버에 연결하면 그 서버의 디렉토리를 볼 수 있습니다"); files.toggle(); } }, "📁 디렉토리");
+const filesBtn = h("button", { class: "btn small files-toggle", title: t("연결된 서버의 디렉토리를 탐색기처럼 보기"), onclick: () => { if (liveServerIds().size === 0) return void toast(t("서버에 연결하면 그 서버의 디렉토리를 볼 수 있습니다")); files.toggle(); } }, t("📁 디렉토리"));
 filesBtn.classList.toggle("on", files.isOpen());
 const tabbar = h("div", { class: "tabbar" }, tabs, filesBtn);
 // The Linux helper strip sits under the terminal (not under the directory panel).
@@ -168,7 +169,7 @@ function freeNumber(serverId: string): number {
   return n;
 }
 
-const sessionName = (s: Session) => s.title ?? `세션 ${s.num}`;
+const sessionName = (s: Session) => s.title ?? t("세션 {0}", s.num);
 
 /** Tab titles: `user@server` for a lone session, `서버 - 세션 N` (or the name the user gave) otherwise. */
 function refreshTabs() {
@@ -181,8 +182,9 @@ function refreshTabs() {
 /** Session being renamed in the server list (its row shows a text box). */
 let renamingId: string | null = null;
 function renameSession(s: Session, name: string | null) {
-  const t = name?.trim() ?? "";
-  if (name !== null) s.title = t === "" || t === `세션 ${s.num}` ? null : t.slice(0, 40);
+  const nm = name?.trim() ?? "";
+  // "Session N" in either language counts as "no custom name"
+  if (name !== null) s.title = nm === "" || nm === t("세션 {0}", s.num) || nm === `세션 ${s.num}` ? null : nm.slice(0, 40);
   renamingId = null;
   refreshTabs();
   renderList();
@@ -240,14 +242,14 @@ export function terminalText(): { title: string; text: string } | null {
   const s = activeId ? sessions.get(activeId) : undefined;
   if (!s || s.closed) return null;
   const sel = s.term.getSelection();
-  if (sel.trim()) return { title: `터미널 선택 (${s.server.name})`, text: sel };
+  if (sel.trim()) return { title: t("터미널 선택 ({0})", s.server.name), text: sel };
   const buf = s.term.buffer.active;
   const from = Math.max(0, buf.length - 150);
   const lines: string[] = [];
   for (let i = from; i < buf.length; i++) lines.push(buf.getLine(i)?.translateToString(true) ?? "");
   while (lines.length && !lines[lines.length - 1].trim()) lines.pop();
   if (!lines.length) return null;
-  return { title: `터미널 화면 (${s.server.name})`, text: lines.join("\n") };
+  return { title: t("터미널 화면 ({0})", s.server.name), text: lines.join("\n") };
 }
 
 function activate(id: string | null) {
@@ -285,28 +287,28 @@ function viTip(s: Session): HTMLElement | null {
   if (!s.viCompat || s.closed || viHintClosed.has(s.server.id)) return null;
   const hide = () => { viHintClosed.add(s.server.id); if (activeId === s.id) showTip(null); };
   return h("div", { class: "tip" },
-    h("span", {}, "💡 이 서버의 ", h("b", {}, "vi"), "는 Vi 호환 모드입니다. 글자를 입력하는 중에 Insert·방향키·Home/End가 늦게 반응하거나 엉뚱하게 동작할 수 있어요."),
+    h("span", {}, t("💡 이 서버의 "), h("b", {}, "vi"), t("는 Vi 호환 모드입니다. 글자를 입력하는 중에 Insert·방향키·Home/End가 늦게 반응하거나 엉뚱하게 동작할 수 있어요.")),
     h("span", { class: "tip-buttons" },
-      h("button", { class: "btn small primary", onclick: () => void fixVi(s) }, "고치기"),
-      h("button", { class: "btn small ghost", title: "이 서버에서는 이 안내를 다시 보지 않습니다", onclick: () => { void api.viHintOff(s.server.id, true).catch(() => {}); hide(); } }, "다시 보지 않기"),
-      h("button", { class: "btn small ghost", onclick: hide }, "닫기")));
+      h("button", { class: "btn small primary", onclick: () => void fixVi(s) }, t("고치기")),
+      h("button", { class: "btn small ghost", title: t("이 서버에서는 이 안내를 다시 보지 않습니다"), onclick: () => { void api.viHintOff(s.server.id, true).catch(() => {}); hide(); } }, t("다시 보지 않기")),
+      h("button", { class: "btn small ghost", onclick: hide }, t("닫기"))));
 }
 
 /** Ask first (showing the exact text), then create ~/.vimrc if the server has no vim config. */
 async function fixVi(s: Session) {
   const text = await api.viVimrcText().catch(() => "");
   const body = h("div", {},
-    h("p", { style: "margin-top:0" }, `'${s.server.name}' 서버의 vi는 설정 파일이 없어서 옛 Vi 방식(호환 모드)으로 동작합니다. 아래 내용의 `, h("span", { class: "mono" }, "~/.vimrc"), " 를 만들어 이 문제를 없앱니다."),
+    h("p", { style: "margin-top:0" }, t("'{0}' 서버의 vi는 설정 파일이 없어서 옛 Vi 방식(호환 모드)으로 동작합니다. 아래 내용의 ", s.server.name), h("span", { class: "mono" }, "~/.vimrc"), t(" 를 만들어 이 문제를 없앱니다.")),
     h("pre", { class: "mono snippet" }, text),
-    h("div", { class: "callout" }, "이미 ~/.vimrc 나 ~/.vim/vimrc 가 있으면 아무것도 바꾸지 않습니다. 만든 파일은 서버 우클릭 → 자동 설정 관리에서 언제든 되돌릴 수 있어요."));
-  const choice = await modal("vi 입력 문제 고치기", body, [{ label: "취소", kind: "ghost" }, { label: "~/.vimrc 만들기", kind: "primary" }]);
+    h("div", { class: "callout" }, t("이미 ~/.vimrc 나 ~/.vim/vimrc 가 있으면 아무것도 바꾸지 않습니다. 만든 파일은 서버 우클릭 → 자동 설정 관리에서 언제든 되돌릴 수 있어요.")));
+  const choice = await modal(t("vi 입력 문제 고치기"), body, [{ label: t("취소"), kind: "ghost" }, { label: t("~/.vimrc 만들기"), kind: "primary" }]);
   if (choice !== 1) return;
   try {
     const r = await api.viFix(s.server.id);
     if (r === "created") {
-      toast("~/.vimrc 를 만들었습니다. 지금부터 여는 vi에 적용됩니다 (이미 열려 있는 vi는 :q 후 다시 여세요)");
+      toast(t("~/.vimrc 를 만들었습니다. 지금부터 여는 vi에 적용됩니다 (이미 열려 있는 vi는 :q 후 다시 여세요)"));
     } else {
-      toast("이미 vim 설정 파일이 있어 아무것도 바꾸지 않았습니다");
+      toast(t("이미 vim 설정 파일이 있어 아무것도 바꾸지 않았습니다"));
     }
     s.viCompat = false;
     if (activeId === s.id) showTip(null);
@@ -319,10 +321,10 @@ function renderEmptyHint() {
   panes.querySelector(".empty")?.remove();
   if (sessions.size === 0) {
     panes.append(h("div", { class: "empty" }, h("div", {},
-      h("p", {}, h("b", {}, "서버의 '연결' 버튼"), "을 누르거나 더블클릭하면 접속합니다."),
-      h("p", { class: "muted" }, "서버를 우클릭하면 세션을 더 열거나 복제하고, 하나씩 종료할 수 있습니다."),
-      h("p", {}, "접속한 터미널에 파일이나 폴더를 끌어다 놓으면 SFTP로 업로드합니다."),
-      h("p", { class: "muted" }, "접속은 이 앱 안에서 이뤄지며, 개인키는 앱 밖으로 나가지 않습니다."))));
+      h("p", {}, h("b", {}, t("서버의 '연결' 버튼")), t("을 누르거나 더블클릭하면 접속합니다.")),
+      h("p", { class: "muted" }, t("서버를 우클릭하면 세션을 더 열거나 복제하고, 하나씩 종료할 수 있습니다.")),
+      h("p", {}, t("접속한 터미널에 파일이나 폴더를 끌어다 놓으면 SFTP로 업로드합니다.")),
+      h("p", { class: "muted" }, t("접속은 이 앱 안에서 이뤄지며, 개인키는 앱 밖으로 나가지 않습니다.")))));
   }
 }
 
@@ -356,7 +358,7 @@ export async function setJumpOnly(s: Server, on: boolean) {
       authorized_options: s.authorized_options, note: s.note, via: s.via, jump_only: on,
     });
     await reload();
-    toast(on ? `'${s.name}'을(를) 경유 서버 메뉴로 옮겼습니다` : `'${s.name}'을(를) 서버 목록으로 옮겼습니다`);
+    toast(on ? t("'{0}'을(를) 경유 서버 메뉴로 옮겼습니다", s.name) : t("'{0}'을(를) 서버 목록으로 옮겼습니다", s.name));
   } catch (e) { toast(errText(e), "err"); }
 }
 
@@ -409,7 +411,7 @@ async function connect(server: Server) {
 function disconnect(server: Server) {
   const mine = [...sessions.values()].filter((s) => s.server.id === server.id);
   for (const s of mine) closeSession(s.id);
-  if (mine.length) toast(`${server.name} 연결을 끊었습니다`);
+  if (mine.length) toast(t("{0} 연결을 끊었습니다", server.name));
 }
 
 /** Show the server's current host key and let the user pin it. Returns true if trusted. */
@@ -420,16 +422,16 @@ async function confirmHostKey(server: Server): Promise<boolean> {
 
   const body = h("div", {},
     changed
-      ? h("div", { class: "callout bad" }, h("b", {}, "⚠ 호스트 키가 바뀌었습니다. "), "서버를 재설치한 게 아니라면 중간자 공격일 수 있습니다. 확실하지 않으면 접속하지 마세요.")
-      : h("p", {}, "이 서버에 처음 접속합니다. 아래 지문이 맞는지 서버 관리자(또는 서버 콘솔의 ", h("span", { class: "mono" }, "ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub"), ")와 비교하세요."),
-    field("서버", h("div", { class: "mono" }, `${server.host}:${server.port}`)),
-    server.via ? field("경유", h("div", {}, [...routeOf(server).map((x) => x.name), server.name].join(" → "))) : null,
-    changed ? field("기존에 신뢰한 지문", h("div", { class: "mono", style: "word-break:break-all" }, scan.pinned ?? "")) : null,
-    field(`${changed ? "지금 서버가 제시한 지문" : "서버 지문"} (${scan.algorithm})`, h("div", { class: "mono", style: "word-break:break-all" }, scan.fingerprint)),
+      ? h("div", { class: "callout bad" }, h("b", {}, t("⚠ 호스트 키가 바뀌었습니다. ")), t("서버를 재설치한 게 아니라면 중간자 공격일 수 있습니다. 확실하지 않으면 접속하지 마세요."))
+      : h("p", {}, t("이 서버에 처음 접속합니다. 아래 지문이 맞는지 서버 관리자(또는 서버 콘솔의 "), h("span", { class: "mono" }, "ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub"), t(")와 비교하세요.")),
+    field(t("서버"), h("div", { class: "mono" }, `${server.host}:${server.port}`)),
+    server.via ? field(t("경유"), h("div", {}, [...routeOf(server).map((x) => x.name), server.name].join(" → "))) : null,
+    changed ? field(t("기존에 신뢰한 지문"), h("div", { class: "mono", style: "word-break:break-all" }, scan.pinned ?? "")) : null,
+    field(`${changed ? t("지금 서버가 제시한 지문") : t("서버 지문")} (${scan.algorithm})`, h("div", { class: "mono", style: "word-break:break-all" }, scan.fingerprint)),
   );
-  const choice = await modal(changed ? "호스트 키 변경 경고" : "호스트 키 확인", body, [
-    { label: "취소", kind: "ghost" },
-    { label: changed ? "위험을 알고 새 키를 신뢰" : "지문을 확인했으며 신뢰", kind: changed ? "danger" : "primary" },
+  const choice = await modal(changed ? t("호스트 키 변경 경고") : t("호스트 키 확인"), body, [
+    { label: t("취소"), kind: "ghost" },
+    { label: changed ? t("위험을 알고 새 키를 신뢰") : t("지문을 확인했으며 신뢰"), kind: changed ? "danger" : "primary" },
   ]);
   if (choice !== 1) return false;
   await api.trustHostKey(server.id, scan.fingerprint);
@@ -476,7 +478,7 @@ async function openSession(server: Server) {
   const label = h("span", { class: "tab-label" }, `${fresh.user}@${fresh.name}`);
   const tab = h("div", { class: "tab", onclick: () => activate(id) },
     label,
-    h("button", { class: "x", title: "닫기", onclick: (e: Event) => { e.stopPropagation(); closeSession(id); } }, "✕"));
+    h("button", { class: "x", title: t("닫기"), onclick: (e: Event) => { e.stopPropagation(); closeSession(id); } }, "✕"));
   tabs.append(tab);
 
   const s: Session = { id, server: fresh, num: freeNumber(fresh.id), title: null, term, fit, pane, tab, label, unlisten: null, cwd: null, ro: new ResizeObserver(() => {
@@ -502,8 +504,8 @@ async function openSession(server: Server) {
   // Subscribe BEFORE connecting so the first bytes cannot be lost.
   s.unlisten = await events.onTerminal(id, (m) => {
     if (m.kind === "data") writeData(s, b64decode(m.data));
-    else if (m.kind === "exit") term.write(`\r\n\x1b[90m[프로세스 종료: ${m.code ?? "?"}]\x1b[0m`);
-    else { s.closed = true; term.write("\r\n\x1b[90m[연결이 종료되었습니다. ✕ 로 탭을 닫으세요]\x1b[0m"); tab.style.opacity = "0.6"; renderList(); }
+    else if (m.kind === "exit") term.write(t("\r\n\x1b[90m[프로세스 종료: {0}]\x1b[0m", m.code ?? "?"));
+    else { s.closed = true; term.write(t("\r\n\x1b[90m[연결이 종료되었습니다. ✕ 로 탭을 닫으세요]\x1b[0m")); tab.style.opacity = "0.6"; renderList(); }
   });
   term.onWriteParsed(() => { if (activeId === id) helper.schedule(term); });
   term.onData((d) => { if (!s.closed) void api.terminalWrite(id, b64encode(d)).catch(() => {}); });
@@ -516,7 +518,7 @@ async function openSession(server: Server) {
     if (e.type !== "keydown") return true;
     const key = e.key.toLowerCase();
     if (e.ctrlKey && key === "c" && (term.hasSelection() || e.shiftKey)) {
-      if (term.hasSelection()) void copyText(term.getSelection(), "복사했습니다");
+      if (term.hasSelection()) void copyText(term.getSelection(), t("복사했습니다"));
       return false;
     }
     if ((e.ctrlKey && key === "v") || (e.shiftKey && e.key === "Insert")) return false;
@@ -525,12 +527,12 @@ async function openSession(server: Server) {
   pane.addEventListener("contextmenu", (e) => {
     e.preventDefault();
     if (term.hasSelection()) {
-      void copyText(term.getSelection(), "복사했습니다");
+      void copyText(term.getSelection(), t("복사했습니다"));
       term.clearSelection();
     } else if (!s.closed) {
       navigator.clipboard.readText().then(
         (t) => { if (t) term.paste(t); },
-        () => toast("클립보드를 읽을 수 없습니다. Ctrl+V 를 사용해 보세요", "err"),
+        () => toast(t("클립보드를 읽을 수 없습니다. Ctrl+V 를 사용해 보세요"), "err"),
       );
     }
     term.focus();
@@ -539,11 +541,11 @@ async function openSession(server: Server) {
   activate(id);
   try {
     const info = await api.openTerminal(id, fresh.id, term.cols, term.rows);
-    const t = info.tracking;
-    if (t.state === "installed") {
-      toast(`${fresh.name}: 폴더 추적을 설치했습니다 (서버 우클릭 → 자동 설정 관리에서 제거할 수 있어요)`);
-    } else if (t.state === "failed") {
-      s.trackingError = t.detail.split("\n")[0].slice(0, 80) || "알 수 없는 오류";
+    const tr = info.tracking;
+    if (tr.state === "installed") {
+      toast(t("{0}: 폴더 추적을 설치했습니다 (서버 우클릭 → 자동 설정 관리에서 제거할 수 있어요)", fresh.name));
+    } else if (tr.state === "failed") {
+      s.trackingError = tr.detail.split("\n")[0].slice(0, 80) || t("알 수 없는 오류");
       if (activeId === id) showCwd({ cwd: s.cwd, trackingError: s.trackingError });
     }
     if (info.vi === "compat") {
@@ -551,7 +553,7 @@ async function openSession(server: Server) {
       s.viCompat = true;
       if (activeId === id) showTip(viTip(s));
     } else if (info.vi === "fixed") {
-      toast(`${fresh.name}: vi 입력 문제를 고쳤습니다 (~/.vimrc 생성, 서버 우클릭 → 자동 설정 관리에서 되돌릴 수 있어요)`);
+      toast(t("{0}: vi 입력 문제를 고쳤습니다 (~/.vimrc 생성, 서버 우클릭 → 자동 설정 관리에서 되돌릴 수 있어요)", fresh.name));
     }
   } catch (e) {
     destroy(s);
@@ -592,22 +594,22 @@ function serverMenu(x: number, y: number, server: Server) {
   const mine = sessionsOf(server.id);
   const busy = connecting.has(server.id);
   const entries: MenuEntry[] = [
-    { label: "＋ 새 세션", hint: busy ? "연결 중…" : "새 탭에서 로그인", disabled: busy, onClick: () => void connect(server) },
+    { label: t("＋ 새 세션"), hint: busy ? t("연결 중…") : t("새 탭에서 로그인"), disabled: busy, onClick: () => void connect(server) },
   ];
   if (mine.length > 0) {
-    entries.push("sep", { heading: `열린 세션 ${mine.length}개` });
+    entries.push("sep", { heading: t("열린 세션 {0}개", mine.length) });
     mine.forEach((m) => entries.push({
-      label: `${sessionName(m)}${m.closed ? " (끊김)" : ""}`,
+      label: `${sessionName(m)}${m.closed ? t(" (끊김)") : ""}`,
       hint: m.cwd ? shortPath(m.cwd) : "",
       onClick: () => activate(m.id),
-      secondary: { label: "✕", title: "이 세션 종료", onClick: () => closeSession(m.id) },
+      secondary: { label: "✕", title: t("이 세션 종료"), onClick: () => closeSession(m.id) },
     }));
-    if (mine.length > 1) entries.push({ label: "✕ 모든 세션 종료", danger: true, onClick: () => disconnect(server) });
+    if (mine.length > 1) entries.push({ label: t("✕ 모든 세션 종료"), danger: true, onClick: () => disconnect(server) });
   }
   entries.push("sep", sshEntry(server));
-  entries.push("sep", { label: "✎ 서버 편집…", onClick: () => void serverDialog(server) },
-    { label: "⚙ 자동 설정 관리…", hint: "폴더 추적 · vi 입력 문제", onClick: () => void autoSetupDialog(server) },
-    { label: "🚪 경유 서버로 옮기기", hint: "서버 목록 → 경유 서버 메뉴", onClick: () => void setJumpOnly(server, true) });
+  entries.push("sep", { label: t("✎ 서버 편집…"), onClick: () => void serverDialog(server) },
+    { label: t("⚙ 자동 설정 관리…"), hint: t("폴더 추적 · vi 입력 문제"), onClick: () => void autoSetupDialog(server) },
+    { label: t("🚪 경유 서버로 옮기기"), hint: t("서버 목록 → 경유 서버 메뉴"), onClick: () => void setJumpOnly(server, true) });
   contextMenu(x, y, entries);
 }
 
@@ -616,15 +618,15 @@ function tabMenu(x: number, y: number, s: Session) {
   const others = sessionsOf(s.server.id).filter((o) => o.id !== s.id);
   const entries: MenuEntry[] = [
     {
-      label: s.closed ? "↻ 다시 연결" : "＋ 이 서버에 새 세션",
+      label: s.closed ? t("↻ 다시 연결") : t("＋ 이 서버에 새 세션"),
       disabled: connecting.has(s.server.id),
       onClick: () => void connect(s.server),
     },
-    { label: "✎ 세션 이름 바꾸기", onClick: () => { renamingId = s.id; renderList(); } },
-    { label: "✕ 이 세션 닫기", onClick: () => closeSession(s.id) },
+    { label: t("✎ 세션 이름 바꾸기"), onClick: () => { renamingId = s.id; renderList(); } },
+    { label: t("✕ 이 세션 닫기"), onClick: () => closeSession(s.id) },
   ];
   if (others.length > 0) {
-    entries.push("sep", { label: `✕ 같은 서버의 다른 세션 ${others.length}개 닫기`, danger: true, onClick: () => others.forEach((o) => closeSession(o.id)) });
+    entries.push("sep", { label: t("✕ 같은 서버의 다른 세션 {0}개 닫기", others.length), danger: true, onClick: () => others.forEach((o) => closeSession(o.id)) });
   }
   entries.push("sep", sshEntry(s.server));
   contextMenu(x, y, entries);
@@ -678,9 +680,9 @@ async function initDragDrop() {
     files.dragOver(null, null);
     const paths = p.paths ?? [];
     if (paths.length === 0 || dialogOpen()) return;
-    if (!workspaceVisible()) return void toast("'서버' 화면에서 연결된 터미널에 놓아 주세요", "err");
+    if (!workspaceVisible()) return void toast(t("'서버' 화면에서 연결된 터미널에 놓아 주세요"), "err");
     const target = currentTarget();
-    if (!target) return void toast("먼저 업로드할 서버에 연결하세요 (서버의 '연결' 버튼)", "err");
+    if (!target) return void toast(t("먼저 업로드할 서버에 연결하세요 (서버의 '연결' 버튼)"), "err");
     // Dropped on the file panel: upload into the folder shown there (or the folder row under the pointer).
     const pt = at(p);
     const spot = pt ? files.dropTarget(pt.x, pt.y) : null;
@@ -714,8 +716,8 @@ function renderList() {
     .sort((a, b) => a.name.localeCompare(b.name));
   if (shown.length === 0) {
     listEl.append(h("div", { class: "empty" }, ov.servers.filter((s) => !s.jump_only).length === 0
-      ? h("div", {}, h("p", {}, h("b", {}, "아직 서버가 없습니다")), h("p", {}, "먼저 '키' 탭에서 키를 만들거나 가져온 뒤, 서버를 추가하세요."))
-      : h("div", {}, "검색 결과가 없습니다")));
+      ? h("div", {}, h("p", {}, h("b", {}, t("아직 서버가 없습니다"))), h("p", {}, t("먼저 '키' 탭에서 키를 만들거나 가져온 뒤, 서버를 추가하세요.")))
+      : h("div", {}, t("검색 결과가 없습니다"))));
     return;
   }
   for (const s of shown) {
@@ -725,10 +727,10 @@ function renderList() {
     const toggle = h("button", {
       class: `btn small conn ${isLive ? "danger" : "primary"}`,
       disabled: isBusy,
-      title: isLive ? "이 서버와의 연결을 모두 끊습니다" : "이 서버에 연결합니다",
+      title: isLive ? t("이 서버와의 연결을 모두 끊습니다") : t("이 서버에 연결합니다"),
       onclick: (e: Event) => { e.stopPropagation(); if (isLive) disconnect(s); else void connect(s); },
-    }, isBusy ? "연결 중…" : isLive ? "연결 끊기" : "연결");
-    const row = h("div", { class: `server ${selectedId === s.id ? "sel" : ""}`, title: s.host_key_fingerprint ? "더블클릭: 새 세션 · 우클릭: 세션 메뉴(복제·종료)" : "처음 접속 시 호스트 키를 확인합니다",
+    }, isBusy ? t("연결 중…") : isLive ? t("연결 끊기") : t("연결"));
+    const row = h("div", { class: `server ${selectedId === s.id ? "sel" : ""}`, title: s.host_key_fingerprint ? t("더블클릭: 새 세션 · 우클릭: 세션 메뉴(복제·종료)") : t("처음 접속 시 호스트 키를 확인합니다"),
       onclick: () => { selectedId = s.id; renderList(); },
       oncontextmenu: (e: MouseEvent) => {
         e.preventDefault();
@@ -741,10 +743,10 @@ function renderList() {
       h("div", { class: "meta" },
         h("div", { class: "name" }, s.name),
         h("div", { class: "addr mono" }, `${s.user}@${s.host}${s.port === 22 ? "" : ":" + s.port}`),
-        s.via ? h("div", { class: "via", title: "이 서버는 경유 서버를 거쳐 접속합니다" }, `↳ ${ov.servers.find((x) => x.id === s.via)?.name ?? "(없는 서버)"} 경유`) : null,
+        s.via ? h("div", { class: "via", title: t("이 서버는 경유 서버를 거쳐 접속합니다") }, t("↳ {0} 경유", ov.servers.find((x) => x.id === s.via)?.name ?? t("(없는 서버)"))) : null,
         s.tags.length ? h("div", {}, ...s.tags.map((t) => h("span", { class: "tag" }, t))) : null),
       h("div", { class: "actions" },
-        h("button", { class: "btn small ghost edit", title: "편집", onclick: (e: Event) => { e.stopPropagation(); void serverDialog(s); } }, "✎"),
+        h("button", { class: "btn small ghost edit", title: t("편집"), onclick: (e: Event) => { e.stopPropagation(); void serverDialog(s); } }, "✎"),
         toggle));
     listEl.append(row);
     // Several sessions (or a named one): one numbered row each, under the server.
@@ -775,143 +777,143 @@ function sessionRow(m: Session): HTMLElement {
   }
   return h("div", {
     class: `sess ${activeId === m.id ? "active" : ""} ${m.closed ? "dead" : ""}`,
-    title: "클릭: 이 세션으로 이동 · 더블클릭: 이름 바꾸기",
+    title: t("클릭: 이 세션으로 이동 · 더블클릭: 이름 바꾸기"),
     onclick: () => activate(m.id),
     ondblclick: (e: Event) => { e.stopPropagation(); renamingId = m.id; renderList(); },
     oncontextmenu: (e: MouseEvent) => { e.preventDefault(); e.stopPropagation(); tabMenu(e.clientX, e.clientY, m); },
   },
     h("span", { class: `dot ${m.closed ? "" : "live"}` }),
     name,
-    h("span", { class: "scwd muted mono" }, m.closed ? "끊김" : m.cwd ? shortPath(m.cwd) : ""),
-    h("button", { class: "btn small ghost edit", title: "세션 이름 바꾸기", onclick: (e: Event) => { e.stopPropagation(); renamingId = m.id; renderList(); } }, "✎"),
-    h("button", { class: "btn small ghost", title: "이 세션 종료", onclick: (e: Event) => { e.stopPropagation(); closeSession(m.id); } }, "✕"));
+    h("span", { class: "scwd muted mono" }, m.closed ? t("끊김") : m.cwd ? shortPath(m.cwd) : ""),
+    h("button", { class: "btn small ghost edit", title: t("세션 이름 바꾸기"), onclick: (e: Event) => { e.stopPropagation(); renamingId = m.id; renderList(); } }, "✎"),
+    h("button", { class: "btn small ghost", title: t("이 세션 종료"), onclick: (e: Event) => { e.stopPropagation(); closeSession(m.id); } }, "✕"));
 }
 
 // ---- add / edit dialog ----------------------------------------------------------------
 
 /** Optional server setup so the terminal knows the shell's current directory. */
 function trackingSection(server: Server): HTMLElement {
-  const status = h("span", { class: "muted" }, "아직 확인하지 않았습니다");
+  const status = h("span", { class: "muted" }, t("아직 확인하지 않았습니다"));
   const setStatus = (t: string, kind: "muted" | "ok" | "bad" = "muted") => { status.className = kind === "muted" ? "muted" : `pill ${kind}`; status.textContent = t; };
-  const snippetBox = h("pre", { class: "mono snippet" }, "불러오는 중…");
+  const snippetBox = h("pre", { class: "mono snippet" }, t("불러오는 중…"));
   void api.cwdSnippet().then((t) => { snippetBox.textContent = t; });
 
   const busy = async (label: string, work: () => Promise<void>) => {
     setStatus(label);
     try { await work(); } catch (e) { setStatus(errText(e), "bad"); }
   };
-  const check = () => busy("확인 중…", async () => {
+  const check = () => busy(t("확인 중…"), async () => {
     const on = await api.cwdStatus(server.id);
-    setStatus(on ? "✓ 설치되어 있음" : "설치되어 있지 않음", on ? "ok" : "muted");
+    setStatus(on ? t("✓ 설치되어 있음") : t("설치되어 있지 않음"), on ? "ok" : "muted");
   });
   const install = () => {
-    if (!confirm(`'${server.name}' 서버의 ~/.bashrc 끝에 '폴더 추적' 블록을 추가합니다.\n(백업이 .bashrc.ess-backup 으로 남고, 언제든 '제거'할 수 있습니다)\n\n계속할까요?`)) return;
-    void busy("설치 중…", async () => { await api.cwdInstall(server.id); setStatus("✓ 설치했습니다. 이미 열린 터미널은 새로 연결해야 적용됩니다", "ok"); });
+    if (!confirm(t("'{0}' 서버의 ~/.bashrc 끝에 '폴더 추적' 블록을 추가합니다.\n(백업이 .bashrc.ess-backup 으로 남고, 언제든 '제거'할 수 있습니다)\n\n계속할까요?", server.name))) return;
+    void busy(t("설치 중…"), async () => { await api.cwdInstall(server.id); setStatus(t("✓ 설치했습니다. 이미 열린 터미널은 새로 연결해야 적용됩니다"), "ok"); });
   };
   const remove = () => {
-    if (!confirm(`'${server.name}' 서버에서 '폴더 추적' 블록을 제거할까요?`)) return;
-    void busy("제거 중…", async () => { await api.cwdRemove(server.id); setStatus("제거했습니다", "muted"); });
+    if (!confirm(t("'{0}' 서버에서 '폴더 추적' 블록을 제거할까요?", server.name))) return;
+    void busy(t("제거 중…"), async () => { await api.cwdRemove(server.id); setStatus(t("제거했습니다"), "muted"); });
   };
 
   return h("div", { class: "callout", style: "margin-top:14px" },
-    h("div", { style: "font-weight:600;margin-bottom:4px" }, "📁 폴더 추적 (업로드 위치 자동 인식)"),
-    h("details", { style: "margin-bottom:8px" }, h("summary", { class: "muted", style: "cursor:pointer" }, "설명 보기"), h("div", { class: "muted", style: "font-size:12px;margin-top:4px" },
-      "서버 셸이 '지금 어느 폴더에 있는지'를 터미널에 알려 주도록 ~/.bashrc 에 표시된 블록을 추가합니다. 평소에는 이 서버에 접속할 때 자동으로 설치되고(설정에서 끌 수 있음), 이미 있으면 건드리지 않습니다. 여기서 '제거'하면 이 서버에는 다시 자동 설치하지 않으며, '서버에 설치'를 누르면 자동 설치가 다시 켜집니다.")),
-    h("details", { style: "margin-bottom:8px" }, h("summary", { class: "muted", style: "cursor:pointer" }, "추가될 내용 보기"), snippetBox),
+    h("div", { style: "font-weight:600;margin-bottom:4px" }, t("📁 폴더 추적 (업로드 위치 자동 인식)")),
+    h("details", { style: "margin-bottom:8px" }, h("summary", { class: "muted", style: "cursor:pointer" }, t("설명 보기")), h("div", { class: "muted", style: "font-size:12px;margin-top:4px" },
+      t("서버 셸이 '지금 어느 폴더에 있는지'를 터미널에 알려 주도록 ~/.bashrc 에 표시된 블록을 추가합니다. 평소에는 이 서버에 접속할 때 자동으로 설치되고(설정에서 끌 수 있음), 이미 있으면 건드리지 않습니다. 여기서 '제거'하면 이 서버에는 다시 자동 설치하지 않으며, '서버에 설치'를 누르면 자동 설치가 다시 켜집니다."))),
+    h("details", { style: "margin-bottom:8px" }, h("summary", { class: "muted", style: "cursor:pointer" }, t("추가될 내용 보기")), snippetBox),
     h("div", { style: "display:flex;gap:8px;align-items:center;flex-wrap:wrap" },
-      h("button", { class: "btn small", type: "button", onclick: () => void check() }, "상태 확인"),
-      h("button", { class: "btn small primary", type: "button", onclick: install }, "서버에 설치"),
-      h("button", { class: "btn small", type: "button", onclick: remove }, "제거"),
+      h("button", { class: "btn small", type: "button", onclick: () => void check() }, t("상태 확인")),
+      h("button", { class: "btn small primary", type: "button", onclick: install }, t("서버에 설치")),
+      h("button", { class: "btn small", type: "button", onclick: remove }, t("제거")),
       status));
 }
 
 /** Optional server setup for vi's Vi-compatible mode (Debian's default `vi` starts in it). */
 function viSection(server: Server): HTMLElement {
-  const status = h("span", { class: "muted" }, "아직 확인하지 않았습니다");
+  const status = h("span", { class: "muted" }, t("아직 확인하지 않았습니다"));
   const setStatus = (t: string, kind: "muted" | "ok" | "bad" = "muted") => { status.className = kind === "muted" ? "muted" : `pill ${kind}`; status.textContent = t; };
-  const text = h("pre", { class: "mono snippet" }, "불러오는 중…");
+  const text = h("pre", { class: "mono snippet" }, t("불러오는 중…"));
   void api.viVimrcText().then((t) => { text.textContent = t; });
   const busy = async (label: string, work: () => Promise<void>) => { setStatus(label); try { await work(); } catch (e) { setStatus(errText(e), "bad"); } };
 
-  const check = () => busy("확인 중…", async () => {
+  const check = () => busy(t("확인 중…"), async () => {
     const v = await api.viStatus(server.id);
-    if (v === "compat") setStatus("⚠ Vi 호환 모드입니다 (입력 중 Insert·방향키가 이상할 수 있음)", "bad");
-    else if (v === "ok") setStatus("✓ 문제 없음", "ok");
-    else if (v === "missing") setStatus("이 서버에는 vi 가 없습니다");
-    else setStatus("알 수 없는 vi 입니다 (건드리지 않습니다)");
+    if (v === "compat") setStatus(t("⚠ Vi 호환 모드입니다 (입력 중 Insert·방향키가 이상할 수 있음)"), "bad");
+    else if (v === "ok") setStatus(t("✓ 문제 없음"), "ok");
+    else if (v === "missing") setStatus(t("이 서버에는 vi 가 없습니다"));
+    else setStatus(t("알 수 없는 vi 입니다 (건드리지 않습니다)"));
   });
   const fix = () => {
-    if (!confirm(`'${server.name}' 서버에 ~/.vimrc 를 만듭니다. (이미 vim 설정이 있으면 아무것도 바꾸지 않습니다)\n\n계속할까요?`)) return;
-    void busy("만드는 중…", async () => {
+    if (!confirm(t("'{0}' 서버에 ~/.vimrc 를 만듭니다. (이미 vim 설정이 있으면 아무것도 바꾸지 않습니다)\n\n계속할까요?", server.name))) return;
+    void busy(t("만드는 중…"), async () => {
       const r = await api.viFix(server.id);
-      setStatus(r === "created" ? "✓ ~/.vimrc 를 만들었습니다" : "이미 vim 설정 파일이 있어 바꾸지 않았습니다", r === "created" ? "ok" : "muted");
+      setStatus(r === "created" ? t("✓ ~/.vimrc 를 만들었습니다") : t("이미 vim 설정 파일이 있어 바꾸지 않았습니다"), r === "created" ? "ok" : "muted");
     });
   };
   const undo = () => {
-    if (!confirm("앱이 만든 ~/.vimrc 를 삭제할까요? (직접 고친 파일은 삭제하지 않습니다)")) return;
-    void busy("되돌리는 중…", async () => {
+    if (!confirm(t("앱이 만든 ~/.vimrc 를 삭제할까요? (직접 고친 파일은 삭제하지 않습니다)"))) return;
+    void busy(t("되돌리는 중…"), async () => {
       const r = await api.viUndo(server.id);
-      setStatus(r === "removed" ? "되돌렸습니다" : r === "absent" ? "되돌릴 파일이 없습니다" : "직접 수정한 파일이라 그대로 두었습니다");
+      setStatus(r === "removed" ? t("되돌렸습니다") : r === "absent" ? t("되돌릴 파일이 없습니다") : t("직접 수정한 파일이라 그대로 두었습니다"));
     });
   };
-  const again = () => busy("저장 중…", async () => { viHintClosed.delete(server.id); await api.viHintOff(server.id, false); setStatus("다음 접속부터 다시 자동으로 고치고 안내합니다"); });
+  const again = () => busy(t("저장 중…"), async () => { viHintClosed.delete(server.id); await api.viHintOff(server.id, false); setStatus(t("다음 접속부터 다시 자동으로 고치고 안내합니다")); });
 
   return h("div", { class: "callout", style: "margin-top:14px" },
-    h("div", { style: "font-weight:600;margin-bottom:4px" }, "⌨ vi 입력 문제 (Debian 기본 vi)"),
-    h("details", { style: "margin-bottom:8px" }, h("summary", { class: "muted", style: "cursor:pointer" }, "설명 보기"), h("div", { class: "muted", style: "font-size:12px;margin-top:4px" },
-      "설정 파일(~/.vimrc)이 없는 서버의 vi는 옛 Vi 호환 모드로 동작해서, 입력 중에 Insert·방향키가 늦게 반응하거나 A/B/C/D 같은 글자가 찍힐 수 있습니다. 접속할 때 이 상태를 감지하면 셸이 시작되기 전에 ~/.vimrc 를 자동으로 만들어 고칩니다(설정 파일이 이미 있으면 건드리지 않음, 설정에서 끌 수 있음). 여기서 '되돌리기'를 하면 이 서버는 다시 자동으로 고치지 않습니다.")),
-    h("details", { style: "margin-bottom:8px" }, h("summary", { class: "muted", style: "cursor:pointer" }, "만들어질 ~/.vimrc 내용 보기"), text),
+    h("div", { style: "font-weight:600;margin-bottom:4px" }, t("⌨ vi 입력 문제 (Debian 기본 vi)")),
+    h("details", { style: "margin-bottom:8px" }, h("summary", { class: "muted", style: "cursor:pointer" }, t("설명 보기")), h("div", { class: "muted", style: "font-size:12px;margin-top:4px" },
+      t("설정 파일(~/.vimrc)이 없는 서버의 vi는 옛 Vi 호환 모드로 동작해서, 입력 중에 Insert·방향키가 늦게 반응하거나 A/B/C/D 같은 글자가 찍힐 수 있습니다. 접속할 때 이 상태를 감지하면 셸이 시작되기 전에 ~/.vimrc 를 자동으로 만들어 고칩니다(설정 파일이 이미 있으면 건드리지 않음, 설정에서 끌 수 있음). 여기서 '되돌리기'를 하면 이 서버는 다시 자동으로 고치지 않습니다."))),
+    h("details", { style: "margin-bottom:8px" }, h("summary", { class: "muted", style: "cursor:pointer" }, t("만들어질 ~/.vimrc 내용 보기")), text),
     h("div", { style: "display:flex;gap:8px;align-items:center;flex-wrap:wrap" },
-      h("button", { class: "btn small", type: "button", onclick: () => void check() }, "상태 확인"),
-      h("button", { class: "btn small primary", type: "button", onclick: fix }, "~/.vimrc 만들기"),
-      h("button", { class: "btn small", type: "button", onclick: undo }, "되돌리기"),
-      h("button", { class: "btn small ghost", type: "button", onclick: () => void again() }, "자동 수정·안내 다시 켜기"),
+      h("button", { class: "btn small", type: "button", onclick: () => void check() }, t("상태 확인")),
+      h("button", { class: "btn small primary", type: "button", onclick: fix }, t("~/.vimrc 만들기")),
+      h("button", { class: "btn small", type: "button", onclick: undo }, t("되돌리기")),
+      h("button", { class: "btn small ghost", type: "button", onclick: () => void again() }, t("자동 수정·안내 다시 켜기")),
       status));
 }
 
 /** Check or undo the two automatic server setups (they are installed on their own when connecting). */
 async function autoSetupDialog(server: Server) {
-  await modal(`자동 설정 관리 · ${server.name}`, h("div", {},
-    h("div", { class: "muted", style: "font-size:12px" }, "아래 두 가지는 접속할 때 알아서 설치·수정됩니다(설정에서 끌 수 있음). 이 서버에서만 확인하거나 되돌리고 싶을 때 쓰세요."),
-    trackingSection(server), viSection(server)), [{ label: "닫기", kind: "primary" }]);
+  await modal(t("자동 설정 관리 · {0}", server.name), h("div", {},
+    h("div", { class: "muted", style: "font-size:12px" }, t("아래 두 가지는 접속할 때 알아서 설치·수정됩니다(설정에서 끌 수 있음). 이 서버에서만 확인하거나 되돌리고 싶을 때 쓰세요.")),
+    trackingSection(server), viSection(server)), [{ label: t("닫기"), kind: "primary" }]);
 }
 
 function sshdSection(server: Server, onKeyChanged: () => void): HTMLElement {
   const isPw = ov.keys.find((k) => k.id === server.key_id)?.kind === "password";
   return h("div", { class: "callout", style: "margin-top:14px" },
-    h("div", { style: "font-weight:600;margin-bottom:4px" }, "🔐 서버 SSH 보안 상태"),
-    h("details", { style: "margin-bottom:8px" }, h("summary", { class: "muted", style: "cursor:pointer" }, "설명 보기"), h("div", { class: "muted", style: "font-size:12px;margin-top:4px" },
-      "이 서버의 sshd가 비밀번호 로그인·root 로그인을 허용하는지 등 실제 적용된 설정을 보기 쉽게 보여 줍니다. 조회만으로는 아무것도 바뀌지 않으며, 바꿀 때는 백업·확인·자동 복구 절차를 거칩니다. 비밀번호로 접속 중인 서버를 키로 바꾸는 것도 여기서 합니다.")),
-    h("button", { class: "btn small", type: "button", onclick: () => void sshdDialog(server, isPw, ov.sudo_servers.includes(server.id), async () => { onKeyChanged(); await reload(); }) }, "상태 보기 · 설정"));
+    h("div", { style: "font-weight:600;margin-bottom:4px" }, t("🔐 서버 SSH 보안 상태")),
+    h("details", { style: "margin-bottom:8px" }, h("summary", { class: "muted", style: "cursor:pointer" }, t("설명 보기")), h("div", { class: "muted", style: "font-size:12px;margin-top:4px" },
+      t("이 서버의 sshd가 비밀번호 로그인·root 로그인을 허용하는지 등 실제 적용된 설정을 보기 쉽게 보여 줍니다. 조회만으로는 아무것도 바뀌지 않으며, 바꿀 때는 백업·확인·자동 복구 절차를 거칩니다. 비밀번호로 접속 중인 서버를 키로 바꾸는 것도 여기서 합니다."))),
+    h("button", { class: "btn small", type: "button", onclick: () => void sshdDialog(server, isPw, ov.sudo_servers.includes(server.id), async () => { onKeyChanged(); await reload(); }) }, t("상태 보기 · 설정")));
 }
 
 export async function serverDialog(existing?: Server, preset: { jumpOnly?: boolean } = {}) {
   const activeKeys = ov.keys.filter((k) => k.retired_at === null);
-  if (activeKeys.length === 0) { toast("먼저 '키' 탭에서 SSH 키를 만들거나 비밀번호를 저장하세요", "err"); return; }
-  const name = h("input", { type: "text", value: existing?.name ?? "", placeholder: "예: web-01" });
-  const host = h("input", { type: "text", value: existing?.host ?? "", placeholder: "IP 또는 호스트명", spellcheck: false });
+  if (activeKeys.length === 0) { toast(t("먼저 '키' 탭에서 SSH 키를 만들거나 비밀번호를 저장하세요"), "err"); return; }
+  const name = h("input", { type: "text", value: existing?.name ?? "", placeholder: t("예: web-01") });
+  const host = h("input", { type: "text", value: existing?.host ?? "", placeholder: t("IP 또는 호스트명"), spellcheck: false });
   const port = h("input", { type: "number", value: String(existing?.port ?? 22), min: "1", max: "65535" });
   const user = h("input", { type: "text", value: existing?.user ?? "root", spellcheck: false });
-  const key = h("select", {}, ...activeKeys.map((k) => h("option", { value: k.id, selected: existing ? k.id === existing.key_id : false }, k.kind === "password" ? `${k.label} (비밀번호)` : k.label)));
-  const tags = h("input", { type: "text", value: existing?.tags.join(", ") ?? "", placeholder: "쉼표로 구분: prod, web" });
+  const key = h("select", {}, ...activeKeys.map((k) => h("option", { value: k.id, selected: existing ? k.id === existing.key_id : false }, k.kind === "password" ? t("{0} (비밀번호)", k.label) : k.label)));
+  const tags = h("input", { type: "text", value: existing?.tags.join(", ") ?? "", placeholder: t("쉼표로 구분: prod, web") });
   const opts = h("input", { type: "text", value: existing?.authorized_options ?? "", placeholder: 'from="10.0.0.0/16"', spellcheck: false });
   const note = h("input", { type: "text", value: existing?.note ?? "" });
   const hasSudo = !!existing && ov.sudo_servers.includes(existing.id);
-  const sudo = h("input", { type: "password", autocomplete: "off", placeholder: hasSudo ? "저장되어 있음 — 바꾸려면 새로 입력" : "비워 두면 필요할 때 묻습니다" });
+  const sudo = h("input", { type: "password", autocomplete: "off", placeholder: hasSudo ? t("저장되어 있음 — 바꾸려면 새로 입력") : t("비워 두면 필요할 때 묻습니다") });
   // Only exists while a password is kept; it deletes right away (no pending checkbox to forget about).
   const sudoDelete = h("button", { class: "btn small danger", type: "button", style: "margin:-6px 0 10px", onclick: async () => {
-    if (!existing || !confirm(`'${existing.name}' 서버에 저장된 sudo 비밀번호를 삭제할까요?\n(다음에 필요할 때 다시 물어봅니다)`)) return;
+    if (!existing || !confirm(t("'{0}' 서버에 저장된 sudo 비밀번호를 삭제할까요?\n(다음에 필요할 때 다시 물어봅니다)", existing.name))) return;
     try {
       await api.setSudo(existing.id, null);
       ov.sudo_servers = ov.sudo_servers.filter((x) => x !== existing.id);
-      sudo.placeholder = "비워 두면 필요할 때 묻습니다";
+      sudo.placeholder = t("비워 두면 필요할 때 묻습니다");
       sudoDelete.remove();
-      toast("저장된 sudo 비밀번호를 삭제했습니다");
+      toast(t("저장된 sudo 비밀번호를 삭제했습니다"));
     } catch (e) { toast(errText(e), "err"); }
-  } }, "저장된 sudo 비밀번호 삭제");
+  } }, t("저장된 sudo 비밀번호 삭제"));
   // Only servers kept in the 경유 서버 menu can be gone through (an existing link to another server stays selectable, so editing never silently drops it).
   const via = h("select", {},
-    h("option", { value: "" }, "없음 (직접 연결)"),
+    h("option", { value: "" }, t("없음 (직접 연결)")),
     ...[...ov.servers].filter((x) => x.id !== existing?.id && (x.jump_only || x.id === existing?.via)).sort((a, b) => a.name.localeCompare(b.name))
       .map((x) => h("option", { value: x.id, selected: x.id === existing?.via }, `${x.jump_only ? "🚪 " : ""}${x.name} (${x.host})`)));
   // Adding from (or editing on) the 경유 서버 page: it already is a jump host, so neither the
@@ -919,15 +921,15 @@ export async function serverDialog(existing?: Server, preset: { jumpOnly?: boole
   const isJump = existing ? existing.jump_only : !!preset.jumpOnly;
 
   const body = h("div", {},
-    h("div", { class: "row" }, field("이름", name), field("사용자", user)),
-    h("div", { class: "row" }, field("호스트", host), h("div", { class: "narrow" }, field("포트", port))),
-    isJump ? null : field("경유 서버 (바스티온)", via, "왼쪽 '경유 서버' 메뉴에 등록한 서버만 고를 수 있습니다. 고르면 그 서버에 먼저 접속한 뒤 거기서 이 서버로 이어집니다(ssh -J와 같음). 이때 위의 호스트·포트는 경유 서버에서 본 주소입니다(예: 경유 서버 자신이면 127.0.0.1). 경유 서버의 키는 이 서버로 전달되지 않습니다."),
-    field("접속에 쓸 키 / 비밀번호", key),
-    field("sudo 비밀번호 (선택)", sudo, "도구 설치·SSH 설정 변경처럼 관리자 권한이 필요한 일에 씁니다. 입력하면 암호화된 볼트에 이 서버용으로만 보관되고 터미널에는 입력되지 않습니다. root 로 접속하거나 sudo 가 비밀번호를 요구하지 않으면 필요 없습니다."),
+    h("div", { class: "row" }, field(t("이름"), name), field(t("사용자"), user)),
+    h("div", { class: "row" }, field(t("호스트"), host), h("div", { class: "narrow" }, field(t("포트"), port))),
+    isJump ? null : field(t("경유 서버 (바스티온)"), via, t("왼쪽 '경유 서버' 메뉴에 등록한 서버만 고를 수 있습니다. 고르면 그 서버에 먼저 접속한 뒤 거기서 이 서버로 이어집니다(ssh -J와 같음). 이때 위의 호스트·포트는 경유 서버에서 본 주소입니다(예: 경유 서버 자신이면 127.0.0.1). 경유 서버의 키는 이 서버로 전달되지 않습니다.")),
+    field(t("접속에 쓸 키 / 비밀번호"), key),
+    field(t("sudo 비밀번호 (선택)"), sudo, t("도구 설치·SSH 설정 변경처럼 관리자 권한이 필요한 일에 씁니다. 입력하면 암호화된 볼트에 이 서버용으로만 보관되고 터미널에는 입력되지 않습니다. root 로 접속하거나 sudo 가 비밀번호를 요구하지 않으면 필요 없습니다.")),
     hasSudo ? sudoDelete : null,
-    field("태그", tags),
-    field("서버 측 제한 (authorized_keys 옵션)", opts, '키를 회전할 때 서버에 함께 심어집니다. 예: from="10.0.0.0/16" → 허용 IP 밖에서는 키가 유출돼도 쓸 수 없음'),
-    field("메모", note),
+    field(t("태그"), tags),
+    field(t("서버 측 제한 (authorized_keys 옵션)"), opts, t('키를 회전할 때 서버에 함께 심어집니다. 예: from="10.0.0.0/16" → 허용 IP 밖에서는 키가 유출돼도 쓸 수 없음')),
+    field(t("메모"), note),
     // Folder tracking and the vi fix are automatic (on by default, see 설정), so they are not shown
     // here; the right-click menu has "자동 설정 관리" for checking or undoing them on one server.
     existing ? sshdSection(existing, () => { keyChanged = true; }) : null,
@@ -942,27 +944,27 @@ export async function serverDialog(existing?: Server, preset: { jumpOnly?: boole
     via: isJump ? (existing?.via ?? null) : (via.value || null), jump_only: isJump,
   });
   const actions = [
-    { label: "취소", kind: "ghost" as const },
-    { label: existing ? "저장" : "추가", kind: "primary" as const, run: async () => {
-      if (keyChanged) { toast("접속 방식이 바뀌었습니다. 이 창을 닫고 서버 편집을 다시 열어 주세요", "err"); return false; }
+    { label: t("취소"), kind: "ghost" as const },
+    { label: existing ? t("저장") : t("추가"), kind: "primary" as const, run: async () => {
+      if (keyChanged) { toast(t("접속 방식이 바뀌었습니다. 이 창을 닫고 서버 편집을 다시 열어 주세요"), "err"); return false; }
       try {
         const id = existing ? existing.id : await api.addServer(collect());
         if (existing) await api.updateServer(id, collect());
         // After the server is saved (the keep needs its id); a failure here must not hide that the server was saved.
         try {
           if (sudo.value) await api.setSudo(id, sudo.value);
-        } catch (e) { toast(`서버는 저장했지만 sudo 비밀번호는 저장하지 못했습니다: ${errText(e)}`, "err"); }
+        } catch (e) { toast(t("서버는 저장했지만 sudo 비밀번호는 저장하지 못했습니다: {0}", errText(e)), "err"); }
         await reload();
       } catch (e) { toast(errText(e), "err"); return false; }
     } },
   ];
   if (existing) {
-    actions.unshift({ label: "삭제", kind: "danger" as never, run: async () => {
-      if (!confirm(`'${existing.name}' 서버를 목록에서 삭제할까요?\n(서버의 authorized_keys 는 변경되지 않습니다)`)) return false;
+    actions.unshift({ label: t("삭제"), kind: "danger" as never, run: async () => {
+      if (!confirm(t("'{0}' 서버를 목록에서 삭제할까요?\n(서버의 authorized_keys 는 변경되지 않습니다)", existing.name))) return false;
       try { await api.removeServer(existing.id); await reload(); } catch (e) { toast(errText(e), "err"); return false; }
     } });
   }
-  await modal(isJump ? (existing ? "경유 서버 편집" : "경유 서버 추가") : existing ? "서버 편집" : "서버 추가", body, actions);
+  await modal(isJump ? (existing ? t("경유 서버 편집") : t("경유 서버 추가")) : existing ? t("서버 편집") : t("서버 추가"), body, actions);
 }
 
 // ---- view -----------------------------------------------------------------------------
@@ -971,8 +973,8 @@ export function renderWorkspace(container: HTMLElement, overview: Overview, onRe
   ov = overview;
   reload = onReload;
   clear(container);
-  const search = h("input", { type: "text", placeholder: "검색 (이름, 주소, 태그)", value: query, oninput: (e: Event) => { query = (e.target as HTMLInputElement).value; renderList(); } });
-  const head = h("div", { class: "head" }, search, h("button", { class: "btn primary", title: "서버 추가", onclick: () => void serverDialog() }, "＋"));
+  const search = h("input", { type: "text", placeholder: t("검색 (이름, 주소, 태그)"), value: query, oninput: (e: Event) => { query = (e.target as HTMLInputElement).value; renderList(); } });
+  const head = h("div", { class: "head" }, search, h("button", { class: "btn primary", title: t("서버 추가"), onclick: () => void serverDialog() }, "＋"));
   container.append(h("div", { class: "work" }, h("div", { class: "slist" }, head, tagEl, listEl), termArea));
   renderList();
   void initDragDrop();

@@ -7,10 +7,18 @@ import { adminProblem } from "./sshd";
 import { fetchTools } from "./workspace";
 import { clear, fmtDateTime, h, toast } from "./util";
 
-const SAFE = "바꾸기 전에 현재 상태를 백업하고, 바꾼 뒤 새로 접속해 보아 성공해야만 확정합니다. 실패하면 자동으로 되돌리고, 연결이 끊겨도 서버가 약 90초 뒤 스스로 되돌립니다.";
+import { t } from "./i18n";
+const SAFE = t("바꾸기 전에 현재 상태를 백업하고, 바꾼 뒤 새로 접속해 보아 성공해야만 확정합니다. 실패하면 자동으로 되돌리고, 연결이 끊겨도 서버가 약 90초 뒤 스스로 되돌립니다.");
+
+/** The confirmation sentence for adding a rule, written whole for each case so it reads naturally in either language. */
+function ruleText(allow: boolean, port: string, src: string | null): string {
+  if (allow) return src ? t("포트 {0} 로 {1} 에서 오는 연결만 허용하는 규칙을 추가합니다.", port, src) : t("포트 {0} 로 오는 모든 연결을 허용하는 규칙을 추가합니다.", port);
+  return (src ? t("포트 {0} 로 {1} 에서 오는 연결을 차단하는 규칙을 추가합니다.", port, src) : t("포트 {0} 로 오는 모든 연결을 차단하는 규칙을 추가합니다.", port))
+    + (src ? "" : t("\n\n⚠ 차단 규칙은 이미 허용한 규칙보다 뒤에 놓일 수 있어 효과가 없을 수 있습니다."));
+}
 
 const PRESETS: [string, string, "tcp" | "udp"][] = [
-  ["웹 HTTP 80", "80", "tcp"], ["웹 HTTPS 443", "443", "tcp"], ["MySQL 3306", "3306", "tcp"],
+  [t("웹 HTTP 80"), "80", "tcp"], [t("웹 HTTPS 443"), "443", "tcp"], ["MySQL 3306", "3306", "tcp"],
   ["PostgreSQL 5432", "5432", "tcp"], ["Redis 6379", "6379", "tcp"], ["SSH 22", "22", "tcp"],
 ];
 
@@ -20,25 +28,25 @@ let chosen: string | null = null;
 export function chooseFirewallServer(id: string) { chosen = id; }
 
 const HIST_OUTCOME: Record<string, [string, string]> = {
-  applied: ["ok", "적용됨"], rolled_back: ["bad", "되돌림"], auto_restore_pending: ["bad", "확인 못 함"], not_applied: ["warn", "바꾸지 않음"], error: ["bad", "실패"],
+  applied: ["ok", t("적용됨")], rolled_back: ["bad", t("되돌림")], auto_restore_pending: ["bad", t("확인 못 함")], not_applied: ["warn", t("바꾸지 않음")], error: ["bad", t("실패")],
 };
 
-const actionText = (a: string) => (/^allow/i.test(a) ? "허용" : /^deny|^drop/i.test(a) ? "차단" : /^reject/i.test(a) ? "거부" : a);
+const actionText = (a: string) => (/^allow/i.test(a) ? t("허용") : /^deny|^drop/i.test(a) ? t("차단") : /^reject/i.test(a) ? t("거부") : a);
 const actionClass = (a: string) => (/^allow/i.test(a) ? "ok" : /^deny|^drop|^reject/i.test(a) ? "bad" : "");
-const fromText = (f: string) => (f === "Anywhere" ? "모든 곳" : f);
+const fromText = (f: string) => (f === "Anywhere" ? t("모든 곳") : f);
 
 export function renderFirewall(container: HTMLElement, ov: Overview) {
   clear(container);
   const servers = [...ov.servers].sort((a, b) => Number(a.jump_only) - Number(b.jump_only) || a.name.localeCompare(b.name));
   if (!servers.length) {
-    container.append(h("div", { class: "page" }, h("h1", {}, "🛡 방화벽"), h("div", { class: "sub" }, "서버를 먼저 추가하세요. 서버를 고르면 그 서버의 방화벽을 보고 설정할 수 있습니다.")));
+    container.append(h("div", { class: "page" }, h("h1", {}, t("🛡 방화벽")), h("div", { class: "sub" }, t("서버를 먼저 추가하세요. 서버를 고르면 그 서버의 방화벽을 보고 설정할 수 있습니다."))));
     return;
   }
   const listEl = h("div", { class: "lg-servers" });
   const statusEl = h("div", { class: "fw-status" });
   const histEl = h("div", { class: "fw-hist" });
   const mainEl = h("div", { class: "lg-main fw-main" }, statusEl, histEl);
-  container.append(h("div", { class: "lg" }, h("div", { class: "lg-side" }, h("div", { class: "lg-title" }, "🛡 방화벽"), listEl), mainEl));
+  container.append(h("div", { class: "lg" }, h("div", { class: "lg-side" }, h("div", { class: "lg-title" }, t("🛡 방화벽")), listEl), mainEl));
 
   const paintList = () => {
     clear(listEl);
@@ -50,7 +58,7 @@ export function renderFirewall(container: HTMLElement, ov: Overview) {
   };
   paintList();
   if (chosen && servers.some((s) => s.id === chosen)) void openServer(chosen);
-  else statusEl.append(h("div", { class: "muted lg-pad" }, "왼쪽에서 서버를 고르세요."));
+  else statusEl.append(h("div", { class: "muted lg-pad" }, t("왼쪽에서 서버를 고르세요.")));
 
   /** The change history of one server (kept in the vault): what was changed from this app, when, and how it ended. */
   async function paintHistory(id: string) {
@@ -59,38 +67,38 @@ export function renderFirewall(container: HTMLElement, ov: Overview) {
     if (chosen !== id) return;
     clear(histEl);
     const clearBtn = h("button", { class: "btn small ghost", type: "button", disabled: list.length === 0, onclick: async () => {
-      if (!confirm("이 서버의 변경 기록을 모두 지웁니다. (서버의 실제 설정은 그대로입니다)\n\n계속할까요?")) return;
+      if (!confirm(t("이 서버의 변경 기록을 모두 지웁니다. (서버의 실제 설정은 그대로입니다)\n\n계속할까요?"))) return;
       await api.clearChangeHistory(id); void paintHistory(id);
-    } }, "기록 지우기");
-    histEl.append(h("div", { class: "fw-head" }, h("div", { class: "fw-sec" }, `변경 기록 ${list.length ? `(${list.length})` : ""}`), h("span", { class: "spacer" }), clearBtn));
+    } }, t("기록 지우기"));
+    histEl.append(h("div", { class: "fw-head" }, h("div", { class: "fw-sec" }, t("변경 기록 {0}", list.length ? `(${list.length})` : "")), h("span", { class: "spacer" }), clearBtn));
     if (!list.length) {
-      histEl.append(h("div", { class: "muted fw-empty" }, "아직 기록이 없습니다. 이 앱에서 방화벽이나 SSH 설정을 바꾸면 여기에 남습니다."));
+      histEl.append(h("div", { class: "muted fw-empty" }, t("아직 기록이 없습니다. 이 앱에서 방화벽이나 SSH 설정을 바꾸면 여기에 남습니다.")));
     } else {
       const box = h("div", { class: "fw-rules fw-histlist" });
       for (const r of list) {
         const [cls, label] = HIST_OUTCOME[r.outcome] ?? ["", r.outcome];
         box.append(h("div", { class: "fw-hrow", title: r.detail },
           h("span", { class: "mono muted" }, fmtDateTime(r.at)),
-          h("span", { class: "pill" }, r.kind === "firewall" ? "🛡 방화벽" : r.kind === "ai" ? "Claude Code 명령" : "🔐 SSH"),
+          h("span", { class: "pill" }, r.kind === "firewall" ? t("🛡 방화벽") : r.kind === "ai" ? t("Claude Code 명령") : "🔐 SSH"),
           h("span", { class: "fw-hsum" }, r.summary, r.detail ? h("div", { class: "muted fw-hdet" }, r.detail) : null),
           h("span", { class: `pill ${cls}` }, label)));
       }
       histEl.append(box);
     }
-    histEl.append(h("div", { class: "muted", style: "font-size:12px" }, "이 PC 의 앱에서 바꾼 것만 기록됩니다(서버에서 직접 바꾼 것은 기록되지 않습니다). 기록은 암호화된 볼트 안에 보관되며 서버마다 최근 1000건까지 남습니다."));
+    histEl.append(h("div", { class: "muted", style: "font-size:12px" }, t("이 PC 의 앱에서 바꾼 것만 기록됩니다(서버에서 직접 바꾼 것은 기록되지 않습니다). 기록은 암호화된 볼트 안에 보관되며 서버마다 최근 1000건까지 남습니다.")));
   }
 
   async function openServer(id: string, typedSudo = "", message: HTMLElement | null = null) {
     const server = servers.find((s) => s.id === id)!;
     void paintHistory(id);
     clear(statusEl);
-    statusEl.append(h("div", { class: "muted lg-pad" }, "서버에 연결해 방화벽 상태를 읽는 중…"));
+    statusEl.append(h("div", { class: "muted lg-pad" }, t("서버에 연결해 방화벽 상태를 읽는 중…")));
     let st: FirewallStatus;
     try {
       st = await api.firewallStatus(id, typedSudo || null, false);
     } catch (e) {
       if (chosen !== id) return;
-      statusEl.replaceChildren(h("div", { class: "callout bad lg-pad" }, `서버에 연결하지 못했습니다: ${errText(e)}`));
+      statusEl.replaceChildren(h("div", { class: "callout bad lg-pad" }, t("서버에 연결하지 못했습니다: {0}", errText(e))));
       return;
     }
     if (chosen !== id) return;
@@ -99,14 +107,14 @@ export function renderFirewall(container: HTMLElement, ov: Overview) {
     const problem = adminProblem(st.admin);
     if (problem) {
       // Reading a firewall needs administrator rights: ask for the sudo password (kept only for this call).
-      const pw = h("input", { type: "password", autocomplete: "off", placeholder: "sudo 비밀번호 (이번 조회·변경에만 사용)" }) as HTMLInputElement;
+      const pw = h("input", { type: "password", autocomplete: "off", placeholder: t("sudo 비밀번호 (이번 조회·변경에만 사용)") }) as HTMLInputElement;
       const go = () => { if (pw.value) void openServer(id, pw.value); };
       pw.addEventListener("keydown", (e) => { if (e.key === "Enter") go(); });
       statusEl.append(
-        h("div", { class: "fw-title" }, `${server.name} 의 방화벽`),
-        h("div", { class: "callout warn" }, `방화벽은 관리자 권한이 있어야 읽고 바꿀 수 있습니다. ${problem}`),
-        h("div", { class: "callout lg-sudo" }, pw, h("button", { class: "btn small primary", type: "button", onclick: go }, "조회"),
-          h("span", { class: "muted" }, " 서버 편집에서 sudo 비밀번호를 저장해 두면 다음부터 묻지 않습니다.")));
+        h("div", { class: "fw-title" }, t("{0} 의 방화벽", server.name)),
+        h("div", { class: "callout warn" }, t("방화벽은 관리자 권한이 있어야 읽고 바꿀 수 있습니다. {0}", problem)),
+        h("div", { class: "callout lg-sudo" }, pw, h("button", { class: "btn small primary", type: "button", onclick: go }, t("조회")),
+          h("span", { class: "muted" }, t(" 서버 편집에서 sudo 비밀번호를 저장해 두면 다음부터 묻지 않습니다."))));
       return;
     }
 
@@ -118,13 +126,13 @@ export function renderFirewall(container: HTMLElement, ov: Overview) {
     /** Runs one change and then shows what happened and re-reads the firewall. */
     const apply = async (action: FwAction, ask: string) => {
       if (busy || !st.backend) return;
-      if (!confirm(`${ask}\n\n${SAFE}\n\n계속할까요?`)) return;
+      if (!confirm(t("{0}\n\n{1}\n\n계속할까요?", ask, SAFE))) return;
       busy = true;
       statusEl.querySelectorAll("button").forEach((b) => ((b as HTMLButtonElement).disabled = true));
-      result.replaceChildren(say("muted", "적용하고 새로 접속해 확인하는 중… (최대 1~2분)"));
+      result.replaceChildren(say("muted", t("적용하고 새로 접속해 확인하는 중… (최대 1~2분)")));
       try {
         const r = await api.firewallChange(id, st.backend, action, typedSudo || null, false);
-        const head = { applied: "✓ 적용했습니다", not_applied: "바꾸지 않았습니다", rolled_back: "원래대로 되돌렸습니다", auto_restore_pending: "확정하지 못했습니다" }[r.outcome];
+        const head = { applied: t("✓ 적용했습니다"), not_applied: t("바꾸지 않았습니다"), rolled_back: t("원래대로 되돌렸습니다"), auto_restore_pending: t("확정하지 못했습니다") }[r.outcome];
         const msg = say(r.outcome === "applied" ? "ok" : r.outcome === "not_applied" ? "warn" : "bad", `${head} — ${r.detail}`);
         busy = false;
         void openServer(id, typedSudo, msg);
@@ -135,36 +143,36 @@ export function renderFirewall(container: HTMLElement, ov: Overview) {
     };
 
     const backendName = st.backend === "ufw" ? "ufw" : st.backend === "firewalld" ? "firewalld" : "";
-    const sshNote = st.ssh_ports.length ? `이 서버의 SSH 포트: ${st.ssh_ports.join(", ")}` : "";
+    const sshNote = st.ssh_ports.length ? t("이 서버의 SSH 포트: {0}", st.ssh_ports.join(", ")) : "";
     const head = h("div", { class: "fw-head" },
-      h("div", { class: "fw-title" }, `${server.name} 의 방화벽`, backendName ? h("span", { class: "muted" }, ` · ${backendName}`) : null),
-      st.backend ? h("span", { class: `pill ${st.active ? "ok" : "warn"}` }, st.active ? "켜짐" : "꺼짐") : null,
-      st.backend && st.default_in ? h("span", { class: "muted" }, `들어오는 연결 기본: ${st.default_in === "deny" || st.default_in === "reject" ? "차단 (허용한 것만 통과)" : st.default_in === "allow" ? "허용 (차단한 것만 막힘)" : st.default_in}`) : null,
+      h("div", { class: "fw-title" }, t("{0} 의 방화벽", server.name), backendName ? h("span", { class: "muted" }, ` · ${backendName}`) : null),
+      st.backend ? h("span", { class: `pill ${st.active ? "ok" : "warn"}` }, st.active ? t("켜짐") : t("꺼짐")) : null,
+      st.backend && st.default_in ? h("span", { class: "muted" }, t("들어오는 연결 기본: {0}", st.default_in === "deny" || st.default_in === "reject" ? t("차단 (허용한 것만 통과)") : st.default_in === "allow" ? t("허용 (차단한 것만 막힘)") : st.default_in)) : null,
       h("span", { class: "spacer" }),
       st.backend ? h("button", { class: `btn small ${st.active ? "" : "primary"}`, type: "button", onclick: () => void apply(st.active ? { kind: "disable" } : { kind: "enable" },
-        st.active ? `${backendName} 방화벽을 끕니다. 모든 포트가 열린 상태가 됩니다.` : `${backendName} 방화벽을 켭니다. 켜기 전에 이 서버의 SSH 포트(${st.ssh_ports.join(", ") || "?"})를 먼저 허용하고, 허용하지 않은 들어오는 연결은 막힙니다.`) }, st.active ? "끄기" : "켜기") : null);
+        st.active ? t("{0} 방화벽을 끕니다. 모든 포트가 열린 상태가 됩니다.", backendName) : t("{0} 방화벽을 켭니다. 켜기 전에 이 서버의 SSH 포트({1})를 먼저 허용하고, 허용하지 않은 들어오는 연결은 막힙니다.", backendName, st.ssh_ports.join(", ") || "?")) }, st.active ? t("끄기") : t("켜기")) : null);
     statusEl.append(head);
-    if (sshNote) statusEl.append(h("div", { class: "muted", style: "font-size:12px" }, `${sshNote}${st.active ? " — 이 포트의 허용 규칙을 지우면 접속이 막힐 수 있습니다." : " — 켤 때 자동으로 허용됩니다."}`));
+    if (sshNote) statusEl.append(h("div", { class: "muted", style: "font-size:12px" }, `${sshNote}${st.active ? t(" — 이 포트의 허용 규칙을 지우면 접속이 막힐 수 있습니다.") : t(" — 켤 때 자동으로 허용됩니다.")}`));
     statusEl.append(result);
 
     if (!st.backend) {
-      statusEl.append(h("div", { class: "callout" }, st.note ?? "방화벽 프로그램을 찾지 못했습니다."), installBox(id, typedSudo, (m) => void openServer(id, typedSudo, m)));
+      statusEl.append(h("div", { class: "callout" }, st.note ?? t("방화벽 프로그램을 찾지 못했습니다.")), installBox(id, typedSudo, (m) => void openServer(id, typedSudo, m)));
       return;
     }
 
     // ---- rules ----
     const rows = st.rules;
     const table = h("div", { class: "fw-rules" });
-    if (!st.active) table.append(h("div", { class: "muted fw-empty" }, st.backend === "ufw" ? "방화벽이 꺼져 있어서 지금은 규칙이 적용되지 않습니다. 켜면 허용한 포트만 열립니다." : "방화벽이 꺼져 있습니다. 먼저 켜세요."));
-    else if (!rows.length) table.append(h("div", { class: "muted fw-empty" }, "규칙이 없습니다."));
+    if (!st.active) table.append(h("div", { class: "muted fw-empty" }, st.backend === "ufw" ? t("방화벽이 꺼져 있어서 지금은 규칙이 적용되지 않습니다. 켜면 허용한 포트만 열립니다.") : t("방화벽이 꺼져 있습니다. 먼저 켜세요.")));
+    else if (!rows.length) table.append(h("div", { class: "muted fw-empty" }, t("규칙이 없습니다.")));
     else {
-      table.append(h("div", { class: "fw-row fw-th" }, h("span", {}, "대상 (포트)"), h("span", {}, "동작"), h("span", {}, "출발지"), h("span", {})));
+      table.append(h("div", { class: "fw-row fw-th" }, h("span", {}, t("대상 (포트)")), h("span", {}, t("동작")), h("span", {}, t("출발지")), h("span", {})));
       for (const r of rows) {
         table.append(h("div", { class: "fw-row" },
           h("span", { class: "mono" }, r.to, r.v6 ? h("span", { class: "pill", style: "margin-left:6px" }, "IPv6") : null),
           h("span", { class: `fw-act ${actionClass(r.action)}` }, actionText(r.action)),
           h("span", { class: "mono" }, fromText(r.from)),
-          h("button", { class: "btn small ghost danger", type: "button", title: "이 규칙 지우기", onclick: () => void remove(r) }, "🗑")));
+          h("button", { class: "btn small ghost danger", type: "button", title: t("이 규칙 지우기"), onclick: () => void remove(r) }, "🗑")));
       }
     }
     const remove = (r: FwRule) => {
@@ -172,53 +180,53 @@ export function renderFirewall(container: HTMLElement, ov: Overview) {
       const twins = st.backend === "ufw" ? rows.filter((x) => x.to === r.to && x.action === r.action && x.from === r.from) : [r];
       const items = twins.map((x) => ({ id: x.id, expect: x.text }));
       const isSsh = /^allow/i.test(r.action) && st.ssh_ports.some((p) => r.to === `${p}` || r.to.startsWith(`${p}/`));
-      void apply({ kind: "delete", items }, `규칙 '${r.to} ${actionText(r.action)} ${fromText(r.from)}'을(를) 지웁니다.${twins.length > 1 ? " (IPv4·IPv6 항목을 함께)" : ""}${isSsh ? "\n\n⚠ 이 서버의 SSH 포트 허용 규칙입니다. 지우면 접속이 막힐 수 있습니다(바꾼 뒤 확인에 실패하면 자동으로 되돌립니다)." : ""}`);
+      void apply({ kind: "delete", items }, t("규칙 '{0} {1} {2}'을(를) 지웁니다.{3}{4}", r.to, actionText(r.action), fromText(r.from), twins.length > 1 ? t(" (IPv4·IPv6 항목을 함께)") : "", isSsh ? t("\n\n⚠ 이 서버의 SSH 포트 허용 규칙입니다. 지우면 접속이 막힐 수 있습니다(바꾼 뒤 확인에 실패하면 자동으로 되돌립니다).") : ""));
     };
     statusEl.append(table);
 
     // ---- add a rule ----
     if (st.backend === "ufw" || st.active) {
-      const verb = h("select", {}, h("option", { value: "allow" }, "허용"), h("option", { value: "deny" }, "차단")) as HTMLSelectElement;
-      const port = h("input", { type: "text", placeholder: "포트 (80 또는 6000-6007)", spellcheck: false, style: "width:200px" }) as HTMLInputElement;
-      const proto = h("select", {}, h("option", { value: "any" }, "TCP·UDP 모두"), h("option", { value: "tcp" }, "TCP"), h("option", { value: "udp" }, "UDP")) as HTMLSelectElement;
-      const from = h("input", { type: "text", placeholder: "출발지 (비우면 모든 곳 · 예: 192.168.0.0/24)", spellcheck: false, style: "width:300px" }) as HTMLInputElement;
+      const verb = h("select", {}, h("option", { value: "allow" }, t("허용")), h("option", { value: "deny" }, t("차단"))) as HTMLSelectElement;
+      const port = h("input", { type: "text", placeholder: t("포트 (80 또는 6000-6007)"), spellcheck: false, style: "width:200px" }) as HTMLInputElement;
+      const proto = h("select", {}, h("option", { value: "any" }, t("TCP·UDP 모두")), h("option", { value: "tcp" }, "TCP"), h("option", { value: "udp" }, "UDP")) as HTMLSelectElement;
+      const from = h("input", { type: "text", placeholder: t("출발지 (비우면 모든 곳 · 예: 192.168.0.0/24)"), spellcheck: false, style: "width:300px" }) as HTMLInputElement;
       const go = () => {
         const p = port.value.trim();
-        if (!p) { toast("포트를 입력하세요", "err"); return; }
-        if (/[-:]/.test(p) && proto.value === "any") { toast("포트 범위는 TCP 또는 UDP 를 골라야 합니다", "err"); return; }
+        if (!p) { toast(t("포트를 입력하세요"), "err"); return; }
+        if (/[-:]/.test(p) && proto.value === "any") { toast(t("포트 범위는 TCP 또는 UDP 를 골라야 합니다"), "err"); return; }
         const src = from.value.trim() || null;
         void apply({ kind: verb.value as "allow" | "deny", port: p, proto: proto.value as "tcp" | "udp" | "any", from: src },
-          `${p}${proto.value === "any" ? "" : "/" + proto.value} 포트를 ${src ? src + " 에서 오는 연결만 " : "모든 곳에서 오는 연결을 "}${verb.value === "allow" ? "허용" : "차단"}하는 규칙을 추가합니다.${verb.value === "deny" && !src ? "\n\n⚠ 차단 규칙은 이미 허용한 규칙보다 뒤에 놓일 수 있어 효과가 없을 수 있습니다." : ""}`);
+          ruleText(verb.value === "allow", p + (proto.value === "any" ? "" : "/" + proto.value), src));
       };
       for (const el of [port, from]) el.addEventListener("keydown", (e) => { if ((e as KeyboardEvent).key === "Enter") go(); });
       statusEl.append(h("div", { class: "fw-add" },
-        h("div", { class: "fw-sec" }, "규칙 추가"),
-        h("div", { class: "lg-bar" }, verb, port, proto, from, h("button", { class: "btn primary small", type: "button", onclick: go }, "추가")),
-        h("div", { class: "lg-chips" }, h("span", { class: "muted" }, "자주 쓰는 포트:"),
+        h("div", { class: "fw-sec" }, t("규칙 추가")),
+        h("div", { class: "lg-bar" }, verb, port, proto, from, h("button", { class: "btn primary small", type: "button", onclick: go }, t("추가"))),
+        h("div", { class: "lg-chips" }, h("span", { class: "muted" }, t("자주 쓰는 포트:")),
           ...PRESETS.map(([label, p, pr]) => h("button", { class: "pill lg-chip", type: "button", onclick: () => { port.value = p; proto.value = pr; port.focus(); } }, label))),
-        h("div", { class: "muted", style: "font-size:12px" }, "출발지를 적으면 그 주소(또는 네트워크)에서 오는 연결에만 적용됩니다. 예) 내부망만 DB 포트를 열 때: 3306 · TCP · 192.168.0.0/24")));
+        h("div", { class: "muted", style: "font-size:12px" }, t("출발지를 적으면 그 주소(또는 네트워크)에서 오는 연결에만 적용됩니다. 예) 내부망만 DB 포트를 열 때: 3306 · TCP · 192.168.0.0/24"))));
     }
-    statusEl.append(h("div", { class: "muted", style: "font-size:12px;margin-top:6px" }, `안전 장치: ${SAFE}`));
+    statusEl.append(h("div", { class: "muted", style: "font-size:12px;margin-top:6px" }, t("안전 장치: {0}", SAFE)));
   }
 }
 
 /** When neither ufw nor firewalld is there: offer to install ufw with the server's package manager. */
 function installBox(id: string, sudo: string, done: (m: HTMLElement) => void): HTMLElement {
-  const box = h("div", { class: "callout lg-sudo" }, h("span", { class: "muted" }, "설치 가능 여부를 확인하는 중…"));
-  void fetchTools(id).then((t) => {
-    if (!t.pm) { box.replaceChildren(h("span", { class: "muted" }, "이 서버의 패키지 관리자를 알 수 없어 여기서 설치할 수 없습니다. 직접 설치한 뒤 새로고침하세요.")); return; }
-    const pm = t.pm;
+  const box = h("div", { class: "callout lg-sudo" }, h("span", { class: "muted" }, t("설치 가능 여부를 확인하는 중…")));
+  void fetchTools(id).then((info) => {
+    if (!info.pm) { box.replaceChildren(h("span", { class: "muted" }, t("이 서버의 패키지 관리자를 알 수 없어 여기서 설치할 수 없습니다. 직접 설치한 뒤 새로고침하세요."))); return; }
+    const pm = info.pm;
     box.replaceChildren(
-      h("span", {}, `${pm} 로 ufw(간편 방화벽)를 설치할 수 있습니다. 설치만 하며, 켜기 전에는 아무것도 막지 않습니다. `),
+      h("span", {}, t("{0} 로 ufw(간편 방화벽)를 설치할 수 있습니다. 설치만 하며, 켜기 전에는 아무것도 막지 않습니다. ", pm)),
       h("button", { class: "btn small primary", type: "button", onclick: async () => {
-        if (!confirm(`'${pm}' 으로 ufw 를 설치합니다. (관리자 권한 필요)\n\n계속할까요?`)) return;
-        box.replaceChildren(h("span", { class: "muted" }, "설치하는 중… (최대 몇 분)"));
+        if (!confirm(t("'{0}' 으로 ufw 를 설치합니다. (관리자 권한 필요)\n\n계속할까요?", pm))) return;
+        box.replaceChildren(h("span", { class: "muted" }, t("설치하는 중… (최대 몇 분)")));
         try {
           const r = await api.installTools(id, pm, ["ufw"], ["ufw"], sudo || null, false);
-          done(h("div", { class: r.ok ? "callout" : "callout bad" }, r.ok ? "✓ ufw 를 설치했습니다. 아래에서 '켜기'를 누르면 방화벽이 시작됩니다." : `설치하지 못했습니다: ${r.detail}`));
+          done(h("div", { class: r.ok ? "callout" : "callout bad" }, r.ok ? t("✓ ufw 를 설치했습니다. 아래에서 '켜기'를 누르면 방화벽이 시작됩니다.") : t("설치하지 못했습니다: {0}", r.detail)));
         } catch (e) { done(h("div", { class: "callout bad" }, errText(e))); }
-      } }, "ufw 설치"));
-  }).catch(() => box.replaceChildren(h("span", { class: "muted" }, "서버 환경을 확인하지 못했습니다.")));
+      } }, t("ufw 설치")));
+  }).catch(() => box.replaceChildren(h("span", { class: "muted" }, t("서버 환경을 확인하지 못했습니다."))));
   return box;
 }
 

@@ -11,6 +11,7 @@ import { COMMANDS, COMMAND_MAP, SEC_PATHS, SEC_TAG, TAGS, commandsWithTag, tagsO
 import { analyzeSql, SQL_NAME, sqlStarters, sqlTags, sqlWithTag, type Ctx, type SqlCtx, type SqlRow } from "./sql-help";
 import { h } from "./util";
 
+import { t } from "./i18n";
 // ---------------------------------------------------------------- on/off
 
 const KEY = "ess.helper";
@@ -269,7 +270,7 @@ function analyzeShell(line: string | null): Help {
   }
   if (cmd.s && plain.length === 0 && !cur.startsWith("-")) {
     const subs = cmd.s.filter((s) => s.n.startsWith(cur));
-    return { kind: "args", name, sub: null, cmd, word: cur, subs, opts: [], used, hint: subs.length === 0 ? "목록에 없는 하위 명령" : null, lead: false, others: [] };
+    return { kind: "args", name, sub: null, cmd, word: cur, subs, opts: [], used, hint: subs.length === 0 ? t("목록에 없는 하위 명령") : null, lead: false, others: [] };
   }
 
   const pool: Opt[] = [...(sub?.o ?? []), ...(cmd.o ?? [])];
@@ -279,9 +280,9 @@ function analyzeShell(line: string | null): Help {
   else if (cur === "") opts = pool;
   else {
     opts = pool.filter(([l]) => spellings(l).some((s) => !s.startsWith("-") && s.startsWith(cur)));
-    if (opts.length === 0 && pool.length > 0) hint = "-를 입력하면 옵션이 나와요";
+    if (opts.length === 0 && pool.length > 0) hint = t("-를 입력하면 옵션이 나와요");
   }
-  if (pool.length === 0) hint = `옵션: ${name} ? 를 입력하면 이 서버의 도움말을 읽어 옵니다`;
+  if (pool.length === 0) hint = t("옵션: {0} ? 를 입력하면 이 서버의 도움말을 읽어 옵니다", name);
   return { kind: "args", name, sub, cmd, word: cur, subs: null, opts, used, hint, lead: false, others: [] };
 }
 
@@ -321,7 +322,7 @@ export function createHelper(insert: (text: string) => void, lookupPath: PathLoo
   const note = h("div", { class: "hp-note muted" });
   const tagsEl = h("div", { class: "hp-tags" });
   const list = h("div", { class: "hp-list" });
-  const close = h("button", { class: "hp-x", title: "도우미 끄기 (설정에서 다시 켤 수 있어요)", onclick: () => setHelperEnabled(false) }, "✕");
+  const close = h("button", { class: "hp-x", title: t("도우미 끄기 (설정에서 다시 켤 수 있어요)"), onclick: () => setHelperEnabled(false) }, "✕");
   const moreEl = h("span", { class: "hp-more muted" });
   const el = h("div", { class: "helper" }, h("div", { class: "hp-top" }, head, moreEl, close), note, tagsEl, list);
   // a mouse wheel over the (single line of) tags scrolls them sideways
@@ -345,12 +346,12 @@ export function createHelper(insert: (text: string) => void, lookupPath: PathLoo
   }
   const lackTip = (name: string): string => {
     const l = lacking(name);
-    return l ? `\n⚠ 이 서버에는 설치되어 있지 않습니다${l.text ? `\n설치: ${l.text}${l.guess ? " (패키지 이름은 다를 수 있어요)" : ""}` : ""}` : "";
+    return l ? t("\n⚠ 이 서버에는 설치되어 있지 않습니다{0}", l.text ? t("\n설치: {0}{1}", l.text, l.guess ? t(" (패키지 이름은 다를 수 있어요)") : "") : "") : "";
   };
 
   const lackNote = (name: string): string | null => {
     const l = lacking(name);
-    return l ? `⚠ 이 서버에는 설치되어 있지 않습니다${l.text ? ` — 설치: ${l.text}` : ""}` : null;
+    return l ? t("⚠ 이 서버에는 설치되어 있지 않습니다{0}", l.text ? t(" — 설치: {0}", l.text) : "") : null;
   };
 
   function item(key: HTMLElement | string, desc: string, text: string, opts: { used?: boolean; title?: string; missing?: boolean } = {}): HTMLElement {
@@ -428,16 +429,16 @@ export function createHelper(insert: (text: string) => void, lookupPath: PathLoo
       case "notfound": {
         if (tools?.sbin.has(help.cmd) && !tools.root) {
           // Installed, just in an administrator folder that an ordinary user's PATH does not include.
-          head.append(h("b", {}, help.cmd), h("span", { class: "muted" }, " — 설치되어 있습니다. 관리자용 폴더(/usr/sbin)에 있어서 sudo 로 실행해야 합니다"));
-          note.textContent = "일반 계정의 PATH 에 /usr/sbin 이 없어서 이름만으로는 찾지 못합니다";
-          list.append(item("sudo", `sudo ${help.cmd}`, `sudo ${help.cmd} `, { title: `sudo ${help.cmd}\n클릭하면 입력됩니다` }));
+          head.append(h("b", {}, help.cmd), h("span", { class: "muted" }, t(" — 설치되어 있습니다. 관리자용 폴더(/usr/sbin)에 있어서 sudo 로 실행해야 합니다")));
+          note.textContent = t("일반 계정의 PATH 에 /usr/sbin 이 없어서 이름만으로는 찾지 못합니다");
+          list.append(item("sudo", `sudo ${help.cmd}`, `sudo ${help.cmd} `, { title: t("sudo {0}\n클릭하면 입력됩니다", help.cmd) }));
           break;
         }
         const i = installCommand(help.cmd, tools?.pm ?? null, tools?.root ?? false);
-        head.append(h("b", {}, help.cmd), h("span", { class: "muted" }, " — 이 서버에 설치되어 있지 않은 명령입니다"));
-        note.textContent = [tools?.os, i?.guess ? "패키지 이름은 다를 수 있어요" : ""].filter(Boolean).join(" · ");
+        head.append(h("b", {}, help.cmd), h("span", { class: "muted" }, t(" — 이 서버에 설치되어 있지 않은 명령입니다")));
+        note.textContent = [tools?.os, i?.guess ? t("패키지 이름은 다를 수 있어요") : ""].filter(Boolean).join(" · ");
         if (i) {
-          list.append(item("설치", i.text, i.text, { title: `${i.text}\n클릭하면 입력됩니다 (Enter로 실행)` }));
+          list.append(item(t("설치"), i.text, i.text, { title: t("{0}\n클릭하면 입력됩니다 (Enter로 실행)", i.text) }));
         } else {
           for (const [pm, text] of [["apt", "Debian·Ubuntu"], ["dnf", "Fedora·RHEL"], ["pacman", "Arch"], ["apk", "Alpine"]] as const) {
             const c = installCommand(help.cmd, pm, false)!;
@@ -447,32 +448,32 @@ export function createHelper(insert: (text: string) => void, lookupPath: PathLoo
         break;
       }
       case "idle":
-        head.append(h("b", {}, "리눅스 도우미"));
-        note.textContent = "프롬프트에서 명령어를 입력하면 설명이 나옵니다";
+        head.append(h("b", {}, t("리눅스 도우미")));
+        note.textContent = t("프롬프트에서 명령어를 입력하면 설명이 나옵니다");
         break;
       case "start": {
         const tag = picked[help.ctx] ?? null;
         if (help.ctx === "shell") {
-          tagsEl.append(chip("shell", "추천", null), ...TAGS.map((t) => chip("shell", t, t)), chip("shell", SEC_TAG, SEC_TAG));
+          tagsEl.append(chip("shell", t("추천"), null), ...TAGS.map((t) => chip("shell", t, t)), chip("shell", SEC_TAG, SEC_TAG));
           if (tag === SEC_TAG) {
-            head.append(h("b", {}, `#${SEC_TAG}`), h("span", { class: "muted" }, ` 보안 설정이 들어 있는 파일·폴더 ${SEC_PATHS.length}곳 — 누르면 내용을 보는 명령이 입력됩니다`));
-            for (const sp of SEC_PATHS) list.append(item(sp.p, sp.d, sp.v + " ", { title: `${sp.p}\n${sp.d}\n\n${sp.t}\n\n입력되는 명령: ${sp.v}` }));
+            head.append(h("b", {}, `#${SEC_TAG}`), h("span", { class: "muted" }, t(" 보안 설정이 들어 있는 파일·폴더 {0}곳 — 누르면 내용을 보는 명령이 입력됩니다", SEC_PATHS.length)));
+            for (const sp of SEC_PATHS) list.append(item(sp.p, sp.d, sp.v + " ", { title: t("{0}\n{1}\n\n{2}\n\n입력되는 명령: {3}", sp.p, sp.d, sp.t, sp.v) }));
             break;
           }
-          head.append(h("b", {}, tag === null ? "자주 쓰는 명령어" : `#${tag}`), h("span", { class: "muted" }, tag === null ? "" : ` ${commandsWithTag(tag).length}개`));
+          head.append(h("b", {}, tag === null ? t("자주 쓰는 명령어") : `#${tag}`), h("span", { class: "muted" }, tag === null ? "" : t(" {0}개", commandsWithTag(tag).length)));
           const names = tag === null ? STARTERS : commandsWithTag(tag);
           for (const n of names) {
             const c = COMMAND_MAP.get(n);
             if (!c) continue;
             const tags = tagsOf(n).map((t) => `#${t}`).join(" ");
-            list.append(item(n, c.d, n + " ", { title: `${c.d}${c.ex ? `\n예) ${c.ex}` : ""}\n${tags}${lackTip(n)}`, missing: lacking(n) !== null }));
+            list.append(item(n, c.d, n + " ", { title: `${c.d}${c.ex ? t("\n예) {0}", c.ex) : ""}\n${tags}${lackTip(n)}`, missing: lacking(n) !== null }));
           }
         } else {
           const ctx: SqlCtx = help.ctx;
           const items = tag === null ? sqlStarters(ctx) : sqlWithTag(ctx, tag);
-          head.append(h("b", {}, tag === null ? `${SQL_NAME[ctx]} 자주 쓰는 명령` : `${SQL_NAME[ctx]} #${tag}`), h("span", { class: "muted" }, tag === null ? "" : ` ${items.length}개`));
-          tagsEl.append(chip(ctx, "추천", null), ...sqlTags(ctx).map((t) => chip(ctx, t, t)));
-          for (const it of items) list.append(item(it.k, it.d, it.ins, { title: `${it.d}${it.ex ? `\n예) ${it.ex}` : ""}` }));
+          head.append(h("b", {}, tag === null ? t("{0} 자주 쓰는 명령", SQL_NAME[ctx]) : `${SQL_NAME[ctx]} #${tag}`), h("span", { class: "muted" }, tag === null ? "" : t(" {0}개", items.length)));
+          tagsEl.append(chip(ctx, t("추천"), null), ...sqlTags(ctx).map((t) => chip(ctx, t, t)));
+          for (const it of items) list.append(item(it.k, it.d, it.ins, { title: `${it.d}${it.ex ? t("\n예) {0}", it.ex) : ""}` }));
         }
         break;
       }
@@ -481,50 +482,50 @@ export function createHelper(insert: (text: string) => void, lookupPath: PathLoo
         note.textContent = help.note;
         for (const r of help.rows) {
           const key = h("span", {}, h("b", {}, r.k.slice(0, r.hl)), r.k.slice(r.hl));
-          list.append(item(key, r.used ? `${r.d}  (이미 입력함)` : r.d, r.ins, { used: r.used, title: r.d }));
+          list.append(item(key, r.used ? t("{0}  (이미 입력함)", r.d) : r.d, r.ins, { used: r.used, title: r.d }));
         }
         break;
       }
       case "ask": {
-        head.append(h("b", {}, help.name), h("span", { class: "muted" }, " — 이 서버에서 읽은 도움말"));
+        head.append(h("b", {}, help.name), h("span", { class: "muted" }, t(" — 이 서버에서 읽은 도움말")));
         const r = help.res;
-        if (!help.known) note.textContent = "도우미 목록에 있는 명령만 읽어 옵니다. 직접: " + help.name + " --help";
-        else if (!r || r.state === "loading") note.textContent = "서버에서 읽는 중…";
-        else if (r.state === "error") note.textContent = "읽지 못했습니다: " + r.message;
-        else if (!r.found) note.textContent = `이 서버에는 ${help.name} 이(가) 없거나 도움말을 내지 않습니다`;
+        if (!help.known) note.textContent = t("도우미 목록에 있는 명령만 읽어 옵니다. 직접: ") + help.name + " --help";
+        else if (!r || r.state === "loading") note.textContent = t("서버에서 읽는 중…");
+        else if (r.state === "error") note.textContent = t("읽지 못했습니다: ") + r.message;
+        else if (!r.found) note.textContent = t("이 서버에는 {0} 이(가) 없거나 도움말을 내지 않습니다", help.name);
         else {
-          const how = r.kind === "builtin" ? "셸 내장 명령의 help" : r.kind === "man" ? "매뉴얼(man)" : `${help.name} ${r.kind === "h" ? "-h" : "--help"}`;
-          note.textContent = `${how} 의 출력입니다 — ? 를 지우면 원래대로`;
+          const how = r.kind === "builtin" ? t("셸 내장 명령의 help") : r.kind === "man" ? t("매뉴얼(man)") : `${help.name} ${r.kind === "h" ? "-h" : "--help"}`;
+          note.textContent = t("{0} 의 출력입니다 — ? 를 지우면 원래대로", how);
           list.append(h("pre", { class: "hp-pre" }, r.text));
         }
         break;
       }
       case "path": {
-        head.append(h("b", {}, help.abs ?? "~"), h("span", { class: "muted" }, " — 이 서버의 폴더"));
-        if (help.state === "loading") note.textContent = "불러오는 중…";
-        else if (help.state === "error") note.textContent = "없는 폴더이거나 읽을 수 없습니다";
-        else if (help.items.length === 0) note.textContent = help.prefix ? `“${help.prefix}” 로 시작하는 것이 없습니다` : "비어 있습니다";
-        else note.textContent = "눌러서 이어 쓰기 — 폴더는 / 까지 입력됩니다";
+        head.append(h("b", {}, help.abs ?? "~"), h("span", { class: "muted" }, t(" — 이 서버의 폴더")));
+        if (help.state === "loading") note.textContent = t("불러오는 중…");
+        else if (help.state === "error") note.textContent = t("없는 폴더이거나 읽을 수 없습니다");
+        else if (help.items.length === 0) note.textContent = help.prefix ? t("“{0}” 로 시작하는 것이 없습니다", help.prefix) : t("비어 있습니다");
+        else note.textContent = t("눌러서 이어 쓰기 — 폴더는 / 까지 입력됩니다");
         for (const it of help.items) {
           const key = h("span", {}, h("b", {}, it.name.slice(0, help.prefix.length)), it.name.slice(help.prefix.length) + (it.isDir ? "/" : ""));
-          list.append(item(key, it.isDir ? "폴더" : it.isLink ? "링크" : "파일", completion(it.name, help.prefix, it.isDir), { title: `${help.abs === "/" ? "" : help.abs}/${it.name}` }));
+          list.append(item(key, it.isDir ? t("폴더") : it.isLink ? t("링크") : t("파일"), completion(it.name, help.prefix, it.isDir), { title: `${help.abs === "/" ? "" : help.abs}/${it.name}` }));
         }
-        if (help.more > 0) moreEl.textContent = `…외 ${help.more}개 (더 입력하면 줄어듭니다)`;
+        if (help.more > 0) moreEl.textContent = t("…외 {0}개 (더 입력하면 줄어듭니다)", help.more);
         break;
       }
       case "unknown":
-        head.append(h("b", {}, help.name), h("span", { class: "muted" }, " — 도우미 목록에 없는 명령"));
+        head.append(h("b", {}, help.name), h("span", { class: "muted" }, t(" — 도우미 목록에 없는 명령")));
         note.textContent = `man ${help.name} · ${help.name} --help`;
         break;
       case "cmds": {
         if (help.exact) {
           head.append(h("b", {}, help.typed), h("span", { class: "muted" }, ` — ${help.exact.d}`));
-          note.textContent = lackNote(help.typed) ?? (help.exact.ex ? `예) ${help.exact.ex}` : "");
+          note.textContent = lackNote(help.typed) ?? (help.exact.ex ? t("예) {0}", help.exact.ex) : "");
           if (lacking(help.typed)) note.classList.add("lack");
         } else {
-          const what = help.mode === "prefix" ? "로 시작하는" : help.mode === "contains" ? "이(가) 들어간" : "와 비슷한";
-          head.append(h("b", {}, `“${help.typed}”`), h("span", { class: "muted" }, ` ${what} 명령어 ${help.total}개`));
-          if (help.mode !== "prefix") note.textContent = "눌러서 고르면 입력한 글자를 지우고 그 명령으로 바꿉니다";
+          const what = help.mode === "prefix" ? t(" 로 시작하는 명령어 {0}개", help.total) : help.mode === "contains" ? t(" 이(가) 들어간 명령어 {0}개", help.total) : t(" 와 비슷한 명령어 {0}개", help.total);
+          head.append(h("b", {}, `“${help.typed}”`), h("span", { class: "muted" }, what));
+          if (help.mode !== "prefix") note.textContent = t("눌러서 고르면 입력한 글자를 지우고 그 명령으로 바꿉니다");
         }
         for (const it of help.items) {
           const at = help.mode === "contains" ? it.name.indexOf(help.typed) : 0;
@@ -540,7 +541,7 @@ export function createHelper(insert: (text: string) => void, lookupPath: PathLoo
       case "args": {
         const title = help.sub ? `${help.name} ${help.sub.n}` : help.name;
         head.append(h("b", {}, title), h("span", { class: "muted" }, ` — ${help.sub ? help.sub.d : help.cmd.d}`));
-        note.textContent = lackNote(help.name) ?? help.hint ?? (help.cmd.ex && !help.sub ? `예) ${help.cmd.ex}` : "");
+        note.textContent = lackNote(help.name) ?? help.hint ?? (help.cmd.ex && !help.sub ? t("예) {0}", help.cmd.ex) : "");
         if (lacking(help.name)) note.classList.add("lack");
         const lead = help.lead ? " " : ""; // the space the user has not typed yet
         for (const sb of help.subs ?? []) {
@@ -548,9 +549,9 @@ export function createHelper(insert: (text: string) => void, lookupPath: PathLoo
         }
         for (const [label, desc] of help.opts) {
           const used = isUsed(label, help.used);
-          list.append(item(label, used ? `${desc}  (이미 입력함)` : desc, lead + optionText(label, help.word), { used, title: desc }));
+          list.append(item(label, used ? t("{0}  (이미 입력함)", desc) : desc, lead + optionText(label, help.word), { used, title: desc }));
         }
-        if (help.others.length > 0) moreEl.textContent = `다른 후보: ${help.others.slice(0, 5).join(", ")}${help.others.length > 5 ? " …" : ""}`;
+        if (help.others.length > 0) moreEl.textContent = t("다른 후보: {0}{1}", help.others.slice(0, 5).join(", "), help.others.length > 5 ? " …" : "");
         break;
       }
     }

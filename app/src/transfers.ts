@@ -1,6 +1,7 @@
 import { api, errText, events, type DownloadReport, type UploadReport } from "./api";
 import { clear, h, toast } from "./util";
 
+import { t } from "./i18n";
 /** Where a dropped file goes: the terminal that is currently in front. */
 export interface UploadTarget {
   serverId: string;
@@ -64,10 +65,10 @@ export function showCwd(session: { cwd: string | null; trackingError?: string } 
   if (session) {
     cwdLine.append(
       session.cwd
-        ? h("span", {}, "📁 ", h("span", { class: "mono" }, session.cwd), h("span", { class: "muted" }, "  · 여기로 파일을 끌어다 놓으면 업로드됩니다"))
+        ? h("span", {}, "📁 ", h("span", { class: "mono" }, session.cwd), h("span", { class: "muted" }, t("  · 여기로 파일을 끌어다 놓으면 업로드됩니다")))
         : session.trackingError
-          ? h("span", { class: "muted" }, `📁 이 서버에는 폴더 추적을 설치하지 못했습니다 (${session.trackingError}) — 업로드는 홈(~)으로 올라갑니다.`)
-          : h("span", { class: "muted" }, "📁 현재 폴더를 알 수 없음 — 업로드는 홈(~)으로 올라갑니다. (이 서버에서 폴더 추적을 제거했거나 설정에서 자동 설치를 껐다면 서버 우클릭 → 자동 설정 관리에서 설치하세요)"),
+          ? h("span", { class: "muted" }, t("📁 이 서버에는 폴더 추적을 설치하지 못했습니다 ({0}) — 업로드는 홈(~)으로 올라갑니다.", session.trackingError))
+          : h("span", { class: "muted" }, t("📁 현재 폴더를 알 수 없음 — 업로드는 홈(~)으로 올라갑니다. (이 서버에서 폴더 추적을 제거했거나 설정에서 자동 설치를 껐다면 서버 우클릭 → 자동 설정 관리에서 설치하세요)")),
     );
   }
   refreshBarVisibility();
@@ -106,7 +107,7 @@ export async function initTransfers() {
     const secs = Math.max((Date.now() - r.startedAt) / 1000, 0.001);
     const speed = progress.bytes_done / secs;
     const pct = progress.bytes_total ? Math.floor((progress.bytes_done / progress.bytes_total) * 100) : 100;
-    r.text.textContent = `${pct}%  ·  ${fmtBytes(progress.bytes_done)} / ${fmtBytes(progress.bytes_total)}  ·  ${fmtBytes(speed)}/s  ·  파일 ${progress.files_done}/${progress.files_total}`;
+    r.text.textContent = t("{0}%  ·  {1} / {2}  ·  {3}/s  ·  파일 {4}/{5}", pct, fmtBytes(progress.bytes_done), fmtBytes(progress.bytes_total), fmtBytes(speed), progress.files_done, progress.files_total);
   });
 }
 
@@ -122,7 +123,7 @@ export async function handleDrop(paths: string[], target: UploadTarget) {
     return;
   }
   if (info.files === 0 && info.dirs === 0) {
-    toast("업로드할 파일이 없습니다 (바로가기 링크는 제외됩니다)", "err");
+    toast(t("업로드할 파일이 없습니다 (바로가기 링크는 제외됩니다)"), "err");
     return;
   }
 
@@ -135,10 +136,10 @@ export async function handleDrop(paths: string[], target: UploadTarget) {
 async function startUpload(job: Job, dest: string, replace: boolean) {
   const { paths, names, itemCount, target } = job;
   const id = crypto.randomUUID();
-  const label = names.length === 0 ? "파일" : names[0] + (itemCount > 1 ? ` 외 ${itemCount - 1}개` : "");
+  const label = names.length === 0 ? t("파일") : names[0] + (itemCount > 1 ? t(" 외 {0}개", itemCount - 1) : "");
 
   const bar = h("progress", { max: "1", value: "0" }) as HTMLProgressElement;
-  const text = h("div", { class: "tx-text muted" }, "연결하는 중…");
+  const text = h("div", { class: "tx-text muted" }, t("연결하는 중…"));
   const buttons = h("div", { class: "tx-buttons" });
   const destEl = h("span", { class: "muted tx-dest mono" }, `→ ${dest}`);
   const el = h("div", { class: "tx" },
@@ -146,7 +147,7 @@ async function startUpload(job: Job, dest: string, replace: boolean) {
     bar, text);
   const row: Row = { id, el, bar, text, buttons, destEl, startedAt: Date.now() };
   live.set(id, row);
-  buttons.append(h("button", { class: "btn small danger", onclick: () => void api.sftpCancel(id) }, "취소"));
+  buttons.append(h("button", { class: "btn small danger", onclick: () => void api.sftpCancel(id) }, t("취소")));
   rows.append(el);
   refreshBarVisibility();
 
@@ -159,14 +160,14 @@ async function startUpload(job: Job, dest: string, replace: boolean) {
 }
 
 function closeButton(row: Row): HTMLElement {
-  return h("button", { class: "btn small ghost", onclick: () => { live.delete(row.id); row.el.remove(); refreshBarVisibility(); } }, "닫기");
+  return h("button", { class: "btn small ghost", onclick: () => { live.delete(row.id); row.el.remove(); refreshBarVisibility(); } }, t("닫기"));
 }
 
 function fail(row: Row, message: string) {
   row.bar.classList.add("hidden");
   row.el.classList.add("bad");
   row.text.className = "tx-text";
-  row.text.textContent = `✗ 업로드 실패: ${message}`;
+  row.text.textContent = t("✗ 업로드 실패: {0}", message);
   clear(row.buttons);
   row.buttons.append(closeButton(row));
 }
@@ -178,22 +179,22 @@ function finish(row: Row, r: UploadReport, job: Job) {
   row.text.className = "tx-text";
   row.destEl.textContent = `→ ${r.dest}`; // the resolved absolute path (`~` expanded)
   const parts: string[] = [];
-  if (r.uploaded) parts.push(`${r.uploaded}개 업로드 (${fmtBytes(r.bytes)})`);
-  if (r.skipped_existing) parts.push(`${r.skipped_existing}개 이미 있어 건너뜀`);
-  if (r.failed.length) parts.push(`${r.failed.length}개 실패`);
-  if (r.left_out.length) parts.push(`${r.left_out.length}개 제외(바로가기 등)`);
-  const summary = parts.join(" · ") || "변경 없음";
+  if (r.uploaded) parts.push(t("{0}개 업로드 ({1})", r.uploaded, fmtBytes(r.bytes)));
+  if (r.skipped_existing) parts.push(t("{0}개 이미 있어 건너뜀", r.skipped_existing));
+  if (r.failed.length) parts.push(t("{0}개 실패", r.failed.length));
+  if (r.left_out.length) parts.push(t("{0}개 제외(바로가기 등)", r.left_out.length));
+  const summary = parts.join(" · ") || t("변경 없음");
 
   if (r.cancelled) {
     row.bar.classList.add("hidden");
     row.el.classList.add("warn");
-    row.text.textContent = `⏹ 취소됨 — ${summary}. 중간 파일은 서버에서 정리했습니다.`;
+    row.text.textContent = t("⏹ 취소됨 — {0}. 중간 파일은 서버에서 정리했습니다.", summary);
   } else if (r.failed.length) {
     row.bar.value = row.bar.max;
     row.el.classList.add("warn");
     row.text.textContent = `⚠ ${summary}`;
     const first = r.failed[0];
-    row.text.append(h("div", { class: "muted" }, `${first.path}: ${first.error}${r.failed.length > 1 ? ` … 외 ${r.failed.length - 1}건` : ""}`));
+    row.text.append(h("div", { class: "muted" }, `${first.path}: ${first.error}${r.failed.length > 1 ? t(" … 외 {0}건", r.failed.length - 1) : ""}`));
   } else {
     row.bar.value = row.bar.max;
     row.el.classList.add("ok");
@@ -204,13 +205,13 @@ function finish(row: Row, r: UploadReport, job: Job) {
     // Files that already existed were left alone; replacing them is a deliberate second step.
     row.buttons.append(h("button", {
       class: "btn small",
-      title: "서버에 이미 있던 같은 이름의 파일을 새 파일로 바꿉니다",
+      title: t("서버에 이미 있던 같은 이름의 파일을 새 파일로 바꿉니다"),
       onclick: () => {
         live.delete(row.id);
         row.el.remove();
         void startUpload(job, r.dest, true);
       },
-    }, "덮어쓰기로 다시"));
+    }, t("덮어쓰기로 다시")));
   }
 
   if (!r.cancelled && (r.uploaded > 0 || r.skipped_existing > 0)) {
@@ -219,12 +220,12 @@ function finish(row: Row, r: UploadReport, job: Job) {
     const cmd = sameDir ? "ls -lh" : `ls -lh -- ${shQuote(r.dest)}`;
     const ls = h("button", {
       class: "btn small",
-      title: `터미널에 \`${cmd}\` 를 입력합니다`,
+      title: t("터미널에 `{0}` 를 입력합니다", cmd),
       onclick: () => {
-        if (!target.isOpen()) return void toast("연결이 끊겨 입력할 수 없습니다", "err");
+        if (!target.isOpen()) return void toast(t("연결이 끊겨 입력할 수 없습니다"), "err");
         target.type(cmd + "\n");
       },
-    }, "ls 실행");
+    }, t("ls 실행"));
     row.buttons.append(ls);
   }
   row.buttons.append(closeButton(row));
@@ -243,9 +244,9 @@ export interface DownloadJob {
 /// (the app, not this page, picks the local path); `reuseDir` repeats the previous choice.
 export async function startDownload(job: DownloadJob, replace = false, reuseDir = false) {
   const id = crypto.randomUUID();
-  const label = job.names[0] + (job.names.length > 1 ? ` 외 ${job.names.length - 1}개` : "");
+  const label = job.names[0] + (job.names.length > 1 ? t(" 외 {0}개", job.names.length - 1) : "");
   const bar = h("progress", { max: "1", value: "0" }) as HTMLProgressElement;
-  const text = h("div", { class: "tx-text muted" }, reuseDir ? "연결하는 중…" : "저장할 폴더를 선택하세요…");
+  const text = h("div", { class: "tx-text muted" }, reuseDir ? t("연결하는 중…") : t("저장할 폴더를 선택하세요…"));
   const buttons = h("div", { class: "tx-buttons" });
   const destEl = h("span", { class: "muted tx-dest mono" }, `← ${job.dir}`);
   const el = h("div", { class: "tx" },
@@ -253,7 +254,7 @@ export async function startDownload(job: DownloadJob, replace = false, reuseDir 
     bar, text);
   const row: Row = { id, el, bar, text, buttons, destEl, startedAt: Date.now() };
   live.set(id, row);
-  buttons.append(h("button", { class: "btn small danger", onclick: () => void api.sftpCancel(id) }, "취소"));
+  buttons.append(h("button", { class: "btn small danger", onclick: () => void api.sftpCancel(id) }, t("취소")));
   rows.append(el);
   refreshBarVisibility();
   try {
@@ -270,7 +271,7 @@ export async function startDownload(job: DownloadJob, replace = false, reuseDir 
     row.bar.classList.add("hidden");
     row.el.classList.add("bad");
     row.text.className = "tx-text";
-    row.text.textContent = `✗ 받기 실패: ${errText(e)}`;
+    row.text.textContent = t("✗ 받기 실패: {0}", errText(e));
     clear(row.buttons);
     row.buttons.append(closeButton(row));
   }
@@ -281,21 +282,21 @@ function finishDownload(row: Row, r: DownloadReport, job: DownloadJob) {
   row.text.className = "tx-text";
   row.destEl.textContent = `→ ${r.dest}`;
   const parts: string[] = [];
-  if (r.downloaded) parts.push(`${r.downloaded}개 저장 (${fmtBytes(r.bytes)})`);
-  if (r.skipped_existing) parts.push(`${r.skipped_existing}개 이미 있어 건너뜀`);
-  if (r.failed.length) parts.push(`${r.failed.length}개 실패`);
-  if (r.left_out.length) parts.push(`${r.left_out.length}개 제외(바로가기·저장할 수 없는 이름 등)`);
-  const summary = parts.join(" · ") || "변경 없음";
+  if (r.downloaded) parts.push(t("{0}개 저장 ({1})", r.downloaded, fmtBytes(r.bytes)));
+  if (r.skipped_existing) parts.push(t("{0}개 이미 있어 건너뜀", r.skipped_existing));
+  if (r.failed.length) parts.push(t("{0}개 실패", r.failed.length));
+  if (r.left_out.length) parts.push(t("{0}개 제외(바로가기·저장할 수 없는 이름 등)", r.left_out.length));
+  const summary = parts.join(" · ") || t("변경 없음");
   if (r.cancelled) {
     row.bar.classList.add("hidden");
     row.el.classList.add("warn");
-    row.text.textContent = `⏹ 취소됨 — ${summary}. 중간 파일은 지웠습니다.`;
+    row.text.textContent = t("⏹ 취소됨 — {0}. 중간 파일은 지웠습니다.", summary);
   } else if (r.failed.length) {
     row.bar.value = row.bar.max;
     row.el.classList.add("warn");
     row.text.textContent = `⚠ ${summary}`;
     const first = r.failed[0];
-    row.text.append(h("div", { class: "muted" }, `${first.path}: ${first.error}${r.failed.length > 1 ? ` … 외 ${r.failed.length - 1}건` : ""}`));
+    row.text.append(h("div", { class: "muted" }, `${first.path}: ${first.error}${r.failed.length > 1 ? t(" … 외 {0}건", r.failed.length - 1) : ""}`));
   } else {
     row.bar.value = row.bar.max;
     row.el.classList.add("ok");
@@ -304,9 +305,9 @@ function finishDownload(row: Row, r: DownloadReport, job: DownloadJob) {
   if (!r.cancelled && r.skipped_existing > 0) {
     row.buttons.append(h("button", {
       class: "btn small",
-      title: "이 PC에 이미 있던 같은 이름의 파일을 새로 받은 파일로 바꿉니다",
+      title: t("이 PC에 이미 있던 같은 이름의 파일을 새로 받은 파일로 바꿉니다"),
       onclick: () => { live.delete(row.id); row.el.remove(); void startDownload(job, true, true); },
-    }, "덮어쓰기로 다시"));
+    }, t("덮어쓰기로 다시")));
   }
   row.buttons.append(closeButton(row));
 }

@@ -2,6 +2,7 @@ import { api, errText, type FileEntry, type Listing, type SearchResult } from ".
 import { clear, contextMenu, field, h, modal, toast, type MenuEntry } from "./util";
 import { fmtBytes, startDownload } from "./transfers";
 
+import { t } from "./i18n";
 /** The terminal the panel follows (the one in front). */
 export interface PanelSession {
   id: string;
@@ -61,10 +62,10 @@ const MIN_WIDTH = 260;
 const savedWidth = (() => { try { return Number(localStorage.getItem("ess.files.width")) || DEFAULT_WIDTH; } catch { return DEFAULT_WIDTH; } })();
 
 /** Mounted next to the terminals. */
-export const panel = h("div", { class: `files-panel ${isOpenFlag ? "" : "hidden"}`, "aria-label": "디렉토리", style: `width:${Math.max(MIN_WIDTH, savedWidth)}px` });
+export const panel = h("div", { class: `files-panel ${isOpenFlag ? "" : "hidden"}`, "aria-label": t("디렉토리"), style: `width:${Math.max(MIN_WIDTH, savedWidth)}px` });
 
 /** Drag handle on the panel's left edge (it sits beside the panel, so a redraw of the panel keeps it). */
-export const handle = h("div", { class: `files-resize ${isOpenFlag ? "" : "hidden"}`, title: "끌어서 너비 조절 · 더블클릭: 기본 너비", role: "separator", "aria-orientation": "vertical" });
+export const handle = h("div", { class: `files-resize ${isOpenFlag ? "" : "hidden"}`, title: t("끌어서 너비 조절 · 더블클릭: 기본 너비"), role: "separator", "aria-orientation": "vertical" });
 {
   const setWidth = (w: number, save: boolean) => {
     const room = (panel.parentElement?.clientWidth ?? 1200) - 300; // keep some room for the terminal
@@ -146,7 +147,7 @@ async function edit(dir: string, name: string, line?: number) {
   try {
     editorMod ??= await import("./editor");
   } catch (e) {
-    return void toast(`편집기를 불러오지 못했습니다: ${errText(e)}`, "err");
+    return void toast(t("편집기를 불러오지 못했습니다: {0}", errText(e)), "err");
   }
   editing = { browserId, orphan: false };
   const serverName = current.serverName;
@@ -161,7 +162,7 @@ async function edit(dir: string, name: string, line?: number) {
 
 function editEntry(st: State, e: FileEntry) {
   if (!st.listing || e.is_dir) return;
-  if (e.size > MAX_EDIT) return void toast(`${fmtBytes(e.size)} 파일은 편집기로 열 수 없습니다 (최대 2 MB). 우클릭 → 받기로 가져오세요`, "err");
+  if (e.size > MAX_EDIT) return void toast(t("{0} 파일은 편집기로 열 수 없습니다 (최대 2 MB). 우클릭 → 받기로 가져오세요", fmtBytes(e.size)), "err");
   void edit(st.listing.path, e.name);
 }
 
@@ -340,11 +341,11 @@ function hitMenu(x: number, y: number, h0: { path: string; is_dir: boolean; line
   const dir = parentOf(h0.path);
   const name = h0.path.slice(h0.path.lastIndexOf("/") + 1);
   const entries: MenuEntry[] = [];
-  if (h0.is_dir) entries.push({ label: "열기", onClick: () => void go(h0.path, { manual: true }) });
+  if (h0.is_dir) entries.push({ label: t("열기"), onClick: () => void go(h0.path, { manual: true }) });
   else {
-    entries.push({ label: "📝 편집", onClick: () => void edit(dir, name, h0.line ?? undefined) });
-    entries.push({ label: "⬇ 받기", onClick: () => { if (current) void startDownload({ serverId: current.serverId, dir, names: [name] }); } });
-    entries.push({ label: "📂 이 파일이 있는 폴더 열기", onClick: () => void go(dir, { manual: true, select: name }) });
+    entries.push({ label: t("📝 편집"), onClick: () => void edit(dir, name, h0.line ?? undefined) });
+    entries.push({ label: t("⬇ 받기"), onClick: () => { if (current) void startDownload({ serverId: current.serverId, dir, names: [name] }); } });
+    entries.push({ label: t("📂 이 파일이 있는 폴더 열기"), onClick: () => void go(dir, { manual: true, select: name }) });
   }
   contextMenu(x, y, entries);
 }
@@ -364,11 +365,11 @@ function download(names: string[]) {
 async function newFolder() {
   const st = cur();
   if (!st?.browserId || !st.listing) return;
-  const input = h("input", { type: "text", placeholder: "새 폴더", spellcheck: false });
+  const input = h("input", { type: "text", placeholder: t("새 폴더"), spellcheck: false });
   const dir = st.listing.path;
-  await modal("새 폴더", field("이름", input, dir), [
-    { label: "취소", kind: "ghost" },
-    { label: "만들기", kind: "primary", run: async () => {
+  await modal(t("새 폴더"), field(t("이름"), input, dir), [
+    { label: t("취소"), kind: "ghost" },
+    { label: t("만들기"), kind: "primary", run: async () => {
       const name = input.value.trim();
       if (!name) return false;
       try { await api.browserMkdir(st.browserId!, dir, name); } catch (e) { toast(errText(e), "err"); return false; }
@@ -382,9 +383,9 @@ async function rename(entry: FileEntry) {
   if (!st?.browserId || !st.listing) return;
   const input = h("input", { type: "text", value: entry.name, spellcheck: false });
   const dir = st.listing.path;
-  await modal("이름 바꾸기", field("새 이름", input, "같은 이름이 이미 있으면 바꾸지 않습니다"), [
-    { label: "취소", kind: "ghost" },
-    { label: "바꾸기", kind: "primary", run: async () => {
+  await modal(t("이름 바꾸기"), field(t("새 이름"), input, t("같은 이름이 이미 있으면 바꾸지 않습니다")), [
+    { label: t("취소"), kind: "ghost" },
+    { label: t("바꾸기"), kind: "primary", run: async () => {
       const name = input.value.trim();
       if (!name || name === entry.name) return;
       try { await api.browserRename(st.browserId!, dir, entry.name, name); } catch (e) { toast(errText(e), "err"); return false; }
@@ -402,20 +403,20 @@ async function remove(entries: FileEntry[]) {
   const folders = entries.filter((e) => e.is_dir && !e.is_symlink).length;
   const shown = entries.slice(0, 8).map((e) => `${e.is_dir ? "📁" : "📄"} ${e.name}`);
   const body = h("div", {},
-    h("p", { style: "margin-top:0" }, `${entries.length}개 항목을 서버에서 삭제합니다.`),
-    h("pre", { class: "snippet" }, shown.join("\n") + (entries.length > shown.length ? `\n… 외 ${entries.length - shown.length}개` : "")),
+    h("p", { style: "margin-top:0" }, t("{0}개 항목을 서버에서 삭제합니다.", entries.length)),
+    h("pre", { class: "snippet" }, shown.join("\n") + (entries.length > shown.length ? t("\n… 외 {0}개", entries.length - shown.length) : "")),
     h("div", { class: "callout warn" }, folders > 0
-      ? "폴더는 안에 든 파일까지 모두 삭제됩니다. 휴지통이 없어서 되돌릴 수 없습니다."
-      : "휴지통이 없어서 되돌릴 수 없습니다."));
-  await modal("삭제", body, [
-    { label: "취소", kind: "ghost" },
-    { label: "삭제", kind: "danger", run: async () => {
+      ? t("폴더는 안에 든 파일까지 모두 삭제됩니다. 휴지통이 없어서 되돌릴 수 없습니다.")
+      : t("휴지통이 없어서 되돌릴 수 없습니다.")));
+  await modal(t("삭제"), body, [
+    { label: t("취소"), kind: "ghost" },
+    { label: t("삭제"), kind: "danger", run: async () => {
       let failed = 0;
       let firstError = "";
       for (const e of entries) {
         try { await api.browserRemove(st.browserId!, dir, e.name); } catch (err) { failed++; firstError ||= `${e.name}: ${errText(err)}`; }
       }
-      if (failed) toast(`${failed}개를 삭제하지 못했습니다 — ${firstError}`, "err");
+      if (failed) toast(t("{0}개를 삭제하지 못했습니다 — {1}", failed, firstError), "err");
       refresh();
     } },
   ]);
@@ -449,17 +450,17 @@ function rowMenu(x: number, y: number, st: State, e: FileEntry | null) {
   const many = sel.length > 1;
   const entries: MenuEntry[] = [];
   if (e) {
-    if (!many && !e.is_dir) entries.push({ label: "📝 편집", hint: "Enter", onClick: () => editEntry(st, e) });
+    if (!many && !e.is_dir) entries.push({ label: t("📝 편집"), hint: "Enter", onClick: () => editEntry(st, e) });
     entries.push(
       e.is_dir && !many
-        ? { label: "열기", onClick: () => openEntry(st, e) }
-        : { label: many ? `⬇ ${sel.length}개 받기` : "⬇ 받기", onClick: () => download(sel.map((s) => s.name)) },
+        ? { label: t("열기"), onClick: () => openEntry(st, e) }
+        : { label: many ? t("⬇ {0}개 받기", sel.length) : t("⬇ 받기"), onClick: () => download(sel.map((s) => s.name)) },
     );
-    if (e.is_dir && !many) entries.push({ label: "⬇ 폴더 받기", onClick: () => download([e.name]) });
-    if (!many) entries.push({ label: "✎ 이름 바꾸기", onClick: () => void rename(e) });
-    entries.push({ label: many ? `🗑 ${sel.length}개 삭제…` : "🗑 삭제…", danger: true, onClick: () => void remove(sel) }, "sep");
+    if (e.is_dir && !many) entries.push({ label: t("⬇ 폴더 받기"), onClick: () => download([e.name]) });
+    if (!many) entries.push({ label: t("✎ 이름 바꾸기"), onClick: () => void rename(e) });
+    entries.push({ label: many ? t("🗑 {0}개 삭제…", sel.length) : t("🗑 삭제…"), danger: true, onClick: () => void remove(sel) }, "sep");
   }
-  entries.push({ label: "＋ 새 폴더…", onClick: () => void newFolder() }, { label: "↻ 새로고침", onClick: () => refresh() });
+  entries.push({ label: t("＋ 새 폴더…"), onClick: () => void newFolder() }, { label: t("↻ 새로고침"), onClick: () => refresh() });
   contextMenu(x, y, entries);
 }
 
@@ -509,8 +510,8 @@ function modeText(e: FileEntry): string {
 
 function accessNote(e: FileEntry): string {
   switch (e.access) {
-    case "none": return e.is_dir ? "\n🚫 권한이 없어 들어갈 수 없습니다" : "\n🚫 권한이 없어 읽을 수 없습니다";
-    case "read": return e.is_dir ? "\n🔒 볼 수만 있고 바꿀 수는 없습니다" : "\n🔒 읽기만 가능합니다(저장할 수 없음)";
+    case "none": return e.is_dir ? t("\n🚫 권한이 없어 들어갈 수 없습니다") : t("\n🚫 권한이 없어 읽을 수 없습니다");
+    case "read": return e.is_dir ? t("\n🔒 볼 수만 있고 바꿀 수는 없습니다") : t("\n🔒 읽기만 가능합니다(저장할 수 없음)");
     default: return "";
   }
 }
@@ -533,8 +534,8 @@ function hitRow(dir: string, hit: { path: string; is_dir: boolean; line: number 
   },
     h("span", { class: "ficon" }, hit.is_dir ? "📁" : "📄"),
     h("span", { class: "fname" }, name),
-    h("span", { class: "fsize muted" }, hit.line !== null ? `줄 ${hit.line}` : ""),
-    h("span", { class: "fsub muted mono" }, where === "" ? "(이 폴더)" : where),
+    h("span", { class: "fsize muted" }, hit.line !== null ? t("줄 {0}", hit.line) : ""),
+    h("span", { class: "fsub muted mono" }, where === "" ? t("(이 폴더)") : where),
     hit.snippet ? h("span", { class: "fsnip mono" }, hit.snippet) : null);
 }
 
@@ -551,7 +552,7 @@ function render() {
   handle.classList.toggle("idle", !current);
   if (!isOpenFlag) return;
   if (!current) {
-    panel.append(header("디렉토리"), h("div", { class: "fmsg muted" }, "연결된 서버가 없습니다. 서버에 연결하면 그 서버의 폴더를 여기서 볼 수 있어요."));
+    panel.append(header(t("디렉토리")), h("div", { class: "fmsg muted" }, t("연결된 서버가 없습니다. 서버에 연결하면 그 서버의 폴더를 여기서 볼 수 있어요.")));
     return;
   }
   const st = stateOf(current.serverId);
@@ -560,46 +561,46 @@ function render() {
   if (!st.browserId) {
     panel.append(st.error
       ? errorBox(st.error)
-      : h("div", { class: "fmsg muted" }, st.loading ? "서버에 연결하는 중…" : "연결 준비 중…"));
+      : h("div", { class: "fmsg muted" }, st.loading ? t("서버에 연결하는 중…") : t("연결 준비 중…")));
     return;
   }
 
   // path bar
-  const path = h("input", { class: "mono fpath", type: "text", value: st.path, spellcheck: false, title: "경로를 입력하고 Enter",
+  const path = h("input", { class: "mono fpath", type: "text", value: st.path, spellcheck: false, title: t("경로를 입력하고 Enter"),
     onkeydown: (e: KeyboardEvent) => { if (e.key === "Enter") void go((e.target as HTMLInputElement).value, { manual: true }); } });
-  const up = h("button", { class: "btn small ghost", title: "위 폴더", disabled: st.path === "/" || st.path === "", onclick: () => void go(parentOf(st.path), { manual: true }) }, "⬆");
+  const up = h("button", { class: "btn small ghost", title: t("위 폴더"), disabled: st.path === "/" || st.path === "", onclick: () => void go(parentOf(st.path), { manual: true }) }, "⬆");
   const follow = h("button", {
     class: `btn small ${st.follow ? "primary" : "ghost"}`,
-    title: current.cwd ? (st.follow ? "터미널의 폴더를 따라가는 중 (직접 이동하면 멈춥니다)" : "터미널의 현재 폴더로 이동하고 다시 따라갑니다") : "이 서버는 터미널 폴더를 알 수 없습니다 (폴더 추적 미설치)",
+    title: current.cwd ? (st.follow ? t("터미널의 폴더를 따라가는 중 (직접 이동하면 멈춥니다)") : t("터미널의 현재 폴더로 이동하고 다시 따라갑니다")) : t("이 서버는 터미널 폴더를 알 수 없습니다 (폴더 추적 미설치)"),
     disabled: !current.cwd,
     onclick: () => { st.follow = true; if (current?.cwd) void go(current.cwd, { manual: false }); },
   }, "⌖");
-  const reload = h("button", { class: "btn small ghost", title: "새로고침", onclick: () => refresh() }, "↻");
+  const reload = h("button", { class: "btn small ghost", title: t("새로고침"), onclick: () => refresh() }, "↻");
   panel.append(h("div", { class: "fbar" }, up, path, follow, reload));
 
   // search box: Enter looks below this folder; "이름" matches file/folder names, "내용" looks inside text files
-  const searchIn = h("input", { class: "fsearch-in", type: "text", placeholder: "이 폴더 아래에서 검색 (Enter)", value: st.searchText, spellcheck: false,
+  const searchIn = h("input", { class: "fsearch-in", type: "text", placeholder: t("이 폴더 아래에서 검색 (Enter)"), value: st.searchText, spellcheck: false,
     oninput: (e: Event) => { st.searchText = (e.target as HTMLInputElement).value; },
     onkeydown: (e: KeyboardEvent) => {
       if (e.key === "Enter") { e.preventDefault(); void runSearch(); }
       else if (e.key === "Escape") { e.preventDefault(); st.searchText = ""; if (st.search) closeSearch(); else render(); }
     } });
-  const kind = h("select", { class: "fsearch-kind", title: "이름: 파일·폴더 이름에 들어 있는 글자\n내용: 텍스트 파일 안에 들어 있는 글자 (바이너리·3MB 초과 파일, 다른 디스크는 제외)",
+  const kind = h("select", { class: "fsearch-kind", title: t("이름: 파일·폴더 이름에 들어 있는 글자\n내용: 텍스트 파일 안에 들어 있는 글자 (바이너리·3MB 초과 파일, 다른 디스크는 제외)"),
     onchange: (e: Event) => { st.searchKind = (e.target as HTMLSelectElement).value as "name" | "content"; if (st.searchText.trim()) void runSearch(); } },
-    h("option", { value: "name", selected: st.searchKind === "name" }, "이름"),
-    h("option", { value: "content", selected: st.searchKind === "content" }, "내용"));
+    h("option", { value: "name", selected: st.searchKind === "name" }, t("이름")),
+    h("option", { value: "content", selected: st.searchKind === "content" }, t("내용")));
   panel.append(h("div", { class: "fsearch" }, searchIn, kind,
-    h("button", { class: "btn small", title: "검색", onclick: () => void runSearch() }, "🔍")));
+    h("button", { class: "btn small", title: t("검색"), onclick: () => void runSearch() }, "🔍")));
 
   // toolbar
   const sel = selectedEntries(st);
   panel.append(h("div", { class: "ftools" },
 
-    h("button", { class: "btn small", disabled: sel.length === 0, title: "선택한 항목을 이 PC로 받기", onclick: () => download(sel.map((e) => e.name)) }, "⬇ 받기"),
-    h("button", { class: "btn small", disabled: sel.length !== 1 || sel[0].is_dir, title: "서버의 파일을 바로 편집 (Enter)", onclick: () => sel[0] && editEntry(st, sel[0]) }, "📝 편집"),
-    h("button", { class: "btn small", title: "새 폴더", onclick: () => void newFolder() }, "＋ 폴더"),
-    h("button", { class: "btn small", disabled: sel.length !== 1, onclick: () => sel[0] && void rename(sel[0]) }, "✎ 이름"),
-    h("button", { class: "btn small danger", disabled: sel.length === 0, onclick: () => void remove(sel) }, "🗑 삭제")));
+    h("button", { class: "btn small", disabled: sel.length === 0, title: t("선택한 항목을 이 PC로 받기"), onclick: () => download(sel.map((e) => e.name)) }, t("⬇ 받기")),
+    h("button", { class: "btn small", disabled: sel.length !== 1 || sel[0].is_dir, title: t("서버의 파일을 바로 편집 (Enter)"), onclick: () => sel[0] && editEntry(st, sel[0]) }, t("📝 편집")),
+    h("button", { class: "btn small", title: t("새 폴더"), onclick: () => void newFolder() }, t("＋ 폴더")),
+    h("button", { class: "btn small", disabled: sel.length !== 1, onclick: () => sel[0] && void rename(sel[0]) }, t("✎ 이름")),
+    h("button", { class: "btn small danger", disabled: sel.length === 0, onclick: () => void remove(sel) }, t("🗑 삭제"))));
 
   if (st.error) panel.append(errorBox(st.error));
 
@@ -620,18 +621,18 @@ function render() {
     const head = sr.error
       ? h("div", { class: "callout bad fsr" }, h("span", {}, sr.error), h("button", { class: "btn small ghost", onclick: () => closeSearch() }, "✕"))
       : h("div", { class: "fsr" },
-          h("span", {}, r === null ? `‘${sr.query}’ ${sr.kind === "name" ? "이름" : "내용"} 검색 중…` : `‘${sr.query}’ ${sr.kind === "name" ? "이름" : "내용"} 검색 결과 ${r.hits.length}개${r.truncated ? " 이상" : ""}`),
-          h("button", { class: "btn small ghost", title: "검색 닫기 (Esc)", onclick: () => closeSearch() }, "✕ 닫기"));
+          h("span", {}, r === null ? t("‘{0}’ {1} 검색 중…", sr.query, sr.kind === "name" ? t("이름") : t("내용")) : t("‘{0}’ {1} 검색 결과 {2}개{3}", sr.query, sr.kind === "name" ? t("이름") : t("내용"), r.hits.length, r.truncated ? t(" 이상") : "")),
+          h("button", { class: "btn small ghost", title: t("검색 닫기 (Esc)"), onclick: () => closeSearch() }, t("✕ 닫기")));
     list.append(head);
     if (r) {
-      if (r.truncated) list.append(h("div", { class: "callout warn fsr" }, `결과가 많아 ${r.hits.length}개만 보여 줍니다. 검색어를 더 구체적으로 입력하거나 더 안쪽 폴더에서 검색해 보세요.`));
-      if (r.timed_out) list.append(h("div", { class: "callout warn fsr" }, "시간 제한(20초)에 걸려 일부만 검색했을 수 있습니다. 더 안쪽 폴더에서 검색해 보세요."));
+      if (r.truncated) list.append(h("div", { class: "callout warn fsr" }, t("결과가 많아 {0}개만 보여 줍니다. 검색어를 더 구체적으로 입력하거나 더 안쪽 폴더에서 검색해 보세요.", r.hits.length)));
+      if (r.timed_out) list.append(h("div", { class: "callout warn fsr" }, t("시간 제한(20초)에 걸려 일부만 검색했을 수 있습니다. 더 안쪽 폴더에서 검색해 보세요.")));
       for (const hit of r.hits) list.append(hitRow(sr.dir, hit));
-      if (r.hits.length === 0) list.append(h("div", { class: "fmsg muted" }, "찾은 항목이 없습니다."));
+      if (r.hits.length === 0) list.append(h("div", { class: "fmsg muted" }, t("찾은 항목이 없습니다.")));
     }
     panel.append(list);
     restoreScroll(st, list);
-    panel.append(h("div", { class: "ffoot muted" }, "더블클릭: 열기/편집 · 우클릭: 받기, 폴더 열기"));
+    panel.append(h("div", { class: "ffoot muted" }, t("더블클릭: 열기/편집 · 우클릭: 받기, 폴더 열기")));
     refocusSearch(searchIn);
     return;
   }
@@ -640,7 +641,7 @@ function render() {
       class: `frow ${st.selected.has(e.name) ? "sel" : ""}${e.access === "none" ? " noacc" : ""}`,
       "data-name": e.name,
       "data-dir": e.is_dir ? "1" : null,
-      title: (e.is_symlink ? `${e.name} (바로가기 — 받기에서는 제외됩니다)` : e.name) + (e.is_dir ? "" : `\n크기: ${fmtBytes(e.size)}`) + (e.modified !== null ? `\n수정: ${fmtTime(e.modified)}` : "") + accessNote(e),
+      title: (e.is_symlink ? t("{0} (바로가기 — 받기에서는 제외됩니다)", e.name) : e.name) + (e.is_dir ? "" : t("\n크기: {0}", fmtBytes(e.size))) + (e.modified !== null ? t("\n수정: {0}", fmtTime(e.modified)) : "") + accessNote(e),
       onclick: (ev: MouseEvent) => { select(st, e.name, ev); render(); (panel.querySelector(".flist") as HTMLElement | null)?.focus({ preventScroll: true }); },
       ondblclick: () => openEntry(st, e),
       oncontextmenu: (ev: MouseEvent) => {
@@ -653,17 +654,17 @@ function render() {
       h("span", { class: "ficon" }, e.is_dir ? "📁" : e.is_symlink ? "🔗" : "📄"),
       h("span", { class: `fname${e.access === "none" ? " acc-none" : ""}` }, e.name),
       h("span", { class: "fsize muted" }, e.is_dir ? "" : fmtBytes(e.size)),
-      showPerms ? h("span", { class: "fsub muted mono", title: e.mode !== null ? `권한 ${e.mode.toString(8).padStart(3, "0")}` : "" },
+      showPerms ? h("span", { class: "fsub muted mono", title: e.mode !== null ? t("권한 {0}", e.mode.toString(8).padStart(3, "0")) : "" },
         h("span", { class: "fmode" }, modeText(e)), " ", h("span", { class: "fowner" }, ownerText(e)), " ", h("span", { class: "ftime" }, fmtTime(e.modified))) : null);
     list.append(row);
   }
-  if (!st.loading && entries.length === 0 && !st.error) list.append(h("div", { class: "fmsg muted" }, "비어 있는 폴더입니다. 파일을 끌어다 놓으면 올라갑니다."));
+  if (!st.loading && entries.length === 0 && !st.error) list.append(h("div", { class: "fmsg muted" }, t("비어 있는 폴더입니다. 파일을 끌어다 놓으면 올라갑니다.")));
   panel.append(list);
   restoreScroll(st, list);
   panel.append(h("div", { class: "ffoot muted" },
-    h("label", { class: "fperm", title: "각 항목 아래에 권한(rwx), 소유자:그룹, 수정 시각을 보여 줍니다" },
-      h("input", { type: "checkbox", checked: showPerms, onchange: (e: Event) => setPerms((e.target as HTMLInputElement).checked) }), "권한·소유자"),
-    h("span", {}, st.loading ? "불러오는 중…" : `${entries.length}개 항목${st.listing?.hidden ? ` (+${st.listing.hidden}개 생략)` : ""}${sel.length ? ` · ${sel.length}개 선택` : ""} · 끌어다 놓으면 업로드`)));
+    h("label", { class: "fperm", title: t("각 항목 아래에 권한(rwx), 소유자:그룹, 수정 시각을 보여 줍니다") },
+      h("input", { type: "checkbox", checked: showPerms, onchange: (e: Event) => setPerms((e.target as HTMLInputElement).checked) }), t("권한·소유자")),
+    h("span", {}, st.loading ? t("불러오는 중…") : t("{0}개 항목{1}{2} · 끌어다 놓으면 업로드", entries.length, st.listing?.hidden ? t(" (+{0}개 생략)", st.listing.hidden) : "", sel.length ? t(" · {0}개 선택", sel.length) : ""))));
   if (dropHint !== null) panel.classList.add("dropping");
   refocusSearch(searchIn);
 }
@@ -689,15 +690,15 @@ function header(title: string): HTMLElement {
   return h("div", { class: "fhead" },
     h("span", { class: "ftitle" }, `📁 ${title}`),
     current ? h("button", { class: `btn small fsync ${syncTerm ? "primary" : "ghost"}`, title: syncTerm
-      ? "켜짐: 여기서 디렉토리를 옮기면 터미널에도 cd를 입력합니다 (vi 등 전체 화면 프로그램 중에는 입력하지 않음). 누르면 끕니다."
-      : "꺼짐: 켜면 여기서 옮길 때 터미널에도 cd를 입력합니다", onclick: () => setSync(!syncTerm) }, "⇄ 터미널 동기화") : null,
-    h("button", { class: "btn small ghost", title: "디렉토리 패널 닫기", onclick: () => toggle() }, "✕"));
+      ? t("켜짐: 여기서 디렉토리를 옮기면 터미널에도 cd를 입력합니다 (vi 등 전체 화면 프로그램 중에는 입력하지 않음). 누르면 끕니다.")
+      : t("꺼짐: 켜면 여기서 옮길 때 터미널에도 cd를 입력합니다"), onclick: () => setSync(!syncTerm) }, t("⇄ 터미널 동기화")) : null,
+    h("button", { class: "btn small ghost", title: t("디렉토리 패널 닫기"), onclick: () => toggle() }, "✕"));
 }
 
 function errorBox(msg: string): HTMLElement {
   return h("div", { class: "callout bad ferror" },
     h("div", {}, msg),
-    h("button", { class: "btn small", onclick: () => void reconnect() }, "다시 연결"));
+    h("button", { class: "btn small", onclick: () => void reconnect() }, t("다시 연결")));
 }
 
 if (isOpenFlag) render(); // open by default: show the hint before any server is connected
