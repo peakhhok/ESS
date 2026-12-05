@@ -16,7 +16,6 @@ export function adminProblem(a: SshdAdmin): string | null {
 
 const value = (st: SshdStatus, key: string) => st.effective?.find(([k]) => k === key)?.[1];
 const passwordsAllowed = (st: SshdStatus) => value(st, "passwordauthentication") === "yes" || value(st, "kbdinteractiveauthentication") === "yes";
-const hasEssFile = (st: SshdStatus) => st.lines.some((l) => l.file.endsWith("/00-ess.conf")) || false;
 
 const CHANGE_TEXT: Record<SshdChangeKind, { title: string; what: string }> = {
   password_login_off: { title: t("비밀번호 로그인 끄기"), what: t("이 서버가 비밀번호로는 로그인을 받지 않고 키로만 받도록 바꿉니다.") },
@@ -110,7 +109,6 @@ export async function sshdDialog(server: Server, loginIsPassword: boolean, store
     const add = (c: SshdChangeKind, primary = false) => btns.push(h("button", { class: `btn small ${primary ? "primary" : ""}`, type: "button", onclick: () => void doChange(c) }, CHANGE_TEXT[c].title));
     if (!isPw && passwordsAllowed(st)) add("password_login_off", true);
     if (value(st, "permitrootlogin") !== "no" && server.user !== "root") add("root_login_off");
-    if (hasEssFile(st)) add("revert");
     if (btns.length) {
       actions.append(h("div", { class: "callout" },
         h("div", {}, h("b", {}, t("설정 바꾸기"))),
@@ -143,7 +141,7 @@ export async function sshdDialog(server: Server, loginIsPassword: boolean, store
   const HIST: Record<string, string> = { applied: t("적용됨"), rolled_back: t("되돌려짐"), auto_restore_pending: t("확정 못 함"), not_applied: t("바꾸지 않음"), error: t("오류") };
   /** What ESS changed on this server and when, each with an undo that hands the old values back. */
   const historyBox = (st: SshdStatus, list: ChangeRecord[]): HTMLElement | null => {
-    const rows = list.filter((r) => r.kind === "sshd").slice(0, 8);
+    const rows = list.filter((r) => r.kind === "sshd").slice(0, 12);
     if (!rows.length) return null;
     const undo = async (r: ChangeRecord) => {
       const pairs = r.revert!;
@@ -156,13 +154,28 @@ export async function sshdDialog(server: Server, loginIsPassword: boolean, store
         await query(true);
       } catch (e) { outcome.replaceChildren(h("div", { class: "callout bad" }, errText(e))); }
     };
+    /** null = it can be undone; otherwise the sentence saying why not. */
+    const whyNot = (r: ChangeRecord): string | null => {
+      if (r.outcome !== "applied") return t("서버에 적용되지 않은 변경이라 되돌릴 것이 없습니다.");
+      if (!r.revert) return t("이 변경은 바꾸기 전 값을 남기지 않아 되돌릴 수 없습니다. (이전 버전에서 바꾼 기록이거나 빠른 변경 버튼으로 바꾼 것입니다.)");
+      const same = r.revert.every(([n, v]) => n === ADVANCED ? st.advanced.trim() === v.trim() : (currentOf(st, n) ?? "") === v);
+      if (same) return t("지금 값이 이미 바꾸기 전 값과 같아서 되돌릴 것이 없습니다.");
+      return null;
+    };
     return h("div", { class: "callout", style: "margin-top:10px" },
-      h("div", { style: "font-weight:600;margin-bottom:4px" }, t("ESS가 바꾼 기록")),
-      ...rows.map((r) => h("div", { class: "sshd-hrow", title: r.detail },
-        h("span", { class: "mono muted" }, fmtDateTime(r.at)),
-        h("span", { class: "sshd-hsum" }, r.summary.replace(/^SSH 설정 변경: /, "")),
-        h("span", { class: `pill ${r.outcome === "applied" ? "" : "warn"}` }, HIST[r.outcome] ?? r.outcome),
-        r.revert && r.outcome === "applied" ? h("button", { class: "btn small ghost", type: "button", onclick: () => void undo(r) }, t("되돌리기")) : h("span", {}))));
+      h("div", { style: "font-weight:600;margin-bottom:4px" }, t("변경 타임라인")),
+      ...rows.map((r) => {
+        const why = whyNot(r);
+        const btn = why
+          ? h("button", { class: "btn small undo no", type: "button", "aria-disabled": "true", onclick: () => toast(why, "err") }, t("되돌리기"))
+          : h("button", { class: "btn small undo ok", type: "button", title: t("이 변경을 바꾸기 전 값으로 되돌립니다"), onclick: () => void undo(r) }, t("되돌리기"));
+        if (why) btn.title = why;
+        return h("div", { class: "sshd-hrow", title: r.detail },
+          h("span", { class: "mono muted" }, fmtDateTime(r.at)),
+          h("span", { class: "sshd-hsum" }, r.summary.replace(/^SSH 설정 변경: /, "")),
+          h("span", { class: `pill ${r.outcome === "applied" ? "" : "warn"}` }, HIST[r.outcome] ?? r.outcome),
+          btn);
+      }));
   };
 
   let drawn = 0;
