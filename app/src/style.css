@@ -719,8 +719,9 @@ button.sr-base-i:hover { background: var(--panel-2); }
 .st-main .good { color: var(--accent); } .st-main .bad { color: var(--danger); } .st-main .warn { color: var(--warn); }
 
 /* detail views of 서버 상태 */
-.dt-pairs { display: grid; grid-template-columns: minmax(180px, 280px) 1fr; gap: 4px 14px; font-size: 13px; }
+.dt-pairs { display: grid; grid-template-columns: minmax(180px, auto) 1fr; gap: 4px 14px; font-size: 13px; }
 .dt-v { word-break: break-all; }
+.dt-pairs > .muted { overflow-wrap: anywhere; }
 .dt-click { cursor: pointer; }
 .dt-click:hover { background: var(--panel-2); }
 .dt-proc .st-card { margin-bottom: 8px; }
