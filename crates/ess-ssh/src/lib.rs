@@ -14,6 +14,7 @@ mod install;
 mod logs;
 mod search;
 mod sshd;
+mod disk;
 mod stats;
 mod sftp;
 mod textfile;
@@ -32,6 +33,7 @@ pub use firewall::{firewall_change, firewall_change_with, firewall_status, firew
 pub use logs::{fetch_logs, log_sources, LogQuery, LogReport, LogSince, LogSource, LogSources};
 pub use install::{install_packages, InstallReport};
 pub use tools::{command_help, probe_tools, CommandHelp, ToolsReport};
+pub use disk::{server_disks, BlockDev, DiskFinding, DiskReport, FsUse, SmartDisk};
 pub use stats::{server_stats, CpuStats, Disk, Iface, MemStats, NetStats, Proc, Stats, Temp};
 pub use sshd::{sshd_apply_unconfirmed, sshd_change, sshd_change_with, sshd_set, sshd_status, Admin, ChangeOutcome, ChangeReport, ConfigLine, Finding, Level, Paths as SshdPaths, OptionKind, Plan as SshdPlan, SshdChange, SshdStatus, SSHD_OPTIONS};
 pub use sftp::{plan_local, upload, Failure, LocalEntry, Overwrite, Plan, Progress, UploadReport, UploadRequest};

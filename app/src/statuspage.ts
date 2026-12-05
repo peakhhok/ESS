@@ -5,6 +5,7 @@
 
 import { api, errText, type Overview, type ServerStats, type StatProc } from "./api";
 import { clear, h } from "./util";
+import { renderDiskDetail } from "./diskdetail";
 import { fmtBytes } from "./transfers";
 
 import { t } from "./i18n";
@@ -13,6 +14,7 @@ let chosen: string | null = null;
 let timer: number | null = null;
 let intervalSecs = 3;
 let paused = false;
+let detail: "disk" | null = null;
 
 interface Hist { cpu: number[]; mem: number[]; rx: number[]; tx: number[] }
 const hist = new Map<string, Hist>();
@@ -21,6 +23,21 @@ const histOf = (id: string): Hist => {
   if (!x) hist.set(id, (x = { cpu: [], mem: [], rx: [], tx: [] }));
   return x;
 };
+// Which cards to show (edit button): stored on this PC only.
+const CARD_IDS = ["cpu", "mem", "temp", "disk", "net", "procs"] as const;
+type CardId = (typeof CARD_IDS)[number];
+const cardName = (c: CardId) => ({ cpu: t("CPU"), mem: t("메모리"), temp: t("온도"), disk: t("디스크"), net: t("네트워크"), procs: t("프로세스") })[c];
+function shownCards(): Set<CardId> {
+  try {
+    const raw = JSON.parse(localStorage.getItem("ess.statusCards") ?? "null") as unknown;
+    if (Array.isArray(raw)) return new Set(CARD_IDS.filter((c) => raw.includes(c)));
+  } catch { /* ignore */ }
+  return new Set(CARD_IDS);
+}
+function saveShown(set: Set<CardId>) {
+  try { localStorage.setItem("ess.statusCards", JSON.stringify([...set])); } catch { /* ignore */ }
+}
+
 const push = (a: number[], v: number) => { a.push(v); while (a.length > HISTORY) a.shift(); };
 
 const grade = (pct: number) => (pct >= 85 ? "bad" : pct >= 60 ? "warn" : "good");
@@ -66,6 +83,13 @@ function card(title: string, ...kids: (Node | null)[]): HTMLElement {
   return h("div", { class: "st-card" }, h("div", { class: "st-ct" }, title), ...kids);
 }
 
+/** A card that opens a detail view when clicked. */
+function linkCard(title: string, onOpen: () => void, ...kids: (Node | null)[]): HTMLElement {
+  const c = h("div", { class: "st-card st-link", role: "button", tabindex: "0", title: t("눌러서 자세히 보기"), onclick: onOpen, onkeydown: (e: KeyboardEvent) => { if (e.key === "Enter") onOpen(); } },
+    h("div", { class: "st-ct" }, title, h("span", { class: "spacer" }), h("span", { class: "st-more" }, t("자세히 ›"))), ...kids);
+  return c;
+}
+
 export function renderStatus(container: HTMLElement, ov: Overview) {
   clear(container);
   if (timer !== null) { window.clearInterval(timer); timer = null; }
@@ -81,7 +105,7 @@ export function renderStatus(container: HTMLElement, ov: Overview) {
   const paintList = () => {
     clear(listEl);
     for (const s of servers) {
-      listEl.append(h("button", { class: `lg-server ${chosen === s.id ? "on" : ""}`, type: "button", onclick: () => { chosen = s.id; paintList(); open(s.id); } },
+      listEl.append(h("button", { class: `lg-server ${chosen === s.id ? "on" : ""}`, type: "button", onclick: () => { chosen = s.id; detail = null; paintList(); open(s.id); } },
         h("div", { class: "name" }, `${s.jump_only ? "🚪 " : ""}${s.name}`),
         h("div", { class: "addr mono muted" }, `${s.user}@${s.host}`)));
     }
@@ -90,6 +114,10 @@ export function renderStatus(container: HTMLElement, ov: Overview) {
   function open(id: string) {
     if (timer !== null) { window.clearInterval(timer); timer = null; }
     const server = servers.find((s) => s.id === id)!;
+    if (detail === "disk") {
+      renderDiskDetail(mainEl, server, ov, () => { detail = null; open(id); });
+      return;
+    }
     let token = 0;
     let inflight = false;
     let last: ServerStats | null = null;
@@ -98,6 +126,10 @@ export function renderStatus(container: HTMLElement, ov: Overview) {
     let showAll = false;
 
     const head = h("div", { class: "st-head" });
+    const shown = shownCards();
+    let editing = false;
+    const editEl = h("div", { class: "st-edit" });
+    const editBtn = h("button", { class: "btn small", type: "button", title: t("보고 싶은 항목만 골라서 봅니다"), onclick: () => { editing = !editing; paintEdit(); } }, t("✎ 편집"));
     const errEl = h("div", {});
     const cpuEl = h("div", {});
     const memEl = h("div", {});
@@ -112,18 +144,29 @@ export function renderStatus(container: HTMLElement, ov: Overview) {
       ...[[2, t("2초")], [3, t("3초")], [5, t("5초")], [10, t("10초")]].map(([n, l]) => h("option", { value: String(n), selected: n === intervalSecs }, String(l))));
     const pauseBtn = h("button", { class: "btn small", type: "button", onclick: () => { paused = !paused; pauseBtn.textContent = paused ? t("▶ 계속") : t("⏸ 멈춤"); } }, paused ? t("▶ 계속") : t("⏸ 멈춤"));
 
-    mainEl.replaceChildren(
-      head,
-      errEl,
-      h("div", { class: "st-grid" }, cpuEl, memEl, tempEl, diskEl, netEl),
-      h("div", { class: "st-card st-procs" },
+    const procCard = h("div", { class: "st-card st-procs" },
         h("div", { class: "st-ct" }, t("프로세스"), h("span", { class: "spacer" }), search),
         h("div", { class: "st-scroll" }, h("table", { class: "st-table" },
           h("thead", {}, h("tr", {}, sortBtn("pid", "PID"), h("th", {}, t("사용자")), sortBtn("cpu", "CPU %"), sortBtn("mem", t("메모리 %")), h("th", {}, t("메모리")), h("th", {}, t("스레드")), h("th", {}, t("명령")))),
           procBody)),
-        procInfo));
+        procInfo);
+    const slots: Record<CardId, HTMLElement> = { cpu: cpuEl, mem: memEl, temp: tempEl, disk: diskEl, net: netEl, procs: procCard };
+    const applyShown = () => { for (const c of CARD_IDS) slots[c].hidden = !shown.has(c); };
+    function paintEdit() {
+      editEl.replaceChildren();
+      editBtn.classList.toggle("primary", editing);
+      editBtn.textContent = editing ? t("✓ 완료") : t("✎ 편집");
+      if (!editing) return;
+      editEl.append(h("span", { class: "muted" }, t("볼 항목을 고르세요")),
+        ...CARD_IDS.map((c) => h("label", { class: "st-pick" }, h("input", { type: "checkbox", checked: shown.has(c), onchange: (e: Event) => {
+          if ((e.target as HTMLInputElement).checked) shown.add(c); else shown.delete(c);
+          saveShown(shown); applyShown();
+        } }), cardName(c))));
+    }
+    mainEl.replaceChildren(head, editEl, errEl, h("div", { class: "st-grid" }, cpuEl, memEl, tempEl, diskEl, netEl), procCard);
+    applyShown(); paintEdit();
     head.append(h("b", {}, server.name), h("span", { class: "muted" }, `  ${server.user}@${server.host}`), h("span", { class: "spacer" }),
-      h("span", { class: "muted" }, t("갱신 간격")), intervalSel, pauseBtn);
+      h("span", { class: "muted" }, t("갱신 간격")), intervalSel, pauseBtn, editBtn);
     cpuEl.append(h("div", { class: "muted st-wait" }, t("서버에 연결해 읽는 중…")));
 
     function paintProcs() {
@@ -151,7 +194,7 @@ export function renderStatus(container: HTMLElement, ov: Overview) {
       const memPct = s.mem.total ? (s.mem.used / s.mem.total) * 100 : 0;
       clear(head);
       head.append(h("b", {}, server.name), h("span", { class: "muted" }, t("  {0} · {1} · 커널 {2}", s.host || server.host, s.os || t("리눅스"), s.kernel)), h("span", { class: "spacer" }),
-        h("span", { class: "muted" }, t("가동 {0} · 부하 {1}", fmtUptime(s.uptime_secs), s.load.map((x) => x.toFixed(2)).join(" "))), intervalSel, pauseBtn);
+        h("span", { class: "muted" }, t("가동 {0} · 부하 {1}", fmtUptime(s.uptime_secs), s.load.map((x) => x.toFixed(2)).join(" "))), intervalSel, pauseBtn, editBtn);
 
       // CPU
       const cores = s.cpu.per_core;
@@ -178,7 +221,7 @@ export function renderStatus(container: HTMLElement, ov: Overview) {
         : [h("div", { class: "muted st-sub" }, t("읽을 수 있는 온도 센서가 없습니다 (가상 머신·일부 장비는 센서를 보여 주지 않습니다)."))])));
 
       // disks
-      diskEl.replaceChildren(card(t("디스크"), ...(s.disks.length
+      diskEl.replaceChildren(linkCard(t("디스크"), () => { detail = "disk"; open(id); }, ...(s.disks.length
         ? s.disks.map((d) => {
           const p = d.total ? (d.used / d.total) * 100 : 0;
           return h("div", { class: "st-disk", title: `${d.device} (${d.fstype})` },

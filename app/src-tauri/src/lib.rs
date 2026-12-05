@@ -857,6 +857,15 @@ async fn server_stats(state: State<'_, AppState>, server_id: String) -> R<ess_ss
     ess_ssh::server_stats(&server, &key, &via, ess_ssh::Timeouts::default()).await.map_err(e)
 }
 
+/// The storage layout and state of one server (the disk detail of 서버 상태). Read-only; SMART is
+/// read too when a sudo password is kept/typed (or the login is root).
+#[tauri::command]
+async fn server_disks(state: State<'_, AppState>, server_id: String, sudo_password: Option<String>) -> R<ess_ssh::DiskReport> {
+    let (server, key, via) = state.svc.terminal_target(&server_id).map_err(e)?;
+    let pw = pick_sudo(&state.svc, &server_id, &key, sudo_password, false);
+    ess_ssh::server_disks(&server, &key, &via, pw.as_deref(), ess_ssh::Timeouts::default()).await.map_err(e)
+}
+
 /// The security basics of one server in one report (SSH, firewall, accounts, login protection,
 /// updates, open ports). Read-only; uses the kept (or typed) sudo password when there is one.
 #[tauri::command]
@@ -1270,6 +1279,7 @@ pub fn run() {
             log_sources,
             fetch_logs,
             server_stats,
+            server_disks,
             security_report,
             sshd_status,
             sshd_register_sudo,

@@ -371,3 +371,9 @@ Debian/Ubuntu의 기본 `vi`는 `vim-tiny`이고, 사용자 `~/.vimrc`(또는 `~
 - `node scripts/i18n-wrap.mjs <파일>` 은 새 파일의 한글 문자열을 `t()` 로 감싸는 1회용 도구(비교·case·메서드 인자는 건드리지 않고 목록으로 알려 줌).
 - v0.29.0: 모든 화면 문구와 참고 DB(cmd-help·screen-help·sql-help·tools-catalog)를 번역. Rust 가 만드는 문구(보안 리포트·오류 등)는 아직 한국어(다음 단계: 프런트에서 템플릿 매칭으로 번역).
 - v0.29.0 메뉴 순서: 왼쪽 메뉴 항목을 0.38초 누르고 있으면 들려 올라가고(드래그 모드) 끌어서 순서를 바꾼다. 순서는 localStorage `ess.navOrder` 에 저장(새 버전에서 메뉴가 늘면 기본 위치에 끼워 넣음). 누르자마자 움직이면 일반 클릭·스크롤로 취급.
+
+## 서버 상태: 카드 선택 + 디스크 상세 (다음 버전)
+- 서버 상태 화면 오른쪽 위 `✎ 편집` → 보고 싶은 카드(CPU/메모리/온도/디스크/네트워크/프로세스)를 체크. 선택은 localStorage `ess.statusCards` (이 PC 전용, 서버 공통).
+- 디스크 카드를 누르면 `diskdetail.ts` 상세 화면(← 서버 상태로 돌아옴). 백엔드 `crates/ess-ssh/src/disk.rs` 의 `server_disks` 가 한 번 읽어 온다(폴링 안 함): `lsblk -b -P`(없으면 /proc/partitions)로 구조 트리, `df -PT`·`df -iP` 로 공간·inode, `/proc/mounts` 로 읽기 전용 여부, `/proc/mdstat` 로 RAID, `smartctl -H -A` 로 SMART.
+- SMART 는 관리자 권한이 필요해서 root 로그인이거나 sudo 비밀번호(저장/입력)가 있을 때만 스크립트에 붙인다. 없으면 나머지는 그대로 보여 주고 "SMART 는 읽지 않았다"고 안내.
+- 요약(findings): 공간 80%↑ 경고/90%↑ 위험, inode 80/90%, 의도치 않은 읽기 전용 마운트, 저하된 RAID([U_]), SMART 실패·불량 섹터·SSD 수명·온도.

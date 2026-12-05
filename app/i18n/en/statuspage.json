@@ -41,5 +41,12 @@
  "디스크 정보를 읽지 못했습니다.": "Could not read disk information.",
  "네트워크": "Network",
  "서버 상태를 읽지 못했습니다: {0}": "Could not read the server status: {0}",
- "왼쪽에서 서버를 고르면 실시간 상태가 나옵니다. (읽기 전용 · 약 1초 동안 두 번 읽어 속도를 계산합니다)": "Pick a server on the left to see its live status. (Read only · it reads twice over about a second to work out speeds)"
+ "왼쪽에서 서버를 고르면 실시간 상태가 나옵니다. (읽기 전용 · 약 1초 동안 두 번 읽어 속도를 계산합니다)": "Pick a server on the left to see its live status. (Read only · it reads twice over about a second to work out speeds)",
+ "CPU": "CPU",
+ "보고 싶은 항목만 골라서 봅니다": "Choose which items to show",
+ "✎ 편집": "✎ Edit",
+ "✓ 완료": "✓ Done",
+ "볼 항목을 고르세요": "Choose what to show",
+ "눌러서 자세히 보기": "Click for details",
+ "자세히 ›": "Details ›"
 }

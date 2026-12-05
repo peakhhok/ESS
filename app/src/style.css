@@ -678,3 +678,25 @@ button.sr-base-i:hover { background: var(--panel-2); }
 .nav button.item.nav-lift { position: relative; z-index: 5; background: var(--panel-2); color: var(--text); box-shadow: 0 6px 18px rgba(0,0,0,.35); opacity: .95; pointer-events: none; }
 .nav button.item.nav-drop-before { box-shadow: 0 -2px 0 var(--accent); }
 .nav button.item.nav-drop-after { box-shadow: 0 2px 0 var(--accent); }
+
+/* server status: choose which cards to show */
+.st-edit { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; padding: 8px 12px; margin: 0 0 10px; border: 1px dashed var(--line); border-radius: 8px; }
+.st-edit:empty { display: none; }
+.st-pick { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+.st-grid > [hidden], .st-main [hidden] { display: none !important; }
+
+/* status cards that open a detail view, and the disk detail */
+.st-link { cursor: pointer; }
+.st-link:hover { border-color: var(--accent); }
+.st-more { color: var(--muted); font-size: 12px; font-weight: 400; }
+.st-link:hover .st-more { color: var(--accent); }
+.dk-finds { display: flex; flex-direction: column; gap: 8px; }
+.dk-find { border-left: 3px solid var(--line); padding: 4px 10px; font-size: 13px; }
+.dk-find.bad { border-left-color: var(--danger); } .dk-find.bad b { color: var(--danger); }
+.dk-find.warn { border-left-color: var(--warn); } .dk-find.warn b { color: var(--warn); }
+.dk-find.good { border-left-color: var(--accent); } .dk-find.good b { color: var(--accent); }
+.dk-table td, .dk-table th { white-space: nowrap; }
+.dk-use { min-width: 190px; } .dk-use .st-bar { display: inline-block; width: 120px; vertical-align: middle; }
+.dk-ro { color: var(--warn); font-size: 11px; border: 1px solid #6b5313; border-radius: 4px; padding: 0 4px; }
+.dk-pre { margin: 0; white-space: pre; overflow-x: auto; font-size: 12px; }
+.st-main .good { color: var(--accent); } .st-main .bad { color: var(--danger); } .st-main .warn { color: var(--warn); }

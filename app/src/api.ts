@@ -440,6 +440,12 @@ export interface ServerStats {
   cpu: CpuStats; mem: MemStats; temps: StatTemp[]; disks: StatDisk[]; net: StatNet; procs: StatProc[]; proc_total: number;
 }
 
+export interface DiskDev { name: string; parent: string | null; kind: string; size: number; model: string; rotational: boolean | null; fstype: string; label: string; mount: string; read_only: boolean; depth: number }
+export interface DiskFs { device: string; mount: string; fstype: string; total: number; used: number; avail: number; pct: number; inodes_total: number; inodes_used: number; inode_pct: number | null; read_only: boolean }
+export interface DiskSmart { device: string; healthy: boolean | null; temp_c: number | null; power_on_hours: number | null; reallocated: number | null; pending: number | null; percent_used: number | null; note: string | null }
+export interface DiskFinding { level: "bad" | "warn" | "info" | "good"; title: string; detail: string }
+export interface DiskReport { devices: DiskDev[]; filesystems: DiskFs[]; raid: string[]; smart: DiskSmart[]; smart_state: "read" | "no_smartctl" | "need_admin" | "wrong_password"; note: string | null; findings: DiskFinding[] }
+
 export const api = {
   touch: () => invoke<void>("touch"),
   appVersion: () => invoke<string>("app_version"),
@@ -526,6 +532,7 @@ export const api = {
     invoke<ChangeReport>("firewall_change", { serverId, backend, action, sudoPassword, useLoginPassword }),
   changeHistory: (serverId: string) => invoke<ChangeRecord[]>("change_history", { serverId }),
   clearChangeHistory: (serverId: string) => invoke<void>("clear_change_history", { serverId }),
+  serverDisks: (serverId: string, sudoPassword: string | null) => invoke<DiskReport>("server_disks", { serverId, sudoPassword }),
   serverStats: (serverId: string) => invoke<ServerStats>("server_stats", { serverId }),
   securityReport: (serverId: string, sudoPassword: string | null) => invoke<SecurityReport>("security_report", { serverId, sudoPassword }),
   reportNotes: (serverId: string) => invoke<ReportNote[]>("report_notes", { serverId }),
