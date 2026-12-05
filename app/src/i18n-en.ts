@@ -3785,5 +3785,10 @@ export const EN: Record<string, string> = {
  "🖥 서버 추가": "🖥 Add server",
  "단독으로 접속하는 서버": "a server you log into directly",
  "아직 이 안에 서버가 없습니다": "No servers in here yet",
- "단독 서버": "Standalone servers"
+ "단독 서버": "Standalone servers",
+ "대소문자 구분": "Match case",
+ "정규식": "Regex",
+ "이전 (Shift+Enter)": "Previous (Shift+Enter)",
+ "다음 (Enter)": "Next (Enter)",
+ "정규식 오류": "Invalid regex"
 };

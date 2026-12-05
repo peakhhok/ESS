@@ -11,3 +11,4 @@ app/src-tauri/gen/
 *.key.pub
 !scripts/fixtures/*.key.pub
 compat-out/
+.claude/worktrees/

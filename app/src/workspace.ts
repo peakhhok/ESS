@@ -3,6 +3,7 @@ import { PROBE_NAMES, type ToolsInfo } from "./install-help";
 import { sshSettingsEntry } from "./sshmenu";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
+import { SearchAddon } from "@xterm/addon-search";
 import "@xterm/xterm/css/xterm.css";
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import { api, errText, events, type Overview, type Server, type ServerInput } from "./api";
@@ -453,6 +454,49 @@ export function parseOsc7(data: string): string | null {
   return /[\u0000-\u001f\u007f]/.test(path) ? null : path;
 }
 
+/**
+ * The small search box at the top right of a terminal (Ctrl+F): finds text in everything the terminal still
+ * remembers, Enter / Shift+Enter go to the next / previous match, Esc closes it.
+ */
+function searchBar(term: Terminal, search: SearchAddon, pane: HTMLElement): { open: () => void } {
+  let caseOn = false;
+  let regexOn = false;
+  const input = h("input", { type: "text", class: "ts-input", placeholder: t("검색"), spellcheck: false }) as HTMLInputElement;
+  const count = h("span", { class: "ts-count muted" }, "");
+  const caseBtn = h("button", { class: "ts-btn", type: "button", title: t("대소문자 구분") }, "Aa");
+  const regexBtn = h("button", { class: "ts-btn", type: "button", title: t("정규식") }, ".*");
+  const prev = h("button", { class: "ts-btn", type: "button", title: t("이전 (Shift+Enter)") }, "↑");
+  const next = h("button", { class: "ts-btn", type: "button", title: t("다음 (Enter)") }, "↓");
+  const closeBtn = h("button", { class: "ts-btn", type: "button", title: t("닫기 (Esc)") }, "✕");
+  const bar = h("div", { class: "term-search hidden" }, input, count, caseBtn, regexBtn, prev, next, closeBtn);
+  pane.append(bar);
+  const decorations = { matchBackground: "#5b4b00", matchBorder: "#a68a00", matchOverviewRuler: "#a68a00", activeMatchBackground: "#b58900", activeMatchBorder: "#ffd33d", activeMatchColorOverviewRuler: "#ffd33d" };
+  const opts = (incremental: boolean) => ({ caseSensitive: caseOn, regex: regexOn, incremental, decorations });
+  const go = (dir: 1 | -1, incremental = false) => {
+    if (!input.value) { search.clearDecorations(); count.textContent = ""; return; }
+    // An invalid regular expression must not reach the addon (it would log errors on every key).
+    if (regexOn) { try { new RegExp(input.value); } catch { search.clearDecorations(); count.textContent = t("정규식 오류"); return; } }
+    dir === 1 ? search.findNext(input.value, opts(incremental)) : search.findPrevious(input.value, opts(false));
+  };
+  search.onDidChangeResults(({ resultIndex, resultCount }) => {
+    count.textContent = !input.value ? "" : resultCount === 0 ? t("없음") : resultIndex < 0 ? `${resultCount}+` : `${resultIndex + 1}/${resultCount}`;
+  });
+  const toggle = (btn: HTMLElement, on: boolean) => btn.classList.toggle("on", on);
+  caseBtn.addEventListener("click", () => { caseOn = !caseOn; toggle(caseBtn, caseOn); go(1, true); input.focus(); });
+  regexBtn.addEventListener("click", () => { regexOn = !regexOn; toggle(regexBtn, regexOn); go(1, true); input.focus(); });
+  prev.addEventListener("click", () => { go(-1); input.focus(); });
+  next.addEventListener("click", () => { go(1); input.focus(); });
+  const close = () => { bar.classList.add("hidden"); search.clearDecorations(); count.textContent = ""; term.focus(); };
+  closeBtn.addEventListener("click", close);
+  input.addEventListener("input", () => go(1, true));
+  input.addEventListener("keydown", (e) => {
+    e.stopPropagation();
+    if (e.key === "Enter") { e.preventDefault(); go(e.shiftKey ? -1 : 1); }
+    else if (e.key === "Escape") { e.preventDefault(); close(); }
+  });
+  return { open: () => { bar.classList.remove("hidden"); input.focus(); input.select(); if (input.value) go(1, true); } };
+}
+
 async function openSession(server: Server) {
   // Always use the freshest copy (host key may have just been pinned).
   const fresh = ov.servers.find((s) => s.id === server.id) ?? server;
@@ -465,12 +509,16 @@ async function openSession(server: Server) {
     cursorBlink: true,
     fontFamily: 'Consolas, "Cascadia Mono", ui-monospace, monospace',
     fontSize: 14,
-    scrollback: 5000,
+    scrollback: 20000,
+    allowProposedApi: true, // the search addon colours matches with decorations
     theme: { background: "#0a0e1a", foreground: "#e5e9f2", cursor: "#34d399", selectionBackground: "#2b3a5c" },
   });
   const fit = new FitAddon();
   term.loadAddon(fit);
+  const search = new SearchAddon();
+  term.loadAddon(search);
   term.open(pane);
+  const finder = searchBar(term, search, pane);
   // Make the new pane visible before measuring.
   for (const s of sessions.values()) { s.pane.classList.add("hidden"); s.tab.classList.remove("active"); }
   fit.fit();
@@ -522,6 +570,8 @@ async function openSession(server: Server) {
       return false;
     }
     if ((e.ctrlKey && key === "v") || (e.shiftKey && e.key === "Insert")) return false;
+    // Ctrl+F searches what is already on the screen, but never steals it from a full-screen program (vim, less, top…).
+    if (e.ctrlKey && !e.shiftKey && !e.altKey && key === "f" && term.buffer.active.type === "normal") { finder.open(); return false; }
     return true;
   });
   pane.addEventListener("contextmenu", (e) => {

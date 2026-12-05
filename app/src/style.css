@@ -747,3 +747,10 @@ button.sr-base-i:hover { background: var(--panel-2); }
 .sshd-hrow { display: flex; gap: 8px; align-items: center; padding: 3px 0; border-top: 1px solid var(--line); }
 .sshd-hrow:first-of-type { border-top: 0; }
 .sshd-hsum { flex: 1; min-width: 0; overflow-wrap: anywhere; font-size: 12px; }
+.term-search { position: absolute; top: 10px; right: 22px; z-index: 5; display: flex; align-items: center; gap: 4px; padding: 4px 6px; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; box-shadow: 0 4px 14px rgba(0,0,0,.4); }
+.term-search.hidden { display: none; }
+.ts-input { width: 170px; padding: 3px 6px; font-size: 12px; }
+.ts-count { min-width: 38px; text-align: center; font-size: 11px; white-space: nowrap; }
+.ts-btn { background: transparent; border: 1px solid transparent; color: var(--muted); border-radius: 4px; padding: 1px 6px; font-size: 12px; cursor: pointer; }
+.ts-btn:hover { color: var(--text); border-color: var(--line); }
+.ts-btn.on { color: var(--accent); border-color: var(--accent); }
