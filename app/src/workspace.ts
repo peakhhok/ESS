@@ -1,6 +1,7 @@
 import { sshdDialog } from "./sshd";
 import { PROBE_NAMES, type ToolsInfo } from "./install-help";
 import { sshSettingsEntry } from "./sshmenu";
+import { forwardsEntry } from "./forwards";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { SearchAddon } from "@xterm/addon-search";
@@ -657,7 +658,7 @@ function serverMenu(x: number, y: number, server: Server) {
     }));
     if (mine.length > 1) entries.push({ label: t("✕ 모든 세션 종료"), danger: true, onClick: () => disconnect(server) });
   }
-  entries.push("sep", sshEntry(server));
+  entries.push("sep", sshEntry(server), forwardsEntry(server));
   entries.push("sep");
   if (server.jump_only) entries.push({ label: t("＋ 이 경유 서버 안에 서버 추가…"), onClick: () => void serverDialog(undefined, { via: server.id }) });
   entries.push({ label: t("✎ 서버 편집…"), onClick: () => void serverDialog(server) },
@@ -680,7 +681,7 @@ function tabMenu(x: number, y: number, s: Session) {
   if (others.length > 0) {
     entries.push("sep", { label: t("✕ 같은 서버의 다른 세션 {0}개 닫기", others.length), danger: true, onClick: () => others.forEach((o) => closeSession(o.id)) });
   }
-  entries.push("sep", sshEntry(s.server));
+  entries.push("sep", sshEntry(s.server), forwardsEntry(s.server));
   contextMenu(x, y, entries);
 }
 

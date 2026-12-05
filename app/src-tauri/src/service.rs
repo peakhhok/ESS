@@ -6,8 +6,8 @@
 use ess_core::keys::{generate_key, import_private_key};
 use ess_core::model::{validate_authorized_options, Hop, KeyEntry, NewServer, Server, Settings};
 use ess_core::rotate::{rotate_key, RotateOptions, RotationReport};
-use ess_core::{Error, Result, Vault};
-use ess_ssh::{Browser, SshExecutor, TerminalHandle, Timeouts};
+use ess_core::{Error, Forward, ForwardInput, Result, Vault};
+use ess_ssh::{Browser, ForwardHandle, ForwardPhase, SshExecutor, TerminalHandle, Timeouts};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::io::Write;
@@ -112,6 +112,37 @@ pub struct ServerInput {
     pub jump_only: bool,
 }
 
+/// A switched-on port forward. Memory only: it ends with the vault lock and with the app.
+struct ActiveForward {
+    server_id: String,
+    name: String,
+    local_port: u16,
+    handle: ForwardHandle,
+}
+
+/// How a forward looks to the screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ForwardState {
+    /// Being switched on (connecting).
+    Starting,
+    Running,
+    /// The connection broke; `detail` says why.
+    Dropped,
+}
+
+/// The live state of one saved forward that is switched on (or being switched on).
+#[derive(Debug, Clone, Serialize)]
+pub struct ForwardStatus {
+    pub server_id: String,
+    pub forward_id: String,
+    pub state: ForwardState,
+    pub detail: String,
+    pub last_error: Option<String>,
+    pub active: usize,
+    pub total: u64,
+}
+
 struct Inner {
     vault: Option<Vault>,
     last_activity: Instant,
@@ -132,6 +163,11 @@ pub struct Service {
     /// Servers on which the user switched on "the AI may run commands". Memory only: gone when
     /// the vault locks and when the app quits.
     ai_exec: Mutex<std::collections::HashSet<String>>,
+    /// Switched-on port forwards: forward id -> forward. Memory only.
+    forwards: tokio::sync::Mutex<HashMap<String, ActiveForward>>,
+    /// Forwards that are connecting right now: forward id -> (local port, server id, name). Kept apart
+    /// from `forwards` so a status poll never waits for a slow connection.
+    forwards_starting: Mutex<HashMap<String, (u16, String, String)>>,
 }
 
 fn check_new_password(p: &str) -> Result<()> {
@@ -151,6 +187,8 @@ impl Service {
             last_download_dir: Mutex::new(None),
             transfers: Mutex::new(HashMap::new()),
             ai_exec: Mutex::new(std::collections::HashSet::new()),
+            forwards: tokio::sync::Mutex::new(HashMap::new()),
+            forwards_starting: Mutex::new(HashMap::new()),
         }
     }
 
@@ -848,8 +886,9 @@ impl Service {
         self.terminals.lock().await.remove(id);
     }
 
-    /// Close every terminal and folder panel (lock, quit, auto-lock).
+    /// Close every terminal, folder panel and port forward (lock, quit, auto-lock).
     pub async fn close_all_terminals(&self) {
+        self.stop_forwards(None).await;
         let all: Vec<_> = self.terminals.lock().await.drain().map(|(_, h)| h).collect();
         for h in all {
             h.close().await;
@@ -860,6 +899,151 @@ impl Service {
                 b.close().await;
             }
         }
+    }
+
+    // ---- port forwards ---------------------------------------------------------------
+
+    /// The saved forwards of a server.
+    pub fn forward_list(&self, server_id: &str) -> Result<Vec<Forward>> {
+        self.with_vault(|v| Ok(v.data.server(server_id)?.forwards.clone()))
+    }
+
+    /// Add (`id` = `None`) or change a saved forward. A switched-on forward cannot be changed.
+    pub fn forward_save(&self, server_id: &str, id: Option<&str>, input: ForwardInput) -> Result<String> {
+        if let Some(id) = id {
+            if self.forward_in_use(id) {
+                return Err(Error::Invalid("켜져 있는 포워딩은 고칠 수 없습니다. 먼저 끄세요.".into()));
+            }
+        }
+        self.with_vault_mut(|v| {
+            let fid = v.data.save_forward(server_id, id, input)?;
+            v.save(&self.path)?;
+            Ok(fid)
+        })
+    }
+
+    /// Delete a saved forward (switching it off first if it is on).
+    pub async fn forward_delete(&self, server_id: &str, id: &str) -> Result<()> {
+        self.with_vault(|v| v.data.forward(server_id, id).map(|_| ()))?;
+        self.stop_forward(id).await;
+        self.with_vault_mut(|v| {
+            v.data.delete_forward(server_id, id)?;
+            v.save(&self.path)
+        })
+    }
+
+    fn forward_in_use(&self, id: &str) -> bool {
+        self.forwards_starting.lock().unwrap_or_else(|e| e.into_inner()).contains_key(id)
+            || self.forwards.try_lock().map(|m| m.get(id).is_some_and(|a| a.handle.info().phase == ForwardPhase::Running)).unwrap_or(true)
+    }
+
+    /// Switch a saved forward on: its own SSH connection (through the jump hosts, with host key
+    /// pinning, like a terminal), listening on 127.0.0.1 only.
+    pub async fn forward_start(&self, server_id: &str, id: &str) -> Result<()> {
+        let (server, key, via, fwd) = self.with_vault(|v| {
+            let fwd = v.data.forward(server_id, id)?.clone();
+            let s = v.data.server(server_id)?.clone();
+            let k = v.data.key(&s.key_id)?.clone();
+            let via = v.data.route_for(server_id)?;
+            Ok((s, k, via, fwd))
+        })?;
+        {
+            // A forward that dropped is replaced by the new attempt; one that works is left alone.
+            let mut active = self.forwards.lock().await;
+            if let Some(a) = active.get(id) {
+                if a.handle.info().phase == ForwardPhase::Running {
+                    return Err(Error::Invalid("이미 켜져 있습니다.".into()));
+                }
+                if let Some(old) = active.remove(id) {
+                    old.handle.stop().await;
+                }
+            }
+            let mut starting = self.forwards_starting.lock().unwrap_or_else(|e| e.into_inner());
+            if starting.contains_key(id) {
+                return Err(Error::Invalid("지금 켜는 중입니다.".into()));
+            }
+            // Name the culprit when it is another forward of this app (the OS would only say "in use").
+            let taken = active
+                .values()
+                .filter(|a| a.handle.info().phase == ForwardPhase::Running)
+                .map(|a| (a.local_port, a.name.clone()))
+                .chain(starting.values().map(|(port, _, name)| (*port, name.clone())))
+                .find(|(port, _)| *port == fwd.local_port);
+            if let Some((port, name)) = taken {
+                return Err(Error::Invalid(format!("이 PC의 {port}번 포트는 이미 '{name}' 포워딩이 쓰고 있습니다. 그것을 먼저 끄거나 다른 출발지 포트를 고르세요.")));
+            }
+            starting.insert(id.to_string(), (fwd.local_port, server_id.to_string(), fwd.name.clone()));
+        }
+        self.touch();
+        let started = ess_ssh::start_forward(&server, &key, &via, &fwd, Timeouts::default()).await;
+        let mut active = self.forwards.lock().await;
+        self.forwards_starting.lock().unwrap_or_else(|e| e.into_inner()).remove(id);
+        let handle = started?;
+        // The vault may have been locked while we connected: nothing may stay on then. Checked while
+        // holding the map, which `stop_forwards` also needs, so a lock cannot slip in between.
+        if self.inner().vault.is_none() {
+            handle.stop().await;
+            return Err(Error::Invalid("볼트가 잠겨 포워딩을 켜지 않았습니다.".into()));
+        }
+        active.insert(id.to_string(), ActiveForward { server_id: server_id.to_string(), name: fwd.name, local_port: fwd.local_port, handle });
+        Ok(())
+    }
+
+    /// Switch a forward off (also forgets a dropped one). Nothing happens if it is not on.
+    pub async fn stop_forward(&self, id: &str) {
+        let a = self.forwards.lock().await.remove(id);
+        if let Some(a) = a {
+            a.handle.stop().await;
+        }
+        self.touch();
+    }
+
+    /// Switch off every forward (`None`) or those of one server.
+    pub async fn stop_forwards(&self, server_id: Option<&str>) {
+        let all: Vec<_> = {
+            let mut m = self.forwards.lock().await;
+            let ids: Vec<String> = m.iter().filter(|(_, a)| server_id.map_or(true, |s| a.server_id == s)).map(|(k, _)| k.clone()).collect();
+            ids.into_iter().filter_map(|k| m.remove(&k)).collect()
+        };
+        for a in all {
+            a.handle.stop().await;
+        }
+    }
+
+    /// Live state of every forward that is on, dropped or connecting. Does not count as user
+    /// activity (the screen polls it).
+    pub async fn forward_states(&self) -> Vec<ForwardStatus> {
+        let mut out: Vec<ForwardStatus> = self
+            .forwards_starting
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .map(|(id, (_, sid, _))| ForwardStatus {
+                server_id: sid.clone(),
+                forward_id: id.clone(),
+                state: ForwardState::Starting,
+                detail: String::new(),
+                last_error: None,
+                active: 0,
+                total: 0,
+            })
+            .collect();
+        for (id, a) in self.forwards.lock().await.iter() {
+            let i = a.handle.info();
+            out.push(ForwardStatus {
+                server_id: a.server_id.clone(),
+                forward_id: id.clone(),
+                state: match i.phase {
+                    ForwardPhase::Running => ForwardState::Running,
+                    ForwardPhase::Dropped => ForwardState::Dropped,
+                },
+                detail: i.detail,
+                last_error: i.last_error,
+                active: i.active,
+                total: i.total,
+            });
+        }
+        out
     }
 
     // ---- folder panels ---------------------------------------------------------------
@@ -1458,6 +1642,64 @@ mod tests {
         assert!(s.remove_server(&bastion).is_err());
         s.update_server(&inner, ServerInput { name: "inner".into(), via: None, ..input(&kid) }).unwrap();
         s.remove_server(&bastion).unwrap();
+    }
+
+    fn fwd_input(port: u16) -> ForwardInput {
+        ForwardInput { name: "db".into(), local_port: port, dest_host: "127.0.0.1".into(), dest_port: 5432 }
+    }
+
+    #[test]
+    fn saved_forwards_belong_to_the_server_and_survive_a_lock() {
+        let (s, _d) = svc();
+        s.create("a-long-password").unwrap();
+        s.generate_key("k").unwrap();
+        let kid = s.overview().unwrap().keys[0].id.clone();
+        let a = s.add_server(input(&kid)).unwrap();
+        let b = s.add_server(ServerInput { name: "b".into(), host: "10.0.0.8".into(), ..input(&kid) }).unwrap();
+        let f = s.forward_save(&a, None, fwd_input(15432)).unwrap();
+        assert!(s.forward_save(&a, None, fwd_input(15432)).is_err(), "출발지 포트 is unique per server");
+        assert!(s.forward_save(&b, None, fwd_input(15432)).is_ok(), "...but another server may use it");
+        assert!(s.forward_save(&a, None, ForwardInput { dest_host: "a b".into(), ..fwd_input(15433) }).is_err());
+        s.forward_save(&a, Some(&f), ForwardInput { name: "renamed".into(), ..fwd_input(15432) }).unwrap();
+        // The screen gets them with the server list too, and they are in the vault after a lock.
+        assert_eq!(s.overview().unwrap().servers.iter().find(|x| x.id == a).unwrap().forwards.len(), 1);
+        s.lock().unwrap();
+        s.unlock("a-long-password").unwrap();
+        let list = s.forward_list(&a).unwrap();
+        assert_eq!((list.len(), list[0].name.as_str(), list[0].dest_port), (1, "renamed", 5432));
+        // Editing a server keeps its forwards; deleting a forward / the server removes them.
+        s.update_server(&a, ServerInput { name: "web2".into(), ..input(&kid) }).unwrap();
+        assert_eq!(s.forward_list(&a).unwrap().len(), 1);
+        tauri::async_runtime::block_on(s.forward_delete(&a, &f)).unwrap();
+        assert!(s.forward_list(&a).unwrap().is_empty());
+        assert!(tauri::async_runtime::block_on(s.forward_delete(&a, &f)).is_err());
+        s.remove_server(&b).unwrap();
+        assert!(s.forward_list(&b).is_err());
+    }
+
+    #[test]
+    fn switching_a_forward_on_fails_in_plain_words_and_leaves_nothing_behind() {
+        let (s, _d) = svc();
+        s.create("a-long-password").unwrap();
+        s.generate_key("k").unwrap();
+        let kid = s.overview().unwrap().keys[0].id.clone();
+        let a = s.add_server(input(&kid)).unwrap();
+        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let f = s.forward_save(&a, None, fwd_input(port)).unwrap();
+        let go = |sid: &str, fid: &str| tauri::async_runtime::block_on(s.forward_start(sid, fid));
+        // The server's host key was never confirmed: refused before anything is sent.
+        let err = go(&a, &f).unwrap_err().to_string();
+        assert!(err.contains("호스트 키를 아직 확인하지 않았습니다"), "{err}");
+        assert!(tauri::async_runtime::block_on(s.forward_states()).is_empty(), "a failed start is not 'on'");
+        assert!(std::net::TcpListener::bind(("127.0.0.1", port)).is_ok(), "the port was given back");
+        // The failed attempt did not leave the forward stuck as 'starting': it can be tried again.
+        assert!(go(&a, &f).is_err());
+        assert!(go(&a, "nope").is_err());
+        // Locked vault: nothing starts, nothing is listed.
+        s.lock().unwrap();
+        assert!(go(&a, &f).is_err());
+        assert!(tauri::async_runtime::block_on(s.forward_states()).is_empty());
+        tauri::async_runtime::block_on(s.stop_forwards(None));
     }
 
     #[test]

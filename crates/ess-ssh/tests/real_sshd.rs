@@ -9,7 +9,7 @@ use ess_core::Error;
 use ess_ssh::{
     download, Browser, DownloadReport, DownloadRequest, SaveRequest, SearchKind, Seen,
     create_vimrc, cwd_tracking_installed, install_cwd_tracking, open_terminal, open_terminal_with, plan_local, remove_cwd_tracking,
-    remove_vimrc, scan_host_key, upload,
+    remove_vimrc, scan_host_key, start_forward, upload, ForwardPhase,
     OpenOptions, Overwrite, Plan, Progress, SshExecutor, TerminalEvent, Timeouts, Tracking, UploadReport, UploadRequest, ViState, VimrcOutcome,
 };
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -123,8 +123,12 @@ fn rt() -> tokio::runtime::Runtime {
 }
 
 fn fixture(initial_pub_override: Option<&str>) -> Option<(Sshd, VaultData, String)> {
+    fixture_conf(initial_pub_override, "")
+}
+
+fn fixture_conf(initial_pub_override: Option<&str>, sshd_extra: &str) -> Option<(Sshd, VaultData, String)> {
     let key = generate_key("it", 1_700_000_000).unwrap();
-    let sshd = start_sshd(initial_pub_override.unwrap_or(&key.public_openssh))?;
+    let sshd = start_sshd_conf(initial_pub_override.unwrap_or(&key.public_openssh), sshd_extra)?;
     let mut data = VaultData::default();
     let kid = data.add_key(key);
     let host_key = rt()
@@ -2197,4 +2201,275 @@ fn a_free_form_match_block_stays_last_works_for_that_user_only_and_a_bad_one_is_
     settle(&fx);
     assert_eq!(tries("sshtest"), "maxauthtries 4");
     assert!(!dropin(&fx).contains("ESS-ADVANCED"), "{}", dropin(&fx));
+}
+
+// ---- local port forwarding (ssh -L) -----------------------------------------------------------
+
+/// A throw-away TCP echo server on 127.0.0.1 (stands in for "a database on the server").
+fn echo_server() -> u16 {
+    use std::io::{Read, Write};
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for conn in l.incoming().flatten() {
+            std::thread::spawn(move || {
+                let mut c = conn;
+                let mut buf = [0u8; 4096];
+                while let Ok(n) = c.read(&mut buf) {
+                    if n == 0 || c.write_all(&buf[..n]).is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+    });
+    port
+}
+
+/// The forward tests hand out and re-use port numbers ("free port", then bind it later). Two of them
+/// running at once could be given the same number, so they run one after the other.
+fn fwd_guard() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn free_port() -> u16 {
+    TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
+}
+
+fn fwd(local: u16, dest_host: &str, dest_port: u16) -> ess_core::Forward {
+    ess_core::Forward { id: "f1".into(), name: "test".into(), local_port: local, dest_host: dest_host.into(), dest_port }
+}
+
+fn start_fwd(
+    rt: &tokio::runtime::Runtime,
+    data: &VaultData,
+    sid: &str,
+    f: &ess_core::Forward,
+) -> Result<ess_ssh::ForwardHandle, Error> {
+    let server = data.server(sid).unwrap().clone();
+    let key = data.key(&server.key_id).unwrap().clone();
+    let via = data.route_for(sid).unwrap();
+    rt.block_on(start_forward(&server, &key, &via, f, Timeouts::default()))
+}
+
+/// Send `msg` through `127.0.0.1:port` and read the same bytes back.
+fn echo_round_trip(port: u16, msg: &[u8]) -> std::io::Result<Vec<u8>> {
+    use std::io::{Read, Write};
+    let mut c = std::net::TcpStream::connect(("127.0.0.1", port))?;
+    c.set_read_timeout(Some(Duration::from_secs(10)))?;
+    c.write_all(msg)?;
+    let mut got = vec![0u8; msg.len()];
+    c.read_exact(&mut got)?;
+    Ok(got)
+}
+
+#[test]
+fn forward_carries_traffic_both_ways_and_stops_cleanly() {
+    let _g = fwd_guard();
+    let Some((_sshd, data, sid)) = fixture(None) else { return };
+    let rt = rt();
+    let echo = echo_server();
+    let local = free_port();
+    let h = start_fwd(&rt, &data, &sid, &fwd(local, "127.0.0.1", echo)).unwrap();
+    assert_eq!(h.local_port(), local);
+    assert_eq!(h.info().phase, ForwardPhase::Running);
+
+    assert_eq!(echo_round_trip(local, b"hello through ssh").unwrap(), b"hello through ssh");
+    // Several connections at once, and a big payload (larger than one SSH packet / window).
+    let big: Vec<u8> = (0..300_000u32).map(|i| (i % 251) as u8).collect();
+    let threads: Vec<_> = (0..4)
+        .map(|_| {
+            let big = big.clone();
+            std::thread::spawn(move || {
+                use std::io::{Read, Write};
+                let mut c = std::net::TcpStream::connect(("127.0.0.1", local)).unwrap();
+                c.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+                let mut w = c.try_clone().unwrap();
+                let data = big.clone();
+                let writer = std::thread::spawn(move || w.write_all(&data).unwrap());
+                let mut got = vec![0u8; big.len()];
+                c.read_exact(&mut got).unwrap();
+                writer.join().unwrap();
+                assert!(got == big, "payload came back changed");
+            })
+        })
+        .collect();
+    for t in threads {
+        t.join().unwrap();
+    }
+    let info = h.info();
+    assert!(info.total >= 5, "{info:?}");
+    assert!(info.last_error.is_none(), "{info:?}");
+
+    // Off: the port is closed again as soon as stop() returns.
+    rt.block_on(h.stop());
+    let e = std::net::TcpStream::connect(("127.0.0.1", local)).unwrap_err();
+    assert_eq!(e.kind(), std::io::ErrorKind::ConnectionRefused, "{e}");
+    // ...and it can be switched on again on the same port.
+    let h = start_fwd(&rt, &data, &sid, &fwd(local, "127.0.0.1", echo)).unwrap();
+    assert_eq!(echo_round_trip(local, b"again").unwrap(), b"again");
+    rt.block_on(h.stop());
+}
+
+#[test]
+fn forward_refuses_a_local_port_that_is_taken() {
+    let _g = fwd_guard();
+    let Some((_sshd, data, sid)) = fixture(None) else { return };
+    let rt = rt();
+    let echo = echo_server();
+    let busy = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = busy.local_addr().unwrap().port();
+    let err = start_fwd(&rt, &data, &sid, &fwd(port, "127.0.0.1", echo)).err().expect("must fail").to_string();
+    assert!(err.contains(&format!("{port}번 포트")) && err.contains("이미 다른 프로그램"), "{err}");
+    drop(busy);
+
+    // Two forwards cannot share a port either, and the first one keeps working.
+    let a = start_fwd(&rt, &data, &sid, &fwd(port, "127.0.0.1", echo)).unwrap();
+    let err = start_fwd(&rt, &data, &sid, &fwd(port, "127.0.0.1", echo)).err().expect("must fail").to_string();
+    assert!(err.contains("이미 다른 프로그램"), "{err}");
+    assert_eq!(echo_round_trip(port, b"x").unwrap(), b"x", "the first one still works");
+    rt.block_on(a.stop());
+}
+
+#[test]
+fn forward_says_so_when_the_server_cannot_reach_the_destination() {
+    let _g = fwd_guard();
+    let Some((_sshd, data, sid)) = fixture(None) else { return };
+    let rt = rt();
+    let nothing_listens = free_port();
+    let local = free_port();
+    let err = start_fwd(&rt, &data, &sid, &fwd(local, "127.0.0.1", nothing_listens)).err().expect("must fail").to_string();
+    assert!(err.contains(&format!("127.0.0.1:{nothing_listens}")) && err.contains("거부"), "{err}");
+    // A name that does not exist is a failure, not a hang.
+    let err = start_fwd(&rt, &data, &sid, &fwd(local, "no-such-host.invalid", 80)).err().expect("must fail").to_string();
+    assert!(err.contains("no-such-host.invalid:80"), "{err}");
+    // Nothing is left listening after a failed start.
+    assert!(std::net::TcpStream::connect(("127.0.0.1", local)).is_err());
+}
+
+#[test]
+fn forward_reports_a_destination_that_goes_away_later_without_stopping() {
+    let _g = fwd_guard();
+    use std::io::Read;
+    let Some((_sshd, data, sid)) = fixture(None) else { return };
+    let rt = rt();
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let dest = l.local_addr().unwrap().port();
+    let local = free_port();
+    let h = start_fwd(&rt, &data, &sid, &fwd(local, "127.0.0.1", dest)).unwrap();
+    drop(l); // the destination program quits after the forward was switched on
+    // The local program just sees its connection end.
+    let mut c = std::net::TcpStream::connect(("127.0.0.1", local)).unwrap();
+    c.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    let mut b = [0u8; 8];
+    assert!(matches!(c.read(&mut b), Ok(0) | Err(_)));
+    let mut info = h.info();
+    for _ in 0..50 {
+        if info.last_error.is_some() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+        info = h.info();
+    }
+    assert_eq!(info.phase, ForwardPhase::Running, "one refused connection does not end the forward");
+    assert!(info.last_error.as_deref().is_some_and(|m| m.contains("거부")), "{info:?}");
+    rt.block_on(h.stop());
+}
+
+#[test]
+fn forward_explains_a_server_that_forbids_forwarding_and_bad_logins() {
+    let _g = fwd_guard();
+    let rt = rt();
+    let echo = echo_server();
+    // sshd with AllowTcpForwarding no.
+    if let Some((_sshd, data, sid)) = fixture_conf(None, "AllowTcpForwarding no") {
+        let err = start_fwd(&rt, &data, &sid, &fwd(free_port(), "127.0.0.1", echo)).err().expect("must fail").to_string();
+        assert!(err.contains("포트 포워딩을 허용하지 않습니다"), "{err}");
+    }
+
+    let Some((_sshd, mut data, sid)) = fixture(None) else { return };
+    // A key the server does not know.
+    let good = data.keys[0].clone();
+    data.keys[0] = generate_key("stranger", 1_700_000_000).unwrap();
+    data.keys[0].id = good.id.clone();
+    let err = start_fwd(&rt, &data, &sid, &fwd(free_port(), "127.0.0.1", echo)).err().expect("must fail").to_string();
+    assert!(err.contains("로그인이 거부되었습니다"), "{err}");
+    data.keys[0] = good;
+    // A host key that was never confirmed / one that changed.
+    let pinned = data.server(&sid).unwrap().host_key_fingerprint.clone();
+    data.server_mut(&sid).unwrap().host_key_fingerprint = None;
+    let err = start_fwd(&rt, &data, &sid, &fwd(free_port(), "127.0.0.1", echo)).err().expect("must fail").to_string();
+    assert!(err.contains("아직 확인하지 않았습니다"), "{err}");
+    data.server_mut(&sid).unwrap().host_key_fingerprint = Some("SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA".into());
+    let err = start_fwd(&rt, &data, &sid, &fwd(free_port(), "127.0.0.1", echo)).err().expect("must fail").to_string();
+    assert!(err.contains("호스트 키가 처음 확인한 것과 다릅니다"), "{err}");
+    data.server_mut(&sid).unwrap().host_key_fingerprint = pinned;
+    // Bad input never reaches the network.
+    let err = start_fwd(&rt, &data, &sid, &fwd(free_port(), "x; reboot", 1)).err().expect("must fail").to_string();
+    assert!(err.contains("목적지 주소"), "{err}");
+}
+
+#[test]
+fn forward_ends_with_a_reason_when_the_connection_breaks() {
+    let _g = fwd_guard();
+    let Some((sshd, data, sid)) = fixture(None) else { return };
+    let rt = rt();
+    let echo = echo_server();
+    let local = free_port();
+    let h = start_fwd(&rt, &data, &sid, &fwd(local, "127.0.0.1", echo)).unwrap();
+    assert_eq!(echo_round_trip(local, b"up").unwrap(), b"up");
+    // Kill the server-side processes of this user: the SSH connection of the forward dies.
+    let _ = Command::new("pkill").args(["-KILL", "-u", &sshd.user]).output();
+    let mut info = h.info();
+    for _ in 0..150 {
+        if info.phase == ForwardPhase::Dropped {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+        info = h.info();
+    }
+    assert_eq!(info.phase, ForwardPhase::Dropped, "{info:?}");
+    assert!(info.detail.contains("연결이 끊어졌습니다"), "{info:?}");
+    // Nothing listens any more, and stopping a dropped forward is fine.
+    assert!(std::net::TcpStream::connect(("127.0.0.1", local)).is_err());
+    rt.block_on(h.stop());
+}
+
+#[test]
+fn forward_works_through_a_jump_host() {
+    let _g = fwd_guard();
+    let Some(j) = jump(|_| None, "") else { return };
+    let rt = rt();
+    let echo = echo_server();
+    let local = free_port();
+    // The destination is "as seen from the target server" - the echo server runs on this machine, i.e. on the target.
+    let h = start_fwd(&rt, &j.data, &j.tid, &fwd(local, "127.0.0.1", echo)).unwrap();
+    assert_eq!(echo_round_trip(local, b"via bastion").unwrap(), b"via bastion");
+    rt.block_on(h.stop());
+    assert!(std::net::TcpStream::connect(("127.0.0.1", local)).is_err());
+    // A bastion that forbids tunnels is named in the message.
+    let Some(j) = jump(|_| None, "AllowTcpForwarding no") else { return };
+    let err = start_fwd(&rt, &j.data, &j.tid, &fwd(free_port(), "127.0.0.1", echo)).err().expect("must fail").to_string();
+    assert!(err.contains("경유 서버 'bastion'"), "{err}");
+}
+
+#[test]
+fn forward_dropping_the_handle_switches_it_off() {
+    let _g = fwd_guard();
+    let Some((_sshd, data, sid)) = fixture(None) else { return };
+    let rt = rt();
+    let echo = echo_server();
+    let local = free_port();
+    let h = start_fwd(&rt, &data, &sid, &fwd(local, "127.0.0.1", echo)).unwrap();
+    drop(h);
+    let mut closed = false;
+    for _ in 0..50 {
+        if std::net::TcpStream::connect(("127.0.0.1", local)).is_err() {
+            closed = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(closed, "the port must close once the handle is gone");
 }

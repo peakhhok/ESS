@@ -104,6 +104,9 @@ pub struct Server {
     /// into, since one rarely opens a terminal on it.
     #[serde(default)]
     pub jump_only: bool,
+    /// Saved local port forwards (`ssh -L`). Older vaults have none.
+    #[serde(default)]
+    pub forwards: Vec<crate::forward::Forward>,
 }
 
 /// Most jump hosts one connection may pass through.
@@ -448,6 +451,7 @@ impl VaultData {
             vi_hint_off: false,
             via: None,
             jump_only: false,
+            forwards: vec![],
         });
         Ok(id)
     }

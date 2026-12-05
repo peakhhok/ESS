@@ -3,7 +3,7 @@ import { tr, trDeep } from "./i18n";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 
 /** Commands whose answer is data (logs, files, chats) or is translated where it is drawn (the security report). */
-const AS_IS = new Set(["security_report", "report_notes", "fetch_logs", "log_sources", "browser_list", "browser_read_text", "browser_search", "chat_get", "chat_list", "ai_ask", "overview", "command_help", "terminal_write", "account_names"]);
+const AS_IS = new Set(["security_report", "report_notes", "fetch_logs", "log_sources", "browser_list", "browser_read_text", "browser_search", "chat_get", "chat_list", "ai_ask", "overview", "forward_list", "command_help", "terminal_write", "account_names"]);
 
 /** `invoke`, with the sentences the backend wrote (Korean) shown in the language in use. */
 async function invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
@@ -28,6 +28,30 @@ export interface Server {
   via: string | null;
   /** Marked as a jump host (bastion): listed apart from the servers one logs into. */
   jump_only: boolean;
+  /** Saved local port forwards (ssh -L) of this server. */
+  forwards: Forward[];
+}
+
+/** A saved port forward: 127.0.0.1:local_port on this PC -> dest_host:dest_port as seen from the server. */
+export interface Forward {
+  id: string;
+  name: string;
+  local_port: number;
+  dest_host: string;
+  dest_port: number;
+}
+export type ForwardInput = Omit<Forward, "id">;
+/** Live state of a forward that is on (a forward that is off has no entry). */
+export interface ForwardStatus {
+  server_id: string;
+  forward_id: string;
+  state: "starting" | "running" | "dropped";
+  /** Why it dropped. */
+  detail: string;
+  /** Latest problem of a single connection (the forward keeps working). */
+  last_error: string | null;
+  active: number;
+  total: number;
 }
 
 export type SshdAdmin = "root" | "sudo" | "need_password" | "wrong_password" | "no_sudo" | "no_sshd" | { failed: string };
@@ -584,6 +608,12 @@ export const api = {
   chatSave: (chat: Chat) => invoke<void>("chat_save", { chat }),
   chatDelete: (id: string | null) => invoke<void>("chat_delete", { id }),
   openProjectPage: () => invoke<void>("open_project_page"),
+  forwardList: (serverId: string) => invoke<Forward[]>("forward_list", { serverId }),
+  forwardSave: (serverId: string, id: string | null, input: ForwardInput) => invoke<string>("forward_save", { serverId, id, input }),
+  forwardDelete: (serverId: string, id: string) => invoke<void>("forward_delete", { serverId, id }),
+  forwardStart: (serverId: string, id: string) => invoke<void>("forward_start", { serverId, id }),
+  forwardStop: (id: string) => invoke<void>("forward_stop", { id }),
+  forwardStates: () => invoke<ForwardStatus[]>("forward_states"),
   rotate: (keyId: string, resumeKeyId: string | null) =>
     invoke<RotationReport>("rotate_key", { keyId, resumeKeyId }),
 };

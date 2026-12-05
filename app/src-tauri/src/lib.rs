@@ -168,8 +168,56 @@ fn update_server(state: State<AppState>, id: String, input: ServerInput) -> R<()
 }
 
 #[tauri::command]
-fn remove_server(state: State<AppState>, id: String) -> R<()> {
-    state.svc.remove_server(&id).map_err(e)
+async fn remove_server(state: State<'_, AppState>, id: String) -> R<()> {
+    state.svc.remove_server(&id).map_err(e)?;
+    // Its port forwards (memory only) go with it.
+    state.svc.stop_forwards(Some(&id)).await;
+    Ok(())
+}
+
+// ---- port forwarding (ssh -L) ---------------------------------------------------------
+
+/// Errors of the forward commands are plain Korean sentences: show them without the
+/// English "invalid input:" / "remote error:" heading the other commands carry.
+fn fe(err: ess_core::Error) -> String {
+    match err {
+        ess_core::Error::Invalid(m) | ess_core::Error::Remote(m) | ess_core::Error::HostKey(m) => m,
+        other => other.to_string(),
+    }
+}
+
+#[tauri::command]
+fn forward_list(state: State<AppState>, server_id: String) -> R<Vec<ess_core::Forward>> {
+    state.svc.forward_list(&server_id).map_err(fe)
+}
+
+/// Add (`id` = null) or change a saved forward. Returns its id.
+#[tauri::command]
+fn forward_save(state: State<AppState>, server_id: String, id: Option<String>, input: ess_core::ForwardInput) -> R<String> {
+    state.svc.forward_save(&server_id, id.as_deref(), input).map_err(fe)
+}
+
+#[tauri::command]
+async fn forward_delete(state: State<'_, AppState>, server_id: String, id: String) -> R<()> {
+    state.svc.forward_delete(&server_id, &id).await.map_err(fe)
+}
+
+/// Switch a forward on. Takes as long as the SSH connection does; answers when it listens.
+#[tauri::command]
+async fn forward_start(state: State<'_, AppState>, server_id: String, id: String) -> R<()> {
+    state.svc.forward_start(&server_id, &id).await.map_err(fe)
+}
+
+#[tauri::command]
+async fn forward_stop(state: State<'_, AppState>, id: String) -> R<()> {
+    state.svc.stop_forward(&id).await;
+    Ok(())
+}
+
+/// Live state of the forwards that are on (the screen polls this while its menu is open).
+#[tauri::command]
+async fn forward_states(state: State<'_, AppState>) -> R<Vec<service::ForwardStatus>> {
+    Ok(state.svc.forward_states().await)
 }
 
 #[tauri::command]
@@ -1393,6 +1441,12 @@ pub fn run() {
             vi_undo,
             vi_hint_off,
             open_project_page,
+            forward_list,
+            forward_save,
+            forward_delete,
+            forward_start,
+            forward_stop,
+            forward_states,
         ])
         .run(tauri::generate_context!())
         .expect("error while running EasySecureSSH");

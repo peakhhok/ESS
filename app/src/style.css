@@ -743,6 +743,15 @@ button.sr-base-i:hover { background: var(--panel-2); }
 .ssh-sec-row .ssh-sec { margin: 0; }
 .ssh-sec-row .spacer { flex: 1; }
 .ssh-sec-row .btn.small { padding: 1px 8px; font-size: 11px; }
+.fwd-row { flex-direction: column; justify-content: flex-start; gap: 2px; padding: 5px 8px; }
+.fwd-top { display: flex; align-items: center; gap: 6px; }
+.fwd-name { flex: 1; min-width: 0; cursor: pointer; }
+.fwd-name b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; color: var(--text); }
+.fwd-btn { width: 24px; height: 22px; }
+.fwd-btn.edit:hover:not(:disabled) { color: var(--text); }
+.fwd-btn:disabled { opacity: .4; cursor: default; }
+.fwd-addr { color: var(--muted); font-size: 11px; padding-left: 22px; overflow-wrap: anywhere; }
+.fwd-row .ssh-msg { margin: 4px 0 2px 22px; font-size: 11px; }
 .adv-text { width: 100%; box-sizing: border-box; resize: vertical; }
 .sshd-hrow { display: flex; gap: 8px; align-items: center; padding: 3px 0; border-top: 1px solid var(--line); }
 .sshd-hrow:first-of-type { border-top: 0; }

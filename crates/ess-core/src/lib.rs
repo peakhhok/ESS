@@ -3,11 +3,13 @@
 
 pub mod crypto;
 pub mod error;
+pub mod forward;
 pub mod keys;
 pub mod model;
 pub mod rotate;
 pub mod vault;
 
 pub use error::{Error, Result};
+pub use forward::{Forward, ForwardInput};
 pub use model::{Chat, ChatMessage, ChangeRecord, Hop, KeyEntry, NewServer, ReportNote, Server, Settings, VaultData, MAX_HOPS};
 pub use vault::Vault;
