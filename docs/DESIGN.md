@@ -336,6 +336,8 @@ Debian/Ubuntu의 기본 `vi`는 `vim-tiny`이고, 사용자 `~/.vimrc`(또는 `~
 
 - v0.28.7: **`명령 ?` 로 그 서버의 실제 도움말 보기.** 입력줄에 `basename ?` (또는 `basename?`)를 치면 도우미가 서버에서 그 명령의 `--help` 출력을 읽어 보여 준다(`ess_ssh::command_help`, 앱 명령 `command_help`, 화면 `app/src/helptext.ts`). `--help` 가 비면 `-h`, 그다음 `man`, 셸 내장이면 `bash` 의 `help` 순서다(`PAGER=cat`, 8초 제한, 160줄·2만 자 상한, 이스케이프 문자 제거). 명령 이름은 영숫자·`._+-` 만 허용하고, 도우미 목록에 있는 명령만 요청하며(그 밖의 이름은 서버에서 실행하지 않는다), `reboot`·`poweroff`·`halt`·`shutdown`·`init`·`telinit`·`kexec` 은 `--help` 를 모르는 구현이 실제로 동작할 수 있어 절대 실행하지 않는다. 결과는 세션 동안 기억한다. 도우미 목록에서 옵션이 비어 있던 명령(basename·realpath·ldd·getfacl·nslookup·blkid·lscpu 등 17개)에는 옵션을 채웠다. 컨테이너 6종(Debian·Ubuntu·Alma·Arch·openSUSE·Alpine/busybox)에서 읽기를 확인했다. bash 가 없는 서버(Alpine)에서는 셸 내장 명령(`cd` …)의 도움말은 읽지 못한다.
 
+- v0.28.8: **한국어 도움말·비슷한 명령 제안.** `명령 ?` 로 읽을 때 서버에 `ko_KR.UTF-8` 로케일이 *설치돼 있으면* 그것으로 읽는다(서버의 기본 언어는 그대로 두고 읽는 명령에만 적용; 번역이 없는 명령은 영어로 나온다). 명령 이름을 치는 중 아무것도 `로 시작`하지 않으면 `이(가) 들어간`(hup → nohup), 그다음 `와 비슷한`(편집 거리 1~2 또는 글자 순서가 맞는 약어: sytemctl → systemctl, ngix → nginx) 명령을 보여 준다. 이 둘은 입력한 글자를 백스페이스로 지우고 이름 전체를 입력한다(앞부분만 이어 쓰는 기존 방식과 다름).
+
 ## 알려진 한계 / 다음 단계
 
 - Ed25519 키만 지원 (RSA 가져오기는 `rsa` 크레이트의 타이밍 부채널 이슈 때문에 보류)

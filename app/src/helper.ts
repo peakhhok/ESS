@@ -136,7 +136,9 @@ export type Help =
   | { kind: "path"; abs: string | null; prefix: string; state: "loading" | "error" | "ready"; items: PathItem[]; more: number }
   | { kind: "start"; ctx: Ctx }
   | { kind: "sql"; ctx: SqlCtx; title: string; desc: string; note: string; rows: SqlRow[] }
-  | { kind: "cmds"; typed: string; items: { name: string; d: string }[]; total: number; exact: Cmd | null }
+  | { kind: "cmds"; typed: string; items: { name: string; d: string }[]; total: number; exact: Cmd | null;
+    /** `prefix`: names that start with it; `contains`: only names that contain it ("hup" → nohup); `similar`: close spellings ("sysctl" → systemctl). */
+    mode: "prefix" | "contains" | "similar" }
   | { kind: "unknown"; name: string }
   | { kind: "args"; name: string; sub: Sub | null; cmd: Cmd; word: string; subs: Sub[] | null; opts: Opt[]; used: Set<string>; hint: string | null;
     /** The command name is complete but no space has been typed yet: options show right away, and a click must add the space. */
@@ -179,6 +181,37 @@ export function analyze(input: Input | null): Help {
   return { ...r, ctx: input.ctx };
 }
 
+/** Edit distance, stopping early once it is certain to exceed `max`. */
+function editDistance(a: string, b: string, max: number): number {
+  if (Math.abs(a.length - b.length) > max) return max + 1;
+  let prev = Array.from({ length: b.length + 1 }, (_, i) => i);
+  for (let i = 1; i <= a.length; i++) {
+    const cur = [i];
+    let best = i;
+    for (let j = 1; j <= b.length; j++) {
+      cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+      if (cur[j] < best) best = cur[j];
+    }
+    if (best > max) return max + 1;
+    prev = cur;
+  }
+  return prev[b.length];
+}
+
+/** Command names that look like what was typed (a typo or an abbreviation): "ngix" → nginx, "sysctl" → systemctl. */
+export function similarNames(typed: string): string[] {
+  if (typed.length < 3) return [];
+  const max = typed.length <= 4 ? 1 : 2;
+  const isSubsequence = (n: string) => { let i = 0; for (const c of n) if (c === typed[i]) i++; return i === typed.length; };
+  const scored: [number, number, string][] = [];
+  COMMANDS.forEach(([n], idx) => {
+    const d = editDistance(typed, n, max);
+    if (d <= max) scored.push([d, idx, n]);
+    else if (typed.length >= 4 && n[0] === typed[0] && isSubsequence(n)) scored.push([max + 1, idx, n]);
+  });
+  return scored.sort((a, b) => a[0] - b[0] || a[1] - b[1]).slice(0, 12).map((x) => x[2]);
+}
+
 function analyzeShell(line: string | null): Help {
   if (line === null) return { kind: "idle" };
   const words = wordsOf(line);
@@ -209,8 +242,13 @@ function analyzeShell(line: string | null): Help {
     }
     const matches = COMMANDS.filter(([n]) => n.startsWith(cur)).map(([name, c]) => ({ name, d: c.d }));
     if (exact) matches.sort((a, b) => (a.name === cur ? -1 : b.name === cur ? 1 : 0));
-    if (matches.length === 0) return { kind: "unknown", name: cur };
-    return { kind: "cmds", typed: cur, items: matches, total: matches.length, exact };
+    if (matches.length > 0) return { kind: "cmds", typed: cur, items: matches, total: matches.length, exact, mode: "prefix" };
+    // nothing starts with it: names that contain it, then close spellings
+    const inside = COMMANDS.filter(([n]) => n.includes(cur)).map(([name, c]) => ({ name, d: c.d }));
+    if (inside.length > 0) return { kind: "cmds", typed: cur, items: inside.slice(0, 24), total: inside.length, exact: null, mode: "contains" };
+    const near = similarNames(cur).map((name) => ({ name, d: COMMAND_MAP.get(name)?.d ?? "" }));
+    if (near.length > 0) return { kind: "cmds", typed: cur, items: near, total: near.length, exact: null, mode: "similar" };
+    return { kind: "unknown", name: cur };
   }
 
   const name = words[start];
@@ -484,11 +522,18 @@ export function createHelper(insert: (text: string) => void, lookupPath: PathLoo
           note.textContent = lackNote(help.typed) ?? (help.exact.ex ? `예) ${help.exact.ex}` : "");
           if (lacking(help.typed)) note.classList.add("lack");
         } else {
-          head.append(h("b", {}, `“${help.typed}”`), h("span", { class: "muted" }, ` 로 시작하는 명령어 ${help.total}개`));
+          const what = help.mode === "prefix" ? "로 시작하는" : help.mode === "contains" ? "이(가) 들어간" : "와 비슷한";
+          head.append(h("b", {}, `“${help.typed}”`), h("span", { class: "muted" }, ` ${what} 명령어 ${help.total}개`));
+          if (help.mode !== "prefix") note.textContent = "눌러서 고르면 입력한 글자를 지우고 그 명령으로 바꿉니다";
         }
         for (const it of help.items) {
-          const key = h("span", {}, h("b", {}, it.name.slice(0, help.typed.length)), it.name.slice(help.typed.length));
-          list.append(item(key, it.d, it.name.slice(help.typed.length) + " ", { title: `${it.d}\n${tagsOf(it.name).map((t) => `#${t}`).join(" ")}${lackTip(it.name)}`, missing: lacking(it.name) !== null }));
+          const at = help.mode === "contains" ? it.name.indexOf(help.typed) : 0;
+          const key = help.mode === "similar"
+            ? h("span", {}, it.name)
+            : h("span", {}, it.name.slice(0, at), h("b", {}, it.name.slice(at, at + help.typed.length)), it.name.slice(at + help.typed.length));
+          // not a prefix: the typed letters are erased first (backspaces), then the whole name is typed
+          const text = help.mode === "prefix" ? it.name.slice(help.typed.length) + " " : "\x7f".repeat(help.typed.length) + it.name + " ";
+          list.append(item(key, it.d, text, { title: `${it.d}\n${tagsOf(it.name).map((t) => `#${t}`).join(" ")}${lackTip(it.name)}`, missing: lacking(it.name) !== null }));
         }
         break;
       }

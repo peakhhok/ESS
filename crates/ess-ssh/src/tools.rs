@@ -111,6 +111,9 @@ pub(crate) fn help_script(name: &str) -> Result<String> {
     Ok(format!(
         r#"PATH="$PATH:/usr/sbin:/sbin:/usr/local/sbin:/usr/local/bin"
 PAGER=cat; MANPAGER=cat; GIT_PAGER=cat; export PAGER MANPAGER GIT_PAGER
+# Korean text when the server has the Korean locale (otherwise whatever it uses, usually English)
+L=$(locale -a 2>/dev/null | grep -iE '^ko_KR\.utf-?8$' | head -n 1)
+if [ -n "$L" ]; then LANG="$L"; LC_ALL="$L"; LANGUAGE=ko; export LANG LC_ALL LANGUAGE; fi
 c={name}
 T=""; if command -v timeout >/dev/null 2>&1; then T="timeout 8"; fi
 if command -v bash >/dev/null 2>&1; then
