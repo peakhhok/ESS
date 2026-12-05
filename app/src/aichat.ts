@@ -6,7 +6,7 @@ import { clear, copyText, field, fmtDateTime, h, modal, toast } from "./util";
 import { activeServerId, pasteToActiveTerminal, terminalText } from "./workspace";
 
 /** Most rounds of "AI asks for commands → results go back" for one question. */
-const MAX_ROUNDS = 3;
+const MAX_ROUNDS = 1;
 
 interface Msg extends ChatMessage {
   /** Shown under the answer; not saved. */
@@ -536,7 +536,7 @@ async function execConsent(server: string): Promise<boolean> {
     h("ul", { class: "ai-list muted" },
       h("li", {}, "명령 결과(비밀번호·키·해시는 가림)가 Anthropic 으로 전송됩니다."),
       h("li", {}, "실행한 명령과 거부한 명령은 모두 방화벽 화면의 변경 기록에 남습니다."),
-      h("li", {}, "이 설정은 앱을 잠그거나 종료하면 꺼집니다. 한 질문에서 최대 6번까지만 이어서 실행합니다.")));
+      h("li", {}, "이 설정은 앱을 잠그거나 종료하면 꺼집니다. 한 질문에서는 명령을 한 번만 실행하고, 더 확인할 것이 있으면 직접 이어서 물어봅니다.")));
   return (await modal("Claude Code 명령 실행 켜기", body, [{ label: "취소", kind: "ghost" }, { label: "이해했고 켭니다", kind: "primary" }], { wide: true })) === 1;
 }
 
@@ -719,7 +719,7 @@ async function send() {
       try { plan = await api.aiExecPlan(r.answer.text); } catch { break; }
       if (!plan.length || gen !== myGen) break;
       if (round > MAX_ROUNDS) {
-        r.answer.note = [r.answer.note, `한 질문에서는 명령을 ${MAX_ROUNDS}번까지만 이어서 실행합니다. 더 확인하려면 '계속'이라고 보내 주세요.`].filter(Boolean).join(" · ");
+        r.answer.note = [r.answer.note, `한 질문에서는 명령을 한 번만 실행합니다. 더 확인하려면 '계속'이라고 보내 주세요.`].filter(Boolean).join(" · ");
         break;
       }
       busyId = "exec";
@@ -732,7 +732,7 @@ async function send() {
       cur.messages.push({ role: "user", text, at: now(), attachments: [], input_tokens: 0, output_tokens: 0, kind: "exec" });
       paintMsgs();
       if (abortExec) { busyId = null; r.answer.note = [r.answer.note, "중지해서 결과를 Claude Code 에게 보내지 않았습니다."].filter(Boolean).join(" · "); break; }
-      r = await answerTurn(`위 명령 결과로 처음 질문에 답하세요: "${question.slice(0, 300)}"\n결과로 답할 수 있으면 답하고 끝내세요. 이 질문에 답하는 데 꼭 필요한 확인이 아직 남아 있을 때만 명령을 더 요청하고, 다른 것을 더 조사하거나 바꾸지 마세요.`, [{ title: "명령 결과", text }], before, execId);
+      r = await answerTurn(`위 명령 결과로 처음 질문에 답하세요: "${question.slice(0, 300)}"\n이 결과로 답하고 끝내세요. 부족하면 무엇을 더 확인해야 하는지 말로만 알려 주세요(명령 블록은 쓰지 마세요). 다른 것을 더 조사하거나 바꾸지 마세요.`, [{ title: "명령 결과", text }], before, execId);
       if (gen !== myGen) return;
       if ((r.failure || r.stopped) && !r.answer.text.trim()) {
         cur.messages.splice(cur.messages.indexOf(r.answer), 1);
