@@ -68,12 +68,13 @@ function buildTemplates(): [RegExp, string, number][] {
   for (const [ko, en] of Object.entries(EN)) {
     if (!/\{\d+\}/.test(ko)) continue;
     const lit = ko.replace(/\{\d+\}/g, "");
-    if (lit.length < 2) continue;
+    // a unit such as "{0}줄" is only taken for a number (else any word ending in 줄 would match)
+    const hole = lit.length < 2 ? "(\\d[\\d,.]*)" : "([\\s\\S]*?)";
     // `{0}` holes → lazy groups, in the order of the holes in the Korean sentence
     const order: number[] = [];
     const src = ko.split(/(\{\d+\})/).map((part) => {
       const m = /^\{(\d+)\}$/.exec(part);
-      if (m) { order.push(Number(m[1])); return "([\\s\\S]*?)"; }
+      if (m) { order.push(Number(m[1])); return hole; }
       return escRe(part);
     }).join("");
     out.push([new RegExp("^" + src + "$"), en, lit.length]);
@@ -102,6 +103,11 @@ export function tr(text: string): string {
   if (out === null) {
     const parts = text.split(/(?<=[.!?。])\s+/);
     if (parts.length > 1) out = parts.map(tr).join(" ");
+  }
+  if (out === null) {
+    // "[ufw] 방화벽 켜기": a tag in front of a sentence
+    const m = /^(\[[^\]]{1,40}\]\s*)([\s\S]+)$/.exec(text);
+    if (m) out = m[1] + tr(m[2]);
   }
   if (out === null) {
     // a trailing/leading space or bracket the template does not have
