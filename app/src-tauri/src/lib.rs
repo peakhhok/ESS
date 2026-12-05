@@ -311,7 +311,7 @@ async fn ai_exec_run(state: State<'_, AppState>, server_id: String, command: Str
         Level::Approve | Level::Danger if approved => {}
         _ => return Err("사용자의 승인이 필요한 명령입니다.".into()),
     }
-    let secrets = state.svc.ai_secrets().map_err(e)?;
+    let secrets = with_typed_secret(state.svc.ai_secrets().map_err(e)?, sudo_password.as_deref());
     let shown = clip_chars(&ess_ai::redact(&command, &secrets).0, 200);
     let (server, key, via) = state.svc.terminal_target(&server_id).map_err(e)?;
     let pw = if v.root { pick_sudo(&state.svc, &server_id, &key, sudo_password, false) } else { zeroize::Zeroizing::new(None) };
@@ -737,6 +737,14 @@ async fn vi_status(state: State<'_, AppState>, server_id: String) -> R<ess_ssh::
 
 /// Which password `sudo` gets: one typed just now, else (if asked) the stored login password,
 /// else the one the user keeps for this server. Wiped when dropped.
+/// A password typed into the approval dialog is not in the vault, so it must be hidden too.
+fn with_typed_secret(mut secrets: Vec<String>, typed: Option<&str>) -> Vec<String> {
+    if let Some(t) = typed.filter(|t| !t.is_empty()) {
+        secrets.push(t.to_string());
+    }
+    secrets
+}
+
 fn pick_sudo(
     svc: &service::Service,
     server_id: &str,
@@ -1235,4 +1243,20 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running EasySecureSSH");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::with_typed_secret;
+
+    #[test]
+    fn a_password_typed_for_one_command_is_hidden_from_the_ai() {
+        let kept = vec!["kept-pw".to_string()];
+        let s = with_typed_secret(kept.clone(), Some("typed-once"));
+        let (out, n) = ess_ai::redact("sudo said typed-once and kept-pw", &s);
+        assert_eq!(n, 2);
+        assert!(!out.contains("typed-once") && !out.contains("kept-pw"), "{out}");
+        assert_eq!(with_typed_secret(kept.clone(), Some("")), kept, "an empty password adds nothing");
+        assert_eq!(with_typed_secret(kept.clone(), None), kept);
+    }
 }
