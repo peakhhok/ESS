@@ -3860,5 +3860,13 @@ export const EN: Record<string, string> = {
  "정규식": "Regex",
  "이전 (Shift+Enter)": "Previous (Shift+Enter)",
  "다음 (Enter)": "Next (Enter)",
- "정규식 오류": "Invalid regex"
+ "정규식 오류": "Invalid regex",
+ "끌어서 크기 조절 · 더블클릭: 반반": "Drag to resize · double-click: half and half",
+ "▥ 오른쪽으로 분할": "▥ Split right",
+ "▤ 아래로 분할": "▤ Split down",
+ "새 세션": "New session",
+ "열려 있는 세션과 분할 (↓: 아래로)": "Split with an open session (↓: below)",
+ "오른쪽으로": "To the right",
+ "아래로 분할": "Split down",
+ "▢ 분할 해제": "▢ Unsplit"
 };

@@ -15,6 +15,7 @@ import { DirLister } from "./pathhint";
 import { HelpReader } from "./helptext";
 import { folded, saveFolded } from "./serverlist";
 import { NameReader } from "./names";
+import { clampRatio, MIN_PANE_PX, SplitLayout, type SplitDir } from "./split";
 import { b64decode, b64encode, clear, contextMenu, copyText, field, h, modal, toast, type MenuEntry } from "./util";
 
 import { t } from "./i18n";
@@ -42,13 +43,21 @@ interface Session {
   title: string | null;
   /** Text of the tab title (kept up to date so sibling sessions of one server get "#2", "#3"...). */
   label: HTMLElement;
+  /** Size last sent to the server's pty (so it is only told when the terminal really changed size). */
+  sent: { cols: number; rows: number };
+  /** The server side exists (before that, size changes are not sent: the open call carries the size). */
+  ready: boolean;
 }
 
 /** Servers whose vi hint was closed during this run (the permanent choice is saved in the vault). */
 const viHintClosed = new Set<string>();
 
 const sessions = new Map<string, Session>();
+/** The session that has the keyboard focus (with a split screen: the focused pane). Everything that
+ *  follows "the current terminal" - helper, folder panel, upload target, AI screen - reads this. */
 let activeId: string | null = null;
+/** Split screen: which two sessions share the terminal area, how, and in what proportion. */
+const layout = new SplitLayout();
 /** Servers a connection attempt is currently running for. */
 const connecting = new Set<string>();
 
@@ -56,6 +65,9 @@ const connecting = new Set<string>();
 const tabs = h("div", { class: "tabs" });
 const dropzone = h("div", { class: "dropzone" }, h("div", {}, t("⬆ 여기에 놓으면 이 서버로 업로드합니다")));
 const panes = h("div", { class: "panes" }, dropzone);
+/** The draggable border between two panes (only shown while a split is on screen). */
+const splitHandle = h("div", { class: "split-handle hidden", role: "separator", title: t("끌어서 크기 조절 · 더블클릭: 반반") });
+panes.append(splitHandle);
 const filesBtn = h("button", { class: "btn small files-toggle", title: t("연결된 서버의 디렉토리를 탐색기처럼 보기"), onclick: () => { if (liveServerIds().size === 0) return void toast(t("서버에 연결하면 그 서버의 디렉토리를 볼 수 있습니다")); files.toggle(); } }, t("📁 디렉토리"));
 filesBtn.classList.toggle("on", files.isOpen());
 const tabbar = h("div", { class: "tabbar" }, tabs, filesBtn);
@@ -84,14 +96,14 @@ const applyHelper = () => {
   helper.el.classList.toggle("hidden", !helperEnabled());
   helper.refresh();
   // the terminal got taller or shorter: refit it (the ResizeObserver on the pane sends the new size)
-  requestAnimationFrame(() => { const s = activeId ? sessions.get(activeId) : undefined; s?.fit.fit(); });
+  requestAnimationFrame(refitShown);
 };
 onHelperEnabled(applyHelper);
 applyHelper();
 const termArea = h("div", { class: "term-area" }, tabbar, termBody, statusBar);
 files.onPanelToggle((open) => {
   filesBtn.classList.toggle("on", open);
-  for (const s of sessions.values()) if (s.id === activeId) requestAnimationFrame(() => s.fit.fit());
+  requestAnimationFrame(refitShown);
 });
 
 let ov: Overview;
@@ -109,6 +121,8 @@ export function openSessionCount(): number {
 export function disposeAllSessions() {
   for (const s of [...sessions.values()]) destroy(s);
   activeId = null;
+  layout.clear();
+  applyLayout();
   clear(tabs);
   for (const p of [...panes.querySelectorAll(".pane, .empty")]) p.remove();
   resetTransfers();
@@ -161,6 +175,7 @@ function destroy(s: Session) {
   s.pane.remove();
   s.tab.remove();
   sessions.delete(s.id);
+  layout.drop(s.id); // a split cannot outlive one of its two sessions
   refreshTabs();
   if (sessionsOf(s.server.id).length === 0) files.serverGone(s.server.id);
 }
@@ -250,25 +265,141 @@ export function terminalText(): { title: string; text: string } | null {
   const s = activeId ? sessions.get(activeId) : undefined;
   if (!s || s.closed) return null;
   const sel = s.term.getSelection();
-  if (sel.trim()) return { title: t("터미널 선택 ({0})", s.server.name), text: sel };
+  // With several sessions of one server (or a split screen) say which one: "서버 - 세션 2".
+  const who = sessionsOf(s.server.id).length > 1 ? `${s.server.name} - ${sessionName(s)}` : s.server.name;
+  if (sel.trim()) return { title: t("터미널 선택 ({0})", who), text: sel };
   const buf = s.term.buffer.active;
   const from = Math.max(0, buf.length - 150);
   const lines: string[] = [];
   for (let i = from; i < buf.length; i++) lines.push(buf.getLine(i)?.translateToString(true) ?? "");
   while (lines.length && !lines[lines.length - 1].trim()) lines.pop();
   if (!lines.length) return null;
-  return { title: t("터미널 화면 ({0})", s.server.name), text: lines.join("\n") };
+  return { title: t("터미널 화면 ({0})", who), text: lines.join("\n") };
+}
+
+// ---- split screen --------------------------------------------------------------------------
+
+const isShown = (s: Session) => !s.pane.classList.contains("hidden");
+
+/** Fit a terminal to its pane and tell the server's pty when (and only when) its size really changed. */
+function refit(s: Session) {
+  if (!isShown(s)) return;
+  s.fit.fit();
+  if (s.closed || !s.ready) return;
+  const { cols, rows } = s.term;
+  if (cols === s.sent.cols && rows === s.sent.rows) return;
+  s.sent = { cols, rows };
+  void api.terminalResize(s.id, cols, rows).catch(() => {});
+}
+
+/** Refit everything that is on screen (the room changed: split, panel, helper strip...). */
+function refitShown() {
+  for (const s of sessions.values()) refit(s);
+}
+
+/** CSS `inset` of a pane (or the border) inside the terminal area: `p` is the first pane's share in percent. */
+function slotInset(dir: SplitDir, second: boolean, p: number): string {
+  const gap = 3; // half of the border's width
+  if (dir === "right") return second ? `0 0 0 calc(${p}% + ${gap}px)` : `0 calc(${100 - p}% + ${gap}px) 0 0`;
+  return second ? `calc(${p}% + ${gap}px) 0 0 0` : `0 0 calc(${100 - p}% + ${gap}px) 0`;
+}
+
+/** Draw the layout: which panes show, where, which one is focused, which tabs belong together. */
+function applyLayout() {
+  const shown = layout.visible(activeId).filter((id) => sessions.has(id));
+  const st = layout.state && shown.length === 2 ? layout.state : null;
+  let pct = 50;
+  if (st) {
+    const r = panes.getBoundingClientRect();
+    pct = clampRatio(st.ratio, st.dir === "right" ? r.width : r.height, MIN_PANE_PX[st.dir]) * 100;
+  }
+  panes.classList.toggle("split", st !== null);
+  for (const s of sessions.values()) {
+    const on = shown.includes(s.id);
+    s.pane.classList.toggle("hidden", !on);
+    s.pane.classList.toggle("focused", st !== null && s.id === activeId);
+    s.pane.style.inset = st && on ? slotInset(st.dir, s.id === st.second, pct) : "";
+    s.tab.classList.toggle("active", s.id === activeId);
+    s.tab.classList.toggle("paired", layout.has(s.id));
+  }
+  splitHandle.classList.toggle("hidden", st === null);
+  splitHandle.classList.toggle("down", st?.dir === "down");
+  if (st) {
+    splitHandle.style.inset = st.dir === "right" ? `0 calc(${100 - pct}% - 3px) 0 calc(${pct}% - 3px)` : `calc(${pct}% - 3px) 0 calc(${100 - pct}% - 3px) 0`;
+  }
+  // The upload hint covers only the pane that would receive the files.
+  const act = activeId ? sessions.get(activeId) : undefined;
+  dropzone.style.inset = st && act ? act.pane.style.inset : "";
+}
+
+// The terminal area changed size (window, files panel, AI drawer): keep the minimum pane size.
+new ResizeObserver(() => { if (layout.state) applyLayout(); }).observe(panes);
+
+// Drag the border: the ratio follows the pointer, within the minimum pane size.
+splitHandle.addEventListener("pointerdown", (e) => {
+  const st = layout.state;
+  if (!st || e.button !== 0) return;
+  e.preventDefault();
+  splitHandle.setPointerCapture(e.pointerId);
+  splitHandle.classList.add("drag");
+  const move = (ev: PointerEvent) => {
+    const cur = layout.state;
+    if (!cur) return;
+    const r = panes.getBoundingClientRect();
+    const total = cur.dir === "right" ? r.width : r.height;
+    if (total <= 0) return;
+    const pos = cur.dir === "right" ? ev.clientX - r.left : ev.clientY - r.top;
+    layout.setRatio(clampRatio(pos / total, total, MIN_PANE_PX[cur.dir]));
+    applyLayout();
+  };
+  const end = () => {
+    splitHandle.classList.remove("drag");
+    splitHandle.removeEventListener("pointermove", move);
+    splitHandle.removeEventListener("pointerup", end);
+    splitHandle.removeEventListener("pointercancel", end);
+    refitShown();
+    const cur = activeId ? sessions.get(activeId) : undefined;
+    if (cur && renamingId === null) cur.term.focus();
+  };
+  splitHandle.addEventListener("pointermove", move);
+  splitHandle.addEventListener("pointerup", end);
+  splitHandle.addEventListener("pointercancel", end);
+});
+splitHandle.addEventListener("dblclick", () => { layout.setRatio(0.5); applyLayout(); });
+
+/**
+ * Show two sessions side by side (`dir` "right") or one above the other ("down"). `sessionId` stays where it
+ * is (left / top) and gets the keyboard focus; `otherId` goes right / below it. Without `otherId` a new session
+ * of the same server is opened for the other pane. Returns false when it could not be done. The tab menu uses
+ * this today; a "drag a tab onto the terminal" gesture can call it later as it is.
+ */
+export async function splitSession(sessionId: string, dir: SplitDir, otherId?: string): Promise<boolean> {
+  const s = sessions.get(sessionId);
+  if (!s || s.closed) return false;
+  if (otherId) {
+    const o = sessions.get(otherId);
+    if (!o || o.closed || !layout.set(dir, s.id, o.id)) return false;
+    activate(s.id);
+    return true;
+  }
+  return (await connect(s.server, { split: { anchor: s.id, dir } })) !== null;
+}
+
+/** Back to one full-size terminal (the other session stays open as a tab). */
+export function unsplit() {
+  layout.clear();
+  activate(activeId);
 }
 
 function activate(id: string | null) {
   const changed = activeId !== id;
   activeId = id;
-  for (const s of sessions.values()) {
-    const on = s.id === id;
-    s.pane.classList.toggle("hidden", !on);
-    s.tab.classList.toggle("active", on);
-    if (on) requestAnimationFrame(() => { s.fit.fit(); if (renamingId === null) s.term.focus(); });
-  }
+  applyLayout();
+  requestAnimationFrame(() => {
+    refitShown();
+    const front = id ? sessions.get(id) : undefined;
+    if (front && renamingId === null) front.term.focus();
+  });
   const cur = id ? sessions.get(id) : undefined;
   helper.schedule(cur && !cur.closed ? cur.term : null);
   if (cur && !cur.closed) { loadTools(cur.server.id); helper.setTools(toolsCache.get(cur.server.id)?.info ?? null); } else helper.setTools(null);
@@ -376,33 +507,36 @@ export function bindWorkspace(overview: Overview, onReload: () => Promise<void>)
   reload = onReload;
 }
 
-async function connect(server: Server) {
-  if (connecting.has(server.id)) return;
+/** `split`: put the new session next to an open one (see splitSession). Returns the new session's id, or null if none was opened. */
+async function connect(server: Server, opts: OpenOptions = {}): Promise<string | null> {
+  if (connecting.has(server.id)) return null;
   connecting.add(server.id);
   renderList();
   try {
     // Jump hosts first, outermost first: each leg's host key is confirmed on its own.
     const route = routeOf(server);
     for (const hop of route) {
-      if (!hop.host_key_fingerprint && !(await confirmHostKey(hop))) return;
+      if (!hop.host_key_fingerprint && !(await confirmHostKey(hop))) return null;
     }
     if (!server.host_key_fingerprint) {
-      if (!(await confirmHostKey(server))) return;
+      if (!(await confirmHostKey(server))) return null;
     }
     try {
-      await openSession(server);
+      return await openSession(server, opts);
     } catch (e) {
       const msg = typeof e === "string" ? e : errText(e); // the backend's own (Korean) text: it is matched below
       if (msg.includes("CHANGED")) {
         // The error names the leg whose key changed: a jump host, or the server itself.
         const culprit = route.find((hop) => msg.includes(`경유 서버 '${hop.name}'`)) ?? server;
-        if (await confirmHostKey(culprit)) await openSession(server);
+        if (await confirmHostKey(culprit)) return await openSession(server, opts);
+        return null;
       } else {
         throw e;
       }
     }
   } catch (e) {
     toast(`${server.name}: ${errText(e)}`, "err");
+    return null;
   } finally {
     connecting.delete(server.id);
     renderList();
@@ -498,7 +632,12 @@ function searchBar(term: Terminal, search: SearchAddon, pane: HTMLElement): { op
   return { open: () => { bar.classList.remove("hidden"); input.focus(); input.select(); if (input.value) go(1, true); } };
 }
 
-async function openSession(server: Server) {
+interface OpenOptions {
+  /** Show the new session next to this open one (left / top) instead of in a tab of its own. */
+  split?: { anchor: string; dir: SplitDir };
+}
+
+async function openSession(server: Server, opts: OpenOptions = {}): Promise<string> {
   // Always use the freshest copy (host key may have just been pinned).
   const fresh = ov.servers.find((s) => s.id === server.id) ?? server;
   const id = crypto.randomUUID();
@@ -530,13 +669,19 @@ async function openSession(server: Server) {
     h("button", { class: "x", title: t("닫기"), onclick: (e: Event) => { e.stopPropagation(); closeSession(id); } }, "✕"));
   tabs.append(tab);
 
-  const s: Session = { id, server: fresh, num: freeNumber(fresh.id), title: null, term, fit, pane, tab, label, unlisten: null, cwd: null, ro: new ResizeObserver(() => {
-    if (activeId === id) { fit.fit(); void api.terminalResize(id, term.cols, term.rows).catch(() => {}); }
-  }), closed: false };
+  // Every pane on screen (not just the one in front) follows its size: fit the terminal, tell the pty.
+  const s: Session = { id, server: fresh, num: freeNumber(fresh.id), title: null, term, fit, pane, tab, label, unlisten: null, cwd: null, ro: new ResizeObserver(() => refit(s)),
+    closed: false, sent: { cols: term.cols, rows: term.rows }, ready: false };
   sessions.set(id, s);
   s.ro.observe(pane);
   refreshTabs();
   tab.addEventListener("contextmenu", (e) => { e.preventDefault(); tabMenu(e.clientX, e.clientY, s); });
+  // The pane the user clicks into (or types in) is the one the helper, folder panel, uploads and AI follow.
+  const focusHere = () => { if (activeId !== id && sessions.has(id)) activate(id); };
+  pane.addEventListener("pointerdown", focusHere, true);
+  pane.addEventListener("focusin", focusHere);
+  // Opened from a split request: the new session takes the other half of the anchor's pane.
+  if (opts.split && sessions.has(opts.split.anchor)) layout.set(opts.split.dir, opts.split.anchor, id);
 
   // The shell tells us its directory with OSC 7 once folder tracking is installed on the server.
   term.parser.registerOscHandler(7, (data) => {
@@ -591,7 +736,10 @@ async function openSession(server: Server) {
 
   activate(id);
   try {
-    const info = await api.openTerminal(id, fresh.id, term.cols, term.rows);
+    s.sent = { cols: term.cols, rows: term.rows };
+    const info = await api.openTerminal(id, fresh.id, s.sent.cols, s.sent.rows);
+    s.ready = true;
+    refit(s); // the layout may have changed while connecting
     const tr = info.tracking;
     if (tr.state === "installed") {
       toast(t("{0}: 폴더 추적을 설치했습니다 (서버 편집 → 자동 설정 관리에서 제거할 수 있어요)", fresh.name));
@@ -612,6 +760,7 @@ async function openSession(server: Server) {
     throw e;
   }
   renderList();
+  return id;
 }
 
 function closeSession(id: string) {
@@ -620,12 +769,13 @@ function closeSession(id: string) {
   const order = [...sessions.keys()];
   const wasActive = activeId === id;
   const at = order.indexOf(id);
+  const partner = layout.partnerOf(id);
   destroy(s);
   if (![...sessions.values()].some((o) => o.server.id === s.server.id)) dirLister.forget(s.server.id);
   const rest = [...sessions.keys()];
   if (wasActive) {
-    // Like a browser: move to the neighbour on the right, else on the left.
-    activate(rest.length ? rest[Math.min(at, rest.length - 1)] : null);
+    // The other half of a split takes the whole screen; otherwise, like a browser: the neighbour on the right, else on the left.
+    activate(partner && sessions.has(partner) ? partner : rest.length ? rest[Math.min(at, rest.length - 1)] : null);
   } else {
     activate(activeId); // closing a background tab must not change what the user is looking at
   }
@@ -681,6 +831,23 @@ function tabMenu(x: number, y: number, s: Session, sshOpen = false) {
   if (others.length > 0) {
     entries.push("sep", { label: t("✕ 같은 서버의 다른 세션 {0}개 닫기", others.length), danger: true, onClick: () => others.forEach((o) => closeSession(o.id)) });
   }
+  // Split screen: a new session of this server next to this one, or one that is already open.
+  const pickable = [...sessions.values()].filter((o) => o.id !== s.id && !o.closed);
+  entries.push("sep",
+    { label: t("▥ 오른쪽으로 분할"), hint: t("새 세션"), disabled: s.closed || connecting.has(s.server.id), onClick: () => void splitSession(s.id, "right") },
+    { label: t("▤ 아래로 분할"), hint: t("새 세션"), disabled: s.closed || connecting.has(s.server.id), onClick: () => void splitSession(s.id, "down") });
+  if (!s.closed && pickable.length > 0) {
+    entries.push({ heading: t("열려 있는 세션과 분할 (↓: 아래로)") });
+    for (const o of pickable.slice(0, 8)) {
+      entries.push({
+        label: `${o.server.name} - ${sessionName(o)}`,
+        hint: t("오른쪽으로"),
+        onClick: () => void splitSession(s.id, "right", o.id),
+        secondary: { label: "↓", title: t("아래로 분할"), onClick: () => void splitSession(s.id, "down", o.id) },
+      });
+    }
+  }
+  if (layout.state) entries.push({ label: t("▢ 분할 해제"), onClick: unsplit });
   entries.push("sep", sshEntry(s.server, () => tabMenu(x, y, s, true), sshOpen), forwardsEntry(s.server));
   contextMenu(x, y, entries);
 }
