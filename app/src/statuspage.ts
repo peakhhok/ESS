@@ -3,26 +3,20 @@
 // (one script reading /proc and /sys as the login user). The history graphs are kept here only,
 // for as long as the page is open.
 
-import { api, errText, type Overview, type ServerStats, type StatProc } from "./api";
+import { api, errText, type DetailKind, type Overview, type ServerStats, type StatProc } from "./api";
 import { clear, h } from "./util";
 import { renderDiskDetail } from "./diskdetail";
+import { renderStatDetail, showProcess } from "./statdetail";
 import { fmtBytes } from "./transfers";
+import { bar, fmtPct, fmtRate, fmtUptime, grade, histOf, push, spark, tempGrade } from "./statlib";
 
 import { t } from "./i18n";
-const HISTORY = 60;
 let chosen: string | null = null;
 let timer: number | null = null;
 let intervalSecs = 3;
 let paused = false;
-let detail: "disk" | null = null;
+let detail: "disk" | DetailKind | null = null;
 
-interface Hist { cpu: number[]; mem: number[]; rx: number[]; tx: number[] }
-const hist = new Map<string, Hist>();
-const histOf = (id: string): Hist => {
-  let x = hist.get(id);
-  if (!x) hist.set(id, (x = { cpu: [], mem: [], rx: [], tx: [] }));
-  return x;
-};
 // Which cards to show (edit button): stored on this PC only.
 const CARD_IDS = ["cpu", "mem", "temp", "disk", "net", "procs"] as const;
 type CardId = (typeof CARD_IDS)[number];
@@ -36,51 +30,6 @@ function shownCards(): Set<CardId> {
 }
 function saveShown(set: Set<CardId>) {
   try { localStorage.setItem("ess.statusCards", JSON.stringify([...set])); } catch { /* ignore */ }
-}
-
-const push = (a: number[], v: number) => { a.push(v); while (a.length > HISTORY) a.shift(); };
-
-const grade = (pct: number) => (pct >= 85 ? "bad" : pct >= 60 ? "warn" : "good");
-const tempGrade = (c: number) => (c >= 85 ? "bad" : c >= 70 ? "warn" : "good");
-const fmtPct = (n: number) => `${n >= 100 ? n.toFixed(0) : n.toFixed(1)}%`;
-const fmtRate = (n: number) => `${fmtBytes(Math.round(n))}/s`;
-
-function fmtUptime(s: number): string {
-  const d = Math.floor(s / 86400), hh = Math.floor((s % 86400) / 3600), m = Math.floor((s % 3600) / 60);
-  return d ? t("{0}일 {1}시간", d, hh) : hh ? t("{0}시간 {1}분", hh, m) : t("{0}분", m);
-}
-
-const SVG = "http://www.w3.org/2000/svg";
-/** A small filled line graph of `values` (0..max). */
-function spark(values: number[], max: number, cls: string, height = 46): SVGElement {
-  const w = 240;
-  const svg = document.createElementNS(SVG, "svg");
-  svg.setAttribute("viewBox", `0 0 ${w} ${height}`);
-  svg.setAttribute("preserveAspectRatio", "none");
-  svg.setAttribute("class", `st-spark ${cls}`);
-  const top = Math.max(max, 1e-9);
-  const pts = values.map((v, i) => {
-    const x = values.length <= 1 ? w : (i / (HISTORY - 1)) * w + (w - ((values.length - 1) / (HISTORY - 1)) * w);
-    return `${x.toFixed(1)},${(height - 2 - (Math.min(v, top) / top) * (height - 4)).toFixed(1)}`;
-  });
-  if (pts.length >= 2) {
-    const area = document.createElementNS(SVG, "polygon");
-    area.setAttribute("points", `${pts[0].split(",")[0]},${height} ${pts.join(" ")} ${w},${height}`);
-    area.setAttribute("class", "fill");
-    const line = document.createElementNS(SVG, "polyline");
-    line.setAttribute("points", pts.join(" "));
-    line.setAttribute("class", "line");
-    svg.append(area, line);
-  }
-  return svg;
-}
-
-function bar(pct: number, cls = grade(pct), label?: string): HTMLElement {
-  return h("div", { class: `st-bar ${cls}`, title: label ?? fmtPct(pct) }, h("div", { class: "fill", style: `width:${Math.max(0, Math.min(100, pct)).toFixed(1)}%` }));
-}
-
-function card(title: string, ...kids: (Node | null)[]): HTMLElement {
-  return h("div", { class: "st-card" }, h("div", { class: "st-ct" }, title), ...kids);
 }
 
 /** A card that opens a detail view when clicked. */
@@ -116,6 +65,10 @@ export function renderStatus(container: HTMLElement, ov: Overview) {
     const server = servers.find((s) => s.id === id)!;
     if (detail === "disk") {
       renderDiskDetail(mainEl, server, ov, () => { detail = null; open(id); });
+      return;
+    }
+    if (detail) {
+      renderStatDetail(mainEl, server, detail, () => { detail = null; open(id); });
       return;
     }
     let token = 0;
@@ -178,7 +131,7 @@ export function renderStatus(container: HTMLElement, ov: Overview) {
       if (!showAll && !q) rows = rows.slice(0, 25);
       clear(procBody);
       for (const p of rows) {
-        procBody.append(h("tr", { title: p.cmd || p.name },
+        procBody.append(h("tr", { class: "dt-click", title: `${p.cmd || p.name}\n${t("눌러서 자세히 보기")}`, onclick: () => void showProcess(server, p.pid, p.name) },
           h("td", { class: "mono" }, String(p.pid)), h("td", {}, p.user || "?"),
           h("td", { class: `mono num ${p.cpu >= 50 ? "bad" : p.cpu >= 20 ? "warn" : ""}` }, p.cpu.toFixed(1)),
           h("td", { class: "mono num" }, p.mem.toFixed(1)), h("td", { class: "mono num" }, fmtBytes(p.rss)),
@@ -198,7 +151,7 @@ export function renderStatus(container: HTMLElement, ov: Overview) {
 
       // CPU
       const cores = s.cpu.per_core;
-      cpuEl.replaceChildren(card(t("CPU{0} ({1}코어)", s.cpu_model ? ` · ${s.cpu_model}` : "", s.cores),
+      cpuEl.replaceChildren(linkCard(t("CPU{0} ({1}코어)", s.cpu_model ? ` · ${s.cpu_model}` : "", s.cores), () => { detail = "cpu"; open(id); },
         h("div", { class: "st-big" }, h("span", { class: `v ${grade(s.cpu.total)}` }, fmtPct(s.cpu.total)),
           h("span", { class: "muted st-sub" }, t("사용자 {0} · 시스템 {1} · I/O대기 {2}{3}", s.cpu.user.toFixed(1), s.cpu.system.toFixed(1), s.cpu.iowait.toFixed(1), s.cpu.steal > 0.1 ? t(" · 도둑 {0}", s.cpu.steal.toFixed(1)) : ""))),
         spark(hs.cpu, 100, grade(s.cpu.total)),
@@ -207,7 +160,7 @@ export function renderStatus(container: HTMLElement, ov: Overview) {
       // memory
       const m = s.mem;
       const usedP = m.total ? (m.used / m.total) * 100 : 0, cacheP = m.total ? (Math.min(m.cached + m.buffers, m.total - m.used) / m.total) * 100 : 0;
-      memEl.replaceChildren(card(t("메모리"),
+      memEl.replaceChildren(linkCard(t("메모리"), () => { detail = "mem"; open(id); },
         h("div", { class: "st-big" }, h("span", { class: `v ${grade(memPct)}` }, fmtPct(memPct)), h("span", { class: "muted st-sub" }, t("{0} 사용 / {1} · 여유 {2}", fmtBytes(m.used), fmtBytes(m.total), fmtBytes(m.available)))),
         h("div", { class: "st-stack", title: t("프로그램 {0} · 캐시 {1}", fmtBytes(m.used), fmtBytes(m.cached + m.buffers)) },
           h("div", { class: `used ${grade(memPct)}`, style: `width:${usedP.toFixed(1)}%` }), h("div", { class: "cache", style: `width:${cacheP.toFixed(1)}%` })),
@@ -216,7 +169,7 @@ export function renderStatus(container: HTMLElement, ov: Overview) {
         m.swap_total ? h("div", { class: "st-row" }, h("span", {}, t("스왑")), bar((m.swap_used / m.swap_total) * 100, m.swap_used / m.swap_total > 0.5 ? "warn" : "good"), h("span", { class: "mono" }, `${fmtBytes(m.swap_used)} / ${fmtBytes(m.swap_total)}`)) : h("div", { class: "muted st-sub" }, t("스왑 없음"))));
 
       // temperatures
-      tempEl.replaceChildren(card(t("온도"), ...(s.temps.length
+      tempEl.replaceChildren(linkCard(t("온도"), () => { detail = "temp"; open(id); }, ...(s.temps.length
         ? s.temps.slice(0, 10).map((t) => h("div", { class: "st-row" }, h("span", { title: t.name }, `${t.cpu ? "🔥 " : ""}${t.name}`), bar(Math.min(100, (t.celsius / 100) * 100), tempGrade(t.celsius), `${t.celsius}°C`), h("span", { class: `mono ${tempGrade(t.celsius)}` }, `${t.celsius.toFixed(0)}°C`)))
         : [h("div", { class: "muted st-sub" }, t("읽을 수 있는 온도 센서가 없습니다 (가상 머신·일부 장비는 센서를 보여 주지 않습니다)."))])));
 
@@ -232,7 +185,7 @@ export function renderStatus(container: HTMLElement, ov: Overview) {
 
       // network
       const top = Math.max(1024, ...hs.rx, ...hs.tx);
-      netEl.replaceChildren(card(t("네트워크"),
+      netEl.replaceChildren(linkCard(t("네트워크"), () => { detail = "net"; open(id); },
         h("div", { class: "st-big" }, h("span", { class: "v rx" }, `▼ ${fmtRate(s.net.rx_bps)}`), h("span", { class: "v tx" }, `▲ ${fmtRate(s.net.tx_bps)}`)),
         h("div", { class: "st-twin" }, spark(hs.rx, top, "rx"), spark(hs.tx, top, "tx")),
         ...s.net.ifaces.slice(0, 5).map((i) => h("div", { class: "st-row" }, h("span", { class: "mono" }, i.name), h("span", {}), h("span", { class: "mono muted" }, `▼ ${fmtRate(i.rx_bps)}  ▲ ${fmtRate(i.tx_bps)}`)))));
@@ -253,6 +206,7 @@ export function renderStatus(container: HTMLElement, ov: Overview) {
         push(hs.mem, s.mem.total ? (s.mem.used / s.mem.total) * 100 : 0);
         push(hs.rx, s.net.rx_bps);
         push(hs.tx, s.net.tx_bps);
+        push(hs.temp, Math.max(0, ...s.temps.map((x) => x.celsius)));
         last = s;
         errEl.replaceChildren();
         paint(s);

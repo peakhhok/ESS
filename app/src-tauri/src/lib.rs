@@ -866,6 +866,20 @@ async fn server_disks(state: State<'_, AppState>, server_id: String, sudo_passwo
     ess_ssh::server_disks(&server, &key, &via, pw.as_deref(), ess_ssh::Timeouts::default()).await.map_err(e)
 }
 
+/// A detail view of 서버 상태 (`cpu`, `mem`, `temp` or `net`), read once. Read-only, no admin rights.
+#[tauri::command]
+async fn server_detail(state: State<'_, AppState>, server_id: String, kind: String) -> R<ess_ssh::DetailReport> {
+    let (server, key, via) = state.svc.terminal_target(&server_id).map_err(e)?;
+    ess_ssh::server_detail(&server, &key, &via, &kind, ess_ssh::Timeouts::default()).await.map_err(e)
+}
+
+/// What `/proc/<pid>` tells about one process of a server.
+#[tauri::command]
+async fn process_detail(state: State<'_, AppState>, server_id: String, pid: u32) -> R<ess_ssh::DetailReport> {
+    let (server, key, via) = state.svc.terminal_target(&server_id).map_err(e)?;
+    ess_ssh::process_detail(&server, &key, &via, pid, ess_ssh::Timeouts::default()).await.map_err(e)
+}
+
 /// The security basics of one server in one report (SSH, firewall, accounts, login protection,
 /// updates, open ports). Read-only; uses the kept (or typed) sudo password when there is one.
 #[tauri::command]
@@ -1280,6 +1294,8 @@ pub fn run() {
             fetch_logs,
             server_stats,
             server_disks,
+            server_detail,
+            process_detail,
             security_report,
             sshd_status,
             sshd_register_sudo,

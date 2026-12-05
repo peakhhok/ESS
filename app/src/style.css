@@ -440,7 +440,8 @@ ol.steps { margin: 8px 0 8px 18px; padding: 0; font-size: 13px; line-height: 1.6
 .lg { display: flex; height: 100%; min-height: 0; }
 .lg-side { width: 230px; flex: none; border-right: 1px solid var(--line); overflow: auto; padding: 10px; display: flex; flex-direction: column; gap: 6px; }
 .lg-title { font-weight: 700; padding: 6px 6px 8px; }
-.lg-server { text-align: left; background: transparent; border: 1px solid transparent; border-radius: 8px; padding: 8px 10px; cursor: pointer; color: inherit; }
+.lg-servers { display: flex; flex-direction: column; gap: 4px; }
+.lg-server { display: block; width: 100%; box-sizing: border-box; text-align: left; background: transparent; border: 1px solid transparent; border-radius: 8px; padding: 8px 10px; cursor: pointer; color: inherit; }
 .lg-server:hover { background: var(--panel-2); }
 .lg-server.on { background: var(--panel-2); border-color: var(--line); box-shadow: inset 3px 0 0 var(--accent); }
 .lg-server .name { font-weight: 600; }
@@ -709,3 +710,10 @@ button.sr-base-i:hover { background: var(--panel-2); }
 .dk-ro { color: var(--warn); font-size: 11px; border: 1px solid #6b5313; border-radius: 4px; padding: 0 4px; }
 .dk-pre { margin: 0; white-space: pre; overflow-x: auto; font-size: 12px; }
 .st-main .good { color: var(--accent); } .st-main .bad { color: var(--danger); } .st-main .warn { color: var(--warn); }
+
+/* detail views of 서버 상태 */
+.dt-pairs { display: grid; grid-template-columns: minmax(180px, 280px) 1fr; gap: 4px 14px; font-size: 13px; }
+.dt-v { word-break: break-all; }
+.dt-click { cursor: pointer; }
+.dt-click:hover { background: var(--panel-2); }
+.dt-proc .st-card { margin-bottom: 8px; }

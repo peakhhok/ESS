@@ -353,6 +353,10 @@ export interface InstallReport {
   detail: string;
 }
 
+export interface DetailSection { title: string; note: string | null; pairs: [string, string][]; columns: string[]; rows: string[][]; lines: string[] }
+export interface DetailReport { kind: string; findings: DiskFinding[]; sections: DetailSection[] }
+export type DetailKind = "cpu" | "mem" | "temp" | "net";
+
 export type FwBackend = "ufw" | "firewalld";
 export interface FwRule { id: string; to: string; action: string; from: string; v6: boolean; text: string }
 export interface FirewallStatus {
@@ -544,6 +548,8 @@ export const api = {
     invoke<ChangeReport>("firewall_change", { serverId, backend, action, sudoPassword, useLoginPassword }),
   changeHistory: (serverId: string) => invoke<ChangeRecord[]>("change_history", { serverId }),
   clearChangeHistory: (serverId: string) => invoke<void>("clear_change_history", { serverId }),
+  serverDetail: (serverId: string, kind: DetailKind) => invoke<DetailReport>("server_detail", { serverId, kind }),
+  processDetail: (serverId: string, pid: number) => invoke<DetailReport>("process_detail", { serverId, pid }),
   serverDisks: (serverId: string, sudoPassword: string | null) => invoke<DiskReport>("server_disks", { serverId, sudoPassword }),
   serverStats: (serverId: string) => invoke<ServerStats>("server_stats", { serverId }),
   securityReport: (serverId: string, sudoPassword: string | null) => invoke<SecurityReport>("security_report", { serverId, sudoPassword }),
