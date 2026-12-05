@@ -635,14 +635,14 @@ function closeSession(id: string) {
 // ---- context menus (multi-session) -------------------------------------------------------
 
 /** The collapsed "SSH 설정" entry shared by the server and tab menus. */
-function sshEntry(server: Server) {
+function sshEntry(server: Server, back: () => void, startOpen = false) {
   const isPw = ov.keys.find((k) => k.id === server.key_id)?.kind === "password";
   // The menu may just have kept a sudo password in the vault: read the overview again so the dialog knows.
-  return sshSettingsEntry(server, isPw, () => void reload().then(() => sshdDialog(server, isPw, ov.sudo_servers.includes(server.id), () => reload())));
+  return sshSettingsEntry(server, isPw, () => void reload().then(() => sshdDialog(server, isPw, ov.sudo_servers.includes(server.id), () => reload(), back)), startOpen);
 }
 
 /** Right-click on a server: open another session, or close sessions of that server. */
-function serverMenu(x: number, y: number, server: Server) {
+function serverMenu(x: number, y: number, server: Server, sshOpen = false) {
   const mine = sessionsOf(server.id);
   const busy = connecting.has(server.id);
   const entries: MenuEntry[] = [
@@ -658,7 +658,7 @@ function serverMenu(x: number, y: number, server: Server) {
     }));
     if (mine.length > 1) entries.push({ label: t("✕ 모든 세션 종료"), danger: true, onClick: () => disconnect(server) });
   }
-  entries.push("sep", sshEntry(server), forwardsEntry(server));
+  entries.push("sep", sshEntry(server, () => serverMenu(x, y, server, true), sshOpen), forwardsEntry(server));
   entries.push("sep");
   if (server.jump_only) entries.push({ label: t("＋ 이 경유 서버 안에 서버 추가…"), onClick: () => void serverDialog(undefined, { via: server.id }) });
   entries.push({ label: t("✎ 서버 편집…"), onClick: () => void serverDialog(server) },
@@ -667,7 +667,7 @@ function serverMenu(x: number, y: number, server: Server) {
 }
 
 /** Right-click on a tab: open another session of that server, close it, or close its siblings. */
-function tabMenu(x: number, y: number, s: Session) {
+function tabMenu(x: number, y: number, s: Session, sshOpen = false) {
   const others = sessionsOf(s.server.id).filter((o) => o.id !== s.id);
   const entries: MenuEntry[] = [
     {
@@ -681,7 +681,7 @@ function tabMenu(x: number, y: number, s: Session) {
   if (others.length > 0) {
     entries.push("sep", { label: t("✕ 같은 서버의 다른 세션 {0}개 닫기", others.length), danger: true, onClick: () => others.forEach((o) => closeSession(o.id)) });
   }
-  entries.push("sep", sshEntry(s.server), forwardsEntry(s.server));
+  entries.push("sep", sshEntry(s.server, () => tabMenu(x, y, s, true), sshOpen), forwardsEntry(s.server));
   contextMenu(x, y, entries);
 }
 

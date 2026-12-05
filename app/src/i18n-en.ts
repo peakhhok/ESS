@@ -3371,6 +3371,7 @@ export const EN: Record<string, string> = {
  " 저장된 로그인 비밀번호를 sudo 비밀번호로 사용 (대부분 같은 비밀번호입니다)": " Use the stored login password as the sudo password (usually the same password)",
  "다시 조회": "Look up again",
  "서버 SSH 보안 상태": "Server SSH security status",
+ "← 요약으로": "← Back to summary",
  "읽기 전용입니다. 바꿀 수 있는 항목은 위 '현재 설정값'의 ✎ 편집에서 바꿉니다.": "Read-only. Settings that can be changed are edited under ✎ Edit in 'Current settings' above.",
  "바꾸기 전 백업 → 새 접속 확인 → 실패하면 자동 복구": "Backup first → check with a new login → automatic undo if it fails",
  "바뀐 내용이 없습니다": "Nothing has changed",

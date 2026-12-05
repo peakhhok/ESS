@@ -2,7 +2,7 @@ import { api, errText, type ChangeRecord, type ChangeReport, type Server, type S
 import { field, fmtDateTime, h, modal, toast } from "./util";
 
 import { t } from "./i18n";
-import { ADVANCED, currentOf, findingsList, previousOf, valuesPanel } from "./sshvalues";
+import { ADVANCED, currentOf, previousOf, valuesPanel } from "./sshvalues";
 
 /** Plain-language reason when we could not read the effective settings. */
 export function adminProblem(a: SshdAdmin): string | null {
@@ -33,7 +33,7 @@ const SAFETY = t("안전 장치: 바꾸기 전에 설정을 백업하고, sshd�
  * login into a key login. `loginIsPassword`: the stored login of this server is a password.
  * `stored`: a sudo password is kept for this server (then it is used without asking).
  */
-export async function sshdDialog(server: Server, loginIsPassword: boolean, stored: boolean, onChanged: () => Promise<void> = async () => {}) {
+export async function sshdDialog(server: Server, loginIsPassword: boolean, stored: boolean, onChanged: () => Promise<void> = async () => {}, onBack?: () => void) {
   let isPw = loginIsPassword;
   const sudoPw = h("input", { type: "password", autocomplete: "off", placeholder: t("비워 두면 sudo 비밀번호 없이 시도") });
   const useLogin = h("input", { type: "checkbox" });
@@ -171,9 +171,6 @@ export async function sshdDialog(server: Server, loginIsPassword: boolean, store
     const problem = adminProblem(st.admin);
     if (st.version) result.append(h("div", { class: "muted", style: "font-size:12px" }, st.version));
     if (problem) result.append(h("div", { class: "callout warn" }, problem));
-    if (st.findings.length) {
-      result.append(findingsList(st));
-    }
     if (st.effective) {
       result.append(valuesPanel(st, server, isPw, {
         editable: true,
@@ -235,6 +232,8 @@ export async function sshdDialog(server: Server, loginIsPassword: boolean, store
     h("div", { style: "margin:8px 0" }, h("button", { class: "btn primary", type: "button", onclick: () => void query() }, stored ? t("다시 조회") : t("조회"))),
     outcome, result, actions);
   if (stored || server.user === "root") void query();
-  await modal(t("서버 SSH 보안 상태"), body, [{ label: t("닫기"), kind: "ghost" }], { wide: true });
+  const choice = await modal(t("서버 SSH 보안 상태"), body,
+    onBack ? [{ label: t("← 요약으로"), kind: "ghost" }, { label: t("닫기"), kind: "ghost" }] : [{ label: t("닫기"), kind: "ghost" }], { wide: true });
   sudoPw.value = "";
+  if (onBack && choice === 0) onBack();
 }

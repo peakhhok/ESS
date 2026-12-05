@@ -16,7 +16,7 @@ const WHAT: Record<SshdChangeKind, { title: string; text: string; weaker?: boole
  * sshd settings (with the `sudo` password kept in the vault) and shows checkboxes that change them.
  * `onDetails` opens the full dialog (key conversion, raw settings).
  */
-export function sshSettingsEntry(server: Server, loginIsPassword: boolean, onDetails: () => void): MenuCustom {
+export function sshSettingsEntry(server: Server, loginIsPassword: boolean, onDetails: () => void, startOpen = false): MenuCustom {
   return {
     custom: ({ fit, close }) => {
       let open = false;
@@ -165,6 +165,7 @@ export function sshSettingsEntry(server: Server, loginIsPassword: boolean, onDet
         if (st.version) body.append(h("div", { class: "muted", style: "font-size:11px;margin-top:4px" }, st.version));
       }
 
+      if (startOpen) setTimeout(() => setOpen(true), 0);
       return root;
     },
   };
