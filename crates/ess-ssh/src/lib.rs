@@ -13,6 +13,7 @@ mod firewall;
 mod forward;
 mod install;
 mod logs;
+mod resume;
 mod search;
 mod sshd;
 mod detail;

@@ -640,8 +640,37 @@ async fn sftp_upload(
     dest: String,
     replace: bool,
 ) -> R<ess_ssh::UploadReport> {
+    run_upload(app, &state, transfer_id, server_id, to_paths(paths), dest, replace).await
+}
+
+/// Upload files and folders chosen in the "내 PC" panel: `names` inside the folder `local_dir`, which
+/// must be the folder that panel listed last (the page never supplies other local paths).
+#[tauri::command]
+#[allow(clippy::too_many_arguments)] // each one is a separate field of the command's JSON arguments
+async fn sftp_upload_panel(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    transfer_id: String,
+    server_id: String,
+    local_dir: String,
+    names: Vec<String>,
+    dest: String,
+    replace: bool,
+) -> R<ess_ssh::UploadReport> {
+    let paths = state.svc.panel_sources(&local_dir, &names)?;
+    run_upload(app, &state, transfer_id, server_id, paths, dest, replace).await
+}
+
+async fn run_upload(
+    app: AppHandle,
+    state: &AppState,
+    transfer_id: String,
+    server_id: String,
+    paths: Vec<std::path::PathBuf>,
+    dest: String,
+    replace: bool,
+) -> R<ess_ssh::UploadReport> {
     let (server, key, via) = state.svc.terminal_target(&server_id).map_err(e)?;
-    let paths = to_paths(paths);
     let plan = blocking(move || ess_ssh::plan_local(&paths)).await?;
     let cancel = state.svc.begin_transfer(&transfer_id).map_err(e)?;
     let policy = if replace { ess_ssh::Overwrite::Replace } else { ess_ssh::Overwrite::Skip };
@@ -650,8 +679,8 @@ async fn sftp_upload(
     let mut last_emit = std::time::Instant::now() - Duration::from_secs(1);
     let req = ess_ssh::UploadRequest { plan: &plan, dest: &dest, policy, timeouts: ess_ssh::Timeouts::default() };
     let result = ess_ssh::upload(&server, &key, &via, &req, &cancel, &mut |p| {
-        // The UI does not need every 256 KiB chunk.
-        if last_emit.elapsed() >= Duration::from_millis(80) || p.bytes_done == p.bytes_total {
+        // The UI does not need every 256 KiB chunk (but never misses a message for the user).
+        if last_emit.elapsed() >= Duration::from_millis(80) || p.bytes_done == p.bytes_total || p.notice.is_some() {
             last_emit = std::time::Instant::now();
             let _ = app.emit("transfer-progress", json!({ "id": id, "progress": p }));
         }
@@ -757,7 +786,6 @@ async fn sftp_download(
     replace: bool,
     reuse_dir: bool,
 ) -> R<Option<ess_ssh::DownloadReport>> {
-    let (server, key, via) = state.svc.terminal_target(&server_id).map_err(e)?;
     let local = match state.svc.download_dir().filter(|_| reuse_dir) {
         Some(d) => d,
         None => {
@@ -774,6 +802,39 @@ async fn sftp_download(
         }
     };
     state.svc.set_download_dir(local.clone());
+    run_download(app, &state, transfer_id, server_id, dir, names, local, replace).await.map(Some)
+}
+
+/// Download into the folder the "내 PC" panel shows (or a plain folder directly inside it), without
+/// asking. `local_dir` must come from that panel's last listing; the page cannot name other folders.
+#[tauri::command]
+#[allow(clippy::too_many_arguments)] // each one is a separate field of the command's JSON arguments
+async fn sftp_download_panel(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    transfer_id: String,
+    server_id: String,
+    dir: String,
+    names: Vec<String>,
+    local_dir: String,
+    replace: bool,
+) -> R<ess_ssh::DownloadReport> {
+    let local = state.svc.panel_target(&local_dir)?;
+    run_download(app, &state, transfer_id, server_id, dir, names, local, replace).await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_download(
+    app: AppHandle,
+    state: &AppState,
+    transfer_id: String,
+    server_id: String,
+    dir: String,
+    names: Vec<String>,
+    local: std::path::PathBuf,
+    replace: bool,
+) -> R<ess_ssh::DownloadReport> {
+    let (server, key, via) = state.svc.terminal_target(&server_id).map_err(e)?;
     let cancel = state.svc.begin_transfer(&transfer_id).map_err(e)?;
     let policy = if replace { ess_ssh::Overwrite::Replace } else { ess_ssh::Overwrite::Skip };
 
@@ -781,14 +842,33 @@ async fn sftp_download(
     let mut last_emit = std::time::Instant::now() - Duration::from_secs(1);
     let req = ess_ssh::DownloadRequest { dir: &dir, names: &names, local_dir: &local, policy, timeouts: ess_ssh::Timeouts::default() };
     let result = ess_ssh::download(&server, &key, &via, &req, &cancel, &mut |p| {
-        if last_emit.elapsed() >= Duration::from_millis(80) || p.bytes_done == p.bytes_total {
+        if last_emit.elapsed() >= Duration::from_millis(80) || p.bytes_done == p.bytes_total || p.notice.is_some() {
             last_emit = std::time::Instant::now();
             let _ = app.emit("transfer-progress", json!({ "id": id, "progress": p }));
         }
     })
     .await;
     state.svc.end_transfer(&transfer_id);
-    result.map(Some).map_err(e)
+    result.map_err(e)
+}
+
+// ---- this PC's folders (the "내 PC" panel: look and move only) ------------------------------
+
+/// Home folder, Downloads folder and (on Windows) the drives: where the panel can start.
+#[tauri::command]
+async fn local_roots() -> R<ess_core::localfs::LocalRoots> {
+    tauri::async_runtime::spawn_blocking(ess_core::localfs::roots).await.map_err(|e| e.to_string())
+}
+
+/// List a folder of this PC. The folder listed last is remembered: transfers started from the panel
+/// may only use files in it. Nothing here changes any file.
+#[tauri::command]
+async fn local_list(state: State<'_, AppState>, path: String) -> R<ess_core::localfs::LocalListing> {
+    let listing = tauri::async_runtime::spawn_blocking(move || ess_core::localfs::list(&path))
+        .await
+        .map_err(|e| e.to_string())??;
+    state.svc.set_local_panel_dir(Some(listing.path.clone()));
+    Ok(listing)
 }
 
 // ---- folder tracking on the server (OSC 7) ----------------------------------------
@@ -1377,6 +1457,10 @@ pub fn run() {
             browser_search,
             browser_close,
             sftp_download,
+            sftp_download_panel,
+            sftp_upload_panel,
+            local_roots,
+            local_list,
             add_server,
             update_server,
             remove_server,

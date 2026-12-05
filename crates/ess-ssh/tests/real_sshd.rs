@@ -358,7 +358,7 @@ fn leftover_parts(dir: &std::path::Path) -> Vec<String> {
     let mut out = vec![];
     for e in std::fs::read_dir(dir).unwrap().flatten() {
         let n = e.file_name().to_string_lossy().into_owned();
-        if n.contains(".ess-part-") {
+        if n.contains(".ess-part") {
             out.push(n);
         }
         if e.path().is_dir() {
@@ -453,7 +453,7 @@ fn sftp_reports_per_file_failures_without_aborting_or_panicking() {
 }
 
 #[test]
-fn sftp_cancel_stops_midway_and_leaves_no_partial_file() {
+fn sftp_cancel_stops_midway_and_keeps_only_a_hidden_temporary_file() {
     let Some(u) = up_fixture() else { return };
     let tmp = tempfile::tempdir().unwrap();
     let f = tmp.path().join("huge.bin");
@@ -473,7 +473,11 @@ fn sftp_cancel_stops_midway_and_leaves_no_partial_file() {
     assert!(report.cancelled, "{report:?}");
     assert_eq!(report.uploaded, 0);
     assert!(!home(&u).join("huge.bin").exists(), "final name must not exist");
-    assert!(leftover_parts(&home(&u)).is_empty(), "temp file cleaned up");
+    // what was sent so far stays for the next attempt, under a hidden name with its sidecar
+    let mut left = leftover_parts(&home(&u));
+    left.sort();
+    assert_eq!(left, [".huge.bin.ess-part", ".huge.bin.ess-part.json"]);
+    assert_eq!(report.kept_partial, ["huge.bin"]);
     assert!(chunks < 100, "stopped early, saw {chunks} chunks");
 }
 
@@ -1078,7 +1082,7 @@ fn a_hostile_server_cannot_pick_local_file_names() {
 }
 
 #[test]
-fn download_cancel_leaves_nothing_half_written_and_a_missing_destination_is_refused() {
+fn download_cancel_leaves_no_half_file_under_the_real_name_and_a_missing_destination_is_refused() {
     let Some(u) = up_fixture() else { return };
     let h = &u.sshd.home;
     sh(&format!("head -c 3000000 /dev/zero > {h}/big.bin && chown {u}: {h}/big.bin", u = u.sshd.user));
@@ -1091,7 +1095,11 @@ fn download_cancel_leaves_nothing_half_written_and_a_missing_destination_is_refu
         }))
         .unwrap();
     assert!(r.cancelled, "{r:?}");
-    assert_eq!(std::fs::read_dir(local.path()).unwrap().count(), 0, "no partial file may remain");
+    assert!(!local.path().join("big.bin").exists(), "the real name must not exist");
+    let mut left: Vec<_> = std::fs::read_dir(local.path()).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+    left.sort();
+    assert_eq!(left, [".big.bin.ess-part", ".big.bin.ess-part.json"], "kept for the next attempt");
+    assert_eq!(r.kept_partial, ["big.bin"]);
 
     let gone = local.path().join("does-not-exist");
     let res = rt().block_on(download(&u.server, &u.key, &[], &DownloadRequest { dir: h, names: &names, local_dir: &gone, policy: Overwrite::Skip, timeouts: Timeouts::default() }, &AtomicBool::new(false), &mut |_| {}));
@@ -2472,4 +2480,365 @@ fn forward_dropping_the_handle_switches_it_off() {
         std::thread::sleep(Duration::from_millis(100));
     }
     assert!(closed, "the port must close once the handle is gone");
+}
+
+// ---- resuming interrupted transfers ----------------------------------------------------------
+
+use sha2::{Digest, Sha256};
+
+fn sha(path: impl AsRef<Path>) -> String {
+    format!("{:x}", Sha256::digest(std::fs::read(path).unwrap()))
+}
+
+/// `size` bytes that do not repeat (so a wrong offset cannot go unnoticed).
+fn random_file(path: &Path, size: usize) {
+    sh(&format!("head -c {size} /dev/urandom > '{}'", path.display()));
+}
+
+/// Cut every connection of the login user: what a dropped network looks like to the client.
+fn drop_connections(u: &Up) {
+    let _ = Command::new("pkill").args(["-KILL", "-u", &u.sshd.user]).output();
+}
+
+fn file_len(p: impl AsRef<Path>) -> u64 {
+    std::fs::metadata(p).unwrap().len()
+}
+
+/// Upload `f` to `~`, calling `cb` with every progress report.
+fn up_with(u: &Up, f: &Path, policy: Overwrite, cancel: &AtomicBool, cb: &mut (dyn FnMut(&Progress) + Send)) -> UploadReport {
+    let plan = plan_local(&[f.to_path_buf()]).unwrap();
+    rt().block_on(upload(&u.server, &u.key, &[], &req(&plan, "~", policy), cancel, cb)).unwrap()
+}
+
+fn down_with(u: &Up, names: &[&str], local: &Path, policy: Overwrite, cancel: &AtomicBool, cb: &mut (dyn FnMut(&Progress) + Send)) -> DownloadReport {
+    let names: Vec<String> = names.iter().map(|n| n.to_string()).collect();
+    let dir = u.sshd.home.clone();
+    rt().block_on(download(&u.server, &u.key, &[], &DownloadRequest { dir: &dir, names: &names, local_dir: local, policy, timeouts: Timeouts::default() }, cancel, cb)).unwrap()
+}
+
+const SIZE: usize = 48_000_000;
+
+/// Start an upload and stop it once `at` bytes went through: by cancelling it, or by cutting the connection.
+fn interrupted_upload(u: &Up, f: &Path, at: u64, drop_net: bool) -> UploadReport {
+    let cancel = AtomicBool::new(false);
+    let mut stopped = false;
+    up_with(u, f, Overwrite::Skip, &cancel, &mut |p| {
+        if p.bytes_done >= at && !stopped {
+            stopped = true;
+            if drop_net { drop_connections(u) } else { cancel.store(true, Ordering::Relaxed) }
+        }
+    })
+}
+
+#[test]
+fn an_upload_that_lost_its_connection_continues_and_the_result_is_identical() {
+    let Some(u) = up_fixture() else { return };
+    let tmp = tempfile::tempdir().unwrap();
+    let f = tmp.path().join("big.bin");
+    random_file(&f, SIZE);
+
+    let r = interrupted_upload(&u, &f, 12_000_000, true);
+    assert!(!r.cancelled && r.uploaded == 0 && !r.failed.is_empty(), "the connection broke: {r:?}");
+    assert_eq!(r.kept_partial, ["big.bin"]);
+    assert!(!home(&u).join("big.bin").exists(), "never under the real name");
+    let part = home(&u).join(".big.bin.ess-part");
+    let had = file_len(&part);
+    assert!(had > 0 && (had as usize) < SIZE, "partly there: {had}");
+    assert!(home(&u).join(".big.bin.ess-part.json").exists());
+
+    let mut seen: Vec<Progress> = vec![];
+    let r = up_with(&u, &f, Overwrite::Skip, &AtomicBool::new(false), &mut |p| seen.push(p.clone()));
+    assert_eq!((r.uploaded, r.resumed, r.failed.len(), r.cancelled), (1, 1, 0, false), "{r:?}");
+    assert!(r.notes.is_empty() && r.kept_partial.is_empty(), "{r:?}");
+    assert_eq!(sha(home(&u).join("big.bin")), sha(&f), "same bytes in the end");
+    assert!(leftover_parts(&home(&u)).is_empty(), "temporary file and sidecar are gone");
+    // the progress says where it continued, counts that part as done and never goes backwards
+    assert_eq!(seen.iter().find_map(|p| p.resume_from), Some(had));
+    let last = seen.last().unwrap();
+    assert_eq!((last.bytes_done, last.bytes_total, last.resumed), (SIZE as u64, SIZE as u64, had));
+    assert!(seen.windows(2).all(|w| w[0].bytes_done <= w[1].bytes_done));
+    // only the rest crossed the network: nothing is reported below the point it continued from
+    assert!(seen.iter().filter(|p| p.bytes_done < had).count() <= 1);
+}
+
+#[test]
+fn a_cancelled_upload_continues_too_and_can_be_cancelled_again() {
+    let Some(u) = up_fixture() else { return };
+    let tmp = tempfile::tempdir().unwrap();
+    let f = tmp.path().join("data.bin");
+    random_file(&f, 30_000_000);
+
+    let r = interrupted_upload(&u, &f, 5_000_000, false);
+    assert!(r.cancelled);
+    let first = file_len(home(&u).join(".data.bin.ess-part"));
+    assert!(first > 0);
+    // cancel the continuation as well: the temporary file grows
+    let cancel = AtomicBool::new(false);
+    let mut start = None;
+    let r = up_with(&u, &f, Overwrite::Skip, &cancel, &mut |p| {
+        start = start.or(p.resume_from);
+        if p.bytes_done >= first + 6_000_000 { cancel.store(true, Ordering::Relaxed); }
+    });
+    assert!(r.cancelled && r.notes.is_empty(), "{r:?}");
+    assert_eq!(start, Some(first));
+    let second = file_len(home(&u).join(".data.bin.ess-part"));
+    assert!(second > first, "{first} -> {second}");
+
+    let r = up_with(&u, &f, Overwrite::Skip, &AtomicBool::new(false), &mut |_| {});
+    assert_eq!((r.uploaded, r.resumed), (1, 1), "{r:?}");
+    assert_eq!(sha(home(&u).join("data.bin")), sha(&f));
+    assert!(leftover_parts(&home(&u)).is_empty());
+}
+
+#[test]
+fn an_upload_starts_over_when_the_local_file_changed() {
+    let Some(u) = up_fixture() else { return };
+    let tmp = tempfile::tempdir().unwrap();
+    let f = tmp.path().join("doc.bin");
+    random_file(&f, 20_000_000);
+
+    // (1) a different size
+    assert!(interrupted_upload(&u, &f, 4_000_000, false).cancelled);
+    random_file(&f, 20_000_123);
+    let mut seen_from = vec![];
+    let r = up_with(&u, &f, Overwrite::Skip, &AtomicBool::new(false), &mut |p| seen_from.push(p.resume_from));
+    assert_eq!((r.uploaded, r.resumed), (1, 0), "{r:?}");
+    assert_eq!(r.notes.len(), 1, "{r:?}");
+    assert!(r.notes[0].contains("달라져서 처음부터"), "{:?}", r.notes);
+    assert!(seen_from.iter().all(|x| x.is_none()), "nothing was continued");
+    assert_eq!(sha(home(&u).join("doc.bin")), sha(&f));
+    assert!(leftover_parts(&home(&u)).is_empty());
+
+    // (2) same size and same content, only the modification time differs
+    let g = tmp.path().join("same.bin");
+    random_file(&g, 20_000_000);
+    assert!(interrupted_upload(&u, &g, 4_000_000, false).cancelled);
+    let later = std::time::SystemTime::now() + Duration::from_secs(3600);
+    std::fs::File::options().write(true).open(&g).unwrap().set_modified(later).unwrap();
+    let r = up_with(&u, &g, Overwrite::Skip, &AtomicBool::new(false), &mut |_| {});
+    assert_eq!((r.uploaded, r.resumed, r.notes.len()), (1, 0, 1), "{r:?}");
+    assert_eq!(sha(home(&u).join("same.bin")), sha(&g));
+}
+
+#[test]
+fn an_upload_starts_over_when_the_end_of_the_part_on_the_server_differs() {
+    let Some(u) = up_fixture() else { return };
+    let tmp = tempfile::tempdir().unwrap();
+    let f = tmp.path().join("t.bin");
+    random_file(&f, 20_000_000);
+    assert!(interrupted_upload(&u, &f, 6_000_000, false).cancelled);
+    let part = home(&u).join(".t.bin.ess-part");
+    let len = file_len(&part);
+    assert!(len > 70_000);
+    // damage one byte inside the last 64 KiB (as root, bypassing the login user)
+    sh(&format!("printf 'Z' | dd of='{}' bs=1 seek={} conv=notrunc 2>/dev/null", part.display(), len - 100));
+
+    let r = up_with(&u, &f, Overwrite::Skip, &AtomicBool::new(false), &mut |_| {});
+    assert_eq!((r.uploaded, r.resumed, r.notes.len()), (1, 0, 1), "{r:?}");
+    assert!(r.notes[0].contains("끝이 원본과 달라서"), "{:?}", r.notes);
+    assert_eq!(sha(home(&u).join("t.bin")), sha(&f), "the damaged part was not reused");
+}
+
+#[test]
+fn an_upload_ignores_a_part_that_belongs_to_something_else_or_has_no_sidecar() {
+    let Some(u) = up_fixture() else { return };
+    let tmp = tempfile::tempdir().unwrap();
+    let f = tmp.path().join("w.bin");
+    random_file(&f, 3_000_000);
+    // junk that looks like a temporary file, without a sidecar
+    std::fs::write(home(&u).join(".w.bin.ess-part"), vec![9u8; 100_000]).unwrap();
+    sh(&format!("chown {u}: {h}/.w.bin.ess-part", u = u.sshd.user, h = u.sshd.home));
+    let r = up_with(&u, &f, Overwrite::Skip, &AtomicBool::new(false), &mut |_| {});
+    assert_eq!((r.uploaded, r.resumed, r.notes.len()), (1, 0, 1), "{r:?}");
+    assert_eq!(sha(home(&u).join("w.bin")), sha(&f));
+    assert!(leftover_parts(&home(&u)).is_empty());
+
+    // a part of the same name that was started from another local folder is not this file either
+    let other = tmp.path().join("sub");
+    std::fs::create_dir(&other).unwrap();
+    let g1 = other.join("w2.bin");
+    random_file(&g1, 8_000_000);
+    assert!(interrupted_upload(&u, &g1, 2_000_000, false).cancelled);
+    let g2 = tmp.path().join("w2.bin");
+    std::fs::copy(&g1, &g2).unwrap();
+    let r = up_with(&u, &g2, Overwrite::Skip, &AtomicBool::new(false), &mut |_| {});
+    assert_eq!((r.uploaded, r.resumed, r.notes.len()), (1, 0, 1), "{r:?}");
+    assert_eq!(sha(home(&u).join("w2.bin")), sha(&g2));
+}
+
+#[test]
+fn a_replacing_upload_continues_and_then_replaces_the_old_file() {
+    let Some(u) = up_fixture() else { return };
+    let tmp = tempfile::tempdir().unwrap();
+    let f = tmp.path().join("cfg.bin");
+    random_file(&f, 12_000_000);
+    std::fs::write(home(&u).join("cfg.bin"), "OLD").unwrap();
+    sh(&format!("chown {u}: {h}/cfg.bin", u = u.sshd.user, h = u.sshd.home));
+    let cancel = AtomicBool::new(false);
+    let mut stopped = false;
+    let r = up_with(&u, &f, Overwrite::Replace, &cancel, &mut |p| {
+        if p.bytes_done > 3_000_000 && !stopped { stopped = true; cancel.store(true, Ordering::Relaxed); }
+    });
+    assert!(r.cancelled);
+    assert_eq!(std::fs::read_to_string(home(&u).join("cfg.bin")).unwrap(), "OLD", "old file untouched until the new one is complete");
+    // without "replace" the existing file wins and the temporary file is left alone
+    let r = up_with(&u, &f, Overwrite::Skip, &AtomicBool::new(false), &mut |_| {});
+    assert_eq!((r.uploaded, r.skipped_existing), (0, 1));
+    assert!(home(&u).join(".cfg.bin.ess-part").exists());
+    let r = up_with(&u, &f, Overwrite::Replace, &AtomicBool::new(false), &mut |_| {});
+    assert_eq!((r.uploaded, r.resumed), (1, 1), "{r:?}");
+    assert_eq!(sha(home(&u).join("cfg.bin")), sha(&f));
+    assert!(leftover_parts(&home(&u)).is_empty());
+}
+
+fn server_file(u: &Up, name: &str, size: usize) -> std::path::PathBuf {
+    let p = home(u).join(name);
+    random_file(&p, size);
+    sh(&format!("chown {u}: '{p}'", u = u.sshd.user, p = p.display()));
+    p
+}
+
+fn interrupted_download(u: &Up, name: &str, local: &Path, at: u64, drop_net: bool) -> DownloadReport {
+    let cancel = AtomicBool::new(false);
+    let mut stopped = false;
+    down_with(u, &[name], local, Overwrite::Skip, &cancel, &mut |p| {
+        if p.bytes_done >= at && !stopped {
+            stopped = true;
+            if drop_net { drop_connections(u) } else { cancel.store(true, Ordering::Relaxed) }
+        }
+    })
+}
+
+#[test]
+fn a_download_that_lost_its_connection_continues_and_the_result_is_identical() {
+    let Some(u) = up_fixture() else { return };
+    let src = server_file(&u, "big.bin", SIZE);
+    let local = tempfile::tempdir().unwrap();
+
+    let r = interrupted_download(&u, "big.bin", local.path(), 12_000_000, true);
+    assert!(!r.cancelled && r.downloaded == 0 && !r.failed.is_empty(), "the connection broke: {r:?}");
+    assert_eq!(r.kept_partial, ["big.bin"]);
+    assert!(!local.path().join("big.bin").exists());
+    let had = file_len(local.path().join(".big.bin.ess-part"));
+    assert!(had > 0 && (had as usize) < SIZE, "{had}");
+    assert!(local.path().join(".big.bin.ess-part.json").exists());
+
+    let mut seen: Vec<Progress> = vec![];
+    let r = down_with(&u, &["big.bin"], local.path(), Overwrite::Skip, &AtomicBool::new(false), &mut |p| seen.push(p.clone()));
+    assert_eq!((r.downloaded, r.resumed, r.failed.len()), (1, 1, 0), "{r:?}");
+    assert!(r.notes.is_empty() && r.kept_partial.is_empty());
+    assert_eq!(sha(local.path().join("big.bin")), sha(&src), "same bytes in the end");
+    assert_eq!(std::fs::read_dir(local.path()).unwrap().count(), 1, "temporary file and sidecar are gone");
+    assert_eq!(seen.iter().find_map(|p| p.resume_from), Some(had));
+    let last = seen.last().unwrap();
+    assert_eq!((last.bytes_done, last.resumed), (SIZE as u64, had));
+    assert!(seen.windows(2).all(|w| w[0].bytes_done <= w[1].bytes_done));
+}
+
+#[test]
+fn a_download_starts_over_when_the_server_file_changed() {
+    let Some(u) = up_fixture() else { return };
+    let local = tempfile::tempdir().unwrap();
+
+    // (1) different size
+    let a = server_file(&u, "a.bin", 20_000_000);
+    assert!(interrupted_download(&u, "a.bin", local.path(), 4_000_000, false).cancelled);
+    random_file(&a, 20_000_321);
+    let r = down_with(&u, &["a.bin"], local.path(), Overwrite::Skip, &AtomicBool::new(false), &mut |_| {});
+    assert_eq!((r.downloaded, r.resumed, r.notes.len()), (1, 0, 1), "{r:?}");
+    assert!(r.notes[0].contains("서버의 파일이 처음 받을 때와 달라져서"), "{:?}", r.notes);
+    assert_eq!(sha(local.path().join("a.bin")), sha(&a));
+
+    // (2) same size, only the modification time differs
+    let b = server_file(&u, "b.bin", 20_000_000);
+    assert!(interrupted_download(&u, "b.bin", local.path(), 4_000_000, false).cancelled);
+    sh(&format!("touch -d '+2 hours' '{}'", b.display()));
+    let r = down_with(&u, &["b.bin"], local.path(), Overwrite::Skip, &AtomicBool::new(false), &mut |_| {});
+    assert_eq!((r.downloaded, r.resumed, r.notes.len()), (1, 0, 1), "{r:?}");
+    assert_eq!(sha(local.path().join("b.bin")), sha(&b));
+    assert!(std::fs::read_dir(local.path()).unwrap().all(|e| !e.unwrap().file_name().to_string_lossy().contains("ess-part")));
+}
+
+#[test]
+fn a_download_starts_over_when_the_end_of_the_local_part_differs() {
+    let Some(u) = up_fixture() else { return };
+    let src = server_file(&u, "t.bin", 20_000_000);
+    let local = tempfile::tempdir().unwrap();
+    assert!(interrupted_download(&u, "t.bin", local.path(), 6_000_000, false).cancelled);
+    let part = local.path().join(".t.bin.ess-part");
+    let len = file_len(&part);
+    assert!(len > 70_000);
+    // a half-flushed file after a crash looks like this: the end is not what the server has
+    sh(&format!("printf 'Z' | dd of='{}' bs=1 seek={} conv=notrunc 2>/dev/null", part.display(), len - 100));
+    let r = down_with(&u, &["t.bin"], local.path(), Overwrite::Skip, &AtomicBool::new(false), &mut |_| {});
+    assert_eq!((r.downloaded, r.resumed, r.notes.len()), (1, 0, 1), "{r:?}");
+    assert!(r.notes[0].contains("끝이 원본과 달라서"), "{:?}", r.notes);
+    assert_eq!(sha(local.path().join("t.bin")), sha(&src), "the damaged part was not reused");
+
+    // a temporary file without a sidecar is not continued either
+    let small = server_file(&u, "s.bin", 200_000);
+    std::fs::write(local.path().join(".s.bin.ess-part"), vec![1u8; 100_000]).unwrap();
+    let r = down_with(&u, &["s.bin"], local.path(), Overwrite::Skip, &AtomicBool::new(false), &mut |_| {});
+    assert_eq!((r.downloaded, r.resumed, r.notes.len()), (1, 0, 1), "{r:?}");
+    assert_eq!(sha(local.path().join("s.bin")), sha(&small));
+}
+
+#[test]
+fn a_part_that_is_already_complete_is_just_finished() {
+    let Some(u) = up_fixture() else { return };
+    let src = server_file(&u, "full.bin", 5_000_000);
+    let local = tempfile::tempdir().unwrap();
+    assert!(interrupted_download(&u, "full.bin", local.path(), 1_000_000, false).cancelled);
+    // pretend the app died right before the final rename: all bytes are in the temporary file
+    let part = local.path().join(".full.bin.ess-part");
+    std::fs::copy(&src, &part).unwrap();
+    let r = down_with(&u, &["full.bin"], local.path(), Overwrite::Skip, &AtomicBool::new(false), &mut |_| {});
+    assert_eq!((r.downloaded, r.resumed, r.notes.len()), (1, 1, 0), "{r:?}");
+    assert_eq!(sha(local.path().join("full.bin")), sha(&src));
+}
+
+#[test]
+fn a_folder_download_skips_finished_files_and_continues_the_broken_one() {
+    let Some(u) = up_fixture() else { return };
+    let h = home(&u);
+    std::fs::create_dir_all(h.join("tree/sub")).unwrap();
+    std::fs::write(h.join("tree/a.txt"), "tiny").unwrap();
+    random_file(&h.join("tree/sub/z.bin"), 25_000_000);
+    sh(&format!("chown -R {u}: {h}/tree", u = u.sshd.user, h = u.sshd.home));
+    let local = tempfile::tempdir().unwrap();
+
+    let r = down_with(&u, &["tree"], local.path(), Overwrite::Skip, &AtomicBool::new(false), &mut |p| {
+        if p.current.ends_with("z.bin") && p.bytes_done > 4 + 6_000_000 { drop_connections(&u); }
+    });
+    assert!(r.downloaded == 1 && !r.failed.is_empty(), "{r:?}");
+    assert_eq!(r.kept_partial, ["tree/sub/z.bin"]);
+    assert_eq!(std::fs::read_to_string(local.path().join("tree/a.txt")).unwrap(), "tiny");
+
+    let r = down_with(&u, &["tree"], local.path(), Overwrite::Skip, &AtomicBool::new(false), &mut |_| {});
+    assert_eq!((r.downloaded, r.skipped_existing, r.resumed, r.failed.len()), (1, 1, 1, 0), "{r:?}");
+    assert_eq!(sha(local.path().join("tree/sub/z.bin")), sha(h.join("tree/sub/z.bin")));
+}
+
+#[test]
+fn two_transfers_of_the_same_file_do_not_share_a_temporary_file() {
+    let Some(u) = up_fixture() else { return };
+    let src = server_file(&u, "dup.bin", 30_000_000);
+    let local = tempfile::tempdir().unwrap();
+    let rt = rt();
+    let names = vec!["dup.bin".to_string()];
+    let dir = u.sshd.home.clone();
+    let mk = || DownloadRequest { dir: &dir, names: &names, local_dir: local.path(), policy: Overwrite::Skip, timeouts: Timeouts::default() };
+    let (a, b) = (AtomicBool::new(false), AtomicBool::new(false));
+    let (req1, req2) = (mk(), mk());
+    let (mut cb1, mut cb2) = (|_: &Progress| {}, |_: &Progress| {});
+    let (ra, rb) = rt.block_on(async {
+        tokio::join!(
+            download(&u.server, &u.key, &[], &req1, &a, &mut cb1),
+            download(&u.server, &u.key, &[], &req2, &b, &mut cb2),
+        )
+    });
+    let (ra, rb) = (ra.unwrap(), rb.unwrap());
+    // one of them did the work; the other one refused instead of mixing bytes into the same file
+    assert_eq!(ra.downloaded + rb.downloaded, 1, "{ra:?} {rb:?}");
+    assert_eq!(sha(local.path().join("dup.bin")), sha(&src));
 }

@@ -68,9 +68,11 @@ const panes = h("div", { class: "panes" }, dropzone);
 /** The draggable border between two panes (only shown while a split is on screen). */
 const splitHandle = h("div", { class: "split-handle hidden", role: "separator", title: t("끌어서 크기 조절 · 더블클릭: 반반") });
 panes.append(splitHandle);
-const filesBtn = h("button", { class: "btn small files-toggle", title: t("연결된 서버의 디렉토리를 탐색기처럼 보기"), onclick: () => { if (liveServerIds().size === 0) return void toast(t("서버에 연결하면 그 서버의 디렉토리를 볼 수 있습니다")); files.toggle(); } }, t("📁 디렉토리"));
+const filesBtn = h("button", { class: "btn small files-toggle", title: t("연결된 서버의 디렉토리를 탐색기처럼 보기"), onclick: () => { if (liveServerIds().size === 0) return void toast(t("서버에 연결하면 그 서버의 디렉토리를 볼 수 있습니다")); files.toggle(); } }, t("📁 서버 디렉토리"));
 filesBtn.classList.toggle("on", files.isOpen());
-const tabbar = h("div", { class: "tabbar" }, tabs, filesBtn);
+const localBtn = h("button", { class: "btn small local-toggle", title: t("내 컴퓨터의 폴더 보기 (서버 디렉토리와 같이 켜면 파일을 끌어다 놓아 주고받을 수 있습니다)"), onclick: () => files.toggleLocal() }, t("💻 로컬 디렉토리"));
+localBtn.classList.toggle("on", files.isLocalOpen());
+const tabbar = h("div", { class: "tabbar" }, tabs, filesBtn, localBtn);
 // The Linux helper strip sits under the terminal (not under the directory panel).
 const dirLister = new DirLister(() => helper.refresh());
 const helpReader = new HelpReader(() => helper.refresh());
@@ -104,6 +106,10 @@ const termArea = h("div", { class: "term-area" }, tabbar, termBody, statusBar);
 files.onPanelToggle((open) => {
   filesBtn.classList.toggle("on", open);
   requestAnimationFrame(refitShown);
+});
+files.onLocalPanelToggle((open) => {
+  localBtn.classList.toggle("on", open);
+  for (const s of sessions.values()) if (s.id === activeId) requestAnimationFrame(() => s.fit.fit());
 });
 
 let ov: Overview;

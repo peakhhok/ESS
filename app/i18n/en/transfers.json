@@ -27,5 +27,19 @@
  "{0}개 저장 ({1})": "{0} saved ({1})",
  "{0}개 제외(바로가기·저장할 수 없는 이름 등)": "{0} excluded (shortcuts, names that cannot be saved, etc.)",
  "⏹ 취소됨 — {0}. 중간 파일은 지웠습니다.": "⏹ Cancelled — {0}. Partial files were deleted.",
- "이 PC에 이미 있던 같은 이름의 파일을 새로 받은 파일로 바꿉니다": "Replaces files with the same name that already exist on this PC with the newly downloaded ones"
+ "이 PC에 이미 있던 같은 이름의 파일을 새로 받은 파일로 바꿉니다": "Replaces files with the same name that already exist on this PC with the newly downloaded ones",
+ "이어올리는 중 ({0}부터)": "Resuming upload (from {0})",
+ "이어받는 중 ({0}부터)": "Resuming download (from {0})",
+ "… 외 {0}건": "… and {0} more",
+ "{0}개는 이어서 올림": "{0} resumed",
+ "올리던 파일 {0}개는 서버에 숨김 임시 파일(.이름.ess-part)로 남아 있습니다. 같은 파일을 다시 올리면 이어서 올라갑니다.": "{0} unfinished file(s) were kept on the server as hidden temporary files (.name.ess-part). Uploading the same file again continues where it stopped.",
+ "⏹ 취소됨 — {0}": "⏹ Cancelled — {0}",
+ "이어올리기 가능": "Can be resumed",
+ "남은 임시 파일을 확인하고 이어서 올립니다 (원본이 바뀌었으면 처음부터)": "Checks the leftover temporary file and continues (starts over if the original changed)",
+ "이어올리기": "Resume upload",
+ "{0}개는 이어서 받음": "{0} resumed",
+ "받던 파일 {0}개는 받는 폴더에 숨김 임시 파일(.이름.ess-part)로 남아 있습니다. 같은 파일을 다시 받으면 이어서 받습니다.": "{0} unfinished file(s) were kept in the destination folder as hidden temporary files (.name.ess-part). Downloading the same file again continues where it stopped.",
+ "이어받기 가능": "Can be resumed",
+ "남은 임시 파일을 확인하고 이어서 받습니다 (원본이 바뀌었으면 처음부터)": "Checks the leftover temporary file and continues (starts over if the original changed)",
+ "이어받기": "Resume download"
 }

@@ -5,7 +5,8 @@
 //! path that is sent back to the server is built from a directory it listed plus one validated name.
 
 use crate::conn::Session;
-use crate::sftp::{is_dir, join, name_ok, open_sftp, resolve_dest, sftp_err, Failure, Overwrite, Progress};
+use crate::resume::{self, Meta, Plan as Resume};
+use crate::sftp::{emit, is_dir, join, name_ok, open_sftp, read_local_range, resolve_dest, sftp_err, Failure, Overwrite, Progress, Track};
 use crate::Timeouts;
 use ess_core::model::{Hop, KeyEntry, Server};
 use ess_core::{Error, Result};
@@ -15,7 +16,7 @@ use serde::Serialize;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 
 const CHUNK: usize = 256 * 1024;
 const MAX_LIST: usize = 20_000;
@@ -318,6 +319,12 @@ pub struct DownloadReport {
     /// Symlinks, special files and names that cannot be saved on this PC.
     pub left_out: Vec<String>,
     pub cancelled: bool,
+    /// Files that continued an earlier attempt instead of starting over.
+    pub resumed: usize,
+    /// Files whose unfinished temporary file was kept in the destination for the next attempt.
+    pub kept_partial: Vec<String>,
+    /// One-line messages (e.g. why a file started over).
+    pub notes: Vec<String>,
 }
 
 /// What to download: `names` inside the remote folder `dir`, into the local folder `local_dir`.
@@ -334,6 +341,7 @@ struct Item {
     rel: Vec<String>,
     remote: String,
     size: u64,
+    mtime_ms: Option<u64>,
     is_dir: bool,
 }
 
@@ -366,7 +374,7 @@ fn scan<'a>(
                 tree.left_out.push(format!("{shown} (too deep)"));
                 return Ok(());
             }
-            tree.items.push(Item { rel: rel.clone(), remote: remote.clone(), size: 0, is_dir: true });
+            tree.items.push(Item { rel: rel.clone(), remote: remote.clone(), size: 0, mtime_ms: None, is_dir: true });
             let mut kids: Vec<String> = Vec::new();
             for c in sftp.read_dir(remote.clone()).await.map_err(sftp_err)? {
                 let n = c.file_name();
@@ -385,7 +393,7 @@ fn scan<'a>(
         } else if ft.is_file() {
             tree.files += 1;
             tree.bytes += meta.len();
-            tree.items.push(Item { rel, remote, size: meta.len(), is_dir: false });
+            tree.items.push(Item { rel, remote, size: meta.len(), mtime_ms: resume::mtime_ms(meta.modified().ok()), is_dir: false });
         } else {
             tree.left_out.push(format!("{shown} (not a regular file)"));
         }
@@ -394,8 +402,9 @@ fn scan<'a>(
 }
 
 /// Download files and folders. Per-file problems are collected in the report; only
-/// connection-level problems return `Err`. Data goes to a temporary `.ess-part-*` file that is
-/// renamed when complete, so a cancel or a dropped connection never leaves a half file.
+/// connection-level problems return `Err`. Data goes to a hidden temporary `.<name>.ess-part` file that
+/// is renamed when complete, so a cancel or a dropped connection never leaves a half file under the
+/// real name; the temporary file is kept and continued by the next attempt after it was checked.
 pub async fn download(
     server: &Server,
     key: &KeyEntry,
@@ -409,14 +418,23 @@ pub async fn download(
         return Err(Error::Invalid("the destination is not a folder".into()));
     }
     let (session, sftp) = open_sftp(server, key, via, timeouts).await?;
-    let result = download_inner(&sftp, dir, names, local_dir, policy, cancel, progress).await;
+    let who = format!("{}@{}:{}", server.user, server.host, server.port);
+    let result = download_inner(&sftp, &who, dir, names, local_dir, policy, cancel, progress).await;
     let _ = sftp.close().await;
     let _ = session.disconnect(russh::Disconnect::ByApplication, "", "en").await;
     result
 }
 
+/// How one file ended.
+enum End {
+    Done { resumed: bool },
+    Cancelled,
+}
+
+#[allow(clippy::too_many_arguments)] // one call site; a struct would only rename the arguments
 async fn download_inner(
     sftp: &SftpSession,
+    who: &str,
     dir: &str,
     names: &[String],
     local_dir: &Path,
@@ -441,14 +459,15 @@ async fn download_inner(
         failed: vec![],
         left_out: tree.left_out.clone(),
         cancelled: false,
+        resumed: 0,
+        kept_partial: vec![],
+        notes: vec![],
     };
     let (files_total, bytes_total) = (tree.files, tree.bytes);
     let (mut done_bytes, mut files_done, mut consecutive_failures) = (0u64, 0usize, 0);
     let mut buf = vec![0u8; CHUNK];
-    let emit = |done: u64, files_done: usize, current: &str, progress: &mut (dyn FnMut(&Progress) + Send)| {
-        progress(&Progress { bytes_done: done, bytes_total, files_done, files_total, current: current.to_string() });
-    };
-    emit(0, 0, "", progress);
+    let mut track = Track::default();
+    emit(progress, &mut track, 0, bytes_total, 0, files_total, "");
 
     'items: for item in &tree.items {
         if cancel.load(Ordering::Relaxed) {
@@ -468,7 +487,7 @@ async fn download_inner(
             report.skipped_existing += 1;
             done_bytes += item.size;
             files_done += 1;
-            emit(done_bytes, files_done, &shown, progress);
+            emit(progress, &mut track, done_bytes, bytes_total, files_done, files_total, &shown);
             continue;
         }
         if exists && tokio::fs::metadata(&local).await.map(|m| m.is_dir()).unwrap_or(false) {
@@ -477,14 +496,73 @@ async fn download_inner(
             continue;
         }
 
-        let tmp = local.with_file_name(format!(".{}.ess-part-{}", item.rel.last().map(String::as_str).unwrap_or("f"), ess_core::model::new_id()));
-        let outcome: Result<bool> = async {
+        let (part_n, side_n) = resume::part_names(item.rel.last().map(String::as_str).unwrap_or("f"));
+        let part = local.with_file_name(&part_n);
+        let side = local.with_file_name(&side_n);
+        track.resume_from = None;
+        // Another transfer is writing this very temporary file: leave it completely alone.
+        let Some(_busy) = resume::claim(format!("down:{}", part.display())) else {
+            report.failed.push(Failure { path: shown, error: "같은 파일을 이미 받는 중입니다".into() });
+            done_bytes += item.size;
+            continue;
+        };
+
+        let outcome: Result<End> = async {
+            let now = Meta::new(format!("{who}:{}", item.remote), item.size, item.mtime_ms);
+            let part_len = tokio::fs::metadata(&part).await.ok().filter(|m| m.is_file()).map(|m| m.len());
+            let saved = if part_len.is_some() { tokio::fs::read(&side).await.ok().and_then(|b| Meta::parse(&b)) } else { None };
             let mut src = sftp.open_with_flags(item.remote.clone(), OpenFlags::READ).await.map_err(sftp_err)?;
-            let mut dst = tokio::fs::File::create(&tmp).await?;
-            let mut file_done = 0u64;
+
+            let mut decision = resume::judge(saved.as_ref(), part_len, &now);
+            if let Resume::Resume(off) = decision {
+                // the end of what we already have must be what the server has at the same place
+                let (at, n) = resume::tail_range(off);
+                let remote = async {
+                    src.seek(std::io::SeekFrom::Start(at)).await.ok()?;
+                    let mut b = vec![0u8; n];
+                    src.read_exact(&mut b).await.ok()?;
+                    Some(b)
+                }
+                .await;
+                let same = match (read_local_range(&part, at, n).await, remote) {
+                    (Some(a), Some(b)) => a == b,
+                    _ => false,
+                };
+                if !same {
+                    decision = Resume::Restart(resume::Why::TailDiffers);
+                }
+            }
+            let start = match decision {
+                Resume::Resume(off) => off,
+                Resume::Restart(why) => {
+                    let text = resume::why_text(&shown, why, false);
+                    report.notes.push(text.clone());
+                    track.notice = Some(text);
+                    0
+                }
+                Resume::Fresh => 0,
+            };
+
+            let mut dst = if start > 0 {
+                let mut f = tokio::fs::OpenOptions::new().write(true).open(&part).await?;
+                f.seek(std::io::SeekFrom::Start(start)).await?;
+                f
+            } else {
+                tokio::fs::write(&side, now.to_bytes()).await?;
+                tokio::fs::File::create(&part).await?
+            };
+            // (a read that was used for the check must start over at the right place)
+            src.seek(std::io::SeekFrom::Start(start)).await.map_err(|e| Error::Remote(e.to_string()))?;
+            if start > 0 {
+                track.resume_from = Some(start);
+                track.resumed += start;
+            }
+            let mut file_done = start;
+            emit(progress, &mut track, done_bytes + file_done, bytes_total, files_done, files_total, &shown);
             loop {
                 if cancel.load(Ordering::Relaxed) {
-                    return Ok(false);
+                    dst.flush().await?;
+                    return Ok(End::Cancelled);
                 }
                 let n = src.read(&mut buf).await.map_err(|e| Error::Remote(e.to_string()))?;
                 if n == 0 {
@@ -492,33 +570,39 @@ async fn download_inner(
                 }
                 dst.write_all(&buf[..n]).await?;
                 file_done += n as u64;
-                emit(done_bytes + file_done, files_done, &shown, progress);
+                emit(progress, &mut track, done_bytes + file_done, bytes_total, files_done, files_total, &shown);
             }
             dst.flush().await?;
             dst.sync_all().await?;
             drop(dst);
             // `rename` replaces an existing file on every platform we support.
-            tokio::fs::rename(&tmp, &local).await?;
-            Ok(true)
+            tokio::fs::rename(&part, &local).await?;
+            let _ = tokio::fs::remove_file(&side).await;
+            Ok(End::Done { resumed: start > 0 })
         }
         .await;
 
         match outcome {
-            Ok(true) => {
+            Ok(End::Done { resumed }) => {
                 report.downloaded += 1;
+                report.resumed += usize::from(resumed);
                 report.bytes += item.size;
                 done_bytes += item.size;
                 files_done += 1;
                 consecutive_failures = 0;
-                emit(done_bytes, files_done, &shown, progress);
+                emit(progress, &mut track, done_bytes, bytes_total, files_done, files_total, &shown);
             }
-            Ok(false) => {
-                let _ = tokio::fs::remove_file(&tmp).await;
+            Ok(End::Cancelled) => {
+                if keep_local_part(&part, &side).await {
+                    report.kept_partial.push(shown);
+                }
                 report.cancelled = true;
                 break 'items;
             }
             Err(e) => {
-                let _ = tokio::fs::remove_file(&tmp).await;
+                if keep_local_part(&part, &side).await {
+                    report.kept_partial.push(shown.clone());
+                }
                 report.failed.push(Failure { path: shown, error: e.to_string() });
                 done_bytes += item.size;
                 consecutive_failures += 1;
@@ -530,6 +614,23 @@ async fn download_inner(
         }
     }
     Ok(report)
+}
+
+/// Is something worth continuing left in the destination? A temporary file with no data in it is not:
+/// it is removed together with its sidecar.
+async fn keep_local_part(part: &Path, side: &Path) -> bool {
+    match tokio::fs::metadata(part).await {
+        Ok(m) if m.len() > 0 => true,
+        Ok(_) => {
+            let _ = tokio::fs::remove_file(part).await;
+            let _ = tokio::fs::remove_file(side).await;
+            false
+        }
+        Err(_) => {
+            let _ = tokio::fs::remove_file(side).await;
+            false
+        }
+    }
 }
 
 #[cfg(test)]

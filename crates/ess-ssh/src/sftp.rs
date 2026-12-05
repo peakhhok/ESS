@@ -2,12 +2,14 @@
 //!
 //! Safety properties:
 //!  - the server's host key must be pinned (same connection path as everything else);
-//!  - data is written to a temporary `*.ess-part-*` file and renamed only when complete, so a
-//!    dropped connection or cancel never leaves a half-written file under the real name;
+//!  - data is written to a hidden temporary `.<name>.ess-part` file and renamed only when complete, so a
+//!    dropped connection or cancel never leaves a half-written file under the real name; the temporary
+//!    file is kept and continued by the next attempt after it has been checked (see `resume`);
 //!  - symlinks on the local side are never followed (they could point outside the dropped folder);
 //!  - remote paths are SFTP paths, never passed through a shell.
 
 use crate::conn::{connect, remote};
+use crate::resume::{self, Meta, Plan as Resume};
 use crate::Timeouts;
 use ess_core::model::{Hop, KeyEntry, Server};
 use ess_core::{Error, Result};
@@ -16,7 +18,7 @@ use russh_sftp::protocol::OpenFlags;
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 
 const CHUNK: usize = 256 * 1024;
 const MAX_ENTRIES: usize = 50_000;
@@ -117,6 +119,42 @@ pub struct Progress {
     pub files_done: usize,
     pub files_total: usize,
     pub current: String,
+    /// The current file continues an earlier attempt from this many bytes.
+    pub resume_from: Option<u64>,
+    /// Bytes counted in `bytes_done` that were already there from earlier attempts (not sent now),
+    /// so a speed can be worked out from the rest.
+    pub resumed: u64,
+    /// A one-line message for the user (e.g. why a file starts over). Sent once.
+    pub notice: Option<String>,
+}
+
+/// What a transfer reports besides plain byte counts.
+#[derive(Default)]
+pub(crate) struct Track {
+    pub resumed: u64,
+    pub resume_from: Option<u64>,
+    pub notice: Option<String>,
+}
+
+pub(crate) fn emit(
+    progress: &mut (dyn FnMut(&Progress) + Send),
+    track: &mut Track,
+    done: u64,
+    total: u64,
+    files_done: usize,
+    files_total: usize,
+    current: &str,
+) {
+    progress(&Progress {
+        bytes_done: done,
+        bytes_total: total,
+        files_done,
+        files_total,
+        current: current.to_string(),
+        resume_from: track.resume_from,
+        resumed: track.resumed,
+        notice: track.notice.take(),
+    });
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -135,6 +173,12 @@ pub struct UploadReport {
     pub failed: Vec<Failure>,
     pub left_out: Vec<String>,
     pub cancelled: bool,
+    /// Files that continued an earlier attempt instead of starting over.
+    pub resumed: usize,
+    /// Files whose unfinished temporary file was kept on the server for the next attempt.
+    pub kept_partial: Vec<String>,
+    /// One-line messages (e.g. why a file started over).
+    pub notes: Vec<String>,
 }
 
 pub(crate) fn sftp_err<E: std::fmt::Display>(e: E) -> Error {
@@ -186,10 +230,6 @@ async fn mkdir_p(sftp: &SftpSession, dir: &str) -> Result<()> {
     Ok(())
 }
 
-fn part_name(final_path: &str) -> String {
-    format!("{final_path}.ess-part-{}", ess_core::model::new_id())
-}
-
 /// What to upload and how.
 pub struct UploadRequest<'a> {
     pub plan: &'a Plan,
@@ -229,14 +269,66 @@ pub async fn upload(
     let UploadRequest { plan, dest, policy, timeouts } = *req;
     let (session, sftp) = open_sftp(server, key, via, timeouts).await?;
 
-    let result = upload_inner(&sftp, plan, dest, policy, cancel, progress).await;
+    let who = format!("{}@{}:{}", server.user, server.host, server.port);
+    let result = upload_inner(&sftp, &who, plan, dest, policy, cancel, progress).await;
     let _ = sftp.close().await;
     let _ = session.disconnect(russh::Disconnect::ByApplication, "", "en").await;
     result
 }
 
+/// `/a/b/c` -> (`/a/b`, `c`).
+pub(crate) fn split_remote(p: &str) -> (&str, &str) {
+    match p.rsplit_once('/') {
+        Some(("", n)) => ("/", n),
+        Some((d, n)) => (d, n),
+        None => (".", p),
+    }
+}
+
+/// Read a small remote file (the sidecar); anything wrong reads as "not there".
+pub(crate) async fn read_remote_small(sftp: &SftpSession, path: &str) -> Option<Vec<u8>> {
+    let f = sftp.open_with_flags(path.to_string(), OpenFlags::READ).await.ok()?;
+    let mut out = Vec::new();
+    f.take(4097).read_to_end(&mut out).await.ok()?;
+    Some(out)
+}
+
+async fn write_remote_small(sftp: &SftpSession, path: &str, bytes: &[u8]) -> Result<()> {
+    let mut f = sftp
+        .open_with_flags(path.to_string(), OpenFlags::CREATE | OpenFlags::WRITE | OpenFlags::TRUNCATE)
+        .await
+        .map_err(sftp_err)?;
+    f.write_all(bytes).await.map_err(|e| Error::Remote(e.to_string()))?;
+    f.shutdown().await.map_err(|e| Error::Remote(e.to_string()))
+}
+
+/// `n` bytes at `off` of a remote file, or None when they cannot be read (shorter file, broken link).
+async fn read_remote_range(sftp: &SftpSession, path: &str, off: u64, n: usize) -> Option<Vec<u8>> {
+    let mut f = sftp.open_with_flags(path.to_string(), OpenFlags::READ).await.ok()?;
+    f.seek(std::io::SeekFrom::Start(off)).await.ok()?;
+    let mut buf = vec![0u8; n];
+    f.read_exact(&mut buf).await.ok()?;
+    Some(buf)
+}
+
+/// Same for a local file.
+pub(crate) async fn read_local_range(path: &Path, off: u64, n: usize) -> Option<Vec<u8>> {
+    let mut f = tokio::fs::File::open(path).await.ok()?;
+    f.seek(std::io::SeekFrom::Start(off)).await.ok()?;
+    let mut buf = vec![0u8; n];
+    f.read_exact(&mut buf).await.ok()?;
+    Some(buf)
+}
+
+/// How one file ended.
+enum End {
+    Done { resumed: bool },
+    Cancelled,
+}
+
 async fn upload_inner(
     sftp: &SftpSession,
+    who: &str,
     plan: &Plan,
     dest: &str,
     policy: Overwrite,
@@ -255,22 +347,18 @@ async fn upload_inner(
         failed: vec![],
         left_out: plan.skipped.clone(),
         cancelled: false,
+        resumed: 0,
+        kept_partial: vec![],
+        notes: vec![],
     };
     let mut done_bytes = 0u64;
     let mut files_done = 0usize;
     let mut consecutive_failures = 0;
     let mut buf = vec![0u8; CHUNK];
+    let mut track = Track::default();
+    let (total, files_total) = (plan.total_bytes, plan.files);
 
-    let emit = |done: u64, files_done: usize, current: &str, progress: &mut (dyn FnMut(&Progress) + Send)| {
-        progress(&Progress {
-            bytes_done: done,
-            bytes_total: plan.total_bytes,
-            files_done,
-            files_total: plan.files,
-            current: current.to_string(),
-        });
-    };
-    emit(0, 0, "", progress);
+    emit(progress, &mut track, 0, total, 0, files_total, "");
 
     'entries: for entry in &plan.entries {
         if cancel.load(Ordering::Relaxed) {
@@ -291,7 +379,7 @@ async fn upload_inner(
             report.skipped_existing += 1;
             done_bytes += entry.size;
             files_done += 1;
-            emit(done_bytes, files_done, &entry.remote_rel, progress);
+            emit(progress, &mut track, done_bytes, total, files_done, files_total, &entry.remote_rel);
             continue;
         }
         if exists && is_dir(sftp, &target).await {
@@ -300,58 +388,117 @@ async fn upload_inner(
             continue;
         }
 
-        let tmp = part_name(&target);
-        let outcome: Result<bool> = async {
+        let (parent, fname) = split_remote(&target);
+        let (part_n, side_n) = resume::part_names(fname);
+        let (part, side) = (join(parent, &part_n), join(parent, &side_n));
+        track.resume_from = None;
+        // Another transfer is writing this very temporary file: leave it completely alone.
+        let Some(_busy) = resume::claim(format!("up:{who}:{part}")) else {
+            report.failed.push(Failure { path: entry.remote_rel.clone(), error: "같은 파일을 이미 올리는 중입니다".into() });
+            done_bytes += entry.size;
+            continue;
+        };
+        // Set once bytes were sent: then a broken connection leaves something worth continuing,
+        // even though the connection is gone and the server cannot be asked.
+        let mut sent = false;
+
+        let outcome: Result<End> = async {
+            let lmeta = tokio::fs::metadata(&entry.local).await?;
+            let now = Meta::new(entry.local.display().to_string(), lmeta.len(), resume::mtime_ms(lmeta.modified().ok()));
+            let part_len = sftp.metadata(part.clone()).await.ok().filter(|m| m.file_type().is_file()).map(|m| m.len());
+            let saved = if part_len.is_some() { read_remote_small(sftp, &side).await.and_then(|b| Meta::parse(&b)) } else { None };
             let mut src = tokio::fs::File::open(&entry.local).await?;
-            let mut dst = sftp
-                .open_with_flags(tmp.clone(), OpenFlags::CREATE | OpenFlags::WRITE | OpenFlags::TRUNCATE)
-                .await
-                .map_err(sftp_err)?;
-            let mut file_done = 0u64;
+
+            let mut decision = resume::judge(saved.as_ref(), part_len, &now);
+            if let Resume::Resume(off) = decision {
+                let (at, n) = resume::tail_range(off);
+                let same = match (read_local_range(&entry.local, at, n).await, read_remote_range(sftp, &part, at, n).await) {
+                    (Some(a), Some(b)) => a == b,
+                    _ => false,
+                };
+                if !same {
+                    decision = Resume::Restart(resume::Why::TailDiffers);
+                }
+            }
+            let start = match decision {
+                Resume::Resume(off) => off,
+                Resume::Restart(why) => {
+                    let text = resume::why_text(&entry.remote_rel, why, true);
+                    report.notes.push(text.clone());
+                    track.notice = Some(text);
+                    0
+                }
+                Resume::Fresh => 0,
+            };
+
+            let mut dst = if start > 0 {
+                sftp.open_with_flags(part.clone(), OpenFlags::WRITE).await.map_err(sftp_err)?
+            } else {
+                write_remote_small(sftp, &side, &now.to_bytes()).await?;
+                sftp.open_with_flags(part.clone(), OpenFlags::CREATE | OpenFlags::WRITE | OpenFlags::TRUNCATE).await.map_err(sftp_err)?
+            };
+            if start > 0 {
+                dst.seek(std::io::SeekFrom::Start(start)).await.map_err(|e| Error::Remote(e.to_string()))?;
+                src.seek(std::io::SeekFrom::Start(start)).await?;
+                track.resume_from = Some(start);
+                track.resumed += start;
+            }
+            let mut file_done = start;
+            sent = start > 0;
+            emit(progress, &mut track, done_bytes + file_done, total, files_done, files_total, &entry.remote_rel);
             loop {
                 if cancel.load(Ordering::Relaxed) {
                     let _ = dst.shutdown().await;
-                    return Ok(false);
+                    return Ok(End::Cancelled);
                 }
                 let n = src.read(&mut buf).await?;
                 if n == 0 {
                     break;
                 }
+                sent = true;
                 dst.write_all(&buf[..n]).await.map_err(|e| Error::Remote(e.to_string()))?;
                 file_done += n as u64;
-                emit(done_bytes + file_done, files_done, &entry.remote_rel, progress);
+                emit(progress, &mut track, done_bytes + file_done, total, files_done, files_total, &entry.remote_rel);
             }
             dst.shutdown().await.map_err(|e| Error::Remote(e.to_string()))?;
             drop(dst);
 
             // Publish atomically where the server supports it, else remove + rename.
-            let renamed = matches!(sftp.posix_rename(tmp.clone(), target.clone()).await, Ok(true));
+            let renamed = matches!(sftp.posix_rename(part.clone(), target.clone()).await, Ok(true));
             if !renamed {
                 if exists {
                     sftp.remove_file(target.clone()).await.map_err(sftp_err)?;
                 }
-                sftp.rename(tmp.clone(), target.clone()).await.map_err(sftp_err)?;
+                sftp.rename(part.clone(), target.clone()).await.map_err(sftp_err)?;
             }
-            Ok(true)
+            let _ = sftp.remove_file(side.clone()).await;
+            Ok(End::Done { resumed: start > 0 })
         }
         .await;
 
         match outcome {
-            Ok(true) => {
+            Ok(End::Done { resumed }) => {
                 report.uploaded += 1;
+                report.resumed += usize::from(resumed);
                 report.bytes += entry.size;
                 done_bytes += entry.size;
                 files_done += 1;
                 consecutive_failures = 0;
-                emit(done_bytes, files_done, &entry.remote_rel, progress);
+                emit(progress, &mut track, done_bytes, total, files_done, files_total, &entry.remote_rel);
             }
-            Ok(false) => {
-                let _ = sftp.remove_file(tmp).await;
+            Ok(End::Cancelled) => {
+                if keep_remote_part(sftp, &part, &side).await {
+                    report.kept_partial.push(entry.remote_rel.clone());
+                }
                 report.cancelled = true;
                 break 'entries;
             }
             Err(e) => {
-                let _ = sftp.remove_file(tmp).await;
+                // (with a broken connection the server cannot be asked - and a silent one would make
+                // that take a minute - so once bytes were sent that is taken as the answer)
+                if sent || keep_remote_part(sftp, &part, &side).await {
+                    report.kept_partial.push(entry.remote_rel.clone());
+                }
                 report.failed.push(Failure { path: entry.remote_rel.clone(), error: e.to_string() });
                 done_bytes += entry.size;
                 consecutive_failures += 1;
@@ -363,6 +510,23 @@ async fn upload_inner(
         }
     }
     Ok(report)
+}
+
+/// Is something worth continuing left on the server? A temporary file with no data in it is not:
+/// it is removed together with its sidecar.
+async fn keep_remote_part(sftp: &SftpSession, part: &str, side: &str) -> bool {
+    match sftp.metadata(part.to_string()).await {
+        Ok(m) if m.len() > 0 => true,
+        Ok(_) => {
+            let _ = sftp.remove_file(part.to_string()).await;
+            let _ = sftp.remove_file(side.to_string()).await;
+            false
+        }
+        Err(_) => {
+            let _ = sftp.remove_file(side.to_string()).await;
+            false
+        }
+    }
 }
 
 #[cfg(test)]

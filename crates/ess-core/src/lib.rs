@@ -5,6 +5,7 @@ pub mod crypto;
 pub mod error;
 pub mod forward;
 pub mod keys;
+pub mod localfs;
 pub mod model;
 pub mod rotate;
 pub mod vault;

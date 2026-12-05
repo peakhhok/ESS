@@ -1,6 +1,6 @@
-import { api, errText, type FileEntry, type Listing, type SearchResult } from "./api";
+import { api, errText, type FileEntry, type Listing, type LocalListing, type LocalRoots, type SearchResult } from "./api";
 import { clear, contextMenu, field, h, modal, toast, type MenuEntry } from "./util";
-import { fmtBytes, startDownload } from "./transfers";
+import { fmtBytes, startDownload, startPanelUpload } from "./transfers";
 
 import { t } from "./i18n";
 /** The terminal the panel follows (the one in front). */
@@ -35,10 +35,20 @@ interface State {
 }
 
 const states = new Map<string, State>();
-/** Open unless the user closed it last time. */
+/** The server panel is open unless the user closed it last time. */
 let isOpenFlag = (() => { try { return localStorage.getItem("ess.files.open") !== "0"; } catch { return true; } })();
 function rememberOpen() { try { localStorage.setItem("ess.files.open", isOpenFlag ? "1" : "0"); } catch { /* not saved */ } }
+/** The "내 PC" panel is closed unless the user opened it last time. */
+let localOpenFlag = (() => { try { return localStorage.getItem("ess.files.localOpen") === "1"; } catch { return false; } })();
+function rememberLocalOpen() { try { localStorage.setItem("ess.files.localOpen", localOpenFlag ? "1" : "0"); } catch { /* not saved */ } }
+
+/** The terminal in front. The ONLY place that holds it: everything else asks `activeSession()`, so that
+ *  following another terminal (split panes: the focused pane) is a change in this one function. */
 let current: PanelSession | null = null;
+function activeSession(): PanelSession | null {
+  return current;
+}
+
 let dropHint: string | null = null;
 /** Moving in the panel also moves the terminal (remembered between runs). */
 let syncTerm = (() => { try { return localStorage.getItem("ess.files.syncTerm") !== "0"; } catch { return true; } })();
@@ -58,21 +68,61 @@ function setPerms(on: boolean) {
 }
 
 const DEFAULT_WIDTH = 340;
+const DEFAULT_WIDTH_BOTH = 700;
 const MIN_WIDTH = 260;
-const savedWidth = (() => { try { return Number(localStorage.getItem("ess.files.width")) || DEFAULT_WIDTH; } catch { return DEFAULT_WIDTH; } })();
+const savedWidth = (key: string, fallback: number) => { try { return Number(localStorage.getItem(key)) || fallback; } catch { return fallback; } };
 
-/** Mounted next to the terminals. */
-export const panel = h("div", { class: `files-panel ${isOpenFlag ? "" : "hidden"}`, "aria-label": t("디렉토리"), style: `width:${Math.max(MIN_WIDTH, savedWidth)}px` });
+/** Mounted next to the terminals: holds the server panel and the "내 PC" panel side by side (or one above the other
+ *  when it is narrow). Both panels are always inside; each one is shown or hidden on its own. */
+export const panel = h("div", { class: "files-dock hidden", style: `width:${Math.max(MIN_WIDTH, savedWidth("ess.files.width", DEFAULT_WIDTH))}px` });
+/** The server's directories (what the single "디렉토리" panel always was). */
+const serverPane = h("div", { class: `files-panel ${isOpenFlag ? "" : "hidden"}`, "aria-label": t("디렉토리") });
+/** This PC's folders. */
+const localPane = h("div", { class: `local-panel ${localOpenFlag ? "" : "hidden"}`, "aria-label": t("로컬 디렉토리") });
+panel.append(serverPane, localPane);
 
-/** Drag handle on the panel's left edge (it sits beside the panel, so a redraw of the panel keeps it). */
-export const handle = h("div", { class: `files-resize ${isOpenFlag ? "" : "hidden"}`, title: t("끌어서 너비 조절 · 더블클릭: 기본 너비"), role: "separator", "aria-orientation": "vertical" });
+/** Drag handle on the dock's left edge (it sits beside the dock, so a redraw of a panel keeps it). */
+export const handle = h("div", { class: "files-resize hidden", title: t("끌어서 너비 조절 · 더블클릭: 기본 너비"), role: "separator", "aria-orientation": "vertical" });
+
+/** Both panels are showing (the server one needs a terminal in front to have anything to show). */
+const bothShown = () => isOpenFlag && localOpenFlag && !!activeSession();
+const widthKey = () => (bothShown() ? "ess.files.width2" : "ess.files.width");
+const minWidth = () => (bothShown() ? MIN_WIDTH * 2 : MIN_WIDTH);
+const defaultWidth = () => (bothShown() ? DEFAULT_WIDTH_BOTH : DEFAULT_WIDTH);
+
+function setWidth(w: number, save: boolean) {
+  const room = (panel.parentElement?.clientWidth ?? 1200) - 300; // keep some room for the terminal
+  const width = Math.round(Math.min(Math.max(w, minWidth()), Math.max(MIN_WIDTH, room)));
+  panel.style.width = `${width}px`;
+  if (save) { try { localStorage.setItem(widthKey(), String(width)); } catch { /* not saved */ } }
+  updateStack();
+}
+
+/** Side by side while there is room for two panels, otherwise one above the other. */
+function updateStack() {
+  panel.classList.toggle("stack", bothShown() && panel.clientWidth > 0 && panel.clientWidth < MIN_WIDTH * 2 + 40);
+}
+if (typeof ResizeObserver !== "undefined") new ResizeObserver(() => updateStack()).observe(panel);
+/** A smaller window shrinks two panels to the room there is (one panel keeps its width, as it always did). */
+window.addEventListener("resize", () => { if (bothShown()) setWidth(savedWidth(widthKey(), defaultWidth()), false); });
+
+/** Show or hide the dock and its two panels to match the two switches (and whether a terminal is in front). */
+function syncDock(resize = true) {
+  const any = isOpenFlag || localOpenFlag;
+  const idle = !activeSession() && !localOpenFlag; // nothing to show: give the room back to the terminal
+  panel.classList.toggle("hidden", !any);
+  handle.classList.toggle("hidden", !any);
+  panel.classList.toggle("idle", idle);
+  handle.classList.toggle("idle", idle);
+  serverPane.classList.toggle("hidden", !isOpenFlag);
+  serverPane.classList.toggle("idle", !activeSession());
+  localPane.classList.toggle("hidden", !localOpenFlag);
+  panel.classList.toggle("both", bothShown());
+  if (resize) setWidth(savedWidth(widthKey(), defaultWidth()), false);
+  else updateStack();
+}
+
 {
-  const setWidth = (w: number, save: boolean) => {
-    const room = (panel.parentElement?.clientWidth ?? 1200) - 300; // keep some room for the terminal
-    const width = Math.round(Math.min(Math.max(w, MIN_WIDTH), Math.max(MIN_WIDTH, room)));
-    panel.style.width = `${width}px`;
-    if (save) { try { localStorage.setItem("ess.files.width", String(width)); } catch { /* not saved */ } }
-  };
   handle.addEventListener("pointerdown", (e) => {
     e.preventDefault();
     handle.setPointerCapture(e.pointerId);
@@ -93,14 +143,21 @@ export const handle = h("div", { class: `files-resize ${isOpenFlag ? "" : "hidde
   };
   handle.addEventListener("pointerup", end);
   handle.addEventListener("pointercancel", end);
-  handle.addEventListener("dblclick", () => setWidth(DEFAULT_WIDTH, true));
+  handle.addEventListener("dblclick", () => setWidth(defaultWidth(), true));
 }
 const onToggle: Array<(open: boolean) => void> = [];
+const onLocalToggle: Array<(open: boolean) => void> = [];
 
+/** Called when the server panel is switched on or off. */
 export function onPanelToggle(f: (open: boolean) => void) {
   onToggle.push(f);
 }
+/** Called when the "내 PC" panel is switched on or off. */
+export function onLocalPanelToggle(f: (open: boolean) => void) {
+  onLocalToggle.push(f);
+}
 export const isOpen = () => isOpenFlag;
+export const isLocalOpen = () => localOpenFlag;
 
 const join = (dir: string, name: string) => (dir === "/" ? `/${name}` : `${dir.replace(/\/+$/, "")}/${name}`);
 const parentOf = (p: string) => {
@@ -125,7 +182,7 @@ function stateOf(serverId: string): State {
   return s;
 }
 
-const cur = () => (current ? stateOf(current.serverId) : null);
+const cur = () => { const sess = activeSession(); return sess ? stateOf(sess.serverId) : null; };
 
 // ---- the editor (loaded the first time it is needed) -------------------------------------------
 
@@ -142,7 +199,8 @@ function closeBrowser(id: string | null | undefined) {
 
 async function edit(dir: string, name: string, line?: number) {
   const st = cur();
-  if (!current || !st?.browserId) return;
+  const sess = activeSession();
+  if (!sess || !st?.browserId) return;
   const browserId = st.browserId;
   try {
     editorMod ??= await import("./editor");
@@ -150,7 +208,7 @@ async function edit(dir: string, name: string, line?: number) {
     return void toast(t("편집기를 불러오지 못했습니다: {0}", errText(e)), "err");
   }
   editing = { browserId, orphan: false };
-  const serverName = current.serverName;
+  const serverName = sess.serverName;
   try {
     await editorMod.openEditor({ browserId, serverName, dir, name, line, onSaved: () => refresh() });
   } finally {
@@ -171,30 +229,45 @@ function editEntry(st: State, e: FileEntry) {
 export function toggle() {
   isOpenFlag = !isOpenFlag;
   rememberOpen();
-  panel.classList.toggle("hidden", !isOpenFlag);
-  handle.classList.toggle("hidden", !isOpenFlag);
+  syncDock();
   for (const f of onToggle) f(isOpenFlag);
   if (isOpenFlag) void show();
-  else void closeAll();
+  else {
+    void closeAll();
+    renderLocal(); // (its upload button needs the server panel)
+  }
+}
+
+/** Switch the "내 PC" panel on or off (independent of the server panel). */
+export function toggleLocal() {
+  localOpenFlag = !localOpenFlag;
+  rememberLocalOpen();
+  syncDock();
+  for (const f of onLocalToggle) f(localOpenFlag);
+  if (localOpenFlag) void showLocal();
+  if (isOpenFlag) render(); // (its "받기" goes to this panel now)
 }
 
 async function closeAll() {
   const ids = [...states.values()].map((s) => s.browserId).filter((x): x is string => !!x);
   states.clear();
-  clear(panel);
+  clear(serverPane);
   ids.forEach(closeBrowser);
 }
 
 /** The terminal in front changed (or there is none). */
 export function setSession(s: PanelSession | null) {
   current = s;
+  syncDock();
   if (isOpenFlag) void show();
+  else renderLocal();
 }
 
 /** The shell reported a new directory (OSC 7). */
 export function onCwd(sessionId: string, cwd: string) {
-  if (!isOpenFlag || !current || current.id !== sessionId) return;
-  current.cwd = cwd;
+  const sess = activeSession();
+  if (!isOpenFlag || !sess || sess.id !== sessionId) return;
+  sess.cwd = cwd;
   const st = cur();
   if (st && st.follow && st.browserId && st.path !== cwd) void go(cwd, { manual: false });
 }
@@ -213,25 +286,28 @@ export function reset() {
   editing = null;
   states.clear();
   current = null;
-  clear(panel);
+  clear(serverPane);
+  localReset();
+  syncDock();
   if (isOpenFlag) render();
 }
 
 async function show() {
   render();
   const st = cur();
-  if (!current || !st) return;
+  const sess = activeSession();
+  if (!sess || !st) return;
   if (!st.browserId) {
     await connectBrowser();
-  } else if (st.follow && current.cwd && st.path !== current.cwd) {
-    await go(current.cwd, { manual: false });
+  } else if (st.follow && sess.cwd && st.path !== sess.cwd) {
+    await go(sess.cwd, { manual: false });
   } else if (!st.listing) {
-    await go(st.path || current.cwd || "~", { manual: false });
+    await go(st.path || sess.cwd || "~", { manual: false });
   }
 }
 
 async function connectBrowser() {
-  const sess = current;
+  const sess = activeSession();
   if (!sess) return;
   const st = stateOf(sess.serverId);
   const gen = ++st.gen;
@@ -267,7 +343,7 @@ async function reconnect() {
 // ---- navigation ---------------------------------------------------------------------------
 
 async function go(path: string, opts: { manual: boolean; select?: string }) {
-  const sess = current;
+  const sess = activeSession();
   const st = cur();
   if (!sess || !st || !st.browserId) return;
   if (opts.manual) st.follow = false;
@@ -344,7 +420,7 @@ function hitMenu(x: number, y: number, h0: { path: string; is_dir: boolean; line
   if (h0.is_dir) entries.push({ label: t("열기"), onClick: () => void go(h0.path, { manual: true }) });
   else {
     entries.push({ label: t("📝 편집"), onClick: () => void edit(dir, name, h0.line ?? undefined) });
-    entries.push({ label: t("⬇ 받기"), onClick: () => { if (current) void startDownload({ serverId: current.serverId, dir, names: [name] }); } });
+    entries.push({ label: t("⬇ 받기"), onClick: () => downloadFrom(dir, [name]) });
     entries.push({ label: t("📂 이 파일이 있는 폴더 열기"), onClick: () => void go(dir, { manual: true, select: name }) });
   }
   contextMenu(x, y, entries);
@@ -358,8 +434,17 @@ function selectedEntries(st: State): FileEntry[] {
 
 function download(names: string[]) {
   const st = cur();
-  if (!current || !st || !st.listing || names.length === 0) return;
-  void startDownload({ serverId: current.serverId, dir: st.listing.path, names });
+  if (!st || !st.listing) return;
+  downloadFrom(st.listing.path, names);
+}
+
+/** Download `names` of the server folder `dir`: into the folder the "내 PC" panel shows (`localDir`, or the panel's
+ *  current folder while it is open), else the user picks the folder in a dialog (the way it always was). */
+function downloadFrom(dir: string, names: string[], localDir?: string) {
+  const sess = activeSession();
+  if (!sess || names.length === 0) return;
+  const into = localDir ?? (localOpenFlag ? local.listing?.path : undefined);
+  void startDownload({ serverId: sess.serverId, dir, names, localDir: into, onDone: into ? () => refreshLocal() : undefined });
 }
 
 async function newFolder() {
@@ -424,7 +509,7 @@ async function remove(entries: FileEntry[]) {
 
 // ---- selection ----------------------------------------------------------------------------
 
-function select(st: State, name: string, ev: { ctrlKey: boolean; metaKey: boolean; shiftKey: boolean }) {
+function select(st: { listing: { entries: { name: string }[] } | null; selected: Set<string>; anchor: string | null }, name: string, ev: { ctrlKey: boolean; metaKey: boolean; shiftKey: boolean }) {
   const names = (st.listing?.entries ?? []).map((e) => e.name);
   if (ev.shiftKey && st.anchor && names.includes(st.anchor)) {
     const [a, b] = [names.indexOf(st.anchor), names.indexOf(name)].sort((x, y) => x - y);
@@ -468,14 +553,15 @@ function rowMenu(x: number, y: number, st: State, e: FileEntry | null) {
 
 /** Where files dropped at this point of the window would go, or null when it is not on the panel. */
 export function dropTarget(clientX: number, clientY: number): { serverId: string; dir: string } | null {
-  if (!isOpenFlag || !current) return null;
+  const sess = activeSession();
+  if (!isOpenFlag || !sess) return null;
   const st = cur();
   if (!st?.listing) return null;
   const el = document.elementFromPoint(clientX, clientY);
-  if (!el || !panel.contains(el)) return null;
+  if (!el || !serverPane.contains(el)) return null;
   const row = el.closest<HTMLElement>(".frow[data-dir]");
   const name = row?.dataset.name;
-  return { serverId: current.serverId, dir: name ? join(st.listing.path, name) : st.listing.path };
+  return { serverId: sess.serverId, dir: name ? join(st.listing.path, name) : st.listing.path };
 }
 
 /** Highlight where a drag would land (call with null to clear). */
@@ -490,8 +576,8 @@ export function dragOver(clientX: number | null, clientY: number | null) {
   }
   if (next === dropHint) return;
   dropHint = next;
-  panel.classList.toggle("dropping", dropHint !== null);
-  for (const r of panel.querySelectorAll<HTMLElement>(".frow")) r.classList.toggle("drop", dropHint !== null && dropHint !== "" && r.dataset.name === dropHint);
+  serverPane.classList.toggle("dropping", dropHint !== null);
+  for (const r of serverPane.querySelectorAll<HTMLElement>(".frow")) r.classList.toggle("drop", dropHint !== null && dropHint !== "" && r.dataset.name === dropHint);
 }
 
 // ---- rendering ----------------------------------------------------------------------------
@@ -529,7 +615,7 @@ function hitRow(dir: string, hit: { path: string; is_dir: boolean; line: number 
     class: "frow hit",
     title: hit.path,
     ondblclick: () => (hit.is_dir ? void go(hit.path, { manual: true }) : void edit(parentOf(hit.path), name, hit.line ?? undefined)),
-    onclick: () => { for (const r of panel.querySelectorAll(".frow.hit.sel")) r.classList.remove("sel"); },
+    onclick: () => { for (const r of serverPane.querySelectorAll(".frow.hit.sel")) r.classList.remove("sel"); },
     oncontextmenu: (ev: MouseEvent) => { ev.preventDefault(); ev.stopPropagation(); hitMenu(ev.clientX, ev.clientY, hit); },
   },
     h("span", { class: "ficon" }, hit.is_dir ? "📁" : "📄"),
@@ -541,25 +627,25 @@ function hitRow(dir: string, hit: { path: string; is_dir: boolean; line: number 
 
 /** Where the list was scrolled to, so a redraw (a click, a refresh) does not throw the user back to the top. */
 let listScroll: { key: string; top: number } = { key: "", top: 0 };
-const scrollKey = (st: State) => `${current?.serverId}|${st.path}|${st.search?.gen ?? 0}`;
+const scrollKey = (st: State) => `${activeSession()?.serverId}|${st.path}|${st.search?.gen ?? 0}`;
 
 function render() {
-  const oldList = panel.querySelector<HTMLElement>(".flist");
+  const oldList = serverPane.querySelector<HTMLElement>(".flist");
   if (oldList) listScroll.top = oldList.scrollTop;
   searchHadFocus = document.activeElement instanceof HTMLElement && document.activeElement.classList.contains("fsearch-in");
-  clear(panel);
-  panel.classList.toggle("idle", !current);
-  handle.classList.toggle("idle", !current);
+  clear(serverPane);
+  syncDock(false);
   if (!isOpenFlag) return;
-  if (!current) {
-    panel.append(header(t("디렉토리")), h("div", { class: "fmsg muted" }, t("연결된 서버가 없습니다. 서버에 연결하면 그 서버의 폴더를 여기서 볼 수 있어요.")));
+  const sess = activeSession();
+  if (!sess) {
+    serverPane.append(header(t("디렉토리")), h("div", { class: "fmsg muted" }, t("연결된 서버가 없습니다. 서버에 연결하면 그 서버의 폴더를 여기서 볼 수 있어요.")));
     return;
   }
-  const st = stateOf(current.serverId);
-  panel.append(header(current.serverName));
+  const st = stateOf(sess.serverId);
+  serverPane.append(header(sess.serverName));
 
   if (!st.browserId) {
-    panel.append(st.error
+    serverPane.append(st.error
       ? errorBox(st.error)
       : h("div", { class: "fmsg muted" }, st.loading ? t("서버에 연결하는 중…") : t("연결 준비 중…")));
     return;
@@ -571,12 +657,12 @@ function render() {
   const up = h("button", { class: "btn small ghost", title: t("위 폴더"), disabled: st.path === "/" || st.path === "", onclick: () => void go(parentOf(st.path), { manual: true }) }, "⬆");
   const follow = h("button", {
     class: `btn small ${st.follow ? "primary" : "ghost"}`,
-    title: current.cwd ? (st.follow ? t("터미널의 폴더를 따라가는 중 (직접 이동하면 멈춥니다)") : t("터미널의 현재 폴더로 이동하고 다시 따라갑니다")) : t("이 서버는 터미널 폴더를 알 수 없습니다 (폴더 추적 미설치)"),
-    disabled: !current.cwd,
-    onclick: () => { st.follow = true; if (current?.cwd) void go(current.cwd, { manual: false }); },
+    title: sess.cwd ? (st.follow ? t("터미널의 폴더를 따라가는 중 (직접 이동하면 멈춥니다)") : t("터미널의 현재 폴더로 이동하고 다시 따라갑니다")) : t("이 서버는 터미널 폴더를 알 수 없습니다 (폴더 추적 미설치)"),
+    disabled: !sess.cwd,
+    onclick: () => { st.follow = true; const c = activeSession()?.cwd; if (c) void go(c, { manual: false }); },
   }, "⌖");
   const reload = h("button", { class: "btn small ghost", title: t("새로고침"), onclick: () => refresh() }, "↻");
-  panel.append(h("div", { class: "fbar" }, up, path, follow, reload));
+  serverPane.append(h("div", { class: "fbar" }, up, path, follow, reload));
 
   // search box: Enter looks below this folder; "이름" matches file/folder names, "내용" looks inside text files
   const searchIn = h("input", { class: "fsearch-in", type: "text", placeholder: t("이 폴더 아래에서 검색 (Enter)"), value: st.searchText, spellcheck: false,
@@ -589,12 +675,12 @@ function render() {
     onchange: (e: Event) => { st.searchKind = (e.target as HTMLSelectElement).value as "name" | "content"; if (st.searchText.trim()) void runSearch(); } },
     h("option", { value: "name", selected: st.searchKind === "name" }, t("이름")),
     h("option", { value: "content", selected: st.searchKind === "content" }, t("내용")));
-  panel.append(h("div", { class: "fsearch" }, searchIn, kind,
+  serverPane.append(h("div", { class: "fsearch" }, searchIn, kind,
     h("button", { class: "btn small", title: t("검색"), onclick: () => void runSearch() }, "🔍")));
 
   // toolbar
   const sel = selectedEntries(st);
-  panel.append(h("div", { class: "ftools" },
+  serverPane.append(h("div", { class: "ftools" },
 
     h("button", { class: "btn small", disabled: sel.length === 0, title: t("선택한 항목을 이 PC로 받기"), onclick: () => download(sel.map((e) => e.name)) }, t("⬇ 받기")),
     h("button", { class: "btn small", disabled: sel.length !== 1 || sel[0].is_dir, title: t("서버의 파일을 바로 편집 (Enter)"), onclick: () => sel[0] && editEntry(st, sel[0]) }, t("📝 편집")),
@@ -602,7 +688,7 @@ function render() {
     h("button", { class: "btn small", disabled: sel.length !== 1, onclick: () => sel[0] && void rename(sel[0]) }, t("✎ 이름")),
     h("button", { class: "btn small danger", disabled: sel.length === 0, onclick: () => void remove(sel) }, t("🗑 삭제"))));
 
-  if (st.error) panel.append(errorBox(st.error));
+  if (st.error) serverPane.append(errorBox(st.error));
 
   const list = h("div", { class: "flist", tabindex: "0",
     oncontextmenu: (e: MouseEvent) => { e.preventDefault(); rowMenu(e.clientX, e.clientY, st, null); },
@@ -630,9 +716,9 @@ function render() {
       for (const hit of r.hits) list.append(hitRow(sr.dir, hit));
       if (r.hits.length === 0) list.append(h("div", { class: "fmsg muted" }, t("찾은 항목이 없습니다.")));
     }
-    panel.append(list);
+    serverPane.append(list);
     restoreScroll(st, list);
-    panel.append(h("div", { class: "ffoot muted" }, t("더블클릭: 열기/편집 · 우클릭: 받기, 폴더 열기")));
+    serverPane.append(h("div", { class: "ffoot muted" }, t("더블클릭: 열기/편집 · 우클릭: 받기, 폴더 열기")));
     refocusSearch(searchIn);
     return;
   }
@@ -642,8 +728,9 @@ function render() {
       "data-name": e.name,
       "data-dir": e.is_dir ? "1" : null,
       title: (e.is_symlink ? t("{0} (바로가기 — 받기에서는 제외됩니다)", e.name) : e.name) + (e.is_dir ? "" : t("\n크기: {0}", fmtBytes(e.size))) + (e.modified !== null ? t("\n수정: {0}", fmtTime(e.modified)) : "") + accessNote(e),
-      onclick: (ev: MouseEvent) => { select(st, e.name, ev); render(); (panel.querySelector(".flist") as HTMLElement | null)?.focus({ preventScroll: true }); },
+      onclick: (ev: MouseEvent) => { select(st, e.name, ev); render(); (serverPane.querySelector(".flist") as HTMLElement | null)?.focus({ preventScroll: true }); },
       ondblclick: () => openEntry(st, e),
+      onpointerdown: (ev: PointerEvent) => rowDown(ev, "server", e.name),
       oncontextmenu: (ev: MouseEvent) => {
         ev.preventDefault();
         ev.stopPropagation();
@@ -659,13 +746,13 @@ function render() {
     list.append(row);
   }
   if (!st.loading && entries.length === 0 && !st.error) list.append(h("div", { class: "fmsg muted" }, t("비어 있는 폴더입니다. 파일을 끌어다 놓으면 올라갑니다.")));
-  panel.append(list);
+  serverPane.append(list);
   restoreScroll(st, list);
-  panel.append(h("div", { class: "ffoot muted" },
+  serverPane.append(h("div", { class: "ffoot muted" },
     h("label", { class: "fperm", title: t("각 항목 아래에 권한(rwx), 소유자:그룹, 수정 시각을 보여 줍니다") },
       h("input", { type: "checkbox", checked: showPerms, onchange: (e: Event) => setPerms((e.target as HTMLInputElement).checked) }), t("권한·소유자")),
     h("span", {}, st.loading ? t("불러오는 중…") : t("{0}개 항목{1}{2} · 끌어다 놓으면 업로드", entries.length, st.listing?.hidden ? t(" (+{0}개 생략)", st.listing.hidden) : "", sel.length ? t(" · {0}개 선택", sel.length) : ""))));
-  if (dropHint !== null) panel.classList.add("dropping");
+  if (dropHint !== null) serverPane.classList.add("dropping");
   refocusSearch(searchIn);
 }
 
@@ -689,7 +776,7 @@ function refocusSearch(input: HTMLInputElement) {
 function header(title: string): HTMLElement {
   return h("div", { class: "fhead" },
     h("span", { class: "ftitle" }, `📁 ${title}`),
-    current ? h("button", { class: `btn small fsync ${syncTerm ? "primary" : "ghost"}`, title: syncTerm
+    activeSession() ? h("button", { class: `btn small fsync ${syncTerm ? "primary" : "ghost"}`, title: syncTerm
       ? t("켜짐: 여기서 디렉토리를 옮기면 터미널에도 cd를 입력합니다 (vi 등 전체 화면 프로그램 중에는 입력하지 않음). 누르면 끕니다.")
       : t("꺼짐: 켜면 여기서 옮길 때 터미널에도 cd를 입력합니다"), onclick: () => setSync(!syncTerm) }, t("⇄ 터미널 동기화")) : null,
     h("button", { class: "btn small ghost", title: t("디렉토리 패널 닫기"), onclick: () => toggle() }, "✕"));
@@ -701,4 +788,339 @@ function errorBox(msg: string): HTMLElement {
     h("button", { class: "btn small", onclick: () => void reconnect() }, t("다시 연결")));
 }
 
+// ---- the "내 PC" panel: this PC's folders (looking and moving only; nothing here changes a file) ----------
+
+interface LocalState {
+  /** The folder shown (the full path the backend reported). */
+  path: string;
+  listing: LocalListing | null;
+  roots: LocalRoots | null;
+  selected: Set<string>;
+  anchor: string | null;
+  error: string | null;
+  loading: boolean;
+  /** Bumped by every request so a slow answer cannot overwrite a newer one. */
+  gen: number;
+  /** Names from Z to A (folders stay first). */
+  desc: boolean;
+}
+
+const local: LocalState = { path: "", listing: null, roots: null, selected: new Set(), anchor: null, error: null, loading: false, gen: 0, desc: false };
+let localScroll: { key: string; top: number } = { key: "", top: 0 };
+
+/** Forget what the panel showed (the vault locked: a folder listing must not stay on screen behind the lock). */
+function localReset() {
+  local.gen++;
+  local.path = "";
+  local.listing = null;
+  local.roots = null;
+  local.selected.clear();
+  local.anchor = null;
+  local.error = null;
+  local.loading = false;
+  clear(localPane);
+}
+
+/** Join with the separator the path already uses (`C:\Users` + `me`, `/home` + `me`). */
+function joinLocal(dir: string, name: string): string {
+  const sep = dir.includes("\\") && !dir.startsWith("/") ? "\\" : "/";
+  return dir.endsWith(sep) ? dir + name : dir + sep + name;
+}
+
+/** Load the panel the first time it is shown. */
+async function showLocal() {
+  renderLocal();
+  if (local.listing || local.loading) return;
+  local.loading = true;
+  try { local.roots ??= await api.localRoots(); } catch { /* the path bar still works */ }
+  local.loading = false;
+  await localGo(local.path || "");
+}
+
+async function localGo(path: string) {
+  const gen = ++local.gen;
+  local.loading = true;
+  renderLocal();
+  try {
+    const l = await api.localList(path);
+    if (local.gen !== gen) return;
+    local.listing = l;
+    local.path = l.path;
+    local.selected.clear();
+    local.anchor = null;
+    local.error = null;
+  } catch (e) {
+    if (local.gen !== gen) return;
+    local.error = errText(e);
+  }
+  local.loading = false;
+  renderLocal();
+}
+
+/** Look at the folder again (after a transfer, or the refresh button). */
+export function refreshLocal() {
+  if (localOpenFlag && local.listing) void localGo(local.listing.path);
+}
+
+function localSorted(): LocalListing["entries"] {
+  const l = local.listing?.entries ?? [];
+  if (!local.desc) return l;
+  const dirs = l.filter((e) => e.is_dir).reverse();
+  const files = l.filter((e) => !e.is_dir).reverse();
+  return [...dirs, ...files];
+}
+
+/** Where the server panel is looking, if it can receive files right now. */
+function serverDest(): string | null {
+  const st = cur();
+  return isOpenFlag && activeSession() && st?.listing ? st.listing.path : null;
+}
+
+function localSelectedNames(): string[] {
+  return localSorted().filter((e) => local.selected.has(e.name)).map((e) => e.name);
+}
+
+/** Upload `names` of the folder the "내 PC" panel shows into the server folder `dest`. */
+function uploadToServer(names: string[], dest: string) {
+  const sess = activeSession();
+  const dir = local.listing?.path;
+  if (!sess || !dir || names.length === 0) return;
+  startPanelUpload({ serverId: sess.serverId, serverName: sess.serverName, localDir: dir, names, dest, onDone: () => refresh() });
+}
+
+function localOpenEntry(name: string, isDir: boolean) {
+  if (!local.listing || !isDir) return;
+  void localGo(joinLocal(local.listing.path, name));
+}
+
+function localMenu(x: number, y: number, name: string | null) {
+  const names = localSelectedNames();
+  const dest = serverDest();
+  const entries: MenuEntry[] = [];
+  const e = name ? local.listing?.entries.find((x) => x.name === name) : undefined;
+  if (e) {
+    if (e.is_dir && names.length <= 1) entries.push({ label: t("열기"), onClick: () => localOpenEntry(e.name, true) });
+    entries.push({
+      label: names.length > 1 ? t("⬆ {0}개 서버로 올리기", names.length) : t("⬆ 서버로 올리기"),
+      disabled: dest === null,
+      onClick: () => { if (dest) uploadToServer(names, dest); },
+    }, "sep");
+  }
+  entries.push({ label: t("↻ 새로고침"), onClick: () => refreshLocal() });
+  contextMenu(x, y, entries);
+}
+
+function localHeader(): HTMLElement {
+  return h("div", { class: "fhead" },
+    h("span", { class: "ftitle" }, t("💻 로컬 디렉토리")),
+    h("button", { class: "btn small ghost", title: t("로컬 디렉토리 패널 닫기"), onclick: () => toggleLocal() }, "✕"));
+}
+
+function renderLocal() {
+  const oldList = localPane.querySelector<HTMLElement>(".flist");
+  if (oldList) localScroll.top = oldList.scrollTop;
+  clear(localPane);
+  if (!localOpenFlag) return;
+  localPane.append(localHeader());
+  const l = local.listing;
+
+  // path bar
+  const path = h("input", { class: "mono fpath", type: "text", value: l?.path ?? local.path, spellcheck: false, title: t("경로를 입력하고 Enter"),
+    onkeydown: (e: KeyboardEvent) => { if (e.key === "Enter") void localGo((e.target as HTMLInputElement).value); } });
+  const up = h("button", { class: "btn small ghost", title: t("위 폴더"), disabled: !l?.parent, onclick: () => { if (l?.parent) void localGo(l.parent); } }, "⬆");
+  const reload = h("button", { class: "btn small ghost", title: t("새로고침"), onclick: () => refreshLocal() }, "↻");
+  localPane.append(h("div", { class: "fbar" }, up, path, reload));
+
+  // quick moves: home, downloads and (Windows) the drives
+  const roots = local.roots;
+  const quick = h("div", { class: "lquick" });
+  if (roots?.home) quick.append(h("button", { class: "btn small ghost", title: roots.home, onclick: () => void localGo(roots.home!) }, t("🏠 홈")));
+  if (roots?.downloads) quick.append(h("button", { class: "btn small ghost", title: roots.downloads, onclick: () => void localGo(roots.downloads!) }, t("⬇ 다운로드")));
+  if (roots && roots.drives.length > 0) {
+    const here = roots.drives.find((d) => (l?.path ?? "").toLowerCase().startsWith(d.path.toLowerCase().slice(0, 2)));
+    quick.append(h("select", { class: "ldrive", title: t("드라이브 선택"), onchange: (e: Event) => void localGo((e.target as HTMLSelectElement).value) },
+      ...roots.drives.map((d) => h("option", { value: d.path, selected: d === here }, `💽 ${d.label}`))));
+  }
+  if (quick.childNodes.length > 0) localPane.append(quick);
+
+  // toolbar
+  const names = localSelectedNames();
+  const dest = serverDest();
+  localPane.append(h("div", { class: "ftools" },
+    h("button", { class: "btn small", disabled: names.length === 0 || dest === null,
+      title: dest === null ? t("서버 디렉토리 패널을 켜고 서버에 연결하면 올릴 수 있습니다") : t("선택한 항목을 서버의 {0} 로 올리기", dest),
+      onclick: () => { if (dest) uploadToServer(names, dest); } }, t("⬆ 서버로 올리기")),
+    h("button", { class: "btn small ghost", title: t("이름 순서 바꾸기"), onclick: () => { local.desc = !local.desc; renderLocal(); } }, local.desc ? t("이름 ▼") : t("이름 ▲"))));
+
+  if (local.error) {
+    localPane.append(h("div", { class: "callout bad ferror" },
+      h("div", {}, local.error),
+      h("button", { class: "btn small", onclick: () => void localGo(l?.path ?? "") }, l ? t("다시 시도") : t("홈으로"))));
+  }
+
+  const list = h("div", { class: "flist", tabindex: "0",
+    oncontextmenu: (e: MouseEvent) => { e.preventDefault(); localMenu(e.clientX, e.clientY, null); },
+    onkeydown: (e: KeyboardEvent) => {
+      const sel = localSelectedNames();
+      if (e.key === "Enter" && sel.length === 1) { e.preventDefault(); localOpenEntry(sel[0], !!l?.entries.find((x) => x.name === sel[0])?.is_dir); }
+      else if (e.key === "Backspace" && l?.parent) { e.preventDefault(); void localGo(l.parent); }
+      else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "a") { e.preventDefault(); local.selected = new Set((l?.entries ?? []).map((x) => x.name)); renderLocal(); }
+    } });
+  for (const e of localSorted()) {
+    const row = h("div", {
+      class: `frow ${local.selected.has(e.name) ? "sel" : ""}`,
+      "data-name": e.name,
+      "data-dir": e.is_dir ? "1" : null,
+      title: (e.is_symlink ? t("{0} (바로가기)", e.name) : e.name) + (e.is_dir ? "" : t("\n크기: {0}", fmtBytes(e.size))) + (e.modified !== null ? t("\n수정: {0}", fmtTime(e.modified)) : "") + (e.name.endsWith(".ess-part") ? t("\n이어받기용 임시 파일입니다") : ""),
+      onclick: (ev: MouseEvent) => { select(local, e.name, ev); renderLocal(); (localPane.querySelector(".flist") as HTMLElement | null)?.focus({ preventScroll: true }); },
+      ondblclick: () => localOpenEntry(e.name, e.is_dir),
+      onpointerdown: (ev: PointerEvent) => rowDown(ev, "local", e.name),
+      oncontextmenu: (ev: MouseEvent) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        if (!local.selected.has(e.name)) { local.selected = new Set([e.name]); local.anchor = e.name; renderLocal(); }
+        localMenu(ev.clientX, ev.clientY, e.name);
+      },
+    },
+      h("span", { class: "ficon" }, e.is_dir ? "📁" : e.is_symlink ? "🔗" : "📄"),
+      h("span", { class: "fname" }, e.name),
+      h("span", { class: "fsize muted" }, e.is_dir ? "" : fmtBytes(e.size)));
+    list.append(row);
+  }
+  if (!local.loading && l && l.entries.length === 0 && !local.error) list.append(h("div", { class: "fmsg muted" }, t("비어 있는 폴더입니다.")));
+  if (!l && !local.loading && !local.error) {
+    list.append(h("div", { class: "fmsg muted" }, h("button", { class: "btn small", onclick: () => void showLocal() }, t("로컬 폴더 불러오기"))));
+  }
+  localPane.append(list);
+  const key = `${l?.path ?? ""}`;
+  if (localScroll.key !== key) localScroll = { key, top: 0 };
+  list.scrollTop = localScroll.top;
+
+  const extra = [
+    l && l.hidden ? t(" (+{0}개 생략)", l.hidden) : "",
+    l && l.skipped ? t(" ({0}개는 읽을 수 없어 건너뜀)", l.skipped) : "",
+    names.length ? t(" · {0}개 선택", names.length) : "",
+  ].join("");
+  localPane.append(h("div", { class: "ffoot muted" },
+    h("span", {}, local.loading ? t("불러오는 중…") : t("{0}개 항목{1} · 보기·이동만 합니다 (지우거나 바꾸지 않아요)", l?.entries.length ?? 0, extra))));
+}
+
+// ---- dragging between the two panels: local -> server uploads, server -> local downloads -----------------
+// (Plain pointer events: with the window's file-drop handling on, the browser's own drag and drop does
+// not work inside the page.)
+
+type Side = "server" | "local";
+interface Drag {
+  side: Side;
+  name: string;
+  x0: number;
+  y0: number;
+  started: boolean;
+  names: string[];
+  ghost: HTMLElement | null;
+  marks: HTMLElement[];
+}
+let drag: Drag | null = null;
+
+function rowDown(ev: PointerEvent, side: Side, name: string) {
+  if (ev.button !== 0 || ev.ctrlKey || ev.metaKey || ev.shiftKey) return; // those are selection clicks
+  endDrag();
+  drag = { side, name, x0: ev.clientX, y0: ev.clientY, started: false, names: [], ghost: null, marks: [] };
+  window.addEventListener("pointermove", dragMove);
+  window.addEventListener("pointerup", dragUp);
+  window.addEventListener("pointercancel", endDrag);
+  window.addEventListener("keydown", dragKey, true);
+}
+
+function endDrag() {
+  const d = drag;
+  drag = null;
+  window.removeEventListener("pointermove", dragMove);
+  window.removeEventListener("pointerup", dragUp);
+  window.removeEventListener("pointercancel", endDrag);
+  window.removeEventListener("keydown", dragKey, true);
+  if (!d) return;
+  d.ghost?.remove();
+  for (const m of d.marks) m.classList.remove("pdrop");
+  document.body.classList.remove("dragging-files");
+}
+
+function dragKey(ev: KeyboardEvent) {
+  if (ev.key === "Escape") { ev.stopPropagation(); endDrag(); }
+}
+
+/** The names a drag from this row carries: the whole selection when the row is part of it, else just the row. */
+function dragNames(side: Side, name: string): string[] {
+  if (side === "server") {
+    const st = cur();
+    if (!st?.listing) return [];
+    if (!st.selected.has(name)) { st.selected = new Set([name]); st.anchor = name; render(); }
+    return st.listing.entries.filter((e) => st.selected.has(e.name)).map((e) => e.name);
+  }
+  if (!local.selected.has(name)) { local.selected = new Set([name]); local.anchor = name; renderLocal(); }
+  return localSelectedNames();
+}
+
+/** What a drag from `side` would hit at this point: a folder row (that folder) or the panel (its current folder). */
+function dropSpot(side: Side, x: number, y: number): { dir: string; row: HTMLElement | null; pane: HTMLElement } | null {
+  const el = document.elementFromPoint(x, y);
+  if (!el) return null;
+  const pane = side === "local" ? serverPane : localPane;
+  if (!pane.contains(el)) return null;
+  let base: string;
+  if (side === "local") {
+    const dest = serverDest();
+    if (dest === null) return null;
+    base = dest;
+  } else {
+    if (!local.listing) return null;
+    base = local.listing.path;
+  }
+  const row = el.closest<HTMLElement>(".frow[data-dir]");
+  const name = row?.dataset.name;
+  if (!row || !name) return { dir: base, row: null, pane };
+  return { dir: side === "local" ? join(base, name) : joinLocal(base, name), row, pane };
+}
+
+function dragMove(ev: PointerEvent) {
+  const d = drag;
+  if (!d) return;
+  if (!d.started) {
+    if (Math.hypot(ev.clientX - d.x0, ev.clientY - d.y0) < 6) return;
+    d.names = dragNames(d.side, d.name);
+    if (d.names.length === 0) return endDrag();
+    d.started = true;
+    const label = d.names.length === 1 ? d.names[0] : t("{0}개 항목", d.names.length);
+    d.ghost = h("div", { class: "drag-ghost" }, `${d.side === "local" ? "⬆" : "⬇"} ${label}`);
+    document.body.append(d.ghost);
+    document.body.classList.add("dragging-files");
+  }
+  if (d.ghost) { d.ghost.style.left = `${ev.clientX + 14}px`; d.ghost.style.top = `${ev.clientY + 10}px`; }
+  for (const m of d.marks) m.classList.remove("pdrop");
+  d.marks = [];
+  const spot = dropSpot(d.side, ev.clientX, ev.clientY);
+  if (spot) {
+    d.marks = [spot.row ?? spot.pane];
+    d.marks[0].classList.add("pdrop");
+  }
+}
+
+function dragUp(ev: PointerEvent) {
+  const d = drag;
+  if (!d) return;
+  const spot = d.started ? dropSpot(d.side, ev.clientX, ev.clientY) : null;
+  const { side, names, started } = d;
+  endDrag();
+  if (!started) return;
+  if (!spot) return; // let go somewhere else: nothing happens
+  if (side === "local") {
+    uploadToServer(names, spot.dir);
+  } else {
+    const st = cur();
+    if (st?.listing) downloadFrom(st.listing.path, names, spot.dir);
+  }
+}
+
+syncDock();
 if (isOpenFlag) render(); // open by default: show the hint before any server is connected
+

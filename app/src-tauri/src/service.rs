@@ -158,6 +158,9 @@ pub struct Service {
     /// The local folder the user last picked for a download, so "overwrite and retry" does not
     /// have to ask again (the UI never supplies a local path for downloads).
     last_download_dir: Mutex<Option<PathBuf>>,
+    /// The folder the "내 PC" panel listed last. Transfers started from that panel may only name files
+    /// in it (or a plain folder directly inside it): the page never supplies other local paths.
+    local_panel_dir: Mutex<Option<String>>,
     /// Running file transfers: id -> cancel flag.
     transfers: Mutex<HashMap<String, Arc<AtomicBool>>>,
     /// Servers on which the user switched on "the AI may run commands". Memory only: gone when
@@ -185,6 +188,7 @@ impl Service {
             terminals: tokio::sync::Mutex::new(HashMap::new()),
             browsers: tokio::sync::Mutex::new(HashMap::new()),
             last_download_dir: Mutex::new(None),
+            local_panel_dir: Mutex::new(None),
             transfers: Mutex::new(HashMap::new()),
             ai_exec: Mutex::new(std::collections::HashSet::new()),
             forwards: tokio::sync::Mutex::new(HashMap::new()),
@@ -345,6 +349,7 @@ impl Service {
         g.vault = None; // Vault's Drop zeroizes the data-encryption key and secrets
         drop(g);
         self.ai_exec.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        self.set_local_panel_dir(None);
         self.cancel_all_transfers();
         Ok(())
     }
@@ -1072,6 +1077,22 @@ impl Service {
 
     pub fn download_dir(&self) -> Option<PathBuf> {
         self.last_download_dir.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    pub fn set_local_panel_dir(&self, dir: Option<String>) {
+        *self.local_panel_dir.lock().unwrap_or_else(|e| e.into_inner()) = dir;
+    }
+
+    /// Local files to upload from the panel (see `ess_core::localfs::panel_sources`).
+    pub fn panel_sources(&self, dir: &str, names: &[String]) -> std::result::Result<Vec<PathBuf>, String> {
+        let listed = self.local_panel_dir.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        ess_core::localfs::panel_sources(listed.as_deref(), dir, names)
+    }
+
+    /// The local folder a download from the panel may be saved in (see `ess_core::localfs::panel_target`).
+    pub fn panel_target(&self, dir: &str) -> std::result::Result<PathBuf, String> {
+        let listed = self.local_panel_dir.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        ess_core::localfs::panel_target(listed.as_deref(), dir)
     }
 }
 

@@ -193,5 +193,8 @@
  "열려 있는 세션과 분할 (↓: 아래로)": "Split with an open session (↓: below)",
  "오른쪽으로": "To the right",
  "아래로 분할": "Split down",
- "▢ 분할 해제": "▢ Unsplit"
+ "▢ 분할 해제": "▢ Unsplit",
+ "📁 서버 디렉토리": "📁 Server directory",
+ "내 컴퓨터의 폴더 보기 (서버 디렉토리와 같이 켜면 파일을 끌어다 놓아 주고받을 수 있습니다)": "Show this computer's folders (turn it on together with the server directory to send files by dragging them across)",
+ "💻 로컬 디렉토리": "💻 Local directory"
 }

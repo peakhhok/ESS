@@ -3,7 +3,7 @@ import { tr, trDeep } from "./i18n";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 
 /** Commands whose answer is data (logs, files, chats) or is translated where it is drawn (the security report). */
-const AS_IS = new Set(["security_report", "report_notes", "fetch_logs", "log_sources", "browser_list", "browser_read_text", "browser_search", "chat_get", "chat_list", "ai_ask", "overview", "forward_list", "command_help", "terminal_write", "account_names"]);
+const AS_IS = new Set(["security_report", "report_notes", "fetch_logs", "log_sources", "browser_list", "local_list", "local_roots", "browser_read_text", "browser_search", "chat_get", "chat_list", "ai_ask", "overview", "forward_list", "command_help", "terminal_write", "account_names"]);
 
 /** `invoke`, with the sentences the backend wrote (Korean) shown in the language in use. */
 async function invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
@@ -274,6 +274,12 @@ export interface TransferProgress {
   files_done: number;
   files_total: number;
   current: string;
+  /** The file in progress continues an earlier attempt from this many bytes. */
+  resume_from: number | null;
+  /** Bytes in `bytes_done` that were already there from earlier attempts (not sent now). */
+  resumed: number;
+  /** A one-line message for the user, sent once (e.g. why a file starts over). */
+  notice: string | null;
 }
 
 export interface UploadReport {
@@ -284,6 +290,11 @@ export interface UploadReport {
   failed: { path: string; error: string }[];
   left_out: string[];
   cancelled: boolean;
+  /** Files that continued an earlier attempt. */
+  resumed: number;
+  /** Files whose unfinished temporary file was kept on the server for the next attempt. */
+  kept_partial: string[];
+  notes: string[];
 }
 
 export interface FileEntry {
@@ -353,6 +364,36 @@ export interface DownloadReport {
   failed: { path: string; error: string }[];
   left_out: string[];
   cancelled: boolean;
+  /** Files that continued an earlier attempt. */
+  resumed: number;
+  /** Files whose unfinished temporary file was kept here for the next attempt. */
+  kept_partial: string[];
+  notes: string[];
+}
+
+/** A file or folder on this PC (the "내 PC" panel). */
+export interface LocalEntry {
+  name: string;
+  is_dir: boolean;
+  is_symlink: boolean;
+  size: number;
+  modified: number | null;
+}
+export interface LocalListing {
+  /** Full path of the folder that was listed. */
+  path: string;
+  /** The folder above it (null at the top). */
+  parent: string | null;
+  entries: LocalEntry[];
+  hidden: number;
+  /** Entries left out because they could not be read (link loops and the like). */
+  skipped: number;
+}
+export interface LocalRoots {
+  home: string | null;
+  downloads: string | null;
+  /** Windows drives (empty elsewhere). */
+  drives: { path: string; label: string }[];
 }
 
 export interface DragPayload {
@@ -542,6 +583,15 @@ export const api = {
   /** Opens a native folder picker (null = the user closed it without choosing). */
   sftpDownload: (transferId: string, serverId: string, dir: string, names: string[], replace: boolean, reuseDir: boolean) =>
     invoke<DownloadReport | null>("sftp_download", { transferId, serverId, dir, names, replace, reuseDir }),
+  /** Upload files chosen in the "내 PC" panel: `names` inside `localDir` (the folder that panel listed last). */
+  sftpUploadPanel: (transferId: string, serverId: string, localDir: string, names: string[], dest: string, replace: boolean) =>
+    invoke<UploadReport>("sftp_upload_panel", { transferId, serverId, localDir, names, dest, replace }),
+  /** Download into the folder the "내 PC" panel shows (or a plain folder directly in it): no folder picker. */
+  sftpDownloadPanel: (transferId: string, serverId: string, dir: string, names: string[], localDir: string, replace: boolean) =>
+    invoke<DownloadReport>("sftp_download_panel", { transferId, serverId, dir, names, localDir, replace }),
+  localRoots: () => invoke<LocalRoots>("local_roots"),
+  /** Look at a folder of this PC (read-only). */
+  localList: (path: string) => invoke<LocalListing>("local_list", { path }),
   sftpCancel: (transferId: string) => invoke<boolean>("sftp_cancel", { transferId }),
   cwdSnippet: () => invoke<string>("cwd_snippet"),
   cwdStatus: (serverId: string) => invoke<boolean>("cwd_status", { serverId }),
