@@ -31,7 +31,7 @@ pub use search::{Hit, SearchKind, SearchResult, MAX_HITS};
 pub use firewall::{firewall_change, firewall_change_with, firewall_status, firewall_status_with, FirewallStatus, FwAction, FwBackend, FwDeleteItem, FwPaths, FwRule};
 pub use logs::{fetch_logs, log_sources, LogQuery, LogReport, LogSince, LogSource, LogSources};
 pub use install::{install_packages, InstallReport};
-pub use tools::{probe_tools, ToolsReport};
+pub use tools::{command_help, probe_tools, CommandHelp, ToolsReport};
 pub use stats::{server_stats, CpuStats, Disk, Iface, MemStats, NetStats, Proc, Stats, Temp};
 pub use sshd::{sshd_apply_unconfirmed, sshd_change, sshd_change_with, sshd_set, sshd_status, Admin, ChangeOutcome, ChangeReport, ConfigLine, Finding, Level, Paths as SshdPaths, OptionKind, Plan as SshdPlan, SshdChange, SshdStatus, SSHD_OPTIONS};
 pub use sftp::{plan_local, upload, Failure, LocalEntry, Overwrite, Plan, Progress, UploadReport, UploadRequest};

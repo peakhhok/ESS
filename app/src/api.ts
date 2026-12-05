@@ -515,6 +515,7 @@ export const api = {
     invoke<SshdStatus>("sshd_register_sudo", { serverId, sudoPassword, useLoginPassword }),
   setSudo: (serverId: string, password: string | null) => invoke<void>("set_sudo", { serverId, password }),
   sshdForgetSudo: (serverId: string) => invoke<void>("sshd_forget_sudo", { serverId }),
+  commandHelp: (serverId: string, name: string) => invoke<{ found: boolean; kind: string; text: string }>("command_help", { serverId, name }),
   serverTools: (serverId: string, names: string[]) =>
     invoke<{ package_manager: string | null; root: boolean; os: string | null; missing: string[]; sbin: string[] }>("server_tools", { serverId, names }),
   installTools: (serverId: string, pm: string, packages: string[], commands: string[], sudoPassword: string | null, useLoginPassword: boolean) =>

@@ -10,6 +10,7 @@ import { handleDrop, initTransfers, resetTransfers, shQuote, showCwd, showTip, s
 import * as files from "./files";
 import { createHelper, helperEnabled, onHelperEnabled } from "./helper";
 import { DirLister } from "./pathhint";
+import { HelpReader } from "./helptext";
 import { b64decode, b64encode, clear, contextMenu, copyText, field, h, modal, toast, type MenuEntry } from "./util";
 
 interface Session {
@@ -55,6 +56,7 @@ filesBtn.classList.toggle("on", files.isOpen());
 const tabbar = h("div", { class: "tabbar" }, tabs, filesBtn);
 // The Linux helper strip sits under the terminal (not under the directory panel).
 const dirLister = new DirLister(() => helper.refresh());
+const helpReader = new HelpReader(() => helper.refresh());
 const helper = createHelper((text) => {
   const s = activeId ? sessions.get(activeId) : undefined;
   if (!s || s.closed) return;
@@ -63,6 +65,9 @@ const helper = createHelper((text) => {
 }, (dirPart) => {
   const s = activeId ? sessions.get(activeId) : undefined;
   return s && !s.closed ? dirLister.lookup(s.server.id, dirPart, s.cwd) : null;
+}, (name) => {
+  const s = activeId ? sessions.get(activeId) : undefined;
+  return s && !s.closed ? helpReader.lookup(s.server.id, name) : null;
 });
 const termMain = h("div", { class: "term-main" }, panes, helper.el);
 const termBody = h("div", { class: "term-body" }, termMain, files.handle, files.panel);

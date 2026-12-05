@@ -326,6 +326,8 @@ body.resizing { cursor: col-resize; user-select: none; }
 .hp-head b { color: var(--accent); }
 .hp-x { flex: none; background: none; border: 0; color: var(--muted); cursor: pointer; padding: 0 4px; font-size: 12px; }
 .hp-x:hover { color: var(--text, #e5e9f2); }
+.helper.help-text { height: 250px; }
+.hp-pre { grid-column: 1 / -1; margin: 0; padding: 2px 4px; font: 12px/1.45 Consolas, "Cascadia Mono", ui-monospace, monospace; white-space: pre-wrap; word-break: break-word; color: var(--text); user-select: text; }
 .hp-note { min-height: 16px; font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-bottom: 3px; }
 .hp-list { flex: 1; min-height: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); grid-auto-rows: 20px; column-gap: 14px; overflow-y: auto; align-content: start; scrollbar-width: thin; }
 .hp-tags { display: none; gap: 4px; height: 24px; margin-bottom: 3px; overflow-x: auto; overflow-y: hidden; white-space: nowrap; scrollbar-width: none; flex: none; }

@@ -9,7 +9,7 @@
 use ess_core::keys::import_private_key;
 use ess_core::model::{NewServer, VaultData};
 use ess_ssh::{
-    fetch_logs, firewall_status, log_sources, probe_tools, scan_host_key, security_report, server_stats, sshd_status, Grade, LogQuery, LogSince,
+    command_help, fetch_logs, firewall_status, log_sources, probe_tools, scan_host_key, security_report, server_stats, sshd_status, Grade, LogQuery, LogSince,
     LogSource, Timeouts,
 };
 use std::time::Duration;
@@ -68,6 +68,20 @@ fn features_work_on_this_distribution() {
             }
         }
         Err(e) => problems.push(format!("tools failed: {e}")),
+    }
+
+    // "name ?" in the helper: a command's own help text
+    for name in ["basename", "ls", "tar", "cd", "grep"] {
+        match rt.block_on(command_help(&server, &key, &[], name, t)) {
+            Ok(h) => {
+                say(format!("help {name}: found={} kind={} first={:?}", h.found, h.kind, h.text.lines().next().unwrap_or("").chars().take(60).collect::<String>()));
+                // tar is missing from some minimal images and cd needs bash for its help; the rest must be readable
+                if !h.found && name != "tar" && name != "cd" {
+                    problems.push(format!("help: nothing read for {name}"));
+                }
+            }
+            Err(e) => problems.push(format!("help {name} failed: {e}")),
+        }
     }
 
     // logs

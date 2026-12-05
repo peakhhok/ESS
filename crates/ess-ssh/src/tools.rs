@@ -88,9 +88,158 @@ pub async fn probe_tools(server: &Server, key: &KeyEntry, via: &[Hop], names: &[
     parse(&out?.stdout)
 }
 
+/// The built-in help text of one command, read on the server ("what does `basename` take?").
+#[derive(Debug, Clone, Serialize, Default, PartialEq, Eq)]
+pub struct CommandHelp {
+    /// The command exists on the server.
+    pub found: bool,
+    /// Where the text came from: `help` (`--help`), `h` (`-h`), `man` (the manual page), `builtin`
+    /// (the shell's own `help`), or empty when nothing was found.
+    pub kind: String,
+    pub text: String,
+}
+
+/// Commands that must never be started just to read their help: some versions ignore the option and
+/// act, and the result would be a stopped server.
+const NO_HELP_RUN: &[&str] = &["reboot", "poweroff", "halt", "shutdown", "init", "telinit", "kexec", "systemd"];
+
+pub(crate) fn help_script(name: &str) -> Result<String> {
+    if !valid_name(name) || NO_HELP_RUN.contains(&name) {
+        return Err(Error::Invalid("this command's help is not read automatically".into()));
+    }
+    // `name` is checked above: letters, digits and . _ + - only, so it is safe to put in the script.
+    Ok(format!(
+        r#"PATH="$PATH:/usr/sbin:/sbin:/usr/local/sbin:/usr/local/bin"
+PAGER=cat; MANPAGER=cat; GIT_PAGER=cat; export PAGER MANPAGER GIT_PAGER
+c={name}
+T=""; if command -v timeout >/dev/null 2>&1; then T="timeout 8"; fi
+if command -v bash >/dev/null 2>&1; then
+  k=$(bash -c 'type -t "$1"' _ "$c" 2>/dev/null </dev/null)
+  if [ "$k" = builtin ] || [ "$k" = keyword ]; then
+    echo ESS_KIND=builtin
+    bash -c 'help "$1"' _ "$c" 2>&1 </dev/null | head -n 120
+    echo ESS_DONE
+    exit 0
+  fi
+fi
+p=$(command -v "$c" 2>/dev/null)
+case "$p" in /*) ;; *) echo ESS_KIND=none; echo ESS_DONE; exit 0 ;; esac
+o=$($T "$c" --help 2>&1 </dev/null | head -c 20000 | head -n 160)
+if [ -n "$o" ]; then echo ESS_KIND=help; printf '%s\n' "$o"; echo ESS_DONE; exit 0; fi
+o=$($T "$c" -h 2>&1 </dev/null | head -c 20000 | head -n 160)
+if [ -n "$o" ]; then echo ESS_KIND=h; printf '%s\n' "$o"; echo ESS_DONE; exit 0; fi
+if command -v man >/dev/null 2>&1; then
+  o=$(MANWIDTH=100 $T man "$c" 2>/dev/null </dev/null | (col -bx 2>/dev/null || cat) | head -n 120)
+  if [ -n "$o" ]; then echo ESS_KIND=man; printf '%s\n' "$o"; echo ESS_DONE; exit 0; fi
+fi
+echo ESS_KIND=none
+echo ESS_DONE
+"#
+    ))
+}
+
+/// Keeps text and line breaks; drops escape sequences and other control characters.
+fn plain_text(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut it = s.chars().peekable();
+    while let Some(c) = it.next() {
+        if c == '\u{1b}' {
+            if it.peek() == Some(&'[') {
+                it.next();
+                for n in it.by_ref() {
+                    if n.is_ascii_alphabetic() {
+                        break;
+                    }
+                }
+            }
+            continue;
+        }
+        if c == '\n' || c == '\t' || !c.is_control() {
+            out.push(c);
+        }
+    }
+    out
+}
+
+pub(crate) fn parse_help(out: &str) -> Result<CommandHelp> {
+    let mut lines = out.lines();
+    let mut kind = None;
+    let mut body: Vec<&str> = Vec::new();
+    let mut done = false;
+    for l in lines.by_ref() {
+        if l.trim_end() == "ESS_DONE" {
+            done = true;
+            break;
+        }
+        if kind.is_none() {
+            if let Some(k) = l.trim_end().strip_prefix("ESS_KIND=") {
+                kind = Some(k.to_string());
+            }
+            continue;
+        }
+        body.push(l);
+    }
+    let (true, Some(kind)) = (done, kind) else {
+        return Err(Error::Remote("command help: unexpected answer from the server".into()));
+    };
+    if kind == "none" || kind.is_empty() {
+        return Ok(CommandHelp::default());
+    }
+    let text: String = plain_text(&body.join("\n")).chars().take(20000).collect();
+    Ok(CommandHelp { found: !text.trim().is_empty(), kind, text: text.trim_end().to_string() })
+}
+
+/// Read `name --help` (or `-h`, the manual page, the shell's `help`) from the server. `name` must be a plain
+/// command name; a few dangerous commands are refused.
+pub async fn command_help(server: &Server, key: &KeyEntry, via: &[Hop], name: &str, timeouts: Timeouts) -> Result<CommandHelp> {
+    let script = help_script(name)?;
+    let h = connect(server, key, via, timeouts.connect, false).await?;
+    let out = run(&h, "sh -s", lf(&script).as_bytes(), timeouts.command).await;
+    let _ = h.disconnect(russh::Disconnect::ByApplication, "", "en").await;
+    parse_help(&out?.stdout)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn help_names_are_checked_and_dangerous_commands_refused() {
+        assert!(help_script("basename").is_ok());
+        assert!(help_script("g++").is_ok());
+        for bad in ["a;b", "$(x)", "-rf", "", "a b", "reboot", "poweroff", "shutdown", "init"] {
+            assert!(help_script(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn help_answer_is_parsed_and_cleaned() {
+        let r = parse_help("ESS_KIND=help\nUsage: x\n  \u{1b}[1mbold\u{1b}[0m a\tb\u{7}\nESS_DONE\n").unwrap();
+        assert!(r.found && r.kind == "help");
+        assert_eq!(r.text, "Usage: x\n  bold a\tb");
+        let r = parse_help("ESS_KIND=none\nESS_DONE\n").unwrap();
+        assert!(!r.found && r.text.is_empty());
+        assert!(parse_help("ESS_KIND=help\nUsage").is_err(), "no end marker: not trusted");
+        assert!(parse_help("garbage").is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_help_script_really_runs_here() {
+        let run_it = |name: &str| {
+            let s = help_script(name).unwrap();
+            let out = std::process::Command::new("/bin/sh").arg("-c").arg(&s).output().unwrap();
+            parse_help(&String::from_utf8_lossy(&out.stdout)).unwrap()
+        };
+        let r = run_it("basename");
+        assert!(r.found && r.kind == "help" && r.text.to_lowercase().contains("usage"), "{r:?}");
+        let r = run_it("definitely-not-a-command-xyz");
+        assert!(!r.found);
+        if std::process::Command::new("bash").arg("-c").arg("true").status().is_ok() {
+            let r = run_it("cd");
+            assert!(r.found && r.kind == "builtin", "{r:?}");
+        }
+    }
 
     #[test]
     fn names_are_checked_and_listed() {

@@ -821,6 +821,13 @@ async fn server_tools(state: State<'_, AppState>, server_id: String, names: Vec<
     ess_ssh::probe_tools(&server, &key, &via, &names, ess_ssh::Timeouts::default()).await.map_err(e)
 }
 
+/// The built-in help of one command, read on the server (`name --help`, falling back to `-h`, the manual page, the shell's `help`).
+#[tauri::command]
+async fn command_help(state: State<'_, AppState>, server_id: String, name: String) -> R<ess_ssh::CommandHelp> {
+    let (server, key, via) = state.svc.terminal_target(&server_id).map_err(e)?;
+    ess_ssh::command_help(&server, &key, &via, &name, ess_ssh::Timeouts::default()).await.map_err(e)
+}
+
 /// What logs a server offers (journal, services, files under /var/log). Read-only.
 #[tauri::command]
 async fn log_sources(state: State<'_, AppState>, server_id: String) -> R<ess_ssh::LogSources> {
@@ -1258,6 +1265,7 @@ pub fn run() {
             vi_vimrc_text,
             vi_status,
             server_tools,
+            command_help,
             install_tools,
             log_sources,
             fetch_logs,

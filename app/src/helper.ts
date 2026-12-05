@@ -6,6 +6,7 @@
 import { installCommand, notFoundCommand, type ToolsInfo } from "./install-help";
 import { commandWord, detectProgram, programFor, type Program, type ProgramId } from "./screen-help";
 import { completion, matchEntries, pathWord, type Lookup, type PathItem } from "./pathhint";
+import { askedCommand, type HelpLookup } from "./helptext";
 import { COMMANDS, COMMAND_MAP, SEC_PATHS, SEC_TAG, TAGS, commandsWithTag, tagsOf, type Cmd, type Opt, type Sub } from "./cmd-help";
 import { analyzeSql, SQL_NAME, sqlStarters, sqlTags, sqlWithTag, type Ctx, type SqlCtx, type SqlRow } from "./sql-help";
 import { h } from "./util";
@@ -131,6 +132,7 @@ export type Help =
   | { kind: "idle" }
   | { kind: "program"; id: ProgramId; prog: Program }
   | { kind: "notfound"; cmd: string }
+  | { kind: "ask"; name: string; known: boolean; res: HelpLookup | null }
   | { kind: "path"; abs: string | null; prefix: string; state: "loading" | "error" | "ready"; items: PathItem[]; more: number }
   | { kind: "start"; ctx: Ctx }
   | { kind: "sql"; ctx: SqlCtx; title: string; desc: string; note: string; rows: SqlRow[] }
@@ -241,7 +243,7 @@ function analyzeShell(line: string | null): Help {
     opts = pool.filter(([l]) => spellings(l).some((s) => !s.startsWith("-") && s.startsWith(cur)));
     if (opts.length === 0 && pool.length > 0) hint = "-를 입력하면 옵션이 나와요";
   }
-  if (pool.length === 0) hint = `옵션: ${name} --help · man ${name}`;
+  if (pool.length === 0) hint = `옵션: ${name} ? 를 입력하면 이 서버의 도움말을 읽어 옵니다`;
   return { kind: "args", name, sub, cmd, word: cur, subs: null, opts, used, hint, lead: false, others: [] };
 }
 
@@ -273,7 +275,10 @@ function realCommand(words: string[]): { cmd: string | null; isArg: boolean } {
 /** Looks a folder up on the connected server (null = cannot tell, e.g. a relative path without a known current folder). */
 export type PathLookup = (dirPart: string) => Lookup | null;
 
-export function createHelper(insert: (text: string) => void, lookupPath: PathLookup | null = null): HelperUi {
+/** Reads a command's own help on the connected server (null = no server to ask). */
+export type HelpAsk = (name: string) => HelpLookup | null;
+
+export function createHelper(insert: (text: string) => void, lookupPath: PathLookup | null = null, askHelp: HelpAsk | null = null): HelperUi {
   const head = h("div", { class: "hp-head" });
   const note = h("div", { class: "hp-note muted" });
   const tagsEl = h("div", { class: "hp-tags" });
@@ -339,7 +344,16 @@ export function createHelper(insert: (text: string) => void, lookupPath: PathLoo
       const nf = notFoundAbove(term);
       if (nf) help = { kind: "notfound", cmd: nf };
     }
-    if (!program && input && input.ctx === "shell" && lookupPath && (help.kind === "args" || help.kind === "unknown" || help.kind === "idle" || help.kind === "cmds")) {
+    if (!program && input && input.ctx === "shell" && askHelp) {
+      const words = wordsOf(input.text);
+      const rc = words ? realCommand(words) : null;
+      const name = words && rc ? askedCommand(words, rc.cmd, rc.isArg) : null;
+      if (name) {
+        const known = COMMAND_MAP.has(name);
+        help = { kind: "ask", name, known, res: known ? askHelp(name) : null };
+      }
+    }
+    if (!program && help.kind !== "ask" && input && input.ctx === "shell" && lookupPath && (help.kind === "args" || help.kind === "unknown" || help.kind === "idle" || help.kind === "cmds")) {
       const words = wordsOf(input.text);
       if (words) {
         const rc = realCommand(words);
@@ -351,7 +365,7 @@ export function createHelper(insert: (text: string) => void, lookupPath: PathLoo
         }
       }
     }
-    const s = JSON.stringify([help.kind, help.kind === "path" ? [help.abs, help.prefix, help.state, help.more, help.items.map((i) => i.name + (i.isDir ? "/" : "")).join("\u0001")] : "", help.kind === "program" ? help.id : "", help.kind === "notfound" ? help.cmd : "", tools ? [tools.pm, tools.root, [...tools.missing].join(","), tools.sbin.size] : "", "ctx" in help ? help.ctx : "", help.kind === "start" ? picked[help.ctx] ?? null : "", help.kind === "sql" ? [help.title, help.desc, help.rows.map((r) => r.k + (r.used ? "*" : "") + r.ins).join("|")] : "", "typed" in help ? help.typed : "", "word" in help ? help.word : "", "name" in help ? help.name : "", "sub" in help ? help.sub?.n : "", "lead" in help ? help.lead : "", "used" in help ? [...help.used] : ""]);
+    const s = JSON.stringify([help.kind, help.kind === "ask" ? [help.name, help.known, help.res?.state, help.res?.state === "ready" ? help.res.text.length : help.res?.state === "error" ? help.res.message : ""] : "", help.kind === "path" ? [help.abs, help.prefix, help.state, help.more, help.items.map((i) => i.name + (i.isDir ? "/" : "")).join("\u0001")] : "", help.kind === "program" ? help.id : "", help.kind === "notfound" ? help.cmd : "", tools ? [tools.pm, tools.root, [...tools.missing].join(","), tools.sbin.size] : "", "ctx" in help ? help.ctx : "", help.kind === "start" ? picked[help.ctx] ?? null : "", help.kind === "sql" ? [help.title, help.desc, help.rows.map((r) => r.k + (r.used ? "*" : "") + r.ins).join("|")] : "", "typed" in help ? help.typed : "", "word" in help ? help.word : "", "name" in help ? help.name : "", "sub" in help ? help.sub?.n : "", "lead" in help ? help.lead : "", "used" in help ? [...help.used] : ""]);
     if (s === sig) return;
     sig = s;
     list.replaceChildren();
@@ -363,6 +377,7 @@ export function createHelper(insert: (text: string) => void, lookupPath: PathLoo
     tagsEl.replaceChildren();
     el.classList.toggle("with-tags", help.kind === "start");
     el.classList.toggle("program", help.kind === "program");
+    el.classList.toggle("help-text", help.kind === "ask" && help.res?.state === "ready" && help.res.found);
 
     switch (help.kind) {
       case "program":
@@ -429,6 +444,20 @@ export function createHelper(insert: (text: string) => void, lookupPath: PathLoo
         for (const r of help.rows) {
           const key = h("span", {}, h("b", {}, r.k.slice(0, r.hl)), r.k.slice(r.hl));
           list.append(item(key, r.used ? `${r.d}  (이미 입력함)` : r.d, r.ins, { used: r.used, title: r.d }));
+        }
+        break;
+      }
+      case "ask": {
+        head.append(h("b", {}, help.name), h("span", { class: "muted" }, " — 이 서버에서 읽은 도움말"));
+        const r = help.res;
+        if (!help.known) note.textContent = "도우미 목록에 있는 명령만 읽어 옵니다. 직접: " + help.name + " --help";
+        else if (!r || r.state === "loading") note.textContent = "서버에서 읽는 중…";
+        else if (r.state === "error") note.textContent = "읽지 못했습니다: " + r.message;
+        else if (!r.found) note.textContent = `이 서버에는 ${help.name} 이(가) 없거나 도움말을 내지 않습니다`;
+        else {
+          const how = r.kind === "builtin" ? "셸 내장 명령의 help" : r.kind === "man" ? "매뉴얼(man)" : `${help.name} ${r.kind === "h" ? "-h" : "--help"}`;
+          note.textContent = `${how} 의 출력입니다 — ? 를 지우면 원래대로`;
+          list.append(h("pre", { class: "hp-pre" }, r.text));
         }
         break;
       }
