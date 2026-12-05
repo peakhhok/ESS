@@ -306,7 +306,7 @@ async function fixVi(s: Session) {
   const body = h("div", {},
     h("p", { style: "margin-top:0" }, t("'{0}' 서버의 vi는 설정 파일이 없어서 옛 Vi 방식(호환 모드)으로 동작합니다. 아래 내용의 ", s.server.name), h("span", { class: "mono" }, "~/.vimrc"), t(" 를 만들어 이 문제를 없앱니다.")),
     h("pre", { class: "mono snippet" }, text),
-    h("div", { class: "callout" }, t("이미 ~/.vimrc 나 ~/.vim/vimrc 가 있으면 아무것도 바꾸지 않습니다. 만든 파일은 서버 우클릭 → 자동 설정 관리에서 언제든 되돌릴 수 있어요.")));
+    h("div", { class: "callout" }, t("이미 ~/.vimrc 나 ~/.vim/vimrc 가 있으면 아무것도 바꾸지 않습니다. 만든 파일은 서버 편집 → 자동 설정 관리에서 언제든 되돌릴 수 있어요.")));
   const choice = await modal(t("vi 입력 문제 고치기"), body, [{ label: t("취소"), kind: "ghost" }, { label: t("~/.vimrc 만들기"), kind: "primary" }]);
   if (choice !== 1) return;
   try {
@@ -543,7 +543,7 @@ async function openSession(server: Server) {
     const info = await api.openTerminal(id, fresh.id, term.cols, term.rows);
     const tr = info.tracking;
     if (tr.state === "installed") {
-      toast(t("{0}: 폴더 추적을 설치했습니다 (서버 우클릭 → 자동 설정 관리에서 제거할 수 있어요)", fresh.name));
+      toast(t("{0}: 폴더 추적을 설치했습니다 (서버 편집 → 자동 설정 관리에서 제거할 수 있어요)", fresh.name));
     } else if (tr.state === "failed") {
       s.trackingError = tr.detail.split("\n")[0].slice(0, 80) || t("알 수 없는 오류");
       if (activeId === id) showCwd({ cwd: s.cwd, trackingError: s.trackingError });
@@ -553,7 +553,7 @@ async function openSession(server: Server) {
       s.viCompat = true;
       if (activeId === id) showTip(viTip(s));
     } else if (info.vi === "fixed") {
-      toast(t("{0}: vi 입력 문제를 고쳤습니다 (~/.vimrc 생성, 서버 우클릭 → 자동 설정 관리에서 되돌릴 수 있어요)", fresh.name));
+      toast(t("{0}: vi 입력 문제를 고쳤습니다 (~/.vimrc 생성, 서버 편집 → 자동 설정 관리에서 되돌릴 수 있어요)", fresh.name));
     }
   } catch (e) {
     destroy(s);
@@ -586,7 +586,8 @@ function closeSession(id: string) {
 /** The collapsed "SSH 설정" entry shared by the server and tab menus. */
 function sshEntry(server: Server) {
   const isPw = ov.keys.find((k) => k.id === server.key_id)?.kind === "password";
-  return sshSettingsEntry(server, isPw, () => void sshdDialog(server, isPw, ov.sudo_servers.includes(server.id), () => reload()));
+  // The menu may just have kept a sudo password in the vault: read the overview again so the dialog knows.
+  return sshSettingsEntry(server, isPw, () => void reload().then(() => sshdDialog(server, isPw, ov.sudo_servers.includes(server.id), () => reload())));
 }
 
 /** Right-click on a server: open another session, or close sessions of that server. */
@@ -610,10 +611,7 @@ function serverMenu(x: number, y: number, server: Server) {
   entries.push("sep");
   if (server.jump_only) entries.push({ label: t("＋ 이 경유 서버 안에 서버 추가…"), onClick: () => void serverDialog(undefined, { via: server.id }) });
   entries.push({ label: t("✎ 서버 편집…"), onClick: () => void serverDialog(server) },
-    { label: t("⚙ 자동 설정 관리…"), hint: t("폴더 추적 · vi 입력 문제"), onClick: () => void autoSetupDialog(server) },
-    server.jump_only
-      ? { label: t("🖥 일반 서버로 되돌리기"), onClick: () => void setJumpOnly(server, false) }
-      : { label: t("🚪 경유 서버(폴더)로 바꾸기"), onClick: () => void setJumpOnly(server, true) });
+    ...(server.jump_only ? [{ label: t("🖥 일반 서버로 되돌리기"), onClick: () => void setJumpOnly(server, false) }] : []));
   contextMenu(x, y, entries);
 }
 
@@ -969,15 +967,16 @@ export async function serverDialog(existing?: Server, preset: { jumpOnly?: boole
     h("div", { class: "row" }, field(t("이름"), name), field(t("사용자"), user)),
     h("div", { class: "row" }, field(t("호스트"), host), h("div", { class: "narrow" }, field(t("포트"), port))),
     fixedVia ? h("div", { class: "callout", style: "margin-bottom:10px" }, t("🚪 {0} 안에 추가합니다. 이 서버에는 {0}에 먼저 접속한 뒤 거기서 이어집니다(ssh -J와 같음). 위의 호스트·포트는 {0}에서 본 주소입니다(예: {0} 자신이면 127.0.0.1). 경유 서버의 키는 이 서버로 전달되지 않습니다.", viaName)) : null,
-    existing && !isJump ? field(t("들어 있는 경유 서버"), via, t("경유 서버(폴더)에 넣어 둔 서버만 고를 수 있습니다. 고르면 그 서버에 먼저 접속한 뒤 거기서 이 서버로 이어집니다(ssh -J와 같음). 이때 위의 호스트·포트는 경유 서버에서 본 주소입니다(예: 경유 서버 자신이면 127.0.0.1). 경유 서버의 키는 이 서버로 전달되지 않습니다. '없음'을 고르면 단독 서버가 됩니다.")) : null,
+    existing && !isJump ? field(t("들어 있는 경유 서버"), via, t("경유 서버 안에 넣어 둔 서버만 고를 수 있습니다. 고르면 그 서버에 먼저 접속한 뒤 거기서 이 서버로 이어집니다(ssh -J와 같음). 이때 위의 호스트·포트는 경유 서버에서 본 주소입니다(예: 경유 서버 자신이면 127.0.0.1). 경유 서버의 키는 이 서버로 전달되지 않습니다. '없음'을 고르면 단독 서버가 됩니다.")) : null,
     field(t("접속에 쓸 키 / 비밀번호"), key),
     field(t("sudo 비밀번호 (선택)"), sudo, t("도구 설치·SSH 설정 변경처럼 관리자 권한이 필요한 일에 씁니다. 입력하면 암호화된 볼트에 이 서버용으로만 보관되고 터미널에는 입력되지 않습니다. root 로 접속하거나 sudo 가 비밀번호를 요구하지 않으면 필요 없습니다.")),
     hasSudo ? sudoDelete : null,
     field(t("태그"), tags),
     field(t("서버 측 제한 (authorized_keys 옵션)"), opts, t('키를 회전할 때 서버에 함께 심어집니다. 예: from="10.0.0.0/16" → 허용 IP 밖에서는 키가 유출돼도 쓸 수 없음')),
     field(t("메모"), note),
-    // Folder tracking and the vi fix are automatic (on by default, see 설정), so they are not shown
-    // here; the right-click menu has "자동 설정 관리" for checking or undoing them on one server.
+    // Folder tracking and the vi fix are automatic (on by default, see 설정), so only a button for
+    // checking or undoing them on this one server is shown (not in the right-click menu: rarely needed).
+    existing ? h("div", { style: "margin-top:10px" }, h("button", { class: "btn small ghost", type: "button", onclick: () => void autoSetupDialog(existing) }, t("⚙ 자동 설정 관리…"))) : null,
     existing ? sshdSection(existing, () => { keyChanged = true; }) : null,
   );
   // Converting to a key (from the SSH-status dialog) changes the server's key behind this form's

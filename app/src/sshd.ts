@@ -2,6 +2,7 @@ import { api, errText, type ChangeReport, type Server, type SshdAdmin, type Sshd
 import { field, h, modal, toast } from "./util";
 
 import { t } from "./i18n";
+import { valuesPanel } from "./sshvalues";
 const ICON = { good: "✓", info: "ℹ", warn: "⚠", bad: "✕" } as const;
 
 /** Plain-language reason when we could not read the effective settings. */
@@ -127,6 +128,17 @@ export async function sshdDialog(server: Server, loginIsPassword: boolean, store
     if (st.findings.length) {
       result.append(h("div", { class: "sshd-findings" }, ...st.findings.map((f) =>
         h("div", { class: `sshd-f ${f.level}` }, h("span", { class: "ic" }, ICON[f.level]), h("div", {}, h("div", { class: "t" }, f.title), h("div", { class: "d" }, f.detail))))));
+    }
+    if (st.effective) {
+      result.append(valuesPanel(st, server, isPw, {
+        editable: true,
+        title: t("현재 설정값"),
+        auth: () => ({ sudoPassword: pwArg(), useLoginPassword: useLogin.checked }),
+        done: async (report, error) => {
+          if (report) showReport(report); else outcome.replaceChildren(h("div", { class: "callout bad" }, error ?? ""));
+          await query(true);
+        },
+      }));
     }
     if (st.has_match) {
       result.append(h("div", { class: "callout" }, t("설정 파일에 'Match' 블록이 있습니다. 특정 사용자·주소에만 다른 설정이 적용될 수 있습니다. (위 결과는 이 접속 계정 기준입니다.)")));

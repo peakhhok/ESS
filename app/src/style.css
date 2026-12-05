@@ -739,3 +739,7 @@ button.sr-base-i:hover { background: var(--panel-2); }
 .hp-tags.dragging .hp-chip { pointer-events: none; }
 .ssh-name[title]:not([title=""]) { cursor: help; text-decoration: underline dotted; text-underline-offset: 3px; text-decoration-color: var(--muted); }
 .ssh-sec[title] { cursor: help; }
+.ssh-sec-row { display: flex; align-items: center; gap: 6px; margin: 8px 0 4px; }
+.ssh-sec-row .ssh-sec { margin: 0; }
+.ssh-sec-row .spacer { flex: 1; }
+.ssh-sec-row .btn.small { padding: 1px 8px; font-size: 11px; }
