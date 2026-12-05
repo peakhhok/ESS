@@ -1234,6 +1234,29 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .manage(PendingUpdate::default())
         .manage(AiCancels::default())
+        .on_window_event(|window, event| {
+            // Closing the window ends the program. While a key rotation is running that can leave servers
+            // half-updated, so ask first (the dialog is native: the page may be busy or already gone).
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                let app = window.app_handle().clone();
+                let rotating = app.try_state::<AppState>().is_some_and(|s| s.svc.is_rotating());
+                if rotating {
+                    api.prevent_close();
+                    use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+                    let app2 = app.clone();
+                    app.dialog()
+                        .message("키 회전이 진행 중입니다. 지금 종료하면 일부 서버에만 새 키가 들어간 채로 멈출 수 있습니다. 끝날 때까지 기다리는 것을 권장합니다.\n\nA key rotation is running. Quitting now can leave only some servers updated. Waiting for it to finish is recommended.")
+                        .title("ESS")
+                        .kind(MessageDialogKind::Warning)
+                        .buttons(MessageDialogButtons::OkCancelCustom("그래도 종료 / Quit anyway".into(), "계속 기다리기 / Wait".into()))
+                        .show(move |quit| {
+                            if quit {
+                                app2.exit(0);
+                            }
+                        });
+                }
+            }
+        })
         .setup(|app| {
             let dir = app.path().app_data_dir()?;
             let svc = Arc::new(Service::new(dir.join("vault.ess")));
