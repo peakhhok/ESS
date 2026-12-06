@@ -18,6 +18,11 @@ on:
         description: "Release notes (shown to users in the app's update dialog)"
         required: true
         type: string
+      publish:
+        description: "Publish now. Untick to keep it as a draft: only repository admins see it, the in-app updater ignores it, and you publish it later from the Releases page"
+        required: false
+        default: true
+        type: boolean
 
 permissions:
   contents: write
@@ -124,10 +129,16 @@ jobs:
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
+          # A tag push always publishes; a manual run may leave the release as a draft.
+          PUBLISH: ${{ github.event_name != 'workflow_dispatch' || inputs.publish }}
         run: |
           # Create as a draft, then publish, so `latest.json` never points at files that are not there yet.
           # `--target` creates the tag on this exact commit when the release is published, so no tag
           # has to be pushed beforehand.
           gh release create "$TAG" release-files/* --draft --target "$GITHUB_SHA" \
             --title "EasySecureSSH ${TAG}" --notes-file notes.txt
-          gh release edit "$TAG" --draft=false
+          if [ "$PUBLISH" = "true" ]; then
+            gh release edit "$TAG" --draft=false
+          else
+            echo "Left ${TAG} as a draft. Publish it from the Releases page when it should reach users."
+          fi
