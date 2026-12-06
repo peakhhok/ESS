@@ -33,7 +33,7 @@ test("bump changes every location and nothing else in Cargo.toml", () => {
   setVersions(dir, "9.8.7");
   assert.deepEqual(mismatches(dir, "9.8.7"), []);
   const after = fs.readFileSync(path.join(dir, "Cargo.toml"), "utf8");
-  assert.equal(after.replace(/9\.8\.7/, "X"), before.replace(/\d+\.\d+\.\d+/, "X"), "only the workspace version changed");
+  assert.equal(after.replace(/9\.8\.7/, "X"), before.replace(/\d+\.\d+\.\d+(-[0-9A-Za-z.]+)?/, "X"), "only the workspace version changed");
   assert.ok(after.includes("[profile.release]"), "rest of the file intact");
 });
 
