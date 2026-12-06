@@ -1,9 +1,9 @@
-//! Connection setup: host key pinning + in-memory public key authentication.
+//! Connection setup: host key pinning + in-memory public key / password / certificate authentication.
 
-use ess_core::model::{Hop, KeyEntry, Server};
+use ess_core::model::{CredKind, Hop, KeyEntry, Server};
 use ess_core::{Error, Result};
 use russh::client::{self, Handle};
-use russh::keys::{HashAlg, PrivateKey, PrivateKeyWithHashAlg, PublicKeyOrCertificate};
+use russh::keys::{Algorithm, Certificate, HashAlg, PrivateKey, PrivateKeyWithHashAlg, PublicKeyOrCertificate};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -130,6 +130,44 @@ where
     }
 }
 
+/// What a leg logs in with.
+enum Login {
+    Password,
+    Key(PrivateKey),
+    /// A temporary key and the user certificate issued for it (organisation login).
+    Cert(PrivateKey, Box<Certificate>),
+}
+
+/// Read the credential `key` stands for. For a certificate login everything that can be checked
+/// without the server is checked here, so the user gets a precise message instead of a bare
+/// "permission denied": only ed25519 (RSA would be signed with SHA-1, which sshd 8.8+ refuses),
+/// a user certificate, and a certificate that really belongs to the private key.
+fn login_for(key: &KeyEntry) -> Result<Login> {
+    let private = |k: &KeyEntry| PrivateKey::from_openssh(k.private_openssh.expose()).map_err(|e| Error::SshKey(e.to_string()));
+    match key.kind {
+        CredKind::Password => Ok(Login::Password),
+        CredKind::Key => Ok(Login::Key(private(key)?)),
+        CredKind::Cert => {
+            let private = private(key)?;
+            if private.algorithm() != Algorithm::Ed25519 {
+                return Err(Error::Invalid(format!(
+                    "인증서 로그인의 임시 키는 ed25519 만 쓸 수 있습니다 ({} 는 SHA-1 로 서명되어 최신 sshd 가 거부합니다)",
+                    private.algorithm()
+                )));
+            }
+            let text = key.certificate.as_deref().ok_or_else(|| Error::SshKey("인증서 로그인용 항목에 인증서가 없습니다".into()))?;
+            let cert = Certificate::from_openssh(text.trim()).map_err(|e| Error::SshKey(format!("인증서를 읽을 수 없습니다: {e}")))?;
+            if !cert.cert_type().is_user() {
+                return Err(Error::SshKey("호스트 인증서는 로그인에 쓸 수 없습니다 (사용자 인증서가 필요합니다)".into()));
+            }
+            if cert.public_key() != private.public_key().key_data() {
+                return Err(Error::SshKey("이 인증서는 이 임시 키에 대해 발급된 것이 아닙니다 (인증서를 새로 받으세요)".into()));
+            }
+            Ok(Login::Cert(private, Box::new(cert)))
+        }
+    }
+}
+
 /// Connect, verify the pinned host key, authenticate with `key` - one leg, direct or via `prev`.
 async fn connect_one(
     server: &Server,
@@ -144,11 +182,7 @@ async fn connect_one(
             server.name
         )));
     };
-    let private = if key.is_password() {
-        None
-    } else {
-        Some(PrivateKey::from_openssh(key.private_openssh.expose()).map_err(|e| Error::SshKey(e.to_string()))?)
-    };
+    let login = login_for(key)?;
 
     let seen = Arc::new(Mutex::new(Seen::default()));
     let handler = Pinned { pinned: Some(pinned), accept_any: false, seen: seen.clone() };
@@ -161,14 +195,23 @@ async fn connect_one(
         Ok(Ok(s)) => s,
     };
 
-    let ok = match private {
-        Some(private) => session
+    let is_cert = matches!(login, Login::Cert(..));
+    let ok = match login {
+        Login::Key(private) => session
             .authenticate_publickey(&server.user, PrivateKeyWithHashAlg::new(Arc::new(private), None))
             .await
             .map_err(remote)?
             .success(),
-        None => password_login(&mut session, &server.user, key.private_openssh.expose()).await?,
+        Login::Cert(private, cert) => session.authenticate_openssh_cert(&server.user, Arc::new(private), *cert).await.map_err(remote)?.success(),
+        Login::Password => password_login(&mut session, &server.user, key.private_openssh.expose()).await?,
     };
+    if !ok && is_cert {
+        return Err(Error::Remote(format!(
+            "{} 서버가 인증서 로그인을 거부했습니다 (permission denied): 인증서의 principal 이 '{}' 계정에 허용돼 있지 않거나, \
+             유효기간이 지났거나(PC 와 서버의 시계도 확인), 서버가 이 인증서를 발급한 CA 를 믿지 않습니다.",
+            server.name, server.user
+        )));
+    }
     if !ok {
         return Err(Error::Remote(format!("authentication rejected by {} (permission denied)", server.name)));
     }
@@ -245,4 +288,58 @@ pub(crate) async fn scan(
     let _ = session.disconnect(russh::Disconnect::ByApplication, "", "en").await;
     let s = seen.lock().unwrap();
     Ok((s.algorithm.clone(), s.fingerprint.clone()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ess_core::keys::{generate_key, new_password_entry, EphemeralKey};
+    use russh::keys::ssh_key::certificate::{Builder, CertType};
+
+    /// A certificate for `user_pub`, signed by a throw-away CA.
+    fn issue(user_pub: &str, cert_type: CertType) -> String {
+        let ca = PrivateKey::from_openssh(generate_key("ca", 1).unwrap().private_openssh.expose()).unwrap();
+        let user = russh::keys::PublicKey::from_openssh(user_pub).unwrap();
+        let mut b = Builder::new(vec![7u8; 32], user.key_data().clone(), 0, u64::MAX / 2).unwrap();
+        b.serial(1).unwrap();
+        b.key_id("alice#1").unwrap();
+        b.cert_type(cert_type).unwrap();
+        b.valid_principal("alice").unwrap();
+        b.sign(&ca).unwrap().to_openssh().unwrap()
+    }
+
+    fn err_text(key: &KeyEntry) -> String {
+        match login_for(key) {
+            Ok(_) => panic!("expected an error"),
+            Err(e) => e.to_string(),
+        }
+    }
+
+    #[test]
+    fn each_credential_kind_picks_its_authentication_method() {
+        assert!(matches!(login_for(&generate_key("k", 1).unwrap()).unwrap(), Login::Key(_)));
+        assert!(matches!(login_for(&new_password_entry("p", "pw", 1).unwrap()).unwrap(), Login::Password));
+        let eph = EphemeralKey::generate(1).unwrap();
+        let cert = issue(eph.public_openssh(), CertType::User);
+        assert!(matches!(login_for(&eph.with_certificate(&cert).unwrap()).unwrap(), Login::Cert(..)));
+    }
+
+    #[test]
+    fn a_certificate_login_with_something_wrong_in_it_says_what() {
+        let eph = EphemeralKey::generate(1).unwrap();
+        let good = issue(eph.public_openssh(), CertType::User);
+        let other = issue(EphemeralKey::generate(1).unwrap().public_openssh(), CertType::User);
+        let host = issue(eph.public_openssh(), CertType::Host);
+        let entry = eph.with_certificate(&good).unwrap();
+
+        let mut e = entry.clone();
+        e.certificate = None;
+        assert!(err_text(&e).contains("인증서가 없습니다"));
+        e.certificate = Some("ssh-ed25519-cert-v01@openssh.com AAAAnotacert".into());
+        assert!(err_text(&e).contains("인증서를 읽을 수 없습니다"));
+        e.certificate = Some(other);
+        assert!(err_text(&e).contains("이 임시 키에 대해 발급된 것이 아닙니다"));
+        e.certificate = Some(host);
+        assert!(err_text(&e).contains("호스트 인증서"));
+    }
 }

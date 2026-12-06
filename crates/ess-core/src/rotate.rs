@@ -121,6 +121,9 @@ pub fn rotate_key(
     if old.is_password() {
         return Err(Error::Invalid("a password cannot be rotated like a key".into()));
     }
+    if !old.is_key() {
+        return Err(Error::Invalid("a temporary certificate login cannot be rotated".into()));
+    }
     if !old.is_active() {
         return Err(Error::Invalid("the key to rotate is already retired".into()));
     }
@@ -644,5 +647,15 @@ mod tests {
         assert!(run(&mut d, "nope", &fleet, &RotateOptions::new(1)).0.is_err());
         d.keys[0].retired_at = Some(1);
         assert!(run(&mut d, &old_id, &fleet, &RotateOptions::new(1)).0.is_err());
+    }
+
+    #[test]
+    fn a_temporary_certificate_login_is_never_rotated() {
+        let (mut d, old_id) = setup(2);
+        d.keys[0].kind = crate::model::CredKind::Cert;
+        let fleet = MockFleet::with_servers(&d);
+        let err = run(&mut d, &old_id, &fleet, &RotateOptions::new(1)).0.unwrap_err().to_string();
+        assert!(err.contains("certificate"), "{err}");
+        assert!(fleet.log.lock().unwrap().is_empty(), "nothing was touched on any server");
     }
 }

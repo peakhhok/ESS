@@ -57,7 +57,58 @@ pub fn generate_key(label: &str, now: u64) -> Result<KeyEntry> {
         fingerprint: sk.fingerprint(HashAlg::Sha256).to_string(),
         created_at: now,
         retired_at: None,
+        certificate: None,
     })
+}
+
+/// The only certificate type accepted for a temporary key: ed25519. RSA would be signed with SHA-1,
+/// which modern sshd rejects.
+pub const ED25519_CERT_PREFIX: &str = "ssh-ed25519-cert-v01@openssh.com";
+
+/// A throw-away ed25519 key pair for one certificate login (organisation feature). It lives in
+/// memory only: the private half is wiped on drop and is never written to the vault. Send
+/// [`public_openssh`](Self::public_openssh) to the host for signing, then turn the pair and the
+/// certificate it returns into a connection credential with [`with_certificate`](Self::with_certificate).
+pub struct EphemeralKey {
+    entry: KeyEntry,
+}
+
+impl EphemeralKey {
+    /// A fresh key pair made by the same code as vault keys (`generate_key`).
+    pub fn generate(now: u64) -> Result<Self> {
+        Ok(Self { entry: generate_key("ephemeral", now)? })
+    }
+
+    /// The public key in OpenSSH text form: what the host signs.
+    pub fn public_openssh(&self) -> &str {
+        &self.entry.public_openssh
+    }
+
+    /// The private key, for tests and tooling that need the raw text. It is wiped on drop.
+    pub fn private_openssh(&self) -> &str {
+        self.entry.private_openssh.expose()
+    }
+
+    /// A connection credential of kind [`CredKind::Cert`]: this key plus `certificate` (the single
+    /// line the host returned). Pass it to `ess_ssh` wherever a `KeyEntry` is wanted; it is not
+    /// meant for the vault and cannot be saved into one.
+    pub fn with_certificate(self, certificate: &str) -> Result<KeyEntry> {
+        let cert = certificate.trim();
+        let mut parts = cert.split(' ');
+        let ok = cert.lines().count() == 1
+            && parts.next() == Some(ED25519_CERT_PREFIX)
+            && parts.next().is_some_and(|b| !b.is_empty());
+        if !ok {
+            return Err(Error::SshKey(
+                "인증서가 올바르지 않습니다 (한 줄짜리 ed25519 OpenSSH 사용자 인증서 'ssh-ed25519-cert-v01@openssh.com …' 이어야 합니다)".into(),
+            ));
+        }
+        let mut entry = self.entry;
+        entry.kind = CredKind::Cert;
+        entry.label = "인증서 로그인".into();
+        entry.certificate = Some(cert.to_string());
+        Ok(entry)
+    }
 }
 
 /// A vault entry that holds an account password instead of a key pair.
@@ -78,6 +129,7 @@ pub fn new_password_entry(label: &str, password: &str, now: u64) -> Result<KeyEn
         fingerprint: String::new(),
         created_at: now,
         retired_at: None,
+        certificate: None,
     })
 }
 
@@ -118,6 +170,7 @@ pub fn import_private_key(label: &str, openssh_text: &str, passphrase: Option<&s
         fingerprint: sk.fingerprint(HashAlg::Sha256).to_string(),
         created_at: now,
         retired_at: None,
+        certificate: None,
     })
 }
 
@@ -171,6 +224,43 @@ mod tests {
         assert!(new_password_entry("x", "", 5).is_err(), "empty password");
         assert!(new_password_entry("  ", "pw", 5).is_err(), "empty label");
         assert!(!generate_key("k", 1).unwrap().is_password());
+    }
+
+    #[test]
+    fn ephemeral_keys_become_cert_credentials_that_never_reach_a_vault() {
+        use crate::model::VaultData;
+        let eph = EphemeralKey::generate(1_764_633_600).unwrap();
+        assert!(eph.public_openssh().starts_with("ssh-ed25519 "));
+        assert!(eph.private_openssh().contains("PRIVATE KEY"));
+        let cert = format!("{ED25519_CERT_PREFIX} AAAAIHNzaC1lZDI1NTE5LWNlcnQ alice#1\n");
+        for bad in ["", "ssh-rsa-cert-v01@openssh.com AAAA", "ssh-ed25519 AAAA", "ssh-ed25519-cert-v01@openssh.com", "a\nb"] {
+            assert!(EphemeralKey::generate(1).unwrap().with_certificate(bad).is_err(), "{bad:?}");
+        }
+        let entry = eph.with_certificate(&cert).unwrap();
+        assert!(entry.is_cert() && !entry.is_key() && !entry.is_password() && entry.is_active());
+        assert_eq!(entry.certificate.as_deref(), Some(cert.trim()));
+        assert!(!format!("{entry:?}").contains("PRIVATE KEY"));
+        // Neither the entry nor a vault holding it can be serialised: nothing can be saved by accident.
+        assert!(serde_json::to_string(&entry).is_err());
+        let mut d = VaultData::default();
+        d.add_key(entry);
+        assert!(serde_json::to_string(&d).is_err());
+    }
+
+    #[test]
+    fn a_vault_key_serialises_exactly_as_before_the_certificate_field_existed() {
+        let k = generate_key("k", 1).unwrap();
+        let v = serde_json::to_value(&k).unwrap();
+        let mut names: Vec<&str> = v.as_object().unwrap().keys().map(String::as_str).collect();
+        names.sort();
+        assert_eq!(names, ["algorithm", "created_at", "fingerprint", "id", "kind", "label", "private_openssh", "public_openssh", "retired_at"]);
+        assert_eq!(v["kind"], "key");
+        let p = serde_json::to_value(new_password_entry("n", "pw", 1).unwrap()).unwrap();
+        assert_eq!(p["kind"], "password");
+        // A file that says "cert" is refused rather than loaded as a stored credential.
+        let mut forged = v.clone();
+        forged["kind"] = "cert".into();
+        assert!(serde_json::from_value::<KeyEntry>(forged).is_err());
     }
 
     #[test]

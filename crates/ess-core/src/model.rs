@@ -30,13 +30,18 @@ pub fn new_id() -> String {
     data_encoding::HEXLOWER.encode(&crypto::random_bytes::<8>())
 }
 
-/// What a vault entry holds: an SSH key pair, or a plain account password.
+/// What a credential holds: an SSH key pair, or a plain account password in the vault; or, only
+/// in memory, a short-lived key pair together with the OpenSSH user certificate that vouches for it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum CredKind {
     #[default]
     Key,
     Password,
+    /// Ephemeral key + certificate (organisation login). Never part of a vault file: the variant
+    /// cannot be serialised, so an attempt to save one fails instead of writing the key to disk.
+    #[serde(skip)]
+    Cert,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -56,6 +61,10 @@ pub struct KeyEntry {
     /// Retired keys are kept for a grace period so a bad rotation can be rolled back.
     #[serde(default)]
     pub retired_at: Option<u64>,
+    /// OpenSSH user certificate (`ssh-ed25519-cert-v01@openssh.com AAAA…`) for `public_openssh`;
+    /// set exactly when `kind` is [`CredKind::Cert`]. Memory only: never written to the vault.
+    #[serde(skip)]
+    pub certificate: Option<String>,
 }
 
 impl KeyEntry {
@@ -64,6 +73,15 @@ impl KeyEntry {
     }
     pub fn is_password(&self) -> bool {
         self.kind == CredKind::Password
+    }
+    /// A short-lived key + certificate that lives in memory only.
+    pub fn is_cert(&self) -> bool {
+        self.kind == CredKind::Cert
+    }
+    /// A key pair kept in the vault: the only kind that can be rotated, exported or installed on a
+    /// server's `authorized_keys`.
+    pub fn is_key(&self) -> bool {
+        self.kind == CredKind::Key
     }
 }
 
@@ -532,7 +550,7 @@ impl VaultData {
         }
         self.keys
             .iter()
-            .filter(|k| k.is_active() && !k.is_password() && now.saturating_sub(k.created_at) > days * 86_400)
+            .filter(|k| k.is_active() && k.is_key() && now.saturating_sub(k.created_at) > days * 86_400)
             .filter(|k| self.servers.iter().any(|s| s.key_id == k.id))
             .collect()
     }
@@ -541,6 +559,24 @@ impl VaultData {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_vault_keys_are_due_for_rotation_not_passwords_or_certificates() {
+        use crate::keys::{generate_key, new_password_entry};
+        let mut d = VaultData::default();
+        d.settings.rotation_reminder_days = 1;
+        let key = d.add_key(generate_key("k", 1).unwrap());
+        let pw = d.add_key(new_password_entry("p", "pw", 1).unwrap());
+        let mut cert = generate_key("c", 1).unwrap();
+        cert.kind = CredKind::Cert;
+        cert.certificate = Some("ssh-ed25519-cert-v01@openssh.com AAAA".into());
+        let cert = d.add_key(cert);
+        for k in [&key, &pw, &cert] {
+            d.add_server(NewServer { name: format!("s-{k}"), host: "h".into(), port: 22, user: "u".into(), key_id: k.clone(), tags: vec![], authorized_options: None }).unwrap();
+        }
+        let due: Vec<&str> = d.keys_due_for_rotation(10 * 86_400).iter().map(|k| k.id.as_str()).collect();
+        assert_eq!(due, [key.as_str()]);
+    }
 
     #[test]
     fn report_notes_replace_validate_and_go_with_their_server() {

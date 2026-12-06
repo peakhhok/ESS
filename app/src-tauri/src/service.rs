@@ -502,6 +502,9 @@ impl Service {
             if k.is_password() {
                 return Err(Error::Invalid("a password entry cannot be exported as a key file".into()));
             }
+            if !k.is_key() {
+                return Err(Error::Invalid("a temporary certificate login cannot be exported".into()));
+            }
             Ok((k.label.clone(), k.private_openssh.expose().to_string(), k.public_openssh.clone()))
         })?;
         let mut private = zeroize::Zeroizing::new(private);
@@ -1441,6 +1444,24 @@ mod tests {
         let json = serde_json::to_string(&s.overview().unwrap()).unwrap();
         assert!(!json.contains("PRIVATE KEY"));
         assert!(json.contains("ssh-ed25519"));
+    }
+
+    #[test]
+    fn a_temporary_certificate_login_is_neither_exported_nor_ever_saved_in_the_vault() {
+        let (s, d) = svc();
+        s.create("a-long-password").unwrap();
+        let eph = ess_core::keys::EphemeralKey::generate(now()).unwrap();
+        let cert = eph.with_certificate("ssh-ed25519-cert-v01@openssh.com AAAAIHNzaC1lZDI1NTE5LWNlcnQ alice#1").unwrap();
+        let id = cert.id.clone();
+        {
+            // Only a bug could put one here; check that it still cannot get out or be written.
+            let mut g = s.inner();
+            g.vault.as_mut().unwrap().data.add_key(cert);
+        }
+        let err = s.export_key(&id, "a-long-password", &d.path().join("ssh")).unwrap_err().to_string();
+        assert!(err.contains("certificate"), "{err}");
+        assert!(!d.path().join("ssh").exists());
+        assert!(s.rename_key(&id, "x").is_err(), "saving a vault that holds one fails instead of writing the key");
     }
 
     #[test]

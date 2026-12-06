@@ -268,6 +268,8 @@ russh 0.65.4 의 `client::Handle::authenticate_openssh_cert(user, Arc<PrivateKey
 4. 그 밖: 호스트 쪽 발급(Rust 로 서명 가능함을 확인), 만료 임박 알림·재발급 UI.
 규모는 `ess-ssh` 에 작은 변경, `ess-core` 모델 변경이 본체이고, 프로토콜·russh 쪽 작업은 없다.
 
+**구현 메모**: 위 1~3 은 구현했다(4 의 호스트 쪽 발급·UI 는 아직). `CredKind::Cert` 와 `KeyEntry.certificate: Option<String>` 을 더했고, 둘 다 `#[serde(skip)]` 이라 볼트 파일에는 절대 쓰이지 않는다(저장하려 하면 직렬화 오류). 기존 볼트 파일의 모양과 읽기는 그대로다. `ess_core::keys::EphemeralKey` 가 메모리 임시 키쌍을 만들고(`public_openssh()` 를 호스트에 보내 서명받고, `with_certificate()` 로 접속용 `KeyEntry` 를 만든다), `conn.rs` 의 `connect_one` 이 인증서가 있으면 `authenticate_openssh_cert` 로 로그인한다. 임시 키는 ed25519 만 받고(RSA 는 접속 전에 한국어 오류), 사용자 인증서인지·인증서가 그 키의 것인지도 접속 전에 확인한다. 거부되면 principal·유효기간·CA 를 짚는 메시지가 나온다. `is_password()` 를 쓰던 곳은 모두 점검했고, 회전 대상·내보내기·교체 알림은 `is_key()`(볼트의 키만)로 좁혀 인증서 항목이 빠지게 했다. 실제 sshd 시험은 `crates/ess-ssh/tests/cert_connect.rs`(공개 API 로 exec·SFTP·터미널·경유 서버, 확장 없는 인증서, 잘못된 principal). 알게 된 것: `permit-pty` 가 없으면 터미널이 오류 없이 tty 없는 셸(`tty` = "not a tty")로 열린다 — 호스트가 인증서에 `permit-pty` 를 반드시 넣어야 한다.
+
 ### 함정 목록
 
 1. **principals 파일의 CRLF**: Windows 호스트가 만든 `alice\r\n` 은 *조용히* 매칭되지 않아 로그인이 거부된다(로그엔 "does not contain an authorized principal" 뿐). 대상 서버에 쓰는 파일은 LF 로 만든다(서버 쪽에서 `printf`/`tee` 로 쓰거나 변환).
