@@ -1228,6 +1228,49 @@ fn text_files_are_read_and_saved_carefully() {
 }
 
 #[test]
+fn folder_compare_hashes_server_files_read_only_and_never_runs_a_name() {
+    use ess_core::hashcmp::{sha256_reader, SKIP_BIG, SKIP_LINK, SKIP_UNREADABLE};
+    let Some(u) = up_fixture() else { return };
+    let rt = rt();
+    let h = &u.sshd.home;
+    let pwn = format!("pwned-{}", std::process::id()); // relative: a run `touch` would create it inside the folder
+    sh(&format!(
+        "cd {h} && mkdir -p cmp/sub && printf 'hello\\n' > 'cmp/a b.txt' && printf 'x\\n' > \"cmp/it's.txt\" && printf 'dash\\n' > cmp/-rf \
+         && printf 'dash2\\n' > cmp/- && printf 'back\\n' > 'cmp/back\\slash' && : > cmp/empty && printf 'z\\n' > 'cmp/$(touch {pwn}).txt' \
+         && ln -s 'a b.txt' cmp/lnk && truncate -s 257M cmp/big.bin && chown -R {user}: {h}",
+        user = u.sshd.user
+    ));
+    let listing = || Command::new("sh").arg("-c").arg(format!("cd {h}/cmp && ls -lA --time-style=full-iso")).output().unwrap().stdout;
+    let before = listing();
+    let b = browser(&u, &rt);
+    let cmp = format!("{h}/cmp");
+    let names: Vec<String> = ["a b.txt", "it's.txt", "-rf", "-", "back\\slash", "empty", "lnk", "big.bin", "sub", "missing", "bad\nname"]
+        .iter()
+        .map(|s| s.to_string())
+        .chain([format!("$(touch {pwn}).txt")])
+        .collect();
+    let r = rt.block_on(b.sha256_files(&cmp, &names)).unwrap();
+    assert_eq!(r.len(), names.len());
+    for (res, n) in r.iter().zip(&names) {
+        assert_eq!(&res.name, n);
+        match n.as_str() {
+            "lnk" => assert_eq!(res.note.as_deref(), Some(SKIP_LINK)),
+            "big.bin" => assert_eq!(res.note.as_deref(), Some(SKIP_BIG)),
+            "sub" | "missing" => assert_eq!(res.note.as_deref(), Some(SKIP_UNREADABLE), "{n}"),
+            "bad\nname" => assert!(res.sha256.is_none()),
+            _ => {
+                let want = sha256_reader(std::fs::File::open(format!("{cmp}/{n}")).unwrap()).unwrap();
+                assert_eq!(res.sha256.as_deref(), Some(want.as_str()), "{n:?}: {res:?}");
+            }
+        }
+    }
+    assert!(!Path::new(&format!("{h}/cmp/{pwn}")).exists(), "a file name was executed");
+    assert!(rt.block_on(b.sha256_files(&format!("{cmp}/empty"), &names)).is_err(), "a file is not a folder");
+    assert_eq!(before, listing(), "looking changed something");
+    rt.block_on(b.close());
+}
+
+#[test]
 fn search_finds_names_and_contents_and_never_runs_what_was_typed() {
     let Some(u) = up_fixture() else { return };
     let rt = rt();

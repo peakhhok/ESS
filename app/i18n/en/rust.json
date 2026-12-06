@@ -902,5 +902,7 @@
  "UTF-8 텍스트가 아닙니다. 다른 인코딩(EUC-KR 등)은 저장할 때 글자가 깨지므로 열지 않습니다": "Not UTF-8 text. Other encodings (EUC-KR, etc.) get corrupted when saved, so the file is not opened",
  "VNC: 화면 원격 제어": "VNC: remote screen control",
  "X11 전달(원격 GUI 창) 허용": "X11 forwarding (remote GUI windows) allowed",
- "zram (압축 메모리)": "zram (compressed memory)"
+ "zram (압축 메모리)": "zram (compressed memory)",
+ "이 폴더 경로는 내용을 비교할 수 없습니다 (이름에 줄바꿈 등)": "The content of files in this folder cannot be compared (its path contains a line break or similar)",
+ "이 서버에는 sha256sum 명령이 없어 내용을 비교할 수 없습니다": "This server has no sha256sum command, so file content cannot be compared"
 }

@@ -2,6 +2,7 @@
 //! No private key ever crosses the IPC boundary to the web UI.
 
 pub mod service;
+mod compare;
 
 use base64::{engine::general_purpose::STANDARD as B64, Engine};
 use ess_core::model::Settings;
@@ -1475,6 +1476,7 @@ pub fn run() {
             sftp_upload_panel,
             local_roots,
             local_list,
+            compare::compare_hashes,
             add_server,
             update_server,
             remove_server,

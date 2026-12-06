@@ -592,6 +592,9 @@ export const api = {
   localRoots: () => invoke<LocalRoots>("local_roots"),
   /** Look at a folder of this PC (read-only). */
   localList: (path: string) => invoke<LocalListing>("local_list", { path }),
+  /** Folder compare, content check: SHA-256 of the same-named files on this PC and on the server (read-only). */
+  compareHashes: (id: string, serverDir: string, localDir: string, names: string[]) =>
+    invoke<{ name: string; verdict: "same" | "different" | "unknown"; note: string | null }[]>("compare_hashes", { id, serverDir, localDir, names }),
   sftpCancel: (transferId: string) => invoke<boolean>("sftp_cancel", { transferId }),
   cwdSnippet: () => invoke<string>("cwd_snippet"),
   cwdStatus: (serverId: string) => invoke<boolean>("cwd_status", { serverId }),
