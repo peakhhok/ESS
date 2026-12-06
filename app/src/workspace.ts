@@ -869,8 +869,10 @@ async function openSession(server: Server, opts: OpenOptions = {}): Promise<stri
       return false;
     }
     if ((e.ctrlKey && key === "v") || (e.shiftKey && e.key === "Insert")) return false;
-    // Ctrl+F searches what is already on the screen, but never steals it from a full-screen program (vim, less, top…).
-    if (e.ctrlKey && !e.shiftKey && !e.altKey && key === "f" && term.buffer.active.type === "normal") { finder.open(); return false; }
+    // Ctrl+F searches what is already on the screen, but never steals it from a full-screen program (vim, less, top…:
+    // there Ctrl+F is "page down"). Ctrl+Shift+F opens the search box anywhere; on a full-screen program it
+    // searches what is on the screen (such a program has no scrollback).
+    if (e.ctrlKey && !e.altKey && key === "f" && (e.shiftKey || term.buffer.active.type === "normal")) { finder.open(); return false; }
     return true;
   });
   pane.addEventListener("contextmenu", (e) => {
