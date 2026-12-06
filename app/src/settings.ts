@@ -7,42 +7,7 @@ import { clear, field, h, modal, strengthHint, toast } from "./util";
 
 import { langPref, setLangPref, systemLang, t, type LangPref } from "./i18n";
 import { openSessionCount } from "./workspace";
-import { copyText } from "./util";
 
-/** The server list as an OpenSSH `~/.ssh/config`, so the servers stay usable without ESS. Keys are not part of it:
- *  export a key from its card and point `IdentityFile` at the file. */
-export function sshConfigText(ov: Overview): string {
-  const used = new Set<string>();
-  const alias = new Map<string, string>();
-  for (const sv of ov.servers) {
-    let base = sv.name.trim().replace(/[\s*?!,#"'\\]+/g, "-").replace(/^-+|-+$/g, "") || "server";
-    let a = base, i = 2;
-    while (used.has(a)) a = `${base}-${i++}`;
-    used.add(a);
-    alias.set(sv.id, a);
-  }
-  const keyName = (id: string) => ov.keys.find((k) => k.id === id);
-  const blocks = ov.servers.map((sv) => {
-    const k = keyName(sv.key_id);
-    const lines = [`Host ${alias.get(sv.id)}`, `    HostName ${sv.host}`, `    Port ${sv.port}`, `    User ${sv.user}`];
-    if (sv.via && alias.has(sv.via)) lines.push(`    ProxyJump ${alias.get(sv.via)}`);
-    if (k?.kind === "password") lines.push(`    # ${t("비밀번호로 접속하는 서버입니다")}`, "    PreferredAuthentications password,keyboard-interactive");
-    else if (k) lines.push(`    # ${t("키: {0} — 키 카드의 '개인키 내보내기'로 만든 파일을 아래에 지정하세요", k.label)}`, "    # IdentityFile ~/.ssh/<exported key file>", "    IdentitiesOnly yes");
-    return lines.join("\n");
-  });
-  return `# ${t("EasySecureSSH 에서 내보낸 서버 목록")}\n\n${blocks.join("\n\n")}\n`;
-}
-
-async function sshConfigDialog(ov: Overview) {
-  const text = sshConfigText(ov);
-  const box = h("textarea", { class: "mono", rows: "16", readOnly: true, spellcheck: false, style: "width:100%" }) as HTMLTextAreaElement;
-  box.value = text;
-  await modal(t("서버 목록 내보내기 (ssh_config)"), h("div", {},
-    h("p", { class: "muted", style: "margin-top:0" }, t("`~/.ssh/config` 에 붙여 넣으면 `ssh 서버이름` 으로 접속할 수 있습니다. 비밀번호와 개인키는 들어 있지 않습니다.")), box), [
-    { label: t("닫기"), kind: "ghost" },
-    { label: t("복사"), kind: "primary", run: async () => { await copyText(text); toast(t("복사했습니다")); return false; } },
-  ], { wide: true });
-}
 const LOCK_CHOICES: [number, string][] = [[60, t("1분")], [300, t("5분")], [900, t("15분")], [1800, t("30분")], [3600, t("1시간")], [0, t("자동 잠금 안 함 (비권장)")]];
 
 export function renderSettings(container: HTMLElement, ov: Overview, version: string, reload: () => Promise<void>) {
@@ -192,12 +157,10 @@ export function renderSettings(container: HTMLElement, ov: Overview, version: st
       h("p", { class: "muted", style: "margin-top:0" }, t("현재 버전 v{0}", version)),
       h("label", { style: "display:flex;gap:8px;align-items:center;margin-bottom:10px" }, autoCheck, t("새 버전을 자동으로 확인 (로그인 화면에서도)")),
       h("button", { class: "btn", onclick: () => void checkManually() }, t("지금 업데이트 확인"))),
-    h("h3", { style: "margin:28px 0 10px" }, t("내보내기 · 도움")),
+    h("h3", { style: "margin:28px 0 10px" }, t("도움")),
     h("div", { style: "max-width:620px" },
-      h("p", { class: "muted", style: "margin-top:0" }, t("ESS 에 갇히지 않도록: 개인키는 키 카드의 ‘개인키 내보내기’로, 서버 목록은 아래 버튼으로 꺼낼 수 있습니다.")),
-      h("div", { style: "display:flex;gap:8px;flex-wrap:wrap" },
-        h("button", { class: "btn", onclick: () => void sshConfigDialog(ov) }, t("서버 목록 내보내기 (ssh_config)")),
-        h("button", { class: "btn", onclick: () => void api.openIssuePage().catch((e) => toast(errText(e), "err")) }, t("문제 신고 (GitHub)")))),
+      h("p", { class: "muted", style: "margin-top:0" }, t("ESS 에 갇히지 않도록: 개인키는 키 카드의 ‘개인키 내보내기’로 꺼낼 수 있습니다.")),
+      h("button", { class: "btn", onclick: () => void api.openIssuePage().catch((e) => toast(errText(e), "err")) }, t("문제 신고 (GitHub)"))),
     h("h3", { style: "margin:28px 0 10px" }, t("마스터 비밀번호 / 복구 키")),
     h("div", { class: "toolbar" },
       h("button", { class: "btn", onclick: () => void changePasswordDialog() }, t("마스터 비밀번호 변경")),
