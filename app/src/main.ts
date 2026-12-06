@@ -8,13 +8,14 @@ import { renderLogs } from "./logpage";
 import { renderStatus } from "./statuspage";
 import { rememberCheckUpdates, showLock } from "./lock";
 import { renderSettings } from "./settings";
+import { renderOrg } from "./orgpage";
 import { chooseToolsServer, renderTools } from "./toolspage";
 import { checkManually, checkSilently, getAvailableUpdate, onUpdateChange, updateDialog } from "./updates";
 import { clear, h, toast } from "./util";
 import { bindWorkspace, disposeAllSessions, renderWorkspace } from "./workspace";
 
 import { t } from "./i18n";
-type View = "servers" | "commands" | "logs" | "status" | "security" | "firewall" | "keys" | "tools" | "settings";
+type View = "servers" | "commands" | "logs" | "status" | "security" | "firewall" | "keys" | "tools" | "org" | "settings";
 
 // The browser's own right-click menu (back, reload, save as, print, developer tools) means nothing in this app.
 // Menus the app draws itself call preventDefault first; what is left is plain space. Text fields and a selected
@@ -56,6 +57,9 @@ window.addEventListener("ess-ai-toggle", () => document.querySelector(".nav .nav
 // ---- menu order: press and hold an item, then drag it to a new place (saved on this PC) ----
 // Top level: 서버 (a group holding the pages that only make sense with servers), 보안 리포트, 도구, 설정.
 const NAV_DEFAULT = ["servers", "security", "tools", "settings"];
+/** The beta build (with the organization feature) adds 조직 after 도구. */
+let orgOn = false;
+const navDefault = () => (orgOn ? ["servers", "security", "tools", "org", "settings"] : NAV_DEFAULT);
 /** The pages inside the 서버 group, in this order. */
 const SERVER_PAGES: View[] = ["servers", "commands", "keys", "logs", "status", "firewall"];
 const inServerGroup = (v: View) => SERVER_PAGES.includes(v);
@@ -80,7 +84,7 @@ function savedOrder(key: string, defaults: readonly string[]): string[] {
   } catch { /* ignore */ }
   return [...defaults];
 }
-const navOrder = () => savedOrder("ess.navOrder", NAV_DEFAULT);
+const navOrder = () => savedOrder("ess.navOrder", navDefault());
 const subOrder = () => savedOrder("ess.navSubOrder", SERVER_PAGES) as View[];
 
 /** Which list an item belongs to: the top-level menu, or the pages inside the 서버 group. */
@@ -183,7 +187,7 @@ function paintNav() {
   };
   const items: Record<string, HTMLElement> = {
     servers: serverGroup(),
-    security: item("security", t("🔍 보안 리포트")), tools: item("tools", t("🧰 도구")), settings: item("settings", t("⚙  설정")),
+    security: item("security", t("🔍 보안 리포트")), tools: item("tools", t("🧰 도구")), ...(orgOn ? { org: item("org", t("🏢 조직")) } : {}), settings: item("settings", t("⚙  설정")),
   };
   const order = navOrder();
   for (const id of order) {
@@ -215,6 +219,7 @@ function paintContent() {
   else if (view === "firewall") renderFirewall(content, overview);
   else if (view === "keys") renderKeys(content, overview, reload);
   else if (view === "tools") renderTools(content, overview);
+  else if (view === "org") void renderOrg(content, overview);
   else renderSettings(content, overview, appVersion, reload);
 }
 
@@ -230,6 +235,7 @@ async function showApp() {
   } catch (e) {
     return void toast(String(e), "err");
   }
+  orgOn = await api.orgAvailable().catch(() => false);
   paintNav();
   paintContent();
   if (overview) rememberCheckUpdates(overview.settings.check_updates);

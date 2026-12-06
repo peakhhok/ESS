@@ -3,7 +3,7 @@ import { tr, trDeep } from "./i18n";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 
 /** Commands whose answer is data (logs, files, chats) or is translated where it is drawn (the security report). */
-const AS_IS = new Set(["security_report", "report_notes", "fetch_logs", "log_sources", "browser_list", "local_list", "local_roots", "browser_read_text", "browser_search", "chat_get", "chat_list", "ai_ask", "overview", "forward_list", "command_help", "terminal_write", "account_names", "session_log_read", "session_log_list", "command_save", "command_delete", "command_order"]);
+const AS_IS = new Set(["security_report", "report_notes", "fetch_logs", "log_sources", "browser_list", "local_list", "local_roots", "browser_read_text", "browser_search", "chat_get", "chat_list", "ai_ask", "overview", "forward_list", "command_help", "terminal_write", "account_names", "session_log_read", "session_log_list", "command_save", "command_delete", "command_order", "org_call"]);
 
 /** `invoke`, with the sentences the backend wrote (Korean) shown in the language in use. */
 async function invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
@@ -561,7 +561,20 @@ export interface MergeReport {
   sudo_added: number; history_added: number; notes_added: number; chats_added: number; commands_added: number; settings_applied: boolean; servers_without_key: number;
 }
 
+/** The organization feature (beta build): one backend command, dispatched by name. */
+export interface OrgMember { id: string; username: string; role: "root" | "subadmin" | "user"; parent: string | null; parent_name: string | null; disabled: boolean; totp_enrolled: boolean; must_change_password: boolean; last_login: number | null }
+export interface OrgServerView { id: string; name: string; host: string; port: number; vault_server_id: string; enrolled_at: number | null; installed: string[]; wanted: string[] }
+export interface OrgGrant { user_id: string; username: string; server_id: string; server_name: string; expires_at: number | null; active: boolean }
+export interface OrgIssued { serial: number; username: string; key_id: string; issued_at: number; valid_before: number; servers: string[] }
+export interface OrgView { name: string; root_id: string; ca_public: string; ca_fingerprint: string; members: OrgMember[]; servers: OrgServerView[]; grants: OrgGrant[]; issued: OrgIssued[]; backup_warning: string | null; path: string }
+export interface OrgNewMember { username: string; initial_password: string; totp_secret: string; otpauth_uri: string; recovery_codes: string[] }
+export interface OrgAccess { account: string; ok: boolean; created: boolean; message: string }
+export interface OrgSync { results: OrgAccess[]; in_line: boolean }
+export type OrgSudo = { sudo_password?: string | null; use_login_password?: boolean };
+
 export const api = {
+  orgAvailable: () => invoke<boolean>("org_available"),
+  org: <T = unknown>(op: string, args: Record<string, unknown> = {}) => invoke<T>("org_call", { op, args }),
   touch: () => invoke<void>("touch"),
   appVersion: () => invoke<string>("app_version"),
   checkUpdate: () => invoke<UpdateInfo | null>("check_update"),

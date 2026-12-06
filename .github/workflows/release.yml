@@ -11,7 +11,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Version to release, e.g. 0.2.0 (must equal the version in the repository files)"
+        description: "Version to release, e.g. 0.2.0, or a beta such as 0.3.2-beta.1 (must equal the version in the repository files)"
         required: true
         type: string
       notes:
@@ -22,6 +22,11 @@ on:
         description: "Publish now. Untick to keep it as a draft: only repository admins see it, the in-app updater ignores it, and you publish it later from the Releases page"
         required: false
         default: true
+        type: boolean
+      org:
+        description: "Build with the organization feature (beta builds only; stable builds leave it off)"
+        required: false
+        default: false
         type: boolean
 
 permissions:
@@ -51,8 +56,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           if [ "$EVENT" = "workflow_dispatch" ]; then
-            if ! [[ "$INPUT_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-              echo "::error::version must look like 1.2.3"; exit 1
+            if ! [[ "$INPUT_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z]+(\.[0-9A-Za-z]+)*)?$ ]]; then
+              echo "::error::version must look like 1.2.3 or 1.2.3-beta.1"; exit 1
             fi
             VERSION="$INPUT_VERSION"
             printf '%s\n' "$INPUT_NOTES" > notes.txt
@@ -97,18 +102,26 @@ jobs:
           fi
 
       - name: Tests
+        env:
+          ORG: ${{ github.event_name == 'workflow_dispatch' && inputs.org }}
         run: |
           node --test scripts/release.test.mjs
           cargo test --workspace
+          if [ "$ORG" = "true" ]; then cargo test -p ess-app --features org; fi
 
       - name: Build signed installer
         working-directory: app
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          ORG: ${{ github.event_name == 'workflow_dispatch' && inputs.org }}
         run: |
           npm ci
-          npx tauri build --config src-tauri/tauri.release.conf.json
+          if [ "$ORG" = "true" ]; then
+            npx tauri build --config src-tauri/tauri.release.conf.json --features org
+          else
+            npx tauri build --config src-tauri/tauri.release.conf.json
+          fi
 
       - name: Assemble release files
         run: |
@@ -146,7 +159,11 @@ jobs:
           # Create as a draft, then publish, so `latest.json` never points at files that are not there yet.
           # `--target` creates the tag on this exact commit when the release is published, so no tag
           # has to be pushed beforehand.
-          gh release create "$TAG" release-files/* --draft --target "$GITHUB_SHA" \
+          # A version with a "-" (1.2.3-beta.1) is a pre-release: GitHub's "latest release" (which the in-app
+          # updater follows) never points at it, so stable users are not offered a beta.
+          PRE=""
+          case "$VERSION" in *-*) PRE="--prerelease" ;; esac
+          gh release create "$TAG" release-files/* --draft $PRE --target "$GITHUB_SHA" \
             --title "EasySecureSSH ${TAG}" --notes-file notes.txt
           if [ "$PUBLISH" = "true" ]; then
             gh release edit "$TAG" --draft=false

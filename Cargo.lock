@@ -1411,6 +1411,7 @@ dependencies = [
  "base64 0.22.1",
  "ess-ai",
  "ess-core",
+ "ess-host",
  "ess-ssh",
  "serde",
  "serde_json",

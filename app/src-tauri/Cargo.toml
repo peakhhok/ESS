@@ -10,6 +10,10 @@ rust-version.workspace = true
 name = "ess_app_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
+[features]
+# The organization feature (beta builds only; the stable release leaves it out entirely).
+org = ["dep:ess-host"]
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
@@ -17,6 +21,7 @@ tauri-build = { version = "2", features = [] }
 ess-core = { path = "../../crates/ess-core" }
 ess-ssh = { path = "../../crates/ess-ssh" }
 ess-ai = { path = "../../crates/ess-ai" }
+ess-host = { path = "../../crates/ess-host", optional = true }
 tauri = { version = "2", features = [] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

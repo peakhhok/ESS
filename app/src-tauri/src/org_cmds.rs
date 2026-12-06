@@ -1,0 +1,351 @@
+//! Tauri side of the organization feature (beta build only). One command, `org_call`, dispatches by name,
+//! so the stable build needs no stubs for each operation.
+
+use super::{e, pick_sudo, AppState, R};
+use crate::org::OrgService;
+use ess_host::org::Role;
+use ess_ssh::{AccessOp, AccessResult, OrgPaths, Timeouts};
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use tauri::{AppHandle, State};
+use tauri_plugin_dialog::DialogExt;
+
+fn args<T: DeserializeOwned>(v: &Value) -> R<T> {
+    serde_json::from_value(v.clone()).map_err(|x| format!("bad arguments: {x}"))
+}
+
+fn ok<T: Serialize>(v: T) -> R<Value> {
+    serde_json::to_value(v).map_err(|x| x.to_string())
+}
+
+#[derive(Deserialize)]
+struct Sudo {
+    #[serde(default)]
+    sudo_password: Option<String>,
+    #[serde(default)]
+    use_login_password: bool,
+}
+
+#[derive(Serialize)]
+struct SyncReport {
+    results: Vec<AccessResult>,
+    /// Nothing to do: the server already matches the organization.
+    in_line: bool,
+}
+
+fn org(state: &State<'_, AppState>) -> R<std::sync::Arc<OrgService>> {
+    if !state.svc.status().unlocked {
+        return Err("금고가 잠겨 있습니다".into());
+    }
+    Ok(state.org.clone())
+}
+
+/// Make one server match the organization: allow whoever should have access, take it from whoever should not.
+async fn sync(state: &State<'_, AppState>, server_id: &str, sudo: &Sudo) -> R<SyncReport> {
+    let org = org(state)?;
+    let plan = org.sync_plan(server_id).map_err(e)?;
+    if plan.is_empty() {
+        return Ok(SyncReport { results: vec![], in_line: true });
+    }
+    if !org.is_enrolled(server_id).map_err(e)? {
+        return Err("이 서버는 아직 조직에 설정되지 않았습니다. 먼저 '서버 설정'을 하세요.".into());
+    }
+    let (server, key, via) = state.svc.terminal_target(&plan.vault_server_id).map_err(e)?;
+    let pw = pick_sudo(&state.svc, &plan.vault_server_id, &key, sudo.sudo_password.clone(), sudo.use_login_password);
+    let mut ops: Vec<AccessOp> = plan.allow.iter().map(|u| AccessOp::Allow { account: u.clone(), principals: vec![u.clone()] }).collect();
+    ops.extend(plan.deny.iter().map(|u| AccessOp::Deny { account: u.clone() }));
+    let r = ess_ssh::org_access(&server, &key, &via, pw.as_deref(), &OrgPaths::default(), &ops, Timeouts::default()).await;
+    let results = match r {
+        Ok(r) => r,
+        Err(err) => {
+            state.svc.record_change(&plan.vault_server_id, "org", "조직 접속 권한 맞추기", "error", &err.to_string());
+            return Err(err.to_string());
+        }
+    };
+    let allowed: Vec<(String, bool)> = results.iter().filter(|r| plan.allow.contains(&r.account)).map(|r| (r.account.clone(), r.ok)).collect();
+    let denied: Vec<(String, bool)> = results.iter().filter(|r| plan.deny.contains(&r.account)).map(|r| (r.account.clone(), r.ok)).collect();
+    org.record_sync(server_id, true, &allowed).map_err(e)?;
+    org.record_sync(server_id, false, &denied).map_err(e)?;
+    let summary = format!("조직 접속 권한 맞추기 (허용 {}, 회수 {})", plan.allow.len(), plan.deny.len());
+    let all_ok = results.iter().all(|r| r.ok);
+    let detail = results.iter().map(|r| format!("{}: {}", r.account, r.message)).collect::<Vec<_>>().join("\n");
+    state.svc.record_change(&plan.vault_server_id, "org", &summary, if all_ok { "applied" } else { "failed" }, &detail);
+    Ok(SyncReport { results, in_line: false })
+}
+
+fn dialog_save(app: &AppHandle, name: String) -> R<Option<std::path::PathBuf>> {
+    Ok(app.dialog().file().set_title("조직 백업 파일 저장").set_file_name(name).add_filter("ESS 조직 백업", &["essorg"]).blocking_save_file().and_then(|p| p.into_path().ok()))
+}
+
+pub async fn call(app: AppHandle, state: State<'_, AppState>, op: &str, a: Value) -> R<Value> {
+    let o = state.org.clone();
+    match op {
+        "status" => ok(o.status()),
+        "lock" => {
+            o.lock();
+            ok(json!({}))
+        }
+        "create" => {
+            #[derive(Deserialize)]
+            struct A {
+                name: String,
+                root_username: String,
+                password: String,
+            }
+            let a: A = args(&a)?;
+            if !state.svc.status().unlocked {
+                return Err("금고가 잠겨 있습니다".into());
+            }
+            let o2 = o.clone();
+            let rk = tauri::async_runtime::spawn_blocking(move || o2.create(&a.name, &a.root_username, &a.password)).await.map_err(|x| x.to_string())?.map_err(e)?;
+            ok(json!({ "recovery_key": rk }))
+        }
+        "unlock" => {
+            #[derive(Deserialize)]
+            struct A {
+                password: String,
+            }
+            let a: A = args(&a)?;
+            org(&state)?;
+            let o2 = o.clone();
+            tauri::async_runtime::spawn_blocking(move || o2.unlock(&a.password)).await.map_err(|x| x.to_string())?.map_err(e)?;
+            ok(json!({}))
+        }
+        "unlock_recovery" => {
+            #[derive(Deserialize)]
+            struct A {
+                recovery_key: String,
+                new_password: String,
+            }
+            let a: A = args(&a)?;
+            org(&state)?;
+            let o2 = o.clone();
+            tauri::async_runtime::spawn_blocking(move || o2.unlock_with_recovery(&a.recovery_key, &a.new_password)).await.map_err(|x| x.to_string())?.map_err(e)?;
+            ok(json!({}))
+        }
+        "change_password" => {
+            #[derive(Deserialize)]
+            struct A {
+                new_password: String,
+            }
+            let a: A = args(&a)?;
+            let o2 = o.clone();
+            tauri::async_runtime::spawn_blocking(move || o2.change_password(&a.new_password)).await.map_err(|x| x.to_string())?.map_err(e)?;
+            ok(json!({}))
+        }
+        "view" => {
+            org(&state)?;
+            ok(o.view().map_err(e)?)
+        }
+        "add_member" => {
+            #[derive(Deserialize)]
+            struct A {
+                role: String,
+                username: String,
+                #[serde(default)]
+                parent_id: Option<String>,
+            }
+            let a: A = args(&a)?;
+            let role = match a.role.as_str() {
+                "subadmin" => Role::SubAdmin,
+                "user" => Role::User,
+                _ => return Err("역할은 부관리자나 사용자여야 합니다".into()),
+            };
+            let o2 = o.clone();
+            let m = tauri::async_runtime::spawn_blocking(move || o2.add_member(role, a.username.trim(), a.parent_id.as_deref())).await.map_err(|x| x.to_string())?.map_err(e)?;
+            ok(m)
+        }
+        "reset_member" => {
+            #[derive(Deserialize)]
+            struct A {
+                id: String,
+            }
+            let a: A = args(&a)?;
+            let o2 = o.clone();
+            let m = tauri::async_runtime::spawn_blocking(move || o2.reset_member(&a.id)).await.map_err(|x| x.to_string())?.map_err(e)?;
+            ok(m)
+        }
+        "set_disabled" => {
+            #[derive(Deserialize)]
+            struct A {
+                id: String,
+                disabled: bool,
+            }
+            let a: A = args(&a)?;
+            o.set_disabled(&a.id, a.disabled).map_err(e)?;
+            ok(json!({}))
+        }
+        "move_user" => {
+            #[derive(Deserialize)]
+            struct A {
+                id: String,
+                new_parent: String,
+            }
+            let a: A = args(&a)?;
+            o.move_user(&a.id, &a.new_parent).map_err(e)?;
+            ok(json!({}))
+        }
+        "remove_member" => {
+            #[derive(Deserialize)]
+            struct A {
+                id: String,
+            }
+            let a: A = args(&a)?;
+            o.remove_member(&a.id).map_err(e)?;
+            ok(json!({}))
+        }
+        "add_server" => {
+            #[derive(Deserialize)]
+            struct A {
+                vault_server_id: String,
+            }
+            let a: A = args(&a)?;
+            org(&state)?;
+            let (server, _, _) = state.svc.terminal_target(&a.vault_server_id).map_err(e)?;
+            let id = o.add_server(&server.name, &server.host, server.port, &a.vault_server_id).map_err(e)?;
+            ok(json!({ "id": id }))
+        }
+        "enroll" => {
+            #[derive(Deserialize)]
+            struct A {
+                server_id: String,
+                #[serde(flatten)]
+                sudo: Sudo,
+            }
+            let a: A = args(&a)?;
+            org(&state)?;
+            let vault_id = o.server_vault_id(&a.server_id).map_err(e)?;
+            let (server, key, via) = state.svc.terminal_target(&vault_id).map_err(e)?;
+            let pw = pick_sudo(&state.svc, &vault_id, &key, a.sudo.sudo_password.clone(), a.sudo.use_login_password);
+            let ca = o.ca_public().map_err(e)?;
+            let r = ess_ssh::org_enroll(&server, &key, &via, pw.as_deref(), &ca, &OrgPaths::default(), Timeouts::default()).await;
+            match &r {
+                Ok(rep) => {
+                    state.svc.record_change(&vault_id, "org", "서버가 조직 CA 를 믿도록 설정", super::outcome_key(rep.outcome), &rep.detail);
+                    if rep.outcome == ess_ssh::ChangeOutcome::Applied {
+                        o.mark_enrolled(&a.server_id).map_err(e)?;
+                    }
+                }
+                Err(err) => state.svc.record_change(&vault_id, "org", "서버가 조직 CA 를 믿도록 설정", "error", &err.to_string()),
+            }
+            ok(r.map_err(e)?)
+        }
+        "remove_server" => {
+            #[derive(Deserialize)]
+            struct A {
+                server_id: String,
+                #[serde(default)]
+                force: bool,
+                #[serde(flatten)]
+                sudo: Sudo,
+            }
+            let a: A = args(&a)?;
+            org(&state)?;
+            // Take the access away first: the CA stays trusted on the server, so leftover principals would still work.
+            let left = o.installed_on(&a.server_id).map_err(e)?;
+            let mut note = String::new();
+            if !left.is_empty() {
+                let vault_id = o.server_vault_id(&a.server_id).map_err(e)?;
+                let (server, key, via) = state.svc.terminal_target(&vault_id).map_err(e)?;
+                let pw = pick_sudo(&state.svc, &vault_id, &key, a.sudo.sudo_password.clone(), a.sudo.use_login_password);
+                let ops: Vec<AccessOp> = left.iter().map(|u| AccessOp::Deny { account: u.clone() }).collect();
+                match ess_ssh::org_access(&server, &key, &via, pw.as_deref(), &OrgPaths::default(), &ops, Timeouts::default()).await {
+                    Ok(rs) if rs.iter().all(|r| r.ok) => {}
+                    Ok(_) if a.force => note = "일부 계정의 권한을 서버에서 회수하지 못했지만 강제로 뺐습니다.".into(),
+                    Err(_) if a.force => note = "서버에 닿지 못해 서버의 권한 파일은 그대로 남았습니다.".into(),
+                    Ok(_) => return Err("일부 계정의 권한을 서버에서 회수하지 못했습니다. 그래도 빼려면 '강제로 빼기'를 하세요.".into()),
+                    Err(err) => return Err(format!("서버에서 권한을 회수하지 못했습니다: {err}. 그래도 빼려면 '강제로 빼기'를 하세요.")),
+                }
+            }
+            o.remove_server(&a.server_id).map_err(e)?;
+            ok(json!({ "note": note }))
+        }
+        "grant" => {
+            #[derive(Deserialize)]
+            struct A {
+                user_id: String,
+                server_id: String,
+                #[serde(default)]
+                expires_at: Option<u64>,
+                #[serde(flatten)]
+                sudo: Sudo,
+            }
+            let a: A = args(&a)?;
+            org(&state)?;
+            o.grant(&a.user_id, &a.server_id, a.expires_at).map_err(e)?;
+            ok(sync(&state, &a.server_id, &a.sudo).await?)
+        }
+        "revoke" => {
+            #[derive(Deserialize)]
+            struct A {
+                user_id: String,
+                server_id: String,
+                #[serde(flatten)]
+                sudo: Sudo,
+            }
+            let a: A = args(&a)?;
+            org(&state)?;
+            o.revoke(&a.user_id, &a.server_id).map_err(e)?;
+            ok(sync(&state, &a.server_id, &a.sudo).await?)
+        }
+        "sync" => {
+            #[derive(Deserialize)]
+            struct A {
+                server_id: String,
+                #[serde(flatten)]
+                sudo: Sudo,
+            }
+            let a: A = args(&a)?;
+            ok(sync(&state, &a.server_id, &a.sudo).await?)
+        }
+        "check" => {
+            #[derive(Deserialize)]
+            struct A {
+                user_id: String,
+                server_id: String,
+            }
+            let a: A = args(&a)?;
+            org(&state)?;
+            let vault_id = o.server_vault_id(&a.server_id).map_err(e)?;
+            if !o.is_installed(&a.user_id, &a.server_id).map_err(e)? {
+                return Err("이 사용자의 접속 권한이 서버에 아직 설치되지 않았습니다. '서버와 맞추기'를 먼저 하세요.".into());
+            }
+            let (server, _key, via) = state.svc.terminal_target(&vault_id).map_err(e)?;
+            let (username, cred) = o.issue_check(&a.user_id, &a.server_id).map_err(e)?;
+            match ess_ssh::org_check_login(&server, &username, &cred, &via, Timeouts::default()).await {
+                Ok(who) if who == username => ok(json!({ "ok": true, "message": format!("인증서로 {who} 계정에 접속했습니다") })),
+                Ok(who) => ok(json!({ "ok": false, "message": format!("다른 계정({who})으로 접속됐습니다") })),
+                Err(err) => ok(json!({ "ok": false, "message": format!("인증서로 접속하지 못했습니다: {err}") })),
+            }
+        }
+        "backup_export" => {
+            org(&state)?;
+            let day = super::chrono_like_date();
+            let app2 = app.clone();
+            let picked = tauri::async_runtime::spawn_blocking(move || dialog_save(&app2, format!("ESS-org-{day}.essorg"))).await.map_err(|x| x.to_string())??;
+            let Some(path) = picked else { return ok(json!({ "path": null })) };
+            let o2 = o.clone();
+            let p2 = path.clone();
+            tauri::async_runtime::spawn_blocking(move || o2.export_backup(&p2)).await.map_err(|x| x.to_string())?.map_err(e)?;
+            ok(json!({ "path": path.display().to_string() }))
+        }
+        "backup_import" => {
+            #[derive(Deserialize)]
+            struct A {
+                password: String,
+            }
+            let a: A = args(&a)?;
+            org(&state)?;
+            let app2 = app.clone();
+            let picked = tauri::async_runtime::spawn_blocking(move || app2.dialog().file().set_title("조직 백업 파일 열기").add_filter("ESS 조직 백업", &["essorg"]).blocking_pick_file().and_then(|p| p.into_path().ok()))
+                .await
+                .map_err(|x| x.to_string())?;
+            let Some(path) = picked else { return ok(json!({ "path": null })) };
+            let o2 = o.clone();
+            tauri::async_runtime::spawn_blocking(move || o2.import_backup(&path, &a.password)).await.map_err(|x| x.to_string())?.map_err(e)?;
+            ok(json!({ "path": "ok" }))
+        }
+        other => Err(format!("unknown organization operation: {other}")),
+    }
+}

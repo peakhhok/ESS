@@ -23,7 +23,7 @@ function sandbox() {
 test("the repository's own version fields are consistent right now", () => {
   const v = readVersions(repo);
   const first = Object.values(v)[0];
-  assert.match(first, /^\d+\.\d+\.\d+$/);
+  assert.match(first, /^\d+\.\d+\.\d+(-[0-9A-Za-z.]+)?$/);
   assert.deepEqual(mismatches(repo, first), [], JSON.stringify(v));
 });
 
@@ -39,7 +39,7 @@ test("bump changes every location and nothing else in Cargo.toml", () => {
 
 test("bump rejects malformed versions", () => {
   const dir = sandbox();
-  for (const bad of ["1.2", "v1.2.3", "1.2.3-beta", "", "1.2.3; rm"]) assert.throws(() => setVersions(dir, bad), bad);
+  for (const bad of ["1.2", "v1.2.3", "1.2.3-", "1.2.3-be ta", "1.2.3-beta..1", "", "1.2.3; rm"]) assert.throws(() => setVersions(dir, bad), bad);
 });
 
 test("check-version CLI fails on mismatch and passes after bump", () => {
@@ -146,4 +146,12 @@ test("check-updater-key CLI reads the key from tauri.conf.json", () => {
   const empty = spawnSync("node", [cli, conf, sig], { encoding: "utf8" });
   assert.equal(empty.status, 1);
   assert.match(empty.stderr, /no updater public key/);
+});
+
+test("a pre-release version is accepted by bump, check and the feed", () => {
+  const dir = sandbox();
+  setVersions(dir, "0.3.2-beta.1");
+  assert.deepEqual(mismatches(dir, "0.3.2-beta.1"), []);
+  const j = buildLatest({ version: "0.3.2-beta.1", notes: "n", url: "https://x/y.exe", signature: "sig" });
+  assert.equal(j.version, "0.3.2-beta.1");
 });

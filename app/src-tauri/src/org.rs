@@ -1,0 +1,802 @@
+//! Organization feature (beta build only: Cargo feature `org`).
+//!
+//! The PC that runs this build is the *host* of the organization: its root administrator creates the
+//! organization file (encrypted like the vault, own password), adds sub-admins and users, registers the
+//! target servers (each one is a server already in the vault, whose key and `sudo` password do the
+//! administrative work), decides who may reach which server, and the host's CA issues short-lived SSH
+//! certificates. This module is the state and the rules; the network side is `ess_ssh::org_*`.
+//!
+//! Source of truth is the organization (members, servers, grants). `access` records what is *actually*
+//! installed on each server (which accounts have a principals file); `sync_plan` compares the two, so a
+//! step that failed halfway is simply retried with "서버와 맞추기".
+
+use ess_core::model::KeyEntry;
+use ess_core::{Error, Result};
+use ess_host::authz::{self, Action};
+use ess_host::ca::{issue_user_certificate, CaKey, CertRequest, DEFAULT_LIFETIME_SECS};
+use ess_host::lockout::Lockouts;
+use ess_host::org::{new_id, Grant, IssuedCert, Member, Org, OrgServer, Role};
+use ess_host::password::{check_policy, generate_initial_password, hash_password};
+use ess_host::recovery;
+use ess_host::store::{OrgStore, Unlock};
+use ess_host::totp;
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+/// How many certificate lines the screen shows.
+const LOG_LINES: usize = 100;
+/// Recovery codes given to each new member.
+const RECOVERY_CODES: usize = 10;
+/// A backup older than this many days is nagged about.
+const BACKUP_MAX_AGE_DAYS: u64 = 30;
+/// The certificate made by "접속 확인": long enough for one login, short enough to be harmless.
+const CHECK_LIFETIME_SECS: u64 = 5 * 60;
+
+fn now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+fn inv(s: impl Into<String>) -> Error {
+    Error::Invalid(s.into())
+}
+
+fn org_err(e: impl std::fmt::Display) -> Error {
+    Error::Invalid(e.to_string())
+}
+
+/// What the organization file holds besides the secrets.
+#[derive(Serialize, Deserialize)]
+pub struct Payload {
+    pub org: Org,
+    /// Server id -> when the server was set up to trust the CA.
+    #[serde(default)]
+    pub enrolled: BTreeMap<String, u64>,
+    /// Server id -> user names that really have a principals file on it.
+    #[serde(default)]
+    pub access: BTreeMap<String, BTreeSet<String>>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct OrgStatus {
+    pub exists: bool,
+    pub unlocked: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct MemberView {
+    pub id: String,
+    pub username: String,
+    pub role: Role,
+    pub parent: Option<String>,
+    pub parent_name: Option<String>,
+    pub disabled: bool,
+    pub totp_enrolled: bool,
+    pub must_change_password: bool,
+    pub last_login: Option<u64>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ServerView {
+    pub id: String,
+    pub name: String,
+    pub host: String,
+    pub port: u16,
+    /// The server entry of the vault that does the administrative work.
+    pub vault_server_id: String,
+    pub enrolled_at: Option<u64>,
+    /// User names that have access installed on the server right now.
+    pub installed: Vec<String>,
+    /// Users who should have access according to the organization (active grants, not disabled).
+    pub wanted: Vec<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct GrantView {
+    pub user_id: String,
+    pub username: String,
+    pub server_id: String,
+    pub server_name: String,
+    pub expires_at: Option<u64>,
+    pub active: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct IssuedView {
+    pub serial: u64,
+    pub username: String,
+    pub key_id: String,
+    pub issued_at: u64,
+    pub valid_before: u64,
+    pub servers: Vec<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct OrgView {
+    pub name: String,
+    pub root_id: String,
+    pub ca_public: String,
+    pub ca_fingerprint: String,
+    pub members: Vec<MemberView>,
+    pub servers: Vec<ServerView>,
+    pub grants: Vec<GrantView>,
+    pub issued: Vec<IssuedView>,
+    /// Plain-language reminder when there is no recent backup of the organization file.
+    pub backup_warning: Option<String>,
+    pub path: String,
+}
+
+/// Shown once when a member is created or reset.
+#[derive(Debug, Serialize)]
+pub struct NewMember {
+    pub username: String,
+    pub initial_password: String,
+    pub totp_secret: String,
+    pub otpauth_uri: String,
+    pub recovery_codes: Vec<String>,
+}
+
+/// What to do on one server to make it match the organization.
+#[derive(Debug)]
+pub struct SyncPlan {
+    pub server_id: String,
+    pub vault_server_id: String,
+    pub allow: Vec<String>,
+    pub deny: Vec<String>,
+}
+
+impl SyncPlan {
+    pub fn is_empty(&self) -> bool {
+        self.allow.is_empty() && self.deny.is_empty()
+    }
+}
+
+pub struct OrgService {
+    path: PathBuf,
+    state: Mutex<Option<OrgStore<Payload>>>,
+    lockouts: Mutex<Lockouts>,
+}
+
+impl OrgService {
+    pub fn new(path: PathBuf) -> Self {
+        Self { path, state: Mutex::new(None), lockouts: Mutex::new(Lockouts::new()) }
+    }
+
+    fn guard(&self) -> std::sync::MutexGuard<'_, Option<OrgStore<Payload>>> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn with<T>(&self, f: impl FnOnce(&mut OrgStore<Payload>) -> Result<T>) -> Result<T> {
+        let mut g = self.guard();
+        let s = g.as_mut().ok_or_else(|| inv("조직 파일이 잠겨 있습니다"))?;
+        f(s)
+    }
+
+    pub fn status(&self) -> OrgStatus {
+        OrgStatus { exists: self.path.exists(), unlocked: self.guard().is_some() }
+    }
+
+    pub fn lock(&self) {
+        *self.guard() = None;
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    // ---- create / open ----------------------------------------------------------------------
+
+    /// Create the organization file. Returns the recovery key (shown once).
+    pub fn create(&self, org_name: &str, root_username: &str, password: &str) -> Result<String> {
+        if self.path.exists() {
+            return Err(inv("조직 파일이 이미 있습니다"));
+        }
+        if org_name.trim().is_empty() || org_name.chars().count() > 80 {
+            return Err(inv("조직 이름을 1~80자로 적으세요"));
+        }
+        check_policy(password, root_username).map_err(org_err)?;
+        let hash = hash_password(password).map_err(org_err)?;
+        let org = Org::new(org_name.trim(), new_id(), root_username, hash, now()).map_err(org_err)?;
+        let ca = CaKey::generate().map_err(org_err)?;
+        let payload = Payload { org, enrolled: BTreeMap::new(), access: BTreeMap::new() };
+        let (mut store, recovery) = OrgStore::create(&self.path, password, payload).map_err(org_err)?;
+        store.secrets_mut().set_ca_private_openssh(ca.private_openssh_zeroizing().to_string());
+        store.save().map_err(org_err)?;
+        *self.guard() = Some(store);
+        Ok(recovery.to_string())
+    }
+
+    fn open_checked(&self, f: impl FnOnce() -> ess_host::store::Result<OrgStore<Payload>>) -> Result<()> {
+        let t = now();
+        self.lockouts.lock().unwrap_or_else(|e| e.into_inner()).check("host", t).map_err(|l| inv(format!("비밀번호를 여러 번 틀려 잠시 막혔습니다 ({l:?})")))?;
+        match f() {
+            Ok(store) => {
+                store.data().org.validate().map_err(org_err)?;
+                self.lockouts.lock().unwrap_or_else(|e| e.into_inner()).success("host");
+                *self.guard() = Some(store);
+                Ok(())
+            }
+            Err(e) => {
+                self.lockouts.lock().unwrap_or_else(|e| e.into_inner()).fail("host", t, true);
+                Err(org_err(e))
+            }
+        }
+    }
+
+    pub fn unlock(&self, password: &str) -> Result<()> {
+        self.open_checked(|| OrgStore::open(&self.path, password))
+    }
+
+    /// Forgotten password: the recovery key opens the file and `new_password` replaces the old one.
+    pub fn unlock_with_recovery(&self, recovery_key: &str, new_password: &str) -> Result<()> {
+        let root = {
+            // The root's user name is not known before opening; the policy only needs it for the "same as name" rule.
+            String::new()
+        };
+        check_policy(new_password, &root).map_err(org_err)?;
+        self.open_checked(|| OrgStore::open_with_recovery(&self.path, recovery_key, new_password))
+    }
+
+    pub fn change_password(&self, new_password: &str) -> Result<()> {
+        self.with(|s| {
+            let root = s.data().org.root().username.clone();
+            check_policy(new_password, &root).map_err(org_err)?;
+            let hash = hash_password(new_password).map_err(org_err)?;
+            s.change_password(new_password).map_err(org_err)?;
+            let rid = s.data().org.root().id.clone();
+            if let Some(m) = s.data_mut().org.member_mut(&rid) {
+                m.password_hash = hash;
+            }
+            s.save().map_err(org_err)
+        })
+    }
+
+    // ---- reading ------------------------------------------------------------------------------
+
+    fn ca(s: &OrgStore<Payload>) -> Result<CaKey> {
+        CaKey::from_openssh(s.secrets().ca_private_openssh()).map_err(org_err)
+    }
+
+    pub fn ca_public(&self) -> Result<String> {
+        self.with(|s| Ok(Self::ca(s)?.public_openssh()))
+    }
+
+    fn wanted(org: &Org, server_id: &str, t: u64) -> BTreeSet<String> {
+        org.grants
+            .iter()
+            .filter(|g| g.server_id == server_id && g.is_active(t))
+            .filter_map(|g| org.member(&g.user_id))
+            .filter(|m| !m.disabled)
+            .map(|m| m.username.clone())
+            .collect()
+    }
+
+    pub fn view(&self) -> Result<OrgView> {
+        self.with(|s| {
+            let t = now();
+            let ca = Self::ca(s)?;
+            let p = s.data();
+            let org = &p.org;
+            let name_of = |id: &str| org.member(id).map(|m| m.username.clone());
+            let mut members: Vec<MemberView> = org
+                .members
+                .iter()
+                .map(|m| MemberView {
+                    id: m.id.clone(),
+                    username: m.username.clone(),
+                    role: m.role,
+                    parent: m.parent.clone(),
+                    parent_name: m.parent.as_deref().and_then(name_of),
+                    disabled: m.disabled,
+                    totp_enrolled: m.totp_enrolled,
+                    must_change_password: m.must_change_password,
+                    last_login: m.last_login,
+                })
+                .collect();
+            members.sort_by(|a, b| (role_rank(a.role), a.username.as_str()).cmp(&(role_rank(b.role), b.username.as_str())));
+            let servers = org
+                .servers
+                .iter()
+                .map(|sv| ServerView {
+                    id: sv.id.clone(),
+                    name: sv.name.clone(),
+                    host: sv.host.clone(),
+                    port: sv.port,
+                    vault_server_id: sv.admin_key_ref.clone(),
+                    enrolled_at: p.enrolled.get(&sv.id).copied(),
+                    installed: p.access.get(&sv.id).map(|a| a.iter().cloned().collect()).unwrap_or_default(),
+                    wanted: Self::wanted(org, &sv.id, t).into_iter().collect(),
+                })
+                .collect();
+            let grants = org
+                .grants
+                .iter()
+                .map(|g| GrantView {
+                    user_id: g.user_id.clone(),
+                    username: name_of(&g.user_id).unwrap_or_default(),
+                    server_id: g.server_id.clone(),
+                    server_name: org.server(&g.server_id).map(|x| x.name.clone()).unwrap_or_default(),
+                    expires_at: g.expires_at,
+                    active: g.is_active(t),
+                })
+                .collect();
+            let issued = org
+                .issued
+                .iter()
+                .rev()
+                .take(LOG_LINES)
+                .map(|c| IssuedView {
+                    serial: c.serial,
+                    username: name_of(&c.user_id).unwrap_or_else(|| c.key_id.split('#').next().unwrap_or("").to_string()),
+                    key_id: c.key_id.clone(),
+                    issued_at: c.issued_at,
+                    valid_before: c.valid_before,
+                    servers: c.server_ids.iter().filter_map(|id| org.server(id).map(|x| x.name.clone())).collect(),
+                })
+                .collect();
+            Ok(OrgView {
+                name: org.name.clone(),
+                root_id: org.root().id.clone(),
+                ca_public: ca.public_openssh(),
+                ca_fingerprint: ca.fingerprint(),
+                members,
+                servers,
+                grants,
+                issued,
+                backup_warning: s.backup_warning(t, BACKUP_MAX_AGE_DAYS).map(|w| w.to_string()),
+                path: self.path.display().to_string(),
+            })
+        })
+    }
+
+    // ---- members --------------------------------------------------------------------------------
+
+    fn root_id(s: &OrgStore<Payload>) -> String {
+        s.data().org.root().id.clone()
+    }
+
+    /// A fresh initial password, TOTP secret and recovery codes for `member`; stored hashed / in the
+    /// encrypted file, returned in plain text to be shown once.
+    fn credentials_for(m: &mut Member) -> Result<NewMember> {
+        let pw = generate_initial_password();
+        m.password_hash = hash_password(&pw).map_err(org_err)?;
+        m.must_change_password = true;
+        let secret = totp::generate_secret();
+        m.totp_secret = Some(secret.to_vec());
+        m.totp_enrolled = false;
+        let (codes, hashes) = recovery::generate(RECOVERY_CODES);
+        m.recovery_hashes = hashes;
+        Ok(NewMember {
+            username: m.username.clone(),
+            initial_password: pw.to_string(),
+            totp_secret: totp::base32(&secret[..]),
+            otpauth_uri: totp::otpauth_uri("EasySecureSSH", &m.username, &secret[..]),
+            recovery_codes: codes,
+        })
+    }
+
+    /// Add a sub-admin (`parent_id` ignored: always under root) or a user (under root or a sub-admin).
+    pub fn add_member(&self, role: Role, username: &str, parent_id: Option<&str>) -> Result<NewMember> {
+        self.with(|s| {
+            let actor = Self::root_id(s);
+            let t = now();
+            let id = new_id();
+            // An account can only be created with a hash; the real one is made right after.
+            let placeholder = hash_password(&generate_initial_password()).map_err(org_err)?;
+            let parent = match role {
+                Role::SubAdmin => {
+                    authz::can(&s.data().org, &actor, &Action::CreateSubAdmin, t).map_err(org_err)?;
+                    s.data_mut().org.add_subadmin(&id, username, placeholder, t).map_err(org_err)?;
+                    actor
+                }
+                Role::User => {
+                    let p = parent_id.map(str::to_string).unwrap_or(actor.clone());
+                    authz::can(&s.data().org, &actor, &Action::CreateUser { parent: p.clone() }, t).map_err(org_err)?;
+                    s.data_mut().org.add_user(&id, username, &p, placeholder, t).map_err(org_err)?;
+                    p
+                }
+                Role::Root => return Err(inv("root 는 하나뿐입니다")),
+            };
+            let _ = parent;
+            let m = s.data_mut().org.member_mut(&id).ok_or_else(|| inv("member vanished"))?;
+            let shown = Self::credentials_for(m)?;
+            s.data().org.validate().map_err(org_err)?;
+            s.save().map_err(org_err)?;
+            Ok(shown)
+        })
+    }
+
+    /// New initial password, TOTP secret and recovery codes (a lost phone, a forgotten password).
+    pub fn reset_member(&self, id: &str) -> Result<NewMember> {
+        self.with(|s| {
+            let actor = Self::root_id(s);
+            let t = now();
+            authz::can(&s.data().org, &actor, &Action::ResetPassword { user: id.to_string() }, t).map_err(org_err)?;
+            authz::can(&s.data().org, &actor, &Action::ResetTotp { user: id.to_string() }, t).map_err(org_err)?;
+            if id == actor {
+                return Err(inv("root 의 비밀번호는 '조직 파일 비밀번호 바꾸기'로 바꿉니다"));
+            }
+            let m = s.data_mut().org.member_mut(id).ok_or_else(|| inv("구성원을 찾을 수 없습니다"))?;
+            let shown = Self::credentials_for(m)?;
+            s.save().map_err(org_err)?;
+            Ok(shown)
+        })
+    }
+
+    pub fn set_disabled(&self, id: &str, disabled: bool) -> Result<()> {
+        self.with(|s| {
+            let actor = Self::root_id(s);
+            authz::can(&s.data().org, &actor, &Action::SetDisabled { user: id.to_string() }, now()).map_err(org_err)?;
+            s.data_mut().org.set_disabled(id, disabled).map_err(org_err)?;
+            s.save().map_err(org_err)
+        })
+    }
+
+    pub fn move_user(&self, id: &str, new_parent: &str) -> Result<()> {
+        self.with(|s| {
+            let actor = Self::root_id(s);
+            authz::can(&s.data().org, &actor, &Action::MoveUser { user: id.to_string(), new_parent: new_parent.to_string() }, now()).map_err(org_err)?;
+            s.data_mut().org.move_user(id, new_parent).map_err(org_err)?;
+            s.save().map_err(org_err)
+        })
+    }
+
+    /// Remove a member (and, with a sub-admin, nothing else: its users must be moved first). The grants go
+    /// with them; the servers are brought in line afterwards with [`OrgService::sync_plan`].
+    pub fn remove_member(&self, id: &str) -> Result<()> {
+        self.with(|s| {
+            let actor = Self::root_id(s);
+            let t = now();
+            let role = s.data().org.member(id).ok_or_else(|| inv("구성원을 찾을 수 없습니다"))?.role;
+            if role == Role::SubAdmin {
+                authz::can(&s.data().org, &actor, &Action::DismissSubAdmin, t).map_err(org_err)?;
+            } else {
+                authz::can(&s.data().org, &actor, &Action::SetDisabled { user: id.to_string() }, t).map_err(org_err)?;
+            }
+            if !s.data().org.children_of(id).is_empty() {
+                return Err(inv("이 부관리자 아래에 사용자가 있습니다. 먼저 다른 곳으로 옮기거나 지우세요"));
+            }
+            s.data_mut().org.remove_member(id).map_err(org_err)?;
+            s.save().map_err(org_err)
+        })
+    }
+
+    // ---- servers ----------------------------------------------------------------------------------
+
+    pub fn add_server(&self, name: &str, host: &str, port: u16, vault_server_id: &str) -> Result<String> {
+        self.with(|s| {
+            let actor = Self::root_id(s);
+            authz::can(&s.data().org, &actor, &Action::AddServer, now()).map_err(org_err)?;
+            if s.data().org.servers.iter().any(|x| x.admin_key_ref == vault_server_id) {
+                return Err(inv("이 서버는 이미 조직에 등록돼 있습니다"));
+            }
+            let id = new_id();
+            s.data_mut()
+                .org
+                .add_server(OrgServer { id: id.clone(), name: name.trim().to_string(), host: host.to_string(), port, admin_key_ref: vault_server_id.to_string() })
+                .map_err(org_err)?;
+            s.save().map_err(org_err)?;
+            Ok(id)
+        })
+    }
+
+    pub fn server_vault_id(&self, server_id: &str) -> Result<String> {
+        self.with(|s| Ok(s.data().org.server(server_id).ok_or_else(|| inv("서버를 찾을 수 없습니다"))?.admin_key_ref.clone()))
+    }
+
+    pub fn is_enrolled(&self, server_id: &str) -> Result<bool> {
+        self.with(|s| Ok(s.data().enrolled.contains_key(server_id)))
+    }
+
+    pub fn mark_enrolled(&self, server_id: &str) -> Result<()> {
+        self.with(|s| {
+            s.data_mut().enrolled.insert(server_id.to_string(), now());
+            s.save().map_err(org_err)
+        })
+    }
+
+    /// Remove a server from the organization. Its grants go too; the caller has already taken the access
+    /// away on the server (or the user chose to leave it).
+    pub fn remove_server(&self, server_id: &str) -> Result<()> {
+        self.with(|s| {
+            let actor = Self::root_id(s);
+            authz::can(&s.data().org, &actor, &Action::RemoveServer, now()).map_err(org_err)?;
+            s.data_mut().org.remove_server(server_id).map_err(org_err)?;
+            s.data_mut().enrolled.remove(server_id);
+            s.data_mut().access.remove(server_id);
+            s.save().map_err(org_err)
+        })
+    }
+
+    /// Does the server have this member's access installed right now?
+    pub fn is_installed(&self, user_id: &str, server_id: &str) -> Result<bool> {
+        self.with(|s| {
+            let name = s.data().org.member(user_id).ok_or_else(|| inv("구성원을 찾을 수 없습니다"))?.username.clone();
+            Ok(s.data().access.get(server_id).is_some_and(|a| a.contains(&name)))
+        })
+    }
+
+    /// Everything installed on the server, to be taken away before it leaves the organization.
+    pub fn installed_on(&self, server_id: &str) -> Result<Vec<String>> {
+        self.with(|s| Ok(s.data().access.get(server_id).map(|a| a.iter().cloned().collect()).unwrap_or_default()))
+    }
+
+    // ---- grants -------------------------------------------------------------------------------------
+
+    pub fn grant(&self, user_id: &str, server_id: &str, expires_at: Option<u64>) -> Result<()> {
+        self.with(|s| {
+            let actor = Self::root_id(s);
+            let t = now();
+            authz::can_grant(&s.data().org, &actor, user_id, server_id, false, t).map_err(org_err)?;
+            s.data_mut().org.grant(Grant { user_id: user_id.to_string(), server_id: server_id.to_string(), granted_by: actor, expires_at, sudo: false }, t).map_err(org_err)?;
+            s.save().map_err(org_err)
+        })
+    }
+
+    pub fn revoke(&self, user_id: &str, server_id: &str) -> Result<()> {
+        self.with(|s| {
+            let actor = Self::root_id(s);
+            authz::can(&s.data().org, &actor, &Action::RevokeServer { user: user_id.to_string(), server: server_id.to_string() }, now()).map_err(org_err)?;
+            s.data_mut().org.revoke(user_id, server_id).map_err(org_err)?;
+            s.save().map_err(org_err)
+        })
+    }
+
+    // ---- keeping the servers in line --------------------------------------------------------------
+
+    /// What has to change on `server_id` so that exactly the users who should have access have it.
+    pub fn sync_plan(&self, server_id: &str) -> Result<SyncPlan> {
+        self.with(|s| {
+            let t = now();
+            let sv = s.data().org.server(server_id).ok_or_else(|| inv("서버를 찾을 수 없습니다"))?;
+            let wanted = Self::wanted(&s.data().org, server_id, t);
+            let have = s.data().access.get(server_id).cloned().unwrap_or_default();
+            Ok(SyncPlan {
+                server_id: server_id.to_string(),
+                vault_server_id: sv.admin_key_ref.clone(),
+                allow: wanted.difference(&have).cloned().collect(),
+                deny: have.difference(&wanted).cloned().collect(),
+            })
+        })
+    }
+
+    /// Record what the server reported: `(user, ok)` for each allow (`allowed = true`) or deny.
+    pub fn record_sync(&self, server_id: &str, allowed: bool, results: &[(String, bool)]) -> Result<()> {
+        self.with(|s| {
+            let set = s.data_mut().access.entry(server_id.to_string()).or_default();
+            for (user, ok) in results.iter().filter(|(_, ok)| *ok) {
+                let _ = ok;
+                if allowed {
+                    set.insert(user.clone());
+                } else {
+                    set.remove(user);
+                }
+            }
+            s.save().map_err(org_err)
+        })
+    }
+
+    // ---- certificates ------------------------------------------------------------------------------
+
+    /// Issue a short certificate for `user_id` (who must be allowed on `server_id` now) for a brand-new
+    /// temporary key, log it, and return the credential. Used by "접속 확인"; a later client login uses
+    /// the same path.
+    pub fn issue_check(&self, user_id: &str, server_id: &str) -> Result<(String, KeyEntry)> {
+        self.with(|s| {
+            let t = now();
+            let (username, disabled) = {
+                let m = s.data().org.member(user_id).ok_or_else(|| inv("구성원을 찾을 수 없습니다"))?;
+                (m.username.clone(), m.disabled)
+            };
+            if disabled {
+                return Err(inv("비활성화된 구성원입니다"));
+            }
+            if s.data().org.active_grant(user_id, server_id, t).is_none() {
+                return Err(inv("이 서버에 대한 권한이 없거나 만료됐습니다"));
+            }
+            let ca = Self::ca(s)?;
+            let eph = ess_core::keys::EphemeralKey::generate(t)?;
+            let serial = s.data_mut().org.next_serial();
+            let issued = issue_user_certificate(&ca, &CertRequest::new(&username, eph.public_openssh(), serial, t).with_lifetime(CHECK_LIFETIME_SECS.min(DEFAULT_LIFETIME_SECS))).map_err(org_err)?;
+            s.data_mut()
+                .org
+                .record_issued(IssuedCert {
+                    serial,
+                    user_id: user_id.to_string(),
+                    key_id: issued.record.key_id.clone(),
+                    issued_at: t,
+                    valid_after: issued.record.valid_after,
+                    valid_before: issued.record.valid_before,
+                    server_ids: vec![server_id.to_string()],
+                })
+                .map_err(org_err)?;
+            s.save().map_err(org_err)?;
+            let cred = eph.with_certificate(&issued.certificate_openssh)?;
+            Ok((username, cred))
+        })
+    }
+
+    // ---- backup --------------------------------------------------------------------------------------
+
+    pub fn export_backup(&self, dest: &Path) -> Result<()> {
+        self.with(|s| s.export_backup(dest, now()).map_err(org_err))
+    }
+
+    /// Restore a backup file to this PC's organization location (only when there is none yet).
+    pub fn import_backup(&self, src: &Path, password: &str) -> Result<()> {
+        let store = OrgStore::<Payload>::import_backup(src, &self.path, Unlock::Password(password), false).map_err(org_err)?;
+        store.data().org.validate().map_err(org_err)?;
+        *self.guard() = Some(store);
+        Ok(())
+    }
+}
+
+fn role_rank(r: Role) -> u8 {
+    match r {
+        Role::Root => 0,
+        Role::SubAdmin => 1,
+        Role::User => 2,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn svc() -> (tempfile::TempDir, OrgService) {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("organization.ess-org");
+        (d, OrgService::new(p))
+    }
+
+    const PW: &str = "correct horse battery staple";
+
+    #[test]
+    fn create_lock_unlock_and_the_pyramid() {
+        let (_d, s) = svc();
+        assert!(!s.status().exists);
+        let rk = s.create("Acme", "hhok", PW).unwrap();
+        assert!(!rk.is_empty());
+        assert!(s.status().exists && s.status().unlocked);
+        assert!(s.create("Again", "hhok", PW).is_err(), "no second organization");
+        s.lock();
+        assert!(s.view().is_err(), "locked");
+        assert!(s.unlock("wrong password here").is_err());
+        s.unlock(PW).unwrap();
+        let v = s.view().unwrap();
+        assert_eq!(v.name, "Acme");
+        assert!(v.ca_public.starts_with("ssh-ed25519 ") && v.ca_fingerprint.starts_with("SHA256:"));
+        assert!(v.backup_warning.is_some(), "nobody has backed it up yet");
+
+        let sub = s.add_member(Role::SubAdmin, "kim", None).unwrap();
+        assert_eq!(sub.recovery_codes.len(), RECOVERY_CODES);
+        assert!(sub.otpauth_uri.starts_with("otpauth://totp/") && !sub.initial_password.is_empty());
+        let v = s.view().unwrap();
+        let kim = v.members.iter().find(|m| m.username == "kim").unwrap().id.clone();
+        s.add_member(Role::User, "lee", Some(&kim)).unwrap();
+        s.add_member(Role::User, "park", None).unwrap();
+        assert!(s.add_member(Role::User, "lee", None).is_err(), "names are unique");
+        assert!(s.add_member(Role::User, "root", None).is_err(), "reserved");
+        let v = s.view().unwrap();
+        let lee = v.members.iter().find(|m| m.username == "lee").unwrap();
+        assert_eq!(lee.parent_name.as_deref(), Some("kim"));
+        // a sub-admin with users cannot be removed
+        assert!(s.remove_member(&kim).is_err());
+        let lee_id = lee.id.clone();
+        s.remove_member(&lee_id).unwrap();
+        s.remove_member(&kim).unwrap();
+        // survives a restart
+        s.lock();
+        s.unlock(PW).unwrap();
+        assert_eq!(s.view().unwrap().members.len(), 2);
+    }
+
+    #[test]
+    fn grants_drive_the_sync_plan_and_expiry_and_disabling_take_access_away() {
+        let (_d, s) = svc();
+        s.create("Acme", "hhok", PW).unwrap();
+        s.add_member(Role::User, "park", None).unwrap();
+        let park = s.view().unwrap().members.iter().find(|m| m.username == "park").unwrap().id.clone();
+        let web = s.add_server("web", "10.0.0.1", 22, "vault-web").unwrap();
+        assert!(s.add_server("web2", "10.0.0.1", 22, "vault-web").is_err(), "one entry per vault server");
+        assert!(s.sync_plan(&web).unwrap().is_empty());
+
+        s.grant(&park, &web, None).unwrap();
+        let plan = s.sync_plan(&web).unwrap();
+        assert_eq!((plan.allow.as_slice(), plan.deny.len()), (&["park".to_string()][..], 0));
+        assert_eq!(plan.vault_server_id, "vault-web");
+        s.record_sync(&web, true, &[("park".into(), true)]).unwrap();
+        assert!(s.sync_plan(&web).unwrap().is_empty(), "in line now");
+
+        // a failed step is not recorded, so it is tried again
+        s.add_member(Role::User, "choi", None).unwrap();
+        let choi = s.view().unwrap().members.iter().find(|m| m.username == "choi").unwrap().id.clone();
+        s.grant(&choi, &web, None).unwrap();
+        s.record_sync(&web, true, &[("choi".into(), false)]).unwrap();
+        assert_eq!(s.sync_plan(&web).unwrap().allow, vec!["choi".to_string()]);
+
+        // disabling takes the access away on the next sync
+        s.set_disabled(&park, true).unwrap();
+        assert_eq!(s.sync_plan(&web).unwrap().deny, vec!["park".to_string()]);
+        assert!(s.issue_check(&park, &web).is_err());
+        s.set_disabled(&park, false).unwrap();
+        assert!(s.sync_plan(&web).unwrap().deny.is_empty());
+
+        // revoking
+        s.revoke(&park, &web).unwrap();
+        assert_eq!(s.sync_plan(&web).unwrap().deny, vec!["park".to_string()]);
+        s.record_sync(&web, false, &[("park".into(), true)]).unwrap();
+        assert!(s.revoke(&park, &web).is_err(), "nothing left to revoke");
+
+        // the root has no grants; a past expiry is refused
+        let root = s.view().unwrap().root_id;
+        assert!(s.grant(&root, &web, None).is_err());
+        assert!(s.grant(&choi, &web, Some(1)).is_err());
+    }
+
+    #[test]
+    fn a_certificate_is_issued_logged_and_only_for_a_live_grant() {
+        let (_d, s) = svc();
+        s.create("Acme", "hhok", PW).unwrap();
+        s.add_member(Role::User, "park", None).unwrap();
+        let park = s.view().unwrap().members.iter().find(|m| m.username == "park").unwrap().id.clone();
+        let web = s.add_server("web", "10.0.0.1", 22, "vault-web").unwrap();
+        assert!(s.issue_check(&park, &web).is_err(), "no grant yet");
+        s.grant(&park, &web, None).unwrap();
+        let (name, cred) = s.issue_check(&park, &web).unwrap();
+        assert_eq!(name, "park");
+        assert!(cred.is_cert());
+        let v = s.view().unwrap();
+        assert_eq!(v.issued.len(), 1);
+        assert_eq!(v.issued[0].username, "park");
+        assert!(v.issued[0].key_id.starts_with("park#"));
+        assert_eq!(v.issued[0].servers, vec!["web".to_string()]);
+        // serials never repeat
+        s.issue_check(&park, &web).unwrap();
+        let v = s.view().unwrap();
+        assert_eq!(v.issued.len(), 2);
+        assert!(v.issued[0].serial > v.issued[1].serial);
+    }
+
+    #[test]
+    fn a_reset_gives_new_secrets_and_a_backup_round_trips() {
+        let (d, s) = svc();
+        s.create("Acme", "hhok", PW).unwrap();
+        let first = s.add_member(Role::User, "park", None).unwrap();
+        let park = s.view().unwrap().members.iter().find(|m| m.username == "park").unwrap().id.clone();
+        let second = s.reset_member(&park).unwrap();
+        assert_ne!(first.initial_password, second.initial_password);
+        assert_ne!(first.totp_secret, second.totp_secret);
+        assert!(s.reset_member(&s.view().unwrap().root_id).is_err());
+
+        let backup = d.path().join("org.backup");
+        s.export_backup(&backup).unwrap();
+        assert!(s.view().unwrap().backup_warning.is_none(), "just backed up");
+        // restoring over an existing organization is refused; onto a new PC it works
+        assert!(s.import_backup(&backup, PW).is_err());
+        let other = OrgService::new(d.path().join("other.ess-org"));
+        other.import_backup(&backup, PW).unwrap();
+        assert_eq!(other.view().unwrap().members.len(), 2);
+        assert_eq!(other.ca_public().unwrap(), s.ca_public().unwrap(), "the same CA");
+        let bad = OrgService::new(d.path().join("bad.ess-org"));
+        assert!(bad.import_backup(&backup, "not the password").is_err());
+        assert!(!bad.status().exists);
+    }
+
+    #[test]
+    fn the_password_policy_and_recovery_work() {
+        let (_d, s) = svc();
+        assert!(s.create("Acme", "hhok", "short").is_err());
+        assert!(!s.status().exists);
+        let rk = s.create("Acme", "hhok", PW).unwrap();
+        s.lock();
+        s.unlock_with_recovery(&rk, "another long passphrase 42").unwrap();
+        s.lock();
+        assert!(s.unlock(PW).is_err());
+        s.unlock("another long passphrase 42").unwrap();
+        s.change_password("a third passphrase 777").unwrap();
+        s.lock();
+        s.unlock("a third passphrase 777").unwrap();
+    }
+}

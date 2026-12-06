@@ -2,7 +2,8 @@
 import fs from "node:fs";
 import path from "node:path";
 
-export const SEMVER = /^\d+\.\d+\.\d+$/;
+// 1.2.3 or a pre-release such as 1.2.3-beta.1 (a pre-release is never offered to users of the stable feed).
+export const SEMVER = /^\d+\.\d+\.\d+(-[0-9A-Za-z]+(\.[0-9A-Za-z]+)*)?$/;
 
 const read = (root, rel) => fs.readFileSync(path.join(root, rel), "utf8");
 const write = (root, rel, text) => fs.writeFileSync(path.join(root, rel), text);
@@ -28,7 +29,7 @@ export function readVersions(root) {
 }
 
 export function setVersions(root, v) {
-  if (!SEMVER.test(v)) throw new Error(`version must look like 1.2.3, got "${v}"`);
+  if (!SEMVER.test(v)) throw new Error(`version must look like 1.2.3 or 1.2.3-beta.1, got "${v}"`);
   const cargo = read(root, CARGO);
   if (!cargoRe.test(cargo)) throw new Error("could not find [workspace.package] version in Cargo.toml");
   write(root, CARGO, cargo.replace(cargoRe, `$1${v}$3`));

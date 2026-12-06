@@ -897,3 +897,35 @@ button.sr-base-i:hover { background: var(--panel-2); }
 .tab.colored { position: relative; }
 .tab.colored::before, .pane.colored::before { content: ""; position: absolute; left: 0; right: 0; top: 0; height: 3px; background: var(--srv); z-index: 4; pointer-events: none; }
 .server.colored { box-shadow: inset 3px 0 0 var(--srv); }
+
+/* 조직 (beta build) */
+.org-beta { background: rgba(250, 204, 21, .08); border: 1px solid #6b5313; color: #fde68a; border-radius: 8px; padding: 8px 12px; margin-bottom: 16px; font-size: 13px; }
+.org-warn { background: rgba(250, 204, 21, .08); border: 1px solid #6b5313; border-radius: 8px; padding: 8px 12px; margin-bottom: 12px; display: flex; gap: 10px; align-items: center; }
+.org-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
+.org-tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--line); margin: 12px 0 16px; }
+.org-tab { background: none; border: 0; border-bottom: 2px solid transparent; color: var(--muted); padding: 8px 14px; cursor: pointer; font: inherit; }
+.org-tab.on { color: var(--text); border-bottom-color: var(--accent); }
+.org-bar { display: flex; gap: 10px; align-items: flex-end; flex-wrap: wrap; margin-bottom: 14px; }
+.org-bar .field { margin: 0; min-width: 160px; }
+.org-form { max-width: 640px; margin-bottom: 16px; }
+.org-form h2 { font-size: 16px; margin-bottom: 8px; }
+.org-tree { display: flex; flex-direction: column; gap: 6px; }
+.org-member { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; background: var(--panel, #111827); border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; }
+.org-member.depth-1 { margin-left: 28px; }
+.org-member.depth-2 { margin-left: 56px; }
+.org-member.off { opacity: .6; }
+.org-member .spacer, .org-srow .spacer { flex: 1; }
+.org-name { font-weight: 600; }
+.org-server { background: var(--panel, #111827); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; margin-bottom: 8px; }
+.org-srow { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 4px; }
+.org-table { border-collapse: collapse; width: 100%; max-width: 900px; margin-bottom: 12px; }
+.org-table th, .org-table td { text-align: left; padding: 6px 10px; border-bottom: 1px solid var(--line); font-size: 13px; }
+.org-table td.r { text-align: right; }
+.org-kv { display: flex; gap: 8px; align-items: center; margin: 6px 0; }
+.org-kv .k { width: 120px; flex: none; color: var(--muted); }
+.org-kv .v { flex: 1; min-width: 0; overflow-wrap: anywhere; font-size: 12px; }
+.org-secret { background: #0a0e1a; border: 1px solid var(--line); border-radius: 6px; padding: 10px; overflow-wrap: anywhere; white-space: pre-wrap; }
+.org-list { margin: 6px 0 6px 18px; }
+.btn.small { padding: 2px 8px; font-size: 12px; }
+.pill.role-root { color: #93c5fd; border-color: #1e3a8a; }
+.pill.role-subadmin { color: #c4b5fd; border-color: #4c1d95; }

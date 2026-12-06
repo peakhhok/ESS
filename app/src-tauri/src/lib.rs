@@ -3,6 +3,10 @@
 
 pub mod service;
 mod compare;
+#[cfg(feature = "org")]
+pub mod org;
+#[cfg(feature = "org")]
+mod org_cmds;
 
 use base64::{engine::general_purpose::STANDARD as B64, Engine};
 use ess_core::model::Settings;
@@ -17,6 +21,28 @@ use tauri_plugin_updater::UpdaterExt;
 
 struct AppState {
     svc: Arc<Service>,
+    #[cfg(feature = "org")]
+    org: Arc<org::OrgService>,
+}
+
+/// Is this the beta build with the organization feature?
+#[tauri::command]
+fn org_available() -> bool {
+    cfg!(feature = "org")
+}
+
+/// All organization operations (beta build only; see `org_cmds`).
+#[tauri::command]
+async fn org_call(app: AppHandle, state: State<'_, AppState>, op: String, args: serde_json::Value) -> R<serde_json::Value> {
+    #[cfg(feature = "org")]
+    {
+        org_cmds::call(app, state, &op, args).await
+    }
+    #[cfg(not(feature = "org"))]
+    {
+        let _ = (app, state, op, args);
+        Err("이 빌드에는 조직 기능이 들어 있지 않습니다".into())
+    }
 }
 
 /// Public key that update signatures are verified against: `plugins.updater.pubkey` in
@@ -92,6 +118,8 @@ async fn unlock_with_recovery(state: State<'_, AppState>, recovery_key: String, 
 #[tauri::command]
 async fn lock(state: State<'_, AppState>) -> R<()> {
     state.svc.lock().map_err(e)?;
+    #[cfg(feature = "org")]
+    state.org.lock();
     state.svc.close_all_terminals().await;
     Ok(())
 }
@@ -1573,6 +1601,8 @@ async fn install_update(app: AppHandle, state: State<'_, AppState>, pending: Sta
 
     // Verified. From here the app is about to be replaced: nothing may stay unlocked or connected.
     state.svc.lock().map_err(e)?;
+    #[cfg(feature = "org")]
+    state.org.lock();
     state.svc.close_all_terminals().await;
     update.install(bytes).map_err(|e| format!("설치 실패: {e}"))?;
     Ok(())
@@ -1612,13 +1642,23 @@ pub fn run() {
         .setup(|app| {
             let dir = app.path().app_data_dir()?;
             let svc = Arc::new(Service::new(dir.join("vault.ess")));
-            app.manage(AppState { svc: svc.clone() });
+            app.manage(AppState {
+                svc: svc.clone(),
+                #[cfg(feature = "org")]
+                org: Arc::new(org::OrgService::new(dir.join("organization.ess-org"))),
+            });
+            #[cfg(feature = "org")]
+            let org_svc = app.state::<AppState>().org.clone();
 
             // Idle auto-lock watchdog.
             let handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 loop {
                     tokio::time::sleep(Duration::from_secs(5)).await;
+                    #[cfg(feature = "org")]
+                    if !svc.status().unlocked {
+                        org_svc.lock();
+                    }
                     if svc.tick() {
                         svc.close_all_terminals().await;
                         let _ = handle.emit("locked", ());
@@ -1628,6 +1668,8 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            org_available,
+            org_call,
             touch,
             app_version,
             check_update,

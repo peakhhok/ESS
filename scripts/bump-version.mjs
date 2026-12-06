@@ -7,7 +7,7 @@ import { readVersions, setVersions } from "./versions.mjs";
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const v = process.argv[2];
 if (!v) {
-  console.error("usage: node scripts/bump-version.mjs X.Y.Z");
+  console.error("usage: node scripts/bump-version.mjs X.Y.Z[-beta.N]");
   process.exit(2);
 }
 try {

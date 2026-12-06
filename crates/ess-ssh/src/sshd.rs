@@ -461,6 +461,32 @@ impl From<SshdChange> for Plan {
     }
 }
 
+impl Plan {
+    /// Make the server trust certificates signed by the CA whose public key is in `ca_pub_path`, and
+    /// read "which principal may log in as this account" from `<principals_dir>/<account>`. Both paths
+    /// must already exist on the server (see `orgsrv`). Written with the same safe procedure as every
+    /// other sshd change: `sshd -t`, `sshd -T` must show both directives, a server-side timer undoes it,
+    /// and only a brand-new login keeps it.
+    pub fn org_trust(ca_pub_path: &str, principals_dir: &str) -> Result<Plan> {
+        let ok = |p: &str| p.starts_with('/') && p.len() <= 200 && p.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '.' | '_' | '-'));
+        if !ok(ca_pub_path) || !ok(principals_dir) || principals_dir.contains("..") || ca_pub_path.contains("..") {
+            return Err(Error::Invalid("unsafe path for the organization files".into()));
+        }
+        let dir = principals_dir.trim_end_matches('/');
+        let pattern = format!("{dir}/%u");
+        Ok(Plan {
+            expected: vec![
+                format!("trustedusercakeys {}", ere_escape(&ca_pub_path.to_ascii_lowercase())),
+                format!("authorizedprincipalsfile {}", ere_escape(&pattern.to_ascii_lowercase())),
+            ],
+            directives: vec![("TrustedUserCAKeys".to_string(), ca_pub_path.to_string()), ("AuthorizedPrincipalsFile".to_string(), pattern)],
+            revert: false,
+            lists: Vec::new(),
+            advanced: None,
+        })
+    }
+}
+
 /// How a setting may be edited by hand.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OptionKind {
@@ -855,11 +881,11 @@ pub(crate) async fn run_root<H: russh::client::Handler>(
     Ok(RootRun::NoAdmin(classify_sudo_error(&text, !stdin.is_empty())))
 }
 
-fn has(out: &str, marker: &str) -> bool {
+pub(crate) fn has(out: &str, marker: &str) -> bool {
     out.lines().any(|l| l.trim() == marker)
 }
 
-fn after(out: &str, marker: &str) -> String {
+pub(crate) fn after(out: &str, marker: &str) -> String {
     let mut it = out.lines().skip_while(|l| l.trim() != marker);
     it.next();
     it.filter(|l| !l.starts_with("ESS_")).collect::<Vec<_>>().join("\n").trim().to_string()
