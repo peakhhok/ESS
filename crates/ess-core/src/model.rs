@@ -125,6 +125,9 @@ pub struct Server {
     /// Saved local port forwards (`ssh -L`). Older vaults have none.
     #[serde(default)]
     pub forwards: Vec<crate::forward::Forward>,
+    /// Record what happens in this server's terminals, encrypted on this PC (세션 기록). Off by default.
+    #[serde(default)]
+    pub session_log: bool,
 }
 
 /// Most jump hosts one connection may pass through.
@@ -189,10 +192,18 @@ pub struct Settings {
     /// feature on by itself: the per-server checkbox still starts off in every session.
     #[serde(default)]
     pub ai_ack_exec: u32,
+    /// Delete session recordings older than this many days. 0 = keep until deleted by hand (or the
+    /// size limit). Older vaults: 90.
+    #[serde(default = "default_log_days")]
+    pub session_log_days: u32,
 }
 
 fn default_true() -> bool {
     true
+}
+
+fn default_log_days() -> u32 {
+    90
 }
 
 impl Default for Settings {
@@ -210,6 +221,7 @@ impl Default for Settings {
             ai_save_history: true,
             ai_ack_enable: 0,
             ai_ack_exec: 0,
+            session_log_days: 90,
         }
     }
 }
@@ -473,6 +485,7 @@ impl VaultData {
             via: None,
             jump_only: false,
             forwards: vec![],
+            session_log: false,
         });
         Ok(id)
     }

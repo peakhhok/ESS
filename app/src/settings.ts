@@ -18,6 +18,7 @@ export function renderSettings(container: HTMLElement, ov: Overview, version: st
   if (!LOCK_CHOICES.some(([v]) => v === s.auto_lock_secs)) lock.append(h("option", { value: String(s.auto_lock_secs), selected: true }, t("{0}초", s.auto_lock_secs)));
   const days = h("input", { type: "number", min: "0", max: "3650", value: String(s.rotation_reminder_days) });
   const opts = h("input", { type: "text", spellcheck: false, placeholder: t('예: from="10.0.0.0/16"'), value: s.default_authorized_options ?? "" });
+  const logDays = h("input", { type: "number", min: "0", max: "3650", value: String(s.session_log_days ?? 90) });
 
   // Lives in its own section, so it saves immediately instead of waiting for the form's button.
   const autoCheck = h("input", { type: "checkbox", checked: s.check_updates, onchange: async () => {
@@ -95,6 +96,7 @@ export function renderSettings(container: HTMLElement, ov: Overview, version: st
         ...s,
         auto_lock_secs: Number(lock.value),
         rotation_reminder_days: Math.max(0, Math.floor(Number(days.value) || 0)),
+        session_log_days: Math.max(0, Math.floor(Number(logDays.value) || 0)),
         default_authorized_options: opts.value.trim() || null,
       });
       await reload();
@@ -124,6 +126,7 @@ export function renderSettings(container: HTMLElement, ov: Overview, version: st
       field(t("언어 / Language"), langSel, t("화면 글자를 한국어 또는 English 로 바꿉니다. 바꾸면 화면을 다시 불러옵니다. 기본은 시스템(윈도우) 언어를 따릅니다.")),
       field(t("자동 잠금"), lock, t("아무 입력이 없으면 볼트를 잠그고 열려 있는 터미널 연결을 모두 끊습니다.")),
       field(t("키 회전 권장 주기 (일)"), days, t("이 기간이 지난 키에 '회전 권장' 표시와 알림 배지가 뜹니다. 0 = 알리지 않음.")),
+      field(t("세션 기록 보관 기간 (일)"), logDays, t("서버 편집에서 ‘세션 기록 저장’을 켠 서버의 기록을 이 기간이 지나면 지웁니다. 0 = 기간으로는 지우지 않음(전체 500MB 를 넘으면 오래된 것부터 지움).")),
       field(t("서버 측 제한 기본값 (authorized_keys 옵션)"), opts, t('서버별 설정이 없을 때 회전 시 심는 옵션입니다. 예: from="10.0.0.0/16",no-port-forwarding')),
       save),
     h("h3", { style: "margin:28px 0 10px" }, t("터미널 / 파일 업로드")),

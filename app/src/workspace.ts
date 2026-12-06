@@ -1335,6 +1335,7 @@ export async function serverDialog(existing?: Server, preset: { jumpOnly?: boole
   const tags = h("input", { type: "text", value: existing?.tags.join(", ") ?? "", placeholder: t("쉼표로 구분: prod, web") });
   const opts = h("input", { type: "text", value: existing?.authorized_options ?? "", placeholder: 'from="10.0.0.0/16"', spellcheck: false });
   const note = h("input", { type: "text", value: existing?.note ?? "" });
+  const sessLog = h("input", { type: "checkbox", checked: existing?.session_log ?? false });
   const hasSudo = !!existing && ov.sudo_servers.includes(existing.id);
   const sudo = h("input", { type: "password", autocomplete: "off", placeholder: hasSudo ? t("저장되어 있음 — 바꾸려면 새로 입력") : t("비워 두면 필요할 때 묻습니다") });
   // Only exists while a password is kept; it deletes right away (no pending checkbox to forget about).
@@ -1371,6 +1372,9 @@ export async function serverDialog(existing?: Server, preset: { jumpOnly?: boole
     field(t("태그"), tags),
     field(t("서버 측 제한 (authorized_keys 옵션)"), opts, t('키를 회전할 때 서버에 함께 심어집니다. 예: from="10.0.0.0/16" → 허용 IP 밖에서는 키가 유출돼도 쓸 수 없음')),
     field(t("메모"), note),
+    isJump ? null : h("label", { class: "check", style: "display:flex;gap:8px;align-items:flex-start;margin:8px 0" }, sessLog,
+      h("span", {}, h("b", {}, t("세션 기록 저장")), h("span", { class: "muted", style: "display:block;font-size:12px" },
+        t("이 서버에 접속한 터미널의 화면 내용을 암호화해 이 PC 에 남깁니다(로그 메뉴 → 세션 기록에서 봄). 서버가 화면에 보여 준 것은 비밀 값도 그대로 기록됩니다. 입력해도 화면에 안 나오는 비밀번호는 기록되지 않고, vim 같은 전체 화면 프로그램 동안은 기록하지 않습니다.")))),
     // Folder tracking and the vi fix are automatic (on by default, see 설정), so only a button for
     // checking or undoing them on this one server is shown (not in the right-click menu: rarely needed).
     existing ? h("div", { style: "margin-top:10px" }, h("button", { class: "btn small ghost", type: "button", onclick: () => void autoSetupDialog(existing) }, t("⚙ 자동 설정 관리…"))) : null,
@@ -1384,6 +1388,7 @@ export async function serverDialog(existing?: Server, preset: { jumpOnly?: boole
     tags: tags.value.split(",").map((t) => t.trim()).filter(Boolean),
     authorized_options: opts.value.trim() || null, note: note.value,
     via: isJump ? (existing?.via ?? null) : existing ? (via.value || null) : fixedVia, jump_only: isJump,
+    session_log: !isJump && sessLog.checked,
   });
   const actions = [
     { label: t("취소"), kind: "ghost" as const },
@@ -1402,7 +1407,7 @@ export async function serverDialog(existing?: Server, preset: { jumpOnly?: boole
   ];
   if (existing) {
     actions.unshift({ label: t("삭제"), kind: "danger" as never, run: async () => {
-      if (!confirm(t("'{0}' 서버를 목록에서 삭제할까요?\n(서버의 authorized_keys 는 변경되지 않습니다)", existing.name))) return false;
+      if (!confirm(t("'{0}' 서버를 목록에서 삭제할까요?\n(서버의 authorized_keys 는 변경되지 않습니다)", existing.name) + (existing.session_log ? t("\n이 서버의 세션 기록도 함께 삭제됩니다.") : ""))) return false;
       try { await api.removeServer(existing.id); await reload(); } catch (e) { toast(errText(e), "err"); return false; }
     } });
   }

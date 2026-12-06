@@ -3,7 +3,7 @@ import { tr, trDeep } from "./i18n";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 
 /** Commands whose answer is data (logs, files, chats) or is translated where it is drawn (the security report). */
-const AS_IS = new Set(["security_report", "report_notes", "fetch_logs", "log_sources", "browser_list", "local_list", "local_roots", "browser_read_text", "browser_search", "chat_get", "chat_list", "ai_ask", "overview", "forward_list", "command_help", "terminal_write", "account_names"]);
+const AS_IS = new Set(["security_report", "report_notes", "fetch_logs", "log_sources", "browser_list", "local_list", "local_roots", "browser_read_text", "browser_search", "chat_get", "chat_list", "ai_ask", "overview", "forward_list", "command_help", "terminal_write", "account_names", "session_log_read", "session_log_list", "command_save", "command_delete", "command_order"]);
 
 /** `invoke`, with the sentences the backend wrote (Korean) shown in the language in use. */
 async function invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
@@ -30,7 +30,13 @@ export interface Server {
   jump_only: boolean;
   /** Saved local port forwards (ssh -L) of this server. */
   forwards: Forward[];
+  /** Record this server's terminal sessions, encrypted (세션 기록). */
+  session_log: boolean;
 }
+
+/** One saved terminal recording. */
+export interface SessionLogInfo { id: string; server_id: string; server_name: string; started: number; bytes: number }
+export interface SessionLogText { server_name: string; started: number; text: string; cut: boolean }
 
 /** A saved port forward: 127.0.0.1:local_port on this PC -> dest_host:dest_port as seen from the server. */
 export interface Forward {
@@ -111,6 +117,8 @@ export interface Settings {
   auto_fix_vi: boolean;
   /** Delete a retired key this many days after retirement; 0 = keep until deleted by hand. */
   retired_key_days: number;
+  /** Delete session recordings older than this many days; 0 = keep until deleted by hand. */
+  session_log_days: number;
   /** The AI helper (the user's own Claude Code) is on. */
   ai_enabled: boolean;
   /** Model name for Claude Code; empty = its default. */
@@ -245,6 +253,7 @@ export interface ServerInput {
   note: string;
   via: string | null;
   jump_only: boolean;
+  session_log?: boolean;
 }
 
 export type Outcome =
@@ -653,6 +662,11 @@ export const api = {
   serverDisks: (serverId: string, sudoPassword: string | null) => invoke<DiskReport>("server_disks", { serverId, sudoPassword }),
   serverStats: (serverId: string) => invoke<ServerStats>("server_stats", { serverId }),
   securityReport: (serverId: string, sudoPassword: string | null) => invoke<SecurityReport>("security_report", { serverId, sudoPassword }),
+  sessionLogList: (serverId: string | null) => invoke<SessionLogInfo[]>("session_log_list", { serverId }),
+  sessionLogRead: (id: string) => invoke<SessionLogText>("session_log_read", { id }),
+  sessionLogDelete: (id: string) => invoke<void>("session_log_delete", { id }),
+  sessionLogDeleteServer: (serverId: string) => invoke<number>("session_log_delete_server", { serverId }),
+  sessionLogExport: (id: string) => invoke<string | null>("session_log_export", { id }),
   commandSave: (id: string | null, name: string, command: string) => invoke<CustomCommand[]>("command_save", { id, name, command }),
   commandDelete: (id: string) => invoke<CustomCommand[]>("command_delete", { id }),
   commandOrder: (ids: string[]) => invoke<CustomCommand[]>("command_order", { ids }),

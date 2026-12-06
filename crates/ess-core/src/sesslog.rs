@@ -1,0 +1,700 @@
+//! 세션 기록: what a terminal showed, kept encrypted on this PC.
+//!
+//! One file per session, `<root>/<server id>/<unix start>-<8 hex>.esslog`. The content is sealed
+//! record by record with a key derived from the vault's data key ([`derive_key`]), so a recording can
+//! be read only while the vault is unlocked, and a crash loses at most the last few seconds.
+//!
+//! ```text
+//! "ESSLOG1\n" | file id (16 random bytes) | { u32 BE length | nonce(24) || AEAD ciphertext }*
+//! record AAD  = "ESSLOG1\n" | file id | counter (u64 BE) | kind (1 byte)
+//! kind 0 = meta (JSON), kind 1 = terminal output, kind 2 = note
+//! ```
+//!
+//! The counter in the associated data makes a record that is removed, repeated or moved fail to open.
+//! (Cutting records off the end cannot be noticed; the file is meant to be read, not to prove anything.)
+//!
+//! Only what the server sent is recorded (which includes what the server echoes of typed input).
+//! Text typed where nothing is echoed, such as a password, never appears. Output of full-screen
+//! programs (`vim`, `top`: the terminal's "alternate screen") is left out: it is a picture of the screen,
+//! not a log.
+
+use crate::crypto::{self, SecretKey, KEY_LEN};
+use crate::error::{Error, Result};
+use hkdf::Hkdf;
+use serde::{Deserialize, Serialize};
+use sha2::Sha256;
+use std::fs;
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+use zeroize::Zeroizing;
+
+const MAGIC: &[u8; 8] = b"ESSLOG1\n";
+const KIND_META: u8 = 0;
+const KIND_DATA: u8 = 1;
+const KIND_NOTE: u8 = 2;
+/// A record is flushed to disk when this much output is waiting.
+const FLUSH_BYTES: usize = 16 * 1024;
+/// ... or when it has waited this long.
+pub const FLUSH_EVERY: Duration = Duration::from_secs(2);
+/// Largest record read back (a damaged length cannot make the reader allocate a lot).
+const MAX_RECORD: usize = 4 * 1024 * 1024;
+/// Most output recorded in one session; the recording then stops with a note.
+pub const MAX_LOG_BYTES: u64 = 20 * 1024 * 1024;
+/// Most disk space all recordings may use; the oldest are removed first.
+pub const MAX_TOTAL_BYTES: u64 = 500 * 1024 * 1024;
+/// Most text [`read_text`] returns to the screen.
+pub const MAX_TEXT_BYTES: usize = 8 * 1024 * 1024;
+
+/// The key that seals recordings, derived from the vault's data key.
+pub fn derive_key(dek: &SecretKey) -> SecretKey {
+    let hk = Hkdf::<Sha256>::new(Some(b"ESS session log"), dek.as_slice());
+    let mut out = Zeroizing::new([0u8; KEY_LEN]);
+    hk.expand(b"ESS session log key v1", &mut *out).expect("32 bytes is a valid HKDF-SHA256 length");
+    out
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct LogMeta {
+    pub server_id: String,
+    pub server_name: String,
+    /// Unix seconds the session started.
+    pub started: u64,
+}
+
+/// One recording as listed.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct LogInfo {
+    /// `<server id>/<file name without extension>`: what the other functions take.
+    pub id: String,
+    pub server_id: String,
+    pub server_name: String,
+    pub started: u64,
+    /// Size of the file on disk.
+    pub bytes: u64,
+}
+
+fn aad(file_id: &[u8; 16], counter: u64, kind: u8) -> Vec<u8> {
+    let mut a = Vec::with_capacity(8 + 16 + 8 + 1);
+    a.extend_from_slice(MAGIC);
+    a.extend_from_slice(file_id);
+    a.extend_from_slice(&counter.to_be_bytes());
+    a.push(kind);
+    a
+}
+
+fn plain_name(s: &str) -> bool {
+    !s.is_empty() && s.len() <= 100 && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+fn file_for(root: &Path, id: &str) -> Result<PathBuf> {
+    let (server, file) = id.split_once('/').ok_or_else(|| Error::Invalid("bad recording id".into()))?;
+    if !plain_name(server) || !plain_name(file) {
+        return Err(Error::Invalid("bad recording id".into()));
+    }
+    Ok(root.join(server).join(format!("{file}.esslog")))
+}
+
+fn private_new(path: &Path) -> std::io::Result<fs::File> {
+    let mut o = fs::OpenOptions::new();
+    o.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
+    o.open(path)
+}
+
+/// Appends a session's output to its recording.
+pub struct LogWriter {
+    file: fs::File,
+    key: SecretKey,
+    file_id: [u8; 16],
+    counter: u64,
+    buf: Vec<u8>,
+    recorded: u64,
+    capped: bool,
+    /// Inside a full-screen program: output is dropped.
+    alt: bool,
+    /// The start of an escape sequence that the next chunk may finish.
+    carry: Vec<u8>,
+    last_flush: Instant,
+}
+
+impl LogWriter {
+    pub fn create(root: &Path, key: SecretKey, server_id: &str, server_name: &str, now: u64) -> Result<Self> {
+        if !plain_name(server_id) {
+            return Err(Error::Invalid("bad server id".into()));
+        }
+        let dir = root.join(server_id);
+        fs::create_dir_all(&dir)?;
+        #[cfg(unix)]
+        {
+            let _ = fs::set_permissions(root, std::os::unix::fs::PermissionsExt::from_mode(0o700));
+            let _ = fs::set_permissions(&dir, std::os::unix::fs::PermissionsExt::from_mode(0o700));
+        }
+        let mut file = None;
+        for _ in 0..8 {
+            let tag = data_encoding::HEXLOWER.encode(&crypto::random_bytes::<4>());
+            match private_new(&dir.join(format!("{now}-{tag}.esslog"))) {
+                Ok(f) => {
+                    file = Some(f);
+                    break;
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(e.into()),
+            }
+        }
+        let mut file = file.ok_or_else(|| Error::Invalid("could not create a recording file".into()))?;
+        let file_id: [u8; 16] = crypto::random_bytes();
+        file.write_all(MAGIC)?;
+        file.write_all(&file_id)?;
+        let mut w = Self { file, key, file_id, counter: 0, buf: Vec::new(), recorded: 0, capped: false, alt: false, carry: Vec::new(), last_flush: Instant::now() };
+        let meta = serde_json::to_vec(&LogMeta { server_id: server_id.into(), server_name: server_name.chars().take(200).collect(), started: now })?;
+        w.record(KIND_META, &meta)?;
+        Ok(w)
+    }
+
+    fn record(&mut self, kind: u8, payload: &[u8]) -> Result<()> {
+        let blob = crypto::seal_bytes(&self.key, &aad(&self.file_id, self.counter, kind), payload)?;
+        self.file.write_all(&(blob.len() as u32).to_be_bytes())?;
+        self.file.write_all(&blob)?;
+        self.counter += 1;
+        Ok(())
+    }
+
+    /// Take output from the server. Drops full-screen program output, and stops at [`MAX_LOG_BYTES`].
+    pub fn write(&mut self, data: &[u8]) -> Result<()> {
+        if self.capped {
+            return Ok(());
+        }
+        let kept = self.filter(data);
+        self.buf.extend_from_slice(&kept);
+        if self.recorded + self.buf.len() as u64 >= MAX_LOG_BYTES {
+            let room = MAX_LOG_BYTES.saturating_sub(self.recorded) as usize;
+            self.buf.truncate(room);
+            self.flush()?;
+            self.record(KIND_NOTE, "\n[ESS] 기록 크기 한도에 도달해 여기서 기록을 멈췄습니다. / Size limit reached; recording stopped here.\n".as_bytes())?;
+            self.capped = true;
+            return Ok(());
+        }
+        if self.buf.len() >= FLUSH_BYTES {
+            self.flush()?;
+        }
+        Ok(())
+    }
+
+    /// Whether waiting output should be written now (called on a timer).
+    pub fn due(&self) -> bool {
+        !self.buf.is_empty() && self.last_flush.elapsed() >= FLUSH_EVERY
+    }
+
+    pub fn flush(&mut self) -> Result<()> {
+        if !self.buf.is_empty() {
+            let data = std::mem::take(&mut self.buf);
+            self.recorded += data.len() as u64;
+            self.record(KIND_DATA, &data)?;
+        }
+        self.last_flush = Instant::now();
+        Ok(())
+    }
+
+    /// Write what is left and close the recording.
+    pub fn finish(mut self) -> Result<()> {
+        if !self.alt && !self.capped && !self.carry.is_empty() {
+            let c = std::mem::take(&mut self.carry);
+            self.buf.extend_from_slice(&c);
+        }
+        self.flush()?;
+        self.file.sync_data().ok();
+        Ok(())
+    }
+
+    /// Output without what a full-screen program draws. `ESC [ ? 1049 h` (also 47 and 1047) enters it,
+    /// `... l` leaves it; a sequence cut in two by a chunk boundary is joined with the next chunk.
+    fn filter(&mut self, data: &[u8]) -> Vec<u8> {
+        let mut work = std::mem::take(&mut self.carry);
+        work.extend_from_slice(data);
+        let mut out = Vec::with_capacity(work.len());
+        let mut i = 0;
+        while i < work.len() {
+            if work[i] != 0x1b {
+                if !self.alt {
+                    out.push(work[i]);
+                }
+                i += 1;
+                continue;
+            }
+            match alt_sequence(&work[i..]) {
+                Seq::Toggle(on, len) => {
+                    self.alt = on;
+                    i += len;
+                }
+                Seq::Partial => {
+                    self.carry = work[i..].to_vec();
+                    break;
+                }
+                Seq::Other => {
+                    if !self.alt {
+                        out.push(0x1b);
+                    }
+                    i += 1;
+                }
+            }
+        }
+        out
+    }
+}
+
+enum Seq {
+    /// A full-screen switch: `true` = entering, and how many bytes it takes.
+    Toggle(bool, usize),
+    /// Could still become one if more bytes arrive.
+    Partial,
+    Other,
+}
+
+fn alt_sequence(r: &[u8]) -> Seq {
+    const HEAD: &[u8] = b"\x1b[?";
+    if r.len() < HEAD.len() {
+        return if HEAD.starts_with(r) { Seq::Partial } else { Seq::Other };
+    }
+    if !r.starts_with(HEAD) {
+        return Seq::Other;
+    }
+    let digits = r[HEAD.len()..].iter().take_while(|c| c.is_ascii_digit()).count();
+    let end = HEAD.len() + digits;
+    if end >= r.len() {
+        return if digits <= 5 { Seq::Partial } else { Seq::Other };
+    }
+    let num = std::str::from_utf8(&r[HEAD.len()..end]).unwrap_or("");
+    match (r[end], num) {
+        (b'h', "47" | "1047" | "1049") => Seq::Toggle(true, end + 1),
+        (b'l', "47" | "1047" | "1049") => Seq::Toggle(false, end + 1),
+        _ => Seq::Other,
+    }
+}
+
+/// What one file holds: its meta and the raw output.
+fn read_file(path: &Path, key: &SecretKey, want_data: bool, max_data: usize) -> Result<(LogMeta, Vec<u8>, bool)> {
+    let mut f = fs::File::open(path)?;
+    let mut head = [0u8; 24];
+    f.read_exact(&mut head).map_err(|_| Error::Format("not an ESS recording".into()))?;
+    if &head[..8] != MAGIC {
+        return Err(Error::Format("not an ESS recording".into()));
+    }
+    let mut file_id = [0u8; 16];
+    file_id.copy_from_slice(&head[8..]);
+    let mut counter = 0u64;
+    let mut meta: Option<LogMeta> = None;
+    let mut data = Vec::new();
+    let mut cut = false;
+    loop {
+        let mut len = [0u8; 4];
+        match f.read_exact(&mut len) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => break,
+            Err(e) => return Err(e.into()),
+        }
+        let n = u32::from_be_bytes(len) as usize;
+        if n > MAX_RECORD {
+            return Err(Error::Format("damaged recording".into()));
+        }
+        let mut blob = vec![0u8; n];
+        if f.read_exact(&mut blob).is_err() {
+            break; // the app stopped in the middle of a write: what came before is fine
+        }
+        let kind = if counter == 0 { KIND_META } else if want_data { KIND_DATA } else { break };
+        // A note shares the counter space with data records: try the kind this record claims in turn.
+        let plain = match crypto::open_bytes(key, &aad(&file_id, counter, kind), &blob) {
+            Ok(p) => (kind, p),
+            Err(_) if kind == KIND_DATA => (KIND_NOTE, crypto::open_bytes(key, &aad(&file_id, counter, KIND_NOTE), &blob)?),
+            Err(e) => return Err(e),
+        };
+        counter += 1;
+        match plain.0 {
+            KIND_META => meta = Some(serde_json::from_slice(&plain.1).map_err(|e| Error::Format(e.to_string()))?),
+            _ => {
+                if data.len() + plain.1.len() > max_data {
+                    let room = max_data.saturating_sub(data.len());
+                    data.extend_from_slice(&plain.1[..room.min(plain.1.len())]);
+                    cut = true;
+                    break;
+                }
+                data.extend_from_slice(&plain.1);
+            }
+        }
+        if !want_data {
+            break;
+        }
+    }
+    Ok((meta.ok_or_else(|| Error::Format("recording has no header".into()))?, data, cut))
+}
+
+/// All recordings (of one server, or of every server), newest first. Files that cannot be read are skipped.
+pub fn list(root: &Path, key: &SecretKey, server_id: Option<&str>) -> Vec<LogInfo> {
+    let mut out = Vec::new();
+    let Ok(dirs) = fs::read_dir(root) else { return out };
+    for d in dirs.flatten() {
+        let sid = d.file_name().to_string_lossy().to_string();
+        if !plain_name(&sid) || server_id.is_some_and(|s| s != sid) {
+            continue;
+        }
+        let Ok(files) = fs::read_dir(d.path()) else { continue };
+        for f in files.flatten() {
+            let name = f.file_name().to_string_lossy().to_string();
+            let Some(stem) = name.strip_suffix(".esslog") else { continue };
+            if !plain_name(stem) {
+                continue;
+            }
+            let Ok(meta) = read_file(&f.path(), key, false, 0).map(|r| r.0) else { continue };
+            let bytes = f.metadata().map(|m| m.len()).unwrap_or(0);
+            out.push(LogInfo { id: format!("{sid}/{stem}"), server_id: sid.clone(), server_name: meta.server_name, started: meta.started, bytes });
+        }
+    }
+    out.sort_by(|a, b| b.started.cmp(&a.started).then_with(|| b.id.cmp(&a.id)));
+    out
+}
+
+/// One recording as plain text (control sequences removed), and whether it was cut at `max` bytes.
+pub fn read_text(root: &Path, key: &SecretKey, id: &str, max: usize) -> Result<(LogMeta, String, bool)> {
+    let (meta, data, cut) = read_file(&file_for(root, id)?, key, true, max)?;
+    Ok((meta, to_text(&data), cut))
+}
+
+pub fn delete(root: &Path, id: &str) -> Result<()> {
+    let p = file_for(root, id)?;
+    match fs::remove_file(&p) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e.into()),
+    }
+    let _ = fs::remove_dir(p.parent().unwrap_or(root)); // only if empty
+    Ok(())
+}
+
+/// Remove every recording of a server.
+pub fn delete_server(root: &Path, server_id: &str) -> Result<usize> {
+    if !plain_name(server_id) {
+        return Err(Error::Invalid("bad server id".into()));
+    }
+    let dir = root.join(server_id);
+    let n = fs::read_dir(&dir).map(|d| d.flatten().filter(|f| f.file_name().to_string_lossy().ends_with(".esslog")).count()).unwrap_or(0);
+    match fs::remove_dir_all(&dir) {
+        Ok(()) => Ok(n),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(0),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// Remove recordings older than `max_age_days` (0 = no age limit), then the oldest ones until all
+/// of them fit in `max_total` bytes. Returns how many files went.
+pub fn prune(root: &Path, max_age_days: u32, max_total: u64, now: u64) -> usize {
+    let mut files: Vec<(PathBuf, u64, u64)> = Vec::new(); // path, modified (unix), size
+    let Ok(dirs) = fs::read_dir(root) else { return 0 };
+    for d in dirs.flatten() {
+        let Ok(inner) = fs::read_dir(d.path()) else { continue };
+        for f in inner.flatten() {
+            if !f.file_name().to_string_lossy().ends_with(".esslog") {
+                continue;
+            }
+            let Ok(m) = f.metadata() else { continue };
+            let t = m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
+            files.push((f.path(), t, m.len()));
+        }
+    }
+    files.sort_by_key(|f| f.1);
+    let mut gone = 0;
+    let mut total: u64 = files.iter().map(|f| f.2).sum();
+    let limit = max_age_days as u64 * 86_400;
+    for (p, t, size) in &files {
+        let too_old = max_age_days > 0 && now.saturating_sub(*t) > limit;
+        if (too_old || total > max_total) && fs::remove_file(p).is_ok() {
+            total = total.saturating_sub(*size);
+            gone += 1;
+            let _ = fs::remove_dir(p.parent().unwrap_or(root));
+        }
+    }
+    gone
+}
+
+/// Terminal output as text: control sequences dropped, `\r`, backspace and "erase to end of line"
+/// applied the way a terminal would, so a typed line reads as it appeared on screen.
+pub fn to_text(raw: &[u8]) -> String {
+    let s = String::from_utf8_lossy(raw);
+    let mut out = String::with_capacity(s.len());
+    let mut line: Vec<char> = Vec::new();
+    let mut col = 0usize;
+    let mut it = s.chars().peekable();
+    let flush_line = |line: &mut Vec<char>, out: &mut String| {
+        let t: String = line.iter().collect();
+        out.push_str(t.trim_end());
+        line.clear();
+    };
+    while let Some(c) = it.next() {
+        match c {
+            '\x1b' => match it.peek().copied() {
+                Some('[') => {
+                    it.next();
+                    let mut params = String::new();
+                    let mut last = '\0';
+                    for n in it.by_ref() {
+                        if ('\x40'..='\x7e').contains(&n) {
+                            last = n;
+                            break;
+                        }
+                        params.push(n);
+                    }
+                    match last {
+                        'K' if params.is_empty() || params == "0" => line.truncate(col),
+                        'K' if params == "2" => {
+                            line.clear();
+                            col = 0;
+                        }
+                        'C' => col = (col + params.parse::<usize>().unwrap_or(1).max(1)).min(line.len()),
+                        'D' => col = col.saturating_sub(params.parse::<usize>().unwrap_or(1).max(1)),
+                        'P' => {
+                            let n = params.parse::<usize>().unwrap_or(1).max(1);
+                            let end = (col + n).min(line.len());
+                            if col < end {
+                                line.drain(col..end);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                Some(']') => {
+                    it.next();
+                    while let Some(n) = it.next() {
+                        if n == '\x07' {
+                            break;
+                        }
+                        if n == '\x1b' {
+                            it.next_if_eq(&'\\');
+                            break;
+                        }
+                    }
+                }
+                // ESC ( B and friends pick a character set: one more byte
+                Some('(' | ')' | '*' | '+') => {
+                    it.next();
+                    it.next();
+                }
+                Some(_) => {
+                    it.next();
+                }
+                None => {}
+            },
+            '\r' => col = 0,
+            '\n' => {
+                flush_line(&mut line, &mut out);
+                out.push('\n');
+                col = 0;
+            }
+            '\x08' => col = col.saturating_sub(1),
+            '\x07' => {}
+            c if c.is_control() && c != '\t' => {}
+            c => {
+                if col < line.len() {
+                    line[col] = c;
+                } else {
+                    line.push(c);
+                }
+                col += 1;
+            }
+        }
+    }
+    flush_line(&mut line, &mut out);
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn key() -> SecretKey {
+        derive_key(&Zeroizing::new([7u8; KEY_LEN]))
+    }
+
+    fn one(root: &Path, key: &SecretKey) -> LogInfo {
+        let l = list(root, key, None);
+        assert_eq!(l.len(), 1);
+        l.into_iter().next().unwrap()
+    }
+
+    #[test]
+    fn round_trip_lists_and_reads_back_as_text() {
+        let d = tempfile::tempdir().unwrap();
+        let mut w = LogWriter::create(d.path(), key(), "srv1", "웹 서버", 1000).unwrap();
+        w.write(b"ops@web:~$ ls\r\n").unwrap();
+        w.write("a.txt  \x1b[0m\x1b[01;34mdocs\x1b[0m\r\n한글\r\n".as_bytes()).unwrap();
+        w.finish().unwrap();
+        let info = one(d.path(), &key());
+        assert_eq!((info.server_id.as_str(), info.server_name.as_str(), info.started), ("srv1", "웹 서버", 1000));
+        let (meta, text, cut) = read_text(d.path(), &key(), &info.id, MAX_TEXT_BYTES).unwrap();
+        assert_eq!(meta.server_name, "웹 서버");
+        assert_eq!(text, "ops@web:~$ ls\na.txt  docs\n한글\n");
+        assert!(!cut);
+    }
+
+    #[test]
+    fn the_file_holds_no_plain_text_and_needs_the_right_key() {
+        let d = tempfile::tempdir().unwrap();
+        let mut w = LogWriter::create(d.path(), key(), "s", "name-visible?", 5).unwrap();
+        w.write(b"SECRET-TOKEN-123").unwrap();
+        w.finish().unwrap();
+        let info = one(d.path(), &key());
+        let bytes = fs::read(file_for(d.path(), &info.id).unwrap()).unwrap();
+        let hay = String::from_utf8_lossy(&bytes);
+        assert!(!hay.contains("SECRET-TOKEN") && !hay.contains("name-visible"), "neither output nor server name is readable");
+        let other = derive_key(&Zeroizing::new([8u8; KEY_LEN]));
+        assert!(list(d.path(), &other, None).is_empty(), "another key cannot even list it");
+        assert!(read_text(d.path(), &other, &info.id, MAX_TEXT_BYTES).is_err());
+    }
+
+    #[test]
+    fn a_changed_removed_or_reordered_record_fails() {
+        let d = tempfile::tempdir().unwrap();
+        let mut w = LogWriter::create(d.path(), key(), "s", "n", 5).unwrap();
+        for i in 0..3 {
+            w.write(format!("line {i}\n").as_bytes()).unwrap();
+            w.flush().unwrap();
+        }
+        w.finish().unwrap();
+        let id = one(d.path(), &key()).id;
+        let p = file_for(d.path(), &id).unwrap();
+        let orig = fs::read(&p).unwrap();
+        assert!(read_text(d.path(), &key(), &id, MAX_TEXT_BYTES).is_ok());
+
+        let mut flipped = orig.clone();
+        let at = flipped.len() - 5;
+        flipped[at] ^= 1;
+        fs::write(&p, &flipped).unwrap();
+        assert!(read_text(d.path(), &key(), &id, MAX_TEXT_BYTES).is_err(), "a flipped byte");
+
+        // remove the first data record (right after the meta record)
+        let first = 24;
+        let meta_len = u32::from_be_bytes(orig[first..first + 4].try_into().unwrap()) as usize;
+        let rec2 = first + 4 + meta_len;
+        let rec2_len = u32::from_be_bytes(orig[rec2..rec2 + 4].try_into().unwrap()) as usize;
+        let mut cut = orig[..rec2].to_vec();
+        cut.extend_from_slice(&orig[rec2 + 4 + rec2_len..]);
+        fs::write(&p, &cut).unwrap();
+        assert!(read_text(d.path(), &key(), &id, MAX_TEXT_BYTES).is_err(), "a record taken out of the middle");
+    }
+
+    #[test]
+    fn a_write_cut_short_by_a_crash_still_reads_what_came_before() {
+        let d = tempfile::tempdir().unwrap();
+        let mut w = LogWriter::create(d.path(), key(), "s", "n", 5).unwrap();
+        w.write(b"first\n").unwrap();
+        w.flush().unwrap();
+        w.write(b"second\n").unwrap();
+        w.flush().unwrap();
+        drop(w);
+        let id = one(d.path(), &key()).id;
+        let p = file_for(d.path(), &id).unwrap();
+        let bytes = fs::read(&p).unwrap();
+        fs::write(&p, &bytes[..bytes.len() - 10]).unwrap();
+        let (_, text, _) = read_text(d.path(), &key(), &id, MAX_TEXT_BYTES).unwrap();
+        assert_eq!(text, "first\n");
+    }
+
+    #[test]
+    fn full_screen_programs_are_left_out_even_when_the_switch_is_split() {
+        let d = tempfile::tempdir().unwrap();
+        let mut w = LogWriter::create(d.path(), key(), "s", "n", 5).unwrap();
+        w.write(b"before\r\n").unwrap();
+        w.write(b"\x1b[?10").unwrap(); // the sequence is cut here
+        w.write(b"49hVIM SCREEN GARBAGE\r\nmore garbage").unwrap();
+        w.write(b"\x1b[?1049l").unwrap();
+        w.write(b"after\r\n").unwrap();
+        w.write(b"\x1b[?1h not alt \x1b[?2004h\r\n").unwrap();
+        w.finish().unwrap();
+        let id = one(d.path(), &key()).id;
+        let (_, text, _) = read_text(d.path(), &key(), &id, MAX_TEXT_BYTES).unwrap();
+        assert!(!text.contains("GARBAGE"), "{text}");
+        assert!(text.contains("before") && text.contains("after") && text.contains("not alt"), "{text}");
+    }
+
+    #[test]
+    fn the_size_limit_stops_the_recording_with_a_note() {
+        let d = tempfile::tempdir().unwrap();
+        let mut w = LogWriter::create(d.path(), key(), "s", "n", 5).unwrap();
+        let chunk = vec![b'x'; 1024 * 1024];
+        for _ in 0..25 {
+            w.write(&chunk).unwrap();
+        }
+        w.finish().unwrap();
+        let id = one(d.path(), &key()).id;
+        let (_, text, _) = read_text(d.path(), &key(), &id, 64 * 1024 * 1024).unwrap();
+        assert!(text.len() as u64 <= MAX_LOG_BYTES + 400, "{}", text.len());
+        assert!(text.contains("Size limit reached"));
+    }
+
+    #[test]
+    fn reading_is_cut_at_the_screen_limit() {
+        let d = tempfile::tempdir().unwrap();
+        let mut w = LogWriter::create(d.path(), key(), "s", "n", 5).unwrap();
+        w.write(&vec![b'y'; 100_000]).unwrap();
+        w.finish().unwrap();
+        let id = one(d.path(), &key()).id;
+        let (_, text, cut) = read_text(d.path(), &key(), &id, 1000).unwrap();
+        assert!(cut && text.len() == 1000);
+    }
+
+    #[test]
+    fn ids_cannot_leave_the_folder() {
+        let d = tempfile::tempdir().unwrap();
+        for bad in ["../x/y", "a/../b", "a/b/c", "/etc/passwd", "a", "a/", "/b", "a/b.c", ""] {
+            assert!(file_for(d.path(), bad).is_err(), "{bad}");
+        }
+        assert!(delete(d.path(), "../../etc/passwd").is_err());
+        assert!(LogWriter::create(d.path(), key(), "../evil", "n", 1).is_err());
+        assert!(delete_server(d.path(), "..").is_err());
+    }
+
+    #[test]
+    fn delete_and_prune() {
+        let d = tempfile::tempdir().unwrap();
+        for (sid, t) in [("a", 100u64), ("a", 200), ("b", 300)] {
+            let mut w = LogWriter::create(d.path(), key(), sid, sid, t).unwrap();
+            w.write(&vec![b'z'; 4000]).unwrap();
+            w.finish().unwrap();
+        }
+        assert_eq!(list(d.path(), &key(), None).len(), 3);
+        assert_eq!(list(d.path(), &key(), Some("a")).len(), 2);
+        let first = list(d.path(), &key(), Some("b"))[0].id.clone();
+        delete(d.path(), &first).unwrap();
+        assert_eq!(list(d.path(), &key(), None).len(), 2);
+        assert!(!d.path().join("b").exists(), "an emptied folder goes too");
+        assert_eq!(delete_server(d.path(), "a").unwrap(), 2);
+        assert!(list(d.path(), &key(), None).is_empty());
+
+        // prune: by age, then by total size (files were just written, so "now" is moved forward)
+        for t in [1u64, 2, 3] {
+            let mut w = LogWriter::create(d.path(), key(), "p", "p", t).unwrap();
+            w.write(&vec![b'q'; 5000]).unwrap();
+            w.finish().unwrap();
+        }
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+        assert_eq!(prune(d.path(), 0, u64::MAX, now), 0, "no limits, nothing goes");
+        assert_eq!(prune(d.path(), 30, u64::MAX, now), 0, "all are new");
+        assert_eq!(prune(d.path(), 30, u64::MAX, now + 40 * 86_400), 3, "all are older than 30 days then");
+        for t in [1u64, 2, 3] {
+            let mut w = LogWriter::create(d.path(), key(), "p", "p", t).unwrap();
+            w.write(&vec![b'q'; 5000]).unwrap();
+            w.finish().unwrap();
+        }
+        let left = prune(d.path(), 0, 6000, now);
+        assert!(left >= 1 && list(d.path(), &key(), None).len() <= 1, "oldest removed until it fits");
+    }
+
+    #[test]
+    fn text_follows_the_terminal_for_returns_backspaces_and_erase() {
+        assert_eq!(to_text(b"abc\rX\r\n"), "Xbc\n");
+        assert_eq!(to_text(b"ls -z\x08\x08-l\r\n"), "ls -l\n", "backspace then retype overwrites");
+        assert_eq!(to_text(b"hello\x1b[3D\x1b[Kp\r\n"), "hep\n");
+        assert_eq!(to_text(b"\x1b]0;title\x07\x1b]7;file:///x\x1b\\prompt$ \r\n"), "prompt$\n", "OSC sequences go");
+        assert_eq!(to_text(b"50%\r100%\r\ndone"), "100%\ndone");
+        assert_eq!(to_text("tab\there\r\n".as_bytes()), "tab\there\n");
+    }
+}

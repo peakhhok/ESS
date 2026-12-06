@@ -87,6 +87,31 @@ pub fn seal(key: &SecretKey, aad: &[u8], plaintext: &[u8]) -> Result<Sealed> {
     Ok(Sealed { nonce: B64.encode(nonce), ct: B64.encode(ct) })
 }
 
+/// Like [`seal`], but as raw bytes `nonce || ciphertext` (for files that hold many small records).
+pub fn seal_bytes(key: &SecretKey, aad: &[u8], plaintext: &[u8]) -> Result<Vec<u8>> {
+    let cipher = XChaCha20Poly1305::new(key.as_slice().into());
+    let nonce: [u8; NONCE_LEN] = random_bytes();
+    let ct = cipher
+        .encrypt(XNonce::from_slice(&nonce), Payload { msg: plaintext, aad })
+        .map_err(|_| Error::Crypto("encryption failed".into()))?;
+    let mut out = Vec::with_capacity(NONCE_LEN + ct.len());
+    out.extend_from_slice(&nonce);
+    out.extend_from_slice(&ct);
+    Ok(out)
+}
+
+pub fn open_bytes(key: &SecretKey, aad: &[u8], blob: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
+    if blob.len() < NONCE_LEN + 16 {
+        return Err(Error::Decrypt);
+    }
+    let (nonce, ct) = blob.split_at(NONCE_LEN);
+    let cipher = XChaCha20Poly1305::new(key.as_slice().into());
+    cipher
+        .decrypt(XNonce::from_slice(nonce), Payload { msg: ct, aad })
+        .map(Zeroizing::new)
+        .map_err(|_| Error::Decrypt)
+}
+
 pub fn open(key: &SecretKey, aad: &[u8], sealed: &Sealed) -> Result<Zeroizing<Vec<u8>>> {
     let nonce = B64.decode(&sealed.nonce).map_err(|_| Error::Decrypt)?;
     if nonce.len() != NONCE_LEN {

@@ -65,6 +65,12 @@ pub struct Vault {
 }
 
 impl Vault {
+    /// The key that seals session recordings: derived from the data key, so it changes only if the data
+    /// key does (a password change keeps it, so old recordings stay readable). Lives in memory only.
+    pub fn session_log_key(&self) -> SecretKey {
+        crate::sesslog::derive_key(&self.dek)
+    }
+
     /// Create a new empty vault. Returns it together with the one-time recovery key
     /// that the caller must show to the user.
     pub fn create(password: &str) -> Result<(Self, String)> {

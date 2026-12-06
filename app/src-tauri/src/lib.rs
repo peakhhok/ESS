@@ -183,6 +183,58 @@ async fn backup_export(
     Ok(Some(path.display().to_string()))
 }
 
+// ---- 세션 기록 ------------------------------------------------------------------------
+
+#[derive(serde::Serialize)]
+struct LogText {
+    server_name: String,
+    started: u64,
+    text: String,
+    cut: bool,
+}
+
+#[tauri::command]
+fn session_log_list(state: State<AppState>, server_id: Option<String>) -> R<Vec<ess_core::sesslog::LogInfo>> {
+    state.svc.session_logs(server_id.as_deref()).map_err(e)
+}
+
+#[tauri::command]
+async fn session_log_read(state: State<'_, AppState>, id: String) -> R<LogText> {
+    let svc = state.svc.clone();
+    let (server_name, started, text, cut) = blocking(move || svc.session_log_text(&id)).await?;
+    Ok(LogText { server_name, started, text, cut })
+}
+
+#[tauri::command]
+fn session_log_delete(state: State<AppState>, id: String) -> R<()> {
+    state.svc.session_log_delete(&id).map_err(e)
+}
+
+#[tauri::command]
+fn session_log_delete_server(state: State<AppState>, server_id: String) -> R<usize> {
+    state.svc.session_log_delete_server(&server_id).map_err(e)
+}
+
+/// Save one recording as a plain text file (the place is chosen in a native dialog). The file is not
+/// encrypted: the page says so before this is called. Returns the file's name, or `None` when the
+/// dialog was closed.
+#[tauri::command]
+async fn session_log_export(app: AppHandle, state: State<'_, AppState>, id: String) -> R<Option<String>> {
+    let svc = state.svc.clone();
+    let (server_name, started, text) = blocking(move || svc.session_log_full_text(&id)).await?;
+    let safe: String = server_name.chars().map(|c| if c.is_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).take(40).collect();
+    let name = format!("ESS-session-{safe}-{started}.txt");
+    let app2 = app.clone();
+    let picked = tauri::async_runtime::spawn_blocking(move || {
+        app2.dialog().file().set_title("세션 기록 저장").set_file_name(name).add_filter("텍스트", &["txt"]).blocking_save_file()
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    let Some(path) = picked.and_then(|p| p.into_path().ok()) else { return Ok(None) };
+    std::fs::write(&path, text.as_bytes()).map_err(|e| e.to_string())?;
+    Ok(Some(path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()))
+}
+
 /// Pick a backup file in a native dialog and keep it in memory. Returns its file name, or `None` when the
 /// dialog was closed.
 #[tauri::command]
@@ -632,17 +684,44 @@ async fn open_terminal(
     let id = session_id;
     state.svc.register_terminal(id.clone(), handle).await;
 
+    // 세션 기록: only for a server that has it switched on. Trouble here must never stop the terminal.
+    let (mut logw, log_note) = match state.svc.session_log_writer(&server_id) {
+        Ok(w) => (w, None),
+        Err(err) => (None, Some(format!("\r\n[ESS] 세션 기록을 시작하지 못했습니다: {err} / Could not start the session recording.\r\n"))),
+    };
     let svc = state.svc.clone();
     let sid = id;
     tauri::async_runtime::spawn(async move {
         let event = format!("terminal-{sid}");
-        while let Some(ev) = rx.recv().await {
+        if let Some(n) = log_note {
+            let _ = app.emit(&event, json!({ "kind": "data", "data": B64.encode(n) }));
+        }
+        loop {
+            // wake up now and then so output that is waiting gets written even when the server goes quiet
+            let ev = match tokio::time::timeout(std::time::Duration::from_secs(1), rx.recv()).await {
+                Ok(Some(ev)) => ev,
+                Ok(None) => break,
+                Err(_) => {
+                    if logw.as_ref().is_some_and(|w| w.due()) && logw.as_mut().is_some_and(|w| w.flush().is_err()) {
+                        logw = None;
+                    }
+                    continue;
+                }
+            };
+            if let (ess_ssh::TerminalEvent::Data(d), Some(w)) = (&ev, logw.as_mut()) {
+                if w.write(d).is_err() {
+                    logw = None;
+                }
+            }
             let payload = match ev {
                 ess_ssh::TerminalEvent::Data(d) => json!({ "kind": "data", "data": B64.encode(d) }),
                 ess_ssh::TerminalEvent::Exit(c) => json!({ "kind": "exit", "code": c }),
                 ess_ssh::TerminalEvent::Closed => json!({ "kind": "closed" }),
             };
             let _ = app.emit(&event, payload);
+        }
+        if let Some(w) = logw.take() {
+            let _ = w.finish();
         }
         svc.forget_terminal(&sid).await;
     });
@@ -1646,6 +1725,11 @@ pub fn run() {
             chat_delete,
             clear_change_history,
             report_notes,
+            session_log_list,
+            session_log_read,
+            session_log_delete,
+            session_log_delete_server,
+            session_log_export,
             command_save,
             command_delete,
             command_order,

@@ -848,3 +848,11 @@ button.sr-base-i:hover { background: var(--panel-2); }
 .ts-btn.on { color: var(--accent); border-color: var(--accent); }
 .lock-update { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 12px; }
 .lock-update[hidden] { display: none; }
+
+/* 세션 기록 */
+.lg-tabs { display: flex; gap: 6px; padding: 0 4px 6px; }
+.sl-list { display: flex; flex-direction: column; gap: 4px; overflow: auto; min-height: 0; }
+.sl-row { display: grid; grid-template-columns: 170px 1fr auto; gap: 12px; align-items: center; padding: 9px 12px; border: 1px solid var(--line); border-radius: 8px; cursor: pointer; }
+.sl-row:hover { background: var(--panel-2); }
+.sl-name { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sl-size { font-size: 12px; }

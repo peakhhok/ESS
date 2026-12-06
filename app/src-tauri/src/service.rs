@@ -112,6 +112,9 @@ pub struct ServerInput {
     /// Marked as a jump host that is rarely logged into directly.
     #[serde(default)]
     pub jump_only: bool,
+    /// Record this server's terminals (세션 기록), encrypted.
+    #[serde(default)]
+    pub session_log: bool,
 }
 
 /// A switched-on port forward. Memory only: it ends with the vault lock and with the app.
@@ -618,6 +621,7 @@ impl Service {
             })?;
             data.server_mut(&id)?.note = input.note;
             data.server_mut(&id)?.jump_only = input.jump_only;
+            data.server_mut(&id)?.session_log = input.session_log && !input.jump_only;
             data.set_via(&id, input.via)?;
             v.data = data;
             v.save(&self.path)?;
@@ -656,6 +660,7 @@ impl Service {
             s.authorized_options = validated.authorized_options;
             s.note = input.note;
             s.jump_only = input.jump_only;
+            s.session_log = input.session_log && !input.jump_only;
             // Rejected (loop, too deep, unknown) -> restore what was there, nothing is saved.
             if let Err(e) = v.data.set_via(id, input.via) {
                 *v.data.server_mut(id)? = before;
@@ -669,7 +674,64 @@ impl Service {
         self.with_vault_mut(|v| {
             v.data.remove_server(id)?;
             v.save(&self.path)
-        })
+        })?;
+        // The recordings of a server that is gone go with it (they are listed per server).
+        let _ = ess_core::sesslog::delete_server(&self.log_root(), id);
+        Ok(())
+    }
+
+    // ---- session recordings (세션 기록) ---------------------------------------------------
+
+    fn log_root(&self) -> PathBuf {
+        self.path.parent().map(Path::to_path_buf).unwrap_or_default().join("session-logs")
+    }
+
+    /// A writer for a new session of this server, if the server records its sessions. Old recordings
+    /// are cleaned up first (age and total size). `None` = this server is not recorded.
+    pub fn session_log_writer(&self, server_id: &str) -> Result<Option<ess_core::sesslog::LogWriter>> {
+        let (key, name, days) = {
+            let g = self.with_vault(|v| {
+                let s = v.data.server(server_id)?;
+                Ok(s.session_log.then(|| (v.session_log_key(), s.name.clone(), v.data.settings.session_log_days)))
+            })?;
+            match g {
+                Some(x) => x,
+                None => return Ok(None),
+            }
+        };
+        let root = self.log_root();
+        let now = now();
+        ess_core::sesslog::prune(&root, days, ess_core::sesslog::MAX_TOTAL_BYTES, now);
+        Ok(Some(ess_core::sesslog::LogWriter::create(&root, key, server_id, &name, now)?))
+    }
+
+    pub fn session_logs(&self, server_id: Option<&str>) -> Result<Vec<ess_core::sesslog::LogInfo>> {
+        let key = self.with_vault(|v| Ok(v.session_log_key()))?;
+        Ok(ess_core::sesslog::list(&self.log_root(), &key, server_id))
+    }
+
+    /// One recording as text for the screen: (server name, start, text, cut short).
+    pub fn session_log_text(&self, id: &str) -> Result<(String, u64, String, bool)> {
+        let key = self.with_vault(|v| Ok(v.session_log_key()))?;
+        let (meta, text, cut) = ess_core::sesslog::read_text(&self.log_root(), &key, id, ess_core::sesslog::MAX_TEXT_BYTES)?;
+        Ok((meta.server_name, meta.started, text, cut))
+    }
+
+    /// The whole recording as text, for saving to a file (not cut at the screen limit).
+    pub fn session_log_full_text(&self, id: &str) -> Result<(String, u64, String)> {
+        let key = self.with_vault(|v| Ok(v.session_log_key()))?;
+        let (meta, text, _) = ess_core::sesslog::read_text(&self.log_root(), &key, id, ess_core::sesslog::MAX_LOG_BYTES as usize + 4096)?;
+        Ok((meta.server_name, meta.started, text))
+    }
+
+    pub fn session_log_delete(&self, id: &str) -> Result<()> {
+        self.with_vault(|_| Ok(()))?; // only while unlocked
+        ess_core::sesslog::delete(&self.log_root(), id)
+    }
+
+    pub fn session_log_delete_server(&self, server_id: &str) -> Result<usize> {
+        self.with_vault(|_| Ok(()))?;
+        ess_core::sesslog::delete_server(&self.log_root(), server_id)
     }
 
     /// Store the host key fingerprint the user confirmed.
@@ -707,6 +769,7 @@ impl Service {
         }
         let mut settings = settings;
         settings.retired_key_days = settings.retired_key_days.min(3650);
+        settings.session_log_days = settings.session_log_days.min(3650);
         // the model name ends up on a command line: keep only a plain name
         settings.ai_model = settings.ai_model.trim().to_string();
         if !settings.ai_model.is_empty() && !ess_ai::model_ok(&settings.ai_model) {
@@ -1208,6 +1271,7 @@ mod tests {
             note: String::new(),
             via: None,
             jump_only: false,
+            session_log: false,
         }
     }
 
@@ -1669,6 +1733,51 @@ mod tests {
         s.lock().unwrap();
         s.unlock("a-long-password").unwrap();
         assert_eq!(s.overview().unwrap().keys.iter().filter(|k| k.kind == ess_core::model::CredKind::Password).count(), 1);
+    }
+
+    #[test]
+    fn session_recordings_are_per_server_opt_in_encrypted_and_survive_a_password_change() {
+        let (s, d) = svc();
+        s.create("a-long-password").unwrap();
+        s.generate_key("k").unwrap();
+        let kid = s.overview().unwrap().keys[0].id.clone();
+        let off = s.add_server(input(&kid)).unwrap();
+        let on = s.add_server(ServerInput { name: "rec".into(), host: "10.0.0.9".into(), session_log: true, ..input(&kid) }).unwrap();
+        assert!(s.session_log_writer(&off).unwrap().is_none(), "off by default");
+        let mut w = s.session_log_writer(&on).unwrap().expect("switched on");
+        w.write(b"hello from the server\r\n").unwrap();
+        w.finish().unwrap();
+        let list = s.session_logs(None).unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!((list[0].server_id.as_str(), list[0].server_name.as_str()), (on.as_str(), "rec"));
+        assert_eq!(s.session_log_text(&list[0].id).unwrap().2, "hello from the server\n");
+        let disk = std::fs::read(d.path().join("session-logs").join(&list[0].id).with_extension("esslog")).unwrap();
+        assert!(!String::from_utf8_lossy(&disk).contains("hello from"), "encrypted on disk");
+
+        // a jump host is never recorded; the flag follows edits
+        let jump = s.add_server(ServerInput { name: "j".into(), host: "10.0.0.8".into(), jump_only: true, session_log: true, ..input(&kid) }).unwrap();
+        assert!(s.session_log_writer(&jump).unwrap().is_none());
+        s.update_server(&on, ServerInput { name: "rec".into(), host: "10.0.0.9".into(), session_log: false, ..input(&kid) }).unwrap();
+        assert!(s.session_log_writer(&on).unwrap().is_none(), "switched off again");
+
+        // locked: nothing can be listed or read; a new master password keeps old recordings readable
+        let id = list[0].id.clone();
+        s.lock().unwrap();
+        assert!(s.session_logs(None).is_err() && s.session_log_text(&id).is_err());
+        s.unlock("a-long-password").unwrap();
+        s.change_password("a-long-password", "another-long-password").unwrap();
+        s.lock().unwrap();
+        s.unlock("another-long-password").unwrap();
+        assert_eq!(s.session_log_text(&id).unwrap().2, "hello from the server\n");
+
+        // removing the server removes its recordings; deleting one works
+        s.session_log_delete(&id).unwrap();
+        assert!(s.session_logs(None).unwrap().is_empty());
+        s.update_server(&on, ServerInput { name: "rec".into(), host: "10.0.0.9".into(), session_log: true, ..input(&kid) }).unwrap();
+        s.session_log_writer(&on).unwrap().unwrap().finish().unwrap();
+        assert_eq!(s.session_logs(Some(&on)).unwrap().len(), 1);
+        s.remove_server(&on).unwrap();
+        assert!(s.session_logs(None).unwrap().is_empty());
     }
 
     #[test]
