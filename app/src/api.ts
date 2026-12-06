@@ -32,6 +32,8 @@ export interface Server {
   forwards: Forward[];
   /** Record this server's terminal sessions, encrypted (세션 기록). */
   session_log: boolean;
+  /** Colour marking the server: "" = automatic (red for prod), "none", or a colour name. */
+  color: string;
 }
 
 /** One saved terminal recording. */
@@ -119,6 +121,12 @@ export interface Settings {
   retired_key_days: number;
   /** Delete session recordings older than this many days; 0 = keep until deleted by hand. */
   session_log_days: number;
+  /** Terminal look: font size (pt), font family list ("" = built-in), theme id, cursor shape, scrollback lines. */
+  term_font_size: number;
+  term_font: string;
+  term_theme: string;
+  term_cursor: string;
+  term_scrollback: number;
   /** The AI helper (the user's own Claude Code) is on. */
   ai_enabled: boolean;
   /** Model name for Claude Code; empty = its default. */
@@ -254,6 +262,7 @@ export interface ServerInput {
   via: string | null;
   jump_only: boolean;
   session_log?: boolean;
+  color?: string;
 }
 
 export type Outcome =

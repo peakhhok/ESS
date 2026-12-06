@@ -128,6 +128,33 @@ pub struct Server {
     /// Record what happens in this server's terminals, encrypted on this PC (세션 기록). Off by default.
     #[serde(default)]
     pub session_log: bool,
+    /// Colour that marks this server's tab and terminal: "" = automatic (red for a prod server, none
+    /// otherwise), "none" = never, or one of `SERVER_COLORS`.
+    #[serde(default)]
+    pub color: String,
+}
+
+/// The colours a server can be marked with.
+pub const SERVER_COLORS: [&str; 6] = ["red", "orange", "yellow", "green", "blue", "purple"];
+
+/// A server colour as stored: only "", "none" or a known name survive.
+pub fn clean_color(c: &str) -> String {
+    let c = c.trim().to_ascii_lowercase();
+    if c == "none" || SERVER_COLORS.contains(&c.as_str()) { c } else { String::new() }
+}
+
+/// Terminal looks the app offers.
+pub const TERM_THEMES: [&str; 5] = ["dark", "light", "solarized", "contrast", "dracula"];
+pub const TERM_CURSORS: [&str; 3] = ["block", "bar", "underline"];
+
+/// Keep terminal look settings inside what the screen can use (a hand-edited or newer vault may hold anything).
+pub fn clean_term_settings(s: &mut Settings) {
+    s.term_font_size = s.term_font_size.clamp(8, 32);
+    s.term_scrollback = s.term_scrollback.clamp(1_000, 200_000);
+    if !TERM_THEMES.contains(&s.term_theme.as_str()) { s.term_theme = default_theme(); }
+    if !TERM_CURSORS.contains(&s.term_cursor.as_str()) { s.term_cursor = default_cursor(); }
+    // a font family is a list of names: letters, digits, spaces and a few separators only
+    s.term_font = s.term_font.trim().chars().filter(|c| c.is_alphanumeric() || matches!(c, ' ' | ',' | '.' | '_' | '-' | '\'' | '"')).take(120).collect();
 }
 
 /// Most jump hosts one connection may pass through.
@@ -196,6 +223,34 @@ pub struct Settings {
     /// size limit). Older vaults: 90.
     #[serde(default = "default_log_days")]
     pub session_log_days: u32,
+    /// Terminal look (font size in pt, font family list — empty = built-in list, colour theme, cursor
+    /// shape, lines kept for scrolling back). Older vaults: the values the app always used.
+    #[serde(default = "default_font_size")]
+    pub term_font_size: u16,
+    #[serde(default)]
+    pub term_font: String,
+    #[serde(default = "default_theme")]
+    pub term_theme: String,
+    #[serde(default = "default_cursor")]
+    pub term_cursor: String,
+    #[serde(default = "default_scrollback")]
+    pub term_scrollback: u32,
+}
+
+fn default_font_size() -> u16 {
+    14
+}
+
+fn default_theme() -> String {
+    "dark".into()
+}
+
+fn default_cursor() -> String {
+    "block".into()
+}
+
+fn default_scrollback() -> u32 {
+    20_000
 }
 
 fn default_true() -> bool {
@@ -222,6 +277,11 @@ impl Default for Settings {
             ai_ack_enable: 0,
             ai_ack_exec: 0,
             session_log_days: 90,
+            term_font_size: default_font_size(),
+            term_font: String::new(),
+            term_theme: default_theme(),
+            term_cursor: default_cursor(),
+            term_scrollback: default_scrollback(),
         }
     }
 }
@@ -486,6 +546,7 @@ impl VaultData {
             jump_only: false,
             forwards: vec![],
             session_log: false,
+            color: String::new(),
         });
         Ok(id)
     }
@@ -574,6 +635,30 @@ impl VaultData {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn terminal_look_settings_have_old_defaults_and_stay_in_range() {
+        // an older vault holds none of the new fields
+        let old: Settings = serde_json::from_str(r#"{"auto_lock_secs":300,"rotation_reminder_days":90,"default_authorized_options":null}"#).unwrap();
+        assert_eq!((old.term_font_size, old.term_theme.as_str(), old.term_cursor.as_str(), old.term_scrollback), (14, "dark", "block", 20_000));
+        assert!(old.term_font.is_empty());
+        let mut s = Settings { term_font_size: 400, term_scrollback: 5, term_theme: "nope".into(), term_cursor: "x".into(), term_font: "  Fira Code, \"Cascadia Mono\"; } body{x:y}  ".into(), ..Settings::default() };
+        clean_term_settings(&mut s);
+        assert_eq!((s.term_font_size, s.term_scrollback, s.term_theme.as_str(), s.term_cursor.as_str()), (32, 1_000, "dark", "block"));
+        assert_eq!(s.term_font, "Fira Code, \"Cascadia Mono\"  bodyxy", "braces, semicolons and colons are dropped");
+        s.term_font = "a".repeat(500);
+        clean_term_settings(&mut s);
+        assert_eq!(s.term_font.len(), 120);
+    }
+
+    #[test]
+    fn server_colours_are_only_known_names() {
+        assert_eq!(clean_color(" RED "), "red");
+        assert_eq!(clean_color("none"), "none");
+        assert_eq!(clean_color(""), "");
+        assert_eq!(clean_color("#ff0000"), "", "anything else falls back to automatic");
+        assert_eq!(clean_color("red; x"), "");
+    }
     use super::*;
 
     #[test]

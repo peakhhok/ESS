@@ -891,3 +891,9 @@ button.sr-base-i:hover { background: var(--panel-2); }
 .bc .callout { margin-bottom: 0; }
 .bcast-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .bcast-banner .btn { flex: none; }
+
+/* 터미널 모양 · 서버 색 표시 */
+.term-sample { margin: 6px 0 14px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; white-space: pre; overflow: hidden; line-height: 1.35; }
+.tab.colored { position: relative; }
+.tab.colored::before, .pane.colored::before { content: ""; position: absolute; left: 0; right: 0; top: 0; height: 3px; background: var(--srv); z-index: 4; pointer-events: none; }
+.server.colored { box-shadow: inset 3px 0 0 var(--srv); }

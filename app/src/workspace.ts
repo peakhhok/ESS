@@ -17,6 +17,7 @@ import { folded, saveFolded } from "./serverlist";
 import { NameReader } from "./names";
 import { clampRatio, MIN_PANE_PX, SNAP_EDGE, snapPlan, snapZoneAt, SplitLayout, type SnapZone, type SplitDir } from "./split";
 import { commandPane } from "./commands";
+import { colorLabel, lookOf, serverColor, SERVER_COLORS } from "./termlook";
 import { serverWizard } from "./wizard";
 import { hasProd, pickTargets, type BcastTarget } from "./broadcast";
 import { b64decode, b64encode, clear, contextMenu, copyText, field, h, modal, toast, type MenuEntry } from "./util";
@@ -745,6 +746,7 @@ export async function setJumpOnly(s: Server, on: boolean) {
     await api.updateServer(s.id, {
       name: s.name, host: s.host, port: s.port, user: s.user, key_id: s.key_id, tags: s.tags,
       authorized_options: s.authorized_options, note: s.note, via: s.via, jump_only: on,
+      session_log: s.session_log && !on, color: s.color,
     });
     await reload();
     toast(on ? t("'{0}'을(를) 경유 서버로 바꿨습니다", s.name) : t("'{0}'을(를) 일반 서버로 되돌렸습니다", s.name));
@@ -755,6 +757,55 @@ export async function setJumpOnly(s: Server, on: boolean) {
 export function bindWorkspace(overview: Overview, onReload: () => Promise<void>) {
   ov = overview;
   reload = onReload;
+  applyLook();
+  for (const s of sessions.values()) {
+    // a server edited meanwhile: its colour and tags follow (the connection itself is unchanged)
+    const fresh = overview.servers.find((x) => x.id === s.server.id);
+    if (fresh) s.server = { ...s.server, color: fresh.color, tags: fresh.tags };
+    paintColor(s);
+  }
+}
+
+// ---- terminal look (theme, font, cursor) and the colour that marks a server --------------------------
+
+let lookKey = "";
+/** Apply the vault's look settings to every open terminal (a no-op when nothing changed). */
+function applyLook() {
+  if (!ov) return;
+  const look = lookOf(ov.settings);
+  const key = JSON.stringify(look);
+  if (key === lookKey) return;
+  lookKey = key;
+  for (const s of sessions.values()) {
+    s.term.options.fontFamily = look.fontFamily;
+    s.term.options.fontSize = look.fontSize;
+    s.term.options.cursorStyle = look.cursorStyle;
+    s.term.options.scrollback = look.scrollback;
+    s.term.options.theme = look.theme;
+    s.pane.style.background = look.theme.background ?? "";
+  }
+  requestAnimationFrame(refitShown);
+}
+
+/** Mark the tab and the terminal of a server that has a colour (prod = red unless chosen otherwise). */
+function paintColor(s: Session) {
+  const c = serverColor(s.server);
+  for (const el of [s.tab, s.pane]) {
+    el.classList.toggle("colored", !!c);
+    if (c) el.style.setProperty("--srv", c); else el.style.removeProperty("--srv");
+  }
+}
+
+/** Ctrl + mouse wheel changes the font size; the new size is kept in the vault's settings. */
+let zoomTimer: number | undefined;
+function zoomFont(delta: number) {
+  if (!ov) return;
+  const next = Math.max(8, Math.min(32, (ov.settings.term_font_size ?? 14) + delta));
+  if (next === ov.settings.term_font_size) return;
+  ov.settings = { ...ov.settings, term_font_size: next };
+  applyLook();
+  window.clearTimeout(zoomTimer);
+  zoomTimer = window.setTimeout(() => { void api.updateSettings(ov.settings).catch(() => {}); }, 700);
 }
 
 /** `split`: put the new session next to an open one (see splitSession). Returns the new session's id, or null if none was opened. */
@@ -901,14 +952,17 @@ async function openSession(server: Server, opts: OpenOptions = {}): Promise<stri
   const pane = h("div", { class: "pane" });
   panes.querySelector(".empty")?.remove();
   panes.append(pane);
+  const look = lookOf(ov?.settings);
   const term = new Terminal({
     cursorBlink: true,
-    fontFamily: 'Consolas, "Cascadia Mono", ui-monospace, monospace',
-    fontSize: 14,
-    scrollback: 20000,
+    fontFamily: look.fontFamily,
+    fontSize: look.fontSize,
+    cursorStyle: look.cursorStyle,
+    scrollback: look.scrollback,
     allowProposedApi: true, // the search addon colours matches with decorations
-    theme: { background: "#0a0e1a", foreground: "#e5e9f2", cursor: "#34d399", selectionBackground: "#2b3a5c" },
+    theme: look.theme,
   });
+  pane.style.background = look.theme.background ?? "";
   const fit = new FitAddon();
   term.loadAddon(fit);
   const search = new SearchAddon();
@@ -931,10 +985,12 @@ async function openSession(server: Server, opts: OpenOptions = {}): Promise<stri
     closed: false, sent: { cols: term.cols, rows: term.rows }, ready: false };
   sessions.set(id, s);
   s.ro.observe(pane);
+  paintColor(s);
   refreshTabs();
   tab.addEventListener("contextmenu", (e) => { e.preventDefault(); tabMenu(e.clientX, e.clientY, s); });
   // The pane the user clicks into (or types in) is the one the helper, folder panel, uploads and AI follow.
   const focusHere = () => { if (activeId !== id && sessions.has(id)) activate(id); };
+  pane.addEventListener("wheel", (e) => { if (e.ctrlKey) { e.preventDefault(); zoomFont(e.deltaY < 0 ? 1 : -1); } }, { passive: false });
   pane.addEventListener("pointerdown", focusHere, true);
   pane.addEventListener("focusin", focusHere);
   // Opened from a split request: the new session takes the other half of the anchor's pane.
@@ -1245,7 +1301,8 @@ function renderList() {
       onclick: (e: Event) => { e.stopPropagation(); if (isLive) disconnect(s); else void connect(s); },
     }, isBusy ? t("연결 중…") : isLive ? t("연결 끊기") : t("연결"));
     const open = !folded.has(s.id) || !!q || !!tagFilter;
-    return h("div", { class: `server ${group ? "bastion" : ""} ${selectedId === s.id ? "sel" : ""}`, "data-id": s.id, title: s.host_key_fingerprint ? t("더블클릭: 새 세션 · 우클릭: 세션 메뉴(복제·종료)") : t("처음 접속 시 호스트 키를 확인합니다"),
+    const mark = group ? null : serverColor(s);
+    return h("div", { class: `server ${group ? "bastion" : ""} ${selectedId === s.id ? "sel" : ""} ${mark ? "colored" : ""}`, style: mark ? `--srv:${mark}` : "", "data-id": s.id, title: s.host_key_fingerprint ? t("더블클릭: 새 세션 · 우클릭: 세션 메뉴(복제·종료)") : t("처음 접속 시 호스트 키를 확인합니다"),
       onclick: () => { selectedId = s.id; renderList(); },
       oncontextmenu: (e: MouseEvent) => {
         e.preventDefault();
@@ -1440,6 +1497,10 @@ export async function serverDialog(existing?: Server, preset: { jumpOnly?: boole
   const opts = h("input", { type: "text", value: existing?.authorized_options ?? "", placeholder: 'from="10.0.0.0/16"', spellcheck: false });
   const note = h("input", { type: "text", value: existing?.note ?? "" });
   const sessLog = h("input", { type: "checkbox", checked: existing?.session_log ?? false });
+  const color = h("select", {},
+    h("option", { value: "", selected: !existing?.color }, t("자동 (prod 태그면 빨강)")),
+    h("option", { value: "none", selected: existing?.color === "none" }, t("표시 안 함")),
+    ...Object.keys(SERVER_COLORS).map((c) => h("option", { value: c, selected: existing?.color === c }, colorLabel(c)))) as HTMLSelectElement;
   const hasSudo = !!existing && ov.sudo_servers.includes(existing.id);
   const sudo = h("input", { type: "password", autocomplete: "off", placeholder: hasSudo ? t("저장되어 있음 — 바꾸려면 새로 입력") : t("비워 두면 필요할 때 묻습니다") });
   // Only exists while a password is kept; it deletes right away (no pending checkbox to forget about).
@@ -1476,6 +1537,7 @@ export async function serverDialog(existing?: Server, preset: { jumpOnly?: boole
     field(t("태그"), tags),
     field(t("서버 측 제한 (authorized_keys 옵션)"), opts, t('키를 회전할 때 서버에 함께 심어집니다. 예: from="10.0.0.0/16" → 허용 IP 밖에서는 키가 유출돼도 쓸 수 없음')),
     field(t("메모"), note),
+    isJump ? null : field(t("색 표시"), color, t("이 서버의 탭과 터미널 위쪽에 띠로 표시됩니다. 운영 서버를 다른 서버와 헷갈리지 않게 합니다.")),
     isJump ? null : h("label", { class: "check", style: "display:flex;gap:8px;align-items:flex-start;margin:8px 0" }, sessLog,
       h("span", {}, h("b", {}, t("세션 기록 저장")), h("span", { class: "muted", style: "display:block;font-size:12px" },
         t("이 서버에 접속한 터미널의 화면 내용을 암호화해 이 PC 에 남깁니다(로그 메뉴 → 세션 기록에서 봄). 서버가 화면에 보여 준 것은 비밀 값도 그대로 기록됩니다. 입력해도 화면에 안 나오는 비밀번호는 기록되지 않고, vim 같은 전체 화면 프로그램 동안은 기록하지 않습니다.")))),
@@ -1493,6 +1555,7 @@ export async function serverDialog(existing?: Server, preset: { jumpOnly?: boole
     authorized_options: opts.value.trim() || null, note: note.value,
     via: isJump ? (existing?.via ?? null) : existing ? (via.value || null) : fixedVia, jump_only: isJump,
     session_log: !isJump && sessLog.checked,
+    color: isJump ? "" : color.value,
   });
   const actions = [
     { label: t("취소"), kind: "ghost" as const },

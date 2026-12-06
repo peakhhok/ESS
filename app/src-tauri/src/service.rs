@@ -115,6 +115,9 @@ pub struct ServerInput {
     /// Record this server's terminals (세션 기록), encrypted.
     #[serde(default)]
     pub session_log: bool,
+    /// "" = automatic, "none", or a colour name (see `ess_core::model::SERVER_COLORS`).
+    #[serde(default)]
+    pub color: String,
 }
 
 /// A switched-on port forward. Memory only: it ends with the vault lock and with the app.
@@ -622,6 +625,7 @@ impl Service {
             data.server_mut(&id)?.note = input.note;
             data.server_mut(&id)?.jump_only = input.jump_only;
             data.server_mut(&id)?.session_log = input.session_log && !input.jump_only;
+            data.server_mut(&id)?.color = ess_core::model::clean_color(&input.color);
             data.set_via(&id, input.via)?;
             v.data = data;
             v.save(&self.path)?;
@@ -661,6 +665,7 @@ impl Service {
             s.note = input.note;
             s.jump_only = input.jump_only;
             s.session_log = input.session_log && !input.jump_only;
+            s.color = ess_core::model::clean_color(&input.color);
             // Rejected (loop, too deep, unknown) -> restore what was there, nothing is saved.
             if let Err(e) = v.data.set_via(id, input.via) {
                 *v.data.server_mut(id)? = before;
@@ -770,6 +775,7 @@ impl Service {
         let mut settings = settings;
         settings.retired_key_days = settings.retired_key_days.min(3650);
         settings.session_log_days = settings.session_log_days.min(3650);
+        ess_core::model::clean_term_settings(&mut settings);
         // the model name ends up on a command line: keep only a plain name
         settings.ai_model = settings.ai_model.trim().to_string();
         if !settings.ai_model.is_empty() && !ess_ai::model_ok(&settings.ai_model) {
@@ -1272,6 +1278,7 @@ mod tests {
             via: None,
             jump_only: false,
             session_log: false,
+            color: String::new(),
         }
     }
 
@@ -1733,6 +1740,31 @@ mod tests {
         s.lock().unwrap();
         s.unlock("a-long-password").unwrap();
         assert_eq!(s.overview().unwrap().keys.iter().filter(|k| k.kind == ess_core::model::CredKind::Password).count(), 1);
+    }
+
+    #[test]
+    fn server_colour_and_terminal_look_are_saved_cleaned_and_kept_across_a_lock() {
+        let (s, _d) = svc();
+        s.create("a-long-password").unwrap();
+        s.generate_key("k").unwrap();
+        let kid = s.overview().unwrap().keys[0].id.clone();
+        let plain = s.add_server(input(&kid)).unwrap();
+        let red = s.add_server(ServerInput { name: "r".into(), host: "10.0.0.2".into(), color: "RED".into(), ..input(&kid) }).unwrap();
+        let bad = s.add_server(ServerInput { name: "b".into(), host: "10.0.0.3".into(), color: "javascript:x".into(), ..input(&kid) }).unwrap();
+        let colour = |id: &str| s.overview().unwrap().servers.into_iter().find(|x| x.id == id).unwrap().color;
+        assert_eq!((colour(&plain).as_str(), colour(&red).as_str(), colour(&bad).as_str()), ("", "red", ""));
+        s.update_server(&plain, ServerInput { color: "none".into(), ..input(&kid) }).unwrap();
+        assert_eq!(colour(&plain), "none");
+        let mut st = s.settings().unwrap();
+        st.term_font_size = 99;
+        st.term_theme = "light".into();
+        st.term_font = "JetBrains Mono".into();
+        s.update_settings(st).unwrap();
+        s.lock().unwrap();
+        s.unlock("a-long-password").unwrap();
+        let st = s.settings().unwrap();
+        assert_eq!((st.term_font_size, st.term_theme.as_str(), st.term_font.as_str()), (32, "light", "JetBrains Mono"));
+        assert_eq!(colour(&red), "red");
     }
 
     #[test]

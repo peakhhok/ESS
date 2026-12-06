@@ -5,6 +5,7 @@ import { helperEnabled, setHelperEnabled } from "./helper";
 import { checkManually } from "./updates";
 import { backupSection } from "./backup";
 import { clear, field, h, modal, strengthHint, toast } from "./util";
+import { CURSORS, lookOf, THEMES, themeLabel } from "./termlook";
 
 import { langPref, setLangPref, systemLang, t, type LangPref } from "./i18n";
 import { openSessionCount } from "./workspace";
@@ -19,6 +20,22 @@ export function renderSettings(container: HTMLElement, ov: Overview, version: st
   const days = h("input", { type: "number", min: "0", max: "3650", value: String(s.rotation_reminder_days) });
   const opts = h("input", { type: "text", spellcheck: false, placeholder: t('예: from="10.0.0.0/16"'), value: s.default_authorized_options ?? "" });
   const logDays = h("input", { type: "number", min: "0", max: "3650", value: String(s.session_log_days ?? 90) });
+  // 터미널 모양: shown in a small sample so the choice can be judged before saving
+  const fontSize = h("input", { type: "number", min: "8", max: "32", value: String(s.term_font_size ?? 14) });
+  const fontFam = h("input", { type: "text", spellcheck: false, maxlength: "120", placeholder: t("비워 두면 Consolas, Cascadia Mono"), value: s.term_font ?? "" });
+  const themeSel = h("select", {}, ...Object.keys(THEMES).map((id) => h("option", { value: id, selected: id === (s.term_theme ?? "dark") }, themeLabel(id)))) as HTMLSelectElement;
+  const cursorSel = h("select", {}, ...CURSORS.map(([id, label]) => h("option", { value: id, selected: id === (s.term_cursor ?? "block") }, label()))) as HTMLSelectElement;
+  const scrollback = h("input", { type: "number", min: "1000", max: "200000", step: "1000", value: String(s.term_scrollback ?? 20000) });
+  const sample = h("pre", { class: "term-sample" }, "ops@web-01:~$ ls -la\ndrwxr-xr-x  5 ops ops 4096 Dec  6 14:02 .ssh\n-rw-r--r--  1 ops ops  220 Dec  1 09:12 .bash_logout\nops@web-01:~$ ");
+  const paintSample = () => {
+    const look = lookOf({ term_font_size: Number(fontSize.value) || 14, term_font: fontFam.value, term_theme: themeSel.value, term_cursor: cursorSel.value, term_scrollback: 0 });
+    sample.style.background = look.theme.background ?? "";
+    sample.style.color = look.theme.foreground ?? "";
+    sample.style.fontFamily = look.fontFamily;
+    sample.style.fontSize = `${Math.max(8, Math.min(32, look.fontSize))}px`;
+  };
+  for (const el of [fontSize, fontFam, themeSel, cursorSel]) el.addEventListener("input", paintSample);
+  paintSample();
 
   // Lives in its own section, so it saves immediately instead of waiting for the form's button.
   const autoCheck = h("input", { type: "checkbox", checked: s.check_updates, onchange: async () => {
@@ -97,6 +114,11 @@ export function renderSettings(container: HTMLElement, ov: Overview, version: st
         auto_lock_secs: Number(lock.value),
         rotation_reminder_days: Math.max(0, Math.floor(Number(days.value) || 0)),
         session_log_days: Math.max(0, Math.floor(Number(logDays.value) || 0)),
+        term_font_size: Math.max(8, Math.min(32, Math.floor(Number(fontSize.value) || 14))),
+        term_font: fontFam.value.trim(),
+        term_theme: themeSel.value,
+        term_cursor: cursorSel.value,
+        term_scrollback: Math.max(1000, Math.min(200000, Math.floor(Number(scrollback.value) || 20000))),
         default_authorized_options: opts.value.trim() || null,
       });
       await reload();
@@ -127,6 +149,11 @@ export function renderSettings(container: HTMLElement, ov: Overview, version: st
       field(t("자동 잠금"), lock, t("아무 입력이 없으면 볼트를 잠그고 열려 있는 터미널 연결을 모두 끊습니다.")),
       field(t("키 회전 권장 주기 (일)"), days, t("이 기간이 지난 키에 '회전 권장' 표시와 알림 배지가 뜹니다. 0 = 알리지 않음.")),
       field(t("세션 기록 보관 기간 (일)"), logDays, t("서버 편집에서 ‘세션 기록 저장’을 켠 서버의 기록을 이 기간이 지나면 지웁니다. 0 = 기간으로는 지우지 않음(전체 500MB 를 넘으면 오래된 것부터 지움).")),
+      h("h3", { style: "margin:22px 0 8px" }, t("터미널 모양")),
+      h("div", { class: "row" }, field(t("글자 크기"), fontSize, t("8~32. 터미널에서 Ctrl + 마우스 휠로도 바꿉니다.")), field(t("스크롤 보관 줄 수"), scrollback)),
+      field(t("글꼴"), fontFam, t("설치된 글꼴 이름을 쉼표로 적습니다(예: JetBrains Mono, D2Coding). 없는 글꼴은 건너뛰고 기본 글꼴을 씁니다.")),
+      h("div", { class: "row" }, field(t("색 테마"), themeSel), field(t("커서 모양"), cursorSel)),
+      sample,
       field(t("서버 측 제한 기본값 (authorized_keys 옵션)"), opts, t('서버별 설정이 없을 때 회전 시 심는 옵션입니다. 예: from="10.0.0.0/16",no-port-forwarding')),
       save),
     h("h3", { style: "margin:28px 0 10px" }, t("터미널 / 파일 업로드")),
