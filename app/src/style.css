@@ -257,7 +257,7 @@ pre.snippet { margin: 6px 0 0; max-height: 200px; overflow: auto; background: #0
 
 /* ---- file panel ---- */
 /* the dock holds the server panel and the "내 PC" panel: side by side, or one above the other when narrow */
-.files-dock { flex: none; min-width: 260px; display: flex; flex-direction: row; min-height: 0; }
+.files-dock { flex: none; min-width: 260px; max-width: calc(100% - 320px); /* the terminal area always keeps room for its hint and a usable width, whatever width was saved */ display: flex; flex-direction: row; min-height: 0; }
 .files-dock.hidden { display: none; }
 .files-dock.stack { flex-direction: column; }
 .files-panel, .local-panel { flex: 1 1 0; min-width: 0; min-height: 0; overflow: hidden; container: fpanel / inline-size;
