@@ -778,11 +778,17 @@ function searchBar(term: Terminal, search: SearchAddon, pane: HTMLElement): { op
   input.addEventListener("input", () => go(1, true));
   input.addEventListener("keydown", (e) => {
     e.stopPropagation();
-    if (e.key === "Enter") { e.preventDefault(); go(e.shiftKey ? -1 : 1); }
+    if (e.ctrlKey && !e.altKey && e.key.toLowerCase() === "f") { e.preventDefault(); input.select(); } // not the webview's find bar
+    else if (e.key === "Enter") { e.preventDefault(); go(e.shiftKey ? -1 : 1); }
     else if (e.key === "Escape") { e.preventDefault(); close(); }
   });
   return { open: () => { bar.classList.remove("hidden"); input.focus(); input.select(); if (input.value) go(1, true); } };
 }
+
+// The webview's own find-in-page bar (Ctrl+F) is of no use in an app and showed up on top of the terminal search.
+document.addEventListener("keydown", (e) => {
+  if (e.ctrlKey && !e.altKey && e.key.toLowerCase() === "f") e.preventDefault();
+}, true);
 
 interface OpenOptions {
   /** Show the new session next to this open one (left / top) instead of in a tab of its own. */
@@ -872,7 +878,10 @@ async function openSession(server: Server, opts: OpenOptions = {}): Promise<stri
     // Ctrl+F searches what is already on the screen, but never steals it from a full-screen program (vim, less, top…:
     // there Ctrl+F is "page down"). Ctrl+Shift+F opens the search box anywhere; on a full-screen program it
     // searches what is on the screen (such a program has no scrollback).
-    if (e.ctrlKey && !e.altKey && key === "f" && (e.shiftKey || term.buffer.active.type === "normal")) { finder.open(); return false; }
+    if (e.ctrlKey && !e.altKey && key === "f" && (e.shiftKey || term.buffer.active.type === "normal")) {
+      // preventDefault: otherwise the webview's own find bar (top right) opens on top of ours
+      e.preventDefault(); finder.open(); return false;
+    }
     return true;
   });
   pane.addEventListener("contextmenu", (e) => {
