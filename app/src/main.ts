@@ -16,6 +16,17 @@ import { bindWorkspace, disposeAllSessions, renderWorkspace } from "./workspace"
 import { t } from "./i18n";
 type View = "servers" | "logs" | "status" | "security" | "firewall" | "keys" | "tools" | "settings";
 
+// The browser's own right-click menu (back, reload, save as, print, developer tools) means nothing in this app.
+// Menus the app draws itself call preventDefault first; what is left is plain space. Text fields and a selected
+// piece of text keep the native menu so copy and paste still work.
+document.addEventListener("contextmenu", (e) => {
+  if (e.defaultPrevented) return;
+  const el = e.target instanceof Element ? e.target : null;
+  if (el?.closest("input, textarea, select, [contenteditable=''], [contenteditable='true']")) return;
+  if (!(window.getSelection()?.isCollapsed ?? true)) return;
+  e.preventDefault();
+});
+
 const root = document.getElementById("app")!;
 let view: View = "servers";
 let overview: Overview | null = null;
