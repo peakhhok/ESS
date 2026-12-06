@@ -754,6 +754,7 @@
  "DSA 키가 있습니다 ({0}): 오래되어 안전하지 않은 방식": "There is a DSA key ({0}): an old, insecure method",
  "DSA 호스트 키를 쓰고 있음": "A DSA host key is in use",
  "Elasticsearch: 검색 엔진 데이터베이스": "Elasticsearch: search engine database",
+ "ESS v{0} / {1}\n\n무슨 일이 있었나요?\n\n\n다시 해 보려면?\n\n\n(서버 주소, 비밀번호, 키 같은 개인 정보는 적지 마세요)": "ESS v{0} / {1}\n\nWhat happened?\n\n\nHow to reproduce it?\n\n\n(Please do not write personal data such as server addresses, passwords or keys)",
  "ESS가 바꾼 SSH 설정 되돌리기": "Revert the SSH settings changed by ESS",
  "fail2ban 설치, SSH 키 전용 전환, 방화벽에서 SSH 허용 범위 축소 중 하나 이상을 권합니다.": "At least one of the following is recommended: install fail2ban, switch to SSH key only, or narrow the SSH allowed range in the firewall.",
  "fail2ban 이 동작 중입니다": "fail2ban is running",

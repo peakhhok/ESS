@@ -1302,22 +1302,36 @@ fn vi_hint_off(state: State<AppState>, server_id: String, off: bool) -> R<()> {
 
 // ---- quit ---------------------------------------------------------------------------
 
-/// Open the project page in the default browser. The address is fixed here (the page never passes one in).
-#[tauri::command]
-fn open_project_page() -> R<()> {
-    const URL: &str = "https://github.com/peakhhok/ESS";
+/// Open an address in the default browser. Only fixed addresses built here are ever passed in (the page never supplies one).
+fn open_in_browser(url: &str) -> R<()> {
     #[cfg(windows)]
     let mut cmd = {
-        let mut c = std::process::Command::new("cmd");
-        c.args(["/C", "start", "", URL]);
+        // No shell in between: `cmd /C start` would expand `%..%` and treat `&` specially in the address.
+        let mut c = std::process::Command::new("rundll32");
+        c.args(["url.dll,FileProtocolHandler", url]);
         std::os::windows::process::CommandExt::creation_flags(&mut c, 0x0800_0000); // CREATE_NO_WINDOW
         c
     };
     #[cfg(target_os = "macos")]
-    let mut cmd = { let mut c = std::process::Command::new("open"); c.arg(URL); c };
+    let mut cmd = { let mut c = std::process::Command::new("open"); c.arg(url); c };
     #[cfg(all(not(windows), not(target_os = "macos")))]
-    let mut cmd = { let mut c = std::process::Command::new("xdg-open"); c.arg(URL); c };
+    let mut cmd = { let mut c = std::process::Command::new("xdg-open"); c.arg(url); c };
     cmd.spawn().map(|_| ()).map_err(|x| x.to_string())
+}
+
+/// Open the project page in the default browser.
+#[tauri::command]
+fn open_project_page() -> R<()> {
+    open_in_browser("https://github.com/peakhhok/ESS")
+}
+
+/// Open a new GitHub issue with only the app version and the operating system filled in (nothing from the vault).
+#[tauri::command]
+fn open_issue_page() -> R<()> {
+    let os = if cfg!(windows) { "Windows" } else if cfg!(target_os = "macos") { "macOS" } else { "Linux" };
+    let body = format!("ESS v{} / {}\n\n무슨 일이 있었나요?\n\n\n다시 해 보려면?\n\n\n(서버 주소, 비밀번호, 키 같은 개인 정보는 적지 마세요)", env!("CARGO_PKG_VERSION"), os);
+    let enc: String = body.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-._~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect();
+    open_in_browser(&format!("https://github.com/peakhhok/ESS/issues/new?body={enc}"))
 }
 
 // ---- updates ------------------------------------------------------------------------
@@ -1525,6 +1539,7 @@ pub fn run() {
             vi_undo,
             vi_hint_off,
             open_project_page,
+            open_issue_page,
             forward_list,
             forward_save,
             forward_delete,

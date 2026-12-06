@@ -1,0 +1,12 @@
+# `cargo audit` settings. Each ignore below was checked by hand; recheck when dependencies are updated.
+[advisories]
+ignore = [
+  # curve25519-dalek: only the AVX-512 backend is affected. ESS builds use the default (serial) backend:
+  # no `curve25519_dalek_backend` cfg and no target-cpu flags anywhere in the build. Fixed upstream in 5.x;
+  # ssh-key 0.6 still pins 4.x. Remove this line when ssh-key moves to the fixed release.
+  "RUSTSEC-2026-0620",
+  # rsa 0.9 (Marvin timing attack) and crypto-bigint 0.5 (constant-time notes): present in Cargo.lock only,
+  # not in the dependency graph of any ESS target (`cargo tree -i rsa@0.9.10 --target all` prints nothing).
+  "RUSTSEC-2023-0071",
+  "RUSTSEC-2026-0387",
+]

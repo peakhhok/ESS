@@ -1,0 +1,28 @@
+name: Dependency audit
+
+# Weekly check of known vulnerabilities in the Rust and npm dependencies. Not part of CI,
+# so a new advisory never blocks a release; it shows up here (and in the notification mail).
+on:
+  schedule:
+    - cron: "17 3 * * 1"
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ["Cargo.lock", "app/package-lock.json", ".cargo/audit.toml"]
+
+jobs:
+  audit:
+    name: Audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: cargo audit
+        run: |
+          cargo install cargo-audit --locked
+          cargo audit
+      - name: npm audit (shipped dependencies)
+        working-directory: app
+        run: npm audit --omit=dev --audit-level=high
