@@ -36,6 +36,16 @@
 
 자세한 사용법은 [docs/FEATURES.md](docs/FEATURES.md#사용-방법-gui) 에 있습니다.
 
+## 설치할 때 Windows 경고가 뜨면
+
+설치 파일에는 Windows 코드 서명(Authenticode)이 없어서, 처음 실행하면 SmartScreen 이 "Windows의 PC 보호"를 띄울 수 있습니다. **추가 정보 → 실행**을 누르면 됩니다. 받은 파일이 이 저장소가 빌드한 것이 맞는지는 이렇게 확인할 수 있습니다(0.2.1 이후 릴리즈).
+
+```bash
+gh attestation verify EasySecureSSH_<버전>_x64-setup.exe --repo peakhhok/ESS
+```
+
+릴리즈에 함께 올라가는 `SHA256SUMS.txt` 의 해시와 비교해도 됩니다. 앱 안의 자동 업데이트는 앱에 내장된 공개키로 서명을 검증하므로, 서명이 맞지 않는 업데이트는 설치되지 않습니다.
+
 ## 보안
 
 - 위협 모델과 설계: [docs/DESIGN.md](docs/DESIGN.md), 암호 구성: [docs/CRYPTO.md](docs/CRYPTO.md)

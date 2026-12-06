@@ -26,6 +26,8 @@ on:
 
 permissions:
   contents: write
+  id-token: write       # build provenance attestation (see the step below)
+  attestations: write
 
 env:
   CARGO_TERM_COLOR: always
@@ -125,6 +127,15 @@ jobs:
             --url "$URL" --sig-file "$SIG" --out release-files/latest.json
           (cd release-files && sha256sum -- * > SHA256SUMS.txt)
           ls -l release-files
+
+      # GitHub signs a statement that these exact files were built by this workflow from this commit.
+      # Anyone can check a downloaded installer with `gh attestation verify <file> --repo <owner>/<repo>`.
+      # A failure here must not stop the release (the updater has its own signature); it is only a proof.
+      - name: Attest build provenance
+        continue-on-error: true
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: release-files/*
 
       - name: Publish
         env:

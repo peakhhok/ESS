@@ -144,3 +144,8 @@ git push origin v0.2.0
 ```
 
 공개할 때마다 같은 내용을 [CHANGELOG.md](../CHANGELOG.md) 의 맨 위에 옮겨 적습니다("다음 버전" 제목을 버전 번호로 바꿉니다). 초안으로 쌓아 두었다가 한꺼번에 공개할 때는 그 사이의 변경을 하나로 묶어 노트를 씁니다.
+
+
+## 빌드 증명 (attestation)
+
+릴리즈 워크플로는 만든 파일마다 GitHub 의 *빌드 출처 증명*을 남깁니다(`actions/attest-build-provenance`). "이 저장소의 이 워크플로가 이 커밋에서 빌드했다"는 서명된 기록이고, 공개 저장소에서는 무료입니다. 받은 설치 파일은 `gh attestation verify <파일> --repo peakhhok/ESS` 로 확인합니다. Windows 코드 서명(Authenticode)은 하지 않기로 했습니다(쓰는 사람이 적고, 앱 안 업데이트는 자체 서명으로 보호됨). 이 단계가 실패해도 릴리즈는 계속되며(`continue-on-error`), 그 경우 Actions 로그에 남습니다.
