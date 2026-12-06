@@ -147,6 +147,10 @@ struct Inner {
     vault: Option<Vault>,
     last_activity: Instant,
     rotating: bool,
+    /// A backup file the user picked, read into memory but not opened yet (the page never names a path).
+    backup_file: Option<Vec<u8>>,
+    /// The same file once opened with its password, waiting for the user to confirm loading it.
+    backup_open: Option<ess_core::backup::Backup>,
 }
 
 pub struct Service {
@@ -184,7 +188,7 @@ impl Service {
     pub fn new(path: PathBuf) -> Self {
         Self {
             path,
-            inner: Mutex::new(Inner { vault: None, last_activity: Instant::now(), rotating: false }),
+            inner: Mutex::new(Inner { vault: None, last_activity: Instant::now(), rotating: false, backup_file: None, backup_open: None }),
             terminals: tokio::sync::Mutex::new(HashMap::new()),
             browsers: tokio::sync::Mutex::new(HashMap::new()),
             last_download_dir: Mutex::new(None),
@@ -347,6 +351,8 @@ impl Service {
             return Err(Error::Invalid("a key rotation is running; wait until it finishes".into()));
         }
         g.vault = None; // Vault's Drop zeroizes the data-encryption key and secrets
+        g.backup_file = None;
+        g.backup_open = None;
         drop(g);
         self.ai_exec.lock().unwrap_or_else(|e| e.into_inner()).clear();
         self.set_local_panel_dir(None);
@@ -368,6 +374,8 @@ impl Service {
             return false;
         }
         g.vault = None;
+        g.backup_file = None;
+        g.backup_open = None;
         self.ai_exec.lock().unwrap_or_else(|e| e.into_inner()).clear();
         true
     }
@@ -526,6 +534,59 @@ impl Service {
         // The public half is not secret and handy next to it; failure to write it is harmless.
         let _ = std::fs::write(path.with_extension("pub"), format!("{public}\n"));
         Ok(path)
+    }
+
+    // ---- backup file -------------------------------------------------------------------
+
+    /// Encrypt servers + settings (and what `opts` adds) into a backup file's bytes. The vault's master
+    /// password is asked again (like exporting a key), and `backup_password` protects the file.
+    pub fn make_backup(&self, master_password: &str, backup_password: &str, opts: ess_core::backup::BackupOptions) -> Result<Vec<u8>> {
+        drop(Vault::load(&self.path, master_password)?);
+        check_new_password(backup_password).map_err(|_| Error::Invalid(format!("backup password must be at least {MIN_PASSWORD_LEN} characters")))?;
+        let data = self.with_vault(|v| Ok(v.data.clone()))?;
+        ess_core::backup::create(&data, opts, backup_password, now())
+    }
+
+    /// Remember a backup file the user picked (not opened yet).
+    pub fn stage_backup(&self, bytes: Vec<u8>) -> Result<()> {
+        self.with_vault(|_| Ok(()))?;
+        let mut g = self.inner();
+        g.backup_file = Some(bytes);
+        g.backup_open = None;
+        Ok(())
+    }
+
+    /// Open the staged file with its password and say what is in it.
+    pub fn open_staged_backup(&self, password: &str) -> Result<ess_core::backup::BackupSummary> {
+        self.with_vault(|_| Ok(()))?;
+        let bytes = self.inner().backup_file.clone().ok_or_else(|| Error::Invalid("no backup file was chosen".into()))?;
+        let b = ess_core::backup::open(&bytes, password)?;
+        let sum = b.summary();
+        self.inner().backup_open = Some(b);
+        Ok(sum)
+    }
+
+    /// Add what the opened backup has to the vault (nothing is replaced) and save.
+    pub fn load_staged_backup(&self, opts: ess_core::backup::MergeOptions) -> Result<ess_core::backup::MergeReport> {
+        let backup = self.inner().backup_open.take().ok_or_else(|| Error::Invalid("the backup was not opened yet".into()))?;
+        let rep = self.with_vault_mut(|v| {
+            let before = v.data.clone();
+            let rep = ess_core::backup::merge(&mut v.data, backup, opts);
+            if let Err(e) = v.save(&self.path) {
+                v.data = before;
+                return Err(e);
+            }
+            Ok(rep)
+        })?;
+        self.inner().backup_file = None;
+        Ok(rep)
+    }
+
+    /// Forget a staged / opened backup (the user closed the dialog).
+    pub fn drop_staged_backup(&self) {
+        let mut g = self.inner();
+        g.backup_file = None;
+        g.backup_open = None;
     }
 
     // ---- servers -----------------------------------------------------------------------
@@ -1141,6 +1202,38 @@ mod tests {
         s.unlock("a-long-password").unwrap();
         assert_eq!(s.overview().unwrap().keys.len(), 1);
         assert!(s.create("another-long-password").is_err(), "must not overwrite an existing vault");
+    }
+
+    #[test]
+    fn backup_file_moves_servers_to_a_new_vault_and_needs_both_passwords() {
+        use ess_core::backup::{BackupOptions, MergeOptions};
+        let (a, _da) = svc();
+        a.create("master-password-a").unwrap();
+        a.generate_key("main").unwrap();
+        let kid = first_key(&a);
+        a.add_server(input(&kid)).unwrap();
+        // the master password is asked again, and the backup password must be long enough
+        assert!(a.make_backup("not-the-master-pw", "backup-password-1", BackupOptions::default()).is_err());
+        assert!(a.make_backup("master-password-a", "short", BackupOptions::default()).is_err());
+        let bytes = a.make_backup("master-password-a", "backup-password-1", BackupOptions::default()).unwrap();
+
+        let (b, _db) = svc();
+        b.create("master-password-b").unwrap();
+        assert!(b.open_staged_backup("backup-password-1").is_err(), "nothing staged yet");
+        b.stage_backup(bytes.clone()).unwrap();
+        assert!(b.open_staged_backup("master-password-a").is_err(), "the backup has its own password");
+        let sum = b.open_staged_backup("backup-password-1").unwrap();
+        assert_eq!((sum.servers, sum.keys), (1, 0));
+        let rep = b.load_staged_backup(MergeOptions { settings: true }).unwrap();
+        assert_eq!((rep.servers_added, rep.servers_without_key), (1, 1));
+        // it was saved: still there after a lock and unlock
+        b.lock().unwrap();
+        b.unlock("master-password-b").unwrap();
+        assert_eq!(b.overview().unwrap().servers.len(), 1);
+        // a locked vault takes no backup, and locking forgets a staged file
+        b.stage_backup(bytes).unwrap();
+        b.lock().unwrap();
+        assert!(b.open_staged_backup("backup-password-1").is_err());
     }
 
     #[test]

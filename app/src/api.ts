@@ -531,6 +531,13 @@ export interface DiskSmart { device: string; healthy: boolean | null; temp_c: nu
 export interface DiskFinding { level: "bad" | "warn" | "info" | "good"; title: string; detail: string }
 export interface DiskReport { devices: DiskDev[]; filesystems: DiskFs[]; raid: string[]; smart: DiskSmart[]; smart_state: "read" | "no_smartctl" | "need_admin" | "wrong_password"; note: string | null; findings: DiskFinding[] }
 
+export interface BackupOptions { keys: boolean; sudo: boolean; history: boolean; chats: boolean }
+export interface BackupSummary { created_at: number; includes: BackupOptions; servers: number; keys: number; passwords: number; sudo: number; history: number; report_notes: number; chats: number }
+export interface MergeReport {
+  servers_added: number; servers_skipped: number; servers_invalid: number; keys_added: number; keys_skipped: number;
+  sudo_added: number; history_added: number; notes_added: number; chats_added: number; settings_applied: boolean; servers_without_key: number;
+}
+
 export const api = {
   touch: () => invoke<void>("touch"),
   appVersion: () => invoke<string>("app_version"),
@@ -552,6 +559,11 @@ export const api = {
   addPassword: (label: string, password: string) => invoke<void>("add_password", { label, password }),
   setPassword: (id: string, password: string) => invoke<void>("set_password", { id, password }),
   exportKey: (id: string, password: string) => invoke<string>("export_key", { id, password }),
+  backupExport: (masterPassword: string, backupPassword: string, options: BackupOptions) => invoke<string | null>("backup_export", { masterPassword, backupPassword, options }),
+  backupPick: () => invoke<string | null>("backup_pick"),
+  backupOpen: (password: string) => invoke<BackupSummary>("backup_open", { password }),
+  backupLoad: (options: { settings: boolean }) => invoke<MergeReport>("backup_load", { options }),
+  backupCancel: () => invoke<void>("backup_cancel"),
   deleteKey: (id: string) => invoke<void>("delete_key", { id }),
   addServer: (input: ServerInput) => invoke<string>("add_server", { input }),
   updateServer: (id: string, input: ServerInput) => invoke<void>("update_server", { id, input }),

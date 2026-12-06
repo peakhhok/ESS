@@ -375,14 +375,14 @@ impl VaultData {
 }
 
 /// Host names are passed to `ssh`; reject anything that could be parsed as an option.
-fn valid_host(h: &str) -> bool {
+pub(crate) fn valid_host(h: &str) -> bool {
     !h.is_empty()
         && h.len() <= 253
         && !h.starts_with('-')
         && h.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | ':' | '[' | ']'))
 }
 
-fn valid_user(u: &str) -> bool {
+pub(crate) fn valid_user(u: &str) -> bool {
     !u.is_empty()
         && u.len() <= 64
         && !u.starts_with('-')

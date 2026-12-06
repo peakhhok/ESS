@@ -147,6 +147,95 @@ async fn export_key(app: AppHandle, state: State<'_, AppState>, id: String, pass
     Ok(path.display().to_string())
 }
 
+/// Make a backup file of the servers and settings (plus what `options` adds), after re-checking the master
+/// password. The file's place is chosen in a native "save as" dialog opened from here. Returns the path, or
+/// `None` when the user closed the dialog.
+#[tauri::command]
+async fn backup_export(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    master_password: String,
+    backup_password: String,
+    options: ess_core::backup::BackupOptions,
+) -> R<Option<String>> {
+    let svc = state.svc.clone();
+    let bytes = blocking(move || svc.make_backup(&master_password, &backup_password, options)).await?;
+    let app2 = app.clone();
+    let day = chrono_like_date();
+    let picked = tauri::async_runtime::spawn_blocking(move || {
+        app2.dialog()
+            .file()
+            .set_title("ESS 백업 파일 저장")
+            .set_file_name(format!("ESS-backup-{day}.essbackup"))
+            .add_filter("ESS 백업", &["essbackup"])
+            .blocking_save_file()
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    let Some(path) = picked.and_then(|p| p.into_path().ok()) else { return Ok(None) };
+    let tmp = path.with_extension("essbackup.tmp");
+    std::fs::write(&tmp, &bytes).map_err(|e| e.to_string())?;
+    std::fs::rename(&tmp, &path).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        e.to_string()
+    })?;
+    Ok(Some(path.display().to_string()))
+}
+
+/// Pick a backup file in a native dialog and keep it in memory. Returns its file name, or `None` when the
+/// dialog was closed.
+#[tauri::command]
+async fn backup_pick(app: AppHandle, state: State<'_, AppState>) -> R<Option<String>> {
+    let app2 = app.clone();
+    let picked = tauri::async_runtime::spawn_blocking(move || {
+        app2.dialog().file().set_title("ESS 백업 파일 선택").add_filter("ESS 백업", &["essbackup"]).blocking_pick_file()
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    let Some(path) = picked.and_then(|p| p.into_path().ok()) else { return Ok(None) };
+    let len = std::fs::metadata(&path).map_err(|e| e.to_string())?.len();
+    if len > ess_core::backup::MAX_BACKUP_BYTES as u64 {
+        return Err("backup file is too large".into());
+    }
+    let bytes = std::fs::read(&path).map_err(|e| e.to_string())?;
+    state.svc.stage_backup(bytes).map_err(e)?;
+    Ok(Some(path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()))
+}
+
+#[tauri::command]
+async fn backup_open(state: State<'_, AppState>, password: String) -> R<ess_core::backup::BackupSummary> {
+    let svc = state.svc.clone();
+    blocking(move || svc.open_staged_backup(&password)).await
+}
+
+#[tauri::command]
+fn backup_load(state: State<AppState>, options: ess_core::backup::MergeOptions) -> R<ess_core::backup::MergeReport> {
+    state.svc.load_staged_backup(options).map_err(e)
+}
+
+#[tauri::command]
+fn backup_cancel(state: State<AppState>) {
+    state.svc.drop_staged_backup();
+}
+
+/// Today's local date as `YYYYMMDD` for a default file name (no time-zone database needed: UTC is fine).
+fn chrono_like_date() -> String {
+    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0) as i64;
+    let days = secs.div_euclid(86_400);
+    // civil-from-days (Howard Hinnant)
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = if m <= 2 { y + 1 } else { y };
+    format!("{y:04}{m:02}{d:02}")
+}
+
 #[tauri::command]
 fn rename_key(state: State<AppState>, id: String, label: String) -> R<()> {
     state.svc.rename_key(&id, &label).map_err(e)
@@ -1461,6 +1550,11 @@ pub fn run() {
             rename_key,
             delete_key,
             export_key,
+            backup_export,
+            backup_pick,
+            backup_open,
+            backup_load,
+            backup_cancel,
             browser_open,
             browser_list,
             browser_mkdir,

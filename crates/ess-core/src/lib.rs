@@ -1,6 +1,7 @@
 //! EasySecureSSH core: encrypted key vault, SSH key management and a safe,
 //! verify-before-revoke key rotation engine. No GUI or network code lives here.
 
+pub mod backup;
 pub mod crypto;
 pub mod error;
 pub mod forward;

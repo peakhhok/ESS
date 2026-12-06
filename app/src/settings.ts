@@ -3,6 +3,7 @@ import { api, errText, type Overview } from "./api";
 import { rememberCheckUpdates, showRecoveryKey } from "./lock";
 import { helperEnabled, setHelperEnabled } from "./helper";
 import { checkManually } from "./updates";
+import { backupSection } from "./backup";
 import { clear, field, h, modal, strengthHint, toast } from "./util";
 
 import { langPref, setLangPref, systemLang, t, type LangPref } from "./i18n";
@@ -157,6 +158,8 @@ export function renderSettings(container: HTMLElement, ov: Overview, version: st
       h("p", { class: "muted", style: "margin-top:0" }, t("현재 버전 v{0}", version)),
       h("label", { style: "display:flex;gap:8px;align-items:center;margin-bottom:10px" }, autoCheck, t("새 버전을 자동으로 확인 (로그인 화면에서도)")),
       h("button", { class: "btn", onclick: () => void checkManually() }, t("지금 업데이트 확인"))),
+    h("h3", { style: "margin:28px 0 10px" }, t("백업")),
+    backupSection(reload),
     h("h3", { style: "margin:28px 0 10px" }, t("도움")),
     h("div", { style: "max-width:620px" },
       h("p", { class: "muted", style: "margin-top:0" }, t("ESS 에 갇히지 않도록: 개인키는 키 카드의 ‘개인키 내보내기’로 꺼낼 수 있습니다.")),
