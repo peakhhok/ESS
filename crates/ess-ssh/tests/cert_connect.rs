@@ -224,6 +224,7 @@ fn without_extensions_exec_and_sftp_still_work_but_a_terminal_gets_no_tty() {
         Ok(said) => {
             eprintln!("terminal without permit-pty: {said:?}");
             assert!(!said.contains("TTY=/dev/pts/"), "no pty was granted: {said}");
+            assert!(said.contains("PTY") && said.contains("permit-pty"), "the user is told why there is no prompt: {said}");
         }
     }
 }

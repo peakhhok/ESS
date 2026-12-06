@@ -94,7 +94,7 @@ pub async fn open_terminal_with(
     let tracking = if options.ensure_tracking { ensure_installed(&session).await } else { Tracking::Skipped };
     let vi = if options.probe_vi { probe_vi(&session, options.fix_vi).await } else { ViState::Skipped };
     let mut ch = session.channel_open_session().await.map_err(remote)?;
-    ch.request_pty(false, "xterm-256color", cols as u32, rows as u32, 0, 0, &[]).await.map_err(remote)?;
+    ch.request_pty(true, "xterm-256color", cols as u32, rows as u32, 0, 0, &[]).await.map_err(remote)?;
     ch.request_shell(true).await.map_err(remote)?;
 
     let (cmd_tx, mut cmd_rx) = mpsc::channel::<Cmd>(256);
@@ -102,6 +102,8 @@ pub async fn open_terminal_with(
 
     tokio::spawn(async move {
         let _keep_alive = session; // dropping the handle would tear the connection down
+        // The first reply on the channel answers the pty request, the second one the shell request.
+        let mut pty_reply_pending = true;
         loop {
             tokio::select! {
                 cmd = cmd_rx.recv() => match cmd {
@@ -115,6 +117,15 @@ pub async fn open_terminal_with(
                     }
                     Some(ChannelMsg::ExitStatus { exit_status }) => {
                         let _ = ev_tx.send(TerminalEvent::Exit(Some(exit_status))).await;
+                    }
+                    Some(ChannelMsg::Success) if pty_reply_pending => pty_reply_pending = false,
+                    Some(ChannelMsg::Failure) if pty_reply_pending => {
+                        // e.g. a login certificate without `permit-pty`: the shell still starts, but with no tty,
+                        // so there is no prompt and no line editing. Say so instead of showing a mute terminal.
+                        pty_reply_pending = false;
+                        let note = "\r\n\x1b[33m[ESS] The server refused to give this session a terminal (PTY), so there is no prompt or line editing. \
+                                    서버가 터미널(PTY) 할당을 거부했습니다. 로그인 인증서에 permit-pty 가 없거나 서버 설정이 막고 있는지 확인하세요.\x1b[0m\r\n";
+                        if ev_tx.send(TerminalEvent::Data(note.as_bytes().to_vec())).await.is_err() { break; }
                     }
                     Some(_) => {}
                     None => break,
