@@ -795,3 +795,5 @@ button.sr-base-i:hover { background: var(--panel-2); }
 .ts-btn { background: transparent; border: 1px solid transparent; color: var(--muted); border-radius: 4px; padding: 1px 6px; font-size: 12px; cursor: pointer; }
 .ts-btn:hover { color: var(--text); border-color: var(--line); }
 .ts-btn.on { color: var(--accent); border-color: var(--accent); }
+.lock-update { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 12px; }
+.lock-update[hidden] { display: none; }

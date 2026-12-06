@@ -6,7 +6,7 @@ import { chooseFirewallServer, renderFirewall } from "./firewallpage";
 import { renderSecurity } from "./securitypage";
 import { renderLogs } from "./logpage";
 import { renderStatus } from "./statuspage";
-import { showLock } from "./lock";
+import { rememberCheckUpdates, showLock } from "./lock";
 import { renderSettings } from "./settings";
 import { chooseToolsServer, renderTools } from "./toolspage";
 import { checkSilently, getAvailableUpdate, onUpdateChange, updateDialog } from "./updates";
@@ -172,6 +172,7 @@ async function showApp() {
   }
   paintNav();
   paintContent();
+  if (overview) rememberCheckUpdates(overview.settings.check_updates);
   if (overview?.settings.check_updates) void checkSilently();
 }
 

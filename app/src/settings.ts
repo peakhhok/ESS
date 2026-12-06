@@ -1,6 +1,6 @@
 import { repaintAi, setAiEnabled } from "./aichat";
 import { api, errText, type Overview } from "./api";
-import { showRecoveryKey } from "./lock";
+import { rememberCheckUpdates, showRecoveryKey } from "./lock";
 import { helperEnabled, setHelperEnabled } from "./helper";
 import { checkManually } from "./updates";
 import { clear, field, h, modal, strengthHint, toast } from "./util";
@@ -22,6 +22,7 @@ export function renderSettings(container: HTMLElement, ov: Overview, version: st
     try {
       await api.updateSettings({ ...s, check_updates: autoCheck.checked });
       s.check_updates = autoCheck.checked;
+      rememberCheckUpdates(autoCheck.checked);
       toast(t("저장했습니다"));
     } catch (e) {
       autoCheck.checked = !autoCheck.checked;

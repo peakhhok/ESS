@@ -1,15 +1,30 @@
 import { api, errText } from "./api";
 import { clear, copyText, field, h, modal, strengthHint } from "./util";
 
-import { langPref, setLangPref, systemLang, t, type LangPref } from "./i18n";
-/** A small language picker for the lock screen (it is shown before the vault, and so before Settings, is reachable). */
-function langPicker(): HTMLElement {
-  const sel = h("select", { class: "lang-pick", title: "Language / 언어" },
-    h("option", { value: "auto", selected: langPref() === "auto" }, `🌐 ${systemLang() === "ko" ? "자동 (한국어)" : "Auto (English)"}`),
-    h("option", { value: "ko", selected: langPref() === "ko" }, "🌐 한국어"),
-    h("option", { value: "en", selected: langPref() === "en" }, "🌐 English")) as HTMLSelectElement;
-  sel.addEventListener("change", () => { setLangPref(sel.value as LangPref); window.location.reload(); });
-  return h("div", { style: "margin-top:14px;text-align:center" }, sel);
+import { checkSilently, getAvailableUpdate, onUpdateChange, updateDialog } from "./updates";
+import { t } from "./i18n";
+
+/** The update check also runs here, before the vault is open, so a new version can be installed without logging in twice.
+ *  The "check for updates" setting lives inside the vault, so its last value is mirrored in localStorage. */
+const CHECK_KEY = "ess.checkUpdates";
+export function rememberCheckUpdates(on: boolean) { try { localStorage.setItem(CHECK_KEY, on ? "1" : "0"); } catch { /* not saved */ } }
+const checkWanted = () => { try { return localStorage.getItem(CHECK_KEY) !== "0"; } catch { return true; } };
+let lastCheck = 0;
+
+function updateBanner(): HTMLElement {
+  const box = h("div", { class: "callout lock-update", hidden: true });
+  const paint = () => {
+    const u = getAvailableUpdate();
+    box.hidden = !u;
+    if (!u) return;
+    box.replaceChildren(
+      h("span", {}, t("새 버전 v{0}이 있습니다. ", u.version)),
+      h("button", { class: "btn small primary", type: "button", onclick: () => void updateDialog(u, true) }, t("지금 업데이트")));
+  };
+  paint();
+  onUpdateChange(() => { if (box.isConnected) paint(); });
+  if (checkWanted() && Date.now() - lastCheck > 10 * 60_000) { lastCheck = Date.now(); void checkSilently(); }
+  return box;
 }
 
 /** Create / unlock / recover screen. Calls `onUnlocked` once the vault is open. */
@@ -45,7 +60,7 @@ function renderUnlock(root: HTMLElement, onUnlocked: () => void, notice?: string
     h("div", { class: "center-screen" }, h("div", { class: "card" },
       h("h1", { class: "logo" }, "Easy", h("b", {}, "Secure"), "SSH"),
       h("div", { class: "sub" }, t("볼트가 잠겨 있습니다.")),
-      form, forgot, langPicker())),
+      updateBanner(), form, forgot)),
   );
   pw.focus();
 }
@@ -77,7 +92,7 @@ function renderCreate(root: HTMLElement, onUnlocked: () => void) {
     h("div", { class: "center-screen" }, h("div", { class: "card" },
       h("h1", { class: "logo" }, "Easy", h("b", {}, "Secure"), "SSH"),
       h("div", { class: "sub" }, t("처음 오셨네요. 모든 SSH 키는 이 비밀번호로 암호화됩니다. 비밀번호는 어디에도 저장되지 않으며, 잊으면 복구 키 없이는 되돌릴 수 없습니다.")),
-      form, langPicker())),
+      updateBanner(), form)),
   );
   pw.focus();
 }

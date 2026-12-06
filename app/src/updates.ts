@@ -39,14 +39,14 @@ function mb(n: number): string {
   return (n / 1024 / 1024).toFixed(1);
 }
 
-export async function updateDialog(info: UpdateInfo): Promise<void> {
+export async function updateDialog(info: UpdateInfo, atLockScreen = false): Promise<void> {
   const bar = h("progress", { max: "1", value: "0", class: "hidden" });
   const status = h("div", { class: "muted", style: "margin-top:6px" });
   const notes = h("div", { class: "mono", style: "white-space:pre-wrap;max-height:200px;overflow:auto;background:#0d1424;border:1px solid var(--line);border-radius:8px;padding:10px;font-size:12px" }, info.notes?.trim() || t("변경 내용이 기재되지 않았습니다."));
   const body = h("div", {},
     h("p", {}, `v${info.current_version} → `, h("b", {}, `v${info.version}`)),
     notes,
-    h("div", { class: "callout warn" }, t("업데이트하면 볼트가 잠기고 열린 터미널 연결이 끊긴 뒤 앱이 다시 시작됩니다. 키 회전 중이라면 끝난 뒤에 하세요.")),
+    atLockScreen ? null : h("div", { class: "callout warn" }, t("업데이트하면 볼트가 잠기고 열린 터미널 연결이 끊긴 뒤 앱이 다시 시작됩니다. 키 회전 중이라면 끝난 뒤에 하세요.")),
     h("div", { class: "muted", style: "font-size:12px" }, t("다운로드한 파일은 앱에 내장된 공개키로 서명을 검증하며, 검증에 실패하면 설치하지 않습니다.")),
     bar, status);
 
