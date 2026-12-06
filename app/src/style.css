@@ -96,6 +96,11 @@ textarea { resize: vertical; min-height: 90px; }
   padding: 8px 10px; border-radius: 8px; cursor: pointer; display: flex; align-items: center; gap: 8px; user-select: none;
 }
 .server:hover { background: var(--panel-2); }
+/* 커스텀 명령어: one block per command in the left column */
+.cmd-block { padding: 8px 10px; border-radius: 8px; cursor: pointer; user-select: none; border: 1px solid transparent; }
+.cmd-block:hover { background: var(--panel-2); border-color: var(--line); }
+.cmd-block .cmd-name { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cmd-block .cmd-line { color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .server.sel { background: var(--panel-2); }
 .server .dot { width: 8px; height: 8px; border-radius: 50%; background: #475569; flex: none; }
 .server .dot.live { background: var(--accent); }

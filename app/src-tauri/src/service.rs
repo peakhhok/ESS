@@ -89,6 +89,8 @@ pub struct Overview {
     pub sudo_servers: Vec<String>,
     pub keys: Vec<KeyInfo>,
     pub settings: Settings,
+    /// 커스텀 명령어, in the order shown.
+    pub commands: Vec<ess_core::CustomCommand>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -429,7 +431,7 @@ impl Service {
                     due_for_rotation: due.contains(&k.id.as_str()),
                 })
                 .collect();
-            Ok(Overview { servers: v.data.servers.clone(), sudo_servers: v.data.sudo.keys().cloned().collect(), keys, settings: v.data.settings.clone() })
+            Ok(Overview { servers: v.data.servers.clone(), sudo_servers: v.data.sudo.keys().cloned().collect(), keys, settings: v.data.settings.clone(), commands: v.data.commands.clone() })
         })
     }
 
@@ -779,6 +781,31 @@ impl Service {
         self.with_vault_mut(|v| {
             v.data.history.retain(|r| r.server_id != server_id);
             v.save(&self.path)
+        })
+    }
+
+    /// Add (`id` `None`) or change a custom command.
+    pub fn save_command(&self, id: Option<&str>, name: &str, command: &str) -> Result<Vec<ess_core::CustomCommand>> {
+        self.with_vault_mut(|v| {
+            v.data.save_command(id, name, command)?;
+            v.save(&self.path)?;
+            Ok(v.data.commands.clone())
+        })
+    }
+
+    pub fn delete_command(&self, id: &str) -> Result<Vec<ess_core::CustomCommand>> {
+        self.with_vault_mut(|v| {
+            v.data.delete_command(id);
+            v.save(&self.path)?;
+            Ok(v.data.commands.clone())
+        })
+    }
+
+    pub fn order_commands(&self, ids: &[String]) -> Result<Vec<ess_core::CustomCommand>> {
+        self.with_vault_mut(|v| {
+            v.data.order_commands(ids);
+            v.save(&self.path)?;
+            Ok(v.data.commands.clone())
         })
     }
 

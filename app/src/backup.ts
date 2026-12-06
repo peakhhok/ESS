@@ -69,6 +69,7 @@ async function importFlow(reload: () => Promise<void>) {
     h("div", { class: "muted", style: "margin-bottom:8px" }, t("{0} 에 만든 백업", new Date(sum.created_at * 1000).toLocaleString())),
     h("ul", { style: "margin:0 0 12px 18px" },
       line(t("서버"), sum.servers, true),
+      line(t("커스텀 명령어"), sum.commands, true),
       line(t("개인키"), sum.keys, inc.keys),
       line(t("저장된 비밀번호"), sum.passwords, inc.keys),
       line(t("sudo 비밀번호"), sum.sudo, inc.sudo),
@@ -85,6 +86,7 @@ async function importFlow(reload: () => Promise<void>) {
         done = true;
         await reload();
         const parts = [t("서버 {0}개 추가", r.servers_added)];
+        if (r.commands_added) parts.push(t("커스텀 명령어 {0}개 추가", r.commands_added));
         if (r.keys_added) parts.push(t("키 {0}개 추가", r.keys_added));
         if (r.servers_skipped) parts.push(t("이미 있는 서버 {0}개는 그대로", r.servers_skipped));
         if (r.servers_invalid) parts.push(t("잘못된 서버 {0}개는 건너뜀", r.servers_invalid));

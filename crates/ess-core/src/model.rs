@@ -236,6 +236,9 @@ pub struct VaultData {
     /// What the user said about security report findings (fixed, false alarm, risk accepted).
     #[serde(default)]
     pub report_notes: Vec<ReportNote>,
+    /// The user's own command snippets (커스텀 명령어), in the order shown.
+    #[serde(default)]
+    pub commands: Vec<crate::commands::CustomCommand>,
 }
 
 /// Most report notes kept; the oldest go first.

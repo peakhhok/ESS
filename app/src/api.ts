@@ -227,7 +227,12 @@ export interface Overview {
   sudo_servers: string[];
   keys: KeyInfo[];
   settings: Settings;
+  /** 커스텀 명령어, in the order shown. */
+  commands: CustomCommand[];
 }
+
+/** A command line the user keeps to put into a terminal with one click. */
+export interface CustomCommand { id: string; name: string; command: string }
 
 export interface ServerInput {
   name: string;
@@ -532,10 +537,10 @@ export interface DiskFinding { level: "bad" | "warn" | "info" | "good"; title: s
 export interface DiskReport { devices: DiskDev[]; filesystems: DiskFs[]; raid: string[]; smart: DiskSmart[]; smart_state: "read" | "no_smartctl" | "need_admin" | "wrong_password"; note: string | null; findings: DiskFinding[] }
 
 export interface BackupOptions { keys: boolean; sudo: boolean; history: boolean; chats: boolean }
-export interface BackupSummary { created_at: number; includes: BackupOptions; servers: number; keys: number; passwords: number; sudo: number; history: number; report_notes: number; chats: number }
+export interface BackupSummary { created_at: number; includes: BackupOptions; servers: number; keys: number; passwords: number; sudo: number; history: number; report_notes: number; chats: number; commands: number }
 export interface MergeReport {
   servers_added: number; servers_skipped: number; servers_invalid: number; keys_added: number; keys_skipped: number;
-  sudo_added: number; history_added: number; notes_added: number; chats_added: number; settings_applied: boolean; servers_without_key: number;
+  sudo_added: number; history_added: number; notes_added: number; chats_added: number; commands_added: number; settings_applied: boolean; servers_without_key: number;
 }
 
 export const api = {
@@ -648,6 +653,9 @@ export const api = {
   serverDisks: (serverId: string, sudoPassword: string | null) => invoke<DiskReport>("server_disks", { serverId, sudoPassword }),
   serverStats: (serverId: string) => invoke<ServerStats>("server_stats", { serverId }),
   securityReport: (serverId: string, sudoPassword: string | null) => invoke<SecurityReport>("security_report", { serverId, sudoPassword }),
+  commandSave: (id: string | null, name: string, command: string) => invoke<CustomCommand[]>("command_save", { id, name, command }),
+  commandDelete: (id: string) => invoke<CustomCommand[]>("command_delete", { id }),
+  commandOrder: (ids: string[]) => invoke<CustomCommand[]>("command_order", { ids }),
   reportNotes: (serverId: string) => invoke<ReportNote[]>("report_notes", { serverId }),
   /** `status` empty: remove the mark. */
   setReportNote: (serverId: string, section: string, title: string, status: string, reason: string) =>

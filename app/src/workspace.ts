@@ -16,6 +16,7 @@ import { HelpReader } from "./helptext";
 import { folded, saveFolded } from "./serverlist";
 import { NameReader } from "./names";
 import { clampRatio, MIN_PANE_PX, SNAP_EDGE, snapPlan, snapZoneAt, SplitLayout, type SnapZone, type SplitDir } from "./split";
+import { commandPane } from "./commands";
 import { b64decode, b64encode, clear, contextMenu, copyText, field, h, modal, toast, type MenuEntry } from "./util";
 
 import { t } from "./i18n";
@@ -1410,7 +1411,7 @@ export async function serverDialog(existing?: Server, preset: { jumpOnly?: boole
 
 // ---- view -----------------------------------------------------------------------------
 
-export function renderWorkspace(container: HTMLElement, overview: Overview, onReload: () => Promise<void>) {
+export function renderWorkspace(container: HTMLElement, overview: Overview, onReload: () => Promise<void>, mode: "servers" | "commands" = "servers") {
   ov = overview;
   reload = onReload;
   clear(container);
@@ -1422,8 +1423,19 @@ export function renderWorkspace(container: HTMLElement, overview: Overview, onRe
       { label: t("🖥 서버 추가"), onClick: () => void serverDialog() },
     ]);
   } }, "＋"));
-  container.append(h("div", { class: "work" }, h("div", { class: "slist" }, head, tagEl, listEl), termArea));
-  renderList();
+  // 커스텀 명령어 take the place of the server list; the terminal stays where it is.
+  const left = mode === "commands"
+    ? (() => {
+      const p = commandPane(() => ov.commands, {
+        hasTerminal: () => activeServerId() !== null,
+        insert: pasteToActiveTerminal,
+        changed: (list) => { ov.commands = list; },
+      });
+      return h("div", { class: "slist" }, p.head, p.items);
+    })()
+    : h("div", { class: "slist" }, head, tagEl, listEl);
+  container.append(h("div", { class: "work" }, left, termArea));
+  if (mode === "servers") renderList();
   void initDragDrop();
   if (!panes.querySelector(".pane")) renderEmptyHint();
   if (activeId) activate(activeId);

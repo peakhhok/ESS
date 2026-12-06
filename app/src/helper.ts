@@ -303,8 +303,8 @@ function analyzeShell(line: string | null): Help {
 
 // ---------------------------------------------------------------- the strip
 
-/** The "recommended" view of an empty prompt: what to try first, in this order. */
-const STARTERS = ["ls", "cd", "pwd", "cat", "nano", "mkdir", "cp", "mv", "rm", "grep", "find", "df", "free", "top", "ps", "sudo", "systemctl", "tail", "git", "ssh"];
+/** The 운영 (everyday server work) view of an empty prompt: what to try first, in this order. Editors (nano, vi) live under their own tag. */
+const STARTERS = ["ls", "cd", "pwd", "cat", "tail", "grep", "find", "mkdir", "cp", "mv", "rm", "df", "du", "free", "top", "ps", "ss", "systemctl", "journalctl", "sudo"];
 
 export interface HelperUi {
   el: HTMLElement;
@@ -500,13 +500,13 @@ export function createHelper(insert: (text: string) => void, lookupPath: PathLoo
       case "start": {
         const tag = picked[help.ctx] ?? null;
         if (help.ctx === "shell") {
-          tagsEl.append(chip("shell", t("추천"), null), ...TAGS.map((t) => chip("shell", t, t)), chip("shell", SEC_TAG, SEC_TAG));
+          tagsEl.append(chip("shell", t("운영"), null), ...TAGS.map((t) => chip("shell", t, t)), chip("shell", SEC_TAG, SEC_TAG));
           if (tag === SEC_TAG) {
             head.append(h("b", {}, `#${SEC_TAG}`), h("span", { class: "muted" }, t(" 보안 설정이 들어 있는 파일·폴더 {0}곳 — 누르면 내용을 보는 명령이 입력됩니다", SEC_PATHS.length)));
             for (const sp of SEC_PATHS) list.append(item(sp.p, sp.d, sp.v + " ", { title: t("{0}\n{1}\n\n{2}\n\n입력되는 명령: {3}", sp.p, sp.d, sp.t, sp.v) }));
             break;
           }
-          head.append(h("b", {}, tag === null ? t("자주 쓰는 명령어") : `#${tag}`), h("span", { class: "muted" }, tag === null ? "" : t(" {0}개", commandsWithTag(tag).length)));
+          head.append(h("b", {}, tag === null ? t("운영에 자주 쓰는 명령어") : `#${tag}`), h("span", { class: "muted" }, tag === null ? "" : t(" {0}개", commandsWithTag(tag).length)));
           const names = tag === null ? STARTERS : commandsWithTag(tag);
           for (const n of names) {
             const c = COMMAND_MAP.get(n);
@@ -518,7 +518,7 @@ export function createHelper(insert: (text: string) => void, lookupPath: PathLoo
           const ctx: SqlCtx = help.ctx;
           const items = tag === null ? sqlStarters(ctx) : sqlWithTag(ctx, tag);
           head.append(h("b", {}, tag === null ? t("{0} 자주 쓰는 명령", SQL_NAME[ctx]) : `${SQL_NAME[ctx]} #${tag}`), h("span", { class: "muted" }, tag === null ? "" : t(" {0}개", items.length)));
-          tagsEl.append(chip(ctx, t("추천"), null), ...sqlTags(ctx).map((t) => chip(ctx, t, t)));
+          tagsEl.append(chip(ctx, t("운영"), null), ...sqlTags(ctx).map((t) => chip(ctx, t, t)));
           for (const it of items) list.append(item(it.k, it.d, it.ins, { title: `${it.d}${it.ex ? t("\n예) {0}", it.ex) : ""}` }));
         }
         break;

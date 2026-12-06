@@ -1160,6 +1160,23 @@ fn set_report_note(state: State<AppState>, server_id: String, section: String, t
     state.svc.set_report_note(&server_id, &section, &title, sr).map_err(e)
 }
 
+/// Add (`id` empty) or change a custom command; returns the whole list.
+#[tauri::command]
+fn command_save(state: State<AppState>, id: Option<String>, name: String, command: String) -> R<Vec<ess_core::CustomCommand>> {
+    state.svc.save_command(id.as_deref(), &name, &command).map_err(e)
+}
+
+#[tauri::command]
+fn command_delete(state: State<AppState>, id: String) -> R<Vec<ess_core::CustomCommand>> {
+    state.svc.delete_command(&id).map_err(e)
+}
+
+/// Set the order of the custom commands (ids from first to last).
+#[tauri::command]
+fn command_order(state: State<AppState>, ids: Vec<String>) -> R<Vec<ess_core::CustomCommand>> {
+    state.svc.order_commands(&ids).map_err(e)
+}
+
 #[tauri::command]
 fn clear_change_history(state: State<AppState>, server_id: String) -> R<()> {
     state.svc.clear_history(&server_id).map_err(e)
@@ -1629,6 +1646,9 @@ pub fn run() {
             chat_delete,
             clear_change_history,
             report_notes,
+            command_save,
+            command_delete,
+            command_order,
             set_report_note,
             convert_to_key,
             vi_fix,
