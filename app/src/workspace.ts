@@ -416,12 +416,22 @@ const TAB_LIFT_PX = 6;
 /** The release that ends a drag is followed by a `click` on the tab: it must not activate the tab. */
 let tabDragged = false;
 
-/** The session the dragged one would share the screen with: its partner, else the focused one. "new" = nobody to
- *  share with, so a new session of the same server is opened (the dragged tab is the one on screen). */
-function snapPartner(dragId: string): string | "new" {
-  const other = layout.partnerOf(dragId) ?? activeId;
-  const o = other && other !== dragId ? sessions.get(other) : undefined;
-  return o && !o.closed ? o.id : "new";
+/** The session the dragged one would share the screen with: its partner; else the other session in front
+ *  (the dragged one is not the focused one); else the nearest other live tab. "new" = it is the only session
+ *  there is, so a new session of the same server is opened beside it. Null = nothing to split with. */
+function snapPartner(dragId: string): string | "new" | null {
+  const live = (x: string | null | undefined): x is string => !!x && x !== dragId && !!sessions.get(x) && !sessions.get(x)!.closed;
+  const partner = layout.partnerOf(dragId);
+  if (live(partner)) return partner;
+  if (live(activeId)) return activeId;
+  const order = [...tabs.children].filter((c) => c.classList.contains("tab"));
+  const at = order.findIndex((c) => c === sessions.get(dragId)?.tab);
+  const near = [...order.slice(0, Math.max(at, 0)).reverse(), ...order.slice(at + 1)];
+  for (const el of near) {
+    const o = [...sessions.values()].find((x) => x.tab === el);
+    if (o && live(o.id)) return o.id;
+  }
+  return sessions.size === 1 ? "new" : null;
 }
 
 /** Where the new pane would appear for each zone (the preview rectangle), inside the terminal area. */
