@@ -856,3 +856,17 @@ button.sr-base-i:hover { background: var(--panel-2); }
 .sl-row:hover { background: var(--panel-2); }
 .sl-name { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .sl-size { font-size: 12px; }
+
+/* 서버 추가 마법사 */
+.wiz { display: flex; flex-direction: column; gap: 4px; min-width: min(560px, 80vw); }
+.wiz-modes { display: flex; flex-direction: column; gap: 6px; margin: 6px 0; }
+.wiz-mode { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; cursor: pointer; }
+.wiz-mode.on { border-color: var(--accent); background: var(--panel-2); }
+.wiz-mode input { flex: none; }
+.wiz-sec { margin: 4px 0 8px; }
+.wiz-check { display: flex; gap: 8px; align-items: flex-start; margin: 6px 0; }
+.wiz-status { min-height: 20px; margin-top: 6px; font-size: 13px; }
+.wiz-status.bad { color: var(--danger); }
+.wiz-cmd { white-space: pre-wrap; word-break: break-all; background: #0a101d; border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; font-size: 12px; margin: 8px 0; }
+.wiz-name { margin-bottom: 8px; }
+.badge.ok { background: var(--accent); color: var(--accent-ink); margin-left: auto; }

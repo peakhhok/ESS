@@ -17,6 +17,7 @@ import { folded, saveFolded } from "./serverlist";
 import { NameReader } from "./names";
 import { clampRatio, MIN_PANE_PX, SNAP_EDGE, snapPlan, snapZoneAt, SplitLayout, type SnapZone, type SplitDir } from "./split";
 import { commandPane } from "./commands";
+import { serverWizard } from "./wizard";
 import { b64decode, b64encode, clear, contextMenu, copyText, field, h, modal, toast, type MenuEntry } from "./util";
 
 import { t } from "./i18n";
@@ -988,7 +989,7 @@ function serverMenu(x: number, y: number, server: Server, sshOpen = false) {
   }
   entries.push("sep", sshEntry(server, () => serverMenu(x, y, server, true), sshOpen), forwardsEntry(server));
   entries.push("sep");
-  if (server.jump_only) entries.push({ label: t("＋ 이 경유 서버 안에 서버 추가…"), onClick: () => void serverDialog(undefined, { via: server.id }) });
+  if (server.jump_only) entries.push({ label: t("＋ 이 경유 서버 안에 서버 추가…"), onClick: () => void addServerWizard({ via: server.id }) });
   entries.push({ label: t("✎ 서버 편집…"), onClick: () => void serverDialog(server) },
     ...(server.jump_only ? [{ label: t("🖥 일반 서버로 되돌리기"), onClick: () => void setJumpOnly(server, false) }] : []));
   entries.push("sep", { label: t("🗑 서버 삭제…"), danger: true, onClick: () => void deleteServer(server) });
@@ -1125,7 +1126,7 @@ function renderList() {
   const roots = ov.servers.filter((s) => !parentOf(s)).filter((s) => visible(s)).sort((a, b) => Number(isGroup(b)) - Number(isGroup(a)) || byName(a, b));
   if (roots.length === 0) {
     listEl.append(h("div", { class: "empty" }, ov.servers.length === 0
-      ? h("div", {}, h("p", {}, h("b", {}, t("아직 서버가 없습니다"))), h("p", {}, t("먼저 '키' 탭에서 키를 만들거나 가져온 뒤, 서버를 추가하세요.")))
+      ? h("div", {}, h("p", {}, h("b", {}, t("아직 서버가 없습니다"))), h("p", {}, t("＋ 버튼으로 서버를 추가하세요. 비밀번호만 있으면 서버 전용 키는 ESS 가 만들어 등록합니다.")))
       : h("div", {}, t("검색 결과가 없습니다"))));
     return;
   }
@@ -1163,7 +1164,7 @@ function renderList() {
         !nested && s.via ? h("div", { class: "via", title: t("이 서버는 경유 서버를 거쳐 접속합니다") }, t("↳ {0} 경유", ov.servers.find((x) => x.id === s.via)?.name ?? t("(없는 서버)"))) : null,
         s.tags.length ? h("div", {}, ...s.tags.map((t) => h("span", { class: "tag" }, t))) : null),
       h("div", { class: "actions" },
-        group ? h("button", { class: "btn small ghost add-in", title: t("이 경유 서버 안에 서버 추가"), onclick: (e: Event) => { e.stopPropagation(); void serverDialog(undefined, { via: s.id }); } }, "＋") : null,
+        group ? h("button", { class: "btn small ghost add-in", title: t("이 경유 서버 안에 서버 추가"), onclick: (e: Event) => { e.stopPropagation(); void addServerWizard({ via: s.id }); } }, "＋") : null,
         h("button", { class: "btn small ghost edit", title: t("편집"), onclick: (e: Event) => { e.stopPropagation(); void serverDialog(s); } }, "✎"),
         // Nobody logs into a bastion much: its button only shows while it is connected (double-click or the menu opens a session).
         group && !isLive && !isBusy ? null : toggle));
@@ -1324,13 +1325,13 @@ function sshdSection(server: Server, onKeyChanged: () => void): HTMLElement {
     h("button", { class: "btn small", type: "button", onclick: () => void sshdDialog(server, isPw, ov.sudo_servers.includes(server.id), async () => { onKeyChanged(); await reload(); }) }, t("상태 보기 · 설정")));
 }
 
-export async function serverDialog(existing?: Server, preset: { jumpOnly?: boolean; via?: string } = {}) {
+export async function serverDialog(existing?: Server, preset: { jumpOnly?: boolean; via?: string; name?: string; host?: string; port?: number; user?: string } = {}) {
   const activeKeys = ov.keys.filter((k) => k.retired_at === null);
   if (activeKeys.length === 0) { toast(t("먼저 '키' 탭에서 SSH 키를 만들거나 비밀번호를 등록하세요"), "err"); return; }
-  const name = h("input", { type: "text", value: existing?.name ?? "", placeholder: t("예: web-01") });
-  const host = h("input", { type: "text", value: existing?.host ?? "", placeholder: t("IP 또는 호스트명"), spellcheck: false });
-  const port = h("input", { type: "number", value: String(existing?.port ?? 22), min: "1", max: "65535" });
-  const user = h("input", { type: "text", value: existing?.user ?? "root", spellcheck: false });
+  const name = h("input", { type: "text", value: existing?.name ?? preset.name ?? "", placeholder: t("예: web-01") });
+  const host = h("input", { type: "text", value: existing?.host ?? preset.host ?? "", placeholder: t("IP 또는 호스트명"), spellcheck: false });
+  const port = h("input", { type: "number", value: String(existing?.port ?? preset.port ?? 22), min: "1", max: "65535" });
+  const user = h("input", { type: "text", value: existing?.user ?? preset.user ?? "root", spellcheck: false });
   const key = h("select", {}, ...activeKeys.map((k) => h("option", { value: k.id, selected: existing ? k.id === existing.key_id : false }, k.kind === "password" ? t("{0} (비밀번호)", k.label) : k.label)));
   const tags = h("input", { type: "text", value: existing?.tags.join(", ") ?? "", placeholder: t("쉼표로 구분: prod, web") });
   const opts = h("input", { type: "text", value: existing?.authorized_options ?? "", placeholder: 'from="10.0.0.0/16"', spellcheck: false });
@@ -1414,6 +1415,16 @@ export async function serverDialog(existing?: Server, preset: { jumpOnly?: boole
   await modal(isJump ? (existing ? t("경유 서버 편집") : t("Bastion 서버 추가")) : existing ? t("서버 편집") : t("서버 추가"), body, actions);
 }
 
+/** 서버 추가: the wizard, which also makes the server's key. */
+export function addServerWizard(preset: { via?: string } = {}) {
+  return serverWizard({
+    reload: () => reload(),
+    confirmHostKey,
+    connect: (s) => connect(s),
+    advanced: (p) => serverDialog(undefined, p),
+  }, preset);
+}
+
 // ---- view -----------------------------------------------------------------------------
 
 export function renderWorkspace(container: HTMLElement, overview: Overview, onReload: () => Promise<void>, mode: "servers" | "commands" = "servers") {
@@ -1425,7 +1436,7 @@ export function renderWorkspace(container: HTMLElement, overview: Overview, onRe
     const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
     contextMenu(r.left, r.bottom + 4, [
       { label: t("🚪 Bastion 서버 추가"), onClick: () => void serverDialog(undefined, { jumpOnly: true }) },
-      { label: t("🖥 서버 추가"), onClick: () => void serverDialog() },
+      { label: t("🖥 서버 추가"), onClick: () => void addServerWizard() },
     ]);
   } }, "＋"));
   // 커스텀 명령어 take the place of the server list; the terminal stays where it is.
