@@ -9,7 +9,7 @@ import { renderStatus } from "./statuspage";
 import { rememberCheckUpdates, showLock } from "./lock";
 import { renderSettings } from "./settings";
 import { chooseToolsServer, renderTools } from "./toolspage";
-import { checkSilently, getAvailableUpdate, onUpdateChange, updateDialog } from "./updates";
+import { checkManually, checkSilently, getAvailableUpdate, onUpdateChange, updateDialog } from "./updates";
 import { clear, h, toast } from "./util";
 import { bindWorkspace, disposeAllSessions, renderWorkspace } from "./workspace";
 
@@ -186,7 +186,7 @@ function paintNav() {
   }
   // Claude Code sits right above the version button so it opens the same way from every page
   nav.append(h("button", { class: `btn ai-toggle nav-ai ${aiIsOpen() ? "on" : ""}`, title: t("Claude Code 창 열기·닫기 (내 PC의 Claude Code 로 질문). 지금 보고 있는 화면을 함께 보냅니다"), onclick: () => toggleAi() }, "Claude Code"));
-  nav.append(h("button", { class: "btn ver", title: t("ESS 프로젝트 페이지(GitHub)를 브라우저로 엽니다"), onclick: () => void api.openProjectPage().catch((e) => toast(String(e), "err")) }, `ESS v${appVersion}`));
+  nav.append(h("button", { class: "btn ver", title: t("눌러서 새 버전이 있는지 확인합니다 (우클릭: 프로젝트 페이지 열기)"), onclick: () => void checkManually(), oncontextmenu: (e: Event) => { e.preventDefault(); void api.openProjectPage().catch((er) => toast(String(er), "err")); } }, `ESS v${appVersion}`));
 }
 
 function paintContent() {
@@ -222,6 +222,9 @@ async function showApp() {
   if (overview) rememberCheckUpdates(overview.settings.check_updates);
   if (overview?.settings.check_updates) void checkSilently();
 }
+
+// A vault that stays unlocked for hours would never notice a release made in the meantime: look again every hour.
+window.setInterval(() => { if (overview?.settings.check_updates) void checkSilently(); }, 60 * 60_000);
 
 async function lockedScreen(notice?: string) {
   disposeAllSessions();

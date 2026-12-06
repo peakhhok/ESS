@@ -2111,6 +2111,8 @@ export const EN: Record<string, string> = {
  "터미널에 입력만 해 둡니다 (Enter 는 직접 누르세요)": "Only types it into the terminal (press Enter yourself)",
  "터미널에 붙여넣기": "Paste into terminal",
  "서버 목록": "Server list",
+ "눌러서 새 버전이 있는지 확인합니다 (우클릭: 프로젝트 페이지 열기)": "Click to check for a new version (right-click: open the project page)",
+ "프로젝트 페이지 열기": "Open the project page",
  " · UDP 포트 {0}개: {1}": " · {0} UDP ports: {1}",
  " (그중 방화벽이 막는 것 {0}개)": " (of which {0} are blocked by the firewall)",
  " (비밀번호 없이)": " (without password)",
