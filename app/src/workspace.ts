@@ -72,8 +72,7 @@ panes.append(splitHandle);
 const SNAP_ZONES: SnapZone[] = ["left", "right", "up", "down"];
 const snapBands = new Map<SnapZone, HTMLElement>(SNAP_ZONES.map((z) => [z, h("div", { class: `snap-band ${z}` })]));
 const snapPreview = h("div", { class: "snap-preview hidden" });
-const snapHint = h("div", { class: "snap-hint hidden" }, t("분할하려면 연결된 다른 세션의 탭을 끌어 오세요"));
-const snapLayer = h("div", { class: "snap-layer hidden" }, ...snapBands.values(), snapPreview, snapHint);
+const snapLayer = h("div", { class: "snap-layer hidden" }, ...snapBands.values(), snapPreview);
 panes.append(snapLayer);
 const filesBtn = h("button", { class: "btn small files-toggle", title: t("연결된 서버의 디렉토리를 탐색기처럼 보기"), onclick: () => { if (liveServerIds().size === 0) return void toast(t("서버에 연결하면 그 서버의 디렉토리를 볼 수 있습니다")); files.toggle(); } }, t("📁 서버 디렉토리"));
 filesBtn.classList.toggle("on", files.isOpen());
@@ -384,7 +383,8 @@ splitHandle.addEventListener("dblclick", () => { layout.setRatio(0.5); applyLayo
  * Show two sessions side by side (`dir` "right") or one above the other ("down"). `sessionId` gets the keyboard
  * focus; `otherId` is the other pane. `side` says where `sessionId` goes: "first" = left / top (the default: it
  * stays where it is and `otherId` goes right / below), "second" = right / below `otherId`. Without `otherId` a new
- * session of the same server is opened for the other pane (always right / below). Returns false when it could not
+ * session of the same server is opened for the other pane (right / below `sessionId`, or left / above it with
+ * `side` "second"). Returns false when it could not
  * be done. The tab menu and the drag-a-tab-onto-the-terminal gesture both use this.
  */
 export async function splitSession(sessionId: string, dir: SplitDir, otherId?: string, side: "first" | "second" = "first"): Promise<boolean> {
@@ -400,28 +400,25 @@ export async function splitSession(sessionId: string, dir: SplitDir, otherId?: s
     activate(s.id);
     return true;
   }
-  return (await connect(s.server, { split: { anchor: s.id, dir } })) !== null;
+  return (await connect(s.server, { split: { anchor: s.id, dir, newFirst: side === "second" } })) !== null;
 }
 
 // ---- drag a tab onto the terminal --------------------------------------------------------------
-// Press a tab and hold: it lifts (a name chip follows the pointer). Over the terminal area the four edges become
+// Press a tab and move the pointer a few pixels: it lifts at once (a name chip follows the pointer). Over the terminal area the four edges become
 // snap zones; dropping there splits the screen with the dragged session on that side. Pointer events, not HTML5
 // drag and drop (Tauri takes over file drops in the window, so `dragstart` does not work there).
 
-/** How long the tab must be held before it lifts, and how far the pointer may wobble before that. */
-const TAB_HOLD_MS = 380;
-const TAB_WOBBLE_PX = 6;
+/** How far the pointer must move (pressed on a tab) before the tab lifts; a plain click stays under it. */
+const TAB_LIFT_PX = 6;
 /** The release that ends a drag is followed by a `click` on the tab: it must not activate the tab. */
 let tabDragged = false;
 
-/** The session the dragged one would share the screen with: its partner, else the focused one. Null = nothing to split with. */
-function snapPartner(dragId: string): string | null {
-  const d = sessions.get(dragId);
-  if (!d || d.closed) return null;
+/** The session the dragged one would share the screen with: its partner, else the focused one. "new" = nobody to
+ *  share with, so a new session of the same server is opened (the dragged tab is the one on screen). */
+function snapPartner(dragId: string): string | "new" {
   const other = layout.partnerOf(dragId) ?? activeId;
-  if (!other || other === dragId) return null;
-  const o = sessions.get(other);
-  return o && !o.closed ? other : null;
+  const o = other && other !== dragId ? sessions.get(other) : undefined;
+  return o && !o.closed ? o.id : "new";
 }
 
 /** Where the new pane would appear for each zone (the preview rectangle), inside the terminal area. */
@@ -434,10 +431,9 @@ function attachTabDrag(tab: HTMLElement, id: string) {
     const startX = ev.clientX, startY = ev.clientY;
     let lastX = startX, lastY = startY;
     let lifted = false;
-    let other: string | null = null;
+    let other: string | null = null; // a session id, or "new"
     let zone: SnapZone | null = null;
     let ghost: HTMLElement | null = null;
-    let timer: number | undefined;
 
     const paint = (x: number, y: number) => {
       if (ghost) { ghost.style.left = `${x + 14}px`; ghost.style.top = `${y + 10}px`; }
@@ -447,11 +443,8 @@ function attachTabDrag(tab: HTMLElement, id: string) {
       for (const [z, el] of snapBands) { el.classList.toggle("hidden", other === null); el.classList.toggle("on", z === zone); }
       snapPreview.classList.toggle("hidden", zone === null);
       if (zone) snapPreview.style.inset = SNAP_PREVIEW_INSET[zone];
-      snapHint.classList.toggle("hidden", other !== null || !inside);
     };
     const end = () => {
-      if (timer !== undefined) window.clearTimeout(timer);
-      timer = undefined;
       window.removeEventListener("pointermove", move);
       window.removeEventListener("pointerup", up);
       window.removeEventListener("pointercancel", end);
@@ -467,7 +460,6 @@ function attachTabDrag(tab: HTMLElement, id: string) {
       }
     };
     const lift = () => {
-      timer = undefined;
       const s = sessions.get(id);
       if (!s) return end();
       if (s.closed) { toast(t("연결이 끊어진 세션은 끌어서 분할할 수 없습니다")); return end(); }
@@ -485,8 +477,8 @@ function attachTabDrag(tab: HTMLElement, id: string) {
     const move = (e: PointerEvent) => {
       lastX = e.clientX; lastY = e.clientY;
       if (!lifted) {
-        // moved before it lifted: a click, a scroll of the tab strip... not a drag
-        if (Math.hypot(lastX - startX, lastY - startY) > TAB_WOBBLE_PX) end();
+        // a plain click stays put; moving past a few pixels is a drag
+        if (Math.hypot(lastX - startX, lastY - startY) > TAB_LIFT_PX) lift();
         return;
       }
       // the pointer left the window: cancel
@@ -495,11 +487,12 @@ function attachTabDrag(tab: HTMLElement, id: string) {
     };
     const up = () => {
       const wasLifted = lifted;
-      const drop = lifted && zone && other ? { zone: zone as SnapZone, other } : null;
+      const drop = lifted && zone && other ? { zone: zone as SnapZone, other: other === "new" ? undefined : other } : null;
       end();
       if (wasLifted) window.setTimeout(() => { tabDragged = false; }, 0);
       if (!drop) return;
       const plan = snapPlan(drop.zone);
+      if (!drop.other && connecting.has(sessions.get(id)?.server.id ?? "")) return void toast(t("연결 중입니다. 잠시 후 다시 해 보세요"));
       void splitSession(id, plan.dir, drop.other, plan.draggedFirst ? "first" : "second");
     };
     const key = (e: KeyboardEvent) => {
@@ -507,7 +500,6 @@ function attachTabDrag(tab: HTMLElement, id: string) {
       e.preventDefault(); e.stopPropagation();
       end();
     };
-    timer = window.setTimeout(lift, TAB_HOLD_MS);
     window.addEventListener("pointermove", move);
     window.addEventListener("pointerup", up);
     window.addEventListener("pointercancel", end);
@@ -765,7 +757,7 @@ function searchBar(term: Terminal, search: SearchAddon, pane: HTMLElement): { op
 
 interface OpenOptions {
   /** Show the new session next to this open one (left / top) instead of in a tab of its own. */
-  split?: { anchor: string; dir: SplitDir };
+  split?: { anchor: string; dir: SplitDir; newFirst?: boolean };
 }
 
 async function openSession(server: Server, opts: OpenOptions = {}): Promise<string> {
@@ -813,7 +805,7 @@ async function openSession(server: Server, opts: OpenOptions = {}): Promise<stri
   pane.addEventListener("pointerdown", focusHere, true);
   pane.addEventListener("focusin", focusHere);
   // Opened from a split request: the new session takes the other half of the anchor's pane.
-  if (opts.split && sessions.has(opts.split.anchor)) layout.set(opts.split.dir, opts.split.anchor, id);
+  if (opts.split && sessions.has(opts.split.anchor)) (opts.split.newFirst ? layout.set(opts.split.dir, id, opts.split.anchor) : layout.set(opts.split.dir, opts.split.anchor, id));
 
   // The shell tells us its directory with OSC 7 once folder tracking is installed on the server.
   term.parser.registerOscHandler(7, (data) => {
