@@ -18,6 +18,7 @@ import { NameReader } from "./names";
 import { clampRatio, MIN_PANE_PX, SNAP_EDGE, snapPlan, snapZoneAt, SplitLayout, type SnapZone, type SplitDir } from "./split";
 import { commandPane } from "./commands";
 import { serverWizard } from "./wizard";
+import { hasProd, pickTargets, type BcastTarget } from "./broadcast";
 import { b64decode, b64encode, clear, contextMenu, copyText, field, h, modal, toast, type MenuEntry } from "./util";
 
 import { t } from "./i18n";
@@ -63,6 +64,98 @@ const layout = new SplitLayout();
 /** Servers a connection attempt is currently running for. */
 const connecting = new Set<string>();
 
+// ---- 동시 입력 (shared typing) --------------------------------------------------------------------
+// What is typed in one of the chosen sessions is typed into the others as well. Only sessions that are
+// connected can take part; a session that closes drops out, and the mode ends when fewer than two remain.
+
+/** Sessions that share input (empty = the mode is off). */
+const bcast = new Set<string>();
+const bcastBanner = h("div", { class: "bcast-banner hidden" });
+const bcastBtn = h("button", { class: "btn small bcast-toggle", title: t("연결된 여러 세션에 같은 입력을 동시에 보냅니다"), onclick: () => void openBcastPicker() }, t("⌨ 동시 입력"));
+
+function paintBcast() {
+  for (const s of sessions.values()) {
+    const on = bcast.has(s.id);
+    s.pane.classList.toggle("bcast", on);
+    s.tab.classList.toggle("bcast", on);
+  }
+  bcastBtn.classList.toggle("on", bcast.size > 0);
+  bcastBanner.classList.toggle("hidden", bcast.size === 0);
+  bcastBanner.replaceChildren(
+    h("span", { class: "bcast-text" }, t("{0}개 세션에 동시 입력 중", bcast.size), h("span", { class: "muted" }, t(" — 주황색 테두리의 터미널에 같은 입력이 갑니다")) ),
+    h("span", { style: "flex:1" }),
+    h("button", { class: "btn small", type: "button", onclick: () => void openBcastPicker() }, t("설정")),
+    h("button", { class: "btn small danger", type: "button", onclick: () => bcastOff() }, t("끄기")));
+  requestAnimationFrame(refitShown);
+}
+
+function bcastOff(note?: string) {
+  const was = bcast.size > 0;
+  bcast.clear();
+  paintBcast();
+  if (was) toast(note ?? t("동시 입력을 껐습니다"));
+}
+
+/** A session ended (or was closed): it no longer takes part. */
+function bcastDrop(id: string) {
+  if (!bcast.delete(id)) return;
+  if (bcast.size < 2) bcastOff(t("동시 입력을 껐습니다 (함께 입력할 세션이 2개 미만이 되었습니다)"));
+  else paintBcast();
+}
+
+/** Type into a session, and into the other chosen sessions when this one is one of them. A full-screen
+ *  program (vim, top…) on either side is left out: its keys mean something else than shell input. */
+function sendInput(s: Session, d: string) {
+  if (s.closed) return;
+  void api.terminalWrite(s.id, b64encode(d)).catch(() => {});
+  if (!bcast.has(s.id) || s.term.buffer.active.type !== "normal") return;
+  for (const id of bcast) {
+    const o = sessions.get(id);
+    if (id === s.id || !o || o.closed || o.term.buffer.active.type !== "normal") continue;
+    void api.terminalWrite(o.id, b64encode(d)).catch(() => {});
+  }
+}
+
+/** Paste text; with shared input on and a line break in it, every chosen server would run the lines, so ask first. */
+async function pasteInto(s: Session, text: string) {
+  if (bcast.has(s.id) && bcast.size > 1 && /[\r\n]/.test(text)) {
+    const lines = text.split(/\r\n|\r|\n/);
+    const preview = lines.slice(0, 6).join("\n") + (lines.length > 6 ? "\n…" : "");
+    const i = await modal(t("여러 세션에 붙여넣기"), h("div", {},
+      h("p", {}, t("{0}개 세션에 같은 내용이 동시에 붙여 넣어지며, 줄바꿈이 있어 각 서버에서 명령이 바로 실행될 수 있습니다.", bcast.size)),
+      h("pre", { class: "mono snippet" }, preview)), [
+      { label: t("취소"), kind: "ghost" }, { label: t("붙여넣기"), kind: "danger" },
+    ]);
+    if (i !== 1) return;
+  }
+  if (!s.closed) s.term.paste(text);
+}
+
+async function openBcastPicker() {
+  const live = [...sessions.values()].filter((x) => !x.closed);
+  if (live.length < 2) return void toast(t("동시 입력은 연결된 세션이 2개 이상일 때 쓸 수 있습니다"));
+  const all: BcastTarget[] = live.map((x) => ({ id: x.id, name: x.server.name, address: `${x.server.user}@${x.server.host}:${x.server.port}`, tags: x.server.tags, session: sessionName(x) }));
+  const r = await pickTargets(all, bcast, bcast.size > 0);
+  if (!r) return;
+  if (r.kind === "off") return bcastOff();
+  const chosen = r.ids.map((id) => sessions.get(id)).filter((x): x is Session => !!x && !x.closed);
+  const prod = chosen.filter((x) => hasProd(x.server.tags) && !bcast.has(x.id));
+  if (prod.length) {
+    const i = await modal(t("운영 서버가 포함되어 있습니다"), h("div", {},
+      h("p", {}, t("다음 운영(prod) 서버에도 입력이 동시에 전달됩니다. 잘못 친 명령은 모든 서버에서 한꺼번에 실행됩니다."), " "),
+      h("ul", {}, ...prod.map((x) => h("li", {}, `${x.server.name} (${x.server.user}@${x.server.host})`)))), [
+      { label: t("취소"), kind: "ghost" }, { label: t("알고 시작"), kind: "danger" },
+    ]);
+    if (i !== 1) return;
+  }
+  bcast.clear();
+  for (const x of chosen) bcast.add(x.id);
+  if (bcast.size < 2) return bcastOff();
+  paintBcast();
+  toast(t("{0}개 세션에 동시 입력을 시작했습니다", bcast.size));
+  (activeId ? sessions.get(activeId) : undefined)?.term.focus();
+}
+
 // The terminal area outlives view switches so running sessions are not torn down.
 const tabs = h("div", { class: "tabs" });
 const dropzone = h("div", { class: "dropzone" }, h("div", {}, t("⬆ 여기에 놓으면 이 서버로 업로드합니다")));
@@ -83,7 +176,7 @@ const filesBtn = h("button", { class: "btn small files-toggle", title: t("연결
 filesBtn.classList.toggle("on", files.isOpen());
 const localBtn = h("button", { class: "btn small local-toggle", title: t("내 컴퓨터의 폴더 보기 (서버 디렉토리와 같이 켜면 파일을 끌어다 놓아 주고받을 수 있습니다)"), onclick: () => files.toggleLocal() }, t("💻 로컬 디렉토리"));
 localBtn.classList.toggle("on", files.isLocalOpen());
-const tabbar = h("div", { class: "tabbar" }, tabs, filesBtn, localBtn);
+const tabbar = h("div", { class: "tabbar" }, tabs, bcastBtn, filesBtn, localBtn);
 // The Linux helper strip sits under the terminal (not under the directory panel).
 const dirLister = new DirLister(() => helper.refresh());
 const helpReader = new HelpReader(() => helper.refresh());
@@ -91,7 +184,7 @@ const nameReader = new NameReader(() => helper.refresh());
 const helper = createHelper((text) => {
   const s = activeId ? sessions.get(activeId) : undefined;
   if (!s || s.closed) return;
-  void api.terminalWrite(s.id, b64encode(text)).catch(() => {});
+  sendInput(s, text);
   s.term.focus();
 }, (dirPart) => {
   const s = activeId ? sessions.get(activeId) : undefined;
@@ -113,7 +206,7 @@ const applyHelper = () => {
 };
 onHelperEnabled(applyHelper);
 applyHelper();
-const termArea = h("div", { class: "term-area" }, tabbar, termBody, statusBar);
+const termArea = h("div", { class: "term-area" }, tabbar, bcastBanner, termBody, statusBar);
 files.onPanelToggle((open) => {
   filesBtn.classList.toggle("on", open);
   requestAnimationFrame(refitShown);
@@ -137,6 +230,8 @@ export function openSessionCount(): number {
 /** Close every session and wipe terminal contents (used when the vault locks). */
 export function disposeAllSessions() {
   for (const s of [...sessions.values()]) destroy(s);
+  bcast.clear();
+  paintBcast();
   activeId = null;
   layout.clear();
   applyLayout();
@@ -193,6 +288,7 @@ function destroy(s: Session) {
   s.tab.remove();
   sessions.delete(s.id);
   layout.drop(s.id); // a split cannot outlive one of its two sessions
+  bcastDrop(s.id);
   refreshTabs();
   if (sessionsOf(s.server.id).length === 0) files.serverGone(s.server.id);
 }
@@ -860,10 +956,17 @@ async function openSession(server: Server, opts: OpenOptions = {}): Promise<stri
   s.unlisten = await events.onTerminal(id, (m) => {
     if (m.kind === "data") writeData(s, b64decode(m.data));
     else if (m.kind === "exit") term.write(t("\r\n\x1b[90m[프로세스 종료: {0}]\x1b[0m", m.code ?? "?"));
-    else { s.closed = true; term.write(t("\r\n\x1b[90m[연결이 종료되었습니다. ✕ 로 탭을 닫으세요]\x1b[0m")); tab.style.opacity = "0.6"; renderList(); }
+    else { s.closed = true; term.write(t("\r\n\x1b[90m[연결이 종료되었습니다. ✕ 로 탭을 닫으세요]\x1b[0m")); tab.style.opacity = "0.6"; bcastDrop(id); renderList(); }
   });
   term.onWriteParsed(() => { if (activeId === id) helper.schedule(term); });
-  term.onData((d) => { if (!s.closed) void api.terminalWrite(id, b64encode(d)).catch(() => {}); });
+  term.onData((d) => sendInput(s, d));
+  // A paste with line breaks while input is shared must be confirmed first (capture phase: before xterm sees it).
+  pane.addEventListener("paste", (e) => {
+    const text = (e as ClipboardEvent).clipboardData?.getData("text") ?? "";
+    if (!bcast.has(id) || bcast.size < 2 || !/[\r\n]/.test(text)) return;
+    e.preventDefault(); e.stopPropagation();
+    void pasteInto(s, text);
+  }, true);
   // Clipboard, Windows-Terminal style:
   //  - Ctrl+C copies when text is selected (otherwise it stays the usual interrupt); Ctrl+Shift+C always copies
   //  - Ctrl+V / Ctrl+Shift+V / Shift+Insert paste. We return false WITHOUT preventDefault so the browser
@@ -893,7 +996,7 @@ async function openSession(server: Server, opts: OpenOptions = {}): Promise<stri
       term.clearSelection();
     } else if (!s.closed) {
       navigator.clipboard.readText().then(
-        (t) => { if (t) term.paste(t); },
+        (txt) => { if (txt) void pasteInto(s, txt); },
         () => toast(t("클립보드를 읽을 수 없습니다. Ctrl+V 를 사용해 보세요"), "err"),
       );
     }

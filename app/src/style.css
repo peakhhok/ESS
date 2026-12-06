@@ -870,3 +870,24 @@ button.sr-base-i:hover { background: var(--panel-2); }
 .wiz-cmd { white-space: pre-wrap; word-break: break-all; background: #0a101d; border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; font-size: 12px; margin: 8px 0; }
 .wiz-name { margin-bottom: 8px; }
 .badge.ok { background: var(--accent); color: var(--accent-ink); margin-left: auto; }
+
+/* 동시 입력 */
+.bcast-toggle { align-self: center; margin: 0 0 0 8px; flex: none; }
+.bcast-toggle.on, .bcast-toggle.on:hover:not(:disabled) { background: #f59e0b; color: #1a1205; border-color: transparent; }
+.pane.bcast { box-shadow: inset 0 0 0 2px #f59e0b; }
+.tab.bcast { box-shadow: inset 0 -2px 0 #f59e0b; }
+.tab.bcast.active { box-shadow: inset 0 -2px 0 #f59e0b, inset 0 2px 0 #f59e0b; }
+.bcast-banner { display: flex; align-items: center; gap: 8px; padding: 5px 10px; background: rgba(245, 158, 11, .14); border-bottom: 1px solid rgba(245, 158, 11, .5); color: #fbbf24; font-size: 13px; }
+.bcast-banner.hidden { display: none; }
+.bcast-banner .muted { color: var(--muted); }
+.bc-quick { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 10px 0; }
+.bc-list { max-height: 320px; overflow: auto; border: 1px solid var(--line); border-radius: 8px; }
+.bc-row { display: flex; gap: 10px; align-items: center; padding: 7px 10px; border-bottom: 1px solid var(--line); cursor: pointer; }
+.bc-row:last-child { border-bottom: 0; }
+.bc-row:hover { background: rgba(255, 255, 255, .03); }
+.bc-name { font-weight: 600; }
+.bc-addr { font-size: 12px; }
+.tag.prod, .btn.prod { color: #fca5a5; border-color: rgba(248, 113, 113, .6); }
+.bc .callout { margin-bottom: 0; }
+.bcast-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bcast-banner .btn { flex: none; }
