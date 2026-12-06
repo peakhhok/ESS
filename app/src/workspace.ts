@@ -15,7 +15,7 @@ import { DirLister } from "./pathhint";
 import { HelpReader } from "./helptext";
 import { folded, saveFolded } from "./serverlist";
 import { NameReader } from "./names";
-import { clampRatio, MIN_PANE_PX, SplitLayout, type SplitDir } from "./split";
+import { clampRatio, MIN_PANE_PX, SNAP_EDGE, snapPlan, snapZoneAt, SplitLayout, type SnapZone, type SplitDir } from "./split";
 import { b64decode, b64encode, clear, contextMenu, copyText, field, h, modal, toast, type MenuEntry } from "./util";
 
 import { t } from "./i18n";
@@ -68,6 +68,13 @@ const panes = h("div", { class: "panes" }, dropzone);
 /** The draggable border between two panes (only shown while a split is on screen). */
 const splitHandle = h("div", { class: "split-handle hidden", role: "separator", title: t("끌어서 크기 조절 · 더블클릭: 반반") });
 panes.append(splitHandle);
+/** Drag a tab onto the terminal: faint edge bands, a green preview of the new pane, and a hint. Only shown during the drag. */
+const SNAP_ZONES: SnapZone[] = ["left", "right", "up", "down"];
+const snapBands = new Map<SnapZone, HTMLElement>(SNAP_ZONES.map((z) => [z, h("div", { class: `snap-band ${z}` })]));
+const snapPreview = h("div", { class: "snap-preview hidden" });
+const snapHint = h("div", { class: "snap-hint hidden" }, t("분할하려면 연결된 다른 세션의 탭을 끌어 오세요"));
+const snapLayer = h("div", { class: "snap-layer hidden" }, ...snapBands.values(), snapPreview, snapHint);
+panes.append(snapLayer);
 const filesBtn = h("button", { class: "btn small files-toggle", title: t("연결된 서버의 디렉토리를 탐색기처럼 보기"), onclick: () => { if (liveServerIds().size === 0) return void toast(t("서버에 연결하면 그 서버의 디렉토리를 볼 수 있습니다")); files.toggle(); } }, t("📁 서버 디렉토리"));
 filesBtn.classList.toggle("on", files.isOpen());
 const localBtn = h("button", { class: "btn small local-toggle", title: t("내 컴퓨터의 폴더 보기 (서버 디렉토리와 같이 켜면 파일을 끌어다 놓아 주고받을 수 있습니다)"), onclick: () => files.toggleLocal() }, t("💻 로컬 디렉토리"));
@@ -374,21 +381,139 @@ splitHandle.addEventListener("pointerdown", (e) => {
 splitHandle.addEventListener("dblclick", () => { layout.setRatio(0.5); applyLayout(); });
 
 /**
- * Show two sessions side by side (`dir` "right") or one above the other ("down"). `sessionId` stays where it
- * is (left / top) and gets the keyboard focus; `otherId` goes right / below it. Without `otherId` a new session
- * of the same server is opened for the other pane. Returns false when it could not be done. The tab menu uses
- * this today; a "drag a tab onto the terminal" gesture can call it later as it is.
+ * Show two sessions side by side (`dir` "right") or one above the other ("down"). `sessionId` gets the keyboard
+ * focus; `otherId` is the other pane. `side` says where `sessionId` goes: "first" = left / top (the default: it
+ * stays where it is and `otherId` goes right / below), "second" = right / below `otherId`. Without `otherId` a new
+ * session of the same server is opened for the other pane (always right / below). Returns false when it could not
+ * be done. The tab menu and the drag-a-tab-onto-the-terminal gesture both use this.
  */
-export async function splitSession(sessionId: string, dir: SplitDir, otherId?: string): Promise<boolean> {
+export async function splitSession(sessionId: string, dir: SplitDir, otherId?: string, side: "first" | "second" = "first"): Promise<boolean> {
   const s = sessions.get(sessionId);
   if (!s || s.closed) return false;
   if (otherId) {
     const o = sessions.get(otherId);
-    if (!o || o.closed || !layout.set(dir, s.id, o.id)) return false;
+    if (!o || o.closed) return false;
+    const [first, second] = side === "first" ? [s.id, o.id] : [o.id, s.id];
+    const cur = layout.state;
+    // the very same split again (a tab dropped on the side it is already on): keep the user's border position
+    if (!(cur && cur.dir === dir && cur.first === first && cur.second === second) && !layout.set(dir, first, second)) return false;
     activate(s.id);
     return true;
   }
   return (await connect(s.server, { split: { anchor: s.id, dir } })) !== null;
+}
+
+// ---- drag a tab onto the terminal --------------------------------------------------------------
+// Press a tab and hold: it lifts (a name chip follows the pointer). Over the terminal area the four edges become
+// snap zones; dropping there splits the screen with the dragged session on that side. Pointer events, not HTML5
+// drag and drop (Tauri takes over file drops in the window, so `dragstart` does not work there).
+
+/** How long the tab must be held before it lifts, and how far the pointer may wobble before that. */
+const TAB_HOLD_MS = 380;
+const TAB_WOBBLE_PX = 6;
+/** The release that ends a drag is followed by a `click` on the tab: it must not activate the tab. */
+let tabDragged = false;
+
+/** The session the dragged one would share the screen with: its partner, else the focused one. Null = nothing to split with. */
+function snapPartner(dragId: string): string | null {
+  const d = sessions.get(dragId);
+  if (!d || d.closed) return null;
+  const other = layout.partnerOf(dragId) ?? activeId;
+  if (!other || other === dragId) return null;
+  const o = sessions.get(other);
+  return o && !o.closed ? other : null;
+}
+
+/** Where the new pane would appear for each zone (the preview rectangle), inside the terminal area. */
+const SNAP_PREVIEW_INSET: Record<SnapZone, string> = { left: "0 50% 0 0", right: "0 0 0 50%", up: "0 0 50% 0", down: "50% 0 0 0" };
+
+function attachTabDrag(tab: HTMLElement, id: string) {
+  tab.addEventListener("pointerdown", (ev) => {
+    tabDragged = false;
+    if (ev.button !== 0 || (ev.target as HTMLElement).closest(".x")) return;
+    const startX = ev.clientX, startY = ev.clientY;
+    let lastX = startX, lastY = startY;
+    let lifted = false;
+    let other: string | null = null;
+    let zone: SnapZone | null = null;
+    let ghost: HTMLElement | null = null;
+    let timer: number | undefined;
+
+    const paint = (x: number, y: number) => {
+      if (ghost) { ghost.style.left = `${x + 14}px`; ghost.style.top = `${y + 10}px`; }
+      const r = panes.getBoundingClientRect();
+      const inside = x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
+      zone = other && inside ? snapZoneAt(x - r.left, y - r.top, r.width, r.height, SNAP_EDGE) : null;
+      for (const [z, el] of snapBands) { el.classList.toggle("hidden", other === null); el.classList.toggle("on", z === zone); }
+      snapPreview.classList.toggle("hidden", zone === null);
+      if (zone) snapPreview.style.inset = SNAP_PREVIEW_INSET[zone];
+      snapHint.classList.toggle("hidden", other !== null || !inside);
+    };
+    const end = () => {
+      if (timer !== undefined) window.clearTimeout(timer);
+      timer = undefined;
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+      window.removeEventListener("pointercancel", end);
+      window.removeEventListener("blur", end);
+      window.removeEventListener("keydown", key, true);
+      if (lifted) {
+        lifted = false;
+        ghost?.remove(); ghost = null;
+        tab.classList.remove("lifting");
+        document.body.classList.remove("tab-dragging");
+        snapLayer.classList.add("hidden");
+        try { tab.releasePointerCapture(ev.pointerId); } catch { /* ignore */ }
+      }
+    };
+    const lift = () => {
+      timer = undefined;
+      const s = sessions.get(id);
+      if (!s) return end();
+      if (s.closed) { toast(t("연결이 끊어진 세션은 끌어서 분할할 수 없습니다")); return end(); }
+      lifted = true;
+      tabDragged = true;
+      other = snapPartner(id);
+      ghost = h("div", { class: "tab-ghost" }, s.label.textContent ?? "");
+      document.body.append(ghost);
+      tab.classList.add("lifting");
+      document.body.classList.add("tab-dragging");
+      snapLayer.classList.remove("hidden");
+      try { tab.setPointerCapture(ev.pointerId); } catch { /* ignore */ }
+      paint(lastX, lastY);
+    };
+    const move = (e: PointerEvent) => {
+      lastX = e.clientX; lastY = e.clientY;
+      if (!lifted) {
+        // moved before it lifted: a click, a scroll of the tab strip... not a drag
+        if (Math.hypot(lastX - startX, lastY - startY) > TAB_WOBBLE_PX) end();
+        return;
+      }
+      // the pointer left the window: cancel
+      if (lastX < 0 || lastY < 0 || lastX > window.innerWidth || lastY > window.innerHeight) return end();
+      paint(lastX, lastY);
+    };
+    const up = () => {
+      const wasLifted = lifted;
+      const drop = lifted && zone && other ? { zone: zone as SnapZone, other } : null;
+      end();
+      if (wasLifted) window.setTimeout(() => { tabDragged = false; }, 0);
+      if (!drop) return;
+      const plan = snapPlan(drop.zone);
+      void splitSession(id, plan.dir, drop.other, plan.draggedFirst ? "first" : "second");
+    };
+    const key = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || !lifted) return;
+      e.preventDefault(); e.stopPropagation();
+      end();
+    };
+    timer = window.setTimeout(lift, TAB_HOLD_MS);
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+    window.addEventListener("pointercancel", end);
+    window.addEventListener("blur", end);
+    window.addEventListener("keydown", key, true);
+  });
 }
 
 /** Back to one full-size terminal (the other session stays open as a tab). */
@@ -670,10 +795,11 @@ async function openSession(server: Server, opts: OpenOptions = {}): Promise<stri
   fit.fit();
 
   const label = h("span", { class: "tab-label" }, `${fresh.user}@${fresh.name}`);
-  const tab = h("div", { class: "tab", onclick: () => activate(id) },
+  const tab = h("div", { class: "tab", onclick: () => { if (!tabDragged) activate(id); } },
     label,
     h("button", { class: "x", title: t("닫기"), onclick: (e: Event) => { e.stopPropagation(); closeSession(id); } }, "✕"));
   tabs.append(tab);
+  attachTabDrag(tab, id);
 
   // Every pane on screen (not just the one in front) follows its size: fit the terminal, tell the pty.
   const s: Session = { id, server: fresh, num: freeNumber(fresh.id), title: null, term, fit, pane, tab, label, unlisten: null, cwd: null, ro: new ResizeObserver(() => refit(s)),

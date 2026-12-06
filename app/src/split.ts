@@ -2,7 +2,7 @@
 //
 // Two panes at most. `first` is the left / upper pane, `second` the right / lower one, `ratio` is the share
 // of the room the first pane gets. workspace.ts draws it and asks for changes through `splitSession()`;
-// a later drag-to-snap gesture only has to call that same function.
+// the tab menu and the drag-a-tab-onto-the-terminal gesture both call that same function.
 
 export type SplitDir = "right" | "down";
 
@@ -65,5 +65,33 @@ export class SplitLayout {
     if (activeId === null) return [];
     const s = this.cur;
     return s && this.has(activeId) ? [s.first, s.second] : [activeId];
+  }
+}
+
+// ---- drag a tab onto the terminal (snap zones) --------------------------------------------
+
+/** Which edge of the terminal area a dragged tab is dropped on. */
+export type SnapZone = "left" | "right" | "up" | "down";
+
+/** Width of each edge zone as a share of the terminal area (the middle is "do not split"). */
+export const SNAP_EDGE = 0.27;
+
+/** The edge zone under a point (x, y from the area's top-left; the area is w x h), or null in the middle / outside. */
+export function snapZoneAt(x: number, y: number, w: number, h: number, edge = SNAP_EDGE): SnapZone | null {
+  if (w <= 0 || h <= 0 || x < 0 || y < 0 || x > w || y > h) return null;
+  // distance to each edge as a share of that axis; in a corner the nearer edge wins
+  const cand: [SnapZone, number][] = [["left", x / w], ["right", 1 - x / w], ["up", y / h], ["down", 1 - y / h]];
+  let best: [SnapZone, number] | null = null;
+  for (const c of cand) if (c[1] < edge && (!best || c[1] < best[1])) best = c;
+  return best ? best[0] : null;
+}
+
+/** What a drop on `zone` means: the split direction, and whether the dragged session takes the first (left / top) pane. */
+export function snapPlan(zone: SnapZone): { dir: SplitDir; draggedFirst: boolean } {
+  switch (zone) {
+    case "left": return { dir: "right", draggedFirst: true };
+    case "right": return { dir: "right", draggedFirst: false };
+    case "up": return { dir: "down", draggedFirst: true };
+    default: return { dir: "down", draggedFirst: false };
   }
 }
