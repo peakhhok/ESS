@@ -133,6 +133,8 @@ mod tests {
         assert_eq!(r, vec![Some(h.to_string()), None, Some(h.to_string()), None]);
     }
 
+    // Windows cannot create files with such names, and the script is for a server's `sh` anyway.
+    #[cfg(unix)]
     #[test]
     fn the_script_really_runs_here_and_never_runs_a_name() {
         use std::io::Write;
