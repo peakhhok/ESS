@@ -11,6 +11,7 @@ mod executor;
 mod hostkey;
 mod firewall;
 mod forward;
+mod hashsum;
 mod install;
 mod logs;
 mod resume;

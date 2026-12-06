@@ -5,6 +5,7 @@ pub mod backup;
 pub mod crypto;
 pub mod error;
 pub mod forward;
+pub mod hashcmp;
 pub mod keys;
 pub mod localfs;
 pub mod model;

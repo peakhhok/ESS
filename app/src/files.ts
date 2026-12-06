@@ -1,6 +1,7 @@
 import { api, errText, type FileEntry, type Listing, type LocalListing, type LocalRoots, type SearchResult } from "./api";
 import { clear, contextMenu, field, h, modal, toast, type MenuEntry } from "./util";
 import { fmtBytes, startDownload, startPanelUpload } from "./transfers";
+import { applyHashes, byName, compareLists, countVerdicts, hashCandidates, listSig, type CmpEntry, type Counts, type Verdict } from "./foldercmp";
 
 import { t } from "./i18n";
 /** The terminal the panel follows (the one in front). */
@@ -79,7 +80,11 @@ export const panel = h("div", { class: "files-dock hidden", style: `width:${Math
 const serverPane = h("div", { class: `files-panel ${isOpenFlag ? "" : "hidden"}`, "aria-label": t("디렉토리") });
 /** This PC's folders. */
 const localPane = h("div", { class: `local-panel ${localOpenFlag ? "" : "hidden"}`, "aria-label": t("로컬 디렉토리") });
-panel.append(serverPane, localPane);
+/** Top of the dock: the compare button, and the summary while a compare is shown. */
+const cmpBar = h("div", { class: "cmp-bar" });
+/** The two panels (side by side or stacked); the compare bar sits above them. */
+const panes = h("div", { class: "files-panes" }, serverPane, localPane);
+panel.append(cmpBar, panes);
 
 /** Drag handle on the dock's left edge (it sits beside the dock, so a redraw of a panel keeps it). */
 export const handle = h("div", { class: "files-resize hidden", title: t("끌어서 너비 조절 · 더블클릭: 기본 너비"), role: "separator", "aria-orientation": "vertical" });
@@ -630,6 +635,8 @@ let listScroll: { key: string; top: number } = { key: "", top: 0 };
 const scrollKey = (st: State) => `${activeSession()?.serverId}|${st.path}|${st.search?.gen ?? 0}`;
 
 function render() {
+  cmpCheck(renderLocal);
+  renderCmpBar();
   const oldList = serverPane.querySelector<HTMLElement>(".flist");
   if (oldList) listScroll.top = oldList.scrollTop;
   searchHadFocus = document.activeElement instanceof HTMLElement && document.activeElement.classList.contains("fsearch-in");
@@ -722,12 +729,15 @@ function render() {
     refocusSearch(searchIn);
     return;
   }
-  for (const e of entries) {
+  for (const item of mergeRows(entries, cmp?.ghostsServer)) {
+    if ("ghost" in item) { list.append(ghostRow(item.ghost)); continue; }
+    const e = item.e;
+    const cv = cmp?.verdicts.get(e.name);
     const row = h("div", {
-      class: `frow ${st.selected.has(e.name) ? "sel" : ""}${e.access === "none" ? " noacc" : ""}`,
+      class: `frow ${st.selected.has(e.name) ? "sel" : ""}${e.access === "none" ? " noacc" : ""}${cmpClass(cv)}`,
       "data-name": e.name,
       "data-dir": e.is_dir ? "1" : null,
-      title: (e.is_symlink ? t("{0} (바로가기 — 받기에서는 제외됩니다)", e.name) : e.name) + (e.is_dir ? "" : t("\n크기: {0}", fmtBytes(e.size))) + (e.modified !== null ? t("\n수정: {0}", fmtTime(e.modified)) : "") + accessNote(e),
+      title: (e.is_symlink ? t("{0} (바로가기 — 받기에서는 제외됩니다)", e.name) : e.name) + (e.is_dir ? "" : t("\n크기: {0}", fmtBytes(e.size))) + (e.modified !== null ? t("\n수정: {0}", fmtTime(e.modified)) : "") + accessNote(e) + cmpTitle(cv, "server"),
       onclick: (ev: MouseEvent) => { select(st, e.name, ev); render(); (serverPane.querySelector(".flist") as HTMLElement | null)?.focus({ preventScroll: true }); },
       ondblclick: () => openEntry(st, e),
       onpointerdown: (ev: PointerEvent) => rowDown(ev, "server", e.name),
@@ -740,7 +750,7 @@ function render() {
     },
       h("span", { class: "ficon" }, e.is_dir ? "📁" : e.is_symlink ? "🔗" : "📄"),
       h("span", { class: `fname${e.access === "none" ? " acc-none" : ""}` }, e.name),
-      h("span", { class: "fsize muted" }, e.is_dir ? "" : fmtBytes(e.size)),
+      h("span", { class: "fsize muted" }, cmpMark(cv, "server"), e.is_dir ? "" : fmtBytes(e.size)),
       showPerms ? h("span", { class: "fsub muted mono", title: e.mode !== null ? t("권한 {0}", e.mode.toString(8).padStart(3, "0")) : "" },
         h("span", { class: "fmode" }, modeText(e)), " ", h("span", { class: "fowner" }, ownerText(e)), " ", h("span", { class: "ftime" }, fmtTime(e.modified))) : null);
     list.append(row);
@@ -917,6 +927,8 @@ function localHeader(): HTMLElement {
 }
 
 function renderLocal() {
+  cmpCheck(() => { if (isOpenFlag) render(); });
+  renderCmpBar();
   const oldList = localPane.querySelector<HTMLElement>(".flist");
   if (oldList) localScroll.top = oldList.scrollTop;
   clear(localPane);
@@ -966,12 +978,15 @@ function renderLocal() {
       else if (e.key === "Backspace" && l?.parent) { e.preventDefault(); void localGo(l.parent); }
       else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "a") { e.preventDefault(); local.selected = new Set((l?.entries ?? []).map((x) => x.name)); renderLocal(); }
     } });
-  for (const e of localSorted()) {
+  for (const item of mergeRows(localSorted(), cmp?.ghostsLocal, local.desc)) {
+    if ("ghost" in item) { list.append(ghostRow(item.ghost)); continue; }
+    const e = item.e;
+    const cv = cmp?.verdicts.get(e.name);
     const row = h("div", {
-      class: `frow ${local.selected.has(e.name) ? "sel" : ""}`,
+      class: `frow ${local.selected.has(e.name) ? "sel" : ""}${cmpClass(cv)}`,
       "data-name": e.name,
       "data-dir": e.is_dir ? "1" : null,
-      title: (e.is_symlink ? t("{0} (바로가기)", e.name) : e.name) + (e.is_dir ? "" : t("\n크기: {0}", fmtBytes(e.size))) + (e.modified !== null ? t("\n수정: {0}", fmtTime(e.modified)) : "") + (e.name.endsWith(".ess-part") ? t("\n이어받기용 임시 파일입니다") : ""),
+      title: (e.is_symlink ? t("{0} (바로가기)", e.name) : e.name) + (e.is_dir ? "" : t("\n크기: {0}", fmtBytes(e.size))) + (e.modified !== null ? t("\n수정: {0}", fmtTime(e.modified)) : "") + (e.name.endsWith(".ess-part") ? t("\n이어받기용 임시 파일입니다") : "") + cmpTitle(cv, "local"),
       onclick: (ev: MouseEvent) => { select(local, e.name, ev); renderLocal(); (localPane.querySelector(".flist") as HTMLElement | null)?.focus({ preventScroll: true }); },
       ondblclick: () => localOpenEntry(e.name, e.is_dir),
       onpointerdown: (ev: PointerEvent) => rowDown(ev, "local", e.name),
@@ -984,7 +999,7 @@ function renderLocal() {
     },
       h("span", { class: "ficon" }, e.is_dir ? "📁" : e.is_symlink ? "🔗" : "📄"),
       h("span", { class: "fname" }, e.name),
-      h("span", { class: "fsize muted" }, e.is_dir ? "" : fmtBytes(e.size)));
+      h("span", { class: "fsize muted" }, cmpMark(cv, "local"), e.is_dir ? "" : fmtBytes(e.size)));
     list.append(row);
   }
   if (!local.loading && l && l.entries.length === 0 && !local.error) list.append(h("div", { class: "fmsg muted" }, t("비어 있는 폴더입니다.")));
@@ -1003,6 +1018,183 @@ function renderLocal() {
   ].join("");
   localPane.append(h("div", { class: "ffoot muted" },
     h("span", {}, local.loading ? t("불러오는 중…") : t("{0}개 항목{1} · 보기·이동만 합니다 (지우거나 바꾸지 않아요)", l?.entries.length ?? 0, extra))));
+}
+
+// ---- folder compare: the two panels' current folders, by name (read-only: nothing is written or moved) ----
+
+interface Compare {
+  serverId: string;
+  serverDir: string;
+  localDir: string;
+  /** What the listings looked like when compared: any other listing (another folder, changed content) ends the compare. */
+  serverSig: string;
+  localSig: string;
+  verdicts: Map<string, Verdict>;
+  counts: Counts;
+  /** Names only the PC has, shown as placeholder rows in the server panel (and the other way round). */
+  ghostsServer: CmpEntry[];
+  ghostsLocal: CmpEntry[];
+  /** Why some files could not be compared by content (backend reason code -> count). */
+  notDone: Map<string, number>;
+  exact: boolean;
+  /** A listing was cut short, so the result is not complete. */
+  partial: boolean;
+}
+
+let cmp: Compare | null = null;
+let cmpBusy = false;
+let cmpExact = (() => { try { return localStorage.getItem("ess.files.cmpExact") === "1"; } catch { return false; } })();
+const clockNoteSeen = () => { try { return localStorage.getItem("ess.files.cmpClockNote") === "1"; } catch { return true; } };
+function markClockNoteSeen() { try { localStorage.setItem("ess.files.cmpClockNote", "1"); } catch { /* not saved */ } }
+
+/** Both panels are open on a folder and a server is connected: a compare can start. */
+function cmpReady(): boolean {
+  const st = cur();
+  return isOpenFlag && localOpenFlag && !!activeSession() && !!st?.browserId && !!st.listing && !st.loading && !!local.listing && !local.loading;
+}
+
+/** The compare ends when either panel shows something else than when it was made (another folder, changed
+ *  content, another server, a panel closed). The same content again (a refresh) keeps it. */
+function cmpCheck(redrawOther: () => void) {
+  if (!cmp) return;
+  const st = states.get(cmp.serverId);
+  const ok = isOpenFlag && localOpenFlag && activeSession()?.serverId === cmp.serverId
+    && !!st?.listing && st.listing.path === cmp.serverDir && listSig(st.listing.entries) === cmp.serverSig
+    && !!local.listing && local.listing.path === cmp.localDir && listSig(local.listing.entries) === cmp.localSig;
+  if (ok) return;
+  cmp = null;
+  redrawOther(); // the other panel still shows the colors and placeholder rows
+}
+
+function clearCompare() {
+  cmp = null;
+  markClockNoteSeen();
+  if (isOpenFlag) render(); else renderCmpBar();
+  renderLocal();
+}
+
+async function runCompare() {
+  const sess = activeSession();
+  const st = cur();
+  if (cmpBusy || !cmpReady() || !sess || !st?.listing || !st.browserId || !local.listing) return;
+  const sl = st.listing;
+  const ll = local.listing;
+  const verdicts = compareLists(sl.entries, ll.entries);
+  let notDone = new Map<string, number>();
+  cmp = null;
+  cmpBusy = true;
+  renderCmpBar();
+  try {
+    const names = cmpExact ? hashCandidates(sl.entries, ll.entries, verdicts) : [];
+    if (names.length > 0) {
+      const pairs = await api.compareHashes(st.browserId, sl.path, ll.path, names);
+      notDone = applyHashes(verdicts, sl.entries, ll.entries, pairs);
+    }
+  } catch (e) {
+    cmpBusy = false;
+    renderCmpBar();
+    return void toast(errText(e), "err");
+  }
+  cmpBusy = false;
+  const stillHere = activeSession()?.serverId === sess.serverId && cmpReady() && cur()?.listing === sl && local.listing === ll;
+  if (!stillHere) {
+    renderCmpBar();
+    return void toast(t("비교하는 사이 폴더가 바뀌어 결과를 버렸습니다. 다시 눌러 주세요"), "err");
+  }
+  cmp = {
+    serverId: sess.serverId, serverDir: sl.path, localDir: ll.path,
+    serverSig: listSig(sl.entries), localSig: listSig(ll.entries),
+    verdicts, counts: countVerdicts(verdicts),
+    ghostsServer: ll.entries.filter((e) => verdicts.get(e.name)?.only === "local"),
+    ghostsLocal: sl.entries.filter((e) => verdicts.get(e.name)?.only === "server"),
+    notDone, exact: cmpExact, partial: sl.hidden > 0 || ll.hidden > 0 || ll.skipped > 0,
+  };
+  render();
+  renderLocal();
+}
+
+function setCmpExact(on: boolean) {
+  cmpExact = on;
+  try { localStorage.setItem("ess.files.cmpExact", on ? "1" : "0"); } catch { /* not saved */ }
+}
+
+const NOT_DONE_TEXT: Record<string, (n: number) => string> = {
+  big: (n) => t("256 MiB 초과 {0}개", n),
+  count: (n) => t("200개 초과 {0}개", n),
+  total: (n) => t("합계 2 GiB 초과 {0}개", n),
+  link: (n) => t("바로가기 {0}개", n),
+  unreadable: (n) => t("읽을 수 없음 {0}개", n),
+  name: (n) => t("이름 문제 {0}개", n),
+};
+
+function renderCmpBar() {
+  clear(cmpBar);
+  const ready = cmpReady();
+  cmpBar.append(
+    h("button", { class: "btn small cmp-run", disabled: !ready || cmpBusy,
+      title: ready ? t("두 패널의 현재 폴더를 이름으로 맞춰 봅니다. 읽기만 하며 어느 쪽도 바꾸지 않아요 (하위 폴더는 보지 않음)")
+        : t("서버 디렉토리와 로컬 디렉토리를 둘 다 열고 서버에 연결하면 비교할 수 있습니다"),
+      onclick: () => void runCompare() }, cmpBusy ? t("비교 중…") : t("⇆ 비교")),
+    h("label", { class: "cmp-exact", title: t("이름과 크기가 같은 파일은 SHA-256 으로 내용까지 비교합니다 (한 번에 200개, 파일당 256 MiB 까지)") },
+      h("input", { type: "checkbox", class: "cmp-exact-in", checked: cmpExact, onchange: (e: Event) => setCmpExact((e.target as HTMLInputElement).checked) }),
+      t("정확히 비교(SHA-256)")));
+  if (!cmp) return;
+  const c = cmp.counts;
+  cmpBar.append(
+    h("span", { class: "cmp-sum" }, t("다름 {0} · 한쪽에만 {1} · 같음 {2}", c.diff, c.only, c.same)),
+    h("button", { class: "btn small ghost cmp-off", title: t("색 표시와 빈 자리 줄을 없앱니다"), onclick: () => clearCompare() }, t("비교 끄기")));
+  const notes = h("div", { class: "cmp-notes" });
+  if (!clockNoteSeen()) {
+    notes.append(h("div", { class: "cmp-note cmp-clock" },
+      h("span", {}, t("PC와 서버의 시계가 다를 수 있어 수정 시각 차이는 참고용입니다 (2초를 넘게 다르면 '다름'으로 봅니다).")),
+      h("button", { class: "btn small ghost", title: t("다시 보지 않기"), onclick: () => { markClockNoteSeen(); renderCmpBar(); } }, "✕")));
+  }
+  if (cmp.notDone.size > 0) {
+    const parts = [...cmp.notDone].map(([k, n]) => (NOT_DONE_TEXT[k] ?? NOT_DONE_TEXT.unreadable)(n));
+    notes.append(h("div", { class: "cmp-note warn cmp-skip" }, t("SHA-256 으로 확인하지 못한 파일(크기·시각으로만 비교): {0}", parts.join(", "))));
+  }
+  if (cmp.partial) notes.append(h("div", { class: "cmp-note warn" }, t("폴더 안 항목이 너무 많거나 읽을 수 없어 일부는 목록에 없습니다. 비교도 그 부분은 빠져 있습니다.")));
+  if (notes.childNodes.length > 0) cmpBar.append(notes);
+}
+
+type Row<E> = { e: E } | { ghost: CmpEntry };
+/** The panel's own rows plus the placeholder rows for what only the other side has, in the usual order
+ *  (folders first, then by name), so both panels line up. Without placeholders: the rows as they are. */
+function mergeRows<E extends { name: string; is_dir: boolean }>(own: E[], ghosts: CmpEntry[] | undefined, desc = false): Row<E>[] {
+  const rows: Row<E>[] = own.map((e) => ({ e }));
+  if (!ghosts || ghosts.length === 0) return rows;
+  for (const g of ghosts) rows.push({ ghost: g });
+  const of = (r: Row<E>) => ("e" in r ? r.e : r.ghost);
+  rows.sort((a, b) => byName(of(a), of(b)));
+  if (!desc) return rows;
+  return [...rows.filter((r) => of(r).is_dir).reverse(), ...rows.filter((r) => !of(r).is_dir).reverse()];
+}
+
+function ghostRow(g: CmpEntry): HTMLElement {
+  return h("div", { class: "frow cmp-ghost", "data-ghost": g.name, title: t("{0}\n이쪽에는 없습니다", g.name) },
+    h("span", { class: "ficon" }, g.is_dir ? "📁" : "📄"),
+    h("span", { class: "fname" }, g.name),
+    h("span", { class: "fsize muted" }, t("없음")));
+}
+
+const cmpClass = (v: Verdict | undefined) => (v ? ` cmp-${v.kind}` : "");
+
+/** ▲ on the side whose file is newer, ≠ when the content differs, ✓ when the content was checked and is the same. */
+function cmpMark(v: Verdict | undefined, side: Side): HTMLElement | null {
+  if (!v) return null;
+  const marks: HTMLElement[] = [];
+  if (v.kind === "diff" && v.newer === side) marks.push(h("span", { class: "cmpmark newer", title: t("이쪽이 더 최근에 바뀌었습니다") }, "▲"));
+  if (v.kind === "diff" && v.why === "content") marks.push(h("span", { class: "cmpmark content", title: t("내용이 다릅니다 (SHA-256)") }, "≠"));
+  if (v.kind === "same" && v.hashed) marks.push(h("span", { class: "cmpmark ok", title: t("내용이 같습니다 (SHA-256)") }, "✓"));
+  return marks.length ? h("span", {}, ...marks) : null;
+}
+
+function cmpTitle(v: Verdict | undefined, side: Side): string {
+  if (!v) return "";
+  if (v.kind === "only") return "\n" + t("비교: 이쪽에만 있음");
+  if (v.kind === "same") return "\n" + (v.hashed ? t("비교: 같음 (SHA-256 일치)") : t("비교: 같음"));
+  const why = v.why === "size" ? t("크기가 다름") : v.why === "time" ? t("수정 시각이 다름") : v.why === "kind" ? t("한쪽은 폴더, 한쪽은 파일") : t("내용이 다름 (SHA-256)");
+  return "\n" + t("비교: 다름 — {0}", why) + (v.newer === side ? " · " + t("이쪽이 더 최근") : "");
 }
 
 // ---- dragging between the two panels: local -> server uploads, server -> local downloads -----------------
