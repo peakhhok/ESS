@@ -513,3 +513,12 @@ Debian/Ubuntu의 기본 `vi`는 `vim-tiny`이고, 사용자 `~/.vimrc`(또는 `~
 - 저장: `Settings.term_font_size/term_font/term_theme/term_cursor/term_scrollback`(옛 볼트는 `serde(default)` 로 14·빈 값·dark·block·20000)와 `Server.color`(""=자동, "none", 또는 빨강·주황·노랑·초록·파랑·보라 이름). `update_settings`/`add_server`/`update_server` 가 `clean_term_settings`/`clean_color` 로 범위를 맞추고(글꼴은 글자·숫자·공백·`,._-'"` 만 120자까지, 모르는 테마·색은 기본으로), 화면이 쓰지 않는 값은 저장하지 않는다. 설정·서버는 백업에 항상 들어가므로 따로 처리하지 않는다.
 - 화면(`app/src/termlook.ts`): 테마는 xterm `ITheme` 표(밝은 테마는 어두운 ANSI 색), `lookOf(settings)` 가 xterm 옵션으로 바꾼다. `workspace.ts` 의 `applyLook()` 이 `bindWorkspace` 마다 설정이 바뀌었는지(JSON 비교) 보고 열린 모든 터미널의 옵션·pane 배경을 갱신한 뒤 다시 맞춘다. Ctrl+휠은 pane 의 wheel 이벤트(`passive:false`)에서 ±1pt 하고 700ms 뒤 한 번 저장한다.
 - 색 표시: `serverColor(server)` = 서버가 고른 색 → 없으면 `prod` 계열 태그(`prod·production·live·운영·프로덕션`)면 빨강 → 없음. 탭·pane 에 `colored` + `--srv`, 서버 목록 행에는 왼쪽 띠. 열린 세션도 서버 편집 뒤 `bindWorkspace` 에서 색·태그를 새로 받는다.
+
+## 제품 방향과 하지 않는 것
+ESS 가 하는 일: **리눅스 서버를 쉽게 쓰고, 보안을 간편하게 관리**하는 것(키 보관·회전, 서버 보안 점검·설정, 터미널과 파일 작업, 쓰기 쉬운 도우미). 다른 SSH 클라이언트와 기능 수로 겨루지 않는다. 새 기능은 이 방향에 도움이 되는지로만 정한다.
+
+하지 않기로 한 것(필요가 생기면 그때 다시 논의):
+- 하드웨어 보안 키(FIDO2)·ssh-agent/Pageant 연동 — 이유는 [CRYPTO.md](CRYPTO.md) 의 위협 모델.
+- 원격 포워딩(`-R`)·동적 포워딩(`-D`/SOCKS) — 서버 안의 서비스를 쓰는 데는 지금의 로컬 포워딩(`-L`)으로 충분하고, 둘 다 서버나 PC 의 네트워크 접근 범위를 넓힌다.
+- X11 포워딩, 텔넷(평문), 시리얼 콘솔 — 이 앱의 대상(SSH 로 관리하는 리눅스 서버)이 아니거나 보안 방향과 맞지 않는다.
+- 동기화·모바일 앱 — 비밀을 다루는 도구라 서버를 두지 않고, 파일 하나(백업)로 옮기는 방식을 유지한다.
