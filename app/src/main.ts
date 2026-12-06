@@ -54,7 +54,17 @@ window.addEventListener("ess-ai-toggle", () => document.querySelector(".nav .nav
 
 
 // ---- menu order: press and hold an item, then drag it to a new place (saved on this PC) ----
-const NAV_DEFAULT = ["servers", "commands", "logs", "status", "security", "firewall", "keys", "tools", "settings"];
+// Top level: 서버 (a group holding the pages that only make sense with servers), 보안 리포트, 도구, 설정.
+const NAV_DEFAULT = ["servers", "security", "tools", "settings"];
+/** The pages inside the 서버 group, in this order. */
+const SERVER_PAGES: View[] = ["servers", "commands", "keys", "logs", "status", "firewall"];
+const inServerGroup = (v: View) => SERVER_PAGES.includes(v);
+const FOLD_KEY = "ess.navServerFold";
+let serverFolded = (() => { try { return localStorage.getItem(FOLD_KEY) === "1"; } catch { return false; } })();
+function setServerFolded(v: boolean) {
+  serverFolded = v;
+  try { localStorage.setItem(FOLD_KEY, v ? "1" : "0"); } catch { /* ignore */ }
+}
 let navDragged = false;
 
 function navOrder(): string[] {
@@ -71,8 +81,8 @@ function navOrder(): string[] {
   return [...NAV_DEFAULT];
 }
 
-function attachNavDrag(el: HTMLElement, id: string) {
-  el.addEventListener("pointerdown", (ev) => {
+function attachNavDrag(el: HTMLElement, id: string, handle: HTMLElement = el) {
+  handle.addEventListener("pointerdown", (ev) => {
     if (ev.button !== 0) return;
     const startX = ev.clientX, startY = ev.clientY;
     let dragging = false;
@@ -81,9 +91,9 @@ function attachNavDrag(el: HTMLElement, id: string) {
       navDragged = true;
       el.classList.add("nav-lift");
       nav.classList.add("nav-sorting");
-      try { el.setPointerCapture(ev.pointerId); } catch { /* ignore */ }
+      try { handle.setPointerCapture(ev.pointerId); } catch { /* ignore */ }
     }, 380);
-    const siblings = () => [...nav.querySelectorAll<HTMLElement>("button.item")];
+    const siblings = () => [...nav.querySelectorAll<HTMLElement>(":scope > .nav-unit")];
     const slotAt = (y: number) => {
       const list = siblings().filter((x) => x !== el);
       let before: HTMLElement | null = null;
@@ -105,7 +115,7 @@ function attachNavDrag(el: HTMLElement, id: string) {
     };
     const done = (drop: boolean, e?: PointerEvent) => {
       window.clearTimeout(timer); timer = undefined;
-      el.removeEventListener("pointermove", move); el.removeEventListener("pointerup", up); el.removeEventListener("pointercancel", cancel);
+      handle.removeEventListener("pointermove", move); handle.removeEventListener("pointerup", up); handle.removeEventListener("pointercancel", cancel);
       window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", up);
       if (dragging) {
         const before = drop && e ? slotAt(e.clientY) : undefined;
@@ -125,7 +135,7 @@ function attachNavDrag(el: HTMLElement, id: string) {
     };
     const up = (e: PointerEvent) => done(true, e);
     const cancel = () => done(false);
-    el.addEventListener("pointermove", move); el.addEventListener("pointerup", up); el.addEventListener("pointercancel", cancel);
+    handle.addEventListener("pointermove", move); handle.addEventListener("pointerup", up); handle.addEventListener("pointercancel", cancel);
     window.addEventListener("pointermove", move); window.addEventListener("pointerup", up);
   });
 }
@@ -135,14 +145,40 @@ function paintNav() {
   const due = overview.keys.filter((k) => k.due_for_rotation).length;
   clear(nav);
   nav.append(h("div", { class: "logo" }, "Easy", h("b", {}, "Secure"), "SSH"));
-  const item = (v: View, label: string, badge = 0) =>
-    h("button", { class: `item ${view === v ? "active" : ""}`, "data-view": v, onclick: () => { if (navDragged) return; view = v; paintContent(); paintNav(); } }, h("span", {}, label), badge ? h("span", { class: "badge", title: t("회전 권장 키 {0}개", badge) }, String(badge)) : null);
+  const go = (v: View) => { if (navDragged) return; view = v; paintContent(); paintNav(); };
+  const item = (v: View, label: string, badge = 0, sub = false) =>
+    h("button", { class: `item ${sub ? "sub" : "nav-unit"} ${view === v ? "active" : ""}`, "data-view": v, onclick: () => go(v) }, h("span", {}, label), badge ? h("span", { class: "badge", title: t("회전 권장 키 {0}개", badge) }, String(badge)) : null);
+  // 서버: the header opens the server list; the arrow folds the pages below it.
+  const serverGroup = () => {
+    const open = !serverFolded;
+    const onPage = inServerGroup(view);
+    const head = h("button", { class: `item nav-head ${onPage && !open ? "active" : ""}`, "data-view": "servers", onclick: (e: MouseEvent) => {
+      if (navDragged) return;
+      if ((e.target as HTMLElement).closest(".fold")) { setServerFolded(!serverFolded); paintNav(); return; }
+      setServerFolded(false);
+      if (!onPage) view = "servers";
+      paintContent(); paintNav();
+    } }, h("span", {}, t("🖥  서버")),
+      h("span", { class: "nav-right" }, !open && due ? h("span", { class: "badge", title: t("회전 권장 키 {0}개", due) }, String(due)) : null,
+        h("span", { class: "fold", title: open ? t("접기") : t("펼치기") }, open ? "▾" : "▸")));
+    const subs = h("div", { class: "nav-sub" },
+      item("servers", t("서버 목록"), 0, true), item("commands", t("⚡ 커스텀 명령어"), 0, true), item("keys", t("🔑 키"), due, true),
+      item("logs", t("📜 로그"), 0, true), item("status", t("📊 서버 상태"), 0, true), item("firewall", t("🛡 방화벽"), 0, true));
+    const g = h("div", { class: "nav-unit nav-group", "data-view": "servers" }, head, open ? subs : null);
+    attachNavDrag(g, "servers", head);
+    return g;
+  };
   const items: Record<string, HTMLElement> = {
-    servers: item("servers", t("🖥  서버")), commands: item("commands", t("⚡ 커스텀 명령어")), logs: item("logs", t("📜 로그")), status: item("status", t("📊 서버 상태")),
-    security: item("security", t("🔍 보안 리포트")), firewall: item("firewall", t("🛡 방화벽")), keys: item("keys", t("🔑 키"), due), tools: item("tools", t("🧰 도구")), settings: item("settings", t("⚙  설정")),
+    servers: serverGroup(),
+    security: item("security", t("🔍 보안 리포트")), tools: item("tools", t("🧰 도구")), settings: item("settings", t("⚙  설정")),
   };
   const order = navOrder();
-  for (const id of order) { const el = items[id]; if (el) { attachNavDrag(el, id); nav.append(el); } }
+  for (const id of order) {
+    const el = items[id];
+    if (!el) continue;
+    if (id !== "servers") attachNavDrag(el, id);
+    nav.append(el);
+  }
   nav.append(h("div", { class: "spacer" }));
   const upd = getAvailableUpdate();
   if (upd) {

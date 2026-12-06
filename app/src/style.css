@@ -764,9 +764,16 @@ button.sr-base-i:hover { background: var(--panel-2); }
 /* menu reordering (press and hold, then drag) */
 .nav button.item { touch-action: none; }
 .nav.nav-sorting { cursor: grabbing; }
-.nav button.item.nav-lift { position: relative; z-index: 5; background: var(--panel-2); color: var(--text); box-shadow: 0 6px 18px rgba(0,0,0,.35); opacity: .95; pointer-events: none; }
-.nav button.item.nav-drop-before { box-shadow: 0 -2px 0 var(--accent); }
-.nav button.item.nav-drop-after { box-shadow: 0 2px 0 var(--accent); }
+.nav .nav-unit.nav-lift { position: relative; z-index: 5; background: var(--panel-2); color: var(--text); box-shadow: 0 6px 18px rgba(0,0,0,.35); opacity: .95; pointer-events: none; border-radius: 8px; }
+.nav .nav-unit.nav-drop-before { box-shadow: 0 -2px 0 var(--accent); }
+.nav .nav-unit.nav-drop-after { box-shadow: 0 2px 0 var(--accent); }
+/* 서버 group: the pages that need servers sit under it */
+.nav .nav-group { display: flex; flex-direction: column; gap: 2px; }
+.nav .nav-sub { display: flex; flex-direction: column; gap: 2px; margin-left: 12px; padding-left: 6px; border-left: 1px solid var(--line); }
+.nav button.item.sub { padding: 7px 10px; font-size: 13px; }
+.nav .nav-right { display: flex; align-items: center; gap: 6px; }
+.nav .fold { padding: 0 4px; border-radius: 4px; color: var(--muted); }
+.nav .fold:hover { background: var(--line); color: var(--text); }
 
 /* server status: choose which cards to show */
 .st-edit { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; padding: 8px 12px; margin: 0 0 10px; border: 1px dashed var(--line); border-radius: 8px; }

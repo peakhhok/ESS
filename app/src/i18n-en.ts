@@ -2088,6 +2088,7 @@ export const EN: Record<string, string> = {
  "코드": "Code",
  "터미널에 입력만 해 둡니다 (Enter 는 직접 누르세요)": "Only types it into the terminal (press Enter yourself)",
  "터미널에 붙여넣기": "Paste into terminal",
+ "서버 목록": "Server list",
  " · UDP 포트 {0}개: {1}": " · {0} UDP ports: {1}",
  " (그중 방화벽이 막는 것 {0}개)": " (of which {0} are blocked by the firewall)",
  " (비밀번호 없이)": " (without password)",
