@@ -619,7 +619,7 @@ pub(crate) fn parse_net(out: &str) -> DetailReport {
 
     // connection states
     let mut states: Vec<(String, u64)> = get("ESS_STATES").iter().filter_map(|l| l.split_once(' ')).filter_map(|(k, v)| Some((k.to_string(), num(v)?))).collect();
-    states.sort_by(|a, b| b.1.cmp(&a.1));
+    states.sort_by_key(|s| std::cmp::Reverse(s.1));
     if !states.is_empty() {
         let syn = states.iter().find(|s| s.0 == "SYN-RECV").map_or(0, |s| s.1);
         if syn >= 100 {

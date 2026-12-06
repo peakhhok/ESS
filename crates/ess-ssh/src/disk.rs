@@ -349,10 +349,8 @@ fn findings(r: &DiskReport) -> Vec<DiskFinding> {
         // "      1953381376 blocks super 1.2 [2/1] [U_]"
         if let Some(i) = l.rfind('[') {
             let tail = &l[i..];
-            if tail.starts_with("[U") || tail.starts_with("[_") {
-                if tail.trim_end_matches(']').contains('_') {
-                    v.push(f("bad", "RAID 가 정상이 아닙니다 (디스크가 빠졌거나 복구 중)".into(), format!("{}  — 빠진 디스크를 교체하고 복구가 끝날 때까지 지켜보세요.", l.trim())));
-                }
+            if (tail.starts_with("[U") || tail.starts_with("[_")) && tail.trim_end_matches(']').contains('_') {
+                v.push(f("bad", "RAID 가 정상이 아닙니다 (디스크가 빠졌거나 복구 중)".into(), format!("{}  — 빠진 디스크를 교체하고 복구가 끝날 때까지 지켜보세요.", l.trim())));
             }
         }
     }

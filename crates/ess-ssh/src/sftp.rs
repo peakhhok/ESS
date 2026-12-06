@@ -516,7 +516,7 @@ async fn upload_inner(
 /// it is removed together with its sidecar.
 async fn keep_remote_part(sftp: &SftpSession, part: &str, side: &str) -> bool {
     match sftp.metadata(part.to_string()).await {
-        Ok(m) if m.len() > 0 => true,
+        Ok(m) if !m.is_empty() => true,
         Ok(_) => {
             let _ = sftp.remove_file(part.to_string()).await;
             let _ = sftp.remove_file(side.to_string()).await;
