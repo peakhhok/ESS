@@ -67,21 +67,28 @@ function setServerFolded(v: boolean) {
 }
 let navDragged = false;
 
-function navOrder(): string[] {
+/** The saved order of a menu list: unknown names dropped, a menu added by a newer version at its default place. */
+function savedOrder(key: string, defaults: readonly string[]): string[] {
   try {
-    const saved = JSON.parse(localStorage.getItem("ess.navOrder") ?? "[]") as unknown;
+    const saved = JSON.parse(localStorage.getItem(key) ?? "[]") as unknown;
     if (Array.isArray(saved)) {
-      const known = saved.filter((x): x is string => typeof x === "string" && NAV_DEFAULT.includes(x));
-      // a menu added by a newer version shows up at its default place
+      const known = saved.filter((x): x is string => typeof x === "string" && defaults.includes(x));
       const merged = [...new Set(known)];
-      for (const id of NAV_DEFAULT) if (!merged.includes(id)) merged.splice(Math.min(NAV_DEFAULT.indexOf(id), merged.length), 0, id);
+      for (const id of defaults) if (!merged.includes(id)) merged.splice(Math.min(defaults.indexOf(id), merged.length), 0, id);
       return merged;
     }
   } catch { /* ignore */ }
-  return [...NAV_DEFAULT];
+  return [...defaults];
 }
+const navOrder = () => savedOrder("ess.navOrder", NAV_DEFAULT);
+const subOrder = () => savedOrder("ess.navSubOrder", SERVER_PAGES) as View[];
 
-function attachNavDrag(el: HTMLElement, id: string, handle: HTMLElement = el) {
+/** Which list an item belongs to: the top-level menu, or the pages inside the 서버 group. */
+interface NavScope { parent: () => HTMLElement; sel: string; key: string }
+const TOP_SCOPE: NavScope = { parent: () => nav, sel: ".nav-unit", key: "ess.navOrder" };
+const SUB_SCOPE: NavScope = { parent: () => nav.querySelector<HTMLElement>(".nav-sub") ?? nav, sel: "button.item.sub", key: "ess.navSubOrder" };
+
+function attachNavDrag(el: HTMLElement, id: string, handle: HTMLElement = el, scope: NavScope = TOP_SCOPE) {
   handle.addEventListener("pointerdown", (ev) => {
     if (ev.button !== 0) return;
     const startX = ev.clientX, startY = ev.clientY;
@@ -93,7 +100,7 @@ function attachNavDrag(el: HTMLElement, id: string, handle: HTMLElement = el) {
       nav.classList.add("nav-sorting");
       try { handle.setPointerCapture(ev.pointerId); } catch { /* ignore */ }
     }, 380);
-    const siblings = () => [...nav.querySelectorAll<HTMLElement>(":scope > .nav-unit")];
+    const siblings = () => [...scope.parent().querySelectorAll<HTMLElement>(`:scope > ${scope.sel}`)];
     const slotAt = (y: number) => {
       const list = siblings().filter((x) => x !== el);
       let before: HTMLElement | null = null;
@@ -126,7 +133,7 @@ function attachNavDrag(el: HTMLElement, id: string, handle: HTMLElement = el) {
           const ids = siblings().map((x) => x.dataset.view!).filter((x) => x !== id);
           const at = before ? ids.indexOf(before.dataset.view!) : ids.length;
           ids.splice(at, 0, id);
-          try { localStorage.setItem("ess.navOrder", JSON.stringify(ids)); } catch { /* ignore */ }
+          try { localStorage.setItem(scope.key, JSON.stringify(ids)); } catch { /* ignore */ }
           paintNav();
         }
         // the click that follows the release must not open the page
@@ -148,22 +155,28 @@ function paintNav() {
   const go = (v: View) => { if (navDragged) return; view = v; paintContent(); paintNav(); };
   const item = (v: View, label: string, badge = 0, sub = false) =>
     h("button", { class: `item ${sub ? "sub" : "nav-unit"} ${view === v ? "active" : ""}`, "data-view": v, onclick: () => go(v) }, h("span", {}, label), badge ? h("span", { class: "badge", title: t("회전 권장 키 {0}개", badge) }, String(badge)) : null);
-  // 서버: the header opens the server list; the arrow folds the pages below it.
+  // 서버: clicking the header folds / unfolds the pages below it (unfolding from another page also opens the server list).
   const serverGroup = () => {
     const open = !serverFolded;
     const onPage = inServerGroup(view);
     const head = h("button", { class: `item nav-head ${onPage && !open ? "active" : ""}`, "data-view": "servers", onclick: (e: MouseEvent) => {
       if (navDragged) return;
-      if ((e.target as HTMLElement).closest(".fold")) { setServerFolded(!serverFolded); paintNav(); return; }
+      void e;
+      // the whole header folds and unfolds the group; unfolding from another page also shows the server list
+      if (open) { setServerFolded(true); paintNav(); return; }
       setServerFolded(false);
       if (!onPage) view = "servers";
       paintContent(); paintNav();
     } }, h("span", {}, t("🖥  서버")),
       h("span", { class: "nav-right" }, !open && due ? h("span", { class: "badge", title: t("회전 권장 키 {0}개", due) }, String(due)) : null,
         h("span", { class: "fold", title: open ? t("접기") : t("펼치기") }, open ? "▾" : "▸")));
-    const subs = h("div", { class: "nav-sub" },
-      item("servers", t("서버 목록"), 0, true), item("commands", t("⚡ 커스텀 명령어"), 0, true), item("keys", t("🔑 키"), due, true),
-      item("logs", t("📜 로그"), 0, true), item("status", t("📊 서버 상태"), 0, true), item("firewall", t("🛡 방화벽"), 0, true));
+    const subItems: Record<string, HTMLElement> = {
+      servers: item("servers", t("서버 목록"), 0, true), commands: item("commands", t("⚡ 커스텀 명령어"), 0, true), keys: item("keys", t("🔑 키"), due, true),
+      logs: item("logs", t("📜 로그"), 0, true), status: item("status", t("📊 서버 상태"), 0, true), firewall: item("firewall", t("🛡 방화벽"), 0, true),
+    };
+    // press and hold a page to move it within the group (the list is built before it is attached, so the scope finds it)
+    const subs = h("div", { class: "nav-sub" }, ...subOrder().map((v) => subItems[v]));
+    for (const v of subOrder()) attachNavDrag(subItems[v], v, subItems[v], { ...SUB_SCOPE, parent: () => subs });
     const g = h("div", { class: "nav-unit nav-group", "data-view": "servers" }, head, open ? subs : null);
     attachNavDrag(g, "servers", head);
     return g;

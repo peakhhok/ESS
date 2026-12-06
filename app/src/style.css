@@ -764,9 +764,9 @@ button.sr-base-i:hover { background: var(--panel-2); }
 /* menu reordering (press and hold, then drag) */
 .nav button.item { touch-action: none; }
 .nav.nav-sorting { cursor: grabbing; }
-.nav .nav-unit.nav-lift { position: relative; z-index: 5; background: var(--panel-2); color: var(--text); box-shadow: 0 6px 18px rgba(0,0,0,.35); opacity: .95; pointer-events: none; border-radius: 8px; }
-.nav .nav-unit.nav-drop-before { box-shadow: 0 -2px 0 var(--accent); }
-.nav .nav-unit.nav-drop-after { box-shadow: 0 2px 0 var(--accent); }
+.nav .nav-unit.nav-lift, .nav button.item.sub.nav-lift { position: relative; z-index: 5; background: var(--panel-2); color: var(--text); box-shadow: 0 6px 18px rgba(0,0,0,.35); opacity: .95; pointer-events: none; border-radius: 8px; }
+.nav .nav-unit.nav-drop-before, .nav button.item.sub.nav-drop-before { box-shadow: 0 -2px 0 var(--accent); }
+.nav .nav-unit.nav-drop-after, .nav button.item.sub.nav-drop-after { box-shadow: 0 2px 0 var(--accent); }
 /* 서버 group: the pages that need servers sit under it */
 .nav .nav-group { display: flex; flex-direction: column; gap: 2px; }
 .nav .nav-sub { display: flex; flex-direction: column; gap: 2px; margin-left: 12px; padding-left: 6px; border-left: 1px solid var(--line); }
