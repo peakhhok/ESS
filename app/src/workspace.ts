@@ -72,6 +72,9 @@ panes.append(splitHandle);
 const SNAP_ZONES: SnapZone[] = ["left", "right", "up", "down"];
 const snapBands = new Map<SnapZone, HTMLElement>(SNAP_ZONES.map((z) => [z, h("div", { class: `snap-band ${z}` })]));
 const snapPreview = h("div", { class: "snap-preview hidden" });
+/** The vertical line that shows where a dragged tab will land in the tab strip. */
+const tabMarker = h("div", { class: "tab-insert hidden" });
+document.body.append(tabMarker);
 const snapLayer = h("div", { class: "snap-layer hidden" }, ...snapBands.values(), snapPreview);
 panes.append(snapLayer);
 const filesBtn = h("button", { class: "btn small files-toggle", title: t("연결된 서버의 디렉토리를 탐색기처럼 보기"), onclick: () => { if (liveServerIds().size === 0) return void toast(t("서버에 연결하면 그 서버의 디렉토리를 볼 수 있습니다")); files.toggle(); } }, t("📁 서버 디렉토리"));
@@ -434,13 +437,25 @@ function attachTabDrag(tab: HTMLElement, id: string) {
     let other: string | null = null; // a session id, or "new"
     let zone: SnapZone | null = null;
     let ghost: HTMLElement | null = null;
+    // over the tab strip the drag reorders the tabs: the tab goes before `before` (null = to the end), undefined = not over the strip
+    let before: HTMLElement | null | undefined;
 
     const paint = (x: number, y: number) => {
       if (ghost) { ghost.style.left = `${x + 14}px`; ghost.style.top = `${y + 10}px`; }
+      const tr = tabs.getBoundingClientRect();
+      const onStrip = x >= tr.left && x <= tr.right && y >= tr.top - 6 && y <= tr.bottom + 6;
+      before = undefined;
+      if (onStrip) {
+        const others = [...tabs.children].filter((c): c is HTMLElement => c !== tab && c.classList.contains("tab"));
+        before = others.find((c) => { const b = c.getBoundingClientRect(); return x < b.left + b.width / 2; }) ?? null;
+        const edge = before ? before.getBoundingClientRect().left : (others.length ? others[others.length - 1].getBoundingClientRect().right : tr.left);
+        tabMarker.style.left = `${edge - 1}px`; tabMarker.style.top = `${tr.top}px`; tabMarker.style.height = `${tr.height}px`;
+      }
+      tabMarker.classList.toggle("hidden", before === undefined);
       const r = panes.getBoundingClientRect();
       const inside = x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
-      zone = other && inside ? snapZoneAt(x - r.left, y - r.top, r.width, r.height, SNAP_EDGE) : null;
-      for (const [z, el] of snapBands) { el.classList.toggle("hidden", other === null); el.classList.toggle("on", z === zone); }
+      zone = other && inside && !onStrip ? snapZoneAt(x - r.left, y - r.top, r.width, r.height, SNAP_EDGE) : null;
+      for (const [z, el] of snapBands) { el.classList.toggle("hidden", other === null || onStrip); el.classList.toggle("on", z === zone); }
       snapPreview.classList.toggle("hidden", zone === null);
       if (zone) snapPreview.style.inset = SNAP_PREVIEW_INSET[zone];
     };
@@ -456,16 +471,17 @@ function attachTabDrag(tab: HTMLElement, id: string) {
         tab.classList.remove("lifting");
         document.body.classList.remove("tab-dragging");
         snapLayer.classList.add("hidden");
+        tabMarker.classList.add("hidden");
         try { tab.releasePointerCapture(ev.pointerId); } catch { /* ignore */ }
       }
     };
     const lift = () => {
       const s = sessions.get(id);
       if (!s) return end();
-      if (s.closed) { toast(t("연결이 끊어진 세션은 끌어서 분할할 수 없습니다")); return end(); }
       lifted = true;
       tabDragged = true;
-      other = snapPartner(id);
+      other = s.closed ? null : snapPartner(id); // a disconnected session can be reordered but not split
+
       ghost = h("div", { class: "tab-ghost" }, s.label.textContent ?? "");
       document.body.append(ghost);
       tab.classList.add("lifting");
@@ -487,9 +503,12 @@ function attachTabDrag(tab: HTMLElement, id: string) {
     };
     const up = () => {
       const wasLifted = lifted;
+      const reorder = lifted && before !== undefined;
+      const dest = before;
       const drop = lifted && zone && other ? { zone: zone as SnapZone, other: other === "new" ? undefined : other } : null;
       end();
       if (wasLifted) window.setTimeout(() => { tabDragged = false; }, 0);
+      if (reorder) { if (dest !== tab) tabs.insertBefore(tab, dest ?? null); return; }
       if (!drop) return;
       const plan = snapPlan(drop.zone);
       if (!drop.other && connecting.has(sessions.get(id)?.server.id ?? "")) return void toast(t("연결 중입니다. 잠시 후 다시 해 보세요"));

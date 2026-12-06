@@ -3947,6 +3947,5 @@ export const EN: Record<string, string> = {
  "▢ 분할 해제": "▢ Unsplit",
  "📁 서버 디렉토리": "📁 Server directory",
  "내 컴퓨터의 폴더 보기 (서버 디렉토리와 같이 켜면 파일을 끌어다 놓아 주고받을 수 있습니다)": "Show this computer's folders (turn it on together with the server directory to send files by dragging them across)",
- "연결이 끊어진 세션은 끌어서 분할할 수 없습니다": "A disconnected session cannot be dragged to split",
  "연결 중입니다. 잠시 후 다시 해 보세요": "Still connecting. Try again in a moment."
 };
