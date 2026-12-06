@@ -386,6 +386,8 @@ body.resizing { cursor: col-resize; user-select: none; }
 .term-body .term-main .panes { flex: 1; }
 .helper { flex: none; height: 142px; box-sizing: border-box; display: flex; flex-direction: column; padding: 6px 10px 4px; background: var(--panel); border-top: 1px solid var(--line); overflow: hidden; font-size: 12px; }
 .helper.hidden { display: none; }
+/* dragging along the tag row or double-clicking an entry must not paint a selection block over the strip; the help text itself (.hp-pre) stays selectable */
+.helper { user-select: none; -webkit-user-select: none; }
 .hp-top { display: flex; align-items: center; gap: 8px; min-height: 20px; }
 .hp-head { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .hp-head b { color: var(--accent); }
