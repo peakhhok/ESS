@@ -12,5 +12,7 @@
  "메모리를 많이 쓰는 프로세스 (눌러서 자세히)": "Processes using the most memory (click for details)",
  "가장 뜨거운 곳": "Hottest spot",
  "그래프 높이 = {0}/s (최근 {1}회 읽은 값 중 최대)": "Graph height = {0}/s (the highest of the last {1} readings)",
- "자세한 정보를 읽지 못했습니다: {0}": "Could not read the details: {0}"
+ "자세한 정보를 읽지 못했습니다: {0}": "Could not read the details: {0}",
+ "누르면 모든 주기를 쉬운 말로 풀어 보여 줍니다": "Click to explain every schedule in plain words",
+ "이 형식은 쉬운 말로 풀지 못했습니다": "This format could not be explained in plain words"
 }

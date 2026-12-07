@@ -79,6 +79,12 @@ function setGroupFolded(id: string, v: boolean) {
   GROUP_FOLD[id] = v;
   try { localStorage.setItem(`ess.navFold.${id}`, v ? "1" : "0"); } catch { /* ignore */ }
 }
+/** Choosing one group closes the others (their pages hide at once instead of needing a second click). */
+const PAGE_GROUPS = ["security", "ops"];
+function foldOtherGroups(except: string) {
+  if (except !== "servers") setServerFolded(true);
+  for (const g of PAGE_GROUPS) if (g !== except) setGroupFolded(g, true);
+}
 
 let navDragged = false;
 
@@ -179,6 +185,7 @@ function paintNav() {
       void e;
       // the whole header folds and unfolds the group; unfolding from another page also shows the server list
       if (open) { setServerFolded(true); paintNav(); return; }
+      foldOtherGroups("servers");
       setServerFolded(false);
       if (!onPage) view = "servers";
       paintContent(); paintNav();
@@ -186,7 +193,7 @@ function paintNav() {
       h("span", { class: "nav-right" }, !open && due ? h("span", { class: "badge", title: t("회전 권장 키 {0}개", due) }, String(due)) : null,
         h("span", { class: "fold", title: open ? t("접기") : t("펼치기") }, open ? "▾" : "▸")));
     const subItems: Record<string, HTMLElement> = {
-      servers: item("servers", t("서버 목록"), 0, true), commands: item("commands", t("⚡ 커스텀 명령어"), 0, true), keys: item("keys", t("🔑 키"), due, true),
+      servers: item("servers", t("🖥 서버 목록"), 0, true), commands: item("commands", t("⚡ 커스텀 명령어"), 0, true), keys: item("keys", t("🔑 키"), due, true),
       logs: item("logs", t("📜 서버 로그"), 0, true), status: item("status", t("📊 서버 상태"), 0, true), firewall: item("firewall", t("🛡 방화벽"), 0, true),
     };
     // press and hold a page to move it within the group (the list is built before it is attached, so the scope finds it)
@@ -209,6 +216,7 @@ function paintNav() {
       if (navDragged) return;
       // from another page the header opens the group's first page; on one of its pages it folds / unfolds the group
       if (open && onPage) { setGroupFolded(id, true); paintNav(); return; }
+      foldOtherGroups(id);
       setGroupFolded(id, false);
       if (!onPage) view = ordered[0];
       paintContent(); paintNav();

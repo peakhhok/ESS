@@ -7,7 +7,8 @@ import { api, errText, type DetailKind, type DetailReport, type DetailSection, t
 import { bar, fmtPct, fmtRate, fmtUptime, grade, histOf, push, spark, tempGrade } from "./statlib";
 import { fmtBytes } from "./transfers";
 import { clear, h, modal } from "./util";
-import { t } from "./i18n";
+import { t, tr } from "./i18n";
+import { cronHuman } from "./cron";
 
 const TITLE: Record<DetailKind, () => string> = { cpu: () => t("🧠 CPU"), mem: () => t("🧮 메모리"), temp: () => t("🌡 온도"), net: () => t("🌐 네트워크") };
 
@@ -15,9 +16,31 @@ function sectionEl(s: DetailSection): HTMLElement {
   const kids: (Node | null)[] = [h("div", { class: "st-ct" }, s.title)];
   if (s.pairs.length) kids.push(h("div", { class: "dt-pairs" }, ...s.pairs.flatMap(([k, v]) => [h("div", { class: "muted" }, k), h("div", { class: "mono dt-v" }, v)])));
   if (s.columns.length) {
-    kids.push(h("div", { class: "st-scroll" }, h("table", { class: "st-table dk-table" },
-      h("thead", {}, h("tr", {}, ...s.columns.map((c) => h("th", {}, c)))),
-      h("tbody", {}, ...s.rows.map((r) => h("tr", {}, ...r.map((c, i) => h("td", { class: i === 0 ? "mono" : "" }, c))))))));
+    const cron = s.cron_col ?? -1;
+    // A schedule can be turned into plain words: click one (or the column title) to show / hide the explanation.
+    const cells: { cell: HTMLElement; say: HTMLElement; text: string }[] = [];
+    let all = false;
+    const paintAll = () => { for (const c of cells) c.say.hidden = !(all || c.cell.classList.contains("on")); };
+    const head = s.columns.map((c, i) => i === cron
+      ? h("th", { class: "dt-cron-h", title: t("누르면 모든 주기를 쉬운 말로 풀어 보여 줍니다"), onclick: () => { all = !all; for (const c of cells) c.cell.classList.toggle("on", all); paintAll(); } }, `${c} ⓘ`)
+      : h("th", {}, c));
+    const body = s.rows.map((r, ri) => {
+      const tone = s.row_tone?.[ri] ?? "";
+      const tip = s.row_tip?.[ri] ?? "";
+      return h("tr", { class: tone ? `dt-${tone}` : "", title: tip ? tr(tip) : "" }, ...r.map((c, i) => {
+        if (i === cron && c) {
+          const text = cronHuman(c.replace(/\s+/g, " ").trim());
+          const say = h("div", { class: "dt-cron-say" }, text ?? t("이 형식은 쉬운 말로 풀지 못했습니다"));
+          say.hidden = true;
+          const cell = h("td", { class: "mono dt-cron", title: text ?? "" }, h("span", { class: "dt-cron-x" }, c), say);
+          cell.addEventListener("click", () => { cell.classList.toggle("on"); paintAll(); });
+          cells.push({ cell, say, text: text ?? "" });
+          return cell;
+        }
+        return h("td", { class: i === 0 ? "mono" : "" }, c);
+      }));
+    });
+    kids.push(h("div", { class: "st-scroll" }, h("table", { class: "st-table dk-table dt-sec" }, h("thead", {}, h("tr", {}, ...head)), h("tbody", {}, ...body))));
   }
   if (s.lines.length) kids.push(h("pre", { class: "dk-pre mono" }, s.lines.join("\n")));
   if (s.note) kids.push(h("div", { class: "muted st-sub" }, s.note));

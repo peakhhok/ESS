@@ -23,7 +23,16 @@ interface Frame { main: HTMLElement; server: () => Server | null; sudo: SudoBar 
 /** The sudo password of this page: the kept one is used when there is one, root needs none, otherwise it is typed here. */
 interface SudoBar { el: HTMLElement; needed: (s: Server) => boolean; value: () => string | null; paint: (s: Server | null) => void }
 
-function sudoBar(ov: Overview): SudoBar {
+/** One short line under each page title: what the page is. */
+const DESC: Record<OpsPage, () => string> = {
+  services: () => t("서버에서 실행 중인 서비스의 목록입니다."),
+  containers: () => t("서버에서 돌아가는 Docker·Podman 컨테이너의 목록입니다."),
+  updates: () => t("서버에 설치할 수 있는 업데이트의 목록입니다."),
+  schedules: () => t("서버에 예약된 작업(cron·타이머·at)의 목록입니다."),
+  accounts: () => t("서버에 등록된 계정의 목록입니다."),
+};
+
+function sudoBar(ov: Overview, page: OpsPage): SudoBar {
   const el = h("div", { class: "ops-sudo" });
   // What was typed belongs to the ONE server it was typed for: it is cleared when another server is picked, and
   // it is handed on only while its input is on the screen (never for a root login or a kept password).
@@ -35,8 +44,8 @@ function sudoBar(ov: Overview): SudoBar {
     typed = "";
     shownFor = null;
     if (!s) return;
-    if (s.user === "root") { el.append(h("span", { class: "muted" }, t("root 로 접속 중이라 sudo 비밀번호가 필요 없습니다."))); return; }
-    if (ov.sudo_servers.includes(s.id)) { el.append(h("span", { class: "muted" }, t("저장된 sudo 비밀번호를 사용합니다. (우클릭 → SSH 설정에서 지울 수 있습니다)"))); return; }
+    el.append(h("div", { class: "muted ops-desc" }, DESC[page]()));
+    if (s.user === "root" || ov.sudo_servers.includes(s.id)) return; // nothing to ask: root, or a kept password
     shownFor = s.id;
     const pw = h("input", { type: "password", autocomplete: "off", placeholder: t("sudo 비밀번호 (이 서버에만 사용, 저장 안 함)"), oninput: () => { typed = pw.value; } }) as HTMLInputElement;
     el.append(pw, h("span", { class: "muted" }, t(" 목록 보기는 필요 없고, 바꾸는 작업이나 '관리자 권한으로 보기'에만 씁니다.")));
@@ -55,7 +64,7 @@ function frame(container: HTMLElement, ov: Overview, page: OpsPage, title: strin
   const listEl = h("div", { class: "lg-servers" });
   const main = h("div", { class: "lg-main sr-main ops-main" });
   container.append(h("div", { class: "lg" }, h("div", { class: "lg-side" }, h("div", { class: "lg-title" }, title), listEl), main));
-  const sudo = sudoBar(ov);
+  const sudo = sudoBar(ov, page);
   const server = () => servers.find((s) => s.id === picked[page]) ?? null;
   const f: Frame = { main, server, sudo };
   const paintList = () => {
@@ -80,6 +89,8 @@ const cls = (v: string) => (STATES.has(v) ? v : "unknown");
 const head = (title: string, s: Server, ...extra: (Node | null)[]) => h("div", { class: "fw-head" }, h("div", { class: "fw-title" }, `${title} — ${s.name}`), h("span", { class: "spacer" }), ...extra);
 const waiting = (msg: string) => h("div", { class: "muted lg-pad" }, msg);
 const failed = (e: unknown, retry: () => void) => h("div", {}, h("div", { class: "callout bad lg-pad" }, t("서버에 연결하지 못했습니다: {0}", errText(e))), h("button", { class: "btn small", type: "button", onclick: retry }, t("다시 시도")));
+/** Action buttons in fixed slots, so the same kind of button sits in the same place on every row. */
+const slots = (n: number, ...b: (Node | null)[]) => h("span", { class: `ops-acts slots-${n}` }, ...Array.from({ length: n }, (_, i) => b[i] ?? h("span", {})));
 const btn = (label: string, onclick: () => void, cls = "") => h("button", { class: `btn small ${cls}`, type: "button", onclick }, label);
 
 /** A message for a change that could not even start for lack of administrator rights. */
@@ -145,7 +156,7 @@ export function renderServices(container: HTMLElement, ov: Overview) {
         h("div", { class: "ops-name" }, h("b", {}, u.name), h("div", { class: "muted" }, u.description)),
         h("span", { class: "ops-state" }, STATE_LABEL[u.active] ?? u.active, h("span", { class: "muted" }, ` · ${u.sub}`)),
         h("span", { class: `pill ops-en ${cls(u.enabled)}`, title: t("부팅할 때 자동으로 시작되는지") }, u.enabled ? tr(({ enabled: t("자동 시작"), disabled: t("자동 시작 안 함"), static: t("고정(static)"), masked: t("차단됨(masked)") } as Record<string, string>)[u.enabled] ?? u.enabled) : "—"),
-        h("span", { class: "ops-acts" },
+        slots(4,
           btn(t("상세"), () => void detail(u), "ghost"),
           running ? act("restart", t("재시작"), crit) : act("start", t("시작")),
           running ? act("stop", t("중지"), true) : null,
@@ -231,7 +242,7 @@ export function renderContainers(container: HTMLElement, ov: Overview) {
               h("div", { class: "ops-name" }, h("b", {}, c.name), h("div", { class: "muted mono" }, `${c.image} · ${c.id.slice(0, 12)}`)),
               h("span", { class: "ops-state" }, c.status),
               h("span", { class: "mono ops-ports" }, c.ports || "—"),
-              h("span", { class: "ops-acts" }, btn(t("로그"), () => void logs(c), "ghost"),
+              slots(3, btn(t("로그"), () => void logs(c), "ghost"),
                 on ? btn(t("재시작"), () => void act(c, "restart", t("재시작"), false)) : btn(t("시작"), () => void act(c, "start", t("시작"), false)),
                 on ? btn(t("중지"), () => void act(c, "stop", t("중지"), true), "danger") : null));
           })));

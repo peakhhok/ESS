@@ -68,7 +68,6 @@ export function renderTools(container: HTMLElement, ov: Overview) {
   function paintSudo() {
     sudoBox.replaceChildren();
     if (!info || info.root || ov.sudo_servers.includes(chosen!)) {
-      if (info && ov.sudo_servers.includes(chosen!)) sudoBox.append(h("div", { class: "muted" }, t("저장된 sudo 비밀번호를 사용합니다. (우클릭 → SSH 설정에서 지울 수 있습니다)")));
       return;
     }
     const pw = h("input", { type: "password", autocomplete: "off", placeholder: t("sudo 비밀번호 (설치에만 사용, 저장 안 함)"), oninput: () => { typedSudo = pw.value; paintBulk(); } });

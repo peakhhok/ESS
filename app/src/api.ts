@@ -443,7 +443,7 @@ export interface InstallReport {
   detail: string;
 }
 
-export interface DetailSection { title: string; note: string | null; pairs: [string, string][]; columns: string[]; rows: string[][]; lines: string[] }
+export interface DetailSection { title: string; note: string | null; pairs: [string, string][]; columns: string[]; rows: string[][]; lines: string[]; row_tone?: string[]; row_tip?: string[]; cron_col?: number | null }
 export interface DetailReport { kind: string; findings: DiskFinding[]; sections: DetailSection[] }
 export type DetailKind = "cpu" | "mem" | "temp" | "net";
 

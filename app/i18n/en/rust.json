@@ -136,7 +136,6 @@
  "/etc/shadow 를 읽으려면 관리자 권한이 필요합니다": "Administrator rights are required to read /etc/shadow",
  "/etc/sudoers 는 관리자 권한이 있어야 읽을 수 있습니다.": "/etc/sudoers can only be read with administrator rights.",
  "/etc/sudoers 를 읽으려면 관리자 권한이 필요합니다": "Administrator rights are required to read /etc/sudoers",
- "/tmp 에서 실행, 내려받아 바로 실행, 숨긴 명령, 원격 셸 같은 모양을 찾았지만 없었습니다. (이름만 보는 간단한 규칙이라 완전하지는 않습니다.)": "Looked for things like running from /tmp, downloading and running at once, hidden commands and remote shells, and found none. (A simple pattern check, so not complete.)",
  "/var/log/auth.log 또는 /var/log/secure": "/var/log/auth.log or /var/log/secure",
  "`-{0}` 의 값이 허용되지 않습니다": "The value of `-{0}` is not allowed",
  "`{0}` 는 데이터나 서버 상태를 바꾸거나 없앨 수 있습니다": "`{0}` can change or delete data or server state",
@@ -260,7 +259,6 @@
  "꼭 필요한 사람만 있는지 확인하세요.": "Make sure only the people who really need it are there.",
  "남김": "",
  "남은 공간이 거의 없으면 로그·데이터베이스·업데이트가 실패할 수 있습니다. 큰 파일이나 오래된 로그를 정리하거나 용량을 늘리세요.": "With almost no space left, logs, databases and updates can fail. Clean up large files or old logs, or add capacity.",
- "내 계정({0})의 crontab": "crontab of my account ({0})",
  "내 아래 사용자에게만 할 수 있는 일입니다": "",
  "내 쪽": "Local",
  "내 폴더(홈)를 찾을 수 없습니다. 경로를 직접 입력해 주세요": "Could not find your home folder. Please type the path",
@@ -364,7 +362,6 @@
  "명령줄": "Command line",
  "모델": "Model",
  "모델 이름은 영문·숫자와 . _ - : 만 쓸 수 있습니다.": "Model names can only contain letters, numbers and . _ - : characters.",
- "모든 계정의 crontab": "crontabs of all accounts",
  "모든 곳": "Everywhere",
  "모든 로그인 계정에 비밀번호 만료 기간이 있습니다": "All login accounts have a password expiration period",
  "모든 주소": "All addresses",
@@ -905,7 +902,6 @@
  "좀비 프로세스입니다": "This is a zombie process",
  "종류": "Type",
  "주기": "Schedule",
- "주기 실행 폴더 (그 폴더 안의 프로그램을 시간·일·주·월마다 실행)": "Periodic folders (programs inside run every hour / day / week / month)",
  "주소": "Address",
  "주소 {0} · ": "Address {0} · ",
  "주소:포트": "Address:port",
@@ -1313,5 +1309,10 @@
  "UTF-8 텍스트가 아닙니다. 다른 인코딩(EUC-KR 등)은 저장할 때 글자가 깨지므로 열지 않습니다": "Not UTF-8 text. Other encodings (EUC-KR, etc.) get corrupted when saved, so the file is not opened",
  "VNC: 화면 원격 제어": "VNC: remote screen control",
  "X11 전달(원격 GUI 창) 허용": "X11 forwarding (remote GUI windows) allowed",
- "zram (압축 메모리)": "zram (compressed memory)"
+ "zram (압축 메모리)": "zram (compressed memory)",
+ "주기 실행 폴더": "Periodic folders",
+ "계정별 crontab": "Crontabs by account",
+ "읽지 못함": "Not read",
+ "등록된 것이 없습니다": "None registered",
+ "sudo 권한이 필요합니다": "Needs sudo rights"
 }

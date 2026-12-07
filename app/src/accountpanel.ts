@@ -91,14 +91,14 @@ export function accountPanel(serverId: string, name: string, done: () => void): 
   function actions(): HTMLElement {
     const i = info!;
     const bar = h("div", { class: "acp-actions" });
-    const lockBtn = h("button", { class: "btn small", type: "button", disabled: !!i.block_lock && !i.locked_by_ess }, i.locked_by_ess ? t("잠금 풀기") : t("잠그기"));
+    const lockBtn = h("button", { class: "btn small", type: "button", disabled: !!i.block_lock && !i.locked_by_ess }, i.locked_by_ess ? t("계정 잠금 풀기") : t("계정 잠그기"));
     if (i.locked_by_ess) lockBtn.title = t("원래 로그인 셸과 만료일로 되돌립니다");
     else if (i.block_lock) lockBtn.title = tr(i.block_lock);
     else lockBtn.title = t("비밀번호 잠금 + 로그인 불가 셸 + 만료. 접속 중인 세션은 끊깁니다. 언제든 풀 수 있습니다.");
     lockBtn.addEventListener("click", async () => {
       // locking cuts the account's open sessions: asked first (unlocking only restores what was there)
       if (!i.locked_by_ess) {
-        const ok = await modal(t("계정 잠그기"), h("div", {}, t("계정 {0} 을(를) 잠급니다. 접속 중인 세션은 끊깁니다. 언제든 풀 수 있습니다.", name)), [{ label: t("취소"), kind: "ghost" }, { label: t("잠그기"), kind: "danger" }]);
+        const ok = await modal(t("계정 잠그기"), h("div", {}, t("계정 {0} 을(를) 잠급니다. 접속 중인 세션은 끊깁니다. 언제든 풀 수 있습니다.", name)), [{ label: t("취소"), kind: "ghost" }, { label: t("계정 잠그기"), kind: "danger" }]);
         if (ok !== 1) return;
       }
       lockBtn.disabled = true;
@@ -109,7 +109,7 @@ export function accountPanel(serverId: string, name: string, done: () => void): 
       } catch (e) { failed(e); }
       lockBtn.disabled = false;
     });
-    const delBtn = h("button", { class: "btn small danger", type: "button", disabled: !!i.block_delete }, t("삭제"));
+    const delBtn = h("button", { class: "btn small danger", type: "button", disabled: !!i.block_delete }, t("계정 삭제"));
     if (i.block_delete) delBtn.title = tr(i.block_delete);
     delBtn.addEventListener("click", () => void deleteDialog(i));
     bar.append(lockBtn, delBtn);
@@ -137,7 +137,7 @@ export function accountPanel(serverId: string, name: string, done: () => void): 
       h("div", { style: "margin-top:8px" }, t("실수를 막기 위해 계정 이름을 그대로 입력하세요.")), typed);
     const res = await modal(t("계정 삭제"), content, [
       { label: t("취소"), kind: "ghost" },
-      { label: t("삭제"), kind: "danger", run: () => { if (typed.value.trim() !== i.name) { typed.focus(); toast(t("계정 이름이 맞지 않습니다"), "err"); return false; } } },
+      { label: t("계정 삭제"), kind: "danger", run: () => { if (typed.value.trim() !== i.name) { typed.focus(); toast(t("계정 이름이 맞지 않습니다"), "err"); return false; } } },
     ]);
     if (res !== 1) return;
     view.replaceChildren(h("div", { class: "muted" }, t("삭제하는 중…")));

@@ -146,18 +146,38 @@ export function renderDashboard(container: HTMLElement, ov: Overview, go: DashGo
     if (container.isConnected) paintTable();
   }
 
-  container.append(h("div", { class: "page db" },
-    h("h1", {}, t("🏠 대시보드")),
-    h("div", { class: "sub" }, t("모든 서버를 한눈에 봅니다. 연결 확인은 서버마다 읽기 전용 SSH 접속을 한 번 하며, 누를 때만 합니다. 서버를 바꾸는 것은 없습니다.")),
-    tiles, h("div", { class: "db-grid" }, table, side)));
-  paintTiles(); paintTable(); paintSide();
-
-  void (async () => {
+  // The dashboard refreshes itself every 10 minutes (data and connection checks); the count-down shows when, and the
+  // button does it right now.
+  const EVERY = 10 * 60;
+  let left = EVERY, busy = false;
+  const clock = h("span", { class: "muted db-clock" });
+  const mmss = (n: number) => `${String(Math.floor(n / 60)).padStart(2, "0")}:${String(n % 60).padStart(2, "0")}`;
+  const paintClock = () => { clock.textContent = busy ? t("갱신 중…") : t("{0} 후 대시보드가 갱신됩니다.", mmss(left)); };
+  const reload = async () => {
     const [l, v, a] = await Promise.allSettled([api.reportSavedLatest(), api.vaultInfo(), api.activityList(8)]);
     if (!container.isConnected) return;
     if (l.status === "fulfilled") latest = new Map(l.value.map((x) => [x.server_id, x]));
     if (v.status === "fulfilled") vault = v.value;
     if (a.status === "fulfilled") recent = a.value;
     paintTiles(); paintTable(); paintSide();
-  })();
+  };
+  const refreshBtn = h("button", { class: "btn small", type: "button", title: t("지금 바로 새로고침"), onclick: () => void refresh() }, t("↻ 새로고침"));
+  async function refresh() {
+    if (busy) return;
+    busy = true; left = EVERY; refreshBtn.disabled = true; paintClock();
+    try { await reload(); await checkAll(); } finally { busy = false; refreshBtn.disabled = false; left = EVERY; paintClock(); }
+  }
+  const timer = window.setInterval(() => {
+    if (!container.isConnected) { window.clearInterval(timer); return; }
+    if (busy) return;
+    left -= 1;
+    if (left <= 0) void refresh(); else paintClock();
+  }, 1000);
+  paintClock();
+
+  container.append(h("div", { class: "page db" },
+    h("div", { class: "db-titlebar" }, h("h1", {}, t("🏠 대시보드")), clock, refreshBtn),
+    tiles, h("div", { class: "db-grid" }, table, side)));
+  paintTiles(); paintTable(); paintSide();
+  void reload();
 }

@@ -3062,29 +3062,42 @@ fn schedules_are_read_and_suspicious_ones_are_flagged_over_real_ssh() {
 
     let (r, admin) = rt().block_on(ess_ssh::schedules_list(&f.server, &f.key, &[], None, false, tm)).unwrap();
     assert!(admin.is_none() && r.kind == "schedules");
-    let mine = r.sections.iter().find(|s| s.title.contains("crontab")).unwrap();
-    assert_eq!(mine.rows.len(), 2, "comments are skipped: {mine:?}");
-    assert!(mine.rows.iter().any(|row| row[1] == "0 3 * * *" && row[3].contains("backup.sh")), "{mine:?}");
+    let per = r.sections.iter().find(|s| s.title == "계정별 crontab").unwrap();
+    let mine: Vec<_> = per.rows.iter().filter(|row| row[0] == user).collect();
+    assert_eq!(mine.len(), 2, "comments are skipped: {per:?}");
+    assert!(mine.iter().any(|row| row[1] == "0 3 * * *" && row[2].contains("backup.sh")), "{per:?}");
+    // every other account is listed too, in orange with a hint, because its crontab can not be read without sudo
+    for (row, (tone, tip)) in per.rows.iter().zip(per.row_tone.iter().zip(&per.row_tip)) {
+        if row[0] != user {
+            assert_eq!((tone.as_str(), tip.as_str()), ("warn", "sudo 권한이 필요합니다"), "{row:?}");
+        } else {
+            assert!(tone.is_empty() && tip.is_empty(), "{row:?}");
+        }
+    }
+    assert_eq!(per.cron_col, Some(1));
     let sys = r.sections.iter().find(|s| s.title.starts_with("시스템 crontab")).unwrap();
     assert!(sys.rows.iter().any(|row| row[3].contains("/tmp/.x/run.sh") && row[2] == "root"), "{sys:?}");
     assert!(r.findings.iter().any(|x| x.level == "warn" && x.detail.contains("curl")), "{:#?}", r.findings);
     assert!(r.findings.iter().any(|x| x.level == "warn" && x.detail.contains("/tmp/.x/run.sh")), "{:#?}", r.findings);
     let timers = r.sections.iter().find(|s| s.title == "systemd 타이머").unwrap();
     assert_eq!(timers.rows, [vec!["apt-daily.timer".to_string(), "apt-daily.service".to_string(), "Mon 2026-12-07 15:00:00 UTC 10min left Mon 2026-12-07 14:00:00 UTC 50min ago".to_string()]]);
-    // Other accounts' crontabs are root-only: that part is simply not there without administrator rights.
-    assert!(r.sections.iter().all(|s| s.title != "모든 계정의 crontab"), "{:#?}", r.sections.iter().map(|s| &s.title).collect::<Vec<_>>());
+    // Other accounts' crontabs are root-only: nothing of theirs is shown without administrator rights.
+    assert!(!per.rows.iter().any(|row| row[2].contains("base64")), "{per:?}");
     assert!(!r.findings.iter().any(|x| x.detail.contains("base64")), "{:#?}", r.findings);
 
     // As administrator the other accounts' crontabs are read too, and the hidden command is flagged.
     let (r, admin) = rt().block_on(ess_ssh::schedules_list(&f.server, &f.key, &[], Some(NASTY_PW), true, tm)).unwrap();
     assert_eq!(admin, Some(ess_ssh::Admin::Sudo));
-    let all = r.sections.iter().find(|s| s.title == "모든 계정의 crontab").unwrap();
-    assert!(all.rows.iter().any(|row| row[2] == format!("ess-test-{user}") && row[3].contains("base64 -d")), "{all:?}");
+    let all = r.sections.iter().find(|s| s.title == "계정별 crontab").unwrap();
+    assert!(all.rows.iter().any(|row| row[0] == format!("ess-test-{user}") && row[2].contains("base64 -d")), "{all:?}");
+    assert!(all.row_tone.iter().all(|t| t != "warn"), "with administrator rights nothing is left unread: {all:?}");
     assert!(r.findings.iter().any(|x| x.detail.contains("base64")), "{:#?}", r.findings);
     // a wrong password: what the login user can see is shown, and the reason is given
     let (r, admin) = rt().block_on(ess_ssh::schedules_list(&f.server, &f.key, &[], Some("wrong"), true, tm)).unwrap();
     assert!(admin.is_some() && admin != Some(ess_ssh::Admin::Sudo), "{admin:?}");
-    assert!(r.sections.iter().any(|s| s.title.starts_with("내 계정")) && r.sections.iter().all(|s| s.title != "모든 계정의 crontab"), "{r:?}");
+    let per = r.sections.iter().find(|s| s.title == "계정별 crontab").unwrap();
+    assert!(per.rows.iter().any(|row| row[0] == user && row[1] == "0 3 * * *"), "{per:?}");
+    assert!(!per.rows.iter().any(|row| row[2].contains("base64")), "{per:?}");
 }
 
 #[test]

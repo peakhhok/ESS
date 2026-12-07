@@ -26,6 +26,12 @@ pub struct DetailSection {
     pub rows: Vec<Vec<String>>,
     /// Free text lines (monospace).
     pub lines: Vec<String>,
+    /// Per row: "" (normal), "muted" or "warn" (orange). Missing entries mean normal.
+    pub row_tone: Vec<String>,
+    /// Per row: a hover text ("" for none).
+    pub row_tip: Vec<String>,
+    /// Which column holds a cron schedule the screen can explain in plain words.
+    pub cron_col: Option<usize>,
 }
 
 #[derive(Debug, Clone, Serialize, Default, PartialEq)]
