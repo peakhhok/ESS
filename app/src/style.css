@@ -978,3 +978,11 @@ button.sr-base-i:hover { background: var(--panel-2); }
 .acp-choice { cursor: pointer; }
 .acp-type { width: 100%; margin-top: 4px; }
 .callout.ok { border-color: #14513c; background: #0b2a20; }
+/* "근거": command + what the server printed, under a report item */
+.sr-ev { margin-top: 6px; }
+.sr-ev-box { margin-top: 6px; padding: 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); display: flex; flex-direction: column; gap: 4px; font-size: 12px; }
+.sr-ev-h { font-size: 11px; }
+.sr-ev-cmd { display: flex; align-items: center; gap: 8px; }
+.sr-ev-cmd code { flex: 1; min-width: 0; overflow-x: auto; white-space: nowrap; padding: 4px 6px; border-radius: 4px; background: var(--panel-2); }
+.sr-ev-out { margin: 0; max-height: 220px; overflow: auto; padding: 6px; border-radius: 4px; background: var(--panel-2); white-space: pre-wrap; word-break: break-all; font-size: 11px; }
+.sr-ev-note { font-size: 11px; }

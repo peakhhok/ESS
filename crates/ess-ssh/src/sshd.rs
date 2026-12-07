@@ -328,7 +328,7 @@ fn extra_findings(eff: &[(String, String)], out: &mut Vec<Finding>) {
         _ => {}
     }
     if yes("allowagentforwarding") {
-        out.push(f(Level::Info, "에이전트 전달 허용", "ssh -A 로 내 PC 의 키를 이 서버에서 빌려 쓸 수 있습니다. 쓰지 않는다면 AllowAgentForwarding no 가 안전합니다.").set(&[("AllowAgentForwarding", "no")]));
+        out.push(f(Level::Info, "에이전트 전달 허용", "ssh -A 로 내 PC 의 키를 이 서버에서 빌려 쓸 수 있습니다(키 파일이 복사되지는 않습니다). 접속해 있는 동안은 이 서버의 root 도 그 키로 다른 서버에 들어갈 수 있어서, 쓰지 않는다면 AllowAgentForwarding no 가 안전합니다.").set(&[("AllowAgentForwarding", "no")]));
     }
     let weak: Vec<String> = [("ciphers", WEAK_CIPHERS, "암호"), ("macs", WEAK_MACS, "무결성 검사(MAC)"), ("kexalgorithms", WEAK_KEX, "키 교환")]
         .iter()

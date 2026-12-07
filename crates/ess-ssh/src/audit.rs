@@ -46,6 +46,9 @@ pub struct Check {
     /// after the user agrees. Empty when there is none.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub change: Vec<Change>,
+    /// The command that shows the same thing and what the server answered ("근거").
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub evidence: Option<Evidence>,
 }
 
 /// One SSH setting the report proposes to change: what it is now and what it would become.
@@ -88,6 +91,9 @@ pub struct SecurityReport {
     pub notes: Vec<String>,
 }
 
+#[path = "audit_evidence.rs"]
+mod evidence;
+pub use evidence::Evidence;
 #[path = "audit_extra.rs"]
 mod extra;
 pub use extra::{Account, AccountKey, Baseline};
@@ -309,6 +315,8 @@ pub(crate) struct SshDir {
 
 #[derive(Debug, Default, Clone)]
 pub(crate) struct Facts {
+    /// Every `ESS_<KEY>=value` line the script printed, by key (without `ESS_`), for the "근거".
+    pub raw: BTreeMap<String, Vec<String>>,
     pub complete: bool,
     pub root: bool,
     pub os: Option<String>,
@@ -430,6 +438,7 @@ pub(crate) fn parse_facts(out: &str) -> Facts {
             continue;
         }
         let v = clip(v);
+        f.raw.entry(k["ESS_".len()..].to_string()).or_default().push(v.clone());
         match k {
             "ESS_UID" => f.root = v == "0",
             "ESS_OS" => f.os = Some(v).filter(|s| !s.is_empty()),
@@ -759,7 +768,7 @@ pub(crate) fn cover(fw: Option<&FirewallStatus>, port: u16, proto: &str) -> Cove
 // ---------------------------------------------------------------------------------------------
 
 fn check(grade: Grade, title: impl Into<String>, detail: impl Into<String>) -> Check {
-    Check { grade, title: title.into(), detail: detail.into(), fix: None, page: None, change: Vec::new() }
+    Check { grade, title: title.into(), detail: detail.into(), fix: None, page: None, change: Vec::new(), evidence: None }
 }
 
 impl Check {
@@ -1573,6 +1582,7 @@ pub(crate) fn build_report(
             account_checks(&accounts, &mut sec.checks);
         }
     }
+    evidence::attach(&mut sections, facts, ssh, fw);
     let baseline = baseline(facts, ssh, fw, &accounts);
     let (score, n) = score_of(&sections);
     SecurityReport {
@@ -2082,5 +2092,43 @@ ESS_WHO=hhok (192.168.0.10)\nESS_END\n";
         f.accepted_pw = 0;
         let r = build_report(&f, None, None, Admin::Root, true, "root", vec![]);
         assert!(find(&r, "login", "제대로 읽지 못했습니다").unwrap().grade == Grade::Unknown);
+    }
+
+    /// The "근거" (command + what the server printed) is attached to every check of a full report,
+    /// and what it shows is what the check was judged from.
+    #[test]
+    fn every_check_has_its_evidence() {
+        let eff: Vec<(String, String)> = [
+            ("passwordauthentication", "yes"), ("kbdinteractiveauthentication", "yes"), ("usepam", "yes"), ("permitrootlogin", "yes"), ("maxauthtries", "10"), ("x11forwarding", "yes"),
+            ("pubkeyauthentication", "yes"), ("allowagentforwarding", "yes"), ("permituserenvironment", "yes"), ("gatewayports", "yes"), ("allowtcpforwarding", "yes"), ("port", "2222"),
+            ("allowusers", "claude"), ("denyusers", "bob"), ("ciphers", "3des-cbc,aes256-ctr"), ("permitemptypasswords", "yes"), ("authenticationmethods", "publickey,password"),
+        ]
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+        let ssh = SshdStatus { admin: Admin::Sudo, sshd_path: Some("/usr/sbin/sshd".into()), version: None, effective: Some(eff.clone()), lines: vec![], has_match: false, advanced: String::new(), findings: crate::sshd::assess(&eff) };
+        let extra = "ESS_ACCT=hhok:1000:1000:/home/hhok:/bin/bash\nESS_ACCT=games2:998:998:/var/games:/bin/sh\nESS_SH=hhok:set:20000:\nESS_PWACCT=hhok 100 99999 $1$\nESS_PWQ=minlen=6\nESS_PWQ_PAM=/etc/pam.d/common-password\n\
+ESS_LOGINDEFS=PASS_MAX_DAYS=99999\nESS_FAILLOCK_PAM=/etc/pam.d/common-auth\nESS_FAILLOCK_CONF=deny=5\nESS_NOPASSWD=claude ALL=(ALL) NOPASSWD: ALL\nESS_SUDOLOG=2026-12-01T10:00:00 h sudo[1]:     hhok : TTY=pts/0 ; COMMAND=/usr/bin/ls\n\
+ESS_UNATT_BIN=1\nESS_SELINUX=Permissive\nESS_SYSCTL=net.ipv4.tcp_syncookies 0\nESS_UFW_IPV6=no\nESS_LISTEN=tcp   LISTEN 0 128 [::]:2375 [::]:*\n";
+        let sample = SAMPLE.replace("ESS_END\n", &format!("{extra}ESS_END\n"));
+        let firewall = fw(true, "allow", vec![rule("22/tcp", "ALLOW IN", "Anywhere")]);
+        let r = build_report(&parse_facts(&sample), Some(&ssh), Some(&firewall), Admin::Sudo, true, "hhok", vec![]);
+        let missing: Vec<String> = r.sections.iter().flat_map(|s| s.checks.iter().filter(|c| c.evidence.is_none()).map(move |c| format!("{}: {}", s.id, c.title))).collect();
+        assert!(missing.is_empty(), "checks without evidence:\n{}", missing.join("\n"));
+        // the evidence is the thing the check was judged from
+        let ev = |sec: &str, needle: &str| find(&r, sec, needle).unwrap_or_else(|| panic!("no check {needle}")).evidence.clone().unwrap();
+        let e = ev("ssh", "root로 바로");
+        assert_eq!((e.command.as_str(), e.lines.as_slice()), ("sudo sshd -T | grep -iE '^(permitrootlogin)'", &["permitrootlogin yes".to_string()][..]));
+        assert_eq!(ev("ssh", "에이전트 전달").lines, ["allowagentforwarding yes"]);
+        assert_eq!(ev("ssh", "접속 허용 사용자").lines, ["allowusers claude"]);
+        assert!(ev("firewall", "방화벽은 켜져").lines.contains(&"Default: allow (incoming)".to_string()));
+        assert_eq!(ev("accounts", "비밀번호가 비어 있는").lines, ["guest"]);
+        assert!(ev("accounts", "중요 파일").lines.iter().any(|l| l == "/etc/shadow 644 root:shadow"));
+        let port = ev("ports", "MySQL");
+        assert!(port.lines.iter().all(|l| l.contains(":3306 ")) && !port.lines.is_empty(), "{:?}", port.lines);
+        assert!(!ev("ports", "바깥에서 접속할 수 있는 TCP 포트").lines.iter().any(|l| l.contains("127.0.0.1:6379")), "loopback listeners are left out");
+        // nothing printed is said as such, and without admin rights the reason is the missing rights
+        let none = evidence::raw(&parse_facts("ESS_UID=1000\nESS_BEGIN\nESS_END\n"), "sudo awk -F: '$2==\"\"' /etc/shadow", &["EMPTYPW"]);
+        assert!(none.lines.is_empty() && none.note.as_deref().is_some_and(|n| n.contains("관리자 권한")));
     }
 }

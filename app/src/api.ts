@@ -482,7 +482,9 @@ export interface ChangeRecord {
 export type Grade = "good" | "info" | "warn" | "bad" | "unknown";
 /** One SSH setting a check proposes to change (`from` = the value in effect now). */
 export interface SecurityChange { name: string; from: string | null; to: string }
-export interface SecurityCheck { grade: Grade; title: string; detail: string; fix: string | null; page: "firewall" | "tools" | null; change?: SecurityChange[] }
+/** How a check was reached: a command that shows the same thing, and what the server printed. */
+export interface SecurityEvidence { command: string; lines: string[]; note: string | null }
+export interface SecurityCheck { grade: Grade; title: string; detail: string; fix: string | null; page: "firewall" | "tools" | null; change?: SecurityChange[]; evidence?: SecurityEvidence }
 export interface SecuritySection { id: string; title: string; checks: SecurityCheck[] }
 export interface SecurityReport {
   admin: SshdAdmin;

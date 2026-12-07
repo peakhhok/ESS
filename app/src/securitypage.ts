@@ -5,7 +5,7 @@
 // for SSH settings the page also shows what would change (before → after) and applies it with the same
 // safe procedure as the SSH settings dialog — only after the user agrees — and then checks again.
 
-import { api, errText, type AccountKey, type Grade, type KeyInfo, type Overview, type ReportNote, type SecurityBaseline, type SecurityChange, type SecurityCheck, type SecurityReport, type ServerAccount } from "./api";
+import { api, errText, type AccountKey, type Grade, type KeyInfo, type Overview, type ReportNote, type SecurityBaseline, type SecurityChange, type SecurityCheck, type SecurityEvidence, type SecurityReport, type ServerAccount } from "./api";
 import { adminProblem } from "./sshd";
 import { EDIT, ROWS, SAFE, SAYS } from "./sshvalues";
 import { attachToAi } from "./aichat";
@@ -288,15 +288,39 @@ export function renderSecurity(container: HTMLElement, ov: Overview, go: (page: 
         noteEl,
         c.detail ? h("div", { class: "sr-d muted" }, tr(c.detail)) : null,
         c.fix ? h("div", { class: "sr-fix" }, h("span", {}, `→ ${tr(c.fix)} `), c.page ? h("button", { class: "btn small", type: "button", onclick: () => go(c.page!, id) }, c.page === "firewall" ? t("방화벽 열기") : t("도구 열기")) : null) : null,
-        c.change?.length && r.privileged ? changeBox(c.change, id) : null));
+        c.change?.length && r.privileged ? changeBox(c.change, id) : null,
+        c.evidence ? evidenceBox(c.evidence) : null));
     };
 
-    /** "어떻게 바뀌나요?": shows each setting before → after; nothing is touched until the user agrees. */
+    /** "근거": the command that shows the same thing and what the server printed (copyable). */
+    function evidenceBox(e: SecurityEvidence): HTMLElement {
+      const box = h("div", { class: "sr-ev" });
+      const btn = h("button", { class: "btn small ghost sr-ev-btn", type: "button", "aria-expanded": "false" }, t("근거 보기"));
+      let panel: HTMLElement | null = null;
+      btn.addEventListener("click", () => {
+        if (panel) { panel.remove(); panel = null; btn.textContent = t("근거 보기"); btn.setAttribute("aria-expanded", "false"); return; }
+        const copy = h("button", { class: "btn small ghost", type: "button", title: t("명령 복사") }, t("복사"));
+        copy.addEventListener("click", () => { void copyText(e.command); toast(t("명령을 복사했습니다")); });
+        panel = h("div", { class: "sr-ev-box" },
+          h("div", { class: "muted sr-ev-h" }, t("이 명령으로 같은 내용을 볼 수 있습니다")),
+          h("div", { class: "sr-ev-cmd" }, h("code", { class: "mono" }, e.command), copy),
+          h("div", { class: "muted sr-ev-h" }, t("서버가 돌려준 내용")),
+          e.lines.length ? h("pre", { class: "mono sr-ev-out" }, e.lines.join("\n")) : h("div", { class: "muted sr-ev-none" }, t("(출력 없음)")),
+          e.note ? h("div", { class: "muted sr-ev-note" }, tr(e.note)) : null);
+        box.append(panel);
+        btn.textContent = t("근거 접기");
+        btn.setAttribute("aria-expanded", "true");
+      });
+      box.prepend(btn);
+      return box;
+    }
+
+    /** "설정 바꾸기…": shows each setting before → after; nothing is touched until the user agrees. */
     function changeBox(change: SecurityChange[], id: string): HTMLElement {
       const box = h("div", { class: "sr-change" });
       const label = (name: string) => { const k = Object.keys(EDIT).find((x) => EDIT[x].name === name); return ROWS.find(([x]) => x === k)?.[1] ?? name; };
       const say = (name: string, v: string | null) => { const k = Object.keys(EDIT).find((x) => EDIT[x].name === name); return v === null ? t("(알 수 없음)") : k ? SAYS(EDIT[k], v) : v; };
-      const open = h("button", { class: "btn small", type: "button" }, t("어떻게 바뀌나요?"));
+      const open = h("button", { class: "btn small", type: "button" }, t("설정 바꾸기…"));
       const settings = change.map((c) => [c.name, c.to] as [string, string]);
       const previous = change.flatMap((c) => (c.from === null ? [] : [[c.name, c.from] as [string, string]]));
       open.addEventListener("click", () => {
