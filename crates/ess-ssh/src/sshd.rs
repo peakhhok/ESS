@@ -851,7 +851,7 @@ fn as_root(payload: &str) -> String {
         r#"t=$(mktemp) || exit 1
 cat > "$t" <<'ESS_PAYLOAD'
 {payload}ESS_PAYLOAD
-if [ "$(id -u)" = 0 ]; then sh "$t" 2>&1; else sudo -S -k -p "" sh "$t" 2>&1; fi
+if [ "$(id -u)" = 0 ]; then sh "$t" </dev/null 2>&1; else sudo -S -k -p "" sh -c 'exec sh "$1" </dev/null' sh "$t" 2>&1; fi
 echo "ESS_RC=$?"
 rm -f "$t"
 "#

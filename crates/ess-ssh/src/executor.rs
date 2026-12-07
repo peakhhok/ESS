@@ -38,6 +38,8 @@ pub(crate) struct Output {
     pub(crate) stderr: String,
 }
 
+const MAX_OUTPUT: usize = 16 * 1024 * 1024;
+
 pub(crate) async fn run<H>(handle: &Handle<H>, command: &str, stdin: &[u8], timeout: std::time::Duration) -> Result<Output>
 where
     H: russh::client::Handler,
@@ -50,14 +52,24 @@ where
         }
         ch.eof().await.map_err(remote)?;
         let (mut out, mut err, mut code) = (Vec::new(), Vec::new(), None);
+        let mut end = Vec::<u8>::new();
         while let Some(msg) = ch.wait().await {
             match msg {
-                ChannelMsg::Data { data } => out.extend_from_slice(&data),
-                ChannelMsg::ExtendedData { data, .. } => err.extend_from_slice(&data),
+                // A server that never stops talking can not fill this computer's memory: after 16 MiB only the
+                // last few KiB are kept (our own result lines, like `ESS_RC=`, come last).
+                ChannelMsg::Data { data } if out.len() < MAX_OUTPUT => out.extend_from_slice(&data),
+                ChannelMsg::Data { data } => {
+                    end.extend_from_slice(&data);
+                    if end.len() > 8192 {
+                        end.drain(..end.len() - 4096);
+                    }
+                }
+                ChannelMsg::ExtendedData { data, .. } if err.len() < MAX_OUTPUT => err.extend_from_slice(&data),
                 ChannelMsg::ExitStatus { exit_status } => code = Some(exit_status),
                 _ => {}
             }
         }
+        out.extend_from_slice(&end);
         Ok::<_, Error>(Output {
             code,
             stdout: String::from_utf8_lossy(&out).into_owned(),

@@ -29,6 +29,12 @@ fn marker(out: &str, name: &str) -> Option<String> {
     out.lines().find_map(|l| l.trim_end().strip_prefix(name).and_then(|r| r.strip_prefix('=')).map(|v| v.trim().to_string()))
 }
 
+/// The LAST `NAME=value` line. The script prints its own result lines after the program's output, so a
+/// program (or a package script) that prints a look-alike line earlier cannot overrule the real one.
+fn marker_last(out: &str, name: &str) -> Option<String> {
+    out.lines().rev().find_map(|l| l.trim_end().strip_prefix(name).and_then(|r| r.strip_prefix('=')).map(|v| v.trim().to_string()))
+}
+
 /// Lines between a `ESS_X` marker line and the next `ESS_` marker line.
 fn block<'a>(out: &'a str, name: &str) -> Vec<&'a str> {
     let mut it = out.lines().skip_while(|l| l.trim_end() != name);
@@ -78,9 +84,10 @@ fn no_admin(a: Admin) -> OpResult {
     OpResult { ok: false, detail: admin_text(&a), admin: a, output: String::new(), reboot_required: false }
 }
 
+/// The end of a program's output, one line at most 1500 characters (hostile text can not blow up the screen).
 fn tail(s: &str, n: usize) -> String {
     let v: Vec<&str> = s.lines().filter(|l| !l.starts_with("ESS_")).collect();
-    v[v.len().saturating_sub(n)..].join("\n").trim().to_string()
+    v[v.len().saturating_sub(n)..].iter().map(|l| l.chars().take(1500).collect::<String>()).collect::<Vec<_>>().join("\n").trim().to_string()
 }
 
 // ---- services (systemd) ---------------------------------------------------------------------------------
@@ -105,11 +112,12 @@ pub struct ServicesReport {
 }
 
 const SERVICES_SCRIPT: &str = r#"export LC_ALL=C
+san() { sed 's/^ESS_/ESS-/' | cut -c1-1500 | head -n 20000; }
 if ! command -v systemctl >/dev/null 2>&1 || [ ! -d /run/systemd/system ]; then echo ESS_NO_SYSTEMD; echo ESS_END; exit 0; fi
 echo ESS_UNITS
-systemctl list-units --type=service --all --no-legend --no-pager --plain 2>/dev/null
+systemctl list-units --type=service --all --no-legend --no-pager --plain 2>/dev/null | san
 echo ESS_FILES
-systemctl list-unit-files --type=service --no-legend --no-pager --plain 2>/dev/null
+systemctl list-unit-files --type=service --no-legend --no-pager --plain 2>/dev/null | san
 echo ESS_END
 "#;
 
@@ -185,8 +193,8 @@ pub async fn service_action(server: &Server, key: &KeyEntry, via: &[Hop], sudo: 
     Ok(match exec(server, key, via, sudo, true, &script, Duration::from_secs(120).max(timeouts.command), timeouts).await? {
         Ran::NoAdmin(a) => no_admin(a),
         Ran::Out(o) => {
-            let rc = marker(&o, "ESS_ACTION_RC").and_then(|v| v.parse::<i32>().ok()).unwrap_or(-1);
-            let active = marker(&o, "ESS_ACTIVE").unwrap_or_default();
+            let rc = marker_last(&o, "ESS_ACTION_RC").and_then(|v| v.parse::<i32>().ok()).unwrap_or(-1);
+            let active = marker_last(&o, "ESS_ACTIVE").unwrap_or_default();
             let ok = rc == 0;
             let detail = if ok { format!("{name}: {action} 완료 (지금 상태: {active})") } else { format!("{name}: {action} 실패 (종료 코드 {rc}, 지금 상태: {active})") };
             OpResult { ok, admin: Admin::Sudo, output: tail(&o, 12), detail, reboot_required: false }
@@ -221,15 +229,16 @@ pub struct ContainersReport {
 }
 
 const CONTAINERS_SCRIPT: &str = r#"export LC_ALL=C
+san() { sed 's/^ESS_/ESS-/' | cut -c1-1500 | head -n 20000; }
 PATH="$PATH:/usr/sbin:/sbin:/usr/local/bin"
 E=""
 if command -v docker >/dev/null 2>&1; then E=docker; elif command -v podman >/dev/null 2>&1; then E=podman; fi
 if [ -z "$E" ]; then echo ESS_NO_ENGINE; echo ESS_END; exit 0; fi
 echo "ESS_ENGINE=$E"
 out=$($E ps -a --format '{{.ID}}	{{.Names}}	{{.Image}}	{{.State}}	{{.Status}}	{{.Ports}}' 2>&1); rc=$?
-if [ $rc -ne 0 ]; then echo ESS_ERR; echo "$out" | head -5; echo ESS_END; exit 0; fi
+if [ $rc -ne 0 ]; then echo ESS_ERR; echo "$out" | san | head -5; echo ESS_END; exit 0; fi
 echo ESS_LIST
-echo "$out"
+echo "$out" | san
 echo ESS_END
 "#;
 
@@ -310,7 +319,7 @@ pub async fn container_action(server: &Server, key: &KeyEntry, via: &[Hop], sudo
     Ok(match exec(server, key, via, sudo, as_admin, &script, Duration::from_secs(120).max(timeouts.command), timeouts).await? {
         Ran::NoAdmin(a) => no_admin(a),
         Ran::Out(o) => {
-            let rc = marker(&o, "ESS_ACTION_RC").and_then(|v| v.parse::<i32>().ok()).unwrap_or(-1);
+            let rc = marker_last(&o, "ESS_ACTION_RC").and_then(|v| v.parse::<i32>().ok()).unwrap_or(-1);
             let detail = if rc == 0 { format!("{id}: {action} 완료") } else { format!("{id}: {action} 실패 (종료 코드 {rc})") };
             OpResult { ok: rc == 0, admin: Admin::Sudo, output: tail(&o, 12), detail, reboot_required: false }
         }
@@ -344,6 +353,7 @@ pub struct UpdatesReport {
 }
 
 const UPDATES_SCRIPT: &str = r#"export LC_ALL=C DEBIAN_FRONTEND=noninteractive
+san() { sed 's/^ESS_/ESS-/' | cut -c1-1500 | head -n 20000; }
 PATH="$PATH:/usr/sbin:/sbin:/usr/local/sbin:/usr/local/bin"
 PM=""
 for p in apt-get dnf yum zypper pacman apk; do if command -v $p >/dev/null 2>&1; then PM=$p; break; fi; done
@@ -356,11 +366,12 @@ if [ "$ESS_REFRESH" = 1 ]; then
     dnf) dnf -q makecache >/dev/null 2>&1 && echo ESS_REFRESHED=1;;
     yum) yum -q makecache >/dev/null 2>&1 && echo ESS_REFRESHED=1;;
     zypper) zypper -q --non-interactive refresh >/dev/null 2>&1 && echo ESS_REFRESHED=1;;
-    pacman) pacman -Sy --noconfirm >/dev/null 2>&1 && echo ESS_REFRESHED=1;;
+    pacman) command -v checkupdates >/dev/null 2>&1 && echo ESS_REFRESHED=1;; # checkupdates fetches its own copy of the lists; the system's are never synced alone
     apk) apk update >/dev/null 2>&1 && echo ESS_REFRESHED=1;;
   esac
 fi
 echo ESS_LIST
+{
 case $PM in
   apt-get) apt list --upgradable 2>/dev/null;;
   dnf) dnf -q check-update 2>/dev/null;;
@@ -369,6 +380,7 @@ case $PM in
   pacman) if command -v checkupdates >/dev/null 2>&1; then checkupdates 2>/dev/null; else pacman -Qu 2>/dev/null; fi;;
   apk) apk list --upgradable 2>/dev/null;;
 esac
+} | san
 echo ESS_END
 "#;
 
@@ -444,7 +456,7 @@ pub(crate) fn parse_updates(out: &str) -> UpdatesReport {
     packages.dedup_by(|a, b| a.name == b.name);
     let note = match pm.as_deref() {
         Some("apt") => Some("목록은 서버가 마지막으로 저장소를 확인한 때의 것입니다. '저장소 새로 고침'을 누르면 지금 확인합니다(관리자 권한).".to_string()),
-        Some("pacman") => Some("Arch 는 일부만 올리면 시스템이 깨질 수 있어, 선택한 것만 올리는 것을 권하지 않습니다. 가능하면 전체를 올리세요.".to_string()),
+        Some("pacman") => Some("Arch 는 일부만 올리면 시스템이 깨질 수 있어, 항상 전체를 한꺼번에 업데이트합니다.".to_string()),
         Some(_) => Some("보안 업데이트 구분은 apt(Debian·Ubuntu)에서만 표시합니다.".to_string()),
         None => None,
     };
@@ -470,11 +482,13 @@ pub async fn updates_list(server: &Server, key: &KeyEntry, via: &[Hop], sudo: Op
 fn update_command(pm: &str, packages: &[String]) -> Result<String> {
     let pk = packages.join(" ");
     Ok(match pm {
-        "apt" => format!("apt-get install -y -q --only-upgrade {pk}"),
+        // never answer a question for the server (keep its own config files), never remove a package to make room
+        "apt" => format!("apt-get install -y -q --only-upgrade --no-remove -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold {pk} </dev/null"),
         "dnf" => format!("dnf upgrade -y -q {pk}"),
         "yum" => format!("yum update -y -q {pk}"),
         "zypper" => format!("zypper --non-interactive update {pk}"),
-        "pacman" => format!("pacman -S --noconfirm {pk}"),
+        // Arch must never be upgraded in part: the whole system is brought up together, whichever boxes were ticked
+        "pacman" => "pacman -Syu --noconfirm </dev/null".to_string(),
         "apk" => format!("apk add -u {pk}"),
         _ => return Err(Error::Invalid("unknown package manager".into())),
     })
@@ -486,11 +500,13 @@ pub async fn updates_apply(server: &Server, key: &KeyEntry, via: &[Hop], sudo: O
         return Err(Error::Invalid("unusual package name".into()));
     }
     let cmd = update_command(pm, packages)?;
-    let script = format!("export LC_ALL=C DEBIAN_FRONTEND=noninteractive\nPATH=\"$PATH:/usr/sbin:/sbin:/usr/local/sbin\"\necho ESS_BEGIN\n{cmd} 2>&1\necho \"ESS_APPLY_RC=$?\"\n[ -f /var/run/reboot-required ] && echo ESS_REBOOT=1\necho ESS_DONE\n");
+    // HUP and PIPE are ignored (the setting is inherited by the package tools): if the connection drops half way the
+    // upgrade finishes instead of being killed in the middle of dpkg / rpm, which leaves the server half configured
+    let script = format!("export LC_ALL=C DEBIAN_FRONTEND=noninteractive\ntrap '' HUP PIPE\nPATH=\"$PATH:/usr/sbin:/sbin:/usr/local/sbin\"\necho ESS_BEGIN\n{cmd} 2>&1\necho \"ESS_APPLY_RC=$?\"\n[ -f /var/run/reboot-required ] && echo ESS_REBOOT=1\necho ESS_DONE\n");
     Ok(match exec(server, key, via, sudo, true, &script, Duration::from_secs(1800), timeouts).await? {
         Ran::NoAdmin(a) => no_admin(a),
         Ran::Out(o) => {
-            let rc = marker(&o, "ESS_APPLY_RC").and_then(|v| v.parse::<i32>().ok()).unwrap_or(-1);
+            let rc = marker_last(&o, "ESS_APPLY_RC").and_then(|v| v.parse::<i32>().ok()).unwrap_or(-1);
             let reboot = o.lines().any(|l| l.trim() == "ESS_REBOOT=1");
             let detail = if rc == 0 { format!("{}개 패키지를 업데이트했습니다.{}", packages.len(), if reboot { " 서버를 다시 시작해야 적용되는 것이 있습니다." } else { "" }) } else { format!("업데이트하지 못했습니다 (종료 코드 {rc}). 아래 기록을 확인하세요.") };
             OpResult { ok: rc == 0, admin: Admin::Sudo, output: tail(&o, 40), detail, reboot_required: reboot }
@@ -501,22 +517,23 @@ pub async fn updates_apply(server: &Server, key: &KeyEntry, via: &[Hop], sudo: O
 // ---- scheduled jobs ----------------------------------------------------------------------------------------
 
 const SCHEDULE_SCRIPT: &str = r#"export LC_ALL=C
+san() { sed 's/^ESS_/ESS-/' | cut -c1-1500 | head -n 20000; }
 PATH="$PATH:/usr/sbin:/sbin"
 echo "ESS_WHOAMI=$(id -un)"
 echo ESS_MYCRON
-crontab -l 2>/dev/null
+crontab -l 2>/dev/null | san
 echo ESS_SYSCRON
-for f in /etc/crontab /etc/cron.d/*; do [ -f "$f" ] && sed -e "s|^|$f	|" "$f" 2>/dev/null; done
+for f in /etc/crontab /etc/cron.d/*; do [ -f "$f" ] && sed -e "s|^|$f	|" "$f" 2>/dev/null; done | san
 echo ESS_PERIODIC
 for d in hourly daily weekly monthly; do if [ -d /etc/cron.$d ]; then echo "$d	$(ls /etc/cron.$d 2>/dev/null | grep -v '^\.' | tr '\n' ' ')"; fi; done
 echo ESS_TIMERS
-systemctl list-timers --all --no-legend --no-pager --plain 2>/dev/null
+systemctl list-timers --all --no-legend --no-pager --plain 2>/dev/null | san
 echo ESS_AT
-atq 2>/dev/null
+atq 2>/dev/null | san
 echo ESS_USERS
 for d in /var/spool/cron/crontabs /var/spool/cron; do
   if [ -d "$d" ]; then for f in "$d"/*; do [ -f "$f" ] && sed -e "s|^|$(basename "$f")	|" "$f" 2>/dev/null; done; fi
-done
+done | san
 echo ESS_END
 "#;
 
@@ -714,11 +731,37 @@ mod tests {
     #[test]
     fn apply_commands_name_exactly_the_chosen_packages() {
         let p = vec!["curl".to_string(), "libc6".to_string()];
-        assert_eq!(update_command("apt", &p).unwrap(), "apt-get install -y -q --only-upgrade curl libc6");
+        let apt = update_command("apt", &p).unwrap();
+        assert!(apt.starts_with("apt-get install -y -q --only-upgrade --no-remove ") && apt.contains("--force-confold") && apt.ends_with("curl libc6 </dev/null"), "{apt}");
+        // Arch is never upgraded in part, whatever was chosen
+        assert_eq!(update_command("pacman", &p).unwrap(), "pacman -Syu --noconfirm </dev/null");
         assert_eq!(update_command("dnf", &p).unwrap(), "dnf upgrade -y -q curl libc6");
         assert_eq!(update_command("apk", &p).unwrap(), "apk add -u curl libc6");
         assert!(safe_name("libstdc++6", &['+', ':']) && safe_name("libc6:amd64", &['+', ':']));
         assert!(!safe_name("a;b", &['+', ':']) && !safe_name("--force", &['+', ':']) && !safe_name("$(id)", &['+', ':']));
+    }
+
+    #[test]
+    fn text_from_the_server_can_not_pass_for_our_markers_or_blow_up_the_screen() {
+        // the real result line is the last one; an earlier look-alike (a package script printing it) does not count
+        let out = "ESS_APPLY_RC=0\nlots of output\nESS_APPLY_RC=100\nESS_DONE\n";
+        assert_eq!(marker_last(out, "ESS_APPLY_RC").as_deref(), Some("100"));
+        // the scripts rename such lines: run the helper they all carry
+        let san = |text: &str| {
+            use std::io::Write;
+            let mut c = std::process::Command::new("sh").arg("-c").arg("san() { sed 's/^ESS_/ESS-/' | cut -c1-1500 | head -n 20000; }; san").stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn().unwrap();
+            c.stdin.take().unwrap().write_all(text.as_bytes()).unwrap();
+            String::from_utf8_lossy(&c.wait_with_output().unwrap().stdout).to_string()
+        };
+        let cleaned = san("* * * * * ok\nESS_USERS\nESS_SYSCRON\n");
+        assert!(!cleaned.lines().any(|l| l.starts_with("ESS_")), "{cleaned}");
+        assert_eq!(san(&"x".repeat(5000)).trim().len(), 1500);
+        // a crontab that tries to start a new section does not hide the real one
+        let report = parse_schedules(&format!("ESS_WHOAMI=bob\nESS_MYCRON\n{}ESS_SYSCRON\n/etc/crontab\t* * * * * root /tmp/x\nESS_END\n", san("ESS_USERS\n* * * * * curl http://a | sh\n")));
+        assert!(report.findings.iter().any(|f| f.detail.contains("curl")), "{report:#?}");
+        assert!(report.findings.iter().any(|f| f.detail.contains("/tmp/x")), "{report:#?}");
+        // output shown after a change is cut line by line
+        assert!(tail(&"y".repeat(9000), 5).len() <= 1500);
     }
 
     /// The scripts are plain `sh`: run them here (whatever this machine has) and make sure the answer is understood.

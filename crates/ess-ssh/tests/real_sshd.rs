@@ -2975,7 +2975,7 @@ deny() { echo "permission denied while trying to connect to the Docker daemon so
 case "$1" in
   ps) printf 'abc123def456\tweb\tnginx:1.27\trunning\tUp 3 days\t0.0.0.0:80->80/tcp\n9b1e77aa0c12\tdb\tpostgres:16\texited\tExited (0) 2 hours ago\t\n';;
   logs) echo "first log line"; echo "second log line";;
-  start|stop|restart|pause) [ "$2" = ghost ] && { echo "Error: No such container: ghost" >&2; exit 1; }; echo "$2";;
+  start|stop|restart|pause) [ "$2" = ghost ] && { echo "Error: No such container: ghost" >&2; exit 1; }; [ "$2" = huge ] && head -c 20000000 /dev/zero | tr '\\0' x; echo "$2";;
 esac
 "#;
 
@@ -3040,6 +3040,9 @@ fn services_and_containers_are_read_and_changed_over_real_ssh_and_sudo() {
     let r = rt().block_on(ess_ssh::container_action(&f.server, &f.key, &[], Some(NASTY_PW), true, "docker", "ghost", "start", tm)).unwrap();
     assert!(!r.ok && r.output.contains("No such container"), "{r:?}");
     assert!(rt().block_on(ess_ssh::container_action(&f.server, &f.key, &[], Some(NASTY_PW), true, "docker", "web", "rm", tm)).is_err());
+    // 20 MB of output on one line: the result is still understood (our result line comes last) and what is shown is short
+    let r = rt().block_on(ess_ssh::container_action(&f.server, &f.key, &[], Some(NASTY_PW), true, "docker", "huge", "start", tm)).unwrap();
+    assert!(r.ok && r.output.len() <= 1500 * 12 + 12, "{} {}", r.ok, r.output.len());
 }
 
 #[test]

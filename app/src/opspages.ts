@@ -24,17 +24,23 @@ interface SudoBar { el: HTMLElement; needed: (s: Server) => boolean; value: () =
 
 function sudoBar(ov: Overview): SudoBar {
   const el = h("div", { class: "ops-sudo" });
+  // What was typed belongs to the ONE server it was typed for: it is cleared when another server is picked, and
+  // it is handed on only while its input is on the screen (never for a root login or a kept password).
   let typed = "";
+  let shownFor: string | null = null;
   const needed = (s: Server) => s.user !== "root" && !ov.sudo_servers.includes(s.id);
   const paint = (s: Server | null) => {
     clear(el);
+    typed = "";
+    shownFor = null;
     if (!s) return;
     if (s.user === "root") { el.append(h("span", { class: "muted" }, t("root 로 접속 중이라 sudo 비밀번호가 필요 없습니다."))); return; }
     if (ov.sudo_servers.includes(s.id)) { el.append(h("span", { class: "muted" }, t("저장된 sudo 비밀번호를 사용합니다. (우클릭 → SSH 설정에서 지울 수 있습니다)"))); return; }
-    const pw = h("input", { type: "password", autocomplete: "off", placeholder: t("sudo 비밀번호 (이번 작업에만 사용, 저장 안 함)"), value: typed, oninput: () => { typed = pw.value; } }) as HTMLInputElement;
+    shownFor = s.id;
+    const pw = h("input", { type: "password", autocomplete: "off", placeholder: t("sudo 비밀번호 (이 서버에만 사용, 저장 안 함)"), oninput: () => { typed = pw.value; } }) as HTMLInputElement;
     el.append(pw, h("span", { class: "muted" }, t(" 목록 보기는 필요 없고, 바꾸는 작업이나 '관리자 권한으로 보기'에만 씁니다.")));
   };
-  return { el, needed, value: () => typed || null, paint };
+  return { el, needed, value: () => (shownFor ? typed : "") || null, paint };
 }
 
 /** Left: the servers; right: the page. `load` runs when a server is picked. */
@@ -65,6 +71,10 @@ function frame(container: HTMLElement, ov: Overview, page: OpsPage, title: strin
   if (cur) start(cur);
   else main.append(h("div", { class: "page-head" }, h("h2", {}, title)), h("div", { class: "muted lg-pad" }, sub));
 }
+
+/** Words from the server that may become a style name on the screen; anything else is shown as "unknown". */
+const STATES = new Set(["active", "inactive", "failed", "activating", "deactivating", "reloading", "running", "exited", "paused", "created", "enabled", "disabled", "static", "masked", "restarting", "dead"]);
+const cls = (v: string) => (STATES.has(v) ? v : "unknown");
 
 const head = (title: string, s: Server, ...extra: (Node | null)[]) => h("div", { class: "fw-head" }, h("div", { class: "fw-title" }, `${title} — ${s.name}`), h("span", { class: "spacer" }), ...extra);
 const waiting = (msg: string) => h("div", { class: "muted lg-pad" }, msg);
@@ -97,7 +107,7 @@ async function change(f: Frame, s: Server, title: string, body: Node, confirm: s
 
 const STATE_LABEL: Record<string, string> = { active: t("실행 중"), failed: t("실패"), inactive: t("중지됨"), activating: t("시작 중"), deactivating: t("끄는 중"), reloading: t("다시 읽는 중") };
 /** Services whose stop would likely cut the way back into the server. */
-const CRITICAL = /^(ssh|sshd|networking|network|NetworkManager|systemd-networkd|systemd-resolved|dbus|polkit)\.service$/;
+const CRITICAL = /^(ssh|sshd|networking|network|networkmanager|systemd-networkd|systemd-resolved|systemd-logind|dbus|dbus-broker|polkit|ufw|firewalld|nftables|iptables|ip6tables|netfilter-persistent|dhcpcd|dhclient|wpa_supplicant|tailscaled|zerotier-one|(ssh|sshd|ifup|wg-quick|openvpn)@.+|openvpn(-.+)?)\.service$/i;
 let svcFilter = "all";
 let svcQuery = "";
 
@@ -129,11 +139,11 @@ export function renderServices(container: HTMLElement, ov: Overview) {
       const running = u.active === "active";
       const crit = CRITICAL.test(u.name);
       const act = (action: string, label: string, danger = false) => btn(label, () => void doAction(u, action, label, danger), danger ? "danger" : "");
-      return h("div", { class: `ops-row ${u.active}` },
-        h("span", { class: `ops-dot ${u.active}`, title: STATE_LABEL[u.active] ?? u.active }),
+      return h("div", { class: `ops-row ${cls(u.active)}` },
+        h("span", { class: `ops-dot ${cls(u.active)}`, title: STATE_LABEL[u.active] ?? u.active }),
         h("div", { class: "ops-name" }, h("b", {}, u.name), h("div", { class: "muted" }, u.description)),
         h("span", { class: "ops-state" }, STATE_LABEL[u.active] ?? u.active, h("span", { class: "muted" }, ` · ${u.sub}`)),
-        h("span", { class: `pill ops-en ${u.enabled}`, title: t("부팅할 때 자동으로 시작되는지") }, u.enabled ? tr(({ enabled: t("자동 시작"), disabled: t("자동 시작 안 함"), static: t("고정(static)"), masked: t("차단됨(masked)") } as Record<string, string>)[u.enabled] ?? u.enabled) : "—"),
+        h("span", { class: `pill ops-en ${cls(u.enabled)}`, title: t("부팅할 때 자동으로 시작되는지") }, u.enabled ? tr(({ enabled: t("자동 시작"), disabled: t("자동 시작 안 함"), static: t("고정(static)"), masked: t("차단됨(masked)") } as Record<string, string>)[u.enabled] ?? u.enabled) : "—"),
         h("span", { class: "ops-acts" },
           btn(t("상세"), () => void detail(u), "ghost"),
           running ? act("restart", t("재시작"), crit) : act("start", t("시작")),
@@ -215,7 +225,7 @@ export function renderContainers(container: HTMLElement, ov: Overview) {
         bar.push(h("div", { class: "muted lg-info" }, t("전체 {0}개 · 실행 중 {1}개", r.containers.length, run)),
           h("div", { class: "ops-table" }, ...r.containers.map((c) => {
             const on = c.state === "running";
-            return h("div", { class: `ops-row ${on ? "active" : c.state === "exited" ? "inactive" : c.state}` },
+            return h("div", { class: `ops-row ${on ? "active" : c.state === "exited" ? "inactive" : cls(c.state)}` },
               h("span", { class: `ops-dot ${on ? "active" : "inactive"}`, title: c.state }),
               h("div", { class: "ops-name" }, h("b", {}, c.name), h("div", { class: "muted mono" }, `${c.image} · ${c.id.slice(0, 12)}`)),
               h("span", { class: "ops-state" }, c.status),
@@ -251,24 +261,31 @@ export function renderUpdates(container: HTMLElement, ov: Overview) {
         f.main.replaceChildren(head(t("⬆ 업데이트"), s), failed(e, () => void load(refresh)));
       }
     };
+    /** Refreshing the lists runs a program on the server as administrator: it asks first and is written to the ESS 로그. */
+    const refreshRepos = async () => {
+      if (f.sudo.needed(s) && !f.sudo.value()) { toast(t("먼저 위에 sudo 비밀번호를 입력하세요"), "err"); return; }
+      const i = await modal(t("저장소 새로 고침"), h("div", {}, t("서버에서 관리자 권한으로 패키지 목록을 새로 받습니다. 설치된 것은 바뀌지 않습니다. 몇십 초 걸릴 수 있습니다.")), [{ label: t("취소"), kind: "ghost" }, { label: t("새로 고침"), kind: "primary" }]);
+      if (i === 1) void load(true);
+    };
     const paint = () => {
       const r = rep!;
-      const sel = () => r.packages.filter((p) => !off.has(p.name));
+      const all = r.pm === "pacman"; // Arch is only ever upgraded as a whole
+      const sel = () => (all ? r.packages : r.packages.filter((p) => !off.has(p.name)));
       const count = h("span", { class: "muted lg-info" });
       const apply = h("button", { class: "btn small primary", type: "button", onclick: () => void doApply() }, t("업데이트"));
       const boxes = new Map<string, HTMLInputElement>();
       const sync = () => { count.textContent = t("선택 {0} / {1}", sel().length, r.packages.length); (apply as HTMLButtonElement).disabled = !sel().length; };
       const setAll = (pick: (p: PkgUpdate) => boolean) => { for (const p of r.packages) { if (pick(p)) off.delete(p.name); else off.add(p.name); boxes.get(p.name)!.checked = pick(p); } sync(); };
       const security = r.packages.filter((p) => p.security).length;
-      const bar: Node[] = [head(t("⬆ 업데이트"), s, r.pm ? h("span", { class: "pill" }, r.pm) : null, btn(t("저장소 새로 고침"), () => void load(true)), btn(t("다시 읽기"), () => void load(false))), f.sudo.el];
+      const bar: Node[] = [head(t("⬆ 업데이트"), s, r.pm ? h("span", { class: "pill" }, r.pm) : null, btn(t("저장소 새로 고침"), () => void refreshRepos()), btn(t("다시 읽기"), () => void load(false))), f.sudo.el];
       if (!r.pm) { f.main.replaceChildren(...bar, h("div", { class: "callout warn" }, tr(r.note ?? ""))); return; }
-      if (r.reboot_required) bar.push(h("div", { class: "callout warn" }, t("이 서버는 이미 다시 시작이 필요한 상태입니다. (/var/run/reboot-required)")));
+      if (r.reboot_required) bar.push(h("div", { class: "callout warn" }, t("이 서버는 다시 시작이 필요한 상태입니다. (/var/run/reboot-required)")));
       if (!r.packages.length) { f.main.replaceChildren(...bar, h("div", { class: "callout ok" }, t("✓ 설치할 업데이트가 없습니다.")), ...(r.note ? [h("div", { class: "muted lg-pad" }, tr(r.note))] : [])); return; }
       bar.push(h("div", { class: "lg-bar" }, count, h("span", { style: "flex:1" }),
-        btn(t("모두 선택"), () => setAll(() => true), "ghost"), btn(t("모두 해제"), () => setAll(() => false), "ghost"),
-        security ? btn(t("보안 업데이트만"), () => setAll((p) => p.security), "ghost") : null, apply));
+        ...(all ? [] : [btn(t("모두 선택"), () => setAll(() => true), "ghost"), btn(t("모두 해제"), () => setAll(() => false), "ghost")]),
+        security && !all ? btn(t("보안 업데이트만"), () => setAll((p) => p.security), "ghost") : null, apply));
       const list = h("div", { class: "ops-table" }, ...r.packages.map((p) => {
-        const cb = h("input", { type: "checkbox", checked: true, onchange: () => { if (cb.checked) off.delete(p.name); else off.add(p.name); sync(); } }) as HTMLInputElement;
+        const cb = h("input", { type: "checkbox", checked: true, disabled: all, onchange: () => { if (cb.checked) off.delete(p.name); else off.add(p.name); sync(); } }) as HTMLInputElement;
         boxes.set(p.name, cb);
         return h("label", { class: "ops-row ops-pkg" }, cb, h("div", { class: "ops-name" }, h("b", {}, p.name), p.security ? h("span", { class: "pill bad ops-sec", title: t("보안 저장소에서 온 업데이트입니다") }, t("보안")) : null),
           h("span", { class: "mono ops-ver" }, p.from ? `${p.from} → ${p.to}` : p.to), h("span", { class: "muted" }, p.repo));
@@ -280,10 +297,13 @@ export function renderUpdates(container: HTMLElement, ov: Overview) {
       async function doApply() {
         const chosen = sel();
         if (!chosen.length) return;
-        await change(f, s, t("업데이트"), h("div", {}, t("선택한 패키지 {0}개를 업데이트합니다. 서버에서 관리자 권한으로 실행되며, 몇 분 걸릴 수 있습니다. 끝날 때까지 이 창을 닫지 마세요.", chosen.length),
+        const names = chosen.map((p) => p.name);
+        const shown = names.slice(0, 12).join(", ") + (names.length > 12 ? t(" 외 {0}개", names.length - 12) : "");
+        await change(f, s, t("업데이트"), h("div", {}, all ? t("Arch 는 일부만 올리면 시스템이 깨질 수 있어 전체({0}개)를 한꺼번에 업데이트합니다. 서버에서 관리자 권한으로 실행되며, 몇 분 걸릴 수 있습니다. 끝날 때까지 이 창을 닫지 마세요.", chosen.length) : t("선택한 패키지 {0}개를 업데이트합니다. 서버에서 관리자 권한으로 실행되며, 몇 분 걸릴 수 있습니다. 끝날 때까지 이 창을 닫지 마세요.", chosen.length),
+          h("div", { class: "mono muted ops-names" }, shown),
           chosen.length === r.packages.length ? null : h("div", { class: "muted", style: "margin-top:6px" }, t("체크를 푼 {0}개는 올리지 않습니다.", r.packages.length - chosen.length)),
           h("div", { class: "muted", style: "margin-top:6px" }, t("서비스가 다시 시작되거나 커널이 바뀌면 서버를 다시 시작해야 할 수 있습니다. 자동으로 다시 시작하지는 않습니다."))),
-          t("업데이트"), false, (pw) => api.updatesApply(s.id, r.pm!, chosen.map((p) => p.name), pw), () => void load(false));
+          t("업데이트"), false, (pw) => api.updatesApply(s.id, r.pm!, names, pw), () => void load(false));
       }
     };
     void load(false);

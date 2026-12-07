@@ -1469,9 +1469,9 @@ async fn service_action(
 ) -> R<ess_ssh::OpResult> {
     let (server, key, via) = state.svc.terminal_target(&server_id).map_err(e)?;
     let pw = pick_sudo(&state.svc, &server_id, &key, sudo_password, use_login_password);
-    let r = ess_ssh::service_action(&server, &key, &via, pw.as_deref(), &name, &action, ess_ssh::Timeouts::default()).await.map_err(e)?;
-    state.svc.activity("change", &format!("서비스 {name}: {action} — {}", if r.ok { "성공" } else { "실패" }), Some(&server_id));
-    Ok(r)
+    let r = ess_ssh::service_action(&server, &key, &via, pw.as_deref(), &name, &action, ess_ssh::Timeouts::default()).await;
+    state.svc.activity("change", &format!("서비스 {name}: {action} — {}", change_outcome(&r)), Some(&server_id));
+    r.map_err(e)
 }
 
 /// The containers of a server (Docker or Podman). `as_admin` reads them with administrator rights.
@@ -1495,9 +1495,9 @@ async fn container_logs(state: State<'_, AppState>, server_id: String, engine: S
 async fn container_action(state: State<'_, AppState>, server_id: String, engine: String, id: String, action: String, as_admin: bool, sudo_password: Option<String>, use_login_password: bool) -> R<ess_ssh::OpResult> {
     let (server, key, via) = state.svc.terminal_target(&server_id).map_err(e)?;
     let pw = pick_sudo(&state.svc, &server_id, &key, sudo_password, use_login_password);
-    let r = ess_ssh::container_action(&server, &key, &via, pw.as_deref(), as_admin, &engine, &id, &action, ess_ssh::Timeouts::default()).await.map_err(e)?;
-    state.svc.activity("change", &format!("컨테이너 {id}: {action} — {}", if r.ok { "성공" } else { "실패" }), Some(&server_id));
-    Ok(r)
+    let r = ess_ssh::container_action(&server, &key, &via, pw.as_deref(), as_admin, &engine, &id, &action, ess_ssh::Timeouts::default()).await;
+    state.svc.activity("change", &format!("컨테이너 {engine} {id}: {action} — {}", change_outcome(&r)), Some(&server_id));
+    r.map_err(e)
 }
 
 /// The updates a server has waiting. `refresh` first updates the package lists (administrator rights).
@@ -1505,7 +1505,29 @@ async fn container_action(state: State<'_, AppState>, server_id: String, engine:
 async fn updates_list(state: State<'_, AppState>, server_id: String, refresh: bool, sudo_password: Option<String>, use_login_password: bool) -> R<ess_ssh::UpdatesReport> {
     let (server, key, via) = state.svc.terminal_target(&server_id).map_err(e)?;
     let pw = pick_sudo(&state.svc, &server_id, &key, sudo_password, use_login_password);
-    ess_ssh::updates_list(&server, &key, &via, pw.as_deref(), refresh, ess_ssh::Timeouts::default()).await.map_err(e)
+    let r = ess_ssh::updates_list(&server, &key, &via, pw.as_deref(), refresh, ess_ssh::Timeouts::default()).await;
+    if refresh {
+        // refreshing the package lists runs a program as administrator on the server: it is written down
+        let how = match &r {
+            Ok(x) if x.refreshed => "성공",
+            Ok(x) if x.admin.as_ref().is_some_and(|a| !matches!(a, ess_ssh::Admin::Sudo | ess_ssh::Admin::Root)) => "관리자 권한이 없어 실행하지 못함",
+            Ok(_) => "목록을 새로 받지 못함",
+            Err(_) => "연결하지 못함",
+        };
+        state.svc.activity("change", &format!("패키지 목록 새로 고침 — {how}"), Some(&server_id));
+    }
+    r.map_err(e)
+}
+
+/// How a change that ran as administrator on a server ended, in the words the ESS log uses: done, refused for
+/// lack of rights (nothing ran), failed, or no answer (the outcome is then unknown). Written whatever came of it.
+fn change_outcome(r: &std::result::Result<ess_ssh::OpResult, ess_core::Error>) -> &'static str {
+    match r {
+        Ok(x) if x.ok => "성공",
+        Ok(x) if !matches!(x.admin, ess_ssh::Admin::Sudo | ess_ssh::Admin::Root) => "관리자 권한이 없어 실행하지 못함",
+        Ok(_) => "실패",
+        Err(_) => "연결 오류 — 결과를 알 수 없음",
+    }
 }
 
 /// Install the new versions of exactly the named packages (administrator rights).
@@ -1513,10 +1535,12 @@ async fn updates_list(state: State<'_, AppState>, server_id: String, refresh: bo
 async fn updates_apply(state: State<'_, AppState>, server_id: String, pm: String, packages: Vec<String>, sudo_password: Option<String>, use_login_password: bool) -> R<ess_ssh::OpResult> {
     let (server, key, via) = state.svc.terminal_target(&server_id).map_err(e)?;
     let pw = pick_sudo(&state.svc, &server_id, &key, sudo_password, use_login_password);
-    let r = ess_ssh::updates_apply(&server, &key, &via, pw.as_deref(), &pm, &packages, ess_ssh::Timeouts::default()).await.map_err(e)?;
-    let list = if packages.len() > 6 { format!("{}개", packages.len()) } else { packages.join(", ") };
-    state.svc.activity("change", &format!("업데이트를 적용했습니다 ({list}) — {}", if r.ok { "성공" } else { "실패" }), Some(&server_id));
-    Ok(r)
+    let list = if pm == "pacman" { "전체 패키지".to_string() } else if packages.len() > 6 { format!("{}개", packages.len()) } else { packages.join(", ") };
+    // written first: an update can run for many minutes, and the log must show it was started even if this window is closed meanwhile
+    state.svc.activity("change", &format!("업데이트 시작 ({pm}: {list})"), Some(&server_id));
+    let r = ess_ssh::updates_apply(&server, &key, &via, pw.as_deref(), &pm, &packages, ess_ssh::Timeouts::default()).await;
+    state.svc.activity("change", &format!("업데이트 적용 ({list}) — {}", change_outcome(&r)), Some(&server_id));
+    r.map_err(e)
 }
 
 #[derive(serde::Serialize)]

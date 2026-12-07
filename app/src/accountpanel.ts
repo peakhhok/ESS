@@ -96,6 +96,11 @@ export function accountPanel(serverId: string, name: string, done: () => void): 
     else if (i.block_lock) lockBtn.title = tr(i.block_lock);
     else lockBtn.title = t("비밀번호 잠금 + 로그인 불가 셸 + 만료. 접속 중인 세션은 끊깁니다. 언제든 풀 수 있습니다.");
     lockBtn.addEventListener("click", async () => {
+      // locking cuts the account's open sessions: asked first (unlocking only restores what was there)
+      if (!i.locked_by_ess) {
+        const ok = await modal(t("계정 잠그기"), h("div", {}, t("계정 {0} 을(를) 잠급니다. 접속 중인 세션은 끊깁니다. 언제든 풀 수 있습니다.", name)), [{ label: t("취소"), kind: "ghost" }, { label: t("잠그기"), kind: "danger" }]);
+        if (ok !== 1) return;
+      }
       lockBtn.disabled = true;
       try {
         const r = await api.accountAct(serverId, name, i.locked_by_ess ? "unlock" : "lock");
