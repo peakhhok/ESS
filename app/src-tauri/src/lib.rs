@@ -3,6 +3,8 @@
 
 pub mod service;
 mod compare;
+#[cfg(windows)]
+mod winlock;
 #[cfg(feature = "org")]
 pub mod org;
 #[cfg(feature = "org")]
@@ -1681,6 +1683,27 @@ pub fn run() {
             });
             #[cfg(feature = "org")]
             let org_svc = app.state::<AppState>().org.clone();
+
+            // Lock at once when Windows locks the screen or goes to sleep (the same rules as the idle lock:
+            // a running transfer or rotation delays it, and auto-lock "never" switches it off).
+            #[cfg(windows)]
+            {
+                let svc = svc.clone();
+                let handle = app.handle().clone();
+                #[cfg(feature = "org")]
+                let org_svc = org_svc.clone();
+                winlock::start(move || {
+                    if svc.lock_for_screen_lock() {
+                        #[cfg(feature = "org")]
+                        org_svc.lock();
+                        let (svc, handle) = (svc.clone(), handle.clone());
+                        tauri::async_runtime::spawn(async move {
+                            svc.close_all_terminals().await;
+                            let _ = handle.emit("locked", ());
+                        });
+                    }
+                });
+            }
 
             // Idle auto-lock watchdog.
             let handle = app.handle().clone();

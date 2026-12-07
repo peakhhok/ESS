@@ -149,6 +149,8 @@ struct Inner {
     backup_file: Option<Vec<u8>>,
     /// The same file once opened with its password, waiting for the user to confirm loading it.
     backup_open: Option<ess_core::backup::Backup>,
+    /// Windows locked the screen or went to sleep: lock as soon as nothing (a transfer, a rotation) is in the way.
+    lock_requested: bool,
 }
 
 pub struct Service {
@@ -186,7 +188,7 @@ impl Service {
     pub fn new(path: PathBuf) -> Self {
         Self {
             path,
-            inner: Mutex::new(Inner { vault: None, last_activity: Instant::now(), rotating: false, backup_file: None, backup_open: None }),
+            inner: Mutex::new(Inner { vault: None, last_activity: Instant::now(), rotating: false, backup_file: None, backup_open: None, lock_requested: false }),
             terminals: tokio::sync::Mutex::new(HashMap::new()),
             browsers: tokio::sync::Mutex::new(HashMap::new()),
             last_download_dir: Mutex::new(None),
@@ -351,6 +353,7 @@ impl Service {
         g.vault = None; // Vault's Drop zeroizes the data-encryption key and secrets
         g.backup_file = None;
         g.backup_open = None;
+        g.lock_requested = false;
         drop(g);
         self.ai_exec.lock().unwrap_or_else(|e| e.into_inner()).clear();
         self.set_local_panel_dir(None);
@@ -366,11 +369,20 @@ impl Service {
             return false;
         }
         let mut g = self.inner();
-        let Some(v) = g.vault.as_ref() else { return false };
+        let requested = g.lock_requested;
+        let Some(v) = g.vault.as_ref() else {
+            g.lock_requested = false;
+            return false;
+        };
         let secs = v.data.settings.auto_lock_secs;
-        if secs == 0 || g.rotating || g.last_activity.elapsed() < Duration::from_secs(secs) {
+        if secs == 0 {
+            g.lock_requested = false; // "never lock" is the user's choice, for the screen lock too
             return false;
         }
+        if g.rotating || (!requested && g.last_activity.elapsed() < Duration::from_secs(secs)) {
+            return false;
+        }
+        g.lock_requested = false;
         g.vault = None;
         g.backup_file = None;
         g.backup_open = None;
@@ -383,7 +395,23 @@ impl Service {
     }
 
     pub fn touch(&self) {
-        self.inner().last_activity = Instant::now();
+        let mut g = self.inner();
+        g.last_activity = Instant::now();
+        g.lock_requested = false; // the user is back: a lock still waiting for a transfer is dropped
+    }
+
+    /// Windows locked the screen or is going to sleep. Locks right away like the idle lock does (so it
+    /// waits for a running transfer or key rotation, and does nothing if auto-lock is set to "never").
+    /// Returns true if the vault was locked just now.
+    pub fn lock_for_screen_lock(&self) -> bool {
+        {
+            let mut g = self.inner();
+            if g.vault.is_none() {
+                return false;
+            }
+            g.lock_requested = true;
+        }
+        self.tick()
     }
 
     // ---- vault access ------------------------------------------------------------------
@@ -1339,6 +1367,35 @@ mod tests {
         s.lock().unwrap();
         assert!(s.unlock("original-password").is_err());
         assert!(s.unlock("new-password-123").is_ok());
+    }
+
+    #[test]
+    fn a_screen_lock_locks_at_once_but_waits_for_a_rotation_and_respects_never() {
+        let (s, _d) = svc();
+        s.create("a-long-password").unwrap();
+        s.inner().rotating = true;
+        assert!(!s.lock_for_screen_lock() && s.status().unlocked, "a running rotation is never cut off");
+        s.inner().rotating = false;
+        assert!(s.tick() && !s.status().unlocked, "the waiting lock happens as soon as the rotation is over");
+
+        s.unlock("a-long-password").unwrap();
+        assert!(s.lock_for_screen_lock(), "locks at once although the idle time (300 s) is far from over");
+        assert!(!s.status().unlocked);
+        assert!(!s.lock_for_screen_lock(), "nothing to lock when already locked");
+
+        s.unlock("a-long-password").unwrap();
+        s.inner().rotating = true;
+        assert!(!s.lock_for_screen_lock());
+        s.inner().rotating = false;
+        s.touch();
+        assert!(!s.tick() && s.status().unlocked, "the user came back before the lock happened: it is dropped");
+
+        let mut st = s.overview().unwrap().settings;
+        st.auto_lock_secs = 0;
+        s.update_settings(st).unwrap();
+        assert!(!s.lock_for_screen_lock());
+        assert!(s.status().unlocked, "auto-lock \"never\" is respected");
+        assert!(!s.tick(), "and no lock request is left waiting");
     }
 
     #[test]
