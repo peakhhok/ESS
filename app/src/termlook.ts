@@ -8,6 +8,20 @@ import { t } from "./i18n";
 
 export const FONT_DEFAULT = 'Consolas, "Cascadia Mono", ui-monospace, monospace';
 
+/** The few fonts offered (the first, empty, is "automatic"). They must be installed on this PC to show. */
+export const FONT_CHOICES = ["", "Consolas", "Cascadia Mono", "D2Coding", "JetBrains Mono", "Courier New"];
+
+/** Is a font of this name installed? (Drawn text is wider or narrower than the fallback's when it is.) */
+export function fontInstalled(name: string): boolean {
+  try {
+    const c = document.createElement("canvas").getContext("2d");
+    if (!c) return true;
+    const probe = "mmmmmmmmmmlli0O@WwQg한글";
+    const w = (font: string) => { c.font = `72px ${font}`; return c.measureText(probe).width; };
+    return ["monospace", "serif", "sans-serif"].some((base) => w(`"${name}", ${base}`) !== w(base));
+  } catch { return true; }
+}
+
 const ansi = (c: string[]): Partial<ITheme> => ({
   black: c[0], red: c[1], green: c[2], yellow: c[3], blue: c[4], magenta: c[5], cyan: c[6], white: c[7],
   brightBlack: c[8], brightRed: c[9], brightGreen: c[10], brightYellow: c[11], brightBlue: c[12], brightMagenta: c[13], brightCyan: c[14], brightWhite: c[15],

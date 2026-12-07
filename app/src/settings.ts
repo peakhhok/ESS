@@ -5,7 +5,7 @@ import { helperEnabled, setHelperEnabled } from "./helper";
 import { checkManually } from "./updates";
 import { backupSection } from "./backup";
 import { clear, field, h, modal, strengthHint, toast } from "./util";
-import { CURSORS, lookOf, THEMES, themeLabel } from "./termlook";
+import { CURSORS, FONT_CHOICES, fontInstalled, lookOf, THEMES, themeLabel } from "./termlook";
 
 import { langPref, setLangPref, systemLang, t, type LangPref } from "./i18n";
 import { openSessionCount } from "./workspace";
@@ -22,17 +22,27 @@ export function renderSettings(container: HTMLElement, ov: Overview, version: st
   const logDays = h("input", { type: "number", min: "0", max: "3650", value: String(s.session_log_days ?? 90) });
   // 터미널 모양: shown in a small sample so the choice can be judged before saving
   const fontSize = h("input", { type: "number", min: "8", max: "32", value: String(s.term_font_size ?? 14) });
-  const fontFam = h("input", { type: "text", spellcheck: false, maxlength: "120", placeholder: t("비워 두면 Consolas, Cascadia Mono"), value: s.term_font ?? "" });
+  // a handful of fonts to choose from; one chosen earlier by typing a name stays selectable
+  const fontFam = h("select", {}, ...FONT_CHOICES.map((f) => {
+    const missing = f !== "" && !fontInstalled(f);
+    return h("option", { value: f, selected: f === (s.term_font ?? "").trim() }, f === "" ? t("자동 (Consolas · Cascadia Mono)") : missing ? t("{0} (이 PC에 없음)", f) : f);
+  })) as HTMLSelectElement;
+  const savedFont = (s.term_font ?? "").trim();
+  if (savedFont && !FONT_CHOICES.includes(savedFont)) fontFam.append(h("option", { value: savedFont, selected: true }, t("{0} (직접 입력했던 글꼴)", savedFont)));
   const themeSel = h("select", {}, ...Object.keys(THEMES).map((id) => h("option", { value: id, selected: id === (s.term_theme ?? "dark") }, themeLabel(id)))) as HTMLSelectElement;
   const cursorSel = h("select", {}, ...CURSORS.map(([id, label]) => h("option", { value: id, selected: id === (s.term_cursor ?? "block") }, label()))) as HTMLSelectElement;
   const scrollback = h("input", { type: "number", min: "1000", max: "200000", step: "1000", value: String(s.term_scrollback ?? 20000) });
-  const sample = h("pre", { class: "term-sample" }, "ops@web-01:~$ ls -la\ndrwxr-xr-x  5 ops ops 4096 Dec  6 14:02 .ssh\n-rw-r--r--  1 ops ops  220 Dec  1 09:12 .bash_logout\nops@web-01:~$ ");
+  const cursorEl = h("span", { class: "term-cursor block" }, " ");
+  const sample = h("pre", { class: "term-sample" }, "ops@web-01:~$ ls -la\ndrwxr-xr-x  5 ops ops 4096 Dec  6 14:02 .ssh\n-rw-r--r--  1 ops ops  220 Dec  1 09:12 .bash_logout\nops@web-01:~$ ", cursorEl);
   const paintSample = () => {
     const look = lookOf({ term_font_size: Number(fontSize.value) || 14, term_font: fontFam.value, term_theme: themeSel.value, term_cursor: cursorSel.value, term_scrollback: 0 });
     sample.style.background = look.theme.background ?? "";
     sample.style.color = look.theme.foreground ?? "";
     sample.style.fontFamily = look.fontFamily;
     sample.style.fontSize = `${Math.max(8, Math.min(32, look.fontSize))}px`;
+    // the cursor blinks in the sample, in the chosen shape and the theme's cursor colour
+    cursorEl.className = `term-cursor ${look.cursorStyle}`;
+    cursorEl.style.setProperty("--cur", look.theme.cursor ?? "currentColor");
   };
   for (const el of [fontSize, fontFam, themeSel, cursorSel]) el.addEventListener("input", paintSample);
   paintSample();
@@ -151,7 +161,7 @@ export function renderSettings(container: HTMLElement, ov: Overview, version: st
       field(t("세션 기록 보관 기간 (일)"), logDays, t("서버 편집에서 ‘세션 기록 저장’을 켠 서버의 기록을 이 기간이 지나면 지웁니다. 0 = 기간으로는 지우지 않음(전체 500MB 를 넘으면 오래된 것부터 지움).")),
       h("h3", { style: "margin:22px 0 8px" }, t("터미널 모양")),
       h("div", { class: "row" }, field(t("글자 크기"), fontSize, t("8~32. 터미널에서 Ctrl + 마우스 휠로도 바꿉니다.")), field(t("스크롤 보관 줄 수"), scrollback)),
-      field(t("글꼴"), fontFam, t("설치된 글꼴 이름을 쉼표로 적습니다(예: JetBrains Mono, D2Coding). 없는 글꼴은 건너뛰고 기본 글꼴을 씁니다.")),
+      field(t("글꼴"), fontFam, t("자주 쓰는 고정폭 글꼴 몇 가지입니다. 이 PC에 설치되어 있어야 보이고, 없는 글꼴을 고르면 자동 글꼴로 보입니다.")),
       h("div", { class: "row" }, field(t("색 테마"), themeSel), field(t("커서 모양"), cursorSel)),
       sample,
       field(t("서버 측 제한 기본값 (authorized_keys 옵션)"), opts, t('서버별 설정이 없을 때 회전 시 심는 옵션입니다. 예: from="10.0.0.0/16",no-port-forwarding')),

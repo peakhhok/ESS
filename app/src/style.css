@@ -951,3 +951,10 @@ button.sr-base-i:hover { background: var(--panel-2); }
 .pill.role-subadmin { color: #c4b5fd; border-color: #4c1d95; }
 .sr-change { margin-top: 6px; }
 .sr-change-box { padding: 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); display: flex; flex-direction: column; gap: 4px; font-size: 12px; }
+/* the blinking cursor in the terminal sample (settings) */
+.term-cursor { display: inline-block; width: 1ch; vertical-align: text-bottom; animation: term-blink 1.1s steps(1) infinite; }
+.term-cursor.block { background: var(--cur, currentColor); height: 1.15em; }
+.term-cursor.bar { width: 2px; margin-right: calc(1ch - 2px); background: var(--cur, currentColor); height: 1.15em; }
+.term-cursor.underline { height: 1.15em; box-sizing: border-box; border-bottom: 2px solid var(--cur, currentColor); }
+@keyframes term-blink { 0%, 55% { opacity: 1; } 56%, 100% { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .term-cursor { animation: none; } }
