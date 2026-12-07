@@ -11,6 +11,7 @@ import { EDIT, ROWS, SAFE, SAYS } from "./sshvalues";
 import { attachToAi } from "./aichat";
 import { clear, copyText, h, modal, toast, type ModalAction } from "./util";
 import { paintServerList } from "./serverlist";
+import { accountPanel } from "./accountpanel";
 
 import { t, tr } from "./i18n";
 type Target = "firewall" | "tools";
@@ -151,7 +152,7 @@ export function renderSecurity(container: HTMLElement, ov: Overview, go: (page: 
 
   const paintList = () => {
     clear(listEl);
-    paintServerList(listEl, servers, chosen, (s) => { chosen = s.id; paintList(); void open(s.id); }, paintList, (s) => {
+    paintServerList(listEl, servers, chosen, (s) => { chosen = s.id; openAcct = null; paintList(); void open(s.id); }, paintList, (s) => {
       const c = cache.get(s.id);
       if (!c) return null;
       const sc = adjusted(c.report, noteCache.get(s.id) ?? new Map()).score;
@@ -163,6 +164,9 @@ export function renderSecurity(container: HTMLElement, ov: Overview, go: (page: 
   else mainEl.append(h("div", { class: "muted lg-pad" }, t("왼쪽에서 서버를 고르면 바로 점검합니다. (읽기만 하며 서버를 바꾸지 않습니다)")));
 
   /** Show the cached report if there is one, else run the check. */
+  /** The account whose panel is open (kept open when the report is checked again after a change). */
+  let openAcct: string | null = null;
+
   async function loadNotes(id: string) {
     try {
       noteCache.set(id, new Map((await api.reportNotes(id)).map((n) => [nkey(n.section, n.title), n])));
@@ -263,7 +267,7 @@ export function renderSecurity(container: HTMLElement, ov: Overview, go: (page: 
         if (!checks.length) card.append(h("div", { class: "muted sr-none" }, t("표시할 문제가 없습니다.")));
         for (const c of checks) card.append(row(c, s.id));
         body.append(card);
-        if (s.id === "accounts" && (r.accounts ?? []).length) body.append(accountsCard(r.accounts));
+        if (s.id === "accounts" && (r.accounts ?? []).length) body.append(accountsCard(r.accounts, r, id));
       }
       body.append(glossary());
     }
@@ -404,9 +408,30 @@ export function renderSecurity(container: HTMLElement, ov: Overview, go: (page: 
     setTimeout(() => target!.classList.remove("sr-flash"), 1800);
   }
 
-  function accountsCard(accts: ServerAccount[]) {
+  function accountsCard(accts: ServerAccount[], r: SecurityReport, id: string) {
     const head = h("tr", {}, ...[t("계정"), t("권한"), t("비밀번호"), t("SSH 키"), t("마지막 로그인"), t("비고")].map((c) => h("th", {}, c)));
-    const rows = accts.map((a) => h("tr", { class: a.flags.length ? "flag" : "" },
+    const colspan = head.children.length;
+    const rows = accts.flatMap((a) => {
+      const tr0 = acctRow(a);
+      const more = h("tr", { class: "acp-row" }, h("td", { colspan: String(colspan) }));
+      const toggle = () => {
+        const open = !more.isConnected;
+        if (open) {
+          tr0.after(more);
+          more.firstElementChild!.replaceChildren(accountPanel(id, a.name, () => { openAcct = a.name; void run(id, ""); }));
+          openAcct = a.name;
+        } else { more.remove(); openAcct = null; }
+        tr0.classList.toggle("open", open);
+      };
+      if (r.privileged) {
+        tr0.classList.add("clickable");
+        tr0.title = t("눌러서 이 계정의 흔적을 보고, 잠그거나 삭제합니다");
+        tr0.addEventListener("click", (ev) => { if (!(ev.target as HTMLElement).closest("button,a,input")) toggle(); });
+        if (openAcct === a.name) queueMicrotask(toggle);
+      }
+      return [tr0];
+    });
+    function acctRow(a: ServerAccount) { return h("tr", { class: a.flags.length ? "flag" : "" },
       h("td", {}, h("b", {}, a.name), a.logged_in ? h("span", { class: "pill ok sr-on" }, t("접속 중")) : null,
         h("div", { class: "muted" }, `UID ${a.uid} · ${a.can_login ? a.shell.split("/").pop() : t("로그인 셸 없음")}`)),
       h("td", {}, a.roles.length ? h("div", { class: "sr-roles" }, ...a.roles.map((x) => h("div", { class: /비밀번호 없이 모든|UID 0|root 와 거의/.test(x) ? "warn" : "" }, tr(x)))) : h("span", { class: "muted" }, t("일반"))),
@@ -416,12 +441,12 @@ export function renderSecurity(container: HTMLElement, ov: Overview, go: (page: 
       h("td", { class: a.last_login || a.last_checked ? "" : "muted" }, lastText(a)),
       h("td", {}, ...a.flags.map((x) => h("div", { class: "bad" }, `⚠ ${tr(x)}`)), ...a.notes.map((x) => h("div", { class: "muted" }, tr(x))),
         a.home_created ? h("div", { class: "muted" }, t("홈 폴더 생성 {0}", day(a.home_created))) : null,
-        a.expires ? h("div", { class: "muted" }, t("계정 종료일 {0}", day(a.expires))) : null)));
+        a.expires ? h("div", { class: "muted" }, t("계정 종료일 {0}", day(a.expires))) : null)); }
     const flagged = accts.filter((a) => a.flags.length).length;
     return h("div", { class: "sr-card sr-accts" },
       h("div", { class: "sr-card-h" }, h("span", { class: `sr-dot ${flagged ? "warn" : "good"}` }, flagged ? "⚠" : "✓"), h("b", {}, t("👤 계정 현황")), h("span", { class: "muted" }, t(" {0}개 · root, 일반 계정, 로그인 셸이 있는 계정", accts.length))),
       h("div", { class: "sr-acct-wrap" }, h("table", { class: "sr-acct" }, h("thead", {}, head), h("tbody", {}, ...rows))),
-      h("div", { class: "muted sr-base-foot" }, t("모르는 계정이 있다면 직접 만든 것인지 꼭 확인하세요. 마지막 로그인은 터미널 접속만 기록됩니다(ESS 의 점검·파일 작업은 남지 않음). 키에 마우스를 올리면 지문(SHA256)이 보입니다.")));
+      h("div", { class: "muted sr-base-foot" }, r.privileged ? t("계정을 누르면 흔적(로그인·프로세스·예약 작업·sudo·파일 등)이 펼쳐지고, 직접 판단해 잠그거나 삭제할 수 있습니다. ") : "", t("모르는 계정이 있다면 직접 만든 것인지 꼭 확인하세요. 마지막 로그인은 터미널 접속만 기록됩니다(ESS 의 점검·파일 작업은 남지 않음). 키에 마우스를 올리면 지문(SHA256)이 보입니다.")));
   }
 }
 

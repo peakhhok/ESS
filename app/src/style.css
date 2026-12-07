@@ -958,3 +958,23 @@ button.sr-base-i:hover { background: var(--panel-2); }
 .term-cursor.underline { height: 1.15em; box-sizing: border-box; border-bottom: 2px solid var(--cur, currentColor); }
 @keyframes term-blink { 0%, 55% { opacity: 1; } 56%, 100% { opacity: 0; } }
 @media (prefers-reduced-motion: reduce) { .term-cursor { animation: none; } }
+/* the panel under an account of the security report */
+.sr-acct tr.clickable { cursor: pointer; }
+.sr-acct tr.clickable:hover td { background: var(--hover, rgba(127, 127, 127, 0.08)); }
+.sr-acct tr.open td { border-bottom-color: transparent; }
+.sr-acct tr.acp-row > td { padding: 0 10px 10px; background: var(--panel); white-space: normal; }
+.acp { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; margin-left: 14px; font-size: 12px; display: flex; flex-direction: column; gap: 8px; }
+.acp-verdict { padding: 6px 10px; border-radius: 6px; border: 1px solid var(--line); }
+.acp-verdict.idle { border-color: var(--warn); background: rgba(251, 191, 36, 0.08); }
+.acp-verdict.used { border-color: var(--ok, #34d399); background: rgba(52, 211, 153, 0.07); }
+.acp-signs { margin: 0; padding-left: 18px; }
+.acp-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 8px; }
+.acp-sec { border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; min-width: 0; }
+.acp-sec-h { font-weight: 600; margin-bottom: 3px; }
+.acp-lines { max-height: 150px; overflow: auto; font-size: 11px; white-space: pre-wrap; word-break: break-all; }
+.acp-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.acp-why { flex-basis: 100%; }
+.acp-choices { display: flex; flex-direction: column; gap: 4px; margin: 4px 0; }
+.acp-choice { cursor: pointer; }
+.acp-type { width: 100%; margin-top: 4px; }
+.callout.ok { border-color: #14513c; background: #0b2a20; }

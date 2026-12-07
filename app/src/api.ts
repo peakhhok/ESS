@@ -3,7 +3,7 @@ import { tr, trDeep } from "./i18n";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 
 /** Commands whose answer is data (logs, files, chats) or is translated where it is drawn (the security report). */
-const AS_IS = new Set(["security_report", "report_notes", "fetch_logs", "log_sources", "browser_list", "local_list", "local_roots", "browser_read_text", "browser_search", "chat_get", "chat_list", "ai_ask", "overview", "forward_list", "command_help", "terminal_write", "account_names", "session_log_read", "session_log_list", "command_save", "command_delete", "command_order", "org_call"]);
+const AS_IS = new Set(["security_report", "report_notes", "fetch_logs", "log_sources", "browser_list", "local_list", "local_roots", "browser_read_text", "browser_search", "chat_get", "chat_list", "ai_ask", "overview", "forward_list", "command_help", "terminal_write", "account_names", "account_history", "session_log_read", "session_log_list", "command_save", "command_delete", "command_order", "org_call"]);
 
 /** `invoke`, with the sentences the backend wrote (Korean) shown in the language in use. */
 async function invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
@@ -471,7 +471,7 @@ export interface ChangeRecord {
   at: number;
   server_id: string;
   server_name: string;
-  kind: "firewall" | "sshd" | "ai";
+  kind: "firewall" | "sshd" | "ai" | "account";
   summary: string;
   outcome: "applied" | "rolled_back" | "auto_restore_pending" | "not_applied" | "error";
   detail: string;
@@ -501,6 +501,20 @@ export interface SecurityReport {
   accounts: ServerAccount[];
   notes: string[];
 }
+
+/** What is known about one account of a server (reads only) and whether it may be locked or deleted. */
+export interface AccountInfoSection { id: string; title: string; lines: string[] }
+export interface AccountVerdict { idle: boolean; text: string; signs: string[] }
+export interface AccountInfo {
+  name: string; uid: number; gid: number; home: string; shell: string; comment: string;
+  locked: boolean; locked_by_ess: boolean; logged_in: boolean; processes: number;
+  home_kb: number | null; home_files: number | null; outside_files: number; outside_more: boolean;
+  block_lock: string | null; block_delete: string | null;
+  verdict: AccountVerdict; sections: AccountInfoSection[];
+}
+export type HomeAction = "keep" | "archive" | "remove";
+export type AccountAction = "lock" | "unlock" | { delete: { home: HomeAction } };
+export interface AccountReport { ok: boolean; message: string; archive: string | null; notes: string[] }
 
 /** The user's verdict on one finding (kept in the vault). */
 export interface ReportNote { server_id: string; section: string; title: string; status: "fixed" | "false_positive" | "accepted"; reason: string; at: number }
@@ -670,6 +684,9 @@ export const api = {
     invoke<SshdStatus>("sshd_register_sudo", { serverId, sudoPassword, useLoginPassword }),
   setSudo: (serverId: string, password: string | null) => invoke<void>("set_sudo", { serverId, password }),
   sshdForgetSudo: (serverId: string) => invoke<void>("sshd_forget_sudo", { serverId }),
+  accountInfo: (serverId: string, name: string) => invoke<AccountInfo>("account_info", { serverId, name, sudoPassword: null }),
+  accountHistory: (serverId: string, name: string) => invoke<AccountInfoSection[]>("account_history", { serverId, name, sudoPassword: null }),
+  accountAct: (serverId: string, name: string, action: AccountAction) => invoke<AccountReport>("account_act", { serverId, name, action, sudoPassword: null }),
   accountNames: (serverId: string, what: string) => invoke<{ name: string; id: number; detail: string }[]>("account_names", { serverId, what }),
   commandHelp: (serverId: string, name: string) => invoke<{ found: boolean; kind: string; text: string }>("command_help", { serverId, name }),
   serverTools: (serverId: string, names: string[]) =>

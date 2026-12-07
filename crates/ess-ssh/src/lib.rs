@@ -2,6 +2,7 @@
 //! and interactive terminal sessions. Private keys never leave this process:
 //! authentication is done in memory, so no ssh-agent or temp key files are needed.
 
+mod account;
 mod aiexec;
 mod audit;
 mod browse;
@@ -27,6 +28,7 @@ mod tools;
 mod terminal;
 mod vi;
 
+pub use account::{account_act, account_history, account_info, name_ok as account_name_ok, AccountAction, AccountInfo, AccountReport, HomeAction, InfoSection, Verdict};
 pub use aiexec::{run_command, ExecResult, RunRequest};
 pub use audit::{security_report, Check, Grade, SecurityReport, Section};
 pub use browse::{download, Access, safe_local_component, Browser, DownloadReport, DownloadRequest, Entry, Listing};

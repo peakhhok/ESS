@@ -1453,6 +1453,57 @@ async fn sshd_set(
     logged_with(&state.svc, &server_id, "sshd", &format!("SSH 설정 변경: {what}"), revert, r)
 }
 
+/// What is known about one account of a server (logins, processes, scheduled jobs, files …) and
+/// whether it may be locked or deleted. Reads only.
+#[tauri::command]
+async fn account_info(state: State<'_, AppState>, server_id: String, name: String, sudo_password: Option<String>) -> R<ess_ssh::AccountInfo> {
+    let (server, key, via) = state.svc.terminal_target(&server_id).map_err(e)?;
+    let pw = pick_sudo(&state.svc, &server_id, &key, sudo_password, false);
+    ess_ssh::account_info(&server, &key, &via, pw.as_deref(), &name, ess_ssh::Timeouts::default()).await.map_err(e)
+}
+
+/// The last commands an account typed (asked for explicitly; they may contain secrets, so nothing is logged).
+#[tauri::command]
+async fn account_history(state: State<'_, AppState>, server_id: String, name: String, sudo_password: Option<String>) -> R<Vec<ess_ssh::InfoSection>> {
+    let (server, key, via) = state.svc.terminal_target(&server_id).map_err(e)?;
+    let pw = pick_sudo(&state.svc, &server_id, &key, sudo_password, false);
+    ess_ssh::account_history(&server, &key, &via, pw.as_deref(), &name, ess_ssh::Timeouts::default()).await.map_err(e)
+}
+
+/// Lock, unlock or delete one account. Every try is written to the change history.
+#[tauri::command]
+async fn account_act(state: State<'_, AppState>, server_id: String, name: String, action: ess_ssh::AccountAction, sudo_password: Option<String>) -> R<ess_ssh::AccountReport> {
+    let (server, key, via) = state.svc.terminal_target(&server_id).map_err(e)?;
+    let pw = pick_sudo(&state.svc, &server_id, &key, sudo_password, false);
+    let r = ess_ssh::account_act(&server, &key, &via, pw.as_deref(), &name, action, ess_ssh::Timeouts::default()).await;
+    let what = match action {
+        ess_ssh::AccountAction::Lock => format!("계정 잠금: {name}"),
+        ess_ssh::AccountAction::Unlock => format!("계정 잠금 풀기: {name}"),
+        ess_ssh::AccountAction::Delete { home } => format!(
+            "계정 삭제: {name} (홈 폴더: {})",
+            match home {
+                ess_ssh::HomeAction::Keep => "남김",
+                ess_ssh::HomeAction::Archive => "압축 보관 후 삭제",
+                ess_ssh::HomeAction::Remove => "삭제",
+            }
+        ),
+    };
+    match &r {
+        Ok(rep) => {
+            let mut detail = rep.message.clone();
+            if let Some(a) = &rep.archive {
+                detail.push_str(&format!(" 보관 파일: {a}"));
+            }
+            for n in &rep.notes {
+                detail.push_str(&format!(" · {n}"));
+            }
+            state.svc.record_change(&server_id, "account", &what, if rep.ok { "applied" } else { "not_applied" }, &detail);
+        }
+        Err(err) => state.svc.record_change(&server_id, "account", &what, "error", &err.to_string()),
+    }
+    r.map_err(e)
+}
+
 #[derive(serde::Serialize)]
 struct ConvertReport {
     key_label: String,
@@ -1779,6 +1830,9 @@ pub fn run() {
             set_sudo,
             sshd_change,
             sshd_set,
+            account_info,
+            account_history,
+            account_act,
             firewall_status,
             firewall_change,
             change_history,
