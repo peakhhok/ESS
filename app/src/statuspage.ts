@@ -105,8 +105,9 @@ export function renderStatus(container: HTMLElement, ov: Overview) {
           procBody)),
         procInfo);
     const bodies: Record<CardId, HTMLElement> = { cpu: cpuEl, mem: memEl, temp: tempEl, disk: diskEl, net: netEl, procs: procCard };
-    // every card sits in a slot that is placed on the grid; the handle (bottom right) resizes it
-    const slots = Object.fromEntries(CARD_IDS.map((c) => [c, h("div", { class: "st-slot", "data-card": c }, bodies[c], h("div", { class: "st-rz", title: t("끌어서 크기 조절") }))])) as unknown as Record<CardId, HTMLElement>;
+    // every card sits in a slot that is placed on the grid; the right and bottom edges and the corner resize it
+    const slots = Object.fromEntries(CARD_IDS.map((c) => [c, h("div", { class: "st-slot", "data-card": c }, bodies[c],
+      h("div", { class: "st-rz r", title: t("끌어서 크기 조절") }), h("div", { class: "st-rz b", title: t("끌어서 크기 조절") }), h("div", { class: "st-rz", title: t("끌어서 크기 조절") }))])) as unknown as Record<CardId, HTMLElement>;
     const dash = h("div", { class: "st-dash" }, ...CARD_IDS.map((c) => slots[c]));
     const ghost = h("div", { class: "st-ghost", hidden: true });
     dash.append(ghost);
@@ -138,7 +139,7 @@ export function renderStatus(container: HTMLElement, ov: Overview) {
     const applyShown = () => { for (const c of CARD_IDS) slots[c].hidden = !shown.has(c); relayout(); };
 
     /** Drag a card (move) or its corner (resize); the others make room, and the grid cell it would take shows as a ghost. */
-    function startDrag(id: CardId, mode: "move" | "resize", ev: PointerEvent) {
+    function startDrag(id: CardId, mode: "move" | "resize", ev: PointerEvent, axis: "xy" | "x" | "y" = "xy") {
       if (!editing || stacked() || ev.button !== 0) return;
       ev.preventDefault();
       const el = slots[id];
@@ -156,9 +157,11 @@ export function renderStatus(container: HTMLElement, ov: Overview) {
           el.style.left = `${from.x * m.px + dx}px`; el.style.top = `${Math.max(0, from.y * m.py + dy)}px`;
           want = { ...from, x: from.x + dx / m.px, y: from.y + dy / m.py };
         } else {
-          const w = Math.max(MIN[id].w * m.col, from.w * m.col + (from.w - 1) * GAP + dx), hgt = Math.max(MIN[id].h * CELL_H, from.h * CELL_H + (from.h - 1) * GAP + dy);
+          // the right edge changes only the width, the bottom edge only the height, the corner both
+          const rx = axis === "y" ? 0 : dx, ry = axis === "x" ? 0 : dy;
+          const w = Math.max(MIN[id].w * m.col, from.w * m.col + (from.w - 1) * GAP + rx), hgt = Math.max(MIN[id].h * CELL_H, from.h * CELL_H + (from.h - 1) * GAP + ry);
           el.style.width = `${w}px`; el.style.height = `${hgt}px`;
-          want = { ...from, w: from.w + dx / m.px, h: from.h + dy / m.py };
+          want = { ...from, w: from.w + rx / m.px, h: from.h + ry / m.py };
         }
         const snapped = fit(id, want);
         trial = settle({ ...layout, [id]: snapped }, visible(), id);
@@ -179,7 +182,10 @@ export function renderStatus(container: HTMLElement, ov: Overview) {
       el.addEventListener("pointercancel", end);
     }
     for (const c of CARD_IDS) {
-      slots[c].addEventListener("pointerdown", (e) => startDrag(c, (e.target as HTMLElement).closest(".st-rz") ? "resize" : "move", e));
+      slots[c].addEventListener("pointerdown", (e) => {
+        const grip = (e.target as HTMLElement).closest(".st-rz");
+        startDrag(c, grip ? "resize" : "move", e, grip?.classList.contains("r") ? "x" : grip?.classList.contains("b") ? "y" : "xy");
+      });
       // while arranging, a click must not open the card's detail view
       slots[c].addEventListener("click", (e) => { if (editing) { e.stopPropagation(); e.preventDefault(); } }, true);
     }
