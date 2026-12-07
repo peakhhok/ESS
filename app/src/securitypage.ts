@@ -296,28 +296,27 @@ export function renderSecurity(container: HTMLElement, ov: Overview, go: (page: 
       const settings = change.map((c) => [c.name, c.to] as [string, string]);
       const previous = change.flatMap((c) => (c.from === null ? [] : [[c.name, c.from] as [string, string]]));
       open.addEventListener("click", () => {
-        const pw = h("input", { type: "password", autocomplete: "off", placeholder: t("sudo 비밀번호 (저장해 둔 것이 없을 때만)"), style: "max-width:260px" }) as HTMLInputElement;
-        pw.addEventListener("keydown", (e) => e.stopPropagation());
         const ok = h("button", { class: "btn small primary", type: "button" }, t("이대로 바꾸기"));
         const no = h("button", { class: "btn small ghost", type: "button" }, t("취소"));
         no.addEventListener("click", () => box.replaceChildren(open));
         ok.addEventListener("click", async () => {
           box.replaceChildren(h("div", { class: "muted" }, t("적용하고 새로 접속해 확인하는 중… (최대 1~2분)")));
           try {
-            const res = await api.sshdSet(id, settings, previous.length === settings.length ? previous : null, pw.value || null, false);
-            pw.value = "";
+            const res = await api.sshdSet(id, settings, previous.length === settings.length ? previous : null, null, false);
             if (res.outcome === "applied") { toast(t("바꿨습니다. 다시 점검합니다")); await run(id, ""); return; }
             box.replaceChildren(h("div", { class: `callout ${res.outcome === "not_applied" ? "warn" : "bad"}` }, h("b", {}, res.outcome === "not_applied" ? t("바꾸지 않았습니다") : res.outcome === "rolled_back" ? t("원래대로 되돌렸습니다") : t("확정하지 못했습니다")), h("div", {}, res.detail)), open);
           } catch (e) {
-            pw.value = "";
-            box.replaceChildren(h("div", { class: "callout bad" }, errText(e)), open);
+            // tried with the sudo password kept for this server; say why it did not work
+            const msg = errText(e);
+            const noPassword = /sudo/.test(msg) && /비밀번호가 필요|needs a password|password for sudo/.test(msg);
+            box.replaceChildren(h("div", { class: "callout bad" }, noPassword ? t("바꾸지 못했습니다. 사유: sudo 권한이 없습니다 (sudo 에 비밀번호가 필요한데 저장된 것이 없습니다. 서버 편집에서 sudo 비밀번호를 저장해 두세요)") : t("바꾸지 못했습니다. 사유: {0}", msg)), open);
           }
         });
         box.replaceChildren(h("div", { class: "sr-change-box" },
           h("div", {}, h("b", {}, t("바꿀 내용"))),
           ...change.map((c) => h("div", {}, `· ${label(c.name)}: ${say(c.name, c.from)} → ${say(c.name, c.to)}`, h("span", { class: "muted mono", style: "margin-left:6px" }, `${c.name} ${c.to}`))),
           h("div", { class: "muted", style: "font-size:11px;margin:4px 0" }, SAFE),
-          h("div", { class: "ssh-confirm-btns" }, pw, ok, no)));
+          h("div", { class: "ssh-confirm-btns" }, ok, no)));
       });
       box.append(open);
       return box;
