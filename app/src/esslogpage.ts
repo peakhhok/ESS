@@ -65,7 +65,7 @@ export function renderEssLog(container: HTMLElement) {
       if (d !== day) { day = d; list.append(h("div", { class: "al-day" }, d)); }
       list.append(h("div", { class: "al-row" },
         h("span", { class: "al-time mono" }, hhmmss(e.at)),
-        h("span", { class: `pill al-kind ${e.kind}` }, kindLabel(e.kind)),
+        h("span", { class: "pill al-kind", "data-kind": e.kind }, kindLabel(e.kind)),
         h("span", { class: "al-text" }, tr(e.text)),
         e.server ? h("span", { class: "al-server muted" }, e.server) : h("span", {})));
     }
