@@ -139,6 +139,23 @@ pub fn create_with_params(data: &VaultData, opts: BackupOptions, password: &str,
     Ok(serde_json::to_vec_pretty(&FileRepr { magic: MAGIC.into(), version: FORMAT_VERSION, kdf, salt: B64.encode(salt), body })?)
 }
 
+/// Encrypt just these keys (or stored passwords) with `password`: the file that moves one key to another PC.
+/// It is the same file format as a backup, so the usual "load a backup" flow opens it. A temporary
+/// certificate login is never put in.
+pub fn create_for_keys(keys: Vec<KeyEntry>, password: &str, now: u64) -> Result<Vec<u8>> {
+    create_for_keys_with_params(keys, password, now, KdfParams::default())
+}
+
+#[doc(hidden)]
+pub fn create_for_keys_with_params(keys: Vec<KeyEntry>, password: &str, now: u64, kdf: KdfParams) -> Result<Vec<u8>> {
+    let keys: Vec<KeyEntry> = keys.into_iter().filter(|k| k.kind != CredKind::Cert).collect();
+    if keys.is_empty() {
+        return Err(Error::Invalid("there is no key to export".into()));
+    }
+    let data = VaultData { keys, ..Default::default() };
+    create_with_params(&data, BackupOptions { keys: true, ..Default::default() }, password, now, kdf)
+}
+
 /// Decrypt a backup file. A wrong password and a damaged file give the same error.
 pub fn open(bytes: &[u8], password: &str) -> Result<Backup> {
     if bytes.len() > MAX_BACKUP_BYTES {
@@ -353,6 +370,33 @@ mod tests {
             .add_server(NewServer { name: "web".into(), host: "10.0.0.5".into(), port: 22, user: "ops".into(), key_id: kid.clone(), tags: vec!["prod".into()], authorized_options: None })
             .unwrap();
         (d, sid, kid)
+    }
+
+    #[test]
+    fn a_single_key_travels_in_an_encrypted_file_and_loads_into_another_vault() {
+        let k = generate_key("laptop", 10).unwrap();
+        let private = k.private_openssh.expose().to_string();
+        let cert = {
+            let mut c = generate_key("tmp", 11).unwrap();
+            c.kind = CredKind::Cert;
+            c
+        };
+        assert!(create_for_keys_with_params(vec![cert.clone()], "export-pw", 5, fast()).is_err(), "a temporary certificate login is not exported");
+        assert!(create_for_keys_with_params(vec![], "export-pw", 5, fast()).is_err());
+        assert!(create_for_keys_with_params(vec![k.clone()], "", 5, fast()).is_err(), "an empty password is refused");
+
+        let bytes = create_for_keys_with_params(vec![k.clone(), cert], "export-pw", 5, fast()).unwrap();
+        let text = String::from_utf8_lossy(&bytes).to_string();
+        assert!(!text.contains("OPENSSH") && !text.contains(&private[40..80]), "nothing readable in the file");
+        assert!(open(&bytes, "wrong-pw").is_err());
+
+        let b = open(&bytes, "export-pw").unwrap();
+        let s = b.summary();
+        assert_eq!((s.servers, s.keys, s.passwords, s.sudo), (0, 1, 0, 0));
+        let mut other = VaultData::default();
+        let r = merge(&mut other, b, MergeOptions::default());
+        assert_eq!((r.keys_added, r.servers_added), (1, 0));
+        assert_eq!(other.keys[0].private_openssh.expose(), private, "the very same key arrives");
     }
 
     #[test]

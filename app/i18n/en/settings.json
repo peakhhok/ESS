@@ -69,5 +69,5 @@
  "한국어": "한국어",
  "언어 / Language": "Language / 언어",
  "도움": "Help",
- "ESS 에 갇히지 않도록: 개인키는 키 카드의 ‘개인키 내보내기’로 꺼낼 수 있습니다.": "So you are never locked into ESS: a private key can be taken out with 'Export private key' on its card."
+ "다른 PC로 옮길 때: 키 카드의 ‘내보내기’로 암호화된 파일을 만들고, 새 PC의 ESS에서 ‘ESS 키 파일 불러오기’로 가져옵니다. 키는 평문 파일로 나가지 않습니다.": "Moving to another PC: use 'Export' on a key card to make an encrypted file, then 'Load ESS key file' in ESS on the new PC. The key never leaves as a plain file."
 }

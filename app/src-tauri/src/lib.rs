@@ -166,14 +166,34 @@ fn import_key(state: State<AppState>, label: String, text: String, passphrase: O
     state.svc.import_key(&label, &text, passphrase.as_deref()).map_err(e)
 }
 
-/// Write the key to `~/.ssh/ess_<label>_<id>` (+ `.pub`) after re-checking the master password.
-/// The private key goes vault -> file; it is never sent to the UI. Returns the file path.
+/// Save one key (or stored password) as a file only ESS can open, after re-checking the master password.
+/// `export_password` protects the file. The place is chosen in a native "save as" dialog opened from here;
+/// the key itself never goes to the UI and never reaches the disk as plain text. Returns the path, or
+/// `None` when the user closed the dialog.
 #[tauri::command]
-async fn export_key(app: AppHandle, state: State<'_, AppState>, id: String, password: String) -> R<String> {
-    let dir = app.path().home_dir().map_err(|e| e.to_string())?.join(".ssh");
+async fn key_export(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+    master_password: String,
+    export_password: String,
+) -> R<Option<String>> {
     let svc = state.svc.clone();
-    let path = blocking(move || svc.export_key(&id, &password, &dir)).await?;
-    Ok(path.display().to_string())
+    let (bytes, name) = blocking(move || svc.make_key_export(&master_password, &export_password, &id)).await?;
+    let app2 = app.clone();
+    let picked = tauri::async_runtime::spawn_blocking(move || {
+        app2.dialog().file().set_title("키 파일 저장").set_file_name(name).add_filter("ESS 백업", &["essbackup"]).blocking_save_file()
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    let Some(path) = picked.and_then(|p| p.into_path().ok()) else { return Ok(None) };
+    let tmp = path.with_extension("essbackup.tmp");
+    std::fs::write(&tmp, &bytes).map_err(|e| e.to_string())?;
+    std::fs::rename(&tmp, &path).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        e.to_string()
+    })?;
+    Ok(Some(path.display().to_string()))
 }
 
 /// Make a backup file of the servers and settings (plus what `options` adds), after re-checking the master
@@ -1688,7 +1708,7 @@ pub fn run() {
             set_password,
             rename_key,
             delete_key,
-            export_key,
+            key_export,
             backup_export,
             backup_pick,
             backup_open,

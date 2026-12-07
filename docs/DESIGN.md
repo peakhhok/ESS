@@ -68,7 +68,7 @@ revoke(old, via new) ───실패──> RotatedOldKeyStillAuthorized (stale 
 
 - **Tauri 2** 셸 + 프레임워크 없는 TypeScript UI. 앱 로직은 Tauri에 의존하지 않는 `service.rs` 에 두고 단위 테스트한다
 - **개인키는 IPC 경계를 넘지 않는다**: UI에는 `KeyInfo`(지문·공개키만)만 전달되고, 테스트가 직렬화 결과에 `PRIVATE KEY` 가 없음을 확인한다
-- **내보내기도 IPC를 넘지 않는다**: `export_key`는 마스터 비밀번호를 다시 검증한 뒤 볼트에서 `~/.ssh/ess_<이름>_<ID>`(unix 0600, 이름은 영숫자·`-`·`_`로 정제)로 **곧바로 파일에 쓰고 경로만** UI에 돌려준다. `create_new`라 기존 파일을 덮어쓰지 않으며, 쓰기 실패 시 잘린 파일을 지운다. 내보낸 파일은 평문이므로 이후의 보관·삭제는 사용자 책임이다(회전해도 따라 바뀌지 않음)
+- **내보내기도 IPC를 넘지 않는다, 평문도 만들지 않는다**: `key_export`는 마스터 비밀번호를 다시 검증한 뒤 키 하나(또는 저장 비밀번호 하나)를 `backup::create_for_keys`로 **파일 비밀번호에서 만든 키로 암호화**해 저장 대화상자가 정한 위치에 쓰고 경로만 UI에 돌려준다(임시 파일에 쓴 뒤 이름 바꾸기). 형식은 백업 파일과 같아서 다른 PC에서는 기존 *백업 불러오기*가 그대로 연다. 평문 OpenSSH 내보내기(`export_key`)는 0.3.2 에서 없앴다 — 키는 ESS 밖으로 평문으로 나가지 않는다
 - **자동 잠금**: 유휴 시간이 지나면 볼트를 드롭(zeroize)하고 모든 터미널 연결을 끊는다. 회전 중에는 잠금·편집을 막는다
 - **터미널 이벤트 유실 방지**: UI가 세션 ID를 정하고 리스너를 먼저 등록한 뒤 연결한다
 - **CSP**: `default-src 'self'`, 외부 리소스 없음. 모든 사용자 문자열은 `textContent` 로만 렌더링(innerHTML 미사용). 권한(capability)은 이벤트 수신만 허용
@@ -147,7 +147,7 @@ Debian/Ubuntu의 기본 `vi`는 `vim-tiny`이고, 사용자 `~/.vimrc`(또는 `~
 
 ## 비밀번호 항목과 서버 SSH 설정 (v0.11)
 
-- **비밀번호 항목**: `KeyEntry.kind`(`key`/`password`, 기본 `key`라 옛 볼트는 그대로 열린다). 비밀번호는 `private_openssh` 자리에 저장돼 볼트와 함께 암호화되고 `Secret`으로 다뤄진다. 접속(`conn.rs::password_login`)은 `password` 방식을 먼저, 거절되면 `keyboard-interactive`로 모든 질문에 같은 비밀번호를 답한다(PAM 구성은 이 방식만 여는 경우가 많다, 최대 4번 질문). 회전(`rotate_key`는 오류), 개인키 내보내기, 회전 알림(`keys_due_for_rotation`)에서 제외. UI의 `KeyInfo`에는 비밀번호가 실리지 않는다.
+- **비밀번호 항목**: `KeyEntry.kind`(`key`/`password`, 기본 `key`라 옛 볼트는 그대로 열린다). 비밀번호는 `private_openssh` 자리에 저장돼 볼트와 함께 암호화되고 `Secret`으로 다뤄진다. 접속(`conn.rs::password_login`)은 `password` 방식을 먼저, 거절되면 `keyboard-interactive`로 모든 질문에 같은 비밀번호를 답한다(PAM 구성은 이 방식만 여는 경우가 많다, 최대 4번 질문). 회전(`rotate_key`는 오류), 회전 알림(`keys_due_for_rotation`)에서 제외. UI의 `KeyInfo`에는 비밀번호가 실리지 않는다.
 - **상태 읽기**(`ess-ssh/src/sshd.rs`): `sh -c '<스크립트>'`로 실행하고 sudo 비밀번호는 **stdin 한 줄**로만 넘긴다(명령행·`ps`에 안 보임, 호출 뒤 `Zeroizing`으로 소거). 비루트는 `sudo -S -k -p "" sshd -T -C user=<접속 계정>,host=localhost,addr=127.0.0.1`, 루트는 직접. `LC_ALL=C`로 sudo 메시지를 영어로 고정해 `NeedPassword/WrongPassword/NoSudo`를 구분한다. root가 아니어도 `sshd_config`·`sshd_config.d`의 관련 줄(`file:line`)과 `Match` 유무는 보여 준다. 평가(`assess`)는 좋음/참고/주의/위험 4단계의 쉬운 말.
 - **설정 변경 절차**(`sshd_change`): ① 현재 설정이 `sshd -t`를 통과하는지(이미 깨졌으면 손대지 않음) ② `00-ess.conf`와 `sshd_config`를 `/etc/ssh/ess-backup/`에 백업하고 자기완결 `rollback.sh` 작성 ③ `sshd_config.d/00-ess.conf`에 지시어를 합쳐 쓴다(같은 지시어는 교체, `00-`이라 다른 조각보다 먼저 읽힘) ④ `sshd -t` ⑤ `sshd -T -C user=…`에 기대한 값이 실제로 나오는지(앞쪽 줄·`Match`가 덮으면 여기서 되돌리고 멈춤) ⑥ `pending` 표시 + **분리된 타이머**(`setsid nohup sh rollback.sh delayed`, 기본 90초 뒤 `pending`이 남아 있으면 복원+reload) ⑦ reload(`systemctl reload ssh|sshd` → `service` → pid 파일 SIGHUP) ⑧ **새 연결**로 로그인 확인(reload 직후 리스닝 소켓이 잠깐 닫히므로 0.6초 간격 5회 재시도) ⑨ 성공 → `pending` 삭제(확정) / 실패 → 지금 연결로 `rollback.sh`, 그것도 안 되면 타이머가 되돌림. 모든 페이로드는 임시 파일로 써서 `sudo sh <파일>`로 실행하므로 sudo가 읽는 stdin은 비밀번호뿐이다. 바꾸는 값은 고정 목록(`SshdChange`: `PasswordAuthentication no` + `ChallengeResponseAuthentication no`(= `KbdInteractiveAuthentication`의 옛 이름, 모든 버전에서 통함), `PermitRootLogin no`, 되돌리기)이며 자유 입력은 없다.
 - **잠금 방지**: 비밀번호로 접속 중인 서버에서 비밀번호 로그인을 끄는 것, root로 접속 중인데 root 로그인을 막는 것은 시작 전에 거절한다. 드롭인 방식이므로 `sshd_config`에 `Include /etc/ssh/sshd_config.d/*.conf`가 없는 오래된 서버에서는 ⑤에서 "적용 안 됨"으로 멈춘다(자동 수정 안 함).

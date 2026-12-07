@@ -48,7 +48,7 @@ async function exportDialog() {
   if (saved) toast(t("백업 파일을 만들었습니다: {0}", saved));
 }
 
-async function importFlow(reload: () => Promise<void>) {
+export async function importFlow(reload: () => Promise<void>) {
   let name: string | null;
   try { name = await api.backupPick(); } catch (e) { toast(errText(e), "err"); return; }
   if (!name) return;

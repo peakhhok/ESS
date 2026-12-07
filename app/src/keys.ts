@@ -1,4 +1,5 @@
 import { api, errText, events, type KeyInfo, type Outcome, type Overview, type RotationReport } from "./api";
+import { importFlow } from "./backup";
 import { ageDays, clear, copyText, field, fmtDate, h, modal, toast } from "./util";
 
 import { t } from "./i18n";
@@ -17,6 +18,7 @@ export function renderKeys(container: HTMLElement, overview: Overview, onReload:
     h("div", { class: "toolbar" },
       h("button", { class: "btn primary", onclick: () => void generateDialog() }, t("＋ 새 키 생성")),
       h("button", { class: "btn", onclick: () => void importDialog() }, t("기존 키 가져오기")),
+      h("button", { class: "btn", title: t("다른 PC의 ESS에서 내보낸 키 파일을 불러옵니다"), onclick: () => void importFlow(reload) }, t("ESS 키 파일 불러오기")),
       h("button", { class: "btn", onclick: () => void passwordDialog() }, t("＋ 비밀번호 등록")),
       h("button", { class: "btn", title: t("회전하고 남은 옛 키를 며칠 보관한 뒤 지울지"), onclick: () => void retiredDialog() }, t("🗄 퇴역 키 보관 설정")),
     ),
@@ -72,7 +74,7 @@ function card(k: KeyInfo): HTMLElement {
     pw ? h("button", { class: "btn small", onclick: () => void changePasswordDialog(k) }, t("저장된 비밀번호 바꾸기"))
        : h("button", { class: "btn small", onclick: () => void copyText(k.public_openssh, t("공개키를 복사했습니다")) }, t("공개키 복사")),
     h("button", { class: "btn small", onclick: () => void renameDialog(k) }, t("이름 변경")),
-    pw ? null : h("button", { class: "btn small", onclick: () => void exportDialog(k) }, t("개인키 내보내기")),
+    h("button", { class: "btn small", onclick: () => void exportDialog(k) }, t("내보내기")),
   );
   if (!pw && k.retired_at === null && k.servers_using > 0) {
     btns.append(h("button", { class: `btn small ${k.due_for_rotation ? "primary" : ""}`, onclick: () => void rotateDialog(k) }, t("🔄 회전 ({0}대)", k.servers_using)));
@@ -151,18 +153,26 @@ async function renameDialog(k: KeyInfo) {
 }
 
 async function exportDialog(k: KeyInfo) {
-  const pass = h("input", { type: "password", placeholder: t("마스터 비밀번호"), autocomplete: "off" });
+  const master = h("input", { type: "password", placeholder: t("마스터 비밀번호"), autocomplete: "current-password" });
+  const p1 = h("input", { type: "password", autocomplete: "new-password" });
+  const p2 = h("input", { type: "password", autocomplete: "new-password" });
+  const pw = k.kind === "password";
   const body = h("div", {},
-    h("p", {}, t("'{0}' 키의 개인키를 이 PC의 파일로 저장합니다. ESS 없이 ssh -i 등으로 로그인할 때 쓸 수 있습니다.", k.label)),
-    h("div", { class: "callout warn" }, t("내보낸 파일은 암호화되지 않은 평문입니다. 가진 사람은 누구나 이 키로 로그인할 수 있으니, 보관과 삭제는 직접 책임져야 합니다. 이 키를 회전해도 이미 내보낸 파일은 따라 바뀌지 않습니다.")),
-    field(t("마스터 비밀번호"), pass, t("저장 위치: 내 사용자 폴더의 .ssh 폴더 (같은 이름의 파일이 있으면 덮어쓰지 않습니다)")));
-  await modal(t("개인키 내보내기"), body, [{ label: t("취소"), kind: "ghost" }, { label: t("내보내기"), kind: "primary", run: async () => {
+    h("p", {}, pw ? t("'{0}' 비밀번호를 암호화한 파일로 저장합니다. 다른 PC의 ESS에서만 열 수 있습니다.", k.label) : t("'{0}' 키를 암호화한 파일로 저장합니다. 다른 PC의 ESS에서만 열 수 있고, 일반 SSH 프로그램에서는 쓸 수 없습니다.", k.label)),
+    h("div", { class: "callout" }, t("파일은 아래 '파일 비밀번호'로 암호화됩니다. 마스터 비밀번호와 다른, 긴 비밀번호를 쓰세요. 이 파일과 비밀번호를 가진 사람은 이 키로 접속할 수 있으니, 비밀번호는 파일과 다른 경로로 전하세요. 파일 비밀번호를 잊으면 열 수 없습니다.")),
+    field(t("마스터 비밀번호 (확인용)"), master),
+    field(t("파일 비밀번호"), p1, t("8자 이상, 12자 이상을 권합니다")),
+    field(t("파일 비밀번호 확인"), p2));
+  let saved: string | null = null;
+  await modal(t("키 내보내기"), body, [{ label: t("취소"), kind: "ghost" }, { label: t("내보내기"), kind: "primary", run: async () => {
+    if (p1.value !== p2.value) { toast(t("파일 비밀번호가 일치하지 않습니다"), "err"); return false; }
     try {
-      const path = await api.exportKey(k.id, pass.value);
-      pass.value = "";
-      toast(t("저장했습니다: {0}", path));
+      saved = await api.keyExport(k.id, master.value, p1.value);
+      master.value = ""; p1.value = ""; p2.value = "";
+      if (saved === null) return false; // the save dialog was closed: stay here
     } catch (e) { toast(errText(e), "err"); return false; }
   } }]);
+  if (saved) toast(t("저장했습니다: {0}", saved));
 }
 
 async function deleteDialog(k: KeyInfo) {

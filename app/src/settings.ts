@@ -193,7 +193,7 @@ export function renderSettings(container: HTMLElement, ov: Overview, version: st
     backupSection(reload),
     h("h3", { style: "margin:28px 0 10px" }, t("도움")),
     h("div", { style: "max-width:620px" },
-      h("p", { class: "muted", style: "margin-top:0" }, t("ESS 에 갇히지 않도록: 개인키는 키 카드의 ‘개인키 내보내기’로 꺼낼 수 있습니다.")),
+      h("p", { class: "muted", style: "margin-top:0" }, t("다른 PC로 옮길 때: 키 카드의 ‘내보내기’로 암호화된 파일을 만들고, 새 PC의 ESS에서 ‘ESS 키 파일 불러오기’로 가져옵니다. 키는 평문 파일로 나가지 않습니다.")),
       h("button", { class: "btn", onclick: () => void api.openIssuePage().catch((e) => toast(errText(e), "err")) }, t("문제 신고 (GitHub)"))),
     h("h3", { style: "margin:28px 0 10px" }, t("마스터 비밀번호 / 복구 키")),
     h("div", { class: "toolbar" },

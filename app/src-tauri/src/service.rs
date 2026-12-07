@@ -10,7 +10,6 @@ use ess_core::{Error, Forward, ForwardInput, Result, Vault};
 use ess_ssh::{Browser, ForwardHandle, ForwardPhase, SshExecutor, TerminalHandle, Timeouts};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -39,15 +38,6 @@ fn export_file_name(label: &str, id: &str) -> String {
     }
     let id: String = id.chars().filter(|c| c.is_ascii_alphanumeric()).take(16).collect();
     format!("ess_{safe}_{id}")
-}
-
-/// Create a new file readable only by the current user; fails if it already exists.
-fn create_private_file(path: &Path) -> std::io::Result<std::fs::File> {
-    let mut o = std::fs::OpenOptions::new();
-    o.write(true).create_new(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
-    o.open(path)
 }
 
 #[derive(Debug, Serialize)]
@@ -507,41 +497,24 @@ impl Service {
         })
     }
 
-    /// Write a key's private half to `dir` as a standard OpenSSH file (`ssh -i`, PuTTYgen, …),
-    /// after re-verifying the master password. The key goes straight from the vault to the file:
-    /// it is never returned to the UI. An existing file is never overwritten. Returns the path.
-    pub fn export_key(&self, id: &str, password: &str, dir: &Path) -> Result<PathBuf> {
+    /// Encrypt one key (or stored password) into a file only ESS can open: the master password is asked
+    /// again, and `export_password` protects the file (it is not the master password). The key never
+    /// leaves ESS as plain text; load the file into another vault with the backup loader. Returns the
+    /// file's bytes and a safe suggested name.
+    pub fn make_key_export(&self, master_password: &str, export_password: &str, id: &str) -> Result<(Vec<u8>, String)> {
         // Re-verify against the vault file, not just the unlocked session (like change_password).
-        drop(Vault::load(&self.path, password)?);
-        let (label, private, public) = self.with_vault_mut(|v| {
+        drop(Vault::load(&self.path, master_password)?);
+        check_new_password(export_password).map_err(|_| Error::Invalid(format!("the file's password must be at least {MIN_PASSWORD_LEN} characters")))?;
+        let entry = self.with_vault(|v| {
             let k = v.data.key(id)?;
-            if k.is_password() {
-                return Err(Error::Invalid("a password entry cannot be exported as a key file".into()));
-            }
-            if !k.is_key() {
+            if !k.is_key() && !k.is_password() {
                 return Err(Error::Invalid("a temporary certificate login cannot be exported".into()));
             }
-            Ok((k.label.clone(), k.private_openssh.expose().to_string(), k.public_openssh.clone()))
+            Ok(k.clone())
         })?;
-        let mut private = zeroize::Zeroizing::new(private);
-        if !private.ends_with('\n') {
-            private.push('\n');
-        }
-        std::fs::create_dir_all(dir)?;
-        let path = dir.join(export_file_name(&label, id));
-        let mut f = create_private_file(&path).map_err(|e| match e.kind() {
-            std::io::ErrorKind::AlreadyExists => Error::Invalid(format!("{} already exists; move or delete it first", path.display())),
-            _ => e.into(),
-        })?;
-        let written = f.write_all(private.as_bytes()).and_then(|()| f.sync_all());
-        drop(f);
-        if let Err(e) = written {
-            let _ = std::fs::remove_file(&path); // never leave a truncated key behind
-            return Err(e.into());
-        }
-        // The public half is not secret and handy next to it; failure to write it is harmless.
-        let _ = std::fs::write(path.with_extension("pub"), format!("{public}\n"));
-        Ok(path)
+        let name = format!("{}.essbackup", export_file_name(&entry.label, id));
+        let bytes = ess_core::backup::create_for_keys(vec![entry], export_password, now())?;
+        Ok((bytes, name))
     }
 
     // ---- backup file -------------------------------------------------------------------
@@ -1639,7 +1612,7 @@ mod tests {
 
     #[test]
     fn a_temporary_certificate_login_is_neither_exported_nor_ever_saved_in_the_vault() {
-        let (s, d) = svc();
+        let (s, _d) = svc();
         s.create("a-long-password").unwrap();
         let eph = ess_core::keys::EphemeralKey::generate(now()).unwrap();
         let cert = eph.with_certificate("ssh-ed25519-cert-v01@openssh.com AAAAIHNzaC1lZDI1NTE5LWNlcnQ alice#1").unwrap();
@@ -1649,9 +1622,8 @@ mod tests {
             let mut g = s.inner();
             g.vault.as_mut().unwrap().data.add_key(cert);
         }
-        let err = s.export_key(&id, "a-long-password", &d.path().join("ssh")).unwrap_err().to_string();
+        let err = s.make_key_export("a-long-password", "export-password", &id).unwrap_err().to_string();
         assert!(err.contains("certificate"), "{err}");
-        assert!(!d.path().join("ssh").exists());
         assert!(s.rename_key(&id, "x").is_err(), "saving a vault that holds one fails instead of writing the key");
     }
 
@@ -1722,15 +1694,14 @@ mod tests {
     }
 
     #[test]
-    fn password_entries_can_be_stored_changed_but_not_exported_or_rotated() {
-        let (s, d) = svc();
+    fn password_entries_can_be_stored_and_changed_but_not_rotated() {
+        let (s, _d) = svc();
         s.create("a-long-password").unwrap();
         s.add_password("nas", "first-pw").unwrap();
         assert!(s.add_password("", "x").is_err() && s.add_password("a", "").is_err());
         let k = s.overview().unwrap().keys.remove(0);
         assert_eq!(k.kind, ess_core::model::CredKind::Password);
         assert!(!k.due_for_rotation);
-        assert!(s.export_key(&k.id, "a-long-password", &d.path().join("ssh")).is_err());
         s.set_password(&k.id, "second-pw").unwrap();
         assert!(s.set_password(&k.id, "").is_err());
         s.generate_key("real").unwrap();
@@ -1870,41 +1841,42 @@ mod tests {
     }
 
     #[test]
-    fn export_writes_a_usable_key_file_after_password_check() {
+    fn a_key_leaves_only_as_an_encrypted_file_that_another_vault_can_load() {
         let (s, d) = svc();
         s.create("a-long-password").unwrap();
         s.generate_key("My Key/../x").unwrap();
-        let k = s.overview().unwrap().keys.remove(0);
-        let out = d.path().join("ssh");
+        s.add_password("nas", "nas-secret-pw").unwrap();
+        let ov = s.overview().unwrap();
+        let k = ov.keys.iter().find(|k| k.label.starts_with("My")).unwrap();
+        let pw = ov.keys.iter().find(|k| k.label == "nas").unwrap();
 
-        assert!(s.export_key(&k.id, "wrong-password!!", &out).is_err(), "password is re-checked");
-        assert!(!out.exists(), "nothing is written on a wrong password");
-        assert!(s.export_key("nope", "a-long-password", &out).is_err(), "unknown key");
+        assert!(s.make_key_export("wrong-password!!", "export-password", &k.id).is_err(), "master password is re-checked");
+        assert!(s.make_key_export("a-long-password", "short", &k.id).is_err(), "the file's password must be long enough");
+        assert!(s.make_key_export("a-long-password", "export-password", "nope").is_err(), "unknown key");
 
-        let path = s.export_key(&k.id, "a-long-password", &out).unwrap();
-        assert_eq!(path.parent().unwrap(), out, "file name cannot escape the directory");
-        let name = path.file_name().unwrap().to_str().unwrap();
-        assert!(name.starts_with("ess_my-key-") && !name.contains(['/', '\\']), "{name}");
+        let (bytes, name) = s.make_key_export("a-long-password", "export-password", &k.id).unwrap();
+        assert!(name.starts_with("ess_my-key-") && name.ends_with(".essbackup") && !name.contains(['/', '\\']), "{name}");
+        let text = String::from_utf8_lossy(&bytes).to_string();
+        assert!(!text.contains("OPENSSH") && !text.contains("PRIVATE"), "no plain key in the file");
+        assert!(ess_core::backup::open(&bytes, "a-long-password").is_err(), "the master password does not open it");
 
-        let text = std::fs::read_to_string(&path).unwrap();
-        assert!(text.starts_with("-----BEGIN OPENSSH PRIVATE KEY-----") && text.ends_with('\n'));
-        // It is the very same key: parsing it gives back the stored public key.
-        let parsed = ssh_key::PrivateKey::from_openssh(&text).unwrap();
-        assert_eq!(parsed.public_key().to_openssh().unwrap().split(' ').nth(1), k.public_openssh.split(' ').nth(1));
-        assert!(std::fs::read_to_string(path.with_extension("pub")).unwrap().starts_with("ssh-ed25519 "));
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
-        }
+        // A stored account password travels the same way.
+        let (pbytes, _) = s.make_key_export("a-long-password", "export-password", &pw.id).unwrap();
+        assert!(!String::from_utf8_lossy(&pbytes).contains("nas-secret-pw"));
 
-        // Never overwrites: a second export fails and leaves the first file intact.
-        let err = s.export_key(&k.id, "a-long-password", &out).unwrap_err().to_string();
-        assert!(err.contains("already exists"), "{err}");
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+        // Another vault loads it and ends up with the very same key.
+        let other = Service::new(d.path().join("other.ess"));
+        other.create("another-long-password").unwrap();
+        other.stage_backup(bytes).unwrap();
+        let sum = other.open_staged_backup("export-password").unwrap();
+        assert_eq!((sum.servers, sum.keys), (0, 1));
+        let r = other.load_staged_backup(ess_core::backup::MergeOptions::default()).unwrap();
+        assert_eq!(r.keys_added, 1);
+        let got = other.overview().unwrap().keys.remove(0);
+        assert_eq!(got.public_openssh, k.public_openssh);
 
         s.lock().unwrap();
-        assert!(s.export_key(&k.id, "a-long-password", &out).is_err(), "locked vault exports nothing");
+        assert!(s.make_key_export("a-long-password", "export-password", &k.id).is_err(), "a locked vault exports nothing");
     }
 
     #[test]
