@@ -194,8 +194,5 @@
  "{0} 에 점검": "Checked {0}",
  "점수는 문제 −12, 주의 −4 로 계산한 참고용 값입니다. 서버의 용도에 따라 '주의'가 괜찮은 경우도 있으니 항목별 설명을 읽어 보세요.": "The score is a rough guide: −12 per problem, −4 per warning. Depending on what the server is for, a warning can be fine, so read each explanation.",
  "새 점검": "New check",
- "{0} 그룹": "{0} group",
- "sudo 전체 · 비밀번호 없음": "sudo: everything, no password",
- "sudo 전체": "sudo: everything",
- "sudo 일부 · 비밀번호 없음": "sudo: some commands, no password"
+ "sudo · 비밀번호 없음": "sudo · no password"
 }

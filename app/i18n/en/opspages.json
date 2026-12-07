@@ -38,7 +38,6 @@
  "왼쪽에서 서버를 고르면 설치할 수 있는 업데이트 목록을 읽어 옵니다. 처음에는 모두 선택되어 있고, 빼고 싶은 것만 체크를 풀면 됩니다.": "Pick a server on the left to read the updates it can install. All are selected at first; just uncheck what you do not want.",
  "이 계정은 {0} 에 접근할 권한이 없습니다. (docker 그룹이 아니면 관리자 권한이 필요합니다)": "This account may not use {0}. (Unless it is in the docker group, administrator rights are needed.)",
  "이 서버는 systemd 를 쓰지 않는 것 같습니다. (OpenRC·SysV init 등은 아직 지원하지 않습니다)": "This server does not seem to use systemd. (OpenRC, SysV init and the like are not supported yet.)",
- "이 서버에 Docker 도 Podman 도 없습니다.": "This server has neither Docker nor Podman.",
  "이 서비스는 서버로 들어오는 연결이나 네트워크에 쓰입니다. 잘못하면 이 서버에 다시 접속하지 못할 수 있습니다.": "This service carries incoming connections or the network. A mistake could leave you unable to connect to this server again.",
  "자동 시작 끄기": "Disable autostart",
  "자동 시작 안 함": "No autostart",
@@ -62,5 +61,7 @@
  "Arch 는 일부만 올리면 시스템이 깨질 수 있어 전체({0}개)를 한꺼번에 업데이트합니다. 서버에서 관리자 권한으로 실행되며, 몇 분 걸릴 수 있습니다. 끝날 때까지 이 창을 닫지 마세요.": "On Arch, upgrading only some packages can break the system, so all {0} are upgraded together. It runs on the server with administrator rights and can take a few minutes. Do not close this window until it finishes.",
  "계정 잠그기": "Lock account",
  "계정 {0} 을(를) 잠급니다. 접속 중인 세션은 끊깁니다. 언제든 풀 수 있습니다.": "Locks the account {0}. Its open sessions are cut. You can unlock it at any time.",
- "이 서버는 다시 시작이 필요한 상태입니다. (/var/run/reboot-required)": "This server needs a restart. (/var/run/reboot-required)"
+ "이 서버는 다시 시작이 필요한 상태입니다. (/var/run/reboot-required)": "This server needs a restart. (/var/run/reboot-required)",
+ "저장된 sudo 비밀번호를 쓰지 못해 이 계정이 볼 수 있는 것만 보여 줍니다.": "The stored sudo password could not be used, so only what this account can see is shown.",
+ "이 서버에 Docker나 Podman이 감지되지 않습니다.": "Docker or Podman was not detected on this server."
 }

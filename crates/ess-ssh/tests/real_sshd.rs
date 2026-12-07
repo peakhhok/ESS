@@ -3071,9 +3071,9 @@ fn schedules_are_read_and_suspicious_ones_are_flagged_over_real_ssh() {
     assert!(r.findings.iter().any(|x| x.level == "warn" && x.detail.contains("/tmp/.x/run.sh")), "{:#?}", r.findings);
     let timers = r.sections.iter().find(|s| s.title == "systemd 타이머").unwrap();
     assert_eq!(timers.rows, [vec!["apt-daily.timer".to_string(), "apt-daily.service".to_string(), "Mon 2026-12-07 15:00:00 UTC 10min left Mon 2026-12-07 14:00:00 UTC 50min ago".to_string()]]);
-    // Other accounts' crontabs are root-only: not shown without administrator rights.
-    let all = r.sections.iter().find(|s| s.title == "모든 계정의 crontab").unwrap();
-    assert!(all.rows.is_empty(), "{all:?}");
+    // Other accounts' crontabs are root-only: that part is simply not there without administrator rights.
+    assert!(r.sections.iter().all(|s| s.title != "모든 계정의 crontab"), "{:#?}", r.sections.iter().map(|s| &s.title).collect::<Vec<_>>());
+    assert!(!r.findings.iter().any(|x| x.detail.contains("base64")), "{:#?}", r.findings);
 
     // As administrator the other accounts' crontabs are read too, and the hidden command is flagged.
     let (r, admin) = rt().block_on(ess_ssh::schedules_list(&f.server, &f.key, &[], Some(NASTY_PW), true, tm)).unwrap();
@@ -3081,9 +3081,10 @@ fn schedules_are_read_and_suspicious_ones_are_flagged_over_real_ssh() {
     let all = r.sections.iter().find(|s| s.title == "모든 계정의 crontab").unwrap();
     assert!(all.rows.iter().any(|row| row[2] == format!("ess-test-{user}") && row[3].contains("base64 -d")), "{all:?}");
     assert!(r.findings.iter().any(|x| x.detail.contains("base64")), "{:#?}", r.findings);
-    // a wrong password: said plainly, nothing invented
+    // a wrong password: what the login user can see is shown, and the reason is given
     let (r, admin) = rt().block_on(ess_ssh::schedules_list(&f.server, &f.key, &[], Some("wrong"), true, tm)).unwrap();
-    assert!(admin != Some(ess_ssh::Admin::Sudo) && r.sections.is_empty() && r.findings.len() == 1, "{r:?}");
+    assert!(admin.is_some() && admin != Some(ess_ssh::Admin::Sudo), "{admin:?}");
+    assert!(r.sections.iter().any(|s| s.title.starts_with("내 계정")) && r.sections.iter().all(|s| s.title != "모든 계정의 crontab"), "{r:?}");
 }
 
 #[test]

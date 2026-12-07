@@ -214,7 +214,7 @@ export function renderContainers(container: HTMLElement, ov: Overview) {
     const paint = () => {
       const r = rep!;
       const bar: Node[] = [head(t("🐳 컨테이너"), s, r.engine ? h("span", { class: "pill" }, r.engine) : null, btn(t("새로 고침"), () => void load())), f.sudo.el];
-      if (!r.engine) bar.push(h("div", { class: "callout warn" }, t("이 서버에 Docker 도 Podman 도 없습니다.")));
+      if (!r.engine) bar.push(h("div", { class: "callout warn" }, t("이 서버에 Docker나 Podman이 감지되지 않습니다.")));
       else if (r.need_admin) {
         bar.push(h("div", { class: "callout warn" }, t("이 계정은 {0} 에 접근할 권한이 없습니다. (docker 그룹이 아니면 관리자 권한이 필요합니다)", r.engine),
           h("div", { style: "margin-top:8px" }, btn(t("관리자 권한으로 보기"), readAsAdmin, "primary"))));
@@ -315,16 +315,17 @@ export function renderUpdates(container: HTMLElement, ov: Overview) {
 
 export function renderSchedules(container: HTMLElement, ov: Overview) {
   frame(container, ov, "schedules", t("⏰ 예약 작업"), t("왼쪽에서 서버를 고르면 cron·systemd 타이머·at 로 예약된 작업을 읽어 옵니다. (읽기만 합니다)"), (f, s) => {
-    let asAdmin = false;
+    // Nothing is asked here: with a kept sudo password (or a root login) every account's crontab is read too,
+    // otherwise only what the login account itself can see.
+    const wide = !f.sudo.needed(s);
     const load = async () => {
-      f.main.replaceChildren(head(t("⏰ 예약 작업"), s, btn(t("새로 고침"), () => void load())), f.sudo.el, waiting(t("서버에 연결해 읽는 중…")));
+      f.main.replaceChildren(head(t("⏰ 예약 작업"), s, btn(t("새로 고침"), () => void load())), waiting(t("서버에 연결해 읽는 중…")));
       try {
-        const r = await api.schedulesList(s.id, asAdmin, asAdmin ? f.sudo.value() : null);
+        const r = await api.schedulesList(s.id, wide, null);
         if (f.server()?.id !== s.id) return;
-        const rootish = typeof r.admin === "string" && (r.admin === "sudo" || r.admin === "root");
-        f.main.replaceChildren(head(t("⏰ 예약 작업"), s, btn(t("새로 고침"), () => void load())), f.sudo.el,
-          rootish ? h("div", { class: "muted lg-info" }, t("관리자 권한으로 읽었습니다.")) : h("div", { class: "callout" }, t("다른 계정의 crontab 은 관리자 권한이 있어야 읽을 수 있습니다. "),
-            btn(t("관리자 권한으로 다시 읽기"), () => { if (f.sudo.needed(s) && !f.sudo.value()) { toast(t("먼저 위에 sudo 비밀번호를 입력하세요"), "err"); return; } asAdmin = true; void load(); }, "primary")),
+        const worked = typeof r.admin === "string" && (r.admin === "sudo" || r.admin === "root");
+        f.main.replaceChildren(head(t("⏰ 예약 작업"), s, btn(t("새로 고침"), () => void load())),
+          ...(wide && r.admin && !worked ? [h("div", { class: "muted lg-info" }, t("저장된 sudo 비밀번호를 쓰지 못해 이 계정이 볼 수 있는 것만 보여 줍니다."))] : []),
           ...reportEls(r.report));
       } catch (e) {
         f.main.replaceChildren(head(t("⏰ 예약 작업"), s), failed(e, () => void load()));
