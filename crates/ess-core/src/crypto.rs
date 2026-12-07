@@ -76,6 +76,35 @@ pub struct Sealed {
     pub ct: String,
 }
 
+/// A growing byte buffer that wipes every earlier block when it has to move to a bigger one.
+/// `serde_json::to_vec` grows a plain `Vec` by reallocating, which leaves each outgrown copy of
+/// the (secret) JSON behind in freed memory; this writer does not.
+struct WipingBuf(Zeroizing<Vec<u8>>);
+
+impl std::io::Write for WipingBuf {
+    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+        let need = self.0.len() + data.len();
+        if need > self.0.capacity() {
+            let mut bigger = Zeroizing::new(Vec::with_capacity(need.max(self.0.capacity() * 2).max(4096)));
+            bigger.extend_from_slice(&self.0);
+            self.0 = bigger; // the old block is zeroed as it is dropped
+        }
+        self.0.extend_from_slice(data);
+        Ok(data.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// `serde_json::to_vec` for secret data: the result is wiped on drop and no half-finished copy is
+/// left behind while it grows.
+pub fn json_zeroizing<T: serde::Serialize + ?Sized>(value: &T) -> Result<Zeroizing<Vec<u8>>> {
+    let mut w = WipingBuf(Zeroizing::new(Vec::with_capacity(4096)));
+    serde_json::to_writer(&mut w, value)?;
+    Ok(w.0)
+}
+
 /// Encrypt with a fresh random 192-bit nonce (safe to generate randomly with XChaCha).
 /// `aad` is authenticated but not encrypted; it binds the ciphertext to its context.
 pub fn seal(key: &SecretKey, aad: &[u8], plaintext: &[u8]) -> Result<Sealed> {
@@ -237,5 +266,15 @@ mod tests {
     fn kdf_params_are_bounded() {
         let evil = KdfParams { m_kib: u32::MAX, t: 1, p: 1 };
         assert!(derive_kek(b"x", &[0; 16], &evil).is_err());
+    }
+
+    #[test]
+    fn json_zeroizing_matches_to_vec_for_small_and_large_values() {
+        let small = serde_json::json!({"a": 1, "b": ["x", "y"]});
+        assert_eq!(&**json_zeroizing(&small).unwrap(), &serde_json::to_vec(&small).unwrap()[..]);
+        let large: Vec<String> = (0..5000).map(|i| format!("secret-value-{i}")).collect();
+        let got = json_zeroizing(&large).unwrap();
+        assert_eq!(&**got, &serde_json::to_vec(&large).unwrap()[..]);
+        assert!(got.len() > 4096 * 2, "grew several times");
     }
 }

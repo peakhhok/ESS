@@ -865,11 +865,11 @@ impl Service {
 
     /// Everything the app holds that must never be sent to an AI: kept sudo passwords and the
     /// passwords of password-type entries. (Private keys are caught by their own armour.)
-    pub fn ai_secrets(&self) -> Result<Vec<String>> {
+    pub fn ai_secrets(&self) -> Result<zeroize::Zeroizing<Vec<String>>> {
         self.with_vault(|v| {
             let mut out: Vec<String> = v.data.sudo.values().map(|p| p.expose().to_string()).collect();
             out.extend(v.data.keys.iter().filter(|k| k.is_password()).map(|k| k.private_openssh.expose().to_string()));
-            Ok(out)
+            Ok(zeroize::Zeroizing::new(out)) // every string is wiped when the list is dropped
         })
     }
 

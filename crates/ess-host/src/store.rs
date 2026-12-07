@@ -571,7 +571,7 @@ impl<T: Serialize + DeserializeOwned> OrgStore<T> {
 
     /// Serialize and encrypt the current state. A fresh nonce is used on every call.
     fn to_bytes(&self) -> Result<Vec<u8>> {
-        let plain = Zeroizing::new(serde_json::to_vec(&self.file)?);
+        let plain = crypto::json_zeroizing(&self.file)?;
         let body_aad = aad(&self.meta.magic, self.meta.version, &self.meta.kdf, "body");
         let body = crypto::seal(&self.dek, &body_aad, &plain)?;
         Ok(serde_json::to_vec_pretty(&FileRepr {

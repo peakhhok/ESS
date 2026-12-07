@@ -99,18 +99,21 @@ fn vault_status(state: State<AppState>) -> Status {
 
 #[tauri::command]
 async fn create_vault(state: State<'_, AppState>, password: String) -> R<String> {
+    let password = zeroize::Zeroizing::new(password);
     let svc = state.svc.clone();
     blocking(move || svc.create(&password)).await
 }
 
 #[tauri::command]
 async fn unlock(state: State<'_, AppState>, password: String) -> R<()> {
+    let password = zeroize::Zeroizing::new(password);
     let svc = state.svc.clone();
     blocking(move || svc.unlock(&password)).await
 }
 
 #[tauri::command]
 async fn unlock_with_recovery(state: State<'_, AppState>, recovery_key: String, new_password: String) -> R<String> {
+    let (recovery_key, new_password) = (zeroize::Zeroizing::new(recovery_key), zeroize::Zeroizing::new(new_password));
     let svc = state.svc.clone();
     blocking(move || svc.unlock_with_recovery(&recovery_key, &new_password)).await
 }
@@ -126,12 +129,14 @@ async fn lock(state: State<'_, AppState>) -> R<()> {
 
 #[tauri::command]
 async fn change_password(state: State<'_, AppState>, current: String, new: String) -> R<()> {
+    let (current, new) = (zeroize::Zeroizing::new(current), zeroize::Zeroizing::new(new));
     let svc = state.svc.clone();
     blocking(move || svc.change_password(&current, &new)).await
 }
 
 #[tauri::command]
 async fn new_recovery_key(state: State<'_, AppState>, current_password: String) -> R<String> {
+    let current_password = zeroize::Zeroizing::new(current_password);
     let svc = state.svc.clone();
     blocking(move || svc.new_recovery_key(&current_password)).await
 }
@@ -153,17 +158,21 @@ fn generate_key(state: State<AppState>, label: String) -> R<()> {
 
 #[tauri::command]
 fn add_password(state: State<AppState>, label: String, password: String) -> R<()> {
+    let password = zeroize::Zeroizing::new(password);
     state.svc.add_password(&label, &password).map_err(e)
 }
 
 #[tauri::command]
 fn set_password(state: State<AppState>, id: String, password: String) -> R<()> {
+    let password = zeroize::Zeroizing::new(password);
     state.svc.set_password(&id, &password).map_err(e)
 }
 
 #[tauri::command]
 fn import_key(state: State<AppState>, label: String, text: String, passphrase: Option<String>) -> R<()> {
-    state.svc.import_key(&label, &text, passphrase.as_deref()).map_err(e)
+    let text = zeroize::Zeroizing::new(text);
+    let passphrase = passphrase.map(zeroize::Zeroizing::new);
+    state.svc.import_key(&label, &text, passphrase.as_ref().map(|p| p.as_str())).map_err(e)
 }
 
 /// Save one key (or stored password) as a file only ESS can open, after re-checking the master password.
@@ -178,6 +187,7 @@ async fn key_export(
     master_password: String,
     export_password: String,
 ) -> R<Option<String>> {
+    let (master_password, export_password) = (zeroize::Zeroizing::new(master_password), zeroize::Zeroizing::new(export_password));
     let svc = state.svc.clone();
     let (bytes, name) = blocking(move || svc.make_key_export(&master_password, &export_password, &id)).await?;
     let app2 = app.clone();
@@ -207,6 +217,7 @@ async fn backup_export(
     backup_password: String,
     options: ess_core::backup::BackupOptions,
 ) -> R<Option<String>> {
+    let (master_password, backup_password) = (zeroize::Zeroizing::new(master_password), zeroize::Zeroizing::new(backup_password));
     let svc = state.svc.clone();
     let bytes = blocking(move || svc.make_backup(&master_password, &backup_password, options)).await?;
     let app2 = app.clone();
@@ -305,6 +316,7 @@ async fn backup_pick(app: AppHandle, state: State<'_, AppState>) -> R<Option<Str
 
 #[tauri::command]
 async fn backup_open(state: State<'_, AppState>, password: String) -> R<ess_core::backup::BackupSummary> {
+    let password = zeroize::Zeroizing::new(password);
     let svc = state.svc.clone();
     blocking(move || svc.open_staged_backup(&password)).await
 }
@@ -1135,7 +1147,7 @@ async fn vi_status(state: State<'_, AppState>, server_id: String) -> R<ess_ssh::
 /// Which password `sudo` gets: one typed just now, else (if asked) the stored login password,
 /// else the one the user keeps for this server. Wiped when dropped.
 /// A password typed into the approval dialog is not in the vault, so it must be hidden too.
-fn with_typed_secret(mut secrets: Vec<String>, typed: Option<&str>) -> Vec<String> {
+fn with_typed_secret(mut secrets: zeroize::Zeroizing<Vec<String>>, typed: Option<&str>) -> zeroize::Zeroizing<Vec<String>> {
     if let Some(t) = typed.filter(|t| !t.is_empty()) {
         secrets.push(t.to_string());
     }
@@ -1819,12 +1831,12 @@ mod tests {
 
     #[test]
     fn a_password_typed_for_one_command_is_hidden_from_the_ai() {
-        let kept = vec!["kept-pw".to_string()];
-        let s = with_typed_secret(kept.clone(), Some("typed-once"));
+        let kept = || zeroize::Zeroizing::new(vec!["kept-pw".to_string()]);
+        let s = with_typed_secret(kept(), Some("typed-once"));
         let (out, n) = ess_ai::redact("sudo said typed-once and kept-pw", &s);
         assert_eq!(n, 2);
         assert!(!out.contains("typed-once") && !out.contains("kept-pw"), "{out}");
-        assert_eq!(with_typed_secret(kept.clone(), Some("")), kept, "an empty password adds nothing");
-        assert_eq!(with_typed_secret(kept.clone(), None), kept);
+        assert_eq!(*with_typed_secret(kept(), Some("")), *kept(), "an empty password adds nothing");
+        assert_eq!(*with_typed_secret(kept(), None), *kept());
     }
 }

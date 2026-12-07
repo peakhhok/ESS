@@ -149,7 +149,7 @@ impl Vault {
 
     /// Serialize and encrypt. A fresh nonce is used on every call.
     pub fn to_bytes(&self) -> Result<Vec<u8>> {
-        let plain = Zeroizing::new(serde_json::to_vec(&self.data)?);
+        let plain = crypto::json_zeroizing(&self.data)?;
         let body_aad = aad(&self.meta.magic, self.meta.version, &self.meta.kdf, "body");
         let body = crypto::seal(&self.dek, &body_aad, &plain)?;
         Ok(serde_json::to_vec_pretty(&FileRepr { meta: self.meta.clone(), body })?)

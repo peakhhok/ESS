@@ -132,7 +132,7 @@ pub fn create_with_params(data: &VaultData, opts: BackupOptions, password: &str,
     if opts.chats {
         part.chats = data.chats.clone();
     }
-    let plain = zeroize::Zeroizing::new(serde_json::to_vec(&Body { created_at: now, includes: opts, data: part })?);
+    let plain = crypto::json_zeroizing(&Body { created_at: now, includes: opts, data: part })?;
     let salt: [u8; SALT_LEN] = crypto::random_bytes();
     let kek = derive_kek(password.as_bytes(), &salt, &kdf)?;
     let body = crypto::seal(&kek, &aad(FORMAT_VERSION, &kdf), &plain)?;
