@@ -929,3 +929,5 @@ button.sr-base-i:hover { background: var(--panel-2); }
 .btn.small { padding: 2px 8px; font-size: 12px; }
 .pill.role-root { color: #93c5fd; border-color: #1e3a8a; }
 .pill.role-subadmin { color: #c4b5fd; border-color: #4c1d95; }
+.sr-change { margin-top: 6px; }
+.sr-change-box { padding: 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); display: flex; flex-direction: column; gap: 4px; font-size: 12px; }

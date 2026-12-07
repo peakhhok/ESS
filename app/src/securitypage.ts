@@ -1,12 +1,15 @@
 // "보안 리포트" page: pick a server and get the basics of its security in one place — SSH settings,
 // firewall, accounts and permissions, login protection (faillock, fail2ban, failed logins), updates,
 // open ports and a few system settings — as plain-language checks with a rough score.
-// Strictly read-only; the fixes are only suggested (with a shortcut to the page that can do them).
+// Checking is strictly read-only. A fix is only suggested (with a shortcut to the page that can do it);
+// for SSH settings the page also shows what would change (before → after) and applies it with the same
+// safe procedure as the SSH settings dialog — only after the user agrees — and then checks again.
 
-import { api, errText, type AccountKey, type Grade, type KeyInfo, type Overview, type ReportNote, type SecurityBaseline, type SecurityCheck, type SecurityReport, type ServerAccount } from "./api";
+import { api, errText, type AccountKey, type Grade, type KeyInfo, type Overview, type ReportNote, type SecurityBaseline, type SecurityChange, type SecurityCheck, type SecurityReport, type ServerAccount } from "./api";
 import { adminProblem } from "./sshd";
+import { EDIT, ROWS, SAFE, SAYS } from "./sshvalues";
 import { attachToAi } from "./aichat";
-import { clear, copyText, h, modal, type ModalAction } from "./util";
+import { clear, copyText, h, modal, toast, type ModalAction } from "./util";
 import { paintServerList } from "./serverlist";
 
 import { t, tr } from "./i18n";
@@ -280,8 +283,45 @@ export function renderSecurity(container: HTMLElement, ov: Overview, go: (page: 
         h("div", { class: "sr-t" }, tr(c.title)),
         noteEl,
         c.detail ? h("div", { class: "sr-d muted" }, tr(c.detail)) : null,
-        c.fix ? h("div", { class: "sr-fix" }, h("span", {}, `→ ${tr(c.fix)} `), c.page ? h("button", { class: "btn small", type: "button", onclick: () => go(c.page!, id) }, c.page === "firewall" ? t("방화벽 열기") : t("도구 열기")) : null) : null));
+        c.fix ? h("div", { class: "sr-fix" }, h("span", {}, `→ ${tr(c.fix)} `), c.page ? h("button", { class: "btn small", type: "button", onclick: () => go(c.page!, id) }, c.page === "firewall" ? t("방화벽 열기") : t("도구 열기")) : null) : null,
+        c.change?.length && r.privileged ? changeBox(c.change, id) : null));
     };
+
+    /** "어떻게 바뀌나요?": shows each setting before → after; nothing is touched until the user agrees. */
+    function changeBox(change: SecurityChange[], id: string): HTMLElement {
+      const box = h("div", { class: "sr-change" });
+      const label = (name: string) => { const k = Object.keys(EDIT).find((x) => EDIT[x].name === name); return ROWS.find(([x]) => x === k)?.[1] ?? name; };
+      const say = (name: string, v: string | null) => { const k = Object.keys(EDIT).find((x) => EDIT[x].name === name); return v === null ? t("(알 수 없음)") : k ? SAYS(EDIT[k], v) : v; };
+      const open = h("button", { class: "btn small", type: "button" }, t("어떻게 바뀌나요?"));
+      const settings = change.map((c) => [c.name, c.to] as [string, string]);
+      const previous = change.flatMap((c) => (c.from === null ? [] : [[c.name, c.from] as [string, string]]));
+      open.addEventListener("click", () => {
+        const pw = h("input", { type: "password", autocomplete: "off", placeholder: t("sudo 비밀번호 (저장해 둔 것이 없을 때만)"), style: "max-width:260px" }) as HTMLInputElement;
+        pw.addEventListener("keydown", (e) => e.stopPropagation());
+        const ok = h("button", { class: "btn small primary", type: "button" }, t("이대로 바꾸기"));
+        const no = h("button", { class: "btn small ghost", type: "button" }, t("취소"));
+        no.addEventListener("click", () => box.replaceChildren(open));
+        ok.addEventListener("click", async () => {
+          box.replaceChildren(h("div", { class: "muted" }, t("적용하고 새로 접속해 확인하는 중… (최대 1~2분)")));
+          try {
+            const res = await api.sshdSet(id, settings, previous.length === settings.length ? previous : null, pw.value || null, false);
+            pw.value = "";
+            if (res.outcome === "applied") { toast(t("바꿨습니다. 다시 점검합니다")); await run(id, ""); return; }
+            box.replaceChildren(h("div", { class: `callout ${res.outcome === "not_applied" ? "warn" : "bad"}` }, h("b", {}, res.outcome === "not_applied" ? t("바꾸지 않았습니다") : res.outcome === "rolled_back" ? t("원래대로 되돌렸습니다") : t("확정하지 못했습니다")), h("div", {}, res.detail)), open);
+          } catch (e) {
+            pw.value = "";
+            box.replaceChildren(h("div", { class: "callout bad" }, errText(e)), open);
+          }
+        });
+        box.replaceChildren(h("div", { class: "sr-change-box" },
+          h("div", {}, h("b", {}, t("바꿀 내용"))),
+          ...change.map((c) => h("div", {}, `· ${label(c.name)}: ${say(c.name, c.from)} → ${say(c.name, c.to)}`, h("span", { class: "muted mono", style: "margin-left:6px" }, `${c.name} ${c.to}`))),
+          h("div", { class: "muted", style: "font-size:11px;margin:4px 0" }, SAFE),
+          h("div", { class: "ssh-confirm-btns" }, pw, ok, no)));
+      });
+      box.append(open);
+      return box;
+    }
 
     /** Mark a finding as fixed / false alarm / accepted risk, with a reason. */
     async function mark(c: SecurityCheck, sec: string) {

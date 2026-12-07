@@ -47,6 +47,10 @@ pub struct Finding {
     pub level: Level,
     pub title: String,
     pub detail: String,
+    /// The settings (name, new value) that would remove this finding; empty when it cannot be fixed
+    /// by one of the [`SSHD_OPTIONS`]. The security report offers them as a reviewable change.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub set: Vec<(String, String)>,
 }
 
 /// A line of `sshd_config` (or a drop-in file) that sets something we care about.
@@ -219,7 +223,14 @@ fn all<'a>(eff: &'a [(String, String)], key: &str) -> Vec<&'a str> {
 }
 
 fn f(level: Level, title: &str, detail: &str) -> Finding {
-    Finding { level, title: title.into(), detail: detail.into() }
+    Finding { level, title: title.into(), detail: detail.into(), set: Vec::new() }
+}
+
+impl Finding {
+    fn set(mut self, settings: &[(&str, &str)]) -> Self {
+        self.set = settings.iter().map(|(n, v)| (n.to_string(), v.to_string())).collect();
+        self
+    }
 }
 
 /// Plain-language reading of the effective settings.
@@ -228,17 +239,23 @@ pub(crate) fn assess(eff: &[(String, String)]) -> Vec<Finding> {
     let yes = |k: &str| first(eff, k) == Some("yes");
 
     match first(eff, "passwordauthentication") {
-        Some("yes") => out.push(f(Level::Warn, "비밀번호 로그인 가능", "누구나 비밀번호를 계속 시도해 볼 수 있습니다. 키로만 들어오게 바꾸면 이 위험이 사라집니다.")),
+        Some("yes") => {
+            // the keyboard-interactive route (PAM) lets a password in as well: close both together
+            let both: &[(&str, &str)] = if yes("kbdinteractiveauthentication") { &[("PasswordAuthentication", "no"), ("KbdInteractiveAuthentication", "no")] } else { &[("PasswordAuthentication", "no")] };
+            out.push(f(Level::Warn, "비밀번호 로그인 가능", "누구나 비밀번호를 계속 시도해 볼 수 있습니다. 키로만 들어오게 바꾸면 이 위험이 사라집니다.").set(both));
+        }
         Some(_) => out.push(f(Level::Good, "비밀번호 로그인 꺼짐", "비밀번호만으로는 들어올 수 없습니다.")),
         None => {}
     }
     if yes("kbdinteractiveauthentication") {
         let via_pam = yes("usepam");
-        out.push(f(
+        let finding = f(
             Level::Warn,
             "키보드 입력(PAM) 로그인 켜짐",
             if via_pam { "비밀번호 로그인을 꺼도 이 방식으로 비밀번호를 입력해 들어올 수 있습니다." } else { "비밀번호 대신 입력하는 인증 방식이 열려 있습니다." },
-        ));
+        );
+        // when the password itself is still allowed, that finding carries the combined change
+        out.push(if first(eff, "passwordauthentication") == Some("yes") { finding } else { finding.set(&[("KbdInteractiveAuthentication", "no")]) });
     }
     if let Some(m) = first(eff, "authenticationmethods") {
         if m != "any" {
@@ -246,16 +263,16 @@ pub(crate) fn assess(eff: &[(String, String)]) -> Vec<Finding> {
         }
     }
     if first(eff, "pubkeyauthentication") == Some("no") {
-        out.push(f(Level::Bad, "키 로그인이 꺼져 있음", "이 서버는 키로 로그인할 수 없어서 키 회전·키 등록이 동작하지 않습니다."));
+        out.push(f(Level::Bad, "키 로그인이 꺼져 있음", "이 서버는 키로 로그인할 수 없어서 키 회전·키 등록이 동작하지 않습니다.").set(&[("PubkeyAuthentication", "yes")]));
     }
     match first(eff, "permitrootlogin") {
-        Some("yes") => out.push(f(Level::Bad, "root로 바로 로그인 가능", "root 계정은 모든 서버에서 공격 대상 1순위입니다. 일반 계정으로 들어와 sudo를 쓰는 편이 안전합니다.")),
+        Some("yes") => out.push(f(Level::Bad, "root로 바로 로그인 가능", "root 계정은 모든 서버에서 공격 대상 1순위입니다. 일반 계정으로 들어와 sudo를 쓰는 편이 안전합니다.").set(&[("PermitRootLogin", "no")])),
         Some("no") => out.push(f(Level::Good, "root 로그인 막힘", "root로는 직접 들어올 수 없습니다.")),
         Some(v) => out.push(f(Level::Info, &format!("root 로그인: {v}"), "키가 있을 때만 root로 들어올 수 있습니다.")),
         None => {}
     }
     if yes("permitemptypasswords") {
-        out.push(f(Level::Bad, "빈 비밀번호 허용", "비밀번호가 없는 계정으로도 들어올 수 있습니다."));
+        out.push(f(Level::Bad, "빈 비밀번호 허용", "비밀번호가 없는 계정으로도 들어올 수 있습니다.").set(&[("PermitEmptyPasswords", "no")]));
     }
     let ports = all(eff, "port");
     if !ports.is_empty() && ports != ["22"] {
@@ -296,11 +313,11 @@ fn weak_in(eff: &[(String, String)], key: &str, weak: &[&str]) -> Vec<String> {
 fn extra_findings(eff: &[(String, String)], out: &mut Vec<Finding>) {
     let yes = |k: &str| first(eff, k) == Some("yes");
     if yes("x11forwarding") {
-        out.push(f(Level::Info, "X11 전달(원격 GUI 창) 허용", "서버의 그래픽 창을 내 PC 에 띄우는 기능입니다. 쓰지 않는다면 X11Forwarding no 가 좋습니다."));
+        out.push(f(Level::Info, "X11 전달(원격 GUI 창) 허용", "서버의 그래픽 창을 내 PC 에 띄우는 기능입니다. 쓰지 않는다면 X11Forwarding no 가 좋습니다.").set(&[("X11Forwarding", "no")]));
     }
     if let Some(n) = first(eff, "maxauthtries").and_then(|v| v.parse::<u32>().ok()) {
         if n > 6 {
-            out.push(f(Level::Info, &format!("한 번 접속에 인증 시도 {n}번까지 허용"), "기본(6)보다 큽니다. 3~6 정도로 줄이는 것이 좋습니다."));
+            out.push(f(Level::Info, &format!("한 번 접속에 인증 시도 {n}번까지 허용"), "기본(6)보다 큽니다. 3~6 정도로 줄이는 것이 좋습니다.").set(&[("MaxAuthTries", "4")]));
         }
     }
     if yes("permituserenvironment") {
@@ -311,7 +328,7 @@ fn extra_findings(eff: &[(String, String)], out: &mut Vec<Finding>) {
         _ => {}
     }
     if yes("allowagentforwarding") {
-        out.push(f(Level::Info, "에이전트 전달 허용", "ssh -A 로 내 PC 의 키를 이 서버에서 빌려 쓸 수 있습니다. 쓰지 않는다면 AllowAgentForwarding no 가 안전합니다."));
+        out.push(f(Level::Info, "에이전트 전달 허용", "ssh -A 로 내 PC 의 키를 이 서버에서 빌려 쓸 수 있습니다. 쓰지 않는다면 AllowAgentForwarding no 가 안전합니다.").set(&[("AllowAgentForwarding", "no")]));
     }
     let weak: Vec<String> = [("ciphers", WEAK_CIPHERS, "암호"), ("macs", WEAK_MACS, "무결성 검사(MAC)"), ("kexalgorithms", WEAK_KEX, "키 교환")]
         .iter()
