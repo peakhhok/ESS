@@ -781,7 +781,59 @@ impl Service {
         self.activity("server", &format!("서버를 삭제했습니다: {name}"), None);
         // The recordings of a server that is gone go with it (they are listed per server).
         let _ = ess_core::sesslog::delete_server(&self.log_root(), id);
+        let _ = ess_core::reportstore::delete_server(&self.report_root(), id);
         Ok(())
+    }
+
+    // ---- saved security reports (저장된 리포트) --------------------------------------------
+
+    fn report_root(&self) -> PathBuf {
+        self.path.parent().map(Path::to_path_buf).unwrap_or_default().join("saved-reports")
+    }
+
+    /// Keep a security report that was just run (the JSON the screen gets). Best effort: the report is
+    /// already on the screen, so a failure to store it is not an error for the caller.
+    pub fn save_report(&self, server_id: &str, report: &serde_json::Value) {
+        let count = |k: &str| report.get(k).and_then(|v| v.as_u64()).unwrap_or(0) as u32;
+        let _ = self.with_vault(|v| {
+            let meta = ess_core::reportstore::Meta {
+                server_id: server_id.to_string(),
+                server_name: v.data.server(server_id)?.name.clone(),
+                at: now(),
+                score: report.get("score").and_then(|x| x.as_u64()).unwrap_or(0).min(100) as u8,
+                good: count("good"),
+                info: count("info"),
+                warn: count("warn"),
+                bad: count("bad"),
+                unknown: count("unknown"),
+            };
+            ess_core::reportstore::save(&self.report_root(), &v.report_store_key(), &meta, report)?;
+            Ok(())
+        });
+    }
+
+    pub fn saved_reports(&self, server_id: Option<&str>) -> Result<Vec<ess_core::reportstore::Info>> {
+        let key = self.with_vault(|v| Ok(v.report_store_key()))?;
+        Ok(ess_core::reportstore::list(&self.report_root(), &key, server_id))
+    }
+
+    pub fn saved_report(&self, id: &str) -> Result<(ess_core::reportstore::Meta, serde_json::Value)> {
+        let key = self.with_vault(|v| Ok(v.report_store_key()))?;
+        ess_core::reportstore::read(&self.report_root(), &key, id)
+    }
+
+    pub fn saved_report_delete(&self, id: &str) -> Result<()> {
+        self.with_vault(|_| Ok(()))?;
+        ess_core::reportstore::delete(&self.report_root(), id)?;
+        self.activity("check", "저장된 리포트 하나를 삭제했습니다", id.split('/').next());
+        Ok(())
+    }
+
+    pub fn saved_reports_delete_server(&self, server_id: &str) -> Result<usize> {
+        self.with_vault(|_| Ok(()))?;
+        let n = ess_core::reportstore::delete_server(&self.report_root(), server_id)?;
+        self.activity("check", &format!("저장된 리포트 {n}개를 삭제했습니다"), Some(server_id));
+        Ok(n)
     }
 
     // ---- session recordings (세션 기록) ---------------------------------------------------

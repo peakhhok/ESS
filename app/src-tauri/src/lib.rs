@@ -344,6 +344,34 @@ fn add_server(state: State<AppState>, input: ServerInput) -> R<String> {
     state.svc.add_server(input).map_err(e)
 }
 
+/// Saved security reports (one server or all), newest first.
+#[tauri::command]
+fn report_saved_list(state: State<AppState>, server_id: Option<String>) -> R<Vec<ess_core::reportstore::Info>> {
+    state.svc.saved_reports(server_id.as_deref()).map_err(e)
+}
+
+#[derive(serde::Serialize)]
+struct SavedReport {
+    meta: ess_core::reportstore::Meta,
+    report: serde_json::Value,
+}
+
+#[tauri::command]
+fn report_saved_read(state: State<AppState>, id: String) -> R<SavedReport> {
+    let (meta, report) = state.svc.saved_report(&id).map_err(e)?;
+    Ok(SavedReport { meta, report })
+}
+
+#[tauri::command]
+fn report_saved_delete(state: State<AppState>, id: String) -> R<()> {
+    state.svc.saved_report_delete(&id).map_err(e)
+}
+
+#[tauri::command]
+fn report_saved_delete_server(state: State<AppState>, server_id: String) -> R<usize> {
+    state.svc.saved_reports_delete_server(&server_id).map_err(e)
+}
+
 /// The newest entries of the ESS 로그 (what was done in this app), newest first.
 #[tauri::command]
 fn activity_list(state: State<AppState>, limit: Option<usize>) -> R<Vec<ess_core::activity::Entry>> {
@@ -1281,6 +1309,9 @@ async fn security_report(state: State<'_, AppState>, server_id: String, sudo_pas
     let pw = pick_sudo(&state.svc, &server_id, &key, sudo_password, false);
     let r = ess_ssh::security_report(&server, &key, &via, pw.as_deref(), ess_ssh::Timeouts::default()).await.map_err(e)?;
     state.svc.activity("check", &format!("보안 리포트를 점검했습니다 (점수 {})", r.score), Some(&server_id));
+    if let Ok(json) = serde_json::to_value(&r) {
+        state.svc.save_report(&server_id, &json);
+    }
     Ok(r)
 }
 
@@ -1849,6 +1880,10 @@ pub fn run() {
             update_server,
             set_session_log,
             activity_list,
+            report_saved_list,
+            report_saved_read,
+            report_saved_delete,
+            report_saved_delete_server,
             activity_clear,
             remove_server,
             update_settings,
