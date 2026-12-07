@@ -24,22 +24,6 @@ fn now() -> u64 {
         .unwrap_or(0)
 }
 
-/// File name for an exported key: `ess_<label>_<id>`, restricted to characters that are safe on
-/// every filesystem (the label is user-supplied and must not be able to escape the directory).
-fn export_file_name(label: &str, id: &str) -> String {
-    let mut safe: String = label
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c.to_ascii_lowercase() } else { '-' })
-        .take(40)
-        .collect();
-    safe = safe.trim_matches('-').to_string();
-    if safe.is_empty() {
-        safe = "key".into();
-    }
-    let id: String = id.chars().filter(|c| c.is_ascii_alphanumeric()).take(16).collect();
-    format!("ess_{safe}_{id}")
-}
-
 #[derive(Debug, Serialize)]
 pub struct Status {
     pub exists: bool,
@@ -523,26 +507,6 @@ impl Service {
             v.data.keys.retain(|k| k.id != id);
             v.save(&self.path)
         })
-    }
-
-    /// Encrypt one key (or stored password) into a file only ESS can open: the master password is asked
-    /// again, and `export_password` protects the file (it is not the master password). The key never
-    /// leaves ESS as plain text; load the file into another vault with the backup loader. Returns the
-    /// file's bytes and a safe suggested name.
-    pub fn make_key_export(&self, master_password: &str, export_password: &str, id: &str) -> Result<(Vec<u8>, String)> {
-        // Re-verify against the vault file, not just the unlocked session (like change_password).
-        drop(Vault::load(&self.path, master_password)?);
-        check_new_password(export_password).map_err(|_| Error::Invalid(format!("the file's password must be at least {MIN_PASSWORD_LEN} characters")))?;
-        let entry = self.with_vault(|v| {
-            let k = v.data.key(id)?;
-            if !k.is_key() && !k.is_password() {
-                return Err(Error::Invalid("a temporary certificate login cannot be exported".into()));
-            }
-            Ok(k.clone())
-        })?;
-        let name = format!("{}.essbackup", export_file_name(&entry.label, id));
-        let bytes = ess_core::backup::create_for_keys(vec![entry], export_password, now())?;
-        Ok((bytes, name))
     }
 
     // ---- backup file -------------------------------------------------------------------
@@ -1679,8 +1643,6 @@ mod tests {
             let mut g = s.inner();
             g.vault.as_mut().unwrap().data.add_key(cert);
         }
-        let err = s.make_key_export("a-long-password", "export-password", &id).unwrap_err().to_string();
-        assert!(err.contains("certificate"), "{err}");
         assert!(s.rename_key(&id, "x").is_err(), "saving a vault that holds one fails instead of writing the key");
     }
 
@@ -1898,45 +1860,6 @@ mod tests {
     }
 
     #[test]
-    fn a_key_leaves_only_as_an_encrypted_file_that_another_vault_can_load() {
-        let (s, d) = svc();
-        s.create("a-long-password").unwrap();
-        s.generate_key("My Key/../x").unwrap();
-        s.add_password("nas", "nas-secret-pw").unwrap();
-        let ov = s.overview().unwrap();
-        let k = ov.keys.iter().find(|k| k.label.starts_with("My")).unwrap();
-        let pw = ov.keys.iter().find(|k| k.label == "nas").unwrap();
-
-        assert!(s.make_key_export("wrong-password!!", "export-password", &k.id).is_err(), "master password is re-checked");
-        assert!(s.make_key_export("a-long-password", "short", &k.id).is_err(), "the file's password must be long enough");
-        assert!(s.make_key_export("a-long-password", "export-password", "nope").is_err(), "unknown key");
-
-        let (bytes, name) = s.make_key_export("a-long-password", "export-password", &k.id).unwrap();
-        assert!(name.starts_with("ess_my-key-") && name.ends_with(".essbackup") && !name.contains(['/', '\\']), "{name}");
-        let text = String::from_utf8_lossy(&bytes).to_string();
-        assert!(!text.contains("OPENSSH") && !text.contains("PRIVATE"), "no plain key in the file");
-        assert!(ess_core::backup::open(&bytes, "a-long-password").is_err(), "the master password does not open it");
-
-        // A stored account password travels the same way.
-        let (pbytes, _) = s.make_key_export("a-long-password", "export-password", &pw.id).unwrap();
-        assert!(!String::from_utf8_lossy(&pbytes).contains("nas-secret-pw"));
-
-        // Another vault loads it and ends up with the very same key.
-        let other = Service::new(d.path().join("other.ess"));
-        other.create("another-long-password").unwrap();
-        other.stage_backup(bytes).unwrap();
-        let sum = other.open_staged_backup("export-password").unwrap();
-        assert_eq!((sum.servers, sum.keys), (0, 1));
-        let r = other.load_staged_backup(ess_core::backup::MergeOptions::default()).unwrap();
-        assert_eq!(r.keys_added, 1);
-        let got = other.overview().unwrap().keys.remove(0);
-        assert_eq!(got.public_openssh, k.public_openssh);
-
-        s.lock().unwrap();
-        assert!(s.make_key_export("a-long-password", "export-password", &k.id).is_err(), "a locked vault exports nothing");
-    }
-
-    #[test]
     fn jump_host_is_validated_and_a_rejected_change_changes_nothing() {
         let (s, _d) = svc();
         s.create("a-long-password").unwrap();
@@ -2032,14 +1955,5 @@ mod tests {
         assert!(go(&a, &f).is_err());
         assert!(tauri::async_runtime::block_on(s.forward_states()).is_empty());
         tauri::async_runtime::block_on(s.stop_forwards(None));
-    }
-
-    #[test]
-    fn export_file_names_are_safe() {
-        assert_eq!(export_file_name("prod fleet", "ab12"), "ess_prod-fleet_ab12");
-        assert_eq!(export_file_name("../../etc/passwd", "ab12"), "ess_etc-passwd_ab12");
-        assert_eq!(export_file_name("한글", "ab12"), "ess_key_ab12");
-        assert_eq!(export_file_name("", "../x"), "ess_key_x");
-        assert!(export_file_name(&"a".repeat(500), "ab12").len() < 70);
     }
 }

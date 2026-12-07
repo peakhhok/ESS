@@ -68,7 +68,6 @@
  "'{0}' 키의 개인키를 이 PC의 파일로 저장합니다. ESS 없이 ssh -i 등으로 로그인할 때 쓸 수 있습니다.": "Saves the private key of '{0}' as a file on this PC, so you can log in without ESS, e.g. with ssh -i.",
  "내보낸 파일은 암호화되지 않은 평문입니다. 가진 사람은 누구나 이 키로 로그인할 수 있으니, 보관과 삭제는 직접 책임져야 합니다. 이 키를 회전해도 이미 내보낸 파일은 따라 바뀌지 않습니다.": "The exported file is unencrypted plain text. Anyone who has it can log in with this key, so keeping and deleting it is your responsibility. Rotating this key does not change files you already exported.",
  "저장 위치: 내 사용자 폴더의 .ssh 폴더 (같은 이름의 파일이 있으면 덮어쓰지 않습니다)": "Saved to: the .ssh folder in your user folder (an existing file with the same name is not overwritten)",
- "내보내기": "Export",
  "저장했습니다: {0}": "Saved: {0}",
  "'{0}' 키를 영구 삭제합니다.": "Permanently deletes key '{0}'.",
  "삭제하면 되돌릴 수 없습니다. 이 키로만 접속되는 서버가 있다면 접속할 수 없게 됩니다.": "This cannot be undone. Any server reachable only with this key will no longer be accessible.",
@@ -99,16 +98,5 @@
  "{0}대 완료, {1}대는 확인이 필요합니다. 옛 키는 아직 필요하므로 퇴역하지 않았습니다.": "{0} done, {1} need attention. The old key is still needed, so it was not retired.",
  "닫기": "Close",
  "실패한 {0}대 재시도": "Retry {0} failed",
- "회전 결과": "Rotation result",
- "ESS 키 파일 불러오기": "Load ESS key file",
- "다른 PC의 ESS에서 내보낸 키 파일을 불러옵니다": "Load a key file exported from ESS on another PC",
- "'{0}' 비밀번호를 암호화한 파일로 저장합니다. 다른 PC의 ESS에서만 열 수 있습니다.": "Save the password '{0}' as an encrypted file. Only ESS on another PC can open it.",
- "'{0}' 키를 암호화한 파일로 저장합니다. 다른 PC의 ESS에서만 열 수 있고, 일반 SSH 프로그램에서는 쓸 수 없습니다.": "Save the key '{0}' as an encrypted file. Only ESS on another PC can open it; ordinary SSH programs cannot use it.",
- "파일은 아래 '파일 비밀번호'로 암호화됩니다. 마스터 비밀번호와 다른, 긴 비밀번호를 쓰세요. 이 파일과 비밀번호를 가진 사람은 이 키로 접속할 수 있으니, 비밀번호는 파일과 다른 경로로 전하세요. 파일 비밀번호를 잊으면 열 수 없습니다.": "The file is encrypted with the 'File password' below. Use a long one that differs from your master password. Anyone with the file and its password can sign in with this key, so pass the password on by a different route than the file. If you forget it, the file cannot be opened.",
- "마스터 비밀번호 (확인용)": "Master password (to confirm)",
- "파일 비밀번호": "File password",
- "8자 이상, 12자 이상을 권합니다": "At least 8 characters; 12 or more recommended",
- "파일 비밀번호 확인": "Confirm file password",
- "파일 비밀번호가 일치하지 않습니다": "The file passwords do not match",
- "키 내보내기": "Export key"
+ "회전 결과": "Rotation result"
 }

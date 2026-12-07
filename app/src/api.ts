@@ -594,7 +594,6 @@ export const api = {
   renameKey: (id: string, label: string) => invoke<void>("rename_key", { id, label }),
   addPassword: (label: string, password: string) => invoke<void>("add_password", { label, password }),
   setPassword: (id: string, password: string) => invoke<void>("set_password", { id, password }),
-  keyExport: (id: string, masterPassword: string, exportPassword: string) => invoke<string | null>("key_export", { id, masterPassword, exportPassword }),
   backupExport: (masterPassword: string, backupPassword: string, options: BackupOptions) => invoke<string | null>("backup_export", { masterPassword, backupPassword, options }),
   backupPick: () => invoke<string | null>("backup_pick"),
   backupOpen: (password: string) => invoke<BackupSummary>("backup_open", { password }),

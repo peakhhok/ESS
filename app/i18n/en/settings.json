@@ -69,5 +69,5 @@
  "한국어": "한국어",
  "언어 / Language": "Language / 언어",
  "도움": "Help",
- "다른 PC로 옮길 때: 키 카드의 ‘내보내기’로 암호화된 파일을 만들고, 새 PC의 ESS에서 ‘ESS 키 파일 불러오기’로 가져옵니다. 키는 평문 파일로 나가지 않습니다.": "Moving to another PC: use 'Export' on a key card to make an encrypted file, then 'Load ESS key file' in ESS on the new PC. The key never leaves as a plain file."
+ "다른 PC로 옮길 때: 위 ‘백업 파일 만들기’에서 ‘키와 비밀번호 포함’을 켜서 암호화된 파일을 만들고, 새 PC의 ESS에서 불러옵니다. 키는 평문 파일로 나가지 않습니다.": "Moving to another PC: turn on 'Include keys and passwords' under 'Make backup file' above, then load the encrypted file in ESS on the new PC. Keys never leave as plain files."
 }

@@ -177,37 +177,6 @@ fn import_key(state: State<AppState>, label: String, text: String, passphrase: O
     state.svc.import_key(&label, &text, passphrase.as_ref().map(|p| p.as_str())).map_err(e)
 }
 
-/// Save one key (or stored password) as a file only ESS can open, after re-checking the master password.
-/// `export_password` protects the file. The place is chosen in a native "save as" dialog opened from here;
-/// the key itself never goes to the UI and never reaches the disk as plain text. Returns the path, or
-/// `None` when the user closed the dialog.
-#[tauri::command]
-async fn key_export(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    id: String,
-    master_password: String,
-    export_password: String,
-) -> R<Option<String>> {
-    let (master_password, export_password) = (zeroize::Zeroizing::new(master_password), zeroize::Zeroizing::new(export_password));
-    let svc = state.svc.clone();
-    let (bytes, name) = blocking(move || svc.make_key_export(&master_password, &export_password, &id)).await?;
-    let app2 = app.clone();
-    let picked = tauri::async_runtime::spawn_blocking(move || {
-        app2.dialog().file().set_title("키 파일 저장").set_file_name(name).add_filter("ESS 백업", &["essbackup"]).blocking_save_file()
-    })
-    .await
-    .map_err(|e| e.to_string())?;
-    let Some(path) = picked.and_then(|p| p.into_path().ok()) else { return Ok(None) };
-    let tmp = path.with_extension("essbackup.tmp");
-    std::fs::write(&tmp, &bytes).map_err(|e| e.to_string())?;
-    std::fs::rename(&tmp, &path).map_err(|e| {
-        let _ = std::fs::remove_file(&tmp);
-        e.to_string()
-    })?;
-    Ok(Some(path.display().to_string()))
-}
-
 /// Make a backup file of the servers and settings (plus what `options` adds), after re-checking the master
 /// password. The file's place is chosen in a native "save as" dialog opened from here. Returns the path, or
 /// `None` when the user closed the dialog.
@@ -1743,7 +1712,6 @@ pub fn run() {
             set_password,
             rename_key,
             delete_key,
-            key_export,
             backup_export,
             backup_pick,
             backup_open,
