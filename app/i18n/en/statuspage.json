@@ -48,9 +48,9 @@
  "볼 항목을 고르세요": "Choose what to show",
  "눌러서 자세히 보기": "Click for details",
  "자세히 ›": "Details ›",
- "보고 싶은 항목을 고르고, 카드를 끌어 옮기고 크기를 바꿉니다": "Choose the cards to show, drag them around and resize them",
  "끌어서 크기 조절": "Drag to resize",
  "창이 좁아 카드를 한 줄로 쌓아 보여 줍니다": "The window is narrow, so the cards are stacked in one column",
- "카드를 끌어 옮기고, 오른쪽 아래 모서리를 끌어 크기를 바꿉니다": "Drag a card to move it, and drag its bottom-right corner to resize it",
- "배치 초기화": "Reset layout"
+ "배치 초기화": "Reset layout",
+ "보고 싶은 카드를 고르고 배치를 초기화합니다 (카드는 편집을 켜지 않아도 끌어서 옮기고 테두리로 크기를 바꿀 수 있습니다)": "Choose which cards to show and reset the layout (cards can be dragged and resized by their edges without turning on editing)",
+ "카드를 끌어 옮기고, 오른쪽·아래 테두리나 모서리를 끌어 크기를 바꿉니다": "Drag a card to move it, and drag its right or bottom edge or its corner to resize it"
 }

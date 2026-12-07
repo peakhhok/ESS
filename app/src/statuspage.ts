@@ -83,7 +83,7 @@ export function renderStatus(container: HTMLElement, ov: Overview) {
     const shown = shownCards();
     let editing = false;
     const editEl = h("div", { class: "st-edit" });
-    const editBtn = h("button", { class: "btn small", type: "button", title: t("보고 싶은 항목을 고르고, 카드를 끌어 옮기고 크기를 바꿉니다"), onclick: () => { editing = !editing; paintEdit(); } }, t("✎ 편집"));
+    const editBtn = h("button", { class: "btn small", type: "button", title: t("보고 싶은 카드를 고르고 배치를 초기화합니다 (카드는 편집을 켜지 않아도 끌어서 옮기고 테두리로 크기를 바꿀 수 있습니다)"), onclick: () => { editing = !editing; paintEdit(); } }, t("✎ 편집"));
     const errEl = h("div", {});
     const cpuEl = h("div", {});
     const memEl = h("div", {});
@@ -138,20 +138,26 @@ export function renderStatus(container: HTMLElement, ov: Overview) {
     const relayout = () => { layout = settle(layout, visible()); applyLayout(layout); };
     const applyShown = () => { for (const c of CARD_IDS) slots[c].hidden = !shown.has(c); relayout(); };
 
+    let justDragged = false; // the click that ends a drag must not open the card
     /** Drag a card (move) or its corner (resize); the others make room, and the grid cell it would take shows as a ghost. */
     function startDrag(id: CardId, mode: "move" | "resize", ev: PointerEvent, axis: "xy" | "x" | "y" = "xy") {
-      if (!editing || stacked() || ev.button !== 0) return;
-      ev.preventDefault();
+      if (stacked() || ev.button !== 0) return;
+      // outside "편집" a card is moved by pressing and dragging it (past a few pixels, so a plain click still opens it);
+      // buttons, fields, links and the process table keep working as they do
+      const lazy = mode === "move" && !editing;
+      if (lazy && (ev.target as HTMLElement).closest("input, button, select, textarea, a, th.sortable, tr.dt-click, .st-scroll")) return;
+      if (!lazy) ev.preventDefault();
       const el = slots[id];
       const m = pitch();
       const from = { ...layout[id] };
       const sx = ev.clientX, sy = ev.clientY;
       let trial = layout;
-      el.setPointerCapture(ev.pointerId);
-      el.classList.add("dragging");
-      dash.classList.add("busy");
+      let active = !lazy;
+      const activate = () => { active = true; el.setPointerCapture(ev.pointerId); el.classList.add("dragging"); dash.classList.add("busy"); };
+      if (active) activate();
       const move = (e: PointerEvent) => {
         const dx = e.clientX - sx, dy = e.clientY - sy;
+        if (!active) { if (Math.hypot(dx, dy) < 6) return; activate(); }
         let want: Box;
         if (mode === "move") {
           el.style.left = `${from.x * m.px + dx}px`; el.style.top = `${Math.max(0, from.y * m.py + dy)}px`;
@@ -169,17 +175,19 @@ export function renderStatus(container: HTMLElement, ov: Overview) {
         place(ghost, trial[id]); ghost.hidden = false;
       };
       const end = () => {
-        el.removeEventListener("pointermove", move);
-        el.removeEventListener("pointerup", end);
-        el.removeEventListener("pointercancel", end);
+        window.removeEventListener("pointermove", move);
+        window.removeEventListener("pointerup", end);
+        window.removeEventListener("pointercancel", end);
+        if (!active) return; // it was only a click
+        justDragged = true; window.setTimeout(() => { justDragged = false; }, 60);
         el.classList.remove("dragging"); dash.classList.remove("busy"); ghost.hidden = true;
         layout = settle(trial, visible());
         saveLayout(layout);
         applyLayout(layout);
       };
-      el.addEventListener("pointermove", move);
-      el.addEventListener("pointerup", end);
-      el.addEventListener("pointercancel", end);
+      window.addEventListener("pointermove", move);
+      window.addEventListener("pointerup", end);
+      window.addEventListener("pointercancel", end);
     }
     for (const c of CARD_IDS) {
       slots[c].addEventListener("pointerdown", (e) => {
@@ -187,7 +195,7 @@ export function renderStatus(container: HTMLElement, ov: Overview) {
         startDrag(c, grip ? "resize" : "move", e, grip?.classList.contains("r") ? "x" : grip?.classList.contains("b") ? "y" : "xy");
       });
       // while arranging, a click must not open the card's detail view
-      slots[c].addEventListener("click", (e) => { if (editing) { e.stopPropagation(); e.preventDefault(); } }, true);
+      slots[c].addEventListener("click", (e) => { if (editing || justDragged) { e.stopPropagation(); e.preventDefault(); } }, true);
     }
     new ResizeObserver(() => { if (!dash.isConnected) return; applyLayout(layout); }).observe(dash);
 
@@ -203,7 +211,7 @@ export function renderStatus(container: HTMLElement, ov: Overview) {
           saveShown(shown); applyShown();
         } }), cardName(c))),
         h("span", { class: "spacer" }),
-        h("span", { class: "muted" }, stacked() ? t("창이 좁아 카드를 한 줄로 쌓아 보여 줍니다") : t("카드를 끌어 옮기고, 오른쪽 아래 모서리를 끌어 크기를 바꿉니다")),
+        h("span", { class: "muted" }, stacked() ? t("창이 좁아 카드를 한 줄로 쌓아 보여 줍니다") : t("카드를 끌어 옮기고, 오른쪽·아래 테두리나 모서리를 끌어 크기를 바꿉니다")),
         h("button", { class: "btn small ghost", type: "button", onclick: () => { resetLayout(); layout = loadLayout(); relayout(); } }, t("배치 초기화")));
     }
     mainEl.replaceChildren(head, editEl, errEl, dash);

@@ -791,14 +791,17 @@ button.sr-base-i:hover { background: var(--panel-2); }
 .st-slot.dragging { transition: none; z-index: 20; opacity: .92; box-shadow: 0 10px 28px rgba(0,0,0,.5); cursor: grabbing; }
 .st-ghost { position: absolute; border: 2px dashed var(--accent); border-radius: 10px; background: rgba(52, 211, 153, .08); pointer-events: none; transition: left .1s, top .1s, width .1s, height .1s; }
 .st-rz { display: none; }
+.st-dash:not(.stack) .st-rz { display: block; position: absolute; z-index: 2; background: none; }
+.st-dash:not(.stack) .st-rz.r { right: -4px; top: 0; bottom: 22px; width: 10px; cursor: ew-resize; }
+.st-dash:not(.stack) .st-rz.b { bottom: -4px; left: 0; right: 22px; height: 10px; cursor: ns-resize; }
+.st-dash:not(.stack) .st-rz:not(.r):not(.b) { right: 0; bottom: 0; width: 22px; height: 22px; cursor: nwse-resize; z-index: 3; border-bottom-right-radius: 10px; opacity: 0; transition: opacity .15s; background: linear-gradient(135deg, transparent 55%, var(--accent) 55%, var(--accent) 65%, transparent 65%, transparent 75%, var(--accent) 75%, var(--accent) 85%, transparent 85%); }
+.st-dash:not(.stack) .st-slot:hover .st-rz:not(.r):not(.b) { opacity: .7; }
+.st-dash:not(.stack) .st-rz.r:hover, .st-dash:not(.stack) .st-rz.r:active { box-shadow: inset -3px 0 0 var(--accent); }
+.st-dash:not(.stack) .st-rz.b:hover, .st-dash:not(.stack) .st-rz.b:active { box-shadow: inset 0 -3px 0 var(--accent); }
 .st-dash.editing:not(.stack) .st-slot { cursor: grab; touch-action: none; }
 .st-dash.editing:not(.stack) .st-slot > :not(.st-rz) { pointer-events: none; user-select: none; }
 .st-dash.editing:not(.stack) .st-slot::after { content: ""; position: absolute; inset: 0; border: 1px dashed var(--accent); border-radius: 10px; pointer-events: none; }
-.st-dash.editing:not(.stack) .st-rz { display: block; position: absolute; right: 0; bottom: 0; width: 22px; height: 22px; cursor: nwse-resize; z-index: 3; background: linear-gradient(135deg, transparent 55%, var(--accent) 55%, var(--accent) 65%, transparent 65%, transparent 75%, var(--accent) 75%, var(--accent) 85%, transparent 85%); border-bottom-right-radius: 10px; }
-.st-dash.editing:not(.stack) .st-rz.r { right: -4px; bottom: 22px; top: 0; width: 12px; height: auto; cursor: ew-resize; z-index: 2; background: none; border-radius: 0; }
-.st-dash.editing:not(.stack) .st-rz.b { bottom: -4px; right: 22px; left: 0; height: 12px; width: auto; cursor: ns-resize; z-index: 2; background: none; border-radius: 0; }
-.st-dash.editing:not(.stack) .st-rz.r:hover, .st-dash.editing:not(.stack) .st-rz.r:active { box-shadow: inset -3px 0 0 var(--accent); }
-.st-dash.editing:not(.stack) .st-rz.b:hover, .st-dash.editing:not(.stack) .st-rz.b:active { box-shadow: inset 0 -3px 0 var(--accent); }
+.st-dash.editing:not(.stack) .st-rz:not(.r):not(.b) { opacity: 1; }
 .st-dash.stack { display: flex; flex-direction: column; gap: 12px; }
 .st-dash.stack .st-slot { position: static; transition: none; }
 .st-dash.stack .st-slot > :not(.st-rz) { height: auto; }
