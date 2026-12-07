@@ -10,6 +10,7 @@ import { paintServerList } from "./serverlist";
 import { reportEls } from "./statdetail";
 import { clear, h, modal, toast } from "./util";
 import { t, tr } from "./i18n";
+import { roleTags } from "./roles";
 
 export type OpsPage = "services" | "containers" | "updates" | "schedules" | "accounts";
 
@@ -360,7 +361,7 @@ export function renderAccounts(container: HTMLElement, ov: Overview) {
       for (const a of r.accounts) {
         const tr0 = h("tr", { class: a.flags.length ? "flag" : "" },
           h("td", {}, h("b", {}, a.name), a.logged_in ? h("span", { class: "pill ok sr-on" }, t("접속 중")) : null, h("div", { class: "muted" }, `UID ${a.uid} · ${a.can_login ? a.shell.split("/").pop() : t("로그인 셸 없음")}`)),
-          h("td", {}, a.roles.length ? h("div", { class: "sr-roles" }, ...a.roles.map((x) => h("div", {}, tr(x)))) : h("span", { class: "muted" }, t("일반"))),
+          h("td", {}, roleTags(a.roles) ?? h("span", { class: "muted" }, t("일반"))),
           h("td", { class: a.password === "empty" ? "bad" : a.password === "unknown" ? "muted" : "" }, PW[a.password]),
           h("td", {}, a.keys === null ? h("span", { class: "muted" }, t("확인 못 함")) : a.keys.length ? h("span", { title: a.keys.map((k) => `${k.kind} ${k.fingerprint} ${k.comment}`).join("\n") }, t("{0}개", a.keys.length)) : h("span", { class: "muted" }, t("없음"))),
           h("td", { class: a.last_login ? "" : "muted" }, a.last_login ?? (a.last_checked ? t("기록 없음") : t("확인 못 함"))),

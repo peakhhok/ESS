@@ -9,6 +9,7 @@ import { api, errText, type AccountKey, type Grade, type KeyInfo, type Overview,
 import { adminProblem } from "./sshd";
 import { attachToAi } from "./aichat";
 import { clear, copyText, h, modal, toast, type ModalAction } from "./util";
+import { roleTags } from "./roles";
 import { paintServerList } from "./serverlist";
 import { accountPanel } from "./accountpanel";
 
@@ -498,7 +499,7 @@ export function renderSecurity(container: HTMLElement, ov: Overview, go: (page: 
     function acctRow(a: ServerAccount) { return h("tr", { class: a.flags.length ? "flag" : "" },
       h("td", {}, h("b", {}, a.name), a.logged_in ? h("span", { class: "pill ok sr-on" }, t("접속 중")) : null,
         h("div", { class: "muted" }, `UID ${a.uid} · ${a.can_login ? a.shell.split("/").pop() : t("로그인 셸 없음")}`)),
-      h("td", {}, a.roles.length ? h("div", { class: "sr-roles" }, ...a.roles.map((x) => h("div", { class: /비밀번호 없이 모든|UID 0|root 와 거의/.test(x) ? "warn" : "" }, tr(x)))) : h("span", { class: "muted" }, t("일반"))),
+      h("td", {}, roleTags(a.roles) ?? h("span", { class: "muted" }, t("일반"))),
       h("td", { class: a.password === "empty" ? "bad" : a.password === "unknown" ? "muted" : "" }, PW[a.password], a.pw_changed ? h("div", { class: "muted" }, t("변경 {0}", day(a.pw_changed))) : null),
       h("td", {}, a.keys === null ? h("span", { class: "muted" }, t("확인 못 함 (읽기 권한 없음)")) : a.keys.length === 0 ? h("span", { class: "muted" }, t("없음")) :
         h("div", { class: "sr-keys" }, ...a.keys.map((k) => { const m = essKey(k, ov.keys); return h("div", { title: `${k.fingerprint}\n${m.tip}` }, h("span", { class: "mono" }, keyLine(k)), " ", h("span", { class: `sr-tag ${m.cls}` }, m.text)); }))),
