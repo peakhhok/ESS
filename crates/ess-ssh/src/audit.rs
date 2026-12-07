@@ -1646,6 +1646,42 @@ pub async fn security_report(
     Ok(build_report(&parse_facts(&out), ssh.as_ref(), fw.as_ref(), admin, privileged, &server.user, notes))
 }
 
+/// The accounts of a server (the 계정 목록 page): the same facts the security report reads, but only the
+/// account table. Read-only; with administrator rights the password state, sudo roles and keys are filled in.
+#[derive(Debug, Clone, Serialize)]
+pub struct AccountList {
+    pub accounts: Vec<Account>,
+    /// Read with administrator rights (shadow, sudoers, other users' keys).
+    pub privileged: bool,
+    pub admin: Admin,
+    pub os: Option<String>,
+}
+
+pub async fn account_list(server: &Server, key: &KeyEntry, via: &[Hop], sudo_password: Option<&str>, timeouts: Timeouts) -> Result<AccountList> {
+    let want_root = server.user == "root" || sudo_password.is_some_and(|p| !p.is_empty());
+    let h = connect(server, key, via, timeouts.connect, false).await?;
+    let long = Duration::from_secs(90).max(timeouts.command);
+    let res: Result<(String, bool, Admin)> = async {
+        if want_root {
+            match run_root(&h, SCRIPT, sudo_password, long).await? {
+                RootRun::Output(out) => return Ok((out, true, if server.user == "root" { Admin::Root } else { Admin::Sudo })),
+                RootRun::NoAdmin(a) => {
+                    let o = run(&h, "sh -s", lf(SCRIPT).as_bytes(), long).await?;
+                    return Ok((o.stdout, false, a));
+                }
+            }
+        }
+        let o = run(&h, "sh -s", lf(SCRIPT).as_bytes(), long).await?;
+        Ok((o.stdout, false, Admin::NeedPassword))
+    }
+    .await;
+    let _ = h.disconnect(russh::Disconnect::ByApplication, "", "en").await;
+    let (out, privileged, admin) = res?;
+    let facts = parse_facts(&out);
+    let accounts = if facts.complete { accounts_of(&facts) } else { Vec::new() };
+    Ok(AccountList { accounts, privileged, admin, os: facts.os.clone() })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

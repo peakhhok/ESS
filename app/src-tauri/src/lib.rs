@@ -1441,6 +1441,107 @@ async fn install_tools(
     Ok(rep)
 }
 
+// ---- 서비스 · 컨테이너 · 업데이트 · 예약 작업 · 계정 목록 ------------------------------------------------------------
+
+/// The systemd services of a server (read-only, as the login user).
+#[tauri::command]
+async fn services_list(state: State<'_, AppState>, server_id: String) -> R<ess_ssh::ServicesReport> {
+    let (server, key, via) = state.svc.terminal_target(&server_id).map_err(e)?;
+    ess_ssh::services_list(&server, &key, &via, ess_ssh::Timeouts::default()).await.map_err(e)
+}
+
+/// `systemctl status` and the recent journal of one service (read-only).
+#[tauri::command]
+async fn service_status(state: State<'_, AppState>, server_id: String, name: String) -> R<String> {
+    let (server, key, via) = state.svc.terminal_target(&server_id).map_err(e)?;
+    ess_ssh::service_status(&server, &key, &via, &name, ess_ssh::Timeouts::default()).await.map_err(e)
+}
+
+/// Start / stop / restart / reload, enable / disable a service (administrator rights).
+#[tauri::command]
+async fn service_action(
+    state: State<'_, AppState>,
+    server_id: String,
+    name: String,
+    action: String,
+    sudo_password: Option<String>,
+    use_login_password: bool,
+) -> R<ess_ssh::OpResult> {
+    let (server, key, via) = state.svc.terminal_target(&server_id).map_err(e)?;
+    let pw = pick_sudo(&state.svc, &server_id, &key, sudo_password, use_login_password);
+    let r = ess_ssh::service_action(&server, &key, &via, pw.as_deref(), &name, &action, ess_ssh::Timeouts::default()).await.map_err(e)?;
+    state.svc.activity("change", &format!("서비스 {name}: {action} — {}", if r.ok { "성공" } else { "실패" }), Some(&server_id));
+    Ok(r)
+}
+
+/// The containers of a server (Docker or Podman). `as_admin` reads them with administrator rights.
+#[tauri::command]
+async fn containers_list(state: State<'_, AppState>, server_id: String, as_admin: bool, sudo_password: Option<String>, use_login_password: bool) -> R<ess_ssh::ContainersReport> {
+    let (server, key, via) = state.svc.terminal_target(&server_id).map_err(e)?;
+    let pw = pick_sudo(&state.svc, &server_id, &key, sudo_password, use_login_password);
+    ess_ssh::containers_list(&server, &key, &via, pw.as_deref(), as_admin, ess_ssh::Timeouts::default()).await.map_err(e)
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+async fn container_logs(state: State<'_, AppState>, server_id: String, engine: String, id: String, as_admin: bool, sudo_password: Option<String>, use_login_password: bool) -> R<String> {
+    let (server, key, via) = state.svc.terminal_target(&server_id).map_err(e)?;
+    let pw = pick_sudo(&state.svc, &server_id, &key, sudo_password, use_login_password);
+    ess_ssh::container_logs(&server, &key, &via, pw.as_deref(), as_admin, &engine, &id, ess_ssh::Timeouts::default()).await.map_err(e)
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+async fn container_action(state: State<'_, AppState>, server_id: String, engine: String, id: String, action: String, as_admin: bool, sudo_password: Option<String>, use_login_password: bool) -> R<ess_ssh::OpResult> {
+    let (server, key, via) = state.svc.terminal_target(&server_id).map_err(e)?;
+    let pw = pick_sudo(&state.svc, &server_id, &key, sudo_password, use_login_password);
+    let r = ess_ssh::container_action(&server, &key, &via, pw.as_deref(), as_admin, &engine, &id, &action, ess_ssh::Timeouts::default()).await.map_err(e)?;
+    state.svc.activity("change", &format!("컨테이너 {id}: {action} — {}", if r.ok { "성공" } else { "실패" }), Some(&server_id));
+    Ok(r)
+}
+
+/// The updates a server has waiting. `refresh` first updates the package lists (administrator rights).
+#[tauri::command]
+async fn updates_list(state: State<'_, AppState>, server_id: String, refresh: bool, sudo_password: Option<String>, use_login_password: bool) -> R<ess_ssh::UpdatesReport> {
+    let (server, key, via) = state.svc.terminal_target(&server_id).map_err(e)?;
+    let pw = pick_sudo(&state.svc, &server_id, &key, sudo_password, use_login_password);
+    ess_ssh::updates_list(&server, &key, &via, pw.as_deref(), refresh, ess_ssh::Timeouts::default()).await.map_err(e)
+}
+
+/// Install the new versions of exactly the named packages (administrator rights).
+#[tauri::command]
+async fn updates_apply(state: State<'_, AppState>, server_id: String, pm: String, packages: Vec<String>, sudo_password: Option<String>, use_login_password: bool) -> R<ess_ssh::OpResult> {
+    let (server, key, via) = state.svc.terminal_target(&server_id).map_err(e)?;
+    let pw = pick_sudo(&state.svc, &server_id, &key, sudo_password, use_login_password);
+    let r = ess_ssh::updates_apply(&server, &key, &via, pw.as_deref(), &pm, &packages, ess_ssh::Timeouts::default()).await.map_err(e)?;
+    let list = if packages.len() > 6 { format!("{}개", packages.len()) } else { packages.join(", ") };
+    state.svc.activity("change", &format!("업데이트를 적용했습니다 ({list}) — {}", if r.ok { "성공" } else { "실패" }), Some(&server_id));
+    Ok(r)
+}
+
+#[derive(serde::Serialize)]
+struct Schedules {
+    report: ess_ssh::DetailReport,
+    admin: Option<ess_ssh::Admin>,
+}
+
+/// Everything scheduled on a server (cron, systemd timers, at). Read-only; `as_admin` also reads other accounts' crontabs.
+#[tauri::command]
+async fn schedules_list(state: State<'_, AppState>, server_id: String, as_admin: bool, sudo_password: Option<String>, use_login_password: bool) -> R<Schedules> {
+    let (server, key, via) = state.svc.terminal_target(&server_id).map_err(e)?;
+    let pw = pick_sudo(&state.svc, &server_id, &key, sudo_password, use_login_password);
+    let (report, admin) = ess_ssh::schedules_list(&server, &key, &via, pw.as_deref(), as_admin, ess_ssh::Timeouts::default()).await.map_err(e)?;
+    Ok(Schedules { report, admin })
+}
+
+/// The accounts of a server (read-only; with a sudo password the password state, roles and keys are read too).
+#[tauri::command]
+async fn account_list(state: State<'_, AppState>, server_id: String, sudo_password: Option<String>) -> R<ess_ssh::AccountList> {
+    let (server, key, via) = state.svc.terminal_target(&server_id).map_err(e)?;
+    let pw = pick_sudo(&state.svc, &server_id, &key, sudo_password, false);
+    ess_ssh::account_list(&server, &key, &via, pw.as_deref(), ess_ssh::Timeouts::default()).await.map_err(e)
+}
+
 /// Read the server's effective sshd settings. The sudo password (or, with `use_login_password`,
 /// the stored login password) lives only for this call.
 #[tauri::command]
@@ -1887,6 +1988,16 @@ pub fn run() {
             set_session_log,
             activity_list,
             report_saved_list,
+            services_list,
+            service_status,
+            service_action,
+            containers_list,
+            container_logs,
+            container_action,
+            updates_list,
+            updates_apply,
+            schedules_list,
+            account_list,
             report_saved_latest,
             report_saved_read,
             report_saved_delete,

@@ -1063,3 +1063,28 @@ button.sr-base-i:hover { background: var(--panel-2); }
 .db-log .mono { font-size: 11px; }
 .db-log-t { overflow-wrap: anywhere; }
 @media (max-width: 760px) { .db-row { grid-template-columns: 1fr; } .db-head { display: none; } }
+
+/* ---- 서버 운영 (서비스·컨테이너·업데이트·예약 작업·계정 목록) ---- */
+.ops-main { padding-bottom: 24px; }
+.ops-sudo { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 6px 0 10px; font-size: 12px; }
+.ops-sudo input { min-width: 240px; }
+.ops-table { display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); overflow: hidden; margin-top: 8px; }
+.ops-row { display: grid; grid-template-columns: 14px minmax(160px, 2fr) minmax(90px, 1fr) minmax(90px, auto) auto; gap: 10px; align-items: center; padding: 8px 12px; border-bottom: 1px solid var(--line); font-size: 13px; }
+.ops-row:last-child { border-bottom: 0; }
+.ops-row:hover { background: var(--panel-2); }
+.ops-row.failed { background: rgba(220, 38, 38, 0.07); }
+.ops-name { min-width: 0; overflow-wrap: anywhere; }
+.ops-name .muted { font-size: 12px; }
+.ops-dot { width: 10px; height: 10px; border-radius: 50%; background: var(--muted); display: inline-block; }
+.ops-dot.active { background: var(--accent); }
+.ops-dot.failed { background: var(--danger); }
+.ops-dot.activating, .ops-dot.reloading { background: var(--warn); }
+.ops-acts { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+.ops-ports { font-size: 12px; overflow-wrap: anywhere; }
+.ops-en.enabled { color: var(--accent); }
+.ops-en.masked { color: var(--danger); }
+.ops-pkg { grid-template-columns: 22px minmax(160px, 2fr) minmax(160px, 2fr) minmax(80px, 1fr); cursor: pointer; }
+.ops-ver { font-size: 12px; overflow-wrap: anywhere; }
+.ops-sec { margin-left: 8px; }
+.ops-out { max-height: 420px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg, #0b0f19); margin-top: 8px; }
+@media (max-width: 900px) { .ops-row, .ops-pkg { grid-template-columns: 14px 1fr; } .ops-acts { justify-content: flex-start; grid-column: 1 / -1; } }

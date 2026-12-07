@@ -3,7 +3,7 @@ import { tr, trDeep } from "./i18n";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 
 /** Commands whose answer is data (logs, files, chats) or is translated where it is drawn (the security report). */
-const AS_IS = new Set(["security_report", "report_notes", "fetch_logs", "log_sources", "browser_list", "local_list", "local_roots", "browser_read_text", "browser_search", "chat_get", "chat_list", "ai_ask", "overview", "forward_list", "command_help", "terminal_write", "account_names", "account_history", "session_log_read", "session_log_list", "activity_list", "report_saved_list", "report_saved_latest", "report_saved_read", "command_save", "command_delete", "command_order", "org_call"]);
+const AS_IS = new Set(["security_report", "report_notes", "fetch_logs", "log_sources", "browser_list", "local_list", "local_roots", "browser_read_text", "browser_search", "chat_get", "chat_list", "ai_ask", "overview", "forward_list", "command_help", "terminal_write", "account_names", "account_history", "session_log_read", "session_log_list", "activity_list", "report_saved_list", "report_saved_latest", "services_list", "service_status", "containers_list", "container_logs", "updates_list", "account_list", "report_saved_read", "command_save", "command_delete", "command_order", "org_call"]);
 
 /** `invoke`, with the sentences the backend wrote (Korean) shown in the language in use. */
 async function invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
@@ -482,6 +482,17 @@ export interface ChangeRecord {
 /** One saved security report in the list (at: unix seconds). */
 export interface SavedReportInfo { id: string; server_id: string; server_name: string; at: number; score: number; good: number; info: number; warn: number; bad: number; unknown: number }
 
+/** 서비스 · 컨테이너 · 업데이트 · 예약 작업 · 계정 목록 pages. */
+export interface ServiceUnit { name: string; active: string; sub: string; enabled: string; description: string }
+export interface ServicesReport { systemd: boolean; units: ServiceUnit[] }
+export interface ContainerInfo { id: string; name: string; image: string; state: string; status: string; ports: string }
+export interface ContainersReport { engine: string | null; need_admin: boolean; containers: ContainerInfo[]; error: string | null; admin: SshdAdmin | null }
+export interface PkgUpdate { name: string; from: string; to: string; security: boolean; repo: string }
+export interface UpdatesReport { pm: string | null; packages: PkgUpdate[]; reboot_required: boolean; note: string | null; admin: SshdAdmin | null; refreshed: boolean }
+export interface OpResult { ok: boolean; admin: SshdAdmin; output: string; detail: string; reboot_required: boolean }
+export interface SchedulesReport { report: DetailReport; admin: SshdAdmin | null }
+export interface AccountListReport { accounts: ServerAccount[]; privileged: boolean; admin: SshdAdmin; os: string | null }
+
 /** One line of the ESS 로그: something the user did in the app. */
 export interface ActivityEntry { at: number; kind: string; text: string; server?: string }
 
@@ -710,6 +721,16 @@ export const api = {
   serverDisks: (serverId: string, sudoPassword: string | null) => invoke<DiskReport>("server_disks", { serverId, sudoPassword }),
   serverStats: (serverId: string) => invoke<ServerStats>("server_stats", { serverId }),
   securityReport: (serverId: string, sudoPassword: string | null) => invoke<SecurityReport>("security_report", { serverId, sudoPassword }),
+  servicesList: (serverId: string) => invoke<ServicesReport>("services_list", { serverId }),
+  serviceStatus: (serverId: string, name: string) => invoke<string>("service_status", { serverId, name }),
+  serviceAction: (serverId: string, name: string, action: string, sudoPassword: string | null) => invoke<OpResult>("service_action", { serverId, name, action, sudoPassword, useLoginPassword: false }),
+  containersList: (serverId: string, asAdmin: boolean, sudoPassword: string | null) => invoke<ContainersReport>("containers_list", { serverId, asAdmin, sudoPassword, useLoginPassword: false }),
+  containerLogs: (serverId: string, engine: string, id: string, asAdmin: boolean, sudoPassword: string | null) => invoke<string>("container_logs", { serverId, engine, id, asAdmin, sudoPassword, useLoginPassword: false }),
+  containerAction: (serverId: string, engine: string, id: string, action: string, asAdmin: boolean, sudoPassword: string | null) => invoke<OpResult>("container_action", { serverId, engine, id, action, asAdmin, sudoPassword, useLoginPassword: false }),
+  updatesList: (serverId: string, refresh: boolean, sudoPassword: string | null) => invoke<UpdatesReport>("updates_list", { serverId, refresh, sudoPassword, useLoginPassword: false }),
+  updatesApply: (serverId: string, pm: string, packages: string[], sudoPassword: string | null) => invoke<OpResult>("updates_apply", { serverId, pm, packages, sudoPassword, useLoginPassword: false }),
+  schedulesList: (serverId: string, asAdmin: boolean, sudoPassword: string | null) => invoke<SchedulesReport>("schedules_list", { serverId, asAdmin, sudoPassword, useLoginPassword: false }),
+  accountList: (serverId: string, sudoPassword: string | null) => invoke<AccountListReport>("account_list", { serverId, sudoPassword }),
   reportSavedList: (serverId: string | null) => invoke<SavedReportInfo[]>("report_saved_list", { serverId }),
   reportSavedLatest: () => invoke<SavedReportInfo[]>("report_saved_latest"),
   reportSavedRead: (id: string) => invoke<{ meta: Omit<SavedReportInfo, "id">; report: SecurityReport }>("report_saved_read", { id }),

@@ -5,6 +5,7 @@ import { renderKeys } from "./keys";
 import { chooseFirewallServer, renderFirewall } from "./firewallpage";
 import { chooseSecurityServer, renderSecurity } from "./securitypage";
 import { renderDashboard } from "./dashboard";
+import { renderAccounts, renderContainers, renderSchedules, renderServices, renderUpdates } from "./opspages";
 import { renderLogs } from "./logpage";
 import { renderEssLog } from "./esslogpage";
 import { chooseStatusServer, renderStatus } from "./statuspage";
@@ -17,7 +18,7 @@ import { clear, h, toast } from "./util";
 import { bindWorkspace, disposeAllSessions, renderWorkspace } from "./workspace";
 
 import { t } from "./i18n";
-type View = "dashboard" | "servers" | "commands" | "logs" | "status" | "security" | "saved" | "firewall" | "keys" | "tools" | "esslog" | "org" | "settings";
+type View = "dashboard" | "servers" | "commands" | "logs" | "status" | "security" | "saved" | "services" | "containers" | "updates" | "schedules" | "accounts" | "firewall" | "keys" | "tools" | "esslog" | "org" | "settings";
 
 // The browser's own right-click menu (back, reload, save as, print, developer tools) means nothing in this app.
 // Menus the app draws itself call preventDefault first; what is left is plain space. Text fields and a selected
@@ -58,10 +59,10 @@ window.addEventListener("ess-ai-toggle", () => document.querySelector(".nav .nav
 
 // ---- menu order: press and hold an item, then drag it to a new place (saved on this PC) ----
 // Top level: 서버 (a group holding the pages that only make sense with servers), 보안 리포트, 도구, 설정.
-const NAV_DEFAULT = ["dashboard", "servers", "security", "tools", "esslog", "settings"];
+const NAV_DEFAULT = ["dashboard", "servers", "security", "ops", "tools", "esslog", "settings"];
 /** The beta build (with the organization feature) adds 조직 after 도구. */
 let orgOn = false;
-const navDefault = () => (orgOn ? ["dashboard", "servers", "security", "tools", "org", "esslog", "settings"] : NAV_DEFAULT);
+const navDefault = () => (orgOn ? ["dashboard", "servers", "security", "ops", "tools", "org", "esslog", "settings"] : NAV_DEFAULT);
 /** The pages inside the 서버 group, in this order. */
 const SERVER_PAGES: View[] = ["servers", "commands", "keys", "logs", "status", "firewall"];
 const inServerGroup = (v: View) => SERVER_PAGES.includes(v);
@@ -72,12 +73,13 @@ function setServerFolded(v: boolean) {
   try { localStorage.setItem(FOLD_KEY, v ? "1" : "0"); } catch { /* ignore */ }
 }
 /** 보안 리포트 group: 점검 and 저장된 리포트. */
-const SEC_FOLD_KEY = "ess.navSecFold";
-let secFolded = (() => { try { return localStorage.getItem(SEC_FOLD_KEY) === "1"; } catch { return false; } })();
-function setSecFolded(v: boolean) {
-  secFolded = v;
-  try { localStorage.setItem(SEC_FOLD_KEY, v ? "1" : "0"); } catch { /* ignore */ }
+const GROUP_FOLD: Record<string, boolean> = {};
+const groupFolded = (id: string) => (GROUP_FOLD[id] ??= (() => { try { return localStorage.getItem(`ess.navFold.${id}`) === "1"; } catch { return false; } })());
+function setGroupFolded(id: string, v: boolean) {
+  GROUP_FOLD[id] = v;
+  try { localStorage.setItem(`ess.navFold.${id}`, v ? "1" : "0"); } catch { /* ignore */ }
 }
+
 let navDragged = false;
 
 /** The saved order of a menu list: unknown names dropped, a menu added by a newer version at its default place. */
@@ -194,32 +196,32 @@ function paintNav() {
     attachNavDrag(g, "servers", head);
     return g;
   };
-  // 보안 리포트: 점검 (run a check) and 저장된 리포트 (the ones kept from earlier checks)
-  const securityGroup = () => {
-    const open = !secFolded;
-    const onPage = view === "security" || view === "saved";
-    const head = h("button", { class: `item nav-head ${onPage && !open ? "active" : ""}`, "data-view": "security", onclick: () => {
+  // A group of pages under one header (보안 리포트, 서버 운영): the header folds / unfolds it, or opens its first page from elsewhere.
+  const pageGroup = (id: string, label: string, subs: [View, string][]) => {
+    const open = !groupFolded(id);
+    const onPage = subs.some(([v]) => v === view);
+    const head = h("button", { class: `item nav-head ${onPage && !open ? "active" : ""}`, "data-view": id, onclick: () => {
       if (navDragged) return;
-      // from another page the header opens the page; on one of its pages it folds / unfolds the group
-      if (open && onPage) { setSecFolded(true); paintNav(); return; }
-      setSecFolded(false);
-      if (!onPage) view = "security";
+      // from another page the header opens the group's first page; on one of its pages it folds / unfolds the group
+      if (open && onPage) { setGroupFolded(id, true); paintNav(); return; }
+      setGroupFolded(id, false);
+      if (!onPage) view = subs[0][0];
       paintContent(); paintNav();
-    } }, h("span", {}, t("🔍 보안 리포트")),
-      h("span", { class: "nav-right" }, h("span", { class: "fold", title: open ? t("접기") : t("펼치기") }, open ? "▾" : "▸")));
-    const subs = h("div", { class: "nav-sub" }, item("security", t("새 점검"), 0, true), item("saved", t("🗂 저장된 리포트"), 0, true));
-    return h("div", { class: "nav-unit nav-group", "data-view": "security" }, head, open ? subs : null);
+    } }, h("span", {}, label), h("span", { class: "nav-right" }, h("span", { class: "fold", title: open ? t("접기") : t("펼치기") }, open ? "▾" : "▸")));
+    const list = h("div", { class: "nav-sub" }, ...subs.map(([v, l]) => item(v, l, 0, true)));
+    return h("div", { class: "nav-unit nav-group", "data-view": id }, head, open ? list : null);
   };
   const items: Record<string, HTMLElement> = {
     dashboard: item("dashboard", t("🏠 대시보드")),
     servers: serverGroup(),
-    security: securityGroup(), tools: item("tools", t("🧰 도구")), esslog: item("esslog", t("📋 ESS 로그")), ...(orgOn ? { org: item("org", t("🏢 조직")) } : {}), settings: item("settings", t("⚙  설정")),
+    security: pageGroup("security", t("🔍 보안 리포트"), [["security", t("새 점검")], ["saved", t("🗂 저장된 리포트")]]),
+    ops: pageGroup("ops", t("🛠 서버 운영"), [["services", t("🧩 서비스")], ["containers", t("🐳 컨테이너")], ["updates", t("⬆ 업데이트")], ["schedules", t("⏰ 예약 작업")], ["accounts", t("👤 계정 목록")]]), tools: item("tools", t("🧰 도구")), esslog: item("esslog", t("📋 ESS 로그")), ...(orgOn ? { org: item("org", t("🏢 조직")) } : {}), settings: item("settings", t("⚙  설정")),
   };
   const order = navOrder();
   for (const id of order) {
     const el = items[id];
     if (!el) continue;
-    if (id === "security") attachNavDrag(el, id, el.querySelector<HTMLElement>(".nav-head") ?? el);
+    if (id === "security" || id === "ops") attachNavDrag(el, id, el.querySelector<HTMLElement>(".nav-head") ?? el);
     else if (id !== "servers") attachNavDrag(el, id);
     nav.append(el);
   }
@@ -247,6 +249,11 @@ function paintContent() {
     if (page === "firewall") chooseFirewallServer(id); else chooseToolsServer(id);
     view = page; paintContent(); paintNav();
   }, view === "saved" ? "saved" : "check");
+  else if (view === "services") renderServices(content, overview);
+  else if (view === "containers") renderContainers(content, overview);
+  else if (view === "updates") renderUpdates(content, overview);
+  else if (view === "schedules") renderSchedules(content, overview);
+  else if (view === "accounts") renderAccounts(content, overview);
   else if (view === "firewall") renderFirewall(content, overview);
   else if (view === "keys") renderKeys(content, overview, reload);
   else if (view === "tools") renderTools(content, overview);
