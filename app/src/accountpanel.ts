@@ -104,7 +104,7 @@ export function accountPanel(serverId: string, name: string, done: () => void): 
       } catch (e) { failed(e); }
       lockBtn.disabled = false;
     });
-    const delBtn = h("button", { class: "btn small danger", type: "button", disabled: !!i.block_delete }, t("삭제…"));
+    const delBtn = h("button", { class: "btn small danger", type: "button", disabled: !!i.block_delete }, t("삭제"));
     if (i.block_delete) delBtn.title = tr(i.block_delete);
     delBtn.addEventListener("click", () => void deleteDialog(i));
     bar.append(lockBtn, delBtn);

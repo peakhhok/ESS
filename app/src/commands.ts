@@ -113,7 +113,7 @@ export function commandPane(getList: () => CustomCommand[], deps: CommandPaneDep
     const shown = list.filter((c) => !needle || c.name.toLowerCase().includes(needle) || c.command.toLowerCase().includes(needle));
     if (shown.length === 0) {
       items.append(h("div", { class: "empty" }, list.length === 0
-        ? h("div", {}, h("p", {}, h("b", {}, t("아직 커스텀 명령어가 없습니다"))), h("p", {}, t("자주 치는 명령을 ＋ 로 저장해 두면 블록을 눌러 터미널에 입력할 수 있습니다.")))
+        ? h("div", {}, h("p", {}, h("b", {}, t("아직 커스텀 명령어가 없습니다"))), h("p", {}, t("자주 입력하는 명령을 ＋ 로 저장해 두면 블록을 눌러 터미널에 입력할 수 있습니다.")))
         : h("div", {}, t("검색 결과가 없습니다"))));
       return;
     }

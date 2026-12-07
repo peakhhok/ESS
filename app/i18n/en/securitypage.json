@@ -166,5 +166,7 @@
  "명령을 복사했습니다": "Command copied",
  "이 명령으로 같은 내용을 볼 수 있습니다": "This command shows the same thing",
  "서버가 돌려준 내용": "What the server answered",
- "(출력 없음)": "(no output)"
+ "(출력 없음)": "(no output)",
+ "설정 파일 위치": "Where the setting is kept",
+ "한 파일에 적혀 있지 않습니다. 서버에서 실행 중인 프로그램이 정합니다.": "It is not written in a single file. The program running on the server decides."
 }

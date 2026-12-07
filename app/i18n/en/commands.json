@@ -13,7 +13,7 @@
  "예) nginx 재시작": "e.g. Restart nginx",
  "예) sudo systemctl restart {서비스}": "e.g. sudo systemctl restart {service}",
  "이름과 명령어를 모두 입력하세요": "Enter both a name and a command",
- "자주 치는 명령을 ＋ 로 저장해 두면 블록을 눌러 터미널에 입력할 수 있습니다.": "Save commands you type often with ＋, then click a block to type it into the terminal.",
+ "자주 입력하는 명령을 ＋ 로 저장해 두면 블록을 눌러 터미널에 입력할 수 있습니다.": "Save commands you type often with ＋, then click a block to type it into the terminal.",
  "커스텀 명령어": "Custom commands",
  "커스텀 명령어 {0}개 추가": "{0} custom commands added",
  "커스텀 명령어 삭제": "Delete custom command",

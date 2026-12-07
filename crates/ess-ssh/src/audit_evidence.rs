@@ -3,7 +3,7 @@
 //! Rule-based, no guessing: every check is matched (by section and title) to the part of the facts it
 //! was judged from. The lines shown are what the server printed (SSH settings as `sshd -T` prints
 //! them, `stat`, `ss` … lines as they came); where the script only kept a yes/no or a count, a short
-//! labelled line says it. A check without a source simply has no "근거" button.
+//! labelled line says it. A check without a source simply has no evidence panel.
 
 use super::*;
 
@@ -16,6 +16,8 @@ pub struct Evidence {
     pub lines: Vec<String>,
     /// Said under the lines: why there are none, or what was left out.
     pub note: Option<String>,
+    /// Where the setting itself lives on the server (files, with `file:line  text` where it was found).
+    pub files: Vec<String>,
 }
 
 const MAX_LINES: usize = 14;
@@ -35,7 +37,7 @@ fn finish(f: &Facts, command: &str, mut lines: Vec<String>, extra: Option<String
             "아무것도 출력되지 않았습니다. 이 명령에서는 '해당하는 것이 없다'는 뜻입니다.".to_string()
         });
     }
-    Evidence { command: command.to_string(), lines, note }
+    Evidence { command: command.to_string(), lines, note, files: Vec::new() }
 }
 
 /// The lines the script printed for these keys, as they were.
@@ -338,12 +340,129 @@ impl Evidence {
     }
 }
 
+
+const SSHD_FILES: &str = "/etc/ssh/sshd_config, /etc/ssh/sshd_config.d/*.conf";
+
+/// Where the configuration behind this check lives. SSH settings name the file and line the server
+/// actually has them on; for the rest it is the file the setting is kept in (`None` = there is no
+/// file: the value comes from the running system).
+fn config_files(section: &str, title: &str, f: &Facts, ssh: Option<&SshdStatus>, fw: Option<&FirewallStatus>) -> Vec<String> {
+    let one = |s: &str| vec![s.to_string()];
+    let many = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    match section {
+        "ssh" => {
+            let Some(keys) = ssh_keys(title) else { return one(SSHD_FILES) };
+            let found: Vec<String> = ssh
+                .map(|s| s.lines.iter().filter(|l| l.text.split_whitespace().next().is_some_and(|k| keys.contains(&k.to_ascii_lowercase().as_str()))).map(|l| format!("{}:{}   {}", l.file, l.line, l.text.trim())).collect())
+                .unwrap_or_default();
+            if found.is_empty() {
+                vec![format!("{SSHD_FILES} — 여기에 적혀 있지 않으면 sshd 의 기본값을 쓰고 있다는 뜻입니다")]
+            } else {
+                found
+            }
+        }
+        "firewall" => match fw.and_then(|x| x.backend) {
+            Some(crate::firewall::FwBackend::Firewalld) => many(&["/etc/firewalld/firewalld.conf", "/etc/firewalld/zones/*.xml"]),
+            _ => many(&["/etc/default/ufw", "/etc/ufw/user.rules", "/etc/ufw/user6.rules", "/etc/ufw/before.rules"]),
+        },
+        "accounts" => {
+            let t = title;
+            if t.contains("NOPASSWD") || t.contains("sudo") && !t.contains("그룹") {
+                many(&["/etc/sudoers", "/etc/sudoers.d/*"])
+            } else if t.contains("비밀번호가 비어") || t.starts_with("root 계정") {
+                many(&["/etc/shadow"])
+            } else if t.starts_with("관리자(sudo) 권한") {
+                many(&["/etc/group", "/etc/sudoers"])
+            } else if t.contains("SSH 키") || t.contains("authorized_keys") {
+                many(&["~/.ssh/authorized_keys (각 계정의 홈 폴더)"])
+            } else if t.contains("중요 파일") {
+                many(&["/etc/passwd", "/etc/shadow", "/etc/gshadow", "/etc/sudoers", "/etc/ssh/sshd_config"])
+            } else if t.contains("setuid") {
+                Vec::new()
+            } else {
+                many(&["/etc/passwd", "/etc/group"])
+            }
+        }
+        "password" => {
+            let t = title;
+            if t.contains("강도") || t.contains("최소 길이") || t.contains("비밀번호 검사") {
+                many(&["/etc/security/pwquality.conf", "/etc/pam.d/common-password (Debian 계열) 또는 /etc/pam.d/system-auth (RHEL 계열)"])
+            } else if t.contains("다시 쓰") {
+                many(&["/etc/pam.d/common-password", "/etc/pam.d/system-auth"])
+            } else if t.contains("마다 바꾸게") || t.contains("만료되지 않습니다") {
+                many(&["/etc/login.defs"])
+            } else {
+                many(&["/etc/shadow", "/etc/login.defs"])
+            }
+        }
+        "login" => {
+            let t = title;
+            if t.contains("faillock") {
+                let mut v = many(&["/etc/security/faillock.conf"]);
+                v.extend(f.raw.get("FAILLOCK_PAM").into_iter().flatten().cloned());
+                v
+            } else if t.contains("fail2ban") {
+                many(&["/etc/fail2ban/jail.local", "/etc/fail2ban/jail.d/*.conf", "/etc/fail2ban/jail.conf (기본값, 직접 고치지 않습니다)"])
+            } else if t.contains("접속 중인 세션") {
+                many(&["/var/run/utmp"])
+            } else if f.failed_src.as_deref() == Some("file") {
+                many(&["/var/log/auth.log 또는 /var/log/secure"])
+            } else {
+                many(&["systemd 저널 (journalctl) — 파일로는 /var/log/journal 또는 /run/log/journal"])
+            }
+        }
+        "updates" => {
+            let t = title;
+            if t.contains("재시작") {
+                many(&["/var/run/reboot-required"])
+            } else if t.contains("패키지 목록") {
+                many(&["/var/lib/apt/periodic/update-success-stamp"])
+            } else if t.contains("unattended") || t.contains("자동") {
+                match f.pm.as_deref() {
+                    Some("dnf") => many(&["/etc/dnf/automatic.conf"]),
+                    Some("yum") => many(&["/etc/yum/yum-cron.conf"]),
+                    _ => many(&["/etc/apt/apt.conf.d/20auto-upgrades", "/etc/apt/apt.conf.d/50unattended-upgrades"]),
+                }
+            } else if t.contains("패키지 관리자") {
+                Vec::new()
+            } else {
+                many(&["/etc/apt/sources.list, /etc/apt/sources.list.d/ (apt) 또는 /etc/yum.repos.d/ (dnf·yum)"])
+            }
+        }
+        "ports" => {
+            if title.starts_with("IPv6") {
+                many(&["/etc/default/ufw"])
+            } else {
+                // a listening port is decided by the program that opened it, not by one file
+                Vec::new()
+            }
+        }
+        "system" => {
+            let t = title;
+            if t.contains("ASLR") || t.contains("SYN") || t.contains("ip_forward") {
+                many(&["/etc/sysctl.conf", "/etc/sysctl.d/*.conf"])
+            } else if t.contains("SELinux") {
+                many(&["/etc/selinux/config"])
+            } else if t.contains("AppArmor") || t.contains("접근 제한 장치") {
+                many(&["/etc/apparmor.d/", "/etc/selinux/config"])
+            } else if t.contains("시간") {
+                many(&["/etc/systemd/timesyncd.conf", "/etc/chrony.conf 또는 /etc/chrony/chrony.conf"])
+            } else if t.starts_with("디스크") {
+                many(&["/etc/fstab"])
+            } else {
+                Vec::new()
+            }
+        }
+        _ => Vec::new(),
+    }
+}
+
 /// Give every check the evidence it was judged from (when it has a known source).
 pub(crate) fn attach(sections: &mut [Section], f: &Facts, ssh: Option<&SshdStatus>, fw: Option<&FirewallStatus>) {
     for s in sections.iter_mut() {
         let id = s.id.clone();
         for c in s.checks.iter_mut() {
-            c.evidence = match id.as_str() {
+            let ev = match id.as_str() {
                 "ssh" => ssh_evidence(f, c, ssh),
                 "firewall" => Some(firewall_evidence(f, fw)),
                 "accounts" => accounts_evidence(f, c),
@@ -354,6 +473,10 @@ pub(crate) fn attach(sections: &mut [Section], f: &Facts, ssh: Option<&SshdStatu
                 "system" => system_evidence(f, c),
                 _ => None,
             };
+            c.evidence = ev.map(|mut e| {
+                e.files = config_files(&id, &c.title, f, ssh, fw);
+                e
+            });
         }
     }
 }

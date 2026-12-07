@@ -600,7 +600,7 @@ ol.steps { margin: 8px 0 8px 18px; padding: 0; font-size: 13px; line-height: 1.6
 .sr-row.bad { background: rgba(248, 113, 113, 0.07); }
 .sr-row.warn { background: rgba(251, 191, 36, 0.05); }
 .sr-ic { flex: none; width: 20px; height: 20px; border-radius: 50%; border: 1px solid var(--line); display: inline-flex; align-items: center; justify-content: center; font-size: 12px; margin-top: 1px; }
-.sr-txt { min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.sr-txt { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
 .sr-t { font-weight: 600; }
 .sr-d { font-size: 12px; white-space: pre-wrap; word-break: break-word; }
 .sr-fix { font-size: 12px; color: #a7f3d0; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
@@ -949,8 +949,6 @@ button.sr-base-i:hover { background: var(--panel-2); }
 .btn.small { padding: 2px 8px; font-size: 12px; }
 .pill.role-root { color: #93c5fd; border-color: #1e3a8a; }
 .pill.role-subadmin { color: #c4b5fd; border-color: #4c1d95; }
-.sr-change { margin-top: 6px; }
-.sr-change-box { padding: 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); display: flex; flex-direction: column; gap: 4px; font-size: 12px; }
 /* the blinking cursor in the terminal sample (settings) */
 .term-cursor { display: inline-block; width: 1ch; vertical-align: text-bottom; animation: term-blink 1.1s steps(1) infinite; }
 .term-cursor.block { background: var(--cur, currentColor); height: 1.15em; }
@@ -979,7 +977,17 @@ button.sr-base-i:hover { background: var(--panel-2); }
 .acp-type { width: 100%; margin-top: 4px; }
 .callout.ok { border-color: #14513c; background: #0b2a20; }
 /* "근거": command + what the server printed, under a report item */
-.sr-ev { margin-top: 6px; }
+.sr-row.has-ev { cursor: pointer; align-items: flex-start; }
+.sr-row.has-ev:hover { background-image: linear-gradient(rgba(127, 127, 127, 0.06), rgba(127, 127, 127, 0.06)); }
+.sr-row.has-ev:focus-visible { outline: 2px solid var(--accent, #34d399); outline-offset: -2px; }
+.sr-chev { flex: none; color: var(--muted); font-size: 12px; line-height: 20px; transition: transform 0.22s ease; }
+.sr-row.open .sr-chev { transform: rotate(180deg); }
+/* the opened part slides down: a grid row that goes from 0 to its content height */
+.sr-ev { display: grid; grid-template-rows: 0fr; transition: grid-template-rows 0.22s ease; cursor: auto; }
+.sr-row.open .sr-ev { grid-template-rows: 1fr; }
+.sr-ev-in { overflow: hidden; min-height: 0; visibility: hidden; transition: visibility 0s linear 0.22s; }
+.sr-row.open .sr-ev-in { visibility: visible; transition-delay: 0s; }
+@media (prefers-reduced-motion: reduce) { .sr-ev, .sr-chev { transition: none; } }
 .sr-ev-box { margin-top: 6px; padding: 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); display: flex; flex-direction: column; gap: 4px; font-size: 12px; }
 .sr-ev-h { font-size: 11px; }
 .sr-ev-cmd { display: flex; align-items: center; gap: 8px; }

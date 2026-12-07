@@ -42,22 +42,9 @@ pub struct Check {
     pub fix: Option<String>,
     /// Where in the app the fix can be done: `firewall` or `tools`.
     pub page: Option<String>,
-    /// A concrete change that would fix it (SSH settings), to be shown before/after and applied only
-    /// after the user agrees. Empty when there is none.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub change: Vec<Change>,
     /// The command that shows the same thing and what the server answered ("근거").
     #[serde(skip_serializing_if = "Option::is_none")]
     pub evidence: Option<Evidence>,
-}
-
-/// One SSH setting the report proposes to change: what it is now and what it would become.
-#[derive(Debug, Clone, Serialize)]
-pub struct Change {
-    pub name: String,
-    /// The value in effect now (`None` when it could not be read).
-    pub from: Option<String>,
-    pub to: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -768,7 +755,7 @@ pub(crate) fn cover(fw: Option<&FirewallStatus>, port: u16, proto: &str) -> Cove
 // ---------------------------------------------------------------------------------------------
 
 fn check(grade: Grade, title: impl Into<String>, detail: impl Into<String>) -> Check {
-    Check { grade, title: title.into(), detail: detail.into(), fix: None, page: None, change: Vec::new(), evidence: None }
+    Check { grade, title: title.into(), detail: detail.into(), fix: None, page: None, evidence: None }
 }
 
 impl Check {
@@ -811,12 +798,6 @@ fn ssh_section(ssh: Option<&SshdStatus>, privileged: bool) -> Section {
                     Level::Bad => Grade::Bad,
                 };
                 let mut c = check(grade, f.title.clone(), f.detail.clone());
-                c.change = f
-                    .set
-                    .iter()
-                    .map(|(name, to)| Change { name: name.clone(), from: effective(ssh, &name.to_ascii_lowercase()).map(str::to_string), to: to.clone() })
-                    .filter(|c| c.from.as_deref() != Some(c.to.as_str()))
-                    .collect();
                 if matches!(grade, Grade::Warn | Grade::Bad) {
                     c = c.fix("서버 목록에서 이 서버를 우클릭 → 'SSH 설정'에서 값을 골라 바꿀 수 있습니다(바꾸기 전 백업, 실패하면 자동 복구).");
                 }
@@ -1869,7 +1850,7 @@ ESS_F2B_BIN=1\nESS_F2B_ACTIVE=active\nESS_F2B_JAILS=sshd\nESS_F2B_BANNED=2\nESS_
 ESS_PM=apt\nESS_UPG_N=0\nESS_UPG_SEC=0\nESS_NOW=100\nESS_APT_STAMP=90\nESS_UNATT_BIN=1\nESS_UNATT_ON=Unattended-Upgrade \"1\";\n\
 ESS_LISTEN=tcp LISTEN 0 128 0.0.0.0:22 0.0.0.0:* users:((\"sshd\",pid=1,fd=3))\nESS_LISTEN=tcp LISTEN 0 128 0.0.0.0:3306 0.0.0.0:* users:((\"mysqld\",pid=2,fd=3))\n\
 ESS_SYSCTL=kernel.randomize_va_space 2\nESS_NTP=yes\nESS_APPARMOR=1\nESS_END\n";
-        let ssh = SshdStatus { admin: Admin::Sudo, sshd_path: Some("/usr/sbin/sshd".into()), version: None, effective: Some(vec![("passwordauthentication".into(), "no".into())]), lines: vec![], has_match: false, advanced: String::new(), findings: vec![crate::sshd::Finding { level: Level::Good, title: "비밀번호 로그인이 꺼져 있습니다".into(), detail: String::new(), set: vec![] }] };
+        let ssh = SshdStatus { admin: Admin::Sudo, sshd_path: Some("/usr/sbin/sshd".into()), version: None, effective: Some(vec![("passwordauthentication".into(), "no".into())]), lines: vec![], has_match: false, advanced: String::new(), findings: vec![crate::sshd::Finding { level: Level::Good, title: "비밀번호 로그인이 꺼져 있습니다".into(), detail: String::new() }] };
         let firewall = fw(true, "deny", vec![rule("22/tcp", "ALLOW IN", "Anywhere")]);
         let r = build_report(&parse_facts(good), Some(&ssh), Some(&firewall), Admin::Sudo, true, "hhok", vec![]);
         assert_eq!((r.bad, r.warn), (0, 0), "{:#?}", r.sections.iter().flat_map(|s| s.checks.iter().filter(|c| matches!(c.grade, Grade::Warn | Grade::Bad)).map(|c| &c.title)).collect::<Vec<_>>());
@@ -1878,36 +1859,6 @@ ESS_SYSCTL=kernel.randomize_va_space 2\nESS_NTP=yes\nESS_APPARMOR=1\nESS_END\n";
         assert!(find(&r, "login", "faillock").unwrap().grade == Grade::Info, "key-only SSH: faillock matters little");
         assert!(!r.sections.iter().any(|s| s.id == "password"), "key-only SSH: no password policy section");
         assert!(find(&r, "login", "fail2ban 이 동작").unwrap().detail.contains("sshd"));
-    }
-
-    #[test]
-    fn ssh_findings_carry_the_change_that_would_fix_them() {
-        let eff: Vec<(String, String)> = [("passwordauthentication", "yes"), ("kbdinteractiveauthentication", "yes"), ("usepam", "yes"), ("permitrootlogin", "yes"), ("maxauthtries", "10"), ("x11forwarding", "yes"), ("pubkeyauthentication", "yes")]
-            .iter()
-            .map(|(k, v)| (k.to_string(), v.to_string()))
-            .collect();
-        let ssh = SshdStatus { admin: Admin::Sudo, sshd_path: Some("/usr/sbin/sshd".into()), version: None, effective: Some(eff.clone()), lines: vec![], has_match: false, advanced: String::new(), findings: crate::sshd::assess(&eff) };
-        let sec = ssh_section(Some(&ssh), true);
-        let change = |title: &str| sec.checks.iter().find(|c| c.title.contains(title)).unwrap_or_else(|| panic!("no check {title}")).change.iter().map(|c| format!("{}:{}->{}", c.name, c.from.clone().unwrap_or_default(), c.to)).collect::<Vec<_>>();
-        // one change closes both the password and the keyboard-interactive way in
-        assert_eq!(change("비밀번호 로그인 가능"), ["PasswordAuthentication:yes->no", "KbdInteractiveAuthentication:yes->no"]);
-        assert!(change("키보드 입력").is_empty(), "already covered by the password change");
-        assert_eq!(change("root로 바로"), ["PermitRootLogin:yes->no"]);
-        assert_eq!(change("인증 시도 10번"), ["MaxAuthTries:10->4"]);
-        assert_eq!(change("X11"), ["X11Forwarding:yes->no"]);
-        // only keyboard-interactive on: that finding carries its own change
-        let eff: Vec<(String, String)> = [("passwordauthentication", "no"), ("kbdinteractiveauthentication", "yes")].iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
-        let ssh = SshdStatus { effective: Some(eff.clone()), findings: crate::sshd::assess(&eff), ..ssh };
-        let sec = ssh_section(Some(&ssh), true);
-        let kbd = sec.checks.iter().find(|c| c.title.contains("키보드 입력")).unwrap();
-        assert_eq!(kbd.change.len(), 1);
-        assert_eq!(kbd.change[0].name, "KbdInteractiveAuthentication");
-        // every proposed name is one the safe procedure accepts
-        for c in sec.checks.iter().chain(ssh_section(Some(&SshdStatus { effective: Some(vec![]), ..ssh.clone() }), true).checks.iter()) {
-            for ch in &c.change {
-                assert!(crate::sshd::SSHD_OPTIONS.iter().any(|(n, _)| *n == ch.name), "{}", ch.name);
-            }
-        }
     }
 
     #[test]
@@ -2106,7 +2057,7 @@ ESS_WHO=hhok (192.168.0.10)\nESS_END\n";
         .iter()
         .map(|(k, v)| (k.to_string(), v.to_string()))
         .collect();
-        let ssh = SshdStatus { admin: Admin::Sudo, sshd_path: Some("/usr/sbin/sshd".into()), version: None, effective: Some(eff.clone()), lines: vec![], has_match: false, advanced: String::new(), findings: crate::sshd::assess(&eff) };
+        let ssh = SshdStatus { admin: Admin::Sudo, sshd_path: Some("/usr/sbin/sshd".into()), version: None, effective: Some(eff.clone()), lines: vec![crate::sshd::ConfigLine { file: "/etc/ssh/sshd_config.d/50-x.conf".into(), line: 3, text: "AllowAgentForwarding yes".into() }], has_match: false, advanced: String::new(), findings: crate::sshd::assess(&eff) };
         let extra = "ESS_ACCT=hhok:1000:1000:/home/hhok:/bin/bash\nESS_ACCT=games2:998:998:/var/games:/bin/sh\nESS_SH=hhok:set:20000:\nESS_PWACCT=hhok 100 99999 $1$\nESS_PWQ=minlen=6\nESS_PWQ_PAM=/etc/pam.d/common-password\n\
 ESS_LOGINDEFS=PASS_MAX_DAYS=99999\nESS_FAILLOCK_PAM=/etc/pam.d/common-auth\nESS_FAILLOCK_CONF=deny=5\nESS_NOPASSWD=claude ALL=(ALL) NOPASSWD: ALL\nESS_SUDOLOG=2026-12-01T10:00:00 h sudo[1]:     hhok : TTY=pts/0 ; COMMAND=/usr/bin/ls\n\
 ESS_UNATT_BIN=1\nESS_SELINUX=Permissive\nESS_SYSCTL=net.ipv4.tcp_syncookies 0\nESS_UFW_IPV6=no\nESS_LISTEN=tcp   LISTEN 0 128 [::]:2375 [::]:*\n";
@@ -2121,6 +2072,11 @@ ESS_UNATT_BIN=1\nESS_SELINUX=Permissive\nESS_SYSCTL=net.ipv4.tcp_syncookies 0\nE
         assert_eq!((e.command.as_str(), e.lines.as_slice()), ("sudo sshd -T | grep -iE '^(permitrootlogin)'", &["permitrootlogin yes".to_string()][..]));
         assert_eq!(ev("ssh", "에이전트 전달").lines, ["allowagentforwarding yes"]);
         assert_eq!(ev("ssh", "접속 허용 사용자").lines, ["allowusers claude"]);
+        // where the setting lives: the file and line the server has it on, else the places to look
+        assert_eq!(ev("ssh", "에이전트 전달").files, ["/etc/ssh/sshd_config.d/50-x.conf:3   AllowAgentForwarding yes"]);
+        assert!(ev("ssh", "root로 바로").files[0].contains("/etc/ssh/sshd_config"));
+        assert!(ev("password", "다시 쓰").files.iter().any(|f| f.contains("/etc/pam.d/")));
+        assert!(ev("ports", "MySQL").files.is_empty(), "a listening port has no single config file");
         assert!(ev("firewall", "방화벽은 켜져").lines.contains(&"Default: allow (incoming)".to_string()));
         assert_eq!(ev("accounts", "비밀번호가 비어 있는").lines, ["guest"]);
         assert!(ev("accounts", "중요 파일").lines.iter().any(|l| l == "/etc/shadow 644 root:shadow"));

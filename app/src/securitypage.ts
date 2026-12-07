@@ -5,9 +5,8 @@
 // for SSH settings the page also shows what would change (before → after) and applies it with the same
 // safe procedure as the SSH settings dialog — only after the user agrees — and then checks again.
 
-import { api, errText, type AccountKey, type Grade, type KeyInfo, type Overview, type ReportNote, type SecurityBaseline, type SecurityChange, type SecurityCheck, type SecurityEvidence, type SecurityReport, type ServerAccount } from "./api";
+import { api, errText, type AccountKey, type Grade, type KeyInfo, type Overview, type ReportNote, type SecurityBaseline, type SecurityCheck, type SecurityEvidence, type SecurityReport, type ServerAccount } from "./api";
 import { adminProblem } from "./sshd";
-import { EDIT, ROWS, SAFE, SAYS } from "./sshvalues";
 import { attachToAi } from "./aichat";
 import { clear, copyText, h, modal, toast, type ModalAction } from "./util";
 import { paintServerList } from "./serverlist";
@@ -282,72 +281,42 @@ export function renderSecurity(container: HTMLElement, ov: Overview, go: (page: 
       const noteEl = n && st ? h("div", { class: `sr-note ${st.cls}${stale ? " stale" : ""}` },
         h("b", {}, st.label), n.status === "fixed" ? (stale ? t(" — 그런데 이번 점검에서도 그대로 나옵니다") : t(" — 다시 점검하면 정말 고쳐졌는지 확인합니다")) : "",
         h("span", { class: "muted" }, ` · ${new Date(n.at * 1000).toLocaleDateString()}`), n.reason ? h("div", {}, t("사유: {0}", n.reason)) : null) : null;
-      return h("div", { class: `sr-row ${c.grade}${waives(n) ? " waived" : ""}`, "data-title": c.title }, icon,
+      const el = h("div", { class: `sr-row ${c.grade}${waives(n) ? " waived" : ""}${c.evidence ? " has-ev" : ""}`, "data-title": c.title }, icon,
       h("div", { class: "sr-txt" },
         h("div", { class: "sr-t" }, tr(c.title)),
         noteEl,
         c.detail ? h("div", { class: "sr-d muted" }, tr(c.detail)) : null,
         c.fix ? h("div", { class: "sr-fix" }, h("span", {}, `→ ${tr(c.fix)} `), c.page ? h("button", { class: "btn small", type: "button", onclick: () => go(c.page!, id) }, c.page === "firewall" ? t("방화벽 열기") : t("도구 열기")) : null) : null,
-        c.change?.length && r.privileged ? changeBox(c.change, id) : null,
-        c.evidence ? evidenceBox(c.evidence) : null));
+        c.evidence ? evidenceBox(c.evidence) : null),
+      c.evidence ? h("span", { class: "sr-chev", "aria-hidden": "true" }, "▾") : null);
+      if (c.evidence) {
+        // the whole block opens and closes (clicks on buttons, links and the opened text itself are left alone)
+        el.setAttribute("tabindex", "0");
+        el.setAttribute("aria-expanded", "false");
+        const toggle = () => { const on = el.classList.toggle("open"); el.setAttribute("aria-expanded", String(on)); };
+        el.addEventListener("click", (ev) => {
+          if ((ev.target as HTMLElement).closest("button, a, input, textarea, .sr-ev") || window.getSelection()?.toString()) return;
+          toggle();
+        });
+        el.addEventListener("keydown", (ev) => {
+          if (ev.target === el && (ev.key === "Enter" || ev.key === " ")) { ev.preventDefault(); toggle(); }
+        });
+      }
+      return el;
     };
 
-    /** "근거": the command that shows the same thing and what the server printed (copyable). */
+    /** The opened part of a report item: the command that shows the same thing, what the server printed, and where the setting lives. */
     function evidenceBox(e: SecurityEvidence): HTMLElement {
-      const box = h("div", { class: "sr-ev" });
-      const btn = h("button", { class: "btn small ghost sr-ev-btn", type: "button", "aria-expanded": "false" }, t("근거 보기"));
-      let panel: HTMLElement | null = null;
-      btn.addEventListener("click", () => {
-        if (panel) { panel.remove(); panel = null; btn.textContent = t("근거 보기"); btn.setAttribute("aria-expanded", "false"); return; }
-        const copy = h("button", { class: "btn small ghost", type: "button", title: t("명령 복사") }, t("복사"));
-        copy.addEventListener("click", () => { void copyText(e.command); toast(t("명령을 복사했습니다")); });
-        panel = h("div", { class: "sr-ev-box" },
-          h("div", { class: "muted sr-ev-h" }, t("이 명령으로 같은 내용을 볼 수 있습니다")),
-          h("div", { class: "sr-ev-cmd" }, h("code", { class: "mono" }, e.command), copy),
-          h("div", { class: "muted sr-ev-h" }, t("서버가 돌려준 내용")),
-          e.lines.length ? h("pre", { class: "mono sr-ev-out" }, e.lines.join("\n")) : h("div", { class: "muted sr-ev-none" }, t("(출력 없음)")),
-          e.note ? h("div", { class: "muted sr-ev-note" }, tr(e.note)) : null);
-        box.append(panel);
-        btn.textContent = t("근거 접기");
-        btn.setAttribute("aria-expanded", "true");
-      });
-      box.prepend(btn);
-      return box;
-    }
-
-    /** "설정 바꾸기…": shows each setting before → after; nothing is touched until the user agrees. */
-    function changeBox(change: SecurityChange[], id: string): HTMLElement {
-      const box = h("div", { class: "sr-change" });
-      const label = (name: string) => { const k = Object.keys(EDIT).find((x) => EDIT[x].name === name); return ROWS.find(([x]) => x === k)?.[1] ?? name; };
-      const say = (name: string, v: string | null) => { const k = Object.keys(EDIT).find((x) => EDIT[x].name === name); return v === null ? t("(알 수 없음)") : k ? SAYS(EDIT[k], v) : v; };
-      const open = h("button", { class: "btn small", type: "button" }, t("설정 바꾸기…"));
-      const settings = change.map((c) => [c.name, c.to] as [string, string]);
-      const previous = change.flatMap((c) => (c.from === null ? [] : [[c.name, c.from] as [string, string]]));
-      open.addEventListener("click", () => {
-        const ok = h("button", { class: "btn small primary", type: "button" }, t("이대로 바꾸기"));
-        const no = h("button", { class: "btn small ghost", type: "button" }, t("취소"));
-        no.addEventListener("click", () => box.replaceChildren(open));
-        ok.addEventListener("click", async () => {
-          box.replaceChildren(h("div", { class: "muted" }, t("적용하고 새로 접속해 확인하는 중… (최대 1~2분)")));
-          try {
-            const res = await api.sshdSet(id, settings, previous.length === settings.length ? previous : null, null, false);
-            if (res.outcome === "applied") { toast(t("바꿨습니다. 다시 점검합니다")); await run(id, ""); return; }
-            box.replaceChildren(h("div", { class: `callout ${res.outcome === "not_applied" ? "warn" : "bad"}` }, h("b", {}, res.outcome === "not_applied" ? t("바꾸지 않았습니다") : res.outcome === "rolled_back" ? t("원래대로 되돌렸습니다") : t("확정하지 못했습니다")), h("div", {}, res.detail)), open);
-          } catch (e) {
-            // tried with the sudo password kept for this server; say why it did not work
-            const msg = errText(e);
-            const noPassword = /sudo/.test(msg) && /비밀번호가 필요|needs a password|password for sudo/.test(msg);
-            box.replaceChildren(h("div", { class: "callout bad" }, noPassword ? t("바꾸지 못했습니다. 사유: sudo 권한이 없습니다 (sudo 에 비밀번호가 필요한데 저장된 것이 없습니다. 서버 편집에서 sudo 비밀번호를 저장해 두세요)") : t("바꾸지 못했습니다. 사유: {0}", msg)), open);
-          }
-        });
-        box.replaceChildren(h("div", { class: "sr-change-box" },
-          h("div", {}, h("b", {}, t("바꿀 내용"))),
-          ...change.map((c) => h("div", {}, `· ${label(c.name)}: ${say(c.name, c.from)} → ${say(c.name, c.to)}`, h("span", { class: "muted mono", style: "margin-left:6px" }, `${c.name} ${c.to}`))),
-          h("div", { class: "muted", style: "font-size:11px;margin:4px 0" }, SAFE),
-          h("div", { class: "ssh-confirm-btns" }, ok, no)));
-      });
-      box.append(open);
-      return box;
+      const copy = h("button", { class: "btn small ghost", type: "button", title: t("명령 복사") }, t("복사"));
+      copy.addEventListener("click", () => { void copyText(e.command); toast(t("명령을 복사했습니다")); });
+      return h("div", { class: "sr-ev" }, h("div", { class: "sr-ev-in" }, h("div", { class: "sr-ev-box" },
+        h("div", { class: "muted sr-ev-h" }, t("이 명령으로 같은 내용을 볼 수 있습니다")),
+        h("div", { class: "sr-ev-cmd" }, h("code", { class: "mono" }, e.command), copy),
+        h("div", { class: "muted sr-ev-h" }, t("서버가 돌려준 내용")),
+        e.lines.length ? h("pre", { class: "mono sr-ev-out" }, e.lines.join("\n")) : h("div", { class: "muted sr-ev-none" }, t("(출력 없음)")),
+        e.note ? h("div", { class: "muted sr-ev-note" }, tr(e.note)) : null,
+        h("div", { class: "muted sr-ev-h" }, t("설정 파일 위치")),
+        e.files.length ? h("pre", { class: "mono sr-ev-out" }, e.files.map((f) => tr(f)).join("\n")) : h("div", { class: "muted sr-ev-none" }, t("한 파일에 적혀 있지 않습니다. 서버에서 실행 중인 프로그램이 정합니다.")))));
     }
 
     /** Mark a finding as fixed / false alarm / accepted risk, with a reason. */
