@@ -10,6 +10,7 @@ import { renderDiskDetail } from "./diskdetail";
 import { renderStatDetail, showProcess } from "./statdetail";
 import { fmtBytes } from "./transfers";
 import { bar, fmtPct, fmtRate, fmtUptime, grade, histOf, push, spark, tempGrade } from "./statlib";
+import { CARD_IDS, COLS, fit, loadLayout, MIN, resetLayout, rows, saveLayout, settle, type Box, type CardId, type Layout } from "./statlayout";
 
 import { t } from "./i18n";
 let chosen: string | null = null;
@@ -18,9 +19,12 @@ let intervalSecs = 3;
 let paused = false;
 let detail: "disk" | DetailKind | null = null;
 
-// Which cards to show (edit button): stored on this PC only.
-const CARD_IDS = ["cpu", "mem", "temp", "disk", "net", "procs"] as const;
-type CardId = (typeof CARD_IDS)[number];
+// Which cards to show, and where they sit (edit button): stored on this PC only.
+// Grid sizes of the cards: a cell is CELL_H px high with GAP between cells.
+const CELL_H = 20;
+const GAP = 10;
+/** Below this width the cards are simply stacked. */
+const STACK_BELOW = 620;
 const cardName = (c: CardId) => ({ cpu: t("CPU"), mem: t("메모리"), temp: t("온도"), disk: t("디스크"), net: t("네트워크"), procs: t("프로세스") })[c];
 function shownCards(): Set<CardId> {
   try {
@@ -79,7 +83,7 @@ export function renderStatus(container: HTMLElement, ov: Overview) {
     const shown = shownCards();
     let editing = false;
     const editEl = h("div", { class: "st-edit" });
-    const editBtn = h("button", { class: "btn small", type: "button", title: t("보고 싶은 항목만 골라서 봅니다"), onclick: () => { editing = !editing; paintEdit(); } }, t("✎ 편집"));
+    const editBtn = h("button", { class: "btn small", type: "button", title: t("보고 싶은 항목을 고르고, 카드를 끌어 옮기고 크기를 바꿉니다"), onclick: () => { editing = !editing; paintEdit(); } }, t("✎ 편집"));
     const errEl = h("div", {});
     const cpuEl = h("div", {});
     const memEl = h("div", {});
@@ -100,20 +104,103 @@ export function renderStatus(container: HTMLElement, ov: Overview) {
           h("thead", {}, h("tr", {}, sortBtn("pid", "PID"), h("th", {}, t("사용자")), sortBtn("cpu", "CPU %"), sortBtn("mem", t("메모리 %")), h("th", {}, t("메모리")), h("th", {}, t("스레드")), h("th", {}, t("명령")))),
           procBody)),
         procInfo);
-    const slots: Record<CardId, HTMLElement> = { cpu: cpuEl, mem: memEl, temp: tempEl, disk: diskEl, net: netEl, procs: procCard };
-    const applyShown = () => { for (const c of CARD_IDS) slots[c].hidden = !shown.has(c); };
+    const bodies: Record<CardId, HTMLElement> = { cpu: cpuEl, mem: memEl, temp: tempEl, disk: diskEl, net: netEl, procs: procCard };
+    // every card sits in a slot that is placed on the grid; the handle (bottom right) resizes it
+    const slots = Object.fromEntries(CARD_IDS.map((c) => [c, h("div", { class: "st-slot", "data-card": c }, bodies[c], h("div", { class: "st-rz", title: t("끌어서 크기 조절") }))])) as unknown as Record<CardId, HTMLElement>;
+    const dash = h("div", { class: "st-dash" }, ...CARD_IDS.map((c) => slots[c]));
+    const ghost = h("div", { class: "st-ghost", hidden: true });
+    dash.append(ghost);
+    let layout: Layout = loadLayout();
+    const visible = () => CARD_IDS.filter((c) => shown.has(c));
+    const stacked = () => dash.clientWidth < STACK_BELOW;
+    const pitch = () => { const w = dash.clientWidth; const col = (w - GAP * (COLS - 1)) / COLS; return { col, px: col + GAP, py: CELL_H + GAP }; };
+    const place = (el: HTMLElement, b: Box) => {
+      const m = pitch();
+      el.style.left = `${b.x * m.px}px`; el.style.top = `${b.y * m.py}px`;
+      el.style.width = `${b.w * m.col + (b.w - 1) * GAP}px`; el.style.height = `${b.h * CELL_H + (b.h - 1) * GAP}px`;
+    };
+    /** Put every visible card where `l` says (the one being dragged is left to the pointer). */
+    function applyLayout(l: Layout, skip?: CardId) {
+      const ids = visible();
+      dash.classList.toggle("stack", stacked());
+      if (stacked()) {
+        for (const c of CARD_IDS) { const st = slots[c].style; st.left = st.top = st.width = st.height = ""; }
+        dash.style.height = "";
+        // the cards in reading order: top to bottom, left to right
+        [...ids].sort((a, b) => l[a].y - l[b].y || l[a].x - l[b].x).forEach((c) => dash.append(slots[c]));
+        dash.append(ghost);
+        return;
+      }
+      for (const c of ids) if (c !== skip) place(slots[c], l[c]);
+      dash.style.height = `${Math.max(1, rows(l, ids)) * (CELL_H + GAP) - GAP}px`;
+    }
+    const relayout = () => { layout = settle(layout, visible()); applyLayout(layout); };
+    const applyShown = () => { for (const c of CARD_IDS) slots[c].hidden = !shown.has(c); relayout(); };
+
+    /** Drag a card (move) or its corner (resize); the others make room, and the grid cell it would take shows as a ghost. */
+    function startDrag(id: CardId, mode: "move" | "resize", ev: PointerEvent) {
+      if (!editing || stacked() || ev.button !== 0) return;
+      ev.preventDefault();
+      const el = slots[id];
+      const m = pitch();
+      const from = { ...layout[id] };
+      const sx = ev.clientX, sy = ev.clientY;
+      let trial = layout;
+      el.setPointerCapture(ev.pointerId);
+      el.classList.add("dragging");
+      dash.classList.add("busy");
+      const move = (e: PointerEvent) => {
+        const dx = e.clientX - sx, dy = e.clientY - sy;
+        let want: Box;
+        if (mode === "move") {
+          el.style.left = `${from.x * m.px + dx}px`; el.style.top = `${Math.max(0, from.y * m.py + dy)}px`;
+          want = { ...from, x: from.x + dx / m.px, y: from.y + dy / m.py };
+        } else {
+          const w = Math.max(MIN[id].w * m.col, from.w * m.col + (from.w - 1) * GAP + dx), hgt = Math.max(MIN[id].h * CELL_H, from.h * CELL_H + (from.h - 1) * GAP + dy);
+          el.style.width = `${w}px`; el.style.height = `${hgt}px`;
+          want = { ...from, w: from.w + dx / m.px, h: from.h + dy / m.py };
+        }
+        const snapped = fit(id, want);
+        trial = settle({ ...layout, [id]: snapped }, visible(), id);
+        applyLayout(trial, id);
+        place(ghost, trial[id]); ghost.hidden = false;
+      };
+      const end = () => {
+        el.removeEventListener("pointermove", move);
+        el.removeEventListener("pointerup", end);
+        el.removeEventListener("pointercancel", end);
+        el.classList.remove("dragging"); dash.classList.remove("busy"); ghost.hidden = true;
+        layout = settle(trial, visible());
+        saveLayout(layout);
+        applyLayout(layout);
+      };
+      el.addEventListener("pointermove", move);
+      el.addEventListener("pointerup", end);
+      el.addEventListener("pointercancel", end);
+    }
+    for (const c of CARD_IDS) {
+      slots[c].addEventListener("pointerdown", (e) => startDrag(c, (e.target as HTMLElement).closest(".st-rz") ? "resize" : "move", e));
+      // while arranging, a click must not open the card's detail view
+      slots[c].addEventListener("click", (e) => { if (editing) { e.stopPropagation(); e.preventDefault(); } }, true);
+    }
+    new ResizeObserver(() => { if (!dash.isConnected) return; applyLayout(layout); }).observe(dash);
+
     function paintEdit() {
       editEl.replaceChildren();
       editBtn.classList.toggle("primary", editing);
       editBtn.textContent = editing ? t("✓ 완료") : t("✎ 편집");
+      dash.classList.toggle("editing", editing);
       if (!editing) return;
       editEl.append(h("span", { class: "muted" }, t("볼 항목을 고르세요")),
         ...CARD_IDS.map((c) => h("label", { class: "st-pick" }, h("input", { type: "checkbox", checked: shown.has(c), onchange: (e: Event) => {
           if ((e.target as HTMLInputElement).checked) shown.add(c); else shown.delete(c);
           saveShown(shown); applyShown();
-        } }), cardName(c))));
+        } }), cardName(c))),
+        h("span", { class: "spacer" }),
+        h("span", { class: "muted" }, stacked() ? t("창이 좁아 카드를 한 줄로 쌓아 보여 줍니다") : t("카드를 끌어 옮기고, 오른쪽 아래 모서리를 끌어 크기를 바꿉니다")),
+        h("button", { class: "btn small ghost", type: "button", onclick: () => { resetLayout(); layout = loadLayout(); relayout(); } }, t("배치 초기화")));
     }
-    mainEl.replaceChildren(head, editEl, errEl, h("div", { class: "st-grid" }, cpuEl, memEl, tempEl, diskEl, netEl), procCard);
+    mainEl.replaceChildren(head, editEl, errEl, dash);
     applyShown(); paintEdit();
     head.append(h("b", {}, server.name), h("span", { class: "muted" }, `  ${server.user}@${server.host}`), h("span", { class: "spacer" }),
       h("span", { class: "muted" }, t("갱신 간격")), intervalSel, pauseBtn, editBtn);

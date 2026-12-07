@@ -750,7 +750,7 @@ button.sr-base-i:hover { background: var(--panel-2); }
 .st-stack .used.good { background: var(--accent); } .st-stack .used.warn { background: var(--warn); } .st-stack .used.bad { background: var(--danger); }
 .st-stack .cache { background: #475569; }
 .st-wait { padding: 20px; }
-.st-procs { margin-top: 12px; }
+.st-procs { height: 100%; box-sizing: border-box; }
 .st-scroll { max-height: 420px; overflow: auto; }
 .st-table { width: 100%; border-collapse: collapse; font-size: 12px; }
 .st-table th { text-align: left; color: var(--muted); font-weight: 600; padding: 4px 8px; position: sticky; top: 0; background: var(--panel); }
@@ -780,6 +780,26 @@ button.sr-base-i:hover { background: var(--panel-2); }
 .st-edit:empty { display: none; }
 .st-pick { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
 .st-grid > [hidden], .st-main [hidden] { display: none !important; }
+
+/* the cards sit on a 12-column grid (positions set from statpage.ts); editing = drag to move, corner to resize */
+.st-dash { position: relative; }
+.st-slot { position: absolute; box-sizing: border-box; transition: left .15s, top .15s, width .15s, height .15s; min-width: 0; }
+.st-slot > :not(.st-rz) { height: 100%; }
+.st-slot .st-card { height: 100%; box-sizing: border-box; overflow: auto; scrollbar-width: thin; }
+.st-dash:not(.stack) .st-procs .st-scroll { flex: 1; min-height: 0; max-height: none; }
+.st-dash.busy .st-slot { transition-property: left, top, width, height; }
+.st-slot.dragging { transition: none; z-index: 20; opacity: .92; box-shadow: 0 10px 28px rgba(0,0,0,.5); cursor: grabbing; }
+.st-ghost { position: absolute; border: 2px dashed var(--accent); border-radius: 10px; background: rgba(52, 211, 153, .08); pointer-events: none; transition: left .1s, top .1s, width .1s, height .1s; }
+.st-rz { display: none; }
+.st-dash.editing:not(.stack) .st-slot { cursor: grab; touch-action: none; }
+.st-dash.editing:not(.stack) .st-slot > :not(.st-rz) { pointer-events: none; user-select: none; }
+.st-dash.editing:not(.stack) .st-slot::after { content: ""; position: absolute; inset: 0; border: 1px dashed var(--accent); border-radius: 10px; pointer-events: none; }
+.st-dash.editing:not(.stack) .st-rz { display: block; position: absolute; right: 0; bottom: 0; width: 22px; height: 22px; cursor: nwse-resize; z-index: 2; background: linear-gradient(135deg, transparent 55%, var(--accent) 55%, var(--accent) 65%, transparent 65%, transparent 75%, var(--accent) 75%, var(--accent) 85%, transparent 85%); border-bottom-right-radius: 10px; }
+.st-dash.stack { display: flex; flex-direction: column; gap: 12px; }
+.st-dash.stack .st-slot { position: static; transition: none; }
+.st-dash.stack .st-slot > :not(.st-rz) { height: auto; }
+.st-dash.stack .st-slot .st-card { height: auto; overflow: visible; }
+.st-dash.stack .st-ghost { display: none; }
 
 /* status cards that open a detail view, and the disk detail */
 .st-link { cursor: pointer; }
