@@ -490,7 +490,7 @@ export function renderSecurity(container: HTMLElement, ov: Overview, go: (page: 
       };
       if (r.privileged && !ro) {
         tr0.classList.add("clickable");
-        tr0.title = t("눌러서 이 계정의 흔적을 보고, 잠그거나 삭제합니다");
+        tr0.title = t("눌러서 이 계정의 기록을 보고, 잠그거나 삭제합니다");
         tr0.addEventListener("click", (ev) => { if (!(ev.target as HTMLElement).closest("button,a,input")) toggle(); });
         if (openAcct === a.name) queueMicrotask(toggle);
       }
@@ -511,7 +511,7 @@ export function renderSecurity(container: HTMLElement, ov: Overview, go: (page: 
     return h("div", { class: "sr-card sr-accts" },
       h("div", { class: "sr-card-h" }, h("span", { class: `sr-dot ${flagged ? "warn" : "good"}` }, flagged ? "⚠" : "✓"), h("b", {}, t("👤 계정 현황")), h("span", { class: "muted" }, t(" {0}개 · root, 일반 계정, 로그인 셸이 있는 계정", accts.length))),
       h("div", { class: "sr-acct-wrap" }, h("table", { class: "sr-acct" }, h("thead", {}, head), h("tbody", {}, ...rows))),
-      h("div", { class: "muted sr-base-foot" }, r.privileged && !ro ? t("계정을 누르면 흔적(로그인·프로세스·예약 작업·sudo·파일 등)이 펼쳐지고, 직접 판단해 잠그거나 삭제할 수 있습니다. ") : "", t("모르는 계정이 있다면 직접 만든 것인지 꼭 확인하세요. 마지막 로그인은 터미널 접속만 기록됩니다(ESS 의 점검·파일 작업은 남지 않음). 키에 마우스를 올리면 지문(SHA256)이 보입니다.")));
+      h("div", { class: "muted sr-base-foot" }, r.privileged && !ro ? t("계정을 누르면 기록(로그인·프로세스·예약 작업·sudo·파일 등)이 펼쳐지고, 직접 판단해 잠그거나 삭제할 수 있습니다. ") : "", t("모르는 계정이 있다면 직접 만든 것인지 꼭 확인하세요. 마지막 로그인은 터미널 접속만 기록됩니다(ESS 의 점검·파일 작업은 남지 않음). 키에 마우스를 올리면 지문(SHA256)이 보입니다.")));
   }
 }
 

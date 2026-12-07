@@ -455,7 +455,7 @@ pub(crate) fn parse_updates(out: &str) -> UpdatesReport {
     packages.sort_by(|a, b| b.security.cmp(&a.security).then_with(|| a.name.cmp(&b.name)));
     packages.dedup_by(|a, b| a.name == b.name);
     let note = match pm.as_deref() {
-        Some("apt") => Some("목록은 서버가 마지막으로 저장소를 확인한 때의 것입니다. '저장소 새로 고침'을 누르면 지금 확인합니다(관리자 권한).".to_string()),
+        Some("apt") => Some("목록은 서버가 마지막으로 확인한 때의 것입니다. '새 업데이트 확인'을 누르면 지금 확인합니다.".to_string()),
         Some("pacman") => Some("Arch 는 일부만 올리면 시스템이 깨질 수 있어, 항상 전체를 한꺼번에 업데이트합니다.".to_string()),
         Some(_) => Some("보안 업데이트 구분은 apt(Debian·Ubuntu)에서만 표시합니다.".to_string()),
         None => None,

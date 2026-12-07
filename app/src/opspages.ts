@@ -250,7 +250,7 @@ export function renderUpdates(container: HTMLElement, ov: Overview) {
     const off = new Set<string>(); // unchecked ones
     const load = async (refresh: boolean) => {
       if (refresh && f.sudo.needed(s) && !f.sudo.value()) { toast(t("먼저 위에 sudo 비밀번호를 입력하세요"), "err"); return; }
-      f.main.replaceChildren(head(t("⬆ 업데이트"), s), f.sudo.el, waiting(refresh ? t("저장소에서 목록을 새로 받는 중… (몇십 초 걸릴 수 있습니다)") : t("서버에 연결해 읽는 중…")));
+      f.main.replaceChildren(head(t("⬆ 업데이트"), s), f.sudo.el, waiting(refresh ? t("새 업데이트를 확인하는 중… (몇십 초 걸릴 수 있습니다)") : t("서버에 연결해 읽는 중…")));
       try {
         const r = await api.updatesList(s.id, refresh, refresh ? f.sudo.value() : null);
         if (f.server()?.id !== s.id) return;
@@ -265,7 +265,7 @@ export function renderUpdates(container: HTMLElement, ov: Overview) {
     /** Refreshing the lists runs a program on the server as administrator: it asks first and is written to the ESS 로그. */
     const refreshRepos = async () => {
       if (f.sudo.needed(s) && !f.sudo.value()) { toast(t("먼저 위에 sudo 비밀번호를 입력하세요"), "err"); return; }
-      const i = await modal(t("저장소 새로 고침"), h("div", {}, t("서버에서 관리자 권한으로 패키지 목록을 새로 받습니다. 설치된 것은 바뀌지 않습니다. 몇십 초 걸릴 수 있습니다.")), [{ label: t("취소"), kind: "ghost" }, { label: t("새로 고침"), kind: "primary" }]);
+      const i = await modal(t("새 업데이트 확인"), h("div", {}, t("서버가 저장소에 새 업데이트가 나왔는지 지금 확인합니다. 아무것도 설치하지 않습니다. 몇십 초 걸릴 수 있습니다.")), [{ label: t("취소"), kind: "ghost" }, { label: t("확인"), kind: "primary" }]);
       if (i === 1) void load(true);
     };
     const paint = () => {
@@ -278,7 +278,7 @@ export function renderUpdates(container: HTMLElement, ov: Overview) {
       const sync = () => { count.textContent = t("선택 {0} / {1}", sel().length, r.packages.length); (apply as HTMLButtonElement).disabled = !sel().length; };
       const setAll = (pick: (p: PkgUpdate) => boolean) => { for (const p of r.packages) { if (pick(p)) off.delete(p.name); else off.add(p.name); boxes.get(p.name)!.checked = pick(p); } sync(); };
       const security = r.packages.filter((p) => p.security).length;
-      const bar: Node[] = [head(t("⬆ 업데이트"), s, r.pm ? h("span", { class: "pill" }, r.pm) : null, btn(t("저장소 새로 고침"), () => void refreshRepos()), btn(t("다시 읽기"), () => void load(false))), f.sudo.el];
+      const bar: Node[] = [head(t("⬆ 업데이트"), s, r.pm ? h("span", { class: "pill" }, r.pm) : null, btn(t("새 업데이트 확인"), () => void refreshRepos()), btn(t("다시 읽기"), () => void load(false))), f.sudo.el];
       if (!r.pm) { f.main.replaceChildren(...bar, h("div", { class: "callout warn" }, tr(r.note ?? ""))); return; }
       if (r.reboot_required) bar.push(h("div", { class: "callout warn" }, t("이 서버는 다시 시작이 필요한 상태입니다. (/var/run/reboot-required)")));
       if (!r.packages.length) { f.main.replaceChildren(...bar, h("div", { class: "callout ok" }, t("✓ 설치할 업데이트가 없습니다.")), ...(r.note ? [h("div", { class: "muted lg-pad" }, tr(r.note))] : [])); return; }
@@ -340,7 +340,7 @@ export function renderSchedules(container: HTMLElement, ov: Overview) {
 const PW: Record<ServerAccount["password"], string> = { set: t("있음"), locked: t("잠김"), empty: t("비어 있음!"), none: t("없음"), unknown: t("확인 못 함") };
 
 export function renderAccounts(container: HTMLElement, ov: Overview) {
-  frame(container, ov, "accounts", t("👤 계정 목록"), t("왼쪽에서 서버를 고르면 계정 목록을 읽어 옵니다. 계정을 누르면 흔적을 보고 잠그거나 삭제할 수 있습니다(관리자 권한으로 읽었을 때)."), (f, s) => {
+  frame(container, ov, "accounts", t("👤 계정 목록"), t("왼쪽에서 서버를 고르면 계정 목록을 읽어 옵니다. 계정을 누르면 기록을 보고 잠그거나 삭제할 수 있습니다(관리자 권한으로 읽었을 때)."), (f, s) => {
     let open: string | null = null;
     const load = async (withSudo: boolean) => {
       f.main.replaceChildren(head(t("👤 계정 목록"), s), f.sudo.el, waiting(t("서버에 연결해 읽는 중…")));
@@ -375,7 +375,7 @@ export function renderAccounts(container: HTMLElement, ov: Overview) {
         };
         if (r.privileged) {
           tr0.classList.add("clickable");
-          tr0.title = t("눌러서 이 계정의 흔적을 보고, 잠그거나 삭제합니다");
+          tr0.title = t("눌러서 이 계정의 기록을 보고, 잠그거나 삭제합니다");
           tr0.addEventListener("click", (ev) => { if (!(ev.target as HTMLElement).closest("button,a,input")) toggle(); });
           if (open === a.name) queueMicrotask(toggle);
         }

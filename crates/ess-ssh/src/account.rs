@@ -519,7 +519,7 @@ pub(crate) fn parse_info(name: &str, out: &str) -> Result<AccountInfo> {
         signs.push(format!("홈 밖에 이 계정 소유 파일이 {}{}개 있습니다", outside_files, if outside_more { " 이상" } else { "" }));
     }
     let idle = !used;
-    let text_v = if idle { "안 쓰는 계정으로 보입니다 (최근 로그인·실행 중인 것·예약 작업이 없습니다). 판단은 아래 기록을 보고 직접 하세요.".to_string() } else { "최근에 쓴 흔적이 있습니다. 지우기 전에 아래 기록을 꼭 확인하세요.".to_string() };
+    let text_v = if idle { "안 쓰는 계정으로 보입니다 (최근 로그인·실행 중인 것·예약 작업이 없습니다). 판단은 아래 기록을 보고 직접 하세요.".to_string() } else { "최근에 사용한 기록이 있습니다. 지우기 전에 아래 기록을 꼭 확인하세요.".to_string() };
 
     let nz = |s: String| if s.is_empty() { None } else { Some(s) };
     let sections_out: Vec<InfoSection> = secs

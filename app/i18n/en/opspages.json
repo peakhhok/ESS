@@ -34,7 +34,7 @@
  "왼쪽에서 서버를 고르면 Docker·Podman 컨테이너 목록을 읽어 옵니다. (읽기만 합니다)": "Pick a server on the left to read its Docker / Podman containers. (Read only.)",
  "왼쪽에서 서버를 고르면 cron·systemd 타이머·at 로 예약된 작업을 읽어 옵니다. (읽기만 합니다)": "Pick a server on the left to read what is scheduled with cron, systemd timers and at. (Read only.)",
  "왼쪽에서 서버를 고르면 systemd 서비스 목록을 읽어 옵니다. (읽기만 합니다)": "Pick a server on the left to read its systemd services. (Read only.)",
- "왼쪽에서 서버를 고르면 계정 목록을 읽어 옵니다. 계정을 누르면 흔적을 보고 잠그거나 삭제할 수 있습니다(관리자 권한으로 읽었을 때).": "Pick a server on the left to read its accounts. Click an account to see its traces and lock or delete it (when read as administrator).",
+ "왼쪽에서 서버를 고르면 계정 목록을 읽어 옵니다. 계정을 누르면 기록을 보고 잠그거나 삭제할 수 있습니다(관리자 권한으로 읽었을 때).": "Pick a server on the left to read its accounts. Click an account to see its records and lock or delete it (when read as administrator).",
  "왼쪽에서 서버를 고르면 설치할 수 있는 업데이트 목록을 읽어 옵니다. 처음에는 모두 선택되어 있고, 빼고 싶은 것만 체크를 풀면 됩니다.": "Pick a server on the left to read the updates it can install. All are selected at first; just uncheck what you do not want.",
  "이 계정은 {0} 에 접근할 권한이 없습니다. (docker 그룹이 아니면 관리자 권한이 필요합니다)": "This account may not use {0}. (Unless it is in the docker group, administrator rights are needed.)",
  "이 서버는 systemd 를 쓰지 않는 것 같습니다. (OpenRC·SysV init 등은 아직 지원하지 않습니다)": "This server does not seem to use systemd. (OpenRC, SysV init and the like are not supported yet.)",
@@ -44,8 +44,6 @@
  "자동 시작 켜기": "Enable autostart",
  "자동 시작": "Autostart",
  "잠김": "Locked",
- "저장소 새로 고침": "Refresh repositories",
- "저장소에서 목록을 새로 받는 중… (몇십 초 걸릴 수 있습니다)": "Fetching a fresh list from the repositories… (can take tens of seconds)",
  "전체 {0}개 · 실행 중 {1}개": "{0} in total · {1} running",
  "조건에 맞는 서비스가 없습니다": "No services match",
  "차단됨(masked)": "masked",
@@ -57,11 +55,13 @@
  "🛠 서버 운영": "🛠 Server operations",
  "🧩 서비스": "🧩 Services",
  "sudo 비밀번호 (이 서버에만 사용, 저장 안 함)": "sudo password (used for this server only, not saved)",
- "서버에서 관리자 권한으로 패키지 목록을 새로 받습니다. 설치된 것은 바뀌지 않습니다. 몇십 초 걸릴 수 있습니다.": "Fetches a fresh package list on the server with administrator rights. Nothing installed is changed. It can take tens of seconds.",
  "Arch 는 일부만 올리면 시스템이 깨질 수 있어 전체({0}개)를 한꺼번에 업데이트합니다. 서버에서 관리자 권한으로 실행되며, 몇 분 걸릴 수 있습니다. 끝날 때까지 이 창을 닫지 마세요.": "On Arch, upgrading only some packages can break the system, so all {0} are upgraded together. It runs on the server with administrator rights and can take a few minutes. Do not close this window until it finishes.",
  "계정 잠그기": "Lock account",
  "계정 {0} 을(를) 잠급니다. 접속 중인 세션은 끊깁니다. 언제든 풀 수 있습니다.": "Locks the account {0}. Its open sessions are cut. You can unlock it at any time.",
  "이 서버는 다시 시작이 필요한 상태입니다. (/var/run/reboot-required)": "This server needs a restart. (/var/run/reboot-required)",
  "저장된 sudo 비밀번호를 쓰지 못해 이 계정이 볼 수 있는 것만 보여 줍니다.": "The stored sudo password could not be used, so only what this account can see is shown.",
- "이 서버에 Docker나 Podman이 감지되지 않습니다.": "Docker or Podman was not detected on this server."
+ "이 서버에 Docker나 Podman이 감지되지 않습니다.": "Docker or Podman was not detected on this server.",
+ "새 업데이트 확인": "Check for new updates",
+ "새 업데이트를 확인하는 중… (몇십 초 걸릴 수 있습니다)": "Checking for new updates… (can take tens of seconds)",
+ "서버가 저장소에 새 업데이트가 나왔는지 지금 확인합니다. 아무것도 설치하지 않습니다. 몇십 초 걸릴 수 있습니다.": "The server checks its repositories for new updates now. Nothing is installed. It can take tens of seconds."
 }

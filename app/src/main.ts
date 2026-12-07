@@ -100,7 +100,7 @@ const subOrder = () => savedOrder("ess.navSubOrder", SERVER_PAGES) as View[];
 
 /** Which list an item belongs to: the top-level menu, or the pages inside the 서버 group. */
 interface NavScope { parent: () => HTMLElement; sel: string; key: string }
-const TOP_SCOPE: NavScope = { parent: () => nav, sel: ".nav-unit", key: "ess.navOrder" };
+const TOP_SCOPE: NavScope = { parent: () => nav.querySelector<HTMLElement>(".nav-scroll") ?? nav, sel: ".nav-unit", key: "ess.navOrder" };
 const SUB_SCOPE: NavScope = { parent: () => nav.querySelector<HTMLElement>(".nav-sub") ?? nav, sel: "button.item.sub", key: "ess.navSubOrder" };
 
 function attachNavDrag(el: HTMLElement, id: string, handle: HTMLElement = el, scope: NavScope = TOP_SCOPE) {
@@ -196,19 +196,26 @@ function paintNav() {
     attachNavDrag(g, "servers", head);
     return g;
   };
-  // A group of pages under one header (보안 리포트, 서버 운영): the header folds / unfolds it, or opens its first page from elsewhere.
+  // A group of pages under one header (보안 리포트, 서버 운영, …): the header folds / unfolds it, or opens its first page from
+  // elsewhere. EVERY group built here lets its pages be moved by pressing and holding (the order is kept per group on this
+  // PC), so a new group made with `pageGroup` gets that without doing anything. Keep it that way for any new sub-menu.
   const pageGroup = (id: string, label: string, subs: [View, string][]) => {
     const open = !groupFolded(id);
-    const onPage = subs.some(([v]) => v === view);
+    const key = `ess.navSubOrder.${id}`;
+    const ordered = savedOrder(key, subs.map(([v]) => v)) as View[];
+    const labels = new Map(subs);
+    const onPage = ordered.includes(view);
     const head = h("button", { class: `item nav-head ${onPage && !open ? "active" : ""}`, "data-view": id, onclick: () => {
       if (navDragged) return;
       // from another page the header opens the group's first page; on one of its pages it folds / unfolds the group
       if (open && onPage) { setGroupFolded(id, true); paintNav(); return; }
       setGroupFolded(id, false);
-      if (!onPage) view = subs[0][0];
+      if (!onPage) view = ordered[0];
       paintContent(); paintNav();
     } }, h("span", {}, label), h("span", { class: "nav-right" }, h("span", { class: "fold", title: open ? t("접기") : t("펼치기") }, open ? "▾" : "▸")));
-    const list = h("div", { class: "nav-sub" }, ...subs.map(([v, l]) => item(v, l, 0, true)));
+    const buttons = ordered.map((v) => item(v, labels.get(v) ?? "", 0, true));
+    const list = h("div", { class: "nav-sub" }, ...buttons);
+    ordered.forEach((v, i) => attachNavDrag(buttons[i], v, buttons[i], { parent: () => list, sel: "button.item.sub", key }));
     return h("div", { class: "nav-unit nav-group", "data-view": id }, head, open ? list : null);
   };
   const items: Record<string, HTMLElement> = {
@@ -218,14 +225,16 @@ function paintNav() {
     ops: pageGroup("ops", t("🛠 서버 운영"), [["services", t("🧩 서비스")], ["containers", t("🐳 컨테이너")], ["updates", t("⬆ 업데이트")], ["schedules", t("⏰ 예약 작업")], ["accounts", t("👤 계정 목록")]]), tools: item("tools", t("🧰 도구")), esslog: item("esslog", t("📋 ESS 로그")), ...(orgOn ? { org: item("org", t("🏢 조직")) } : {}), settings: item("settings", t("⚙  설정")),
   };
   const order = navOrder();
+  // the menu scrolls by itself when everything is open; the Claude Code and version buttons below stay in place
+  const scroller = h("div", { class: "nav-scroll" });
+  nav.append(scroller);
   for (const id of order) {
     const el = items[id];
     if (!el) continue;
     if (id === "security" || id === "ops") attachNavDrag(el, id, el.querySelector<HTMLElement>(".nav-head") ?? el);
     else if (id !== "servers") attachNavDrag(el, id);
-    nav.append(el);
+    scroller.append(el);
   }
-  nav.append(h("div", { class: "spacer" }));
   const upd = getAvailableUpdate();
   if (upd) {
     nav.append(h("button", { class: "btn primary", style: "margin-bottom:8px", title: t("새 버전이 있습니다"), onclick: () => void updateDialog(upd) }, t("⬆ 새 버전 v{0}", upd.version)));

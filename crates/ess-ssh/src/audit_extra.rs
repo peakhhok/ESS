@@ -380,7 +380,7 @@ pub(crate) fn account_checks(accts: &[Account], c: &mut Vec<Check>) {
         c.push(check(Grade::Good, format!("계정 {}개를 살펴봤고 이상한 점이 없습니다", accts.len()), "아래 '계정 현황'에서 각 계정의 권한·키·마지막 로그인을 확인하세요. 모르는 계정이 있다면 직접 만든 것인지 꼭 확인하세요."));
     } else {
         let d = flagged.iter().map(|a| format!("{}: {}", a.name, a.flags.join(" / "))).collect::<Vec<_>>().join("\n");
-        c.push(check(Grade::Warn, format!("확인이 필요한 계정이 있습니다: {}", list(&flagged.iter().map(|a| a.name.clone()).collect::<Vec<_>>(), 5)), d).fix("직접 만든 계정이 아니라면 침입 흔적일 수 있습니다. 잠그기: sudo usermod -L -e 1 계정 · 지우기: sudo userdel -r 계정"));
+        c.push(check(Grade::Warn, format!("확인이 필요한 계정이 있습니다: {}", list(&flagged.iter().map(|a| a.name.clone()).collect::<Vec<_>>(), 5)), d).fix("직접 만든 계정이 아니라면 침입으로 생긴 계정일 수 있습니다. 잠그기: sudo usermod -L -e 1 계정 · 지우기: sudo userdel -r 계정"));
     }
 }
 

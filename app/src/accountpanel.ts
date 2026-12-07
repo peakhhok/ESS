@@ -44,7 +44,7 @@ export function accountPanel(serverId: string, name: string, done: () => void): 
   };
 
   async function load() {
-    view.replaceChildren(h("div", { class: "muted" }, t("이 계정의 흔적을 읽는 중…")));
+    view.replaceChildren(h("div", { class: "muted" }, t("이 계정의 기록을 불러오는 중…")));
     try {
       info = await api.accountInfo(serverId, name);
     } catch (e) {

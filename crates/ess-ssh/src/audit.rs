@@ -913,7 +913,7 @@ fn accounts_section(f: &Facts, login_user: &str) -> Section {
     if f.uid0.is_empty() {
         c.push(check(Grade::Good, "root 말고 관리자(UID 0) 계정이 없습니다", ""));
     } else {
-        c.push(check(Grade::Bad, format!("root 와 같은 권한(UID 0)을 가진 계정이 있습니다: {}", list(&f.uid0, 5)), "UID 0 계정은 root 와 똑같이 무엇이든 할 수 있습니다. 직접 만든 게 아니라면 침입 흔적일 수 있습니다.").fix("계정 목록(/etc/passwd)을 확인하고, 필요 없으면 지우거나 UID 를 바꾸세요."));
+        c.push(check(Grade::Bad, format!("root 와 같은 권한(UID 0)을 가진 계정이 있습니다: {}", list(&f.uid0, 5)), "UID 0 계정은 root 와 똑같이 무엇이든 할 수 있습니다. 직접 만든 게 아니라면 침입으로 생긴 계정일 수 있습니다.").fix("계정 목록(/etc/passwd)을 확인하고, 필요 없으면 지우거나 UID 를 바꾸세요."));
     }
     if !f.shadow {
         c.push(check(Grade::Unknown, "비밀번호가 비어 있는 계정을 확인하지 못했습니다", "/etc/shadow 는 관리자 권한이 있어야 읽을 수 있습니다."));

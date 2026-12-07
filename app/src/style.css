@@ -78,6 +78,8 @@ textarea { resize: vertical; min-height: 90px; }
 .nav button.item:hover { background: var(--panel-2); color: var(--text); }
 .nav button.item.active { background: var(--panel-2); color: var(--text); box-shadow: inset 3px 0 0 var(--accent); }
 .nav .spacer { flex: 1; }
+.nav { min-height: 0; overflow: hidden; }
+.nav .nav-scroll { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 4px; margin: 0 -6px; padding: 0 6px; scrollbar-width: thin; }
 .badge { background: var(--warn); color: #3b2a00; border-radius: 10px; font-size: 11px; padding: 0 7px; font-weight: 700; }
 .main { min-width: 0; height: 100%; overflow: hidden; display: flex; flex-direction: column; }
 .page { padding: 22px 26px; overflow: auto; height: 100%; }
@@ -572,6 +574,8 @@ ol.steps { margin: 8px 0 8px 18px; padding: 0; font-size: 13px; line-height: 1.6
 
 /* ---- 보안 리포트 ---- */
 .sr-main { overflow: auto; }
+/* In a scrolling column, a child must never be squeezed to fit — the page scrolls instead. */
+.sr-main > *, .st-main > *, .fw-main > * { flex-shrink: 0; }
 .sr-mini { margin-left: 6px; }
 .sr-mini.good { color: var(--accent); border-color: #14513c; }
 .sr-mini.warn { color: var(--warn); border-color: #6b5313; }
@@ -978,7 +982,9 @@ button.sr-base-i:hover { background: var(--panel-2); }
 .sr-acct tr.clickable:hover td { background: var(--hover, rgba(127, 127, 127, 0.08)); }
 .sr-acct tr.open td { border-bottom-color: transparent; }
 .sr-acct tr.acp-row > td { padding: 0 10px 10px; background: var(--panel); white-space: normal; }
-.acp { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; margin-left: 14px; font-size: 12px; display: flex; flex-direction: column; gap: 8px; }
+/* The opened panel must not decide the table's column widths — otherwise the columns jump when it opens or closes. */
+.sr-acct tr.acp-row > td > * { width: 0; min-width: calc(100% - 14px); box-sizing: border-box; }
+.acp { min-width: 0; overflow-x: auto; border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; margin-left: 14px; font-size: 12px; display: flex; flex-direction: column; gap: 8px; }
 .acp-verdict { padding: 6px 10px; border-radius: 6px; border: 1px solid var(--line); }
 .acp-verdict.idle { border-color: var(--warn); background: rgba(251, 191, 36, 0.08); }
 .acp-verdict.used { border-color: var(--ok, #34d399); background: rgba(52, 211, 153, 0.07); }
