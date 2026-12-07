@@ -834,7 +834,8 @@ mod tests {
         let sc = run_sh(SCHEDULE_SCRIPT);
         assert!(sc.contains("ESS_END"), "{sc}");
         let r = parse_schedules(&sc, true);
-        assert!(r.sections.len() >= 5 && !r.findings.is_empty());
+        // per-account crontabs, system crontab, systemd timers and at are always shown; the periodic folders only where they exist
+        assert!(r.sections.len() >= 4 && !r.findings.is_empty(), "{r:#?}");
     }
 
     #[test]
