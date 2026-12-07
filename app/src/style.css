@@ -577,6 +577,16 @@ ol.steps { margin: 8px 0 8px 18px; padding: 0; font-size: 13px; line-height: 1.6
 .sr-mini.warn { color: var(--warn); border-color: #6b5313; }
 .sr-mini.bad { color: var(--danger); border-color: #7f1d1d; }
 .sr-score { display: flex; flex-direction: column; gap: 8px; padding: 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); }
+.sr-saved-sub { margin: 4px 0 10px; font-size: 12px; }
+.sr-saved { display: flex; flex-direction: column; gap: 6px; }
+.sr-saved-row { display: flex; align-items: center; gap: 12px; padding: 9px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); cursor: pointer; }
+.sr-saved-row:hover, .sr-saved-row:focus-visible { background: var(--panel-2); outline: none; border-color: var(--accent); }
+.sr-saved-when { display: flex; flex-direction: column; min-width: 96px; font-size: 13px; }
+.sr-saved-when .mono { font-size: 12px; }
+.sr-saved-row .sr-mini { margin: 0; min-width: 34px; text-align: center; }
+.sr-saved-diff { min-width: 56px; font-size: 12px; }
+.sr-saved-counts { display: flex; gap: 6px; flex-wrap: wrap; }
+.sr-saved-banner { border-color: var(--accent); margin-bottom: 8px; font-size: 13px; }
 .sr-num { display: flex; align-items: baseline; gap: 6px; }
 .sr-num b { font-size: 40px; line-height: 1; }
 .sr-num span { color: var(--muted); }

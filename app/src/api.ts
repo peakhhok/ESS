@@ -3,7 +3,7 @@ import { tr, trDeep } from "./i18n";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 
 /** Commands whose answer is data (logs, files, chats) or is translated where it is drawn (the security report). */
-const AS_IS = new Set(["security_report", "report_notes", "fetch_logs", "log_sources", "browser_list", "local_list", "local_roots", "browser_read_text", "browser_search", "chat_get", "chat_list", "ai_ask", "overview", "forward_list", "command_help", "terminal_write", "account_names", "account_history", "session_log_read", "session_log_list", "activity_list", "command_save", "command_delete", "command_order", "org_call"]);
+const AS_IS = new Set(["security_report", "report_notes", "fetch_logs", "log_sources", "browser_list", "local_list", "local_roots", "browser_read_text", "browser_search", "chat_get", "chat_list", "ai_ask", "overview", "forward_list", "command_help", "terminal_write", "account_names", "account_history", "session_log_read", "session_log_list", "activity_list", "report_saved_list", "report_saved_read", "command_save", "command_delete", "command_order", "org_call"]);
 
 /** `invoke`, with the sentences the backend wrote (Korean) shown in the language in use. */
 async function invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
@@ -479,6 +479,9 @@ export interface ChangeRecord {
   revert?: [string, string][];
 }
 
+/** One saved security report in the list (at: unix seconds). */
+export interface SavedReportInfo { id: string; server_id: string; server_name: string; at: number; score: number; good: number; info: number; warn: number; bad: number; unknown: number }
+
 /** One line of the ESS 로그: something the user did in the app. */
 export interface ActivityEntry { at: number; kind: string; text: string; server?: string }
 
@@ -707,6 +710,10 @@ export const api = {
   serverDisks: (serverId: string, sudoPassword: string | null) => invoke<DiskReport>("server_disks", { serverId, sudoPassword }),
   serverStats: (serverId: string) => invoke<ServerStats>("server_stats", { serverId }),
   securityReport: (serverId: string, sudoPassword: string | null) => invoke<SecurityReport>("security_report", { serverId, sudoPassword }),
+  reportSavedList: (serverId: string | null) => invoke<SavedReportInfo[]>("report_saved_list", { serverId }),
+  reportSavedRead: (id: string) => invoke<{ meta: Omit<SavedReportInfo, "id">; report: SecurityReport }>("report_saved_read", { id }),
+  reportSavedDelete: (id: string) => invoke<void>("report_saved_delete", { id }),
+  reportSavedDeleteServer: (serverId: string) => invoke<number>("report_saved_delete_server", { serverId }),
   activityList: (limit?: number) => invoke<ActivityEntry[]>("activity_list", { limit: limit ?? null }),
   activityClear: () => invoke<void>("activity_clear"),
   setSessionLog: (serverId: string, on: boolean) => invoke<void>("set_session_log", { serverId, on }),

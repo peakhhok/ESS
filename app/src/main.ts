@@ -16,7 +16,7 @@ import { clear, h, toast } from "./util";
 import { bindWorkspace, disposeAllSessions, renderWorkspace } from "./workspace";
 
 import { t } from "./i18n";
-type View = "servers" | "commands" | "logs" | "status" | "security" | "firewall" | "keys" | "tools" | "esslog" | "org" | "settings";
+type View = "servers" | "commands" | "logs" | "status" | "security" | "saved" | "firewall" | "keys" | "tools" | "esslog" | "org" | "settings";
 
 // The browser's own right-click menu (back, reload, save as, print, developer tools) means nothing in this app.
 // Menus the app draws itself call preventDefault first; what is left is plain space. Text fields and a selected
@@ -69,6 +69,13 @@ let serverFolded = (() => { try { return localStorage.getItem(FOLD_KEY) === "1";
 function setServerFolded(v: boolean) {
   serverFolded = v;
   try { localStorage.setItem(FOLD_KEY, v ? "1" : "0"); } catch { /* ignore */ }
+}
+/** 보안 리포트 group: 점검 and 저장된 리포트. */
+const SEC_FOLD_KEY = "ess.navSecFold";
+let secFolded = (() => { try { return localStorage.getItem(SEC_FOLD_KEY) === "1"; } catch { return false; } })();
+function setSecFolded(v: boolean) {
+  secFolded = v;
+  try { localStorage.setItem(SEC_FOLD_KEY, v ? "1" : "0"); } catch { /* ignore */ }
 }
 let navDragged = false;
 
@@ -186,15 +193,32 @@ function paintNav() {
     attachNavDrag(g, "servers", head);
     return g;
   };
+  // 보안 리포트: 점검 (run a check) and 저장된 리포트 (the ones kept from earlier checks)
+  const securityGroup = () => {
+    const open = !secFolded;
+    const onPage = view === "security" || view === "saved";
+    const head = h("button", { class: `item nav-head ${onPage && !open ? "active" : ""}`, "data-view": "security", onclick: () => {
+      if (navDragged) return;
+      // from another page the header opens the page; on one of its pages it folds / unfolds the group
+      if (open && onPage) { setSecFolded(true); paintNav(); return; }
+      setSecFolded(false);
+      if (!onPage) view = "security";
+      paintContent(); paintNav();
+    } }, h("span", {}, t("🔍 보안 리포트")),
+      h("span", { class: "nav-right" }, h("span", { class: "fold", title: open ? t("접기") : t("펼치기") }, open ? "▾" : "▸")));
+    const subs = h("div", { class: "nav-sub" }, item("security", t("새 점검"), 0, true), item("saved", t("🗂 저장된 리포트"), 0, true));
+    return h("div", { class: "nav-unit nav-group", "data-view": "security" }, head, open ? subs : null);
+  };
   const items: Record<string, HTMLElement> = {
     servers: serverGroup(),
-    security: item("security", t("🔍 보안 리포트")), tools: item("tools", t("🧰 도구")), esslog: item("esslog", t("📋 ESS 로그")), ...(orgOn ? { org: item("org", t("🏢 조직")) } : {}), settings: item("settings", t("⚙  설정")),
+    security: securityGroup(), tools: item("tools", t("🧰 도구")), esslog: item("esslog", t("📋 ESS 로그")), ...(orgOn ? { org: item("org", t("🏢 조직")) } : {}), settings: item("settings", t("⚙  설정")),
   };
   const order = navOrder();
   for (const id of order) {
     const el = items[id];
     if (!el) continue;
-    if (id !== "servers") attachNavDrag(el, id);
+    if (id === "security") attachNavDrag(el, id, el.querySelector<HTMLElement>(".nav-head") ?? el);
+    else if (id !== "servers") attachNavDrag(el, id);
     nav.append(el);
   }
   nav.append(h("div", { class: "spacer" }));
@@ -213,10 +237,10 @@ function paintContent() {
   if (view === "servers" || view === "commands") renderWorkspace(content, overview, reload, view);
   else if (view === "logs") renderLogs(content, overview);
   else if (view === "status") renderStatus(content, overview);
-  else if (view === "security") renderSecurity(content, overview, (page, id) => {
+  else if (view === "security" || view === "saved") renderSecurity(content, overview, (page, id) => {
     if (page === "firewall") chooseFirewallServer(id); else chooseToolsServer(id);
     view = page; paintContent(); paintNav();
-  });
+  }, view === "saved" ? "saved" : "check");
   else if (view === "firewall") renderFirewall(content, overview);
   else if (view === "keys") renderKeys(content, overview, reload);
   else if (view === "tools") renderTools(content, overview);
