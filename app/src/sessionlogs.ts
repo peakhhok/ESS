@@ -25,7 +25,7 @@ export function renderSessionLogs(container: HTMLElement, ov: Overview, tabs: HT
   const servers = [...ov.servers].filter((s) => !s.jump_only).sort((a, b) => a.name.localeCompare(b.name));
   const listEl = h("div", { class: "lg-servers" });
   const mainEl = h("div", { class: "lg-main" });
-  container.append(h("div", { class: "lg" }, h("div", { class: "lg-side" }, h("div", { class: "lg-title" }, t("📜 로그")), tabs, listEl), mainEl));
+  container.append(h("div", { class: "lg" }, h("div", { class: "lg-side" }, h("div", { class: "lg-title" }, t("📜 서버 로그")), tabs, listEl), mainEl));
 
   const paintList = () => {
     clear(listEl);
@@ -46,13 +46,19 @@ export function renderSessionLogs(container: HTMLElement, ov: Overview, tabs: HT
       h("span", { style: "flex:1" }),
       chosen && logs.length ? h("button", { class: "btn small danger", type: "button", onclick: () => void deleteAll(chosen!, logs.length) }, t("이 서버의 기록 모두 삭제")) : null);
     mainEl.append(head,
-      h("div", { class: "muted lg-info" }, t("암호화되어 이 PC 에만 저장되며, 볼트를 열었을 때만 읽을 수 있습니다. 서버 편집에서 ‘세션 기록 저장’을 켠 서버만 기록합니다.")));
+      h("div", { class: "muted lg-info" }, t("암호화되어 이 PC 에만 저장되며, 볼트를 열었을 때만 읽을 수 있습니다. 기록을 켠 서버만 저장합니다.")));
+    const srv = chosen ? servers.find((s) => s.id === chosen) : undefined;
     if (!logs.length) {
+      // one button flips the recording of this server (the same switch as in the server edit dialog)
+      const toggle = srv ? h("button", { class: `btn ${srv.session_log ? "" : "primary"}`, type: "button", onclick: () => void setRecording(srv, !srv.session_log) }, srv.session_log ? t("세션 기록 끄기") : t("세션 기록 켜기")) : null;
       mainEl.append(h("div", { class: "empty" }, h("div", {},
         h("p", {}, h("b", {}, t("저장된 세션 기록이 없습니다"))),
-        h("p", {}, t("서버 편집(✎)에서 ‘세션 기록 저장’을 켜면, 그 서버에 접속한 터미널부터 기록됩니다.")))));
+        srv?.session_log ? h("p", {}, t("이 서버는 기록이 켜져 있습니다. 지금부터 접속하는 터미널이 기록됩니다.")) : null,
+        toggle)));
       return;
     }
+    if (srv && !srv.session_log) head.append(h("button", { class: "btn small primary", type: "button", onclick: () => void setRecording(srv, true) }, t("세션 기록 켜기")));
+    else if (srv) head.append(h("button", { class: "btn small", type: "button", onclick: () => void setRecording(srv, false) }, t("세션 기록 끄기")));
     const rows = h("div", { class: "sl-list" });
     for (const l of logs) {
       rows.append(h("div", { class: "sl-row", onclick: () => { opened = l.id; void paintMain(); } },
@@ -61,6 +67,11 @@ export function renderSessionLogs(container: HTMLElement, ov: Overview, tabs: HT
         h("div", { class: "muted sl-size" }, fmtBytes(l.bytes))));
     }
     mainEl.append(rows);
+  }
+
+  async function setRecording(s: Overview["servers"][number], on: boolean) {
+    try { await api.setSessionLog(s.id, on); s.session_log = on; toast(on ? t("세션 기록을 켰습니다. 지금부터 접속하는 터미널이 기록됩니다") : t("세션 기록을 껐습니다. 이미 저장된 기록은 그대로 있습니다")); } catch (e) { toast(errText(e), "err"); }
+    void paintMain();
   }
 
   async function deleteAll(serverId: string, n: number) {

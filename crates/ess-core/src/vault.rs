@@ -71,6 +71,11 @@ impl Vault {
         crate::sesslog::derive_key(&self.dek)
     }
 
+    /// The key that seals the ESS 로그 (what the user did): derived from the data key like the recordings' key.
+    pub fn activity_log_key(&self) -> SecretKey {
+        crate::activity::derive_key(&self.dek)
+    }
+
     /// Create a new empty vault. Returns it together with the one-time recovery key
     /// that the caller must show to the user.
     pub fn create(password: &str) -> Result<(Self, String)> {

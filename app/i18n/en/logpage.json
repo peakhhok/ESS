@@ -4,7 +4,6 @@
  "커널 메시지": "Kernel messages",
  "서비스별…": "By service…",
  "로그 파일…": "Log file…",
- "📜 로그": "📜 Logs",
  "서버를 먼저 추가하세요. 서버를 고르면 그 서버의 로그를 바로 볼 수 있습니다.": "Add a server first. Pick a server to see its logs right away.",
  "서버에 연결해 로그 목록을 확인하는 중…": "Connecting to the server and checking the log list…",
  "서버에 연결하지 못했습니다: {0}": "Could not connect to the server: {0}",
@@ -42,5 +41,6 @@
  "보이는 로그를 Claude Code 창에 붙입니다": "Attaches the visible log to the Claude Code window",
  "화면: 로그 ({0}) {1}~{2}번째 줄": "Screen: log ({0}) lines {1}–{2}",
  "Claude Code 에게 묻기": "Ask Claude Code",
- "왼쪽에서 서버를 고르면 그 서버의 로그가 나옵니다. 조회만 하며 서버의 어떤 것도 바꾸지 않습니다.": "Pick a server on the left to see its logs. This only reads and changes nothing on the server."
+ "왼쪽에서 서버를 고르면 그 서버의 로그가 나옵니다. 조회만 하며 서버의 어떤 것도 바꾸지 않습니다.": "Pick a server on the left to see its logs. This only reads and changes nothing on the server.",
+ "📜 서버 로그": "📜 Server logs"
 }

@@ -154,6 +154,8 @@ pub struct Service {
     terminals: tokio::sync::Mutex<HashMap<String, TerminalHandle>>,
     /// Open folder panels (one SFTP connection each): id -> browser.
     browsers: tokio::sync::Mutex<HashMap<String, Arc<Browser>>>,
+    /// Which server each open folder panel belongs to (for the ESS 로그).
+    browser_servers: Mutex<HashMap<String, String>>,
     /// The local folder the user last picked for a download, so "overwrite and retry" does not
     /// have to ask again (the UI never supplies a local path for downloads).
     last_download_dir: Mutex<Option<PathBuf>>,
@@ -186,6 +188,7 @@ impl Service {
             inner: Mutex::new(Inner { vault: None, last_activity: Instant::now(), rotating: false, backup_file: None, backup_open: None, lock_requested: false }),
             terminals: tokio::sync::Mutex::new(HashMap::new()),
             browsers: tokio::sync::Mutex::new(HashMap::new()),
+            browser_servers: Mutex::new(HashMap::new()),
             last_download_dir: Mutex::new(None),
             local_panel_dir: Mutex::new(None),
             transfers: Mutex::new(HashMap::new()),
@@ -285,6 +288,49 @@ impl Service {
         g.last_activity = Instant::now();
     }
 
+    // ---- ESS 로그 (what the user did) ---------------------------------------------------
+
+    fn activity_root(&self) -> PathBuf {
+        self.path.parent().map(Path::to_path_buf).unwrap_or_default()
+    }
+
+    /// Write a line of the ESS 로그 for an unlocked vault. Best effort: the action it describes has
+    /// already happened, so a failure here never turns it into an error. Never put a secret in `text`.
+    fn activity_in(&self, v: &Vault, kind: &str, text: &str, server_id: Option<&str>) {
+        let name = server_id.and_then(|id| v.data.server(id).ok().map(|s| s.name.clone()));
+        let _ = ess_core::activity::append(&self.activity_root(), &v.activity_log_key(), now(), kind, text, name.as_deref());
+    }
+
+    /// [`activity_in`] for the current vault (nothing is written while it is locked).
+    pub fn activity(&self, kind: &str, text: &str, server_id: Option<&str>) {
+        let g = self.inner();
+        if let Some(v) = g.vault.as_ref() {
+            self.activity_in(v, kind, text, server_id);
+        }
+    }
+
+    /// The newest entries of the ESS 로그, newest first.
+    pub fn activity_list(&self, limit: usize) -> Result<Vec<ess_core::activity::Entry>> {
+        let key = self.with_vault(|v| Ok(v.activity_log_key()))?;
+        Ok(ess_core::activity::list(&self.activity_root(), &key, limit))
+    }
+
+    /// Delete the whole ESS 로그 (one line says that it was done).
+    pub fn activity_clear(&self) -> Result<()> {
+        self.with_vault(|_| Ok(()))?;
+        ess_core::activity::clear(&self.activity_root())?;
+        self.activity("vault", "ESS 로그를 모두 지웠습니다", None);
+        Ok(())
+    }
+
+    /// `r` as it is; when it is `Ok`, also write the line.
+    fn logged<T>(&self, r: Result<T>, kind: &str, text: &str, server_id: Option<&str>) -> Result<T> {
+        if r.is_ok() {
+            self.activity(kind, text, server_id);
+        }
+        r
+    }
+
     // ---- lifecycle -------------------------------------------------------------------
 
     /// Create the vault. Returns the one-time recovery key.
@@ -299,12 +345,14 @@ impl Service {
         let (vault, recovery) = Vault::create(password)?;
         vault.save(&self.path)?;
         self.install(vault);
+        self.activity("vault", "볼트를 새로 만들었습니다", None);
         Ok(recovery)
     }
 
     pub fn unlock(&self, password: &str) -> Result<()> {
         let vault = Vault::load(&self.path, password)?;
         self.install(vault);
+        self.activity("vault", "볼트를 열었습니다", None);
         Ok(())
     }
 
@@ -317,6 +365,7 @@ impl Service {
         let new_recovery = vault.rotate_recovery_key()?;
         vault.save(&self.path)?;
         self.install(vault);
+        self.activity("vault", "복구 키로 볼트를 열고 비밀번호를 새로 정했습니다", None);
         Ok(new_recovery)
     }
 
@@ -324,19 +373,21 @@ impl Service {
         check_new_password(new)?;
         // Re-verify the current password against the file, not just the unlocked session.
         drop(Vault::load(&self.path, current)?);
-        self.with_vault_mut(|v| {
+        let r = self.with_vault_mut(|v| {
             v.change_password(new)?;
             v.save(&self.path)
-        })
+        });
+        self.logged(r, "vault", "마스터 비밀번호를 바꿨습니다", None)
     }
 
     pub fn new_recovery_key(&self, current_password: &str) -> Result<String> {
         drop(Vault::load(&self.path, current_password)?);
-        self.with_vault_mut(|v| {
+        let r = self.with_vault_mut(|v| {
             let rk = v.rotate_recovery_key()?;
             v.save(&self.path)?;
             Ok(rk)
-        })
+        });
+        self.logged(r, "vault", "복구 키를 새로 만들었습니다", None)
     }
 
     /// Lock now. Returns the terminal handles that must be closed (async) by the caller.
@@ -344,6 +395,9 @@ impl Service {
         let mut g = self.inner();
         if g.rotating {
             return Err(Error::Invalid("a key rotation is running; wait until it finishes".into()));
+        }
+        if let Some(v) = g.vault.as_ref() {
+            self.activity_in(v, "vault", "볼트를 잠갔습니다", None);
         }
         g.vault = None; // Vault's Drop zeroizes the data-encryption key and secrets
         g.backup_file = None;
@@ -377,6 +431,7 @@ impl Service {
         if g.rotating || (!requested && g.last_activity.elapsed() < Duration::from_secs(secs)) {
             return false;
         }
+        self.activity_in(v, "vault", if requested { "화면 잠금·절전으로 볼트를 잠갔습니다" } else { "사용이 없어 볼트를 자동으로 잠갔습니다" }, None);
         g.lock_requested = false;
         g.vault = None;
         g.backup_file = None;
@@ -457,29 +512,32 @@ impl Service {
     // ---- keys ----------------------------------------------------------------------------
 
     pub fn generate_key(&self, label: &str) -> Result<()> {
-        self.with_vault_mut(|v| {
+        let r = self.with_vault_mut(|v| {
             v.data.add_key(generate_key(label, now())?);
             v.save(&self.path)
-        })
+        });
+        self.logged(r, "key", &format!("새 키를 만들었습니다: {label}"), None)
     }
 
     pub fn import_key(&self, label: &str, text: &str, passphrase: Option<&str>) -> Result<()> {
-        self.with_vault_mut(|v| {
+        let r = self.with_vault_mut(|v| {
             let key = import_private_key(label, text, passphrase, now())?;
             if v.data.keys.iter().any(|k| k.fingerprint == key.fingerprint) {
                 return Err(Error::Invalid("this key is already in the vault".into()));
             }
             v.data.add_key(key);
             v.save(&self.path)
-        })
+        });
+        self.logged(r, "key", &format!("키를 가져왔습니다: {label}"), None)
     }
 
     /// Store an account password as a vault entry (it can then be picked for a server like a key).
     pub fn add_password(&self, label: &str, password: &str) -> Result<()> {
-        self.with_vault_mut(|v| {
+        let r = self.with_vault_mut(|v| {
             v.data.add_key(ess_core::keys::new_password_entry(label, password, now())?);
             v.save(&self.path)
-        })
+        });
+        self.logged(r, "key", &format!("비밀번호 항목을 추가했습니다: {label}"), None)
     }
 
     /// Replace the password stored in a password entry (after changing it on the server).
@@ -487,37 +545,62 @@ impl Service {
         if password.is_empty() {
             return Err(Error::Invalid("password is empty".into()));
         }
-        self.with_vault_mut(|v| {
+        let r = self.with_vault_mut(|v| {
             let k = v.data.keys.iter_mut().find(|k| k.id == id).ok_or_else(|| Error::NotFound(format!("key {id}")))?;
             if !k.is_password() {
                 return Err(Error::Invalid("this entry is a key, not a password".into()));
             }
             k.private_openssh = ess_core::model::Secret::new(password);
-            v.save(&self.path)
-        })
+            let label = k.label.clone();
+            v.save(&self.path)?;
+            Ok(label)
+        });
+        match r {
+            Ok(label) => {
+                self.activity("key", &format!("비밀번호 항목의 비밀번호를 바꿨습니다: {label}"), None);
+                Ok(())
+            }
+            Err(e) => Err(e),
+        }
     }
 
     pub fn rename_key(&self, id: &str, label: &str) -> Result<()> {
         if label.trim().is_empty() {
             return Err(Error::Invalid("label is empty".into()));
         }
-        self.with_vault_mut(|v| {
+        let r = self.with_vault_mut(|v| {
             let k = v.data.keys.iter_mut().find(|k| k.id == id).ok_or_else(|| Error::NotFound(format!("key {id}")))?;
-            k.label = label.trim().to_string();
-            v.save(&self.path)
-        })
+            let old = std::mem::replace(&mut k.label, label.trim().to_string());
+            v.save(&self.path)?;
+            Ok(old)
+        });
+        match r {
+            Ok(old) => {
+                self.activity("key", &format!("키 이름을 바꿨습니다: {} → {}", old, label.trim()), None);
+                Ok(())
+            }
+            Err(e) => Err(e),
+        }
     }
 
     /// Permanently delete a key. Only allowed when no server uses or still has it authorized.
     pub fn delete_key(&self, id: &str) -> Result<()> {
-        self.with_vault_mut(|v| {
-            v.data.key(id)?;
+        let r = self.with_vault_mut(|v| {
+            let label = v.data.key(id)?.label.clone();
             if v.data.servers.iter().any(|s| s.key_id == id || s.stale_key_ids.iter().any(|k| k == id)) {
                 return Err(Error::Invalid("this key is still used by (or authorized on) a server".into()));
             }
             v.data.keys.retain(|k| k.id != id);
-            v.save(&self.path)
-        })
+            v.save(&self.path)?;
+            Ok(label)
+        });
+        match r {
+            Ok(label) => {
+                self.activity("key", &format!("키를 삭제했습니다: {label}"), None);
+                Ok(())
+            }
+            Err(e) => Err(e),
+        }
     }
 
     // ---- vault status ---------------------------------------------------------------------
@@ -550,7 +633,9 @@ impl Service {
         drop(Vault::load(&self.path, master_password)?);
         check_new_password(backup_password).map_err(|_| Error::Invalid(format!("backup password must be at least {MIN_PASSWORD_LEN} characters")))?;
         let data = self.with_vault(|v| Ok(v.data.clone()))?;
-        ess_core::backup::create(&data, opts, backup_password, now())
+        let out = ess_core::backup::create(&data, opts, backup_password, now())?;
+        self.activity("backup", "백업 파일을 만들었습니다", None);
+        Ok(out)
     }
 
     /// Remember a backup file the user picked (not opened yet).
@@ -585,6 +670,7 @@ impl Service {
             Ok(rep)
         })?;
         self.inner().backup_file = None;
+        self.activity("backup", "백업 파일에서 가져왔습니다", None);
         Ok(rep)
     }
 
@@ -608,7 +694,8 @@ impl Service {
     }
 
     pub fn add_server(&self, input: ServerInput) -> Result<String> {
-        self.with_vault_mut(|v| {
+        let name = input.name.clone();
+        let r = self.with_vault_mut(|v| {
             // Work on a copy so a rejected jump host leaves no half-added server behind.
             let mut data = v.data.clone();
             let id = data.add_server(NewServer {
@@ -628,10 +715,22 @@ impl Service {
             v.data = data;
             v.save(&self.path)?;
             Ok(id)
-        })
+        });
+        match r {
+            Ok(id) => {
+                self.activity("server", &format!("서버를 추가했습니다: {name}"), Some(&id));
+                Ok(id)
+            }
+            Err(e) => Err(e),
+        }
     }
 
     pub fn update_server(&self, id: &str, input: ServerInput) -> Result<()> {
+        let r = self.update_server_inner(id, input);
+        self.logged(r, "server", "서버 설정을 바꿨습니다", Some(id))
+    }
+
+    fn update_server_inner(&self, id: &str, input: ServerInput) -> Result<()> {
         self.with_vault_mut(|v| {
             // Validate through the same path as creation, on a scratch copy.
             let mut scratch = v.data.clone();
@@ -674,10 +773,12 @@ impl Service {
     }
 
     pub fn remove_server(&self, id: &str) -> Result<()> {
+        let name = self.with_vault(|v| Ok(v.data.server(id)?.name.clone()))?;
         self.with_vault_mut(|v| {
             v.data.remove_server(id)?;
             v.save(&self.path)
         })?;
+        self.activity("server", &format!("서버를 삭제했습니다: {name}"), None);
         // The recordings of a server that is gone go with it (they are listed per server).
         let _ = ess_core::sesslog::delete_server(&self.log_root(), id);
         Ok(())
@@ -708,6 +809,21 @@ impl Service {
         Ok(Some(ess_core::sesslog::LogWriter::create(&root, key, server_id, &name, now)?))
     }
 
+    /// Switch the recording of a server's terminal sessions on or off (what the server edit dialog's
+    /// "세션 기록 저장" does, without touching anything else). Jump-only servers have no terminal.
+    pub fn set_session_log(&self, server_id: &str, on: bool) -> Result<()> {
+        self.with_vault_mut(|v| {
+            let s = v.data.server_mut(server_id)?;
+            if on && s.jump_only {
+                return Err(Error::Invalid("a jump-only server has no terminal to record".into()));
+            }
+            s.session_log = on;
+            v.save(&self.path)
+        })?;
+        self.activity("settings", if on { "세션 기록을 켰습니다" } else { "세션 기록을 껐습니다" }, Some(server_id));
+        Ok(())
+    }
+
     pub fn session_logs(&self, server_id: Option<&str>) -> Result<Vec<ess_core::sesslog::LogInfo>> {
         let key = self.with_vault(|v| Ok(v.session_log_key()))?;
         Ok(ess_core::sesslog::list(&self.log_root(), &key, server_id))
@@ -729,12 +845,16 @@ impl Service {
 
     pub fn session_log_delete(&self, id: &str) -> Result<()> {
         self.with_vault(|_| Ok(()))?; // only while unlocked
-        ess_core::sesslog::delete(&self.log_root(), id)
+        ess_core::sesslog::delete(&self.log_root(), id)?;
+        self.activity("settings", "세션 기록 하나를 삭제했습니다", id.split('/').next());
+        Ok(())
     }
 
     pub fn session_log_delete_server(&self, server_id: &str) -> Result<usize> {
         self.with_vault(|_| Ok(()))?;
-        ess_core::sesslog::delete_server(&self.log_root(), server_id)
+        let n = ess_core::sesslog::delete_server(&self.log_root(), server_id)?;
+        self.activity("settings", &format!("세션 기록 {n}개를 삭제했습니다"), Some(server_id));
+        Ok(n)
     }
 
     /// Store the host key fingerprint the user confirmed.
@@ -742,10 +862,11 @@ impl Service {
         if !fingerprint.starts_with("SHA256:") || fingerprint.len() > 100 || fingerprint.contains(char::is_whitespace) {
             return Err(Error::Invalid("malformed host key fingerprint".into()));
         }
-        self.with_vault_mut(|v| {
+        let r = self.with_vault_mut(|v| {
             v.data.server_mut(server_id)?.host_key_fingerprint = Some(fingerprint.to_string());
             v.save(&self.path)
-        })
+        });
+        self.logged(r, "connect", &format!("서버의 호스트 키를 믿기로 했습니다 ({fingerprint})"), Some(server_id))
     }
 
     /// Delete the retired keys whose keep period is over (`Settings::retired_key_days`, off by default).
@@ -779,10 +900,11 @@ impl Service {
         if !settings.ai_model.is_empty() && !ess_ai::model_ok(&settings.ai_model) {
             return Err(Error::Invalid("모델 이름은 영문·숫자와 . _ - : 만 쓸 수 있습니다.".into()));
         }
-        self.with_vault_mut(|v| {
+        let r = self.with_vault_mut(|v| {
             v.data.settings = settings;
             v.save(&self.path)
-        })
+        });
+        self.logged(r, "settings", "설정을 바꿨습니다", None)
     }
 
     /// What a connection needs: the server, its key and the jump hosts (with their keys) in front of it.
@@ -831,6 +953,14 @@ impl Service {
 
     /// [`record_change`] with the values to hand back to undo it (see `ChangeRecord::revert`).
     pub fn record_change_with(&self, server_id: &str, kind: &str, summary: &str, outcome: &str, detail: &str, revert: Option<Vec<(String, String)>>) {
+        let result = match outcome {
+            "applied" => "적용함",
+            "not_applied" => "적용하지 않음",
+            "rolled_back" => "되돌림",
+            "error" => "실패",
+            _ => "결과 확인 필요",
+        };
+        self.activity(if kind == "ai" { "ai" } else { "change" }, &format!("{summary} — {result}"), Some(server_id));
         let _ = self.with_vault_mut(|v| {
             let server_name = v.data.server(server_id).map(|s| s.name.clone()).unwrap_or_else(|_| server_id.to_string());
             v.data.push_history(ess_core::ChangeRecord { at: now(), server_id: server_id.to_string(), server_name, kind: kind.to_string(), summary: summary.to_string(), outcome: outcome.to_string(), detail: detail.to_string(), revert });
@@ -930,6 +1060,12 @@ impl Service {
     }
 
     pub fn set_sudo_password(&self, server_id: &str, password: Option<&str>) -> Result<()> {
+        let saved = password.is_some_and(|p| !p.is_empty());
+        let r = self.set_sudo_password_inner(server_id, password);
+        self.logged(r, "server", if saved { "sudo 비밀번호를 저장했습니다" } else { "저장해 둔 sudo 비밀번호를 지웠습니다" }, Some(server_id))
+    }
+
+    fn set_sudo_password_inner(&self, server_id: &str, password: Option<&str>) -> Result<()> {
         self.with_vault_mut(|v| {
             v.data.server(server_id)?;
             match password.filter(|p| !p.is_empty()) {
@@ -1211,10 +1347,16 @@ impl Service {
 
     // ---- folder panels ---------------------------------------------------------------
 
-    pub async fn register_browser(&self, browser: Browser) -> String {
+    pub async fn register_browser(&self, browser: Browser, server_id: &str) -> String {
         let id = ess_core::model::new_id();
         self.browsers.lock().await.insert(id.clone(), Arc::new(browser));
+        self.browser_servers.lock().unwrap_or_else(|e| e.into_inner()).insert(id.clone(), server_id.to_string());
         id
+    }
+
+    /// The server a folder panel is open on.
+    pub fn browser_server(&self, id: &str) -> Option<String> {
+        self.browser_servers.lock().unwrap_or_else(|e| e.into_inner()).get(id).cloned()
     }
 
     pub async fn browser(&self, id: &str) -> Result<Arc<Browser>> {
@@ -1807,6 +1949,41 @@ mod tests {
     }
 
     #[test]
+    fn the_ess_log_records_what_was_done_without_secrets_and_only_while_unlocked() {
+        let (s, d) = svc();
+        s.create("a-long-password").unwrap();
+        s.generate_key("laptop").unwrap();
+        let kid = s.overview().unwrap().keys[0].id.clone();
+        let sid = s.add_server(input(&kid)).unwrap();
+        s.set_sudo_password(&sid, Some("hunter2-sudo")).unwrap();
+        s.record_change(&sid, "firewall", "[ufw] 22/tcp 허용", "applied", "ok");
+        s.remove_server(&sid).unwrap();
+        s.lock().unwrap();
+        assert!(s.activity_list(10).is_err(), "locked: unreadable");
+        s.activity("vault", "must not be written while locked", None);
+        s.unlock("a-long-password").unwrap();
+        let log = s.activity_list(100).unwrap();
+        let texts: Vec<&str> = log.iter().map(|e| e.text.as_str()).collect();
+        for want in ["볼트를 새로 만들었습니다", "볼트를 잠갔습니다", "볼트를 열었습니다", "[ufw] 22/tcp 허용 — 적용함", "sudo 비밀번호를 저장했습니다"] {
+            assert!(texts.contains(&want), "missing {want}: {texts:?}");
+        }
+        assert!(texts.iter().any(|t| t.starts_with("새 키를 만들었습니다: laptop")));
+        assert!(texts.iter().any(|t| t.starts_with("서버를 추가했습니다")) && texts.iter().any(|t| t.starts_with("서버를 삭제했습니다")));
+        assert!(!texts.iter().any(|t| t.contains("must not be written")));
+        // the server's name stays readable after it was removed; no secret reached the file
+        assert!(log.iter().any(|e| e.kind == "change" && e.server.is_some()));
+        let disk = std::fs::read(d.path().join("activity.esslog")).unwrap();
+        assert!(!String::from_utf8_lossy(&disk).contains("볼트"), "encrypted on disk");
+        // a new master password keeps the log readable (the key comes from the data key)
+        s.change_password("a-long-password", "another-long-password").unwrap();
+        s.lock().unwrap();
+        s.unlock("another-long-password").unwrap();
+        assert!(s.activity_list(100).unwrap().len() >= log.len());
+        s.activity_clear().unwrap();
+        assert_eq!(s.activity_list(10).unwrap().len(), 1);
+    }
+
+    #[test]
     fn session_recordings_are_per_server_opt_in_encrypted_and_survive_a_password_change() {
         let (s, d) = svc();
         s.create("a-long-password").unwrap();
@@ -1830,6 +2007,13 @@ mod tests {
         assert!(s.session_log_writer(&jump).unwrap().is_none());
         s.update_server(&on, ServerInput { name: "rec".into(), host: "10.0.0.9".into(), session_log: false, ..input(&kid) }).unwrap();
         assert!(s.session_log_writer(&on).unwrap().is_none(), "switched off again");
+        // the button on the recordings page flips only this flag
+        let flag = |id: &str| s.overview().unwrap().servers.iter().find(|x| x.id == id).unwrap().session_log;
+        s.set_session_log(&on, true).unwrap();
+        assert!(flag(&on));
+        s.set_session_log(&on, false).unwrap();
+        assert!(!flag(&on));
+        assert!(s.set_session_log(&jump, true).is_err(), "a jump host cannot be recorded");
 
         // locked: nothing can be listed or read; a new master password keeps old recordings readable
         let id = list[0].id.clone();

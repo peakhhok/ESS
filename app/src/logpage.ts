@@ -47,12 +47,12 @@ export function renderLogs(container: HTMLElement, ov: Overview) {
   if (logTab === "sessions") return renderSessionLogs(container, ov, tabs);
   const servers = [...ov.servers].sort((a, b) => Number(a.jump_only) - Number(b.jump_only) || a.name.localeCompare(b.name));
   if (!servers.length) {
-    container.append(h("div", { class: "page" }, h("h1", {}, t("📜 로그")), h("div", { class: "sub" }, t("서버를 먼저 추가하세요. 서버를 고르면 그 서버의 로그를 바로 볼 수 있습니다."))));
+    container.append(h("div", { class: "page" }, h("h1", {}, t("📜 서버 로그")), h("div", { class: "sub" }, t("서버를 먼저 추가하세요. 서버를 고르면 그 서버의 로그를 바로 볼 수 있습니다."))));
     return;
   }
   const listEl = h("div", { class: "lg-servers" });
   const mainEl = h("div", { class: "lg-main" });
-  container.append(h("div", { class: "lg" }, h("div", { class: "lg-side" }, h("div", { class: "lg-title" }, t("📜 로그")), tabs, listEl), mainEl));
+  container.append(h("div", { class: "lg" }, h("div", { class: "lg-side" }, h("div", { class: "lg-title" }, t("📜 서버 로그")), tabs, listEl), mainEl));
 
   const paintList = () => {
     clear(listEl);

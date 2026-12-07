@@ -994,3 +994,16 @@ button.sr-base-i:hover { background: var(--panel-2); }
 .sr-ev-cmd code { flex: 1; min-width: 0; overflow-x: auto; white-space: nowrap; padding: 4px 6px; border-radius: 4px; background: var(--panel-2); }
 .sr-ev-out { margin: 0; max-height: 220px; overflow: auto; padding: 6px; border-radius: 4px; background: var(--panel-2); white-space: pre-wrap; word-break: break-all; font-size: 11px; }
 .sr-ev-note { font-size: 11px; }
+
+/* ESS 로그: what was done in the app, newest first */
+.al { display: flex; flex-direction: column; gap: 10px; min-height: 0; }
+.al-kinds { flex-wrap: wrap; padding: 0; }
+.al-list { display: flex; flex-direction: column; overflow: auto; min-height: 0; flex: 1; }
+.al-day { position: sticky; top: 0; padding: 8px 4px 4px; font-size: 12px; font-weight: 600; color: var(--muted); background: var(--bg, inherit); }
+.al-row { display: grid; grid-template-columns: 74px 64px 1fr auto; gap: 10px; align-items: baseline; padding: 6px 8px; border-bottom: 1px solid var(--line); font-size: 13px; }
+.al-row:hover { background: var(--panel-2); }
+.al-time { color: var(--muted); font-size: 12px; }
+.al-kind { text-align: center; white-space: nowrap; }
+.al-text { min-width: 0; overflow-wrap: anywhere; }
+.al-server { font-size: 12px; white-space: nowrap; }
+@media (max-width: 760px) { .al-row { grid-template-columns: 64px 1fr; } .al-kind, .al-server { display: none; } }

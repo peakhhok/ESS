@@ -2,7 +2,6 @@
  "회전 권장 키 {0}개": "{0} key(s) due for rotation",
  "🖥  서버": "🖥  Servers",
  "🚪 경유 서버": "🚪 Jump hosts",
- "📜 로그": "📜 Logs",
  "📊 서버 상태": "📊 Server status",
  "🔍 보안 리포트": "🔍 Security report",
  "🛡 방화벽": "🛡 Firewall",
@@ -15,5 +14,6 @@
  "취소": "Cancel",
  "종료": "Quit",
  "일정 시간 사용이 없어 자동으로 잠겼습니다.": "Locked automatically after a period of inactivity.",
- "ESS 프로젝트 페이지(GitHub)를 브라우저로 엽니다": "Opens the ESS project page (GitHub) in your browser"
+ "ESS 프로젝트 페이지(GitHub)를 브라우저로 엽니다": "Opens the ESS project page (GitHub) in your browser",
+ "📜 서버 로그": "📜 Server logs"
 }

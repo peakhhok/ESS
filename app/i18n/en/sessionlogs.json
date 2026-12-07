@@ -23,5 +23,11 @@
  "이 서버에 접속한 터미널의 화면 내용을 암호화해 이 PC 에 남깁니다(로그 메뉴 → 세션 기록에서 봄). 서버가 화면에 보여 준 것은 비밀 값도 그대로 기록됩니다. 입력해도 화면에 안 나오는 비밀번호는 기록되지 않고, vim 같은 전체 화면 프로그램 동안은 기록하지 않습니다.": "Keeps what the terminals of this server showed, encrypted on this PC (see Logs → Session recordings). Anything the server prints is recorded as is, secrets included. A password you type where nothing is echoed is not recorded, and nothing is recorded while a full-screen program such as vim runs.",
  "\n이 서버의 세션 기록도 함께 삭제됩니다.": "\nThis server's session recordings are deleted with it.",
  "세션 기록 보관 기간 (일)": "Keep session recordings for (days)",
- "서버 편집에서 ‘세션 기록 저장’을 켠 서버의 기록을 이 기간이 지나면 지웁니다. 0 = 기간으로는 지우지 않음(전체 500MB 를 넘으면 오래된 것부터 지움).": "Recordings of servers with “Save session recordings” on are deleted after this many days. 0 = no age limit (the oldest go first once all recordings exceed 500 MB)."
+ "서버 편집에서 ‘세션 기록 저장’을 켠 서버의 기록을 이 기간이 지나면 지웁니다. 0 = 기간으로는 지우지 않음(전체 500MB 를 넘으면 오래된 것부터 지움).": "Recordings of servers with “Save session recordings” on are deleted after this many days. 0 = no age limit (the oldest go first once all recordings exceed 500 MB).",
+ "암호화되어 이 PC 에만 저장되며, 볼트를 열었을 때만 읽을 수 있습니다. 기록을 켠 서버만 저장합니다.": "Stored encrypted on this PC only, readable only while the vault is open. Only servers with recording on are saved.",
+ "세션 기록 켜기": "Turn on session recording",
+ "세션 기록 끄기": "Turn off session recording",
+ "이 서버는 기록이 켜져 있습니다. 지금부터 접속하는 터미널이 기록됩니다.": "Recording is on for this server. Terminals you connect from now on are recorded.",
+ "세션 기록을 켰습니다. 지금부터 접속하는 터미널이 기록됩니다": "Session recording is on. Terminals you connect from now on are recorded.",
+ "세션 기록을 껐습니다. 이미 저장된 기록은 그대로 있습니다": "Session recording is off. Recordings already saved are kept."
 }

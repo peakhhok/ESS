@@ -344,6 +344,22 @@ fn add_server(state: State<AppState>, input: ServerInput) -> R<String> {
     state.svc.add_server(input).map_err(e)
 }
 
+/// The newest entries of the ESS 로그 (what was done in this app), newest first.
+#[tauri::command]
+fn activity_list(state: State<AppState>, limit: Option<usize>) -> R<Vec<ess_core::activity::Entry>> {
+    state.svc.activity_list(limit.unwrap_or(2000).min(20_000)).map_err(e)
+}
+
+#[tauri::command]
+fn activity_clear(state: State<AppState>) -> R<()> {
+    state.svc.activity_clear().map_err(e)
+}
+
+#[tauri::command]
+fn set_session_log(state: State<AppState>, server_id: String, on: bool) -> R<()> {
+    state.svc.set_session_log(&server_id, on).map_err(e)
+}
+
 #[tauri::command]
 fn update_server(state: State<AppState>, id: String, input: ServerInput) -> R<()> {
     state.svc.update_server(&id, input).map_err(e)
@@ -387,7 +403,9 @@ async fn forward_delete(state: State<'_, AppState>, server_id: String, id: Strin
 /// Switch a forward on. Takes as long as the SSH connection does; answers when it listens.
 #[tauri::command]
 async fn forward_start(state: State<'_, AppState>, server_id: String, id: String) -> R<()> {
-    state.svc.forward_start(&server_id, &id).await.map_err(fe)
+    state.svc.forward_start(&server_id, &id).await.map_err(fe)?;
+    state.svc.activity("connect", "포트 전달을 켰습니다", Some(&server_id));
+    Ok(())
 }
 
 #[tauri::command]
@@ -723,6 +741,7 @@ async fn open_terminal(
     let (handle, mut rx, tracking, vi) = (opened.handle, opened.events, opened.tracking, opened.vi);
     let id = session_id;
     state.svc.register_terminal(id.clone(), handle).await;
+    state.svc.activity("connect", "터미널을 열었습니다", Some(&server_id));
 
     // 세션 기록: only for a server that has it switched on. Trouble here must never stop the terminal.
     let (mut logw, log_note) = match state.svc.session_log_writer(&server_id) {
@@ -799,12 +818,15 @@ async fn rotate_key(
 ) -> R<RotationReport> {
     let svc = state.svc.clone();
     let conc = concurrency.unwrap_or(8).clamp(1, 32);
-    blocking(move || {
+    let note = svc.clone();
+    let r = blocking(move || {
         svc.rotate(&key_id, resume_key_id, conc, ess_ssh::Timeouts::default(), |done, total| {
             let _ = app.emit("rotate-progress", json!({ "done": done, "total": total }));
         })
     })
-    .await
+    .await;
+    note.activity("key", if r.is_ok() { "키 교체를 실행했습니다" } else { "키 교체가 실패했습니다" }, None);
+    r
 }
 
 // ---- file upload (SFTP) -------------------------------------------------------------
@@ -896,6 +918,10 @@ async fn run_upload(
     })
     .await;
     state.svc.end_transfer(&transfer_id);
+    match &result {
+        Ok(r) => state.svc.activity("file", &format!("서버로 올렸습니다: {}개 → {}{}", r.uploaded, r.dest, if r.cancelled { " (중단됨)" } else { "" }), Some(&server_id)),
+        Err(_) => state.svc.activity("file", &format!("서버로 올리지 못했습니다 → {dest}"), Some(&server_id)),
+    }
     result.map_err(e)
 }
 
@@ -905,6 +931,16 @@ fn sftp_cancel(state: State<AppState>, transfer_id: String) -> bool {
 }
 
 // ---- folder panel -------------------------------------------------------------------
+
+fn join_path(dir: &str, name: &str) -> String {
+    format!("{}/{}", dir.trim_end_matches('/'), name)
+}
+
+/// One line of the ESS 로그 for a folder panel action (which server it is open on is looked up).
+fn note_file(state: &State<'_, AppState>, browser_id: &str, text: String) {
+    let server = state.svc.browser_server(browser_id);
+    state.svc.activity("file", &text, server.as_deref());
+}
 
 #[derive(serde::Serialize)]
 struct BrowserInfo {
@@ -917,7 +953,8 @@ async fn browser_open(state: State<'_, AppState>, server_id: String) -> R<Browse
     let (server, key, via) = state.svc.terminal_target(&server_id).map_err(e)?;
     let browser = ess_ssh::Browser::open(&server, &key, &via, ess_ssh::Timeouts::default()).await.map_err(e)?;
     let home = browser.home().to_string();
-    let id = state.svc.register_browser(browser).await;
+    let id = state.svc.register_browser(browser, &server_id).await;
+    state.svc.activity("file", "폴더 창을 열었습니다", Some(&server_id));
     Ok(BrowserInfo { id, home })
 }
 
@@ -928,17 +965,23 @@ async fn browser_list(state: State<'_, AppState>, id: String, path: String) -> R
 
 #[tauri::command]
 async fn browser_mkdir(state: State<'_, AppState>, id: String, dir: String, name: String) -> R<()> {
-    state.svc.browser(&id).await.map_err(e)?.mkdir(&dir, &name).await.map_err(e)
+    state.svc.browser(&id).await.map_err(e)?.mkdir(&dir, &name).await.map_err(e)?;
+    note_file(&state, &id, format!("폴더를 만들었습니다: {}", join_path(&dir, &name)));
+    Ok(())
 }
 
 #[tauri::command]
 async fn browser_rename(state: State<'_, AppState>, id: String, dir: String, old: String, new: String) -> R<()> {
-    state.svc.browser(&id).await.map_err(e)?.rename(&dir, &old, &new).await.map_err(e)
+    state.svc.browser(&id).await.map_err(e)?.rename(&dir, &old, &new).await.map_err(e)?;
+    note_file(&state, &id, format!("이름을 바꿨습니다: {} → {}", join_path(&dir, &old), new));
+    Ok(())
 }
 
 #[tauri::command]
 async fn browser_remove(state: State<'_, AppState>, id: String, dir: String, name: String) -> R<usize> {
-    state.svc.browser(&id).await.map_err(e)?.remove(&dir, &name).await.map_err(e)
+    let n = state.svc.browser(&id).await.map_err(e)?.remove(&dir, &name).await.map_err(e)?;
+    note_file(&state, &id, format!("삭제했습니다: {} ({}개 항목)", join_path(&dir, &name), n));
+    Ok(n)
 }
 
 /// Open a small UTF-8 text file in the built-in editor (see `ess_ssh::TextFile` for the limits).
@@ -965,7 +1008,9 @@ async fn browser_write_text(
 ) -> R<ess_ssh::SaveOutcome> {
     let seen = ess_ssh::Seen { size: seen_size, mtime: seen_mtime };
     let req = ess_ssh::SaveRequest { dir: &dir, name: &name, content: &content, seen, crlf, force, backup };
-    state.svc.browser(&id).await.map_err(e)?.write_text(&req).await.map_err(e)
+    let saved = state.svc.browser(&id).await.map_err(e)?.write_text(&req).await.map_err(e)?;
+    note_file(&state, &id, format!("파일을 저장했습니다: {}", join_path(req.dir, req.name)));
+    Ok(saved)
 }
 
 /// Search below `dir` by file name or by file contents (runs `find`/`grep` on the server).
@@ -1058,6 +1103,10 @@ async fn run_download(
     })
     .await;
     state.svc.end_transfer(&transfer_id);
+    match &result {
+        Ok(r) => state.svc.activity("file", &format!("서버에서 받았습니다: {}개 ← {}{}", r.downloaded, dir, if r.cancelled { " (중단됨)" } else { "" }), Some(&server_id)),
+        Err(_) => state.svc.activity("file", &format!("서버에서 받지 못했습니다 ← {dir}"), Some(&server_id)),
+    }
     result.map_err(e)
 }
 
@@ -1230,7 +1279,9 @@ async fn process_detail(state: State<'_, AppState>, server_id: String, pid: u32)
 async fn security_report(state: State<'_, AppState>, server_id: String, sudo_password: Option<String>) -> R<ess_ssh::SecurityReport> {
     let (server, key, via) = state.svc.terminal_target(&server_id).map_err(e)?;
     let pw = pick_sudo(&state.svc, &server_id, &key, sudo_password, false);
-    ess_ssh::security_report(&server, &key, &via, pw.as_deref(), ess_ssh::Timeouts::default()).await.map_err(e)
+    let r = ess_ssh::security_report(&server, &key, &via, pw.as_deref(), ess_ssh::Timeouts::default()).await.map_err(e)?;
+    state.svc.activity("check", &format!("보안 리포트를 점검했습니다 (점수 {})", r.score), Some(&server_id));
+    Ok(r)
 }
 
 fn outcome_key(o: ess_ssh::ChangeOutcome) -> &'static str {
@@ -1349,6 +1400,7 @@ async fn install_tools(
     let (server, key, via) = state.svc.terminal_target(&server_id).map_err(e)?;
     let pw = pick_sudo(&state.svc, &server_id, &key, sudo_password, use_login_password);
     let rep = ess_ssh::install_packages(&server, &key, &via, pw.as_deref(), &pm, &packages, &commands, ess_ssh::Timeouts::default().connect).await.map_err(e)?;
+    state.svc.activity("change", &format!("도구를 설치했습니다: {}", packages.join(", ")), Some(&server_id));
     Ok(rep)
 }
 
@@ -1795,6 +1847,9 @@ pub fn run() {
             compare::compare_hashes,
             add_server,
             update_server,
+            set_session_log,
+            activity_list,
+            activity_clear,
             remove_server,
             update_settings,
             scan_server_host_key,

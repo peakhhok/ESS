@@ -11,6 +11,7 @@ pub mod keys;
 pub mod localfs;
 pub mod model;
 pub mod rotate;
+pub mod activity;
 pub mod sesslog;
 pub mod vault;
 

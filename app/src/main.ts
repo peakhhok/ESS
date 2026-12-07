@@ -5,6 +5,7 @@ import { renderKeys } from "./keys";
 import { chooseFirewallServer, renderFirewall } from "./firewallpage";
 import { renderSecurity } from "./securitypage";
 import { renderLogs } from "./logpage";
+import { renderEssLog } from "./esslogpage";
 import { renderStatus } from "./statuspage";
 import { rememberCheckUpdates, showLock } from "./lock";
 import { renderSettings } from "./settings";
@@ -15,7 +16,7 @@ import { clear, h, toast } from "./util";
 import { bindWorkspace, disposeAllSessions, renderWorkspace } from "./workspace";
 
 import { t } from "./i18n";
-type View = "servers" | "commands" | "logs" | "status" | "security" | "firewall" | "keys" | "tools" | "org" | "settings";
+type View = "servers" | "commands" | "logs" | "status" | "security" | "firewall" | "keys" | "tools" | "esslog" | "org" | "settings";
 
 // The browser's own right-click menu (back, reload, save as, print, developer tools) means nothing in this app.
 // Menus the app draws itself call preventDefault first; what is left is plain space. Text fields and a selected
@@ -56,10 +57,10 @@ window.addEventListener("ess-ai-toggle", () => document.querySelector(".nav .nav
 
 // ---- menu order: press and hold an item, then drag it to a new place (saved on this PC) ----
 // Top level: 서버 (a group holding the pages that only make sense with servers), 보안 리포트, 도구, 설정.
-const NAV_DEFAULT = ["servers", "security", "tools", "settings"];
+const NAV_DEFAULT = ["servers", "security", "tools", "esslog", "settings"];
 /** The beta build (with the organization feature) adds 조직 after 도구. */
 let orgOn = false;
-const navDefault = () => (orgOn ? ["servers", "security", "tools", "org", "settings"] : NAV_DEFAULT);
+const navDefault = () => (orgOn ? ["servers", "security", "tools", "org", "esslog", "settings"] : NAV_DEFAULT);
 /** The pages inside the 서버 group, in this order. */
 const SERVER_PAGES: View[] = ["servers", "commands", "keys", "logs", "status", "firewall"];
 const inServerGroup = (v: View) => SERVER_PAGES.includes(v);
@@ -176,7 +177,7 @@ function paintNav() {
         h("span", { class: "fold", title: open ? t("접기") : t("펼치기") }, open ? "▾" : "▸")));
     const subItems: Record<string, HTMLElement> = {
       servers: item("servers", t("서버 목록"), 0, true), commands: item("commands", t("⚡ 커스텀 명령어"), 0, true), keys: item("keys", t("🔑 키"), due, true),
-      logs: item("logs", t("📜 로그"), 0, true), status: item("status", t("📊 서버 상태"), 0, true), firewall: item("firewall", t("🛡 방화벽"), 0, true),
+      logs: item("logs", t("📜 서버 로그"), 0, true), status: item("status", t("📊 서버 상태"), 0, true), firewall: item("firewall", t("🛡 방화벽"), 0, true),
     };
     // press and hold a page to move it within the group (the list is built before it is attached, so the scope finds it)
     const subs = h("div", { class: "nav-sub" }, ...subOrder().map((v) => subItems[v]));
@@ -187,7 +188,7 @@ function paintNav() {
   };
   const items: Record<string, HTMLElement> = {
     servers: serverGroup(),
-    security: item("security", t("🔍 보안 리포트")), tools: item("tools", t("🧰 도구")), ...(orgOn ? { org: item("org", t("🏢 조직")) } : {}), settings: item("settings", t("⚙  설정")),
+    security: item("security", t("🔍 보안 리포트")), tools: item("tools", t("🧰 도구")), esslog: item("esslog", t("📋 ESS 로그")), ...(orgOn ? { org: item("org", t("🏢 조직")) } : {}), settings: item("settings", t("⚙  설정")),
   };
   const order = navOrder();
   for (const id of order) {
@@ -219,6 +220,7 @@ function paintContent() {
   else if (view === "firewall") renderFirewall(content, overview);
   else if (view === "keys") renderKeys(content, overview, reload);
   else if (view === "tools") renderTools(content, overview);
+  else if (view === "esslog") renderEssLog(content);
   else if (view === "org") void renderOrg(content, overview);
   else renderSettings(content, overview, appVersion, reload);
 }
