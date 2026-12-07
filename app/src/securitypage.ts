@@ -69,6 +69,8 @@ function checkFor(b: SecurityBaseline, r: SecurityReport): { section: string; ch
 const noteText = (n: ReportNote) => t("[{0}로 표시{1}]", NOTE[n.status]?.label ?? n.status, n.reason ? `: ${n.reason}` : "");
 
 let chosen: string | null = null;
+/** Open the security pages with this server already picked. */
+export function chooseSecurityServer(id: string) { chosen = id; }
 let onlyProblems = false;
 const cache = new Map<string, { at: number; report: SecurityReport }>();
 

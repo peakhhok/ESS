@@ -14,6 +14,8 @@ import { CARD_IDS, COLS, fit, loadLayout, MIN, resetLayout, rows, saveLayout, se
 
 import { t } from "./i18n";
 let chosen: string | null = null;
+/** Open 서버 상태 with this server already picked. */
+export function chooseStatusServer(id: string) { chosen = id; }
 let timer: number | null = null;
 let intervalSecs = 3;
 let paused = false;

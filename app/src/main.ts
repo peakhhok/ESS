@@ -3,10 +3,11 @@ import { api, events, type Overview } from "./api";
 import { aiIsOpen, mountAi, resetAi, toggleAi } from "./aichat";
 import { renderKeys } from "./keys";
 import { chooseFirewallServer, renderFirewall } from "./firewallpage";
-import { renderSecurity } from "./securitypage";
+import { chooseSecurityServer, renderSecurity } from "./securitypage";
+import { renderDashboard } from "./dashboard";
 import { renderLogs } from "./logpage";
 import { renderEssLog } from "./esslogpage";
-import { renderStatus } from "./statuspage";
+import { chooseStatusServer, renderStatus } from "./statuspage";
 import { rememberCheckUpdates, showLock } from "./lock";
 import { renderSettings } from "./settings";
 import { renderOrg } from "./orgpage";
@@ -16,7 +17,7 @@ import { clear, h, toast } from "./util";
 import { bindWorkspace, disposeAllSessions, renderWorkspace } from "./workspace";
 
 import { t } from "./i18n";
-type View = "servers" | "commands" | "logs" | "status" | "security" | "saved" | "firewall" | "keys" | "tools" | "esslog" | "org" | "settings";
+type View = "dashboard" | "servers" | "commands" | "logs" | "status" | "security" | "saved" | "firewall" | "keys" | "tools" | "esslog" | "org" | "settings";
 
 // The browser's own right-click menu (back, reload, save as, print, developer tools) means nothing in this app.
 // Menus the app draws itself call preventDefault first; what is left is plain space. Text fields and a selected
@@ -30,7 +31,7 @@ document.addEventListener("contextmenu", (e) => {
 });
 
 const root = document.getElementById("app")!;
-let view: View = "servers";
+let view: View = "dashboard";
 let overview: Overview | null = null;
 let appVersion = "?";
 
@@ -57,10 +58,10 @@ window.addEventListener("ess-ai-toggle", () => document.querySelector(".nav .nav
 
 // ---- menu order: press and hold an item, then drag it to a new place (saved on this PC) ----
 // Top level: 서버 (a group holding the pages that only make sense with servers), 보안 리포트, 도구, 설정.
-const NAV_DEFAULT = ["servers", "security", "tools", "esslog", "settings"];
+const NAV_DEFAULT = ["dashboard", "servers", "security", "tools", "esslog", "settings"];
 /** The beta build (with the organization feature) adds 조직 after 도구. */
 let orgOn = false;
-const navDefault = () => (orgOn ? ["servers", "security", "tools", "org", "esslog", "settings"] : NAV_DEFAULT);
+const navDefault = () => (orgOn ? ["dashboard", "servers", "security", "tools", "org", "esslog", "settings"] : NAV_DEFAULT);
 /** The pages inside the 서버 group, in this order. */
 const SERVER_PAGES: View[] = ["servers", "commands", "keys", "logs", "status", "firewall"];
 const inServerGroup = (v: View) => SERVER_PAGES.includes(v);
@@ -210,6 +211,7 @@ function paintNav() {
     return h("div", { class: "nav-unit nav-group", "data-view": "security" }, head, open ? subs : null);
   };
   const items: Record<string, HTMLElement> = {
+    dashboard: item("dashboard", t("🏠 대시보드")),
     servers: serverGroup(),
     security: securityGroup(), tools: item("tools", t("🧰 도구")), esslog: item("esslog", t("📋 ESS 로그")), ...(orgOn ? { org: item("org", t("🏢 조직")) } : {}), settings: item("settings", t("⚙  설정")),
   };
@@ -234,7 +236,11 @@ function paintNav() {
 function paintContent() {
   if (!overview) return;
   bindWorkspace(overview, reload);
-  if (view === "servers" || view === "commands") renderWorkspace(content, overview, reload, view);
+  if (view === "dashboard") renderDashboard(content, overview, (page, id) => {
+    if (id) { if (page === "security" || page === "saved") chooseSecurityServer(id); else if (page === "status") chooseStatusServer(id); }
+    view = page; paintContent(); paintNav();
+  });
+  else if (view === "servers" || view === "commands") renderWorkspace(content, overview, reload, view);
   else if (view === "logs") renderLogs(content, overview);
   else if (view === "status") renderStatus(content, overview);
   else if (view === "security" || view === "saved") renderSecurity(content, overview, (page, id) => {

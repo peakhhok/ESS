@@ -817,6 +817,12 @@ impl Service {
         Ok(ess_core::reportstore::list(&self.report_root(), &key, server_id))
     }
 
+    /// The newest saved report of every server.
+    pub fn saved_reports_latest(&self) -> Result<Vec<ess_core::reportstore::Info>> {
+        let key = self.with_vault(|v| Ok(v.report_store_key()))?;
+        Ok(ess_core::reportstore::latest(&self.report_root(), &key))
+    }
+
     pub fn saved_report(&self, id: &str) -> Result<(ess_core::reportstore::Meta, serde_json::Value)> {
         let key = self.with_vault(|v| Ok(v.report_store_key()))?;
         ess_core::reportstore::read(&self.report_root(), &key, id)

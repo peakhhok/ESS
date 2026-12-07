@@ -1024,3 +1024,42 @@ button.sr-base-i:hover { background: var(--panel-2); }
 .al-text { min-width: 0; overflow-wrap: anywhere; }
 .al-server { font-size: 12px; white-space: nowrap; }
 @media (max-width: 760px) { .al-row { grid-template-columns: 64px 1fr; } .al-kind, .al-server { display: none; } }
+
+/* ---- 대시보드 ---- */
+.db .sub { margin-bottom: 12px; }
+.db-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 10px; margin-bottom: 14px; }
+.db-tile { display: flex; flex-direction: column; gap: 3px; text-align: left; padding: 12px 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); color: inherit; font: inherit; }
+.db-tile.go { cursor: pointer; }
+.db-tile.go:hover { background: var(--panel-2); border-color: var(--accent); }
+.db-tile.good { border-left: 3px solid var(--accent); }
+.db-tile.info { border-left: 3px solid #3b82f6; }
+.db-tile.warn { border-left: 3px solid var(--warn); }
+.db-tile.bad { border-left: 3px solid var(--danger); }
+.db-t-l { font-size: 12px; }
+.db-t-v { font-size: 22px; font-weight: 700; }
+.db-t-n { font-size: 12px; overflow-wrap: anywhere; }
+.db-grid { display: grid; grid-template-columns: minmax(0, 2fr) minmax(260px, 1fr); gap: 12px; align-items: start; }
+@media (max-width: 1000px) { .db-grid { grid-template-columns: 1fr; } }
+.db-side { display: flex; flex-direction: column; gap: 12px; }
+.db-card { border: 1px solid var(--line); border-radius: 10px; background: var(--panel); overflow: hidden; }
+.db-card-h { display: flex; align-items: center; gap: 6px; padding: 10px 12px; border-bottom: 1px solid var(--line); }
+.db-pad { padding: 14px 12px; }
+.db-row { display: grid; grid-template-columns: minmax(130px, 1.3fr) minmax(130px, 1.2fr) minmax(120px, 1.4fr) auto; gap: 10px; align-items: center; padding: 9px 12px; border-bottom: 1px solid var(--line); font-size: 13px; }
+.db-row:last-child { border-bottom: 0; }
+.db-head { font-size: 12px; padding-top: 6px; padding-bottom: 6px; }
+.db-name { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.db-name .mono { font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.db-tags { display: flex; gap: 4px; flex-wrap: wrap; }
+.db-check { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; }
+.db-check .sr-mini { margin: 0; }
+.db-conn { font-size: 12px; overflow-wrap: anywhere; }
+.db-conn.ok { color: var(--accent); }
+.db-conn.bad { color: var(--danger); }
+.warn-t { color: var(--warn); }
+.db-act { display: flex; gap: 6px; }
+.db-li { padding: 8px 12px; border-bottom: 1px solid var(--line); font-size: 13px; }
+.db-li:last-child { border-bottom: 0; }
+.db-log { display: flex; flex-direction: column; gap: 1px; }
+.db-log .mono { font-size: 11px; }
+.db-log-t { overflow-wrap: anywhere; }
+@media (max-width: 760px) { .db-row { grid-template-columns: 1fr; } .db-head { display: none; } }

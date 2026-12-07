@@ -350,6 +350,12 @@ fn report_saved_list(state: State<AppState>, server_id: Option<String>) -> R<Vec
     state.svc.saved_reports(server_id.as_deref()).map_err(e)
 }
 
+/// The newest saved report of each server (the dashboard's "last check").
+#[tauri::command]
+fn report_saved_latest(state: State<AppState>) -> R<Vec<ess_core::reportstore::Info>> {
+    state.svc.saved_reports_latest().map_err(e)
+}
+
 #[derive(serde::Serialize)]
 struct SavedReport {
     meta: ess_core::reportstore::Meta,
@@ -1881,6 +1887,7 @@ pub fn run() {
             set_session_log,
             activity_list,
             report_saved_list,
+            report_saved_latest,
             report_saved_read,
             report_saved_delete,
             report_saved_delete_server,

@@ -148,6 +148,24 @@ pub fn list(root: &Path, key: &SecretKey, server_id: Option<&str>) -> Vec<Info> 
     out
 }
 
+/// The newest saved report of every server (one file opened per server: for the dashboard).
+pub fn latest(root: &Path, key: &SecretKey) -> Vec<Info> {
+    let servers: Vec<String> = fs::read_dir(root).map(|d| d.flatten().filter(|f| f.path().is_dir()).map(|f| f.file_name().to_string_lossy().to_string()).filter(|n| plain_name(n)).collect()).unwrap_or_default();
+    let mut out = Vec::new();
+    for s in servers {
+        let dir = root.join(&s);
+        // the newest file that opens (a damaged newest one falls back to the one before it)
+        for n in names(&dir).iter().rev().take(3) {
+            if let Ok(st) = open_file(key, &dir.join(format!("{n}.essrpt"))) {
+                out.push(Info { id: format!("{s}/{n}"), meta: st.meta });
+                break;
+            }
+        }
+    }
+    out.sort_by_key(|i| std::cmp::Reverse(i.meta.at));
+    out
+}
+
 /// One saved report: its meta and the report JSON.
 pub fn read(root: &Path, key: &SecretKey, id: &str) -> Result<(Meta, Value)> {
     let st = open_file(key, &file_for(root, id)?)?;
@@ -203,6 +221,9 @@ mod tests {
         assert_eq!(web.iter().map(|i| (i.meta.at, i.meta.score)).collect::<Vec<_>>(), [(200, 90), (100, 70)]);
         assert_eq!(list(d.path(), &k, None).len(), 3);
         assert_eq!(list(d.path(), &k, None)[1].meta.server_id, "db", "all servers, newest first");
+        let l = latest(d.path(), &k);
+        assert_eq!(l.iter().map(|i| (i.meta.server_id.as_str(), i.meta.at)).collect::<Vec<_>>(), [("web", 200), ("db", 150)], "one newest report per server");
+        assert!(latest(d.path(), &key(4)).is_empty());
         let (m, r) = read(d.path(), &k, &a).unwrap();
         assert_eq!((m.score, r["sections"][0].as_str()), (70, Some("첫째")));
         let disk = fs::read(d.path().join(format!("{a}.essrpt"))).unwrap();
