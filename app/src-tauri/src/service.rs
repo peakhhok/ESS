@@ -24,6 +24,17 @@ fn now() -> u64 {
         .unwrap_or(0)
 }
 
+/// Where the vault lives and how fresh the user's backup is.
+#[derive(Debug, Serialize)]
+pub struct VaultInfo {
+    pub path: String,
+    pub size: u64,
+    /// When the vault file was last written (unix seconds).
+    pub modified: u64,
+    /// When a backup file was last made (unix seconds; 0 = never).
+    pub last_backup_at: u64,
+}
+
 #[derive(Debug, Serialize)]
 pub struct Status {
     pub exists: bool,
@@ -506,6 +517,28 @@ impl Service {
             }
             v.data.keys.retain(|k| k.id != id);
             v.save(&self.path)
+        })
+    }
+
+    // ---- vault status ---------------------------------------------------------------------
+
+    /// Remember that a backup file was just made (the settings page shows how long ago).
+    pub fn note_backup(&self) -> Result<()> {
+        self.with_vault_mut(|v| {
+            v.data.last_backup_at = now();
+            v.save(&self.path)
+        })
+    }
+
+    /// Where the vault file is and when it was last backed up, for the "vault status" part of the settings.
+    pub fn vault_info(&self) -> Result<VaultInfo> {
+        let last_backup_at = self.with_vault(|v| Ok(v.data.last_backup_at))?;
+        let meta = std::fs::metadata(&self.path).ok();
+        Ok(VaultInfo {
+            path: self.path.display().to_string(),
+            size: meta.as_ref().map_or(0, |m| m.len()),
+            modified: meta.and_then(|m| m.modified().ok()).and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs()),
+            last_backup_at,
         })
     }
 
@@ -1360,6 +1393,22 @@ mod tests {
         assert!(!s.lock_for_screen_lock());
         assert!(s.status().unlocked, "auto-lock \"never\" is respected");
         assert!(!s.tick(), "and no lock request is left waiting");
+    }
+
+    #[test]
+    fn vault_info_shows_the_file_and_remembers_the_last_backup() {
+        let (s, d) = svc();
+        s.create("a-long-password").unwrap();
+        let i = s.vault_info().unwrap();
+        assert_eq!(i.path, d.path().join("vault.ess").display().to_string());
+        assert!(i.size > 0 && i.modified > 0);
+        assert_eq!(i.last_backup_at, 0, "no backup yet");
+        s.note_backup().unwrap();
+        assert!(s.vault_info().unwrap().last_backup_at > 0);
+        s.lock().unwrap();
+        assert!(s.vault_info().is_err(), "nothing is shown while locked");
+        s.unlock("a-long-password").unwrap();
+        assert!(s.vault_info().unwrap().last_backup_at > 0, "it survives a restart (it is saved in the vault)");
     }
 
     #[test]

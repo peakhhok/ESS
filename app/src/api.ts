@@ -566,6 +566,7 @@ export interface OrgMember { id: string; username: string; role: "root" | "subad
 export interface OrgServerView { id: string; name: string; host: string; port: number; vault_server_id: string; enrolled_at: number | null; installed: string[]; wanted: string[] }
 export interface OrgGrant { user_id: string; username: string; server_id: string; server_name: string; expires_at: number | null; active: boolean }
 export interface OrgIssued { serial: number; username: string; key_id: string; issued_at: number; valid_before: number; servers: string[] }
+export interface VaultInfo { path: string; size: number; modified: number; last_backup_at: number }
 export interface OrgView { name: string; root_id: string; ca_public: string; ca_fingerprint: string; members: OrgMember[]; servers: OrgServerView[]; grants: OrgGrant[]; issued: OrgIssued[]; backup_warning: string | null; path: string }
 export interface OrgNewMember { username: string; initial_password: string; totp_secret: string; otpauth_uri: string; recovery_codes: string[] }
 export interface OrgAccess { account: string; ok: boolean; created: boolean; message: string }
@@ -595,6 +596,7 @@ export const api = {
   addPassword: (label: string, password: string) => invoke<void>("add_password", { label, password }),
   setPassword: (id: string, password: string) => invoke<void>("set_password", { id, password }),
   backupExport: (masterPassword: string, backupPassword: string, options: BackupOptions) => invoke<string | null>("backup_export", { masterPassword, backupPassword, options }),
+  vaultInfo: () => invoke<VaultInfo>("vault_info"),
   backupPick: () => invoke<string | null>("backup_pick"),
   backupOpen: (password: string) => invoke<BackupSummary>("backup_open", { password }),
   backupLoad: (options: { settings: boolean }) => invoke<MergeReport>("backup_load", { options }),

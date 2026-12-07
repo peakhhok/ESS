@@ -311,6 +311,9 @@ pub struct VaultData {
     /// The user's own command snippets (커스텀 명령어), in the order shown.
     #[serde(default)]
     pub commands: Vec<crate::commands::CustomCommand>,
+    /// When the user last made a backup file (unix seconds; 0 = never). Only for the "vault status" reminder.
+    #[serde(default)]
+    pub last_backup_at: u64,
 }
 
 /// Most report notes kept; the oldest go first.

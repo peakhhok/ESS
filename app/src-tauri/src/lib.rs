@@ -210,7 +210,16 @@ async fn backup_export(
         let _ = std::fs::remove_file(&tmp);
         e.to_string()
     })?;
+    if options.keys {
+        let _ = state.svc.note_backup(); // only for the reminder: the file is already safe on disk
+    }
     Ok(Some(path.display().to_string()))
+}
+
+/// Where the vault file is and when the last backup was made.
+#[tauri::command]
+fn vault_info(state: State<AppState>) -> R<service::VaultInfo> {
+    state.svc.vault_info().map_err(e)
 }
 
 // ---- 세션 기록 ------------------------------------------------------------------------
@@ -1713,6 +1722,7 @@ pub fn run() {
             rename_key,
             delete_key,
             backup_export,
+            vault_info,
             backup_pick,
             backup_open,
             backup_load,
