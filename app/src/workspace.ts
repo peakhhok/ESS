@@ -1476,15 +1476,6 @@ async function autoSetupDialog(server: Server) {
     trackingSection(server), viSection(server)), [{ label: t("닫기"), kind: "primary" }]);
 }
 
-function sshdSection(server: Server, onKeyChanged: () => void): HTMLElement {
-  const isPw = ov.keys.find((k) => k.id === server.key_id)?.kind === "password";
-  return h("div", { class: "callout", style: "margin-top:14px" },
-    h("div", { style: "font-weight:600;margin-bottom:4px" }, t("🔐 서버 SSH 보안 상태")),
-    h("details", { style: "margin-bottom:8px" }, h("summary", { class: "muted", style: "cursor:pointer" }, t("설명 보기")), h("div", { class: "muted", style: "font-size:12px;margin-top:4px" },
-      t("이 서버의 sshd가 비밀번호 로그인·root 로그인을 허용하는지 등 실제 적용된 설정을 보기 쉽게 보여 줍니다. 조회만으로는 아무것도 바뀌지 않으며, 바꿀 때는 백업·확인·자동 복구 절차를 거칩니다. 비밀번호로 접속 중인 서버를 키로 바꾸는 것도 여기서 합니다."))),
-    h("button", { class: "btn small", type: "button", onclick: () => void sshdDialog(server, isPw, ov.sudo_servers.includes(server.id), async () => { onKeyChanged(); await reload(); }) }, t("상태 보기 · 설정")));
-}
-
 export async function serverDialog(existing?: Server, preset: { jumpOnly?: boolean; via?: string; name?: string; host?: string; port?: number; user?: string } = {}) {
   const activeKeys = ov.keys.filter((k) => k.retired_at === null);
   if (activeKeys.length === 0) { toast(t("먼저 '키' 탭에서 SSH 키를 만들거나 비밀번호를 등록하세요"), "err"); return; }
@@ -1544,11 +1535,7 @@ export async function serverDialog(existing?: Server, preset: { jumpOnly?: boole
     // Folder tracking and the vi fix are automatic (on by default, see 설정), so only a button for
     // checking or undoing them on this one server is shown (not in the right-click menu: rarely needed).
     existing ? h("div", { style: "margin-top:10px" }, h("button", { class: "btn small ghost", type: "button", onclick: () => void autoSetupDialog(existing) }, t("⚙ 자동 설정 관리…"))) : null,
-    existing ? sshdSection(existing, () => { keyChanged = true; }) : null,
   );
-  // Converting to a key (from the SSH-status dialog) changes the server's key behind this form's
-  // back: saving the form would put the old password entry back.
-  let keyChanged = false;
   const collect = (): ServerInput => ({
     name: name.value, host: host.value, port: Number(port.value), user: user.value, key_id: key.value,
     tags: tags.value.split(",").map((t) => t.trim()).filter(Boolean),
@@ -1560,7 +1547,6 @@ export async function serverDialog(existing?: Server, preset: { jumpOnly?: boole
   const actions = [
     { label: t("취소"), kind: "ghost" as const },
     { label: existing ? t("저장") : t("추가"), kind: "primary" as const, run: async () => {
-      if (keyChanged) { toast(t("접속 방식이 바뀌었습니다. 이 창을 닫고 서버 편집을 다시 열어 주세요"), "err"); return false; }
       try {
         const id = existing ? existing.id : await api.addServer(collect());
         if (existing) await api.updateServer(id, collect());
