@@ -1,6 +1,6 @@
 // "서버 운영" pages: 서비스 (systemd), 컨테이너 (Docker / Podman), 업데이트, 예약 작업 and 계정 목록.
 // Each picks one server on the left. Listing is read-only; starting / stopping something and applying
-// updates ask first, need administrator rights (sudo password: kept one, or typed here and used once) and
+// updates ask first, need administrator rights (the sudo password kept in the server's edit window, if any) and
 // are written to the ESS 로그. Nothing here is done by itself.
 
 import { api, errText, type AccountListReport, type ContainersReport, type OpResult, type Overview, type PkgUpdate, type Server, type ServerAccount, type ServiceUnit, type ServicesReport, type SshdAdmin, type UpdatesReport } from "./api";
@@ -21,13 +21,13 @@ export function chooseOpsServer(page: OpsPage, id: string) { picked[page] = id; 
 interface Frame { main: HTMLElement; server: () => Server | null; sudo: SudoBar; repaint: () => void }
 
 /** What a server answered the last time it was asked for administrator rights (kept while the app runs). */
-const adminIssue = new Map<string, "wrong_password" | "no_sudo">();
+const adminIssue = new Map<string, "wrong_password" | "no_sudo" | "need_password">();
 
 /** Remember the answer of a server about administrator rights, and redraw the list when the mark changes. */
 function noteAdmin(f: Frame, s: Server, a: SshdAdmin | undefined | null) {
   if (typeof a !== "string") return;
   const before = adminIssue.get(s.id);
-  if (a === "wrong_password" || a === "no_sudo") adminIssue.set(s.id, a);
+  if (a === "wrong_password" || a === "no_sudo" || a === "need_password") adminIssue.set(s.id, a);
   else if (a === "sudo" || a === "root") adminIssue.delete(s.id);
   if (adminIssue.get(s.id) !== before) f.repaint();
 }
@@ -35,15 +35,14 @@ function noteAdmin(f: Frame, s: Server, a: SshdAdmin | undefined | null) {
 /** Why this server cannot do things as administrator yet, or null when nothing is known to be missing. */
 function sudoWhy(ov: Overview, s: Server): string | null {
   if (s.jump_only || s.user === "root") return null;
-  const kept = ov.sudo_servers.includes(s.id);
   const bad = adminIssue.get(s.id);
-  if (bad === "wrong_password") return kept ? t("저장된 sudo 비밀번호가 맞지 않습니다. 서버 편집 창에서 다시 저장하세요.") : t("입력한 sudo 비밀번호가 맞지 않았습니다.");
-  if (bad === "no_sudo") return t("이 계정은 sudo(관리자 권한)를 쓸 수 없어서, 서버를 바꾸는 작업을 할 수 없습니다.");
-  if (!kept) return t("저장된 sudo 비밀번호가 없습니다. 목록을 보는 것은 되지만, 서버를 바꾸는 작업을 하려면 비밀번호를 입력해야 합니다.");
+  if (bad === "wrong_password") return t("저장된 sudo 비밀번호가 맞지 않습니다. 서버 편집 창에서 다시 입력해 주세요.");
+  if (bad === "no_sudo") return t("이 계정은 sudo 권한이 없습니다. 관리자 권한이 필요한 항목은 '확인 못 함'으로 나오고, 서버를 바꾸는 작업은 할 수 없습니다.");
+  if (bad === "need_password" || !ov.sudo_servers.includes(s.id)) return t("sudo 권한이 확인되지 않았습니다. 더 나은 결과를 원하시면 서버 편집 창에서 sudo 비밀번호를 입력해 주세요.");
   return null;
 }
 
-/** The sudo password of this page: the kept one is used when there is one, root needs none, otherwise it is typed here. */
+/** The sudo password of a page is the one kept in the server's edit window (root and NOPASSWD accounts need none); nothing is typed on the page. */
 interface SudoBar { el: HTMLElement; needed: (s: Server) => boolean; value: () => string | null; paint: (s: Server | null) => void }
 
 /** One short line under each page title: what the page is. */
@@ -57,23 +56,12 @@ const DESC: Record<OpsPage, () => string> = {
 
 function sudoBar(ov: Overview, page: OpsPage): SudoBar {
   const el = h("div", { class: "ops-sudo" });
-  // What was typed belongs to the ONE server it was typed for: it is cleared when another server is picked, and
-  // it is handed on only while its input is on the screen (never for a root login or a kept password).
-  let typed = "";
-  let shownFor: string | null = null;
   const needed = (s: Server) => s.user !== "root" && !ov.sudo_servers.includes(s.id);
   const paint = (s: Server | null) => {
     clear(el);
-    typed = "";
-    shownFor = null;
-    if (!s) return;
-    el.append(h("div", { class: "muted ops-desc" }, DESC[page]()));
-    if (s.user === "root" || ov.sudo_servers.includes(s.id)) return; // nothing to ask: root, or a kept password
-    shownFor = s.id;
-    const pw = h("input", { type: "password", autocomplete: "off", placeholder: t("sudo 비밀번호 (이 서버에만 사용, 저장 안 함)"), oninput: () => { typed = pw.value; } }) as HTMLInputElement;
-    el.append(pw, h("span", { class: "muted" }, t(" 목록 보기는 필요 없고, 바꾸는 작업이나 '관리자 권한으로 보기'에만 씁니다.")));
+    if (s) el.append(h("div", { class: "muted ops-desc" }, DESC[page]()));
   };
-  return { el, needed, value: () => (shownFor ? typed : "") || null, paint };
+  return { el, needed, value: () => null, paint };
 }
 
 /** Left: the servers; right: the page. `load` runs when a server is picked. */
@@ -117,14 +105,17 @@ const slots = (n: number, ...b: (Node | null)[]) => h("span", { class: `ops-acts
 const btn = (label: string, onclick: () => void, cls = "") => h("button", { class: `btn small ${cls}`, type: "button", onclick }, label);
 
 /** A message for a change that could not even start for lack of administrator rights. */
-function adminText(a: SshdAdmin): string { return adminProblem(a) ?? ""; }
+function adminText(a: SshdAdmin): string {
+  if (a === "need_password") return t("이 계정은 sudo에 비밀번호가 필요한데 저장된 비밀번호가 없습니다. 서버 편집 창에서 sudo 비밀번호를 입력해 주세요.");
+  if (a === "wrong_password") return t("저장된 sudo 비밀번호가 맞지 않습니다. 서버 편집 창에서 다시 입력해 주세요.");
+  return adminProblem(a) ?? "";
+}
 
 /** Ask, run, and report a change (service, container, updates). Returns true when it ran and succeeded. */
 let changing = false; // a change is running on a server: a second one waits (two apt runs at once would clash)
 
 async function change(f: Frame, s: Server, title: string, body: Node, confirm: string, danger: boolean, run: (pw: string | null) => Promise<OpResult>, done: () => void): Promise<void> {
   if (changing) { toast(t("다른 작업이 진행 중입니다. 끝난 뒤에 다시 시도하세요"), "err"); return; }
-  if (f.sudo.needed(s) && !f.sudo.value()) { toast(t("먼저 위에 sudo 비밀번호를 입력하세요"), "err"); return; }
   const i = await modal(title, body, [{ label: t("취소"), kind: "ghost" }, { label: confirm, kind: danger ? "danger" : "primary" }]);
   if (i !== 1) return;
   if (changing) { toast(t("다른 작업이 진행 중입니다. 끝난 뒤에 다시 시도하세요"), "err"); return; }
@@ -247,7 +238,6 @@ export function renderContainers(container: HTMLElement, ov: Overview) {
       }
     };
     const readAsAdmin = () => {
-      if (f.sudo.needed(s) && !f.sudo.value()) { toast(t("먼저 위에 sudo 비밀번호를 입력하세요"), "err"); return; }
       asAdminOf.set(s.id, true);
       void load();
     };
@@ -297,7 +287,6 @@ export function renderUpdates(container: HTMLElement, ov: Overview) {
     const off = new Set<string>(); // unchecked ones
     const load = async (refresh: boolean) => {
       if (f.server()?.id !== s.id) return; // another server was picked: this one's screen is no longer wanted
-      if (refresh && f.sudo.needed(s) && !f.sudo.value()) { toast(t("먼저 위에 sudo 비밀번호를 입력하세요"), "err"); return; }
       f.main.replaceChildren(head(t("⬆ 업데이트"), s), f.sudo.el, waiting(refresh ? t("새 업데이트를 확인하는 중… (몇십 초 걸릴 수 있습니다)") : t("서버에 연결해 읽는 중…")));
       try {
         const r = await api.updatesList(s.id, refresh, refresh ? f.sudo.value() : null);
@@ -314,7 +303,6 @@ export function renderUpdates(container: HTMLElement, ov: Overview) {
     };
     /** Refreshing the lists runs a program on the server as administrator: it asks first and is written to the ESS 로그. */
     const refreshRepos = async () => {
-      if (f.sudo.needed(s) && !f.sudo.value()) { toast(t("먼저 위에 sudo 비밀번호를 입력하세요"), "err"); return; }
       const i = await modal(t("새 업데이트 확인"), h("div", {}, t("서버가 저장소에 새 업데이트가 나왔는지 지금 확인합니다. 아무것도 설치하지 않습니다. 몇십 초 걸릴 수 있습니다.")), [{ label: t("취소"), kind: "ghost" }, { label: t("확인"), kind: "primary" }]);
       if (i === 1) void load(true);
     };
@@ -395,7 +383,7 @@ export function renderSchedules(container: HTMLElement, ov: Overview) {
         const worked = typeof r.admin === "string" && (r.admin === "sudo" || r.admin === "root");
         f.main.replaceChildren(head(t("⏰ 예약 작업"), s, btn(t("새로 고침"), () => void load())),
           h("div", { class: "muted ops-desc" }, DESC.schedules()),
-          ...(!wide ? [h("div", { class: "muted lg-info" }, t("저장된 sudo 비밀번호가 없어 이 계정이 직접 볼 수 있는 예약 작업만 보여 줍니다."))] : []),
+          ...(!wide ? [h("div", { class: "muted lg-info" }, t("저장된 sudo 비밀번호가 없어 이 계정이 직접 볼 수 있는 예약 작업만 보여 줍니다. 더 나은 결과를 원하시면 서버 편집 창에서 sudo 비밀번호를 입력해 주세요."))] : []),
           ...(wide && r.admin && !worked ? [h("div", { class: "muted lg-info" }, t("저장된 sudo 비밀번호를 쓰지 못해 이 계정이 볼 수 있는 것만 보여 줍니다."))] : []),
           ...reportEls(r.report));
       } catch (e) {
@@ -428,14 +416,12 @@ export function renderAccounts(container: HTMLElement, ov: Overview) {
     };
     const paint = (r: AccountListReport) => {
       const bar: Node[] = [head(t("👤 계정 목록"), s, r.os ? h("span", { class: "muted" }, r.os) : null, btn(t("새로 고침"), () => void load(r.privileged))), f.sudo.el];
-      if (!r.privileged) bar.push(h("div", { class: "callout warn" }, t("관리자 권한 없이 읽을 수 있는 것만 보입니다(비밀번호 상태·sudo 권한·다른 계정의 키는 '확인 못 함'). "),
-        btn(t("관리자 권한으로 다시 읽기"), () => { if (f.sudo.needed(s) && !f.sudo.value()) { toast(t("먼저 위에 sudo 비밀번호를 입력하세요"), "err"); return; } void load(true); }, "primary")));
+      if (!r.privileged) bar.push(h("div", { class: "callout warn" }, t("관리자 권한 없이 읽을 수 있는 것만 보입니다(비밀번호 상태·sudo 권한·다른 계정의 키는 '확인 못 함'). 더 나은 결과를 원하시면 서버 편집 창에서 sudo 비밀번호를 입력해 주세요. "),
+        btn(t("관리자 권한으로 다시 읽기"), () => void load(true), "primary")));
       if (!r.accounts.length) { f.main.replaceChildren(...bar, h("div", { class: "muted lg-pad" }, t("계정 정보를 읽지 못했습니다."))); return; }
       const head2 = h("tr", {}, ...[t("계정"), t("권한"), t("비밀번호"), t("SSH 키"), t("마지막 로그인"), t("비고")].map((c) => h("th", {}, c)));
       const rows: HTMLElement[] = [];
-      // The record / lock / delete panel acts with the kept sudo password only (it never gets the typed one).
-      const canAct = r.privileged && !f.sudo.needed(s);
-      if (r.privileged && !canAct) bar.push(h("div", { class: "muted lg-info" }, t("입력한 비밀번호로는 읽기만 합니다. 계정 기록·잠그기·삭제는 서버 편집 창에 sudo 비밀번호를 저장하면 쓸 수 있습니다.")));
+      const canAct = r.privileged;
       for (const a of r.accounts) {
         const tr0 = h("tr", { class: a.flags.length ? "flag" : "" },
           h("td", {}, h("b", {}, a.name), a.logged_in ? h("span", { class: "pill ok sr-on" }, t("접속 중")) : null, h("div", { class: "muted" }, `UID ${a.uid} · ${a.can_login ? a.shell.split("/").pop() : t("로그인 셸 없음")}`)),
