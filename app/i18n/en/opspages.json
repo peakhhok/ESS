@@ -29,11 +29,9 @@
  "실행 중…": "Running…",
  "왼쪽에서 서버를 고르면 Docker·Podman 컨테이너 목록을 읽어 옵니다. (읽기만 합니다)": "Pick a server on the left to read its Docker / Podman containers. (Read only.)",
  "왼쪽에서 서버를 고르면 cron·systemd 타이머·at 로 예약된 작업을 읽어 옵니다. (읽기만 합니다)": "Pick a server on the left to read what is scheduled with cron, systemd timers and at. (Read only.)",
- "왼쪽에서 서버를 고르면 systemd 서비스 목록을 읽어 옵니다. (읽기만 합니다)": "Pick a server on the left to read its systemd services. (Read only.)",
  "왼쪽에서 서버를 고르면 계정 목록을 읽어 옵니다. 계정을 누르면 기록을 보고 잠그거나 삭제할 수 있습니다(관리자 권한으로 읽었을 때).": "Pick a server on the left to read its accounts. Click an account to see its records and lock or delete it (when read as administrator).",
  "왼쪽에서 서버를 고르면 설치할 수 있는 업데이트 목록을 읽어 옵니다. 처음에는 모두 선택되어 있고, 빼고 싶은 것만 체크를 풀면 됩니다.": "Pick a server on the left to read the updates it can install. All are selected at first; just uncheck what you do not want.",
  "이 계정은 {0} 에 접근할 권한이 없습니다. (docker 그룹이 아니면 관리자 권한이 필요합니다)": "This account may not use {0}. (Unless it is in the docker group, administrator rights are needed.)",
- "이 서버는 systemd 를 쓰지 않는 것 같습니다. (OpenRC·SysV init 등은 아직 지원하지 않습니다)": "This server does not seem to use systemd. (OpenRC, SysV init and the like are not supported yet.)",
  "이 서비스는 서버로 들어오는 연결이나 네트워크에 쓰입니다. 잘못하면 이 서버에 다시 접속하지 못할 수 있습니다.": "This service carries incoming connections or the network. A mistake could leave you unable to connect to this server again.",
  "자동 시작 끄기": "Disable autostart",
  "자동 시작 안 함": "No autostart",
@@ -77,5 +75,7 @@
  "저장된 sudo 비밀번호가 맞지 않습니다. 서버 편집 창에서 다시 입력해 주세요.": "The saved sudo password is wrong. Enter it again in the server's edit window.",
  "이 계정은 sudo 권한이 없습니다. 관리자 권한이 필요한 항목은 '확인 못 함'으로 나오고, 서버를 바꾸는 작업은 할 수 없습니다.": "This account has no sudo rights. Items that need administrator rights show as 'unknown', and changes to the server cannot be made.",
  "sudo 권한이 확인되지 않았습니다. 더 나은 결과를 원하시면 서버 편집 창에서 sudo 비밀번호를 입력해 주세요.": "sudo rights have not been confirmed. For better results, enter the sudo password in the server's edit window.",
- "이 계정은 sudo에 비밀번호가 필요한데 저장된 비밀번호가 없습니다. 서버 편집 창에서 sudo 비밀번호를 입력해 주세요.": "This account needs a sudo password and none is saved. Enter the sudo password in the server's edit window."
+ "이 계정은 sudo에 비밀번호가 필요한데 저장된 비밀번호가 없습니다. 서버 편집 창에서 sudo 비밀번호를 입력해 주세요.": "This account needs a sudo password and none is saved. Enter the sudo password in the server's edit window.",
+ "왼쪽에서 서버를 고르면 서비스(systemd·OpenRC) 목록을 읽어 옵니다. (읽기만 합니다)": "Pick a server on the left to read its services (systemd or OpenRC). (Read only.)",
+ "이 서버는 systemd 나 OpenRC 를 쓰지 않는 것 같습니다. (SysV init 등은 아직 지원하지 않습니다)": "This server does not seem to use systemd or OpenRC. (SysV init and the like are not supported yet.)"
 }

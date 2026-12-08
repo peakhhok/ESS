@@ -141,18 +141,18 @@ async function change(f: Frame, s: Server, title: string, body: Node, confirm: s
 
 const STATE_LABEL: Record<string, string> = { active: t("실행 중"), failed: t("실패"), inactive: t("중지됨"), activating: t("시작 중"), deactivating: t("끄는 중"), reloading: t("다시 읽는 중") };
 /** Services whose stop would likely cut the way back into the server. */
-const CRITICAL = /^(ssh|sshd|networking|network|networkmanager|systemd-networkd|systemd-resolved|systemd-logind|dbus|dbus-broker|polkit|ufw|firewalld|nftables|iptables|ip6tables|netfilter-persistent|dhcpcd|dhclient|wpa_supplicant|tailscaled|zerotier-one|(ssh|sshd|ifup|wg-quick|openvpn)@.+|openvpn(-.+)?)\.service$/i;
+const CRITICAL = /^(ssh|sshd|networking|network|networkmanager|systemd-networkd|systemd-resolved|systemd-logind|dbus|dbus-broker|polkit|ufw|firewalld|nftables|iptables|ip6tables|netfilter-persistent|dhcpcd|dhclient|wpa_supplicant|tailscaled|zerotier-one|(ssh|sshd|ifup|wg-quick|openvpn)@.+|openvpn(-.+)?)(\.service)?$/i;
 let svcFilter = "all";
 let svcQuery = "";
 
 export function renderServices(container: HTMLElement, ov: Overview) {
-  frame(container, ov, "services", t("🧩 서비스"), t("왼쪽에서 서버를 고르면 systemd 서비스 목록을 읽어 옵니다. (읽기만 합니다)"), (f, s) => {
+  frame(container, ov, "services", t("🧩 서비스"), t("왼쪽에서 서버를 고르면 서비스(systemd·OpenRC) 목록을 읽어 옵니다. (읽기만 합니다)"), (f, s) => {
     const body = h("div", { class: "ops-body" });
     let rep: ServicesReport | null = null;
     const paintBody = () => {
       clear(body);
       if (!rep) return;
-      if (!rep.systemd) { body.append(h("div", { class: "callout warn" }, t("이 서버는 systemd 를 쓰지 않는 것 같습니다. (OpenRC·SysV init 등은 아직 지원하지 않습니다)"))); return; }
+      if (!rep.systemd && rep.init !== "openrc") { body.append(h("div", { class: "callout warn" }, t("이 서버는 systemd 나 OpenRC 를 쓰지 않는 것 같습니다. (SysV init 등은 아직 지원하지 않습니다)"))); return; }
       const count = (k: string) => rep!.units.filter((u) => k === "all" || (k === "failed" ? u.active === "failed" : k === "running" ? u.active === "active" : u.active !== "active" && u.active !== "failed")).length;
       const chips = h("div", { class: "lg-tabs al-kinds" }, ...[["all", t("전체")], ["running", t("실행 중")], ["failed", t("실패")], ["stopped", t("중지됨")]].map(([k, l]) =>
         h("button", { class: `btn small ${svcFilter === k ? "primary" : "ghost"}`, type: "button", onclick: () => { svcFilter = k; paintBody(); } }, `${l} ${count(k)}`)));

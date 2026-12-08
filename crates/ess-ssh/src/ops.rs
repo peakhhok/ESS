@@ -1,4 +1,4 @@
-//! Server operations pages: 서비스 (systemd), 컨테이너 (Docker / Podman), 업데이트 (the package manager)
+//! Server operations pages: 서비스 (systemd, or OpenRC as on Alpine), 컨테이너 (Docker / Podman), 업데이트 (the package manager)
 //! and 예약 작업 (cron, systemd timers, at).
 //!
 //! Listing is read-only and runs as the login user (the listing of updates and containers can also run
@@ -90,7 +90,7 @@ fn tail(s: &str, n: usize) -> String {
     v[v.len().saturating_sub(n)..].iter().map(|l| l.chars().take(1500).collect::<String>()).collect::<Vec<_>>().join("\n").trim().to_string()
 }
 
-// ---- services (systemd) ---------------------------------------------------------------------------------
+// ---- services (systemd, OpenRC) ---------------------------------------------------------------------------------
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct ServiceUnit {
@@ -108,12 +108,28 @@ pub struct ServiceUnit {
 pub struct ServicesReport {
     /// The server runs systemd.
     pub systemd: bool,
+    /// `systemd`, `openrc`, or empty when neither is found.
+    pub init: String,
     pub units: Vec<ServiceUnit>,
 }
 
 const SERVICES_SCRIPT: &str = r#"export LC_ALL=C
 san() { sed 's/^ESS_/ESS-/' | cut -c1-1500 | head -n 20000; }
-if ! command -v systemctl >/dev/null 2>&1 || [ ! -d /run/systemd/system ]; then echo ESS_NO_SYSTEMD; echo ESS_END; exit 0; fi
+PATH="$PATH:/usr/sbin:/sbin"
+if ! command -v systemctl >/dev/null 2>&1 || [ ! -d /run/systemd/system ]; then
+  if command -v rc-status >/dev/null 2>&1 && command -v rc-service >/dev/null 2>&1; then
+    echo ESS_OPENRC
+    echo ESS_UNITS
+    rc-status --all 2>/dev/null | san
+    echo ESS_FILES
+    rc-update show --verbose 2>/dev/null | san
+    echo ESS_ALL
+    rc-service --list 2>/dev/null | san
+    echo ESS_END
+    exit 0
+  fi
+  echo ESS_NO_SYSTEMD; echo ESS_END; exit 0
+fi
 echo ESS_UNITS
 systemctl list-units --type=service --all --no-legend --no-pager --plain 2>/dev/null | san
 echo ESS_FILES
@@ -121,7 +137,65 @@ systemctl list-unit-files --type=service --no-legend --no-pager --plain 2>/dev/n
 echo ESS_END
 "#;
 
+/// OpenRC (Alpine, Gentoo): `rc-status --all` gives `name   [ started ]` per service, `rc-update show --verbose`
+/// gives `name | runlevels` (nothing after the bar: not started at boot), `rc-service --list` every installed one.
+fn parse_openrc(out: &str) -> ServicesReport {
+    let mut state: HashMap<String, (String, String)> = HashMap::new();
+    for l in block(out, "ESS_UNITS") {
+        let t = l.trim();
+        let (Some(open), Some(close)) = (t.rfind('['), t.rfind(']')) else { continue };
+        let name = t[..open].trim();
+        if close < open || name.is_empty() || name.contains(char::is_whitespace) || name.ends_with(':') {
+            continue;
+        }
+        let word = t[open + 1..close].trim().to_lowercase();
+        let (active, sub) = match word.as_str() {
+            "started" => ("active", "running"),
+            "stopped" => ("inactive", "dead"),
+            "crashed" => ("failed", "crashed"),
+            "starting" => ("activating", "starting"),
+            "stopping" => ("deactivating", "stopping"),
+            "inactive" | "scheduled" | "hotplugged" | "wanted" => ("inactive", "dead"),
+            _ => ("inactive", "unknown"),
+        };
+        state.entry(name.to_string()).or_insert_with(|| (active.to_string(), sub.to_string()));
+    }
+    let mut boot: HashMap<String, bool> = HashMap::new();
+    for l in block(out, "ESS_FILES") {
+        if let Some((n, rl)) = l.split_once('|') {
+            let n = n.trim();
+            if !n.is_empty() && !n.contains(char::is_whitespace) {
+                boot.insert(n.to_string(), !rl.trim().is_empty());
+            }
+        }
+    }
+    let mut names: Vec<String> = state.keys().cloned().collect();
+    for l in block(out, "ESS_ALL") {
+        let n = l.trim();
+        if !n.is_empty() && !n.contains(char::is_whitespace) && !state.contains_key(n) {
+            names.push(n.to_string());
+        }
+    }
+    names.sort();
+    names.dedup();
+    let units = names
+        .into_iter()
+        .map(|n| {
+            let (active, sub) = state.get(&n).cloned().unwrap_or(("inactive".into(), "dead".into()));
+            let enabled = match boot.get(&n) {
+                Some(true) => "enabled",
+                _ => "disabled",
+            };
+            ServiceUnit { name: n, active, sub, enabled: enabled.into(), description: String::new() }
+        })
+        .collect();
+    ServicesReport { systemd: false, init: "openrc".into(), units }
+}
+
 pub(crate) fn parse_services(out: &str) -> ServicesReport {
+    if out.lines().any(|l| l.trim() == "ESS_OPENRC") {
+        return parse_openrc(out);
+    }
     if out.lines().any(|l| l.trim() == "ESS_NO_SYSTEMD") {
         return ServicesReport::default();
     }
@@ -143,7 +217,7 @@ pub(crate) fn parse_services(out: &str) -> ServicesReport {
         units.push(ServiceUnit { name: name.to_string(), active: active.to_string(), sub: sub.to_string(), enabled: files.get(name).copied().unwrap_or("").to_string(), description: it.collect::<Vec<_>>().join(" ") });
     }
     units.sort_by(|a, b| a.name.cmp(&b.name));
-    ServicesReport { systemd: true, units }
+    ServicesReport { systemd: true, init: "systemd".into(), units }
 }
 
 pub async fn services_list(server: &Server, key: &KeyEntry, via: &[Hop], timeouts: Timeouts) -> Result<ServicesReport> {
@@ -154,7 +228,8 @@ pub async fn services_list(server: &Server, key: &KeyEntry, via: &[Hop], timeout
 }
 
 fn service_name(n: &str) -> Result<()> {
-    if n.ends_with(".service") && safe_name(n, &['@', ':']) {
+    // systemd units end in `.service`; OpenRC services are plain names
+    if (n.ends_with(".service") || !n.contains('.')) && safe_name(n, &['@', ':']) {
         Ok(())
     } else {
         Err(Error::Invalid("unusual service name".into()))
@@ -166,7 +241,7 @@ fn service_name(n: &str) -> Result<()> {
 pub async fn service_status(server: &Server, key: &KeyEntry, via: &[Hop], name: &str, timeouts: Timeouts) -> Result<String> {
     service_name(name)?;
     let script = format!(
-        "export LC_ALL=C\nsystemctl status --no-pager -l -n 0 -- '{n}' 2>&1 | head -40\necho ESS_LOG\n(journalctl -u '{n}' -n 60 --no-pager 2>&1 | tail -60)\necho ESS_END\n",
+        "export LC_ALL=C\nPATH=\"$PATH:/usr/sbin:/sbin\"\nif [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1; then\nsystemctl status --no-pager -l -n 0 -- '{n}' 2>&1 | head -40\necho ESS_LOG\n(journalctl -u '{n}' -n 60 --no-pager 2>&1 | tail -60)\nelse\nrc-service '{n}' status 2>&1 | head -40\necho ESS_LOG\n(tail -n 500 /var/log/messages 2>&1 | grep -F -- '{n}' | tail -60)\nfi\necho ESS_END\n",
         n = name
     );
     match exec(server, key, via, None, false, &script, Duration::from_secs(40).max(timeouts.command), timeouts).await? {
@@ -187,8 +262,13 @@ pub async fn service_action(server: &Server, key: &KeyEntry, via: &[Hop], sudo: 
     if !SERVICE_ACTIONS.contains(&action) {
         return Err(Error::Invalid("unknown service action".into()));
     }
+    let rc_cmd = match action {
+        "enable" => format!("rc-update add '{name}' default"),
+        "disable" => format!("rc-update del '{name}' default"),
+        a => format!("rc-service '{name}' {a}"),
+    };
     let script = format!(
-        "export LC_ALL=C\nsystemctl {action} -- '{name}' 2>&1\necho \"ESS_ACTION_RC=$?\"\necho \"ESS_ACTIVE=$(systemctl is-active -- '{name}' 2>&1 | head -1)\"\necho \"ESS_ENABLED=$(systemctl is-enabled -- '{name}' 2>&1 | head -1)\"\necho ESS_DONE\n"
+        "export LC_ALL=C\nPATH=\"$PATH:/usr/sbin:/sbin\"\nif [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1; then\nsystemctl {action} -- '{name}' 2>&1; RC=$?\nA=$(systemctl is-active -- '{name}' 2>&1 | head -1)\nE=$(systemctl is-enabled -- '{name}' 2>&1 | head -1)\nelse\n{rc_cmd} 2>&1; RC=$?\nA=$(rc-service '{name}' status 2>&1 | head -1)\nE=\nfi\necho \"ESS_ACTION_RC=$RC\"\necho \"ESS_ACTIVE=$A\"\necho \"ESS_ENABLED=$E\"\necho ESS_DONE\n"
     );
     Ok(match exec(server, key, via, sudo, true, &script, Duration::from_secs(120).max(timeouts.command), timeouts).await? {
         Ran::NoAdmin(a) => no_admin(a),
@@ -777,9 +857,23 @@ mod tests {
     }
 
     #[test]
+    fn openrc_services_are_listed_with_state_and_boot_setting() {
+        let out = "ESS_OPENRC\nESS_UNITS\nRunlevel: default\n sshd                                [  started  ]\n crond                               [  started  ]\n chronyd                             [  stopped  ]\n bad                                 [  crashed  ]\nDynamic Runlevel: hotplugged\nDynamic Runlevel: needed/wanted\nDynamic Runlevel: manual\nESS_FILES\n sshd | default\n crond | default\n chronyd |\nESS_ALL\nsshd\ncrond\nchronyd\nbad\nnetworking\nESS_END\n";
+        let r = parse_services(out);
+        assert!(!r.systemd && r.init == "openrc");
+        let by = |n: &str| r.units.iter().find(|u| u.name == n).unwrap();
+        assert_eq!((by("sshd").active.as_str(), by("sshd").sub.as_str(), by("sshd").enabled.as_str()), ("active", "running", "enabled"));
+        assert_eq!((by("chronyd").active.as_str(), by("chronyd").enabled.as_str()), ("inactive", "disabled"));
+        assert_eq!(by("bad").active, "failed");
+        assert_eq!((by("networking").active.as_str(), by("networking").enabled.as_str()), ("inactive", "disabled"), "installed but never started");
+        assert_eq!(r.units.len(), 5, "runlevel headings are not services");
+        assert!(r.units.iter().all(|u| !u.name.contains(':')));
+    }
+
+    #[test]
     fn names_that_reach_a_script_are_checked() {
         assert!(service_name("ssh.service").is_ok() && service_name("getty@tty1.service").is_ok());
-        for bad in ["ssh", "ssh.service; rm -rf /", "$(id).service", "a b.service", "-x.service", "../x.service", "'.service", ""] {
+        for bad in ["ssh.service; rm -rf /", "a.b", "ssh;id", "$(id).service", "a b.service", "-x.service", "../x.service", "'.service", ""] {
             assert!(service_name(bad).is_err(), "{bad}");
         }
         assert!(container_id("web-1").is_ok() && container_id("3fa9c2d41b7e").is_ok());

@@ -137,9 +137,9 @@ fn probe_one(o: &Opts, key_pem: &str, name: &str, user: &str, host: &str, port: 
         Ok(r) => {
             let running = r.units.iter().filter(|u| u.active == "active").count();
             let failed = r.units.iter().filter(|u| u.active == "failed").count();
-            say(format!("services: systemd={} units={} running={} failed={} unknown_state={}", r.systemd, r.units.len(), running, failed, r.units.iter().filter(|u| u.active.is_empty()).count()));
-            if r.systemd && r.units.is_empty() {
-                problems.push("services: systemd but no units read".into());
+            say(format!("services: init={:?} systemd={} units={} running={} failed={} unknown_state={}", r.init, r.systemd, r.units.len(), running, failed, r.units.iter().filter(|u| u.active.is_empty()).count()));
+            if !r.init.is_empty() && r.units.is_empty() {
+                problems.push(format!("services: {} but no units read", r.init));
             }
         }
         Err(e) => problems.push(format!("services failed: {e}")),

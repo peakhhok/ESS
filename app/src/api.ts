@@ -484,7 +484,7 @@ export interface SavedReportInfo { id: string; server_id: string; server_name: s
 
 /** 서비스 · 컨테이너 · 업데이트 · 예약 작업 · 계정 목록 pages. */
 export interface ServiceUnit { name: string; active: string; sub: string; enabled: string; description: string }
-export interface ServicesReport { systemd: boolean; units: ServiceUnit[] }
+export interface ServicesReport { systemd: boolean; init: string; units: ServiceUnit[] }
 export interface ContainerInfo { id: string; name: string; image: string; state: string; status: string; ports: string }
 export interface ContainersReport { engine: string | null; need_admin: boolean; containers: ContainerInfo[]; error: string | null; admin: SshdAdmin | null }
 export interface PkgUpdate { name: string; from: string; to: string; security: boolean; repo: string }
