@@ -406,7 +406,7 @@ fn changelog_script(pm: &str, pkg: &str) -> String {
         _ => "run apk info -a \"$P\"", // apk
     };
     format!(
-        "export LC_ALL=C PAGER=cat DEBIAN_FRONTEND=noninteractive\nsan() {{ sed 's/^ESS_/ESS-/' | cut -c1-400 | head -n 150; }}\nrun() {{ if command -v timeout >/dev/null 2>&1; then timeout 30 \"$@\" </dev/null; else \"$@\" </dev/null; fi; }}\nP='{pkg}'\nOUT=$({body} 2>&1); RC=$?\necho \"ESS_RC=$RC\"\necho ESS_TEXT\nprintf '%s\\n' \"$OUT\" | san\necho ESS_END\n"
+        "export LC_ALL=C PAGER=cat DEBIAN_FRONTEND=noninteractive\nsan() {{ sed 's/^ESS_/ESS-/' | cut -c1-400 | head -n 150; }}\nrun() {{ if command -v timeout >/dev/null 2>&1; then timeout 30 \"$@\" </dev/null; else \"$@\" </dev/null; fi; }}\nP='{pkg}'\nOUT=$({body} 2>&1); RC=$?\necho \"ESS_RC=$RC\"\necho ESS_TEXT\nprintf '%s\\n' \"$OUT\" | grep -vE '^(Get:[0-9]+ |Fetched [0-9])' | san\necho ESS_END\n"
     )
 }
 
@@ -842,7 +842,7 @@ mod tests {
     fn changelog_scripts_are_plain_sh_and_their_output_is_understood() {
         for pm in ["apt", "dnf", "yum", "zypper", "pacman", "apk"] {
             let sc = changelog_script(pm, "openssl");
-            assert!(sc.contains("P='openssl'") && sc.contains("ESS_END"), "{sc}");
+            assert!(sc.contains("P='openssl'") && sc.contains("ESS_END") && sc.contains("grep -vE"), "{sc}");
             let o = std::process::Command::new("sh").arg("-n").arg("-c").arg(&sc).output().unwrap();
             assert!(o.status.success(), "{pm}: {}", String::from_utf8_lossy(&o.stderr));
         }

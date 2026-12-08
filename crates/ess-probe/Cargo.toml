@@ -1,0 +1,13 @@
+[package]
+name = "ess-probe"
+description = "EasySecureSSH: runs ESS's read-only server features against real servers and reports what each distribution did (not shipped with the app)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+ess-core = { path = "../ess-core" }
+ess-ssh = { path = "../ess-ssh" }
+tokio = { version = "1", features = ["rt", "time"] }

@@ -1467,6 +1467,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "ess-probe"
+version = "0.3.7"
+dependencies = [
+ "ess-core",
+ "ess-ssh",
+ "tokio",
+]
+
+[[package]]
 name = "ess-ssh"
 version = "0.3.7"
 dependencies = [

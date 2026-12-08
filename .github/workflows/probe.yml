@@ -1,0 +1,30 @@
+name: Probe build
+
+# Builds ess-probe (the read-only compatibility probe, see docs/PROBE.md) as a Windows and a Linux
+# program you can download from the run's "Artifacts". It is not part of any release.
+on:
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: Build (${{ matrix.os }})
+    strategy:
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build
+        run: cargo build --release -p ess-probe --locked
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ess-probe-${{ matrix.os }}
+          path: |
+            target/release/ess-probe
+            target/release/ess-probe.exe
+          if-no-files-found: error

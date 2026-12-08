@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/ess-core", "crates/ess-host", "crates/ess-ssh", "crates/ess-ai", "app/src-tauri"]
+members = ["crates/ess-core", "crates/ess-host", "crates/ess-ssh", "crates/ess-ai", "crates/ess-probe", "app/src-tauri"]
 
 [workspace.package]
 version = "0.3.7"
