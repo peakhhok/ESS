@@ -1098,8 +1098,10 @@ button.sr-base-i:hover { background: var(--panel-2); }
 .ops-ports { font-size: 12px; overflow-wrap: anywhere; }
 .ops-en.enabled { color: var(--accent); }
 .ops-en.masked { color: var(--danger); }
-.ops-pkg { grid-template-columns: 22px minmax(160px, 2fr) minmax(160px, 2fr) minmax(80px, 1fr); cursor: pointer; }
+.ops-pkg { grid-template-columns: 22px minmax(160px, 2fr) minmax(160px, 2fr) minmax(190px, 1.2fr); cursor: pointer; }
 .ops-ver { font-size: 12px; overflow-wrap: anywhere; }
+.ops-repo .btn { white-space: nowrap; flex-shrink: 0; }
+.ops-repo { display: flex; align-items: center; gap: 8px; justify-content: space-between; min-width: 0; }
 .ops-sec { margin-left: 8px; }
 .ops-out { max-height: 420px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg, #0b0f19); margin-top: 8px; }
 @media (max-width: 900px) { .ops-row, .ops-pkg { grid-template-columns: 14px 1fr; } .ops-acts { justify-content: flex-start; grid-column: 1 / -1; } }

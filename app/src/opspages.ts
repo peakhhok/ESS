@@ -304,6 +304,22 @@ export function renderUpdates(container: HTMLElement, ov: Overview) {
       const i = await modal(t("새 업데이트 확인"), h("div", {}, t("서버가 저장소에 새 업데이트가 나왔는지 지금 확인합니다. 아무것도 설치하지 않습니다. 몇십 초 걸릴 수 있습니다.")), [{ label: t("취소"), kind: "ghost" }, { label: t("확인"), kind: "primary" }]);
       if (i === 1) void load(true);
     };
+    /** What one update changes: the package manager's own change history (apt, dnf, yum) or description; read-only. */
+    const showChanges = async (p: PkgUpdate) => {
+      const pm = rep?.pm;
+      if (!pm) return;
+      const body = h("div", {}, h("div", { class: "muted" }, t("서버에서 가져오는 중… (서버가 인터넷에 접속할 수 있어야 합니다)")));
+      void modal(`${p.name}  ${p.from ? `${p.from} → ${p.to}` : p.to}`, body, [{ label: t("닫기") }], { wide: true });
+      try {
+        const r = await api.updatesChangelog(s.id, pm, p.name);
+        const asText = pm === "apt" || pm === "dnf" || pm === "yum";
+        body.replaceChildren(
+          r.ok ? h("div", { class: "muted", style: "margin-bottom:6px" }, asText ? t("배포판이 이 패키지에 적어 둔 변경 이력입니다. 맨 위가 가장 최근 것입니다.") : t("이 패키지 관리자는 변경 이력 대신 패키지 설명을 보여 줍니다.")) : h("div", { class: "callout warn" }, t("변경 내용을 가져오지 못했습니다. 서버가 인터넷에 접속하지 못하거나, 저장소가 이 패키지의 변경 이력을 제공하지 않는 경우입니다.")),
+          h("pre", { class: "mono ops-out" }, r.text || t("(출력 없음)")));
+      } catch (e) {
+        body.replaceChildren(h("div", { class: "callout bad" }, t("서버에 연결하지 못했습니다: {0}", errText(e))));
+      }
+    };
     const paint = () => {
       const r = rep!;
       const all = r.pm === "pacman"; // Arch is only ever upgraded as a whole
@@ -325,7 +341,8 @@ export function renderUpdates(container: HTMLElement, ov: Overview) {
         const cb = h("input", { type: "checkbox", checked: true, disabled: all, onchange: () => { if (cb.checked) off.delete(p.name); else off.add(p.name); sync(); } }) as HTMLInputElement;
         boxes.set(p.name, cb);
         return h("label", { class: "ops-row ops-pkg" }, cb, h("div", { class: "ops-name" }, h("b", {}, p.name), p.security ? h("span", { class: "pill bad ops-sec", title: t("보안 저장소에서 온 업데이트입니다") }, t("보안")) : null),
-          h("span", { class: "mono ops-ver" }, p.from ? `${p.from} → ${p.to}` : p.to), h("span", { class: "muted" }, p.repo));
+          h("span", { class: "mono ops-ver" }, p.from ? `${p.from} → ${p.to}` : p.to),
+          h("span", { class: "ops-repo" }, h("span", { class: "muted" }, p.repo), h("button", { class: "btn small ghost", type: "button", title: t("이 업데이트가 무엇을 바꾸는지 서버에서 가져옵니다 (서버가 인터넷에 접속할 수 있어야 합니다)"), onclick: (ev: Event) => { ev.preventDefault(); void showChanges(p); } }, t("변경 내용"))));
       }));
       bar.push(list);
       if (r.note) bar.push(h("div", { class: "muted lg-pad" }, tr(r.note)));

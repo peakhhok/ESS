@@ -488,6 +488,7 @@ export interface ServicesReport { systemd: boolean; units: ServiceUnit[] }
 export interface ContainerInfo { id: string; name: string; image: string; state: string; status: string; ports: string }
 export interface ContainersReport { engine: string | null; need_admin: boolean; containers: ContainerInfo[]; error: string | null; admin: SshdAdmin | null }
 export interface PkgUpdate { name: string; from: string; to: string; security: boolean; repo: string }
+export interface ChangelogReport { ok: boolean; text: string }
 export interface UpdatesReport { pm: string | null; packages: PkgUpdate[]; reboot_required: boolean; note: string | null; admin: SshdAdmin | null; refreshed: boolean }
 export interface OpResult { ok: boolean; admin: SshdAdmin; output: string; detail: string; reboot_required: boolean }
 export interface SchedulesReport { report: DetailReport; admin: SshdAdmin | null }
@@ -727,6 +728,7 @@ export const api = {
   containersList: (serverId: string, asAdmin: boolean, sudoPassword: string | null) => invoke<ContainersReport>("containers_list", { serverId, asAdmin, sudoPassword, useLoginPassword: false }),
   containerLogs: (serverId: string, engine: string, id: string, asAdmin: boolean, sudoPassword: string | null) => invoke<string>("container_logs", { serverId, engine, id, asAdmin, sudoPassword, useLoginPassword: false }),
   containerAction: (serverId: string, engine: string, id: string, action: string, asAdmin: boolean, sudoPassword: string | null) => invoke<OpResult>("container_action", { serverId, engine, id, action, asAdmin, sudoPassword, useLoginPassword: false }),
+  updatesChangelog: (serverId: string, pm: string, pkg: string) => invoke<ChangelogReport>("updates_changelog", { serverId, pm, package: pkg }),
   updatesList: (serverId: string, refresh: boolean, sudoPassword: string | null) => invoke<UpdatesReport>("updates_list", { serverId, refresh, sudoPassword, useLoginPassword: false }),
   updatesApply: (serverId: string, pm: string, packages: string[], sudoPassword: string | null) => invoke<OpResult>("updates_apply", { serverId, pm, packages, sudoPassword, useLoginPassword: false }),
   schedulesList: (serverId: string, asAdmin: boolean, sudoPassword: string | null) => invoke<SchedulesReport>("schedules_list", { serverId, asAdmin, sudoPassword, useLoginPassword: false }),

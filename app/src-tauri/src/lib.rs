@@ -1519,6 +1519,13 @@ async fn updates_list(state: State<'_, AppState>, server_id: String, refresh: bo
     r.map_err(e)
 }
 
+/// The change history of one pending update (read-only; the server needs the internet for it).
+#[tauri::command]
+async fn updates_changelog(state: State<'_, AppState>, server_id: String, pm: String, package: String) -> R<ess_ssh::ChangelogReport> {
+    let (server, key, via) = state.svc.terminal_target(&server_id).map_err(e)?;
+    ess_ssh::updates_changelog(&server, &key, &via, &pm, &package, ess_ssh::Timeouts::default()).await.map_err(e)
+}
+
 /// How a change that ran as administrator on a server ended, in the words the ESS log uses: done, refused for
 /// lack of rights (nothing ran), failed, or no answer (the outcome is then unknown). Written whatever came of it.
 fn change_outcome(r: &std::result::Result<ess_ssh::OpResult, ess_core::Error>) -> &'static str {
@@ -2019,6 +2026,7 @@ pub fn run() {
             container_logs,
             container_action,
             updates_list,
+            updates_changelog,
             updates_apply,
             schedules_list,
             account_list,

@@ -384,6 +384,52 @@ esac
 echo ESS_END
 "#;
 
+/// What one pending update changes, as the distribution's package manager can tell it (read-only; fetching it
+/// needs the server to reach the internet).
+#[derive(Debug, Clone, Serialize, Default, PartialEq, Eq)]
+pub struct ChangelogReport {
+    /// The program ran and printed something.
+    pub ok: bool,
+    /// What the program printed (the newest entries; cut to a readable size).
+    pub text: String,
+}
+
+/// Change history (apt, dnf, yum) or package description (zypper, pacman, apk) of ONE package.
+/// `apt-get changelog` fetches the maintainer's changelog from the distribution's servers.
+fn changelog_script(pm: &str, pkg: &str) -> String {
+    let body = match pm {
+        "apt" => "run apt-get changelog \"$P\"",
+        "dnf" => "OUT=$(run dnf -q updateinfo info \"$P\" 2>&1); RC=$?; if [ -z \"$OUT\" ]; then OUT=$(run dnf -q changelog --upgrades \"$P\" 2>&1); RC=$?; fi; echo \"$OUT\"; (exit $RC)",
+        "yum" => "run yum -q updateinfo info \"$P\"",
+        "zypper" => "run zypper -q --non-interactive info \"$P\"",
+        "pacman" => "run pacman -Si \"$P\"",
+        _ => "run apk info -a \"$P\"", // apk
+    };
+    format!(
+        "export LC_ALL=C PAGER=cat DEBIAN_FRONTEND=noninteractive\nsan() {{ sed 's/^ESS_/ESS-/' | cut -c1-400 | head -n 150; }}\nrun() {{ if command -v timeout >/dev/null 2>&1; then timeout 30 \"$@\" </dev/null; else \"$@\" </dev/null; fi; }}\nP='{pkg}'\nOUT=$({body} 2>&1); RC=$?\necho \"ESS_RC=$RC\"\necho ESS_TEXT\nprintf '%s\\n' \"$OUT\" | san\necho ESS_END\n"
+    )
+}
+
+pub(crate) fn parse_changelog(out: &str) -> ChangelogReport {
+    let rc = marker_last(out, "ESS_RC").and_then(|v| v.parse::<i32>().ok()).unwrap_or(-1);
+    let text = block(out, "ESS_TEXT").join("\n").trim().to_string();
+    ChangelogReport { ok: rc == 0 && !text.is_empty(), text }
+}
+
+pub async fn updates_changelog(server: &Server, key: &KeyEntry, via: &[Hop], pm: &str, package: &str, timeouts: Timeouts) -> Result<ChangelogReport> {
+    if !["apt", "dnf", "yum", "zypper", "pacman", "apk"].contains(&pm) {
+        return Err(Error::Invalid("unknown package manager".into()));
+    }
+    if !safe_name(package, &['+', ':']) {
+        return Err(Error::Invalid("unusual package name".into()));
+    }
+    let script = changelog_script(pm, package);
+    match exec(server, key, via, None, false, &script, Duration::from_secs(45).max(timeouts.command), timeouts).await? {
+        Ran::Out(o) => Ok(parse_changelog(&o)),
+        Ran::NoAdmin(_) => unreachable!("not run as administrator"),
+    }
+}
+
 /// apk names carry their version: `openssl-3.1.4-r1` -> (`openssl`, `3.1.4-r1`).
 fn split_apk(nv: &str) -> (String, String) {
     let parts: Vec<&str> = nv.rsplitn(3, '-').collect();
@@ -790,6 +836,24 @@ mod tests {
         assert_eq!(update_command("apk", &p).unwrap(), "apk add -u curl libc6");
         assert!(safe_name("libstdc++6", &['+', ':']) && safe_name("libc6:amd64", &['+', ':']));
         assert!(!safe_name("a;b", &['+', ':']) && !safe_name("--force", &['+', ':']) && !safe_name("$(id)", &['+', ':']));
+    }
+
+    #[test]
+    fn changelog_scripts_are_plain_sh_and_their_output_is_understood() {
+        for pm in ["apt", "dnf", "yum", "zypper", "pacman", "apk"] {
+            let sc = changelog_script(pm, "openssl");
+            assert!(sc.contains("P='openssl'") && sc.contains("ESS_END"), "{sc}");
+            let o = std::process::Command::new("sh").arg("-n").arg("-c").arg(&sc).output().unwrap();
+            assert!(o.status.success(), "{pm}: {}", String::from_utf8_lossy(&o.stderr));
+        }
+        let ok = parse_changelog("ESS_RC=0\nESS_TEXT\nopenssl (3.0.15-1) unstable; urgency=high\n  * CVE-2024-1\nESS_END\n");
+        assert!(ok.ok && ok.text.starts_with("openssl (3.0.15-1)") && ok.text.contains("CVE-2024-1"));
+        let off = parse_changelog("ESS_RC=100\nESS_TEXT\nE: Failed to fetch http://changelogs.debian.org  Temporary failure resolving\nESS_END\n");
+        assert!(!off.ok && off.text.contains("Temporary failure"));
+        assert!(!parse_changelog("ESS_RC=0\nESS_TEXT\nESS_END\n").ok, "nothing printed is not a success");
+        // text from the server cannot pass for our markers
+        let spoof = parse_changelog("ESS_RC=0\nESS_TEXT\nline\nESS-RC=1\nESS_END\n");
+        assert!(spoof.ok);
     }
 
     #[test]
