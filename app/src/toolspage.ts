@@ -20,7 +20,7 @@ let onlyMissing = false;
 export function renderTools(container: HTMLElement, ov: Overview) {
   clear(container);
   if (!ov.servers.length) {
-    container.append(h("div", { class: "page" }, h("h1", {}, t("🧰 운영 도구")), h("div", { class: "sub" }, t("서버를 먼저 추가하세요. 서버를 고르면 그 서버에 없는 도구를 한 번에 설치할 수 있습니다."))));
+    container.append(h("div", { class: "page" }, h("h1", {}, t("🧰 운용 도구")), h("div", { class: "sub" }, t("서버를 먼저 추가하세요. 서버를 고르면 그 서버에 없는 도구를 한 번에 설치할 수 있습니다."))));
     return;
   }
   if (!chosen || !ov.servers.some((s) => s.id === chosen)) chosen = activeServerId() ?? ov.servers[0].id;
@@ -60,6 +60,9 @@ export function renderTools(container: HTMLElement, ov: Overview) {
     }
     paint();
   }
+
+  /** Shown on the install buttons while no sudo password is saved or typed for a normal (non-root) account. */
+  const SUDO_TIP = t("sudo 권한이 필요합니다. 위에 sudo 비밀번호를 입력하세요.");
 
   function needsPassword(): boolean {
     return !!info && !info.root && !ov.sudo_servers.includes(chosen!) && !typedSudo;
@@ -101,7 +104,7 @@ export function renderTools(container: HTMLElement, ov: Overview) {
     const action = !known ? h("span", { class: "muted" }, "…")
       : !missing ? h("span", { class: "tl-ok" }, t("✓ 설치됨"))
       : !cmd ? h("span", { class: "muted", title: t("이 서버의 패키지 관리자를 알 수 없습니다") }, t("설치 불가"))
-      : h("button", { class: "btn small primary", disabled: busy, onclick: () => void installMany([tool.cmd]) }, t("설치"));
+      : h("button", { class: `btn small primary tl-inst ${needsPassword() ? "nosudo" : ""}`, title: needsPassword() ? SUDO_TIP : "", disabled: busy, onclick: () => void installMany([tool.cmd]) }, t("설치"));
     return h("div", { class: `tl-row ${missing ? "missing" : ""}`, "data-cmd": tool.cmd },
       box,
       h("div", { class: "tl-main" },
@@ -119,8 +122,11 @@ export function renderTools(container: HTMLElement, ov: Overview) {
     const n = selected.size;
     bulk.textContent = n ? t("선택한 {0}개 설치", n) : t("선택한 것 설치");
     (bulk as HTMLButtonElement).disabled = busy || n === 0 || !info?.pm;
-    if (info && needsPassword() && n) bulk.title = t("위에 sudo 비밀번호를 입력하세요");
-    else bulk.title = "";
+    const lacks = !!info && needsPassword();
+    bulk.classList.toggle("nosudo", lacks);
+    bulk.title = lacks ? SUDO_TIP : "";
+    // the per-row buttons follow the same state (typing the password turns them back on)
+    for (const b of list.querySelectorAll<HTMLElement>(".tl-inst")) { b.classList.toggle("nosudo", lacks); b.title = lacks ? SUDO_TIP : ""; }
   }
 
   function paint() {
@@ -197,7 +203,7 @@ export function renderTools(container: HTMLElement, ov: Overview) {
     env,
     h("div", { class: "tl-tools" }, search, h("label", { class: "ssh-check" }, only, h("span", {}, t("없는 것만"))), bulk));
   container.append(h("div", { class: "page tl" },
-    h("h1", {}, t("🧰 운영 도구")),
+    h("h1", {}, t("🧰 운용 도구")),
     h("div", { class: "sub" }, t("서버에 기본으로 없는 편리한 프로그램들입니다. [설치]를 누르면 그 서버의 패키지 관리자(apt·dnf 등)에 맞는 명령으로 설치합니다. 설치한 뒤에는 터미널 아래 도우미가 그 명령의 사용법을 설명합니다.")),
     head, sudoBox, status, list));
   void check();

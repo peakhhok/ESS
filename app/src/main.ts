@@ -79,12 +79,6 @@ function setGroupFolded(id: string, v: boolean) {
   GROUP_FOLD[id] = v;
   try { localStorage.setItem(`ess.navFold.${id}`, v ? "1" : "0"); } catch { /* ignore */ }
 }
-/** Choosing one group closes the others (their pages hide at once instead of needing a second click). */
-const PAGE_GROUPS = ["security", "ops"];
-function foldOtherGroups(except: string) {
-  if (except !== "servers") setServerFolded(true);
-  for (const g of PAGE_GROUPS) if (g !== except) setGroupFolded(g, true);
-}
 
 let navDragged = false;
 
@@ -185,7 +179,6 @@ function paintNav() {
       void e;
       // the whole header folds and unfolds the group; unfolding from another page also shows the server list
       if (open) { setServerFolded(true); paintNav(); return; }
-      foldOtherGroups("servers");
       setServerFolded(false);
       if (!onPage) view = "servers";
       paintContent(); paintNav();
@@ -214,9 +207,9 @@ function paintNav() {
     const onPage = ordered.includes(view);
     const head = h("button", { class: `item nav-head ${onPage && !open ? "active" : ""}`, "data-view": id, onclick: () => {
       if (navDragged) return;
-      // from another page the header opens the group's first page; on one of its pages it folds / unfolds the group
-      if (open && onPage) { setGroupFolded(id, true); paintNav(); return; }
-      foldOtherGroups(id);
+      // an open group folds at once (even from another page, without opening anything); a folded one unfolds,
+      // and from another page it also opens its first page. The other groups are left as they are.
+      if (open) { setGroupFolded(id, true); paintNav(); return; }
       setGroupFolded(id, false);
       if (!onPage) view = ordered[0];
       paintContent(); paintNav();
@@ -229,8 +222,8 @@ function paintNav() {
   const items: Record<string, HTMLElement> = {
     dashboard: item("dashboard", t("🏠 대시보드")),
     servers: serverGroup(),
-    security: pageGroup("security", t("🔍 보안 리포트"), [["security", t("새 점검")], ["saved", t("🗂 저장된 리포트")]]),
-    ops: pageGroup("ops", t("🛠 서버 운영"), [["services", t("🧩 서비스")], ["containers", t("🐳 컨테이너")], ["updates", t("⬆ 업데이트")], ["schedules", t("⏰ 예약 작업")], ["accounts", t("👤 계정 목록")]]), tools: item("tools", t("🧰 운영 도구")), esslog: item("esslog", t("📋 ESS 로그")), ...(orgOn ? { org: item("org", t("🏢 조직")) } : {}), settings: item("settings", t("⚙  설정")),
+    security: pageGroup("security", t("🔍 보안 리포트"), [["security", t("리포트 생성")], ["saved", t("🗂 저장된 리포트")]]),
+    ops: pageGroup("ops", t("🛠 서버 운영"), [["services", t("🧩 서비스")], ["containers", t("🐳 컨테이너")], ["updates", t("⬆ 업데이트")], ["schedules", t("⏰ 예약 작업")], ["accounts", t("👤 계정 목록")]]), tools: item("tools", t("🧰 운용 도구")), esslog: item("esslog", t("📋 ESS 로그")), ...(orgOn ? { org: item("org", t("🏢 조직")) } : {}), settings: item("settings", t("⚙  설정")),
   };
   const order = navOrder();
   // the menu scrolls by itself when everything is open; the Claude Code and version buttons below stay in place

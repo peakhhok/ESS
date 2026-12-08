@@ -15,7 +15,8 @@ export function roleTags(roles: string[]): HTMLElement | null {
     else if (r.startsWith("UID 0")) tags.push({ text: "UID 0", tip: tr(r), warn: true });
     else if ((m = r.match(/^(docker|lxd|disk) 그룹/))) tags.push({ text: m[1], tip: tr(r), warn: true });
   }
-  if (sudoRoles.length) tags.push({ text: nopass ? t("sudo · 비밀번호 없음") : "sudo", tip: sudoRoles.map((r) => tr(r)).join("\n"), warn: nopass });
+  // always just "sudo"; orange when it needs no password (the hover text says so)
+  if (sudoRoles.length) tags.push({ text: "sudo", tip: (nopass ? t("NOPASSWD: 비밀번호 없이 모든 명령을 sudo 로 실행할 수 있습니다.") + "\n" : "") + sudoRoles.map((r) => tr(r)).join("\n"), warn: nopass });
   if (!tags.length) return null;
   return h("div", { class: "sr-roles" }, ...tags.map((x) => h("span", { class: `sr-role${x.warn ? " warn" : ""}`, title: x.tip }, x.text)));
 }

@@ -1,5 +1,5 @@
 {
- "🧰 운영 도구": "🧰 Ops tools",
+ "🧰 운용 도구": "🧰 Operations tools",
  "서버를 먼저 추가하세요. 서버를 고르면 그 서버에 없는 도구를 한 번에 설치할 수 있습니다.": "Add a server first. Pick a server to install, in one go, the tools it is missing.",
  "도구 찾기": "Find tools",
  "서버를 확인하는 중…": "Checking the server…",
@@ -43,5 +43,6 @@
  "서버에 다시 물어 현재 상태로 갱신합니다": "Asks the server again and refreshes the current state",
  "↻ 다시 확인": "↻ Check again",
  "없는 것만": "Missing only",
- "서버에 기본으로 없는 편리한 프로그램들입니다. [설치]를 누르면 그 서버의 패키지 관리자(apt·dnf 등)에 맞는 명령으로 설치합니다. 설치한 뒤에는 터미널 아래 도우미가 그 명령의 사용법을 설명합니다.": "Handy programs that servers do not have by default. Click [Install] to install one with the command that fits that server's package manager (apt, dnf, etc.). Afterwards the helper under the terminal explains how to use the command."
+ "서버에 기본으로 없는 편리한 프로그램들입니다. [설치]를 누르면 그 서버의 패키지 관리자(apt·dnf 등)에 맞는 명령으로 설치합니다. 설치한 뒤에는 터미널 아래 도우미가 그 명령의 사용법을 설명합니다.": "Handy programs that servers do not have by default. Click [Install] to install one with the command that fits that server's package manager (apt, dnf, etc.). Afterwards the helper under the terminal explains how to use the command.",
+ "sudo 권한이 필요합니다. 위에 sudo 비밀번호를 입력하세요.": "sudo rights are needed. Type the sudo password above."
 }
