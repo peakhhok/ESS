@@ -18,7 +18,30 @@ export type OpsPage = "services" | "containers" | "updates" | "schedules" | "acc
 const picked: Partial<Record<OpsPage, string>> = {};
 export function chooseOpsServer(page: OpsPage, id: string) { picked[page] = id; }
 
-interface Frame { main: HTMLElement; server: () => Server | null; sudo: SudoBar }
+interface Frame { main: HTMLElement; server: () => Server | null; sudo: SudoBar; repaint: () => void }
+
+/** What a server answered the last time it was asked for administrator rights (kept while the app runs). */
+const adminIssue = new Map<string, "wrong_password" | "no_sudo">();
+
+/** Remember the answer of a server about administrator rights, and redraw the list when the mark changes. */
+function noteAdmin(f: Frame, s: Server, a: SshdAdmin | undefined | null) {
+  if (typeof a !== "string") return;
+  const before = adminIssue.get(s.id);
+  if (a === "wrong_password" || a === "no_sudo") adminIssue.set(s.id, a);
+  else if (a === "sudo" || a === "root") adminIssue.delete(s.id);
+  if (adminIssue.get(s.id) !== before) f.repaint();
+}
+
+/** Why this server cannot do things as administrator yet, or null when nothing is known to be missing. */
+function sudoWhy(ov: Overview, s: Server): string | null {
+  if (s.jump_only || s.user === "root") return null;
+  const kept = ov.sudo_servers.includes(s.id);
+  const bad = adminIssue.get(s.id);
+  if (bad === "wrong_password") return kept ? t("저장된 sudo 비밀번호가 맞지 않습니다. 서버 편집 창에서 다시 저장하세요.") : t("입력한 sudo 비밀번호가 맞지 않았습니다.");
+  if (bad === "no_sudo") return t("이 계정은 sudo(관리자 권한)를 쓸 수 없어서, 서버를 바꾸는 작업을 할 수 없습니다.");
+  if (!kept) return t("저장된 sudo 비밀번호가 없습니다. 목록을 보는 것은 되지만, 서버를 바꾸는 작업을 하려면 비밀번호를 입력해야 합니다.");
+  return null;
+}
 
 /** The sudo password of this page: the kept one is used when there is one, root needs none, otherwise it is typed here. */
 interface SudoBar { el: HTMLElement; needed: (s: Server) => boolean; value: () => string | null; paint: (s: Server | null) => void }
@@ -66,11 +89,11 @@ function frame(container: HTMLElement, ov: Overview, page: OpsPage, title: strin
   container.append(h("div", { class: "lg" }, h("div", { class: "lg-side" }, h("div", { class: "lg-title" }, title), listEl), main));
   const sudo = sudoBar(ov, page);
   const server = () => servers.find((s) => s.id === picked[page]) ?? null;
-  const f: Frame = { main, server, sudo };
   const paintList = () => {
     clear(listEl);
-    paintServerList(listEl, servers, picked[page] ?? null, (s) => { picked[page] = s.id; paintList(); start(s); }, paintList);
+    paintServerList(listEl, servers, picked[page] ?? null, (s) => { picked[page] = s.id; paintList(); start(s); }, paintList, undefined, (s) => sudoWhy(ov, s));
   };
+  const f: Frame = { main, server, sudo, repaint: paintList };
   const start = (s: Server) => {
     clear(main);
     sudo.paint(s);
@@ -104,6 +127,7 @@ async function change(f: Frame, s: Server, title: string, body: Node, confirm: s
   toast(t("실행 중…"));
   try {
     const r = await run(f.sudo.value());
+    noteAdmin(f, s, r.admin);
     const reason = !r.ok && typeof r.admin === "string" && r.admin !== "sudo" && r.admin !== "root" ? adminText(r.admin) : "";
     if (r.ok) toast(tr(r.detail));
     await modal(r.ok ? t("완료") : t("실패"), h("div", {}, h("div", { class: r.ok ? "" : "bad" }, reason || tr(r.detail)),
@@ -265,6 +289,7 @@ export function renderUpdates(container: HTMLElement, ov: Overview) {
       try {
         const r = await api.updatesList(s.id, refresh, refresh ? f.sudo.value() : null);
         if (f.server()?.id !== s.id) return;
+        if (refresh) noteAdmin(f, s, r.admin);
         if (refresh && typeof r.admin === "string" && r.admin !== "sudo" && r.admin !== "root") toast(adminText(r.admin), "err");
         rep = r;
         off.clear();
@@ -334,6 +359,7 @@ export function renderSchedules(container: HTMLElement, ov: Overview) {
       try {
         const r = await api.schedulesList(s.id, wide, null);
         if (f.server()?.id !== s.id) return;
+        if (wide) noteAdmin(f, s, r.admin);
         const worked = typeof r.admin === "string" && (r.admin === "sudo" || r.admin === "root");
         f.main.replaceChildren(head(t("⏰ 예약 작업"), s, btn(t("새로 고침"), () => void load())),
           ...(wide && r.admin && !worked ? [h("div", { class: "muted lg-info" }, t("저장된 sudo 비밀번호를 쓰지 못해 이 계정이 볼 수 있는 것만 보여 줍니다."))] : []),

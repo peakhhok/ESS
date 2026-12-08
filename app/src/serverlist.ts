@@ -22,12 +22,16 @@ export function groupOf(s: Server, all: Server[]): Server | null {
  * Fills `into` with the picker. `pick` is called with the chosen server; `extra` adds something to the
  * name line of a button (the security report's score).
  */
-export function paintServerList(into: HTMLElement, all: Server[], chosen: string | null, pick: (s: Server) => void, repaint: () => void, extra?: (s: Server) => Node | null): void {
+export function paintServerList(into: HTMLElement, all: Server[], chosen: string | null, pick: (s: Server) => void, repaint: () => void, extra?: (s: Server) => Node | null, warn?: (s: Server) => string | null): void {
   const byName = (a: Server, b: Server) => a.name.localeCompare(b.name);
   const kids = (g: Server) => all.filter((x) => x.id !== g.id && groupOf(x, all)?.id === g.id).sort(byName);
-  const button = (s: Server) => h("button", { class: `lg-server ${chosen === s.id ? "on" : ""}`, type: "button", onclick: () => pick(s) },
-    h("div", { class: "name" }, `${s.jump_only ? "🚪 " : ""}${s.name}`, extra ? extra(s) : null),
-    h("div", { class: "addr mono muted" }, `${s.user}@${s.host}`));
+  // `warn` gives the reason a server needs attention: its name turns orange with a "!" and the reason shows on hover
+  const button = (s: Server) => {
+    const why = warn ? warn(s) : null;
+    return h("button", { class: `lg-server ${chosen === s.id ? "on" : ""} ${why ? "warn" : ""}`, type: "button", title: why ?? "", onclick: () => pick(s) },
+      h("div", { class: "name" }, `${s.jump_only ? "🚪 " : ""}${s.name}`, why ? h("span", { class: "lg-warn-mark" }, " !") : null, extra ? extra(s) : null),
+      h("div", { class: "addr mono muted" }, `${s.user}@${s.host}`));
+  };
   const seen = new Set<string>();
   const add = (parent: HTMLElement, s: Server, depth: number) => {
     if (!s.jump_only || depth > 8 || seen.has(s.id)) { parent.append(button(s)); return; }

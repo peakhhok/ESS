@@ -20,7 +20,7 @@ let onlyMissing = false;
 export function renderTools(container: HTMLElement, ov: Overview) {
   clear(container);
   if (!ov.servers.length) {
-    container.append(h("div", { class: "page" }, h("h1", {}, t("🧰 유용한 도구")), h("div", { class: "sub" }, t("서버를 먼저 추가하세요. 서버를 고르면 그 서버에 없는 도구를 한 번에 설치할 수 있습니다."))));
+    container.append(h("div", { class: "page" }, h("h1", {}, t("🧰 운영 도구")), h("div", { class: "sub" }, t("서버를 먼저 추가하세요. 서버를 고르면 그 서버에 없는 도구를 한 번에 설치할 수 있습니다."))));
     return;
   }
   if (!chosen || !ov.servers.some((s) => s.id === chosen)) chosen = activeServerId() ?? ov.servers[0].id;
@@ -197,7 +197,7 @@ export function renderTools(container: HTMLElement, ov: Overview) {
     env,
     h("div", { class: "tl-tools" }, search, h("label", { class: "ssh-check" }, only, h("span", {}, t("없는 것만"))), bulk));
   container.append(h("div", { class: "page tl" },
-    h("h1", {}, t("🧰 유용한 도구")),
+    h("h1", {}, t("🧰 운영 도구")),
     h("div", { class: "sub" }, t("서버에 기본으로 없는 편리한 프로그램들입니다. [설치]를 누르면 그 서버의 패키지 관리자(apt·dnf 등)에 맞는 명령으로 설치합니다. 설치한 뒤에는 터미널 아래 도우미가 그 명령의 사용법을 설명합니다.")),
     head, sudoBox, status, list));
   void check();

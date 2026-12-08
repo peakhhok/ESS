@@ -67,5 +67,9 @@
  "서버에서 돌아가는 Docker·Podman 컨테이너의 목록입니다.": "The Docker and Podman containers running on the server.",
  "서버에 설치할 수 있는 업데이트의 목록입니다.": "The updates that can be installed on the server.",
  "서버에 예약된 작업(cron·타이머·at)의 목록입니다.": "The jobs scheduled on the server (cron, timers, at).",
- "서버에 등록된 계정의 목록입니다.": "The accounts on the server."
+ "서버에 등록된 계정의 목록입니다.": "The accounts on the server.",
+ "저장된 sudo 비밀번호가 맞지 않습니다. 서버 편집 창에서 다시 저장하세요.": "The saved sudo password is wrong. Save it again in the server edit window.",
+ "입력한 sudo 비밀번호가 맞지 않았습니다.": "The sudo password you typed was wrong.",
+ "이 계정은 sudo(관리자 권한)를 쓸 수 없어서, 서버를 바꾸는 작업을 할 수 없습니다.": "This account cannot use sudo (administrator rights), so it cannot change anything on the server.",
+ "저장된 sudo 비밀번호가 없습니다. 목록을 보는 것은 되지만, 서버를 바꾸는 작업을 하려면 비밀번호를 입력해야 합니다.": "No sudo password is saved. Listing works, but you must type the password to change anything on the server."
 }

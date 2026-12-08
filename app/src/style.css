@@ -524,6 +524,8 @@ ol.steps { margin: 8px 0 8px 18px; padding: 0; font-size: 13px; line-height: 1.6
 .lg-server:hover { background: var(--panel-2); }
 .lg-server.on { background: var(--panel-2); border-color: var(--line); box-shadow: inset 3px 0 0 var(--accent); }
 .lg-server .name { font-weight: 600; }
+.lg-server.warn .name { color: var(--warn); }
+.lg-warn-mark { font-weight: 800; }
 .lg-main { flex: 1; min-width: 0; display: flex; flex-direction: column; padding: 12px 16px; gap: 8px; }
 .lg-pad { padding: 14px 4px; }
 .lg-head { display: flex; flex-direction: column; gap: 8px; }
