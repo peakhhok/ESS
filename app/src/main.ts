@@ -108,6 +108,7 @@ function attachNavDrag(el: HTMLElement, id: string, handle: HTMLElement = el, sc
     if (ev.button !== 0) return;
     const startX = ev.clientX, startY = ev.clientY;
     let dragging = false;
+    let moved = false; // a press that was held but never moved is a click, not a move
     let timer: number | undefined = window.setTimeout(() => {
       dragging = true;
       navDragged = true;
@@ -132,6 +133,7 @@ function attachNavDrag(el: HTMLElement, id: string, handle: HTMLElement = el, sc
         if (Math.hypot(e.clientX - startX, e.clientY - startY) > 6) done(false); // a normal click / scroll, not a drag
         return;
       }
+      if (Math.hypot(e.clientX - startX, e.clientY - startY) > 6) moved = true;
       el.style.transform = `translateY(${e.clientY - startY}px)`;
       mark(slotAt(e.clientY));
     };
@@ -140,7 +142,7 @@ function attachNavDrag(el: HTMLElement, id: string, handle: HTMLElement = el, sc
       handle.removeEventListener("pointermove", move); handle.removeEventListener("pointerup", up); handle.removeEventListener("pointercancel", cancel);
       window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", up);
       if (dragging) {
-        const before = drop && e ? slotAt(e.clientY) : undefined;
+        const before = drop && e && moved ? slotAt(e.clientY) : undefined;
         el.classList.remove("nav-lift"); el.style.transform = "";
         nav.classList.remove("nav-sorting");
         for (const x of siblings()) x.classList.remove("nav-drop-before", "nav-drop-after");
@@ -151,8 +153,8 @@ function attachNavDrag(el: HTMLElement, id: string, handle: HTMLElement = el, sc
           try { localStorage.setItem(scope.key, JSON.stringify(ids)); } catch { /* ignore */ }
           paintNav();
         }
-        // the click that follows the release must not open the page
-        window.setTimeout(() => { navDragged = false; }, 0);
+        // the click that follows a real move must not open the page; after a held press that did not move it should
+        if (moved) window.setTimeout(() => { navDragged = false; }, 0); else navDragged = false;
       }
     };
     const up = (e: PointerEvent) => done(true, e);
@@ -164,6 +166,7 @@ function attachNavDrag(el: HTMLElement, id: string, handle: HTMLElement = el, sc
 
 function paintNav() {
   if (!overview) return;
+  const keepScroll = nav.querySelector<HTMLElement>(".nav-scroll")?.scrollTop ?? 0; // a repaint must not jump the menu back to the top
   const due = overview.keys.filter((k) => k.due_for_rotation).length;
   clear(nav);
   nav.append(h("div", { class: "logo" }, "Easy", h("b", {}, "Secure"), "SSH"));
@@ -236,6 +239,7 @@ function paintNav() {
     else if (id !== "servers") attachNavDrag(el, id);
     scroller.append(el);
   }
+  scroller.scrollTop = keepScroll;
   const upd = getAvailableUpdate();
   if (upd) {
     nav.append(h("button", { class: "btn primary", style: "margin-bottom:8px", title: t("새 버전이 있습니다"), onclick: () => void updateDialog(upd) }, t("⬆ 새 버전 v{0}", upd.version)));

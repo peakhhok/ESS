@@ -38,5 +38,6 @@
  "매주 일요일 0시 0분": "every Sunday at 0:00",
  "서버가 켜질 때마다": "every time the server boots",
  "주말(토·일)": "weekends (Sat, Sun)",
- "평일(월~금)": "weekdays (Mon–Fri)"
+ "평일(월~금)": "weekdays (Mon–Fri)",
+ "{0} 동안 {1}": "{1} during {0}"
 }

@@ -43,6 +43,14 @@ pub struct FwRule {
     pub text: String,
 }
 
+/// What `default_in` says for firewalld (its zones drop whatever is not allowed). Read it with `denies_by_default`.
+pub(crate) const FIREWALLD_DEFAULT_IN: &str = "차단 (허용한 것만 통과)";
+
+/// True when the incoming default is "block": ufw says deny / reject / drop, firewalld the sentence above.
+pub(crate) fn denies_by_default(d: &str) -> bool {
+    matches!(d, "deny" | "reject" | "drop") || d == FIREWALLD_DEFAULT_IN
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct FirewallStatus {
     pub admin: Admin,
@@ -358,7 +366,7 @@ pub(crate) fn parse_status(out: &str, admin: Admin) -> FirewallStatus {
                     let (to, action, from) = rich_fields(&r);
                     st.rules.push(FwRule { id: format!("rich:{r}"), to, action, from, v6: false, text: String::new() });
                 }
-                st.default_in = Some("차단 (허용한 것만 통과)".into());
+                st.default_in = Some(FIREWALLD_DEFAULT_IN.into());
             }
         }
         None => {}

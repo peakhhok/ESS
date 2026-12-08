@@ -244,12 +244,14 @@ export function renderSecurity(container: HTMLElement, ov: Overview, go: (page: 
 
   async function open(id: string) {
     await loadNotes(id);
+    if (chosen !== id) return; // another server was picked meanwhile
     const c = cache.get(id);
     if (c) paintReport(id, c.report, c.at);
     else await run(id, "");
   }
 
   async function run(id: string, typedSudo: string) {
+    if (chosen !== id) return;
     clear(mainEl);
     mainEl.append(h("div", { class: "muted lg-pad" }, t("서버에 연결해 점검하는 중… (10~30초 걸릴 수 있습니다)")));
     let report: SecurityReport;

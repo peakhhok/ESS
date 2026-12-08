@@ -1,6 +1,8 @@
 /target
 *.ess
 *.bak
+*.essbackup
+*.esslog
 *.tmp
 .env
 node_modules/

@@ -25,6 +25,12 @@ export function groupOf(s: Server, all: Server[]): Server | null {
 export function paintServerList(into: HTMLElement, all: Server[], chosen: string | null, pick: (s: Server) => void, repaint: () => void, extra?: (s: Server) => Node | null, warn?: (s: Server) => string | null): void {
   const byName = (a: Server, b: Server) => a.name.localeCompare(b.name);
   const kids = (g: Server) => all.filter((x) => x.id !== g.id && groupOf(x, all)?.id === g.id).sort(byName);
+  /** True when the picked server sits anywhere below the group `g` (a group inside a group counts). */
+  const holds = (g: Server, visited: Set<string>): boolean => {
+    if (visited.has(g.id)) return false;
+    visited.add(g.id);
+    return kids(g).some((c) => c.id === chosen || (c.jump_only && holds(c, visited)));
+  };
   // `warn` gives the reason a server needs attention: its name turns orange with a "!" and the reason shows on hover
   const button = (s: Server) => {
     const why = warn ? warn(s) : null;
@@ -36,7 +42,7 @@ export function paintServerList(into: HTMLElement, all: Server[], chosen: string
   const add = (parent: HTMLElement, s: Server, depth: number) => {
     if (!s.jump_only || depth > 8 || seen.has(s.id)) { parent.append(button(s)); return; }
     seen.add(s.id);
-    const open = !folded.has(s.id) || kids(s).some((c) => c.id === chosen);
+    const open = !folded.has(s.id) || holds(s, new Set());
     const box = h("div", { class: `bgroup ${depth ? "nested" : ""}` },
       h("div", { class: "lg-ghead" },
         h("button", { class: "btn small ghost fold", type: "button", title: open ? t("접기") : t("펼치기"), onclick: () => { if (folded.has(s.id)) folded.delete(s.id); else folded.add(s.id); saveFolded(); repaint(); } }, open ? "▾" : "▸"),

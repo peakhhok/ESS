@@ -132,7 +132,7 @@ impl Vault {
     fn finish_open(file: FileRepr, dek: SecretKey) -> Result<Self> {
         let body_aad = aad(&file.meta.magic, file.meta.version, &file.meta.kdf, "body");
         let plain = crypto::open(&dek, &body_aad, &file.body)?;
-        let data: VaultData = serde_json::from_slice(&plain).map_err(|e| Error::Format(e.to_string()))?;
+        let data: VaultData = serde_json::from_slice(&plain).map_err(|e| Error::Format(format!("vault data unreadable (line {}, column {}, {:?})", e.line(), e.column(), e.classify())))?; // never the serde text: it can quote values
         Ok(Self { dek, meta: file.meta, data })
     }
 

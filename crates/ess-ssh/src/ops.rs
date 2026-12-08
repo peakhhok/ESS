@@ -366,7 +366,7 @@ if [ "$ESS_REFRESH" = 1 ]; then
     dnf) dnf -q makecache >/dev/null 2>&1 && echo ESS_REFRESHED=1;;
     yum) yum -q makecache >/dev/null 2>&1 && echo ESS_REFRESHED=1;;
     zypper) zypper -q --non-interactive refresh >/dev/null 2>&1 && echo ESS_REFRESHED=1;;
-    pacman) command -v checkupdates >/dev/null 2>&1 && echo ESS_REFRESHED=1;; # checkupdates fetches its own copy of the lists; the system's are never synced alone
+    pacman) if command -v checkupdates >/dev/null 2>&1; then checkupdates >/dev/null 2>&1; case $? in 0|2) echo ESS_REFRESHED=1;; esac; fi;; # checkupdates fetches its own copy of the lists; the system's are never synced alone
     apk) apk update >/dev/null 2>&1 && echo ESS_REFRESHED=1;;
   esac
 fi
@@ -529,10 +529,10 @@ fn update_command(pm: &str, packages: &[String]) -> Result<String> {
     let pk = packages.join(" ");
     Ok(match pm {
         // never answer a question for the server (keep its own config files), never remove a package to make room
-        "apt" => format!("apt-get install -y -q --only-upgrade --no-remove -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold {pk} </dev/null"),
+        "apt" => format!("apt-get -o DPkg::Lock::Timeout=120 install -y -q --only-upgrade --no-remove -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold {pk} </dev/null"),
         "dnf" => format!("dnf upgrade -y -q {pk}"),
         "yum" => format!("yum update -y -q {pk}"),
-        "zypper" => format!("zypper --non-interactive update {pk}"),
+        "zypper" => format!("( zypper --non-interactive --auto-agree-with-licenses update {pk}; r=$?; case $r in 102|103) r=0;; esac; exit $r )"),
         // Arch must never be upgraded in part: the whole system is brought up together, whichever boxes were ticked
         "pacman" => "pacman -Syu --noconfirm </dev/null".to_string(),
         "apk" => format!("apk add -u {pk}"),
@@ -579,7 +579,7 @@ atq 2>/dev/null | san
 echo ESS_ACCOUNTS
 awk -F: '($3==0 || $3>=1000) && $3!=65534 && $7 !~ /(nologin|false)$/ {print $1}' /etc/passwd 2>/dev/null | san
 echo ESS_USERS
-for d in /var/spool/cron/crontabs /var/spool/cron; do
+for d in /var/spool/cron/crontabs /var/spool/cron/tabs /var/spool/cron; do
   if [ -d "$d" ]; then for f in "$d"/*; do [ -f "$f" ] && sed -e "s|^|$(basename "$f")	|" "$f" 2>/dev/null; done; fi
 done | san
 echo ESS_END
@@ -829,7 +829,7 @@ mod tests {
     fn apply_commands_name_exactly_the_chosen_packages() {
         let p = vec!["curl".to_string(), "libc6".to_string()];
         let apt = update_command("apt", &p).unwrap();
-        assert!(apt.starts_with("apt-get install -y -q --only-upgrade --no-remove ") && apt.contains("--force-confold") && apt.ends_with("curl libc6 </dev/null"), "{apt}");
+        assert!(apt.starts_with("apt-get -o DPkg::Lock::Timeout=120 install -y -q --only-upgrade --no-remove ") && apt.contains("--force-confold") && apt.ends_with("curl libc6 </dev/null"), "{apt}");
         // Arch is never upgraded in part, whatever was chosen
         assert_eq!(update_command("pacman", &p).unwrap(), "pacman -Syu --noconfirm </dev/null");
         assert_eq!(update_command("dnf", &p).unwrap(), "dnf upgrade -y -q curl libc6");

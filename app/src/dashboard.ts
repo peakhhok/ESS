@@ -36,7 +36,11 @@ function hhmm(unix: number): string {
   return `${p(d.getHours())}:${p(d.getMinutes())}`;
 }
 
+/** The one refresh timer of the dashboard: a new visit replaces it (the page container itself is never detached). */
+let dashTimer: number | undefined;
+
 export function renderDashboard(container: HTMLElement, ov: Overview, go: DashGo) {
+  window.clearInterval(dashTimer);
   clear(container);
   const servers = ov.servers.filter((s) => !s.jump_only).sort((a, b) => a.name.localeCompare(b.name));
   const jumps = ov.servers.filter((s) => s.jump_only).length;
@@ -138,12 +142,12 @@ export function renderDashboard(container: HTMLElement, ov: Overview, go: DashGo
         } catch (e) {
           conn.set(s.id, { at: Date.now(), ok: false, text: errText(e).split("\n")[0].slice(0, 90) });
         }
-        if (container.isConnected) paintTable();
+        if (tiles.isConnected) paintTable();
       }
     };
     await Promise.all([worker(), worker(), worker()]);
     checking = false;
-    if (container.isConnected) paintTable();
+    if (tiles.isConnected) paintTable();
   }
 
   // The dashboard refreshes itself every 10 minutes (data and connection checks); the count-down shows when, and the
@@ -155,7 +159,7 @@ export function renderDashboard(container: HTMLElement, ov: Overview, go: DashGo
   const paintClock = () => { clock.textContent = busy ? t("갱신 중…") : t("{0} 후 대시보드가 갱신됩니다.", mmss(left)); };
   const reload = async () => {
     const [l, v, a] = await Promise.allSettled([api.reportSavedLatest(), api.vaultInfo(), api.activityList(8)]);
-    if (!container.isConnected) return;
+    if (!tiles.isConnected) return;
     if (l.status === "fulfilled") latest = new Map(l.value.map((x) => [x.server_id, x]));
     if (v.status === "fulfilled") vault = v.value;
     if (a.status === "fulfilled") recent = a.value;
@@ -167,8 +171,8 @@ export function renderDashboard(container: HTMLElement, ov: Overview, go: DashGo
     busy = true; left = EVERY; refreshBtn.disabled = true; paintClock();
     try { await reload(); await checkAll(); } finally { busy = false; refreshBtn.disabled = false; left = EVERY; paintClock(); }
   }
-  const timer = window.setInterval(() => {
-    if (!container.isConnected) { window.clearInterval(timer); return; }
+  dashTimer = window.setInterval(() => {
+    if (!tiles.isConnected) { window.clearInterval(dashTimer); return; }
     if (busy) return;
     left -= 1;
     if (left <= 0) void refresh(); else paintClock();

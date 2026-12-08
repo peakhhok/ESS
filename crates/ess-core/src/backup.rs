@@ -155,7 +155,7 @@ pub fn open(bytes: &[u8], password: &str) -> Result<Backup> {
     let salt = B64.decode(&f.salt).map_err(|_| Error::Decrypt)?;
     let kek = derive_kek(password.as_bytes(), &salt, &f.kdf)?;
     let plain = crypto::open(&kek, &aad(f.version, &f.kdf), &f.body)?;
-    let body: Body = serde_json::from_slice(&plain).map_err(|e| Error::Format(e.to_string()))?;
+    let body: Body = serde_json::from_slice(&plain).map_err(|e| Error::Format(format!("backup data unreadable (line {}, column {}, {:?})", e.line(), e.column(), e.classify())))?; // never the serde text: it can quote values
     Ok(Backup { created_at: body.created_at, includes: body.includes, data: body.data })
 }
 

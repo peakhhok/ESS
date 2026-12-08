@@ -58,11 +58,14 @@ function parseField(tok: string, min: number, max: number, names?: string[], nam
     items.push({ a, b, step, star: isStar });
   }
   if (items.length === 0) return null;
-  // `*`, `*/1`, or a range over the whole span: every value
-  if (items.some((i) => i.step === 1 && i.a === min && i.b === max)) return { k: "any" };
+  // `*` or `*/1`: every value. (A spelled-out `1-31` is NOT the same to cron: only a leading star makes day-of-month
+  // and weekday both have to match, so it stays a range.)
+  if (items.some((i) => i.step === 1 && i.star)) return { k: "any" };
   if (items.length === 1 && items[0].step > 1) {
     const i = items[0];
-    return { k: "step", a: i.a, b: i.b, step: i.step, star: i.star };
+    // "every N" is only true when N divides the span (every 45 minutes is :00 and :45, then :00 again); else list the values
+    const even = (i.b - i.a + 1) % i.step === 0 || !i.star;
+    if (even) return { k: "step", a: i.a, b: i.b, step: i.step, star: i.star };
   }
   // in a list a stepped item is spelled out; plain values and ranges are kept as they are
   const out: { a: number; b: number }[] = [];
@@ -117,6 +120,8 @@ function timePhrase(h: Field, m: Field): string {
   }
   const one = h.items.length === 1 && h.items[0].a !== h.items[0].b;
   if (one) return t("{0} 사이 {1}", hourItems(h.items), minPhrase(m, true, false));
+  // "9시 5분마다" would read as one time at 9; say it runs through that hour
+  if (m.k === "step" || m.k === "any") return t("{0} 동안 {1}", hourItems(h.items), minPhrase(m, false, false));
   return t("{0} {1}", hourItems(h.items), minPhrase(m, false, false));
 }
 

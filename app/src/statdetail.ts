@@ -132,12 +132,12 @@ export function renderStatDetail(container: HTMLElement, server: Server, kind: D
   let timer: number | null = null;
   let inflight = false;
   const tick = async () => {
-    if (!container.isConnected) { if (timer !== null) window.clearInterval(timer); timer = null; return; }
+    if (!live.isConnected) { if (timer !== null) window.clearInterval(timer); timer = null; return; }
     if (inflight) return;
     inflight = true;
     try {
       const s = await api.serverStats(id);
-      if (!container.isConnected) return;
+      if (!live.isConnected) return;
       const hs = histOf(id);
       push(hs.cpu, s.cpu.total);
       push(hs.mem, s.mem.total ? (s.mem.used / s.mem.total) * 100 : 0);
@@ -146,7 +146,7 @@ export function renderStatDetail(container: HTMLElement, server: Server, kind: D
       push(hs.temp, Math.max(0, ...s.temps.map((x) => x.celsius)));
       paintLive(s);
     } catch (e) {
-      if (container.isConnected && !live.firstChild) live.replaceChildren(h("div", { class: "callout bad" }, t("서버 상태를 읽지 못했습니다: {0}", errText(e))));
+      if (live.isConnected && !live.firstChild) live.replaceChildren(h("div", { class: "callout bad" }, t("서버 상태를 읽지 못했습니다: {0}", errText(e))));
     } finally {
       inflight = false;
     }
@@ -159,7 +159,7 @@ export function renderStatDetail(container: HTMLElement, server: Server, kind: D
     body.replaceChildren(h("div", { class: "muted st-wait" }, t("서버에 연결해 읽는 중…")));
     try {
       const r = await api.serverDetail(id, kind);
-      if (my !== token || !container.isConnected) return;
+      if (my !== token || !body.isConnected) return;
       body.replaceChildren(...reportEls(r));
     } catch (e) {
       if (my === token) body.replaceChildren(h("div", { class: "callout bad" }, t("자세한 정보를 읽지 못했습니다: {0}", errText(e))));

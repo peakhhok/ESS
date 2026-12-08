@@ -1104,7 +1104,15 @@ button.sr-base-i:hover { background: var(--panel-2); }
 .ops-repo { display: flex; align-items: center; gap: 8px; justify-content: space-between; min-width: 0; }
 .ops-sec { margin-left: 8px; }
 .ops-out { max-height: 420px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg, #0b0f19); margin-top: 8px; }
-@media (max-width: 900px) { .ops-row, .ops-pkg { grid-template-columns: 14px 1fr; } .ops-acts { justify-content: flex-start; grid-column: 1 / -1; } }
+/* Narrow by the width of the table itself (the left menu and server list take a lot of a 1180px window), not the window. */
+.ops-table { container-type: inline-size; }
+@container (max-width: 860px) {
+  .ops-row { grid-template-columns: 14px 1fr; }
+  .ops-row.ops-pkg { grid-template-columns: 22px 1fr; }
+  .ops-row > :nth-child(n+3) { grid-column: 2; }
+  .ops-acts { justify-content: flex-start; }
+  .ops-row .pill.ops-en { display: inline-block; width: auto; justify-self: start; padding-left: 12px; padding-right: 12px; }
+}
 .ops-names { margin-top: 6px; word-break: break-all; max-height: 6em; overflow: auto; }
 .ops-row.unknown { opacity: .85; }
 .sr-roles { display: flex; flex-wrap: wrap; gap: 4px; }

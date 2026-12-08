@@ -742,7 +742,7 @@ pub(crate) fn cover(fw: Option<&FirewallStatus>, port: u16, proto: &str) -> Cove
     if limited {
         return Cover::Limited;
     }
-    let default_deny = fw.default_in.as_deref().is_some_and(|d| matches!(d, "deny" | "reject" | "drop"));
+    let default_deny = fw.default_in.as_deref().is_some_and(crate::firewall::denies_by_default);
     if default_deny {
         if unreadable { Cover::Unknown } else { Cover::Closed }
     } else {
@@ -837,7 +837,7 @@ fn firewall_section(fw: Option<&FirewallStatus>) -> Section {
                         .page("firewall"),
                 );
             } else {
-                let deny = f.default_in.as_deref().is_some_and(|d| matches!(d, "deny" | "reject" | "drop"));
+                let deny = f.default_in.as_deref().is_some_and(crate::firewall::denies_by_default);
                 if deny {
                     checks.push(check(Grade::Good, "방화벽이 켜져 있고 기본이 '차단'입니다", format!("허용한 것만 통과합니다. 규칙 {}개.", f.rules.len())));
                 } else {

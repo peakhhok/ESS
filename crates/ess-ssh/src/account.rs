@@ -119,7 +119,7 @@ why_not() {{
   if [ "$A" = "$LOGIN" ]; then echo "지금 ESS 가 이 서버에 접속하는 데 쓰는 계정입니다"; return; fi
   if is_admin && [ -z "$(other_admins)" ]; then echo "sudo(관리자 권한)를 쓸 수 있는 마지막 일반 계정입니다 — 지우거나 잠그면 서버를 관리할 수 없게 됩니다"; return; fi
   if [ "$1" = delete ]; then
-    n=$(ps -u "$A" -o pid= 2>/dev/null | wc -l | tr -d ' ')
+    n=$(for d in /proc/[0-9]*; do awk -v u="$uid" '$1=="Uid:" && $2==u {{print 1}}' "$d/status" 2>/dev/null; done | wc -l | tr -d ' ')
     if [ "${{n:-0}}" -gt 0 ] 2>/dev/null; then echo "실행 중인 프로세스가 ${{n}}개 있습니다(접속 중이거나 서비스가 돌고 있습니다)"; return; fi
   fi
 }}
@@ -155,12 +155,12 @@ sec failed; lastb -n 5 "$A" 2>/dev/null | grep -v '^$' | grep -v '^btmp' | head 
 sec who; who 2>/dev/null | awk -v u="$A" '$1==u'; end
 sec procs
 ps -u "$A" -o pid=,etime=,args= 2>/dev/null | head -20
-echo "ESS_AI_PROCS=$(ps -u "$A" -o pid= 2>/dev/null | wc -l | tr -d ' ')"
+echo "ESS_AI_PROCS=$(for d in /proc/[0-9]*; do awk -v u="$(id -u "$A" 2>/dev/null)" '$1=="Uid:" && $2==u {print 1}' "$d/status" 2>/dev/null; done | wc -l | tr -d ' ')"
 [ -e "/var/lib/systemd/linger/$A" ] && echo "로그아웃 후에도 사용자 서비스가 유지되도록 설정되어 있습니다(linger)"
 end
 sec sched
 crontab -l -u "$A" 2>/dev/null | grep -vE '^[[:space:]]*(#|$)' | head -10
-for f in /var/spool/cron/crontabs/"$A" /var/spool/cron/"$A"; do [ -e "$f" ] && echo "예약 파일: $f"; done
+for f in /var/spool/cron/crontabs/"$A" /var/spool/cron/tabs/"$A" /var/spool/cron/"$A"; do [ -e "$f" ] && echo "예약 파일: $f"; done
 grep -lsw "$A" /etc/cron.d/* 2>/dev/null | sed 's/^/이 계정이 적힌 파일: /'
 end
 sec sudo
@@ -277,7 +277,7 @@ if [ "$mode" != keep ] && [ -e "$home" ] && ! home_safe; then
 fi
 if [ "$mode" = archive ] && [ -e "$home" ]; then
   ts=$(date +%Y%m%d-%H%M%S); mkdir -p /var/backups; f="/var/backups/ess-home-$A-$ts.tar.gz"
-  if ! tar czf "$f" -C "$(dirname "$home")" "$(basename "$home")" 2>/dev/null || ! tar tzf "$f" >/dev/null 2>&1; then rm -f "$f"; say ERR "홈 폴더를 압축 보관하지 못해 아무것도 지우지 않았습니다"; exit 0; fi
+  if ! (umask 077; tar czf "$f" -C "$(dirname "$home")" "$(basename "$home")") 2>/dev/null || ! tar tzf "$f" >/dev/null 2>&1; then rm -f "$f"; say ERR "홈 폴더를 압축 보관하지 못해 아무것도 지우지 않았습니다"; exit 0; fi
   chmod 600 "$f"; say ARCHIVE "$f"
 fi
 sd=$(grep -rhsE "^[[:space:]]*$A[[:space:]]" /etc/sudoers /etc/sudoers.d 2>/dev/null | head -3)

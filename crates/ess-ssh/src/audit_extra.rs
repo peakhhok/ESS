@@ -435,7 +435,7 @@ pub(crate) fn baseline(f: &Facts, ssh: Option<&SshdStatus>, fw: Option<&Firewall
     });
     b.push(match fw {
         Some(x) if matches!(x.admin, Admin::Root | Admin::Sudo) => {
-            let deny = x.default_in.as_deref().is_some_and(|d| matches!(d, "deny" | "reject" | "drop"));
+            let deny = x.default_in.as_deref().is_some_and(crate::firewall::denies_by_default);
             if x.backend.is_none() {
                 item("방화벽이 켜져 있고 기본이 차단", "bad", "방화벽 프로그램이 없습니다")
             } else if !x.active {

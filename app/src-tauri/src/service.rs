@@ -467,8 +467,9 @@ impl Service {
     // ---- vault access ------------------------------------------------------------------
 
     fn with_vault<T>(&self, f: impl FnOnce(&Vault) -> Result<T>) -> Result<T> {
-        let mut g = self.inner();
-        g.last_activity = Instant::now();
+        // Read only: this does NOT count as activity. The screens poll in the background (status, lists), and
+        // that must not keep the idle lock from ever firing. Real use reaches us through `touch()` (mouse/keys).
+        let g = self.inner();
         let v = g.vault.as_ref().ok_or_else(|| Error::Invalid("vault is locked".into()))?;
         f(v)
     }
@@ -1628,6 +1629,19 @@ mod tests {
         s.update_settings(st).unwrap();
         s.inner().last_activity -= Duration::from_secs(10_000);
         assert!(!s.tick(), "0 disables auto-lock");
+    }
+
+    #[test]
+    fn background_reads_do_not_keep_the_vault_unlocked() {
+        let (s, _d) = svc();
+        s.create("a-long-password").unwrap();
+        let mut st = s.overview().unwrap().settings;
+        st.auto_lock_secs = 60;
+        s.update_settings(st).unwrap();
+        s.inner().last_activity -= Duration::from_secs(10_000);
+        let _ = s.overview().unwrap(); // a screen polling in the background
+        assert!(s.tick(), "polling must not reset the idle timer");
+        assert!(!s.status().unlocked);
     }
 
     #[test]

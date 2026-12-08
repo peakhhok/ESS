@@ -120,10 +120,15 @@ const btn = (label: string, onclick: () => void, cls = "") => h("button", { clas
 function adminText(a: SshdAdmin): string { return adminProblem(a) ?? ""; }
 
 /** Ask, run, and report a change (service, container, updates). Returns true when it ran and succeeded. */
+let changing = false; // a change is running on a server: a second one waits (two apt runs at once would clash)
+
 async function change(f: Frame, s: Server, title: string, body: Node, confirm: string, danger: boolean, run: (pw: string | null) => Promise<OpResult>, done: () => void): Promise<void> {
+  if (changing) { toast(t("다른 작업이 진행 중입니다. 끝난 뒤에 다시 시도하세요"), "err"); return; }
   if (f.sudo.needed(s) && !f.sudo.value()) { toast(t("먼저 위에 sudo 비밀번호를 입력하세요"), "err"); return; }
   const i = await modal(title, body, [{ label: t("취소"), kind: "ghost" }, { label: confirm, kind: danger ? "danger" : "primary" }]);
   if (i !== 1) return;
+  if (changing) { toast(t("다른 작업이 진행 중입니다. 끝난 뒤에 다시 시도하세요"), "err"); return; }
+  changing = true;
   toast(t("실행 중…"));
   try {
     const r = await run(f.sudo.value());
@@ -135,6 +140,8 @@ async function change(f: Frame, s: Server, title: string, body: Node, confirm: s
       r.output ? h("pre", { class: "mono ops-out" }, r.output) : null), [{ label: t("닫기") }], { wide: true });
   } catch (e) {
     toast(errText(e), "err");
+  } finally {
+    changing = false;
   }
   done();
 }
@@ -199,6 +206,7 @@ export function renderServices(container: HTMLElement, ov: Overview) {
         label, danger || crit, (pw) => api.serviceAction(s.id, u.name, action, pw), () => void load());
     };
     const load = async () => {
+      if (f.server()?.id !== s.id) return; // another server was picked: this one's screen is no longer wanted
       clear(f.main);
       f.main.append(head(t("🧩 서비스"), s, btn(t("새로 고침"), () => void load()), ), f.sudo.el, waiting(t("서버에 연결해 읽는 중…")));
       try {
@@ -207,6 +215,7 @@ export function renderServices(container: HTMLElement, ov: Overview) {
         f.main.replaceChildren(head(t("🧩 서비스"), s, btn(t("새로 고침"), () => void load())), f.sudo.el, body);
         paintBody();
       } catch (e) {
+        if (f.server()?.id !== s.id) return;
         f.main.replaceChildren(head(t("🧩 서비스"), s), failed(e, () => void load()));
       }
     };
@@ -223,13 +232,17 @@ export function renderContainers(container: HTMLElement, ov: Overview) {
     let rep: ContainersReport | null = null;
     const admin = () => asAdminOf.get(s.id) === true;
     const load = async () => {
+      if (f.server()?.id !== s.id) return; // another server was picked: this one's screen is no longer wanted
       f.main.replaceChildren(head(t("🐳 컨테이너"), s, btn(t("새로 고침"), () => void load())), f.sudo.el, waiting(t("서버에 연결해 읽는 중…")));
       try {
         const pw = admin() ? f.sudo.value() : null;
         rep = await api.containersList(s.id, admin(), pw);
         if (f.server()?.id !== s.id) return;
+        if (admin()) noteAdmin(f, s, rep.admin);
+        if (rep.need_admin && admin()) asAdminOf.delete(s.id); // refused: the next read starts as the login user again
         paint();
       } catch (e) {
+        if (f.server()?.id !== s.id) return;
         f.main.replaceChildren(head(t("🐳 컨테이너"), s), failed(e, () => void load()));
       }
     };
@@ -249,12 +262,11 @@ export function renderContainers(container: HTMLElement, ov: Overview) {
     const paint = () => {
       const r = rep!;
       const bar: Node[] = [head(t("🐳 컨테이너"), s, r.engine ? h("span", { class: "pill" }, r.engine) : null, btn(t("새로 고침"), () => void load())), f.sudo.el];
-      if (!r.engine) bar.push(h("div", { class: "callout warn" }, t("이 서버에 Docker나 Podman이 감지되지 않습니다.")));
-      else if (r.need_admin) {
-        bar.push(h("div", { class: "callout warn" }, t("이 계정은 {0} 에 접근할 권한이 없습니다. (docker 그룹이 아니면 관리자 권한이 필요합니다)", r.engine),
+      if (r.need_admin) {
+        bar.push(h("div", { class: "callout warn" }, r.engine ? t("이 계정은 {0} 에 접근할 권한이 없습니다. (docker 그룹이 아니면 관리자 권한이 필요합니다)", r.engine) : t("관리자 권한으로 읽지 못했습니다."),
           h("div", { style: "margin-top:8px" }, btn(t("관리자 권한으로 보기"), readAsAdmin, "primary"))));
         if (r.error) bar.push(h("pre", { class: "mono ops-out" }, r.error));
-      } else if (r.error) bar.push(h("div", { class: "callout bad" }, r.error));
+      } else if (!r.engine) bar.push(h("div", { class: "callout warn" }, t("이 서버에 Docker나 Podman이 감지되지 않습니다."))); else if (r.error) bar.push(h("div", { class: "callout bad" }, r.error));
       else if (!r.containers.length) bar.push(h("div", { class: "muted lg-pad" }, t("컨테이너가 없습니다.")));
       else {
         const run = r.containers.filter((c) => c.state === "running").length;
@@ -284,6 +296,7 @@ export function renderUpdates(container: HTMLElement, ov: Overview) {
     let rep: UpdatesReport | null = null;
     const off = new Set<string>(); // unchecked ones
     const load = async (refresh: boolean) => {
+      if (f.server()?.id !== s.id) return; // another server was picked: this one's screen is no longer wanted
       if (refresh && f.sudo.needed(s) && !f.sudo.value()) { toast(t("먼저 위에 sudo 비밀번호를 입력하세요"), "err"); return; }
       f.main.replaceChildren(head(t("⬆ 업데이트"), s), f.sudo.el, waiting(refresh ? t("새 업데이트를 확인하는 중… (몇십 초 걸릴 수 있습니다)") : t("서버에 연결해 읽는 중…")));
       try {
@@ -295,6 +308,7 @@ export function renderUpdates(container: HTMLElement, ov: Overview) {
         off.clear();
         paint();
       } catch (e) {
+        if (f.server()?.id !== s.id) return;
         f.main.replaceChildren(head(t("⬆ 업데이트"), s), failed(e, () => void load(refresh)));
       }
     };
@@ -372,6 +386,7 @@ export function renderSchedules(container: HTMLElement, ov: Overview) {
     // otherwise only what the login account itself can see.
     const wide = !f.sudo.needed(s);
     const load = async () => {
+      if (f.server()?.id !== s.id) return; // another server was picked: this one's screen is no longer wanted
       f.main.replaceChildren(head(t("⏰ 예약 작업"), s, btn(t("새로 고침"), () => void load())), waiting(t("서버에 연결해 읽는 중…")));
       try {
         const r = await api.schedulesList(s.id, wide, null);
@@ -379,9 +394,12 @@ export function renderSchedules(container: HTMLElement, ov: Overview) {
         if (wide) noteAdmin(f, s, r.admin);
         const worked = typeof r.admin === "string" && (r.admin === "sudo" || r.admin === "root");
         f.main.replaceChildren(head(t("⏰ 예약 작업"), s, btn(t("새로 고침"), () => void load())),
+          h("div", { class: "muted ops-desc" }, DESC.schedules()),
+          ...(!wide ? [h("div", { class: "muted lg-info" }, t("저장된 sudo 비밀번호가 없어 이 계정이 직접 볼 수 있는 예약 작업만 보여 줍니다."))] : []),
           ...(wide && r.admin && !worked ? [h("div", { class: "muted lg-info" }, t("저장된 sudo 비밀번호를 쓰지 못해 이 계정이 볼 수 있는 것만 보여 줍니다."))] : []),
           ...reportEls(r.report));
       } catch (e) {
+        if (f.server()?.id !== s.id) return;
         f.main.replaceChildren(head(t("⏰ 예약 작업"), s), failed(e, () => void load()));
       }
     };
@@ -397,12 +415,14 @@ export function renderAccounts(container: HTMLElement, ov: Overview) {
   frame(container, ov, "accounts", t("👤 계정 목록"), t("왼쪽에서 서버를 고르면 계정 목록을 읽어 옵니다. 계정을 누르면 기록을 보고 잠그거나 삭제할 수 있습니다(관리자 권한으로 읽었을 때)."), (f, s) => {
     let open: string | null = null;
     const load = async (withSudo: boolean) => {
+      if (f.server()?.id !== s.id) return; // another server was picked: this one's screen is no longer wanted
       f.main.replaceChildren(head(t("👤 계정 목록"), s), f.sudo.el, waiting(t("서버에 연결해 읽는 중…")));
       try {
         const r: AccountListReport = await api.accountList(s.id, withSudo ? f.sudo.value() : null);
         if (f.server()?.id !== s.id) return;
         paint(r);
       } catch (e) {
+        if (f.server()?.id !== s.id) return;
         f.main.replaceChildren(head(t("👤 계정 목록"), s), failed(e, () => void load(withSudo)));
       }
     };
@@ -413,6 +433,9 @@ export function renderAccounts(container: HTMLElement, ov: Overview) {
       if (!r.accounts.length) { f.main.replaceChildren(...bar, h("div", { class: "muted lg-pad" }, t("계정 정보를 읽지 못했습니다."))); return; }
       const head2 = h("tr", {}, ...[t("계정"), t("권한"), t("비밀번호"), t("SSH 키"), t("마지막 로그인"), t("비고")].map((c) => h("th", {}, c)));
       const rows: HTMLElement[] = [];
+      // The record / lock / delete panel acts with the kept sudo password only (it never gets the typed one).
+      const canAct = r.privileged && !f.sudo.needed(s);
+      if (r.privileged && !canAct) bar.push(h("div", { class: "muted lg-info" }, t("입력한 비밀번호로는 읽기만 합니다. 계정 기록·잠그기·삭제는 서버 편집 창에 sudo 비밀번호를 저장하면 쓸 수 있습니다.")));
       for (const a of r.accounts) {
         const tr0 = h("tr", { class: a.flags.length ? "flag" : "" },
           h("td", {}, h("b", {}, a.name), a.logged_in ? h("span", { class: "pill ok sr-on" }, t("접속 중")) : null, h("div", { class: "muted" }, `UID ${a.uid} · ${a.can_login ? a.shell.split("/").pop() : t("로그인 셸 없음")}`)),
@@ -427,7 +450,7 @@ export function renderAccounts(container: HTMLElement, ov: Overview) {
           if (on) { tr0.after(more); more.firstElementChild!.replaceChildren(accountPanel(s.id, a.name, () => { open = a.name; void load(true); })); open = a.name; } else { more.remove(); open = null; }
           tr0.classList.toggle("open", on);
         };
-        if (r.privileged) {
+        if (canAct) {
           tr0.classList.add("clickable");
           tr0.title = t("눌러서 이 계정의 기록을 보고, 잠그거나 삭제합니다");
           tr0.addEventListener("click", (ev) => { if (!(ev.target as HTMLElement).closest("button,a,input")) toggle(); });

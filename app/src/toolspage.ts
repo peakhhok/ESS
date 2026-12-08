@@ -26,7 +26,8 @@ export function renderTools(container: HTMLElement, ov: Overview) {
   if (!chosen || !ov.servers.some((s) => s.id === chosen)) chosen = activeServerId() ?? ov.servers[0].id;
   const server = () => ov.servers.find((s) => s.id === chosen)!;
 
-  const pick = h("select", { onchange: () => { chosen = pick.value; void check(); } },
+  // What was typed or ticked belongs to the ONE server it was entered for: it is cleared when another server is chosen.
+  const pick = h("select", { onchange: () => { chosen = pick.value; typedSudo = ""; keepOn = false; sameOn = false; void check(); } },
     ...serverOptions(ov.servers, chosen));
   const env = h("div", { class: "muted tl-env" });
   const sudoBox = h("div", {});
@@ -40,20 +41,25 @@ export function renderTools(container: HTMLElement, ov: Overview) {
   let info: ToolsInfo | null = null;
   let busy = false;
   let typedSudo = "";
-  let keepEl: HTMLInputElement | null = null;
-  let sameEl: HTMLInputElement | null = null;
+  let keepOn = false; // "keep it encrypted for this server"
+  let sameOn = false; // "same as the login password"
+  let checkToken = 0;
 
   const all = TOOL_GROUPS.flatMap((g) => g.tools);
   const find = (cmd: string) => all.find((t) => t.cmd === cmd)!;
 
   async function check() {
+    const my = ++checkToken;
     info = null; selected.clear();
     env.textContent = t("서버를 확인하는 중…");
     paint();
     try {
-      info = await fetchTools(chosen!);
+      const got = await fetchTools(chosen!);
+      if (my !== checkToken) return; // another server was chosen meanwhile
+      info = got;
       env.textContent = t("{0} · 패키지 관리자: {1} · {2}", info.os ?? t("알 수 없는 운영체제"), info.pm ?? t("찾지 못함"), info.root ? t("root 로 접속 (sudo 불필요)") : t("일반 계정 (설치에는 sudo 필요)"));
     } catch (e) {
+      if (my !== checkToken) return;
       env.textContent = "";
       list.replaceChildren(h("div", { class: "callout bad" }, t("서버에 연결하지 못했습니다: {0}", errText(e))));
       return;
@@ -65,7 +71,7 @@ export function renderTools(container: HTMLElement, ov: Overview) {
   const SUDO_TIP = t("sudo 권한이 필요합니다. 위에 sudo 비밀번호를 입력하세요.");
 
   function needsPassword(): boolean {
-    return !!info && !info.root && !ov.sudo_servers.includes(chosen!) && !typedSudo;
+    return !!info && !info.root && !ov.sudo_servers.includes(chosen!) && !typedSudo && !sameOn;
   }
 
   function paintSudo() {
@@ -74,22 +80,20 @@ export function renderTools(container: HTMLElement, ov: Overview) {
       return;
     }
     const pw = h("input", { type: "password", autocomplete: "off", placeholder: t("sudo 비밀번호 (설치에만 사용, 저장 안 함)"), oninput: () => { typedSudo = pw.value; paintBulk(); } });
-    const keep = h("input", { type: "checkbox" });
+    const keep = h("input", { type: "checkbox", checked: keepOn, onchange: () => { keepOn = keep.checked; } }) as HTMLInputElement;
     pw.value = typedSudo;
     const sv = server();
     const isPw = ov.keys.find((k) => k.id === sv.key_id)?.kind === "password";
-    const same = h("input", { type: "checkbox" });
+    const same = h("input", { type: "checkbox", checked: sameOn, onchange: () => { sameOn = same.checked; paintBulk(); } }) as HTMLInputElement;
     sudoBox.append(h("div", { class: "callout" },
       h("div", {}, t("일반 계정이라 설치할 때 관리자(sudo) 비밀번호가 필요합니다.")),
       h("div", { class: "tl-pw" }, pw),
       isPw ? h("label", { class: "ssh-check" }, same, h("span", {}, t("접속 비밀번호와 같음")), ) : null,
       h("label", { class: "ssh-check" }, keep, h("span", {}, t("이 서버용으로 암호화해 보관 (다음부터 묻지 않음)"))),
     ));
-    keepEl = keep;
-    sameEl = same;
   }
-  const useSame = () => !!sameEl?.checked;
-  const wantKeep = () => !!keepEl?.checked;
+  const useSame = () => sameOn;
+  const wantKeep = () => keepOn;
 
   function row(tool: Tool): HTMLElement {
     const missing = !!info && info.missing.has(tool.cmd);
@@ -168,7 +172,7 @@ export function renderTools(container: HTMLElement, ov: Overview) {
           try {
             await api.sshdRegisterSudo(sv.id, pw, useSame());
             if (!ov.sudo_servers.includes(sv.id)) ov.sudo_servers.push(sv.id);
-            typedSudo = "";
+            typedSudo = ""; keepOn = false; sameOn = false;
           } catch { /* the install itself worked */ }
         }
         void afterInstall(r);
