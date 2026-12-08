@@ -89,5 +89,6 @@
  "MariaDB/MySQL 클라이언트": "MariaDB/MySQL client",
  "MySQL·MariaDB 서버에 접속해 SQL 실행": "connect to a MySQL/MariaDB server and run SQL",
  "Redis 클라이언트": "Redis client",
- "Redis 서버에 접속해 명령 실행": "connect to a Redis server and run commands"
+ "Redis 서버에 접속해 명령 실행": "connect to a Redis server and run commands",
+ "관리자 권한으로 명령 실행 — Alpine 등에는 기본으로 없습니다. root 로 접속해 설치하고, 설치 뒤 계정을 wheel 그룹에 넣어 주세요": "Run commands with administrator rights — not there by default on Alpine and the like. Connect as root to install it, then add your account to the wheel group"
 }

@@ -94,6 +94,7 @@ export const TOOL_GROUPS: { title: string; tools: Tool[] }[] = [
     { cmd: "lynis", name: "lynis", desc: t("서버 보안 점검 — 약한 설정을 찾아 점수와 개선점 제시"), admin: true },
     { cmd: "unattended-upgrade", name: "unattended-upgrades", desc: t("보안 업데이트를 자동으로 설치 (Debian·Ubuntu)"), admin: true },
     { cmd: "needrestart", name: "needrestart", desc: t("업데이트 뒤 재시작이 필요한 서비스 알려 주기 (Debian·Ubuntu)"), admin: true },
+    { cmd: "sudo", name: "sudo", desc: t("관리자 권한으로 명령 실행 — Alpine 등에는 기본으로 없습니다. root 로 접속해 설치하고, 설치 뒤 계정을 wheel 그룹에 넣어 주세요"), admin: true },
     { cmd: "crontab", name: "cron", desc: t("정해진 시각에 자동 실행") },
   ] },
   { title: t("시스템 관리"), tools: [

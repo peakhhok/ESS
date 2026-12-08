@@ -4395,6 +4395,7 @@ export const EN: Record<string, string> = {
  "MySQL·MariaDB 서버에 접속해 SQL 실행": "connect to a MySQL/MariaDB server and run SQL",
  "Redis 클라이언트": "Redis client",
  "Redis 서버에 접속해 명령 실행": "connect to a Redis server and run commands",
+ "관리자 권한으로 명령 실행 — Alpine 등에는 기본으로 없습니다. root 로 접속해 설치하고, 설치 뒤 계정을 wheel 그룹에 넣어 주세요": "Run commands with administrator rights — not there by default on Alpine and the like. Connect as root to install it, then add your account to the wheel group",
  "서버를 먼저 추가하세요. 서버를 고르면 그 서버에 없는 도구를 한 번에 설치할 수 있습니다.": "Add a server first. Pick a server to install, in one go, the tools it is missing.",
  "도구 찾기": "Find tools",
  "서버를 확인하는 중…": "Checking the server…",
