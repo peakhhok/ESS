@@ -22,14 +22,18 @@ interface Frame { main: HTMLElement; server: () => Server | null; sudo: SudoBar;
 
 /** What a server answered the last time it was asked for administrator rights (kept while the app runs). */
 const adminIssue = new Map<string, "wrong_password" | "no_sudo" | "need_password">();
+/** Servers where administrator rights have worked (a password-less sudo needs no kept password, so "no password kept" is no warning for them). */
+const adminOk = new Set<string>();
 
 /** Remember the answer of a server about administrator rights, and redraw the list when the mark changes. */
 function noteAdmin(f: Frame, s: Server, a: SshdAdmin | undefined | null) {
   if (typeof a !== "string") return;
   const before = adminIssue.get(s.id);
+  const wasOk = adminOk.has(s.id);
   if (a === "wrong_password" || a === "no_sudo" || a === "need_password") adminIssue.set(s.id, a);
-  else if (a === "sudo" || a === "root") adminIssue.delete(s.id);
-  if (adminIssue.get(s.id) !== before) f.repaint();
+  else if (a === "sudo" || a === "root") { adminIssue.delete(s.id); adminOk.add(s.id); }
+  if (a === "wrong_password" || a === "no_sudo" || a === "need_password") adminOk.delete(s.id);
+  if (adminIssue.get(s.id) !== before || adminOk.has(s.id) !== wasOk) f.repaint();
 }
 
 /** Why this server cannot do things as administrator yet, or null when nothing is known to be missing. */
@@ -38,7 +42,7 @@ function sudoWhy(ov: Overview, s: Server): string | null {
   const bad = adminIssue.get(s.id);
   if (bad === "wrong_password") return t("저장된 sudo 비밀번호가 맞지 않습니다. 서버 편집 창에서 다시 입력해 주세요.");
   if (bad === "no_sudo") return t("이 계정은 sudo 권한이 없습니다. 관리자 권한이 필요한 항목은 '확인 못 함'으로 나오고, 서버를 바꾸는 작업은 할 수 없습니다. sudo 가 설치되어 있지 않은 서버(예: Alpine)는 서버에 sudo 를 설치하면 모든 기능을 쓸 수 있습니다.");
-  if (bad === "need_password" || !ov.sudo_servers.includes(s.id)) return t("sudo 권한이 확인되지 않았습니다. 더 나은 결과를 원하시면 서버 편집 창에서 sudo 비밀번호를 입력해 주세요.");
+  if (bad === "need_password" || (!ov.sudo_servers.includes(s.id) && !adminOk.has(s.id))) return t("sudo 권한이 확인되지 않았습니다. 더 나은 결과를 원하시면 서버 편집 창에서 sudo 비밀번호를 입력해 주세요.");
   return null;
 }
 
