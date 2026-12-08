@@ -295,6 +295,15 @@ fn rotate_one(
     let cleanup = || exec.revoke(server, old, via, new_blob).is_ok();
 
     if let Err(e) = exec.authorize(server, old, via, &line) {
+        // Two entries can be the SAME account on the SAME machine (a server listed once directly and once behind
+        // a jump host that is that very machine). The first one rotated the shared authorized_keys already, so the
+        // old key no longer logs in here. If the new key does, this entry is done as well: just move it over.
+        if exec.verify(server, new, via).is_ok() {
+            return match exec.revoke(server, new, via, old_blob) {
+                Ok(()) => Outcome::Rotated,
+                Err(e) => Outcome::RotatedOldKeyStillAuthorized { error: e.to_string() },
+            };
+        }
         return Outcome::Failed { stage: Stage::Authorize, error: e.to_string(), cleaned_up: cleanup() };
     }
     if let Err(e) = exec.verify(server, new, via) {
@@ -439,6 +448,27 @@ mod tests {
             let expect: Vec<String> = if host == "10.0.0.0" { vec![] } else { vec!["10.0.0.0".into()] };
             assert_eq!(via, &expect, "route used for {host}");
         }
+    }
+
+    #[test]
+    fn two_entries_for_the_same_machine_both_end_up_on_the_new_key() {
+        // srv-00 is the machine and its own jump host: the same authorized_keys file is behind both entries
+        let (mut d, old_id) = setup(2);
+        d.servers[1].host = d.servers[0].host.clone(); // entry 1 = the same account on the same machine
+        let bastion = d.servers[0].id.clone();
+        let behind = d.servers[1].id.clone();
+        d.set_via(&behind, Some(bastion)).unwrap();
+        let fleet = MockFleet::with_servers(&d);
+        let old_blob = key_blob(&d.key(&old_id).unwrap().public_openssh).unwrap();
+        let (r, _) = run(&mut d, &old_id, &fleet, &RotateOptions::new(11));
+        let r = r.unwrap();
+        assert!(r.is_clean() && r.rotated() == 2, "{r:#?}");
+        let new_id = r.new_key_id.unwrap();
+        let new_blob = key_blob(&d.key(&new_id).unwrap().public_openssh).unwrap();
+        assert!(d.servers.iter().all(|s| s.key_id == new_id), "both entries moved to the new key");
+        assert!(fleet.has("10.0.0.0", &new_blob) && !fleet.has("10.0.0.0", &old_blob));
+        assert_eq!(fleet.lines("10.0.0.0").len(), 1);
+        assert!(r.old_key_retired);
     }
 
     #[test]
