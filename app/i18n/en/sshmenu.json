@@ -50,7 +50,6 @@
  "비밀번호가 맞지 않습니다.": "Wrong password.",
  "관리자 권한을 얻지 못했습니다.": "Could not get administrator rights.",
  "저장된 sudo 비밀번호가 맞지 않습니다. 새로 등록하세요.": "The stored sudo password is wrong. Register it again.",
- "이 계정은 sudo(관리자 권한)를 쓸 수 없어 설정을 읽거나 바꿀 수 없습니다.": "This account cannot use sudo (administrator rights), so the settings cannot be read or changed.",
  "이 서버에서 sshd(SSH 서버 프로그램)를 찾지 못했습니다.": "sshd (the SSH server program) was not found on this server.",
  "설정을 읽고 바꾸려면 sudo 비밀번호가 필요합니다. 한 번 등록하면 암호화된 볼트에 보관되어 다음부터는 묻지 않습니다.": "Reading and changing the settings needs the sudo password. Once registered, it is kept in the encrypted vault and you are not asked again.",
  " 로그인 비밀번호와 같음": " Same as the login password",
@@ -114,5 +113,6 @@
  "에이전트 전달": "Agent forwarding",
  "접속 유지 확인 무응답 허용 횟수": "Keep-alive misses allowed",
  "ssh -A 로 내 PC 의 키를 이 서버에서 빌려 쓰는 기능입니다. 쓰지 않으면 막아 두는 것이 안전합니다.": "Lets this server borrow your PC's key via ssh -A. If you do not use it, blocking it is safer.",
- "확인 신호에 응답이 없어도 기다리는 횟수입니다. 넘으면 연결을 끊습니다. (간격 × 횟수 = 끊기까지의 시간)": "How many keep-alive checks may go unanswered before the connection is dropped. (interval × count = time until it drops)"
+ "확인 신호에 응답이 없어도 기다리는 횟수입니다. 넘으면 연결을 끊습니다. (간격 × 횟수 = 끊기까지의 시간)": "How many keep-alive checks may go unanswered before the connection is dropped. (interval × count = time until it drops)",
+ "이 계정은 sudo(관리자 권한)를 쓸 수 없어 설정을 읽거나 바꿀 수 없습니다. sudo 가 설치되어 있지 않은 서버(예: Alpine)는 서버에 sudo 를 설치하면 모든 기능을 쓸 수 있습니다.": "This account cannot use sudo (administrator rights), so the settings cannot be read or changed. On a server without sudo installed (e.g. Alpine), install sudo on the server to use every feature."
 }

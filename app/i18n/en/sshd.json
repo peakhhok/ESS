@@ -1,7 +1,6 @@
 {
  "이 계정은 sudo에 비밀번호가 필요합니다. 서버 편집 창에서 저장해 두거나, 이 창에서 입력하고 다시 조회하세요.": "This account needs a password for sudo. Save it in Edit server, or enter it in this window and look up again.",
  "sudo 비밀번호가 맞지 않습니다. (openSUSE·SLES 는 기본 설정이 root 의 비밀번호를 요구합니다.)": "The sudo password is wrong. (openSUSE and SLES require root's password by default.)",
- "이 계정은 sudo(관리자 권한)를 쓸 수 없어서 서버의 실제 설정을 읽을 수 없습니다.": "This account cannot use sudo (administrator rights), so the server's actual settings cannot be read.",
  "이 서버에서 sshd(SSH 서버 프로그램)를 찾지 못했습니다. 접속만 받는 쪽이 아닐 수 있습니다.": "sshd (the SSH server program) was not found on this server. It may not be a machine that accepts logins.",
  "조회에 실패했습니다: {0}": "Lookup failed: {0}",
  "비밀번호 로그인 끄기": "Turn off password login",
@@ -83,5 +82,6 @@
  "직접 입력한 고급 설정 → 이전 내용": "Typed advanced settings → previous text",
  "(없음)": "(none)",
  "이 변경을 되돌립니다.\n\n{0}\n\n{1}\n\n계속할까요?": "This undoes the change.\n\n{0}\n\n{1}\n\nContinue?",
- "ESS가 바꾼 기록": "Changes made by ESS"
+ "ESS가 바꾼 기록": "Changes made by ESS",
+ "이 계정은 sudo(관리자 권한)를 쓸 수 없어서 서버의 실제 설정을 읽을 수 없습니다. sudo 가 설치되어 있지 않은 서버(예: Alpine)는 서버에 sudo 를 설치하면 모든 기능을 쓸 수 있습니다.": "This account cannot use sudo (administrator rights), so the server's actual settings cannot be read. On a server without sudo installed (e.g. Alpine), install sudo on the server to use every feature."
 }

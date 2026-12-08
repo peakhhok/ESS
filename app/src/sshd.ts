@@ -9,7 +9,7 @@ export function adminProblem(a: SshdAdmin): string | null {
   if (a === "root" || a === "sudo") return null;
   if (a === "need_password") return t("이 계정은 sudo에 비밀번호가 필요합니다. 서버 편집 창에서 저장해 두거나, 이 창에서 입력하고 다시 조회하세요.");
   if (a === "wrong_password") return t("sudo 비밀번호가 맞지 않습니다. (openSUSE·SLES 는 기본 설정이 root 의 비밀번호를 요구합니다.)");
-  if (a === "no_sudo") return t("이 계정은 sudo(관리자 권한)를 쓸 수 없어서 서버의 실제 설정을 읽을 수 없습니다.");
+  if (a === "no_sudo") return t("이 계정은 sudo(관리자 권한)를 쓸 수 없어서 서버의 실제 설정을 읽을 수 없습니다. sudo 가 설치되어 있지 않은 서버(예: Alpine)는 서버에 sudo 를 설치하면 모든 기능을 쓸 수 있습니다.");
   if (a === "no_sshd") return t("이 서버에서 sshd(SSH 서버 프로그램)를 찾지 못했습니다. 접속만 받는 쪽이 아닐 수 있습니다.");
   return t("조회에 실패했습니다: {0}", a.failed);
 }

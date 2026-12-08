@@ -69,7 +69,7 @@ export function sshSettingsEntry(server: Server, loginIsPassword: boolean, onDet
         };
         pw.addEventListener("keydown", (e) => { e.stopPropagation(); if (e.key === "Enter") void submit(); });
         const why = st.admin === "wrong_password" ? t("저장된 sudo 비밀번호가 맞지 않습니다. 새로 등록하세요.")
-          : st.admin === "no_sudo" ? t("이 계정은 sudo(관리자 권한)를 쓸 수 없어 설정을 읽거나 바꿀 수 없습니다.")
+          : st.admin === "no_sudo" ? t("이 계정은 sudo(관리자 권한)를 쓸 수 없어 설정을 읽거나 바꿀 수 없습니다. sudo 가 설치되어 있지 않은 서버(예: Alpine)는 서버에 sudo 를 설치하면 모든 기능을 쓸 수 있습니다.")
           : st.admin === "no_sshd" ? t("이 서버에서 sshd(SSH 서버 프로그램)를 찾지 못했습니다.")
           : t("설정을 읽고 바꾸려면 sudo 비밀번호가 필요합니다. 한 번 등록하면 암호화된 볼트에 보관되어 다음부터는 묻지 않습니다.");
         const wrap = h("div", {}, say(st.admin === "need_password" ? "muted" : "warn", why));

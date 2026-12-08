@@ -743,7 +743,6 @@
  "이 계정(또는 그 SSH 키)이 털리면 곧바로 root 권한까지 넘어갑니다. 꼭 필요한 명령만 적거나(예: NOPASSWD: /usr/sbin/ufw), NOPASSWD: 를 지워 비밀번호를 묻게 하세요. 파일은 보통 /etc/sudoers.d/ 아래에 있고, sudo visudo -f 파일 로 고칩니다.": "If this account (or its SSH key) is compromised, root access is handed over immediately. List only the commands that are truly needed (for example, NOPASSWD: /usr/sbin/ufw), or remove NOPASSWD: so it asks for a password. The file is usually under /etc/sudoers.d/ and is edited with sudo visudo -f file.",
  "이 계정들은 비밀번호 사용 기간이 무제한입니다. 의도한 것이면 그대로 두어도 됩니다.": "These accounts have no limit on password age. If this is intended, you can leave it as is.",
  "이 계정은 키로 로그인하지 않고 있을 수 있습니다(비밀번호 로그인).": "This account may not be signing in with a key (password login).",
- "이 계정은 sudo(관리자 권한)를 쓸 수 없습니다.": "This account cannot use sudo (administrator rights).",
  "이 계정은 sudo에 비밀번호가 필요합니다. sudo 비밀번호를 입력하세요.": "This account needs a password for sudo. Enter the sudo password.",
  "이 계정이 적힌": "that mention this account",
  "이 기능은 Windows 에서만 쓸 수 있습니다. 터미널에서 직접 설치하세요.": "This feature is only available on Windows. Install it directly in the terminal.",
@@ -1314,5 +1313,6 @@
  "계정별 crontab": "Crontabs by account",
  "읽지 못함": "Not read",
  "등록된 것이 없습니다": "None registered",
- "sudo 권한이 필요합니다": "Needs sudo rights"
+ "sudo 권한이 필요합니다": "Needs sudo rights",
+ "이 계정은 sudo(관리자 권한)를 쓸 수 없습니다. sudo 가 설치되어 있지 않은 서버(예: Alpine)는 서버에 sudo 를 설치하면 모든 기능을 쓸 수 있습니다.": "This account cannot use sudo (administrator rights). On a server without sudo installed (e.g. Alpine), install sudo on the server to use every feature."
 }
