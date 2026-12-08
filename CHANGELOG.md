@@ -7,6 +7,9 @@
 ### 추가·고친 것 (호환 점검 중 발견)
 - **한글 Windows에서 만든 키 가져오기**: 한글 Windows의 `ssh-keygen`이 키 설명(comment)을 UTF-8이 아닌 cp949로 저장해 "올바른 OpenSSH 개인 키가 아님"으로 거부되던 문제를 고쳤습니다. 설명은 영문·숫자 부분만 남기고 키 자체는 그대로 가져옵니다.
 - **패키지 변경 내역**: `apt-get changelog`에 섞이던 `Get:`/`Fetched` 진행 줄을 걸러 냅니다.
+- **openSUSE Leap 16**: sudo 설정을 `/usr/etc/sudoers`에서 읽는 서버에서도 "비밀번호 없는 sudo"를 확인합니다(계정 화면 포함).
+- **자동 업데이트 점검(dnf)**: dnf-automatic 이 설치만 된 것인지 실제로 켜져 있는지(타이머·apply_updates)까지 확인합니다.
+- **Alpine 패키지 설명**: 정상적으로 읽은 `apk info` 결과를 실패로 표시하던 것을 고쳤습니다.
 - **`ess-probe`(읽기 전용 호환 점검 도구)** 추가: 실제 서버 여러 대에 읽기 전용 점검만 돌려 `PROBLEM`/`unknown` 항목을 보고서로 만듭니다. 사용법은 `docs/PROBE.md`.
 
 ### 고친 것 (전체 검수에서 찾은 것)

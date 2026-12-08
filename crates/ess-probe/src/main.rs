@@ -242,7 +242,7 @@ fn probe_one(o: &Opts, key_pem: &str, name: &str, user: &str, host: &str, port: 
     match rt.block_on(sshd_status(&server, &key, &[], sudo, t)) {
         Ok(s) => {
             say(format!("sshd: path={:?} version={:?} effective={} lines={} findings={}", s.sshd_path, s.version, s.effective.as_ref().map_or(0, |e| e.len()), s.lines.len(), s.findings.len()));
-            if s.effective.is_none() {
+            if s.effective.is_none() && !matches!(s.admin, ess_ssh::Admin::NoSudo) {
                 problems.push("sshd: effective settings (sshd -T) not read".into());
             }
         }

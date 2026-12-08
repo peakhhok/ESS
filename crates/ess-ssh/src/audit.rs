@@ -101,6 +101,9 @@ echo "ESS_KERNEL=$(uname -r 2>/dev/null)"
 echo "ESS_NOW=$(date +%s 2>/dev/null)"
 
 # --- accounts ---
+# openSUSE Leap 16 keeps the vendor sudoers under /usr/etc; sudo reads it only while /etc/sudoers is absent
+SUDF=/etc/sudoers; SUDD=/etc/sudoers.d
+if [ ! -e /etc/sudoers ] && [ -e /usr/etc/sudoers ]; then SUDF=/usr/etc/sudoers; SUDD=/usr/etc/sudoers.d; fi
 awk -F: '$3==0 && $1!="root" {print "ESS_UID0=" $1}' /etc/passwd 2>/dev/null
 if [ -r /etc/shadow ]; then
   echo ESS_SHADOW=1
@@ -109,9 +112,9 @@ if [ -r /etc/shadow ]; then
 fi
 awk -F: '$3>=1000 && $3<60000 && $7!~/(nologin|false)$/ {print "ESS_LOGINUSER=" $1}' /etc/passwd 2>/dev/null
 for g in sudo wheel admin; do getent group $g 2>/dev/null | awk -F: '$4!="" {print "ESS_SUDOGRP=" $1 ":" $4}'; done
-if [ -r /etc/sudoers ]; then
+if [ -r "$SUDF" ]; then
   echo ESS_SUDOERS_READ=1
-  grep -rhE '^[[:space:]]*[^#[:space:]].*NOPASSWD' /etc/sudoers /etc/sudoers.d 2>/dev/null | head -10 | sed 's/^[[:space:]]*//;s/^/ESS_NOPASSWD=/'
+  grep -rhE '^[[:space:]]*[^#[:space:]].*NOPASSWD' "$SUDF" $SUDD 2>/dev/null | head -10 | sed 's/^[[:space:]]*//;s/^/ESS_NOPASSWD=/'
 fi
 
 # --- account inventory ---
@@ -120,8 +123,8 @@ getent group sudo wheel admin adm docker lxd libvirt disk 2>/dev/null | sed 's/^
 if [ -r /etc/shadow ]; then
   awk -F: '{ s = ($2=="") ? "empty" : (substr($2,1,1)=="!" || substr($2,1,1)=="*") ? "locked" : "set"; print "ESS_SH=" $1 ":" s ":" $3 ":" $8 }' /etc/shadow 2>/dev/null
 fi
-if [ -r /etc/sudoers ]; then
-  cat /etc/sudoers /etc/sudoers.d/* 2>/dev/null | grep -vE '^[[:space:]]*(#|$|Defaults|[A-Z_]+_Alias|@include)' | head -40 | sed 's/^[[:space:]]*//;s/^/ESS_SUDORULE=/'
+if [ -r "$SUDF" ]; then
+  cat "$SUDF" "$SUDD"/* 2>/dev/null | grep -vE '^[[:space:]]*(#|$|Defaults|[A-Z_]+_Alias|@include)' | head -40 | sed 's/^[[:space:]]*//;s/^/ESS_SUDORULE=/'
 fi
 have last && last -n 1 >/dev/null 2>&1 && echo ESS_LASTCMD=1
 awk -F: '($3>=1000 && $3<60000) || $3==0 || $7 ~ /\/(bash|sh|zsh|fish|ksh|csh|tcsh|dash|ash|rbash|mksh)$/ {print $1 ":" $6}' /etc/passwd 2>/dev/null | while IFS=: read u h; do
@@ -229,7 +232,12 @@ if have apt-get; then
   grep -rhE 'Unattended-Upgrade[[:space:]]+"1"' /etc/apt/apt.conf.d 2>/dev/null | head -1 | sed 's/^/ESS_UNATT_ON=/'
 elif have dnf; then
   echo ESS_PM=dnf
-  if rpm -q dnf-automatic >/dev/null 2>&1; then echo ESS_UNATT_BIN=1; fi
+  if rpm -q dnf-automatic >/dev/null 2>&1; then
+    echo ESS_UNATT_BIN=1
+    # the install timer applies updates itself; the plain one only does so when automatic.conf says apply_updates = yes
+    if systemctl is-enabled dnf-automatic-install.timer >/dev/null 2>&1; then echo ESS_UNATT_ON=install-timer
+    elif systemctl is-enabled dnf-automatic.timer >/dev/null 2>&1 && grep -qiE '^[[:space:]]*apply_updates[[:space:]]*=[[:space:]]*(yes|true|1)' /etc/dnf/automatic.conf 2>/dev/null; then echo ESS_UNATT_ON=timer; fi
+  fi
 elif have yum; then
   echo ESS_PM=yum
 elif have zypper; then
@@ -1220,7 +1228,11 @@ fn updates_section(f: &Facts) -> Section {
             };
             c.push(check(Grade::Unknown, "대기 중인 업데이트는 이 화면에서 확인하지 못합니다", "저장소에 접속해야 알 수 있어 읽기 전용 점검에서는 건너뜁니다.").fix(&format!("서버에서 직접: {cmd}")));
             if let Some(auto) = auto {
-                if f.unatt_bin {
+                if f.unatt_bin && f.unatt_on {
+                    c.push(check(Grade::Good, format!("자동 업데이트({auto})가 켜져 있습니다"), ""));
+                } else if f.unatt_bin && pm == "dnf" {
+                    c.push(check(Grade::Warn, format!("자동 업데이트({auto})가 설치되어 있지만 켜져 있지 않습니다"), "dnf-automatic-install.timer 를 켜야 업데이트가 자동으로 적용됩니다.").fix("sudo systemctl enable --now dnf-automatic-install.timer"));
+                } else if f.unatt_bin {
                     c.push(check(Grade::Good, format!("자동 업데이트({auto})가 설치되어 있습니다"), ""));
                 } else {
                     c.push(check(Grade::Info, "자동 업데이트가 설치되어 있지 않습니다", format!("{auto} 를 설치하면 보안 업데이트를 자동으로 적용할 수 있습니다.")));

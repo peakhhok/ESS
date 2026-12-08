@@ -489,8 +489,9 @@ pub(crate) fn baseline(f: &Facts, ssh: Option<&SshdStatus>, fw: Option<&Firewall
     match f.pm.as_deref() {
         Some("apt") if f.unatt_bin && f.unatt_on => b.push(item("보안 업데이트 자동 설치", "ok", "unattended-upgrades 가 켜져 있습니다")),
         Some("apt") => b.push(item("보안 업데이트 자동 설치", "bad", if f.unatt_bin { "unattended-upgrades 가 설치되어 있지만 꺼져 있습니다" } else { "unattended-upgrades 가 없습니다" })),
-        Some("dnf") if f.unatt_bin => b.push(item("보안 업데이트 자동 설치", "unknown", "dnf-automatic 은 설치되어 있습니다(켜져 있는지는 확인하지 않음)")),
-        _ => b.push(item("보안 업데이트 자동 설치", "unknown", "확인하지 못했습니다")),
+        Some("dnf") if f.unatt_bin && f.unatt_on => b.push(item("보안 업데이트 자동 설치", "ok", "dnf-automatic 이 켜져 있습니다")),
+        Some("dnf") => b.push(item("보안 업데이트 자동 설치", "bad", if f.unatt_bin { "dnf-automatic 이 설치되어 있지만 꺼져 있습니다" } else { "dnf-automatic 이 없습니다" })),
+        _ => b.push(item("보안 업데이트 자동 설치", "unknown", "이 패키지 관리자는 자동 설치 여부를 확인하지 않습니다")),
     }
     b.push(if !f.uid0.is_empty() || !f.empty_pw.is_empty() {
         let mut v: Vec<String> = f.uid0.iter().map(|u| format!("{u}(UID 0)")).collect();

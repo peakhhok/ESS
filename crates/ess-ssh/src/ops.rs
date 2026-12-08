@@ -403,7 +403,8 @@ fn changelog_script(pm: &str, pkg: &str) -> String {
         "yum" => "run yum -q updateinfo info \"$P\"",
         "zypper" => "run zypper -q --non-interactive info \"$P\"",
         "pacman" => "run pacman -Si \"$P\"",
-        _ => "run apk info -a \"$P\"", // apk
+        // apk: the text is what matters; its exit status is not reliable for an upgradable package
+        _ => "OUT=$(run apk info -a \"$P\" 2>&1); RC=$?; [ -n \"$OUT\" ] && RC=0; echo \"$OUT\"; (exit $RC)",
     };
     format!(
         "export LC_ALL=C PAGER=cat DEBIAN_FRONTEND=noninteractive\nsan() {{ sed 's/^ESS_/ESS-/' | cut -c1-400 | head -n 150; }}\nrun() {{ if command -v timeout >/dev/null 2>&1; then timeout 30 \"$@\" </dev/null; else \"$@\" </dev/null; fi; }}\nP='{pkg}'\nOUT=$({body} 2>&1); RC=$?\necho \"ESS_RC=$RC\"\necho ESS_TEXT\nprintf '%s\\n' \"$OUT\" | grep -vE '^(Get:[0-9]+ |Fetched [0-9])' | san\necho ESS_END\n"

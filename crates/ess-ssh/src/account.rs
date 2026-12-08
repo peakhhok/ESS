@@ -105,12 +105,14 @@ uid=$(echo "$ent" | cut -d: -f3); gid=$(echo "$ent" | cut -d: -f4)
 comment=$(echo "$ent" | cut -d: -f5); home=$(echo "$ent" | cut -d: -f6); shell=$(echo "$ent" | cut -d: -f7)
 umin=$(awk '$1=="UID_MIN"{{print $2}}' /etc/login.defs 2>/dev/null | tail -1); [ -n "$umin" ] || umin=1000
 is_admin() {{
+  SUDU=""; [ -e /etc/sudoers ] || SUDU="/usr/etc/sudoers /usr/etc/sudoers.d"
   id -nG "$A" 2>/dev/null | tr ' ' '\n' | grep -qxE 'sudo|wheel|admin' && return 0
-  grep -rhsE "^[[:space:]]*$A[[:space:]]+[A-Za-z0-9_.-]+[[:space:]]*=" /etc/sudoers /etc/sudoers.d >/dev/null 2>&1
+  grep -rhsE "^[[:space:]]*$A[[:space:]]+[A-Za-z0-9_.-]+[[:space:]]*=" /etc/sudoers /etc/sudoers.d $SUDU >/dev/null 2>&1
 }}
 other_admins() {{
+  SUDU=""; [ -e /etc/sudoers ] || SUDU="/usr/etc/sudoers /usr/etc/sudoers.d"
   {{ for g in sudo wheel admin; do getent group "$g" 2>/dev/null | cut -d: -f4 | tr ',' '\n'; done
-     grep -rhsE '^[[:space:]]*[A-Za-z_][A-Za-z0-9_.-]*[[:space:]]+[A-Za-z0-9_.-]+[[:space:]]*=' /etc/sudoers /etc/sudoers.d 2>/dev/null | awk '{{print $1}}' | grep -vE '^(Defaults|Cmnd_Alias|User_Alias|Host_Alias|Runas_Alias)'
+     grep -rhsE '^[[:space:]]*[A-Za-z_][A-Za-z0-9_.-]*[[:space:]]+[A-Za-z0-9_.-]+[[:space:]]*=' /etc/sudoers /etc/sudoers.d $SUDU 2>/dev/null | awk '{{print $1}}' | grep -vE '^(Defaults|Cmnd_Alias|User_Alias|Host_Alias|Runas_Alias)'
   }} | grep -vE '^(%|$)' | grep -vx "$A" | grep -vx root | sort -u | while read -r u; do [ -n "$(pw "$u")" ] && echo "$u"; done
 }}
 why_not() {{
@@ -164,8 +166,9 @@ for f in /var/spool/cron/crontabs/"$A" /var/spool/cron/tabs/"$A" /var/spool/cron
 grep -lsw "$A" /etc/cron.d/* 2>/dev/null | sed 's/^/이 계정이 적힌 파일: /'
 end
 sec sudo
-grep -rhsE "^[[:space:]]*$A[[:space:]]" /etc/sudoers /etc/sudoers.d 2>/dev/null | head -5
-for g in $(id -nG "$A" 2>/dev/null); do grep -rhsE "^[[:space:]]*%$g[[:space:]]" /etc/sudoers /etc/sudoers.d 2>/dev/null | head -3; done
+SUDU=""; [ -e /etc/sudoers ] || SUDU="/usr/etc/sudoers /usr/etc/sudoers.d"
+grep -rhsE "^[[:space:]]*$A[[:space:]]" /etc/sudoers /etc/sudoers.d $SUDU 2>/dev/null | head -5
+for g in $(id -nG "$A" 2>/dev/null); do grep -rhsE "^[[:space:]]*%$g[[:space:]]" /etc/sudoers /etc/sudoers.d $SUDU 2>/dev/null | head -3; done
 end
 sec keys
 kf="$home/.ssh/authorized_keys"
@@ -280,7 +283,8 @@ if [ "$mode" = archive ] && [ -e "$home" ]; then
   if ! (umask 077; tar czf "$f" -C "$(dirname "$home")" "$(basename "$home")") 2>/dev/null || ! tar tzf "$f" >/dev/null 2>&1; then rm -f "$f"; say ERR "홈 폴더를 압축 보관하지 못해 아무것도 지우지 않았습니다"; exit 0; fi
   chmod 600 "$f"; say ARCHIVE "$f"
 fi
-sd=$(grep -rhsE "^[[:space:]]*$A[[:space:]]" /etc/sudoers /etc/sudoers.d 2>/dev/null | head -3)
+SUDU=""; [ -e /etc/sudoers ] || SUDU="/usr/etc/sudoers /usr/etc/sudoers.d"
+sd=$(grep -rhsE "^[[:space:]]*$A[[:space:]]" /etc/sudoers /etc/sudoers.d $SUDU 2>/dev/null | head -3)
 [ -n "$sd" ] && say NOTE "sudoers 에 이 계정이 적힌 줄이 남아 있습니다(직접 정리하세요): $sd"
 crontab -r -u "$A" 2>/dev/null
 if command -v userdel >/dev/null 2>&1; then
