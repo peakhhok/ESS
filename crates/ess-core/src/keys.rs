@@ -140,9 +140,24 @@ pub fn import_private_key(label: &str, openssh_text: &str, passphrase: Option<&s
     if label.trim().is_empty() {
         return Err(Error::Invalid("key label is empty".into()));
     }
-    let mut sk = PrivateKey::from_openssh(openssh_text.trim()).map_err(|_| {
-        Error::SshKey("not a valid OpenSSH private key (expected '-----BEGIN OPENSSH PRIVATE KEY-----')".into())
-    })?;
+    let text = openssh_text.trim();
+    let mut sk = match PrivateKey::from_openssh(text) {
+        Ok(k) => k,
+        Err(first) => {
+            // ssh-keygen on a non-UTF-8 Windows (e.g. Korean code page 949) writes the comment in that code page, which
+            // the parser rejects. The comment is only a label, so retry with its non-ASCII bytes dropped.
+            let retry = ascii_comment(text).and_then(|t| PrivateKey::from_openssh(&t).ok());
+            match retry {
+                Some(k) => k,
+                None => {
+                    let _ = first;
+                    return Err(Error::SshKey(
+                        "not a valid OpenSSH private key (expected '-----BEGIN OPENSSH PRIVATE KEY-----')".into(),
+                    ));
+                }
+            }
+        }
+    };
     if sk.is_encrypted() {
         let pass = passphrase
             .filter(|p| !p.is_empty())
@@ -172,6 +187,88 @@ pub fn import_private_key(label: &str, openssh_text: &str, passphrase: Option<&s
         retired_at: None,
         certificate: None,
     })
+}
+
+/// For an unencrypted `openssh-key-v1` Ed25519 key whose comment is not valid UTF-8, the same key with the comment
+/// reduced to its ASCII bytes. `None` when the text is not such a key, or the comment is fine already.
+fn ascii_comment(text: &str) -> Option<String> {
+    use base64::{engine::general_purpose::STANDARD, Engine as _};
+    const MAGIC: &[u8] = b"openssh-key-v1\0";
+    let body: String = text
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with("-----"))
+        .collect();
+    let raw = STANDARD.decode(body.as_bytes()).ok()?;
+    let rest = raw.strip_prefix(MAGIC)?;
+    struct Rd<'a>(&'a [u8]);
+    impl<'a> Rd<'a> {
+        fn u32(&mut self) -> Option<u32> {
+            if self.0.len() < 4 {
+                return None;
+            }
+            let (h, t) = self.0.split_at(4);
+            self.0 = t;
+            Some(u32::from_be_bytes([h[0], h[1], h[2], h[3]]))
+        }
+        fn string(&mut self) -> Option<&'a [u8]> {
+            let n = self.u32()? as usize;
+            if n > self.0.len() {
+                return None;
+            }
+            let (h, t) = self.0.split_at(n);
+            self.0 = t;
+            Some(h)
+        }
+    }
+    let mut r = Rd(rest);
+    if r.string()? != b"none" || r.string()? != b"none" || !r.string()?.is_empty() || r.u32()? != 1 {
+        return None;
+    }
+    let public = r.string()?;
+    let private = r.string()?;
+    let mut p = Rd(private);
+    let (c1, c2) = (p.u32()?, p.u32()?);
+    let ktype = p.string()?;
+    if ktype != b"ssh-ed25519" {
+        return None;
+    }
+    let (pk, secret, comment) = (p.string()?, p.string()?, p.string()?);
+    if std::str::from_utf8(comment).is_ok() {
+        return None;
+    }
+    let comment: Vec<u8> = comment.iter().copied().filter(u8::is_ascii).collect();
+    let put = |out: &mut Vec<u8>, b: &[u8]| {
+        out.extend_from_slice(&(b.len() as u32).to_be_bytes());
+        out.extend_from_slice(b);
+    };
+    let mut inner = Vec::new();
+    inner.extend_from_slice(&c1.to_be_bytes());
+    inner.extend_from_slice(&c2.to_be_bytes());
+    put(&mut inner, ktype);
+    put(&mut inner, pk);
+    put(&mut inner, secret);
+    put(&mut inner, &comment);
+    let mut pad = 1u8;
+    while inner.len() % 8 != 0 {
+        inner.push(pad);
+        pad += 1;
+    }
+    let mut out = MAGIC.to_vec();
+    for s in [&b"none"[..], b"none", b""] {
+        put(&mut out, s);
+    }
+    out.extend_from_slice(&1u32.to_be_bytes());
+    put(&mut out, public);
+    put(&mut out, &inner);
+    let b64 = STANDARD.encode(out);
+    let mut pem = String::from("-----BEGIN OPENSSH PRIVATE KEY-----\n");
+    for chunk in b64.as_bytes().chunks(70) {
+        pem.push_str(std::str::from_utf8(chunk).ok()?);
+        pem.push('\n');
+    }
+    pem.push_str("-----END OPENSSH PRIVATE KEY-----\n");
+    Some(pem)
 }
 
 /// The base64 body of the public key. This is what identifies a key inside
@@ -245,6 +342,55 @@ mod tests {
         let mut d = VaultData::default();
         d.add_key(entry);
         assert!(serde_json::to_string(&d).is_err());
+    }
+
+    #[test]
+    fn a_key_with_a_non_utf8_comment_still_imports() {
+        use base64::{engine::general_purpose::STANDARD, Engine as _};
+        let original = generate_key("k", 1).unwrap();
+        let sk = PrivateKey::from_openssh(original.private_openssh.expose()).unwrap();
+        let kp = sk.key_data().ed25519().unwrap();
+        let (public, secret) = (kp.public.0.to_vec(), kp.private.to_bytes());
+        let put = |o: &mut Vec<u8>, b: &[u8]| {
+            o.extend_from_slice(&(b.len() as u32).to_be_bytes());
+            o.extend_from_slice(b);
+        };
+        let mut pubblob = Vec::new();
+        put(&mut pubblob, b"ssh-ed25519");
+        put(&mut pubblob, &public);
+        let mut inner = vec![1, 2, 3, 4, 1, 2, 3, 4];
+        put(&mut inner, b"ssh-ed25519");
+        put(&mut inner, &public);
+        let mut sec = secret.to_vec();
+        sec.extend_from_slice(&public);
+        put(&mut inner, &sec);
+        // "peakh@현호" in code page 949
+        put(&mut inner, &[b'p', b'e', b'a', b'k', b'h', b'@', 0xC7, 0xF6, 0xC8, 0xA3]);
+        let mut pad = 1u8;
+        while inner.len() % 8 != 0 {
+            inner.push(pad);
+            pad += 1;
+        }
+        let mut raw = b"openssh-key-v1\0".to_vec();
+        for x in [&b"none"[..], b"none", b""] {
+            put(&mut raw, x);
+        }
+        raw.extend_from_slice(&1u32.to_be_bytes());
+        put(&mut raw, &pubblob);
+        put(&mut raw, &inner);
+        let b64 = STANDARD.encode(&raw);
+        let mut pem = String::from("-----BEGIN OPENSSH PRIVATE KEY-----\r\n");
+        for c in b64.as_bytes().chunks(70) {
+            pem.push_str(std::str::from_utf8(c).unwrap());
+            pem.push_str("\r\n");
+        }
+        pem.push_str("-----END OPENSSH PRIVATE KEY-----\r\n");
+        assert!(PrivateKey::from_openssh(&pem).is_err(), "the parser itself must still reject it");
+        let imported = import_private_key("korean", &pem, None, 3).unwrap();
+        assert_eq!(imported.public_openssh.split_whitespace().nth(1), original.public_openssh.split_whitespace().nth(1));
+        assert!(imported.public_openssh.contains("peakh@"), "{}", imported.public_openssh);
+        // garbage that merely looks like a key is still refused
+        assert!(import_private_key("x", "-----BEGIN OPENSSH PRIVATE KEY-----\nAAAA\n-----END OPENSSH PRIVATE KEY-----", None, 0).is_err());
     }
 
     #[test]
