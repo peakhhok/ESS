@@ -607,7 +607,7 @@ export interface OrgView { name: string; root_id: string; ca_public: string; ca_
 export interface OrgNewMember { username: string; initial_password: string }
 export interface OrgAccess { account: string; ok: boolean; created: boolean; message: string }
 export interface AffectedServer { id: string; name: string }
-export interface OrgSync { results: OrgAccess[]; in_line: boolean }
+export interface OrgSync { results: OrgAccess[]; in_line: boolean; leftovers?: string[]; released?: string[] }
 export type OrgSudo = { sudo_password?: string | null; use_login_password?: boolean };
 
 export const api = {

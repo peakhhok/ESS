@@ -40,7 +40,7 @@ pub use hostkey::{scan_host_key, HostKeyInfo};
 pub use search::{Hit, SearchKind, SearchResult, MAX_HITS};
 pub use firewall::{firewall_change, firewall_change_with, firewall_status, firewall_status_with, FirewallStatus, FwAction, FwBackend, FwDeleteItem, FwPaths, FwRule};
 pub use logs::{fetch_logs, log_sources, LogQuery, LogReport, LogSince, LogSource, LogSources};
-pub use orgsrv::{org_access, org_check_login, org_enroll, org_scan, org_unenroll, AccessOp, AccessResult, OrgPaths, CA_FILE_MARK};
+pub use orgsrv::{org_access, org_check_login, org_enroll, org_leftovers, org_purge, org_scan, org_unenroll, AccessOp, AccessResult, OrgPaths, CA_FILE_MARK};
 pub use ops::{container_action, container_logs, containers_list, schedules_list, service_action, service_status, services_list, updates_apply, updates_changelog, updates_list, ChangelogReport, Container, ContainersReport, OpResult, PkgUpdate, ServiceUnit, ServicesReport, UpdatesReport};
 pub use install::{install_packages, InstallReport};
 pub use tools::{account_names, command_help, probe_tools, AccountName, CommandHelp, ToolsReport};

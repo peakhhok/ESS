@@ -43,6 +43,24 @@ async function load(): Promise<Overview> {
   return overview;
 }
 
+let orgPollTimer = 0;
+/** On a member PC: keep the listed organization servers in step with what the host allows. A login the host
+ * ended (the member was removed, disabled, or the session ran out) takes its servers out of the list at once. */
+async function pollOrgLogin() {
+  if (!orgOn || orgIsHost) return;
+  try {
+    const st = await api.org<{ signed_in: boolean }>("m_status");
+    if (!st.signed_in) return;
+    const r = await api.org<{ changed: boolean }>("m_servers");
+    if (r.changed) { await load(); if (view === "servers") paintContent(); }
+  } catch (e) {
+    if (!String(e).includes("로그인이 끝났습니다")) return; // the host cannot be reached right now: keep what is listed
+    await load().catch(() => {});
+    toast(t("조직 로그인이 끝났습니다. 구성원에서 제외되었거나 접속이 끊겼을 수 있습니다. 조직 화면에서 다시 로그인하세요."), "err");
+    if (view === "servers" || isOrgView(view)) paintContent();
+  }
+}
+
 async function reload() {
   try {
     await load();
@@ -339,6 +357,7 @@ async function showApp() {
   }
   orgOn = await api.orgAvailable().catch(() => false);
   if (orgOn) await refreshOrgHost();
+  if (orgOn && !orgPollTimer) orgPollTimer = window.setInterval(() => void pollOrgLogin(), 60_000);
   paintNav();
   paintContent();
   if (overview) rememberCheckUpdates(overview.settings.check_updates);

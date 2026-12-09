@@ -403,6 +403,139 @@ pub async fn org_scan(server: &Server, key: &KeyEntry, via: &[Hop], sudo_passwor
     Ok(out.lines().filter_map(|l| l.trim().strip_prefix("ESS_HAS ")).map(|n| n.trim().to_string()).filter(|n| account_ok(n)).collect())
 }
 
+/// Which of `names` still have an account on the server that ESS created (read-only). Used to find what a
+/// removed member left behind.
+pub async fn org_leftovers(server: &Server, key: &KeyEntry, via: &[Hop], sudo_password: Option<&str>, paths: &OrgPaths, names: &[String], timeouts: Timeouts) -> Result<Vec<String>> {
+    paths.check()?;
+    if names.iter().any(|n| !account_ok(n)) {
+        return Err(Error::Invalid("invalid account name".into()));
+    }
+    let mut payload = PREAMBLE.replace("__DIR__", paths.dir());
+    for n in names {
+        payload.push_str(&format!("if ess_managed '{n}' && id -u '{n}' >/dev/null 2>&1; then echo \"ESS_LEFT {n}\"; fi\n"));
+    }
+    payload.push_str("echo ESS_LEFT_DONE\n");
+    let a = connect(server, key, via, timeouts.connect, false).await?;
+    let out = run_root(&a, &payload, sudo_password, timeouts.command.max(std::time::Duration::from_secs(30))).await;
+    let _ = a.disconnect(russh::Disconnect::ByApplication, "", "en").await;
+    let out = match out? {
+        RootRun::NoAdmin(adm) => return Err(Error::Invalid(admin_text(&adm))),
+        RootRun::Output(o) => o,
+    };
+    if has(&out, "ESS_ERR_NODIR") {
+        return Err(Error::Invalid("이 서버는 아직 조직에 등록되지 않았습니다(인증서 신뢰 설정이 먼저 필요합니다).".into()));
+    }
+    if !has(&out, "ESS_LEFT_DONE") {
+        return Err(Error::Remote("서버의 답을 이해하지 못했습니다".into()));
+    }
+    Ok(out.lines().filter_map(|l| l.trim().strip_prefix("ESS_LEFT ")).map(|n| n.trim().to_string()).filter(|n| names.contains(n)).collect())
+}
+
+/// The shell function that deletes one ESS-made account. It refuses anything ESS did not create, system
+/// accounts (UID below `UID_MIN`), root and the account ESS itself logs in with; a home folder is only
+/// touched when it is a plain private folder (not shared, not a system path, not a link).
+const PURGE_FN: &str = r#"mode=__MODE__; LOGIN='__LOGIN__'
+umin=$(awk '$1=="UID_MIN"{print $2}' /etc/login.defs 2>/dev/null | tail -1); [ -n "$umin" ] || umin=1000
+ess_purge() {
+  A="$1"
+  ess_managed "$A" || { echo "ESS_PURGE_NONE $A"; return; }
+  uid=$(id -u "$A" 2>/dev/null)
+  if [ -z "$uid" ]; then rm -f "${DIR:?}/${A:?}" "${MK:?}/${A:?}"; echo "ESS_PURGED $A"; return; fi
+  if [ "$uid" = 0 ] || [ "$uid" -lt "$umin" ] 2>/dev/null || [ "$A" = "$LOGIN" ]; then echo "ESS_PURGE_REFUSED $A"; return; fi
+  home=$(getent passwd "$A" | cut -d: -f6)
+  if [ "$mode" != keep ] && [ -e "$home" ]; then
+    case "$home" in
+      ""|/|/root|/home|/usr*|/bin*|/sbin*|/etc*|/var|/boot*|/lib*|/opt|/dev*|/proc*|/sys*|/run*|/tmp|/srv|/mnt|/media|/nonexistent) echo "ESS_PURGE_HOME $A"; return;;
+      /*/*) :;;
+      *) echo "ESS_PURGE_HOME $A"; return;;
+    esac
+    { [ -d "$home" ] && [ ! -L "$home" ] && [ -z "$(awk -F: -v h="$home" -v a="$A" '$6==h && $1!=a' /etc/passwd)" ]; } || { echo "ESS_PURGE_HOME $A"; return; }
+  fi
+  rm -f "${DIR:?}/${A:?}"
+  ess_expire "$A" on; ess_shell "$A" off
+  ess_kill "$A" || { echo "ESS_PURGE_LIVE $A"; return; }
+  if [ "$mode" = archive ] && [ -e "$home" ]; then
+    ts=$(date +%Y%m%d-%H%M%S); mkdir -p /var/backups; f="/var/backups/ess-home-$A-$ts.tar.gz"
+    if ! (umask 077; tar czf "$f" -C "$(dirname "$home")" "$(basename "$home")") 2>/dev/null || ! tar tzf "$f" >/dev/null 2>&1; then rm -f "$f"; echo "ESS_PURGE_ARCHIVE $A"; return; fi
+    chmod 600 "$f"; echo "ESS_PURGE_ARCHIVED $A $f"
+  fi
+  crontab -r -u "$A" 2>/dev/null
+  if command -v userdel >/dev/null 2>&1; then
+    if [ "$mode" = keep ]; then userdel "$A" >/dev/null 2>&1; else userdel -r "$A" >/dev/null 2>&1; fi
+  else
+    if [ "$mode" = keep ]; then deluser "$A" >/dev/null 2>&1; else deluser --remove-home "$A" >/dev/null 2>&1; fi
+  fi
+  if id -u "$A" >/dev/null 2>&1; then echo "ESS_PURGE_FAIL $A"; return; fi
+  rm -f "${MK:?}/${A:?}"
+  echo "ESS_PURGED $A"
+}
+"#;
+
+/// Delete the accounts ESS created for members who were removed (`names`), with the home folder kept,
+/// archived (`/var/backups/ess-home-<name>-<time>.tar.gz`) or deleted. Each account is reported on its own;
+/// nothing ESS did not create is ever touched.
+#[allow(clippy::too_many_arguments)]
+pub async fn org_purge(server: &Server, key: &KeyEntry, via: &[Hop], sudo_password: Option<&str>, paths: &OrgPaths, names: &[String], home: crate::HomeAction, timeouts: Timeouts) -> Result<Vec<AccessResult>> {
+    paths.check()?;
+    if names.is_empty() || names.len() > 200 || names.iter().any(|n| !account_ok(n)) {
+        return Err(Error::Invalid("invalid account name".into()));
+    }
+    let mode = match home {
+        crate::HomeAction::Keep => "keep",
+        crate::HomeAction::Archive => "archive",
+        crate::HomeAction::Remove => "remove",
+    };
+    let login = if account_ok(&server.user) { server.user.as_str() } else { "" };
+    let mut payload = PREAMBLE.replace("__DIR__", paths.dir());
+    payload.push_str(&PURGE_FN.replace("__MODE__", mode).replace("__LOGIN__", login));
+    for n in names {
+        payload.push_str(&format!("ess_purge '{n}'\n"));
+    }
+    payload.push_str("echo ESS_PURGE_DONE\n");
+    let limit = timeouts.command.max(std::time::Duration::from_secs(300));
+    let a = connect(server, key, via, timeouts.connect, false).await?;
+    let out = run_root(&a, &payload, sudo_password, limit).await;
+    let _ = a.disconnect(russh::Disconnect::ByApplication, "", "en").await;
+    let out = match out? {
+        RootRun::NoAdmin(adm) => return Err(Error::Invalid(admin_text(&adm))),
+        RootRun::Output(o) => o,
+    };
+    if has(&out, "ESS_ERR_NODIR") {
+        return Err(Error::Invalid("이 서버는 아직 조직에 등록되지 않았습니다(인증서 신뢰 설정이 먼저 필요합니다).".into()));
+    }
+    if !has(&out, "ESS_PURGE_DONE") {
+        return Err(Error::Remote("서버의 답을 이해하지 못했습니다".into()));
+    }
+    let mut results = Vec::new();
+    for n in names {
+        let line = |tag: &str| out.lines().map(str::trim).find(|l| *l == format!("{tag} {n}") || l.starts_with(&format!("{tag} {n} ")));
+        let (ok, msg) = if let Some(l) = line("ESS_PURGED") {
+            let archived = out.lines().map(str::trim).find(|l| l.starts_with(&format!("ESS_PURGE_ARCHIVED {n} "))).map(|l| l.trim_start_matches(&format!("ESS_PURGE_ARCHIVED {n} ")).to_string());
+            let _ = l;
+            match (home, archived) {
+                (crate::HomeAction::Archive, Some(f)) => (true, format!("계정을 지웠습니다. 홈 폴더는 {f} 로 보관했습니다")),
+                (crate::HomeAction::Keep, _) => (true, "계정을 지웠습니다. 홈 폴더는 남겼습니다".to_string()),
+                (crate::HomeAction::Remove, _) => (true, "계정과 홈 폴더를 지웠습니다".to_string()),
+                _ => (true, "계정을 지웠습니다".to_string()),
+            }
+        } else if line("ESS_PURGE_NONE").is_some() {
+            (true, "서버에 ESS 가 만든 이 이름의 계정이 없습니다".to_string())
+        } else if line("ESS_PURGE_REFUSED").is_some() {
+            (false, "시스템 계정이거나 ESS 가 접속에 쓰는 계정이라 건드리지 않았습니다".to_string())
+        } else if line("ESS_PURGE_HOME").is_some() {
+            (false, "홈 폴더가 다른 계정과 공유되거나 시스템 폴더·링크라서 지우지 않았습니다. '홈 남기기'를 고르세요".to_string())
+        } else if line("ESS_PURGE_LIVE").is_some() {
+            (false, "실행 중인 프로세스를 모두 끝내지 못해 지우지 않았습니다. 다시 시도하세요".to_string())
+        } else if line("ESS_PURGE_ARCHIVE").is_some() {
+            (false, "홈 폴더를 압축 보관하지 못해 아무것도 지우지 않았습니다".to_string())
+        } else {
+            (false, "계정을 지우지 못했습니다(서버에서 직접 확인하세요)".to_string())
+        };
+        results.push(AccessResult { account: n.clone(), ok, created: false, message: msg });
+    }
+    Ok(results)
+}
+
 /// Log in to `server` as `account` with `credential` (a temporary key plus its certificate) and say which
 /// account the server thinks we are. `Ok(name)` with `name == account` proves the whole chain works:
 /// CA trusted, principals file, account.

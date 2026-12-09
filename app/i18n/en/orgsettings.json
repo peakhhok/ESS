@@ -69,5 +69,18 @@
  "'{0}' 이름을 다시 쓸 수 있습니다": "The name '{0}' can be used again",
  "예전에 쓰던 이름": "Names used before",
  "삭제한 구성원의 이름은 서버에 남은 계정과 파일을 보호하려고 그냥은 다시 쓸 수 없습니다. 시험용이거나 서버를 정리했다면 풀 수 있습니다.": "Names of removed members cannot simply be reused, to protect the accounts and files left on the servers. If this was a test or you cleaned up the servers, you can release them.",
- "다시 쓰기": "Reuse"
+ "다시 쓰기": "Reuse",
+ "삭제한 구성원의 계정이 서버에 남아 있습니다": "Accounts of removed members are still on the server",
+ "서버 '{0}' 에 삭제한 구성원이 쓰던 계정이 있습니다: {1}": "Server '{0}' still has accounts used by removed members: {1}",
+ "ESS 가 만든 계정만 지웁니다. 지우면 그 이름을 다시 쓸 수 있게 됩니다(모든 서버가 정리되면 자동으로). 홈 폴더를 어떻게 할까요?": "Only accounts ESS created are deleted. Once deleted, the name can be used again (automatically when every server is clean). What should happen to the home folders?",
+ "압축 보관 후 지우기": "Archive, then delete",
+ "서버의 /var/backups 에 보관합니다": "Kept in /var/backups on the server",
+ "계정만 지우고 홈 폴더는 남기기": "Delete the account, keep the home folder",
+ "파일은 그대로 있고 소유자만 번호로 보입니다": "The files stay; the owner just shows as a number",
+ "계정과 홈 폴더 모두 지우기": "Delete the account and the home folder",
+ "되돌릴 수 없습니다": "This cannot be undone",
+ "정리": "Clean up",
+ "계정 정리 결과": "Account cleanup result",
+ "이제 다시 쓸 수 있는 이름: {0}": "Names that can be used again now: {0}",
+ "서버와 같습니다. 이제 다시 쓸 수 있는 이름: {0}": "The server already matches. Names that can be used again now: {0}"
 }

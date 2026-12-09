@@ -1155,3 +1155,5 @@ body.airgap .nav .logo b { color: var(--warn); }
 .org-manual { margin: 8px 0 12px; }
 .org-manual summary { cursor: pointer; color: var(--muted); }
 .org-pick { max-height: 260px; overflow: auto; margin-top: 8px; display: flex; flex-direction: column; gap: 6px; }
+.org-opt { display: flex; gap: 8px; align-items: flex-start; margin: 8px 0; cursor: pointer; }
+.org-opt input { margin-top: 3px; }

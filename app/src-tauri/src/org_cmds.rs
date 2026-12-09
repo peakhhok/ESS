@@ -32,6 +32,12 @@ struct SyncReport {
     results: Vec<AccessResult>,
     /// Nothing to do: the server already matches the organization.
     in_line: bool,
+    /// Removed members' names that still have an account (created by ESS) on this server.
+    #[serde(default)]
+    leftovers: Vec<String>,
+    /// Removed members' names that are free to use again now (nothing of them is left on any server).
+    #[serde(default)]
+    released: Vec<String>,
 }
 
 fn org(state: &State<'_, AppState>) -> R<std::sync::Arc<OrgService>> {
@@ -47,7 +53,7 @@ async fn sync(state: &State<'_, AppState>, server_id: &str, sudo: &Sudo) -> R<Sy
     let first = org.sync_plan(server_id).map_err(e)?;
     if !org.is_enrolled(server_id).map_err(e)? {
         // Nothing is installed on a server that was never set up; there is nothing to bring in line either.
-        return if first.is_empty() { Ok(SyncReport { results: vec![], in_line: true }) } else { Err("이 서버는 아직 조직에 설정되지 않았습니다. 먼저 '서버 설정'을 하세요.".into()) };
+        return if first.is_empty() { Ok(SyncReport { results: vec![], in_line: true, leftovers: vec![], released: vec![] }) } else { Err("이 서버는 아직 조직에 설정되지 않았습니다. 먼저 '서버 설정'을 하세요.".into()) };
     }
     let (server, key, via) = state.svc.terminal_target(&first.vault_server_id).map_err(e)?;
     org.set_host_key(server_id, server.host_key_fingerprint.as_deref()).map_err(e)?;
@@ -58,7 +64,7 @@ async fn sync(state: &State<'_, AppState>, server_id: &str, sudo: &Sudo) -> R<Sy
     org.reconcile_access(server_id, &found).map_err(e)?;
     let plan = org.sync_plan_with(server_id, Some(&found)).map_err(e)?;
     if plan.is_empty() {
-        return Ok(SyncReport { results: vec![], in_line: true });
+        return Ok(SyncReport { results: vec![], in_line: true, leftovers: vec![], released: vec![] });
     }
     let mut ops: Vec<AccessOp> = plan.allow.iter().map(|u| AccessOp::Allow { account: u.clone(), principals: vec![u.clone()] }).collect();
     ops.extend(plan.deny.iter().map(|u| AccessOp::Deny { account: u.clone() }));
@@ -78,7 +84,30 @@ async fn sync(state: &State<'_, AppState>, server_id: &str, sudo: &Sudo) -> R<Sy
     let all_ok = results.iter().all(|r| r.ok);
     let detail = results.iter().map(|r| format!("{}: {}", r.account, r.message)).collect::<Vec<_>>().join("\n");
     state.svc.record_change(&plan.vault_server_id, "org", &summary, if all_ok { "applied" } else { "failed" }, &detail);
-    Ok(SyncReport { results, in_line: false })
+    Ok(SyncReport { results, in_line: false, leftovers: vec![], released: vec![] })
+}
+
+/// After a sync the person pressed: look for accounts that removed members left on the server (read-only) and
+/// say which names are completely clean now. Never fails the sync: a server that cannot be read just reports nothing.
+async fn leftovers(state: &State<'_, AppState>, server_id: &str, sudo: &Sudo, report: &mut SyncReport) {
+    let org = match org(state) {
+        Ok(o) => o,
+        Err(_) => return,
+    };
+    if !org.is_enrolled(server_id).unwrap_or(false) {
+        return;
+    }
+    let Ok(candidates) = org.leftover_candidates(server_id) else { return };
+    if candidates.is_empty() {
+        return;
+    }
+    let Ok(vault_id) = org.server_vault_id(server_id) else { return };
+    let Ok((server, key, via)) = state.svc.terminal_target(&vault_id) else { return };
+    let pw = pick_sudo(&state.svc, &vault_id, &key, sudo.sudo_password.clone(), sudo.use_login_password);
+    let Ok(present) = ess_ssh::org_leftovers(&server, &key, &via, pw.as_deref(), &OrgPaths::default(), &candidates, Timeouts::default()).await else { return };
+    let clean: Vec<String> = candidates.iter().filter(|n| !present.contains(n)).cloned().collect();
+    report.released = org.record_clean(server_id, &clean).unwrap_or_default();
+    report.leftovers = present;
 }
 
 /// The addresses other PCs can use to reach this one (best effort: the one the system would use to leave).
@@ -383,7 +412,40 @@ pub async fn call(app: AppHandle, state: State<'_, AppState>, op: &str, a: Value
                 sudo: Sudo,
             }
             let a: A = args(&a)?;
-            ok(sync(&state, &a.server_id, &a.sudo).await?)
+            let mut r = sync(&state, &a.server_id, &a.sudo).await?;
+            leftovers(&state, &a.server_id, &a.sudo, &mut r).await;
+            ok(r)
+        }
+        "purge" => {
+            #[derive(Deserialize)]
+            struct A {
+                server_id: String,
+                names: Vec<String>,
+                home: ess_ssh::HomeAction,
+                #[serde(flatten)]
+                sudo: Sudo,
+            }
+            let a: A = args(&a)?;
+            let org = org(&state)?;
+            // only names of removed members, and only on a server that is set up
+            for n in &a.names {
+                if !org.is_retired_name(n).map_err(e)? {
+                    return Err(format!("'{n}' 은(는) 삭제한 구성원의 이름이 아닙니다"));
+                }
+            }
+            if !org.is_enrolled(&a.server_id).map_err(e)? {
+                return Err("이 서버는 아직 조직에 설정되지 않았습니다.".into());
+            }
+            let vault_id = org.server_vault_id(&a.server_id).map_err(e)?;
+            let (server, key, via) = state.svc.terminal_target(&vault_id).map_err(e)?;
+            let pw = pick_sudo(&state.svc, &vault_id, &key, a.sudo.sudo_password.clone(), a.sudo.use_login_password);
+            let results = ess_ssh::org_purge(&server, &key, &via, pw.as_deref(), &OrgPaths::default(), &a.names, a.home, Timeouts::default()).await.map_err(|x| x.to_string())?;
+            let cleaned: Vec<String> = results.iter().filter(|r| r.ok).map(|r| r.account.clone()).collect();
+            let released = org.record_clean(&a.server_id, &cleaned).map_err(e)?;
+            let all_ok = results.iter().all(|r| r.ok);
+            let detail = results.iter().map(|r| format!("{}: {}", r.account, r.message)).collect::<Vec<_>>().join("\n");
+            state.svc.record_change(&vault_id, "org", &format!("삭제한 구성원의 계정 정리 ({}개)", a.names.len()), if all_ok { "applied" } else { "failed" }, &detail);
+            ok(json!({ "results": results, "released": released }))
         }
         "check" => {
             #[derive(Deserialize)]

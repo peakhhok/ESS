@@ -406,10 +406,41 @@ function reportSync(r: OrgSync) {
   void modal(t("일부를 반영하지 못했습니다"), h("div", {}, ...r.results.map((x: OrgAccess) => h("p", { class: x.ok ? "" : "err" }, `${x.account}: ${x.message}`))), [{ label: t("확인"), kind: "primary" }]);
 }
 
+/** Accounts that removed members left on the server: offer to delete them (with a choice for the home folders). */
+async function offerCleanup(srv: OrgServerView, names: string[]): Promise<OrgSync | null> {
+  let home = "archive";
+  const opt = (value: string, label: string, hint: string) => {
+    const r = h("input", { type: "radio", name: "orghome", value, checked: value === home, onchange: () => { home = value; } }) as HTMLInputElement;
+    return h("label", { class: "org-opt" }, r, h("span", {}, h("b", {}, label), " ", h("span", { class: "hint" }, hint)));
+  };
+  const pick = await modal(t("삭제한 구성원의 계정이 서버에 남아 있습니다"), h("div", {},
+    h("p", {}, t("서버 '{0}' 에 삭제한 구성원이 쓰던 계정이 있습니다: {1}", srv.name, names.join(", "))),
+    h("p", { class: "hint" }, t("ESS 가 만든 계정만 지웁니다. 지우면 그 이름을 다시 쓸 수 있게 됩니다(모든 서버가 정리되면 자동으로). 홈 폴더를 어떻게 할까요?")),
+    opt("archive", t("압축 보관 후 지우기"), t("서버의 /var/backups 에 보관합니다")),
+    opt("keep", t("계정만 지우고 홈 폴더는 남기기"), t("파일은 그대로 있고 소유자만 번호로 보입니다")),
+    opt("remove", t("계정과 홈 폴더 모두 지우기"), t("되돌릴 수 없습니다"))),
+    [{ label: t("나중에"), kind: "ghost" }, { label: t("정리"), kind: "danger" }]);
+  if (pick !== 1) return null;
+  return await withSudo(srv.name, (s) => api.org<OrgSync>("purge", { server_id: srv.id, names, home, ...s }));
+}
+
+function reportPurge(r: OrgSync) {
+  void modal(t("계정 정리 결과"), h("div", {}, ...r.results.map((x: OrgAccess) => h("p", { class: x.ok ? "" : "err" }, `${x.account}: ${x.message}`)),
+    r.released?.length ? h("p", { class: "hint" }, t("이제 다시 쓸 수 있는 이름: {0}", r.released.join(", "))) : null),
+    [{ label: t("확인"), kind: "primary" }]);
+}
+
 async function syncServer(srv: OrgServerView, repaint: () => Promise<void>) {
   try {
     const r = await withSudo(srv.name, (s) => api.org<OrgSync>("sync", { server_id: srv.id, ...s }));
-    if (r) reportSync(r);
+    if (r) {
+      if (r.in_line && !r.leftovers?.length) toast(r.released?.length ? t("서버와 같습니다. 이제 다시 쓸 수 있는 이름: {0}", r.released.join(", ")) : t("이미 서버와 같습니다"));
+      else if (!r.in_line) reportSync(r);
+      if (r.leftovers?.length) {
+        const p = await offerCleanup(srv, r.leftovers);
+        if (p) reportPurge(p);
+      } else if (r.released?.length && !r.in_line) toast(t("이제 다시 쓸 수 있는 이름: {0}", r.released.join(", ")));
+    }
   } catch (e) { toast(errText(e), "err"); }
   await repaint();
 }

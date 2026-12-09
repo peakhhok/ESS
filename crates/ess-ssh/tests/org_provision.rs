@@ -5,7 +5,7 @@
 
 use ess_core::keys::{generate_key, EphemeralKey};
 use ess_core::model::{KeyEntry, NewServer, Server, VaultData};
-use ess_ssh::{org_access, org_check_login, org_enroll, org_unenroll, scan_host_key, AccessOp, ChangeOutcome, OrgPaths, SshdPaths, Timeouts};
+use ess_ssh::{org_access, org_check_login, org_enroll, org_leftovers, org_purge, org_unenroll, HomeAction, scan_host_key, AccessOp, ChangeOutcome, OrgPaths, SshdPaths, Timeouts};
 use russh::keys::ssh_key::certificate::{Builder, CertType};
 use russh::keys::PrivateKey;
 use std::net::TcpListener;
@@ -407,4 +407,41 @@ fn unenrolling_stops_the_trust_and_removes_only_our_files() {
     assert!(fx.login(&alice, &fx.cert_for(&alice, 2, 3600)).is_err(), "the CA is not trusted any more");
     // the admin login still works and the server can be enrolled again
     assert_eq!(fx.enrol().outcome, ChangeOutcome::Applied);
+}
+
+#[test]
+fn what_a_removed_member_left_is_found_and_only_ess_made_accounts_are_deleted() {
+    let Some(fx) = start() else { return };
+    assert_eq!(fx.enrol().outcome, ChangeOutcome::Applied);
+    fx.settle();
+    let gone = fx.account("pg");
+    let foreign = fx.account("pf");
+    let res = fx.access(&[AccessOp::Allow { account: gone.clone(), principals: vec![gone.clone()] }]);
+    assert!(res[0].ok && res[0].created, "{:?}", res[0]);
+    // an account somebody else made with the same kind of name: ESS never touches it
+    sh(&format!("useradd -m -s /bin/bash {foreign}"));
+    let ask = vec![gone.clone(), foreign.clone(), "nobodyhere".to_string()];
+    let left = rt().block_on(org_leftovers(&fx.server, &fx.key, &[], Some(SUDO_PW), &fx.paths, &ask, Timeouts::default())).unwrap();
+    assert_eq!(left, vec![gone.clone()], "only the account ESS made is reported");
+
+    // the home folder has something in it; archive first, then the account and its folder are gone
+    sh(&format!("echo precious > /home/{gone}/note.txt && chown {gone}: /home/{gone}/note.txt"));
+    let purge = |names: Vec<String>, home| rt().block_on(org_purge(&fx.server, &fx.key, &[], Some(SUDO_PW), &fx.paths, &names, home, Timeouts::default())).unwrap();
+    let r = purge(vec![foreign.clone()], HomeAction::Remove);
+    assert!(r[0].ok && r[0].message.contains("없습니다"), "{:?}", r[0]);
+    assert!(Command::new("id").args(["-u", &foreign]).output().unwrap().status.success(), "the foreign account is still there");
+    let r = purge(vec![gone.clone()], HomeAction::Archive);
+    assert!(r[0].ok && r[0].message.contains("보관"), "{:?}", r[0]);
+    assert!(!Command::new("id").args(["-u", &gone]).output().unwrap().status.success(), "the account is gone");
+    assert!(!Path::new(&format!("/home/{gone}")).exists(), "the home folder is gone after the archive");
+    let archive = std::fs::read_dir("/var/backups").unwrap().filter_map(|e| e.ok()).find(|e| e.file_name().to_string_lossy().starts_with(&format!("ess-home-{gone}-")));
+    let archive = archive.expect("an archive was made");
+    let listing = String::from_utf8(Command::new("tar").arg("tzf").arg(archive.path()).output().unwrap().stdout).unwrap();
+    assert!(listing.contains("note.txt"), "{listing}");
+    let _ = std::fs::remove_file(archive.path());
+    let left = rt().block_on(org_leftovers(&fx.server, &fx.key, &[], Some(SUDO_PW), &fx.paths, &ask, Timeouts::default())).unwrap();
+    assert!(left.is_empty());
+    // the account ESS logs in with can never be purged, even if it is on the list
+    let r = purge(vec![fx.server.user.clone()], HomeAction::Remove);
+    assert!(r[0].ok && r[0].message.contains("없습니다"), "not an ESS-made account: {:?}", r[0]);
 }
