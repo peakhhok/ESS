@@ -1960,11 +1960,14 @@ pub fn run() {
             tauri::async_runtime::spawn(async move {
                 loop {
                     tokio::time::sleep(Duration::from_secs(5)).await;
+                    // The vault's idle lock and the organization file go together, in the same step: no window in
+                    // which the organization is still open after the vault locked itself.
+                    let locked_now = svc.tick();
                     #[cfg(feature = "org")]
-                    if !svc.status().unlocked {
+                    if locked_now || !svc.status().unlocked {
                         org_svc.lock();
                     }
-                    if svc.tick() {
+                    if locked_now {
                         svc.close_all_terminals().await;
                         let _ = handle.emit("locked", ());
                     }

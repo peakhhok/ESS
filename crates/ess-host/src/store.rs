@@ -77,6 +77,8 @@ pub enum StoreError {
     Crypto(String),
     #[error("이미 파일이 있어 덮어쓰지 않았습니다: {}", .0.display())]
     AlreadyExists(PathBuf),
+    #[error("다른 ESS 창이나 프로그램이 이 조직 파일을 열어 두고 있습니다. 하나만 열 수 있습니다: {}", .0.display())]
+    Locked(PathBuf),
     #[error("파일 입출력 오류: {0}")]
     Io(#[from] std::io::Error),
     #[error("직렬화 오류: {0}")]
@@ -398,7 +400,35 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
         std::fs::copy(path, path.with_extension("bak"))?;
     }
     std::fs::rename(&tmp, path)?;
+    // Make the rename itself durable: a power cut right after a certificate was handed out must not
+    // bring back the previous file (and with it an older serial counter).
+    #[cfg(unix)]
+    if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+        if let Ok(d) = std::fs::File::open(dir) {
+            let _ = d.sync_all();
+        }
+    }
     Ok(())
+}
+
+/// Take the exclusive lock that says "this process has the organization file open". Two ESS
+/// instances (or an ESS and a leftover process) must never both hold it: each would keep its own
+/// copy of the state and the last save would silently undo the other's (even hand out the same
+/// certificate serial twice). The lock lives as long as the returned file and is released by the
+/// system if the process dies.
+fn acquire_lock(path: &Path) -> Result<std::fs::File> {
+    use fs4::{FileExt, TryLockError};
+    let lock_path = {
+        let mut o = path.as_os_str().to_owned();
+        o.push(".lock");
+        PathBuf::from(o)
+    };
+    let f = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&lock_path)?;
+    match FileExt::try_lock(&f) {
+        Ok(()) => Ok(f),
+        Err(TryLockError::WouldBlock) => Err(StoreError::Locked(path.to_path_buf())),
+        Err(TryLockError::Error(e)) => Err(e.into()),
+    }
 }
 
 fn same_file(a: &Path, b: &Path) -> bool {
@@ -423,6 +453,8 @@ pub struct OrgStore<T> {
     dek: SecretKey,
     meta: Meta,
     file: OrgFile<T>,
+    /// Held while the store is open (see [`acquire_lock`]).
+    _lock: std::fs::File,
 }
 
 impl<T> fmt::Debug for OrgStore<T> {
@@ -454,6 +486,10 @@ impl<T: Serialize + DeserializeOwned> OrgStore<T> {
             ));
         }
         validate_kdf(&kdf)?;
+        if path.exists() {
+            return Err(StoreError::AlreadyExists(path.to_path_buf()));
+        }
+        let lock = acquire_lock(path)?;
         if path.exists() {
             return Err(StoreError::AlreadyExists(path.to_path_buf()));
         }
@@ -492,6 +528,7 @@ impl<T: Serialize + DeserializeOwned> OrgStore<T> {
                 secrets: HostSecrets::default(),
                 backup: BackupInfo::default(),
             },
+            _lock: lock,
         };
         // Write before the recovery key is shown: a key for a file that does not exist is useless.
         store.save()?;
@@ -500,6 +537,7 @@ impl<T: Serialize + DeserializeOwned> OrgStore<T> {
 
     /// Open with the master password.
     pub fn open(path: &Path, password: &str) -> Result<Self> {
+        let lock = acquire_lock(path)?;
         let bytes = std::fs::read(path)?;
         let (meta, dek, file) = unlock::<T>(&bytes, Unlock::Password(password))?;
         Ok(Self {
@@ -507,6 +545,7 @@ impl<T: Serialize + DeserializeOwned> OrgStore<T> {
             dek,
             meta,
             file,
+            _lock: lock,
         })
     }
 
@@ -524,6 +563,7 @@ impl<T: Serialize + DeserializeOwned> OrgStore<T> {
                 "마스터 비밀번호가 비어 있습니다".into(),
             ));
         }
+        let lock = acquire_lock(path)?;
         let bytes = std::fs::read(path)?;
         let (meta, dek, file) = unlock::<T>(&bytes, Unlock::RecoveryKey(recovery_text))?;
         let mut store = Self {
@@ -531,6 +571,7 @@ impl<T: Serialize + DeserializeOwned> OrgStore<T> {
             dek,
             meta,
             file,
+            _lock: lock,
         };
         store.change_password(new_password)?;
         store.save()?;
@@ -680,6 +721,19 @@ impl<T: Serialize + DeserializeOwned> OrgStore<T> {
         how: Unlock<'_>,
         overwrite: bool,
     ) -> Result<Self> {
+        Self::import_backup_checked(src, dest, how, overwrite, |_| Ok(()))
+    }
+
+    /// Like [`OrgStore::import_backup`], and `check` looks at the decrypted payload *before* anything is
+    /// written: a backup that decrypts but is not usable (damaged, from another version) must not
+    /// leave an unusable file at `dest` that then blocks a second try.
+    pub fn import_backup_checked(
+        src: &Path,
+        dest: &Path,
+        how: Unlock<'_>,
+        overwrite: bool,
+        check: impl FnOnce(&T) -> std::result::Result<(), String>,
+    ) -> Result<Self> {
         if same_file(src, dest) {
             return Err(StoreError::Invalid(
                 "가져올 파일과 저장 위치가 같습니다".into(),
@@ -688,8 +742,10 @@ impl<T: Serialize + DeserializeOwned> OrgStore<T> {
         if dest.exists() && !overwrite {
             return Err(StoreError::AlreadyExists(dest.to_path_buf()));
         }
+        let lock = acquire_lock(dest)?;
         let bytes = std::fs::read(src)?;
         let (meta, dek, file) = unlock::<T>(&bytes, how)?;
+        check(&file.data).map_err(StoreError::Invalid)?;
         // Re-check right before writing: the verification above can take a while.
         if dest.exists() && !overwrite {
             return Err(StoreError::AlreadyExists(dest.to_path_buf()));
@@ -700,6 +756,7 @@ impl<T: Serialize + DeserializeOwned> OrgStore<T> {
             dek,
             meta,
             file,
+            _lock: lock,
         })
     }
 }
@@ -760,6 +817,7 @@ mod tests {
             .set_admin_credential("srv-1", "sudo-pw \"quoted\" ünï".into());
         s.data_mut().members.push("carol".into());
         s.save().unwrap();
+        drop(s);
 
         let o = OrgStore::<TestOrg>::open(&dir.path().join("org.ess"), "correct horse").unwrap();
         assert_eq!(o.data().members.len(), 3);
@@ -794,7 +852,7 @@ mod tests {
     #[test]
     fn wrong_password_fails() {
         let dir = tempfile::tempdir().unwrap();
-        let (_s, _) = new_store(dir.path(), "right");
+        drop(new_store(dir.path(), "right"));
         let r = OrgStore::<TestOrg>::open(&dir.path().join("org.ess"), "wrong");
         assert!(matches!(r, Err(StoreError::Decrypt)));
     }
@@ -803,6 +861,7 @@ mod tests {
     fn create_refuses_to_overwrite_and_empty_password() {
         let dir = tempfile::tempdir().unwrap();
         let (_s, _) = new_store(dir.path(), "pw");
+        // (the file exists already: reported as such even though this process still has it open)
         let again =
             OrgStore::create_with_params(&dir.path().join("org.ess"), "pw", sample(), fast());
         assert!(matches!(again, Err(StoreError::AlreadyExists(_))));
@@ -864,14 +923,15 @@ mod tests {
         let (mut s, rk) = new_store(dir.path(), "old");
         s.change_password("new").unwrap();
         let new_rk = s.rotate_recovery_key().unwrap();
+        assert!(matches!(s.change_password(""), Err(StoreError::Invalid(_))));
         s.save().unwrap();
+        drop(s);
 
         assert!(OrgStore::<TestOrg>::open(&path, "old").is_err());
         assert!(OrgStore::<TestOrg>::open(&path, "new").is_ok());
         let bytes = std::fs::read(&path).unwrap();
         assert!(unlock::<TestOrg>(&bytes, Unlock::RecoveryKey(&rk)).is_err());
         assert!(unlock::<TestOrg>(&bytes, Unlock::RecoveryKey(&new_rk)).is_ok());
-        assert!(matches!(s.change_password(""), Err(StoreError::Invalid(_))));
     }
 
     #[test]
@@ -1033,6 +1093,7 @@ mod tests {
         s.save().unwrap();
         assert!(path.with_extension("bak").exists());
         assert!(!path.with_extension("tmp").exists());
+        drop(s);
         assert_eq!(
             OrgStore::<TestOrg>::open(&path, "pw")
                 .unwrap()
@@ -1146,6 +1207,7 @@ mod tests {
         let b = dir.path().join("b.essbak");
         s.export_backup(&b, 12_345).unwrap();
         assert_eq!(s.backup_info().last_exported_at, Some(12_345));
+        drop(s);
         let reopened = OrgStore::<TestOrg>::open(&dir.path().join("org.ess"), "pw").unwrap();
         assert_eq!(reopened.backup_info().last_exported_at, Some(12_345));
         let from_backup = OrgStore::<TestOrg>::open(&b, "pw").unwrap();
@@ -1243,6 +1305,7 @@ mod tests {
         )
         .unwrap();
         existing.save().unwrap();
+        drop(existing);
         let before = std::fs::read(&dest).unwrap();
 
         let r =
@@ -1255,6 +1318,7 @@ mod tests {
             OrgStore::<TestOrg>::import_backup(&backup, &dest, Unlock::Password("master"), true)
                 .unwrap();
         assert_eq!(r.data().name, "acme");
+        drop(r);
         assert_eq!(std::fs::read(dest.with_extension("bak")).unwrap(), before);
         assert!(OrgStore::<TestOrg>::open(&dest, "master").is_ok());
     }
@@ -1268,7 +1332,7 @@ mod tests {
         s.export_backup(&backup, 1).unwrap();
 
         let dest = dir_b.path().join("org.ess");
-        let (_e, _) = OrgStore::create_with_params(&dest, "other", sample(), fast()).unwrap();
+        drop(OrgStore::create_with_params(&dest, "other", sample(), fast()).unwrap());
         let before = std::fs::read(&dest).unwrap();
         let assert_untouched = |r: Result<OrgStore<TestOrg>>| {
             assert!(r.is_err());
@@ -1330,6 +1394,40 @@ mod tests {
 
         // and a good one still works afterwards
         assert!(import(&backup, Unlock::Password("master")).is_ok());
+    }
+
+    #[test]
+    fn a_second_open_of_the_same_file_is_refused_until_the_first_is_closed() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("org.ess");
+        let (first, _) = new_store(dir.path(), "pw");
+        // Two instances would each keep their own copy and the last save would undo the other's.
+        assert!(matches!(OrgStore::<TestOrg>::open(&path, "pw"), Err(StoreError::Locked(_))));
+        assert!(matches!(OrgStore::<TestOrg>::open_with_recovery(&path, "x", "n"), Err(StoreError::Locked(_))));
+        drop(first);
+        let again = OrgStore::<TestOrg>::open(&path, "pw").unwrap();
+        // a different file is unaffected
+        let other = dir.path().join("other.ess");
+        assert!(OrgStore::create_with_params(&other, "pw", sample(), fast()).is_ok());
+        drop(again);
+    }
+
+    #[test]
+    fn a_backup_that_decrypts_but_fails_the_check_leaves_nothing_behind() {
+        let dir_a = tempfile::tempdir().unwrap();
+        let dir_b = tempfile::tempdir().unwrap();
+        let (mut s, _) = new_store(dir_a.path(), "master");
+        let backup = dir_a.path().join("b.essbak");
+        s.export_backup(&backup, 1).unwrap();
+        let dest = dir_b.path().join("org.ess");
+        let r = OrgStore::<TestOrg>::import_backup_checked(&backup, &dest, Unlock::Password("master"), false, |_| Err("not usable".into()));
+        assert!(matches!(r, Err(StoreError::Invalid(m)) if m == "not usable"));
+        assert!(!dest.exists(), "nothing was written, so a second try is possible");
+        let r = OrgStore::<TestOrg>::import_backup_checked(&backup, &dest, Unlock::Password("master"), false, |d| {
+            assert_eq!(d.name, "acme");
+            Ok(())
+        });
+        assert!(r.is_ok() && dest.exists());
     }
 
     #[test]

@@ -2,7 +2,7 @@
 // users), register servers, decide who may reach which server, read the certificate log and keep a backup.
 // The PC that shows this page is the host: its root administrator does everything here.
 
-import { api, errText, type Overview, type OrgAccess, type OrgGrant, type OrgMember, type OrgNewMember, type OrgServerView, type OrgSync, type OrgView } from "./api";
+import { api, errText, type AffectedServer, type Overview, type OrgAccess, type OrgGrant, type OrgMember, type OrgNewMember, type OrgServerView, type OrgSync, type OrgView } from "./api";
 import { clear, copyText, field, fmtDate, fmtDateTime, h, modal, strengthHint, toast } from "./util";
 import { t } from "./i18n";
 
@@ -175,6 +175,28 @@ async function showNewMember(m: OrgNewMember, title: string) {
   await modal(title, body, [{ label: t("전달했습니다"), kind: "primary" }], { wide: true });
 }
 
+/** After a member was disabled/enabled/removed: bring every server they touch in line right now, and say clearly
+ *  which ones could not be reached — until those are fixed the person may still be able to get in there. */
+async function bringInLine(affected: AffectedServer[], repaint: () => Promise<void>, who: string, what: "disable" | "enable" | "remove") {
+  const todo = affected.filter((a) => view?.servers.find((s) => s.id === a.id)?.enrolled_at != null);
+  const failed: string[] = [];
+  for (const a of todo) {
+    try {
+      const r = await withSudo(a.name, (sd) => api.org<OrgSync>("sync", { server_id: a.id, ...sd }));
+      if (!r || r.results.some((x) => !x.ok)) failed.push(a.name);
+    } catch (e) {
+      failed.push(`${a.name} (${errText(e)})`);
+    }
+  }
+  await repaint();
+  if (!failed.length) {
+    toast(todo.length ? t("{0} 님의 접속 권한을 서버 {1}곳에 반영했습니다", who, todo.length) : t("반영할 서버가 없습니다"));
+    return;
+  }
+  if (what === "enable") return void toast(t("일부 서버에 아직 반영하지 못했습니다: {0}", failed.join(", ")), "err");
+  await modal(t("아직 서버에 반영되지 않았습니다"), h("div", {}, h("p", { class: "err" }, t("아래 서버에는 {0} 님의 접속 권한이 아직 남아 있을 수 있습니다. 서버에 연결되는 대로 '서버' 탭의 '서버와 맞추기'를 다시 실행하세요.", who)), h("ul", { class: "org-list" }, ...failed.map((f) => h("li", {}, f)))), [{ label: t("확인"), kind: "primary" }]);
+}
+
 function memberRow(m: OrgMember, repaint: () => Promise<void>, depth: number, all: OrgMember[]): HTMLElement {
   const pills: HTMLElement[] = [h("span", { class: `pill role-${m.role}` }, roleText(m.role))];
   if (m.disabled) pills.push(h("span", { class: "pill bad" }, t("비활성")));
@@ -184,9 +206,8 @@ function memberRow(m: OrgMember, repaint: () => Promise<void>, depth: number, al
   const actions: HTMLElement[] = [];
   if (m.role !== "root") {
     actions.push(act(m.disabled ? t("활성화") : t("비활성화"), async () => {
-      await api.org("set_disabled", { id: m.id, disabled: !m.disabled });
-      await repaint();
-      toast(t("접속 권한은 '서버' 탭의 '서버와 맞추기'에서 서버에 반영합니다"));
+      const r = await api.org<{ affected: AffectedServer[] }>("set_disabled", { id: m.id, disabled: !m.disabled });
+      await bringInLine(r.affected, repaint, m.username, m.disabled ? "enable" : "disable");
     }));
     actions.push(act(t("초기화"), async () => {
       const pick = await modal(t("초기화"), h("p", {}, t("{0} 님의 비밀번호·2단계 인증·복구 코드를 새로 만듭니다. 이전 값은 쓸 수 없게 됩니다.", m.username)), [{ label: t("취소"), kind: "ghost" }, { label: t("초기화"), kind: "primary" }]);
@@ -206,10 +227,10 @@ function memberRow(m: OrgMember, repaint: () => Promise<void>, depth: number, al
       }));
     }
     actions.push(act(t("삭제"), async () => {
-      const pick = await modal(t("구성원 삭제"), h("p", {}, t("{0} 님을 조직에서 지웁니다. 서버에 이미 설치된 접속 권한은 '서버' 탭의 '서버와 맞추기'로 회수합니다.", m.username)), [{ label: t("취소"), kind: "ghost" }, { label: t("삭제"), kind: "danger" }]);
+      const pick = await modal(t("구성원 삭제"), h("p", {}, t("{0} 님을 조직에서 지웁니다. 맡은 서버에서 이 사람의 계정을 잠그고 실행 중인 접속을 끊습니다(서버마다 sudo 비밀번호를 물을 수 있습니다). 이전에 받아 둔 백업 파일은 그 시점의 구성원 정보를 그대로 담고 있으니, 필요 없다면 지우세요.", m.username)), [{ label: t("취소"), kind: "ghost" }, { label: t("삭제"), kind: "danger" }]);
       if (pick !== 1) return;
-      await api.org("remove_member", { id: m.id });
-      await repaint();
+      const r = await api.org<{ affected: AffectedServer[] }>("remove_member", { id: m.id });
+      await bringInLine(r.affected, repaint, m.username, "remove");
     }, "danger"));
   }
   return h("div", { class: `org-member depth-${depth} ${m.disabled ? "off" : ""}`, "data-user": m.username },

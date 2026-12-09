@@ -424,6 +424,8 @@ pub struct Plan {
     /// Free-form lines kept last in the drop-in file (`Match User …`): `None` leaves them as they are,
     /// `Some("")` removes them.
     advanced: Option<String>,
+    /// Directives to take out of the drop-in (their `sshd -T` value must then be `none` / the default).
+    clear: Vec<String>,
 }
 
 /// The name under which [`Plan::for_settings`] takes the free-form block.
@@ -461,6 +463,7 @@ impl From<SshdChange> for Plan {
             revert: c == SshdChange::Revert,
             lists: Vec::new(),
             advanced: None,
+            clear: Vec::new(),
         }
     }
 }
@@ -487,7 +490,20 @@ impl Plan {
             revert: false,
             lists: Vec::new(),
             advanced: None,
+            clear: Vec::new(),
         })
+    }
+
+    /// The opposite of [`Plan::org_trust`]: sshd stops reading the organization's CA and principals files.
+    pub fn org_untrust() -> Plan {
+        Plan {
+            expected: vec!["trustedusercakeys none".into(), "authorizedprincipalsfile none".into()],
+            directives: Vec::new(),
+            revert: false,
+            lists: Vec::new(),
+            advanced: None,
+            clear: vec!["TrustedUserCAKeys".into(), "AuthorizedPrincipalsFile".into()],
+        }
     }
 }
 
@@ -595,7 +611,7 @@ impl Plan {
                 }
             }
         }
-        Ok(Plan { directives, expected, revert: false, lists, advanced })
+        Ok(Plan { directives, expected, revert: false, lists, advanced, clear: Vec::new() })
     }
 }
 
@@ -738,6 +754,9 @@ fn apply_payload(paths: &Paths, user: &str, change: &Plan) -> String {
         .map(|(k, v)| format!("set_dir {k} {v}\n"))
         .collect();
     let mut set = set;
+    for k in &change.clear {
+        set.push_str(&format!("clear_dir {k}\n"));
+    }
     let mut extra_checks = String::new();
     for l in &change.lists {
         let k = &l.key;
@@ -795,7 +814,12 @@ mv "$F.new" "$F"
     };
     let body = format!(
         r#"{PRELUDE}{RELOAD_FN}[ -f "$CONF" ] || {{ echo ESS_ERR_NOCONF; exit 0; }}
-if [ -f "$B/pending" ]; then echo ESS_ERR_PENDING; exit 0; fi
+if [ -f "$B/pending" ]; then
+  # The server's own timer (about DELAY seconds) removes `pending`. If it is far older than that, the timer died
+  # (reboot, killed): undo the unconfirmed change the way the timer would have, then go on.
+  if [ -f "$B/rollback.sh" ] && [ -n "$(find "$B/pending" -mmin +$((DELAY / 60 + 3)) 2>/dev/null)" ]; then sh "$B/rollback.sh" >/dev/null 2>&1; rm -f "$B/pending"; fi
+  if [ -f "$B/pending" ]; then echo ESS_ERR_PENDING; exit 0; fi
+fi
 if ! o=$("$S" -t $SARGS 2>&1); then echo ESS_ERR_BROKEN; echo "$o"; exit 0; fi
 mkdir -p "$B" "$D"; chmod 700 "$B"
 rm -rf "$B/lists"

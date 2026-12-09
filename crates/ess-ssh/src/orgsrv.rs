@@ -63,6 +63,13 @@ fn files_payload(paths: &OrgPaths, ca_line: &str) -> String {
     format!(
         r#"umask 022
 CA='{ca}'; DIR='{dir}'
+# Somebody else's trust setup (a company CA, principals files elsewhere): sshd takes the first value it sees,
+# so ours would silently replace it. Leave such servers alone.
+PATH="$PATH:/usr/sbin:/sbin:/usr/local/sbin"
+if S=$(command -v sshd) && eff=$("$S" -T {sargs} -C "user=ess,host=localhost,addr=127.0.0.1" 2>/dev/null); then
+  other=$(printf '%s\n' "$eff" | awk -v ca="$CA" -v pf="$DIR/%u" 'tolower($1)=="trustedusercakeys" && $2!="none" && $2!=ca {{print $1" "$2}} tolower($1)=="authorizedprincipalsfile" && $2!="none" && $2!=pf {{print $1" "$2}}')
+  if [ -n "$other" ]; then echo ESS_ERR_OTHER_TRUST; printf '%s\n' "$other" | sed 's/^/ESS_SEEN /'; exit 0; fi
+fi
 if [ -s "$CA" ] && ! head -n 1 "$CA" | grep -q 'Managed by ESS'; then echo ESS_ERR_FOREIGN_CA; exit 0; fi
 mkdir -p "$DIR" || {{ echo ESS_ERR_MKDIR; exit 0; }}
 chown root:root "$DIR" 2>/dev/null; chmod 755 "$DIR"
@@ -76,6 +83,7 @@ echo ESS_ORG_FILES_OK
 "#,
         ca = paths.ca_pub,
         dir = paths.dir(),
+        sargs = paths.sshd.sshd_args,
         mark = CA_FILE_MARK,
         line = ca_line.trim(),
     )
@@ -106,6 +114,13 @@ pub async fn org_enroll(
         RootRun::NoAdmin(adm) => return Ok(ChangeReport { outcome: ChangeOutcome::NotApplied, detail: admin_text(&adm) }),
         RootRun::Output(o) => o,
     };
+    if has(&out, "ESS_ERR_OTHER_TRUST") {
+        let seen: Vec<&str> = out.lines().filter_map(|l| l.strip_prefix("ESS_SEEN ")).take(4).collect();
+        return Ok(ChangeReport {
+            outcome: ChangeOutcome::NotApplied,
+            detail: format!("이 서버에는 이미 다른 인증서 신뢰 설정이 있습니다({}). 그대로 두면 기존 설정이 깨지므로 아무것도 바꾸지 않았습니다.", seen.join(", ")),
+        });
+    }
     if has(&out, "ESS_ERR_FOREIGN_CA") {
         return Ok(ChangeReport {
             outcome: ChangeOutcome::NotApplied,
@@ -121,11 +136,12 @@ pub async fn org_enroll(
 /// One thing to do for one account on a target server.
 #[derive(Debug, Clone)]
 pub enum AccessOp {
-    /// Make sure the account exists (created without a password, so only certificates get in) and that
-    /// exactly `principals` may log in as it.
+    /// Make sure the account exists (created without a password, so only certificates get in), is not
+    /// locked, and that exactly `principals` may log in as it.
     Allow { account: String, principals: Vec<String> },
-    /// Take the certificate access away: remove the principals file and end the account's sessions.
-    /// The account and its files stay.
+    /// Take the access away: remove the principals file, lock the account (expired, no login shell, so a
+    /// key the user planted in their own `~/.ssh/authorized_keys` does not work either) and end its
+    /// processes. The account and its files stay; `Allow` opens it again.
     Deny { account: String },
 }
 
@@ -138,8 +154,108 @@ pub struct AccessResult {
     pub message: String,
 }
 
+/// Shell helpers shared by every account operation. POSIX `sh` only (Alpine's ash too). `__DIR__` is the
+/// principals directory. Whether an account is ours is decided by a root-only marker file, never by anything
+/// the account's owner can edit (their own GECOS field, home directory, ...).
+const PREAMBLE: &str = r#"umask 022
+DIR='__DIR__'
+[ -d "$DIR" ] || { echo ESS_ERR_NODIR; exit 0; }
+MK="$DIR/.ess-managed"
+# Ours: the marker (new), or a principals file with our first line (accounts made by the first beta).
+ess_managed() { [ -f "$MK/$1" ] || { [ -f "$DIR/$1" ] && head -n 1 "$DIR/$1" | grep -q 'Managed by ESS'; }; }
+ess_mark() { mkdir -p "$MK" && chmod 755 "$MK" && { [ -f "$MK/$1" ] || printf '%s\n' 'Account created and managed by ESS (EasySecureSSH).' > "$MK/$1"; }; }
+ess_field() { grep "^$1:" /etc/shadow 2>/dev/null | head -n 1 | cut -d: -f"$2"; }
+# Set shadow field $2 (2 = password, 8 = account expiry) of account $1 to $3 when there is no usermod.
+ess_shadow_set() {
+  t="$MK/.shadow.tmp"
+  awk -F: -v OFS=: -v u="$1" -v n="$2" -v v="$3" '$1==u{$n=v}1' /etc/shadow > "$t" 2>/dev/null \
+    && [ "$(wc -l < "$t")" = "$(wc -l < /etc/shadow)" ] && cat "$t" > /etc/shadow
+  rm -f "${t:?}"
+}
+# "*": no password at all, yet sshd (UsePAM no) does not treat the account as locked.
+# (never `passwd -d`: that would leave an empty password)
+ess_nopass() { if command -v usermod >/dev/null 2>&1; then usermod -p '*' "$1" >/dev/null 2>&1; else ess_shadow_set "$1" 2 '*'; fi; }
+ess_expire() {
+  if command -v usermod >/dev/null 2>&1; then
+    if [ "$2" = on ]; then usermod -e 1 "$1" >/dev/null 2>&1; else usermod -e '' "$1" >/dev/null 2>&1; fi
+  else
+    if [ "$2" = on ]; then ess_shadow_set "$1" 8 1; else ess_shadow_set "$1" 8 ''; fi
+  fi
+}
+ess_shell() {
+  command -v usermod >/dev/null 2>&1 || return 0
+  cur=$(getent passwd "$1" | cut -d: -f7)
+  if [ "$2" = off ]; then
+    n=/usr/sbin/nologin; [ -x "$n" ] || n=/sbin/nologin; [ -x "$n" ] || n=/bin/false
+    usermod -s "$n" "$1" >/dev/null 2>&1
+  else
+    case "$cur" in *nologin|*false) b=/bin/bash; [ -x "$b" ] || b=/bin/sh; usermod -s "$b" "$1" >/dev/null 2>&1;; esac
+  fi
+}
+# How many live (non-zombie) processes the account has.
+ess_alive() {
+  n=0
+  for d in /proc/[0-9]*; do
+    [ "$(stat -c %U "$d" 2>/dev/null)" = "$1" ] || continue
+    grep -q '^State:[[:space:]]*Z' "$d/status" 2>/dev/null && continue
+    n=$((n+1))
+  done
+  echo "$n"
+}
+ess_kill() {
+  if command -v loginctl >/dev/null 2>&1; then loginctl terminate-user "$1" >/dev/null 2>&1; fi
+  i=0
+  while [ "$i" -lt 4 ]; do
+    for d in /proc/[0-9]*; do
+      [ "$(stat -c %U "$d" 2>/dev/null)" = "$1" ] && kill -9 "${d#/proc/}" 2>/dev/null
+    done
+    [ "$(ess_alive "$1")" = 0 ] && return 0
+    sleep 1; i=$((i+1))
+  done
+  [ "$(ess_alive "$1")" = 0 ]
+}
+"#;
+
+const ALLOW: &str = r#"A='__A__'
+ok=0; made=0
+if id -u "$A" >/dev/null 2>&1; then
+  if ess_managed "$A"; then ok=1; else echo "ESS_ACCT_FOREIGN $A"; fi
+else
+  if command -v useradd >/dev/null 2>&1; then useradd -m -s /bin/bash -c 'ESS managed' "$A" >/dev/null 2>&1; else adduser -D -s /bin/sh -g 'ESS managed' "$A" >/dev/null 2>&1; fi
+  if id -u "$A" >/dev/null 2>&1; then ess_mark "$A"; ok=1; made=1; else echo "ESS_ACCT_FAIL $A"; fi
+fi
+if [ "$ok" = 1 ]; then
+  ess_mark "$A"
+  # Every time, not only when the account is new: a half-made account or a locked one (after Deny) is repaired here.
+  ess_nopass "$A"; ess_expire "$A" off; ess_shell "$A" on
+  if [ "$(ess_field "$A" 2)" != '*' ] || [ -n "$(ess_field "$A" 8)" ]; then echo "ESS_ACCT_FAIL $A"; ok=0; fi
+fi
+if [ "$ok" = 1 ]; then
+  { printf '%s\n' '# Managed by ESS (EasySecureSSH). Manual changes are overwritten.'; cat <<'ESS_PR'
+__BODY__ESS_PR
+  } > "$DIR/$A.ess.tmp" && chmod 644 "$DIR/$A.ess.tmp" && mv -f "$DIR/$A.ess.tmp" "$DIR/$A" && { if [ "$made" = 1 ]; then echo "ESS_ACCT_CREATED $A"; else echo "ESS_ACCT_OK $A"; fi; } || echo "ESS_ACCT_FAIL $A"
+fi
+"#;
+
+const DENY: &str = r#"A='__A__'
+if ess_managed "$A"; then
+  if id -u "$A" >/dev/null 2>&1; then
+    ess_mark "$A"
+    rm -f "${DIR:?}/${A:?}"
+    ess_expire "$A" on; ess_shell "$A" off
+    if [ "$(ess_field "$A" 8)" != 1 ]; then echo "ESS_DENIED_NOLOCK $A"
+    elif ess_kill "$A"; then echo "ESS_DENIED $A"
+    else echo "ESS_DENIED_LIVE $A"; fi
+  else
+    rm -f "${DIR:?}/${A:?}"; echo "ESS_DENIED $A"
+  fi
+else
+  echo "ESS_DENIED_NONE $A"
+fi
+"#;
+
 fn access_payload(paths: &OrgPaths, ops: &[AccessOp]) -> Result<String> {
-    let mut s = format!("umask 022\nDIR='{}'\n[ -d \"$DIR\" ] || {{ echo ESS_ERR_NODIR; exit 0; }}\n", paths.dir());
+    let mut s = PREAMBLE.replace("__DIR__", paths.dir());
     for op in ops {
         match op {
             AccessOp::Allow { account, principals } => {
@@ -147,48 +263,13 @@ fn access_payload(paths: &OrgPaths, ops: &[AccessOp]) -> Result<String> {
                     return Err(Error::Invalid(format!("invalid account or principal name for '{account}'")));
                 }
                 let body: String = principals.iter().map(|p| format!("{p}\n")).collect();
-                s.push_str(&format!(
-                    r#"A='{a}'
-if id -u "$A" >/dev/null 2>&1; then
-  if getent passwd "$A" | cut -d: -f5 | grep -q 'ESS managed'; then ok=1; elif [ -f "$DIR/$A" ] && head -n 1 "$DIR/$A" | grep -q 'Managed by ESS'; then ok=1; else ok=0; fi
-  if [ "$ok" = 0 ]; then echo "ESS_ACCT_FOREIGN $A"; else made=0; fi
-else
-  ok=1
-  if command -v useradd >/dev/null 2>&1; then useradd -m -s /bin/bash -c 'ESS managed' "$A" >/dev/null 2>&1; else adduser -D -s /bin/sh -g 'ESS managed' "$A" >/dev/null 2>&1; fi
-  if id -u "$A" >/dev/null 2>&1; then
-    # "*" (not "!"): the account has no password at all, yet sshd (UsePAM no) does not treat it as locked.
-    # (never `passwd -d`: that would leave an empty password)
-    usermod -p '*' "$A" >/dev/null 2>&1 || true
-    made=1
-  else echo "ESS_ACCT_FAIL $A"; ok=0; fi
-fi
-if [ "$ok" = 1 ]; then
-  {{ printf '%s\n' '# Managed by ESS (EasySecureSSH). Manual changes are overwritten.'; cat <<'ESS_PR'
-{body}ESS_PR
-  }} > "$DIR/$A.ess.tmp" && chmod 644 "$DIR/$A.ess.tmp" && mv -f "$DIR/$A.ess.tmp" "$DIR/$A" && {{ if [ "$made" = 1 ]; then echo "ESS_ACCT_CREATED $A"; else echo "ESS_ACCT_OK $A"; fi; }} || echo "ESS_ACCT_FAIL $A"
-fi
-"#,
-                    a = account,
-                    body = body,
-                ));
+                s.push_str(&ALLOW.replace("__A__", account).replace("__BODY__", &body));
             }
             AccessOp::Deny { account } => {
                 if !account_ok(account) {
                     return Err(Error::Invalid(format!("invalid account name '{account}'")));
                 }
-                s.push_str(&format!(
-                    r#"A='{a}'
-if [ -f "$DIR/$A" ] && head -n 1 "$DIR/$A" | grep -q 'Managed by ESS'; then
-  rm -f "$DIR/$A"
-  if command -v loginctl >/dev/null 2>&1; then loginctl terminate-user "$A" >/dev/null 2>&1 || true; fi
-  pkill -KILL -u "$A" >/dev/null 2>&1 || true
-  echo "ESS_DENIED $A"
-else
-  echo "ESS_DENIED_NONE $A"
-fi
-"#,
-                    a = account
-                ));
+                s.push_str(&DENY.replace("__A__", account));
             }
         }
     }
@@ -237,14 +318,89 @@ pub async fn org_access(
                 created: false,
                 message: "같은 이름의 계정이 서버에 이미 있고 ESS 가 만든 것이 아니라서 건드리지 않았습니다".into(),
             },
-            AccessOp::Allow { .. } => AccessResult { account, ok: false, created: false, message: "계정을 만들거나 접속을 허용하지 못했습니다".into() },
-            AccessOp::Deny { .. } if found("ESS_DENIED") => AccessResult { account, ok: true, created: false, message: "접속 권한을 회수하고 접속 중인 세션을 끊었습니다".into() },
+            AccessOp::Allow { .. } => AccessResult { account, ok: false, created: false, message: "계정을 만들거나 접속을 허용하지 못했습니다(계정의 비밀번호·만료 상태를 확인하지 못함)".into() },
+            AccessOp::Deny { .. } if found("ESS_DENIED") => AccessResult { account, ok: true, created: false, message: "접속 권한을 회수하고 계정을 잠그고 접속 중인 프로세스를 끝냈습니다".into() },
             AccessOp::Deny { .. } if found("ESS_DENIED_NONE") => AccessResult { account, ok: true, created: false, message: "이미 허용돼 있지 않았습니다".into() },
+            AccessOp::Deny { .. } if found("ESS_DENIED_LIVE") => AccessResult {
+                account,
+                ok: false,
+                created: false,
+                message: "권한을 회수하고 계정을 잠갔지만 접속 중인 프로세스를 모두 끝내지 못했습니다. 다시 맞추기를 눌러 보세요".into(),
+            },
+            AccessOp::Deny { .. } if found("ESS_DENIED_NOLOCK") => AccessResult {
+                account,
+                ok: false,
+                created: false,
+                message: "권한 파일은 지웠지만 계정을 잠그지 못했습니다(서버에서 계정 만료를 바꿀 수 없음). 서버에서 직접 확인하세요".into(),
+            },
             AccessOp::Deny { .. } => AccessResult { account, ok: false, created: false, message: "회수하지 못했습니다".into() },
         };
         results.push(r);
     }
     Ok(results)
+}
+
+/// Take a server out of the organization: sshd stops trusting the CA (the safe procedure, with a brand-new
+/// login before it is kept), then the CA file, the principals files and the markers ESS wrote are removed.
+/// Accounts that were created stay (locked by [`AccessOp::Deny`] beforehand); nothing of anybody else's is touched.
+pub async fn org_unenroll(
+    server: &Server,
+    key: &KeyEntry,
+    via: &[Hop],
+    sudo_password: Option<&str>,
+    paths: &OrgPaths,
+    timeouts: Timeouts,
+) -> Result<ChangeReport> {
+    paths.check()?;
+    let r = sshd_change_with(&paths.sshd, server, key, None, via, sudo_password, Plan::org_untrust(), timeouts).await?;
+    if r.outcome != ChangeOutcome::Applied {
+        return Ok(r);
+    }
+    let payload = format!(
+        r#"CA='{ca}'; DIR='{dir}'
+if [ -f "$CA" ] && head -n 1 "$CA" | grep -q 'Managed by ESS'; then rm -f "${{CA:?}}"; fi
+if [ -d "$DIR" ]; then
+  for f in "$DIR"/*; do [ -f "$f" ] || continue; head -n 1 "$f" | grep -q 'Managed by ESS' && rm -f "${{f:?}}"; done
+  rm -rf "${{DIR:?}}/.ess-managed"
+  rmdir "$DIR" 2>/dev/null
+fi
+echo ESS_UNENROLL_DONE
+"#,
+        ca = paths.ca_pub,
+        dir = paths.dir()
+    );
+    let a = connect(server, key, via, timeouts.connect, false).await?;
+    let out = run_root(&a, &payload, sudo_password, timeouts.command.max(std::time::Duration::from_secs(30))).await;
+    let _ = a.disconnect(russh::Disconnect::ByApplication, "", "en").await;
+    let done = matches!(out, Ok(RootRun::Output(ref o)) if has(o, "ESS_UNENROLL_DONE"));
+    if !done {
+        return Ok(ChangeReport { outcome: ChangeOutcome::Applied, detail: "sshd 는 더 이상 조직의 인증서를 믿지 않지만, 서버에 남은 조직 파일은 지우지 못했습니다.".into() });
+    }
+    Ok(r)
+}
+
+/// The accounts that have an ESS principals file on the server right now (what the host's record should
+/// say). Read-only. `Err` when the server is not enrolled.
+pub async fn org_scan(server: &Server, key: &KeyEntry, via: &[Hop], sudo_password: Option<&str>, paths: &OrgPaths, timeouts: Timeouts) -> Result<Vec<String>> {
+    paths.check()?;
+    let payload = format!(
+        "DIR='{}'\n[ -d \"$DIR\" ] || {{ echo ESS_ERR_NODIR; exit 0; }}\nfor f in \"$DIR\"/*; do [ -f \"$f\" ] || continue; head -n 1 \"$f\" | grep -q 'Managed by ESS' && echo \"ESS_HAS $(basename \"$f\")\"; done\necho ESS_SCAN_DONE\n",
+        paths.dir()
+    );
+    let a = connect(server, key, via, timeouts.connect, false).await?;
+    let out = run_root(&a, &payload, sudo_password, timeouts.command.max(std::time::Duration::from_secs(30))).await;
+    let _ = a.disconnect(russh::Disconnect::ByApplication, "", "en").await;
+    let out = match out? {
+        RootRun::NoAdmin(adm) => return Err(Error::Invalid(admin_text(&adm))),
+        RootRun::Output(o) => o,
+    };
+    if has(&out, "ESS_ERR_NODIR") {
+        return Err(Error::Invalid("이 서버는 아직 조직에 등록되지 않았습니다(인증서 신뢰 설정이 먼저 필요합니다).".into()));
+    }
+    if !has(&out, "ESS_SCAN_DONE") {
+        return Err(Error::Remote("서버의 답을 이해하지 못했습니다".into()));
+    }
+    Ok(out.lines().filter_map(|l| l.trim().strip_prefix("ESS_HAS ")).map(|n| n.trim().to_string()).filter(|n| account_ok(n)).collect())
 }
 
 /// Log in to `server` as `account` with `credential` (a temporary key plus its certificate) and say which

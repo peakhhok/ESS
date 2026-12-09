@@ -137,6 +137,13 @@ pub struct NewMember {
     pub recovery_codes: Vec<String>,
 }
 
+/// A server whose access list may have to change after a member was disabled, enabled or removed.
+#[derive(Debug, Clone, Serialize)]
+pub struct AffectedServer {
+    pub id: String,
+    pub name: String,
+}
+
 /// What to do on one server to make it match the organization.
 #[derive(Debug)]
 pub struct SyncPlan {
@@ -225,6 +232,9 @@ impl OrgService {
     }
 
     pub fn unlock(&self, password: &str) -> Result<()> {
+        if self.guard().is_some() {
+            return Ok(()); // already open (the file lock is ours; opening it a second time would be refused)
+        }
         self.open_checked(|| OrgStore::open(&self.path, password))
     }
 
@@ -235,11 +245,25 @@ impl OrgService {
             String::new()
         };
         check_policy(new_password, &root).map_err(org_err)?;
+        if self.guard().is_some() {
+            return Err(inv("조직 파일이 이미 열려 있습니다"));
+        }
         self.open_checked(|| OrgStore::open_with_recovery(&self.path, recovery_key, new_password))
+    }
+
+    /// May the acting administrator (always the root of this PC for now) do `action`? Every command that is
+    /// not about one member asks this first, so a sub-admin screen later cannot reach it by accident.
+    pub fn authorize(&self, action: Action) -> Result<()> {
+        self.with(|s| {
+            let actor = Self::root_id(s);
+            authz::can(&s.data().org, &actor, &action, now()).map_err(org_err)
+        })
     }
 
     pub fn change_password(&self, new_password: &str) -> Result<()> {
         self.with(|s| {
+            let actor = Self::root_id(s);
+            authz::can(&s.data().org, &actor, &Action::ChangeOrgSettings, now()).map_err(org_err)?;
             let root = s.data().org.root().username.clone();
             check_policy(new_password, &root).map_err(org_err)?;
             let hash = hash_password(new_password).map_err(org_err)?;
@@ -424,12 +448,28 @@ impl OrgService {
         })
     }
 
-    pub fn set_disabled(&self, id: &str, disabled: bool) -> Result<()> {
+    /// Servers on which `user_id` has a grant or an installed access: where a change to the member
+    /// (disabled, removed) has to be carried out.
+    fn servers_touching(s: &OrgStore<Payload>, user_id: &str) -> Vec<AffectedServer> {
+        let Some(m) = s.data().org.member(user_id) else { return Vec::new() };
+        let p = s.data();
+        p.org
+            .servers
+            .iter()
+            .filter(|sv| p.org.grants.iter().any(|g| g.user_id == user_id && g.server_id == sv.id) || p.access.get(&sv.id).is_some_and(|a| a.contains(&m.username)))
+            .map(|sv| AffectedServer { id: sv.id.clone(), name: sv.name.clone() })
+            .collect()
+    }
+
+    /// Disable or enable. Returns the servers that now have to be brought in line (the caller does that).
+    pub fn set_disabled(&self, id: &str, disabled: bool) -> Result<Vec<AffectedServer>> {
         self.with(|s| {
             let actor = Self::root_id(s);
             authz::can(&s.data().org, &actor, &Action::SetDisabled { user: id.to_string() }, now()).map_err(org_err)?;
+            let affected = Self::servers_touching(s, id);
             s.data_mut().org.set_disabled(id, disabled).map_err(org_err)?;
-            s.save().map_err(org_err)
+            s.save().map_err(org_err)?;
+            Ok(affected)
         })
     }
 
@@ -444,7 +484,7 @@ impl OrgService {
 
     /// Remove a member (and, with a sub-admin, nothing else: its users must be moved first). The grants go
     /// with them; the servers are brought in line afterwards with [`OrgService::sync_plan`].
-    pub fn remove_member(&self, id: &str) -> Result<()> {
+    pub fn remove_member(&self, id: &str) -> Result<Vec<AffectedServer>> {
         self.with(|s| {
             let actor = Self::root_id(s);
             let t = now();
@@ -452,13 +492,15 @@ impl OrgService {
             if role == Role::SubAdmin {
                 authz::can(&s.data().org, &actor, &Action::DismissSubAdmin, t).map_err(org_err)?;
             } else {
-                authz::can(&s.data().org, &actor, &Action::SetDisabled { user: id.to_string() }, t).map_err(org_err)?;
+                authz::can(&s.data().org, &actor, &Action::DeleteUser { user: id.to_string() }, t).map_err(org_err)?;
             }
             if !s.data().org.children_of(id).is_empty() {
                 return Err(inv("이 부관리자 아래에 사용자가 있습니다. 먼저 다른 곳으로 옮기거나 지우세요"));
             }
+            let affected = Self::servers_touching(s, id);
             s.data_mut().org.remove_member(id).map_err(org_err)?;
-            s.save().map_err(org_err)
+            s.save().map_err(org_err)?;
+            Ok(affected)
         })
     }
 
@@ -547,17 +589,38 @@ impl OrgService {
 
     /// What has to change on `server_id` so that exactly the users who should have access have it.
     pub fn sync_plan(&self, server_id: &str) -> Result<SyncPlan> {
+        self.sync_plan_with(server_id, None)
+    }
+
+    /// Like [`OrgService::sync_plan`]; with `found` (what a scan of the server really showed) that is the truth
+    /// about the server instead of the host's own record.
+    pub fn sync_plan_with(&self, server_id: &str, found: Option<&BTreeSet<String>>) -> Result<SyncPlan> {
         self.with(|s| {
             let t = now();
             let sv = s.data().org.server(server_id).ok_or_else(|| inv("서버를 찾을 수 없습니다"))?;
             let wanted = Self::wanted(&s.data().org, server_id, t);
-            let have = s.data().access.get(server_id).cloned().unwrap_or_default();
+            let have = match found {
+                Some(f) => f.clone(),
+                None => s.data().access.get(server_id).cloned().unwrap_or_default(),
+            };
             Ok(SyncPlan {
                 server_id: server_id.to_string(),
                 vault_server_id: sv.admin_key_ref.clone(),
                 allow: wanted.difference(&have).cloned().collect(),
                 deny: have.difference(&wanted).cloned().collect(),
             })
+        })
+    }
+
+    /// The server was scanned: from now on the record says exactly what is there (a file edited by hand, a
+    /// reinstalled server or a save that failed halfway all end up here as the truth).
+    pub fn reconcile_access(&self, server_id: &str, found: &BTreeSet<String>) -> Result<()> {
+        self.with(|s| {
+            if s.data().access.get(server_id).cloned().unwrap_or_default() == *found {
+                return Ok(());
+            }
+            s.data_mut().access.insert(server_id.to_string(), found.clone());
+            s.save().map_err(org_err)
         })
     }
 
@@ -597,7 +660,7 @@ impl OrgService {
             }
             let ca = Self::ca(s)?;
             let eph = ess_core::keys::EphemeralKey::generate(t)?;
-            let serial = s.data_mut().org.next_serial();
+            let serial = s.data_mut().org.next_serial_at(t);
             let issued = issue_user_certificate(&ca, &CertRequest::new(&username, eph.public_openssh(), serial, t).with_lifetime(CHECK_LIFETIME_SECS.min(DEFAULT_LIFETIME_SECS))).map_err(org_err)?;
             s.data_mut()
                 .org
@@ -620,13 +683,20 @@ impl OrgService {
     // ---- backup --------------------------------------------------------------------------------------
 
     pub fn export_backup(&self, dest: &Path) -> Result<()> {
-        self.with(|s| s.export_backup(dest, now()).map_err(org_err))
+        self.with(|s| {
+            let actor = Self::root_id(s);
+            authz::can(&s.data().org, &actor, &Action::Backup, now()).map_err(org_err)?;
+            s.export_backup(dest, now()).map_err(org_err)
+        })
     }
 
     /// Restore a backup file to this PC's organization location (only when there is none yet).
     pub fn import_backup(&self, src: &Path, password: &str) -> Result<()> {
-        let store = OrgStore::<Payload>::import_backup(src, &self.path, Unlock::Password(password), false).map_err(org_err)?;
-        store.data().org.validate().map_err(org_err)?;
+        if self.guard().is_some() {
+            return Err(inv("조직 파일이 이미 열려 있습니다"));
+        }
+        // The backup is checked before anything is written, so a damaged one does not leave a file that is in the way.
+        let store = OrgStore::<Payload>::import_backup_checked(src, &self.path, Unlock::Password(password), false, |p| p.org.validate().map_err(|e| e.to_string())).map_err(org_err)?;
         *self.guard() = Some(store);
         Ok(())
     }
@@ -798,5 +868,100 @@ mod tests {
         s.change_password("a third passphrase 777").unwrap();
         s.lock();
         s.unlock("a third passphrase 777").unwrap();
+    }
+
+    fn id_of(s: &OrgService, name: &str) -> String {
+        s.view().unwrap().members.iter().find(|m| m.username == name).unwrap().id.clone()
+    }
+
+    #[test]
+    fn a_removed_name_stays_taken_and_disabling_or_removing_reports_the_servers_to_bring_in_line() {
+        let (_d, s) = svc();
+        s.create("Acme", "hhok", PW).unwrap();
+        s.add_member(Role::User, "park", None).unwrap();
+        let park = id_of(&s, "park");
+        let web = s.add_server("web", "10.0.0.1", 22, "vault-web").unwrap();
+        let db = s.add_server("db", "10.0.0.2", 22, "vault-db").unwrap();
+        s.grant(&park, &web, None).unwrap();
+        s.record_sync(&db, true, &[("park".into(), true)]).unwrap(); // installed, though no grant any more
+        let mut names: Vec<_> = s.set_disabled(&park, true).unwrap().into_iter().map(|a| a.name).collect();
+        names.sort();
+        assert_eq!(names, ["db", "web"], "a grant or an installed access: both need the server to be touched");
+        assert!(s.set_disabled(&park, false).unwrap().len() == 2);
+        // removing: the same servers are reported, the name can never be handed to somebody else
+        let aff = s.remove_member(&park).unwrap();
+        assert_eq!(aff.len(), 2);
+        let err = s.add_member(Role::User, "park", None).unwrap_err().to_string();
+        assert!(err.contains("예전에 쓰던 이름"), "{err}");
+        // the server's installed record still says park: the next sync takes it away
+        assert_eq!(s.sync_plan(&db).unwrap().deny, vec!["park".to_string()]);
+        // survives a restart
+        s.lock();
+        s.unlock(PW).unwrap();
+        assert!(s.add_member(Role::User, "park", None).is_err());
+    }
+
+    #[test]
+    fn what_a_scan_found_is_the_truth_not_the_hosts_record() {
+        let (_d, s) = svc();
+        s.create("Acme", "hhok", PW).unwrap();
+        s.add_member(Role::User, "park", None).unwrap();
+        s.add_member(Role::User, "choi", None).unwrap();
+        let (park, choi) = (id_of(&s, "park"), id_of(&s, "choi"));
+        let web = s.add_server("web", "10.0.0.1", 22, "vault-web").unwrap();
+        s.grant(&park, &web, None).unwrap();
+        s.grant(&choi, &web, None).unwrap();
+        // the record says park is installed (a save was lost); the server shows choi and a stranger the host never knew
+        s.record_sync(&web, true, &[("park".into(), true)]).unwrap();
+        let found: BTreeSet<String> = ["choi".to_string(), "olduser".to_string()].into();
+        let plan = s.sync_plan_with(&web, Some(&found)).unwrap();
+        assert_eq!(plan.allow, vec!["park".to_string()], "park is missing on the server");
+        assert_eq!(plan.deny, vec!["olduser".to_string()], "an orphan the host lost track of is taken away");
+        s.reconcile_access(&web, &found).unwrap();
+        assert_eq!(s.installed_on(&web).unwrap(), vec!["choi".to_string(), "olduser".to_string()]);
+    }
+
+    #[test]
+    fn serials_stay_ahead_of_an_older_copy_and_a_second_instance_is_refused() {
+        let (d, s) = svc();
+        s.create("Acme", "hhok", PW).unwrap();
+        s.add_member(Role::User, "park", None).unwrap();
+        let park = id_of(&s, "park");
+        let web = s.add_server("web", "10.0.0.1", 22, "vault-web").unwrap();
+        s.grant(&park, &web, None).unwrap();
+        s.issue_check(&park, &web).unwrap();
+        let serial = s.view().unwrap().issued[0].serial;
+        assert!(serial >= now(), "serials follow the clock: {serial}");
+        // another process (here: another service object) cannot open the same file while this one has it
+        let second = OrgService::new(d.path().join("organization.ess-org"));
+        let err = second.unlock(PW).unwrap_err().to_string();
+        assert!(err.contains("열어 두고 있습니다"), "{err}");
+        // opening again with the same object is harmless
+        s.unlock(PW).unwrap();
+        s.lock();
+        second.unlock(PW).unwrap();
+        assert!(s.unlock(PW).is_err(), "now the first is the one that is refused");
+    }
+
+    #[test]
+    fn a_backup_that_cannot_be_used_leaves_no_file_behind() {
+        let (d, s) = svc();
+        s.create("Acme", "hhok", PW).unwrap();
+        let backup = d.path().join("org.backup");
+        s.export_backup(&backup).unwrap();
+        // a file that decrypts fine but whose organization is broken (no root)
+        let broken = d.path().join("broken.backup");
+        {
+            let p = d.path().join("tmp-broken.ess-org");
+            let payload = Payload { org: Org { name: "x".into(), members: vec![], servers: vec![], grants: vec![], issued: vec![], next_serial: 1, retired_usernames: vec![] }, enrolled: BTreeMap::new(), access: BTreeMap::new() };
+            let (st, _) = OrgStore::create(&p, PW, payload).unwrap();
+            drop(st);
+            std::fs::copy(&p, &broken).unwrap();
+        }
+        let fresh = OrgService::new(d.path().join("new.ess-org"));
+        assert!(fresh.import_backup(&broken, PW).is_err());
+        assert!(!fresh.status().exists, "nothing was written, so the good backup can still be imported");
+        fresh.import_backup(&backup, PW).unwrap();
+        assert!(fresh.status().exists);
     }
 }

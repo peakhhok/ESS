@@ -44,15 +44,21 @@ fn org(state: &State<'_, AppState>) -> R<std::sync::Arc<OrgService>> {
 /// Make one server match the organization: allow whoever should have access, take it from whoever should not.
 async fn sync(state: &State<'_, AppState>, server_id: &str, sudo: &Sudo) -> R<SyncReport> {
     let org = org(state)?;
-    let plan = org.sync_plan(server_id).map_err(e)?;
+    let first = org.sync_plan(server_id).map_err(e)?;
+    if !org.is_enrolled(server_id).map_err(e)? {
+        // Nothing is installed on a server that was never set up; there is nothing to bring in line either.
+        return if first.is_empty() { Ok(SyncReport { results: vec![], in_line: true }) } else { Err("이 서버는 아직 조직에 설정되지 않았습니다. 먼저 '서버 설정'을 하세요.".into()) };
+    }
+    let (server, key, via) = state.svc.terminal_target(&first.vault_server_id).map_err(e)?;
+    let pw = pick_sudo(&state.svc, &first.vault_server_id, &key, sudo.sudo_password.clone(), sudo.use_login_password);
+    // Look at the server itself first: the host's record may be behind (a file edited by hand, a save that
+    // failed halfway, an older backup put back), and a revoke must reach what is really there.
+    let found: std::collections::BTreeSet<String> = ess_ssh::org_scan(&server, &key, &via, pw.as_deref(), &OrgPaths::default(), Timeouts::default()).await.map_err(|x| x.to_string())?.into_iter().collect();
+    org.reconcile_access(server_id, &found).map_err(e)?;
+    let plan = org.sync_plan_with(server_id, Some(&found)).map_err(e)?;
     if plan.is_empty() {
         return Ok(SyncReport { results: vec![], in_line: true });
     }
-    if !org.is_enrolled(server_id).map_err(e)? {
-        return Err("이 서버는 아직 조직에 설정되지 않았습니다. 먼저 '서버 설정'을 하세요.".into());
-    }
-    let (server, key, via) = state.svc.terminal_target(&plan.vault_server_id).map_err(e)?;
-    let pw = pick_sudo(&state.svc, &plan.vault_server_id, &key, sudo.sudo_password.clone(), sudo.use_login_password);
     let mut ops: Vec<AccessOp> = plan.allow.iter().map(|u| AccessOp::Allow { account: u.clone(), principals: vec![u.clone()] }).collect();
     ops.extend(plan.deny.iter().map(|u| AccessOp::Deny { account: u.clone() }));
     let r = ess_ssh::org_access(&server, &key, &via, pw.as_deref(), &OrgPaths::default(), &ops, Timeouts::default()).await;
@@ -80,6 +86,11 @@ fn dialog_save(app: &AppHandle, name: String) -> R<Option<std::path::PathBuf>> {
 
 pub async fn call(app: AppHandle, state: State<'_, AppState>, op: &str, a: Value) -> R<Value> {
     let o = state.org.clone();
+    // The organization file is only usable while the vault is open (it locks with it): nothing but
+    // looking at the state and locking works otherwise, whatever the command.
+    if !matches!(op, "status" | "lock") {
+        org(&state)?;
+    }
     match op {
         "status" => ok(o.status()),
         "lock" => {
@@ -173,8 +184,10 @@ pub async fn call(app: AppHandle, state: State<'_, AppState>, op: &str, a: Value
                 disabled: bool,
             }
             let a: A = args(&a)?;
-            o.set_disabled(&a.id, a.disabled).map_err(e)?;
-            ok(json!({}))
+            // The servers have to follow (take the access away, or give it back); the screen does that
+            // one server at a time so it can ask for a sudo password where it needs one.
+            let affected = o.set_disabled(&a.id, a.disabled).map_err(e)?;
+            ok(json!({ "affected": affected }))
         }
         "move_user" => {
             #[derive(Deserialize)]
@@ -192,8 +205,8 @@ pub async fn call(app: AppHandle, state: State<'_, AppState>, op: &str, a: Value
                 id: String,
             }
             let a: A = args(&a)?;
-            o.remove_member(&a.id).map_err(e)?;
-            ok(json!({}))
+            let affected = o.remove_member(&a.id).map_err(e)?;
+            ok(json!({ "affected": affected }))
         }
         "add_server" => {
             #[derive(Deserialize)]
@@ -214,7 +227,7 @@ pub async fn call(app: AppHandle, state: State<'_, AppState>, op: &str, a: Value
                 sudo: Sudo,
             }
             let a: A = args(&a)?;
-            org(&state)?;
+            o.authorize(ess_host::authz::Action::AddServer).map_err(e)?;
             let vault_id = o.server_vault_id(&a.server_id).map_err(e)?;
             let (server, key, via) = state.svc.terminal_target(&vault_id).map_err(e)?;
             let pw = pick_sudo(&state.svc, &vault_id, &key, a.sudo.sudo_password.clone(), a.sudo.use_login_password);
@@ -241,21 +254,42 @@ pub async fn call(app: AppHandle, state: State<'_, AppState>, op: &str, a: Value
                 sudo: Sudo,
             }
             let a: A = args(&a)?;
-            org(&state)?;
-            // Take the access away first: the CA stays trusted on the server, so leftover principals would still work.
-            let left = o.installed_on(&a.server_id).map_err(e)?;
+            // Asked before anything is done on the server: a refusal must not come after the access was taken away.
+            o.authorize(ess_host::authz::Action::RemoveServer).map_err(e)?;
+            // Take the access away first (what the server really has, not only what the record says), then
+            // take the server out of the organization: sshd stops trusting the CA and our files are removed.
             let mut note = String::new();
-            if !left.is_empty() {
+            if o.is_enrolled(&a.server_id).map_err(e)? {
                 let vault_id = o.server_vault_id(&a.server_id).map_err(e)?;
                 let (server, key, via) = state.svc.terminal_target(&vault_id).map_err(e)?;
                 let pw = pick_sudo(&state.svc, &vault_id, &key, a.sudo.sudo_password.clone(), a.sudo.use_login_password);
-                let ops: Vec<AccessOp> = left.iter().map(|u| AccessOp::Deny { account: u.clone() }).collect();
-                match ess_ssh::org_access(&server, &key, &via, pw.as_deref(), &OrgPaths::default(), &ops, Timeouts::default()).await {
-                    Ok(rs) if rs.iter().all(|r| r.ok) => {}
-                    Ok(_) if a.force => note = "일부 계정의 권한을 서버에서 회수하지 못했지만 강제로 뺐습니다.".into(),
-                    Err(_) if a.force => note = "서버에 닿지 못해 서버의 권한 파일은 그대로 남았습니다.".into(),
-                    Ok(_) => return Err("일부 계정의 권한을 서버에서 회수하지 못했습니다. 그래도 빼려면 '강제로 빼기'를 하세요.".into()),
-                    Err(err) => return Err(format!("서버에서 권한을 회수하지 못했습니다: {err}. 그래도 빼려면 '강제로 빼기'를 하세요.")),
+                let paths = OrgPaths::default();
+                let mut left: std::collections::BTreeSet<String> = o.installed_on(&a.server_id).map_err(e)?.into_iter().collect();
+                match ess_ssh::org_scan(&server, &key, &via, pw.as_deref(), &paths, Timeouts::default()).await {
+                    Ok(found) => left.extend(found),
+                    Err(err) if a.force => note = format!("서버를 읽지 못했습니다({err}). 기록에 있는 계정만 회수했습니다.  "),
+                    Err(err) => return Err(format!("서버에서 현재 상태를 읽지 못했습니다: {err}. 그래도 빼려면 '강제로 빼기'를 하세요.")),
+                }
+                if !left.is_empty() {
+                    let ops: Vec<AccessOp> = left.iter().map(|u| AccessOp::Deny { account: u.clone() }).collect();
+                    match ess_ssh::org_access(&server, &key, &via, pw.as_deref(), &paths, &ops, Timeouts::default()).await {
+                        Ok(rs) if rs.iter().all(|r| r.ok) => {}
+                        Ok(_) if a.force => note.push_str("일부 계정의 권한을 서버에서 회수하지 못했지만 강제로 뺐습니다."),
+                        Err(_) if a.force => note.push_str("서버에 닿지 못해 서버의 권한 파일은 그대로 남았습니다."),
+                        Ok(_) => return Err("일부 계정의 권한을 서버에서 회수하지 못했습니다. 그래도 빼려면 '강제로 빼기'를 하세요.".into()),
+                        Err(err) => return Err(format!("서버에서 권한을 회수하지 못했습니다: {err}. 그래도 빼려면 '강제로 빼기'를 하세요.")),
+                    }
+                }
+                match ess_ssh::org_unenroll(&server, &key, &via, pw.as_deref(), &paths, Timeouts::default()).await {
+                    Ok(r) if r.outcome == ess_ssh::ChangeOutcome::Applied => {
+                        if !r.detail.is_empty() && r.detail.contains("지우지 못했습니다") {
+                            note.push_str(&r.detail);
+                        }
+                    }
+                    Ok(r) if a.force => note.push_str(&format!("서버가 조직의 인증서를 믿는 설정은 그대로입니다: {}", r.detail)),
+                    Err(err) if a.force => note.push_str(&format!("서버가 조직의 인증서를 믿는 설정은 그대로입니다: {err}")),
+                    Ok(r) => return Err(format!("서버에서 조직 설정을 풀지 못했습니다: {}. 그래도 빼려면 '강제로 빼기'를 하세요.", r.detail)),
+                    Err(err) => return Err(format!("서버에서 조직 설정을 풀지 못했습니다: {err}. 그래도 빼려면 '강제로 빼기'를 하세요.")),
                 }
             }
             o.remove_server(&a.server_id).map_err(e)?;

@@ -5,7 +5,7 @@
 
 use ess_core::keys::{generate_key, EphemeralKey};
 use ess_core::model::{KeyEntry, NewServer, Server, VaultData};
-use ess_ssh::{org_access, org_check_login, org_enroll, scan_host_key, AccessOp, ChangeOutcome, OrgPaths, SshdPaths, Timeouts};
+use ess_ssh::{org_access, org_check_login, org_enroll, org_unenroll, scan_host_key, AccessOp, ChangeOutcome, OrgPaths, SshdPaths, Timeouts};
 use russh::keys::ssh_key::certificate::{Builder, CertType};
 use russh::keys::PrivateKey;
 use std::net::TcpListener;
@@ -251,4 +251,160 @@ fn a_foreign_ca_file_is_not_overwritten() {
     assert_eq!(r.outcome, ChangeOutcome::NotApplied, "{}", r.detail);
     assert!(std::fs::read_to_string(&fx.paths.ca_pub).unwrap().contains("somebodyelse"));
     assert!(!Path::new(&format!("{}/00-ess.conf", fx.paths.sshd.dropin_dir)).exists(), "sshd was not touched");
+}
+
+/// Put `key` into the account's own `~/.ssh/authorized_keys`, as a user could do for themselves.
+fn plant_key(account: &str, key: &KeyEntry) {
+    let home = format!("/home/{account}");
+    sh(&format!(
+        "mkdir -p {home}/.ssh && chmod 700 {home}/.ssh && cat > {home}/.ssh/authorized_keys <<'EOF2'\n{}\nEOF2\nchmod 600 {home}/.ssh/authorized_keys && chown -R {account}: {home}/.ssh",
+        key.public_openssh
+    ));
+}
+
+fn live_processes(account: &str) -> usize {
+    // Not counting zombies (killed, waiting for a parent that does not reap, e.g. PID 1 in a container).
+    let out = Command::new("ps").args(["-u", account, "-o", "stat="]).output().unwrap();
+    String::from_utf8_lossy(&out.stdout).lines().filter(|l| !l.trim().starts_with('Z') && !l.trim().is_empty()).count()
+}
+
+#[test]
+fn deny_locks_the_account_so_a_key_the_user_planted_stops_working_and_ends_their_processes() {
+    let Some(fx) = start() else { return };
+    assert_eq!(fx.enrol().outcome, ChangeOutcome::Applied);
+    fx.settle();
+    let alice = fx.account("lk");
+    let res = fx.access(&[AccessOp::Allow { account: alice.clone(), principals: vec![alice.clone()] }]);
+    assert!(res[0].ok && res[0].created, "{:?}", res[0]);
+
+    // While allowed, the user plants an ordinary key of their own (that is their right on their own account).
+    let own = generate_key("planted", 1_700_000_000).unwrap();
+    plant_key(&alice, &own);
+    assert_eq!(fx.login(&alice, &own).unwrap(), alice, "the planted key works while the account is open");
+    // ... and has a process running.
+    sh(&format!("runuser -u {alice} -- sh -c 'nohup sleep 600 >/dev/null 2>&1 &'"));
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(live_processes(&alice) >= 1);
+
+    // Deny: the certificate, the planted key and the processes are all gone.
+    let res = fx.access(&[AccessOp::Deny { account: alice.clone() }]);
+    assert!(res[0].ok, "{:?}", res[0]);
+    assert!(fx.login(&alice, &own).is_err(), "a planted authorized_keys key must not work after a revoke");
+    assert!(fx.login(&alice, &fx.cert_for(&alice, 9, 3600)).is_err());
+    assert_eq!(live_processes(&alice), 0, "its processes are ended");
+    let shell = String::from_utf8(Command::new("getent").args(["passwd", &alice]).output().unwrap().stdout).unwrap();
+    assert!(shell.trim().ends_with("nologin") || shell.trim().ends_with("false"), "{shell}");
+
+    // Allow opens it all again (the planted key included: the account is the user's again).
+    let res = fx.access(&[AccessOp::Allow { account: alice.clone(), principals: vec![alice.clone()] }]);
+    assert!(res[0].ok && !res[0].created, "{:?}", res[0]);
+    assert_eq!(fx.login(&alice, &fx.cert_for(&alice, 10, 3600)).unwrap(), alice);
+    assert_eq!(fx.login(&alice, &own).unwrap(), alice);
+}
+
+#[test]
+fn a_forged_ess_label_does_not_make_somebody_elses_account_ours_and_a_half_made_account_is_repaired() {
+    let Some(fx) = start() else { return };
+    assert_eq!(fx.enrol().outcome, ChangeOutcome::Applied);
+    fx.settle();
+    // An account that carries "ESS managed" in its own description field (the owner can set that) is still not ours.
+    let bob = fx.account("fg");
+    sh(&format!("useradd -m -s /bin/bash -c 'ESS managed' {bob} && usermod -p '*' {bob}"));
+    let res = fx.access(&[AccessOp::Allow { account: bob.clone(), principals: vec![bob.clone()] }]);
+    assert!(!res[0].ok, "{:?}", res[0]);
+    assert!(fx.login(&bob, &fx.cert_for(&bob, 5, 3600)).is_err());
+    let res = fx.access(&[AccessOp::Deny { account: bob.clone() }]);
+    assert!(res[0].ok && res[0].message.contains("이미 허용돼 있지 않았습니다"), "{:?}", res[0]);
+
+    // An account ESS made, then damaged (password field "!", expired): allowing again repairs it.
+    let carol = fx.account("rp");
+    assert!(fx.access(&[AccessOp::Allow { account: carol.clone(), principals: vec![carol.clone()] }])[0].created);
+    sh(&format!("usermod -p '!' -e 1 {carol}"));
+    assert!(fx.login(&carol, &fx.cert_for(&carol, 6, 3600)).is_err(), "expired account cannot log in");
+    let res = fx.access(&[AccessOp::Allow { account: carol.clone(), principals: vec![carol.clone()] }]);
+    assert!(res[0].ok && !res[0].created, "{:?}", res[0]);
+    assert_eq!(fx.login(&carol, &fx.cert_for(&carol, 7, 3600)).unwrap(), carol);
+}
+
+#[test]
+fn the_scan_reports_what_is_really_installed_even_if_the_host_lost_track() {
+    let Some(fx) = start() else { return };
+    assert_eq!(fx.enrol().outcome, ChangeOutcome::Applied);
+    fx.settle();
+    let scan = |fx: &Fx| rt().block_on(ess_ssh::org_scan(&fx.server, &fx.key, &[], Some(SUDO_PW), &fx.paths, Timeouts::default())).unwrap();
+    assert!(scan(&fx).is_empty());
+    let alice = fx.account("sc");
+    fx.access(&[AccessOp::Allow { account: alice.clone(), principals: vec![alice.clone()] }]);
+    assert_eq!(scan(&fx), vec![alice.clone()]);
+    // A principals file that somebody else wrote is not ours and is not listed.
+    sh(&format!("printf 'mallory\\n' > {}/stranger", fx.paths.principals_dir));
+    assert_eq!(scan(&fx), vec![alice.clone()]);
+    fx.access(&[AccessOp::Deny { account: alice.clone() }]);
+    assert!(scan(&fx).is_empty());
+    // Before enrolment there is nothing to scan.
+    let fx2 = start().unwrap();
+    assert!(rt().block_on(ess_ssh::org_scan(&fx2.server, &fx2.key, &[], Some(SUDO_PW), &fx2.paths, Timeouts::default())).is_err());
+}
+
+#[test]
+fn a_server_that_already_trusts_another_ca_is_left_alone() {
+    let Some(fx) = start() else { return };
+    let d = fx.d();
+    // somebody else's setup, in the main config
+    let mut conf = std::fs::read_to_string(format!("{d}/sshd_config")).unwrap();
+    conf.push_str("TrustedUserCAKeys /etc/ssh/company_ca.pub\n");
+    std::fs::write(format!("{d}/sshd_config"), conf).unwrap();
+    std::fs::write("/etc/ssh/company_ca.pub", "# not ours\n").unwrap();
+    let r = fx.enrol();
+    let _ = std::fs::remove_file("/etc/ssh/company_ca.pub");
+    assert_eq!(r.outcome, ChangeOutcome::NotApplied, "{}", r.detail);
+    assert!(r.detail.contains("company_ca.pub"), "{}", r.detail);
+    assert!(!Path::new(&format!("{}/00-ess.conf", fx.paths.sshd.dropin_dir)).exists(), "sshd was not touched");
+    assert!(!Path::new(&fx.paths.ca_pub).exists(), "no file was written either");
+}
+
+#[test]
+fn an_old_unconfirmed_change_whose_timer_died_does_not_block_the_server_for_ever() {
+    let Some(fx) = start() else { return };
+    let r = fx.enrol();
+    assert_eq!(r.outcome, ChangeOutcome::Applied, "{}", r.detail);
+    fx.settle();
+    // As after a reboot that killed the server-side timer: the marker is still there, and old.
+    let b = &fx.paths.sshd.backup_dir;
+    sh(&format!("touch -d '30 minutes ago' {b}/pending"));
+    let again = fx.enrol();
+    assert_eq!(again.outcome, ChangeOutcome::Applied, "{}", again.detail);
+    fx.settle();
+    assert!(!Path::new(&format!("{b}/pending")).exists());
+    // a fresh marker still blocks (a change really is in progress)
+    sh(&format!("touch {b}/pending"));
+    let blocked = fx.enrol();
+    assert_eq!(blocked.outcome, ChangeOutcome::NotApplied, "{}", blocked.detail);
+    sh(&format!("rm -f {b}/pending"));
+}
+
+#[test]
+fn unenrolling_stops_the_trust_and_removes_only_our_files() {
+    let Some(fx) = start() else { return };
+    let alice = fx.account("un");
+    assert_eq!(fx.enrol().outcome, ChangeOutcome::Applied);
+    fx.settle();
+    assert!(fx.access(&[AccessOp::Allow { account: alice.clone(), principals: vec![alice.clone()] }])[0].ok);
+    let cred = fx.cert_for(&alice, 1, 3600);
+    assert_eq!(fx.login(&alice, &cred).unwrap(), alice);
+    // some other directive of ours in the same drop-in must survive
+    let f = format!("{}/00-ess.conf", fx.paths.sshd.dropin_dir);
+    sh(&format!("printf 'MaxAuthTries 4\\n' >> {f}"));
+    assert!(fx.access(&[AccessOp::Deny { account: alice.clone() }])[0].ok);
+    let r = rt().block_on(org_unenroll(&fx.server, &fx.key, &[], Some(SUDO_PW), &fx.paths, Timeouts::default())).unwrap();
+    assert_eq!(r.outcome, ChangeOutcome::Applied, "{}", r.detail);
+    fx.settle();
+    let dropin = std::fs::read_to_string(&f).unwrap();
+    assert!(!dropin.contains("TrustedUserCAKeys") && !dropin.contains("AuthorizedPrincipalsFile"), "{dropin}");
+    assert!(dropin.contains("MaxAuthTries 4"), "{dropin}");
+    assert!(!Path::new(&fx.paths.ca_pub).exists());
+    assert!(!Path::new(&fx.paths.principals_dir).exists());
+    assert!(fx.login(&alice, &fx.cert_for(&alice, 2, 3600)).is_err(), "the CA is not trusted any more");
+    // the admin login still works and the server can be enrolled again
+    assert_eq!(fx.enrol().outcome, ChangeOutcome::Applied);
 }

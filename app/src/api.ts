@@ -604,6 +604,7 @@ export interface VaultInfo { path: string; size: number; modified: number; last_
 export interface OrgView { name: string; root_id: string; ca_public: string; ca_fingerprint: string; members: OrgMember[]; servers: OrgServerView[]; grants: OrgGrant[]; issued: OrgIssued[]; backup_warning: string | null; path: string }
 export interface OrgNewMember { username: string; initial_password: string; totp_secret: string; otpauth_uri: string; recovery_codes: string[] }
 export interface OrgAccess { account: string; ok: boolean; created: boolean; message: string }
+export interface AffectedServer { id: string; name: string }
 export interface OrgSync { results: OrgAccess[]; in_line: boolean }
 export type OrgSudo = { sudo_password?: string | null; use_login_password?: boolean };
 

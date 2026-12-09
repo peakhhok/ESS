@@ -26,6 +26,8 @@ pub enum OrgError {
     ReservedUsername(String),
     #[error("이미 있는 사용자 이름입니다: {0}")]
     DuplicateUsername(String),
+    #[error("'{0}' 은(는) 예전에 쓰던 이름입니다. 그 사람의 서버 계정과 파일이 남아 있을 수 있어, 다른 사람에게 다시 줄 수 없습니다. 다른 이름을 쓰세요")]
+    RetiredUsername(String),
     #[error("이미 있는 ID 입니다: {0}")]
     DuplicateId(String),
     #[error("ID 가 올바르지 않습니다")]
@@ -304,6 +306,11 @@ pub struct Org {
     /// The serial the next certificate gets. Starts at 1 (0 means "no serial" to OpenSSH).
     #[serde(default = "first_serial")]
     pub next_serial: u64,
+    /// User names of removed members. A name is never given to a different person: the server account
+    /// (home directory, files, `authorized_keys`) of the previous holder is still there, and the
+    /// certificate log could not tell the two apart.
+    #[serde(default)]
+    pub retired_usernames: Vec<String>,
 }
 
 fn first_serial() -> u64 {
@@ -371,6 +378,7 @@ impl Org {
             grants: Vec::new(),
             issued: Vec::new(),
             next_serial: first_serial(),
+            retired_usernames: Vec::new(),
         })
     }
 
@@ -454,6 +462,9 @@ impl Org {
         }
         if self.member_by_username(&username).is_some() {
             return Err(OrgError::DuplicateUsername(username));
+        }
+        if self.retired_usernames.contains(&username) {
+            return Err(OrgError::RetiredUsername(username));
         }
         self.members.push(Member::new(
             id,
@@ -557,6 +568,12 @@ impl Org {
         if !self.children_of(id).is_empty() {
             return Err(OrgError::HasChildren);
         }
+        if let Some(m) = self.member(id) {
+            let name = m.username.clone();
+            if !self.retired_usernames.contains(&name) {
+                self.retired_usernames.push(name);
+            }
+        }
         self.members.retain(|m| m.id != id);
         self.grants.retain(|g| g.user_id != id);
         Ok(())
@@ -649,6 +666,16 @@ impl Org {
     /// would refuse a repeat anyway).
     pub fn next_serial(&mut self) -> u64 {
         let serial = self.next_serial;
+        self.next_serial = serial.saturating_add(1);
+        serial
+    }
+
+    /// Like [`Org::next_serial`], but never lower than the clock (`now`, seconds). If the file was ever
+    /// brought back to an older state (an old backup restored on a new PC, an older copy put in place by
+    /// mistake or on purpose) the counter alone would hand out numbers that were already used; this keeps
+    /// them apart as long as fewer than one certificate per second was issued on average.
+    pub fn next_serial_at(&mut self, now: u64) -> u64 {
+        let serial = self.next_serial.max(now).max(1);
         self.next_serial = serial.saturating_add(1);
         serial
     }
@@ -1598,5 +1625,40 @@ mod tests {
             broken(|o| o.servers[1].name = o.servers[0].name.to_uppercase()),
             OrgError::InvalidServer(_)
         ));
+    }
+
+    #[test]
+    fn a_removed_members_name_is_never_given_to_somebody_else() {
+        let mut o = sample();
+        o.remove_member("u1").unwrap();
+        assert_eq!(o.retired_usernames, vec!["alice".to_string()]);
+        let r = o.add_user("u9", "alice", "s1", "h", NOW);
+        assert!(matches!(r, Err(OrgError::RetiredUsername(ref n)) if n == "alice"), "{r:?}");
+        // another name is fine, and removing a second member adds a second entry
+        o.add_user("u8", "dave", "s1", "h", NOW).unwrap();
+        o.remove_member("u8").unwrap();
+        assert_eq!(o.retired_usernames.len(), 2);
+        // an older file without the field still loads
+        let mut v = serde_json::to_value(&o).unwrap();
+        v.as_object_mut().unwrap().remove("retired_usernames");
+        let back: Org = serde_json::from_value(v).unwrap();
+        assert!(back.retired_usernames.is_empty());
+    }
+
+    #[test]
+    fn serials_follow_the_clock_so_a_restored_old_file_cannot_repeat_them() {
+        let mut o = sample();
+        let a = o.next_serial_at(1_800_000_000);
+        let b = o.next_serial_at(1_800_000_000);
+        assert_eq!((a, b), (1_800_000_000, 1_800_000_001));
+        // the file is replaced by an older copy (counter back at 5): the clock keeps the numbers apart
+        let mut old = sample();
+        old.next_serial = 5;
+        let c = old.next_serial_at(1_800_000_100);
+        assert!(c > b, "{c} must exceed {b}");
+        // a clock that went backwards never lowers the counter
+        let d = o.next_serial_at(10);
+        assert_eq!(d, 1_800_000_002);
+        assert_eq!(old.next_serial_at(0), c + 1);
     }
 }

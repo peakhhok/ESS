@@ -75,6 +75,10 @@ pub enum Action {
     SetDisabled {
         user: String,
     },
+    /// Removing a user (a sub-admin is removed with [`Action::DismissSubAdmin`]).
+    DeleteUser {
+        user: String,
+    },
     ResetTotp {
         user: String,
     },
@@ -147,7 +151,7 @@ pub fn can(org: &Org, actor_id: &str, action: &Action, now: u64) -> Result<()> {
             Ok(())
         }
 
-        Action::SetDisabled { user } => {
+        Action::SetDisabled { user } | Action::DeleteUser { user } => {
             let t = target(org, user)?;
             if root {
                 if t.role == Role::Root {
