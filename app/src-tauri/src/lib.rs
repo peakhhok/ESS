@@ -110,14 +110,21 @@ async fn create_vault(state: State<'_, AppState>, password: String) -> R<String>
 async fn unlock(state: State<'_, AppState>, password: String) -> R<()> {
     let password = zeroize::Zeroizing::new(password);
     let svc = state.svc.clone();
-    blocking(move || svc.unlock(&password)).await
+    blocking(move || svc.unlock(&password)).await?;
+    // Opening the vault opens the organization (and starts serving members again if that was switched on).
+    #[cfg(feature = "org")]
+    let _ = org_cmds::auto_open(&state.svc, &state.org).await;
+    Ok(())
 }
 
 #[tauri::command]
 async fn unlock_with_recovery(state: State<'_, AppState>, recovery_key: String, new_password: String) -> R<String> {
     let (recovery_key, new_password) = (zeroize::Zeroizing::new(recovery_key), zeroize::Zeroizing::new(new_password));
     let svc = state.svc.clone();
-    blocking(move || svc.unlock_with_recovery(&recovery_key, &new_password)).await
+    let r = blocking(move || svc.unlock_with_recovery(&recovery_key, &new_password)).await?;
+    #[cfg(feature = "org")]
+    let _ = org_cmds::auto_open(&state.svc, &state.org).await;
+    Ok(r)
 }
 
 #[tauri::command]
@@ -190,7 +197,11 @@ async fn backup_export(
 ) -> R<Option<String>> {
     let (master_password, backup_password) = (zeroize::Zeroizing::new(master_password), zeroize::Zeroizing::new(backup_password));
     let svc = state.svc.clone();
-    let bytes = blocking(move || svc.make_backup(&master_password, &backup_password, options)).await?;
+    #[cfg(feature = "org")]
+    let org_file = Some(state.org.path().to_path_buf());
+    #[cfg(not(feature = "org"))]
+    let org_file: Option<std::path::PathBuf> = None;
+    let bytes = blocking(move || svc.make_backup(&master_password, &backup_password, options, org_file.as_deref())).await?;
     let app2 = app.clone();
     let day = chrono_like_date();
     let picked = tauri::async_runtime::spawn_blocking(move || {
@@ -212,6 +223,10 @@ async fn backup_export(
     })?;
     if options.keys {
         let _ = state.svc.note_backup(); // only for the reminder: the file is already safe on disk
+    }
+    #[cfg(feature = "org")]
+    if options.org {
+        let _ = state.org.note_backed_up();
     }
     Ok(Some(path.display().to_string()))
 }
@@ -302,8 +317,17 @@ async fn backup_open(state: State<'_, AppState>, password: String) -> R<ess_core
 }
 
 #[tauri::command]
-fn backup_load(state: State<AppState>, options: ess_core::backup::MergeOptions) -> R<ess_core::backup::MergeReport> {
-    state.svc.load_staged_backup(options).map_err(e)
+async fn backup_load(state: State<'_, AppState>, options: ess_core::backup::MergeOptions) -> R<ess_core::backup::MergeReport> {
+    #[cfg(feature = "org")]
+    let org_file = Some(state.org.path().to_path_buf());
+    #[cfg(not(feature = "org"))]
+    let org_file: Option<std::path::PathBuf> = None;
+    let rep = state.svc.load_staged_backup(options, org_file.as_deref()).map_err(e)?;
+    #[cfg(feature = "org")]
+    if rep.org_restored {
+        let _ = org_cmds::auto_open(&state.svc, &state.org).await;
+    }
+    Ok(rep)
 }
 
 #[tauri::command]

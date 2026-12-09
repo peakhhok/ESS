@@ -319,6 +319,11 @@ pub struct VaultData {
     /// When the user last made a backup file (unix seconds; 0 = never). Only for the "vault status" reminder.
     #[serde(default)]
     pub last_backup_at: u64,
+    /// The key that opens this PC's organization file (organization feature): the vault is what protects it,
+    /// so opening the vault opens the organization too. Never part of a backup's vault data (the backup
+    /// carries it separately, see `backup::OrgBlob`) and never sent to the UI.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub org_key: Option<Secret>,
 }
 
 /// Most report notes kept; the oldest go first.

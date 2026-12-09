@@ -247,8 +247,16 @@ impl Service {
             return Err(Error::Invalid("not an organization connection".into()));
         }
         self.with_vault(|_| Ok(()))?;
+        // A server the host no longer allows must not stay in the list because of an earlier "connect" (that
+        // entry only holds the certificate of the last connection). Never held together with the other lock.
+        let dropped = {
+            let mut conns = self.org_conns();
+            let before = conns.len();
+            conns.retain(|id, _| servers.iter().any(|s| &s.id == id));
+            conns.len() != before
+        };
         let mut g = self.org_listed.lock().unwrap_or_else(|e| e.into_inner());
-        let same = g.len() == servers.len() && g.iter().zip(&servers).all(|(a, b)| a.id == b.id && a.name == b.name && a.host == b.host && a.port == b.port && a.user == b.user && a.host_key_fingerprint == b.host_key_fingerprint);
+        let same = !dropped && g.len() == servers.len() && g.iter().zip(&servers).all(|(a, b)| a.id == b.id && a.name == b.name && a.host == b.host && a.port == b.port && a.user == b.user && a.host_key_fingerprint == b.host_key_fingerprint);
         *g = servers;
         Ok(!same)
     }
@@ -694,11 +702,19 @@ impl Service {
 
     /// Encrypt servers + settings (and what `opts` adds) into a backup file's bytes. The vault's master
     /// password is asked again (like exporting a key), and `backup_password` protects the file.
-    pub fn make_backup(&self, master_password: &str, backup_password: &str, opts: ess_core::backup::BackupOptions) -> Result<Vec<u8>> {
+    ///
+    /// With `opts.org` and `org_file` (the organization file's place on this PC) the organization goes in too:
+    /// the file as it is on disk and the key that opens it, which the vault holds.
+    pub fn make_backup(&self, master_password: &str, backup_password: &str, opts: ess_core::backup::BackupOptions, org_file: Option<&std::path::Path>) -> Result<Vec<u8>> {
         drop(Vault::load(&self.path, master_password)?);
         check_new_password(backup_password).map_err(|_| Error::Invalid(format!("backup password must be at least {MIN_PASSWORD_LEN} characters")))?;
         let data = self.with_vault(|v| Ok(v.data.clone()))?;
-        let out = ess_core::backup::create(&data, opts, backup_password, now())?;
+        let org = match (opts.org, org_file, data.org_key.as_ref()) {
+            (true, Some(path), Some(key)) if path.exists() => Some(ess_core::backup::OrgBlob::new(key.clone(), &std::fs::read(path).map_err(|e| Error::Invalid(format!("organization file: {e}")))?)),
+            (true, Some(path), None) if path.exists() => return Err(Error::Invalid("조직 파일을 열 열쇠가 금고에 없습니다. 조직 화면에서 조직 파일을 한 번 열고 다시 시도하세요".into())),
+            _ => None,
+        };
+        let out = ess_core::backup::create_with_org(&data, opts, org, backup_password, now())?;
         self.activity("backup", "백업 파일을 만들었습니다", None);
         Ok(out)
     }
@@ -723,13 +739,36 @@ impl Service {
     }
 
     /// Add what the opened backup has to the vault (nothing is replaced) and save.
-    pub fn load_staged_backup(&self, opts: ess_core::backup::MergeOptions) -> Result<ess_core::backup::MergeReport> {
+    ///
+    /// An organization in the backup is restored only when this PC has none yet (`org_file` is where it goes and
+    /// does not exist): the file is written and its key goes into the vault. Otherwise it is left alone and the
+    /// report says so.
+    pub fn load_staged_backup(&self, opts: ess_core::backup::MergeOptions, org_file: Option<&std::path::Path>) -> Result<ess_core::backup::MergeReport> {
         let backup = self.inner().backup_open.take().ok_or_else(|| Error::Invalid("the backup was not opened yet".into()))?;
+        let blob = backup.org().cloned();
         let rep = self.with_vault_mut(|v| {
             let before = v.data.clone();
-            let rep = ess_core::backup::merge(&mut v.data, backup, opts);
+            let mut rep = ess_core::backup::merge(&mut v.data, backup, opts);
+            let mut written: Option<std::path::PathBuf> = None;
+            if let (Some(b), Some(path)) = (blob.as_ref(), org_file) {
+                if path.exists() || v.data.org_key.is_some() {
+                    rep.org_skipped = true;
+                } else {
+                    let bytes = b.file_bytes()?;
+                    if let Some(dir) = path.parent() {
+                        let _ = std::fs::create_dir_all(dir);
+                    }
+                    std::fs::write(path, &bytes).map_err(|e| Error::Invalid(format!("organization file: {e}")))?;
+                    written = Some(path.to_path_buf());
+                    v.data.org_key = Some(b.key.clone());
+                    rep.org_restored = true;
+                }
+            }
             if let Err(e) = v.save(&self.path) {
                 v.data = before;
+                if let Some(p) = written {
+                    let _ = std::fs::remove_file(p);
+                }
                 return Err(e);
             }
             Ok(rep)
@@ -737,6 +776,24 @@ impl Service {
         self.inner().backup_file = None;
         self.activity("backup", "백업 파일에서 가져왔습니다", None);
         Ok(rep)
+    }
+
+    /// The key that opens the organization file, if the vault holds one.
+    pub fn org_key(&self) -> Option<zeroize::Zeroizing<String>> {
+        self.with_vault(|v| Ok(v.data.org_key.as_ref().map(|k| zeroize::Zeroizing::new(k.expose().to_string())))).ok().flatten()
+    }
+
+    /// Keep the key of the organization file in the vault (`None` forgets it).
+    pub fn set_org_key(&self, key: Option<&str>) -> Result<()> {
+        self.with_vault_mut(|v| {
+            let before = v.data.org_key.clone();
+            v.data.org_key = key.map(ess_core::model::Secret::new);
+            if let Err(e) = v.save(&self.path) {
+                v.data.org_key = before;
+                return Err(e);
+            }
+            Ok(())
+        })
     }
 
     /// Forget a staged / opened backup (the user closed the dialog).
@@ -1605,9 +1662,9 @@ mod tests {
         let kid = first_key(&a);
         a.add_server(input(&kid)).unwrap();
         // the master password is asked again, and the backup password must be long enough
-        assert!(a.make_backup("not-the-master-pw", "backup-password-1", BackupOptions::default()).is_err());
-        assert!(a.make_backup("master-password-a", "short", BackupOptions::default()).is_err());
-        let bytes = a.make_backup("master-password-a", "backup-password-1", BackupOptions::default()).unwrap();
+        assert!(a.make_backup("not-the-master-pw", "backup-password-1", BackupOptions::default(), None).is_err());
+        assert!(a.make_backup("master-password-a", "short", BackupOptions::default(), None).is_err());
+        let bytes = a.make_backup("master-password-a", "backup-password-1", BackupOptions::default(), None).unwrap();
 
         let (b, _db) = svc();
         b.create("master-password-b").unwrap();
@@ -1616,7 +1673,7 @@ mod tests {
         assert!(b.open_staged_backup("master-password-a").is_err(), "the backup has its own password");
         let sum = b.open_staged_backup("backup-password-1").unwrap();
         assert_eq!((sum.servers, sum.keys), (1, 0));
-        let rep = b.load_staged_backup(MergeOptions { settings: true }).unwrap();
+        let rep = b.load_staged_backup(MergeOptions { settings: true }, None).unwrap();
         assert_eq!((rep.servers_added, rep.servers_without_key), (1, 1));
         // it was saved: still there after a lock and unlock
         b.lock().unwrap();
@@ -1626,6 +1683,48 @@ mod tests {
         b.stage_backup(bytes).unwrap();
         b.lock().unwrap();
         assert!(b.open_staged_backup("backup-password-1").is_err());
+    }
+
+    #[test]
+    fn the_organization_travels_in_the_vault_backup_and_its_key_stays_in_the_vault() {
+        use ess_core::backup::{BackupOptions, MergeOptions};
+        let (a, da) = svc();
+        a.create("master-password-a").unwrap();
+        let org_a = da.path().join("organization.ess-org");
+        std::fs::write(&org_a, b"pretend this is the encrypted organization file").unwrap();
+        // no key in the vault yet: asking for the organization is refused rather than leaving it out silently
+        let opts = BackupOptions { org: true, ..Default::default() };
+        assert!(a.make_backup("master-password-a", "backup-password-1", opts, Some(&org_a)).is_err());
+        assert!(a.org_key().is_none());
+        a.set_org_key(Some("the-key-of-the-org-file")).unwrap();
+        assert_eq!(a.org_key().unwrap().as_str(), "the-key-of-the-org-file");
+        // the key survives a lock and unlock (it lives in the encrypted vault)
+        a.lock().unwrap();
+        a.unlock("master-password-a").unwrap();
+        assert_eq!(a.org_key().unwrap().as_str(), "the-key-of-the-org-file");
+        // without the option the organization stays out
+        let plain = a.make_backup("master-password-a", "backup-password-1", BackupOptions::default(), Some(&org_a)).unwrap();
+        let bytes = a.make_backup("master-password-a", "backup-password-1", opts, Some(&org_a)).unwrap();
+        assert!(!String::from_utf8_lossy(&bytes).contains("pretend"), "the file is encrypted with the backup");
+
+        let (b, db) = svc();
+        b.create("master-password-b").unwrap();
+        let org_b = db.path().join("organization.ess-org");
+        b.stage_backup(plain).unwrap();
+        assert!(!b.open_staged_backup("backup-password-1").unwrap().org);
+        b.load_staged_backup(MergeOptions::default(), Some(&org_b)).unwrap();
+        assert!(!org_b.exists() && b.org_key().is_none());
+        b.stage_backup(bytes.clone()).unwrap();
+        assert!(b.open_staged_backup("backup-password-1").unwrap().org);
+        let rep = b.load_staged_backup(MergeOptions::default(), Some(&org_b)).unwrap();
+        assert!(rep.org_restored && !rep.org_skipped);
+        assert_eq!(std::fs::read(&org_b).unwrap(), b"pretend this is the encrypted organization file");
+        assert_eq!(b.org_key().unwrap().as_str(), "the-key-of-the-org-file");
+        // loading it again never replaces an organization this PC already has
+        b.stage_backup(bytes).unwrap();
+        b.open_staged_backup("backup-password-1").unwrap();
+        let rep = b.load_staged_backup(MergeOptions::default(), Some(&org_b)).unwrap();
+        assert!(rep.org_skipped && !rep.org_restored);
     }
 
     #[test]
@@ -2026,6 +2125,11 @@ mod tests {
         s.generate_key("k").unwrap();
         let text = std::fs::read(&s.path).unwrap();
         assert!(!String::from_utf8_lossy(&text).contains("org:web"));
+        // the host stops allowing it: it disappears from the list even though it was connected before
+        assert!(s.overview().unwrap().servers.iter().any(|x| x.id == "org:web"));
+        assert!(s.org_list_set(vec![]).unwrap(), "that is a change");
+        assert!(!s.overview().unwrap().servers.iter().any(|x| x.id == "org:web"), "no stale entry");
+        s.org_conn_put(mk("org:web", &key.id), key.clone()).unwrap();
         s.lock().unwrap();
         s.unlock("a-long-password").unwrap();
         assert!(s.terminal_target("org:web").is_err());

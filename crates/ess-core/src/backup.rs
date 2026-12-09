@@ -44,6 +44,27 @@ pub struct BackupOptions {
     /// Conversations with the AI helper.
     #[serde(default)]
     pub chats: bool,
+    /// The organization (CA key, members, access): the organization file and the key that opens it.
+    #[serde(default)]
+    pub org: bool,
+}
+
+/// The organization file and its key, as carried in a backup (the file is encrypted with the key, the whole
+/// backup with the backup password).
+#[derive(Clone, Serialize, Deserialize)]
+pub struct OrgBlob {
+    pub key: crate::model::Secret,
+    /// The organization file's exact bytes, base64.
+    pub file: String,
+}
+
+impl OrgBlob {
+    pub fn new(key: crate::model::Secret, file: &[u8]) -> Self {
+        Self { key, file: B64.encode(file) }
+    }
+    pub fn file_bytes(&self) -> Result<Vec<u8>> {
+        B64.decode(&self.file).map_err(|_| Error::Format("organization data in the backup is unreadable".into()))
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -51,6 +72,8 @@ struct Body {
     created_at: u64,
     includes: BackupOptions,
     data: VaultData,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    org: Option<OrgBlob>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -80,6 +103,8 @@ pub struct BackupSummary {
     pub report_notes: usize,
     pub chats: usize,
     pub commands: usize,
+    /// The backup carries an organization.
+    pub org: bool,
 }
 
 /// A decrypted backup, ready to be [`merge`]d.
@@ -87,9 +112,15 @@ pub struct Backup {
     created_at: u64,
     includes: BackupOptions,
     data: VaultData,
+    org: Option<OrgBlob>,
 }
 
 impl Backup {
+    /// The organization in the backup, if it was put in.
+    pub fn org(&self) -> Option<&OrgBlob> {
+        self.org.as_ref()
+    }
+
     pub fn summary(&self) -> BackupSummary {
         let d = &self.data;
         BackupSummary {
@@ -103,6 +134,7 @@ impl Backup {
             report_notes: d.report_notes.len(),
             chats: d.chats.len(),
             commands: d.commands.len(),
+            org: self.org.is_some(),
         }
     }
 }
@@ -112,8 +144,17 @@ pub fn create(data: &VaultData, opts: BackupOptions, password: &str, now: u64) -
     create_with_params(data, opts, password, now, KdfParams::default())
 }
 
+/// Like [`create`], with the organization put in when `opts.org` is set and `org` is given.
+pub fn create_with_org(data: &VaultData, opts: BackupOptions, org: Option<OrgBlob>, password: &str, now: u64) -> Result<Vec<u8>> {
+    build(data, opts, org, password, now, KdfParams::default())
+}
+
 #[doc(hidden)]
 pub fn create_with_params(data: &VaultData, opts: BackupOptions, password: &str, now: u64, kdf: KdfParams) -> Result<Vec<u8>> {
+    build(data, opts, None, password, now, kdf)
+}
+
+fn build(data: &VaultData, opts: BackupOptions, org: Option<OrgBlob>, password: &str, now: u64, kdf: KdfParams) -> Result<Vec<u8>> {
     if password.is_empty() {
         return Err(Error::Invalid("backup password is empty".into()));
     }
@@ -132,7 +173,7 @@ pub fn create_with_params(data: &VaultData, opts: BackupOptions, password: &str,
     if opts.chats {
         part.chats = data.chats.clone();
     }
-    let plain = crypto::json_zeroizing(&Body { created_at: now, includes: opts, data: part })?;
+    let plain = crypto::json_zeroizing(&Body { created_at: now, includes: opts, data: part, org: if opts.org { org } else { None } })?;
     let salt: [u8; SALT_LEN] = crypto::random_bytes();
     let kek = derive_kek(password.as_bytes(), &salt, &kdf)?;
     let body = crypto::seal(&kek, &aad(FORMAT_VERSION, &kdf), &plain)?;
@@ -156,7 +197,7 @@ pub fn open(bytes: &[u8], password: &str) -> Result<Backup> {
     let kek = derive_kek(password.as_bytes(), &salt, &f.kdf)?;
     let plain = crypto::open(&kek, &aad(f.version, &f.kdf), &f.body)?;
     let body: Body = serde_json::from_slice(&plain).map_err(|e| Error::Format(format!("backup data unreadable (line {}, column {}, {:?})", e.line(), e.column(), e.classify())))?; // never the serde text: it can quote values
-    Ok(Backup { created_at: body.created_at, includes: body.includes, data: body.data })
+    Ok(Backup { created_at: body.created_at, includes: body.includes, data: body.data, org: body.org })
 }
 
 /// How to load a backup into the vault.
@@ -186,6 +227,10 @@ pub struct MergeReport {
     /// Servers now in the vault whose login key is not there (a backup without keys): they need a key
     /// chosen (edit the server) before they can connect.
     pub servers_without_key: usize,
+    /// The organization in the backup was restored on this PC (it had none).
+    pub org_restored: bool,
+    /// The backup has an organization but this PC already has one, so it was not loaded.
+    pub org_skipped: bool,
 }
 
 fn clean_text(s: &str, max: usize) -> bool {

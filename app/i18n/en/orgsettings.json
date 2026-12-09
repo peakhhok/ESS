@@ -56,7 +56,6 @@
  "조직 서버는 여기서 바꿀 수 없습니다. 조직 관리자가 관리합니다.": "Organization servers cannot be changed here. The organization admin manages them.",
  "최소 {0}자 이상이어야 합니다 (현재 {1}자)": "Must be at least {0} characters (currently {1})",
  "조직 파일을 닫습니다. 구성원 접속이 꺼지고 로그인해 있던 구성원도 모두 끊깁니다. 다시 열려면 조직 파일 비밀번호가 필요합니다. 구성원 접속을 켜 둔 동안에는 금고를 잠가도 조직 파일이 열려 있습니다(접속이 끊기지 않도록). 구성원 접속이 꺼져 있으면 금고를 잠글 때 같이 닫힙니다.": "Closes the organization file. Member access stops and signed-in members are disconnected. Reopening needs the organization file password. While member access is on, the file stays open even when the vault is locked (so members are not cut off). With member access off, locking the vault closes it too.",
- "켜 두면 구성원이 자기 PC 에서 이 PC 로 로그인해 접속 인증서를 받을 수 있습니다. 조직 파일이 열려 있고 이 프로그램이 켜져 있는 동안에만 받습니다. 금고를 잠가도(직접 잠그기·자동 잠금·화면 잠금) 켜 둔 동안은 구성원 접속이 끊기지 않으며, 그동안 이 PC 에서 조직을 관리하는 화면은 금고를 열어야 쓸 수 있습니다. 완전히 멈추려면 '끄기'나 '조직 닫기'를 하세요. 방화벽에서 이 포트의 접속을 허용해야 할 수 있습니다.": "While on, members can sign in to this PC from their own PCs and get an access certificate. This works only while the organization file is open and this program is running. Locking the vault (by hand, auto-lock or screen lock) does not cut members off while this is on; the organization screens on this PC need the vault unlocked meanwhile. To stop completely, use 'Turn off' or 'Close organization'. You may need to allow this port in the firewall.",
  "구성원은 지문을 입력하지 않습니다. 처음 연결한 호스트의 지문을 기억해 두고, 이후 같은 호스트일 때만 연결합니다. 참고용으로 보여 드립니다.": "Members do not type the fingerprint. The first host they connect to is remembered, and later connections go through only to the same host. Shown for reference.",
  "조직 로그인이 끝났습니다. 구성원에서 제외되었거나 접속이 끊겼을 수 있습니다. 다시 로그인하세요.": "The organization sign-in has ended. You may have been removed from the organization or disconnected. Sign in again.",
  "접속 가능한 서버 목록": "Servers you can reach",
@@ -103,5 +102,16 @@
  "서버의 로그(journald 또는 /var/log/auth.log)에서 읽어 오므로 서버가 로그를 보관하는 기간까지만 보입니다. 서버의 관리자 권한(sudo)이 필요하며, 이 기록은 조직 파일에 저장하지 않습니다. 접속 시각은 서버가 남긴 그대로입니다.": "Read from the server's own log (journald or /var/log/auth.log), so only as far back as the server keeps it. Needs administrator rights (sudo) on the server; nothing is stored in the organization file.",
  "세션 기록": "Session records",
  "1일": "1 day",
- "아래 서버는 서버 목록에서 접속할 수 있습니다.": "The servers below can be connected to from the server list."
+ "아래 서버는 서버 목록에서 접속할 수 있습니다.": "The servers below can be connected to from the server list.",
+ "조직을 만들었습니다. 설정의 '백업 파일 만들기'에서 '조직 포함'으로 백업해 두세요.": "The organization was created. Back it up from 'Create backup file' in the settings with 'Include the organization'.",
+ "조직은 이 금고가 지킵니다. 금고를 열면 조직도 열리고, 따로 비밀번호를 묻지 않습니다. 다른 PC 로 옮기려면 설정의 백업 파일에 조직을 포함하세요.": "This vault protects the organization. Opening the vault opens the organization; no separate password is asked. To move it to another PC, include the organization in the settings' backup file.",
+ "이 조직은 예전 방식으로 만들어져 비밀번호가 필요합니다. 한 번만 입력하면 그 뒤로는 금고를 열 때 조직도 저절로 열립니다.": "This organization was made the old way and needs its password. Enter it once; afterwards it opens by itself when you open the vault.",
+ "켜 두면 구성원이 자기 PC 에서 이 PC 로 로그인해 접속 인증서를 받을 수 있습니다. 조직 파일이 열려 있고 이 프로그램이 켜져 있는 동안에만 받습니다. 금고를 잠가도(직접 잠그기·자동 잠금·화면 잠금) 켜 둔 동안은 구성원 접속이 끊기지 않으며, 그동안 이 PC 에서 조직을 관리하는 화면은 금고를 열어야 쓸 수 있습니다. 완전히 멈추려면 '끄기'를 하세요. 방화벽에서 이 포트의 접속을 허용해야 할 수 있습니다.": "While on, members can log in to this PC from their own PC and receive access certificates, only while the organization is open and this program is running. Locking the vault (by hand, auto-lock or screen lock) does not cut members off while it is on; meanwhile the screens that manage the organization need the vault open. To stop completely, press 'Turn off'. You may need to allow this port in the firewall.",
+ "조직은 금고의 백업 파일에 들어갑니다. 설정의 '백업 파일 만들기'에서 '조직 포함'을 켜세요. CA 키를 잃으면 모든 서버를 다시 설정해야 합니다.": "The organization goes into the vault's backup file. Turn on 'Include the organization' under 'Create backup file' in the settings. If the CA key is lost, every server must be set up again.",
+ "설정에서 백업하기": "Back up in settings",
+ "조직 포함": "Include the organization",
+ "이 PC 의 조직(CA 키·구성원·서버·접속 권한)입니다. 조직을 쓰는 PC 에서는 켜 두세요. CA 키를 잃으면 모든 서버를 다시 설정해야 합니다. 새 PC 에 조직이 아직 없을 때만 복원됩니다.": "This PC's organization (CA key, members, servers, access). Keep it on for a PC that runs an organization. If the CA key is lost, every server must be set up again. It is restored only on a PC that has no organization yet.",
+ "조직: 들어 있음 (이 PC 에 조직이 없을 때만 복원)": "Organization: included (restored only on a PC without one)",
+ "조직 복원": "organization restored",
+ "이 PC 에 이미 조직이 있어 백업의 조직은 가져오지 않음": "this PC already has an organization, so the one in the backup was not loaded"
 }

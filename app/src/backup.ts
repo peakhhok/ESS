@@ -39,16 +39,20 @@ function checkbox(label: string, hint: string, checked = false): { box: HTMLInpu
 }
 
 async function exportDialog() {
+  // the organization (beta build): the box is only there on a PC that has one
+  let orgOn = false;
+  try { orgOn = (await api.org<{ exists: boolean }>("status")).exists; } catch { orgOn = false; }
   const keys = checkbox(t("키와 비밀번호 포함"), t("개인키와 저장해 둔 비밀번호가 파일에 들어갑니다. 켜면 새 PC 에서 바로 접속할 수 있지만, 이 파일과 백업 비밀번호가 새면 서버에 들어올 수 있습니다. 끄면 서버 목록만 옮기고 키는 새 PC 에서 다시 등록합니다."));
   const sudo = checkbox(t("sudo 비밀번호 포함"), t("서버마다 보관해 둔 sudo 비밀번호입니다."));
   const hist = checkbox(t("변경 기록과 보안 리포트 메모 포함"), t("이 앱에서 바꾼 방화벽·SSH 설정 기록과 조치 완료·오탐 표시입니다."), true);
   const chats = checkbox(t("Claude Code 대화 기록 포함"), t("저장해 둔 대화입니다."));
+  const org = checkbox(t("조직 포함"), t("이 PC 의 조직(CA 키·구성원·서버·접속 권한)입니다. 조직을 쓰는 PC 에서는 켜 두세요. CA 키를 잃으면 모든 서버를 다시 설정해야 합니다. 새 PC 에 조직이 아직 없을 때만 복원됩니다."), orgOn);
   const master = h("input", { type: "password", autocomplete: "current-password" });
   const p1 = h("input", { type: "password", autocomplete: "new-password" });
   const p2 = h("input", { type: "password", autocomplete: "new-password" });
   const body = h("div", {},
     h("div", { class: "callout" }, t("서버 목록과 설정은 항상 들어갑니다. 파일은 아래에 정하는 백업 비밀번호로 암호화되며, 마스터 비밀번호와는 별개입니다. 백업 비밀번호를 잊으면 파일을 열 수 없습니다.")),
-    keys.row, sudo.row, hist.row, chats.row,
+    keys.row, sudo.row, hist.row, chats.row, ...(orgOn ? [org.row] : []),
     field(t("마스터 비밀번호 (확인용)"), master),
     field(t("백업 비밀번호"), p1),
     field(t("백업 비밀번호 확인"), p2));
@@ -57,7 +61,7 @@ async function exportDialog() {
     { label: t("취소"), kind: "ghost" },
     { label: t("만들기"), kind: "primary", run: async () => {
       if (p1.value !== p2.value) { toast(t("백업 비밀번호가 일치하지 않습니다"), "err"); return false; }
-      const opts: BackupOptions = { keys: keys.box.checked, sudo: sudo.box.checked, history: hist.box.checked, chats: chats.box.checked };
+      const opts: BackupOptions = { keys: keys.box.checked, sudo: sudo.box.checked, history: hist.box.checked, chats: chats.box.checked, org: orgOn && org.box.checked };
       try {
         saved = await api.backupExport(master.value, p1.value, opts);
         if (saved === null) return false; // the save dialog was closed: stay here
@@ -93,7 +97,8 @@ async function importFlow(reload: () => Promise<void>) {
       line(t("저장된 비밀번호"), sum.passwords, inc.keys),
       line(t("sudo 비밀번호"), sum.sudo, inc.sudo),
       line(t("변경 기록"), sum.history, inc.history),
-      line(t("대화 기록"), sum.chats, inc.chats)),
+      line(t("대화 기록"), sum.chats, inc.chats),
+      ...(sum.org ? [h("li", {}, t("조직: 들어 있음 (이 PC 에 조직이 없을 때만 복원)"))] : [])),
     h("div", { class: "muted", style: "font-size:12px;margin-bottom:10px" }, t("이미 있는 서버·키는 그대로 두고, 없는 것만 더합니다.")),
     settings.row);
   let done = false;
@@ -107,6 +112,8 @@ async function importFlow(reload: () => Promise<void>) {
         const parts = [t("서버 {0}개 추가", r.servers_added)];
         if (r.commands_added) parts.push(t("커스텀 명령어 {0}개 추가", r.commands_added));
         if (r.keys_added) parts.push(t("키 {0}개 추가", r.keys_added));
+        if (r.org_restored) parts.push(t("조직 복원"));
+        if (r.org_skipped) parts.push(t("이 PC 에 이미 조직이 있어 백업의 조직은 가져오지 않음"));
         if (r.servers_skipped) parts.push(t("이미 있는 서버 {0}개는 그대로", r.servers_skipped));
         if (r.servers_invalid) parts.push(t("잘못된 서버 {0}개는 건너뜀", r.servers_invalid));
         toast(parts.join(" · "));

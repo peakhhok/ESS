@@ -590,11 +590,11 @@ export interface DiskSmart { device: string; healthy: boolean | null; temp_c: nu
 export interface DiskFinding { level: "bad" | "warn" | "info" | "good"; title: string; detail: string }
 export interface DiskReport { devices: DiskDev[]; filesystems: DiskFs[]; raid: string[]; smart: DiskSmart[]; smart_state: "read" | "no_smartctl" | "need_admin" | "wrong_password"; note: string | null; findings: DiskFinding[] }
 
-export interface BackupOptions { keys: boolean; sudo: boolean; history: boolean; chats: boolean }
-export interface BackupSummary { created_at: number; includes: BackupOptions; servers: number; keys: number; passwords: number; sudo: number; history: number; report_notes: number; chats: number; commands: number }
+export interface BackupOptions { keys: boolean; sudo: boolean; history: boolean; chats: boolean; org?: boolean }
+export interface BackupSummary { created_at: number; includes: BackupOptions; servers: number; keys: number; passwords: number; sudo: number; history: number; report_notes: number; chats: number; commands: number; org?: boolean }
 export interface MergeReport {
   servers_added: number; servers_skipped: number; servers_invalid: number; keys_added: number; keys_skipped: number;
-  sudo_added: number; history_added: number; notes_added: number; chats_added: number; commands_added: number; settings_applied: boolean; servers_without_key: number;
+  sudo_added: number; history_added: number; notes_added: number; chats_added: number; commands_added: number; settings_applied: boolean; servers_without_key: number; org_restored?: boolean; org_skipped?: boolean;
 }
 
 /** The organization feature (beta build): one backend command, dispatched by name. */

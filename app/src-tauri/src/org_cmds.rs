@@ -9,7 +9,6 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tauri::{AppHandle, State};
-use tauri_plugin_dialog::DialogExt;
 
 fn args<T: DeserializeOwned>(v: &Value) -> R<T> {
     serde_json::from_value(v.clone()).map_err(|x| format!("bad arguments: {x}"))
@@ -163,11 +162,29 @@ async fn link_resume(o: &std::sync::Arc<OrgService>) -> Option<String> {
     link_up(o, port).await.err()
 }
 
-fn dialog_save(app: &AppHandle, name: String) -> R<Option<std::path::PathBuf>> {
-    Ok(app.dialog().file().set_title("조직 백업 파일 저장").set_file_name(name).add_filter("ESS 조직 백업", &["essorg"]).blocking_save_file().and_then(|p| p.into_path().ok()))
+/// A random key for a new organization file: 256 bits, hex. Nobody ever types it.
+fn new_org_key() -> String {
+    let bytes: zeroize::Zeroizing<[u8; 32]> = zeroize::Zeroizing::new(ess_core::crypto::random_bytes());
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-pub async fn call(app: AppHandle, state: State<'_, AppState>, op: &str, a: Value) -> R<Value> {
+/// Open the organization file with the key the vault holds, once the vault is open (called when the vault is
+/// unlocked and after a backup brought an organization to this PC). Does nothing when there is no file, it is
+/// already open (it stays open while this PC serves members), or the vault has no key for it yet (an older
+/// organization: it asks for its password once). A wrong key is tried only once, so it cannot lock anything out.
+pub async fn auto_open(svc: &std::sync::Arc<crate::service::Service>, o: &std::sync::Arc<OrgService>) -> Option<String> {
+    let st = o.status();
+    if !st.exists || st.unlocked || !svc.status().unlocked {
+        return None;
+    }
+    let key = svc.org_key()?;
+    let o2 = o.clone();
+    let opened = tauri::async_runtime::spawn_blocking(move || o2.unlock(&key)).await.ok()?;
+    opened.ok()?;
+    link_resume(o).await
+}
+
+pub async fn call(_app: AppHandle, state: State<'_, AppState>, op: &str, a: Value) -> R<Value> {
     let o = state.org.clone();
     // The organization file is only usable while the vault is open (it locks with it): nothing but
     // looking at the state and locking works otherwise, whatever the command.
@@ -185,15 +202,24 @@ pub async fn call(app: AppHandle, state: State<'_, AppState>, op: &str, a: Value
             struct A {
                 name: String,
                 root_username: String,
-                password: String,
             }
             let a: A = args(&a)?;
             if !state.svc.status().unlocked {
                 return Err("금고가 잠겨 있습니다".into());
             }
+            // The organization file is opened with a key of its own that nobody types: the vault holds it, so
+            // opening the vault opens the organization. It goes into the vault first, so a file never exists
+            // without its key.
+            let key = new_org_key();
+            state.svc.set_org_key(Some(&key)).map_err(e)?;
             let o2 = o.clone();
-            let rk = tauri::async_runtime::spawn_blocking(move || o2.create(&a.name, &a.root_username, &a.password)).await.map_err(|x| x.to_string())?.map_err(e)?;
-            ok(json!({ "recovery_key": rk }))
+            let k2 = key.clone();
+            let made = tauri::async_runtime::spawn_blocking(move || o2.create(&a.name, &a.root_username, &k2)).await.map_err(|x| x.to_string())?;
+            if let Err(err) = made {
+                let _ = state.svc.set_org_key(None);
+                return Err(e(err));
+            }
+            ok(json!({}))
         }
         "unlock" => {
             #[derive(Deserialize)]
@@ -203,30 +229,14 @@ pub async fn call(app: AppHandle, state: State<'_, AppState>, op: &str, a: Value
             let a: A = args(&a)?;
             org(&state)?;
             let o2 = o.clone();
-            tauri::async_runtime::spawn_blocking(move || o2.unlock(&a.password)).await.map_err(|x| x.to_string())?.map_err(e)?;
-            ok(json!({ "link_error": link_resume(&o).await }))
-        }
-        "unlock_recovery" => {
-            #[derive(Deserialize)]
-            struct A {
-                recovery_key: String,
-                new_password: String,
+            let pw = a.password.clone();
+            tauri::async_runtime::spawn_blocking(move || o2.unlock(&pw)).await.map_err(|x| x.to_string())?.map_err(e)?;
+            // An organization made before the vault held its key: remember the password that just worked, so from
+            // now on opening the vault opens the organization.
+            if state.svc.org_key().map(|k| k.as_str() != a.password).unwrap_or(true) {
+                let _ = state.svc.set_org_key(Some(&a.password));
             }
-            let a: A = args(&a)?;
-            org(&state)?;
-            let o2 = o.clone();
-            tauri::async_runtime::spawn_blocking(move || o2.unlock_with_recovery(&a.recovery_key, &a.new_password)).await.map_err(|x| x.to_string())?.map_err(e)?;
             ok(json!({ "link_error": link_resume(&o).await }))
-        }
-        "change_password" => {
-            #[derive(Deserialize)]
-            struct A {
-                new_password: String,
-            }
-            let a: A = args(&a)?;
-            let o2 = o.clone();
-            tauri::async_runtime::spawn_blocking(move || o2.change_password(&a.new_password)).await.map_err(|x| x.to_string())?.map_err(e)?;
-            ok(json!({}))
         }
         "view" => {
             org(&state)?;
@@ -497,33 +507,6 @@ pub async fn call(app: AppHandle, state: State<'_, AppState>, op: &str, a: Value
                 Ok(who) => ok(json!({ "ok": false, "message": format!("다른 계정({who})으로 접속됐습니다") })),
                 Err(err) => ok(json!({ "ok": false, "message": format!("인증서로 접속하지 못했습니다: {err}") })),
             }
-        }
-        "backup_export" => {
-            org(&state)?;
-            let day = super::chrono_like_date();
-            let app2 = app.clone();
-            let picked = tauri::async_runtime::spawn_blocking(move || dialog_save(&app2, format!("ESS-org-{day}.essorg"))).await.map_err(|x| x.to_string())??;
-            let Some(path) = picked else { return ok(json!({ "path": null })) };
-            let o2 = o.clone();
-            let p2 = path.clone();
-            tauri::async_runtime::spawn_blocking(move || o2.export_backup(&p2)).await.map_err(|x| x.to_string())?.map_err(e)?;
-            ok(json!({ "path": path.display().to_string() }))
-        }
-        "backup_import" => {
-            #[derive(Deserialize)]
-            struct A {
-                password: String,
-            }
-            let a: A = args(&a)?;
-            org(&state)?;
-            let app2 = app.clone();
-            let picked = tauri::async_runtime::spawn_blocking(move || app2.dialog().file().set_title("조직 백업 파일 열기").add_filter("ESS 조직 백업", &["essorg"]).blocking_pick_file().and_then(|p| p.into_path().ok()))
-                .await
-                .map_err(|x| x.to_string())?;
-            let Some(path) = picked else { return ok(json!({ "path": null })) };
-            let o2 = o.clone();
-            tauri::async_runtime::spawn_blocking(move || o2.import_backup(&path, &a.password)).await.map_err(|x| x.to_string())?.map_err(e)?;
-            ok(json!({ "path": "ok" }))
         }
         "release_name" => {
             #[derive(Deserialize)]

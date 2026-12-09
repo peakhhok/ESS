@@ -91,6 +91,11 @@ window.addEventListener("ess-org-tab", (e) => {
   if (v) { view = v; paintContent(); paintNav(); }
 });
 window.addEventListener("ess-org-mode", () => paintNav());
+// go to another page of the app (the organization's backup reminder points at the settings)
+window.addEventListener("ess-goto", (e) => {
+  const v = (e as CustomEvent<string>).detail as View;
+  if (v === "settings") { view = v; paintContent(); paintNav(); }
+});
 // the servers an organization login may reach were (re)listed: the server list picks them up
 window.addEventListener("ess-org-listed", () => { void load().then(() => { if (view === "servers") paintContent(); }).catch(() => {}); });
 const navDefault = () => (orgOn ? ["dashboard", "servers", "security", "ops", "tools", "org", "esslog", "settings"] : NAV_DEFAULT);

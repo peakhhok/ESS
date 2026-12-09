@@ -676,6 +676,18 @@ impl<T: Serialize + DeserializeOwned> OrgStore<T> {
         self.file.backup.warning(now, max_age_days)
     }
 
+    /// Record that a backup containing this organization was made elsewhere (the vault's backup file), so the
+    /// reminder to back up goes quiet. The time is kept in the store file.
+    pub fn mark_backed_up(&mut self, now: u64) -> Result<()> {
+        let previous = self.file.backup;
+        self.file.backup.last_exported_at = Some(now);
+        let saved = self.save();
+        if saved.is_err() {
+            self.file.backup = previous;
+        }
+        saved
+    }
+
     /// Write a self-contained backup to `dest` (see the module docs for the format) and
     /// record `now` as the last export time, in both the backup and the store file.
     ///

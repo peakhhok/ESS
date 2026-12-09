@@ -896,6 +896,11 @@ impl OrgService {
 
     // ---- backup --------------------------------------------------------------------------------------
 
+    /// The vault's backup file now holds this organization: the reminder to back it up goes quiet.
+    pub fn note_backed_up(&self) -> Result<()> {
+        self.with(|s| s.mark_backed_up(now()).map_err(org_err))
+    }
+
     pub fn export_backup(&self, dest: &Path) -> Result<()> {
         self.with(|s| {
             let actor = Self::root_id(s);
@@ -1061,6 +1066,12 @@ mod tests {
         let backup = d.path().join("org.backup");
         s.export_backup(&backup).unwrap();
         assert!(s.view().unwrap().backup_warning.is_none(), "just backed up");
+        // a backup made elsewhere (the vault's backup file) quiets the reminder too
+        let (_d2, s2) = svc();
+        s2.create("Beta", "hhok", PW).unwrap();
+        assert!(s2.view().unwrap().backup_warning.is_some());
+        s2.note_backed_up().unwrap();
+        assert!(s2.view().unwrap().backup_warning.is_none());
         // restoring over an existing organization is refused; onto a new PC it works
         assert!(s.import_backup(&backup, PW).is_err());
         let other = OrgService::new(d.path().join("other.ess-org"));

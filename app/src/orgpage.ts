@@ -113,51 +113,23 @@ function paintCreate(page: HTMLElement, repaint: () => Promise<void>, back?: () 
   intro(page);
   const name = h("input", { type: "text", maxlength: "80", placeholder: t("예: 우리 회사 인프라팀") });
   const user = h("input", { type: "text", maxlength: "31", spellcheck: false, placeholder: t("영문 소문자로 시작, 2~31자") });
-  const pw = h("input", { type: "password", autocomplete: "new-password" });
-  const pw2 = h("input", { type: "password", autocomplete: "new-password" });
-  const hint = h("span", { class: "hint" });
-  pw.addEventListener("input", () => { hint.textContent = strengthHint(pw.value, 10); });
   const go = h("button", { class: "btn primary", onclick: async () => {
-    if (pw.value !== pw2.value) return toast(t("비밀번호 확인이 다릅니다"), "err");
     go.disabled = true;
     try {
-      const r = await api.org<{ recovery_key: string }>("create", { name: name.value, root_username: user.value.trim(), password: pw.value });
-      await showRecovery(r.recovery_key);
+      await api.org("create", { name: name.value, root_username: user.value.trim() });
+      toast(t("조직을 만들었습니다. 설정의 '백업 파일 만들기'에서 '조직 포함'으로 백업해 두세요."));
       await repaint();
     } catch (e) {
       toast(errText(e), "err");
       go.disabled = false;
     }
   } }, t("조직 만들기"));
-  const restore = h("button", { class: "btn", onclick: async () => {
-    const p = h("input", { type: "password", autocomplete: "off" });
-    const pick = await modal(t("백업에서 복원"), h("div", {}, h("p", { class: "hint" }, t("조직 백업 파일(.essorg)을 고르고, 그 조직 파일의 비밀번호를 입력합니다.")), field(t("조직 파일 비밀번호"), p)), [{ label: t("취소"), kind: "ghost" }, { label: t("파일 고르기"), kind: "primary" }]);
-    if (pick !== 1 || !p.value) return;
-    try {
-      const r = await api.org<{ path: string | null }>("backup_import", { password: p.value });
-      if (r.path) { toast(t("복원했습니다")); await repaint(); }
-    } catch (e) { toast(errText(e), "err"); }
-  } }, t("백업 파일에서 복원"));
   page.append(h("div", { class: "card org-form" },
     h("h2", {}, t("조직 만들기")),
     field(t("조직 이름"), name),
     field(t("나(root)의 사용자 이름"), user, t("조직의 최고 관리자입니다. 'root' 같은 시스템 이름은 쓸 수 없습니다.")),
-    field(t("조직 파일 비밀번호"), pw, undefined), hint,
-    field(t("비밀번호 확인"), pw2),
-    h("p", { class: "hint" }, t("조직 파일은 금고와 같은 방식으로 암호화됩니다. 이 비밀번호는 금고 비밀번호와 별개이고, 잃어버리면 만들 때 보여 주는 복구 키가 필요합니다.")),
-    h("div", { class: "actions" }, go, restore, back ? h("button", { class: "btn ghost", onclick: back }, t("뒤로")) : null)));
-}
-
-async function showRecovery(key: string) {
-  const saved = h("input", { type: "checkbox", id: "org-saved" });
-  const body = h("div", {},
-    h("p", {}, t("복구 키입니다. 조직 파일 비밀번호를 잊었을 때만 쓰며, 지금 한 번만 보여 줍니다. 안전한 곳에 적어 두세요.")),
-    h("pre", { class: "org-secret" }, key),
-    h("label", { class: "check" }, saved, " ", t("복구 키를 안전한 곳에 보관했습니다")));
-  await modal(t("복구 키"), body, [
-    { label: t("복사"), kind: "ghost", run: () => { void copyText(key); return false; } },
-    { label: t("확인"), kind: "primary", run: () => { if (!saved.checked) { toast(t("보관했는지 확인해 주세요"), "err"); return false; } } },
-  ]);
+    h("p", { class: "hint" }, t("조직은 이 금고가 지킵니다. 금고를 열면 조직도 열리고, 따로 비밀번호를 묻지 않습니다. 다른 PC 로 옮기려면 설정의 백업 파일에 조직을 포함하세요.")),
+    h("div", { class: "actions" }, go, back ? h("button", { class: "btn ghost", onclick: back }, t("뒤로")) : null)));
 }
 
 function paintLocked(page: HTMLElement, repaint: () => Promise<void>) {
@@ -171,14 +143,9 @@ function paintLocked(page: HTMLElement, repaint: () => Promise<void>) {
     } catch (e) { toast(errText(e), "err"); pw.select(); }
   };
   pw.addEventListener("keydown", (e) => { if (e.key === "Enter") void open(); });
-  const rec = h("button", { class: "btn ghost", onclick: async () => {
-    const k = h("input", { type: "text", spellcheck: false, autocomplete: "off" });
-    const n = h("input", { type: "password", autocomplete: "new-password" });
-    const pick = await modal(t("복구 키로 열기"), h("div", {}, field(t("복구 키"), k), field(t("새 조직 파일 비밀번호"), n)), [{ label: t("취소"), kind: "ghost" }, { label: t("열기"), kind: "primary" }]);
-    if (pick !== 1) return;
-    try { await api.org("unlock_recovery", { recovery_key: k.value.trim(), new_password: n.value }); await repaint(); } catch (e) { toast(errText(e), "err"); }
-  } }, t("비밀번호를 잊었습니다"));
-  page.append(h("div", { class: "card org-form" }, h("h2", {}, t("조직 파일 열기")), field(t("조직 파일 비밀번호"), pw), h("div", { class: "actions" }, h("button", { class: "btn primary", onclick: () => void open() }, t("열기")), rec)));
+  page.append(h("div", { class: "card org-form" }, h("h2", {}, t("조직 파일 열기")),
+    h("p", { class: "hint" }, t("이 조직은 예전 방식으로 만들어져 비밀번호가 필요합니다. 한 번만 입력하면 그 뒤로는 금고를 열 때 조직도 저절로 열립니다.")),
+    field(t("조직 파일 비밀번호"), pw), h("div", { class: "actions" }, h("button", { class: "btn primary", onclick: () => void open() }, t("열기")))));
   pw.focus();
 }
 
@@ -189,7 +156,7 @@ function paintMain(page: HTMLElement, ov: Overview, repaint: () => Promise<void>
   const titles: Record<Tab, string> = { members: t("구성원"), servers: t("서버"), grants: t("접속 권한"), link: t("구성원 접속"), sessions: t("세션 기록"), log: t("발급 기록"), settings: t("조직 설정") };
   page.append(h("div", { class: "org-head" },
     h("div", {}, h("h1", {}, `🏢 ${v.name} · ${titles[tab]}`), h("div", { class: "sub" }, t("구성원 {0}명 · 서버 {1}대 · 권한 {2}개", v.members.length, v.servers.length, v.grants.length)))));
-  if (v.backup_warning) page.append(h("div", { class: "org-warn" }, v.backup_warning, " ", h("button", { class: "btn", onclick: () => goTab("settings") }, t("백업하러 가기"))));
+  if (v.backup_warning) page.append(h("div", { class: "org-warn" }, v.backup_warning, " ", h("button", { class: "btn", onclick: () => window.dispatchEvent(new CustomEvent("ess-goto", { detail: "settings" })) }, t("백업하러 가기"))));
   const body = h("div", { class: "org-body" });
   page.append(body);
   if (tab === "members") paintMembers(body, v, repaint);
@@ -224,12 +191,8 @@ function paintSettings(body: HTMLElement, v: OrgView, repaint: () => Promise<voi
         try { await api.org("settings_set", { otp_required: otp.checked }); toast(otp.checked ? t("OTP 를 켰습니다") : t("OTP 를 껐습니다")); await repaint(); } catch (e) { toast(errText(e), "err"); }
       } }, t("저장")))));
   // the organization file itself: CA, backup, its password
-  paintFile(body, v, repaint);
+  paintFile(body, v);
   body.append(
-    h("div", { class: "card org-form" },
-      h("h2", {}, t("조직 닫기")),
-      h("p", { class: "hint" }, t("조직 파일을 닫습니다. 구성원 접속이 꺼지고 로그인해 있던 구성원도 모두 끊깁니다. 다시 열려면 조직 파일 비밀번호가 필요합니다. 구성원 접속을 켜 둔 동안에는 금고를 잠가도 조직 파일이 열려 있습니다(접속이 끊기지 않도록). 구성원 접속이 꺼져 있으면 금고를 잠글 때 같이 닫힙니다.")),
-      h("div", { class: "actions" }, h("button", { class: "btn", onclick: async () => { await api.org("lock"); await repaint(); } }, t("🔒 조직 닫기")))),
     h("div", { class: "card org-form" },
       h("h2", {}, t("조직 해체")),
       h("p", { class: "hint" }, t("모든 서버에서 구성원 접속 권한과 조직 인증서 신뢰 설정을 풀고, 조직 파일을 지웁니다. 되돌릴 수 없습니다. 지우기 전에 받아 둔 백업 파일은 그대로 남습니다.")),
@@ -269,7 +232,7 @@ async function paintLink(body: HTMLElement) {
     };
     box.append(
       h("h2", {}, t("구성원 접속")),
-      h("p", { class: "hint" }, t("켜 두면 구성원이 자기 PC 에서 이 PC 로 로그인해 접속 인증서를 받을 수 있습니다. 조직 파일이 열려 있고 이 프로그램이 켜져 있는 동안에만 받습니다. 금고를 잠가도(직접 잠그기·자동 잠금·화면 잠금) 켜 둔 동안은 구성원 접속이 끊기지 않으며, 그동안 이 PC 에서 조직을 관리하는 화면은 금고를 열어야 쓸 수 있습니다. 완전히 멈추려면 '끄기'나 '조직 닫기'를 하세요. 방화벽에서 이 포트의 접속을 허용해야 할 수 있습니다.")),
+      h("p", { class: "hint" }, t("켜 두면 구성원이 자기 PC 에서 이 PC 로 로그인해 접속 인증서를 받을 수 있습니다. 조직 파일이 열려 있고 이 프로그램이 켜져 있는 동안에만 받습니다. 금고를 잠가도(직접 잠그기·자동 잠금·화면 잠금) 켜 둔 동안은 구성원 접속이 끊기지 않으며, 그동안 이 PC 에서 조직을 관리하는 화면은 금고를 열어야 쓸 수 있습니다. 완전히 멈추려면 '끄기'를 하세요. 방화벽에서 이 포트의 접속을 허용해야 할 수 있습니다.")),
       h("div", { class: "org-kv" }, h("span", { class: "k" }, t("상태")), h("span", { class: `pill ${l.listening ? "ok" : "warn"}` }, l.listening ? t("켜짐 ({0})", l.listening) : t("꺼짐"))),
       h("div", { class: "org-kv" }, h("span", { class: "k" }, t("포트")), port),
       h("div", { class: "actions" }, l.listening ? h("button", { class: "btn", onclick: () => void act("link_stop") }, t("끄기")) : null, h("button", { class: "btn primary", onclick: () => void act("link_start") }, l.listening ? t("포트 바꿔 다시 켜기") : t("켜기"))),
@@ -615,7 +578,7 @@ function paintLog(body: HTMLElement, v: OrgView) {
   body.append(table, h("p", { class: "hint" }, t("서버의 sshd 로그에는 같은 키 ID 로 남아, 누가 언제 들어왔는지 이 기록과 맞춰 볼 수 있습니다.")));
 }
 
-function paintFile(body: HTMLElement, v: OrgView, repaint: () => Promise<void>) {
+function paintFile(body: HTMLElement, v: OrgView) {
   body.append(
     h("div", { class: "card org-form" },
       h("h2", {}, t("조직 CA")),
@@ -625,24 +588,6 @@ function paintFile(body: HTMLElement, v: OrgView, repaint: () => Promise<void>) 
       h("div", { class: "org-kv" }, h("span", { class: "k" }, t("파일")), h("code", { class: "v" }, v.path))),
     h("div", { class: "card org-form" },
       h("h2", {}, t("백업")),
-      h("p", { class: "hint" }, t("CA 키를 잃으면 모든 서버를 다시 설정해야 합니다. 백업 파일은 조직 파일과 같은 비밀번호로 암호화되어 있습니다.")),
-      h("div", { class: "actions" }, h("button", { class: "btn primary", onclick: async () => {
-        try {
-          const r = await api.org<{ path: string | null }>("backup_export");
-          if (r.path) toast(t("백업을 저장했습니다: {0}", r.path));
-          await repaint();
-        } catch (e) { toast(errText(e), "err"); }
-      } }, t("백업 내보내기")))),
-    h("div", { class: "card org-form" },
-      h("h2", {}, t("조직 파일 비밀번호")),
-      h("div", { class: "actions" }, h("button", { class: "btn", onclick: async () => {
-        const n = h("input", { type: "password", autocomplete: "new-password" });
-        const n2 = h("input", { type: "password", autocomplete: "new-password" });
-        const nh = h("span", { class: "hint" });
-        n.addEventListener("input", () => { nh.textContent = strengthHint(n.value, 10); });
-        const pick = await modal(t("비밀번호 바꾸기"), h("div", {}, field(t("새 비밀번호"), n), nh, field(t("새 비밀번호 확인"), n2)), [{ label: t("취소"), kind: "ghost" }, { label: t("바꾸기"), kind: "primary" }]);
-        if (pick !== 1) return;
-        if (n.value !== n2.value) return toast(t("비밀번호 확인이 다릅니다"), "err");
-        try { await api.org("change_password", { new_password: n.value }); toast(t("바꿨습니다")); } catch (e) { toast(errText(e), "err"); }
-      } }, t("비밀번호 바꾸기")))));
+      h("p", { class: "hint" }, t("조직은 금고의 백업 파일에 들어갑니다. 설정의 '백업 파일 만들기'에서 '조직 포함'을 켜세요. CA 키를 잃으면 모든 서버를 다시 설정해야 합니다.")),
+      h("div", { class: "actions" }, h("button", { class: "btn primary", onclick: () => window.dispatchEvent(new CustomEvent("ess-goto", { detail: "settings" })) }, t("설정에서 백업하기")))));
 }
