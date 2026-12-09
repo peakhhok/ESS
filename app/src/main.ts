@@ -11,7 +11,7 @@ import { renderEssLog } from "./esslogpage";
 import { chooseStatusServer, renderStatus } from "./statuspage";
 import { rememberCheckUpdates, showLock } from "./lock";
 import { renderSettings } from "./settings";
-import { renderOrg } from "./orgpage";
+import { orgIsHost, refreshOrgHost, renderOrg, setOrgTab } from "./orgpage";
 import { chooseToolsServer, renderTools } from "./toolspage";
 import { checkManually, checkSilently, clearAvailableUpdate, getAvailableUpdate, onUpdateChange, updateDialog } from "./updates";
 import { isAirgap, needsInternet, setAirgap } from "./airgap";
@@ -19,7 +19,7 @@ import { clear, h, toast } from "./util";
 import { bindWorkspace, disposeAllSessions, openServerNow, renderWorkspace } from "./workspace";
 
 import { t } from "./i18n";
-type View = "dashboard" | "servers" | "commands" | "logs" | "status" | "security" | "saved" | "services" | "containers" | "updates" | "schedules" | "accounts" | "firewall" | "keys" | "tools" | "esslog" | "org" | "settings";
+type View = "dashboard" | "servers" | "commands" | "logs" | "status" | "security" | "saved" | "services" | "containers" | "updates" | "schedules" | "accounts" | "firewall" | "keys" | "tools" | "esslog" | "org" | "orgservers" | "orggrants" | "orglink" | "orglog" | "orgfile" | "orgsettings" | "settings";
 
 // The browser's own right-click menu (back, reload, save as, print, developer tools) means nothing in this app.
 // Menus the app draws itself call preventDefault first; what is left is plain space. Text fields and a selected
@@ -64,6 +64,15 @@ window.addEventListener("ess-ai-toggle", () => document.querySelector(".nav .nav
 const NAV_DEFAULT = ["dashboard", "servers", "security", "ops", "tools", "esslog", "settings"];
 /** The beta build (with the organization feature) adds 조직 after 도구. */
 let orgOn = false;
+/** The pages of the organization (host PC), each a page of the left menu. */
+const ORG_TABS = { org: "members", orgservers: "servers", orggrants: "grants", orglink: "link", orglog: "log", orgfile: "file", orgsettings: "settings" } as const;
+const isOrgView = (v: View): v is keyof typeof ORG_TABS => v in ORG_TABS;
+window.addEventListener("ess-org-tab", (e) => {
+  const tab = (e as CustomEvent<string>).detail;
+  const v = (Object.keys(ORG_TABS) as (keyof typeof ORG_TABS)[]).find((k) => ORG_TABS[k] === tab);
+  if (v) { view = v; paintContent(); paintNav(); }
+});
+window.addEventListener("ess-org-mode", () => paintNav());
 const navDefault = () => (orgOn ? ["dashboard", "servers", "security", "ops", "tools", "org", "esslog", "settings"] : NAV_DEFAULT);
 /** The pages inside the 서버 group, in this order. */
 const SERVER_PAGES: View[] = ["servers", "commands", "keys", "logs", "status", "firewall"];
@@ -228,7 +237,7 @@ function paintNav() {
     dashboard: item("dashboard", t("🏠 대시보드")),
     servers: serverGroup(),
     security: pageGroup("security", t("🔍 보안 리포트"), [["security", t("리포트 생성")], ["saved", t("🗂 저장된 리포트")]]),
-    ops: pageGroup("ops", t("🛠 서버 운영"), [["services", t("🧩 서비스")], ["containers", t("🐳 컨테이너")], ["updates", t("⬆ 업데이트")], ["schedules", t("⏰ 예약 작업")], ["accounts", t("👤 계정 목록")]]), tools: item("tools", t("🧰 운용 도구")), esslog: item("esslog", t("📋 ESS 로그")), ...(orgOn ? { org: item("org", t("🏢 조직")) } : {}), settings: item("settings", t("⚙  설정")),
+    ops: pageGroup("ops", t("🛠 서버 운영"), [["services", t("🧩 서비스")], ["containers", t("🐳 컨테이너")], ["updates", t("⬆ 업데이트")], ["schedules", t("⏰ 예약 작업")], ["accounts", t("👤 계정 목록")]]), tools: item("tools", t("🧰 운용 도구")), esslog: item("esslog", t("📋 ESS 로그")), ...(orgOn ? { org: orgIsHost ? pageGroup("org", t("🏢 조직"), [["org", t("구성원")], ["orgservers", t("서버")], ["orggrants", t("접속 권한")], ["orglink", t("구성원 접속")], ["orglog", t("발급 기록")], ["orgfile", t("조직 파일")], ["orgsettings", t("조직 설정")]]) : item("org", t("🏢 조직")) } : {}), settings: item("settings", t("⚙  설정")),
   };
   const order = navOrder();
   // the menu scrolls by itself when everything is open; the Claude Code and version buttons below stay in place
@@ -237,7 +246,7 @@ function paintNav() {
   for (const id of order) {
     const el = items[id];
     if (!el) continue;
-    if (id === "security" || id === "ops") attachNavDrag(el, id, el.querySelector<HTMLElement>(".nav-head") ?? el);
+    if (id === "security" || id === "ops" || (id === "org" && orgIsHost)) attachNavDrag(el, id, el.querySelector<HTMLElement>(".nav-head") ?? el);
     else if (id !== "servers") attachNavDrag(el, id);
     scroller.append(el);
   }
@@ -305,12 +314,12 @@ function paintContent() {
   else if (view === "keys") renderKeys(content, overview, reload);
   else if (view === "tools") renderTools(content, overview);
   else if (view === "esslog") renderEssLog(content);
-  else if (view === "org") void renderOrg(content, overview, async (id) => {
+  else if (isOrgView(view)) { setOrgTab(ORG_TABS[view]); void renderOrg(content, overview, async (id) => {
     await load();
     view = "servers";
     paintContent(); paintNav();
     openServerNow(id);
-  });
+  }); }
   else renderSettings(content, overview, appVersion, reload);
 }
 
@@ -327,6 +336,7 @@ async function showApp() {
     return void toast(String(e), "err");
   }
   orgOn = await api.orgAvailable().catch(() => false);
+  if (orgOn) await refreshOrgHost();
   paintNav();
   paintContent();
   if (overview) rememberCheckUpdates(overview.settings.check_updates);

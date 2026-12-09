@@ -37,6 +37,8 @@ fn now() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
+const NEED_DEFAULT_PASSWORD: &str = "먼저 '조직 설정'에서 사용자 기본 비밀번호를 정하세요. 새 구성원은 이 비밀번호로 처음 로그인하고, 그때 본인 비밀번호로 바꿉니다.";
+
 fn inv(s: impl Into<String>) -> Error {
     Error::Invalid(s.into())
 }
@@ -58,6 +60,26 @@ pub struct Payload {
     /// The host's own TLS identity and where it listens for members (made on first use).
     #[serde(default)]
     pub link: Option<link::LinkConfig>,
+    /// What the administrator decided for the whole organization.
+    #[serde(default)]
+    pub settings: OrgSettings,
+}
+
+/// Organization-wide choices (kept inside the encrypted file).
+#[derive(Serialize, Deserialize, Default, Clone)]
+pub struct OrgSettings {
+    /// The first password every new member gets (they must change it at the first sign-in). Needed to add anyone.
+    #[serde(default)]
+    pub default_password: Option<String>,
+    /// Sign-in needs a code from an authenticator app (Google Authenticator and the like). Off: name and password only.
+    #[serde(default)]
+    pub otp_required: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct SettingsView {
+    pub default_password_set: bool,
+    pub otp_required: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -127,6 +149,7 @@ pub struct OrgView {
     /// Plain-language reminder when there is no recent backup of the organization file.
     pub backup_warning: Option<String>,
     pub path: String,
+    pub settings: SettingsView,
 }
 
 /// Shown once when a member is created or reset.
@@ -209,7 +232,7 @@ impl OrgService {
         let hash = hash_password(password).map_err(org_err)?;
         let org = Org::new(org_name.trim(), new_id(), root_username, hash, now()).map_err(org_err)?;
         let ca = CaKey::generate().map_err(org_err)?;
-        let payload = Payload { org, enrolled: BTreeMap::new(), access: BTreeMap::new(), link: None };
+        let payload = Payload { org, enrolled: BTreeMap::new(), access: BTreeMap::new(), link: None, settings: OrgSettings::default() };
         let (mut store, recovery) = OrgStore::create(&self.path, password, payload).map_err(org_err)?;
         store.secrets_mut().set_ca_private_openssh(ca.private_openssh_zeroizing().to_string());
         store.save().map_err(org_err)?;
@@ -373,8 +396,51 @@ impl OrgService {
                 issued,
                 backup_warning: s.backup_warning(t, BACKUP_MAX_AGE_DAYS).map(|w| w.to_string()),
                 path: self.path.display().to_string(),
+                settings: SettingsView { default_password_set: p.settings.default_password.is_some(), otp_required: p.settings.otp_required },
             })
         })
+    }
+
+    // ---- organization settings, dissolving ------------------------------------------------------
+
+    /// Change what applies to the whole organization (`None` leaves a value as it is).
+    pub fn set_settings(&self, default_password: Option<&str>, otp_required: Option<bool>) -> Result<()> {
+        self.with(|s| {
+            let actor = Self::root_id(s);
+            authz::can(&s.data().org, &actor, &Action::AddServer, now()).map_err(org_err)?;
+            let before = s.data().settings.clone();
+            if let Some(pw) = default_password {
+                check_policy(pw, "").map_err(org_err)?;
+                s.data_mut().settings.default_password = Some(pw.to_string());
+            }
+            if let Some(o) = otp_required {
+                s.data_mut().settings.otp_required = o;
+            }
+            if s.save().is_err() {
+                s.data_mut().settings = before;
+                return Err(inv("저장하지 못했습니다. 다시 시도하세요"));
+            }
+            Ok(())
+        })
+    }
+
+    /// Delete the organization file. Only an organization without servers can be dissolved (the screen takes the
+    /// access off every server first), so no server is left trusting a CA nobody holds any more.
+    pub fn dissolve(&self) -> Result<()> {
+        self.with(|s| {
+            let actor = Self::root_id(s);
+            authz::can(&s.data().org, &actor, &Action::AddServer, now()).map_err(org_err)?;
+            if !s.data().org.servers.is_empty() {
+                return Err(inv("서버가 남아 있습니다. 먼저 모든 서버를 조직에서 제외하세요"));
+            }
+            Ok(())
+        })?;
+        self.lock();
+        std::fs::remove_file(&self.path).map_err(|e| inv(format!("조직 파일을 지우지 못했습니다: {e}")))?;
+        let mut lockfile = self.path.clone().into_os_string();
+        lockfile.push(".lock");
+        let _ = std::fs::remove_file(lockfile);
+        Ok(())
     }
 
     // ---- members --------------------------------------------------------------------------------
@@ -387,9 +453,9 @@ impl OrgService {
     /// be shown once. The second factor is *not* made here: the person sets it up themselves at the first
     /// login (so the administrator never sees the TOTP secret or the recovery codes), and any earlier
     /// secret, recovery code or accepted time step is dropped.
-    fn credentials_for(m: &mut Member) -> Result<NewMember> {
-        let pw = generate_initial_password();
-        m.password_hash = hash_password(&pw).map_err(org_err)?;
+    fn credentials_for(m: &mut Member, default_password: &str) -> Result<NewMember> {
+        let pw = default_password;
+        m.password_hash = hash_password(pw).map_err(org_err)?;
         m.must_change_password = true;
         m.totp_secret = None;
         m.totp_enrolled = false;
@@ -401,6 +467,7 @@ impl OrgService {
     /// Add a sub-admin (`parent_id` ignored: always under root) or a user (under root or a sub-admin).
     pub fn add_member(&self, role: Role, username: &str, parent_id: Option<&str>) -> Result<NewMember> {
         self.with(|s| {
+            let default_pw = s.data().settings.default_password.clone().ok_or_else(|| inv(NEED_DEFAULT_PASSWORD))?;
             let actor = Self::root_id(s);
             let t = now();
             let id = new_id();
@@ -422,7 +489,7 @@ impl OrgService {
             };
             let _ = parent;
             let m = s.data_mut().org.member_mut(&id).ok_or_else(|| inv("member vanished"))?;
-            let shown = Self::credentials_for(m)?;
+            let shown = Self::credentials_for(m, &default_pw)?;
             s.data().org.validate().map_err(org_err)?;
             s.save().map_err(org_err)?;
             Ok(shown)
@@ -439,8 +506,9 @@ impl OrgService {
             if id == actor {
                 return Err(inv("root 의 비밀번호는 '조직 파일 비밀번호 바꾸기'로 바꿉니다"));
             }
+            let default_pw = s.data().settings.default_password.clone().ok_or_else(|| inv(NEED_DEFAULT_PASSWORD))?;
             let m = s.data_mut().org.member_mut(id).ok_or_else(|| inv("구성원을 찾을 수 없습니다"))?;
-            let shown = Self::credentials_for(m)?;
+            let shown = Self::credentials_for(m, &default_pw)?;
             s.save().map_err(org_err)?;
             Ok(shown)
         })
@@ -748,12 +816,14 @@ mod tests {
     }
 
     const PW: &str = "correct horse battery staple";
+    const DPW: &str = "Welcome-Acme-2026";
 
     #[test]
     fn create_lock_unlock_and_the_pyramid() {
         let (_d, s) = svc();
         assert!(!s.status().exists);
         let rk = s.create("Acme", "hhok", PW).unwrap();
+        s.set_settings(Some(DPW), None).unwrap();
         assert!(!rk.is_empty());
         assert!(s.status().exists && s.status().unlocked);
         assert!(s.create("Again", "hhok", PW).is_err(), "no second organization");
@@ -792,6 +862,7 @@ mod tests {
     fn grants_drive_the_sync_plan_and_expiry_and_disabling_take_access_away() {
         let (_d, s) = svc();
         s.create("Acme", "hhok", PW).unwrap();
+        s.set_settings(Some(DPW), None).unwrap();
         s.add_member(Role::User, "park", None).unwrap();
         let park = s.view().unwrap().members.iter().find(|m| m.username == "park").unwrap().id.clone();
         let web = s.add_server("web", "10.0.0.1", 22, "vault-web").unwrap();
@@ -835,6 +906,7 @@ mod tests {
     fn a_certificate_is_issued_logged_and_only_for_a_live_grant() {
         let (_d, s) = svc();
         s.create("Acme", "hhok", PW).unwrap();
+        s.set_settings(Some(DPW), None).unwrap();
         s.add_member(Role::User, "park", None).unwrap();
         let park = s.view().unwrap().members.iter().find(|m| m.username == "park").unwrap().id.clone();
         let web = s.add_server("web", "10.0.0.1", 22, "vault-web").unwrap();
@@ -859,10 +931,12 @@ mod tests {
     fn a_reset_gives_new_secrets_and_a_backup_round_trips() {
         let (d, s) = svc();
         s.create("Acme", "hhok", PW).unwrap();
+        s.set_settings(Some(DPW), None).unwrap();
         let first = s.add_member(Role::User, "park", None).unwrap();
         let park = s.view().unwrap().members.iter().find(|m| m.username == "park").unwrap().id.clone();
         let second = s.reset_member(&park).unwrap();
-        assert_ne!(first.initial_password, second.initial_password);
+        assert_eq!(first.initial_password, second.initial_password, "a reset hands out the organization's default password again");
+        assert!(s.with(|st| Ok(st.data().org.member(&park).unwrap().must_change_password)).unwrap(), "and it has to be changed at the next sign-in");
         assert!(s.reset_member(&s.view().unwrap().root_id).is_err());
 
         let backup = d.path().join("org.backup");
@@ -885,6 +959,7 @@ mod tests {
         assert!(s.create("Acme", "hhok", "short").is_err());
         assert!(!s.status().exists);
         let rk = s.create("Acme", "hhok", PW).unwrap();
+        s.set_settings(Some(DPW), None).unwrap();
         s.lock();
         s.unlock_with_recovery(&rk, "another long passphrase 42").unwrap();
         s.lock();
@@ -903,6 +978,7 @@ mod tests {
     fn a_removed_name_stays_taken_and_disabling_or_removing_reports_the_servers_to_bring_in_line() {
         let (_d, s) = svc();
         s.create("Acme", "hhok", PW).unwrap();
+        s.set_settings(Some(DPW), None).unwrap();
         s.add_member(Role::User, "park", None).unwrap();
         let park = id_of(&s, "park");
         let web = s.add_server("web", "10.0.0.1", 22, "vault-web").unwrap();
@@ -930,6 +1006,7 @@ mod tests {
     fn what_a_scan_found_is_the_truth_not_the_hosts_record() {
         let (_d, s) = svc();
         s.create("Acme", "hhok", PW).unwrap();
+        s.set_settings(Some(DPW), None).unwrap();
         s.add_member(Role::User, "park", None).unwrap();
         s.add_member(Role::User, "choi", None).unwrap();
         let (park, choi) = (id_of(&s, "park"), id_of(&s, "choi"));
@@ -950,6 +1027,7 @@ mod tests {
     fn serials_stay_ahead_of_an_older_copy_and_a_second_instance_is_refused() {
         let (d, s) = svc();
         s.create("Acme", "hhok", PW).unwrap();
+        s.set_settings(Some(DPW), None).unwrap();
         s.add_member(Role::User, "park", None).unwrap();
         let park = id_of(&s, "park");
         let web = s.add_server("web", "10.0.0.1", 22, "vault-web").unwrap();
@@ -969,16 +1047,57 @@ mod tests {
     }
 
     #[test]
+    fn nobody_can_be_added_before_the_default_password_is_set_and_everybody_gets_that_password() {
+        let (_d, s) = svc();
+        s.create("Acme", "hhok", PW).unwrap();
+        assert!(!s.view().unwrap().settings.default_password_set);
+        let e = s.add_member(Role::User, "park", None).unwrap_err().to_string();
+        assert!(e.contains(NEED_DEFAULT_PASSWORD), "guides to the settings: {e}");
+        // too weak to be a password
+        assert!(s.set_settings(Some("short"), None).is_err());
+        s.set_settings(Some(DPW), None).unwrap();
+        let v = s.view().unwrap();
+        assert!(v.settings.default_password_set && !v.settings.otp_required);
+        assert_eq!(s.add_member(Role::User, "park", None).unwrap().initial_password, DPW);
+        assert_eq!(s.add_member(Role::SubAdmin, "kim", None).unwrap().initial_password, DPW);
+        // changing it later does not touch what existing members were given, only new ones
+        s.set_settings(Some("Another-Default-77"), Some(true)).unwrap();
+        assert!(s.view().unwrap().settings.otp_required);
+        assert_eq!(s.add_member(Role::User, "lee", None).unwrap().initial_password, "Another-Default-77");
+        // the choices survive a close and reopen
+        s.lock();
+        s.unlock(PW).unwrap();
+        assert!(s.view().unwrap().settings.otp_required);
+    }
+
+    #[test]
+    fn an_organization_with_servers_cannot_be_dissolved_but_an_empty_one_is_gone_for_good() {
+        let (d, s) = svc();
+        s.create("Acme", "hhok", PW).unwrap();
+        let web = s.add_server("web", "10.0.0.1", 22, "vault-web").unwrap();
+        assert!(s.dissolve().is_err(), "servers must be taken out first");
+        assert!(s.status().exists);
+        s.remove_server(&web).unwrap();
+        s.dissolve().unwrap();
+        assert!(!s.status().exists);
+        assert!(!d.path().join("org.ess-org").exists() || !s.status().exists);
+        // a new organization can be made afterwards
+        s.create("Next", "hhok", PW).unwrap();
+        assert_eq!(s.view().unwrap().name, "Next");
+    }
+
+    #[test]
     fn a_backup_that_cannot_be_used_leaves_no_file_behind() {
         let (d, s) = svc();
         s.create("Acme", "hhok", PW).unwrap();
+        s.set_settings(Some(DPW), None).unwrap();
         let backup = d.path().join("org.backup");
         s.export_backup(&backup).unwrap();
         // a file that decrypts fine but whose organization is broken (no root)
         let broken = d.path().join("broken.backup");
         {
             let p = d.path().join("tmp-broken.ess-org");
-            let payload = Payload { org: Org { name: "x".into(), members: vec![], servers: vec![], grants: vec![], issued: vec![], next_serial: 1, retired_usernames: vec![] }, enrolled: BTreeMap::new(), access: BTreeMap::new(), link: None };
+            let payload = Payload { org: Org { name: "x".into(), members: vec![], servers: vec![], grants: vec![], issued: vec![], next_serial: 1, retired_usernames: vec![] }, enrolled: BTreeMap::new(), access: BTreeMap::new(), link: None, settings: OrgSettings::default() };
             let (st, _) = OrgStore::create(&p, PW, payload).unwrap();
             drop(st);
             std::fs::copy(&p, &broken).unwrap();

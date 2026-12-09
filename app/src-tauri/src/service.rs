@@ -771,6 +771,9 @@ impl Service {
     }
 
     pub fn update_server(&self, id: &str, input: ServerInput) -> Result<()> {
+        if id.starts_with(ORG_CONN_PREFIX) {
+            return Err(Error::Invalid("조직 서버는 여기서 바꾸거나 지울 수 없습니다. 조직 관리자가 관리합니다.".into()));
+        }
         let r = self.update_server_inner(id, input);
         self.logged(r, "server", "서버 설정을 바꿨습니다", Some(id))
     }
@@ -818,6 +821,9 @@ impl Service {
     }
 
     pub fn remove_server(&self, id: &str) -> Result<()> {
+        if id.starts_with(ORG_CONN_PREFIX) {
+            return Err(Error::Invalid("조직 서버는 여기서 바꾸거나 지울 수 없습니다. 조직 관리자가 관리합니다.".into()));
+        }
         let name = self.with_vault(|v| Ok(v.data.server(id)?.name.clone()))?;
         self.with_vault_mut(|v| {
             v.data.remove_server(id)?;

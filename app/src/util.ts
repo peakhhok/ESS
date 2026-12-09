@@ -113,9 +113,10 @@ export function field(label: string, input: HTMLElement, hint?: string): HTMLEle
   return h("label", { class: "field" }, h("span", { class: "label" }, label), input, hint ? h("span", { class: "hint" }, hint) : null);
 }
 
-export function strengthHint(pw: string): string {
+/** `min`: the shortest password the place accepts (the vault takes 8, an organization file 10). */
+export function strengthHint(pw: string, min = 8): string {
   if (pw.length === 0) return "";
-  if (pw.length < 8) return t("최소 8자 이상이어야 합니다 (현재 {0}자)", pw.length);
+  if (pw.length < min) return min === 8 ? t("최소 8자 이상이어야 합니다 (현재 {0}자)", pw.length) : t("최소 {0}자 이상이어야 합니다 (현재 {1}자)", min, pw.length);
   const classes = [/[a-z]/, /[A-Z]/, /\d/, /[^A-Za-z0-9]/].filter((r) => r.test(pw)).length;
   if (pw.length >= 16 || (pw.length >= 12 && classes >= 3)) return t("좋은 비밀번호입니다");
   return t("사용 가능하지만, 더 길게 만들면 안전합니다 (문장형 비밀번호를 추천합니다)");

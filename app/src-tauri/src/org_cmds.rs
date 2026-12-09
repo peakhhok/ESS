@@ -432,6 +432,24 @@ pub async fn call(app: AppHandle, state: State<'_, AppState>, op: &str, a: Value
             tauri::async_runtime::spawn_blocking(move || o2.import_backup(&path, &a.password)).await.map_err(|x| x.to_string())?.map_err(e)?;
             ok(json!({ "path": "ok" }))
         }
+        "settings_set" => {
+            #[derive(Deserialize)]
+            struct A {
+                #[serde(default)]
+                default_password: Option<String>,
+                #[serde(default)]
+                otp_required: Option<bool>,
+            }
+            let a: A = args(&a)?;
+            let o2 = o.clone();
+            tauri::async_runtime::spawn_blocking(move || o2.set_settings(a.default_password.as_deref(), a.otp_required)).await.map_err(|x| x.to_string())?.map_err(e)?;
+            ok(json!({}))
+        }
+        "dissolve" => {
+            let o2 = o.clone();
+            tauri::async_runtime::spawn_blocking(move || o2.dissolve()).await.map_err(|x| x.to_string())?.map_err(e)?;
+            ok(json!({}))
+        }
         // ---- the host listens for members' PCs ----
         "link_status" => ok(link_status(&o)?),
         "link_start" => {
@@ -467,6 +485,7 @@ pub async fn call(app: AppHandle, state: State<'_, AppState>, op: &str, a: Value
             let a: A = args(&a)?;
             ok(json!({ "fingerprint": crate::org::member::peek(&a.addr).await.map_err(e)? }))
         }
+        "m_info" => ok(o.m_info().await.map_err(e)?),
         "m_connect" => {
             #[derive(Deserialize)]
             struct A {

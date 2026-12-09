@@ -255,10 +255,11 @@ impl OrgService {
             return Err(deny());
         }
         let snap = snap.ok_or_else(deny)?;
-        // second factor
-        let mut stage = if snap.must_change { Stage::ChangePassword } else if snap.enrolled { Stage::Ready } else { Stage::TotpSetup };
+        // second factor (only when the organization asks for it; if the setting cannot be read, it is asked for)
+        let otp = self.with(|s| Ok(s.data().settings.otp_required)).unwrap_or(true);
+        let mut stage = if snap.must_change { Stage::ChangePassword } else if !otp || snap.enrolled { Stage::Ready } else { Stage::TotpSetup };
         let mut redo = false;
-        if snap.enrolled {
+        if otp && snap.enrolled {
             redo = self.second_factor(&snap.id, code)?;
             if redo && stage == Stage::Ready {
                 stage = Stage::TotpSetup;
@@ -321,6 +322,7 @@ impl OrgService {
         if old.len() > MAX_PASSWORD || new.len() > MAX_PASSWORD {
             return Err(inv("비밀번호가 너무 깁니다"));
         }
+        let otp_on = self.with(|s| Ok(s.data().settings.otp_required)).unwrap_or(true);
         let (username, hash) = self.with(|s| {
             let m = Self::live_member(s, &id)?;
             Ok((m.username, m.password_hash))
@@ -336,7 +338,11 @@ impl OrgService {
             let before = (m.password_hash.clone(), m.must_change_password);
             m.password_hash = new_hash;
             m.must_change_password = false;
+            if !otp_on {
+                m.last_login = Some(t);
+            }
             let enrolled = m.totp_enrolled && !redo;
+            let otp = otp_on;
             if s.save().is_err() {
                 if let Some(m) = s.data_mut().org.member_mut(&id) {
                     m.password_hash = before.0;
@@ -344,7 +350,7 @@ impl OrgService {
                 }
                 return Err(inv("저장하지 못했습니다. 다시 시도하세요"));
             }
-            Ok(if enrolled { Stage::Ready } else { Stage::TotpSetup })
+            Ok(if !otp || enrolled { Stage::Ready } else { Stage::TotpSetup })
         })?;
         self.link().lockouts.lock().unwrap_or_else(|e| e.into_inner()).success(&username);
         self.set_stage(tok, stage);
@@ -464,6 +470,11 @@ impl OrgService {
         })
     }
 
+    /// What a PC may ask before signing in: the organization's name and whether a code is needed.
+    pub fn link_info(&self) -> Result<(String, bool)> {
+        self.with(|s| Ok((s.data().org.name.clone(), s.data().settings.otp_required)))
+    }
+
     pub fn link_logout(&self, tok: &str) {
         self.link().sessions.lock().unwrap_or_else(|e| e.into_inner()).remove(tok);
     }
@@ -569,6 +580,7 @@ fn handle_blocking(svc: &OrgService, ip: IpAddr, req: &Value) -> Value {
         "totp_confirm" => svc.link_totp_confirm(&tok, &text(req, "code")).map(|st| json!({ "ok": true, "stage": st })),
         "servers" => svc.link_servers(&tok).map(|v| json!({ "ok": true, "servers": v })),
         "issue" => svc.link_issue(&tok, &text(req, "server_id"), &text(req, "public_key")).map(|i| json!({ "ok": true, "certificate": i.certificate, "account": i.account, "host": i.host, "port": i.port, "server_name": i.server_name, "valid_before": i.valid_before, "host_key_fingerprint": i.host_key_fingerprint })),
+        "info" => svc.link_info().map(|(org, otp)| json!({ "ok": true, "org": org, "otp": otp })),
         "logout" => {
             svc.link_logout(&tok);
             Ok(json!({ "ok": true }))
@@ -586,6 +598,7 @@ mod tests {
     use super::*;
 
     const PW: &str = "correct horse battery staple";
+    const DPW: &str = "Welcome-Acme-2026";
     const NEW_PW: &str = "a brand new passphrase 77";
     const IP: &str = "10.1.2.3";
 
@@ -598,6 +611,7 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let s = OrgService::new(d.path().join("organization.ess-org"));
         s.create("Acme", "hhok", PW).unwrap();
+        s.set_settings(Some(DPW), Some(true)).unwrap();
         let nm = s.add_member(Role::User, "park", None).unwrap();
         let park = s.view().unwrap().members.iter().find(|m| m.username == "park").unwrap().id.clone();
         let web = s.add_server("web", "10.0.0.1", 22, "vault-web").unwrap();
@@ -642,6 +656,26 @@ mod tests {
         assert!(s.link_issue(&tok, &other, &pubkey()).is_err());
         // not a key the CA may sign
         assert!(s.link_issue(&tok, &web, "ssh-rsa AAAAB3NzaC1yc2E nope").is_err());
+    }
+
+    #[test]
+    fn with_otp_off_the_password_alone_is_enough_and_turning_it_on_asks_for_a_code_from_then_on() {
+        let (_d, s, initial, _park, web) = setup(None);
+        s.set_settings(None, Some(false)).unwrap();
+        assert_eq!(s.link_info().unwrap(), ("Acme".to_string(), false), "the sign-in form hides the code field");
+        let l = s.link_login(ip(), "park", &initial, "").unwrap();
+        assert_eq!(l.stage, Stage::ChangePassword);
+        assert_eq!(s.link_change_password(&l.token, &initial, NEW_PW).unwrap(), Stage::Ready, "no authenticator step");
+        assert!(s.link_issue(&l.token, &web, &pubkey()).is_ok());
+        let again = s.link_login(ip(), "park", NEW_PW, "").unwrap();
+        assert_eq!(again.stage, Stage::Ready);
+        // from the moment OTP is turned on, the member has to enroll before anything else works
+        s.set_settings(None, Some(true)).unwrap();
+        assert!(s.link_info().unwrap().1);
+        let l = s.link_login(ip(), "park", NEW_PW, "").unwrap();
+        assert_eq!(l.stage, Stage::TotpSetup);
+        assert!(s.link_issue(&l.token, &web, &pubkey()).is_err());
+        s.link_totp_begin(&l.token).unwrap();
     }
 
     #[test]

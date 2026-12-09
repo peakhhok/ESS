@@ -1115,6 +1115,9 @@ function closeSession(id: string) {
 
 // ---- context menus (multi-session) -------------------------------------------------------
 
+/** A server that came from an organization login (memory only, never in the vault). */
+const isOrgServer = (s: Server) => s.id.startsWith("org:");
+
 /** The collapsed "SSH 설정" entry shared by the server and tab menus. */
 function sshEntry(server: Server, back: () => void, startOpen = false) {
   const isPw = ov.keys.find((k) => k.id === server.key_id)?.kind === "password";
@@ -1137,6 +1140,7 @@ async function deleteServer(server: Server) {
 
 /** Right-click on a server: open another session, or close sessions of that server. */
 function serverMenu(x: number, y: number, server: Server, sshOpen = false) {
+  const org = isOrgServer(server);
   const mine = sessionsOf(server.id);
   const busy = connecting.has(server.id);
   const entries: MenuEntry[] = [
@@ -1152,6 +1156,9 @@ function serverMenu(x: number, y: number, server: Server, sshOpen = false) {
     }));
     if (mine.length > 1) entries.push({ label: t("✕ 모든 세션 종료"), danger: true, onClick: () => disconnect(server) });
   }
+  // A server reached through an organization login is the organization's: nothing about it is edited, deleted or
+  // reconfigured from here (it is not even in the vault).
+  if (org) return contextMenu(x, y, entries);
   entries.push("sep", sshEntry(server, () => serverMenu(x, y, server, true), sshOpen), forwardsEntry(server));
   entries.push("sep");
   if (server.jump_only) entries.push({ label: t("＋ 이 경유 서버 안에 서버 추가…"), onClick: () => void addServerWizard({ via: server.id }) });
@@ -1193,7 +1200,7 @@ function tabMenu(x: number, y: number, s: Session, sshOpen = false) {
     }
   }
   if (layout.state) entries.push({ label: t("▢ 분할 해제"), onClick: unsplit });
-  entries.push("sep", sshEntry(s.server, () => tabMenu(x, y, s, true), sshOpen), forwardsEntry(s.server));
+  if (!isOrgServer(s.server)) entries.push("sep", sshEntry(s.server, () => tabMenu(x, y, s, true), sshOpen), forwardsEntry(s.server));
   contextMenu(x, y, entries);
 }
 
@@ -1331,7 +1338,7 @@ function renderList() {
         s.tags.length ? h("div", {}, ...s.tags.map((t) => h("span", { class: "tag" }, t))) : null),
       h("div", { class: "actions" },
         group ? h("button", { class: "btn small ghost add-in", title: t("이 경유 서버 안에 서버 추가"), onclick: (e: Event) => { e.stopPropagation(); void addServerWizard({ via: s.id }); } }, "＋") : null,
-        h("button", { class: "btn small ghost edit", title: t("편집"), onclick: (e: Event) => { e.stopPropagation(); void serverDialog(s); } }, "✎"),
+        isOrgServer(s) ? null : h("button", { class: "btn small ghost edit", title: t("편집"), onclick: (e: Event) => { e.stopPropagation(); void serverDialog(s); } }, "✎"),
         // Nobody logs into a bastion much: its button only shows while it is connected (double-click or the menu opens a session).
         group && !isLive && !isBusy ? null : toggle));
   };
@@ -1483,6 +1490,7 @@ async function autoSetupDialog(server: Server) {
 }
 
 export async function serverDialog(existing?: Server, preset: { jumpOnly?: boolean; via?: string; name?: string; host?: string; port?: number; user?: string } = {}) {
+  if (existing && isOrgServer(existing)) { toast(t("조직 서버는 여기서 바꿀 수 없습니다. 조직 관리자가 관리합니다."), "err"); return; }
   const activeKeys = ov.keys.filter((k) => k.retired_at === null);
   if (activeKeys.length === 0) { toast(t("먼저 '키' 탭에서 SSH 키를 만들거나 비밀번호를 등록하세요"), "err"); return; }
   const name = h("input", { type: "text", value: existing?.name ?? preset.name ?? "", placeholder: t("예: web-01") });

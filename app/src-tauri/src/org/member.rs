@@ -123,6 +123,13 @@ impl OrgService {
         Ok(r)
     }
 
+    /// The organization's name and whether it asks for a code (asked before signing in, so the form can say so).
+    pub async fn m_info(&self) -> Result<Value> {
+        let r = self.m_call(json!({ "op": "info" })).await?;
+        let r = ck(&r)?;
+        Ok(json!({ "org": r["org"], "otp": r["otp"] }))
+    }
+
     pub async fn m_login(&self, username: &str, password: &str, code: &str) -> Result<Value> {
         let r = self.m_call(json!({ "op": "login", "username": username.trim(), "password": password, "code": code.trim() })).await?;
         let r = ck(&r)?.clone();
@@ -182,15 +189,16 @@ impl OrgService {
         let r = ck(&r)?.clone();
         let key = eph.with_certificate(s(&r, "certificate")).map_err(|e| inv(e.to_string()))?;
         let port = r.get("port").and_then(Value::as_u64).and_then(|p| u16::try_from(p).ok()).filter(|p| *p != 0).unwrap_or(22);
+        let org_label = load(self).map(|x| x.org).filter(|o| !o.is_empty()).unwrap_or_else(|| "org".to_string());
         let fp = r.get("host_key_fingerprint").and_then(Value::as_str).filter(|f| f.starts_with("SHA256:")).map(str::to_string);
         let server = Server {
             id: format!("{ORG_CONN_PREFIX}{server_id}"),
-            name: format!("{} (조직)", s(&r, "server_name")),
+            name: s(&r, "server_name").to_string(),
             host: s(&r, "host").to_string(),
             port,
             user: s(&r, "account").to_string(),
             key_id: key.id.clone(),
-            tags: vec!["org".to_string()],
+            tags: vec![org_label],
             host_key_fingerprint: fp,
             authorized_options: None,
             stale_key_ids: Vec::new(),
@@ -234,6 +242,7 @@ mod tests {
     use std::sync::Arc;
 
     const PW: &str = "correct horse battery staple";
+    const DPW: &str = "Welcome-Acme-2026";
 
     /// A host on a loopback port and a member PC (a second service in another directory) that signs in to it.
     #[tokio::test]
@@ -242,6 +251,7 @@ mod tests {
         let hd = tempfile::tempdir().unwrap();
         let host = Arc::new(OrgService::new(hd.path().join("organization.ess-org")));
         host.create("Acme", "hhok", PW).unwrap();
+        host.set_settings(Some(DPW), Some(true)).unwrap();
         let nm = host.add_member(Role::User, "park", None).unwrap();
         let park = host.view().unwrap().members.iter().find(|m| m.username == "park").unwrap().id.clone();
         let web = host.add_server("web", "10.0.0.1", 2222, "vault-web").unwrap();

@@ -5,6 +5,7 @@
 import { api, errText } from "./api";
 import { clear, copyText, field, fmtDateTime, h, modal, strengthHint, toast } from "./util";
 import { t } from "./i18n";
+import qrcode from "qrcode-generator";
 
 export type MemberStatus = {
   configured: boolean;
@@ -19,7 +20,6 @@ export type MemberStatus = {
 
 type MemberServer = { id: string; name: string; host: string; port: number; account: string; expires_at: number | null };
 
-const asciiFp = (s: string) => s.replace(/[\s:-]/g, "").replace(/^SHA256/i, "").toUpperCase();
 
 export async function memberStatus(): Promise<MemberStatus> {
   return api.org<MemberStatus>("m_status");
@@ -38,49 +38,29 @@ export async function paintMember(page: HTMLElement, st: MemberStatus, repaint: 
   await paintServers(page, st, repaint, openServer);
 }
 
-// ---- step 1: find the host and check its fingerprint ----------------------------------------------------
+// ---- step 1: find the host ------------------------------------------------------------------------------
 
 function paintPair(page: HTMLElement, repaint: () => Promise<void>, back: (() => void) | null) {
   const addr = h("input", { type: "text", spellcheck: false, placeholder: t("예: 192.168.0.10:8443") });
   const user = h("input", { type: "text", spellcheck: false, maxlength: "31", placeholder: t("관리자가 알려준 내 사용자 이름") });
-  const fpBox = h("div", { class: "org-fp" });
-  const typed = h("input", { type: "text", spellcheck: false, placeholder: t("관리자에게서 받은 지문 (AB:CD:…)") });
-  let seen = "";
-  const connect = h("button", { class: "btn primary", disabled: true, onclick: async () => {
+  const go = async () => {
+    connect.disabled = true;
     try {
-      await api.org("m_connect", { addr: addr.value.trim(), fingerprint: seen, username: user.value.trim() });
-      await repaint();
-    } catch (e) { toast(errText(e), "err"); }
-  } }, t("이 호스트에 연결"));
-  const verdict = h("div", { class: "hint" });
-  const compare = () => {
-    const a = asciiFp(typed.value);
-    const same = !!seen && a.length > 0 && a === asciiFp(seen);
-    connect.disabled = !same;
-    verdict.className = `hint ${same ? "ok" : a ? "err" : ""}`;
-    verdict.textContent = same ? t("지문이 같습니다.") : a ? t("지문이 다릅니다. 다른 곳에 연결됐거나 중간에서 가로채이고 있을 수 있습니다. 연결하지 마세요.") : "";
-  };
-  typed.addEventListener("input", compare);
-  const peek = h("button", { class: "btn", onclick: async () => {
-    clear(fpBox);
-    seen = "";
-    compare();
-    try {
+      // the host's fingerprint is taken the first time and checked on every later connection
       const r = await api.org<{ fingerprint: string }>("m_peek", { addr: addr.value.trim() });
-      seen = r.fingerprint;
-      fpBox.append(h("div", { class: "hint" }, t("이 호스트가 보여 주는 지문:")), h("pre", { class: "org-secret" }, seen), h("div", { class: "actions" }, h("button", { class: "btn small", onclick: () => void copyText(seen) }, t("복사"))));
-      compare();
-    } catch (e) { toast(errText(e), "err"); }
-  } }, t("지문 확인"));
+      await api.org("m_connect", { addr: addr.value.trim(), fingerprint: r.fingerprint, username: user.value.trim() });
+      await repaint();
+    } catch (e) { toast(errText(e), "err"); connect.disabled = false; }
+  };
+  const connect = h("button", { class: "btn primary", onclick: () => void go() }, t("연결"));
+  for (const i of [addr, user]) i.addEventListener("keydown", (e) => { if ((e as KeyboardEvent).key === "Enter") void go(); });
   page.append(h("div", { class: "card org-form" },
     h("h2", {}, t("호스트에 연결")),
-    h("p", { class: "hint" }, t("관리자에게서 호스트 주소·지문·사용자 이름·처음 비밀번호를 받았나요? 지문은 이 호스트가 진짜인지 확인하는 값입니다. 전화나 메신저 등 호스트와 다른 경로로 받은 값과 같은지 꼭 비교하세요.")),
+    h("p", { class: "hint" }, t("관리자에게서 받은 호스트 주소와 사용자 이름을 입력하세요. 처음 연결한 호스트는 기억해 두고, 이후에는 같은 호스트일 때만 연결합니다.")),
     field(t("호스트 주소"), addr, t("호스트 PC 의 주소와 포트")),
-    h("div", { class: "actions" }, peek),
-    fpBox,
-    field(t("받은 지문 붙여넣기"), typed), verdict,
     field(t("내 사용자 이름"), user),
     h("div", { class: "actions" }, connect, back ? h("button", { class: "btn ghost", onclick: back }, t("뒤로")) : null)));
+  addr.focus();
 }
 
 // ---- step 2: sign in -------------------------------------------------------------------------------------
@@ -89,6 +69,10 @@ function paintSignIn(page: HTMLElement, st: MemberStatus, repaint: () => Promise
   const user = h("input", { type: "text", spellcheck: false, value: st.username ?? "", autocomplete: "username" });
   const pw = h("input", { type: "password", autocomplete: "current-password" });
   const code = h("input", { type: "text", inputmode: "numeric", autocomplete: "one-time-code", maxlength: "20", placeholder: t("인증 앱의 6자리 코드") });
+  const codeRow = field(t("인증 코드"), code, t("인증 앱(Google Authenticator)의 6자리 코드입니다. 처음 등록하기 전이면 비워 두세요. 복구 코드를 쓰면 한 번만 들어가고, 바로 인증 앱을 다시 설정해야 합니다."));
+  codeRow.style.display = "none";
+  // the organization says whether it asks for a code at all
+  api.org<{ otp: boolean }>("m_info").then((i) => { if (i.otp) codeRow.style.display = ""; }).catch(() => { codeRow.style.display = ""; });
   const go = async () => {
     try {
       await api.org("m_login", { username: user.value.trim(), password: pw.value, code: code.value.trim() });
@@ -101,7 +85,7 @@ function paintSignIn(page: HTMLElement, st: MemberStatus, repaint: () => Promise
     h("div", { class: "hint" }, t("호스트 {0}", st.addr ?? "")),
     field(t("사용자 이름"), user),
     field(t("비밀번호"), pw),
-    field(t("인증 코드"), code, t("처음 로그인할 때는 비워 두세요. 복구 코드를 쓰면 한 번만 들어가고, 바로 인증 앱을 다시 설정해야 합니다.")),
+    codeRow,
     h("div", { class: "actions" },
       h("button", { class: "btn primary", onclick: () => void go() }, t("로그인")),
       h("button", { class: "btn ghost", onclick: async () => {
@@ -120,7 +104,7 @@ function paintChangePassword(page: HTMLElement, st: MemberStatus, repaint: () =>
   const n1 = h("input", { type: "password", autocomplete: "new-password" });
   const n2 = h("input", { type: "password", autocomplete: "new-password" });
   const hint = h("span", { class: "hint" });
-  n1.addEventListener("input", () => { hint.textContent = strengthHint(n1.value); });
+  n1.addEventListener("input", () => { hint.textContent = strengthHint(n1.value, 10); });
   const go = h("button", { class: "btn primary", onclick: async () => {
     if (n1.value !== n2.value) return toast(t("비밀번호 확인이 다릅니다"), "err");
     go.disabled = true;
@@ -156,7 +140,6 @@ function paintTotpSetup(page: HTMLElement, st: MemberStatus, repaint: () => Prom
 
 function showSetup(body: HTMLElement, r: { secret: string; uri: string; recovery_codes: string[] }, repaint: () => Promise<void>) {
   clear(body);
-  const copy = (label: string, value: string) => h("div", { class: "org-kv" }, h("span", { class: "k" }, label), h("code", { class: "v" }, value), h("button", { class: "btn small", onclick: () => void copyText(value) }, t("복사")));
   const codes = r.recovery_codes.join("\n");
   const saved = h("input", { type: "checkbox" });
   const code = h("input", { type: "text", inputmode: "numeric", autocomplete: "one-time-code", maxlength: "10", placeholder: "123456" });
@@ -168,11 +151,17 @@ function showSetup(body: HTMLElement, r: { secret: string; uri: string; recovery
       await repaint();
     } catch (e) { toast(errText(e), "err"); code.select(); }
   } }, t("확인하고 마치기"));
+  // the QR code is drawn here, on this PC: the secret goes nowhere else
+  const qr = qrcode(0, "M");
+  qr.addData(r.uri);
+  qr.make();
+  const qrBox = h("div", { class: "org-qr" });
+  qrBox.innerHTML = qr.createSvgTag({ cellSize: 5, margin: 4, scalable: true });
   body.append(
     h("h2", {}, t("2/2 · 2단계 인증 설정")),
-    h("p", {}, t("1. 인증 앱에서 '직접 입력(설정 키)'을 골라 아래 키를 넣으세요.")),
-    copy(t("설정 키"), r.secret),
-    copy(t("otpauth 주소"), r.uri),
+    h("p", {}, t("1. 폰의 인증 앱(Google Authenticator)에서 '+' → 'QR 코드 스캔'을 눌러 아래 QR 코드를 비추세요.")),
+    qrBox,
+    h("details", { class: "org-manual" }, h("summary", {}, t("QR 을 스캔할 수 없나요? 설정 키를 직접 입력")), h("div", { class: "org-kv" }, h("span", { class: "k" }, t("설정 키")), h("code", { class: "v" }, r.secret), h("button", { class: "btn small", onclick: () => void copyText(r.secret) }, t("복사")))),
     h("p", {}, t("2. 복구 코드 {0}개를 안전한 곳에 적어 두세요. 폰을 잃어버렸을 때 한 번씩만 쓸 수 있습니다. 이 화면을 벗어나면 다시 볼 수 없습니다.", r.recovery_codes.length)),
     h("pre", { class: "org-secret" }, codes),
     h("div", { class: "actions" }, h("button", { class: "btn small", onclick: () => void copyText(codes) }, t("복구 코드 복사"))),
