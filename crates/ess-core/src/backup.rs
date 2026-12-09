@@ -421,7 +421,7 @@ mod tests {
         let (mut d, sid, _kid) = data_with_server();
         d.sudo.insert(sid.clone(), Secret::new("s3cret"));
         d.push_history(ChangeRecord { at: 1, server_id: sid.clone(), server_name: "web".into(), kind: "sshd".into(), summary: "x".into(), outcome: "applied".into(), detail: String::new(), revert: None });
-        let all = BackupOptions { keys: true, sudo: true, history: true, chats: true };
+        let all = BackupOptions { keys: true, sudo: true, history: true, chats: true, org: false };
         let s = open(&create_with_params(&d, all, "pw", 1, fast()).unwrap(), "pw").unwrap().summary();
         assert_eq!((s.servers, s.keys, s.sudo, s.history), (1, 1, 1, 1));
         let s = open(&create_with_params(&d, BackupOptions { keys: true, ..Default::default() }, "pw", 1, fast()).unwrap(), "pw").unwrap().summary();
