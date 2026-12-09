@@ -7,7 +7,7 @@ import { clear, copyText, field, fmtDate, fmtDateTime, h, modal, strengthHint, t
 import { t } from "./i18n";
 import { memberStatus, paintMember } from "./orgmember";
 
-type Tab = "members" | "servers" | "grants" | "link" | "log" | "file" | "settings";
+type Tab = "members" | "servers" | "grants" | "link" | "sessions" | "log" | "settings";
 let tab: Tab = "members";
 /** Which page of the organization the left menu asked for. */
 export function setOrgTab(t: Tab) { tab = t; }
@@ -186,19 +186,19 @@ function paintLocked(page: HTMLElement, repaint: () => Promise<void>) {
 
 function paintMain(page: HTMLElement, ov: Overview, repaint: () => Promise<void>) {
   const v = view!;
-  const titles: Record<Tab, string> = { members: t("구성원"), servers: t("서버"), grants: t("접속 권한"), link: t("구성원 접속"), log: t("발급 기록"), file: t("조직 파일"), settings: t("조직 설정") };
+  const titles: Record<Tab, string> = { members: t("구성원"), servers: t("서버"), grants: t("접속 권한"), link: t("구성원 접속"), sessions: t("세션 기록"), log: t("발급 기록"), settings: t("조직 설정") };
   page.append(h("div", { class: "org-head" },
     h("div", {}, h("h1", {}, `🏢 ${v.name} · ${titles[tab]}`), h("div", { class: "sub" }, t("구성원 {0}명 · 서버 {1}대 · 권한 {2}개", v.members.length, v.servers.length, v.grants.length)))));
-  if (v.backup_warning) page.append(h("div", { class: "org-warn" }, v.backup_warning, " ", h("button", { class: "btn", onclick: () => goTab("file") }, t("백업하러 가기"))));
+  if (v.backup_warning) page.append(h("div", { class: "org-warn" }, v.backup_warning, " ", h("button", { class: "btn", onclick: () => goTab("settings") }, t("백업하러 가기"))));
   const body = h("div", { class: "org-body" });
   page.append(body);
   if (tab === "members") paintMembers(body, v, repaint);
   else if (tab === "servers") paintServers(body, v, ov, repaint);
   else if (tab === "grants") paintGrants(body, v, repaint);
   else if (tab === "link") void paintLink(body);
+  else if (tab === "sessions") paintSessions(body, v);
   else if (tab === "log") paintLog(body, v);
-  else if (tab === "settings") paintSettings(body, v, repaint);
-  else paintFile(body, v, repaint);
+  else paintSettings(body, v, repaint);
 }
 
 /** Organization-wide choices: the first password of new members, the authenticator-app requirement, closing and dissolving. */
@@ -222,7 +222,10 @@ function paintSettings(body: HTMLElement, v: OrgView, repaint: () => Promise<voi
       h("label", { class: "check" }, otp, " ", t("조직 OTP 사용")),
       h("div", { class: "actions" }, h("button", { class: "btn primary", onclick: async () => {
         try { await api.org("settings_set", { otp_required: otp.checked }); toast(otp.checked ? t("OTP 를 켰습니다") : t("OTP 를 껐습니다")); await repaint(); } catch (e) { toast(errText(e), "err"); }
-      } }, t("저장")))),
+      } }, t("저장")))));
+  // the organization file itself: CA, backup, its password
+  paintFile(body, v, repaint);
+  body.append(
     h("div", { class: "card org-form" },
       h("h2", {}, t("조직 닫기")),
       h("p", { class: "hint" }, t("조직 파일을 닫습니다. 구성원 접속이 꺼지고 로그인해 있던 구성원도 모두 끊깁니다. 다시 열려면 조직 파일 비밀번호가 필요합니다. 구성원 접속을 켜 둔 동안에는 금고를 잠가도 조직 파일이 열려 있습니다(접속이 끊기지 않도록). 구성원 접속이 꺼져 있으면 금고를 잠글 때 같이 닫힙니다.")),
@@ -558,6 +561,49 @@ function paintGrants(body: HTMLElement, v: OrgView, repaint: () => Promise<void>
   table.append(tb);
   if (rows.length) body.append(table);
   body.append(h("p", { class: "hint" }, t("권한을 주면 그 서버에 사용자 이름과 같은 계정이 비밀번호 없이 만들어지고(기본은 sudo 없음), 그 사용자의 인증서만 들어올 수 있게 됩니다. 이미 준 권한의 sudo 는 같은 사용자·서버로 '권한 주기'를 다시 눌러 바꿉니다. 기한이 지나면 새 인증서가 나오지 않으며, 이미 받은 인증서는 최대 8시간 안에 끝납니다. 만료된 권한은 '접속 권한 동기화'로 서버에서도 지웁니다. 회수하면 접속 중인 세션도 끊습니다.")));
+}
+
+type OrgSession = { at: number; ended_at: number | null; account: string; from: string; key_id: string; serial: number | null };
+
+/** Who logged in to a server with a certificate of this organization and when, read from that server's own log. */
+function paintSessions(body: HTMLElement, v: OrgView) {
+  const servers = v.servers.filter((s) => s.enrolled_at != null);
+  if (!servers.length) return void body.append(h("p", { class: "hint" }, t("조직에 설정된 서버가 아직 없습니다. '서버' 탭에서 서버를 설정하면 그 서버의 접속 기록을 볼 수 있습니다.")));
+  const srv = h("select", {}, ...servers.map((s) => h("option", { value: s.id }, s.name))) as HTMLSelectElement;
+  const days = h("select", {}, ...[[1, t("1일")], [7, t("7일")], [30, t("30일")], [90, t("90일")]].map(([d, l]) => h("option", { value: String(d), selected: d === 7 }, String(l)))) as HTMLSelectElement;
+  const who = h("select", {}, h("option", { value: "" }, t("모든 사용자")), ...v.members.filter((m) => m.role !== "root").map((m) => h("option", { value: m.username }, m.username))) as HTMLSelectElement;
+  const out = h("div", {});
+  let last: OrgSession[] = [];
+  const draw = () => {
+    clear(out);
+    const rows = last.filter((x) => !who.value || x.account === who.value);
+    if (!rows.length) return void out.append(h("p", { class: "hint" }, last.length ? t("선택한 사용자의 기록이 없습니다.") : t("이 기간에 조직 인증서로 접속한 기록이 없습니다.")));
+    const table = h("table", { class: "org-table" }, h("thead", {}, h("tr", {}, ...[t("접속 시작"), t("끝"), t("사용자"), t("접속한 주소"), t("인증서")].map((x) => h("th", {}, x)))));
+    const tb = h("tbody", {});
+    for (const x of rows) {
+      tb.append(h("tr", {},
+        h("td", {}, fmtDateTime(x.at)),
+        h("td", {}, x.ended_at ? fmtDateTime(x.ended_at) : h("span", { class: "hint" }, t("기록 없음(접속 중일 수 있음)"))),
+        h("td", {}, x.account), h("td", {}, x.from), h("td", {}, h("code", {}, x.serial != null ? `#${x.serial} ${x.key_id}` : x.key_id))));
+    }
+    table.append(tb);
+    out.append(table);
+  };
+  who.addEventListener("change", draw);
+  const load = h("button", { class: "btn primary", onclick: async () => {
+    const name = srv.selectedOptions[0]?.textContent ?? "";
+    try {
+      const r = await withSudo(name, (s) => api.org<{ sessions: OrgSession[]; other: number }>("sessions", { server_id: srv.value, days: Number(days.value), ...s }));
+      if (!r) return;
+      last = r.sessions;
+      draw();
+      if (r.other) toast(t("이 조직이 아닌 인증서로 접속한 {0}건은 표시하지 않았습니다", r.other));
+    } catch (e) { toast(errText(e), "err"); }
+  } }, t("기록 불러오기"));
+  body.append(
+    h("div", { class: "org-bar" }, field(t("서버"), srv), field(t("기간"), days), field(t("사용자"), who), load),
+    out,
+    h("p", { class: "hint" }, t("서버의 로그(journald 또는 /var/log/auth.log)에서 읽어 오므로 서버가 로그를 보관하는 기간까지만 보입니다. 서버의 관리자 권한(sudo)이 필요하며, 이 기록은 조직 파일에 저장하지 않습니다. 접속 시각은 서버가 남긴 그대로입니다.")));
 }
 
 function paintLog(body: HTMLElement, v: OrgView) {

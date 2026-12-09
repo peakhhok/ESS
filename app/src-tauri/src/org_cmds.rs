@@ -423,6 +423,30 @@ pub async fn call(app: AppHandle, state: State<'_, AppState>, op: &str, a: Value
             leftovers(&state, &a.server_id, &a.sudo, &mut r).await;
             ok(r)
         }
+        "sessions" => {
+            // Who logged in with a certificate of this organization, read from the target server's own log.
+            #[derive(Deserialize)]
+            struct A {
+                server_id: String,
+                #[serde(default)]
+                days: Option<u32>,
+                #[serde(flatten)]
+                sudo: Sudo,
+            }
+            let a: A = args(&a)?;
+            org(&state)?;
+            if !o.is_enrolled(&a.server_id).map_err(e)? {
+                return Err("이 서버는 아직 조직에 설정되지 않았습니다.".into());
+            }
+            let vault_id = o.server_vault_id(&a.server_id).map_err(e)?;
+            let (server, key, via) = state.svc.terminal_target(&vault_id).map_err(e)?;
+            let pw = pick_sudo(&state.svc, &vault_id, &key, a.sudo.sudo_password.clone(), a.sudo.use_login_password);
+            let ca = o.view().map_err(e)?.ca_fingerprint;
+            let all = ess_ssh::org_sessions(&server, &key, &via, pw.as_deref(), a.days.unwrap_or(7), Timeouts::default()).await.map_err(|x| x.to_string())?;
+            // only this organization's certificates: a login with some other CA's certificate is not ours to show
+            let (mine, other): (Vec<_>, Vec<_>) = all.into_iter().partition(|s| s.ca == ca);
+            ok(json!({ "sessions": mine, "other": other.len() }))
+        }
         "purge" => {
             #[derive(Deserialize)]
             struct A {

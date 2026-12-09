@@ -631,8 +631,8 @@ mod tests {
         }
         let p = OrgPaths::default();
         assert!(access_payload(&p, &[AccessOp::Deny { account: "a;b".into() }]).is_err());
-        assert!(access_payload(&p, &[AccessOp::Allow { account: "alice".into(), principals: vec!["x'y".into()] }]).is_err());
-        assert!(access_payload(&p, &[AccessOp::Allow { account: "alice".into(), principals: vec![] }]).is_err());
+        assert!(access_payload(&p, &[AccessOp::Allow { account: "alice".into(), principals: vec!["x'y".into()], sudo: false }]).is_err());
+        assert!(access_payload(&p, &[AccessOp::Allow { account: "alice".into(), principals: vec![], sudo: false }]).is_err());
     }
 
     #[test]
