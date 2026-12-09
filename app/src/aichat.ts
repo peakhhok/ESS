@@ -6,6 +6,7 @@ import { clear, copyText, field, fmtDateTime, h, modal, toast } from "./util";
 import { activeServerId, pasteToActiveTerminal, terminalText } from "./workspace";
 
 import { t } from "./i18n";
+import { airgapTip, isAirgap } from "./airgap";
 /** Versions of the two notices. Raise one when its text changes in a way people must read again. */
 export const ACK_ENABLE = 1;
 export const ACK_EXEC = 1;
@@ -93,6 +94,7 @@ export function aiIsOpen(): boolean {
 
 export function toggleAi(force?: boolean) {
   open = force ?? !open;
+  if (open && isAirgap()) { open = false; toast(airgapTip()); }
   shellEl?.classList.toggle("ai-open", open);
   if (open) {
     status = null;

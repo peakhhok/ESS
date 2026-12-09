@@ -7,6 +7,7 @@ let available: UpdateInfo | null = null;
 const listeners: (() => void)[] = [];
 
 export const getAvailableUpdate = () => available;
+export const clearAvailableUpdate = () => set(null);
 export const onUpdateChange = (f: () => void) => void listeners.push(f);
 
 function set(u: UpdateInfo | null) {

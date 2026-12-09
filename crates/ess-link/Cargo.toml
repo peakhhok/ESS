@@ -1,0 +1,20 @@
+[package]
+name = "ess-link"
+description = "EasySecureSSH organization link: a small TLS request/response channel between a member's PC and the host PC, with the host's certificate pinned by fingerprint"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+rcgen = { version = "0.13", default-features = false, features = ["ring", "pem"] }
+tokio = { version = "1", features = ["net", "time", "io-util", "sync", "rt", "macros"] }
+sha2 = "0.10"
+serde_json = "1"
+thiserror = "1"
+data-encoding = "2"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "io-util", "sync"] }

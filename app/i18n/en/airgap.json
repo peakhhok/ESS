@@ -1,0 +1,11 @@
+{
+ "폐쇄망 모드가 켜져 있어 쓸 수 없습니다 (인터넷이 필요한 기능)": "Not available: closed-network mode is on (this needs the internet)",
+ "폐쇄망 모드 켜짐 — 인터넷이 필요한 기능(업데이트·도구 설치·Claude Code)을 쓰지 않습니다. 눌러서 일반 모드로": "Closed-network mode is on — features that need the internet (updates, tool installs, Claude Code) are off. Click to return to normal mode",
+ "일반 모드 — 눌러서 폐쇄망 모드(인터넷 없는 환경)로 바꿉니다": "Normal mode — click to switch to closed-network mode (no internet)",
+ "폐쇄망 모드: 인터넷이 필요한 기능은 꺼졌습니다": "Closed-network mode: features that need the internet are off",
+ "일반 모드": "Normal mode",
+ "폐쇄망 모드: 새 업데이트 확인·변경 내용·업데이트 설치는 꺼져 있습니다. 서버에 이미 받아 둔 목록만 읽어 보여 줍니다.": "Closed-network mode: checking for new updates, change notes and installing updates are off. Only the list the server already has is shown.",
+ "폐쇄망 모드: 설치 버튼은 꺼져 있습니다. 서버에 이미 있는 도구가 무엇인지는 볼 수 있습니다.": "Closed-network mode: the install buttons are off. You can still see which tools the server already has.",
+ "폐쇄망 모드: 인터넷이 필요한 항목(대기 중인 업데이트·자동 업데이트)은 점검하지 않았습니다.": "Closed-network mode: items that need the internet (pending updates, automatic updates) were not checked.",
+ "폐쇄망 모드가 켜져 있어 인터넷이 필요한 기능은 쓸 수 없습니다 / Closed-network mode is on: features that need the internet are off.": "Closed-network mode is on: features that need the internet are off."
+}

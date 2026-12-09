@@ -235,6 +235,10 @@ pub struct Settings {
     pub term_cursor: String,
     #[serde(default = "default_scrollback")]
     pub term_scrollback: u32,
+    /// Closed-network mode: nothing that needs the internet (this app's update check, installing or updating
+    /// packages on a server, the AI helper) is offered, and the security report leaves those items out.
+    #[serde(default)]
+    pub airgap: bool,
 }
 
 fn default_font_size() -> u16 {
@@ -268,6 +272,7 @@ impl Default for Settings {
             rotation_reminder_days: 90,
             default_authorized_options: None,
             check_updates: true,
+            airgap: false,
             auto_cwd_tracking: true,
             auto_fix_vi: true,
             retired_key_days: 0,

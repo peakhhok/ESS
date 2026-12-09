@@ -31,7 +31,7 @@ mod vi;
 
 pub use account::{account_act, account_history, account_info, name_ok as account_name_ok, AccountAction, AccountInfo, AccountReport, HomeAction, InfoSection, Verdict};
 pub use aiexec::{run_command, ExecResult, RunRequest};
-pub use audit::{account_list, security_report, AccountList, Check, Grade, SecurityReport, Section};
+pub use audit::{account_list, leave_out_internet_items, security_report, AccountList, Check, Grade, SecurityReport, Section};
 pub use browse::{download, Access, safe_local_component, Browser, DownloadReport, DownloadRequest, Entry, Listing};
 pub use cwd::{cwd_tracking_installed, install_cwd_tracking, remove_cwd_tracking, snippet as cwd_tracking_snippet, Tracking};
 pub use executor::SshExecutor;

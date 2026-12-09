@@ -472,8 +472,22 @@ async fn ai_status() -> ess_ai::AiStatus {
 }
 
 fn require_ai_on(state: &AppState) -> R<()> {
-    if !state.svc.settings().map_err(e)?.ai_enabled {
+    let s = state.svc.settings().map_err(e)?;
+    if s.airgap {
+        return Err(AIRGAP_MSG.into());
+    }
+    if !s.ai_enabled {
         return Err("Claude Code 가 꺼져 있습니다. 설정에서 켜세요.".into());
+    }
+    Ok(())
+}
+
+const AIRGAP_MSG: &str = "폐쇄망 모드가 켜져 있어 인터넷이 필요한 기능은 쓸 수 없습니다 / Closed-network mode is on: features that need the internet are off.";
+
+/// Closed-network mode (see `Settings::airgap`): refuse what needs the internet, whatever the screen shows.
+fn require_online(state: &AppState) -> R<()> {
+    if state.svc.settings().map_err(e)?.airgap {
+        return Err(AIRGAP_MSG.into());
     }
     Ok(())
 }
@@ -1313,7 +1327,11 @@ async fn process_detail(state: State<'_, AppState>, server_id: String, pid: u32)
 async fn security_report(state: State<'_, AppState>, server_id: String, sudo_password: Option<String>) -> R<ess_ssh::SecurityReport> {
     let (server, key, via) = state.svc.terminal_target(&server_id).map_err(e)?;
     let pw = pick_sudo(&state.svc, &server_id, &key, sudo_password, false);
-    let r = ess_ssh::security_report(&server, &key, &via, pw.as_deref(), ess_ssh::Timeouts::default()).await.map_err(e)?;
+    let mut r = ess_ssh::security_report(&server, &key, &via, pw.as_deref(), ess_ssh::Timeouts::default()).await.map_err(e)?;
+    // closed-network mode: what only makes sense with the internet (pending updates, automatic updates) is not graded
+    if state.svc.settings().map_err(e)?.airgap {
+        ess_ssh::leave_out_internet_items(&mut r);
+    }
     state.svc.activity("check", &format!("보안 리포트를 점검했습니다 (점수 {})", r.score), Some(&server_id));
     if let Ok(json) = serde_json::to_value(&r) {
         state.svc.save_report(&server_id, &json);
@@ -1434,6 +1452,7 @@ async fn install_tools(
     sudo_password: Option<String>,
     use_login_password: bool,
 ) -> R<ess_ssh::InstallReport> {
+    require_online(&state)?;
     let (server, key, via) = state.svc.terminal_target(&server_id).map_err(e)?;
     let pw = pick_sudo(&state.svc, &server_id, &key, sudo_password, use_login_password);
     let rep = ess_ssh::install_packages(&server, &key, &via, pw.as_deref(), &pm, &packages, &commands, ess_ssh::Timeouts::default().connect).await.map_err(e)?;
@@ -1503,6 +1522,9 @@ async fn container_action(state: State<'_, AppState>, server_id: String, engine:
 /// The updates a server has waiting. `refresh` first updates the package lists (administrator rights).
 #[tauri::command]
 async fn updates_list(state: State<'_, AppState>, server_id: String, refresh: bool, sudo_password: Option<String>, use_login_password: bool) -> R<ess_ssh::UpdatesReport> {
+    if refresh {
+        require_online(&state)?;
+    }
     let (server, key, via) = state.svc.terminal_target(&server_id).map_err(e)?;
     let pw = pick_sudo(&state.svc, &server_id, &key, sudo_password, use_login_password);
     let r = ess_ssh::updates_list(&server, &key, &via, pw.as_deref(), refresh, ess_ssh::Timeouts::default()).await;
@@ -1522,6 +1544,7 @@ async fn updates_list(state: State<'_, AppState>, server_id: String, refresh: bo
 /// The change history of one pending update (read-only; the server needs the internet for it).
 #[tauri::command]
 async fn updates_changelog(state: State<'_, AppState>, server_id: String, pm: String, package: String) -> R<ess_ssh::ChangelogReport> {
+    require_online(&state)?;
     let (server, key, via) = state.svc.terminal_target(&server_id).map_err(e)?;
     ess_ssh::updates_changelog(&server, &key, &via, &pm, &package, ess_ssh::Timeouts::default()).await.map_err(e)
 }
@@ -1540,6 +1563,7 @@ fn change_outcome(r: &std::result::Result<ess_ssh::OpResult, ess_core::Error>) -
 /// Install the new versions of exactly the named packages (administrator rights).
 #[tauri::command]
 async fn updates_apply(state: State<'_, AppState>, server_id: String, pm: String, packages: Vec<String>, sudo_password: Option<String>, use_login_password: bool) -> R<ess_ssh::OpResult> {
+    require_online(&state)?;
     let (server, key, via) = state.svc.terminal_target(&server_id).map_err(e)?;
     let pw = pick_sudo(&state.svc, &server_id, &key, sudo_password, use_login_password);
     let list = if pm == "pacman" { "전체 패키지".to_string() } else if packages.len() > 6 { format!("{}개", packages.len()) } else { packages.join(", ") };
@@ -1841,7 +1865,8 @@ fn app_version(app: AppHandle) -> String {
 
 /// Ask the release feed whether a newer, correctly signed version exists.
 #[tauri::command]
-async fn check_update(app: AppHandle, pending: State<'_, PendingUpdate>) -> R<Option<UpdateInfo>> {
+async fn check_update(app: AppHandle, state: State<'_, AppState>, pending: State<'_, PendingUpdate>) -> R<Option<UpdateInfo>> {
+    require_online(&state)?;
     if updater_pubkey(&app).is_none() {
         return Err("이 빌드에는 업데이트 서명 키가 설정되어 있지 않아 업데이트를 확인할 수 없습니다".into());
     }
@@ -1861,6 +1886,7 @@ async fn check_update(app: AppHandle, pending: State<'_, PendingUpdate>) -> R<Op
 /// On Windows the installer ends this process and starts the new version.
 #[tauri::command]
 async fn install_update(app: AppHandle, state: State<'_, AppState>, pending: State<'_, PendingUpdate>) -> R<()> {
+    require_online(&state)?;
     if state.svc.is_rotating() {
         return Err("키 회전이 진행 중입니다. 끝난 뒤에 업데이트하세요".into());
     }

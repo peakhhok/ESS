@@ -12,7 +12,7 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 
 [features]
 # The organization feature (beta builds only; the stable release leaves it out entirely).
-org = ["dep:ess-host"]
+org = ["dep:ess-host", "dep:ess-link"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
@@ -22,17 +22,19 @@ ess-core = { path = "../../crates/ess-core" }
 ess-ssh = { path = "../../crates/ess-ssh" }
 ess-ai = { path = "../../crates/ess-ai" }
 ess-host = { path = "../../crates/ess-host", optional = true }
+ess-link = { path = "../../crates/ess-link", optional = true }
 tauri = { version = "2", features = [] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 base64 = "0.22"
-tokio = { version = "1", features = ["time", "sync"] }
+tokio = { version = "1", features = ["time", "sync", "rt"] }
 tauri-plugin-updater = "2"
 tauri-plugin-dialog = "2"
 zeroize = "1"
 
 [dev-dependencies]
 tempfile = "3"
+data-encoding = "2"
 ssh-key = "0.6"
 
 # Lock when Windows locks the screen or sleeps (src/winlock.rs).

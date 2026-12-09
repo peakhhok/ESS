@@ -1,0 +1,797 @@
+//! The host side of the member login: what a member's PC may ask this host to do, and the rules that
+//! decide whether it is allowed (see docs/ORG_LOGIN_DESIGN.md).
+//!
+//! A request arrives over [`ess_link`] (TLS pinned to this host's fingerprint). Everything before a
+//! complete login answers with the same words, whatever went wrong; every step that has to be remembered
+//! (the TOTP time step, a used recovery code, the certificate serial) is saved *before* its effect is
+//! handed out.
+
+use super::*;
+use ess_host::ca::MIN_LIFETIME_SECS;
+use ess_host::lockout::Lockouts;
+use ess_host::password::verify_password;
+use ess_host::{recovery, totp};
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::net::IpAddr;
+use std::sync::{Arc, OnceLock};
+
+/// The one answer to every failed sign-in.
+pub const GENERIC_DENY: &str = "로그인할 수 없습니다. 이름·비밀번호·인증 코드를 확인하세요.";
+const SESSION_ENDED: &str = "로그인이 끝났습니다. 다시 로그인하세요.";
+/// A session that is not used for this long ends.
+const SESSION_IDLE_SECS: u64 = 30 * 60;
+const MAX_SESSIONS: usize = 256;
+/// Sign-in attempts the host takes per minute: all together, and from one address.
+const GLOBAL_PER_MINUTE: usize = 120;
+const IP_PER_MINUTE: usize = 20;
+/// Wrong codes allowed while setting up the second factor before the session is dropped.
+const SETUP_MAX_FAILS: u8 = 5;
+/// Recovery codes given when a member sets up the second factor.
+pub const RECOVERY_CODES: usize = 10;
+/// Longest password / code the host looks at (nothing longer is hashed).
+const MAX_PASSWORD: usize = 256;
+const MAX_CODE: usize = 32;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Stage {
+    /// Only changing the password is allowed.
+    ChangePassword,
+    /// Only setting up the second factor is allowed.
+    TotpSetup,
+    Ready,
+}
+
+struct Session {
+    member_id: String,
+    stage: Stage,
+    last_used: u64,
+    setup_fails: u8,
+    /// A recovery code was used to get in: the member has to make a new second factor before anything else.
+    redo_totp: bool,
+    /// The secret and recovery code hashes made by `totp_begin`; kept only here until a first code proves the
+    /// phone has the secret, so a half-done setup never replaces what the member has.
+    pending: Option<(Vec<u8>, Vec<String>)>,
+}
+
+#[derive(Default)]
+struct Gate {
+    all: Vec<u64>,
+    by_ip: HashMap<IpAddr, Vec<u64>>,
+}
+
+impl Gate {
+    fn allow(&mut self, ip: IpAddr, t: u64) -> bool {
+        self.all.retain(|x| t.saturating_sub(*x) < 60);
+        if self.by_ip.len() > 5000 {
+            self.by_ip.retain(|_, v| v.last().is_some_and(|x| t.saturating_sub(*x) < 60));
+        }
+        let v = self.by_ip.entry(ip).or_default();
+        v.retain(|x| t.saturating_sub(*x) < 60);
+        if self.all.len() >= GLOBAL_PER_MINUTE || v.len() >= IP_PER_MINUTE {
+            return false;
+        }
+        self.all.push(t);
+        v.push(t);
+        true
+    }
+}
+
+/// Sign-in state kept in memory by the host (nothing here survives a restart: sessions end and
+/// lock-outs clear, which only ever gives a member one more try).
+#[derive(Default)]
+pub struct LinkState {
+    sessions: Mutex<HashMap<String, Session>>,
+    lockouts: Mutex<Lockouts>,
+    gate: Mutex<Gate>,
+    server: Mutex<Option<ess_link::ServerHandle>>,
+}
+
+/// Verifying against this takes as long as verifying against a real hash.
+fn dummy_hash() -> &'static str {
+    static H: OnceLock<String> = OnceLock::new();
+    H.get_or_init(|| hash_password("ess-dummy-password-0000").unwrap_or_default())
+}
+
+fn deny() -> Error {
+    inv(GENERIC_DENY)
+}
+
+fn ended() -> Error {
+    inv(SESSION_ENDED)
+}
+
+fn token() -> String {
+    use base64::Engine;
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(ess_core::crypto::random_bytes::<32>())
+}
+
+#[derive(Debug, Serialize)]
+pub struct LoginOk {
+    pub token: String,
+    pub stage: Stage,
+    pub username: String,
+    pub role: String,
+    pub org: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct TotpSetupInfo {
+    pub secret: String,
+    pub uri: String,
+    pub recovery_codes: Vec<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct MemberServer {
+    pub id: String,
+    pub name: String,
+    pub host: String,
+    pub port: u16,
+    pub account: String,
+    pub expires_at: Option<u64>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct IssuedLogin {
+    pub certificate: String,
+    pub account: String,
+    pub host: String,
+    pub port: u16,
+    pub server_name: String,
+    pub valid_before: u64,
+}
+
+fn role_text(r: Role) -> &'static str {
+    match r {
+        Role::Root => "root",
+        Role::SubAdmin => "subadmin",
+        Role::User => "user",
+    }
+}
+
+struct Snapshot {
+    id: String,
+    hash: String,
+    enrolled: bool,
+    must_change: bool,
+}
+
+impl OrgService {
+    fn link(&self) -> &LinkState {
+        &self.link
+    }
+
+    fn open_session(&self, member_id: &str, stage: Stage, redo_totp: bool, t: u64) -> String {
+        let mut sessions = self.link().sessions.lock().unwrap_or_else(|e| e.into_inner());
+        sessions.retain(|_, s| t.saturating_sub(s.last_used) < SESSION_IDLE_SECS);
+        // one session per member: signing in again ends the earlier one
+        sessions.retain(|_, s| s.member_id != member_id);
+        if sessions.len() >= MAX_SESSIONS {
+            if let Some(oldest) = sessions.iter().min_by_key(|(_, s)| s.last_used).map(|(k, _)| k.clone()) {
+                sessions.remove(&oldest);
+            }
+        }
+        let tok = token();
+        sessions.insert(tok.clone(), Session { member_id: member_id.to_string(), stage, last_used: t, setup_fails: 0, redo_totp, pending: None });
+        tok
+    }
+
+    /// The session behind `tok`, if it is still alive and in one of `allowed` stages.
+    fn session(&self, tok: &str, allowed: &[Stage], t: u64) -> Result<(String, Stage)> {
+        let mut sessions = self.link().sessions.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(s) = sessions.get_mut(tok) else { return Err(ended()) };
+        if t.saturating_sub(s.last_used) >= SESSION_IDLE_SECS {
+            sessions.remove(tok);
+            return Err(ended());
+        }
+        if !allowed.contains(&s.stage) {
+            return Err(inv(match s.stage {
+                Stage::ChangePassword => "먼저 비밀번호를 바꿔야 합니다.",
+                Stage::TotpSetup => "먼저 2단계 인증을 설정해야 합니다.",
+                Stage::Ready => "지금은 할 수 없는 작업입니다.",
+            }));
+        }
+        s.last_used = t;
+        Ok((s.member_id.clone(), s.stage))
+    }
+
+    fn set_stage(&self, tok: &str, stage: Stage) {
+        if let Some(s) = self.link().sessions.lock().unwrap_or_else(|e| e.into_inner()).get_mut(tok) {
+            s.stage = stage;
+        }
+    }
+
+    fn drop_sessions_of(&self, member_id: &str) {
+        self.link().sessions.lock().unwrap_or_else(|e| e.into_inner()).retain(|_, s| s.member_id != member_id);
+    }
+
+    /// A member that may still use the host: exists, is not disabled, is not the root.
+    fn live_member(s: &OrgStore<Payload>, id: &str) -> Result<Member> {
+        let m = s.data().org.member(id).ok_or_else(ended)?;
+        if m.disabled || m.role == Role::Root {
+            return Err(ended());
+        }
+        Ok(m.clone())
+    }
+
+    /// Check a password with the shared lock-out: the failure is written down *before* the (slow) check and
+    /// wiped only when the whole sign-in succeeds, so parallel guesses cannot all slip through one count.
+    fn counted_password_check(&self, username: &str, hash: &str, password: &str, known: bool) -> bool {
+        let t = now();
+        {
+            let mut lo = self.link().lockouts.lock().unwrap_or_else(|e| e.into_inner());
+            if lo.check(username, t).is_err() {
+                return false;
+            }
+            lo.fail(username, t, known);
+        }
+        // Argon2 runs outside every lock.
+        let ok = verify_password(password, if hash.is_empty() { dummy_hash() } else { hash });
+        ok && known && !hash.is_empty()
+    }
+
+    /// Sign in. Every failure is the same error.
+    pub fn link_login(&self, ip: IpAddr, username: &str, password: &str, code: &str) -> Result<LoginOk> {
+        let t = now();
+        let username = username.trim();
+        if password.len() > MAX_PASSWORD || code.len() > MAX_CODE || ess_host::org::validate_username(username).is_err() {
+            return Err(deny());
+        }
+        if !self.link().gate.lock().unwrap_or_else(|e| e.into_inner()).allow(ip, t) {
+            return Err(deny());
+        }
+        let snap = self.with(|s| {
+            Ok(s.data().org.member_by_username(username).filter(|m| !m.disabled && m.role != Role::Root).map(|m| Snapshot { id: m.id.clone(), hash: m.password_hash.clone(), enrolled: m.totp_enrolled, must_change: m.must_change_password }))
+        });
+        let snap = snap.unwrap_or(None);
+        let known = snap.is_some();
+        let hash = snap.as_ref().map(|s| s.hash.as_str()).unwrap_or("");
+        if !self.counted_password_check(username, hash, password, known) {
+            return Err(deny());
+        }
+        let snap = snap.ok_or_else(deny)?;
+        // second factor
+        let mut stage = if snap.must_change { Stage::ChangePassword } else if snap.enrolled { Stage::Ready } else { Stage::TotpSetup };
+        let mut redo = false;
+        if snap.enrolled {
+            redo = self.second_factor(&snap.id, code)?;
+            if redo && stage == Stage::Ready {
+                stage = Stage::TotpSetup;
+            }
+        }
+        self.link().lockouts.lock().unwrap_or_else(|e| e.into_inner()).success(username);
+        if stage == Stage::Ready {
+            let _ = self.with(|s| {
+                if let Some(m) = s.data_mut().org.member_mut(&snap.id) {
+                    m.last_login = Some(t);
+                }
+                s.save().map_err(org_err)
+            });
+        }
+        let org = self.with(|s| Ok(s.data().org.name.clone())).map_err(|_| deny())?;
+        let role = self.with(|s| Ok(role_text(s.data().org.member(&snap.id).map(|m| m.role).unwrap_or(Role::User)).to_string())).map_err(|_| deny())?;
+        Ok(LoginOk { token: self.open_session(&snap.id, stage, redo, t), stage, username: username.to_string(), role, org })
+    }
+
+    /// The TOTP code (or a recovery code) of an enrolled member. The accepted time step (or the used-up recovery
+    /// code) is saved before this returns. `Ok(true)`: a recovery code was used, so a new second factor is due.
+    fn second_factor(&self, id: &str, code: &str) -> Result<bool> {
+        let t = now();
+        let code = code.trim();
+        self.with(|s| {
+            let m = s.data().org.member(id).ok_or_else(deny)?.clone();
+            let secret = m.totp_secret.clone().ok_or_else(deny)?; // no secret on an enrolled member: fail, never skip
+            let is_totp = code.len() == 6 && code.bytes().all(|b| b.is_ascii_digit());
+            if is_totp {
+                let step = totp::verify(&secret, code, t, m.totp_last_step).map_err(|_| deny())?;
+                s.data_mut().org.member_mut(id).ok_or_else(deny)?.totp_last_step = Some(step);
+                if s.save().is_err() {
+                    if let Some(mm) = s.data_mut().org.member_mut(id) {
+                        mm.totp_last_step = m.totp_last_step;
+                    }
+                    return Err(deny());
+                }
+                return Ok(false);
+            }
+            let mut hashes = m.recovery_hashes.clone();
+            if !recovery::consume(&mut hashes, code) {
+                return Err(deny());
+            }
+            s.data_mut().org.member_mut(id).ok_or_else(deny)?.recovery_hashes = hashes;
+            if s.save().is_err() {
+                if let Some(mm) = s.data_mut().org.member_mut(id) {
+                    mm.recovery_hashes = m.recovery_hashes.clone();
+                }
+                return Err(deny());
+            }
+            Ok(true)
+        })
+    }
+
+    /// Change the password (needs the old one). Moves the session on to the next thing still to do.
+    pub fn link_change_password(&self, tok: &str, old: &str, new: &str) -> Result<Stage> {
+        let t = now();
+        let (id, _) = self.session(tok, &[Stage::ChangePassword, Stage::Ready], t)?;
+        let redo = self.link().sessions.lock().unwrap_or_else(|e| e.into_inner()).get(tok).is_some_and(|x| x.redo_totp);
+        if old.len() > MAX_PASSWORD || new.len() > MAX_PASSWORD {
+            return Err(inv("비밀번호가 너무 깁니다"));
+        }
+        let (username, hash) = self.with(|s| {
+            let m = Self::live_member(s, &id)?;
+            Ok((m.username, m.password_hash))
+        })?;
+        check_policy(new, &username).map_err(org_err)?;
+        if !self.counted_password_check(&username, &hash, old, true) {
+            return Err(inv("현재 비밀번호가 맞지 않습니다"));
+        }
+        let new_hash = hash_password(new).map_err(org_err)?;
+        let stage = self.with(|s| {
+            Self::live_member(s, &id)?;
+            let m = s.data_mut().org.member_mut(&id).ok_or_else(ended)?;
+            let before = (m.password_hash.clone(), m.must_change_password);
+            m.password_hash = new_hash;
+            m.must_change_password = false;
+            let enrolled = m.totp_enrolled && !redo;
+            if s.save().is_err() {
+                if let Some(m) = s.data_mut().org.member_mut(&id) {
+                    m.password_hash = before.0;
+                    m.must_change_password = before.1;
+                }
+                return Err(inv("저장하지 못했습니다. 다시 시도하세요"));
+            }
+            Ok(if enrolled { Stage::Ready } else { Stage::TotpSetup })
+        })?;
+        self.link().lockouts.lock().unwrap_or_else(|e| e.into_inner()).success(&username);
+        self.set_stage(tok, stage);
+        Ok(stage)
+    }
+
+    /// Make the member's own TOTP secret and recovery codes. Shown once, here. Nothing is stored yet: the secret
+    /// is kept in the session until the member proves their authenticator app has it ([`Self::link_totp_confirm`]).
+    pub fn link_totp_begin(&self, tok: &str) -> Result<TotpSetupInfo> {
+        let t = now();
+        let (id, _) = self.session(tok, &[Stage::TotpSetup], t)?;
+        let secret = totp::generate_secret();
+        let (codes, hashes) = recovery::generate(RECOVERY_CODES);
+        let username = self.with(|s| Ok(Self::live_member(s, &id)?.username))?;
+        if let Some(s) = self.link().sessions.lock().unwrap_or_else(|e| e.into_inner()).get_mut(tok) {
+            s.pending = Some((secret.to_vec(), hashes));
+        }
+        Ok(TotpSetupInfo { secret: totp::base32(&secret[..]), uri: totp::otpauth_uri("EasySecureSSH", &username, &secret[..]), recovery_codes: codes })
+    }
+
+    /// The first code from the member's authenticator app: the new second factor (and its recovery codes) replace
+    /// the old one and are saved.
+    pub fn link_totp_confirm(&self, tok: &str, code: &str) -> Result<Stage> {
+        let t = now();
+        let (id, _) = self.session(tok, &[Stage::TotpSetup], t)?;
+        let pending = self.link().sessions.lock().unwrap_or_else(|e| e.into_inner()).get(tok).and_then(|s| s.pending.clone());
+        let verdict = (|| {
+            let (secret, hashes) = pending.ok_or_else(|| inv("먼저 2단계 인증 비밀키를 만드세요"))?;
+            let step = totp::verify(&secret, code, t, None).map_err(|_| inv("코드가 맞지 않습니다. 인증 앱에 지금 보이는 6자리를 입력하세요"))?;
+            self.with(|s| {
+                Self::live_member(s, &id)?;
+                let m = s.data_mut().org.member_mut(&id).ok_or_else(ended)?;
+                let before = (m.totp_secret.clone(), m.recovery_hashes.clone(), m.totp_enrolled, m.totp_last_step, m.last_login);
+                m.totp_secret = Some(secret);
+                m.recovery_hashes = hashes;
+                m.totp_enrolled = true;
+                m.totp_last_step = Some(step);
+                m.last_login = Some(t);
+                if s.save().is_err() {
+                    if let Some(m) = s.data_mut().org.member_mut(&id) {
+                        (m.totp_secret, m.recovery_hashes, m.totp_enrolled, m.totp_last_step, m.last_login) = before;
+                    }
+                    return Err(inv("저장하지 못했습니다. 다시 시도하세요"));
+                }
+                Ok(())
+            })
+        })();
+        match verdict {
+            Ok(()) => {
+                self.set_stage(tok, Stage::Ready);
+                if let Some(s) = self.link().sessions.lock().unwrap_or_else(|e| e.into_inner()).get_mut(tok) {
+                    s.redo_totp = false;
+                    s.pending = None;
+                }
+                Ok(Stage::Ready)
+            }
+            Err(e) => {
+                // a limited number of wrong codes while setting up
+                let mut sessions = self.link().sessions.lock().unwrap_or_else(|x| x.into_inner());
+                if let Some(s) = sessions.get_mut(tok) {
+                    s.setup_fails += 1;
+                    if s.setup_fails >= SETUP_MAX_FAILS {
+                        sessions.remove(tok);
+                    }
+                }
+                Err(e)
+            }
+        }
+    }
+
+    /// The servers this member may reach right now.
+    pub fn link_servers(&self, tok: &str) -> Result<Vec<MemberServer>> {
+        let t = now();
+        let (id, _) = self.session(tok, &[Stage::Ready], t)?;
+        self.with(|s| {
+            let m = Self::live_member(s, &id)?;
+            let org = &s.data().org;
+            let mut out: Vec<MemberServer> = org
+                .active_grants(&id, t)
+                .into_iter()
+                .filter_map(|g| org.server(&g.server_id).map(|sv| MemberServer { id: sv.id.clone(), name: sv.name.clone(), host: sv.host.clone(), port: sv.port, account: m.username.clone(), expires_at: g.expires_at }))
+                .collect();
+            out.sort_by(|a, b| a.name.cmp(&b.name));
+            Ok(out)
+        })
+    }
+
+    /// A certificate for the member's temporary public key, for one server they may reach now.
+    pub fn link_issue(&self, tok: &str, server_id: &str, public_key: &str) -> Result<IssuedLogin> {
+        let t = now();
+        let (id, _) = self.session(tok, &[Stage::Ready], t)?;
+        self.with(|s| {
+            let m = Self::live_member(s, &id)?;
+            let grant = s.data().org.active_grant(&id, server_id, t).cloned().ok_or_else(|| inv("이 서버에 대한 권한이 없거나 만료됐습니다"))?;
+            let server = s.data().org.server(server_id).cloned().ok_or_else(|| inv("서버를 찾을 수 없습니다"))?;
+            // never past the member's own permission, and never with a host clock that went backwards
+            let mut life = DEFAULT_LIFETIME_SECS;
+            if let Some(until) = grant.expires_at {
+                life = life.min(until.saturating_sub(t));
+            }
+            if life < MIN_LIFETIME_SECS {
+                return Err(inv("권한이 곧 끝나서 인증서를 만들 수 없습니다"));
+            }
+            if s.data().org.issued.iter().map(|c| c.issued_at).max().is_some_and(|last| last > t + 120) {
+                return Err(inv("호스트 PC 의 시계가 되돌려진 것 같아 인증서를 만들지 않았습니다"));
+            }
+            let ca = Self::ca(s)?;
+            let serial = s.data_mut().org.next_serial_at(t);
+            let issued = issue_user_certificate(&ca, &CertRequest::new(&m.username, public_key, serial, t).with_lifetime(life)).map_err(|e| inv(format!("인증서를 만들지 못했습니다: {e}")))?;
+            s.data_mut()
+                .org
+                .record_issued(IssuedCert { serial, user_id: id.clone(), key_id: issued.record.key_id.clone(), issued_at: t, valid_after: issued.record.valid_after, valid_before: issued.record.valid_before, server_ids: vec![server_id.to_string()] })
+                .map_err(org_err)?;
+            // written down before it leaves: a certificate nobody recorded is never handed out
+            s.save().map_err(|_| inv("발급 기록을 저장하지 못해 인증서를 내주지 않았습니다"))?;
+            Ok(IssuedLogin { certificate: issued.certificate_openssh, account: m.username, host: server.host, port: server.port, server_name: server.name, valid_before: issued.record.valid_before })
+        })
+    }
+
+    pub fn link_logout(&self, tok: &str) {
+        self.link().sessions.lock().unwrap_or_else(|e| e.into_inner()).remove(tok);
+    }
+
+    /// Called when a member is disabled or removed: whatever they have open ends now.
+    pub(crate) fn link_forget_member(&self, member_id: &str) {
+        self.drop_sessions_of(member_id);
+    }
+
+    // ---- the listener -------------------------------------------------------------------------------
+
+    /// This host's TLS identity (made on first use and kept in the organization file) and its fingerprint.
+    pub fn link_identity(&self) -> Result<(ess_link::Identity, String)> {
+        self.with(|s| {
+            use base64::Engine;
+            let b64 = base64::engine::general_purpose::STANDARD;
+            if let Some(l) = &s.data().link {
+                if let (Ok(c), Ok(k)) = (b64.decode(&l.cert_b64), b64.decode(&l.key_b64)) {
+                    let id = ess_link::Identity { cert_der: c, key_der: k };
+                    let fp = id.fingerprint();
+                    return Ok((id, fp));
+                }
+            }
+            let id = ess_link::Identity::generate().map_err(org_err)?;
+            let port = s.data().link.as_ref().map(|l| l.port).unwrap_or(DEFAULT_LINK_PORT);
+            let enabled = s.data().link.as_ref().is_some_and(|l| l.enabled);
+            s.data_mut().link = Some(LinkConfig { cert_b64: b64.encode(&id.cert_der), key_b64: b64.encode(&id.key_der), port, enabled });
+            s.save().map_err(org_err)?;
+            let fp = id.fingerprint();
+            Ok((id, fp))
+        })
+    }
+
+    pub fn link_config(&self) -> Result<(u16, bool)> {
+        self.with(|s| Ok(s.data().link.as_ref().map(|l| (l.port, l.enabled)).unwrap_or((DEFAULT_LINK_PORT, false))))
+    }
+
+    pub fn link_remember(&self, port: u16, enabled: bool) -> Result<()> {
+        self.link_identity()?;
+        self.with(|s| {
+            if let Some(l) = s.data_mut().link.as_mut() {
+                l.port = port;
+                l.enabled = enabled;
+            }
+            s.save().map_err(org_err)
+        })
+    }
+
+    pub fn link_listening(&self) -> Option<std::net::SocketAddr> {
+        self.link().server.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|h| h.addr)
+    }
+
+    pub(crate) fn link_set_server(&self, h: Option<ess_link::ServerHandle>) {
+        let old = std::mem::replace(&mut *self.link().server.lock().unwrap_or_else(|e| e.into_inner()), h);
+        if let Some(o) = old {
+            o.stop();
+        }
+    }
+
+    /// Everything a signed-in member may be shown ends when the organization file is locked.
+    pub(crate) fn link_reset(&self) {
+        self.link_set_server(None);
+        self.link().sessions.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    }
+}
+
+/// The default port the host listens on.
+pub const DEFAULT_LINK_PORT: u16 = 8443;
+
+/// Where the host's TLS identity and listener settings are kept (inside the organization file).
+#[derive(Serialize, Deserialize, Clone)]
+pub struct LinkConfig {
+    pub cert_b64: String,
+    pub key_b64: String,
+    pub port: u16,
+    pub enabled: bool,
+}
+
+fn text(v: &Value, k: &str) -> String {
+    v.get(k).and_then(Value::as_str).unwrap_or("").to_string()
+}
+
+fn fail(e: Error) -> Value {
+    json!({ "ok": false, "error": e.to_string().trim_start_matches("invalid input: ").to_string() })
+}
+
+/// One request from a member's PC.
+pub async fn handle(svc: Arc<OrgService>, ip: IpAddr, req: Value) -> Value {
+    let r = tokio::task::spawn_blocking(move || handle_blocking(&svc, ip, &req)).await;
+    match r {
+        Ok(v) => v,
+        Err(_) => json!({ "ok": false, "error": "호스트에서 처리하지 못했습니다" }),
+    }
+}
+
+fn handle_blocking(svc: &OrgService, ip: IpAddr, req: &Value) -> Value {
+    let tok = text(req, "token");
+    let op = text(req, "op");
+    let out: Result<Value> = match op.as_str() {
+        "login" => svc.link_login(ip, &text(req, "username"), &text(req, "password"), &text(req, "code")).map(|l| json!({ "ok": true, "token": l.token, "stage": l.stage, "username": l.username, "role": l.role, "org": l.org })),
+        "change_password" => svc.link_change_password(&tok, &text(req, "old"), &text(req, "new")).map(|st| json!({ "ok": true, "stage": st })),
+        "totp_begin" => svc.link_totp_begin(&tok).map(|i| json!({ "ok": true, "secret": i.secret, "uri": i.uri, "recovery_codes": i.recovery_codes })),
+        "totp_confirm" => svc.link_totp_confirm(&tok, &text(req, "code")).map(|st| json!({ "ok": true, "stage": st })),
+        "servers" => svc.link_servers(&tok).map(|v| json!({ "ok": true, "servers": v })),
+        "issue" => svc.link_issue(&tok, &text(req, "server_id"), &text(req, "public_key")).map(|i| json!({ "ok": true, "certificate": i.certificate, "account": i.account, "host": i.host, "port": i.port, "server_name": i.server_name, "valid_before": i.valid_before })),
+        "logout" => {
+            svc.link_logout(&tok);
+            Ok(json!({ "ok": true }))
+        }
+        _ => Err(inv("알 수 없는 요청입니다")),
+    };
+    match out {
+        Ok(v) => v,
+        Err(e) => fail(e),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const PW: &str = "correct horse battery staple";
+    const NEW_PW: &str = "a brand new passphrase 77";
+    const IP: &str = "10.1.2.3";
+
+    fn ip() -> IpAddr {
+        IP.parse().unwrap()
+    }
+
+    /// An organization with one server, and a user `park` (initial password returned) who may reach it.
+    fn setup(expires: Option<u64>) -> (tempfile::TempDir, OrgService, String, String, String) {
+        let d = tempfile::tempdir().unwrap();
+        let s = OrgService::new(d.path().join("organization.ess-org"));
+        s.create("Acme", "hhok", PW).unwrap();
+        let nm = s.add_member(Role::User, "park", None).unwrap();
+        let park = s.view().unwrap().members.iter().find(|m| m.username == "park").unwrap().id.clone();
+        let web = s.add_server("web", "10.0.0.1", 22, "vault-web").unwrap();
+        s.grant(&park, &web, expires).unwrap();
+        (d, s, nm.initial_password, park, web)
+    }
+
+    /// Walk a new member through the first login; returns (session token, TOTP secret, recovery codes).
+    fn onboard(s: &OrgService, initial: &str) -> (String, Vec<u8>, Vec<String>) {
+        let l = s.link_login(ip(), "park", initial, "").unwrap();
+        assert_eq!(l.stage, Stage::ChangePassword);
+        assert_eq!(s.link_change_password(&l.token, initial, NEW_PW).unwrap(), Stage::TotpSetup);
+        let info = s.link_totp_begin(&l.token).unwrap();
+        let secret = data_encoding::BASE32_NOPAD.decode(info.secret.as_bytes()).unwrap();
+        assert!(info.uri.starts_with("otpauth://totp/") && info.recovery_codes.len() == RECOVERY_CODES);
+        assert_eq!(s.link_totp_confirm(&l.token, &totp::code_at(&secret, now())).unwrap(), Stage::Ready);
+        (l.token, secret, info.recovery_codes)
+    }
+
+    fn pubkey() -> String {
+        ess_core::keys::EphemeralKey::generate(now()).unwrap().public_openssh().to_string()
+    }
+
+    #[test]
+    fn a_new_member_sets_everything_up_themselves_and_then_gets_a_certificate_for_their_server() {
+        let (_d, s, initial, park, web) = setup(None);
+        // before the first login the administrator has nothing but the first password: no secret exists yet
+        assert!(s.with(|st| Ok(st.data().org.member(&park).unwrap().totp_secret.is_none())).unwrap());
+        let (tok, _secret, _codes) = onboard(&s, &initial);
+        let servers = s.link_servers(&tok).unwrap();
+        assert_eq!(servers.len(), 1);
+        assert_eq!((servers[0].name.as_str(), servers[0].account.as_str(), servers[0].host.as_str()), ("web", "park", "10.0.0.1"));
+        let got = s.link_issue(&tok, &web, &pubkey()).unwrap();
+        let info = ess_host::ca::verify_issued(&s.ca_public().unwrap(), &got.certificate).unwrap();
+        assert_eq!(info.principal, "park");
+        assert!(info.key_id.starts_with("park#"));
+        assert_eq!(got.account, "park");
+        // it is in the log
+        assert!(s.view().unwrap().issued.iter().any(|i| i.username == "park" && i.serial == info.serial));
+        // a server the member has no grant for is refused
+        let other = s.add_server("db", "10.0.0.2", 22, "vault-db").unwrap();
+        assert!(s.link_issue(&tok, &other, &pubkey()).is_err());
+        // not a key the CA may sign
+        assert!(s.link_issue(&tok, &web, "ssh-rsa AAAAB3NzaC1yc2E nope").is_err());
+    }
+
+    #[test]
+    fn nothing_but_the_current_step_works_until_it_is_done() {
+        let (_d, s, initial, _park, web) = setup(None);
+        let l = s.link_login(ip(), "park", &initial, "").unwrap();
+        assert_eq!(l.stage, Stage::ChangePassword);
+        assert!(s.link_servers(&l.token).is_err());
+        assert!(s.link_issue(&l.token, &web, &pubkey()).is_err());
+        assert!(s.link_totp_begin(&l.token).is_err(), "password first");
+        // a weak new password is refused and the step does not move
+        assert!(s.link_change_password(&l.token, &initial, "short").is_err());
+        assert!(s.link_change_password(&l.token, "not the password", NEW_PW).is_err());
+        s.link_change_password(&l.token, &initial, NEW_PW).unwrap();
+        assert!(s.link_issue(&l.token, &web, &pubkey()).is_err(), "second factor first");
+        // wrong code while setting up
+        s.link_totp_begin(&l.token).unwrap();
+        assert!(s.link_totp_confirm(&l.token, "000000").is_err());
+    }
+
+    #[test]
+    fn the_second_login_needs_a_fresh_code_and_a_used_code_never_works_again() {
+        let (_d, s, initial, _park, _web) = setup(None);
+        let (_tok, secret, _) = onboard(&s, &initial);
+        let t = now();
+        // the code that was just used to set up is spent
+        assert!(s.link_login(ip(), "park", NEW_PW, &totp::code_at(&secret, t)).is_err());
+        // no code at all
+        assert!(s.link_login(ip(), "park", NEW_PW, "").is_err());
+        let next = totp::code_at(&secret, t + 30);
+        let l = s.link_login(ip(), "park", NEW_PW, &next).unwrap();
+        assert_eq!(l.stage, Stage::Ready);
+        // and that one is spent too, even right after
+        assert!(s.link_login(ip(), "park", NEW_PW, &next).is_err());
+        // the spent step survives a restart: it is in the file
+        let path = s.path().to_path_buf();
+        s.lock();
+        s.unlock(PW).unwrap();
+        assert_eq!(s.path(), path);
+        assert!(s.link_login(ip(), "park", NEW_PW, &next).is_err());
+    }
+
+    #[test]
+    fn a_recovery_code_works_once_and_forces_a_new_second_factor() {
+        let (_d, s, initial, _park, _web) = setup(None);
+        let (_tok, _secret, codes) = onboard(&s, &initial);
+        let l = s.link_login(ip(), "park", NEW_PW, &codes[0]).unwrap();
+        assert_eq!(l.stage, Stage::TotpSetup, "the phone is gone: set it up again");
+        assert!(s.link_servers(&l.token).is_err());
+        // the code is used up, and a password alone never gets anybody in
+        assert!(s.link_login(ip(), "park", NEW_PW, &codes[0]).is_err());
+        assert!(s.link_login(ip(), "park", NEW_PW, "").is_err());
+        let info = s.link_totp_begin(&l.token).unwrap();
+        let secret = data_encoding::BASE32_NOPAD.decode(info.secret.as_bytes()).unwrap();
+        s.link_totp_confirm(&l.token, &totp::code_at(&secret, now())).unwrap();
+        // the old codes are gone with the old secret; the new ones work
+        assert!(s.link_login(ip(), "park", NEW_PW, &codes[1]).is_err());
+        assert!(s.link_login(ip(), "park", NEW_PW, &info.recovery_codes[0]).is_ok());
+    }
+
+    #[test]
+    fn every_failure_reads_the_same_and_five_wrong_tries_lock_the_name_even_for_the_right_password() {
+        let (_d, s, initial, _park, _web) = setup(None);
+        let unknown = s.link_login(ip(), "nobody", "whatever password 1", "").unwrap_err().to_string();
+        let wrong = s.link_login(ip(), "park", "wrong password 123", "").unwrap_err().to_string();
+        let bad_name = s.link_login(ip(), "Not A Name!", "x", "").unwrap_err().to_string();
+        assert_eq!(unknown, wrong);
+        assert_eq!(wrong, bad_name);
+        assert!(wrong.contains("로그인할 수 없습니다"));
+        for _ in 0..4 {
+            let _ = s.link_login(ip(), "park", "wrong password 123", "");
+        }
+        // locked now: the right password does not get in either (and says the same thing)
+        let locked = s.link_login(ip(), "park", &initial, "").unwrap_err().to_string();
+        assert_eq!(locked, wrong);
+    }
+
+    #[test]
+    fn a_member_who_is_disabled_or_removed_is_out_at_once_and_the_root_cannot_sign_in_here() {
+        let (_d, s, initial, park, web) = setup(None);
+        let (tok, secret, _) = onboard(&s, &initial);
+        s.set_disabled(&park, true).unwrap();
+        s.link_forget_member(&park);
+        assert!(s.link_servers(&tok).is_err());
+        assert!(s.link_issue(&tok, &web, &pubkey()).is_err());
+        assert!(s.link_login(ip(), "park", NEW_PW, &totp::code_at(&secret, now() + 30)).is_err());
+        assert!(s.link_login(ip(), "hhok", PW, "").is_err(), "the root works on the host PC");
+    }
+
+    #[test]
+    fn a_certificate_never_outlives_the_permission_it_was_issued_for() {
+        let t = now();
+        let (_d, s, initial, _park, web) = setup(Some(t + 3600));
+        let (tok, _, _) = onboard(&s, &initial);
+        let got = s.link_issue(&tok, &web, &pubkey()).unwrap();
+        assert!(got.valid_before <= t + 3600 + 2, "cut at the end of the grant: {} vs {}", got.valid_before, t + 3600);
+        let (_d2, s2, initial2, _p, web2) = setup(Some(t + 120));
+        let (tok2, _, _) = onboard(&s2, &initial2);
+        let err = s2.link_issue(&tok2, &web2, &pubkey()).unwrap_err().to_string();
+        assert!(err.contains("곧 끝나서"), "{err}");
+    }
+
+    #[test]
+    fn a_locked_organization_answers_nothing_and_sessions_end_with_the_lock() {
+        let (_d, s, initial, _park, _web) = setup(None);
+        let (tok, _, _) = onboard(&s, &initial);
+        s.lock();
+        assert!(s.link_servers(&tok).is_err());
+        s.unlock(PW).unwrap();
+        assert!(s.link_servers(&tok).is_err(), "the session did not survive the lock");
+    }
+
+    #[tokio::test]
+    async fn it_works_end_to_end_over_the_pinned_channel() {
+        let (_d, s, initial, _park, web) = setup(None);
+        let s = Arc::new(s);
+        let (identity, fp) = s.link_identity().unwrap();
+        let h2 = s.clone();
+        let handler: ess_link::Handler = Arc::new(move |ip, req| {
+            let s = h2.clone();
+            Box::pin(async move { handle(s, ip, req).await })
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let server = ess_link::start(listener, &identity, handler).unwrap();
+        let addr = server.addr.to_string();
+        let call = |v: Value| {
+            let (a, f) = (addr.clone(), fp.clone());
+            async move { ess_link::call(&a, &f, &v).await.unwrap() }
+        };
+        let bad = call(json!({ "op": "login", "username": "park", "password": "nope nope nope 1" })).await;
+        assert_eq!(bad["ok"], false);
+        assert_eq!(bad["error"], GENERIC_DENY);
+        let l = call(json!({ "op": "login", "username": "park", "password": initial })).await;
+        assert_eq!(l["ok"], true);
+        assert_eq!(l["stage"], "change_password");
+        let tok = l["token"].as_str().unwrap().to_string();
+        let r = call(json!({ "op": "change_password", "token": tok, "old": initial, "new": NEW_PW })).await;
+        assert_eq!(r["stage"], "totp_setup");
+        let b = call(json!({ "op": "totp_begin", "token": tok })).await;
+        let secret = data_encoding::BASE32_NOPAD.decode(b["secret"].as_str().unwrap().as_bytes()).unwrap();
+        let c = call(json!({ "op": "totp_confirm", "token": tok, "code": totp::code_at(&secret, now()) })).await;
+        assert_eq!(c["stage"], "ready");
+        let sv = call(json!({ "op": "servers", "token": tok })).await;
+        assert_eq!(sv["servers"][0]["name"], "web");
+        let i = call(json!({ "op": "issue", "token": tok, "server_id": web, "public_key": pubkey() })).await;
+        assert_eq!(i["ok"], true, "{i}");
+        assert!(i["certificate"].as_str().unwrap().starts_with("ssh-ed25519-cert-v01@openssh.com "));
+        let junk = call(json!({ "op": "explode" })).await;
+        assert_eq!(junk["ok"], false);
+        // locking the organization stops the listener's usefulness at once
+        s.lock();
+        let after = call(json!({ "op": "servers", "token": tok })).await;
+        assert_eq!(after["ok"], false);
+        server.stop();
+    }
+}

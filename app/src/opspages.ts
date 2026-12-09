@@ -10,6 +10,7 @@ import { paintServerList } from "./serverlist";
 import { reportEls } from "./statdetail";
 import { clear, h, modal, toast } from "./util";
 import { t, tr } from "./i18n";
+import { isAirgap, needsInternet } from "./airgap";
 import { roleTags } from "./roles";
 
 export type OpsPage = "services" | "containers" | "updates" | "schedules" | "accounts";
@@ -331,12 +332,12 @@ export function renderUpdates(container: HTMLElement, ov: Overview) {
       const all = r.pm === "pacman"; // Arch is only ever upgraded as a whole
       const sel = () => (all ? r.packages : r.packages.filter((p) => !off.has(p.name)));
       const count = h("span", { class: "muted lg-info" });
-      const apply = h("button", { class: "btn small primary", type: "button", onclick: () => void doApply() }, t("업데이트"));
+      const apply = needsInternet(h("button", { class: "btn small primary", type: "button", onclick: () => void doApply() }, t("업데이트")));
       const boxes = new Map<string, HTMLInputElement>();
-      const sync = () => { count.textContent = t("선택 {0} / {1}", sel().length, r.packages.length); (apply as HTMLButtonElement).disabled = !sel().length; };
+      const sync = () => { count.textContent = t("선택 {0} / {1}", sel().length, r.packages.length); (apply as HTMLButtonElement).disabled = !sel().length || isAirgap(); };
       const setAll = (pick: (p: PkgUpdate) => boolean) => { for (const p of r.packages) { if (pick(p)) off.delete(p.name); else off.add(p.name); boxes.get(p.name)!.checked = pick(p); } sync(); };
       const security = r.packages.filter((p) => p.security).length;
-      const bar: Node[] = [head(t("⬆ 업데이트"), s, r.pm ? h("span", { class: "pill" }, r.pm) : null, btn(t("새 업데이트 확인"), () => void refreshRepos()), btn(t("다시 읽기"), () => void load(false))), f.sudo.el];
+      const bar: Node[] = [...(isAirgap() ? [h("div", { class: "callout warn" }, t("폐쇄망 모드: 새 업데이트 확인·변경 내용·업데이트 설치는 꺼져 있습니다. 서버에 이미 받아 둔 목록만 읽어 보여 줍니다."))] : []), head(t("⬆ 업데이트"), s, r.pm ? h("span", { class: "pill" }, r.pm) : null, needsInternet(btn(t("새 업데이트 확인"), () => void refreshRepos())), btn(t("다시 읽기"), () => void load(false))), f.sudo.el];
       if (!r.pm) { f.main.replaceChildren(...bar, h("div", { class: "callout warn" }, tr(r.note ?? ""))); return; }
       if (r.reboot_required) bar.push(h("div", { class: "callout warn" }, t("이 서버는 다시 시작이 필요한 상태입니다. (/var/run/reboot-required)")));
       if (!r.packages.length) { f.main.replaceChildren(...bar, h("div", { class: "callout ok" }, t("✓ 설치할 업데이트가 없습니다.")), ...(r.note ? [h("div", { class: "muted lg-pad" }, tr(r.note))] : [])); return; }
@@ -348,7 +349,7 @@ export function renderUpdates(container: HTMLElement, ov: Overview) {
         boxes.set(p.name, cb);
         return h("label", { class: "ops-row ops-pkg" }, cb, h("div", { class: "ops-name" }, h("b", {}, p.name), p.security ? h("span", { class: "pill bad ops-sec", title: t("보안 저장소에서 온 업데이트입니다") }, t("보안")) : null),
           h("span", { class: "mono ops-ver" }, p.from ? `${p.from} → ${p.to}` : p.to),
-          h("span", { class: "ops-repo" }, h("span", { class: "muted" }, p.repo), h("button", { class: "btn small ghost", type: "button", title: t("이 업데이트가 무엇을 바꾸는지 서버에서 가져옵니다 (서버가 인터넷에 접속할 수 있어야 합니다)"), onclick: (ev: Event) => { ev.preventDefault(); void showChanges(p); } }, t("변경 내용"))));
+          h("span", { class: "ops-repo" }, h("span", { class: "muted" }, p.repo), needsInternet(h("button", { class: "btn small ghost", type: "button", title: t("이 업데이트가 무엇을 바꾸는지 서버에서 가져옵니다 (서버가 인터넷에 접속할 수 있어야 합니다)"), onclick: (ev: Event) => { ev.preventDefault(); void showChanges(p); } }, t("변경 내용")))));
       }));
       bar.push(list);
       if (r.note) bar.push(h("div", { class: "muted lg-pad" }, tr(r.note)));

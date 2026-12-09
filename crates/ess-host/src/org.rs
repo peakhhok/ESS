@@ -202,6 +202,9 @@ pub struct Member {
     /// True once the person has proved a first code from their authenticator app.
     #[serde(default)]
     pub totp_enrolled: bool,
+    /// The last TOTP time step that was accepted: a code of that step or an older one is never accepted again.
+    #[serde(default)]
+    pub totp_last_step: Option<u64>,
     /// Hashes of the unused one-time recovery codes.
     #[serde(default)]
     pub recovery_hashes: Vec<String>,
@@ -232,6 +235,7 @@ impl Member {
             password_hash,
             totp_secret: None,
             totp_enrolled: false,
+            totp_last_step: None,
             recovery_hashes: Vec::new(),
             last_login: None,
             created_at,

@@ -9,6 +9,7 @@ import { clear, fmtDateTime, h, toast } from "./util";
 import { paintServerList } from "./serverlist";
 
 import { t } from "./i18n";
+import { needsInternet } from "./airgap";
 const SAFE = t("바꾸기 전에 현재 상태를 백업하고, 바꾼 뒤 새로 접속해 보아 성공해야만 확정합니다. 실패하면 자동으로 되돌리고, 연결이 끊겨도 서버가 약 90초 뒤 스스로 되돌립니다.");
 
 /** The confirmation sentence for adding a rule, written whole for each case so it reads naturally in either language. */
@@ -323,14 +324,14 @@ function installBox(id: string, sudo: string, done: (m: HTMLElement) => void): H
     const pm = info.pm;
     box.replaceChildren(
       h("span", {}, t("{0} 로 ufw(간편 방화벽)를 설치할 수 있습니다. 설치만 하며, 켜기 전에는 아무것도 막지 않습니다. ", pm)),
-      h("button", { class: "btn small primary", type: "button", onclick: async () => {
+      needsInternet(h("button", { class: "btn small primary", type: "button", onclick: async () => {
         if (!confirm(t("'{0}' 으로 ufw 를 설치합니다. (관리자 권한 필요)\n\n계속할까요?", pm))) return;
         box.replaceChildren(h("span", { class: "muted" }, t("설치하는 중… (최대 몇 분)")));
         try {
           const r = await api.installTools(id, pm, ["ufw"], ["ufw"], sudo || null, false);
           done(h("div", { class: r.ok ? "callout" : "callout bad" }, r.ok ? t("✓ ufw 를 설치했습니다. 아래에서 '켜기'를 누르면 방화벽이 시작됩니다.") : t("설치하지 못했습니다: {0}", r.detail)));
         } catch (e) { done(h("div", { class: "callout bad" }, errText(e))); }
-      } }, t("ufw 설치")));
+      } }, t("ufw 설치"))));
   }).catch(() => box.replaceChildren(h("span", { class: "muted" }, t("서버 환경을 확인하지 못했습니다."))));
   return box;
 }

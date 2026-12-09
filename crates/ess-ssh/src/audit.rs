@@ -1596,6 +1596,20 @@ pub(crate) fn build_report(
     }
 }
 
+/// Closed-network mode: leave out what only makes sense when the server can reach the internet — pending
+/// updates, how old the package lists are, automatic updates. (A reboot that is already due stays: that is
+/// the server's own state.) The score, the counts and the checklist follow.
+pub fn leave_out_internet_items(r: &mut SecurityReport) {
+    for s in r.sections.iter_mut().filter(|s| s.id == "updates") {
+        s.checks.retain(|c| c.title.starts_with("재시작해야 적용되는"));
+    }
+    r.sections.retain(|s| !(s.id == "updates" && s.checks.is_empty()));
+    r.baseline.retain(|b| b.section != "updates");
+    let (score, n) = score_of(&r.sections);
+    (r.score, r.good, r.info, r.warn, r.bad, r.unknown) = (score, n[0], n[1], n[2], n[3], n[4]);
+    r.notes.push("폐쇄망 모드: 인터넷이 필요한 항목(대기 중인 업데이트·자동 업데이트)은 점검하지 않았습니다.".into());
+}
+
 // ---------------------------------------------------------------------------------------------
 // Running it
 // ---------------------------------------------------------------------------------------------
@@ -1931,6 +1945,25 @@ ESS_SYSCTL=kernel.randomize_va_space 2\nESS_NTP=yes\nESS_APPARMOR=1\nESS_END\n";
         assert!(r.unknown >= 5);
         assert!(find(&r, "ports", "TCP 포트 1개").unwrap().detail.contains("관리자 권한이 없어"));
         assert_eq!(i32::from(r.score), 100 - 4 * r.warn as i32 - 12 * r.bad as i32, "only warnings and problems cost points, never what could not be checked");
+    }
+
+    #[test]
+    fn closed_network_mode_leaves_out_the_update_items_and_nothing_else() {
+        let f = parse_facts(SAMPLE);
+        let full = build_report(&f, None, None, Admin::Root, true, "root", vec![]);
+        assert!(full.sections.iter().any(|s| s.id == "updates"), "the sample has an update section");
+        assert!(full.baseline.iter().any(|b| b.section == "updates"));
+        let mut r = full.clone();
+        leave_out_internet_items(&mut r);
+        assert!(r.sections.iter().all(|s| s.id != "updates" || s.checks.iter().all(|c| c.title.starts_with("재시작해야"))));
+        assert!(r.baseline.iter().all(|b| b.section != "updates"));
+        assert_eq!(r.sections.len() + usize::from(!r.sections.iter().any(|s| s.id == "updates")), full.sections.len());
+        // the other sections are untouched
+        for s in r.sections.iter().filter(|s| s.id != "updates") {
+            assert_eq!(s.checks.len(), full.sections.iter().find(|x| x.id == s.id).unwrap().checks.len());
+        }
+        assert_eq!(r.good + r.info + r.warn + r.bad + r.unknown, r.sections.iter().map(|s| s.checks.len() as u32).sum::<u32>());
+        assert!(r.notes.iter().any(|n| n.contains("폐쇄망")));
     }
 
     #[test]

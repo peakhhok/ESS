@@ -166,12 +166,11 @@ function paintMain(page: HTMLElement, ov: Overview, repaint: () => Promise<void>
 }
 
 async function showNewMember(m: OrgNewMember, title: string) {
-  const row = (label: string, value: string, secret = false) => h("div", { class: "org-kv" }, h("span", { class: "k" }, label), h("code", { class: secret ? "v secret" : "v" }, value), h("button", { class: "btn small", onclick: () => void copyText(value) }, t("복사")));
+  const row = (label: string, value: string) => h("div", { class: "org-kv" }, h("span", { class: "k" }, label), h("code", { class: "v" }, value), h("button", { class: "btn small", onclick: () => void copyText(value) }, t("복사")));
   const body = h("div", {},
     h("p", {}, t("{0} 님에게 아래 정보를 안전하게 전달하세요. 이 창을 닫으면 다시 볼 수 없습니다.", m.username)),
-    row(t("처음 비밀번호"), m.initial_password), row(t("2단계 인증 비밀키"), m.totp_secret, true), row(t("인증 앱 등록 주소"), m.otpauth_uri),
-    h("div", { class: "org-kv" }, h("span", { class: "k" }, t("복구 코드")), h("code", { class: "v" }, m.recovery_codes.join("   ")), h("button", { class: "btn small", onclick: () => void copyText(m.recovery_codes.join("\n")) }, t("복사"))),
-    h("p", { class: "hint" }, t("복구 코드는 인증 앱을 잃었을 때 한 번씩 쓰는 코드입니다. 이 베타에서는 구성원 본인이 접속하는 기능이 아직 없어, 값은 이 창에서 한 번 보여 주는 것까지가 동작합니다.")));
+    row(t("처음 비밀번호"), m.initial_password),
+    h("p", { class: "hint" }, t("본인이 첫 로그인에서 비밀번호를 바꾸고, 자기 인증 앱(2단계 인증)과 복구 코드를 직접 만듭니다. 관리자는 2단계 인증 비밀키와 복구 코드를 볼 수 없습니다.")));
   await modal(title, body, [{ label: t("전달했습니다"), kind: "primary" }], { wide: true });
 }
 

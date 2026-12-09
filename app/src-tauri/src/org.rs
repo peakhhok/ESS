@@ -17,18 +17,16 @@ use ess_host::ca::{issue_user_certificate, CaKey, CertRequest, DEFAULT_LIFETIME_
 use ess_host::lockout::Lockouts;
 use ess_host::org::{new_id, Grant, IssuedCert, Member, Org, OrgServer, Role};
 use ess_host::password::{check_policy, generate_initial_password, hash_password};
-use ess_host::recovery;
 use ess_host::store::{OrgStore, Unlock};
-use ess_host::totp;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
+pub mod link;
+
 /// How many certificate lines the screen shows.
 const LOG_LINES: usize = 100;
-/// Recovery codes given to each new member.
-const RECOVERY_CODES: usize = 10;
 /// A backup older than this many days is nagged about.
 const BACKUP_MAX_AGE_DAYS: u64 = 30;
 /// The certificate made by "접속 확인": long enough for one login, short enough to be harmless.
@@ -56,6 +54,9 @@ pub struct Payload {
     /// Server id -> user names that really have a principals file on it.
     #[serde(default)]
     pub access: BTreeMap<String, BTreeSet<String>>,
+    /// The host's own TLS identity and where it listens for members (made on first use).
+    #[serde(default)]
+    pub link: Option<link::LinkConfig>,
 }
 
 #[derive(Debug, Serialize)]
@@ -132,9 +133,6 @@ pub struct OrgView {
 pub struct NewMember {
     pub username: String,
     pub initial_password: String,
-    pub totp_secret: String,
-    pub otpauth_uri: String,
-    pub recovery_codes: Vec<String>,
 }
 
 /// A server whose access list may have to change after a member was disabled, enabled or removed.
@@ -163,18 +161,19 @@ pub struct OrgService {
     path: PathBuf,
     state: Mutex<Option<OrgStore<Payload>>>,
     lockouts: Mutex<Lockouts>,
+    link: link::LinkState,
 }
 
 impl OrgService {
     pub fn new(path: PathBuf) -> Self {
-        Self { path, state: Mutex::new(None), lockouts: Mutex::new(Lockouts::new()) }
+        Self { path, state: Mutex::new(None), lockouts: Mutex::new(Lockouts::new()), link: link::LinkState::default() }
     }
 
     fn guard(&self) -> std::sync::MutexGuard<'_, Option<OrgStore<Payload>>> {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn with<T>(&self, f: impl FnOnce(&mut OrgStore<Payload>) -> Result<T>) -> Result<T> {
+    pub(crate) fn with<T>(&self, f: impl FnOnce(&mut OrgStore<Payload>) -> Result<T>) -> Result<T> {
         let mut g = self.guard();
         let s = g.as_mut().ok_or_else(|| inv("조직 파일이 잠겨 있습니다"))?;
         f(s)
@@ -185,6 +184,7 @@ impl OrgService {
     }
 
     pub fn lock(&self) {
+        self.link_reset();
         *self.guard() = None;
     }
 
@@ -206,7 +206,7 @@ impl OrgService {
         let hash = hash_password(password).map_err(org_err)?;
         let org = Org::new(org_name.trim(), new_id(), root_username, hash, now()).map_err(org_err)?;
         let ca = CaKey::generate().map_err(org_err)?;
-        let payload = Payload { org, enrolled: BTreeMap::new(), access: BTreeMap::new() };
+        let payload = Payload { org, enrolled: BTreeMap::new(), access: BTreeMap::new(), link: None };
         let (mut store, recovery) = OrgStore::create(&self.path, password, payload).map_err(org_err)?;
         store.secrets_mut().set_ca_private_openssh(ca.private_openssh_zeroizing().to_string());
         store.save().map_err(org_err)?;
@@ -380,24 +380,19 @@ impl OrgService {
         s.data().org.root().id.clone()
     }
 
-    /// A fresh initial password, TOTP secret and recovery codes for `member`; stored hashed / in the
-    /// encrypted file, returned in plain text to be shown once.
+    /// A fresh initial password for `member`; stored hashed in the encrypted file, returned in plain text to
+    /// be shown once. The second factor is *not* made here: the person sets it up themselves at the first
+    /// login (so the administrator never sees the TOTP secret or the recovery codes), and any earlier
+    /// secret, recovery code or accepted time step is dropped.
     fn credentials_for(m: &mut Member) -> Result<NewMember> {
         let pw = generate_initial_password();
         m.password_hash = hash_password(&pw).map_err(org_err)?;
         m.must_change_password = true;
-        let secret = totp::generate_secret();
-        m.totp_secret = Some(secret.to_vec());
+        m.totp_secret = None;
         m.totp_enrolled = false;
-        let (codes, hashes) = recovery::generate(RECOVERY_CODES);
-        m.recovery_hashes = hashes;
-        Ok(NewMember {
-            username: m.username.clone(),
-            initial_password: pw.to_string(),
-            totp_secret: totp::base32(&secret[..]),
-            otpauth_uri: totp::otpauth_uri("EasySecureSSH", &m.username, &secret[..]),
-            recovery_codes: codes,
-        })
+        m.totp_last_step = None;
+        m.recovery_hashes = Vec::new();
+        Ok(NewMember { username: m.username.clone(), initial_password: pw.to_string() })
     }
 
     /// Add a sub-admin (`parent_id` ignored: always under root) or a user (under root or a sub-admin).
@@ -431,7 +426,7 @@ impl OrgService {
         })
     }
 
-    /// New initial password, TOTP secret and recovery codes (a lost phone, a forgotten password).
+    /// A new initial password, and the second factor is cleared so the person sets it up again (a lost phone, a forgotten password).
     pub fn reset_member(&self, id: &str) -> Result<NewMember> {
         self.with(|s| {
             let actor = Self::root_id(s);
@@ -463,6 +458,14 @@ impl OrgService {
 
     /// Disable or enable. Returns the servers that now have to be brought in line (the caller does that).
     pub fn set_disabled(&self, id: &str, disabled: bool) -> Result<Vec<AffectedServer>> {
+        let r = self.set_disabled_inner(id, disabled);
+        if r.is_ok() && disabled {
+            self.link_forget_member(id);
+        }
+        r
+    }
+
+    fn set_disabled_inner(&self, id: &str, disabled: bool) -> Result<Vec<AffectedServer>> {
         self.with(|s| {
             let actor = Self::root_id(s);
             authz::can(&s.data().org, &actor, &Action::SetDisabled { user: id.to_string() }, now()).map_err(org_err)?;
@@ -485,6 +488,14 @@ impl OrgService {
     /// Remove a member (and, with a sub-admin, nothing else: its users must be moved first). The grants go
     /// with them; the servers are brought in line afterwards with [`OrgService::sync_plan`].
     pub fn remove_member(&self, id: &str) -> Result<Vec<AffectedServer>> {
+        let r = self.remove_member_inner(id);
+        if r.is_ok() {
+            self.link_forget_member(id);
+        }
+        r
+    }
+
+    fn remove_member_inner(&self, id: &str) -> Result<Vec<AffectedServer>> {
         self.with(|s| {
             let actor = Self::root_id(s);
             let t = now();
@@ -740,8 +751,7 @@ mod tests {
         assert!(v.backup_warning.is_some(), "nobody has backed it up yet");
 
         let sub = s.add_member(Role::SubAdmin, "kim", None).unwrap();
-        assert_eq!(sub.recovery_codes.len(), RECOVERY_CODES);
-        assert!(sub.otpauth_uri.starts_with("otpauth://totp/") && !sub.initial_password.is_empty());
+        assert!(!sub.initial_password.is_empty());
         let v = s.view().unwrap();
         let kim = v.members.iter().find(|m| m.username == "kim").unwrap().id.clone();
         s.add_member(Role::User, "lee", Some(&kim)).unwrap();
@@ -837,7 +847,6 @@ mod tests {
         let park = s.view().unwrap().members.iter().find(|m| m.username == "park").unwrap().id.clone();
         let second = s.reset_member(&park).unwrap();
         assert_ne!(first.initial_password, second.initial_password);
-        assert_ne!(first.totp_secret, second.totp_secret);
         assert!(s.reset_member(&s.view().unwrap().root_id).is_err());
 
         let backup = d.path().join("org.backup");
@@ -953,7 +962,7 @@ mod tests {
         let broken = d.path().join("broken.backup");
         {
             let p = d.path().join("tmp-broken.ess-org");
-            let payload = Payload { org: Org { name: "x".into(), members: vec![], servers: vec![], grants: vec![], issued: vec![], next_serial: 1, retired_usernames: vec![] }, enrolled: BTreeMap::new(), access: BTreeMap::new() };
+            let payload = Payload { org: Org { name: "x".into(), members: vec![], servers: vec![], grants: vec![], issued: vec![], next_serial: 1, retired_usernames: vec![] }, enrolled: BTreeMap::new(), access: BTreeMap::new(), link: None };
             let (st, _) = OrgStore::create(&p, PW, payload).unwrap();
             drop(st);
             std::fs::copy(&p, &broken).unwrap();

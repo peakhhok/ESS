@@ -115,6 +115,8 @@ export interface Settings {
   rotation_reminder_days: number;
   default_authorized_options: string | null;
   check_updates: boolean;
+  /** Closed-network mode: features that need the internet are off. */
+  airgap: boolean;
   auto_cwd_tracking: boolean;
   auto_fix_vi: boolean;
   /** Delete a retired key this many days after retirement; 0 = keep until deleted by hand. */
@@ -602,7 +604,7 @@ export interface OrgGrant { user_id: string; username: string; server_id: string
 export interface OrgIssued { serial: number; username: string; key_id: string; issued_at: number; valid_before: number; servers: string[] }
 export interface VaultInfo { path: string; size: number; modified: number; last_backup_at: number }
 export interface OrgView { name: string; root_id: string; ca_public: string; ca_fingerprint: string; members: OrgMember[]; servers: OrgServerView[]; grants: OrgGrant[]; issued: OrgIssued[]; backup_warning: string | null; path: string }
-export interface OrgNewMember { username: string; initial_password: string; totp_secret: string; otpauth_uri: string; recovery_codes: string[] }
+export interface OrgNewMember { username: string; initial_password: string }
 export interface OrgAccess { account: string; ok: boolean; created: boolean; message: string }
 export interface AffectedServer { id: string; name: string }
 export interface OrgSync { results: OrgAccess[]; in_line: boolean }

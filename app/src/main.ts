@@ -1,5 +1,5 @@
 import "./style.css";
-import { api, events, type Overview } from "./api";
+import { api, errText, events, type Overview } from "./api";
 import { aiIsOpen, mountAi, resetAi, toggleAi } from "./aichat";
 import { renderKeys } from "./keys";
 import { chooseFirewallServer, renderFirewall } from "./firewallpage";
@@ -13,7 +13,8 @@ import { rememberCheckUpdates, showLock } from "./lock";
 import { renderSettings } from "./settings";
 import { renderOrg } from "./orgpage";
 import { chooseToolsServer, renderTools } from "./toolspage";
-import { checkManually, checkSilently, getAvailableUpdate, onUpdateChange, updateDialog } from "./updates";
+import { checkManually, checkSilently, clearAvailableUpdate, getAvailableUpdate, onUpdateChange, updateDialog } from "./updates";
+import { isAirgap, needsInternet, setAirgap } from "./airgap";
 import { clear, h, toast } from "./util";
 import { bindWorkspace, disposeAllSessions, renderWorkspace } from "./workspace";
 
@@ -38,6 +39,7 @@ let appVersion = "?";
 
 async function load(): Promise<Overview> {
   overview = await api.overview();
+  setAirgap(overview.settings.airgap === true);
   return overview;
 }
 
@@ -169,7 +171,7 @@ function paintNav() {
   const keepScroll = nav.querySelector<HTMLElement>(".nav-scroll")?.scrollTop ?? 0; // a repaint must not jump the menu back to the top
   const due = overview.keys.filter((k) => k.due_for_rotation).length;
   clear(nav);
-  nav.append(h("div", { class: "logo" }, "Easy", h("b", {}, "Secure"), "SSH"));
+  nav.append(h("div", { class: "logo-row" }, h("div", { class: "logo" }, "Easy", h("b", {}, "Secure"), "SSH"), airgapSwitch()));
   const go = (v: View) => { if (navDragged) return; view = v; paintContent(); paintNav(); };
   const item = (v: View, label: string, badge = 0, sub = false) =>
     h("button", { class: `item ${sub ? "sub" : "nav-unit"} ${view === v ? "active" : ""}`, "data-view": v, onclick: () => go(v) }, h("span", {}, label), badge ? h("span", { class: "badge", title: t("회전 권장 키 {0}개", badge) }, String(badge)) : null);
@@ -240,13 +242,44 @@ function paintNav() {
     scroller.append(el);
   }
   scroller.scrollTop = keepScroll;
-  const upd = getAvailableUpdate();
+  const upd = isAirgap() ? null : getAvailableUpdate();
   if (upd) {
     nav.append(h("button", { class: "btn primary", style: "margin-bottom:8px", title: t("새 버전이 있습니다"), onclick: () => void updateDialog(upd) }, t("⬆ 새 버전 v{0}", upd.version)));
   }
   // Claude Code sits right above the version button so it opens the same way from every page
-  nav.append(h("button", { class: `btn ai-toggle nav-ai ${aiIsOpen() ? "on" : ""}`, title: t("Claude Code 창 열기·닫기 (내 PC의 Claude Code 로 질문). 지금 보고 있는 화면을 함께 보냅니다"), onclick: () => toggleAi() }, "Claude Code"));
-  nav.append(h("button", { class: "btn ver", title: t("눌러서 새 버전이 있는지 확인합니다 (우클릭: 프로젝트 페이지 열기)"), onclick: () => void checkManually(), oncontextmenu: (e: Event) => { e.preventDefault(); void api.openProjectPage().catch((er) => toast(String(er), "err")); } }, `ESS v${appVersion}`));
+  nav.append(needsInternet(h("button", { class: `btn ai-toggle nav-ai ${aiIsOpen() ? "on" : ""}`, title: t("Claude Code 창 열기·닫기 (내 PC의 Claude Code 로 질문). 지금 보고 있는 화면을 함께 보냅니다"), onclick: () => toggleAi() }, "Claude Code")));
+  nav.append(needsInternet(h("button", { class: "btn ver", title: t("눌러서 새 버전이 있는지 확인합니다 (우클릭: 프로젝트 페이지 열기)"), onclick: () => void checkManually(), oncontextmenu: (e: Event) => { e.preventDefault(); void api.openProjectPage().catch((er) => toast(String(er), "err")); } }, `ESS v${appVersion}`)));
+}
+
+/** The slide switch next to the logo: normal mode (left) or closed-network mode (right). */
+function airgapSwitch(): HTMLElement {
+  const on = isAirgap();
+  const sw = h("button", {
+    class: `airgap-switch ${on ? "on" : ""}`, type: "button", role: "switch", "aria-checked": String(on),
+    title: on ? t("폐쇄망 모드 켜짐 — 인터넷이 필요한 기능(업데이트·도구 설치·Claude Code)을 쓰지 않습니다. 눌러서 일반 모드로") : t("일반 모드 — 눌러서 폐쇄망 모드(인터넷 없는 환경)로 바꿉니다"),
+    onclick: async () => {
+      if (!overview) return;
+      const next = !isAirgap();
+      try {
+        await api.updateSettings({ ...overview.settings, airgap: next });
+      } catch (e) {
+        toast(errText(e), "err");
+        return;
+      }
+      overview.settings.airgap = next;
+      setAirgap(next);
+      if (next) {
+        toggleAi(false);
+        clearAvailableUpdate();
+        toast(t("폐쇄망 모드: 인터넷이 필요한 기능은 꺼졌습니다"));
+      } else {
+        toast(t("일반 모드"));
+      }
+      paintContent();
+      paintNav();
+    },
+  }, h("span", { class: "airgap-thumb" }, on ? "🔒" : "🌐"));
+  return sw;
 }
 
 function paintContent() {
@@ -292,11 +325,11 @@ async function showApp() {
   paintNav();
   paintContent();
   if (overview) rememberCheckUpdates(overview.settings.check_updates);
-  if (overview?.settings.check_updates) void checkSilently();
+  if (overview?.settings.check_updates && !isAirgap()) void checkSilently();
 }
 
 // A vault that stays unlocked for hours would never notice a release made in the meantime: look again every hour.
-window.setInterval(() => { if (overview?.settings.check_updates) void checkSilently(); }, 60 * 60_000);
+window.setInterval(() => { if (overview?.settings.check_updates && !isAirgap()) void checkSilently(); }, 60 * 60_000);
 
 async function lockedScreen(notice?: string) {
   disposeAllSessions();

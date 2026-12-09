@@ -10,6 +10,7 @@ import { clear, copyText, h, toast } from "./util";
 import { serverOptions } from "./serverlist";
 
 import { t } from "./i18n";
+import { airgapTip, isAirgap, needsInternet } from "./airgap";
 let chosen: string | null = null;
 
 /** Open the page on this server (used by the security report's shortcuts). */
@@ -108,7 +109,7 @@ export function renderTools(container: HTMLElement, ov: Overview) {
     const action = !known ? h("span", { class: "muted" }, "…")
       : !missing ? h("span", { class: "tl-ok" }, t("✓ 설치됨"))
       : !cmd ? h("span", { class: "muted", title: t("이 서버의 패키지 관리자를 알 수 없습니다") }, t("설치 불가"))
-      : h("button", { class: `btn small primary tl-inst ${needsPassword() ? "nosudo" : ""}`, title: needsPassword() ? SUDO_TIP : "", disabled: busy, onclick: () => void installMany([tool.cmd]) }, t("설치"));
+      : needsInternet(h("button", { class: `btn small primary tl-inst ${needsPassword() ? "nosudo" : ""}`, title: needsPassword() ? SUDO_TIP : "", disabled: busy, onclick: () => void installMany([tool.cmd]) }, t("설치")));
     return h("div", { class: `tl-row ${missing ? "missing" : ""}`, "data-cmd": tool.cmd },
       box,
       h("div", { class: "tl-main" },
@@ -125,10 +126,10 @@ export function renderTools(container: HTMLElement, ov: Overview) {
   function paintBulk() {
     const n = selected.size;
     bulk.textContent = n ? t("선택한 {0}개 설치", n) : t("선택한 것 설치");
-    (bulk as HTMLButtonElement).disabled = busy || n === 0 || !info?.pm;
+    (bulk as HTMLButtonElement).disabled = busy || n === 0 || !info?.pm || isAirgap();
     const lacks = !!info && needsPassword();
     bulk.classList.toggle("nosudo", lacks);
-    bulk.title = lacks ? SUDO_TIP : "";
+    bulk.title = isAirgap() ? airgapTip() : lacks ? SUDO_TIP : "";
     // the per-row buttons follow the same state (typing the password turns them back on)
     for (const b of list.querySelectorAll<HTMLElement>(".tl-inst")) { b.classList.toggle("nosudo", lacks); b.title = lacks ? SUDO_TIP : ""; }
   }
@@ -208,6 +209,7 @@ export function renderTools(container: HTMLElement, ov: Overview) {
     h("div", { class: "tl-tools" }, search, h("label", { class: "ssh-check" }, only, h("span", {}, t("없는 것만"))), bulk));
   container.append(h("div", { class: "page tl" },
     h("h1", {}, t("🧰 운용 도구")),
+    isAirgap() ? h("div", { class: "callout warn" }, t("폐쇄망 모드: 설치 버튼은 꺼져 있습니다. 서버에 이미 있는 도구가 무엇인지는 볼 수 있습니다.")) : null,
     h("div", { class: "sub" }, t("서버에 기본으로 없는 편리한 프로그램들입니다. [설치]를 누르면 그 서버의 패키지 관리자(apt·dnf 등)에 맞는 명령으로 설치합니다. 설치한 뒤에는 터미널 아래 도우미가 그 명령의 사용법을 설명합니다.")),
     head, sudoBox, status, list));
   void check();
