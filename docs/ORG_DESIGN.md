@@ -292,9 +292,9 @@ russh 0.65.4 의 `client::Handle::authenticate_openssh_cert(user, Arc<PrivateKey
 - RSA/ECDSA P-384·P-521 인증서, FIDO 키.
 - Windows 호스트에서의 CA 서명·principals 파일 전송 경로(원격 서버 쪽 쓰기는 기존 sshd 변경 절차를 그대로 쓰면 된다).
 
-## 베타 구현 상태 (0.3.2-beta.1)
+## 베타 구현 상태 (0.4.0-beta.1, 범위는 0.3.2-beta.1 과 같음)
 
-안정 빌드(0.3.1)에는 조직 기능이 **전혀 들어 있지 않다**. 조직 기능은 Cargo feature `org`(앱 크레이트, 기본 꺼짐)로만 컴파일되고, 릴리즈 워크플로의 `org` 입력을 켠 빌드(베타)에만 포함된다. 앱 코드는 `app/src-tauri/src/org.rs`(규칙·상태), `org_cmds.rs`(명령), 화면은 `app/src/orgpage.ts`.
+안정 빌드에는 조직 기능이 **전혀 들어 있지 않다**. 조직 기능은 Cargo feature `org`(앱 크레이트, 기본 꺼짐)로만 컴파일되고, 릴리즈 워크플로의 `org` 입력을 켠 빌드(베타)에만 포함된다. 앱 코드는 `app/src-tauri/src/org.rs`(규칙·상태), `org_cmds.rs`(명령), 화면은 `app/src/orgpage.ts`.
 
 **만든 것 — 호스트 PC(root) 한 대에서 하는 관리:**
 
