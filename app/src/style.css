@@ -971,6 +971,8 @@ button.sr-base-i:hover { background: var(--panel-2); }
 .org-member.off { opacity: .6; }
 .org-member .spacer, .org-srow .spacer { flex: 1; }
 .org-name { font-weight: 600; }
+.page.org { position: relative; }
+.org-logout { position: absolute; top: 14px; right: 18px; white-space: nowrap; flex: none; }
 .org-server.dim { opacity: .6; }
 .org-server.dim:hover { opacity: .9; }
 .org-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 8px; max-width: 640px; margin-bottom: 12px; }

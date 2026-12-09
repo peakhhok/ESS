@@ -174,16 +174,16 @@ function showSetup(body: HTMLElement, r: { secret: string; uri: string; recovery
 
 // ---- ready: the servers I may open -----------------------------------------------------------------------
 
-function logoutButton(repaint: () => Promise<void>): HTMLElement {
-  return h("button", { class: "btn ghost", onclick: async () => { await api.org("m_logout"); await repaint(); } }, t("로그아웃"));
+function logoutButton(repaint: () => Promise<void>, corner = false): HTMLElement {
+  return h("button", { class: `btn ghost${corner ? " org-logout" : ""}`, onclick: async () => { await api.org("m_logout"); await repaint(); } }, t("로그아웃"));
 }
 
 let listedSig = "";
 
 async function paintServers(page: HTMLElement, st: MemberStatus, repaint: () => Promise<void>) {
   page.append(h("div", { class: "org-head" },
-    h("div", {}, h("h2", {}, `${st.org ?? ""} · ${st.username ?? ""}`), h("div", { class: "sub" }, t("아래 서버는 서버 목록에서 접속할 수 있습니다."))),
-    h("div", {}, logoutButton(repaint))));
+    h("div", {}, h("h2", {}, `${st.org ?? ""} · ${st.username ?? ""}`), h("div", { class: "sub" }, t("아래 서버는 서버 목록에서 접속할 수 있습니다.")))));
+  page.append(logoutButton(repaint, true));
   const box = h("div", { class: "card" }, h("div", { class: "hint" }, t("불러오는 중…")));
   page.append(box);
   let list: MemberServer[];
