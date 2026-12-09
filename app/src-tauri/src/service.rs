@@ -896,6 +896,9 @@ impl Service {
     /// A writer for a new session of this server, if the server records its sessions. Old recordings
     /// are cleaned up first (age and total size). `None` = this server is not recorded.
     pub fn session_log_writer(&self, server_id: &str) -> Result<Option<ess_core::sesslog::LogWriter>> {
+        if server_id.starts_with(ORG_CONN_PREFIX) {
+            return Ok(None);
+        }
         let (key, name, days) = {
             let g = self.with_vault(|v| {
                 let s = v.data.server(server_id)?;
@@ -1195,6 +1198,10 @@ impl Service {
     /// Should connecting to this server install folder tracking if it is missing?
     /// Yes when the setting is on and the user did not remove it from this server on purpose.
     pub fn should_auto_track(&self, server_id: &str) -> Result<bool> {
+        if server_id.starts_with(ORG_CONN_PREFIX) {
+            // an organization login leaves nothing behind on the server: no tracking hook, no ~/.vimrc
+            return self.with_vault(|_| Ok(false));
+        }
         self.with_vault(|v| {
             // Look the server up first so an unknown id is an error whatever the setting says.
             let opted_out = v.data.server(server_id)?.auto_tracking_off;
@@ -1204,12 +1211,18 @@ impl Service {
 
     /// Should connecting look at this server's `vi` (read-only) to hint about Vi-compatible mode?
     pub fn should_probe_vi(&self, server_id: &str) -> Result<bool> {
+        if server_id.starts_with(ORG_CONN_PREFIX) {
+            return self.with_vault(|_| Ok(false));
+        }
         self.with_vault(|v| Ok(!v.data.server(server_id)?.vi_hint_off))
     }
 
     /// Should connecting repair a Vi-compatible `vi` by creating `~/.vimrc`? Yes when the setting is on
     /// and the user did not switch it off for this server (by undoing the fix or silencing the hint).
     pub fn should_auto_fix_vi(&self, server_id: &str) -> Result<bool> {
+        if server_id.starts_with(ORG_CONN_PREFIX) {
+            return self.with_vault(|_| Ok(false));
+        }
         self.with_vault(|v| {
             let off = v.data.server(server_id)?.vi_hint_off;
             Ok(v.data.settings.auto_fix_vi && !off)
@@ -1316,6 +1329,9 @@ impl Service {
 
     /// The saved forwards of a server.
     pub fn forward_list(&self, server_id: &str) -> Result<Vec<Forward>> {
+        if server_id.starts_with(ORG_CONN_PREFIX) {
+            return Ok(Vec::new());
+        }
         self.with_vault(|v| Ok(v.data.server(server_id)?.forwards.clone()))
     }
 
@@ -1974,6 +1990,10 @@ mod tests {
         let (srv, k, via) = s.terminal_target("org:web").unwrap();
         assert!(k.is_cert() && via.is_empty() && srv.user == "park");
         // a host key the member confirms is kept for the session only
+        // everything a terminal asks about the server works for it, and nothing touches the server
+        assert!(!s.should_auto_track("org:web").unwrap() && !s.should_probe_vi("org:web").unwrap() && !s.should_auto_fix_vi("org:web").unwrap());
+        assert!(s.session_log_writer("org:web").unwrap().is_none());
+        assert!(s.forward_list("org:web").unwrap().is_empty());
         s.trust_host_key("org:web", "SHA256:abc").unwrap();
         assert_eq!(s.terminal_target("org:web").unwrap().0.host_key_fingerprint.as_deref(), Some("SHA256:abc"));
         // the vault file still saves (nothing org-related is in it) and does not mention the login
