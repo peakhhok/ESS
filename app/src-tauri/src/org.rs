@@ -150,6 +150,8 @@ pub struct OrgView {
     pub backup_warning: Option<String>,
     pub path: String,
     pub settings: SettingsView,
+    /// Names used before (their accounts and files may still be on the servers): not given out again unless released.
+    pub retired_usernames: Vec<String>,
 }
 
 /// Shown once when a member is created or reset.
@@ -407,6 +409,7 @@ impl OrgService {
                 backup_warning: s.backup_warning(t, BACKUP_MAX_AGE_DAYS).map(|w| w.to_string()),
                 path: self.path.display().to_string(),
                 settings: SettingsView { default_password_set: p.settings.default_password.is_some(), otp_required: p.settings.otp_required },
+                retired_usernames: org.retired_usernames.clone(),
             })
         })
     }
@@ -430,6 +433,19 @@ impl OrgService {
                 s.data_mut().settings = before;
                 return Err(inv("저장하지 못했습니다. 다시 시도하세요"));
             }
+            Ok(())
+        })
+    }
+
+    /// Allow a previously used name to be given out again (root only; the screen warns first).
+    pub fn release_username(&self, username: &str) -> Result<()> {
+        self.with(|s| {
+            let actor = Self::root_id(s);
+            authz::can(&s.data().org, &actor, &Action::AddServer, now()).map_err(org_err)?;
+            if !s.data_mut().org.release_username(username) {
+                return Err(inv("예전에 쓰던 이름 목록에 없습니다"));
+            }
+            s.save().map_err(org_err)?;
             Ok(())
         })
     }
@@ -1010,6 +1026,14 @@ mod tests {
         s.lock();
         s.unlock(PW).unwrap();
         assert!(s.add_member(Role::User, "park", None).is_err());
+        // the administrator can release the name on purpose; it then works again (and survives a restart)
+        assert_eq!(s.view().unwrap().retired_usernames, vec!["park".to_string()]);
+        assert!(s.release_username("nobody").is_err());
+        s.release_username("park").unwrap();
+        assert!(s.view().unwrap().retired_usernames.is_empty());
+        s.lock();
+        s.unlock(PW).unwrap();
+        s.add_member(Role::User, "park", None).unwrap();
     }
 
     #[test]

@@ -381,6 +381,19 @@ function paintMembers(body: HTMLElement, v: OrgView, repaint: () => Promise<void
     for (const u of usersOf(s.id)) tree.append(memberRow(u, repaint, 2, v.members));
   }
   body.append(tree);
+  if (v.retired_usernames.length) {
+    const release = async (name: string) => {
+      const pick = await modal(t("'{0}' 이름 다시 쓰기", name), h("div", {},
+        h("p", {}, t("이 이름으로 있던 구성원의 서버 계정과 그 안의 파일이 서버에 남아 있을 수 있습니다. 같은 이름의 새 구성원은 그 계정을 이어받으므로, 예전 파일을 볼 수 있게 됩니다. 필요하면 먼저 서버에서 그 계정과 파일을 정리하세요."))),
+        [{ label: t("취소"), kind: "ghost" }, { label: t("다시 쓸 수 있게 풀기"), kind: "danger" }]);
+      if (pick !== 1) return;
+      try { await api.org("release_name", { username: name }); toast(t("'{0}' 이름을 다시 쓸 수 있습니다", name)); await repaint(); } catch (e) { toast(errText(e), "err"); }
+    };
+    body.append(h("div", { class: "card" },
+      h("h3", {}, t("예전에 쓰던 이름")),
+      h("p", { class: "hint" }, t("삭제한 구성원의 이름은 서버에 남은 계정과 파일을 보호하려고 그냥은 다시 쓸 수 없습니다. 시험용이거나 서버를 정리했다면 풀 수 있습니다.")),
+      h("div", { class: "org-pick" }, ...v.retired_usernames.map((n) => h("span", { class: "pill" }, n, " ", h("button", { class: "btn small", onclick: () => void release(n) }, t("다시 쓰기")))))));
+  }
   body.append(h("p", { class: "hint" }, t("root 는 모든 서버에 들어갈 수 있고, 부관리자는 자기 아래 사용자만 관리합니다(이 베타에서는 부관리자 본인이 로그인하는 화면이 없어, 관리는 root 인 이 PC 에서 합니다). 사용자는 맡은 서버에만 접속합니다.")));
 }
 

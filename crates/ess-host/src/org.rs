@@ -26,7 +26,7 @@ pub enum OrgError {
     ReservedUsername(String),
     #[error("이미 있는 사용자 이름입니다: {0}")]
     DuplicateUsername(String),
-    #[error("'{0}' 은(는) 예전에 쓰던 이름입니다. 그 사람의 서버 계정과 파일이 남아 있을 수 있어, 다른 사람에게 다시 줄 수 없습니다. 다른 이름을 쓰세요")]
+    #[error("'{0}' 은(는) 예전에 쓰던 이름입니다. 그 사람의 서버 계정과 파일이 남아 있을 수 있어, 다른 사람에게 그냥 줄 수 없습니다. 다른 이름을 쓰거나, 구성원 화면의 '예전에 쓰던 이름'에서 풀어 주세요")]
     RetiredUsername(String),
     #[error("이미 있는 ID 입니다: {0}")]
     DuplicateId(String),
@@ -585,6 +585,14 @@ impl Org {
         self.members.retain(|m| m.id != id);
         self.grants.retain(|g| g.user_id != id);
         Ok(())
+    }
+
+    /// Let a name that was used before be given out again (the administrator has been told that the old
+    /// account's files on the servers may still be there). Returns whether it was on the list.
+    pub fn release_username(&mut self, name: &str) -> bool {
+        let before = self.retired_usernames.len();
+        self.retired_usernames.retain(|n| n != name);
+        self.retired_usernames.len() != before
     }
 
     // ---- servers ----

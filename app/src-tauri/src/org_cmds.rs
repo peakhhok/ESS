@@ -432,6 +432,15 @@ pub async fn call(app: AppHandle, state: State<'_, AppState>, op: &str, a: Value
             tauri::async_runtime::spawn_blocking(move || o2.import_backup(&path, &a.password)).await.map_err(|x| x.to_string())?.map_err(e)?;
             ok(json!({ "path": "ok" }))
         }
+        "release_name" => {
+            #[derive(Deserialize)]
+            struct A {
+                username: String,
+            }
+            let a: A = args(&a)?;
+            o.release_username(&a.username).map_err(e)?;
+            ok(json!({}))
+        }
         "settings_set" => {
             #[derive(Deserialize)]
             struct A {
