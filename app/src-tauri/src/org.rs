@@ -74,6 +74,29 @@ pub struct Payload {
     /// knows where to look; names removed before this was recorded have no entry).
     #[serde(default)]
     pub retired_on: BTreeMap<String, BTreeSet<String>>,
+    /// Servers where the organization's own administration account exists and was seen to log in with a
+    /// certificate and use sudo. Work on those servers goes through it; the others still use the vault's account.
+    #[serde(default)]
+    pub admin_on: BTreeSet<String>,
+}
+
+/// The name of the account the organization works through on its servers: `<organization>-<root user>`,
+/// reduced to what an account name may contain (`[a-z][a-z0-9_-]{1,30}`).
+pub fn admin_account_name(org_name: &str, root_username: &str) -> String {
+    let mut slug: String = org_name.chars().filter_map(|c| if c.is_ascii_alphanumeric() { Some(c.to_ascii_lowercase()) } else { None }).collect();
+    if slug.is_empty() {
+        slug = "ess".into();
+    }
+    if !slug.starts_with(|c: char| c.is_ascii_lowercase()) {
+        slug.insert(0, 'o');
+    }
+    let root: String = root_username.chars().filter(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == '_' || *c == '-').collect();
+    let root = if root.is_empty() { "admin".to_string() } else { root };
+    // keep the root name whole; the organization part gives way when the whole would be too long
+    let room = 31usize.saturating_sub(root.len() + 1).max(1);
+    slug.truncate(room);
+    let name = format!("{slug}-{root}");
+    name.chars().take(31).collect()
 }
 
 /// Organization-wide choices (kept inside the encrypted file).
@@ -125,6 +148,8 @@ pub struct ServerView {
     pub installed: Vec<String>,
     /// Users who should have access according to the organization (active grants, not disabled).
     pub wanted: Vec<String>,
+    /// The organization's own administration account on this server, once it is in place and was seen to work.
+    pub admin_account: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -165,6 +190,8 @@ pub struct OrgView {
     pub settings: SettingsView,
     /// Names used before (their accounts and files may still be on the servers): not given out again unless released.
     pub retired: Vec<RetiredView>,
+    /// The account name the organization uses on prepared servers.
+    pub admin_account: String,
 }
 
 /// A removed member's name and what is known about it on the servers.
@@ -276,7 +303,7 @@ impl OrgService {
         let hash = hash_password(password).map_err(org_err)?;
         let org = Org::new(org_name.trim(), new_id(), root_username, hash, now()).map_err(org_err)?;
         let ca = CaKey::generate().map_err(org_err)?;
-        let payload = Payload { org, enrolled: BTreeMap::new(), access: BTreeMap::new(), sudo_access: BTreeMap::new(), link: None, settings: OrgSettings::default(), retired_clean: BTreeMap::new(), retired_on: BTreeMap::new() };
+        let payload = Payload { org, enrolled: BTreeMap::new(), access: BTreeMap::new(), sudo_access: BTreeMap::new(), link: None, settings: OrgSettings::default(), retired_clean: BTreeMap::new(), retired_on: BTreeMap::new(), admin_on: BTreeSet::new() };
         let (mut store, recovery) = OrgStore::create(&self.path, password, payload).map_err(org_err)?;
         store.secrets_mut().set_ca_private_openssh(ca.private_openssh_zeroizing().to_string());
         store.save().map_err(org_err)?;
@@ -412,6 +439,7 @@ impl OrgService {
                     enrolled_at: p.enrolled.get(&sv.id).copied(),
                     installed: p.access.get(&sv.id).map(|a| a.iter().cloned().collect()).unwrap_or_default(),
                     wanted: Self::wanted(org, &sv.id, t).into_iter().collect(),
+                    admin_account: p.admin_on.contains(&sv.id).then(|| admin_account_name(&org.name, &org.root().username)),
                 })
                 .collect();
             let grants = org
@@ -434,7 +462,7 @@ impl OrgService {
                 .take(LOG_LINES)
                 .map(|c| IssuedView {
                     serial: c.serial,
-                    username: name_of(&c.user_id).unwrap_or_else(|| c.key_id.split('#').next().unwrap_or("").to_string()),
+                    username: c.key_id.split('#').next().unwrap_or("").to_string(),
                     key_id: c.key_id.clone(),
                     issued_at: c.issued_at,
                     valid_before: c.valid_before,
@@ -453,6 +481,7 @@ impl OrgService {
                 backup_warning: s.backup_warning(t, BACKUP_MAX_AGE_DAYS).map(|w| w.to_string()),
                 path: self.path.display().to_string(),
                 settings: SettingsView { default_password_set: p.settings.default_password.is_some(), otp_required: p.settings.otp_required },
+                admin_account: admin_account_name(&org.name, &org.root().username),
                 retired: org
                     .retired_usernames
                     .iter()
@@ -594,6 +623,9 @@ impl OrgService {
     pub fn add_member(&self, role: Role, username: &str, parent_id: Option<&str>) -> Result<NewMember> {
         self.with(|s| {
             let default_pw = s.data().settings.default_password.clone().ok_or_else(|| inv(NEED_DEFAULT_PASSWORD))?;
+            if username == admin_account_name(&s.data().org.name, &s.data().org.root().username) {
+                return Err(inv("이 이름은 조직이 서버에서 관리용으로 쓰는 계정 이름입니다. 다른 이름을 쓰세요"));
+            }
             let actor = Self::root_id(s);
             let t = now();
             let id = new_id();
@@ -773,7 +805,59 @@ impl OrgService {
             s.data_mut().org.remove_server(server_id).map_err(org_err)?;
             s.data_mut().enrolled.remove(server_id);
             s.data_mut().access.remove(server_id);
+            s.data_mut().admin_on.remove(server_id);
             s.save().map_err(org_err)
+        })
+    }
+
+    /// The account the organization works through on its servers.
+    pub fn admin_account(&self) -> Result<String> {
+        self.with(|s| Ok(admin_account_name(&s.data().org.name, &s.data().org.root().username)))
+    }
+
+    /// Whether work on this server goes through the organization's own account.
+    pub fn has_admin(&self, server_id: &str) -> Result<bool> {
+        self.with(|s| Ok(s.data().admin_on.contains(server_id)))
+    }
+
+    pub fn set_admin(&self, server_id: &str, on: bool) -> Result<()> {
+        self.with(|s| {
+            if on {
+                s.data_mut().admin_on.insert(server_id.to_string());
+            } else {
+                s.data_mut().admin_on.remove(server_id);
+            }
+            s.save().map_err(org_err)
+        })
+    }
+
+    /// A short-lived login for the administration account (account name and a temporary key with its certificate).
+    /// Written to the issuance log under the root member, with the account name in the key ID.
+    pub fn issue_admin(&self, server_id: &str) -> Result<(String, KeyEntry)> {
+        self.with(|s| {
+            let t = now();
+            let (account, root_id) = {
+                let org = &s.data().org;
+                (admin_account_name(&org.name, &org.root().username), org.root().id.clone())
+            };
+            let ca = Self::ca(s)?;
+            let eph = ess_core::keys::EphemeralKey::generate(t)?;
+            let serial = s.data_mut().org.next_serial_at(t);
+            let issued = issue_user_certificate(&ca, &CertRequest::new(&account, eph.public_openssh(), serial, t).with_lifetime(CHECK_LIFETIME_SECS.min(DEFAULT_LIFETIME_SECS))).map_err(org_err)?;
+            s.data_mut()
+                .org
+                .record_issued(IssuedCert {
+                    serial,
+                    user_id: root_id,
+                    key_id: issued.record.key_id.clone(),
+                    issued_at: t,
+                    valid_after: issued.record.valid_after,
+                    valid_before: issued.record.valid_before,
+                    server_ids: vec![server_id.to_string()],
+                })
+                .map_err(org_err)?;
+            s.save().map_err(org_err)?;
+            Ok((account, eph.with_certificate(&issued.certificate_openssh)?))
         })
     }
 
@@ -1209,6 +1293,44 @@ mod tests {
     }
 
     #[test]
+    fn the_organizations_own_account_has_a_valid_name_logs_in_with_a_short_certificate_and_cannot_be_a_member() {
+        // <organization>-<root user>, reduced to what an account name may contain
+        assert_eq!(admin_account_name("Acme", "hhok"), "acme-hhok");
+        assert_eq!(admin_account_name("우리 회사", "master"), "ess-master");
+        assert_eq!(admin_account_name("123 Corp", "kim"), "o123corp-kim");
+        assert_eq!(admin_account_name("A Very Long Organization Name Inc", "administrator"), "averylongorganiza-administrator");
+        for (o, r) in [("Acme", "hhok"), ("우리", "x"), ("A Very Long Organization Name Inc", "administrator"), ("", "root")] {
+            let n = admin_account_name(o, r);
+            let b = n.as_bytes();
+            assert!((2..=31).contains(&b.len()) && b[0].is_ascii_lowercase() && b.iter().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'-' || *c == b'_'), "{n}");
+        }
+        let (_d, s) = svc();
+        s.create("Acme", "hhok", PW).unwrap();
+        s.set_settings(Some(DPW), None).unwrap();
+        assert_eq!(s.admin_account().unwrap(), "acme-hhok");
+        assert_eq!(s.view().unwrap().admin_account, "acme-hhok");
+        // nobody can take that name
+        assert!(s.add_member(Role::User, "acme-hhok", None).unwrap_err().to_string().contains("관리용"));
+        let web = s.add_server("web", "10.0.0.1", 22, "vault-web").unwrap();
+        assert!(!s.has_admin(&web).unwrap() && s.view().unwrap().servers[0].admin_account.is_none());
+        // a login for it: its own principal, short, and written to the log under that name
+        let (acct, cred) = s.issue_admin(&web).unwrap();
+        assert_eq!(acct, "acme-hhok");
+        assert!(cred.certificate.is_some());
+        let log = s.view().unwrap().issued;
+        assert_eq!(log[0].username, "acme-hhok");
+        assert!(log[0].valid_before - log[0].issued_at <= 5 * 60 + 60, "short-lived");
+        // switched on after it was seen to work; gone with the server
+        s.set_admin(&web, true).unwrap();
+        assert_eq!(s.view().unwrap().servers[0].admin_account.as_deref(), Some("acme-hhok"));
+        s.lock();
+        s.unlock(PW).unwrap();
+        assert!(s.has_admin(&web).unwrap(), "survives a restart");
+        s.remove_server(&web).unwrap();
+        assert!(!s.has_admin(&web).unwrap());
+    }
+
+    #[test]
     fn what_a_scan_found_is_the_truth_not_the_hosts_record() {
         let (_d, s) = svc();
         s.create("Acme", "hhok", PW).unwrap();
@@ -1346,7 +1468,7 @@ mod tests {
         let broken = d.path().join("broken.backup");
         {
             let p = d.path().join("tmp-broken.ess-org");
-            let payload = Payload { org: Org { name: "x".into(), members: vec![], servers: vec![], grants: vec![], issued: vec![], next_serial: 1, retired_usernames: vec![] }, enrolled: BTreeMap::new(), access: BTreeMap::new(), sudo_access: BTreeMap::new(), link: None, settings: OrgSettings::default(), retired_clean: BTreeMap::new(), retired_on: BTreeMap::new() };
+            let payload = Payload { org: Org { name: "x".into(), members: vec![], servers: vec![], grants: vec![], issued: vec![], next_serial: 1, retired_usernames: vec![] }, enrolled: BTreeMap::new(), access: BTreeMap::new(), sudo_access: BTreeMap::new(), link: None, settings: OrgSettings::default(), retired_clean: BTreeMap::new(), retired_on: BTreeMap::new(), admin_on: BTreeSet::new() };
             let (st, _) = OrgStore::create(&p, PW, payload).unwrap();
             drop(st);
             std::fs::copy(&p, &broken).unwrap();

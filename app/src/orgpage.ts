@@ -13,6 +13,21 @@ let tab: Tab = "dashboard";
 export function setOrgTab(t: Tab) { tab = t; }
 /** Is this PC the host (an organization file exists)? Decides how the left menu shows 조직. */
 export let orgIsHost = false;
+const ORG_FLAG = "ess.org.on";
+/** Is the organization feature switched on for this PC (Settings)? Off unless asked for, or already in use here. */
+export function orgFeatureFlag(): boolean {
+  try { return localStorage.getItem(ORG_FLAG) === "1"; } catch { return false; }
+}
+export function setOrgFeatureFlag(on: boolean) {
+  try { if (on) localStorage.setItem(ORG_FLAG, "1"); else localStorage.removeItem(ORG_FLAG); } catch { /* not remembered */ }
+}
+/** An organization was created on this PC, or this PC is connected to one as a member: the feature stays visible. */
+export async function orgInUse(): Promise<boolean> {
+  try { if ((await api.org<{ exists: boolean }>("status")).exists) return true; } catch { /* not in use */ }
+  try { if ((await api.org<{ configured: boolean }>("m_status")).configured) return true; } catch { /* not in use */ }
+  return false;
+}
+
 export async function refreshOrgHost(): Promise<boolean> {
   try { orgIsHost = (await api.org<{ exists: boolean }>("status")).exists; } catch { /* keep */ }
   return orgIsHost;
@@ -517,7 +532,7 @@ function paintServers(body: HTMLElement, v: OrgView, ov: Overview, repaint: () =
   const candidates = ov.servers.filter((s) => !used.has(s.id) && !s.jump_only && !s.id.startsWith("org:"));
   if (!v.servers.length && !candidates.length) body.append(h("p", { class: "hint" }, t("금고에 등록된 서버가 없습니다. 먼저 '서버' 메뉴에서 서버를 추가하세요.")));
   else body.append(h("p", { class: "hint" }, t("금고의 서버가 모두 보입니다. 흐린 서버는 '서버 준비'를 누르면 이 조직의 인증서를 믿도록 설정되어 준비됩니다.")));
-  const prepareModal = (name: string) => modal(t("서버 준비"), h("div", {}, h("p", {}, t("{0} 서버가 이 조직의 인증서를 믿도록 설정합니다.", name)), h("ul", { class: "org-list" }, h("li", {}, t("CA 공개키 파일(/etc/ssh/ess_ca.pub)과 접속 허용 목록 폴더(/etc/ssh/auth_principals)를 만듭니다")), h("li", {}, t("sshd 설정(00-ess.conf)에 두 줄을 더합니다")), h("li", {}, t("기존 키·비밀번호 로그인은 그대로입니다")))), [{ label: t("취소"), kind: "ghost" }, { label: t("서버 준비"), kind: "primary" }]);
+  const prepareModal = (name: string) => modal(t("서버 준비"), h("div", {}, h("p", {}, t("{0} 서버가 이 조직의 인증서를 믿도록 설정합니다.", name)), h("ul", { class: "org-list" }, h("li", {}, t("CA 공개키 파일(/etc/ssh/ess_ca.pub)과 접속 허용 목록 폴더(/etc/ssh/auth_principals)를 만듭니다")), h("li", {}, t("sshd 설정(00-ess.conf)에 두 줄을 더합니다")), h("li", {}, t("조직 전용 관리 계정 '{0}' 을 만듭니다. 인증서로만 로그인하고(비밀번호 없음) 비밀번호 없이 sudo 를 쓰며, 이후 권한 관리는 이 계정으로 합니다 — 그 뒤로는 sudo 비밀번호를 묻지 않습니다", v.admin_account)), h("li", {}, t("기존 키·비밀번호 로그인은 그대로입니다")))), [{ label: t("취소"), kind: "ghost" }, { label: t("서버 준비"), kind: "primary" }]);
   const enrollNow = async (serverId: string, name: string) => {
     const rep = await withSudo(name, (sd) => api.org<{ outcome: string; detail: string }>("enroll", { server_id: serverId, ...sd }), (r) => (r.outcome === "not_applied" ? r.detail : null));
     if (rep) toast(rep.detail, rep.outcome === "applied" ? "ok" : "err");
@@ -572,6 +587,7 @@ function paintServers(body: HTMLElement, v: OrgView, ov: Overview, repaint: () =
       h("div", { class: "org-srow" }, h("b", {}, s.name), h("span", { class: "hint" }, `${s.host}:${s.port}`),
         enrolled ? h("span", { class: "pill ok" }, t("준비됨 {0}", fmtDate(s.enrolled_at!))) : h("span", { class: "pill warn", title: t("'서버 준비'를 눌러야 구성원이 접속할 수 있습니다") }, t("준비 전")),
         differs && enrolled ? h("span", { class: "pill warn", title: t("조직의 접속 권한 설정과 서버가 다릅니다. '접속 권한 동기화'를 누르세요") }, t("서버와 다름")) : null, h("span", { class: "spacer" }), ...actions),
+      enrolled ? h("div", { class: "hint" }, s.admin_account ? t("조직 관리 계정: {0}", s.admin_account) : t("조직 관리 계정이 아직 없습니다 — '서버 인증서 갱신'을 누르면 만들고, 그 뒤로는 sudo 비밀번호를 묻지 않습니다")) : null,
       h("div", { class: "hint" }, s.installed.length ? t("접속할 수 있는 구성원: {0}", s.installed.join(", ")) : t("아직 이 서버에 접속할 수 있는 구성원이 없습니다. '접속 권한'에서 추가하세요."), differs && s.wanted.length ? ` · ${t("조직 기준: {0}", s.wanted.join(", "))}` : "")));
   }
   paintDim();

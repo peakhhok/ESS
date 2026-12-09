@@ -146,5 +146,12 @@
  "서버와 같습니다. 모든 서버에서 정리된 이름: {0} (조직 설정 → 삭제한 구성원)": "Matches the server. Clean on every server: {0} (Organization settings → Removed members)",
  "모든 서버에서 정리된 이름: {0} (조직 설정 → 삭제한 구성원)": "Clean on every server: {0} (Organization settings → Removed members)",
  "금고에 등록된 서버가 없습니다. 먼저 '서버' 메뉴에서 서버를 추가하세요.": "No server is registered in the vault. Add one in the 'Servers' menu first.",
- "금고의 서버가 모두 보입니다. 흐린 서버는 '서버 준비'를 누르면 이 조직의 인증서를 믿도록 설정되어 준비됩니다.": "Every server of the vault is listed. For a dimmed server, press 'Prepare server' to make it trust this organization's certificates."
+ "금고의 서버가 모두 보입니다. 흐린 서버는 '서버 준비'를 누르면 이 조직의 인증서를 믿도록 설정되어 준비됩니다.": "Every server of the vault is listed. For a dimmed server, press 'Prepare server' to make it trust this organization's certificates.",
+ "조직 전용 관리 계정 '{0}' 을 만듭니다. 인증서로만 로그인하고(비밀번호 없음) 비밀번호 없이 sudo 를 쓰며, 이후 권한 관리는 이 계정으로 합니다 — 그 뒤로는 sudo 비밀번호를 묻지 않습니다": "Creates the organization's own administration account '{0}': certificate login only (no password), passwordless sudo, used for access management from then on — the sudo password is not asked again",
+ "조직 관리 계정: {0}": "Organization account: {0}",
+ "조직 관리 계정이 아직 없습니다 — '서버 인증서 갱신'을 누르면 만들고, 그 뒤로는 sudo 비밀번호를 묻지 않습니다": "No organization account yet — 'Renew server certificate' creates it, and the sudo password is not asked afterwards",
+ "조직 기능": "Organization",
+ "조직 메뉴 사용 (사람마다 서버 접속 권한을 주고 거둠)": "Use the Organization menu (give and take back each person's server access)",
+ "이 PC 에는 이미 조직이 있어 항상 켜져 있습니다.": "This PC already has an organization, so it is always on.",
+ "켜면 왼쪽 메뉴에 '조직'이 생깁니다. 이 PC 를 조직의 관리자로 만들거나, 관리자가 만든 조직의 구성원으로 접속할 수 있습니다.": "When on, an 'Organization' item appears in the left menu. You can make this PC an organization's administrator, or connect as a member of one."
 }

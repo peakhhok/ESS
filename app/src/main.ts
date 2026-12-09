@@ -11,7 +11,7 @@ import { renderEssLog } from "./esslogpage";
 import { chooseStatusServer, renderStatus } from "./statuspage";
 import { rememberCheckUpdates, showLock } from "./lock";
 import { renderSettings } from "./settings";
-import { orgIsHost, refreshOrgHost, renderOrg, setOrgTab } from "./orgpage";
+import { orgFeatureFlag, orgInUse, orgIsHost, refreshOrgHost, renderOrg, setOrgTab } from "./orgpage";
 import { chooseToolsServer, renderTools } from "./toolspage";
 import { checkManually, checkSilently, clearAvailableUpdate, getAvailableUpdate, onUpdateChange, updateDialog } from "./updates";
 import { isAirgap, needsInternet, setAirgap } from "./airgap";
@@ -42,6 +42,14 @@ async function load(): Promise<Overview> {
   setAirgap(overview.settings.airgap === true);
   return overview;
 }
+
+/** The organization menu shows when this build has the feature and it was switched on in Settings (or is already in use here). */
+async function decideOrg() {
+  const avail = await api.orgAvailable().catch(() => false);
+  orgOn = avail && (orgFeatureFlag() || (await orgInUse()));
+  if (orgOn) await refreshOrgHost();
+}
+window.addEventListener("ess-org-feature", () => { void decideOrg().then(() => { if (orgOn && !orgPollTimer) orgPollTimer = window.setInterval(() => void pollOrgLogin(), 60_000); if (!orgOn && isOrgView(view)) view = "dashboard"; paintNav(); paintContent(); }); });
 
 let orgPollTimer = 0;
 /** On a member PC: keep the listed organization servers in step with what the host allows. A login the host
@@ -360,8 +368,7 @@ async function showApp() {
   } catch (e) {
     return void toast(String(e), "err");
   }
-  orgOn = await api.orgAvailable().catch(() => false);
-  if (orgOn) await refreshOrgHost();
+  await decideOrg();
   if (orgOn && !orgPollTimer) orgPollTimer = window.setInterval(() => void pollOrgLogin(), 60_000);
   paintNav();
   paintContent();

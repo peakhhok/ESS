@@ -508,3 +508,31 @@ fn sudo_is_given_only_when_asked_checked_before_use_and_taken_back_with_the_acce
     assert_eq!(r.outcome, ChangeOutcome::Applied, "{}", r.detail);
     assert!(!Path::new(&format!("/etc/sudoers.d/ess-{carol}")).exists());
 }
+
+#[test]
+fn the_organizations_own_account_works_as_root_with_a_certificate_and_no_password_and_goes_away_cleanly() {
+    let Some(fx) = start() else { return };
+    assert_eq!(fx.enrol().outcome, ChangeOutcome::Applied);
+    fx.settle();
+    let admin = fx.account("oa");
+    // made once with the vault's account (it needs the sudo password), passwordless sudo, certificate login only
+    let res = fx.access(&[AccessOp::Allow { account: admin.clone(), principals: vec![admin.clone()], sudo: true }]);
+    assert!(res[0].ok && res[0].sudo, "{:?}", res[0]);
+    // from then on: a short certificate is all it needs, and it can act as root without any password
+    let cred = fx.cert_for(&admin, 21, 300);
+    let mut as_admin = fx.server.clone();
+    as_admin.user = admin.clone();
+    let sc = rt().block_on(ess_ssh::org_scan(&as_admin, &cred, &[], None, &fx.paths, Timeouts::default())).expect("the account can read the server's state as root");
+    assert!(sc.access.contains(&admin) && sc.sudo.contains(&admin));
+    // it can also change access (here: give and take back another account) with no password
+    let other = fx.account("ob");
+    let res = rt().block_on(ess_ssh::org_access(&as_admin, &cred, &[], None, &fx.paths, &[AccessOp::Allow { account: other.clone(), principals: vec![other.clone()], sudo: false }], Timeouts::default())).unwrap();
+    assert!(res[0].ok, "{:?}", res[0]);
+    // a certificate for another principal does not get into it
+    assert!(rt().block_on(ess_ssh::org_scan(&as_admin, &fx.cert_for("mallory", 22, 300), &[], None, &fx.paths, Timeouts::default())).is_err());
+    // the vault's account removes it again (an account cannot delete itself while logged in as itself)
+    let r = rt().block_on(ess_ssh::org_purge(&fx.server, &fx.key, &[], Some(SUDO_PW), &fx.paths, &[admin.clone()], ess_ssh::HomeAction::Remove, Timeouts::default())).unwrap();
+    assert!(r[0].ok, "{:?}", r[0]);
+    assert!(!Path::new(&format!("/etc/sudoers.d/ess-{admin}")).exists());
+    assert!(rt().block_on(ess_ssh::org_scan(&as_admin, &fx.cert_for(&admin, 23, 300), &[], None, &fx.paths, Timeouts::default())).is_err(), "no account any more");
+}

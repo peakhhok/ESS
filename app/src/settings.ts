@@ -6,6 +6,7 @@ import { checkManually } from "./updates";
 import { needsInternet } from "./airgap";
 import { backupSection } from "./backup";
 import { clear, field, h, modal, strengthHint, toast } from "./util";
+import { orgFeatureFlag, orgInUse, setOrgFeatureFlag } from "./orgpage";
 import { CURSORS, FONT_CHOICES, fontInstalled, lookOf, THEMES, themeLabel } from "./termlook";
 
 import { langPref, setLangPref, systemLang, t, type LangPref } from "./i18n";
@@ -152,6 +153,21 @@ export function renderSettings(container: HTMLElement, ov: Overview, version: st
     setLangPref(next);
     window.location.reload();
   });
+  // Organization feature: a menu of its own, off until asked for (stays on where an organization already exists).
+  const orgSwitch = h("div", {});
+  void api.orgAvailable().catch(() => false).then(async (avail) => {
+    if (!avail) return;
+    const used = await orgInUse();
+    const box = h("input", { type: "checkbox", checked: used || orgFeatureFlag(), disabled: used, onchange: () => {
+      setOrgFeatureFlag(box.checked);
+      window.dispatchEvent(new Event("ess-org-feature"));
+    } }) as HTMLInputElement;
+    orgSwitch.append(h("h3", { style: "margin:28px 0 10px" }, t("조직 기능")),
+      h("div", { style: "max-width:560px" },
+        h("label", { style: "display:flex;gap:8px;align-items:flex-start;margin-bottom:6px" }, box, h("span", {}, t("조직 메뉴 사용 (사람마다 서버 접속 권한을 주고 거둠)"))),
+        h("div", { class: "muted", style: "font-size:12px;margin-left:24px" },
+          used ? t("이 PC 에는 이미 조직이 있어 항상 켜져 있습니다.") : t("켜면 왼쪽 메뉴에 '조직'이 생깁니다. 이 PC 를 조직의 관리자로 만들거나, 관리자가 만든 조직의 구성원으로 접속할 수 있습니다."))));
+  });
   container.append(h("div", { class: "page" },
     h("h1", {}, t("설정")),
     h("div", { class: "sub" }, t("보안 관련 기본값을 조정합니다.")),
@@ -167,6 +183,7 @@ export function renderSettings(container: HTMLElement, ov: Overview, version: st
       sample,
       field(t("서버 측 제한 기본값 (authorized_keys 옵션)"), opts, t('서버별 설정이 없을 때 회전 시 심는 옵션입니다. 예: from="10.0.0.0/16",no-port-forwarding')),
       save),
+    orgSwitch,
     h("h3", { style: "margin:28px 0 10px" }, t("터미널 / 파일 업로드")),
     h("div", { style: "max-width:560px" },
       h("label", { style: "display:flex;gap:8px;align-items:flex-start;margin-bottom:6px" }, autoTrack,
