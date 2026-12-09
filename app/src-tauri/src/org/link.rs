@@ -131,6 +131,8 @@ pub struct MemberServer {
     pub port: u16,
     pub account: String,
     pub expires_at: Option<u64>,
+    /// What the host PC trusts as this server's SSH host key (`SHA256:…`); the member's PC pins it.
+    pub host_key_fingerprint: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -141,6 +143,7 @@ pub struct IssuedLogin {
     pub port: u16,
     pub server_name: String,
     pub valid_before: u64,
+    pub host_key_fingerprint: Option<String>,
 }
 
 fn role_text(r: Role) -> &'static str {
@@ -422,7 +425,7 @@ impl OrgService {
             let mut out: Vec<MemberServer> = org
                 .active_grants(&id, t)
                 .into_iter()
-                .filter_map(|g| org.server(&g.server_id).map(|sv| MemberServer { id: sv.id.clone(), name: sv.name.clone(), host: sv.host.clone(), port: sv.port, account: m.username.clone(), expires_at: g.expires_at }))
+                .filter_map(|g| org.server(&g.server_id).map(|sv| MemberServer { id: sv.id.clone(), name: sv.name.clone(), host: sv.host.clone(), port: sv.port, account: m.username.clone(), expires_at: g.expires_at, host_key_fingerprint: sv.host_key_fingerprint.clone() }))
                 .collect();
             out.sort_by(|a, b| a.name.cmp(&b.name));
             Ok(out)
@@ -457,7 +460,7 @@ impl OrgService {
                 .map_err(org_err)?;
             // written down before it leaves: a certificate nobody recorded is never handed out
             s.save().map_err(|_| inv("발급 기록을 저장하지 못해 인증서를 내주지 않았습니다"))?;
-            Ok(IssuedLogin { certificate: issued.certificate_openssh, account: m.username, host: server.host, port: server.port, server_name: server.name, valid_before: issued.record.valid_before })
+            Ok(IssuedLogin { certificate: issued.certificate_openssh, account: m.username, host: server.host, port: server.port, server_name: server.name, valid_before: issued.record.valid_before, host_key_fingerprint: server.host_key_fingerprint })
         })
     }
 
@@ -565,7 +568,7 @@ fn handle_blocking(svc: &OrgService, ip: IpAddr, req: &Value) -> Value {
         "totp_begin" => svc.link_totp_begin(&tok).map(|i| json!({ "ok": true, "secret": i.secret, "uri": i.uri, "recovery_codes": i.recovery_codes })),
         "totp_confirm" => svc.link_totp_confirm(&tok, &text(req, "code")).map(|st| json!({ "ok": true, "stage": st })),
         "servers" => svc.link_servers(&tok).map(|v| json!({ "ok": true, "servers": v })),
-        "issue" => svc.link_issue(&tok, &text(req, "server_id"), &text(req, "public_key")).map(|i| json!({ "ok": true, "certificate": i.certificate, "account": i.account, "host": i.host, "port": i.port, "server_name": i.server_name, "valid_before": i.valid_before })),
+        "issue" => svc.link_issue(&tok, &text(req, "server_id"), &text(req, "public_key")).map(|i| json!({ "ok": true, "certificate": i.certificate, "account": i.account, "host": i.host, "port": i.port, "server_name": i.server_name, "valid_before": i.valid_before, "host_key_fingerprint": i.host_key_fingerprint })),
         "logout" => {
             svc.link_logout(&tok);
             Ok(json!({ "ok": true }))

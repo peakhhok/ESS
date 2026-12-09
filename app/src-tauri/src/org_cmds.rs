@@ -50,6 +50,7 @@ async fn sync(state: &State<'_, AppState>, server_id: &str, sudo: &Sudo) -> R<Sy
         return if first.is_empty() { Ok(SyncReport { results: vec![], in_line: true }) } else { Err("이 서버는 아직 조직에 설정되지 않았습니다. 먼저 '서버 설정'을 하세요.".into()) };
     }
     let (server, key, via) = state.svc.terminal_target(&first.vault_server_id).map_err(e)?;
+    org.set_host_key(server_id, server.host_key_fingerprint.as_deref()).map_err(e)?;
     let pw = pick_sudo(&state.svc, &first.vault_server_id, &key, sudo.sudo_password.clone(), sudo.use_login_password);
     // Look at the server itself first: the host's record may be behind (a file edited by hand, a save that
     // failed halfway, an older backup put back), and a revoke must reach what is really there.
@@ -78,6 +79,55 @@ async fn sync(state: &State<'_, AppState>, server_id: &str, sudo: &Sudo) -> R<Sy
     let detail = results.iter().map(|r| format!("{}: {}", r.account, r.message)).collect::<Vec<_>>().join("\n");
     state.svc.record_change(&plan.vault_server_id, "org", &summary, if all_ok { "applied" } else { "failed" }, &detail);
     Ok(SyncReport { results, in_line: false })
+}
+
+/// The addresses other PCs can use to reach this one (best effort: the one the system would use to leave).
+fn local_ips() -> Vec<String> {
+    let mut out = Vec::new();
+    for probe in ["192.0.2.1:9", "[2001:db8::1]:9"] {
+        let bind = if probe.starts_with('[') { "[::]:0" } else { "0.0.0.0:0" };
+        if let Ok(sock) = std::net::UdpSocket::bind(bind) {
+            if sock.connect(probe).is_ok() {
+                if let Ok(a) = sock.local_addr() {
+                    let ip = a.ip().to_string();
+                    if !a.ip().is_unspecified() && !out.contains(&ip) {
+                        out.push(ip);
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+fn link_status(o: &OrgService) -> R<Value> {
+    let (port, enabled) = o.link_config().map_err(e)?;
+    let (_, fingerprint) = o.link_identity().map_err(e)?;
+    Ok(json!({ "port": port, "enabled": enabled, "listening": o.link_listening().map(|a| a.to_string()), "fingerprint": fingerprint, "ips": local_ips() }))
+}
+
+/// Start listening for members' PCs (replacing an earlier listener).
+async fn link_up(o: &std::sync::Arc<OrgService>, port: u16) -> R<()> {
+    let (identity, _) = o.link_identity().map_err(e)?;
+    o.link_set_server(None);
+    let listener = tokio::net::TcpListener::bind(("0.0.0.0", port)).await.map_err(|x| format!("{port} 번 포트를 열지 못했습니다 (이미 쓰고 있거나 권한이 없습니다): {x}"))?;
+    let o2 = o.clone();
+    let handler: ess_link::Handler = std::sync::Arc::new(move |ip, req| {
+        let o = o2.clone();
+        Box::pin(async move { crate::org::link::handle(o, ip, req).await })
+    });
+    let h = ess_link::start(listener, &identity, handler).map_err(|x| x.to_string())?;
+    o.link_set_server(Some(h));
+    Ok(())
+}
+
+/// After the organization file opens: listen again if the host had it switched on.
+async fn link_resume(o: &std::sync::Arc<OrgService>) -> Option<String> {
+    let (port, enabled) = o.link_config().ok()?;
+    if !enabled {
+        return None;
+    }
+    link_up(o, port).await.err()
 }
 
 fn dialog_save(app: &AppHandle, name: String) -> R<Option<std::path::PathBuf>> {
@@ -121,7 +171,7 @@ pub async fn call(app: AppHandle, state: State<'_, AppState>, op: &str, a: Value
             org(&state)?;
             let o2 = o.clone();
             tauri::async_runtime::spawn_blocking(move || o2.unlock(&a.password)).await.map_err(|x| x.to_string())?.map_err(e)?;
-            ok(json!({}))
+            ok(json!({ "link_error": link_resume(&o).await }))
         }
         "unlock_recovery" => {
             #[derive(Deserialize)]
@@ -133,7 +183,7 @@ pub async fn call(app: AppHandle, state: State<'_, AppState>, op: &str, a: Value
             org(&state)?;
             let o2 = o.clone();
             tauri::async_runtime::spawn_blocking(move || o2.unlock_with_recovery(&a.recovery_key, &a.new_password)).await.map_err(|x| x.to_string())?.map_err(e)?;
-            ok(json!({}))
+            ok(json!({ "link_error": link_resume(&o).await }))
         }
         "change_password" => {
             #[derive(Deserialize)]
@@ -217,6 +267,7 @@ pub async fn call(app: AppHandle, state: State<'_, AppState>, op: &str, a: Value
             org(&state)?;
             let (server, _, _) = state.svc.terminal_target(&a.vault_server_id).map_err(e)?;
             let id = o.add_server(&server.name, &server.host, server.port, &a.vault_server_id).map_err(e)?;
+            o.set_host_key(&id, server.host_key_fingerprint.as_deref()).map_err(e)?;
             ok(json!({ "id": id }))
         }
         "enroll" => {
@@ -230,6 +281,7 @@ pub async fn call(app: AppHandle, state: State<'_, AppState>, op: &str, a: Value
             o.authorize(ess_host::authz::Action::AddServer).map_err(e)?;
             let vault_id = o.server_vault_id(&a.server_id).map_err(e)?;
             let (server, key, via) = state.svc.terminal_target(&vault_id).map_err(e)?;
+            o.set_host_key(&a.server_id, server.host_key_fingerprint.as_deref()).map_err(e)?;
             let pw = pick_sudo(&state.svc, &vault_id, &key, a.sudo.sudo_password.clone(), a.sudo.use_login_password);
             let ca = o.ca_public().map_err(e)?;
             let r = ess_ssh::org_enroll(&server, &key, &via, pw.as_deref(), &ca, &OrgPaths::default(), Timeouts::default()).await;
@@ -379,6 +431,103 @@ pub async fn call(app: AppHandle, state: State<'_, AppState>, op: &str, a: Value
             let o2 = o.clone();
             tauri::async_runtime::spawn_blocking(move || o2.import_backup(&path, &a.password)).await.map_err(|x| x.to_string())?.map_err(e)?;
             ok(json!({ "path": "ok" }))
+        }
+        // ---- the host listens for members' PCs ----
+        "link_status" => ok(link_status(&o)?),
+        "link_start" => {
+            #[derive(Deserialize)]
+            struct A {
+                #[serde(default)]
+                port: Option<u16>,
+            }
+            let a: A = args(&a)?;
+            o.authorize(ess_host::authz::Action::AddServer).map_err(e)?;
+            let port = a.port.unwrap_or(o.link_config().map_err(e)?.0);
+            if port < 1024 {
+                return Err("1024 이상의 포트를 쓰세요 (예: 8443)".into());
+            }
+            link_up(&o, port).await?;
+            o.link_remember(port, true).map_err(e)?;
+            ok(link_status(&o)?)
+        }
+        "link_stop" => {
+            o.authorize(ess_host::authz::Action::AddServer).map_err(e)?;
+            o.link_set_server(None);
+            let (port, _) = o.link_config().map_err(e)?;
+            o.link_remember(port, false).map_err(e)?;
+            ok(link_status(&o)?)
+        }
+        // ---- this PC as a member ----
+        "m_status" => ok(o.m_status()),
+        "m_peek" => {
+            #[derive(Deserialize)]
+            struct A {
+                addr: String,
+            }
+            let a: A = args(&a)?;
+            ok(json!({ "fingerprint": crate::org::member::peek(&a.addr).await.map_err(e)? }))
+        }
+        "m_connect" => {
+            #[derive(Deserialize)]
+            struct A {
+                addr: String,
+                fingerprint: String,
+                #[serde(default)]
+                username: String,
+            }
+            let a: A = args(&a)?;
+            o.m_connect(&a.addr, &a.fingerprint, &a.username).map_err(e)?;
+            ok(o.m_status())
+        }
+        "m_login" => {
+            #[derive(Deserialize)]
+            struct A {
+                username: String,
+                password: String,
+                #[serde(default)]
+                code: String,
+            }
+            let a: A = args(&a)?;
+            ok(o.m_login(&a.username, &a.password, &a.code).await.map_err(e)?)
+        }
+        "m_change_password" => {
+            #[derive(Deserialize)]
+            struct A {
+                old: String,
+                new: String,
+            }
+            let a: A = args(&a)?;
+            ok(o.m_change_password(&a.old, &a.new).await.map_err(e)?)
+        }
+        "m_totp_begin" => ok(o.m_totp_begin().await.map_err(e)?),
+        "m_totp_confirm" => {
+            #[derive(Deserialize)]
+            struct A {
+                code: String,
+            }
+            let a: A = args(&a)?;
+            ok(o.m_totp_confirm(&a.code).await.map_err(e)?)
+        }
+        "m_servers" => ok(o.m_servers().await.map_err(e)?),
+        "m_connect_server" => {
+            #[derive(Deserialize)]
+            struct A {
+                server_id: String,
+            }
+            let a: A = args(&a)?;
+            let (server, key) = o.m_issue(&a.server_id).await.map_err(e)?;
+            let id = server.id.clone();
+            state.svc.org_conn_put(server, key).map_err(e)?;
+            ok(json!({ "id": id }))
+        }
+        "m_logout" => {
+            o.m_logout().await;
+            ok(o.m_status())
+        }
+        "m_forget" => {
+            o.m_logout().await;
+            o.m_forget().map_err(e)?;
+            ok(o.m_status())
         }
         other => Err(format!("unknown organization operation: {other}")),
     }

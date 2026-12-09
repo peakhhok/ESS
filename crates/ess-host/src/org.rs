@@ -259,6 +259,10 @@ pub struct OrgServer {
     /// anyone). This crate never looks inside it.
     #[serde(default)]
     pub admin_key_ref: String,
+    /// The server's SSH host key fingerprint (`SHA256:…`) as the host PC trusts it. Members' PCs pin it,
+    /// so a member never has to trust a server on first sight.
+    #[serde(default)]
+    pub host_key_fingerprint: Option<String>,
 }
 
 /// "`user_id` may reach `server_id`".
@@ -927,6 +931,7 @@ mod tests {
             host: format!("{id}.example.com"),
             port: 22,
             admin_key_ref: format!("vault:{id}"),
+            host_key_fingerprint: None,
         }
     }
 

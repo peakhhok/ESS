@@ -289,6 +289,7 @@ mod tests {
             host: format!("{id}.example.com"),
             port: 22,
             admin_key_ref: format!("vault:{id}"),
+            host_key_fingerprint: None,
         }
     }
 

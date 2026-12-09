@@ -808,6 +808,12 @@ function zoomFont(delta: number) {
   zoomTimer = window.setTimeout(() => { void api.updateSettings(ov.settings).catch(() => {}); }, 700);
 }
 
+/** Open a terminal on a server by id (used after an organization login made the server available). */
+export function openServerNow(id: string) {
+  const s = ov?.servers.find((x) => x.id === id);
+  if (s) void connect(s);
+}
+
 /** `split`: put the new session next to an open one (see splitSession). Returns the new session's id, or null if none was opened. */
 async function connect(server: Server, opts: OpenOptions = {}): Promise<string | null> {
   if (connecting.has(server.id)) return null;

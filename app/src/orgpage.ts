@@ -5,8 +5,9 @@
 import { api, errText, type AffectedServer, type Overview, type OrgAccess, type OrgGrant, type OrgMember, type OrgNewMember, type OrgServerView, type OrgSync, type OrgView } from "./api";
 import { clear, copyText, field, fmtDate, fmtDateTime, h, modal, strengthHint, toast } from "./util";
 import { t } from "./i18n";
+import { memberStatus, paintMember } from "./orgmember";
 
-type Tab = "members" | "servers" | "grants" | "log" | "file";
+type Tab = "members" | "servers" | "grants" | "link" | "log" | "file";
 let tab: Tab = "members";
 let view: OrgView | null = null;
 
@@ -44,11 +45,12 @@ async function load(): Promise<OrgView> {
   return view;
 }
 
-export async function renderOrg(container: HTMLElement, ov: Overview) {
+/** `openServer`: show a server that was just opened by an organization login in the terminal view. */
+export async function renderOrg(container: HTMLElement, ov: Overview, openServer: (id: string) => Promise<void> = async () => {}) {
   clear(container);
   const page = h("div", { class: "page org" });
   container.append(page);
-  const repaint = async () => { await renderOrg(container, ov); };
+  const repaint = async () => { await renderOrg(container, ov, openServer); };
   let st: { exists: boolean; unlocked: boolean };
   try {
     st = await api.org<{ exists: boolean; unlocked: boolean }>("status");
@@ -56,7 +58,14 @@ export async function renderOrg(container: HTMLElement, ov: Overview) {
     page.append(h("h1", {}, t("🏢 조직")), h("p", { class: "err" }, errText(e)));
     return;
   }
-  if (!st.exists) return void paintCreate(page, repaint);
+  if (!st.exists) {
+    // No organization file here: this PC is either about to become a host or a member's PC.
+    let m;
+    try { m = await memberStatus(); } catch (e) { page.append(h("h1", {}, t("🏢 조직")), h("p", { class: "err" }, errText(e))); return; }
+    if (m.configured || entry === "member") return void (await paintMember(page, m, repaint, openServer, m.configured ? null : () => { entry = "choose"; void repaint(); }));
+    if (entry === "create") return void paintCreate(page, repaint, () => { entry = "choose"; void repaint(); });
+    return void paintChoose(page, repaint);
+  }
   if (!st.unlocked) return void paintLocked(page, repaint);
   try {
     await load();
@@ -69,15 +78,26 @@ export async function renderOrg(container: HTMLElement, ov: Overview) {
 
 // ---------------------------------------------------------------------------------------------------------
 
+let entry: "choose" | "create" | "member" = "choose";
+
+function paintChoose(page: HTMLElement, repaint: () => Promise<void>) {
+  page.append(h("h1", {}, t("🏢 조직")), h("div", { class: "sub" }, t("이 PC 는 어떤 역할로 쓰나요?")));
+  const card = (title: string, text: string, label: string, go: () => void) => h("div", { class: "card org-form" }, h("h2", {}, title), h("p", { class: "hint" }, text), h("div", { class: "actions" }, h("button", { class: "btn primary", onclick: go }, label)));
+  page.append(
+    card(t("조직 관리자 (호스트)"), t("이 PC 에 조직을 만들고, 사람마다 서버에 접속할 권한을 주고 거둡니다. 구성원은 이 PC 에 접속해 인증서를 받습니다."), t("새 조직 만들기"), () => { entry = "create"; void repaint(); }),
+    card(t("조직 구성원"), t("관리자가 만든 조직에 로그인해서, 허락받은 서버에 인증서로 접속합니다. 관리자에게서 호스트 주소·지문·사용자 이름·처음 비밀번호를 받아야 합니다."), t("조직에 로그인하기"), () => { entry = "member"; void repaint(); }),
+  );
+}
+
 function intro(page: HTMLElement) {
   page.append(
     h("h1", {}, t("🏢 조직")),
     h("div", { class: "sub" }, t("이 PC 를 조직의 중심으로 삼아, 사람마다 서버에 접속할 권한을 주고 거둡니다. 사용자는 서버에 개인 키를 두지 않고, 짧게 쓰고 사라지는 SSH 인증서로 들어갑니다.")),
-    h("div", { class: "org-beta" }, t("베타 기능입니다. 이 PC 에서 조직·구성원·서버·권한을 관리하는 부분까지 만들어져 있고, 구성원이 자기 PC 에서 로그인하는 부분은 아직 없습니다.")),
+    h("div", { class: "org-beta" }, t("베타 기능입니다. 호스트(이 PC)에서 조직·구성원·서버·권한을 관리하고, 구성원이 자기 PC 에서 로그인해 접속하는 부분까지 만들어져 있습니다. 테스트 중이니 중요한 서버에는 아직 쓰지 마세요.")),
   );
 }
 
-function paintCreate(page: HTMLElement, repaint: () => Promise<void>) {
+function paintCreate(page: HTMLElement, repaint: () => Promise<void>, back?: () => void) {
   intro(page);
   const name = h("input", { type: "text", maxlength: "80", placeholder: t("예: 우리 회사 인프라팀") });
   const user = h("input", { type: "text", maxlength: "31", spellcheck: false, placeholder: t("영문 소문자로 시작, 2~31자") });
@@ -113,7 +133,7 @@ function paintCreate(page: HTMLElement, repaint: () => Promise<void>) {
     field(t("조직 파일 비밀번호"), pw, undefined), hint,
     field(t("비밀번호 확인"), pw2),
     h("p", { class: "hint" }, t("조직 파일은 금고와 같은 방식으로 암호화됩니다. 이 비밀번호는 금고 비밀번호와 별개이고, 잃어버리면 만들 때 보여 주는 복구 키가 필요합니다.")),
-    h("div", { class: "actions" }, go, restore)));
+    h("div", { class: "actions" }, go, restore, back ? h("button", { class: "btn ghost", onclick: back }, t("뒤로")) : null)));
 }
 
 async function showRecovery(key: string) {
@@ -132,7 +152,11 @@ function paintLocked(page: HTMLElement, repaint: () => Promise<void>) {
   intro(page);
   const pw = h("input", { type: "password", autocomplete: "current-password" });
   const open = async () => {
-    try { await api.org("unlock", { password: pw.value }); await repaint(); } catch (e) { toast(errText(e), "err"); pw.select(); }
+    try {
+      const r = await api.org<{ link_error?: string | null }>("unlock", { password: pw.value });
+      if (r?.link_error) toast(t("구성원 접속을 다시 켜지 못했습니다: {0}", r.link_error), "err");
+      await repaint();
+    } catch (e) { toast(errText(e), "err"); pw.select(); }
   };
   pw.addEventListener("keydown", (e) => { if (e.key === "Enter") void open(); });
   const rec = h("button", { class: "btn ghost", onclick: async () => {
@@ -154,15 +178,45 @@ function paintMain(page: HTMLElement, ov: Overview, repaint: () => Promise<void>
     h("div", {}, h("h1", {}, `🏢 ${v.name}`), h("div", { class: "sub" }, t("구성원 {0}명 · 서버 {1}대 · 권한 {2}개", v.members.length, v.servers.length, v.grants.length))),
     h("button", { class: "btn", onclick: async () => { await api.org("lock"); await repaint(); } }, t("🔒 조직 파일 잠그기"))));
   if (v.backup_warning) page.append(h("div", { class: "org-warn" }, v.backup_warning, " ", h("button", { class: "btn", onclick: () => { tab = "file"; void repaint(); } }, t("백업하러 가기"))));
-  const tabs: [Tab, string][] = [["members", t("구성원")], ["servers", t("서버")], ["grants", t("접속 권한")], ["log", t("발급 기록")], ["file", t("조직 파일")]];
+  const tabs: [Tab, string][] = [["members", t("구성원")], ["servers", t("서버")], ["grants", t("접속 권한")], ["link", t("구성원 접속")], ["log", t("발급 기록")], ["file", t("조직 파일")]];
   page.append(h("div", { class: "org-tabs" }, ...tabs.map(([id, label]) => h("button", { class: `org-tab ${tab === id ? "on" : ""}`, "data-tab": id, onclick: () => { tab = id; void repaint(); } }, label))));
   const body = h("div", { class: "org-body" });
   page.append(body);
   if (tab === "members") paintMembers(body, v, repaint);
   else if (tab === "servers") paintServers(body, v, ov, repaint);
   else if (tab === "grants") paintGrants(body, v, repaint);
+  else if (tab === "link") void paintLink(body);
   else if (tab === "log") paintLog(body, v);
   else paintFile(body, v, repaint);
+}
+
+type LinkStatus = { port: number; enabled: boolean; listening: string | null; fingerprint: string; ips: string[] };
+
+/** The host's door for members' PCs: switch it on, read out the address and fingerprint to each member. */
+async function paintLink(body: HTMLElement) {
+  const box = h("div", { class: "card org-form" }, h("div", { class: "hint" }, t("불러오는 중…")));
+  body.append(box);
+  const draw = async () => {
+    let l: LinkStatus;
+    try { l = await api.org<LinkStatus>("link_status"); } catch (e) { clear(box); box.append(h("p", { class: "err" }, errText(e))); return; }
+    clear(box);
+    const row = (label: string, value: string) => h("div", { class: "org-kv" }, h("span", { class: "k" }, label), h("code", { class: "v" }, value), h("button", { class: "btn small", onclick: () => void copyText(value) }, t("복사")));
+    const port = h("input", { type: "number", min: "1024", max: "65535", value: String(l.port), style: "width:7em" }) as HTMLInputElement;
+    const act = async (op: "link_start" | "link_stop") => {
+      try { await api.org(op, { port: Number(port.value) }); await draw(); } catch (e) { toast(errText(e), "err"); }
+    };
+    box.append(
+      h("h2", {}, t("구성원 접속")),
+      h("p", { class: "hint" }, t("켜 두면 구성원이 자기 PC 에서 이 PC 로 로그인해 접속 인증서를 받을 수 있습니다. 조직 파일이 열려 있고 이 프로그램이 켜져 있는 동안에만 받습니다. 방화벽에서 이 포트의 접속을 허용해야 할 수 있습니다.")),
+      h("div", { class: "org-kv" }, h("span", { class: "k" }, t("상태")), h("span", { class: `pill ${l.listening ? "ok" : "warn"}` }, l.listening ? t("켜짐 ({0})", l.listening) : t("꺼짐"))),
+      h("div", { class: "org-kv" }, h("span", { class: "k" }, t("포트")), port),
+      h("div", { class: "actions" }, l.listening ? h("button", { class: "btn", onclick: () => void act("link_stop") }, t("끄기")) : null, h("button", { class: "btn primary", onclick: () => void act("link_start") }, l.listening ? t("포트 바꿔 다시 켜기") : t("켜기"))),
+      h("h3", {}, t("구성원에게 알려 줄 것")),
+      ...(l.ips.length ? l.ips.map((ip) => row(t("호스트 주소"), `${ip}:${l.port}`)) : [h("div", { class: "hint" }, t("이 PC 의 주소를 알아내지 못했습니다. 직접 알려 주세요."))]),
+      row(t("호스트 지문"), l.fingerprint),
+      h("p", { class: "hint" }, t("지문은 구성원이 이 호스트가 진짜인지 확인하는 값입니다. 주소와 처음 비밀번호를 보내는 경로와 다른 경로(전화 등)로 전달하세요.")));
+  };
+  await draw();
 }
 
 async function showNewMember(m: OrgNewMember, title: string) {

@@ -16,7 +16,7 @@ import { chooseToolsServer, renderTools } from "./toolspage";
 import { checkManually, checkSilently, clearAvailableUpdate, getAvailableUpdate, onUpdateChange, updateDialog } from "./updates";
 import { isAirgap, needsInternet, setAirgap } from "./airgap";
 import { clear, h, toast } from "./util";
-import { bindWorkspace, disposeAllSessions, renderWorkspace } from "./workspace";
+import { bindWorkspace, disposeAllSessions, openServerNow, renderWorkspace } from "./workspace";
 
 import { t } from "./i18n";
 type View = "dashboard" | "servers" | "commands" | "logs" | "status" | "security" | "saved" | "services" | "containers" | "updates" | "schedules" | "accounts" | "firewall" | "keys" | "tools" | "esslog" | "org" | "settings";
@@ -305,7 +305,12 @@ function paintContent() {
   else if (view === "keys") renderKeys(content, overview, reload);
   else if (view === "tools") renderTools(content, overview);
   else if (view === "esslog") renderEssLog(content);
-  else if (view === "org") void renderOrg(content, overview);
+  else if (view === "org") void renderOrg(content, overview, async (id) => {
+    await load();
+    view = "servers";
+    paintContent(); paintNav();
+    openServerNow(id);
+  });
   else renderSettings(content, overview, appVersion, reload);
 }
 

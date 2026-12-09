@@ -172,7 +172,13 @@ pub struct Service {
     /// Forwards that are connecting right now: forward id -> (local port, server id, name). Kept apart
     /// from `forwards` so a status poll never waits for a slow connection.
     forwards_starting: Mutex<HashMap<String, (u16, String, String)>>,
+    /// Servers reached through an organization login (a short-lived certificate): id (`org:…`) -> server and
+    /// credential. Memory only and never part of the vault: it empties when the vault locks.
+    org_conns: Mutex<HashMap<String, (Server, KeyEntry)>>,
 }
+
+/// The prefix of a server id that comes from an organization login rather than from the vault.
+pub const ORG_CONN_PREFIX: &str = "org:";
 
 fn check_new_password(p: &str) -> Result<()> {
     if p.chars().count() < MIN_PASSWORD_LEN {
@@ -195,7 +201,39 @@ impl Service {
             ai_exec: Mutex::new(std::collections::HashSet::new()),
             forwards: tokio::sync::Mutex::new(HashMap::new()),
             forwards_starting: Mutex::new(HashMap::new()),
+            org_conns: Mutex::new(HashMap::new()),
         }
+    }
+
+    // ---- servers reached by an organization login (memory only) -----------------------------
+
+    fn org_conns(&self) -> std::sync::MutexGuard<'_, HashMap<String, (Server, KeyEntry)>> {
+        self.org_conns.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Make a server reachable for this session with a certificate credential. Only while the vault is open.
+    pub fn org_conn_put(&self, server: Server, key: KeyEntry) -> Result<()> {
+        if !server.id.starts_with(ORG_CONN_PREFIX) || !key.is_cert() {
+            return Err(Error::Invalid("not an organization connection".into()));
+        }
+        self.with_vault(|_| Ok(()))?;
+        self.org_conns().insert(server.id.clone(), (server, key));
+        Ok(())
+    }
+
+    /// The host key a member confirmed for an organization server (kept for this session only).
+    fn org_conn_trust(&self, server_id: &str, fingerprint: &str) -> bool {
+        match self.org_conns().get_mut(server_id) {
+            Some((s, _)) => {
+                s.host_key_fingerprint = Some(fingerprint.to_string());
+                true
+            }
+            None => false,
+        }
+    }
+
+    pub fn org_conn_clear(&self) {
+        self.org_conns().clear();
     }
 
     // ---- AI command execution switch ---------------------------------------------------
@@ -405,6 +443,7 @@ impl Service {
         g.lock_requested = false;
         drop(g);
         self.ai_exec.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        self.org_conn_clear();
         self.set_local_panel_dir(None);
         self.cancel_all_transfers();
         Ok(())
@@ -437,6 +476,7 @@ impl Service {
         g.backup_file = None;
         g.backup_open = None;
         self.ai_exec.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        self.org_conn_clear();
         true
     }
 
@@ -506,7 +546,11 @@ impl Service {
                     due_for_rotation: due.contains(&k.id.as_str()),
                 })
                 .collect();
-            Ok(Overview { servers: v.data.servers.clone(), sudo_servers: v.data.sudo.keys().cloned().collect(), keys, settings: v.data.settings.clone(), commands: v.data.commands.clone() })
+            let mut servers = v.data.servers.clone();
+            let mut org: Vec<Server> = self.org_conns().values().map(|(s, _)| s.clone()).collect();
+            org.sort_by(|a, b| a.name.cmp(&b.name));
+            servers.extend(org);
+            Ok(Overview { servers, sudo_servers: v.data.sudo.keys().cloned().collect(), keys, settings: v.data.settings.clone(), commands: v.data.commands.clone() })
         })
     }
 
@@ -921,6 +965,9 @@ impl Service {
         if !fingerprint.starts_with("SHA256:") || fingerprint.len() > 100 || fingerprint.contains(char::is_whitespace) {
             return Err(Error::Invalid("malformed host key fingerprint".into()));
         }
+        if server_id.starts_with(ORG_CONN_PREFIX) {
+            return if self.org_conn_trust(server_id, fingerprint) { Ok(()) } else { Err(Error::Invalid("server not found".into())) };
+        }
         let r = self.with_vault_mut(|v| {
             v.data.server_mut(server_id)?.host_key_fingerprint = Some(fingerprint.to_string());
             v.save(&self.path)
@@ -968,6 +1015,12 @@ impl Service {
 
     /// What a connection needs: the server, its key and the jump hosts (with their keys) in front of it.
     pub fn terminal_target(&self, server_id: &str) -> Result<(Server, KeyEntry, Vec<Hop>)> {
+        if server_id.starts_with(ORG_CONN_PREFIX) {
+            self.with_vault(|_| Ok(()))?;
+            let g = self.org_conns();
+            let (s, k) = g.get(server_id).ok_or_else(|| Error::Invalid("이 서버의 조직 접속이 끝났습니다. 조직 화면에서 다시 접속하세요.".into()))?;
+            return Ok((s.clone(), k.clone(), Vec::new()));
+        }
         self.with_vault(|v| {
             let s = v.data.server(server_id)?.clone();
             let k = v.data.key(&s.key_id)?.clone();
@@ -1907,6 +1960,30 @@ mod tests {
             g.vault.as_mut().unwrap().data.add_key(cert);
         }
         assert!(s.rename_key(&id, "x").is_err(), "saving a vault that holds one fails instead of writing the key");
+    }
+
+    #[test]
+    fn an_organization_login_is_listed_and_usable_while_open_but_never_saved_and_gone_after_a_lock() {
+        let (s, _d) = svc();
+        s.create("a-long-password").unwrap();
+        let key = ess_core::keys::EphemeralKey::generate(now()).unwrap().with_certificate("ssh-ed25519-cert-v01@openssh.com AAAAIHNzaC1lZDI1NTE5LWNlcnQ alice#1").unwrap();
+        let mk = |id: &str, key_id: &str| Server { id: id.into(), name: "web (조직)".into(), host: "10.0.0.1".into(), port: 22, user: "park".into(), key_id: key_id.into(), tags: vec!["org".into()], host_key_fingerprint: None, authorized_options: None, stale_key_ids: vec![], note: String::new(), auto_tracking_off: true, vi_hint_off: true, via: None, jump_only: false, forwards: vec![], session_log: false, color: String::new() };
+        assert!(s.org_conn_put(mk("plain-id", &key.id), key.clone()).is_err(), "only org: ids");
+        s.org_conn_put(mk("org:web", &key.id), key.clone()).unwrap();
+        assert!(s.overview().unwrap().servers.iter().any(|x| x.id == "org:web"));
+        let (srv, k, via) = s.terminal_target("org:web").unwrap();
+        assert!(k.is_cert() && via.is_empty() && srv.user == "park");
+        // a host key the member confirms is kept for the session only
+        s.trust_host_key("org:web", "SHA256:abc").unwrap();
+        assert_eq!(s.terminal_target("org:web").unwrap().0.host_key_fingerprint.as_deref(), Some("SHA256:abc"));
+        // the vault file still saves (nothing org-related is in it) and does not mention the login
+        s.generate_key("k").unwrap();
+        let text = std::fs::read(&s.path).unwrap();
+        assert!(!String::from_utf8_lossy(&text).contains("org:web"));
+        s.lock().unwrap();
+        s.unlock("a-long-password").unwrap();
+        assert!(s.terminal_target("org:web").is_err());
+        assert!(!s.overview().unwrap().servers.iter().any(|x| x.id == "org:web"));
     }
 
     #[test]

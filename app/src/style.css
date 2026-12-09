@@ -1146,3 +1146,7 @@ button.sr-base-i:hover { background: var(--panel-2); }
 .airgap-switch:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .airgap-off { opacity: .45; cursor: not-allowed !important; }
 body.airgap .nav .logo b { color: var(--warn); }
+
+.org-fp { margin: 10px 0; }
+.org-fp .hint { margin-bottom: 4px; }
+.hint.ok { color: var(--ok, #34d399); }

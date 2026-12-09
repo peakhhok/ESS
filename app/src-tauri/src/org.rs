@@ -24,6 +24,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 pub mod link;
+pub mod member;
 
 /// How many certificate lines the screen shows.
 const LOG_LINES: usize = 100;
@@ -162,11 +163,12 @@ pub struct OrgService {
     state: Mutex<Option<OrgStore<Payload>>>,
     lockouts: Mutex<Lockouts>,
     link: link::LinkState,
+    member: member::MemberState,
 }
 
 impl OrgService {
     pub fn new(path: PathBuf) -> Self {
-        Self { path, state: Mutex::new(None), lockouts: Mutex::new(Lockouts::new()), link: link::LinkState::default() }
+        Self { path, state: Mutex::new(None), lockouts: Mutex::new(Lockouts::new()), link: link::LinkState::default(), member: member::MemberState::default() }
     }
 
     fn guard(&self) -> std::sync::MutexGuard<'_, Option<OrgStore<Payload>>> {
@@ -185,6 +187,7 @@ impl OrgService {
 
     pub fn lock(&self) {
         self.link_reset();
+        self.member_reset();
         *self.guard() = None;
     }
 
@@ -527,7 +530,7 @@ impl OrgService {
             let id = new_id();
             s.data_mut()
                 .org
-                .add_server(OrgServer { id: id.clone(), name: name.trim().to_string(), host: host.to_string(), port, admin_key_ref: vault_server_id.to_string() })
+                .add_server(OrgServer { id: id.clone(), name: name.trim().to_string(), host: host.to_string(), port, admin_key_ref: vault_server_id.to_string(), host_key_fingerprint: None })
                 .map_err(org_err)?;
             s.save().map_err(org_err)?;
             Ok(id)
@@ -540,6 +543,19 @@ impl OrgService {
 
     pub fn is_enrolled(&self, server_id: &str) -> Result<bool> {
         self.with(|s| Ok(s.data().enrolled.contains_key(server_id)))
+    }
+
+    /// Remember the host key the host PC trusts for a server (what member PCs will pin).
+    pub fn set_host_key(&self, server_id: &str, fingerprint: Option<&str>) -> Result<()> {
+        self.with(|s| {
+            let Some(sv) = s.data_mut().org.servers.iter_mut().find(|x| x.id == server_id) else { return Ok(()) };
+            let new = fingerprint.map(str::to_string);
+            if sv.host_key_fingerprint != new {
+                sv.host_key_fingerprint = new;
+                s.save().map_err(org_err)?;
+            }
+            Ok(())
+        })
     }
 
     pub fn mark_enrolled(&self, server_id: &str) -> Result<()> {
