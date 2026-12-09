@@ -102,6 +102,10 @@ fn rt() -> tokio::runtime::Runtime {
     tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap()
 }
 
+/// `/etc/sudoers.d` is shared by every test in this process (and unenrolling removes every file ESS wrote
+/// there), so the tests that create or look at those files take turns.
+static SUDO_FILES: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 fn start() -> Option<Fx> {
     let have = Path::new("/usr/sbin/sshd").exists()
         && Command::new("ssh-keygen").arg("-?").output().is_ok()
@@ -386,6 +390,7 @@ fn an_old_unconfirmed_change_whose_timer_died_does_not_block_the_server_for_ever
 
 #[test]
 fn unenrolling_stops_the_trust_and_removes_only_our_files() {
+    let _turn = SUDO_FILES.lock().unwrap_or_else(|e| e.into_inner());
     let Some(fx) = start() else { return };
     let alice = fx.account("un");
     assert_eq!(fx.enrol().outcome, ChangeOutcome::Applied);
@@ -412,6 +417,7 @@ fn unenrolling_stops_the_trust_and_removes_only_our_files() {
 
 #[test]
 fn what_a_removed_member_left_is_found_and_only_ess_made_accounts_are_deleted() {
+    let _turn = SUDO_FILES.lock().unwrap_or_else(|e| e.into_inner());
     let Some(fx) = start() else { return };
     assert_eq!(fx.enrol().outcome, ChangeOutcome::Applied);
     fx.settle();
@@ -449,6 +455,7 @@ fn what_a_removed_member_left_is_found_and_only_ess_made_accounts_are_deleted() 
 
 #[test]
 fn sudo_is_given_only_when_asked_checked_before_use_and_taken_back_with_the_access() {
+    let _turn = SUDO_FILES.lock().unwrap_or_else(|e| e.into_inner());
     let Some(fx) = start() else { return };
     assert_eq!(fx.enrol().outcome, ChangeOutcome::Applied);
     fx.settle();
@@ -511,6 +518,7 @@ fn sudo_is_given_only_when_asked_checked_before_use_and_taken_back_with_the_acce
 
 #[test]
 fn the_organizations_own_account_works_as_root_with_a_certificate_and_no_password_and_goes_away_cleanly() {
+    let _turn = SUDO_FILES.lock().unwrap_or_else(|e| e.into_inner());
     let Some(fx) = start() else { return };
     assert_eq!(fx.enrol().outcome, ChangeOutcome::Applied);
     fx.settle();
