@@ -956,6 +956,13 @@ button.sr-base-i:hover { background: var(--panel-2); }
 .org-bar { display: flex; gap: 10px; align-items: flex-end; flex-wrap: wrap; margin-bottom: 14px; }
 .org-bar .field { margin: 0; min-width: 160px; }
 .org-form { max-width: 640px; margin-bottom: 16px; }
+/* The organization pages sit inside the app, not on the lock screen: a card there is a plain, compact block. */
+.card.org-form { padding: 14px 16px; border-radius: 10px; box-shadow: none; margin-bottom: 12px; }
+.card.org-form h2 { font-size: 15px; margin-bottom: 6px; }
+.card.org-form p.hint { font-size: 12.5px; line-height: 1.5; margin: 0 0 8px; color: var(--muted); }
+.card.org-form .actions { margin-top: 10px; justify-content: flex-start; }
+.card.org-form .actions .btn { flex: none; padding: 6px 18px; }
+.card.org-form .field { margin-bottom: 8px; }
 .org-form h2 { font-size: 16px; margin-bottom: 8px; }
 .org-tree { display: flex; flex-direction: column; gap: 6px; }
 .org-member { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; background: var(--panel, #111827); border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; }
@@ -964,6 +971,18 @@ button.sr-base-i:hover { background: var(--panel-2); }
 .org-member.off { opacity: .6; }
 .org-member .spacer, .org-srow .spacer { flex: 1; }
 .org-name { font-weight: 600; }
+.org-server.dim { opacity: .6; }
+.org-server.dim:hover { opacity: .9; }
+.org-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 8px; max-width: 640px; margin-bottom: 12px; }
+.org-tile { display: flex; flex-direction: column; gap: 2px; text-align: left; background: var(--panel, #111827); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; color: var(--text); font: inherit; cursor: pointer; }
+.org-tile:disabled { cursor: default; }
+.org-tile:not(:disabled):hover { border-color: var(--accent); }
+.org-tile b { font-size: 22px; line-height: 1.1; }
+.org-tile span { font-size: 12.5px; color: var(--muted); }
+.org-tile small { font-size: 11px; color: var(--warn, #fbbf24); }
+.org-todo { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 5px 0; border-top: 1px solid var(--line); font-size: 13px; }
+.org-todo:first-of-type { border-top: 0; }
+.org-pick-inline { display: flex; flex-wrap: wrap; gap: 6px; }
 .org-server { background: var(--panel, #111827); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; margin-bottom: 8px; }
 .org-srow { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 4px; }
 .org-table { border-collapse: collapse; width: 100%; max-width: 900px; margin-bottom: 12px; }

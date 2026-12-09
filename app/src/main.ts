@@ -19,7 +19,7 @@ import { clear, h, toast } from "./util";
 import { bindWorkspace, disposeAllSessions, openServerNow, renderWorkspace } from "./workspace";
 
 import { t } from "./i18n";
-type View = "dashboard" | "servers" | "commands" | "logs" | "status" | "security" | "saved" | "services" | "containers" | "updates" | "schedules" | "accounts" | "firewall" | "keys" | "tools" | "esslog" | "org" | "orgservers" | "orggrants" | "orglink" | "orglog" | "orgsessions" | "orgsettings" | "settings";
+type View = "dashboard" | "servers" | "commands" | "logs" | "status" | "security" | "saved" | "services" | "containers" | "updates" | "schedules" | "accounts" | "firewall" | "keys" | "tools" | "esslog" | "org" | "orgdash" | "orgservers" | "orggrants" | "orglog" | "orgsessions" | "orgsettings" | "settings";
 
 // The browser's own right-click menu (back, reload, save as, print, developer tools) means nothing in this app.
 // Menus the app draws itself call preventDefault first; what is left is plain space. Text fields and a selected
@@ -83,7 +83,7 @@ const NAV_DEFAULT = ["dashboard", "servers", "security", "ops", "tools", "esslog
 /** The beta build (with the organization feature) adds 조직 after 도구. */
 let orgOn = false;
 /** The pages of the organization (host PC), each a page of the left menu. */
-const ORG_TABS = { org: "members", orgservers: "servers", orggrants: "grants", orglink: "link", orgsessions: "sessions", orglog: "log", orgsettings: "settings" } as const;
+const ORG_TABS = { orgdash: "dashboard", org: "members", orgservers: "servers", orggrants: "grants", orgsessions: "sessions", orglog: "log", orgsettings: "settings" } as const;
 const isOrgView = (v: View): v is keyof typeof ORG_TABS => v in ORG_TABS;
 window.addEventListener("ess-org-tab", (e) => {
   const tab = (e as CustomEvent<string>).detail;
@@ -262,7 +262,7 @@ function paintNav() {
     dashboard: item("dashboard", t("🏠 대시보드")),
     servers: serverGroup(),
     security: pageGroup("security", t("🔍 보안 리포트"), [["security", t("리포트 생성")], ["saved", t("🗂 저장된 리포트")]]),
-    ops: pageGroup("ops", t("🛠 서버 운영"), [["services", t("🧩 서비스")], ["containers", t("🐳 컨테이너")], ["updates", t("⬆ 업데이트")], ["schedules", t("⏰ 예약 작업")], ["accounts", t("👤 계정 목록")]]), tools: item("tools", t("🧰 운용 도구")), esslog: item("esslog", t("📋 ESS 로그")), ...(orgOn ? { org: orgIsHost ? pageGroup("org", t("🏢 조직"), [["org", t("구성원")], ["orgservers", t("서버")], ["orggrants", t("접속 권한")], ["orglink", t("구성원 접속")], ["orgsessions", t("세션 기록")], ["orglog", t("발급 기록")], ["orgsettings", t("조직 설정")]]) : item("org", t("🏢 조직")) } : {}), settings: item("settings", t("⚙  설정")),
+    ops: pageGroup("ops", t("🛠 서버 운영"), [["services", t("🧩 서비스")], ["containers", t("🐳 컨테이너")], ["updates", t("⬆ 업데이트")], ["schedules", t("⏰ 예약 작업")], ["accounts", t("👤 계정 목록")]]), tools: item("tools", t("🧰 운용 도구")), esslog: item("esslog", t("📋 ESS 로그")), ...(orgOn ? { org: orgIsHost ? pageGroup("org", t("🏢 조직"), [["orgdash", t("현황")], ["org", t("구성원")], ["orgservers", t("서버")], ["orggrants", t("접속 권한")], ["orgsessions", t("세션 기록")], ["orglog", t("발급 기록")], ["orgsettings", t("조직 설정")]]) : item("org", t("🏢 조직")) } : {}), settings: item("settings", t("⚙  설정")),
   };
   const order = navOrder();
   // the menu scrolls by itself when everything is open; the Claude Code and version buttons below stay in place

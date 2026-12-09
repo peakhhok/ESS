@@ -67,9 +67,13 @@ pub struct Payload {
     #[serde(default)]
     pub settings: OrgSettings,
     /// Retired user name -> servers where no account of that name was left (checked or cleaned up). When every
-    /// server of the organization is on the list, the name is released for reuse by itself.
+    /// server of the organization is on the list, the name is ready to be used again (the administrator releases it).
     #[serde(default)]
     pub retired_clean: BTreeMap<String, BTreeSet<String>>,
+    /// Retired user name -> servers the member had access to when they were removed (shown so the administrator
+    /// knows where to look; names removed before this was recorded have no entry).
+    #[serde(default)]
+    pub retired_on: BTreeMap<String, BTreeSet<String>>,
 }
 
 /// Organization-wide choices (kept inside the encrypted file).
@@ -160,7 +164,17 @@ pub struct OrgView {
     pub path: String,
     pub settings: SettingsView,
     /// Names used before (their accounts and files may still be on the servers): not given out again unless released.
-    pub retired_usernames: Vec<String>,
+    pub retired: Vec<RetiredView>,
+}
+
+/// A removed member's name and what is known about it on the servers.
+#[derive(Debug, Serialize)]
+pub struct RetiredView {
+    pub name: String,
+    /// Servers the member had access to when removed (empty when that was not recorded).
+    pub had: Vec<String>,
+    /// Servers where no account of that name was found at the last check or clean-up.
+    pub clean: Vec<String>,
 }
 
 /// Shown once when a member is created or reset.
@@ -262,7 +276,7 @@ impl OrgService {
         let hash = hash_password(password).map_err(org_err)?;
         let org = Org::new(org_name.trim(), new_id(), root_username, hash, now()).map_err(org_err)?;
         let ca = CaKey::generate().map_err(org_err)?;
-        let payload = Payload { org, enrolled: BTreeMap::new(), access: BTreeMap::new(), sudo_access: BTreeMap::new(), link: None, settings: OrgSettings::default(), retired_clean: BTreeMap::new() };
+        let payload = Payload { org, enrolled: BTreeMap::new(), access: BTreeMap::new(), sudo_access: BTreeMap::new(), link: None, settings: OrgSettings::default(), retired_clean: BTreeMap::new(), retired_on: BTreeMap::new() };
         let (mut store, recovery) = OrgStore::create(&self.path, password, payload).map_err(org_err)?;
         store.secrets_mut().set_ca_private_openssh(ca.private_openssh_zeroizing().to_string());
         store.save().map_err(org_err)?;
@@ -439,7 +453,15 @@ impl OrgService {
                 backup_warning: s.backup_warning(t, BACKUP_MAX_AGE_DAYS).map(|w| w.to_string()),
                 path: self.path.display().to_string(),
                 settings: SettingsView { default_password_set: p.settings.default_password.is_some(), otp_required: p.settings.otp_required },
-                retired_usernames: org.retired_usernames.clone(),
+                retired: org
+                    .retired_usernames
+                    .iter()
+                    .map(|n| RetiredView {
+                        name: n.clone(),
+                        had: p.retired_on.get(n).map(|x| x.iter().cloned().collect()).unwrap_or_default(),
+                        clean: p.retired_clean.get(n).map(|x| x.iter().cloned().collect()).unwrap_or_default(),
+                    })
+                    .collect(),
             })
         })
     }
@@ -476,6 +498,7 @@ impl OrgService {
                 return Err(inv("예전에 쓰던 이름 목록에 없습니다"));
             }
             s.data_mut().retired_clean.remove(username);
+            s.data_mut().retired_on.remove(username);
             s.save().map_err(org_err)?;
             Ok(())
         })
@@ -491,36 +514,40 @@ impl OrgService {
         })
     }
 
+    /// All names of removed members.
+    pub fn retired_names(&self) -> Result<Vec<String>> {
+        self.with(|s| Ok(s.data().org.retired_usernames.clone()))
+    }
+
     /// Whether `name` is one of the removed members' names (only those may ever be cleaned up).
     pub fn is_retired_name(&self, name: &str) -> Result<bool> {
         self.with(|s| Ok(s.data().org.retired_usernames.iter().any(|n| n == name)))
     }
 
-    /// `names` have no account left on `server_id` (found so, or cleaned up). A name that is clean on every
-    /// server of the organization is released. Returns the names released now.
-    pub fn record_clean(&self, server_id: &str, names: &[String]) -> Result<Vec<String>> {
+    /// What a look at `server_id` found: `clean` names have no account left there (or were cleaned up), `present`
+    /// names still have one. Names that are clean on every set-up server are returned: they can be used again
+    /// (the administrator decides; nothing is released here).
+    pub fn record_scan(&self, server_id: &str, clean: &[String], present: &[String]) -> Result<Vec<String>> {
         self.with(|s| {
-            for n in names {
+            for n in clean {
                 if s.data().org.retired_usernames.contains(n) {
                     s.data_mut().retired_clean.entry(n.clone()).or_default().insert(server_id.to_string());
                 }
             }
-            let enrolled: Vec<String> = s.data().enrolled.keys().cloned().collect();
-            let mut released = Vec::new();
-            if !enrolled.is_empty() {
-                let retired = s.data().org.retired_usernames.clone();
-                for n in retired {
-                    let clean = s.data().retired_clean.get(&n).is_some_and(|c| enrolled.iter().all(|e| c.contains(e)));
-                    if clean {
-                        s.data_mut().org.release_username(&n);
-                        s.data_mut().retired_clean.remove(&n);
-                        released.push(n);
-                    }
+            for n in present {
+                if let Some(c) = s.data_mut().retired_clean.get_mut(n) {
+                    c.remove(server_id);
                 }
             }
+            let enrolled: Vec<String> = s.data().enrolled.keys().cloned().collect();
+            let ready = if enrolled.is_empty() { Vec::new() } else { Self::ready_names(s.data(), &enrolled) };
             s.save().map_err(org_err)?;
-            Ok(released)
+            Ok(ready)
         })
+    }
+
+    fn ready_names(p: &Payload, enrolled: &[String]) -> Vec<String> {
+        p.org.retired_usernames.iter().filter(|n| p.retired_clean.get(*n).is_some_and(|c| enrolled.iter().all(|e| c.contains(e)))).cloned().collect()
     }
 
     /// Delete the organization file. Only an organization without servers can be dissolved (the screen takes the
@@ -683,6 +710,7 @@ impl OrgService {
             s.data_mut().org.remove_member(id).map_err(org_err)?;
             if let Some(n) = name {
                 s.data_mut().retired_clean.remove(&n); // a fresh start: nothing is known to be cleaned up yet
+                s.data_mut().retired_on.insert(n, affected.iter().map(|a| a.id.clone()).collect());
             }
             s.save().map_err(org_err)?;
             Ok(affected)
@@ -1131,17 +1159,18 @@ mod tests {
         s.unlock(PW).unwrap();
         assert!(s.add_member(Role::User, "park", None).is_err());
         // the administrator can release the name on purpose; it then works again (and survives a restart)
-        assert_eq!(s.view().unwrap().retired_usernames, vec!["park".to_string()]);
+        assert_eq!(s.view().unwrap().retired.iter().map(|r| r.name.clone()).collect::<Vec<_>>(), vec!["park".to_string()]);
+        assert_eq!(s.view().unwrap().retired[0].had.len(), 2, "where the member had access is remembered");
         assert!(s.release_username("nobody").is_err());
         s.release_username("park").unwrap();
-        assert!(s.view().unwrap().retired_usernames.is_empty());
+        assert!(s.view().unwrap().retired.is_empty());
         s.lock();
         s.unlock(PW).unwrap();
         s.add_member(Role::User, "park", None).unwrap();
     }
 
     #[test]
-    fn a_removed_name_is_released_by_itself_once_every_server_is_clean_of_it() {
+    fn a_removed_name_is_ready_once_every_server_is_clean_of_it_and_is_released_only_on_request() {
         let (_d, s) = svc();
         s.create("Acme", "hhok", PW).unwrap();
         s.set_settings(Some(DPW), None).unwrap();
@@ -1154,13 +1183,20 @@ mod tests {
         s.remove_member(&park).unwrap();
         assert_eq!(s.leftover_candidates(&web).unwrap(), vec!["park".to_string()]);
         assert!(s.is_retired_name("park").unwrap() && !s.is_retired_name("hhok").unwrap(), "only removed members' names may be cleaned up");
-        // clean on one server only: still retired
-        assert!(s.record_clean(&web, &["park".to_string()]).unwrap().is_empty());
+        // clean on one server only: not ready
+        assert!(s.record_scan(&web, &["park".to_string()], &[]).unwrap().is_empty());
         assert!(s.leftover_candidates(&web).unwrap().is_empty() && s.leftover_candidates(&db).unwrap() == vec!["park".to_string()]);
         assert!(s.add_member(Role::User, "park", None).is_err());
-        // clean on the other too: released at once, and usable again
-        assert_eq!(s.record_clean(&db, &["park".to_string()]).unwrap(), vec!["park".to_string()]);
-        assert!(s.view().unwrap().retired_usernames.is_empty());
+        // clean on the other too: ready, but still held back until the administrator releases it
+        assert_eq!(s.record_scan(&db, &["park".to_string()], &[]).unwrap(), vec!["park".to_string()]);
+        assert_eq!(s.view().unwrap().retired.len(), 1);
+        assert!(s.add_member(Role::User, "park", None).is_err());
+        // an account found again on one server takes the name out of "ready"
+        assert!(s.record_scan(&web, &[], &["park".to_string()]).unwrap().is_empty());
+        assert_eq!(s.leftover_candidates(&web).unwrap(), vec!["park".to_string()]);
+        s.record_scan(&web, &["park".to_string()], &[]).unwrap();
+        s.release_username("park").unwrap();
+        assert!(s.view().unwrap().retired.is_empty());
         s.add_member(Role::User, "park", None).unwrap();
         // removing the new park starts from scratch: nothing is known to be clean any more
         let park2 = id_of(&s, "park");
@@ -1310,7 +1346,7 @@ mod tests {
         let broken = d.path().join("broken.backup");
         {
             let p = d.path().join("tmp-broken.ess-org");
-            let payload = Payload { org: Org { name: "x".into(), members: vec![], servers: vec![], grants: vec![], issued: vec![], next_serial: 1, retired_usernames: vec![] }, enrolled: BTreeMap::new(), access: BTreeMap::new(), sudo_access: BTreeMap::new(), link: None, settings: OrgSettings::default(), retired_clean: BTreeMap::new() };
+            let payload = Payload { org: Org { name: "x".into(), members: vec![], servers: vec![], grants: vec![], issued: vec![], next_serial: 1, retired_usernames: vec![] }, enrolled: BTreeMap::new(), access: BTreeMap::new(), sudo_access: BTreeMap::new(), link: None, settings: OrgSettings::default(), retired_clean: BTreeMap::new(), retired_on: BTreeMap::new() };
             let (st, _) = OrgStore::create(&p, PW, payload).unwrap();
             drop(st);
             std::fs::copy(&p, &broken).unwrap();

@@ -7,8 +7,8 @@ import { clear, copyText, field, fmtDate, fmtDateTime, h, modal, strengthHint, t
 import { t } from "./i18n";
 import { memberStatus, paintMember } from "./orgmember";
 
-type Tab = "members" | "servers" | "grants" | "link" | "sessions" | "log" | "settings";
-let tab: Tab = "members";
+type Tab = "members" | "servers" | "grants" | "dashboard" | "sessions" | "log" | "settings";
+let tab: Tab = "dashboard";
 /** Which page of the organization the left menu asked for. */
 export function setOrgTab(t: Tab) { tab = t; }
 /** Is this PC the host (an organization file exists)? Decides how the left menu shows 조직. */
@@ -97,7 +97,7 @@ function paintChoose(page: HTMLElement, repaint: () => Promise<void>) {
   const card = (title: string, text: string, label: string, go: () => void) => h("div", { class: "card org-form" }, h("h2", {}, title), h("p", { class: "hint" }, text), h("div", { class: "actions" }, h("button", { class: "btn primary", onclick: go }, label)));
   page.append(
     card(t("조직 관리자 (호스트)"), t("이 PC 에 조직을 만들고, 사람마다 서버에 접속할 권한을 주고 거둡니다. 구성원은 이 PC 에 접속해 인증서를 받습니다."), t("새 조직 만들기"), () => { entry = "create"; void repaint(); }),
-    card(t("조직 구성원"), t("관리자가 만든 조직에 로그인해서, 허락받은 서버에 인증서로 접속합니다. 관리자에게서 호스트 주소·지문·사용자 이름·처음 비밀번호를 받아야 합니다."), t("조직에 로그인하기"), () => { entry = "member"; void repaint(); }),
+    card(t("조직 구성원"), t("관리자가 만든 조직에 로그인해서, 허락받은 서버에 인증서로 접속합니다. 관리자에게서 호스트 주소·사용자 이름·처음 비밀번호를 받아야 합니다."), t("조직에 로그인하기"), () => { entry = "member"; void repaint(); }),
   );
 }
 
@@ -153,7 +153,7 @@ function paintLocked(page: HTMLElement, repaint: () => Promise<void>) {
 
 function paintMain(page: HTMLElement, ov: Overview, repaint: () => Promise<void>) {
   const v = view!;
-  const titles: Record<Tab, string> = { members: t("구성원"), servers: t("서버"), grants: t("접속 권한"), link: t("구성원 접속"), sessions: t("세션 기록"), log: t("발급 기록"), settings: t("조직 설정") };
+  const titles: Record<Tab, string> = { members: t("구성원"), servers: t("서버"), grants: t("접속 권한"), dashboard: t("현황"), sessions: t("세션 기록"), log: t("발급 기록"), settings: t("조직 설정") };
   page.append(h("div", { class: "org-head" },
     h("div", {}, h("h1", {}, `🏢 ${v.name} · ${titles[tab]}`), h("div", { class: "sub" }, t("구성원 {0}명 · 서버 {1}대 · 권한 {2}개", v.members.length, v.servers.length, v.grants.length)))));
   if (v.backup_warning) page.append(h("div", { class: "org-warn" }, v.backup_warning, " ", h("button", { class: "btn", onclick: () => window.dispatchEvent(new CustomEvent("ess-goto", { detail: "settings" })) }, t("백업하러 가기"))));
@@ -162,7 +162,7 @@ function paintMain(page: HTMLElement, ov: Overview, repaint: () => Promise<void>
   if (tab === "members") paintMembers(body, v, repaint);
   else if (tab === "servers") paintServers(body, v, ov, repaint);
   else if (tab === "grants") paintGrants(body, v, repaint);
-  else if (tab === "link") void paintLink(body);
+  else if (tab === "dashboard") paintDashboard(body, v, repaint);
   else if (tab === "sessions") paintSessions(body, v);
   else if (tab === "log") paintLog(body, v);
   else paintSettings(body, v, repaint);
@@ -190,6 +190,7 @@ function paintSettings(body: HTMLElement, v: OrgView, repaint: () => Promise<voi
       h("div", { class: "actions" }, h("button", { class: "btn primary", onclick: async () => {
         try { await api.org("settings_set", { otp_required: otp.checked }); toast(otp.checked ? t("OTP 를 켰습니다") : t("OTP 를 껐습니다")); await repaint(); } catch (e) { toast(errText(e), "err"); }
       } }, t("저장")))));
+  paintRetired(body, v, repaint);
   // the organization file itself: CA, backup, its password
   paintFile(body, v);
   body.append(
@@ -217,31 +218,59 @@ async function dissolveFlow(v: OrgView, repaint: () => Promise<void>) {
 
 type LinkStatus = { port: number; enabled: boolean; listening: string | null; fingerprint: string; ips: string[] };
 
-/** The host's door for members' PCs: switch it on, read out the address and fingerprint to each member. */
-async function paintLink(body: HTMLElement) {
+/** 현황: the organization at a glance, and the switch for members' PCs to sign in. */
+function paintDashboard(body: HTMLElement, v: OrgView, repaint: () => Promise<void>) {
+  const tile = (n: number, label: string, sub = "", go?: Tab) => h("button", { class: "org-tile", type: "button", disabled: !go, onclick: () => { if (go) { tab = go; void repaint(); } } },
+    h("b", {}, String(n)), h("span", {}, label), sub ? h("small", {}, sub) : null);
+  const off = v.members.filter((m) => m.disabled).length;
+  const setUp = v.servers.filter((s) => s.enrolled_at !== null).length;
+  const activeGrants = v.grants.filter((g) => g.active);
+  body.append(h("div", { class: "org-tiles" },
+    tile(v.members.length, t("구성원"), off ? t("비활성 {0}", off) : "", "members"),
+    tile(v.servers.length, t("서버"), v.servers.length ? t("설정됨 {0}", setUp) : "", "servers"),
+    tile(activeGrants.length, t("접속 권한"), activeGrants.some((g) => g.sudo) ? t("sudo {0}", activeGrants.filter((g) => g.sudo).length) : "", "grants"),
+    tile(v.issued.length, t("최근 발급"), "", "log")));
+
+  // things to look at
+  const todo: Node[] = [];
+  for (const s of v.servers) {
+    if (s.enrolled_at === null) { todo.push(h("div", { class: "org-todo" }, h("span", {}, t("'{0}' 서버는 아직 조직에 설정되지 않았습니다", s.name)), h("button", { class: "btn small", onclick: () => { tab = "servers"; void repaint(); } }, t("서버 탭")))); continue; }
+    const want = new Set(s.wanted);
+    const have = new Set(s.installed);
+    if (want.size !== have.size || [...want].some((u) => !have.has(u))) {
+      todo.push(h("div", { class: "org-todo" }, h("span", {}, t("'{0}' 서버의 접속 권한이 조직과 다릅니다", s.name)), h("button", { class: "btn small primary", onclick: () => void syncServer(s, repaint) }, t("서버에 반영"))));
+    }
+  }
+  if (v.retired.length) todo.push(h("div", { class: "org-todo" }, h("span", {}, t("삭제한 구성원 이름 {0}개가 서버 확인을 기다립니다", v.retired.length)), h("button", { class: "btn small", onclick: () => { tab = "settings"; void repaint(); } }, t("조직 설정"))));
+  body.append(h("div", { class: "card org-form" }, h("h2", {}, t("확인할 일")),
+    ...(todo.length ? todo : [h("p", { class: "hint", style: "margin:0" }, t("지금 처리할 일이 없습니다."))])));
+
+  // members' door
   const box = h("div", { class: "card org-form" }, h("div", { class: "hint" }, t("불러오는 중…")));
   body.append(box);
   const draw = async () => {
     let l: LinkStatus;
     try { l = await api.org<LinkStatus>("link_status"); } catch (e) { clear(box); box.append(h("p", { class: "err" }, errText(e))); return; }
     clear(box);
-    const row = (label: string, value: string) => h("div", { class: "org-kv" }, h("span", { class: "k" }, label), h("code", { class: "v" }, value), h("button", { class: "btn small", onclick: () => void copyText(value) }, t("복사")));
-    const port = h("input", { type: "number", min: "1024", max: "65535", value: String(l.port), style: "width:7em" }) as HTMLInputElement;
+    const port = h("input", { type: "number", min: "1024", max: "65535", value: String(l.port), style: "width:6.5em" }) as HTMLInputElement;
     const act = async (op: "link_start" | "link_stop") => {
       try { await api.org(op, { port: Number(port.value) }); await draw(); } catch (e) { toast(errText(e), "err"); }
     };
     box.append(
-      h("h2", {}, t("구성원 접속")),
-      h("p", { class: "hint" }, t("켜 두면 구성원이 자기 PC 에서 이 PC 로 로그인해 접속 인증서를 받을 수 있습니다. 조직 파일이 열려 있고 이 프로그램이 켜져 있는 동안에만 받습니다. 금고를 잠가도(직접 잠그기·자동 잠금·화면 잠금) 켜 둔 동안은 구성원 접속이 끊기지 않으며, 그동안 이 PC 에서 조직을 관리하는 화면은 금고를 열어야 쓸 수 있습니다. 완전히 멈추려면 '끄기'를 하세요. 방화벽에서 이 포트의 접속을 허용해야 할 수 있습니다.")),
-      h("div", { class: "org-kv" }, h("span", { class: "k" }, t("상태")), h("span", { class: `pill ${l.listening ? "ok" : "warn"}` }, l.listening ? t("켜짐 ({0})", l.listening) : t("꺼짐"))),
-      h("div", { class: "org-kv" }, h("span", { class: "k" }, t("포트")), port),
-      h("div", { class: "actions" }, l.listening ? h("button", { class: "btn", onclick: () => void act("link_stop") }, t("끄기")) : null, h("button", { class: "btn primary", onclick: () => void act("link_start") }, l.listening ? t("포트 바꿔 다시 켜기") : t("켜기"))),
-      h("h3", {}, t("구성원에게 알려 줄 것")),
-      ...(l.ips.length ? l.ips.map((ip) => row(t("호스트 주소"), `${ip}:${l.port}`)) : [h("div", { class: "hint" }, t("이 PC 의 주소를 알아내지 못했습니다. 직접 알려 주세요."))]),
-      row(t("호스트 지문"), l.fingerprint),
-      h("p", { class: "hint" }, t("구성원은 지문을 입력하지 않습니다. 처음 연결한 호스트의 지문을 기억해 두고, 이후 같은 호스트일 때만 연결합니다. 참고용으로 보여 드립니다.")));
+      h("h2", {}, t("구성원 접속"), " ", h("span", { class: `pill ${l.listening ? "ok" : "warn"}` }, l.listening ? t("켜짐") : t("꺼짐"))),
+      h("p", { class: "hint" }, t("켜 두면 구성원이 자기 PC 에서 이 PC 로 로그인해 접속 인증서를 받습니다. 이 프로그램이 켜져 있는 동안 받을 수 있고, 금고를 잠가도 접속은 계속됩니다.")),
+      ...(l.ips.length ? l.ips.map((ip) => h("div", { class: "org-kv" }, h("span", { class: "k" }, t("호스트 주소")), h("code", { class: "v" }, `${ip}:${l.port}`), h("button", { class: "btn small", onclick: () => void copyText(`${ip}:${l.port}`) }, t("복사")))) : [h("div", { class: "hint" }, t("이 PC 의 주소를 알아내지 못했습니다. 직접 알려 주세요."))]),
+      h("div", { class: "actions" }, h("span", { class: "hint", style: "align-self:center" }, t("포트")), port,
+        l.listening ? h("button", { class: "btn", onclick: () => void act("link_stop") }, t("끄기")) : null,
+        h("button", { class: "btn primary", onclick: () => void act("link_start") }, l.listening ? t("포트 바꿔 다시 켜기") : t("켜기"))));
   };
-  await draw();
+  void draw();
+
+  // latest certificates
+  if (v.issued.length) {
+    body.append(h("div", { class: "card org-form" }, h("h2", {}, t("최근 발급")),
+      ...v.issued.slice(0, 5).map((c) => h("div", { class: "org-todo" }, h("span", {}, h("b", {}, c.username), " ", h("span", { class: "hint" }, c.servers.join(", "))), h("span", { class: "hint" }, fmtDateTime(c.issued_at))))));
+  }
 }
 
 async function showNewMember(m: OrgNewMember, title: string) {
@@ -347,20 +376,75 @@ function paintMembers(body: HTMLElement, v: OrgView, repaint: () => Promise<void
     for (const u of usersOf(s.id)) tree.append(memberRow(u, repaint, 2, v.members));
   }
   body.append(tree);
-  if (v.retired_usernames.length) {
-    const release = async (name: string) => {
-      const pick = await modal(t("'{0}' 이름 다시 쓰기", name), h("div", {},
-        h("p", {}, t("이 이름으로 있던 구성원의 서버 계정과 그 안의 파일이 서버에 남아 있을 수 있습니다. 같은 이름의 새 구성원은 그 계정을 이어받으므로, 예전 파일을 볼 수 있게 됩니다. 필요하면 먼저 서버에서 그 계정과 파일을 정리하세요."))),
-        [{ label: t("취소"), kind: "ghost" }, { label: t("다시 쓸 수 있게 풀기"), kind: "danger" }]);
-      if (pick !== 1) return;
-      try { await api.org("release_name", { username: name }); toast(t("'{0}' 이름을 다시 쓸 수 있습니다", name)); await repaint(); } catch (e) { toast(errText(e), "err"); }
-    };
-    body.append(h("div", { class: "card" },
-      h("h3", {}, t("예전에 쓰던 이름")),
-      h("p", { class: "hint" }, t("삭제한 구성원의 이름은 서버에 남은 계정과 파일을 보호하려고 그냥은 다시 쓸 수 없습니다. 시험용이거나 서버를 정리했다면 풀 수 있습니다.")),
-      h("div", { class: "org-pick" }, ...v.retired_usernames.map((n) => h("span", { class: "pill" }, n, " ", h("button", { class: "btn small", onclick: () => void release(n) }, t("다시 쓰기")))))));
-  }
   body.append(h("p", { class: "hint" }, t("root 는 모든 서버에 들어갈 수 있고, 부관리자는 자기 아래 사용자만 관리합니다(이 베타에서는 부관리자 본인이 로그인하는 화면이 없어, 관리는 root 인 이 PC 에서 합니다). 사용자는 맡은 서버에만 접속합니다.")));
+}
+
+/** Servers where a removed member's account was seen again by the last look on this screen (kept until the page is left). */
+const stillThere = new Map<string, Set<string>>();
+
+/** 삭제한 구성원: the names of removed members, where they had access, whether the account is still on each server, and
+ *  letting a name be used again. A name is held back because the account and files of the old member may remain. */
+function paintRetired(body: HTMLElement, v: OrgView, repaint: () => Promise<void>) {
+  if (!v.retired.length) return;
+  const servers = v.servers.filter((s) => s.enrolled_at !== null);
+  const check = async () => {
+    let failed = 0;
+    for (const srv of servers) {
+      try {
+        const r = await withSudo(srv.name, (sd) => api.org<{ present: string[] }>("retired_check", { server_id: srv.id, ...sd }));
+        if (!r) { failed++; continue; }
+        for (const n of v.retired.map((x) => x.name)) {
+          const set = stillThere.get(n) ?? new Set<string>();
+          if (r.present.includes(n)) set.add(srv.id); else set.delete(srv.id);
+          stillThere.set(n, set);
+        }
+      } catch (e) { failed++; toast(`${srv.name}: ${errText(e)}`, "err"); }
+    }
+    if (!failed) toast(t("서버를 모두 확인했습니다"));
+    await repaint();
+  };
+  const purge = async (name: string, srv: OrgServerView) => {
+    try {
+      const p = await offerCleanup(srv, [name]);
+      if (p) {
+        if (p.results.every((x) => x.ok)) stillThere.get(name)?.delete(srv.id);
+        reportPurge(p);
+      }
+    } catch (e) { toast(errText(e), "err"); }
+    await repaint();
+  };
+  const release = async (name: string, ready: boolean) => {
+    const pick = await modal(t("'{0}' 이름 다시 쓰기", name), h("div", {},
+      h("p", {}, ready
+        ? t("모든 서버에서 이 이름의 계정이 없는 것을 확인했습니다. 이제 같은 이름의 새 구성원을 만들 수 있습니다.")
+        : t("아직 모든 서버에서 확인하지 않았습니다. 이 이름으로 있던 구성원의 서버 계정과 그 안의 파일이 서버에 남아 있을 수 있고, 같은 이름의 새 구성원은 그 계정을 이어받아 예전 파일을 볼 수 있게 됩니다. 시험용이거나 이미 서버에서 정리했다면 그대로 풀 수 있습니다."))),
+      [{ label: t("취소"), kind: "ghost" }, { label: ready ? t("다시 쓸 수 있게 하기") : t("그래도 풀기"), kind: ready ? "primary" : "danger" }]);
+    if (pick !== 1) return;
+    try { await api.org("release_name", { username: name }); stillThere.delete(name); toast(t("'{0}' 이름을 다시 쓸 수 있습니다", name)); await repaint(); } catch (e) { toast(errText(e), "err"); }
+  };
+  const row = (r: OrgView["retired"][number]) => {
+    const there = stillThere.get(r.name) ?? new Set<string>();
+    const ready = servers.length > 0 && servers.every((s) => r.clean.includes(s.id) && !there.has(s.id));
+    const chips = servers.map((s) => {
+      const left = there.has(s.id);
+      const clean = r.clean.includes(s.id) && !left;
+      const had = r.had.includes(s.id);
+      return h("span", { class: `pill ${left ? "warn" : clean ? "ok" : ""}`, title: had ? t("이 구성원이 접속할 수 있던 서버") : "" },
+        `${had ? "● " : ""}${s.name} · ${left ? t("계정 남음") : clean ? t("정리됨") : t("확인 전")}`,
+        left ? h("button", { class: "btn small", style: "margin-left:6px", onclick: () => void purge(r.name, s) }, t("정리…")) : null);
+    });
+    return h("div", { class: "org-member" },
+      h("span", { class: "org-name" }, r.name),
+      h("div", { class: "org-pick-inline" }, ...(chips.length ? chips : [h("span", { class: "hint" }, t("설정된 서버가 없습니다"))])),
+      h("span", { class: "spacer" }),
+      ready ? h("span", { class: "pill ok" }, t("다시 쓸 수 있음")) : null,
+      h("button", { class: `btn small ${ready ? "primary" : "ghost"}`, onclick: () => void release(r.name, ready) }, t("다시 쓰기")));
+  };
+  body.append(h("div", { class: "card org-form" },
+    h("h2", {}, t("삭제한 구성원")),
+    h("p", { class: "hint" }, t("삭제한 구성원의 이름은 서버에 남은 계정과 파일을 보호하려고 바로 다시 쓸 수 없습니다. 서버를 확인해 계정이 없는 것이 확인되면 다시 쓸 수 있습니다. ● 표시는 그 구성원이 접속할 수 있던 서버입니다.")),
+    h("div", { class: "org-tree" }, ...v.retired.map(row)),
+    h("div", { class: "actions" }, h("button", { class: "btn", disabled: servers.length === 0, onclick: () => void check() }, t("서버에서 확인")))));
 }
 
 // ---------------------------------------------------------------------------------------------------------
@@ -392,7 +476,7 @@ async function offerCleanup(srv: OrgServerView, names: string[]): Promise<OrgSyn
 
 function reportPurge(r: OrgSync) {
   void modal(t("계정 정리 결과"), h("div", {}, ...r.results.map((x: OrgAccess) => h("p", { class: x.ok ? "" : "err" }, `${x.account}: ${x.message}`)),
-    r.released?.length ? h("p", { class: "hint" }, t("이제 다시 쓸 수 있는 이름: {0}", r.released.join(", "))) : null),
+    r.ready?.length ? h("p", { class: "hint" }, t("모든 서버에서 정리된 이름: {0} (조직 설정 → 삭제한 구성원에서 다시 쓸 수 있습니다)", r.ready.join(", "))) : null),
     [{ label: t("확인"), kind: "primary" }]);
 }
 
@@ -400,12 +484,12 @@ async function syncServer(srv: OrgServerView, repaint: () => Promise<void>) {
   try {
     const r = await withSudo(srv.name, (s) => api.org<OrgSync>("sync", { server_id: srv.id, ...s }));
     if (r) {
-      if (r.in_line && !r.leftovers?.length) toast(r.released?.length ? t("서버와 같습니다. 이제 다시 쓸 수 있는 이름: {0}", r.released.join(", ")) : t("이미 서버와 같습니다"));
+      if (r.in_line && !r.leftovers?.length) toast(r.ready?.length ? t("서버와 같습니다. 모든 서버에서 정리된 이름: {0} (조직 설정 → 삭제한 구성원)", r.ready.join(", ")) : t("이미 서버와 같습니다"));
       else if (!r.in_line) reportSync(r);
       if (r.leftovers?.length) {
         const p = await offerCleanup(srv, r.leftovers);
         if (p) reportPurge(p);
-      } else if (r.released?.length && !r.in_line) toast(t("이제 다시 쓸 수 있는 이름: {0}", r.released.join(", ")));
+      } else if (r.ready?.length && !r.in_line) toast(t("모든 서버에서 정리된 이름: {0} (조직 설정 → 삭제한 구성원)", r.ready.join(", ")));
     }
   } catch (e) { toast(errText(e), "err"); }
   await repaint();
@@ -427,33 +511,46 @@ async function dropServer(s: OrgServerView): Promise<boolean> {
 }
 
 function paintServers(body: HTMLElement, v: OrgView, ov: Overview, repaint: () => Promise<void>) {
+  // Every server of the vault is listed. Those not prepared yet are dimmed with a "서버 준비" button, which also
+  // puts the server into the organization (no separate import step).
   const used = new Set(v.servers.map((s) => s.vault_server_id));
   const candidates = ov.servers.filter((s) => !used.has(s.id) && !s.jump_only && !s.id.startsWith("org:"));
-  body.append(h("div", { class: "org-bar" }, h("button", { class: "btn primary", disabled: candidates.length === 0, title: candidates.length ? t("금고의 서버 목록에서 조직에 넣을 서버를 고릅니다") : t("금고에 등록된 서버가 모두 조직에 들어 있거나, 서버가 없습니다"), onclick: async () => {
-    const boxes = candidates.map((s) => ({ s, box: h("input", { type: "checkbox" }) as HTMLInputElement }));
-    const all = h("input", { type: "checkbox", onchange: (e: Event) => boxes.forEach((b) => { b.box.checked = (e.target as HTMLInputElement).checked; }) });
-    const list = h("div", { class: "org-pick" }, ...boxes.map((b) => h("label", { class: "check" }, b.box, " ", `${b.s.name} (${b.s.user}@${b.s.host})`)));
-    const pick = await modal(t("서버 목록 가져오기"), h("div", {}, h("p", { class: "hint" }, t("금고에 있는 서버 중 조직에 넣을 것을 고르세요. 그 서버로 접속하는 계정(과 sudo)이 이 조직의 서버 관리를 맡습니다. 키·비밀번호는 금고 밖으로 나가지 않습니다.")), h("label", { class: "check" }, all, " ", t("모두 선택")), list), [{ label: t("취소"), kind: "ghost" }, { label: t("가져오기"), kind: "primary" }]);
-    if (pick !== 1) return;
-    let n = 0;
-    const failed: string[] = [];
-    for (const b of boxes.filter((x) => x.box.checked)) {
-      try { await api.org("add_server", { vault_server_id: b.s.id }); n++; } catch (e) { failed.push(`${b.s.name}: ${errText(e)}`); }
-    }
-    if (failed.length) toast(failed.join("\n"), "err"); else if (n) toast(t("서버 {0}대를 가져왔습니다", n));
-    await repaint();
-  } }, t("🔄 서버 목록 가져오기"))));
-  if (!v.servers.length) body.append(h("p", { class: "hint" }, t("아직 조직에 서버가 없습니다. '서버 목록 가져오기'로 서버를 넣고, '서버 준비'로 이 조직의 인증서를 믿도록 만든 뒤 접속 권한을 줍니다.")));
-  for (const s of v.servers) {
+  if (!v.servers.length && !candidates.length) body.append(h("p", { class: "hint" }, t("금고에 등록된 서버가 없습니다. 먼저 '서버' 메뉴에서 서버를 추가하세요.")));
+  else body.append(h("p", { class: "hint" }, t("금고의 서버가 모두 보입니다. 흐린 서버는 '서버 준비'를 누르면 이 조직의 인증서를 믿도록 설정되어 준비됩니다.")));
+  const prepareModal = (name: string) => modal(t("서버 준비"), h("div", {}, h("p", {}, t("{0} 서버가 이 조직의 인증서를 믿도록 설정합니다.", name)), h("ul", { class: "org-list" }, h("li", {}, t("CA 공개키 파일(/etc/ssh/ess_ca.pub)과 접속 허용 목록 폴더(/etc/ssh/auth_principals)를 만듭니다")), h("li", {}, t("sshd 설정(00-ess.conf)에 두 줄을 더합니다")), h("li", {}, t("기존 키·비밀번호 로그인은 그대로입니다")))), [{ label: t("취소"), kind: "ghost" }, { label: t("서버 준비"), kind: "primary" }]);
+  const enrollNow = async (serverId: string, name: string) => {
+    const rep = await withSudo(name, (sd) => api.org<{ outcome: string; detail: string }>("enroll", { server_id: serverId, ...sd }), (r) => (r.outcome === "not_applied" ? r.detail : null));
+    if (rep) toast(rep.detail, rep.outcome === "applied" ? "ok" : "err");
+    return rep?.outcome === "applied";
+  };
+  const dim = [...candidates].sort((x, y) => x.name.localeCompare(y.name));
+  const ready = [...v.servers];
+  const paintDim = () => { for (const c of dim) {
+    body.append(h("div", { class: "org-server dim", "data-server": c.name },
+      h("div", { class: "org-srow" }, h("b", {}, c.name), h("span", { class: "hint" }, `${c.host}:${c.port}`),
+        h("span", { class: "pill warn", title: t("'서버 준비'를 눌러야 구성원이 접속할 수 있습니다") }, t("준비 전")), h("span", { class: "spacer" }),
+        h("button", { class: "btn small primary", onclick: async () => {
+          if ((await prepareModal(c.name)) !== 1) return;
+          let id = "";
+          try {
+            id = (await api.org<{ id: string }>("add_server", { vault_server_id: c.id })).id;
+            if (!(await enrollNow(id, c.name))) throw new Error("not applied");
+          } catch (e) {
+            // not prepared: take it out of the organization again, so it stays a plain dimmed server
+            if (id) await api.org("remove_server", { server_id: id, force: true }).catch(() => {});
+            if (!(e instanceof Error && e.message === "not applied")) toast(errText(e), "err");
+          }
+          await repaint();
+        } }, t("서버 준비")))));
+  } };
+  for (const s of ready) {
     const differs = s.wanted.join() !== s.installed.join();
     const enrolled = s.enrolled_at !== null;
     const act = (label: string, fn: () => Promise<void>, kind = "", title = "") => h("button", { class: `btn small ${kind}`, title, onclick: async () => { try { await fn(); } catch (e) { toast(errText(e), "err"); } } }, label);
     const actions: HTMLElement[] = [];
     actions.push(act(enrolled ? t("서버 인증서 갱신") : t("서버 준비"), async () => {
-      const pick = await modal(t("서버 준비"), h("div", {}, h("p", {}, t("{0} 서버가 이 조직의 인증서를 믿도록 설정합니다.", s.name)), h("ul", { class: "org-list" }, h("li", {}, t("CA 공개키 파일(/etc/ssh/ess_ca.pub)과 접속 허용 목록 폴더(/etc/ssh/auth_principals)를 만듭니다")), h("li", {}, t("sshd 설정(00-ess.conf)에 두 줄을 더합니다")), h("li", {}, t("기존 키·비밀번호 로그인은 그대로입니다"))), h("p", { class: "hint" }, t("바꾸기 전에 백업하고, 바꾼 뒤 새로 접속해 보아 성공해야만 확정합니다. 실패하면 되돌리고, 연결이 끊겨도 서버가 약 90초 뒤 스스로 되돌립니다."))), [{ label: t("취소"), kind: "ghost" }, { label: t("준비"), kind: "primary" }]);
-      if (pick !== 1) return;
-      const rep = await withSudo(s.name, (sd) => api.org<{ outcome: string; detail: string }>("enroll", { server_id: s.id, ...sd }), (r) => (r.outcome === "not_applied" ? r.detail : null));
-      if (rep) toast(rep.detail, rep.outcome === "applied" ? "ok" : "err");
+      if ((await prepareModal(s.name)) !== 1) return;
+      await enrollNow(s.id, s.name);
       await repaint();
     }, enrolled ? "" : "primary", enrolled ? t("서버가 조직 인증서를 믿는 설정을 처음부터 다시 합니다. 설정이 지워졌거나 문제가 있을 때만 쓰세요") : t("이 서버가 조직이 발급한 인증서로 로그인을 받아 주도록 설정합니다. 서버를 조직에 넣은 뒤 한 번만 하면 됩니다")));
     if (enrolled) actions.push(act(t("접속 권한 동기화"), () => syncServer(s, repaint), differs ? "primary" : "", t("이 서버에 실제로 설치된 접속 권한을 조직의 접속 권한 설정과 같게 맞춥니다. 권한을 주거나 거둘 때는 자동으로 하므로, 서버가 다르다고 표시될 때 누르세요")));
@@ -471,12 +568,13 @@ function paintServers(body: HTMLElement, v: OrgView, ov: Overview, repaint: () =
       await dropServer(s);
       await repaint();
     }, "danger"));
-    body.append(h("div", { class: "org-server", "data-server": s.name },
+    body.append(h("div", { class: `org-server ${enrolled ? "" : "dim"}`, "data-server": s.name },
       h("div", { class: "org-srow" }, h("b", {}, s.name), h("span", { class: "hint" }, `${s.host}:${s.port}`),
         enrolled ? h("span", { class: "pill ok" }, t("준비됨 {0}", fmtDate(s.enrolled_at!))) : h("span", { class: "pill warn", title: t("'서버 준비'를 눌러야 구성원이 접속할 수 있습니다") }, t("준비 전")),
         differs && enrolled ? h("span", { class: "pill warn", title: t("조직의 접속 권한 설정과 서버가 다릅니다. '접속 권한 동기화'를 누르세요") }, t("서버와 다름")) : null, h("span", { class: "spacer" }), ...actions),
       h("div", { class: "hint" }, s.installed.length ? t("접속할 수 있는 구성원: {0}", s.installed.join(", ")) : t("아직 이 서버에 접속할 수 있는 구성원이 없습니다. '접속 권한'에서 추가하세요."), differs && s.wanted.length ? ` · ${t("조직 기준: {0}", s.wanted.join(", "))}` : "")));
   }
+  paintDim();
 }
 
 // ---------------------------------------------------------------------------------------------------------
@@ -485,7 +583,7 @@ const EXPIRY: [string, number][] = [[t("기한 없음"), 0], [t("1일"), 1], [t(
 
 function paintGrants(body: HTMLElement, v: OrgView, repaint: () => Promise<void>) {
   const users = v.members.filter((m) => m.role !== "root" && !m.disabled);
-  const servers = v.servers;
+  const servers = v.servers.filter((x) => x.enrolled_at !== null);
   const user = h("select", {}, ...users.map((m) => h("option", { value: m.id }, `${m.username} (${roleText(m.role)})`))) as HTMLSelectElement;
   const srv = h("select", {}, ...servers.map((s) => h("option", { value: s.id }, s.name))) as HTMLSelectElement;
   const exp = h("select", {}, ...EXPIRY.map(([l, d]) => h("option", { value: String(d) }, l))) as HTMLSelectElement;

@@ -36,7 +36,7 @@ struct SyncReport {
     leftovers: Vec<String>,
     /// Removed members' names that are free to use again now (nothing of them is left on any server).
     #[serde(default)]
-    released: Vec<String>,
+    ready: Vec<String>,
 }
 
 fn org(state: &State<'_, AppState>) -> R<std::sync::Arc<OrgService>> {
@@ -52,7 +52,7 @@ async fn sync(state: &State<'_, AppState>, server_id: &str, sudo: &Sudo) -> R<Sy
     let first = org.sync_plan(server_id).map_err(e)?;
     if !org.is_enrolled(server_id).map_err(e)? {
         // Nothing is installed on a server that was never set up; there is nothing to bring in line either.
-        return if first.is_empty() { Ok(SyncReport { results: vec![], in_line: true, leftovers: vec![], released: vec![] }) } else { Err("이 서버는 아직 조직에 설정되지 않았습니다. 먼저 '서버 설정'을 하세요.".into()) };
+        return if first.is_empty() { Ok(SyncReport { results: vec![], in_line: true, leftovers: vec![], ready: vec![] }) } else { Err("이 서버는 아직 조직에 설정되지 않았습니다. 먼저 '서버 설정'을 하세요.".into()) };
     }
     let (server, key, via) = state.svc.terminal_target(&first.vault_server_id).map_err(e)?;
     org.set_host_key(server_id, server.host_key_fingerprint.as_deref()).map_err(e)?;
@@ -64,7 +64,7 @@ async fn sync(state: &State<'_, AppState>, server_id: &str, sudo: &Sudo) -> R<Sy
     org.reconcile_access(server_id, &found).map_err(e)?;
     let plan = org.sync_plan_with(server_id, Some(&found)).map_err(e)?;
     if plan.is_empty() {
-        return Ok(SyncReport { results: vec![], in_line: true, leftovers: vec![], released: vec![] });
+        return Ok(SyncReport { results: vec![], in_line: true, leftovers: vec![], ready: vec![] });
     }
     let mut ops: Vec<AccessOp> = plan.allow.iter().map(|u| AccessOp::Allow { account: u.clone(), principals: vec![u.clone()], sudo: plan.sudo.contains(u) }).collect();
     ops.extend(plan.deny.iter().map(|u| AccessOp::Deny { account: u.clone() }));
@@ -87,7 +87,7 @@ async fn sync(state: &State<'_, AppState>, server_id: &str, sudo: &Sudo) -> R<Sy
     let all_ok = results.iter().all(|r| r.ok);
     let detail = results.iter().map(|r| format!("{}: {}", r.account, r.message)).collect::<Vec<_>>().join("\n");
     state.svc.record_change(&plan.vault_server_id, "org", &summary, if all_ok { "applied" } else { "failed" }, &detail);
-    Ok(SyncReport { results, in_line: false, leftovers: vec![], released: vec![] })
+    Ok(SyncReport { results, in_line: false, leftovers: vec![], ready: vec![] })
 }
 
 /// After a sync the person pressed: look for accounts that removed members left on the server (read-only) and
@@ -109,7 +109,7 @@ async fn leftovers(state: &State<'_, AppState>, server_id: &str, sudo: &Sudo, re
     let pw = pick_sudo(&state.svc, &vault_id, &key, sudo.sudo_password.clone(), sudo.use_login_password);
     let Ok(present) = ess_ssh::org_leftovers(&server, &key, &via, pw.as_deref(), &OrgPaths::default(), &candidates, Timeouts::default()).await else { return };
     let clean: Vec<String> = candidates.iter().filter(|n| !present.contains(n)).cloned().collect();
-    report.released = org.record_clean(server_id, &clean).unwrap_or_default();
+    report.ready = org.record_scan(server_id, &clean, &present).unwrap_or_default();
     report.leftovers = present;
 }
 
@@ -482,11 +482,36 @@ pub async fn call(_app: AppHandle, state: State<'_, AppState>, op: &str, a: Valu
             let pw = pick_sudo(&state.svc, &vault_id, &key, a.sudo.sudo_password.clone(), a.sudo.use_login_password);
             let results = ess_ssh::org_purge(&server, &key, &via, pw.as_deref(), &OrgPaths::default(), &a.names, a.home, Timeouts::default()).await.map_err(|x| x.to_string())?;
             let cleaned: Vec<String> = results.iter().filter(|r| r.ok).map(|r| r.account.clone()).collect();
-            let released = org.record_clean(&a.server_id, &cleaned).map_err(e)?;
+            let ready = org.record_scan(&a.server_id, &cleaned, &[]).map_err(e)?;
             let all_ok = results.iter().all(|r| r.ok);
             let detail = results.iter().map(|r| format!("{}: {}", r.account, r.message)).collect::<Vec<_>>().join("\n");
             state.svc.record_change(&vault_id, "org", &format!("삭제한 구성원의 계정 정리 ({}개)", a.names.len()), if all_ok { "applied" } else { "failed" }, &detail);
-            ok(json!({ "results": results, "released": released }))
+            ok(json!({ "results": results, "ready": ready }))
+        }
+        "retired_check" => {
+            // Look (read-only) for accounts of removed members on one server: which names are gone there, which are not.
+            #[derive(Deserialize)]
+            struct A {
+                server_id: String,
+                #[serde(flatten)]
+                sudo: Sudo,
+            }
+            let a: A = args(&a)?;
+            let org = org(&state)?;
+            if !org.is_enrolled(&a.server_id).map_err(e)? {
+                return Err("이 서버는 아직 조직에 설정되지 않았습니다.".into());
+            }
+            let names = org.retired_names().map_err(e)?;
+            if names.is_empty() {
+                return ok(json!({ "present": Vec::<String>::new(), "ready": Vec::<String>::new() }));
+            }
+            let vault_id = org.server_vault_id(&a.server_id).map_err(e)?;
+            let (server, key, via) = state.svc.terminal_target(&vault_id).map_err(e)?;
+            let pw = pick_sudo(&state.svc, &vault_id, &key, a.sudo.sudo_password.clone(), a.sudo.use_login_password);
+            let present = ess_ssh::org_leftovers(&server, &key, &via, pw.as_deref(), &OrgPaths::default(), &names, Timeouts::default()).await.map_err(|x| x.to_string())?;
+            let clean: Vec<String> = names.iter().filter(|n| !present.contains(n)).cloned().collect();
+            let ready = org.record_scan(&a.server_id, &clean, &present).map_err(e)?;
+            ok(json!({ "present": present, "ready": ready }))
         }
         "check" => {
             #[derive(Deserialize)]
