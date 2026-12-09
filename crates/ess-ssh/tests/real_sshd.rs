@@ -3000,7 +3000,7 @@ fn services_and_containers_are_read_and_changed_over_real_ssh_and_sudo() {
     assert!(st.contains("service status of ssh.service") && st.contains("Server listening"), "{st}");
 
     // Names that could carry a command are refused before anything is sent.
-    for bad in ["ssh", "x.service'; touch /tmp/ess-pwned; '.service", "$(id).service"] {
+    for bad in ["ssh.socket", "x.service'; touch /tmp/ess-pwned; '.service", "$(id).service"] {
         assert!(rt().block_on(ess_ssh::service_action(&f.server, &f.key, &[], Some(NASTY_PW), bad, "restart", tm)).is_err(), "{bad}");
     }
     assert!(rt().block_on(ess_ssh::service_action(&f.server, &f.key, &[], Some(NASTY_PW), "ssh.service", "mask", tm)).is_err());
