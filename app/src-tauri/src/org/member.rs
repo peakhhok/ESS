@@ -283,7 +283,7 @@ mod tests {
         let park = host.view().unwrap().members.iter().find(|m| m.username == "park").unwrap().id.clone();
         let web = host.add_server("web", "10.0.0.1", 2222, "vault-web").unwrap();
         host.set_host_key(&web, Some("SHA256:abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG")).unwrap();
-        host.grant(&park, &web, None).unwrap();
+        host.grant(&park, &web, None, false).unwrap();
         let (identity, fp) = host.link_identity().unwrap();
         let h2 = host.clone();
         let handler: ess_link::Handler = Arc::new(move |ip, req| {

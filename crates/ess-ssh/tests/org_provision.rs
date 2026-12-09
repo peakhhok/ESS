@@ -83,6 +83,7 @@ impl Drop for Fx {
         for u in self.extra_users.lock().unwrap().iter().chain(std::iter::once(&self.admin)) {
             let _ = Command::new("pkill").args(["-KILL", "-u", u]).output();
             let _ = Command::new("userdel").args(["-f", "-r", u]).output();
+            let _ = std::fs::remove_file(format!("/etc/sudoers.d/ess-{u}"));
         }
         let _ = std::fs::remove_file(format!("/etc/sudoers.d/ess-test-{}", self.admin));
         let base = Path::new(&self.paths.ca_pub).parent().map(|p| p.to_path_buf());
@@ -190,7 +191,7 @@ fn enrol_allow_login_deny_and_the_safety_rails() {
     let alice = fx.account("al");
 
     // Before enrolment nothing can be allowed: the principals directory does not exist yet.
-    let early = rt().block_on(org_access(&fx.server, &fx.key, &[], Some(SUDO_PW), &fx.paths, &[AccessOp::Allow { account: alice.clone(), principals: vec![alice.clone()] }], Timeouts::default()));
+    let early = rt().block_on(org_access(&fx.server, &fx.key, &[], Some(SUDO_PW), &fx.paths, &[AccessOp::Allow { account: alice.clone(), principals: vec![alice.clone()], sudo: false }], Timeouts::default()));
     assert!(early.is_err(), "a server that is not enrolled refuses account changes");
 
     // Enrol: CA file + principals dir + sshd directives, through the safe procedure.
@@ -207,7 +208,7 @@ fn enrol_allow_login_deny_and_the_safety_rails() {
     fx.settle();
 
     // Allow: the account is created without a password and only the certificate gets in.
-    let res = fx.access(&[AccessOp::Allow { account: alice.clone(), principals: vec![alice.clone()] }]);
+    let res = fx.access(&[AccessOp::Allow { account: alice.clone(), principals: vec![alice.clone()], sudo: false }]);
     assert!(res[0].ok && res[0].created, "{:?}", res[0]);
     let pr = std::fs::read_to_string(format!("{}/{alice}", fx.paths.principals_dir)).unwrap();
     assert!(pr.lines().any(|l| l == alice), "{pr}");
@@ -217,7 +218,7 @@ fn enrol_allow_login_deny_and_the_safety_rails() {
     let other = fx.cert_for("mallory", 2, 3600);
     assert!(fx.login(&alice, &other).is_err());
     // Allowing again changes nothing and does not "create" it twice.
-    let res = fx.access(&[AccessOp::Allow { account: alice.clone(), principals: vec![alice.clone()] }]);
+    let res = fx.access(&[AccessOp::Allow { account: alice.clone(), principals: vec![alice.clone()], sudo: false }]);
     assert!(res[0].ok && !res[0].created, "{:?}", res[0]);
 
     // Deny: the certificate stops working at once, and a second deny is a no-op.
@@ -229,14 +230,14 @@ fn enrol_allow_login_deny_and_the_safety_rails() {
     assert!(res[0].ok);
     // The account (and its files) stay; allowing again brings the access back.
     assert!(Path::new(&format!("/home/{alice}")).exists());
-    let res = fx.access(&[AccessOp::Allow { account: alice.clone(), principals: vec![alice.clone()] }]);
+    let res = fx.access(&[AccessOp::Allow { account: alice.clone(), principals: vec![alice.clone()], sudo: false }]);
     assert!(res[0].ok && !res[0].created);
     assert_eq!(fx.login(&alice, &fx.cert_for(&alice, 3, 3600)).unwrap(), alice);
 
     // An account that already exists and was not made by ESS is left alone.
     let bob = fx.account("bo");
     sh(&format!("useradd -m -s /bin/bash {bob} && usermod -p '*' {bob}"));
-    let res = fx.access(&[AccessOp::Allow { account: bob.clone(), principals: vec![bob.clone()] }]);
+    let res = fx.access(&[AccessOp::Allow { account: bob.clone(), principals: vec![bob.clone()], sudo: false }]);
     assert!(!res[0].ok && !res[0].created, "{:?}", res[0]);
     assert!(!Path::new(&format!("{}/{bob}", fx.paths.principals_dir)).exists());
     assert!(fx.login(&bob, &fx.cert_for(&bob, 4, 3600)).is_err());
@@ -274,7 +275,7 @@ fn deny_locks_the_account_so_a_key_the_user_planted_stops_working_and_ends_their
     assert_eq!(fx.enrol().outcome, ChangeOutcome::Applied);
     fx.settle();
     let alice = fx.account("lk");
-    let res = fx.access(&[AccessOp::Allow { account: alice.clone(), principals: vec![alice.clone()] }]);
+    let res = fx.access(&[AccessOp::Allow { account: alice.clone(), principals: vec![alice.clone()], sudo: false }]);
     assert!(res[0].ok && res[0].created, "{:?}", res[0]);
 
     // While allowed, the user plants an ordinary key of their own (that is their right on their own account).
@@ -296,7 +297,7 @@ fn deny_locks_the_account_so_a_key_the_user_planted_stops_working_and_ends_their
     assert!(shell.trim().ends_with("nologin") || shell.trim().ends_with("false"), "{shell}");
 
     // Allow opens it all again (the planted key included: the account is the user's again).
-    let res = fx.access(&[AccessOp::Allow { account: alice.clone(), principals: vec![alice.clone()] }]);
+    let res = fx.access(&[AccessOp::Allow { account: alice.clone(), principals: vec![alice.clone()], sudo: false }]);
     assert!(res[0].ok && !res[0].created, "{:?}", res[0]);
     assert_eq!(fx.login(&alice, &fx.cert_for(&alice, 10, 3600)).unwrap(), alice);
     assert_eq!(fx.login(&alice, &own).unwrap(), alice);
@@ -310,7 +311,7 @@ fn a_forged_ess_label_does_not_make_somebody_elses_account_ours_and_a_half_made_
     // An account that carries "ESS managed" in its own description field (the owner can set that) is still not ours.
     let bob = fx.account("fg");
     sh(&format!("useradd -m -s /bin/bash -c 'ESS managed' {bob} && usermod -p '*' {bob}"));
-    let res = fx.access(&[AccessOp::Allow { account: bob.clone(), principals: vec![bob.clone()] }]);
+    let res = fx.access(&[AccessOp::Allow { account: bob.clone(), principals: vec![bob.clone()], sudo: false }]);
     assert!(!res[0].ok, "{:?}", res[0]);
     assert!(fx.login(&bob, &fx.cert_for(&bob, 5, 3600)).is_err());
     let res = fx.access(&[AccessOp::Deny { account: bob.clone() }]);
@@ -318,10 +319,10 @@ fn a_forged_ess_label_does_not_make_somebody_elses_account_ours_and_a_half_made_
 
     // An account ESS made, then damaged (password field "!", expired): allowing again repairs it.
     let carol = fx.account("rp");
-    assert!(fx.access(&[AccessOp::Allow { account: carol.clone(), principals: vec![carol.clone()] }])[0].created);
+    assert!(fx.access(&[AccessOp::Allow { account: carol.clone(), principals: vec![carol.clone()], sudo: false }])[0].created);
     sh(&format!("usermod -p '!' -e 1 {carol}"));
     assert!(fx.login(&carol, &fx.cert_for(&carol, 6, 3600)).is_err(), "expired account cannot log in");
-    let res = fx.access(&[AccessOp::Allow { account: carol.clone(), principals: vec![carol.clone()] }]);
+    let res = fx.access(&[AccessOp::Allow { account: carol.clone(), principals: vec![carol.clone()], sudo: false }]);
     assert!(res[0].ok && !res[0].created, "{:?}", res[0]);
     assert_eq!(fx.login(&carol, &fx.cert_for(&carol, 7, 3600)).unwrap(), carol);
 }
@@ -331,10 +332,10 @@ fn the_scan_reports_what_is_really_installed_even_if_the_host_lost_track() {
     let Some(fx) = start() else { return };
     assert_eq!(fx.enrol().outcome, ChangeOutcome::Applied);
     fx.settle();
-    let scan = |fx: &Fx| rt().block_on(ess_ssh::org_scan(&fx.server, &fx.key, &[], Some(SUDO_PW), &fx.paths, Timeouts::default())).unwrap();
+    let scan = |fx: &Fx| rt().block_on(ess_ssh::org_scan(&fx.server, &fx.key, &[], Some(SUDO_PW), &fx.paths, Timeouts::default())).unwrap().access;
     assert!(scan(&fx).is_empty());
     let alice = fx.account("sc");
-    fx.access(&[AccessOp::Allow { account: alice.clone(), principals: vec![alice.clone()] }]);
+    fx.access(&[AccessOp::Allow { account: alice.clone(), principals: vec![alice.clone()], sudo: false }]);
     assert_eq!(scan(&fx), vec![alice.clone()]);
     // A principals file that somebody else wrote is not ours and is not listed.
     sh(&format!("printf 'mallory\\n' > {}/stranger", fx.paths.principals_dir));
@@ -389,7 +390,7 @@ fn unenrolling_stops_the_trust_and_removes_only_our_files() {
     let alice = fx.account("un");
     assert_eq!(fx.enrol().outcome, ChangeOutcome::Applied);
     fx.settle();
-    assert!(fx.access(&[AccessOp::Allow { account: alice.clone(), principals: vec![alice.clone()] }])[0].ok);
+    assert!(fx.access(&[AccessOp::Allow { account: alice.clone(), principals: vec![alice.clone()], sudo: false }])[0].ok);
     let cred = fx.cert_for(&alice, 1, 3600);
     assert_eq!(fx.login(&alice, &cred).unwrap(), alice);
     // some other directive of ours in the same drop-in must survive
@@ -416,7 +417,7 @@ fn what_a_removed_member_left_is_found_and_only_ess_made_accounts_are_deleted() 
     fx.settle();
     let gone = fx.account("pg");
     let foreign = fx.account("pf");
-    let res = fx.access(&[AccessOp::Allow { account: gone.clone(), principals: vec![gone.clone()] }]);
+    let res = fx.access(&[AccessOp::Allow { account: gone.clone(), principals: vec![gone.clone()], sudo: false }]);
     assert!(res[0].ok && res[0].created, "{:?}", res[0]);
     // an account somebody else made with the same kind of name: ESS never touches it
     sh(&format!("useradd -m -s /bin/bash {foreign}"));
@@ -444,4 +445,66 @@ fn what_a_removed_member_left_is_found_and_only_ess_made_accounts_are_deleted() 
     // the account ESS logs in with can never be purged, even if it is on the list
     let r = purge(vec![fx.server.user.clone()], HomeAction::Remove);
     assert!(r[0].ok && r[0].message.contains("없습니다"), "not an ESS-made account: {:?}", r[0]);
+}
+
+#[test]
+fn sudo_is_given_only_when_asked_checked_before_use_and_taken_back_with_the_access() {
+    let Some(fx) = start() else { return };
+    assert_eq!(fx.enrol().outcome, ChangeOutcome::Applied);
+    fx.settle();
+    let scan = |fx: &Fx| rt().block_on(ess_ssh::org_scan(&fx.server, &fx.key, &[], Some(SUDO_PW), &fx.paths, Timeouts::default())).unwrap();
+    let can_sudo = |a: &str| Command::new("runuser").args(["-u", a, "--", "sudo", "-n", "id", "-u"]).output().map(|o| o.status.success() && String::from_utf8_lossy(&o.stdout).trim() == "0").unwrap_or(false);
+    let alice = fx.account("su");
+    let file = format!("/etc/sudoers.d/ess-{alice}");
+
+    // No sudo unless it is asked for.
+    let res = fx.access(&[AccessOp::Allow { account: alice.clone(), principals: vec![alice.clone()], sudo: false }]);
+    assert!(res[0].ok && !res[0].sudo, "{:?}", res[0]);
+    assert!(!Path::new(&file).exists() && !can_sudo(&alice));
+
+    // Asked for: a checked file, 0440, and it works without a password (the account has none).
+    let res = fx.access(&[AccessOp::Allow { account: alice.clone(), principals: vec![alice.clone()], sudo: true }]);
+    assert!(res[0].ok && res[0].sudo, "{:?}", res[0]);
+    let body = std::fs::read_to_string(&file).unwrap();
+    assert!(body.starts_with("# Managed by ESS") && body.contains(&format!("{alice} ALL=(ALL) NOPASSWD: ALL")), "{body}");
+    assert!(can_sudo(&alice), "sudo works");
+    let sc = scan(&fx);
+    assert_eq!(sc.access, vec![alice.clone()]);
+    assert_eq!(sc.sudo, vec![alice.clone()]);
+
+    // Allowed again without sudo: the sudo file goes, the access stays.
+    let res = fx.access(&[AccessOp::Allow { account: alice.clone(), principals: vec![alice.clone()], sudo: false }]);
+    assert!(res[0].ok && !res[0].sudo, "{:?}", res[0]);
+    assert!(!Path::new(&file).exists() && !can_sudo(&alice));
+    assert!(scan(&fx).sudo.is_empty());
+
+    // A file with that name that is not ours is not overwritten (and the failure is reported).
+    std::fs::write(&file, "# mine\n").unwrap();
+    let res = fx.access(&[AccessOp::Allow { account: alice.clone(), principals: vec![alice.clone()], sudo: true }]);
+    assert!(!res[0].ok && !res[0].sudo, "{:?}", res[0]);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "# mine\n");
+    assert!(scan(&fx).sudo.is_empty(), "not ours: not listed");
+    std::fs::remove_file(&file).unwrap();
+
+    // Revoking takes the sudo away with everything else.
+    let res = fx.access(&[AccessOp::Allow { account: alice.clone(), principals: vec![alice.clone()], sudo: true }]);
+    assert!(res[0].ok && res[0].sudo);
+    let res = fx.access(&[AccessOp::Deny { account: alice.clone() }]);
+    assert!(res[0].ok, "{:?}", res[0]);
+    assert!(!Path::new(&file).exists() && !can_sudo(&alice));
+
+    // Deleting a removed member's account takes the sudo file with it.
+    let res = fx.access(&[AccessOp::Allow { account: alice.clone(), principals: vec![alice.clone()], sudo: true }]);
+    assert!(res[0].sudo);
+    let r = rt().block_on(ess_ssh::org_purge(&fx.server, &fx.key, &[], Some(SUDO_PW), &fx.paths, &[alice.clone()], ess_ssh::HomeAction::Remove, Timeouts::default())).unwrap();
+    assert!(r[0].ok, "{:?}", r[0]);
+    assert!(!Path::new(&file).exists());
+
+    // Unenrolling removes a sudo file ESS left behind.
+    let carol = fx.account("sv");
+    let res = fx.access(&[AccessOp::Allow { account: carol.clone(), principals: vec![carol.clone()], sudo: true }]);
+    assert!(res[0].sudo);
+    let r = rt().block_on(ess_ssh::org_unenroll(&fx.server, &fx.key, &[], Some(SUDO_PW), &fx.paths, Timeouts::default())).unwrap();
+    assert_eq!(r.outcome, ChangeOutcome::Applied, "{}", r.detail);
+    assert!(!Path::new(&format!("/etc/sudoers.d/ess-{carol}")).exists());
 }

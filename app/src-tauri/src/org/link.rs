@@ -615,7 +615,7 @@ mod tests {
         let nm = s.add_member(Role::User, "park", None).unwrap();
         let park = s.view().unwrap().members.iter().find(|m| m.username == "park").unwrap().id.clone();
         let web = s.add_server("web", "10.0.0.1", 22, "vault-web").unwrap();
-        s.grant(&park, &web, expires).unwrap();
+        s.grant(&park, &web, expires, false).unwrap();
         (d, s, nm.initial_password, park, web)
     }
 

@@ -82,5 +82,9 @@
  "정리": "Clean up",
  "계정 정리 결과": "Account cleanup result",
  "이제 다시 쓸 수 있는 이름: {0}": "Names that can be used again now: {0}",
- "서버와 같습니다. 이제 다시 쓸 수 있는 이름: {0}": "The server already matches. Names that can be used again now: {0}"
+ "서버와 같습니다. 이제 다시 쓸 수 있는 이름: {0}": "The server already matches. Names that can be used again now: {0}",
+ "일반 (sudo 없음)": "Standard (no sudo)",
+ "sudo 허용": "Allow sudo",
+ "sudo 를 허용하면 그 사용자는 이 서버에서 비밀번호 없이 root 권한으로 무엇이든 실행할 수 있습니다. 사실상 그 서버의 관리자입니다. 꼭 필요한 사람에게만 주세요.": "With sudo the user can run anything as root on this server without a password — effectively an administrator of that server. Give it only to people who need it.",
+ "이 서버에서 비밀번호 없이 root 권한으로 실행할 수 있습니다": "Can run commands as root on this server without a password"
 }

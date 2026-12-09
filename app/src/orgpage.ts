@@ -306,7 +306,7 @@ async function bringInLine(affected: AffectedServer[], repaint: () => Promise<vo
     return;
   }
   if (what === "enable") return void toast(t("일부 서버에 아직 반영하지 못했습니다: {0}", failed.join(", ")), "err");
-  await modal(t("아직 서버에 반영되지 않았습니다"), h("div", {}, h("p", { class: "err" }, t("아래 서버에는 {0} 님의 접속 권한이 아직 남아 있을 수 있습니다. 서버에 연결되는 대로 '서버' 탭의 '서버와 맞추기'를 다시 실행하세요.", who)), h("ul", { class: "org-list" }, ...failed.map((f) => h("li", {}, f)))), [{ label: t("확인"), kind: "primary" }]);
+  await modal(t("아직 서버에 반영되지 않았습니다"), h("div", {}, h("p", { class: "err" }, t("아래 서버에는 {0} 님의 접속 권한이 아직 남아 있을 수 있습니다. 서버에 연결되는 대로 '서버' 탭의 '접속 권한 동기화'를 다시 실행하세요.", who)), h("ul", { class: "org-list" }, ...failed.map((f) => h("li", {}, f)))), [{ label: t("확인"), kind: "primary" }]);
 }
 
 function memberRow(m: OrgMember, repaint: () => Promise<void>, depth: number, all: OrgMember[]): HTMLElement {
@@ -523,25 +523,29 @@ function paintGrants(body: HTMLElement, v: OrgView, repaint: () => Promise<void>
   const user = h("select", {}, ...users.map((m) => h("option", { value: m.id }, `${m.username} (${roleText(m.role)})`))) as HTMLSelectElement;
   const srv = h("select", {}, ...servers.map((s) => h("option", { value: s.id }, s.name))) as HTMLSelectElement;
   const exp = h("select", {}, ...EXPIRY.map(([l, d]) => h("option", { value: String(d) }, l))) as HTMLSelectElement;
+  const perm = h("select", {}, h("option", { value: "none" }, t("일반 (sudo 없음)")), h("option", { value: "sudo" }, t("sudo 허용"))) as HTMLSelectElement;
+  const permHint = h("p", { class: "hint warn", hidden: true }, t("sudo 를 허용하면 그 사용자는 이 서버에서 비밀번호 없이 root 권한으로 무엇이든 실행할 수 있습니다. 사실상 그 서버의 관리자입니다. 꼭 필요한 사람에게만 주세요."));
+  perm.addEventListener("change", () => { permHint.hidden = perm.value !== "sudo"; });
   const ok = users.length > 0 && servers.length > 0;
   body.append(h("div", { class: "org-bar" },
-    field(t("사용자"), user), field(t("서버"), srv), field(t("기한"), exp),
+    field(t("사용자"), user), field(t("서버"), srv), field(t("기한"), exp), field(t("권한"), perm),
     h("button", { class: "btn primary", disabled: !ok, title: ok ? "" : t("구성원(사용자)과 서버가 먼저 있어야 합니다"), onclick: async () => {
       const days = Number(exp.value);
       const expires = days ? Math.floor(Date.now() / 1000) + days * 86400 : null;
       try {
-        const r = await withSudo(srv.selectedOptions[0]?.textContent ?? "", (s) => api.org<OrgSync>("grant", { user_id: user.value, server_id: srv.value, expires_at: expires, ...s }));
+        const r = await withSudo(srv.selectedOptions[0]?.textContent ?? "", (s) => api.org<OrgSync>("grant", { user_id: user.value, server_id: srv.value, expires_at: expires, grant_sudo: perm.value === "sudo", ...s }));
         if (r) reportSync(r);
       } catch (e) { toast(errText(e), "err"); }
       await repaint();
-    } }, t("권한 주기"))));
+    } }, t("권한 주기"))), permHint);
   if (!v.grants.length) body.append(h("p", { class: "hint" }, t("아직 준 권한이 없습니다.")));
   const rows = [...v.grants].sort((a, b) => a.username.localeCompare(b.username) || a.server_name.localeCompare(b.server_name));
-  const table = h("table", { class: "org-table" }, h("thead", {}, h("tr", {}, ...[t("사용자"), t("서버"), t("기한"), t("상태"), ""].map((x) => h("th", {}, x)))));
+  const table = h("table", { class: "org-table" }, h("thead", {}, h("tr", {}, ...[t("사용자"), t("서버"), t("기한"), t("권한"), t("상태"), ""].map((x) => h("th", {}, x)))));
   const tb = h("tbody", {});
   for (const g of rows as OrgGrant[]) {
     tb.append(h("tr", { "data-grant": `${g.username}@${g.server_name}` },
       h("td", {}, g.username), h("td", {}, g.server_name), h("td", {}, g.expires_at ? fmtDate(g.expires_at) : t("없음")),
+      h("td", {}, g.sudo ? h("span", { class: "pill warn", title: t("이 서버에서 비밀번호 없이 root 권한으로 실행할 수 있습니다") }, "sudo") : h("span", { class: "pill" }, t("일반"))),
       h("td", {}, g.active ? h("span", { class: "pill ok" }, t("유효")) : h("span", { class: "pill bad" }, t("만료"))),
       h("td", { class: "r" }, h("button", { class: "btn small danger", onclick: async () => {
         try {
@@ -553,7 +557,7 @@ function paintGrants(body: HTMLElement, v: OrgView, repaint: () => Promise<void>
   }
   table.append(tb);
   if (rows.length) body.append(table);
-  body.append(h("p", { class: "hint" }, t("권한을 주면 그 서버에 사용자 이름과 같은 계정이 비밀번호 없이 만들어지고, 그 사용자의 인증서만 들어올 수 있게 됩니다. 기한이 지나면 새 인증서가 나오지 않으며, 이미 받은 인증서는 최대 8시간 안에 끝납니다. 만료된 권한은 '서버와 맞추기'로 서버에서도 지웁니다. 회수하면 접속 중인 세션도 끊습니다.")));
+  body.append(h("p", { class: "hint" }, t("권한을 주면 그 서버에 사용자 이름과 같은 계정이 비밀번호 없이 만들어지고(기본은 sudo 없음), 그 사용자의 인증서만 들어올 수 있게 됩니다. 이미 준 권한의 sudo 는 같은 사용자·서버로 '권한 주기'를 다시 눌러 바꿉니다. 기한이 지나면 새 인증서가 나오지 않으며, 이미 받은 인증서는 최대 8시간 안에 끝납니다. 만료된 권한은 '접속 권한 동기화'로 서버에서도 지웁니다. 회수하면 접속 중인 세션도 끊습니다.")));
 }
 
 function paintLog(body: HTMLElement, v: OrgView) {

@@ -60,13 +60,14 @@ async fn sync(state: &State<'_, AppState>, server_id: &str, sudo: &Sudo) -> R<Sy
     let pw = pick_sudo(&state.svc, &first.vault_server_id, &key, sudo.sudo_password.clone(), sudo.use_login_password);
     // Look at the server itself first: the host's record may be behind (a file edited by hand, a save that
     // failed halfway, an older backup put back), and a revoke must reach what is really there.
-    let found: std::collections::BTreeSet<String> = ess_ssh::org_scan(&server, &key, &via, pw.as_deref(), &OrgPaths::default(), Timeouts::default()).await.map_err(|x| x.to_string())?.into_iter().collect();
+    let scanned = ess_ssh::org_scan(&server, &key, &via, pw.as_deref(), &OrgPaths::default(), Timeouts::default()).await.map_err(|x| x.to_string())?;
+    let found = crate::org::Found { access: scanned.access.into_iter().collect(), sudo: scanned.sudo.into_iter().collect() };
     org.reconcile_access(server_id, &found).map_err(e)?;
     let plan = org.sync_plan_with(server_id, Some(&found)).map_err(e)?;
     if plan.is_empty() {
         return Ok(SyncReport { results: vec![], in_line: true, leftovers: vec![], released: vec![] });
     }
-    let mut ops: Vec<AccessOp> = plan.allow.iter().map(|u| AccessOp::Allow { account: u.clone(), principals: vec![u.clone()] }).collect();
+    let mut ops: Vec<AccessOp> = plan.allow.iter().map(|u| AccessOp::Allow { account: u.clone(), principals: vec![u.clone()], sudo: plan.sudo.contains(u) }).collect();
     ops.extend(plan.deny.iter().map(|u| AccessOp::Deny { account: u.clone() }));
     let r = ess_ssh::org_access(&server, &key, &via, pw.as_deref(), &OrgPaths::default(), &ops, Timeouts::default()).await;
     let results = match r {
@@ -80,6 +81,9 @@ async fn sync(state: &State<'_, AppState>, server_id: &str, sudo: &Sudo) -> R<Sy
     let denied: Vec<(String, bool)> = results.iter().filter(|r| plan.deny.contains(&r.account)).map(|r| (r.account.clone(), r.ok)).collect();
     org.record_sync(server_id, true, &allowed).map_err(e)?;
     org.record_sync(server_id, false, &denied).map_err(e)?;
+    // sudo: what the server said is in place now (a failed allow leaves the record as the scan showed it)
+    let sudo_now: Vec<(String, bool)> = results.iter().filter(|r| r.ok || plan.deny.contains(&r.account)).map(|r| (r.account.clone(), r.sudo)).collect();
+    org.record_sudo(server_id, &sudo_now).map_err(e)?;
     let summary = format!("조직 접속 권한 맞추기 (허용 {}, 회수 {})", plan.allow.len(), plan.deny.len());
     let all_ok = results.iter().all(|r| r.ok);
     let detail = results.iter().map(|r| format!("{}: {}", r.account, r.message)).collect::<Vec<_>>().join("\n");
@@ -347,7 +351,7 @@ pub async fn call(app: AppHandle, state: State<'_, AppState>, op: &str, a: Value
                 let paths = OrgPaths::default();
                 let mut left: std::collections::BTreeSet<String> = o.installed_on(&a.server_id).map_err(e)?.into_iter().collect();
                 match ess_ssh::org_scan(&server, &key, &via, pw.as_deref(), &paths, Timeouts::default()).await {
-                    Ok(found) => left.extend(found),
+                    Ok(found) => left.extend(found.access.into_iter().chain(found.sudo)),
                     Err(err) if a.force => note = format!("서버를 읽지 못했습니다({err}). 기록에 있는 계정만 회수했습니다.  "),
                     Err(err) => return Err(format!("서버에서 현재 상태를 읽지 못했습니다: {err}. 그래도 빼려면 '강제로 빼기'를 하세요.")),
                 }
@@ -383,12 +387,15 @@ pub async fn call(app: AppHandle, state: State<'_, AppState>, op: &str, a: Value
                 server_id: String,
                 #[serde(default)]
                 expires_at: Option<u64>,
+                /// The member may also use sudo on that server (default: no).
+                #[serde(default)]
+                grant_sudo: bool,
                 #[serde(flatten)]
                 sudo: Sudo,
             }
             let a: A = args(&a)?;
             org(&state)?;
-            o.grant(&a.user_id, &a.server_id, a.expires_at).map_err(e)?;
+            o.grant(&a.user_id, &a.server_id, a.expires_at, a.grant_sudo).map_err(e)?;
             ok(sync(&state, &a.server_id, &a.sudo).await?)
         }
         "revoke" => {

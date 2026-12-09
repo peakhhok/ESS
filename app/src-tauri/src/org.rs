@@ -57,6 +57,9 @@ pub struct Payload {
     /// Server id -> user names that really have a principals file on it.
     #[serde(default)]
     pub access: BTreeMap<String, BTreeSet<String>>,
+    /// Server id -> user names that really have a sudo file (written by ESS) on it.
+    #[serde(default)]
+    pub sudo_access: BTreeMap<String, BTreeSet<String>>,
     /// The host's own TLS identity and where it listens for members (made on first use).
     #[serde(default)]
     pub link: Option<link::LinkConfig>,
@@ -128,6 +131,8 @@ pub struct GrantView {
     pub server_name: String,
     pub expires_at: Option<u64>,
     pub active: bool,
+    /// The member may also use sudo on that server.
+    pub sudo: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -172,12 +177,21 @@ pub struct AffectedServer {
     pub name: String,
 }
 
+/// What a scan of one server found: who may log in, and who has sudo.
+#[derive(Debug, Clone, Default)]
+pub struct Found {
+    pub access: BTreeSet<String>,
+    pub sudo: BTreeSet<String>,
+}
+
 /// What to do on one server to make it match the organization.
 #[derive(Debug)]
 pub struct SyncPlan {
     pub server_id: String,
     pub vault_server_id: String,
     pub allow: Vec<String>,
+    /// The members of `allow` who also get sudo (the others have it taken away).
+    pub sudo: BTreeSet<String>,
     pub deny: Vec<String>,
 }
 
@@ -248,7 +262,7 @@ impl OrgService {
         let hash = hash_password(password).map_err(org_err)?;
         let org = Org::new(org_name.trim(), new_id(), root_username, hash, now()).map_err(org_err)?;
         let ca = CaKey::generate().map_err(org_err)?;
-        let payload = Payload { org, enrolled: BTreeMap::new(), access: BTreeMap::new(), link: None, settings: OrgSettings::default(), retired_clean: BTreeMap::new() };
+        let payload = Payload { org, enrolled: BTreeMap::new(), access: BTreeMap::new(), sudo_access: BTreeMap::new(), link: None, settings: OrgSettings::default(), retired_clean: BTreeMap::new() };
         let (mut store, recovery) = OrgStore::create(&self.path, password, payload).map_err(org_err)?;
         store.secrets_mut().set_ca_private_openssh(ca.private_openssh_zeroizing().to_string());
         store.save().map_err(org_err)?;
@@ -338,6 +352,17 @@ impl OrgService {
             .collect()
     }
 
+    /// Who should be able to use sudo on `server_id` (a subset of [`Self::wanted`]).
+    fn wanted_sudo(org: &Org, server_id: &str, t: u64) -> BTreeSet<String> {
+        org.grants
+            .iter()
+            .filter(|g| g.server_id == server_id && g.sudo && g.is_active(t))
+            .filter_map(|g| org.member(&g.user_id))
+            .filter(|m| !m.disabled)
+            .map(|m| m.username.clone())
+            .collect()
+    }
+
     pub fn view(&self) -> Result<OrgView> {
         self.with(|s| {
             let t = now();
@@ -385,6 +410,7 @@ impl OrgService {
                     server_name: org.server(&g.server_id).map(|x| x.name.clone()).unwrap_or_default(),
                     expires_at: g.expires_at,
                     active: g.is_active(t),
+                    sudo: g.sudo,
                 })
                 .collect();
             let issued = org
@@ -738,12 +764,12 @@ impl OrgService {
 
     // ---- grants -------------------------------------------------------------------------------------
 
-    pub fn grant(&self, user_id: &str, server_id: &str, expires_at: Option<u64>) -> Result<()> {
+    pub fn grant(&self, user_id: &str, server_id: &str, expires_at: Option<u64>, sudo: bool) -> Result<()> {
         self.with(|s| {
             let actor = Self::root_id(s);
             let t = now();
-            authz::can_grant(&s.data().org, &actor, user_id, server_id, false, t).map_err(org_err)?;
-            s.data_mut().org.grant(Grant { user_id: user_id.to_string(), server_id: server_id.to_string(), granted_by: actor, expires_at, sudo: false }, t).map_err(org_err)?;
+            authz::can_grant(&s.data().org, &actor, user_id, server_id, sudo, t).map_err(org_err)?;
+            s.data_mut().org.grant(Grant { user_id: user_id.to_string(), server_id: server_id.to_string(), granted_by: actor, expires_at, sudo }, t).map_err(org_err)?;
             s.save().map_err(org_err)
         })
     }
@@ -766,32 +792,34 @@ impl OrgService {
 
     /// Like [`OrgService::sync_plan`]; with `found` (what a scan of the server really showed) that is the truth
     /// about the server instead of the host's own record.
-    pub fn sync_plan_with(&self, server_id: &str, found: Option<&BTreeSet<String>>) -> Result<SyncPlan> {
+    pub fn sync_plan_with(&self, server_id: &str, found: Option<&Found>) -> Result<SyncPlan> {
         self.with(|s| {
             let t = now();
             let sv = s.data().org.server(server_id).ok_or_else(|| inv("서버를 찾을 수 없습니다"))?;
             let wanted = Self::wanted(&s.data().org, server_id, t);
-            let have = match found {
-                Some(f) => f.clone(),
-                None => s.data().access.get(server_id).cloned().unwrap_or_default(),
+            let wanted_sudo = Self::wanted_sudo(&s.data().org, server_id, t);
+            let (have, have_sudo) = match found {
+                Some(f) => (f.access.clone(), f.sudo.clone()),
+                None => (s.data().access.get(server_id).cloned().unwrap_or_default(), s.data().sudo_access.get(server_id).cloned().unwrap_or_default()),
             };
-            Ok(SyncPlan {
-                server_id: server_id.to_string(),
-                vault_server_id: sv.admin_key_ref.clone(),
-                allow: wanted.difference(&have).cloned().collect(),
-                deny: have.difference(&wanted).cloned().collect(),
-            })
+            // Allow whoever lacks access, and whoever has access but the wrong sudo state.
+            let allow: Vec<String> = wanted.iter().filter(|u| !have.contains(*u) || wanted_sudo.contains(*u) != have_sudo.contains(*u)).cloned().collect();
+            // Deny whoever should not have access — and whoever has a sudo file without any right to be there.
+            let deny: Vec<String> = have.union(&have_sudo).filter(|u| !wanted.contains(*u)).cloned().collect();
+            Ok(SyncPlan { server_id: server_id.to_string(), vault_server_id: sv.admin_key_ref.clone(), allow, sudo: wanted_sudo, deny })
         })
     }
 
     /// The server was scanned: from now on the record says exactly what is there (a file edited by hand, a
     /// reinstalled server or a save that failed halfway all end up here as the truth).
-    pub fn reconcile_access(&self, server_id: &str, found: &BTreeSet<String>) -> Result<()> {
+    pub fn reconcile_access(&self, server_id: &str, found: &Found) -> Result<()> {
         self.with(|s| {
-            if s.data().access.get(server_id).cloned().unwrap_or_default() == *found {
+            let same = s.data().access.get(server_id).cloned().unwrap_or_default() == found.access && s.data().sudo_access.get(server_id).cloned().unwrap_or_default() == found.sudo;
+            if same {
                 return Ok(());
             }
-            s.data_mut().access.insert(server_id.to_string(), found.clone());
+            s.data_mut().access.insert(server_id.to_string(), found.access.clone());
+            s.data_mut().sudo_access.insert(server_id.to_string(), found.sudo.clone());
             s.save().map_err(org_err)
         })
     }
@@ -800,9 +828,23 @@ impl OrgService {
     pub fn record_sync(&self, server_id: &str, allowed: bool, results: &[(String, bool)]) -> Result<()> {
         self.with(|s| {
             let set = s.data_mut().access.entry(server_id.to_string()).or_default();
-            for (user, ok) in results.iter().filter(|(_, ok)| *ok) {
-                let _ = ok;
+            for (user, _) in results.iter().filter(|(_, ok)| *ok) {
                 if allowed {
+                    set.insert(user.clone());
+                } else {
+                    set.remove(user);
+                }
+            }
+            s.save().map_err(org_err)
+        })
+    }
+
+    /// Record which accounts the server says have sudo now (`(user, sudo)` of each operation that succeeded).
+    pub fn record_sudo(&self, server_id: &str, results: &[(String, bool)]) -> Result<()> {
+        self.with(|s| {
+            let set = s.data_mut().sudo_access.entry(server_id.to_string()).or_default();
+            for (user, on) in results {
+                if *on {
                     set.insert(user.clone());
                 } else {
                     set.remove(user);
@@ -946,7 +988,7 @@ mod tests {
         assert!(s.add_server("web2", "10.0.0.1", 22, "vault-web").is_err(), "one entry per vault server");
         assert!(s.sync_plan(&web).unwrap().is_empty());
 
-        s.grant(&park, &web, None).unwrap();
+        s.grant(&park, &web, None, false).unwrap();
         let plan = s.sync_plan(&web).unwrap();
         assert_eq!((plan.allow.as_slice(), plan.deny.len()), (&["park".to_string()][..], 0));
         assert_eq!(plan.vault_server_id, "vault-web");
@@ -956,7 +998,7 @@ mod tests {
         // a failed step is not recorded, so it is tried again
         s.add_member(Role::User, "choi", None).unwrap();
         let choi = s.view().unwrap().members.iter().find(|m| m.username == "choi").unwrap().id.clone();
-        s.grant(&choi, &web, None).unwrap();
+        s.grant(&choi, &web, None, false).unwrap();
         s.record_sync(&web, true, &[("choi".into(), false)]).unwrap();
         assert_eq!(s.sync_plan(&web).unwrap().allow, vec!["choi".to_string()]);
 
@@ -975,8 +1017,8 @@ mod tests {
 
         // the root has no grants; a past expiry is refused
         let root = s.view().unwrap().root_id;
-        assert!(s.grant(&root, &web, None).is_err());
-        assert!(s.grant(&choi, &web, Some(1)).is_err());
+        assert!(s.grant(&root, &web, None, false).is_err());
+        assert!(s.grant(&choi, &web, Some(1), false).is_err());
     }
 
     #[test]
@@ -988,7 +1030,7 @@ mod tests {
         let park = s.view().unwrap().members.iter().find(|m| m.username == "park").unwrap().id.clone();
         let web = s.add_server("web", "10.0.0.1", 22, "vault-web").unwrap();
         assert!(s.issue_check(&park, &web).is_err(), "no grant yet");
-        s.grant(&park, &web, None).unwrap();
+        s.grant(&park, &web, None, false).unwrap();
         let (name, cred) = s.issue_check(&park, &web).unwrap();
         assert_eq!(name, "park");
         assert!(cred.is_cert());
@@ -1060,7 +1102,7 @@ mod tests {
         let park = id_of(&s, "park");
         let web = s.add_server("web", "10.0.0.1", 22, "vault-web").unwrap();
         let db = s.add_server("db", "10.0.0.2", 22, "vault-db").unwrap();
-        s.grant(&park, &web, None).unwrap();
+        s.grant(&park, &web, None, false).unwrap();
         s.record_sync(&db, true, &[("park".into(), true)]).unwrap(); // installed, though no grant any more
         let mut names: Vec<_> = s.set_disabled(&park, true).unwrap().into_iter().map(|a| a.name).collect();
         names.sort();
@@ -1128,16 +1170,59 @@ mod tests {
         s.add_member(Role::User, "choi", None).unwrap();
         let (park, choi) = (id_of(&s, "park"), id_of(&s, "choi"));
         let web = s.add_server("web", "10.0.0.1", 22, "vault-web").unwrap();
-        s.grant(&park, &web, None).unwrap();
-        s.grant(&choi, &web, None).unwrap();
+        s.grant(&park, &web, None, false).unwrap();
+        s.grant(&choi, &web, None, false).unwrap();
         // the record says park is installed (a save was lost); the server shows choi and a stranger the host never knew
         s.record_sync(&web, true, &[("park".into(), true)]).unwrap();
-        let found: BTreeSet<String> = ["choi".to_string(), "olduser".to_string()].into();
+        let found = Found { access: ["choi".to_string(), "olduser".to_string()].into(), sudo: BTreeSet::new() };
         let plan = s.sync_plan_with(&web, Some(&found)).unwrap();
         assert_eq!(plan.allow, vec!["park".to_string()], "park is missing on the server");
         assert_eq!(plan.deny, vec!["olduser".to_string()], "an orphan the host lost track of is taken away");
         s.reconcile_access(&web, &found).unwrap();
         assert_eq!(s.installed_on(&web).unwrap(), vec!["choi".to_string(), "olduser".to_string()]);
+    }
+
+    #[test]
+    fn sudo_is_a_per_grant_choice_and_the_plan_follows_it() {
+        let (_d, s) = svc();
+        s.create("Acme", "hhok", PW).unwrap();
+        s.set_settings(Some(DPW), None).unwrap();
+        s.add_member(Role::User, "park", None).unwrap();
+        s.add_member(Role::User, "choi", None).unwrap();
+        let (park, choi) = (id_of(&s, "park"), id_of(&s, "choi"));
+        let web = s.add_server("web", "10.0.0.1", 22, "vault-web").unwrap();
+        // no sudo unless asked for
+        s.grant(&park, &web, None, false).unwrap();
+        s.grant(&choi, &web, None, true).unwrap();
+        let g = s.view().unwrap().grants;
+        assert!(!g.iter().find(|x| x.username == "park").unwrap().sudo);
+        assert!(g.iter().find(|x| x.username == "choi").unwrap().sudo);
+        let plan = s.sync_plan_with(&web, None).unwrap();
+        assert_eq!(plan.allow, vec!["choi".to_string(), "park".to_string()]);
+        assert_eq!(plan.sudo, BTreeSet::from(["choi".to_string()]));
+        // the server has both, choi without sudo: only choi needs another allow (to get the sudo file)
+        let found = Found { access: ["park".to_string(), "choi".to_string()].into(), sudo: BTreeSet::new() };
+        let plan = s.sync_plan_with(&web, Some(&found)).unwrap();
+        assert_eq!(plan.allow, vec!["choi".to_string()]);
+        // in line when choi has the sudo file; and park holding a sudo file nobody granted is put right
+        let found = Found { access: ["park".to_string(), "choi".to_string()].into(), sudo: ["choi".to_string()].into() };
+        assert!(s.sync_plan_with(&web, Some(&found)).unwrap().is_empty());
+        let found = Found { access: ["park".to_string(), "choi".to_string()].into(), sudo: ["choi".to_string(), "park".to_string()].into() };
+        assert_eq!(s.sync_plan_with(&web, Some(&found)).unwrap().allow, vec!["park".to_string()]);
+        // taking the sudo away (grant again without it) shows up as one more allow
+        s.grant(&choi, &web, None, false).unwrap();
+        let found = Found { access: ["park".to_string(), "choi".to_string()].into(), sudo: ["choi".to_string()].into() };
+        assert_eq!(s.sync_plan_with(&web, Some(&found)).unwrap().allow, vec!["choi".to_string()]);
+        // a sudo file left by somebody who has no access at all is removed through a deny
+        let found = Found { access: BTreeSet::new(), sudo: ["ghost".to_string()].into() };
+        assert_eq!(s.sync_plan_with(&web, Some(&found)).unwrap().deny, vec!["ghost".to_string()]);
+        // the record follows what the server says
+        s.record_sudo(&web, &[("choi".into(), true), ("park".into(), false)]).unwrap();
+        s.reconcile_access(&web, &Found { access: ["choi".to_string()].into(), sudo: ["choi".to_string()].into() }).unwrap();
+        // a disabled member loses sudo with the rest
+        s.set_disabled(&choi, true).unwrap();
+        let plan = s.sync_plan_with(&web, None).unwrap();
+        assert!(plan.deny.contains(&"choi".to_string()));
     }
 
     #[test]
@@ -1148,7 +1233,7 @@ mod tests {
         s.add_member(Role::User, "park", None).unwrap();
         let park = id_of(&s, "park");
         let web = s.add_server("web", "10.0.0.1", 22, "vault-web").unwrap();
-        s.grant(&park, &web, None).unwrap();
+        s.grant(&park, &web, None, false).unwrap();
         s.issue_check(&park, &web).unwrap();
         let serial = s.view().unwrap().issued[0].serial;
         assert!(serial >= now(), "serials follow the clock: {serial}");
@@ -1214,7 +1299,7 @@ mod tests {
         let broken = d.path().join("broken.backup");
         {
             let p = d.path().join("tmp-broken.ess-org");
-            let payload = Payload { org: Org { name: "x".into(), members: vec![], servers: vec![], grants: vec![], issued: vec![], next_serial: 1, retired_usernames: vec![] }, enrolled: BTreeMap::new(), access: BTreeMap::new(), link: None, settings: OrgSettings::default(), retired_clean: BTreeMap::new() };
+            let payload = Payload { org: Org { name: "x".into(), members: vec![], servers: vec![], grants: vec![], issued: vec![], next_serial: 1, retired_usernames: vec![] }, enrolled: BTreeMap::new(), access: BTreeMap::new(), sudo_access: BTreeMap::new(), link: None, settings: OrgSettings::default(), retired_clean: BTreeMap::new() };
             let (st, _) = OrgStore::create(&p, PW, payload).unwrap();
             drop(st);
             std::fs::copy(&p, &broken).unwrap();

@@ -1150,6 +1150,7 @@ body.airgap .nav .logo b { color: var(--warn); }
 .org-fp { margin: 10px 0; }
 .org-fp .hint { margin-bottom: 4px; }
 .hint.ok { color: var(--ok, #34d399); }
+.hint.warn { color: var(--warn, #fbbf24); }
 .org-qr { width: 220px; background: #fff; border-radius: 8px; padding: 6px; margin: 8px 0; }
 .org-qr svg { display: block; width: 100%; height: auto; }
 .org-manual { margin: 8px 0 12px; }

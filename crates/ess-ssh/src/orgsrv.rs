@@ -138,7 +138,9 @@ pub async fn org_enroll(
 pub enum AccessOp {
     /// Make sure the account exists (created without a password, so only certificates get in), is not
     /// locked, and that exactly `principals` may log in as it.
-    Allow { account: String, principals: Vec<String> },
+    /// With `sudo`, the account may also run any command as root without a password (a `sudoers.d` file
+    /// ESS writes and checks with `visudo`); without it, a sudo file ESS wrote earlier is removed.
+    Allow { account: String, principals: Vec<String>, sudo: bool },
     /// Take the access away: remove the principals file, lock the account (expired, no login shell, so a
     /// key the user planted in their own `~/.ssh/authorized_keys` does not work either) and end its
     /// processes. The account and its files stay; `Allow` opens it again.
@@ -151,6 +153,8 @@ pub struct AccessResult {
     pub ok: bool,
     /// The account was created by this call.
     pub created: bool,
+    /// The account can use sudo on the server after this call (only ever true for an `Allow` with `sudo`).
+    pub sudo: bool,
     pub message: String,
 }
 
@@ -192,6 +196,20 @@ ess_shell() {
     case "$cur" in *nologin|*false) b=/bin/bash; [ -x "$b" ] || b=/bin/sh; usermod -s "$b" "$1" >/dev/null 2>&1;; esac
   fi
 }
+# sudo for an account: one file per account in sudoers.d, written next to the real one and moved in only
+# after `visudo` accepted it (a broken sudoers file would lock everybody out of sudo).
+SD=/etc/sudoers.d
+ess_sudo_mine() { [ -f "$SD/ess-$1" ] && head -n 1 "$SD/ess-$1" | grep -q 'Managed by ESS'; }
+ess_sudo_on() {
+  command -v visudo >/dev/null 2>&1 || return 1
+  [ -d "$SD" ] || return 1
+  grep -qsE '^[[:space:]]*[#@]includedir[[:space:]]+/etc/sudoers\.d' /etc/sudoers || return 1
+  { [ ! -e "$SD/ess-$1" ] || ess_sudo_mine "$1"; } || return 1
+  t="$SD/.ess-$1.tmp"
+  { printf '%s\n' '# Managed by ESS (EasySecureSSH). Manual changes are overwritten.'; printf '%s\n' "$1 ALL=(ALL) NOPASSWD: ALL"; } > "$t" \
+    && chmod 440 "$t" && visudo -cf "$t" >/dev/null 2>&1 && mv -f "$t" "$SD/ess-$1" || { rm -f "${t:?}"; return 1; }
+}
+ess_sudo_off() { if ess_sudo_mine "$1"; then rm -f "${SD:?}/ess-${1:?}"; fi; ! ess_sudo_mine "$1"; }
 # How many live (non-zombie) processes the account has.
 ess_alive() {
   n=0
@@ -234,10 +252,16 @@ if [ "$ok" = 1 ]; then
   { printf '%s\n' '# Managed by ESS (EasySecureSSH). Manual changes are overwritten.'; cat <<'ESS_PR'
 __BODY__ESS_PR
   } > "$DIR/$A.ess.tmp" && chmod 644 "$DIR/$A.ess.tmp" && mv -f "$DIR/$A.ess.tmp" "$DIR/$A" && { if [ "$made" = 1 ]; then echo "ESS_ACCT_CREATED $A"; else echo "ESS_ACCT_OK $A"; fi; } || echo "ESS_ACCT_FAIL $A"
+  if [ "__SUDO__" = 1 ]; then
+    if ess_sudo_on "$A"; then echo "ESS_SUDO_ON $A"; else echo "ESS_SUDO_FAIL $A"; fi
+  else
+    ess_sudo_off "$A" && echo "ESS_SUDO_OFF $A" || echo "ESS_SUDO_STUCK $A"
+  fi
 fi
 "#;
 
 const DENY: &str = r#"A='__A__'
+ess_sudo_off "$A" || echo "ESS_SUDO_STUCK $A"
 if ess_managed "$A"; then
   if id -u "$A" >/dev/null 2>&1; then
     ess_mark "$A"
@@ -258,12 +282,12 @@ fn access_payload(paths: &OrgPaths, ops: &[AccessOp]) -> Result<String> {
     let mut s = PREAMBLE.replace("__DIR__", paths.dir());
     for op in ops {
         match op {
-            AccessOp::Allow { account, principals } => {
+            AccessOp::Allow { account, principals, sudo } => {
                 if !account_ok(account) || principals.is_empty() || principals.len() > 20 || principals.iter().any(|p| !account_ok(p)) {
                     return Err(Error::Invalid(format!("invalid account or principal name for '{account}'")));
                 }
                 let body: String = principals.iter().map(|p| format!("{p}\n")).collect();
-                s.push_str(&ALLOW.replace("__A__", account).replace("__BODY__", &body));
+                s.push_str(&ALLOW.replace("__A__", account).replace("__BODY__", &body).replace("__SUDO__", if *sudo { "1" } else { "0" }));
             }
             AccessOp::Deny { account } => {
                 if !account_ok(account) {
@@ -309,32 +333,56 @@ pub async fn org_access(
             AccessOp::Allow { account, .. } | AccessOp::Deny { account } => account.clone(),
         };
         let found = |tag: &str| out.lines().any(|l| l.trim() == format!("{tag} {account}"));
-        let r = match op {
-            AccessOp::Allow { .. } if found("ESS_ACCT_CREATED") => AccessResult { account, ok: true, created: true, message: "계정을 만들고 접속을 허용했습니다".into() },
-            AccessOp::Allow { .. } if found("ESS_ACCT_OK") => AccessResult { account, ok: true, created: false, message: "접속을 허용했습니다".into() },
+        let mut r = match op {
+            AccessOp::Allow { .. } if found("ESS_ACCT_CREATED") => AccessResult { account, ok: true, created: true, sudo: false, message: "계정을 만들고 접속을 허용했습니다".into() },
+            AccessOp::Allow { .. } if found("ESS_ACCT_OK") => AccessResult { account, ok: true, created: false, sudo: false, message: "접속을 허용했습니다".into() },
             AccessOp::Allow { .. } if found("ESS_ACCT_FOREIGN") => AccessResult {
                 account,
                 ok: false,
                 created: false,
+                sudo: false,
                 message: "같은 이름의 계정이 서버에 이미 있고 ESS 가 만든 것이 아니라서 건드리지 않았습니다".into(),
             },
-            AccessOp::Allow { .. } => AccessResult { account, ok: false, created: false, message: "계정을 만들거나 접속을 허용하지 못했습니다(계정의 비밀번호·만료 상태를 확인하지 못함)".into() },
-            AccessOp::Deny { .. } if found("ESS_DENIED") => AccessResult { account, ok: true, created: false, message: "접속 권한을 회수하고 계정을 잠그고 접속 중인 프로세스를 끝냈습니다".into() },
-            AccessOp::Deny { .. } if found("ESS_DENIED_NONE") => AccessResult { account, ok: true, created: false, message: "이미 허용돼 있지 않았습니다".into() },
+            AccessOp::Allow { .. } => AccessResult { account, ok: false, created: false, sudo: false, message: "계정을 만들거나 접속을 허용하지 못했습니다(계정의 비밀번호·만료 상태를 확인하지 못함)".into() },
+            AccessOp::Deny { .. } if found("ESS_DENIED") => AccessResult { account, ok: true, created: false, sudo: false, message: "접속 권한을 회수하고 계정을 잠그고 접속 중인 프로세스를 끝냈습니다".into() },
+            AccessOp::Deny { .. } if found("ESS_DENIED_NONE") => AccessResult { account, ok: true, created: false, sudo: false, message: "이미 허용돼 있지 않았습니다".into() },
             AccessOp::Deny { .. } if found("ESS_DENIED_LIVE") => AccessResult {
                 account,
                 ok: false,
                 created: false,
+                sudo: false,
                 message: "권한을 회수하고 계정을 잠갔지만 접속 중인 프로세스를 모두 끝내지 못했습니다. 다시 맞추기를 눌러 보세요".into(),
             },
             AccessOp::Deny { .. } if found("ESS_DENIED_NOLOCK") => AccessResult {
                 account,
                 ok: false,
                 created: false,
+                sudo: false,
                 message: "권한 파일은 지웠지만 계정을 잠그지 못했습니다(서버에서 계정 만료를 바꿀 수 없음). 서버에서 직접 확인하세요".into(),
             },
-            AccessOp::Deny { .. } => AccessResult { account, ok: false, created: false, message: "회수하지 못했습니다".into() },
+            AccessOp::Deny { .. } => AccessResult { account, ok: false, created: false, sudo: false, message: "회수하지 못했습니다".into() },
         };
+        let tagged = |tag: &str| out.lines().any(|l| l.trim() == format!("{tag} {}", r.account));
+        match op {
+            AccessOp::Allow { sudo: true, .. } if r.ok => {
+                if tagged("ESS_SUDO_ON") {
+                    r.sudo = true;
+                    r.message.push_str(" (sudo 허용)");
+                } else {
+                    r.ok = false;
+                    r.message = "접속은 허용했지만 sudo 를 줄 수 없었습니다(서버에 sudo·visudo 가 없거나 sudoers.d 를 읽지 않거나, 같은 이름의 파일이 이미 있음)".into();
+                }
+            }
+            AccessOp::Allow { sudo: false, .. } if r.ok && tagged("ESS_SUDO_STUCK") => {
+                r.ok = false;
+                r.message = "접속은 허용했지만 이전에 준 sudo 를 지우지 못했습니다. 서버의 /etc/sudoers.d 를 확인하세요".into();
+            }
+            AccessOp::Deny { .. } if tagged("ESS_SUDO_STUCK") => {
+                r.ok = false;
+                r.message.push_str(" 다만 sudo 설정을 지우지 못했습니다. 서버의 /etc/sudoers.d 를 확인하세요");
+            }
+            _ => {}
+        }
         results.push(r);
     }
     Ok(results)
@@ -359,6 +407,7 @@ pub async fn org_unenroll(
     let payload = format!(
         r#"CA='{ca}'; DIR='{dir}'
 if [ -f "$CA" ] && head -n 1 "$CA" | grep -q 'Managed by ESS'; then rm -f "${{CA:?}}"; fi
+for f in /etc/sudoers.d/ess-*; do [ -f "$f" ] || continue; head -n 1 "$f" | grep -q 'Managed by ESS' && rm -f "${{f:?}}"; done
 if [ -d "$DIR" ]; then
   for f in "$DIR"/*; do [ -f "$f" ] || continue; head -n 1 "$f" | grep -q 'Managed by ESS' && rm -f "${{f:?}}"; done
   rm -rf "${{DIR:?}}/.ess-managed"
@@ -379,12 +428,21 @@ echo ESS_UNENROLL_DONE
     Ok(r)
 }
 
-/// The accounts that have an ESS principals file on the server right now (what the host's record should
-/// say). Read-only. `Err` when the server is not enrolled.
-pub async fn org_scan(server: &Server, key: &KeyEntry, via: &[Hop], sudo_password: Option<&str>, paths: &OrgPaths, timeouts: Timeouts) -> Result<Vec<String>> {
+/// What a server really has set up for the organization right now.
+#[derive(Debug, Clone, Default)]
+pub struct OrgScan {
+    /// Accounts with an ESS principals file (they may log in with a certificate).
+    pub access: Vec<String>,
+    /// Accounts with a sudo file written by ESS.
+    pub sudo: Vec<String>,
+}
+
+/// The accounts that have an ESS principals file (and an ESS sudo file) on the server right now (what the
+/// host's record should say). Read-only. `Err` when the server is not enrolled.
+pub async fn org_scan(server: &Server, key: &KeyEntry, via: &[Hop], sudo_password: Option<&str>, paths: &OrgPaths, timeouts: Timeouts) -> Result<OrgScan> {
     paths.check()?;
     let payload = format!(
-        "DIR='{}'\n[ -d \"$DIR\" ] || {{ echo ESS_ERR_NODIR; exit 0; }}\nfor f in \"$DIR\"/*; do [ -f \"$f\" ] || continue; head -n 1 \"$f\" | grep -q 'Managed by ESS' && echo \"ESS_HAS $(basename \"$f\")\"; done\necho ESS_SCAN_DONE\n",
+        "DIR='{}'\n[ -d \"$DIR\" ] || {{ echo ESS_ERR_NODIR; exit 0; }}\nfor f in \"$DIR\"/*; do [ -f \"$f\" ] || continue; head -n 1 \"$f\" | grep -q 'Managed by ESS' && echo \"ESS_HAS $(basename \"$f\")\"; done\nfor f in /etc/sudoers.d/ess-*; do [ -f \"$f\" ] || continue; head -n 1 \"$f\" | grep -q 'Managed by ESS' && echo \"ESS_SUDOER $(basename \"$f\" | cut -c5-)\"; done\necho ESS_SCAN_DONE\n",
         paths.dir()
     );
     let a = connect(server, key, via, timeouts.connect, false).await?;
@@ -400,7 +458,8 @@ pub async fn org_scan(server: &Server, key: &KeyEntry, via: &[Hop], sudo_passwor
     if !has(&out, "ESS_SCAN_DONE") {
         return Err(Error::Remote("서버의 답을 이해하지 못했습니다".into()));
     }
-    Ok(out.lines().filter_map(|l| l.trim().strip_prefix("ESS_HAS ")).map(|n| n.trim().to_string()).filter(|n| account_ok(n)).collect())
+    let pick = |tag: &str| out.lines().filter_map(|l| l.trim().strip_prefix(tag)).map(|n| n.trim().to_string()).filter(|n| account_ok(n)).collect::<Vec<_>>();
+    Ok(OrgScan { access: pick("ESS_HAS "), sudo: pick("ESS_SUDOER ") })
 }
 
 /// Which of `names` still have an account on the server that ESS created (read-only). Used to find what a
@@ -440,7 +499,7 @@ ess_purge() {
   A="$1"
   ess_managed "$A" || { echo "ESS_PURGE_NONE $A"; return; }
   uid=$(id -u "$A" 2>/dev/null)
-  if [ -z "$uid" ]; then rm -f "${DIR:?}/${A:?}" "${MK:?}/${A:?}"; echo "ESS_PURGED $A"; return; fi
+  if [ -z "$uid" ]; then ess_sudo_off "$A"; rm -f "${DIR:?}/${A:?}" "${MK:?}/${A:?}"; echo "ESS_PURGED $A"; return; fi
   if [ "$uid" = 0 ] || [ "$uid" -lt "$umin" ] 2>/dev/null || [ "$A" = "$LOGIN" ]; then echo "ESS_PURGE_REFUSED $A"; return; fi
   home=$(getent passwd "$A" | cut -d: -f6)
   if [ "$mode" != keep ] && [ -e "$home" ]; then
@@ -452,6 +511,7 @@ ess_purge() {
     { [ -d "$home" ] && [ ! -L "$home" ] && [ -z "$(awk -F: -v h="$home" -v a="$A" '$6==h && $1!=a' /etc/passwd)" ]; } || { echo "ESS_PURGE_HOME $A"; return; }
   fi
   rm -f "${DIR:?}/${A:?}"
+  ess_sudo_off "$A"
   ess_expire "$A" on; ess_shell "$A" off
   ess_kill "$A" || { echo "ESS_PURGE_LIVE $A"; return; }
   if [ "$mode" = archive ] && [ -e "$home" ]; then
@@ -531,7 +591,7 @@ pub async fn org_purge(server: &Server, key: &KeyEntry, via: &[Hop], sudo_passwo
         } else {
             (false, "계정을 지우지 못했습니다(서버에서 직접 확인하세요)".to_string())
         };
-        results.push(AccessResult { account: n.clone(), ok, created: false, message: msg });
+        results.push(AccessResult { account: n.clone(), ok, created: false, sudo: false, message: msg });
     }
     Ok(results)
 }
