@@ -178,37 +178,47 @@ function logoutButton(repaint: () => Promise<void>): HTMLElement {
   return h("button", { class: "btn ghost", onclick: async () => { await api.org("m_logout"); await repaint(); } }, t("로그아웃"));
 }
 
+let listedSig = "";
+
 async function paintServers(page: HTMLElement, st: MemberStatus, repaint: () => Promise<void>, openServer: (id: string) => Promise<void>) {
   page.append(h("div", { class: "org-head" },
-    h("div", {}, h("h2", {}, `${st.org ?? ""} · ${st.username ?? ""}`), h("div", { class: "sub" }, t("접속할 서버를 고르면 이 PC 에서 새 임시 키를 만들고, 호스트가 인증서를 발급합니다. 인증서는 몇 시간 뒤 저절로 쓸 수 없게 됩니다."))),
+    h("div", {}, h("h2", {}, `${st.org ?? ""} · ${st.username ?? ""}`), h("div", { class: "sub" }, t("접속할 수 있는 서버는 '서버 목록'에도 들어 있습니다. 거기서 '연결'을 누르면 이 PC 에서 새 임시 키를 만들고 호스트가 인증서를 발급합니다. 인증서는 몇 시간 뒤 저절로 쓸 수 없게 됩니다."))),
     h("div", {}, logoutButton(repaint))));
   const box = h("div", { class: "card" }, h("div", { class: "hint" }, t("불러오는 중…")));
   page.append(box);
   let list: MemberServer[];
   try {
-    list = await api.org<MemberServer[]>("m_servers");
+    const r = await api.org<{ servers: MemberServer[]; changed: boolean }>("m_servers");
+    list = r.servers;
+    // the server list shows them too: bring it up to date once, when what the host allows has changed
+    const sig = JSON.stringify(list.map((x) => [x.id, x.name, x.host, x.port, x.account]));
+    if (r.changed || sig !== listedSig) window.dispatchEvent(new Event("ess-org-listed"));
+    listedSig = sig;
   } catch (e) {
+    const msg = errText(e).replace(/^invalid input: /, "");
+    if (msg.includes("로그인이 끝났습니다")) {
+      // the host ended this login (removed, disabled, timed out): back to the sign-in, and the server list forgets them
+      window.dispatchEvent(new Event("ess-org-listed"));
+      listedSig = "";
+      toast(t("조직 로그인이 끝났습니다. 구성원에서 제외되었거나 접속이 끊겼을 수 있습니다. 다시 로그인하세요."), "err");
+      await repaint();
+      return;
+    }
     clear(box);
-    box.append(h("p", { class: "err" }, errText(e)), h("div", { class: "actions" }, h("button", { class: "btn", onclick: () => void repaint() }, t("다시 시도"))));
+    box.append(h("p", { class: "err" }, msg), h("div", { class: "actions" }, h("button", { class: "btn", onclick: () => void repaint() }, t("다시 시도"))));
     return;
   }
   clear(box);
+  box.append(h("h3", {}, t("접속 가능한 서버 목록")));
   if (!list.length) {
     box.append(h("p", { class: "hint" }, t("아직 접속이 허락된 서버가 없습니다. 관리자에게 요청하세요.")));
     return;
   }
   for (const s of list) {
-    const btn = h("button", { class: "btn primary small", onclick: async () => {
-      btn.disabled = true;
-      try {
-        const r = await api.org<{ id: string }>("m_connect_server", { server_id: s.id });
-        await openServer(r.id);
-      } catch (e) { toast(errText(e), "err"); btn.disabled = false; }
-    } }, t("접속"));
     box.append(h("div", { class: "org-member", "data-server": s.name },
       h("span", { class: "org-name" }, s.name),
       h("span", { class: "hint" }, `${s.account}@${s.host}${s.port === 22 ? "" : `:${s.port}`}`),
-      s.expires_at ? h("span", { class: "pill warn" }, t("권한 만료 {0}", fmtDateTime(s.expires_at))) : null,
-      h("span", { class: "spacer" }), btn));
+      s.expires_at ? h("span", { class: "pill warn" }, t("권한 만료 {0}", fmtDateTime(s.expires_at))) : null));
   }
+  box.append(h("div", { class: "actions" }, h("button", { class: "btn primary", onclick: () => void openServer("") }, t("서버 목록으로 가기"))));
 }

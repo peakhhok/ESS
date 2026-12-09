@@ -73,6 +73,8 @@ window.addEventListener("ess-org-tab", (e) => {
   if (v) { view = v; paintContent(); paintNav(); }
 });
 window.addEventListener("ess-org-mode", () => paintNav());
+// the servers an organization login may reach were (re)listed: the server list picks them up
+window.addEventListener("ess-org-listed", () => { void load().then(() => { if (view === "servers") paintContent(); }).catch(() => {}); });
 const navDefault = () => (orgOn ? ["dashboard", "servers", "security", "ops", "tools", "org", "esslog", "settings"] : NAV_DEFAULT);
 /** The pages inside the 서버 group, in this order. */
 const SERVER_PAGES: View[] = ["servers", "commands", "keys", "logs", "status", "firewall"];
@@ -318,7 +320,7 @@ function paintContent() {
     await load();
     view = "servers";
     paintContent(); paintNav();
-    openServerNow(id);
+    if (id) openServerNow(id);
   }); }
   else renderSettings(content, overview, appVersion, reload);
 }

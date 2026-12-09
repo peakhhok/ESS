@@ -175,6 +175,9 @@ pub struct Service {
     /// Servers reached through an organization login (a short-lived certificate): id (`org:…`) -> server and
     /// credential. Memory only and never part of the vault: it empties when the vault locks.
     org_conns: Mutex<HashMap<String, (Server, KeyEntry)>>,
+    /// The servers an organization login may reach, shown in the server list before any certificate exists
+    /// (memory only). Connecting asks the host for a certificate first.
+    org_listed: Mutex<Vec<Server>>,
 }
 
 /// The prefix of a server id that comes from an organization login rather than from the vault.
@@ -202,6 +205,7 @@ impl Service {
             forwards: tokio::sync::Mutex::new(HashMap::new()),
             forwards_starting: Mutex::new(HashMap::new()),
             org_conns: Mutex::new(HashMap::new()),
+            org_listed: Mutex::new(Vec::new()),
         }
     }
 
@@ -234,6 +238,19 @@ impl Service {
 
     pub fn org_conn_clear(&self) {
         self.org_conns().clear();
+        self.org_listed.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    }
+
+    /// Replace the list of servers this organization login may reach. Returns whether it changed.
+    pub fn org_list_set(&self, servers: Vec<Server>) -> Result<bool> {
+        if servers.iter().any(|s| !s.id.starts_with(ORG_CONN_PREFIX)) {
+            return Err(Error::Invalid("not an organization connection".into()));
+        }
+        self.with_vault(|_| Ok(()))?;
+        let mut g = self.org_listed.lock().unwrap_or_else(|e| e.into_inner());
+        let same = g.len() == servers.len() && g.iter().zip(&servers).all(|(a, b)| a.id == b.id && a.name == b.name && a.host == b.host && a.port == b.port && a.user == b.user && a.host_key_fingerprint == b.host_key_fingerprint);
+        *g = servers;
+        Ok(!same)
     }
 
     // ---- AI command execution switch ---------------------------------------------------
@@ -547,7 +564,10 @@ impl Service {
                 })
                 .collect();
             let mut servers = v.data.servers.clone();
-            let mut org: Vec<Server> = self.org_conns().values().map(|(s, _)| s.clone()).collect();
+            let conns = self.org_conns();
+            let mut org: Vec<Server> = conns.values().map(|(s, _)| s.clone()).collect();
+            org.extend(self.org_listed.lock().unwrap_or_else(|e| e.into_inner()).iter().filter(|s| !conns.contains_key(&s.id)).cloned());
+            drop(conns);
             org.sort_by(|a, b| a.name.cmp(&b.name));
             servers.extend(org);
             Ok(Overview { servers, sudo_servers: v.data.sudo.keys().cloned().collect(), keys, settings: v.data.settings.clone(), commands: v.data.commands.clone() })

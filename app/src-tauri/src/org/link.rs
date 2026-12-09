@@ -831,4 +831,33 @@ mod tests {
         assert_eq!(after["ok"], false);
         server.stop();
     }
+
+    #[tokio::test]
+    async fn locking_the_vault_keeps_a_serving_host_open_for_its_members_but_closes_one_that_is_not_serving() {
+        let (_d, s, initial, _park, _web) = setup(None);
+        let s = Arc::new(s);
+        let (identity, fp) = s.link_identity().unwrap();
+        let h2 = s.clone();
+        let handler: ess_link::Handler = Arc::new(move |ip, req| {
+            let s = h2.clone();
+            Box::pin(async move { handle(s, ip, req).await })
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let server = ess_link::start(listener, &identity, handler).unwrap();
+        let addr = server.addr.to_string();
+        // not serving yet (no listener registered): the vault lock closes the file
+        let (_d2, idle, _i, _p, _w) = setup(None);
+        idle.vault_locked();
+        assert!(idle.view().is_err(), "an organization that is not serving closes with the vault");
+        // serving: members keep working, the file stays open
+        s.link_set_server(Some(server));
+        s.vault_locked();
+        let r = ess_link::call(&addr, &fp, &json!({ "op": "login", "username": "park", "password": initial })).await.unwrap();
+        assert_eq!(r["ok"], true, "{r}");
+        assert!(s.view().is_ok());
+        // turning the listener off and locking again closes it
+        s.link_set_server(None);
+        s.vault_locked();
+        assert!(s.view().is_err());
+    }
 }

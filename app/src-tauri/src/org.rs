@@ -214,6 +214,16 @@ impl OrgService {
         *self.guard() = None;
     }
 
+    /// The vault was locked (by hand, idle, or the screen lock). A host that is serving members keeps its
+    /// organization file open and keeps answering them: otherwise locking the host PC would cut every member
+    /// off. Nothing else is reachable meanwhile: the screens and commands need the unlocked vault. Anywhere
+    /// that is not serving (a member PC, a host with the listener off) it locks the file as before.
+    pub fn vault_locked(&self) {
+        if self.link_listening().is_none() {
+            self.lock();
+        }
+    }
+
     pub fn path(&self) -> &Path {
         &self.path
     }

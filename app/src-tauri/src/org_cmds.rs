@@ -527,20 +527,42 @@ pub async fn call(app: AppHandle, state: State<'_, AppState>, op: &str, a: Value
             let a: A = args(&a)?;
             ok(o.m_totp_confirm(&a.code).await.map_err(e)?)
         }
-        "m_servers" => ok(o.m_servers().await.map_err(e)?),
+        "m_servers" => {
+            let list = match o.m_servers().await {
+                Ok(l) => l,
+                Err(x) => {
+                    if !o.m_status()["signed_in"].as_bool().unwrap_or(false) {
+                        state.svc.org_conn_clear(); // the host ended this login: nothing it allowed stays listed
+                    }
+                    return Err(e(x));
+                }
+            };
+            // they also appear in the server list (read-only); connecting there asks the host for a certificate
+            let changed = state.svc.org_list_set(o.m_listed(&list)).map_err(e)?;
+            ok(json!({ "servers": list, "changed": changed }))
+        }
         "m_connect_server" => {
             #[derive(Deserialize)]
             struct A {
                 server_id: String,
             }
             let a: A = args(&a)?;
-            let (server, key) = o.m_issue(&a.server_id).await.map_err(e)?;
+            let (server, key) = match o.m_issue(&a.server_id).await {
+                Ok(x) => x,
+                Err(x) => {
+                    if !o.m_status()["signed_in"].as_bool().unwrap_or(false) {
+                        state.svc.org_conn_clear();
+                    }
+                    return Err(e(x));
+                }
+            };
             let id = server.id.clone();
             state.svc.org_conn_put(server, key).map_err(e)?;
             ok(json!({ "id": id }))
         }
         "m_logout" => {
             o.m_logout().await;
+            state.svc.org_conn_clear();
             ok(o.m_status())
         }
         "m_forget" => {

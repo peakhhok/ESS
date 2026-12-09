@@ -225,7 +225,7 @@ function paintSettings(body: HTMLElement, v: OrgView, repaint: () => Promise<voi
       } }, t("저장")))),
     h("div", { class: "card org-form" },
       h("h2", {}, t("조직 닫기")),
-      h("p", { class: "hint" }, t("조직 파일을 닫습니다. 구성원 접속이 꺼지고 로그인해 있던 구성원도 모두 끊깁니다. 다시 열려면 조직 파일 비밀번호가 필요합니다. 금고를 잠그면 같이 닫힙니다.")),
+      h("p", { class: "hint" }, t("조직 파일을 닫습니다. 구성원 접속이 꺼지고 로그인해 있던 구성원도 모두 끊깁니다. 다시 열려면 조직 파일 비밀번호가 필요합니다. 구성원 접속을 켜 둔 동안에는 금고를 잠가도 조직 파일이 열려 있습니다(접속이 끊기지 않도록). 구성원 접속이 꺼져 있으면 금고를 잠글 때 같이 닫힙니다.")),
       h("div", { class: "actions" }, h("button", { class: "btn", onclick: async () => { await api.org("lock"); await repaint(); } }, t("🔒 조직 닫기")))),
     h("div", { class: "card org-form" },
       h("h2", {}, t("조직 해체")),
@@ -266,14 +266,14 @@ async function paintLink(body: HTMLElement) {
     };
     box.append(
       h("h2", {}, t("구성원 접속")),
-      h("p", { class: "hint" }, t("켜 두면 구성원이 자기 PC 에서 이 PC 로 로그인해 접속 인증서를 받을 수 있습니다. 조직 파일이 열려 있고 이 프로그램이 켜져 있는 동안에만 받습니다. 방화벽에서 이 포트의 접속을 허용해야 할 수 있습니다.")),
+      h("p", { class: "hint" }, t("켜 두면 구성원이 자기 PC 에서 이 PC 로 로그인해 접속 인증서를 받을 수 있습니다. 조직 파일이 열려 있고 이 프로그램이 켜져 있는 동안에만 받습니다. 금고를 잠가도(직접 잠그기·자동 잠금·화면 잠금) 켜 둔 동안은 구성원 접속이 끊기지 않으며, 그동안 이 PC 에서 조직을 관리하는 화면은 금고를 열어야 쓸 수 있습니다. 완전히 멈추려면 '끄기'나 '조직 닫기'를 하세요. 방화벽에서 이 포트의 접속을 허용해야 할 수 있습니다.")),
       h("div", { class: "org-kv" }, h("span", { class: "k" }, t("상태")), h("span", { class: `pill ${l.listening ? "ok" : "warn"}` }, l.listening ? t("켜짐 ({0})", l.listening) : t("꺼짐"))),
       h("div", { class: "org-kv" }, h("span", { class: "k" }, t("포트")), port),
       h("div", { class: "actions" }, l.listening ? h("button", { class: "btn", onclick: () => void act("link_stop") }, t("끄기")) : null, h("button", { class: "btn primary", onclick: () => void act("link_start") }, l.listening ? t("포트 바꿔 다시 켜기") : t("켜기"))),
       h("h3", {}, t("구성원에게 알려 줄 것")),
       ...(l.ips.length ? l.ips.map((ip) => row(t("호스트 주소"), `${ip}:${l.port}`)) : [h("div", { class: "hint" }, t("이 PC 의 주소를 알아내지 못했습니다. 직접 알려 주세요."))]),
       row(t("호스트 지문"), l.fingerprint),
-      h("p", { class: "hint" }, t("지문은 구성원이 이 호스트가 진짜인지 확인하는 값입니다. 주소와 처음 비밀번호를 보내는 경로와 다른 경로(전화 등)로 전달하세요.")));
+      h("p", { class: "hint" }, t("구성원은 지문을 입력하지 않습니다. 처음 연결한 호스트의 지문을 기억해 두고, 이후 같은 호스트일 때만 연결합니다. 참고용으로 보여 드립니다.")));
   };
   await draw();
 }
@@ -439,14 +439,14 @@ function paintServers(body: HTMLElement, v: OrgView, ov: Overview, repaint: () =
     const enrolled = s.enrolled_at !== null;
     const act = (label: string, fn: () => Promise<void>, kind = "", title = "") => h("button", { class: `btn small ${kind}`, title, onclick: async () => { try { await fn(); } catch (e) { toast(errText(e), "err"); } } }, label);
     const actions: HTMLElement[] = [];
-    actions.push(act(enrolled ? t("서버 다시 준비") : t("서버 준비"), async () => {
+    actions.push(act(enrolled ? t("서버 인증서 갱신") : t("서버 준비"), async () => {
       const pick = await modal(t("서버 준비"), h("div", {}, h("p", {}, t("{0} 서버가 이 조직의 인증서를 믿도록 설정합니다.", s.name)), h("ul", { class: "org-list" }, h("li", {}, t("CA 공개키 파일(/etc/ssh/ess_ca.pub)과 접속 허용 목록 폴더(/etc/ssh/auth_principals)를 만듭니다")), h("li", {}, t("sshd 설정(00-ess.conf)에 두 줄을 더합니다")), h("li", {}, t("기존 키·비밀번호 로그인은 그대로입니다"))), h("p", { class: "hint" }, t("바꾸기 전에 백업하고, 바꾼 뒤 새로 접속해 보아 성공해야만 확정합니다. 실패하면 되돌리고, 연결이 끊겨도 서버가 약 90초 뒤 스스로 되돌립니다."))), [{ label: t("취소"), kind: "ghost" }, { label: t("준비"), kind: "primary" }]);
       if (pick !== 1) return;
       const rep = await withSudo(s.name, (sd) => api.org<{ outcome: string; detail: string }>("enroll", { server_id: s.id, ...sd }), (r) => (r.outcome === "not_applied" ? r.detail : null));
       if (rep) toast(rep.detail, rep.outcome === "applied" ? "ok" : "err");
       await repaint();
     }, enrolled ? "" : "primary", enrolled ? t("서버가 조직 인증서를 믿는 설정을 처음부터 다시 합니다. 설정이 지워졌거나 문제가 있을 때만 쓰세요") : t("이 서버가 조직이 발급한 인증서로 로그인을 받아 주도록 설정합니다. 서버를 조직에 넣은 뒤 한 번만 하면 됩니다")));
-    if (enrolled) actions.push(act(t("접속 권한 반영"), () => syncServer(s, repaint), differs ? "primary" : "", t("이 서버에 실제로 설치된 접속 권한을 조직의 접속 권한 설정과 같게 맞춥니다. 권한을 주거나 거둘 때는 자동으로 하므로, 서버가 다르다고 표시될 때 누르세요")));
+    if (enrolled) actions.push(act(t("접속 권한 동기화"), () => syncServer(s, repaint), differs ? "primary" : "", t("이 서버에 실제로 설치된 접속 권한을 조직의 접속 권한 설정과 같게 맞춥니다. 권한을 주거나 거둘 때는 자동으로 하므로, 서버가 다르다고 표시될 때 누르세요")));
     if (enrolled && s.installed.length) actions.push(act(t("접속 확인"), async () => {
       const sel = h("select", {}, ...s.installed.map((u) => h("option", { value: v.members.find((m) => m.username === u)?.id ?? "" }, u))) as HTMLSelectElement;
       const pick = await modal(t("접속 확인"), h("div", {}, h("p", { class: "hint" }, t("그 사용자 이름으로 5분짜리 인증서를 만들어 서버에 실제로 접속해 보고, 곧바로 끊습니다. 발급 기록에 남습니다.")), field(t("사용자"), sel)), [{ label: t("취소"), kind: "ghost" }, { label: t("확인"), kind: "primary" }]);
@@ -464,7 +464,7 @@ function paintServers(body: HTMLElement, v: OrgView, ov: Overview, repaint: () =
     body.append(h("div", { class: "org-server", "data-server": s.name },
       h("div", { class: "org-srow" }, h("b", {}, s.name), h("span", { class: "hint" }, `${s.host}:${s.port}`),
         enrolled ? h("span", { class: "pill ok" }, t("준비됨 {0}", fmtDate(s.enrolled_at!))) : h("span", { class: "pill warn", title: t("'서버 준비'를 눌러야 구성원이 접속할 수 있습니다") }, t("준비 전")),
-        differs && enrolled ? h("span", { class: "pill warn", title: t("조직의 접속 권한 설정과 서버가 다릅니다. '접속 권한 반영'을 누르세요") }, t("서버와 다름")) : null, h("span", { class: "spacer" }), ...actions),
+        differs && enrolled ? h("span", { class: "pill warn", title: t("조직의 접속 권한 설정과 서버가 다릅니다. '접속 권한 동기화'를 누르세요") }, t("서버와 다름")) : null, h("span", { class: "spacer" }), ...actions),
       h("div", { class: "hint" }, s.installed.length ? t("접속할 수 있는 구성원: {0}", s.installed.join(", ")) : t("아직 이 서버에 접속할 수 있는 구성원이 없습니다. '접속 권한'에서 추가하세요."), differs && s.wanted.length ? ` · ${t("조직 기준: {0}", s.wanted.join(", "))}` : "")));
   }
 }

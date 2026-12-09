@@ -820,6 +820,8 @@ async function connect(server: Server, opts: OpenOptions = {}): Promise<string |
   connecting.add(server.id);
   renderList();
   try {
+    // An organization server has no certificate until now: ask the host for a fresh one for every connection.
+    if (isOrgServer(server)) await api.org("m_connect_server", { server_id: server.id.slice("org:".length) });
     // Jump hosts first, outermost first: each leg's host key is confirmed on its own.
     const route = routeOf(server);
     for (const hop of route) {
@@ -842,7 +844,13 @@ async function connect(server: Server, opts: OpenOptions = {}): Promise<string |
       }
     }
   } catch (e) {
-    toast(`${server.name}: ${errText(e)}`, "err");
+    const msg = errText(e).replace(/^invalid input: /, "");
+    if (isOrgServer(server) && msg.includes("로그인이 끝났습니다")) {
+      window.dispatchEvent(new Event("ess-org-listed")); // the organization login ended: its servers leave the list
+      toast(t("조직 로그인이 끝났습니다. 구성원에서 제외되었거나 접속이 끊겼을 수 있습니다. 조직 화면에서 다시 로그인하세요."), "err");
+      return null;
+    }
+    toast(`${server.name}: ${msg}`, "err");
     return null;
   } finally {
     connecting.delete(server.id);

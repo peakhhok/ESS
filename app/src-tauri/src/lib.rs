@@ -124,7 +124,7 @@ async fn unlock_with_recovery(state: State<'_, AppState>, recovery_key: String, 
 async fn lock(state: State<'_, AppState>) -> R<()> {
     state.svc.lock().map_err(e)?;
     #[cfg(feature = "org")]
-    state.org.lock();
+    state.org.vault_locked();
     state.svc.close_all_terminals().await;
     Ok(())
 }
@@ -1971,7 +1971,7 @@ pub fn run() {
                 winlock::start(move || {
                     if svc.lock_for_screen_lock() {
                         #[cfg(feature = "org")]
-                        org_svc.lock();
+                        org_svc.vault_locked();
                         let (svc, handle) = (svc.clone(), handle.clone());
                         tauri::async_runtime::spawn(async move {
                             svc.close_all_terminals().await;
@@ -1986,12 +1986,12 @@ pub fn run() {
             tauri::async_runtime::spawn(async move {
                 loop {
                     tokio::time::sleep(Duration::from_secs(5)).await;
-                    // The vault's idle lock and the organization file go together, in the same step: no window in
-                    // which the organization is still open after the vault locked itself.
+                    // The vault's idle lock closes the organization file too, unless this PC is serving members (then it
+                    // stays open for them; the screens still need the vault).
                     let locked_now = svc.tick();
                     #[cfg(feature = "org")]
                     if locked_now || !svc.status().unlocked {
-                        org_svc.lock();
+                        org_svc.vault_locked();
                     }
                     if locked_now {
                         svc.close_all_terminals().await;

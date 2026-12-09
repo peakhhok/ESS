@@ -63,6 +63,31 @@ fn s<'a>(v: &'a Value, k: &str) -> &'a str {
     v.get(k).and_then(Value::as_str).unwrap_or("")
 }
 
+/// A server-list entry for an organization login (it lives in memory only, read-only for the member).
+#[allow(clippy::too_many_arguments)]
+fn org_server(org_label: &str, server_id: &str, name: &str, host: &str, port: u16, account: &str, key_id: String, fp: Option<String>) -> Server {
+    Server {
+        id: format!("{ORG_CONN_PREFIX}{server_id}"),
+        name: name.to_string(),
+        host: host.to_string(),
+        port,
+        user: account.to_string(),
+        key_id,
+        tags: vec![org_label.to_string()],
+        host_key_fingerprint: fp,
+        authorized_options: None,
+        stale_key_ids: Vec::new(),
+        note: "조직이 허락한 서버 (관리자가 관리하며 여기서 바꿀 수 없습니다)".to_string(),
+        auto_tracking_off: true,
+        vi_hint_off: true,
+        via: None,
+        jump_only: false,
+        forwards: Vec::new(),
+        session_log: false,
+        color: String::new(),
+    }
+}
+
 impl OrgService {
     fn signed(&self) -> Option<Signed> {
         self.member.signed.lock().unwrap_or_else(|e| e.into_inner()).clone()
@@ -120,6 +145,11 @@ impl OrgService {
     async fn m_call(&self, req: Value) -> Result<Value> {
         let saved = load(self).ok_or_else(|| inv("먼저 호스트에 연결하세요."))?;
         let r = ess_link::call(&saved.addr, &saved.fingerprint, &req).await.map_err(|e| inv(format!("호스트에 연결하지 못했습니다: {e}")))?;
+        // The host ended this login (the member was removed or disabled, the session timed out, the host closed
+        // the organization): this PC is signed out too, so the screen goes back to the sign-in.
+        if r.get("ok").and_then(Value::as_bool) == Some(false) && r.get("error").and_then(Value::as_str).is_some_and(|e| e.contains("로그인이 끝났습니다")) {
+            self.set_signed(None);
+        }
         Ok(r)
     }
 
@@ -180,6 +210,22 @@ impl OrgService {
         Ok(ck(&r)?["servers"].clone())
     }
 
+    /// The server-list entries for what the host says this member may reach (no certificate yet: connecting
+    /// asks for one).
+    pub fn m_listed(&self, list: &Value) -> Vec<Server> {
+        let org_label = load(self).map(|x| x.org).filter(|o| !o.is_empty()).unwrap_or_else(|| "org".to_string());
+        let mut out: Vec<Server> = list
+            .as_array()
+            .map(|a| a.iter().filter(|v| !s(v, "id").is_empty()).map(|v| {
+                let port = v.get("port").and_then(Value::as_u64).and_then(|p| u16::try_from(p).ok()).filter(|p| *p != 0).unwrap_or(22);
+                let fp = v.get("host_key_fingerprint").and_then(Value::as_str).filter(|f| f.starts_with("SHA256:")).map(str::to_string);
+                org_server(&org_label, s(v, "id"), s(v, "name"), s(v, "host"), port, s(v, "account"), String::new(), fp)
+            }).collect())
+            .unwrap_or_default();
+        out.sort_by(|a, b| a.name.cmp(&b.name));
+        out
+    }
+
     /// Ask the host for a certificate for a fresh temporary key and describe the login it makes possible.
     /// The key never leaves this process and is not saved anywhere.
     pub async fn m_issue(&self, server_id: &str) -> Result<(Server, ess_core::model::KeyEntry)> {
@@ -191,26 +237,7 @@ impl OrgService {
         let port = r.get("port").and_then(Value::as_u64).and_then(|p| u16::try_from(p).ok()).filter(|p| *p != 0).unwrap_or(22);
         let org_label = load(self).map(|x| x.org).filter(|o| !o.is_empty()).unwrap_or_else(|| "org".to_string());
         let fp = r.get("host_key_fingerprint").and_then(Value::as_str).filter(|f| f.starts_with("SHA256:")).map(str::to_string);
-        let server = Server {
-            id: format!("{ORG_CONN_PREFIX}{server_id}"),
-            name: s(&r, "server_name").to_string(),
-            host: s(&r, "host").to_string(),
-            port,
-            user: s(&r, "account").to_string(),
-            key_id: key.id.clone(),
-            tags: vec![org_label],
-            host_key_fingerprint: fp,
-            authorized_options: None,
-            stale_key_ids: Vec::new(),
-            note: "조직 로그인으로 접속한 서버 (이 창을 닫으면 연결 정보가 사라집니다)".to_string(),
-            auto_tracking_off: true,
-            vi_hint_off: true,
-            via: None,
-            jump_only: false,
-            forwards: Vec::new(),
-            session_log: false,
-            color: String::new(),
-        };
+        let server = org_server(&org_label, server_id, s(&r, "server_name"), s(&r, "host"), port, s(&r, "account"), key.id.clone(), fp);
         Ok((server, key))
     }
 
@@ -294,6 +321,11 @@ mod tests {
         assert!(srv.id.starts_with(ORG_CONN_PREFIX));
         assert_eq!(srv.host_key_fingerprint.as_deref(), Some("SHA256:abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG"), "pinned from the host, not trusted on first sight");
         assert!(key.is_cert() && key.certificate.as_deref().is_some_and(|c| c.starts_with("ssh-ed25519-cert-v01@openssh.com ")));
+        // what the host allows becomes server-list entries (no certificate yet), pinned to the host's host key
+        let listed = me.m_listed(&list);
+        assert_eq!(listed.len(), 1);
+        assert_eq!((listed[0].id.as_str(), listed[0].name.as_str(), listed[0].tags.as_slice()), (format!("{ORG_CONN_PREFIX}{web}").as_str(), "web", &["Acme".to_string()][..]));
+        assert_eq!(listed[0].host_key_fingerprint.as_deref(), Some("SHA256:abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG"));
         // nothing secret is written on the member PC
         let mut found = String::new();
         for e in std::fs::read_dir(md.path()).unwrap() {
@@ -307,6 +339,11 @@ mod tests {
         // pointing at another host or fingerprint ends the sign-in
         me.m_connect(&addr, &fp, "park").unwrap();
         assert!(me.m_status()["signed_in"].as_bool().unwrap());
+        // the host removes the member: the next request ends the login here too
+        host.remove_member(&park).unwrap();
+        let err = me.m_servers().await.unwrap_err().to_string();
+        assert!(err.contains("로그인이 끝났습니다"), "{err}");
+        assert!(!me.m_status()["signed_in"].as_bool().unwrap(), "back to the sign-in screen");
         let other_fp = ess_link::fingerprint_of(b"someone else");
         me.m_connect(&addr, &other_fp, "park").unwrap();
         assert!(!me.m_status()["signed_in"].as_bool().unwrap());
