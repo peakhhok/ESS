@@ -26,7 +26,7 @@ export async function memberStatus(): Promise<MemberStatus> {
 }
 
 /** The whole member screen. `repaint` redraws the page, `openServer` shows an opened server in the terminal view. */
-export async function paintMember(page: HTMLElement, st: MemberStatus, repaint: () => Promise<void>, openServer: (id: string) => Promise<void>, back: (() => void) | null) {
+export async function paintMember(page: HTMLElement, st: MemberStatus, repaint: () => Promise<void>, _openServer: (id: string) => Promise<void>, back: (() => void) | null) {
   page.append(
     h("h1", {}, t("🏢 조직")),
     h("div", { class: "sub" }, t("조직의 관리자가 허락한 서버에, 개인 키 없이 짧게 쓰고 사라지는 인증서로 접속합니다.")),
@@ -35,7 +35,7 @@ export async function paintMember(page: HTMLElement, st: MemberStatus, repaint: 
   if (!st.signed_in) return paintSignIn(page, st, repaint);
   if (st.stage === "change_password") return paintChangePassword(page, st, repaint);
   if (st.stage === "totp_setup") return paintTotpSetup(page, st, repaint);
-  await paintServers(page, st, repaint, openServer);
+  await paintServers(page, st, repaint);
 }
 
 // ---- step 1: find the host ------------------------------------------------------------------------------
@@ -180,9 +180,9 @@ function logoutButton(repaint: () => Promise<void>): HTMLElement {
 
 let listedSig = "";
 
-async function paintServers(page: HTMLElement, st: MemberStatus, repaint: () => Promise<void>, openServer: (id: string) => Promise<void>) {
+async function paintServers(page: HTMLElement, st: MemberStatus, repaint: () => Promise<void>) {
   page.append(h("div", { class: "org-head" },
-    h("div", {}, h("h2", {}, `${st.org ?? ""} · ${st.username ?? ""}`), h("div", { class: "sub" }, t("접속할 수 있는 서버는 '서버 목록'에도 들어 있습니다. 거기서 '연결'을 누르면 이 PC 에서 새 임시 키를 만들고 호스트가 인증서를 발급합니다. 인증서는 몇 시간 뒤 저절로 쓸 수 없게 됩니다."))),
+    h("div", {}, h("h2", {}, `${st.org ?? ""} · ${st.username ?? ""}`), h("div", { class: "sub" }, t("아래 서버는 서버 목록에서 접속할 수 있습니다."))),
     h("div", {}, logoutButton(repaint))));
   const box = h("div", { class: "card" }, h("div", { class: "hint" }, t("불러오는 중…")));
   page.append(box);
@@ -220,5 +220,4 @@ async function paintServers(page: HTMLElement, st: MemberStatus, repaint: () => 
       h("span", { class: "hint" }, `${s.account}@${s.host}${s.port === 22 ? "" : `:${s.port}`}`),
       s.expires_at ? h("span", { class: "pill warn" }, t("권한 만료 {0}", fmtDateTime(s.expires_at))) : null));
   }
-  box.append(h("div", { class: "actions" }, h("button", { class: "btn primary", onclick: () => void openServer("") }, t("서버 목록으로 가기"))));
 }
