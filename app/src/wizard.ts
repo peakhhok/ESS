@@ -19,8 +19,6 @@ export interface WizardDeps {
   confirmHostKey: (s: Server) => Promise<boolean>;
   /** Open a terminal on the server. */
   connect: (s: Server) => Promise<unknown>;
-  /** The plain "서버 추가" form (for people who already have a key or password entry in the vault). */
-  advanced: (preset: { name: string; host: string; port: number; user: string; via?: string }) => Promise<void>;
 }
 
 type Mode = "auto" | "manual" | "existing";
@@ -40,6 +38,10 @@ export async function serverWizard(deps: WizardDeps, preset: { via?: string } = 
   const note = h("input", { type: "text" });
   const sessLog = h("input", { type: "checkbox" });
   const status = h("div", { class: "wiz-status muted" });
+  // 이미 가진 항목: the key / password entry to use, picked right here (no second window).
+  const activeKeys = (await api.overview()).keys.filter((k) => k.retired_at === null);
+  const existingKey = h("select", {}, ...activeKeys.map((k) => h("option", { value: k.id }, k.kind === "password" ? t("{0} (비밀번호)", k.label) : k.label))) as HTMLSelectElement;
+  const existingSudo = h("input", { type: "password", autocomplete: "off", placeholder: t("비워 두면 필요할 때 묻습니다") });
 
   let mode: Mode = "auto";
   const modeBox = h("div", { class: "wiz-modes" });
@@ -49,10 +51,19 @@ export async function serverWizard(deps: WizardDeps, preset: { via?: string } = 
     h("label", { class: "check wiz-check" }, disablePw, h("span", {}, t("키로 바뀐 뒤 서버의 비밀번호 로그인 끄기 "), h("span", { class: "muted" }, t("(권장 — 비밀번호 추측 공격이 통하지 않게 됩니다)")))),
     field(t("sudo 비밀번호 (선택)"), sudoPw, t("비밀번호 로그인을 끄려면 관리자 권한이 필요합니다. root 로 접속하거나 로그인 비밀번호가 sudo 비밀번호와 같으면 비워 두세요.")));
   const manualBox = h("div", { class: "wiz-sec callout" }, t("ESS 가 이 서버 전용 키를 만들고, 서버에 넣을 한 줄 명령을 보여 줍니다. 직접 서버에 붙여 넣은 뒤 서버 목록에서 연결하세요. (콘솔·클라우드 키 등록 화면만 쓸 수 있는 서버용)"));
-  const existingBox = h("div", { class: "wiz-sec callout" }, t("볼트에 이미 있는 키나 비밀번호 항목으로 서버를 추가합니다. 이전과 같은 입력 화면이 열립니다."));
+  const existingBox = h("div", { class: "wiz-sec" },
+    activeKeys.length === 0
+      ? h("div", { class: "callout warn" }, t("볼트에 쓸 수 있는 키나 비밀번호 항목이 없습니다. 위의 다른 방법을 고르거나, 먼저 '키' 탭에서 만들어 주세요."))
+      : h("div", {},
+        field(t("접속에 쓸 키 / 비밀번호"), existingKey),
+        field(t("sudo 비밀번호 (선택)"), existingSudo, t("도구 설치·SSH 설정 변경처럼 관리자 권한이 필요한 일에 씁니다. 입력하면 암호화된 볼트에 이 서버용으로만 보관됩니다. root 로 접속하거나 sudo 가 비밀번호를 요구하지 않으면 필요 없습니다."))));
+  // Each section opens and closes smoothly (grid row 0fr ↔ 1fr).
+  const fold = (box: HTMLElement) => h("div", { class: "wiz-fold" }, h("div", { class: "wiz-fold-in" }, box));
+  const folds: Record<Mode, HTMLElement> = { auto: fold(autoBox), manual: fold(manualBox), existing: fold(existingBox) };
 
   const paintModes = () => {
-    modeBox.replaceChildren(...([
+    // The radios are built once, so the open / close animation is not interrupted by a rebuild.
+    if (modeBox.childElementCount === 0) modeBox.replaceChildren(...([
       ["auto", t("🔑 비밀번호로 접속해 키를 자동으로 설정"), t("권장")],
       ["manual", t("📋 키만 만들고 서버에는 직접 붙여 넣기"), ""],
       ["existing", t("🗂 이미 가진 키·비밀번호 항목 사용"), ""],
@@ -60,9 +71,8 @@ export async function serverWizard(deps: WizardDeps, preset: { via?: string } = 
       h("label", { class: `wiz-mode ${mode === m ? "on" : ""}` },
         h("input", { type: "radio", name: "wizmode", checked: mode === m, onchange: () => { mode = m; paintModes(); } }),
         h("span", {}, label), badge ? h("span", { class: "badge ok" }, badge) : null)));
-    autoBox.classList.toggle("hidden", mode !== "auto");
-    manualBox.classList.toggle("hidden", mode !== "manual");
-    existingBox.classList.toggle("hidden", mode !== "existing");
+    [...modeBox.children].forEach((el, i) => el.classList.toggle("on", (["auto", "manual", "existing"] as Mode[])[i] === mode));
+    for (const m of Object.keys(folds) as Mode[]) folds[m].classList.toggle("open", mode === m);
   };
   paintModes();
 
@@ -70,7 +80,7 @@ export async function serverWizard(deps: WizardDeps, preset: { via?: string } = 
     h("div", { class: "callout" }, t("서버 전용 SSH 키를 ESS 가 만들어 서버에 등록합니다. 이 화면이 끝나면 비밀번호 없이 키로 접속하는 서버가 됩니다.")),
     h("div", { class: "row" }, field(t("이름"), name), field(t("사용자"), user)),
     h("div", { class: "row" }, field(t("호스트"), host), h("div", { class: "narrow" }, field(t("포트"), port))),
-    modeBox, autoBox, manualBox, existingBox,
+    modeBox, folds.auto, folds.manual, folds.existing,
     field(t("태그"), tags),
     field(t("메모"), note),
     h("label", { class: "check wiz-check" }, sessLog, h("span", {}, h("b", {}, t("세션 기록 저장")), h("span", { class: "muted", style: "display:block;font-size:12px" },
@@ -86,12 +96,11 @@ export async function serverWizard(deps: WizardDeps, preset: { via?: string } = 
   const keyIds = async () => new Set((await api.overview()).keys.map((k) => k.id));
 
   let done: { server: Server; summary: Node[] } | null = null;
-  let advanced = false;
 
   const run = async (): Promise<boolean | void> => {
     if (!name.value.trim() || !host.value.trim() || !user.value.trim()) { say(t("이름, 호스트, 사용자를 입력하세요"), true); return false; }
     if (!(Number(port.value) >= 1 && Number(port.value) <= 65535)) { say(t("포트는 1~65535 입니다"), true); return false; }
-    if (mode === "existing") { advanced = true; return; }
+    if (mode === "existing") return runExisting();
     if (mode === "manual") return runManual();
     if (!password.value) { say(t("서버 로그인 비밀번호를 입력하세요"), true); return false; }
     return runAuto();
@@ -143,6 +152,26 @@ export async function serverWizard(deps: WizardDeps, preset: { via?: string } = 
     }
   };
 
+  const runExisting = async (): Promise<boolean | void> => {
+    if (!existingKey.value) { say(t("쓸 키나 비밀번호 항목을 고르세요"), true); return false; }
+    let serverId: string | null = null;
+    try {
+      say(t("서버를 추가하는 중…"));
+      serverId = await api.addServer(input(existingKey.value));
+      try { if (existingSudo.value) await api.setSudo(serverId, existingSudo.value); }
+      catch (e) { toast(t("서버는 저장했지만 sudo 비밀번호는 저장하지 못했습니다: {0}", errText(e)), "err"); }
+      existingSudo.value = "";
+      await deps.reload();
+      const server = (await api.overview()).servers.find((s) => s.id === serverId)!;
+      done = { server, summary: [h("div", { class: "callout" }, h("b", {}, t("✓ 서버를 추가했습니다.")), h("div", {}, t("고른 키·비밀번호 항목으로 접속합니다.")))] };
+    } catch (e) {
+      if (serverId) await api.removeServer(serverId).catch(() => {});
+      await deps.reload().catch(() => {});
+      say(t("서버를 추가하지 못했습니다: {0}", errText(e)), true);
+      return false;
+    }
+  };
+
   const runManual = async (): Promise<boolean | void> => {
     let serverId: string | null = null;
     try {
@@ -179,17 +208,13 @@ export async function serverWizard(deps: WizardDeps, preset: { via?: string } = 
     { label: t("추가"), kind: "primary", run },
   ], { wide: true });
 
-  if (advanced) {
-    await deps.advanced({ name: name.value.trim(), host: host.value.trim(), port: Number(port.value), user: user.value.trim(), via: preset.via });
-    return;
-  }
   if (!done) return;
   const result: { server: Server; summary: Node[] } = done;
   const i = await modal(t("서버를 추가했습니다"), h("div", {}, h("div", { class: "wiz-name" }, h("b", {}, result.server.name), h("span", { class: "muted mono" }, ` ${result.server.user}@${result.server.host}`)), ...result.summary), [
     { label: t("닫기"), kind: "ghost" },
-    ...(mode === "auto" ? [{ label: t("바로 접속"), kind: "primary" as const }] : []),
+    ...((mode as Mode) !== "manual" ? [{ label: t("바로 접속"), kind: "primary" as const }] : []),
   ], { wide: true });
-  if (i === 1 && mode === "auto") {
+  if (i === 1 && (mode as Mode) !== "manual") {
     try { await deps.connect(result.server); } catch (e) { toast(errText(e), "err"); }
   }
 }

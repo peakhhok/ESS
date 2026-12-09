@@ -908,6 +908,10 @@ button.sr-base-i:hover { background: var(--panel-2); }
 .wiz-mode.on { border-color: var(--accent); background: var(--panel-2); }
 .wiz-mode input { flex: none; }
 .wiz-sec { margin: 4px 0 8px; }
+.wiz-fold { display: grid; grid-template-rows: 0fr; opacity: 0; visibility: hidden; transition: grid-template-rows .25s ease, opacity .2s ease, visibility 0s linear .25s; }
+.wiz-fold.open { grid-template-rows: 1fr; opacity: 1; visibility: visible; transition: grid-template-rows .25s ease, opacity .2s ease .05s, visibility 0s; }
+.wiz-fold-in { overflow: hidden; min-height: 0; }
+@media (prefers-reduced-motion: reduce) { .wiz-fold, .wiz-fold.open { transition: none; } }
 .wiz-check { display: flex; gap: 8px; align-items: flex-start; margin: 6px 0; }
 .wiz-status { min-height: 20px; margin-top: 6px; font-size: 13px; }
 .wiz-status.bad { color: var(--danger); }

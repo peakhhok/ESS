@@ -1595,7 +1595,6 @@ export function addServerWizard(preset: { via?: string } = {}) {
     reload: () => reload(),
     confirmHostKey,
     connect: (s) => connect(s),
-    advanced: (p) => serverDialog(undefined, p),
   }, preset);
 }
 
