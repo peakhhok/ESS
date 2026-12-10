@@ -25,6 +25,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 pub mod link;
+pub mod net;
 #[cfg(all(test, unix))]
 mod e2e;
 
@@ -90,6 +91,10 @@ pub struct Payload {
     /// Servers that have the emergency key's public half installed (for the host's account).
     #[serde(default)]
     pub emergency_on: BTreeSet<String>,
+    /// Member id -> the one IP or range (see [`net::AllowedNet`]) the member may sign in from. A member without
+    /// an entry cannot sign in at all (members made before this existed have to be given one).
+    #[serde(default)]
+    pub allowed_ips: BTreeMap<String, String>,
 }
 
 /// The name of the account the organization works through on its servers: `<organization>-<root user>`,
@@ -120,12 +125,33 @@ pub struct OrgSettings {
     /// Sign-in needs a code from an authenticator app (Google Authenticator and the like). Off: name and password only.
     #[serde(default)]
     pub otp_required: bool,
+    /// How long a member's certificate lasts, in hours (`None`: the default of 8).
+    #[serde(default)]
+    pub cert_hours: Option<u32>,
+    /// Also limit each certificate to the member's allowed IP on the servers (`source-address`).
+    #[serde(default)]
+    pub cert_bind_ip: bool,
+}
+
+/// The shortest and longest certificate life the administrator may choose, in hours.
+pub const CERT_HOURS_MIN: u32 = 1;
+pub const CERT_HOURS_MAX: u32 = 24;
+
+impl OrgSettings {
+    pub fn cert_lifetime_secs(&self) -> u64 {
+        match self.cert_hours {
+            Some(h) => (h.clamp(CERT_HOURS_MIN, CERT_HOURS_MAX) as u64) * 3600,
+            None => DEFAULT_LIFETIME_SECS,
+        }
+    }
 }
 
 #[derive(Debug, Serialize)]
 pub struct SettingsView {
     pub default_password_set: bool,
     pub otp_required: bool,
+    pub cert_hours: u32,
+    pub cert_bind_ip: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -145,6 +171,8 @@ pub struct MemberView {
     pub totp_enrolled: bool,
     pub must_change_password: bool,
     pub last_login: Option<u64>,
+    /// The IP or range the member may sign in from (none: they cannot sign in until one is set).
+    pub allowed_ip: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -335,7 +363,7 @@ impl OrgService {
         let hash = hash_password(password).map_err(org_err)?;
         let org = Org::new(org_name.trim(), new_id(), root_username, hash, now()).map_err(org_err)?;
         let ca = CaKey::generate().map_err(org_err)?;
-        let payload = Payload { org, enrolled: BTreeMap::new(), access: BTreeMap::new(), sudo_access: BTreeMap::new(), link: None, settings: OrgSettings::default(), retired_clean: BTreeMap::new(), retired_on: BTreeMap::new(), admin_on: BTreeSet::new(), locked: BTreeSet::new(), emergency: None, emergency_on: BTreeSet::new() };
+        let payload = Payload { org, enrolled: BTreeMap::new(), access: BTreeMap::new(), sudo_access: BTreeMap::new(), link: None, settings: OrgSettings::default(), retired_clean: BTreeMap::new(), retired_on: BTreeMap::new(), admin_on: BTreeSet::new(), locked: BTreeSet::new(), emergency: None, emergency_on: BTreeSet::new(), allowed_ips: BTreeMap::new() };
         let (mut store, recovery) = OrgStore::create(&self.path, password, payload).map_err(org_err)?;
         store.secrets_mut().set_ca_private_openssh(ca.private_openssh_zeroizing().to_string());
         store.save().map_err(org_err)?;
@@ -456,6 +484,7 @@ impl OrgService {
                     totp_enrolled: m.totp_enrolled,
                     must_change_password: m.must_change_password,
                     last_login: m.last_login,
+                    allowed_ip: p.allowed_ips.get(&m.id).cloned(),
                 })
                 .collect();
             members.sort_by(|a, b| (role_rank(a.role), a.username.as_str()).cmp(&(role_rank(b.role), b.username.as_str())));
@@ -516,7 +545,7 @@ impl OrgService {
                 issued,
                 backup_warning: s.backup_warning(t, BACKUP_MAX_AGE_DAYS).map(|w| w.to_string()),
                 path: self.path.display().to_string(),
-                settings: SettingsView { default_password_set: p.settings.default_password.is_some(), otp_required: p.settings.otp_required },
+                settings: SettingsView { default_password_set: p.settings.default_password.is_some(), otp_required: p.settings.otp_required, cert_hours: (p.settings.cert_lifetime_secs() / 3600) as u32, cert_bind_ip: p.settings.cert_bind_ip },
                 admin_account: admin_account_name(&org.name, &org.root().username),
                 emergency: EmergencyInfo { exists: p.emergency.is_some(), fingerprint: p.emergency.as_ref().map(|k| k.fingerprint.clone()), created_at: p.emergency.as_ref().map(|k| k.created_at), active: self.emergency_active() },
                 retired: org
@@ -546,6 +575,29 @@ impl OrgService {
             }
             if let Some(o) = otp_required {
                 s.data_mut().settings.otp_required = o;
+            }
+            if s.save().is_err() {
+                s.data_mut().settings = before;
+                return Err(inv("저장하지 못했습니다. 다시 시도하세요"));
+            }
+            Ok(())
+        })
+    }
+
+    /// How long certificates last and whether they are also tied to the member's IP on the servers (`None` leaves a value).
+    pub fn set_cert_policy(&self, hours: Option<u32>, bind_ip: Option<bool>) -> Result<()> {
+        self.with(|s| {
+            let actor = Self::root_id(s);
+            authz::can(&s.data().org, &actor, &Action::AddServer, now()).map_err(org_err)?;
+            let before = s.data().settings.clone();
+            if let Some(h) = hours {
+                if !(CERT_HOURS_MIN..=CERT_HOURS_MAX).contains(&h) {
+                    return Err(inv(format!("인증서 유효 시간은 {CERT_HOURS_MIN}~{CERT_HOURS_MAX}시간 사이로 정하세요")));
+                }
+                s.data_mut().settings.cert_hours = Some(h);
+            }
+            if let Some(b) = bind_ip {
+                s.data_mut().settings.cert_bind_ip = b;
             }
             if s.save().is_err() {
                 s.data_mut().settings = before;
@@ -656,8 +708,20 @@ impl OrgService {
         Ok(NewMember { username: m.username.clone(), initial_password: pw.to_string() })
     }
 
-    /// Add a sub-admin (`parent_id` ignored: always under root) or a user (under root or a sub-admin).
+    /// Add a sub-admin (`parent_id` ignored: always under root) or a user (under root or a sub-admin), who may sign
+    /// in from `allowed_ip` only: one address or one range.
+    pub fn add_member_in(&self, role: Role, username: &str, parent_id: Option<&str>, allowed_ip: &str) -> Result<NewMember> {
+        let net = net::AllowedNet::parse(allowed_ip).map_err(inv)?;
+        self.add_member_inner(role, username, parent_id, Some(net.text()))
+    }
+
+    /// A member with no allowed address yet (cannot sign in until one is set): for tests of everything else.
+    #[cfg(test)]
     pub fn add_member(&self, role: Role, username: &str, parent_id: Option<&str>) -> Result<NewMember> {
+        self.add_member_inner(role, username, parent_id, None)
+    }
+
+    fn add_member_inner(&self, role: Role, username: &str, parent_id: Option<&str>, allowed: Option<String>) -> Result<NewMember> {
         self.with(|s| {
             let default_pw = s.data().settings.default_password.clone().ok_or_else(|| inv(NEED_DEFAULT_PASSWORD))?;
             if username == admin_account_name(&s.data().org.name, &s.data().org.root().username) {
@@ -685,10 +749,38 @@ impl OrgService {
             let _ = parent;
             let m = s.data_mut().org.member_mut(&id).ok_or_else(|| inv("member vanished"))?;
             let shown = Self::credentials_for(m, &default_pw)?;
+            if let Some(a) = &allowed {
+                s.data_mut().allowed_ips.insert(id.clone(), a.clone());
+            }
             s.data().org.validate().map_err(org_err)?;
             s.save().map_err(org_err)?;
             Ok(shown)
         })
+    }
+
+    /// Change the one address or range a member may sign in from. What the member has open ends now.
+    pub fn set_member_net(&self, id: &str, allowed_ip: &str) -> Result<()> {
+        let net = net::AllowedNet::parse(allowed_ip).map_err(inv)?;
+        self.with(|s| {
+            let actor = Self::root_id(s);
+            authz::can(&s.data().org, &actor, &Action::SetDisabled { user: id.to_string() }, now()).map_err(org_err)?;
+            let m = s.data().org.member(id).ok_or_else(|| inv("구성원을 찾을 수 없습니다"))?;
+            if m.role == Role::Root {
+                return Err(inv("root 는 이 PC 에서만 쓰므로 허용 IP 가 필요 없습니다"));
+            }
+            let before = s.data().allowed_ips.get(id).cloned();
+            s.data_mut().allowed_ips.insert(id.to_string(), net.text());
+            if s.save().is_err() {
+                match before {
+                    Some(b) => s.data_mut().allowed_ips.insert(id.to_string(), b),
+                    None => s.data_mut().allowed_ips.remove(id),
+                };
+                return Err(inv("저장하지 못했습니다. 다시 시도하세요"));
+            }
+            Ok(())
+        })?;
+        self.link_forget_member(id);
+        Ok(())
     }
 
     /// A new initial password, and the second factor is cleared so the person sets it up again (a lost phone, a forgotten password).
@@ -777,6 +869,7 @@ impl OrgService {
             let affected = Self::servers_touching(s, id);
             let name = s.data().org.member(id).map(|m| m.username.clone());
             s.data_mut().org.remove_member(id).map_err(org_err)?;
+            s.data_mut().allowed_ips.remove(id);
             if let Some(n) = name {
                 s.data_mut().retired_clean.remove(&n); // a fresh start: nothing is known to be cleaned up yet
                 s.data_mut().retired_on.insert(n, affected.iter().map(|a| a.id.clone()).collect());
@@ -1720,7 +1813,7 @@ mod tests {
         let broken = d.path().join("broken.backup");
         {
             let p = d.path().join("tmp-broken.ess-org");
-            let payload = Payload { org: Org { name: "x".into(), members: vec![], servers: vec![], grants: vec![], issued: vec![], next_serial: 1, retired_usernames: vec![] }, enrolled: BTreeMap::new(), access: BTreeMap::new(), sudo_access: BTreeMap::new(), link: None, settings: OrgSettings::default(), retired_clean: BTreeMap::new(), retired_on: BTreeMap::new(), admin_on: BTreeSet::new(), locked: BTreeSet::new(), emergency: None, emergency_on: BTreeSet::new() };
+            let payload = Payload { org: Org { name: "x".into(), members: vec![], servers: vec![], grants: vec![], issued: vec![], next_serial: 1, retired_usernames: vec![] }, enrolled: BTreeMap::new(), access: BTreeMap::new(), sudo_access: BTreeMap::new(), link: None, settings: OrgSettings::default(), retired_clean: BTreeMap::new(), retired_on: BTreeMap::new(), admin_on: BTreeSet::new(), locked: BTreeSet::new(), emergency: None, emergency_on: BTreeSet::new(), allowed_ips: BTreeMap::new() };
             let (st, _) = OrgStore::create(&p, PW, payload).unwrap();
             drop(st);
             std::fs::copy(&p, &broken).unwrap();

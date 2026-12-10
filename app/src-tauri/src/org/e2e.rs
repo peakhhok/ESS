@@ -290,8 +290,8 @@ async fn from_creating_the_organization_to_a_member_logging_in_and_being_shut_ou
 
     // ---- 3. members and permissions --------------------------------------------------------------------------
     step!("3. 구성원을 만들고 서버 접속 권한을 준다");
-    let na = host.add_member(Role::User, &alice, None).unwrap();
-    let nb = host.add_member(Role::User, &bob, None).unwrap();
+    let na = host.add_member_in(Role::User, &alice, None, "127.0.0.1").unwrap();
+    let nb = host.add_member_in(Role::User, &bob, None, "127.0.0.0/24").unwrap();
     say!("두 구성원 모두 같은 '사용자 기본 비밀번호'를 받는다 (첫 로그인에서 바꿔야 함): {}", if na.initial_password == nb.initial_password { "같음" } else { "다름" });
     assert_eq!(na.initial_password, DEFAULT_PW);
     let view = host.view().unwrap();
@@ -442,6 +442,15 @@ async fn from_creating_the_organization_to_a_member_logging_in_and_being_shut_ou
     let forged_key = eph.with_certificate(&forged.certificate_openssh).unwrap();
     assert!(fx.login(&srv, &forged_key, &alice).await.is_err());
     say!("다른 CA 가 같은 이름({alice})으로 만든 인증서: 거부 (이 서버는 조직 CA 만 믿음)");
+    // a certificate tied to an address (the `source-address` option): the server's sshd keeps to it
+    let ca = host.with(|s| OrgService::ca(s)).unwrap();
+    for (addr, works) in [("10.0.0.0/24", false), ("127.0.0.1", true)] {
+        let eph = EphemeralKey::generate(now()).unwrap();
+        let c = issue_user_certificate(&ca, &CertRequest::new(&alice, eph.public_openssh(), 10, now()).with_source_address(addr)).unwrap();
+        let tied = eph.with_certificate(&c.certificate_openssh).unwrap();
+        assert_eq!(fx.login(&srv, &tied, &alice).await.is_ok(), works, "source-address {addr}");
+        say!("source-address={addr} 로 묶은 인증서를 127.0.0.1 에서 쓰면: {}", if works { "통과" } else { "서버가 거부" });
+    }
     let plain = generate_key("plain", now()).unwrap();
     assert!(fx.login(&srv, &plain, &alice).await.is_err());
     say!("인증서 없이 평범한 ssh 키로 {alice} 계정 접속: 거부 (계정에 authorized_keys 가 없음)");
@@ -519,7 +528,7 @@ async fn the_member_pc_keeps_no_secret_on_disk_and_the_host_answers_every_failur
     let host = Arc::new(OrgService::new(hd.path().join("organization.ess-org")));
     host.create("Acme", "boss", ORG_PW).unwrap();
     host.set_settings(Some(DEFAULT_PW), Some(false)).unwrap();
-    host.add_member(Role::User, "carol", None).unwrap();
+    host.add_member_in(Role::User, "carol", None, "127.0.0.1").unwrap();
     let (identity, fp) = host.link_identity().unwrap();
     let h2 = host.clone();
     let handler: ess_link::Handler = Arc::new(move |ip, req| {

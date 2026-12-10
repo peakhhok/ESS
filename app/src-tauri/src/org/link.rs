@@ -219,6 +219,27 @@ impl OrgService {
         Ok(m.clone())
     }
 
+    /// Is `ip` inside the one address or range this member may sign in from? No entry (or an unreadable one): no.
+    fn ip_allowed(&self, member_id: &str, ip: IpAddr) -> bool {
+        self.with(|s| Ok(s.data().allowed_ips.get(member_id).and_then(|t| super::net::AllowedNet::parse(t).ok()).is_some_and(|n| n.contains(ip)))).unwrap_or(false)
+    }
+
+    /// Every request that carries a session token must still come from the member's allowed address
+    /// (the administrator may have narrowed it since the sign-in): otherwise that sign-in is over.
+    fn check_session_ip(&self, tok: &str, ip: IpAddr) -> Result<()> {
+        let id = {
+            let m = self.link().sessions.lock().unwrap_or_else(|e| e.into_inner());
+            m.get(tok).map(|x| x.member_id.clone())
+        };
+        let Some(id) = id else { return Ok(()) }; // unknown token: the request itself answers that
+        if self.ip_allowed(&id, ip) {
+            Ok(())
+        } else {
+            self.drop_sessions_of(&id);
+            Err(ended())
+        }
+    }
+
     /// Check a password with the shared lock-out: the failure is written down *before* the (slow) check and
     /// wiped only when the whole sign-in succeeds, so parallel guesses cannot all slip through one count.
     fn counted_password_check(&self, username: &str, hash: &str, password: &str, known: bool) -> bool {
@@ -249,6 +270,15 @@ impl OrgService {
             Ok(s.data().org.member_by_username(username).filter(|m| !m.disabled && m.role != Role::Root).map(|m| Snapshot { id: m.id.clone(), hash: m.password_hash.clone(), enrolled: m.totp_enrolled, must_change: m.must_change_password }))
         });
         let snap = snap.unwrap_or(None);
+        // The member's one allowed address or range comes first: from anywhere else the password is not even looked
+        // at, and nothing is counted against the name (so a stranger cannot lock a member out). The answer is the same
+        // as for a wrong password and takes as long (a dummy check), so it tells nothing about who is a member.
+        if let Some(sn) = &snap {
+            if !self.ip_allowed(&sn.id, ip) {
+                let _ = verify_password(password, dummy_hash());
+                return Err(deny());
+            }
+        }
         let known = snap.is_some();
         let hash = snap.as_ref().map(|s| s.hash.as_str()).unwrap_or("");
         if !self.counted_password_check(username, hash, password, known) {
@@ -447,7 +477,7 @@ impl OrgService {
             let grant = s.data().org.active_grant(&id, server_id, t).cloned().ok_or_else(|| inv("이 서버에 대한 권한이 없거나 만료됐습니다"))?;
             let server = s.data().org.server(server_id).cloned().ok_or_else(|| inv("서버를 찾을 수 없습니다"))?;
             // never past the member's own permission, and never with a host clock that went backwards
-            let mut life = DEFAULT_LIFETIME_SECS;
+            let mut life = s.data().settings.cert_lifetime_secs();
             if let Some(until) = grant.expires_at {
                 life = life.min(until.saturating_sub(t));
             }
@@ -459,7 +489,13 @@ impl OrgService {
             }
             let ca = Self::ca(s)?;
             let serial = s.data_mut().org.next_serial_at(t);
-            let issued = issue_user_certificate(&ca, &CertRequest::new(&m.username, public_key, serial, t).with_lifetime(life)).map_err(|e| inv(format!("인증서를 만들지 못했습니다: {e}")))?;
+            let mut req = CertRequest::new(&m.username, public_key, serial, t).with_lifetime(life);
+            if s.data().settings.cert_bind_ip {
+                // the servers only accept the certificate from the member's own address or range
+                let net = s.data().allowed_ips.get(&id).and_then(|t| super::net::AllowedNet::parse(t).ok()).ok_or_else(|| inv("이 구성원의 허용 IP 가 없습니다"))?;
+                req = req.with_source_address(net.text());
+            }
+            let issued = issue_user_certificate(&ca, &req).map_err(|e| inv(format!("인증서를 만들지 못했습니다: {e}")))?;
             s.data_mut()
                 .org
                 .record_issued(IssuedCert { serial, user_id: id.clone(), key_id: issued.record.key_id.clone(), issued_at: t, valid_after: issued.record.valid_after, valid_before: issued.record.valid_before, server_ids: vec![server_id.to_string()] })
@@ -573,6 +609,12 @@ pub async fn handle(svc: Arc<OrgService>, ip: IpAddr, req: Value) -> Value {
 fn handle_blocking(svc: &OrgService, ip: IpAddr, req: &Value) -> Value {
     let tok = text(req, "token");
     let op = text(req, "op");
+    // a sign-in that moved to an address the member is not allowed from is over
+    if !matches!(op.as_str(), "login" | "info" | "logout") {
+        if let Err(e) = svc.check_session_ip(&tok, ip) {
+            return fail(e);
+        }
+    }
     let out: Result<Value> = match op.as_str() {
         "login" => svc.link_login(ip, &text(req, "username"), &text(req, "password"), &text(req, "code")).map(|l| json!({ "ok": true, "token": l.token, "stage": l.stage, "username": l.username, "role": l.role, "org": l.org })),
         "change_password" => svc.link_change_password(&tok, &text(req, "old"), &text(req, "new")).map(|st| json!({ "ok": true, "stage": st })),
@@ -612,7 +654,7 @@ mod tests {
         let s = OrgService::new(d.path().join("organization.ess-org"));
         s.create("Acme", "hhok", PW).unwrap();
         s.set_settings(Some(DPW), Some(true)).unwrap();
-        let nm = s.add_member(Role::User, "park", None).unwrap();
+        let nm = s.add_member_in(Role::User, "park", None, IP).unwrap();
         let park = s.view().unwrap().members.iter().find(|m| m.username == "park").unwrap().id.clone();
         let web = s.add_server("web", "10.0.0.1", 22, "vault-web").unwrap();
         s.grant(&park, &web, expires, false).unwrap();
@@ -779,6 +821,69 @@ mod tests {
     }
 
     #[test]
+    fn a_member_can_only_sign_in_from_their_one_address_and_strangers_cannot_lock_them_out() {
+        let (_d, s, initial, park, _web) = setup(None);
+        let (_tok, _secret, _) = onboard(&s, &initial);
+        s.set_settings(None, Some(false)).unwrap(); // a code can be used once; the address rules are what is tested here
+        let outside: IpAddr = "198.51.100.9".parse().unwrap();
+        // from anywhere else: refused with the same words as a wrong password, however often it is tried
+        let wrong = s.link_login(ip(), "park", "wrong password 123", "").unwrap_err().to_string();
+        let _ = s.link_login(ip(), "park", "x", ""); // keeps the count honest below
+        for _ in 0..12 {
+            assert_eq!(s.link_login(outside, "park", NEW_PW, "").unwrap_err().to_string(), wrong);
+        }
+        // ...and nothing was counted against the name: the member signs in from their own address at once
+        let l0 = s.link_login(ip(), "park", NEW_PW, "").expect("a stranger must not be able to lock a member out");
+        // a token used from another address ends that sign-in
+        assert!(s.check_session_ip(&l0.token, ip()).is_ok());
+        assert!(s.check_session_ip(&l0.token, outside).is_err());
+        assert!(s.link_servers(&l0.token).is_err(), "and the sign-in stays ended");
+        let l = s.link_login(ip(), "park", NEW_PW, "").unwrap();
+        // narrowing the address ends what is open and applies to the next sign-in
+        s.set_member_net(&park, "10.9.0.0/16").unwrap();
+        assert!(s.link_servers(&l.token).is_err());
+        assert!(s.link_login(ip(), "park", NEW_PW, "").is_err());
+        s.set_member_net(&park, &format!("{IP}")).unwrap();
+        assert!(s.link_login(ip(), "park", NEW_PW, "").is_ok());
+    }
+
+    #[test]
+    fn a_member_without_an_address_cannot_sign_in_and_an_address_is_required_to_add_one() {
+        let (_d, s, _initial, _park, _web) = setup(None);
+        assert!(s.add_member_in(Role::User, "kim", None, "").is_err());
+        assert!(s.add_member_in(Role::User, "kim", None, "10.0.0.1, 10.0.0.2").is_err());
+        assert!(s.add_member_in(Role::User, "kim", None, "0.0.0.0/0").is_err());
+        assert!(!s.view().unwrap().members.iter().any(|m| m.username == "kim"), "a refused address adds nobody");
+        // a member made before addresses existed has none: no sign-in until the administrator sets one
+        let nm = s.add_member(Role::User, "lee", None).unwrap();
+        assert!(s.link_login(ip(), "lee", &nm.initial_password, "").is_err());
+        let (lee_id, lee_ip) = s.view().unwrap().members.iter().find(|m| m.username == "lee").map(|m| (m.id.clone(), m.allowed_ip.clone())).unwrap();
+        assert_eq!(lee_ip, None);
+        s.set_member_net(&lee_id, "10.1.2.0/24").unwrap();
+        assert_eq!(s.view().unwrap().members.iter().find(|m| m.username == "lee").unwrap().allowed_ip.as_deref(), Some("10.1.2.0/24"));
+        assert!(s.link_login(ip(), "lee", &nm.initial_password, "").is_ok());
+        assert!(s.set_member_net(&s.view().unwrap().root_id, "10.0.0.1").is_err(), "the root has no address");
+    }
+
+    #[test]
+    fn the_certificate_life_is_the_organizations_choice_and_can_be_tied_to_the_members_address() {
+        let (_d, s, initial, _park, web) = setup(None);
+        let (tok, _, _) = onboard(&s, &initial);
+        let t = now();
+        let got = s.link_issue(&tok, &web, &pubkey()).unwrap();
+        assert!(got.valid_before >= t + 8 * 3600 - 2 && got.valid_before <= t + 8 * 3600 + 5, "8 hours by default");
+        let info = ess_host::ca::verify_issued(&s.ca_public().unwrap(), &got.certificate).unwrap();
+        assert_eq!(info.source_address, None);
+        assert!(s.set_cert_policy(Some(0), None).is_err() && s.set_cert_policy(Some(25), None).is_err());
+        s.set_cert_policy(Some(2), Some(true)).unwrap();
+        assert_eq!((s.view().unwrap().settings.cert_hours, s.view().unwrap().settings.cert_bind_ip), (2, true));
+        let got = s.link_issue(&tok, &web, &pubkey()).unwrap();
+        assert!(got.valid_before <= now() + 2 * 3600 + 5, "now 2 hours");
+        let info = ess_host::ca::verify_issued(&s.ca_public().unwrap(), &got.certificate).unwrap();
+        assert_eq!(info.source_address.as_deref(), Some(IP), "the certificate only works from the member's address");
+    }
+
+    #[test]
     fn a_locked_organization_answers_nothing_and_sessions_end_with_the_lock() {
         let (_d, s, initial, _park, _web) = setup(None);
         let (tok, _, _) = onboard(&s, &initial);
@@ -790,7 +895,8 @@ mod tests {
 
     #[tokio::test]
     async fn it_works_end_to_end_over_the_pinned_channel() {
-        let (_d, s, initial, _park, web) = setup(None);
+        let (_d, s, initial, park, web) = setup(None);
+        s.set_member_net(&park, "127.0.0.1").unwrap(); // the test connects from this machine
         let s = Arc::new(s);
         let (identity, fp) = s.link_identity().unwrap();
         let h2 = s.clone();
@@ -834,7 +940,8 @@ mod tests {
 
     #[tokio::test]
     async fn locking_the_vault_keeps_a_serving_host_open_for_its_members_but_closes_one_that_is_not_serving() {
-        let (_d, s, initial, _park, _web) = setup(None);
+        let (_d, s, initial, park, _web) = setup(None);
+        s.set_member_net(&park, "127.0.0.1").unwrap(); // the test connects from this machine
         let s = Arc::new(s);
         let (identity, fp) = s.link_identity().unwrap();
         let h2 = s.clone();

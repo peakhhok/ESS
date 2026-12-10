@@ -5,7 +5,7 @@
 //! * certificate type user, exactly ONE principal = the user name;
 //! * key ID `<username>#<serial>` (ASCII, no spaces; sshd logs it at INFO, the log collector reads it);
 //! * valid from `now - 300 s` (clock skew) until `now + lifetime` (default 8 h, 5 min ..= 30 days);
-//! * extensions exactly `permit-pty` and `permit-port-forwarding`, no critical options;
+//! * extensions exactly `permit-pty` and `permit-port-forwarding`, no critical options (except an optional `source-address`);
 //! * only ed25519 user keys (an RSA key would be signed with SHA-1 by clients and refused by OpenSSH 8.8+).
 //!
 //! Signing uses `ssh-key` 0.6 (the version `ess-core` uses). `tests/ca_real_sshd.rs` proves that a real
@@ -137,6 +137,8 @@ pub struct CertRequest {
     pub now: u64,
     /// How long the certificate is valid from `now`, seconds.
     pub lifetime_secs: u64,
+    /// When set, the certificate only works from these addresses (`source-address`: comma-separated IPs / CIDR).
+    pub source_address: Option<String>,
 }
 
 impl CertRequest {
@@ -153,7 +155,14 @@ impl CertRequest {
             serial,
             now,
             lifetime_secs: DEFAULT_LIFETIME_SECS,
+            source_address: None,
         }
+    }
+
+    /// Only let the certificate be used from `addr` (an IP or a CIDR range), checked by the server's sshd.
+    pub fn with_source_address(mut self, addr: impl Into<String>) -> Self {
+        self.source_address = Some(addr.into());
+        self
     }
 
     pub fn with_lifetime(mut self, secs: u64) -> Self {
@@ -229,6 +238,9 @@ pub fn issue_user_certificate(ca: &CaKey, req: &CertRequest) -> Result<IssuedCer
     b.key_id(key_id.clone()).map_err(sign_err)?;
     b.cert_type(CertType::User).map_err(sign_err)?;
     b.valid_principal(req.username.clone()).map_err(sign_err)?;
+    if let Some(addr) = &req.source_address {
+        b.critical_option("source-address", addr.clone()).map_err(sign_err)?;
+    }
     for e in EXTENSIONS {
         b.extension(e, "").map_err(sign_err)?;
     }
@@ -262,6 +274,8 @@ pub struct CertInfo {
     pub public_key_fingerprint: String,
     /// `SHA256:…` of the signing CA.
     pub ca_fingerprint: String,
+    /// The `source-address` the certificate is limited to, when it has one.
+    pub source_address: Option<String>,
 }
 
 impl CertInfo {
@@ -314,9 +328,11 @@ pub fn verify_issued(ca_public: &str, cert_text: &str) -> Result<CertInfo> {
             "키 ID 가 <사용자이름>#<발급번호> 가 아닙니다",
         ));
     }
-    if !cert.critical_options().is_empty() {
-        return Err(CaError::UnexpectedShape("critical option 이 있습니다"));
+    // the only critical option this module ever sets is `source-address`
+    if cert.critical_options().keys().any(|k| k != "source-address") {
+        return Err(CaError::UnexpectedShape("source-address 밖의 critical option 이 있습니다"));
     }
+    let source_address = cert.critical_options().get("source-address").cloned();
     let mut extensions: Vec<String> = cert.extensions().keys().cloned().collect();
     extensions.sort();
     let mut expected: Vec<String> = EXTENSIONS.iter().map(|s| s.to_string()).collect();
@@ -341,6 +357,7 @@ pub fn verify_issued(ca_public: &str, cert_text: &str) -> Result<CertInfo> {
         extensions,
         public_key_fingerprint: cert.public_key().fingerprint(HashAlg::Sha256).to_string(),
         ca_fingerprint: ca_fp.to_string(),
+        source_address,
     })
 }
 
@@ -469,6 +486,17 @@ mod tests {
         assert_eq!(cert.signature_key(), ca.key.public_key().key_data());
         assert!(cert.comment().is_empty());
         cert.verify_signature().unwrap();
+    }
+
+    #[test]
+    fn a_source_address_is_the_one_critical_option_allowed() {
+        let ca = CaKey::generate().unwrap();
+        let (_, upub) = user_key();
+        let issued = issue_user_certificate(&ca, &CertRequest::new("alice", upub.clone(), 7, NOW).with_source_address("10.0.0.0/24")).unwrap();
+        let info = verify_issued(&ca.public_openssh(), &issued.certificate_openssh).unwrap();
+        assert_eq!(info.source_address.as_deref(), Some("10.0.0.0/24"));
+        let plain = issue_user_certificate(&ca, &CertRequest::new("alice", upub, 8, NOW)).unwrap();
+        assert_eq!(verify_issued(&ca.public_openssh(), &plain.certificate_openssh).unwrap().source_address, None);
     }
 
     #[test]

@@ -196,6 +196,18 @@ function paintSettings(body: HTMLElement, v: OrgView, repaint: () => Promise<voi
         h("button", { class: "btn primary", onclick: busy(async () => {
           await api.org("settings_set", { otp_required: otp.checked }); toast(otp.checked ? t("OTP 를 켰습니다") : t("OTP 를 껐습니다")); await repaint();
         }) }, t("저장")))));
+  const hours = h("input", { type: "number", min: "1", max: "24", step: "1", value: String(v.settings.cert_hours), style: "width:5em" }) as HTMLInputElement;
+  const bind = h("input", { type: "checkbox" }) as HTMLInputElement;
+  bind.checked = v.settings.cert_bind_ip;
+  body.append(h("div", { class: "card org-form" },
+    h("h2", {}, t("접속 인증서")),
+    h("p", { class: "hint" }, t("구성원이 서버에 들어갈 때 받는 인증서의 유효 시간입니다(1~24시간). 짧을수록 권한을 거둔 뒤 서버에 닿지 못했을 때의 위험이 줄고, 길수록 이 PC 가 꺼져 있어도 오래 쓸 수 있습니다. 바꾼 뒤 새로 받는 인증서부터 적용됩니다.")),
+    h("div", { class: "field" }, h("span", { class: "label" }, t("유효 시간")), h("div", { class: "org-inline" }, hours, h("span", {}, t("시간")))),
+    h("p", { class: "hint" }, t("서버에서도 구성원의 허용 IP 에서만 쓰이게 하려면 아래를 켜세요. 서버가 보는 주소와 호스트가 보는 주소가 다른 환경(공유기 뒤, VPN 등)에서는 켜면 로그인이 막힐 수 있으니 확인한 뒤에 켜세요.")),
+    h("div", { class: "org-inline" }, h("label", { class: "check", style: "flex:1" }, bind, " ", t("인증서도 허용 IP 에서만 쓰게 하기")),
+      h("button", { class: "btn primary", onclick: busy(async () => {
+        await api.org("cert_policy_set", { hours: Number(hours.value), bind_ip: bind.checked }); toast(t("저장했습니다")); await repaint();
+      }) }, t("저장")))));
   paintRetired(body, v, repaint);
   // the organization file itself: CA, backup, its password
   paintFile(body, v);
@@ -321,12 +333,24 @@ function memberRow(m: OrgMember, repaint: () => Promise<void>, depth: number, al
   if (m.disabled) pills.push(h("span", { class: "pill bad" }, t("비활성")));
   if (m.role !== "root" && !m.totp_enrolled) pills.push(h("span", { class: "pill warn", title: t("본인이 인증 앱에 등록하는 단계가 아직 없는 상태입니다") }, t("2단계 미등록")));
   if (m.must_change_password) pills.push(h("span", { class: "pill warn" }, t("처음 비밀번호")));
+  if (m.role !== "root") pills.push(m.allowed_ip
+    ? h("span", { class: "pill", title: t("이 주소에서만 로그인할 수 있습니다") }, t("허용 IP {0}", m.allowed_ip))
+    : h("span", { class: "pill bad", title: t("허용 IP 를 정해야 로그인할 수 있습니다") }, t("허용 IP 없음 — 로그인 불가")));
   const act = (label: string, fn: () => Promise<void>, kind = "") => h("button", { class: `btn small ${kind}`, onclick: busy(fn) }, label);
   const actions: HTMLElement[] = [];
   if (m.role !== "root") {
     actions.push(act(m.disabled ? t("활성화") : t("비활성화"), async () => {
       const r = await api.org<{ affected: AffectedServer[] }>("set_disabled", { id: m.id, disabled: !m.disabled });
       await bringInLine(r.affected, repaint, m.username, m.disabled ? "enable" : "disable");
+    }));
+    actions.push(act(t("허용 IP"), async () => {
+      const ip = h("input", { type: "text", spellcheck: false, value: m.allowed_ip ?? "", placeholder: t("예: 203.0.113.7 또는 10.0.0.0/24") });
+      const pick = await modal(t("허용 IP 바꾸기"), h("div", {}, field(t("{0} 님이 로그인할 수 있는 주소", m.username), ip, t("IP 주소 하나나 대역 하나만 적습니다. 바꾸면 지금 열려 있는 로그인은 끝납니다. 이미 받은 인증서는 만료될 때까지 서버에서 쓸 수 있습니다."))), [{ label: t("취소"), kind: "ghost" }, { label: t("저장"), kind: "primary" }]);
+      if (pick !== 1) return;
+      await api.org("set_member_net", { id: m.id, allowed_ip: ip.value.trim() });
+      try { localStorage.setItem("ess.org.lastNet", ip.value.trim()); } catch { /* ignore */ }
+      toast(t("허용 IP 를 저장했습니다"));
+      await repaint();
     }));
     actions.push(act(t("초기화"), async () => {
       const pick = await modal(t("초기화"), h("p", {}, t("{0} 님의 비밀번호·2단계 인증·복구 코드를 새로 만듭니다. 이전 값은 쓸 수 없게 됩니다.", m.username)), [{ label: t("취소"), kind: "ghost" }, { label: t("초기화"), kind: "primary" }]);
@@ -369,12 +393,17 @@ function paintMembers(body: HTMLElement, v: OrgView, repaint: () => Promise<void
     }
     const name = h("input", { type: "text", maxlength: "31", spellcheck: false, placeholder: t("영문 소문자로 시작, 2~31자") });
     const parent = h("select", {}, h("option", { value: root.id }, `${root.username} (root)`), ...subs.map((s) => h("option", { value: s.id }, `${s.username} (${t("부관리자")})`))) as HTMLSelectElement;
+    let last = "";
+    try { last = localStorage.getItem("ess.org.lastNet") ?? ""; } catch { /* ignore */ }
+    const ip = h("input", { type: "text", spellcheck: false, value: last, placeholder: t("예: 203.0.113.7 또는 10.0.0.0/24") });
     const fields = [field(t("사용자 이름"), name, t("서버에서 이 이름으로 계정이 만들어집니다. 영문 소문자·숫자·_·- 만 쓰며, 만든 뒤에는 바꿀 수 없습니다."))];
     if (role === "user") fields.push(field(t("속할 곳"), parent));
+    fields.push(field(t("로그인할 수 있는 IP (필수)"), ip, t("이 사람은 이 주소에서만 호스트에 로그인할 수 있습니다. IP 주소 하나(203.0.113.7)나 대역 하나(10.0.0.0/24)만 적습니다. 보통 조직의 사내망 대역을 적습니다.")));
     const pick = await modal(role === "subadmin" ? t("부관리자 추가") : t("사용자 추가"), h("div", {}, ...fields), [{ label: t("취소"), kind: "ghost" }, { label: t("추가"), kind: "primary" }]);
     if (pick !== 1) return;
     try {
-      const m = await api.org<OrgNewMember>("add_member", { role, username: name.value.trim(), parent_id: role === "user" ? parent.value : null });
+      const m = await api.org<OrgNewMember>("add_member", { role, username: name.value.trim(), parent_id: role === "user" ? parent.value : null, allowed_ip: ip.value.trim() });
+      try { localStorage.setItem("ess.org.lastNet", ip.value.trim()); } catch { /* ignore */ }
       await repaint();
       await showNewMember(m, t("새 구성원"));
     } catch (e) { toast(errText(e), "err"); }

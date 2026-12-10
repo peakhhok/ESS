@@ -162,5 +162,22 @@
  "이 PC 에서 이 서버에 접속할 때는 금고의 키 대신 조직 관리 계정(인증서)으로 들어갑니다": "From this PC the server is reached through the organization's administration account (certificate) instead of the vault's key",
  "비밀번호와 개인 키 로그인을 막고, 조직 인증서와 호스트의 비상 키로만 들어오게 합니다": "Blocks password and personal-key logins; only organization certificates and the host's emergency key get in",
  "이 서버는 조직이 발급한 인증서(와 호스트의 비상 키)로만 들어올 수 있습니다": "This server accepts only certificates issued by the organization (and the host's emergency key)",
- "🔒 조직 전용": "🔒 Organization only"
+ "🔒 조직 전용": "🔒 Organization only",
+ "접속 인증서": "Access certificate",
+ "구성원이 서버에 들어갈 때 받는 인증서의 유효 시간입니다(1~24시간). 짧을수록 권한을 거둔 뒤 서버에 닿지 못했을 때의 위험이 줄고, 길수록 이 PC 가 꺼져 있어도 오래 쓸 수 있습니다. 바꾼 뒤 새로 받는 인증서부터 적용됩니다.": "How long the certificate a member gets for a server is valid (1–24 hours). The shorter it is, the smaller the risk when access was withdrawn but a server could not be reached; the longer it is, the longer it keeps working while this PC is off. It applies to certificates issued after the change.",
+ "유효 시간": "Valid for",
+ "서버에서도 구성원의 허용 IP 에서만 쓰이게 하려면 아래를 켜세요. 서버가 보는 주소와 호스트가 보는 주소가 다른 환경(공유기 뒤, VPN 등)에서는 켜면 로그인이 막힐 수 있으니 확인한 뒤에 켜세요.": "Turn this on to make the servers accept a certificate only from the member's allowed IP. Where the address the server sees differs from the one the host sees (behind a router, a VPN…), turning it on can block sign-ins, so check first.",
+ "인증서도 허용 IP 에서만 쓰게 하기": "Also limit certificates to the allowed IP",
+ "이 주소에서만 로그인할 수 있습니다": "Can sign in from this address only",
+ "허용 IP {0}": "Allowed IP {0}",
+ "허용 IP 를 정해야 로그인할 수 있습니다": "An allowed IP must be set before this member can sign in",
+ "허용 IP 없음 — 로그인 불가": "No allowed IP — cannot sign in",
+ "허용 IP": "Allowed IP",
+ "예: 203.0.113.7 또는 10.0.0.0/24": "e.g. 203.0.113.7 or 10.0.0.0/24",
+ "허용 IP 바꾸기": "Change allowed IP",
+ "{0} 님이 로그인할 수 있는 주소": "Address {0} may sign in from",
+ "IP 주소 하나나 대역 하나만 적습니다. 바꾸면 지금 열려 있는 로그인은 끝납니다. 이미 받은 인증서는 만료될 때까지 서버에서 쓸 수 있습니다.": "Enter one IP address or one range. Changing it ends any sign-in that is open now. A certificate already issued still works on the servers until it expires.",
+ "허용 IP 를 저장했습니다": "Allowed IP saved",
+ "로그인할 수 있는 IP (필수)": "IP allowed to sign in (required)",
+ "이 사람은 이 주소에서만 호스트에 로그인할 수 있습니다. IP 주소 하나(203.0.113.7)나 대역 하나(10.0.0.0/24)만 적습니다. 보통 조직의 사내망 대역을 적습니다.": "This person can sign in to the host from this address only. Enter one IP address (203.0.113.7) or one range (10.0.0.0/24). Usually the organization's internal network range."
 }

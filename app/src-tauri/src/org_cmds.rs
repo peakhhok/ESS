@@ -396,6 +396,9 @@ pub async fn call(_app: AppHandle, state: State<'_, AppState>, op: &str, a: Valu
                 username: String,
                 #[serde(default)]
                 parent_id: Option<String>,
+                /// The one IP or range the member may sign in from (required).
+                #[serde(default)]
+                allowed_ip: String,
             }
             let a: A = args(&a)?;
             let role = match a.role.as_str() {
@@ -404,7 +407,7 @@ pub async fn call(_app: AppHandle, state: State<'_, AppState>, op: &str, a: Valu
                 _ => return Err("역할은 부관리자나 사용자여야 합니다".into()),
             };
             let o2 = o.clone();
-            let m = tauri::async_runtime::spawn_blocking(move || o2.add_member(role, a.username.trim(), a.parent_id.as_deref())).await.map_err(|x| x.to_string())?.map_err(e)?;
+            let m = tauri::async_runtime::spawn_blocking(move || o2.add_member_in(role, a.username.trim(), a.parent_id.as_deref(), &a.allowed_ip)).await.map_err(|x| x.to_string())?.map_err(e)?;
             ok(m)
         }
         "reset_member" => {
@@ -822,6 +825,30 @@ pub async fn call(_app: AppHandle, state: State<'_, AppState>, op: &str, a: Valu
             let a: A = args(&a)?;
             let o2 = o.clone();
             tauri::async_runtime::spawn_blocking(move || o2.set_settings(a.default_password.as_deref(), a.otp_required)).await.map_err(|x| x.to_string())?.map_err(e)?;
+            ok(json!({}))
+        }
+        "set_member_net" => {
+            #[derive(Deserialize)]
+            struct A {
+                id: String,
+                allowed_ip: String,
+            }
+            let a: A = args(&a)?;
+            let o2 = o.clone();
+            tauri::async_runtime::spawn_blocking(move || o2.set_member_net(&a.id, &a.allowed_ip)).await.map_err(|x| x.to_string())?.map_err(e)?;
+            ok(json!({}))
+        }
+        "cert_policy_set" => {
+            #[derive(Deserialize)]
+            struct A {
+                #[serde(default)]
+                hours: Option<u32>,
+                #[serde(default)]
+                bind_ip: Option<bool>,
+            }
+            let a: A = args(&a)?;
+            let o2 = o.clone();
+            tauri::async_runtime::spawn_blocking(move || o2.set_cert_policy(a.hours, a.bind_ip)).await.map_err(|x| x.to_string())?.map_err(e)?;
             ok(json!({}))
         }
         "dissolve" => {
