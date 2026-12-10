@@ -142,14 +142,15 @@ const navDefault = () => (orgOn ? ["dashboard", "servers", "security", "ops", "t
 const SERVER_PAGES: View[] = ["servers", "commands", "keys", "logs", "customlogs", "status", "firewall"];
 const inServerGroup = (v: View) => SERVER_PAGES.includes(v);
 const FOLD_KEY = "ess.navServerFold";
-let serverFolded = (() => { try { return localStorage.getItem(FOLD_KEY) === "1"; } catch { return false; } })();
+// a group starts folded; only one the person has opened (saved "0") starts open
+let serverFolded = (() => { try { return localStorage.getItem(FOLD_KEY) !== "0"; } catch { return true; } })();
 function setServerFolded(v: boolean) {
   serverFolded = v;
   try { localStorage.setItem(FOLD_KEY, v ? "1" : "0"); } catch { /* ignore */ }
 }
 /** 보안 리포트 group: 점검 and 저장된 리포트. */
 const GROUP_FOLD: Record<string, boolean> = {};
-const groupFolded = (id: string) => (GROUP_FOLD[id] ??= (() => { try { return localStorage.getItem(`ess.navFold.${id}`) === "1"; } catch { return false; } })());
+const groupFolded = (id: string) => (GROUP_FOLD[id] ??= (() => { try { return localStorage.getItem(`ess.navFold.${id}`) !== "0"; } catch { return true; } })());
 function setGroupFolded(id: string, v: boolean) {
   GROUP_FOLD[id] = v;
   try { localStorage.setItem(`ess.navFold.${id}`, v ? "1" : "0"); } catch { /* ignore */ }
@@ -410,6 +411,9 @@ async function showApp() {
     memberSignedIn = await api.org<{ signed_in: boolean; stage: string | null }>("m_status").then((m) => m.signed_in && m.stage === "ready").catch(() => false);
     view = memberSignedIn ? "servers" : "org";
     applyShellMode();
+  } else if (edition === "host" && !orgIsHost) {
+    // the administrator's product with no organization yet starts where one is made
+    view = "org";
   }
   paintNav();
   paintContent();
