@@ -422,6 +422,52 @@ fn unenrolling_stops_the_trust_and_removes_only_our_files() {
 }
 
 #[test]
+fn a_server_with_its_own_allowusers_still_lets_the_organizations_accounts_in_and_unenrolling_takes_the_block_out() {
+    let _turn = SUDO_FILES.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(fx) = start() else { return };
+    // (a group left behind by another test is not ours to remove: start without one, as on a fresh server)
+    sh("groupdel ess-members 2>/dev/null; true");
+    // The server only lets its own admin in (and its AllowGroups would shut everybody else out as well).
+    let main = format!("{}/sshd_config", fx.d());
+    sh(&format!("printf 'AllowUsers {}\\nAllowGroups {}\\n' >> {main}", fx.admin, fx.admin));
+    sh(&format!("kill -HUP $(cat {}/sshd.pid)", fx.d()));
+    fx.settle();
+    let alice = fx.account("au");
+    assert_eq!(fx.enrol().outcome, ChangeOutcome::Applied);
+    fx.settle();
+    let f = format!("{}/00-ess.conf", fx.paths.sshd.dropin_dir);
+    let dropin = std::fs::read_to_string(&f).unwrap();
+    assert!(dropin.contains("# ESS-ORG-BEGIN") && dropin.contains("Match Group ess-members") && dropin.contains("# ESS-ORG-END"), "{dropin}");
+    // every later line of ours goes above the block, never into its Match
+    assert!(dropin.find("TrustedUserCAKeys").unwrap() < dropin.find("# ESS-ORG-BEGIN").unwrap(), "{dropin}");
+    let res = fx.access(&[AccessOp::Allow { account: alice.clone(), principals: vec![alice.clone()], sudo: false }]);
+    assert!(res[0].ok && !res[0].message.contains("그룹"), "{:?}", res[0]);
+    assert_eq!(fx.login(&alice, &fx.cert_for(&alice, 1, 3600)).unwrap(), alice, "the Match Group block lets the account through the server's own lists");
+    // somebody who is not in the group is still shut out by the server's lists
+    let carol = fx.account("ca");
+    sh(&format!("useradd -m -s /bin/bash {carol} && usermod -p '*' {carol} && mkdir -p {}", fx.paths.principals_dir));
+    sh(&format!("echo {carol} > {}/{carol}", fx.paths.principals_dir));
+    assert!(fx.login(&carol, &fx.cert_for(&carol, 2, 3600)).is_err(), "not in the group: the server's AllowUsers still applies");
+    sh(&format!("rm -f {}/{carol}", fx.paths.principals_dir));
+    // a repeat keeps exactly one block, and a later settings change does not end up inside its Match
+    assert_eq!(fx.enrol().outcome, ChangeOutcome::Applied);
+    fx.settle();
+    let dropin = std::fs::read_to_string(&f).unwrap();
+    assert_eq!(dropin.matches("# ESS-ORG-BEGIN").count(), 1, "{dropin}");
+    // taking access away removes the account from the group; unenrolling removes the block and the group
+    assert!(fx.access(&[AccessOp::Deny { account: alice.clone() }])[0].ok);
+    assert!(!Command::new("id").args(["-Gn", &alice]).output().unwrap().stdout.windows(11).any(|w| w == b"ess-members"), "left the group");
+    let r = rt().block_on(org_unenroll(&fx.server, &fx.key, &[], Some(SUDO_PW), &fx.paths, Timeouts::default())).unwrap();
+    assert_eq!(r.outcome, ChangeOutcome::Applied, "{}", r.detail);
+    fx.settle();
+    let dropin = std::fs::read_to_string(&f).unwrap_or_default();
+    assert!(!dropin.contains("ESS-ORG") && !dropin.contains("Match"), "{dropin}");
+    // (other tests share this machine's group list and may make the group again at any moment: what must hold is that
+    // the marker of the group ESS made here is gone with it)
+    assert!(!Path::new(&format!("{}/.ess-managed/.group", fx.paths.principals_dir)).exists(), "the group marker is gone");
+}
+
+#[test]
 fn a_server_that_trusts_another_ess_organization_is_not_taken_over() {
     let Some(fx) = start() else { return };
     let dir = Path::new(&fx.paths.ca_pub).parent().unwrap().to_path_buf();

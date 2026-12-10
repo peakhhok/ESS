@@ -88,7 +88,7 @@ adm "$S" -T -C "user=$(id -un),host=localhost,addr=127.0.0.1" 2>&1
 echo "ESS_T_RC=$?"
 echo ESS_T_END
 echo ESS_F_BEGIN
-grep -rnHiE "^[[:space:]]*(include|match|permitrootlogin|passwordauthentication|kbdinteractiveauthentication|challengeresponseauthentication|pubkeyauthentication|usepam|authenticationmethods|permitemptypasswords|allowusers|allowgroups|denyusers|denygroups|port|allowtcpforwarding|allowagentforwarding|gatewayports|x11forwarding|maxauthtries|permituserenvironment|ciphers|macs|kexalgorithms|hostkey)[[:space:]=]" /etc/ssh/sshd_config /etc/ssh/sshd_config.d 2>/dev/null
+grep -rnHiE "^[[:space:]]*(#[[:space:]]*ESS-ORG-(BEGIN|END)|include|match|permitrootlogin|passwordauthentication|kbdinteractiveauthentication|challengeresponseauthentication|pubkeyauthentication|usepam|authenticationmethods|permitemptypasswords|allowusers|allowgroups|denyusers|denygroups|port|allowtcpforwarding|allowagentforwarding|gatewayports|x11forwarding|maxauthtries|permituserenvironment|ciphers|macs|kexalgorithms|hostkey)[[:space:]=]" /etc/ssh/sshd_config /etc/ssh/sshd_config.d 2>/dev/null
 echo ESS_F_END
 echo ESS_A_BEGIN
 sed -n "/^# ESS-ADVANCED-BEGIN/,/^# ESS-ADVANCED-END/p" /etc/ssh/sshd_config.d/00-ess.conf 2>/dev/null
@@ -156,12 +156,25 @@ pub(crate) fn parse_status(stdout: &str, gave_password: bool) -> SshdStatus {
     st.version = tagged(stdout, "ESS_VER=").filter(|v| !v.is_empty()).map(str::to_string);
     let is_root = tagged(stdout, "ESS_UID=") == Some("0");
 
+    // what lies between ESS's own two marker lines (the organization's Match block) is not the user's configuration
+    let mut in_org: Option<String> = None;
     for l in between(stdout, "ESS_F_BEGIN", "ESS_F_END") {
         // file:line:text
         let mut it = l.splitn(3, ':');
         if let (Some(file), Some(n), Some(text)) = (it.next(), it.next(), it.next()) {
             if let Ok(line) = n.parse::<u32>() {
                 let text = text.trim().to_string();
+                if text.starts_with('#') && text.contains("ESS-ORG-BEGIN") {
+                    in_org = Some(file.to_string());
+                    continue;
+                }
+                if text.starts_with('#') && text.contains("ESS-ORG-END") {
+                    in_org = None;
+                    continue;
+                }
+                if in_org.as_deref() == Some(file) {
+                    continue;
+                }
                 if text.to_lowercase().starts_with("match") {
                     st.has_match = true;
                 }
@@ -426,6 +439,19 @@ pub struct Plan {
     advanced: Option<String>,
     /// Directives to take out of the drop-in (their `sshd -T` value must then be `none` / the default).
     clear: Vec<String>,
+    /// The organization's `Match Group` block (see [`ORG_GROUP`]): `Some(true)` writes it, `Some(false)` takes it
+    /// out, `None` leaves it as it is. Kept between two marker lines, before the free-form block.
+    org_block: Option<bool>,
+}
+
+/// The group every account ESS makes for the organization joins. A server that limits logins with
+/// `AllowUsers` / `AllowGroups` of its own would otherwise shut these accounts out.
+pub const ORG_GROUP: &str = "ess-members";
+
+/// The `Match` block that lets the members of [`ORG_GROUP`] through those two lists (inside a `Match`, a list
+/// replaces the global one for that group only; `DenyUsers` / `DenyGroups` still win).
+fn org_block_text() -> String {
+    format!("Match Group {ORG_GROUP}\n    AllowUsers *\n    AllowGroups {ORG_GROUP}")
 }
 
 /// The name under which [`Plan::for_settings`] takes the free-form block.
@@ -442,7 +468,7 @@ fn clean_advanced(text: &str) -> Result<String> {
     if body.chars().any(|c| c.is_control() && c != '\n' && c != '\t') {
         return Err(Error::Invalid("직접 입력한 내용에 쓸 수 없는 문자가 있습니다".into()));
     }
-    if body.contains("ESS_") || body.contains("ESS-ADVANCED") {
+    if body.contains("ESS_") || body.contains("ESS-ADVANCED") || body.contains("ESS-ORG") {
         return Err(Error::Invalid("직접 입력한 내용에 ESS 가 쓰는 표식이 들어 있습니다".into()));
     }
     Ok(body)
@@ -464,6 +490,7 @@ impl From<SshdChange> for Plan {
             lists: Vec::new(),
             advanced: None,
             clear: Vec::new(),
+            org_block: None,
         }
     }
 }
@@ -491,6 +518,7 @@ impl Plan {
             lists: Vec::new(),
             advanced: None,
             clear: Vec::new(),
+            org_block: Some(true),
         })
     }
 
@@ -503,6 +531,7 @@ impl Plan {
             lists: Vec::new(),
             advanced: None,
             clear: vec!["TrustedUserCAKeys".into(), "AuthorizedPrincipalsFile".into()],
+            org_block: Some(false),
         }
     }
 }
@@ -611,7 +640,7 @@ impl Plan {
                 }
             }
         }
-        Ok(Plan { directives, expected, revert: false, lists, advanced, clear: Vec::new() })
+        Ok(Plan { directives, expected, revert: false, lists, advanced, clear: Vec::new(), org_block: None })
     }
 }
 
@@ -794,7 +823,14 @@ fn apply_payload(paths: &Paths, user: &str, change: &Plan) -> String {
         Some(t) if t.is_empty() => "adv_split\n: > \"$F.adv\"\n".to_string(),
         Some(t) => format!("adv_split\ncat > \"$F.adv\" <<'ESS_ADV'\n{t}\nESS_ADV\n"),
     };
-    let adv_tail = r#"if [ -s "$F.adv" ]; then { echo '# ESS-ADVANCED-BEGIN'; cat "$F.adv"; echo '# ESS-ADVANCED-END'; } >> "$F.new"; fi
+    let org_head = match change.org_block {
+        None => "org_split\n".to_string(),
+        Some(false) => "org_split\n: > \"$F.org\"\n".to_string(),
+        Some(true) => format!("org_split\ncat > \"$F.org\" <<'ESS_ORGB'\n{}\nESS_ORGB\n", org_block_text()),
+    };
+    let adv_tail = r#"if [ -s "$F.org" ]; then { echo '# ESS-ORG-BEGIN'; cat "$F.org"; echo '# ESS-ORG-END'; } >> "$F.new"; fi
+rm -f "$F.org"
+if [ -s "$F.adv" ]; then { echo '# ESS-ADVANCED-BEGIN'; cat "$F.adv"; echo '# ESS-ADVANCED-END'; } >> "$F.new"; fi
 rm -f "$F.adv"
 "#;
     let write_change = if change.revert {
@@ -807,7 +843,8 @@ grep -qi 'EasySecureSSH' "$F.new" || {{ printf '%s\n' '# Managed by EasySecureSS
 set_dir() {{ grep -iv "^[[:space:]]*$1[[:space:]=]" "$F.new" > "$F.tmp"; printf '%s %s\n' "$1" "$2" >> "$F.tmp"; mv "$F.tmp" "$F.new"; }}
 clear_dir() {{ grep -iv "^[[:space:]]*$1[[:space:]=]" "$F.new" > "$F.tmp"; mv "$F.tmp" "$F.new"; }}
 adv_split() {{ sed -e '/^# ESS-ADVANCED-BEGIN/,/^# ESS-ADVANCED-END/d' "$F.new" > "$F.tmp"; sed -n '/^# ESS-ADVANCED-BEGIN/,/^# ESS-ADVANCED-END/p' "$F.new" | sed -e '1d;$d' > "$F.adv"; mv "$F.tmp" "$F.new"; }}
-{STRIP_LIST_FN}{adv_head}{set}{adv_tail}chmod 644 "$F.new"
+org_split() {{ sed -e '/^# ESS-ORG-BEGIN/,/^# ESS-ORG-END/d' "$F.new" > "$F.tmp"; sed -n '/^# ESS-ORG-BEGIN/,/^# ESS-ORG-END/p' "$F.new" | sed -e '1d;$d' > "$F.org"; mv "$F.tmp" "$F.new"; }}
+{STRIP_LIST_FN}{adv_head}{org_head}{set}{adv_tail}chmod 644 "$F.new"
 mv "$F.new" "$F"
 "#
         )

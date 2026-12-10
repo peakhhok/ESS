@@ -78,6 +78,11 @@ if [ -s "$CA" ]; then
 fi
 mkdir -p "$DIR" || {{ echo ESS_ERR_MKDIR; exit 0; }}
 chown root:root "$DIR" 2>/dev/null; chmod 755 "$DIR"
+# the group the organization's accounts join (see the Match block in sshd's drop-in); not fatal when it cannot be made
+G='{group}'; MK="$DIR/.ess-managed"
+if ! getent group "$G" >/dev/null 2>&1; then
+  if groupadd -r "$G" >/dev/null 2>&1 || addgroup -S "$G" >/dev/null 2>&1; then mkdir -p "$MK" && chmod 755 "$MK" && printf '%s\n' 'Group made by ESS (EasySecureSSH).' > "$MK/.group"; fi
+fi
 {{ printf '%s\n' '{mark}'; cat <<'ESS_CA'
 {line}
 ESS_CA
@@ -90,6 +95,7 @@ echo ESS_ORG_FILES_OK
         dir = paths.dir(),
         sargs = paths.sshd.sshd_args,
         mark = CA_FILE_MARK,
+        group = crate::sshd::ORG_GROUP,
         line = ca_line.trim(),
     )
 }
@@ -179,6 +185,25 @@ MK="$DIR/.ess-managed"
 # Ours: the marker (new), or a principals file with our first line (accounts made by the first beta).
 ess_managed() { [ -f "$MK/$1" ] || { [ -f "$DIR/$1" ] && head -n 1 "$DIR/$1" | grep -q 'Managed by ESS'; }; }
 ess_mark() { mkdir -p "$MK" && chmod 755 "$MK" && { [ -f "$MK/$1" ] || printf '%s\n' 'Account created and managed by ESS (EasySecureSSH).' > "$MK/$1"; }; }
+# The group of the organization's accounts (sshd's `Match Group` lets it through a server's own AllowUsers / AllowGroups).
+G='__GROUP__'
+ess_group_make() {
+  getent group "$G" >/dev/null 2>&1 && return 0
+  { groupadd -r "$G" >/dev/null 2>&1 || addgroup -S "$G" >/dev/null 2>&1; } || return 1
+  mkdir -p "$MK" && chmod 755 "$MK" && printf '%s\n' 'Group made by ESS (EasySecureSSH).' > "$MK/.group"
+  getent group "$G" >/dev/null 2>&1
+}
+ess_in_group() { id -Gn "$1" 2>/dev/null | tr ' ' '\n' | grep -qx "$G"; }
+ess_group_add() {
+  ess_in_group "$1" && return 0
+  if command -v usermod >/dev/null 2>&1; then usermod -aG "$G" "$1" >/dev/null 2>&1; else addgroup "$1" "$G" >/dev/null 2>&1; fi
+  ess_in_group "$1"
+}
+ess_group_del() {
+  ess_in_group "$1" || return 0
+  if command -v gpasswd >/dev/null 2>&1; then gpasswd -d "$1" "$G" >/dev/null 2>&1; else deluser "$1" "$G" >/dev/null 2>&1; fi
+  ! ess_in_group "$1"
+}
 ess_field() { grep "^$1:" /etc/shadow 2>/dev/null | head -n 1 | cut -d: -f"$2"; }
 # Set shadow field $2 (2 = password, 8 = account expiry) of account $1 to $3 when there is no usermod.
 ess_shadow_set() {
@@ -263,6 +288,8 @@ if [ "$ok" = 1 ]; then
   if [ "$(ess_field "$A" 2)" != '*' ] || [ -n "$(ess_field "$A" 8)" ]; then echo "ESS_ACCT_FAIL $A"; ok=0; fi
 fi
 if [ "$ok" = 1 ]; then
+  # In the organization's group, so a server's own AllowUsers / AllowGroups does not shut the account out.
+  { ess_group_make && ess_group_add "$A"; } || echo "ESS_GROUP_FAIL $A"
   { printf '%s\n' '# Managed by ESS (EasySecureSSH). Manual changes are overwritten.'; cat <<'ESS_PR'
 __BODY__ESS_PR
   } > "$DIR/$A.ess.tmp" && chmod 644 "$DIR/$A.ess.tmp" && mv -f "$DIR/$A.ess.tmp" "$DIR/$A" && { if [ "$made" = 1 ]; then echo "ESS_ACCT_CREATED $A"; else echo "ESS_ACCT_OK $A"; fi; } || echo "ESS_ACCT_FAIL $A"
@@ -281,6 +308,7 @@ if ess_managed "$A"; then
     ess_mark "$A"
     rm -f "${DIR:?}/${A:?}"
     ess_expire "$A" on; ess_shell "$A" off
+    ess_group_del "$A" || echo "ESS_GROUP_STUCK $A"
     if [ "$(ess_field "$A" 8)" != 1 ]; then echo "ESS_DENIED_NOLOCK $A"
     elif ess_kill "$A"; then echo "ESS_DENIED $A"
     else echo "ESS_DENIED_LIVE $A"; fi
@@ -293,7 +321,7 @@ fi
 "#;
 
 fn access_payload(paths: &OrgPaths, ops: &[AccessOp]) -> Result<String> {
-    let mut s = PREAMBLE.replace("__DIR__", paths.dir());
+    let mut s = PREAMBLE.replace("__DIR__", paths.dir()).replace("__GROUP__", crate::sshd::ORG_GROUP);
     for op in ops {
         match op {
             AccessOp::Allow { account, principals, sudo } => {
@@ -397,6 +425,14 @@ pub async fn org_access(
             }
             _ => {}
         }
+        // Only matters when the server limits logins with its own AllowUsers / AllowGroups: the account is not in
+        // the organization's group then, so sshd would turn it away. Not an error otherwise.
+        if matches!(op, AccessOp::Allow { .. }) && r.ok && tagged("ESS_GROUP_FAIL") {
+            r.message.push_str(" (조직 그룹에 넣지 못했습니다. 서버가 AllowUsers·AllowGroups 로 접속을 제한하고 있으면 막힐 수 있습니다)");
+        }
+        if matches!(op, AccessOp::Deny { .. }) && tagged("ESS_GROUP_STUCK") {
+            r.message.push_str(" (조직 그룹에서 빼지 못했습니다)");
+        }
         results.push(r);
     }
     Ok(results)
@@ -424,6 +460,13 @@ if [ -f "$CA" ] && head -n 1 "$CA" | grep -q 'Managed by ESS'; then rm -f "${{CA
 for f in /etc/sudoers.d/ess-*; do [ -f "$f" ] || continue; head -n 1 "$f" | grep -q 'Managed by ESS' && rm -f "${{f:?}}"; done
 if [ -d "$DIR" ]; then
   for f in "$DIR"/*; do [ -f "$f" ] || continue; head -n 1 "$f" | grep -q 'Managed by ESS' && rm -f "${{f:?}}"; done
+  # the group ESS made (its members are locked accounts by now)
+  if [ -f "$DIR/.ess-managed/.group" ]; then
+    G='{group}'
+    for u in $(getent group "$G" 2>/dev/null | cut -d: -f4 | tr ',' ' '); do if command -v gpasswd >/dev/null 2>&1; then gpasswd -d "$u" "$G" >/dev/null 2>&1; else deluser "$u" "$G" >/dev/null 2>&1; fi; done
+    if groupdel "$G" >/dev/null 2>&1 || delgroup "$G" >/dev/null 2>&1; then rm -f "$DIR/.ess-managed/.group"; fi
+    getent group "$G" >/dev/null 2>&1 || rm -f "$DIR/.ess-managed/.group"
+  fi
   # the markers say which accounts ESS made: only those of accounts that are gone go (the accounts stay, locked)
   if [ -d "$DIR/.ess-managed" ]; then
     for m in "$DIR"/.ess-managed/*; do [ -f "$m" ] || continue; id -u "$(basename "$m")" >/dev/null 2>&1 || rm -f "${{m:?}}"; done
@@ -434,7 +477,8 @@ fi
 echo ESS_UNENROLL_DONE
 "#,
         ca = paths.ca_pub,
-        dir = paths.dir()
+        dir = paths.dir(),
+        group = crate::sshd::ORG_GROUP
     );
     let a = connect(server, key, via, timeouts.connect, false).await?;
     let out = run_root(&a, &payload, sudo_password, timeouts.command.max(std::time::Duration::from_secs(30))).await;
