@@ -127,7 +127,8 @@ const isOrgView = (v: View): v is keyof typeof ORG_TABS => v in ORG_TABS;
 window.addEventListener("ess-org-tab", (e) => {
   const tab = (e as CustomEvent<string>).detail;
   const v = (Object.keys(ORG_TABS) as (keyof typeof ORG_TABS)[]).find((k) => ORG_TABS[k] === tab);
-  if (v) { view = v; paintContent(); paintNav(); }
+  // the organization's overview is part of the dashboard on the administrator's product
+  if (v) { view = v === "orgdash" ? "dashboard" : v; paintContent(); paintNav(); }
 });
 window.addEventListener("ess-org-mode", () => paintNav());
 // go to another page of the app (the organization's backup reminder points at the settings)
@@ -304,7 +305,7 @@ function paintNav() {
     dashboard: item("dashboard", t("🏠 대시보드")),
     servers: serverGroup(),
     security: workspace ? item("security", t("🔍 보안 리포트")) : pageGroup("security", t("🔍 보안 리포트"), [["security", t("리포트 생성")], ["saved", t("🗂 저장된 리포트")]]),
-    ops: pageGroup("ops", t("🛠 서버 운영"), [["services", t("🧩 서비스")], ["containers", t("🐳 컨테이너")], ["updates", t("⬆ 업데이트")], ["schedules", t("⏰ 예약 작업")], ["accounts", t("👤 계정 목록")]]), tools: item("tools", t("🧰 운용 도구")), esslog: item("esslog", t("📋 ESS 로그")), ...(orgOn ? { org: orgIsHost ? pageGroup("org", t("🏢 조직"), [["orgdash", t("현황")], ["org", t("구성원")], ["orgservers", t("서버")], ["orggrants", t("접속 권한")], ["orgsessions", t("세션 기록")], ["orglog", t("발급 기록")], ["orgsettings", t("조직 설정")]]) : item("org", t("🏢 조직")) } : {}), settings: item("settings", t("⚙  설정")),
+    ops: pageGroup("ops", t("🛠 서버 운영"), [["services", t("🧩 서비스")], ["containers", t("🐳 컨테이너")], ["updates", t("⬆ 업데이트")], ["schedules", t("⏰ 예약 작업")], ["accounts", t("👤 계정 목록")]]), tools: item("tools", t("🧰 운용 도구")), esslog: item("esslog", t("📋 ESS 로그")), ...(orgOn ? { org: orgIsHost ? pageGroup("org", t("🏢 조직"), [["org", t("구성원")], ["orgservers", t("서버")], ["orggrants", t("접속 권한")], ["orgsessions", t("세션 기록")], ["orglog", t("발급 기록")], ["orgsettings", t("조직 설정")]]) : item("org", t("🏢 조직")) } : {}), settings: item("settings", t("⚙  설정")),
   };
   const order = navOrder();
   // the menu scrolls by itself when everything is open; the Claude Code and version buttons below stay in place

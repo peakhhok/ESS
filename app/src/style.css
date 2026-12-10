@@ -1096,6 +1096,12 @@ button.sr-base-i:hover { background: var(--panel-2); }
 .db-card { border: 1px solid var(--line); border-radius: 10px; background: var(--panel); overflow: hidden; }
 .db-card-h { display: flex; align-items: center; gap: 6px; padding: 10px 12px; border-bottom: 1px solid var(--line); }
 .db-pad { padding: 14px 12px; }
+.db-todo-card { margin-bottom: 14px; }
+.db-todo-card .db-todo { padding-top: 6px; padding-bottom: 6px; }
+.db-inner { padding: 12px 14px; }
+.db-inner h2 { font-size: 14px; margin: 0 0 6px; }
+.db-inner p.hint { font-size: 12.5px; line-height: 1.5; margin: 0 0 8px; color: var(--muted); }
+.db-inner .actions { display: flex; align-items: center; gap: 8px; margin-top: 8px; flex-wrap: wrap; }
 .db-row { display: grid; grid-template-columns: minmax(130px, 1.3fr) minmax(130px, 1.2fr) minmax(120px, 1.4fr) auto; gap: 10px; align-items: center; padding: 9px 12px; border-bottom: 1px solid var(--line); font-size: 13px; }
 .db-row:last-child { border-bottom: 0; }
 .db-head { font-size: 12px; padding-top: 6px; padding-bottom: 6px; }

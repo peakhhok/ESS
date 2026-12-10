@@ -246,20 +246,8 @@ function serverDiffers(s: OrgServerView): boolean {
 
 type LinkStatus = { port: number; enabled: boolean; listening: string | null; fingerprint: string; ips: string[] };
 
-/** 현황: the organization at a glance, and the switch for members' PCs to sign in. */
-function paintDashboard(body: HTMLElement, v: OrgView, repaint: () => Promise<void>) {
-  const tile = (n: number, label: string, sub = "", go?: Tab) => h("button", { class: "org-tile", type: "button", disabled: !go, onclick: () => { if (go) goTab(go); } },
-    h("b", {}, String(n)), h("span", {}, label), sub ? h("small", {}, sub) : null);
-  const off = v.members.filter((m) => m.disabled).length;
-  const setUp = v.servers.filter((s) => s.enrolled_at !== null).length;
-  const activeGrants = v.grants.filter((g) => g.active);
-  body.append(h("div", { class: "org-tiles" },
-    tile(v.members.length, t("구성원"), off ? t("비활성 {0}", off) : "", "members"),
-    tile(v.servers.length, t("서버"), v.servers.length ? t("설정됨 {0}", setUp) : "", "servers"),
-    tile(activeGrants.length, t("접속 권한"), activeGrants.some((g) => g.sudo) ? t("sudo {0}", activeGrants.filter((g) => g.sudo).length) : "", "grants"),
-    tile(v.issued.length, t("최근 발급"), "", "log")));
-
-  // things to look at
+/** What needs a look: servers not set up, servers that differ from the organization, names waiting to be checked. */
+export function orgTodoItems(v: OrgView, repaint: () => Promise<void>): Node[] {
   const todo: Node[] = [];
   for (const s of v.servers) {
     if (s.enrolled_at === null) { todo.push(h("div", { class: "org-todo" }, h("span", {}, t("'{0}' 서버는 아직 조직에 설정되지 않았습니다", s.name)), h("button", { class: "btn small", onclick: () => goTab("servers") }, t("서버 탭")))); continue; }
@@ -268,12 +256,12 @@ function paintDashboard(body: HTMLElement, v: OrgView, repaint: () => Promise<vo
     }
   }
   if (v.retired.length) todo.push(h("div", { class: "org-todo" }, h("span", {}, t("삭제한 구성원 이름 {0}개가 서버 확인을 기다립니다", v.retired.length)), h("button", { class: "btn small", onclick: () => goTab("settings") }, t("조직 설정"))));
-  body.append(h("div", { class: "card org-form" }, h("h2", {}, t("확인할 일")),
-    ...(todo.length ? todo : [h("p", { class: "hint", style: "margin:0" }, t("지금 처리할 일이 없습니다."))])));
+  return todo;
+}
 
-  // members' door
-  const box = h("div", { class: "card org-form" }, h("div", { class: "hint" }, t("불러오는 중…")));
-  body.append(box);
+/** The switch for members' PCs to sign in (listening on or off, the address and port to give them). */
+export function orgDoorCard(cls = "card org-form"): HTMLElement {
+  const box = h("div", { class: cls }, h("div", { class: "hint" }, t("불러오는 중…")));
   const draw = async () => {
     let l: LinkStatus;
     try { l = await api.org<LinkStatus>("link_status"); } catch (e) { clear(box); box.append(h("p", { class: "err" }, errText(e))); return; }
@@ -290,11 +278,40 @@ function paintDashboard(body: HTMLElement, v: OrgView, repaint: () => Promise<vo
   };
   void draw();
 
-  // latest certificates
-  if (v.issued.length) {
-    body.append(h("div", { class: "card org-form" }, h("h2", {}, t("최근 발급")),
-      ...v.issued.slice(0, 5).map((c) => h("div", { class: "org-todo" }, h("span", {}, h("b", {}, c.username), " ", h("span", { class: "hint" }, c.servers.join(", "))), h("span", { class: "hint" }, fmtDateTime(c.issued_at))))));
-  }
+  return box;
+}
+
+/** The last certificates the host issued. */
+export function orgIssuedCard(v: OrgView, cls = "card org-form"): HTMLElement | null {
+  if (!v.issued.length) return null;
+  return h("div", { class: cls }, h("h2", {}, t("최근 발급")),
+    ...v.issued.slice(0, 5).map((c) => h("div", { class: "org-todo" }, h("span", {}, h("b", {}, c.username), " ", h("span", { class: "hint" }, c.servers.join(", "))), h("span", { class: "hint" }, fmtDateTime(c.issued_at)))));
+}
+
+/** The organization as the dashboard needs it (null when it cannot be read: no organization, or the file is locked). */
+export async function loadOrgForDashboard(): Promise<OrgView | null> {
+  try { return await api.org<OrgView>("view"); } catch { return null; }
+}
+export const orgGoTab = goTab;
+
+/** 현황 (kept for the organization page itself; on the administrator's product the dashboard shows all of this). */
+function paintDashboard(body: HTMLElement, v: OrgView, repaint: () => Promise<void>) {
+  const tile = (n: number, label: string, sub = "", go?: Tab) => h("button", { class: "org-tile", type: "button", disabled: !go, onclick: () => { if (go) goTab(go); } },
+    h("b", {}, String(n)), h("span", {}, label), sub ? h("small", {}, sub) : null);
+  const off = v.members.filter((m) => m.disabled).length;
+  const setUp = v.servers.filter((s) => s.enrolled_at !== null).length;
+  const activeGrants = v.grants.filter((g) => g.active);
+  body.append(h("div", { class: "org-tiles" },
+    tile(v.members.length, t("구성원"), off ? t("비활성 {0}", off) : "", "members"),
+    tile(v.servers.length, t("서버"), v.servers.length ? t("설정됨 {0}", setUp) : "", "servers"),
+    tile(activeGrants.length, t("접속 권한"), activeGrants.some((g) => g.sudo) ? t("sudo {0}", activeGrants.filter((g) => g.sudo).length) : "", "grants"),
+    tile(v.issued.length, t("최근 발급"), "", "log")));
+
+  body.append(h("div", { class: "card org-form" }, h("h2", {}, t("확인할 일")),
+    ...((todo => todo.length ? todo : [h("p", { class: "hint", style: "margin:0" }, t("지금 처리할 일이 없습니다."))])(orgTodoItems(v, repaint)))));
+  body.append(orgDoorCard());
+  const iss = orgIssuedCard(v);
+  if (iss) body.append(iss);
 }
 
 async function showNewMember(m: OrgNewMember, title: string) {

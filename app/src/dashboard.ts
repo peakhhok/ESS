@@ -2,7 +2,9 @@
 // whether it answers (checked only when asked: one read-only SSH connection per server), keys that are
 // due for rotation, how old the last backup is and what was done in ESS lately. Nothing here changes a server.
 
-import { api, errText, type ActivityEntry, type Overview, type SavedReportInfo, type Server, type VaultInfo } from "./api";
+import { api, errText, type ActivityEntry, type Overview, type OrgView, type SavedReportInfo, type Server, type VaultInfo } from "./api";
+import { edition } from "./edition";
+import { loadOrgForDashboard, orgDoorCard, orgGoTab, orgIsHost, orgIssuedCard, orgTodoItems } from "./orgpage";
 import { clear, fmtDate, h } from "./util";
 import { fmtUptime } from "./statlib";
 import { t, tr } from "./i18n";
@@ -48,7 +50,12 @@ export function renderDashboard(container: HTMLElement, ov: Overview, go: DashGo
   let latest = new Map<string, SavedReportInfo>();
   let vault: VaultInfo | null = null;
   let recent: ActivityEntry[] = [];
+  // the administrator's product with an organization: its numbers, to-dos and the members' door share this screen
+  let org: OrgView | null = null;
+  let doorCard: HTMLElement | null = null;
 
+  const orgTiles = h("div", { class: "db-tiles" });
+  const todoBox = h("div", { class: "db-card db-todo-card" });
   const tiles = h("div", { class: "db-tiles" });
   const table = h("div", { class: "db-card" });
   const side = h("div", { class: "db-side" });
@@ -77,6 +84,45 @@ export function renderDashboard(container: HTMLElement, ov: Overview, go: DashGo
       })());
   };
 
+  const paintOrgTiles = () => {
+    clear(orgTiles);
+    if (!org) return;
+    const off = org.members.filter((m) => m.disabled).length;
+    const noIp = org.members.filter((m) => m.role !== "root" && !m.allowed_ip).length;
+    const grants = org.grants.filter((g) => g.active);
+    const setUp = org.servers.filter((x) => x.enrolled_at !== null).length;
+    const sudo = grants.filter((g) => g.sudo).length;
+    orgTiles.append(
+      tile(t("🏢 구성원"), t("{0}명", org.members.length), [off ? t("비활성 {0}", off) : "", noIp ? t("허용 IP 없음 {0}", noIp) : ""].filter(Boolean).join(" · ") || org.name, noIp ? "warn" : "", () => orgGoTab("members")),
+      tile(t("조직 서버"), t("{0}대", org.servers.length), org.servers.length ? t("조직에 설정됨 {0}대", setUp) : t("아직 없음"), org.servers.length && setUp < org.servers.length ? "warn" : "", () => orgGoTab("servers")),
+      tile(t("접속 권한"), t("{0}개", grants.length), sudo ? t("sudo {0}", sudo) : t("지금 유효한 권한"), "", () => orgGoTab("grants")),
+      tile(t("최근 발급"), t("{0}건", org.issued.length), org.issued[0] ? ago(org.issued[0].issued_at) : t("아직 없음"), "", () => orgGoTab("log")));
+  };
+
+  /** One list of everything that needs a look: the organization's items and the vault's (backup, keys due). */
+  const paintTodo = () => {
+    clear(todoBox);
+    todoBox.style.display = org ? "" : "none";
+    if (!org) return;
+    const items: Node[] = [...orgTodoItems(org, loadOrg)];
+    const at = vault?.last_backup_at ?? 0;
+    if (at === 0 || Date.now() / 1000 - at > OLD_BACKUP_DAYS * DAY) {
+      items.push(h("div", { class: "org-todo" }, h("span", {}, at ? t("마지막 백업이 {0}입니다", ago(at)) : t("백업 파일이 아직 없습니다 (조직도 함께 백업하세요)")), h("button", { class: "btn small", type: "button", onclick: () => go("settings") }, t("백업 만들기"))));
+    }
+    if (due.length) items.push(h("div", { class: "org-todo" }, h("span", {}, t("교체할 때가 된 키가 {0}개 있습니다", due.length)), h("button", { class: "btn small", type: "button", onclick: () => go("keys") }, t("키 열기"))));
+    const noIp = org.members.filter((m) => m.role !== "root" && !m.allowed_ip);
+    if (noIp.length) items.push(h("div", { class: "org-todo" }, h("span", {}, t("허용 IP 가 없어 로그인할 수 없는 구성원 {0}명: {1}", noIp.length, noIp.slice(0, 3).map((m) => m.username).join(", ") + (noIp.length > 3 ? " …" : ""))), h("button", { class: "btn small primary", type: "button", onclick: () => orgGoTab("members") }, t("구성원"))));
+    todoBox.append(h("div", { class: "db-card-h" }, h("b", {}, t("확인할 일")), h("span", { class: "muted" }, items.length ? ` ${items.length}` : "")),
+      h("div", { class: "db-pad db-todo" }, ...(items.length ? items : [h("span", { class: "muted" }, t("지금 처리할 일이 없습니다."))])));
+  };
+
+  /** The organization changed (a server was brought in line): read it again and redraw what depends on it. */
+  async function loadOrg() {
+    org = edition === "host" && orgIsHost ? await loadOrgForDashboard() : null;
+    if (!tiles.isConnected) return;
+    paintOrgTiles(); paintTodo(); paintTable(); paintSide();
+  }
+
   const connCell = (s: Server) => {
     const c = conn.get(s.id);
     if (!c) return h("span", { class: "muted" }, "—");
@@ -85,6 +131,7 @@ export function renderDashboard(container: HTMLElement, ov: Overview, go: DashGo
 
   const paintTable = () => {
     clear(table);
+    const orgSet = new Set((org?.servers ?? []).filter((x) => x.enrolled_at !== null).map((x) => x.vault_server_id));
     const all = h("button", { class: "btn small", type: "button", disabled: checking || !servers.length, onclick: () => void checkAll() }, checking ? t("확인 중…") : t("전체 연결 확인"));
     table.append(h("div", { class: "db-card-h" }, h("b", {}, t("서버")), h("span", { class: "muted" }, t(" 마지막 점검과 연결 상태")), h("span", { class: "spacer" }), all));
     if (!servers.length) {
@@ -97,7 +144,7 @@ export function renderDashboard(container: HTMLElement, ov: Overview, go: DashGo
       const r = latest.get(s.id);
       const old = r && Date.now() / 1000 - r.at > STALE_CHECK_DAYS * DAY;
       table.append(h("div", { class: "db-row" },
-        h("span", { class: "db-name" }, h("b", {}, s.name), h("span", { class: "muted mono" }, `${s.user}@${s.host}`), s.tags.length ? h("span", { class: "db-tags" }, ...s.tags.slice(0, 3).map((x) => h("span", { class: "pill" }, x))) : null),
+        h("span", { class: "db-name" }, h("b", {}, s.name), h("span", { class: "muted mono" }, `${s.user}@${s.host}`), orgSet.has(s.id) ? h("span", { class: "db-tags" }, h("span", { class: "pill ok", title: t("조직에 설정된 서버입니다") }, t("조직"))) : null, s.tags.length ? h("span", { class: "db-tags" }, ...s.tags.slice(0, 3).map((x) => h("span", { class: "pill" }, x))) : null),
         r ? h("span", { class: "db-check" },
           h("span", { class: `pill sr-mini ${scoreClass(r.score)}`, title: scoreLabel(r.score) }, String(r.score)),
           h("span", { class: old ? "warn-t" : "muted", title: new Date(r.at * 1000).toLocaleString() }, `${ago(r.at)}${old ? t(" · 오래됨") : ""}`),
@@ -123,6 +170,12 @@ export function renderDashboard(container: HTMLElement, ov: Overview, go: DashGo
     if (!recent.length) logCard.append(h("div", { class: "muted db-pad" }, t("아직 기록이 없습니다")));
     for (const e of recent) {
       logCard.append(h("div", { class: "db-li db-log" }, h("span", { class: "muted mono" }, `${fmtDate(e.at)} ${hhmm(e.at)}`), h("span", { class: "db-log-t" }, tr(e.text)), e.server ? h("span", { class: "muted" }, e.server) : null));
+    }
+    if (org) {
+      doorCard ??= orgDoorCard("db-card db-inner");
+      side.append(doorCard);
+      const iss = orgIssuedCard(org, "db-card db-inner");
+      if (iss) side.append(iss);
     }
     side.append(keyCard, logCard);
   };
@@ -163,7 +216,8 @@ export function renderDashboard(container: HTMLElement, ov: Overview, go: DashGo
     if (l.status === "fulfilled") latest = new Map(l.value.map((x) => [x.server_id, x]));
     if (v.status === "fulfilled") vault = v.value;
     if (a.status === "fulfilled") recent = a.value;
-    paintTiles(); paintTable(); paintSide();
+    if (edition === "host" && orgIsHost) { const o = await loadOrgForDashboard(); if (tiles.isConnected) org = o; } else org = null;
+    paintOrgTiles(); paintTodo(); paintTiles(); paintTable(); paintSide();
   };
   const refreshBtn = h("button", { class: "btn small", type: "button", title: t("지금 바로 새로고침"), onclick: () => void refresh() }, t("↻ 새로고침"));
   async function refresh() {
@@ -181,7 +235,7 @@ export function renderDashboard(container: HTMLElement, ov: Overview, go: DashGo
 
   container.append(h("div", { class: "page db" },
     h("div", { class: "db-titlebar" }, h("h1", {}, t("🏠 대시보드")), clock, refreshBtn),
-    tiles, h("div", { class: "db-grid" }, table, side)));
-  paintTiles(); paintTable(); paintSide();
+    orgTiles, tiles, todoBox, h("div", { class: "db-grid" }, table, side)));
+  paintOrgTiles(); paintTodo(); paintTiles(); paintTable(); paintSide();
   void reload();
 }
