@@ -25,6 +25,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 pub mod link;
+#[cfg(all(test, unix))]
+mod e2e;
 
 /// How many certificate lines the screen shows.
 const LOG_LINES: usize = 100;
