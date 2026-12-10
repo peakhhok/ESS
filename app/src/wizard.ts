@@ -39,7 +39,9 @@ export async function serverWizard(deps: WizardDeps, preset: { via?: string } = 
   const sessLog = h("input", { type: "checkbox" });
   const status = h("div", { class: "wiz-status muted" });
   // 이미 가진 항목: the key / password entry to use, picked right here (no second window).
-  const activeKeys = (await api.overview()).keys.filter((k) => k.retired_at === null);
+  let activeKeys: Awaited<ReturnType<typeof api.overview>>["keys"] = [];
+  try { activeKeys = (await api.overview()).keys.filter((k) => k.retired_at === null); }
+  catch (e) { toast(errText(e), "err"); return; } // e.g. the vault just locked: say so instead of showing nothing
   const existingKey = h("select", {}, ...activeKeys.map((k) => h("option", { value: k.id }, k.kind === "password" ? t("{0} (비밀번호)", k.label) : k.label))) as HTMLSelectElement;
   const existingSudo = h("input", { type: "password", autocomplete: "off", placeholder: t("비워 두면 필요할 때 묻습니다") });
 
@@ -97,7 +99,17 @@ export async function serverWizard(deps: WizardDeps, preset: { via?: string } = 
 
   let done: { server: Server; summary: Node[] } | null = null;
 
+  // While a run is going (it can take minutes) nothing in the form can be changed, so what is read afterwards is what was run.
+  const lock = (on: boolean) => body.querySelectorAll<HTMLInputElement | HTMLSelectElement>("input, select").forEach((el) => { el.disabled = on; });
   const run = async (): Promise<boolean | void> => {
+    lock(true);
+    try {
+      const r = await runChecked();
+      if (r === false) lock(false);
+      return r;
+    } catch (e) { lock(false); throw e; }
+  };
+  const runChecked = async (): Promise<boolean | void> => {
     if (!name.value.trim() || !host.value.trim() || !user.value.trim()) { say(t("이름, 호스트, 사용자를 입력하세요"), true); return false; }
     if (!(Number(port.value) >= 1 && Number(port.value) <= 65535)) { say(t("포트는 1~65535 입니다"), true); return false; }
     if (mode === "existing") return runExisting();
@@ -174,6 +186,7 @@ export async function serverWizard(deps: WizardDeps, preset: { via?: string } = 
 
   const runManual = async (): Promise<boolean | void> => {
     let serverId: string | null = null;
+    let madeKey: string | null = null;
     try {
       say(t("키를 만들고 서버를 등록하는 중…"));
       const before = await keyIds();
@@ -181,6 +194,7 @@ export async function serverWizard(deps: WizardDeps, preset: { via?: string } = 
       const ov = await api.overview();
       const key = ov.keys.find((k) => !before.has(k.id));
       if (!key) throw new Error("key was not created");
+      madeKey = key.id;
       serverId = await api.addServer(input(key.id));
       await deps.reload();
       const server = (await api.overview()).servers.find((s) => s.id === serverId)!;
@@ -197,6 +211,7 @@ export async function serverWizard(deps: WizardDeps, preset: { via?: string } = 
       };
     } catch (e) {
       if (serverId) await api.removeServer(serverId).catch(() => {});
+      if (madeKey) await api.deleteKey(madeKey).catch(() => {}); // the key made for this server goes too
       await deps.reload().catch(() => {});
       say(t("서버를 추가하지 못했습니다: {0}", errText(e)), true);
       return false;

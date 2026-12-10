@@ -162,7 +162,7 @@ export function renderSettings(container: HTMLElement, ov: Overview, version: st
       setOrgFeatureFlag(box.checked);
       window.dispatchEvent(new Event("ess-org-feature"));
     } }) as HTMLInputElement;
-    orgSwitch.append(h("h3", { style: "margin:28px 0 10px" }, t("조직 기능")),
+    orgSwitch.append(h("h3", {}, t("조직 기능")),
       h("div", { style: "max-width:560px" },
         h("label", { style: "display:flex;gap:8px;align-items:flex-start;margin-bottom:6px" }, box, h("span", {}, t("조직 메뉴 사용 (사람마다 서버 접속 권한을 주고 거둠)"))),
         h("div", { class: "muted", style: "font-size:12px;margin-left:24px" },

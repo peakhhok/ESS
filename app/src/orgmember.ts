@@ -73,11 +73,15 @@ function paintSignIn(page: HTMLElement, st: MemberStatus, repaint: () => Promise
   codeRow.style.display = "none";
   // the organization says whether it asks for a code at all
   api.org<{ otp: boolean }>("m_info").then((i) => { if (i.otp) codeRow.style.display = ""; }).catch(() => { codeRow.style.display = ""; });
+  let signing = false; // Enter pressed twice must not send the same one-time code twice
   const go = async () => {
+    if (signing) return;
+    signing = true;
     try {
       await api.org("m_login", { username: user.value.trim(), password: pw.value, code: code.value.trim() });
       await repaint();
     } catch (e) { toast(errText(e), "err"); pw.value = ""; code.value = ""; }
+    finally { signing = false; }
   };
   for (const i of [user, pw, code]) i.addEventListener("keydown", (e) => { if ((e as KeyboardEvent).key === "Enter") void go(); });
   page.append(h("div", { class: "card org-form" },
@@ -91,8 +95,11 @@ function paintSignIn(page: HTMLElement, st: MemberStatus, repaint: () => Promise
       h("button", { class: "btn ghost", onclick: async () => {
         const pick = await modal(t("호스트 연결 해제"), h("p", {}, t("이 PC 에 저장된 호스트 정보(주소·지문)를 지웁니다. 다른 호스트에 연결하거나 처음부터 다시 하려는 경우에만 하세요.")), [{ label: t("취소"), kind: "ghost" }, { label: t("해제"), kind: "danger" }]);
         if (pick !== 1) return;
-        await api.org("m_forget");
-        await repaint();
+        try {
+          await api.org("m_forget");
+          window.dispatchEvent(new Event("ess-org-feature")); // the menu follows (nothing of the organization is left on this PC)
+          await repaint();
+        } catch (e) { toast(errText(e), "err"); }
       } }, t("다른 호스트에 연결")))));
   pw.focus();
 }
@@ -175,16 +182,16 @@ function showSetup(body: HTMLElement, r: { secret: string; uri: string; recovery
 // ---- ready: the servers I may open -----------------------------------------------------------------------
 
 function logoutButton(repaint: () => Promise<void>, corner = false): HTMLElement {
-  return h("button", { class: `btn ghost${corner ? " org-logout" : ""}`, onclick: async () => { await api.org("m_logout"); await repaint(); } }, t("로그아웃"));
+  return h("button", { class: `btn small ghost${corner ? " org-logout" : ""}`, onclick: async () => { try { await api.org("m_logout"); } catch (e) { toast(errText(e), "err"); } await repaint(); } }, t("로그아웃"));
 }
 
 let listedSig = "";
 
 async function paintServers(page: HTMLElement, st: MemberStatus, repaint: () => Promise<void>) {
   page.append(h("div", { class: "org-head" },
-    h("div", {}, h("h2", {}, `${st.org ?? ""} · ${st.username ?? ""}`), h("div", { class: "sub" }, t("아래 서버는 서버 목록에서 접속할 수 있습니다.")))));
-  page.append(logoutButton(repaint, true));
-  const box = h("div", { class: "card" }, h("div", { class: "hint" }, t("불러오는 중…")));
+    h("div", {}, h("h2", {}, `${st.org ?? ""} · ${st.username ?? ""}`), h("div", { class: "sub" }, t("아래 서버는 서버 목록에서 접속할 수 있습니다."))),
+    logoutButton(repaint, true)));
+  const box = h("div", { class: "card org-form" }, h("div", { class: "hint" }, t("불러오는 중…")));
   page.append(box);
   let list: MemberServer[];
   try {

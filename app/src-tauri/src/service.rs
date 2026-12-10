@@ -750,19 +750,27 @@ impl Service {
             let before = v.data.clone();
             let mut rep = ess_core::backup::merge(&mut v.data, backup, opts);
             let mut written: Option<std::path::PathBuf> = None;
-            if let (Some(b), Some(path)) = (blob.as_ref(), org_file) {
-                if path.exists() || v.data.org_key.is_some() {
-                    rep.org_skipped = true;
-                } else {
-                    let bytes = b.file_bytes()?;
-                    if let Some(dir) = path.parent() {
-                        let _ = std::fs::create_dir_all(dir);
+            // Anything that fails here puts the vault's data back as it was: a half-merged vault must not be saved later.
+            let mut org_step = || -> Result<()> {
+                if let (Some(b), Some(path)) = (blob.as_ref(), org_file) {
+                    if path.exists() || v.data.org_key.is_some() {
+                        rep.org_skipped = true;
+                    } else {
+                        let bytes = b.file_bytes()?;
+                        if let Some(dir) = path.parent() {
+                            let _ = std::fs::create_dir_all(dir);
+                        }
+                        std::fs::write(path, &bytes).map_err(|e| Error::Invalid(format!("organization file: {e}")))?;
+                        written = Some(path.to_path_buf());
+                        v.data.org_key = Some(b.key.clone());
+                        rep.org_restored = true;
                     }
-                    std::fs::write(path, &bytes).map_err(|e| Error::Invalid(format!("organization file: {e}")))?;
-                    written = Some(path.to_path_buf());
-                    v.data.org_key = Some(b.key.clone());
-                    rep.org_restored = true;
                 }
+                Ok(())
+            };
+            if let Err(e) = org_step() {
+                v.data = before;
+                return Err(e);
             }
             if let Err(e) = v.save(&self.path) {
                 v.data = before;

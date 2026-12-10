@@ -84,24 +84,32 @@ export function modal(title: string, content: Node, actions: ModalAction[], opts
       prevFocus?.focus?.();
       resolve(i);
     };
+    // While an action is running (a login to a server can take minutes) the dialog cannot be dismissed: the work
+    // would go on unseen, with nobody to read how it ended.
+    let running = false;
+    const buttons: HTMLButtonElement[] = [];
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") close(-1);
+      if (e.key === "Escape" && !running) close(-1);
     };
     document.addEventListener("keydown", onKey);
 
     actions.forEach((a, i) => {
-      const b = h("button", { class: `btn ${a.kind ?? ""}`, type: "button" }, a.label);
+      const b = h("button", { class: `btn ${a.kind ?? ""}`, type: "button" }, a.label) as HTMLButtonElement;
       b.addEventListener("click", async () => {
-        b.disabled = true;
+        if (running) return;
+        running = true;
+        buttons.forEach((x) => { x.disabled = true; });
         try {
           const r = a.run ? await a.run() : undefined;
-          if (r === false) b.disabled = false;
+          if (r === false) { running = false; buttons.forEach((x) => { x.disabled = false; }); }
           else close(i);
         } catch (e) {
-          b.disabled = false;
+          running = false;
+          buttons.forEach((x) => { x.disabled = false; });
           toast(String(e), "err");
         }
       });
+      buttons.push(b);
       footer.append(b);
     });
     document.body.append(overlay);

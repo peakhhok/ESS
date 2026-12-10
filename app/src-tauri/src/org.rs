@@ -148,6 +148,9 @@ pub struct ServerView {
     pub installed: Vec<String>,
     /// Users who should have access according to the organization (active grants, not disabled).
     pub wanted: Vec<String>,
+    /// Of those, who has (installed) / should have (wanted) sudo: a server whose sudo differs is not in line either.
+    pub installed_sudo: Vec<String>,
+    pub wanted_sudo: Vec<String>,
     /// The organization's own administration account on this server, once it is in place and was seen to work.
     pub admin_account: Option<String>,
 }
@@ -439,6 +442,8 @@ impl OrgService {
                     enrolled_at: p.enrolled.get(&sv.id).copied(),
                     installed: p.access.get(&sv.id).map(|a| a.iter().cloned().collect()).unwrap_or_default(),
                     wanted: Self::wanted(org, &sv.id, t).into_iter().collect(),
+                    installed_sudo: p.sudo_access.get(&sv.id).map(|a| a.iter().cloned().collect()).unwrap_or_default(),
+                    wanted_sudo: Self::wanted_sudo(org, &sv.id, t).into_iter().collect(),
                     admin_account: p.admin_on.contains(&sv.id).then(|| admin_account_name(&org.name, &org.root().username)),
                 })
                 .collect();

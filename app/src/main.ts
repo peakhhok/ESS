@@ -44,12 +44,15 @@ async function load(): Promise<Overview> {
 }
 
 /** The organization menu shows when this build has the feature and it was switched on in Settings (or is already in use here). */
+let orgDecideSeq = 0;
 async function decideOrg() {
+  const mine = ++orgDecideSeq;
   const avail = await api.orgAvailable().catch(() => false);
-  orgOn = avail && (orgFeatureFlag() || (await orgInUse()));
-  if (orgOn) await refreshOrgHost();
+  const on = avail && (orgFeatureFlag() || (await orgInUse()));
+  if (on) await refreshOrgHost();
+  if (mine === orgDecideSeq) orgOn = on; // two quick switches: the later answer stands
 }
-window.addEventListener("ess-org-feature", () => { void decideOrg().then(() => { if (orgOn && !orgPollTimer) orgPollTimer = window.setInterval(() => void pollOrgLogin(), 60_000); if (!orgOn && isOrgView(view)) view = "dashboard"; paintNav(); paintContent(); }); });
+window.addEventListener("ess-org-feature", () => { void decideOrg().then(() => { if (orgOn && !orgPollTimer) orgPollTimer = window.setInterval(() => void pollOrgLogin(), 60_000); if (!orgOn && isOrgView(view)) view = "dashboard"; else if (orgOn && !orgIsHost && isOrgView(view) && view !== "org") view = "org"; paintNav(); paintContent(); }); });
 
 let orgPollTimer = 0;
 /** On a member PC: keep the listed organization servers in step with what the host allows. A login the host
