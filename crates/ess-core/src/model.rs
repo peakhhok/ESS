@@ -132,6 +132,9 @@ pub struct Server {
     /// otherwise), "none" = never, or one of `SERVER_COLORS`.
     #[serde(default)]
     pub color: String,
+    /// Logs of this server's own programs that the user registered (a file, or a folder), opened in the 서버 로그 page.
+    #[serde(default)]
+    pub custom_logs: Vec<crate::customlog::CustomLog>,
 }
 
 /// The colours a server can be marked with.
@@ -560,6 +563,7 @@ impl VaultData {
             forwards: vec![],
             session_log: false,
             color: String::new(),
+            custom_logs: vec![],
         });
         Ok(id)
     }

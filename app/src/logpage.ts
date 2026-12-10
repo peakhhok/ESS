@@ -2,19 +2,23 @@
 // Searching and colouring happen here on the fetched lines; nothing typed in the search box is ever
 // sent to the server.
 
-import { api, errText, type LogQuery, type LogReport, type LogSource, type LogSources, type Overview } from "./api";
+import { api, errText, type CustomLog, type CustomLogFile, type LogQuery, type LogReport, type LogSource, type LogSources, type Overview } from "./api";
 import { attachToAi } from "./aichat";
-import { clear, copyText, h } from "./util";
+import { clear, copyText, fmtDateTime, h, modal, toast } from "./util";
+import { pickServerPath } from "./dirpicker";
 import { paintServerList } from "./serverlist";
 import { logTab, logTabs, renderSessionLogs } from "./sessionlogs";
 
 import { t } from "./i18n";
-type SourceKind = "system" | "ssh" | "kernel" | "unit" | "file";
+type SourceKind = "system" | "ssh" | "kernel" | "unit" | "file" | "custom";
 
 interface View {
   kind: SourceKind;
   unit: string;
   file: string;
+  /** Id of the chosen custom log, and (when it is a folder) the file inside it. */
+  custom: string;
+  customFile: string;
   since: LogQuery["since"];
   priority: number | null;
   lines: number;
@@ -24,16 +28,18 @@ interface View {
 
 let chosen: string | null = null;
 const sourcesCache = new Map<string, LogSources>();
+const customCache = new Map<string, CustomLog[]>();
 const views = new Map<string, View>();
 let timer: number | null = null;
 
 const KIND_LABEL: Record<SourceKind, string> = {
-  system: t("시스템 전체"), ssh: t("SSH 접속·로그인"), kernel: t("커널 메시지"), unit: t("서비스별…"), file: t("로그 파일…"),
+  system: t("시스템 전체"), ssh: t("SSH 접속·로그인"), kernel: t("커널 메시지"), unit: t("서비스별…"), file: t("로그 파일…"), custom: t("내 로그 (직접 고른 파일·폴더)"),
 };
 
 function sourceOf(v: View): LogSource {
   if (v.kind === "unit") return { kind: "unit", value: v.unit };
   if (v.kind === "file") return { kind: "file", value: v.file };
+  if (v.kind === "custom") return { kind: "path", value: v.customFile };
   return { kind: v.kind };
 }
 
@@ -66,6 +72,7 @@ export function renderLogs(container: HTMLElement, ov: Overview) {
     let src = sourcesCache.get(id);
     try {
       if (!src) { src = await api.logSources(id); sourcesCache.set(id, src); }
+      if (!customCache.has(id)) customCache.set(id, await api.customLogList(id).catch(() => []));
     } catch (e) {
       if (chosen !== id) return;
       mainEl.replaceChildren(h("div", { class: "callout bad lg-pad" }, t("서버에 연결하지 못했습니다: {0}", errText(e))));
@@ -81,7 +88,7 @@ export function renderLogs(container: HTMLElement, ov: Overview) {
     let view = views.get(id);
     if (!view) {
       const auth = src.files.find((f) => /\/(auth|secure)\.log$/.test(f)) ?? src.files.find((f) => /\/syslog$|\/messages$/.test(f)) ?? src.files[0] ?? "";
-      view = { kind: src.journal ? "system" : "file", unit: src.units[0] ?? "", file: auth, since: "day", priority: null, lines: 500, search: "", auto: false };
+      view = { kind: src.journal ? "system" : src.files.length ? "file" : "custom", unit: src.units[0] ?? "", file: auth, custom: "", customFile: "", since: "day", priority: null, lines: 500, search: "", auto: false };
       views.set(id, view);
     }
     const v = view;
@@ -90,11 +97,22 @@ export function renderLogs(container: HTMLElement, ov: Overview) {
     let last: LogReport | null = null;
     let shownLines: { n: number; l: string }[] = [];
 
-    const kinds: SourceKind[] = src.journal ? ["system", "ssh", "kernel", ...(src.units.length ? ["unit" as const] : []), ...(src.files.length ? ["file" as const] : [])] : ["file"];
-    const kindSel = h("select", { onchange: () => { v.kind = kindSel.value as SourceKind; sync(); void load(true); } },
+    const kinds: SourceKind[] = [...(src.journal ? ["system" as const, "ssh" as const, "kernel" as const, ...(src.units.length ? ["unit" as const] : []), ...(src.files.length ? ["file" as const] : [])] : src.files.length ? ["file" as const] : []), "custom"];
+    let customs = customCache.get(id) ?? [];
+    let cFiles: CustomLogFile[] = [];
+    let cNote: string | null = null;
+    let chips: HTMLElement | undefined;
+    const curCustom = () => customs.find((c) => c.id === v.custom) ?? null;
+    const kindSel = h("select", { onchange: () => { v.kind = kindSel.value as SourceKind; sync(); if (v.kind === "custom") void prepareCustom().then(() => load(true)); else void load(true); } },
       ...kinds.map((k) => h("option", { value: k, selected: k === v.kind }, KIND_LABEL[k])));
     const unitSel = h("select", { onchange: () => { v.unit = unitSel.value; void load(true); } }, ...src.units.map((u) => h("option", { value: u, selected: u === v.unit }, u)));
     const fileSel = h("select", { onchange: () => { v.file = fileSel.value; void load(true); } }, ...src.files.map((f) => h("option", { value: f, selected: f === v.file }, f.replace("/var/log/", ""))));
+    const customSel = h("select", { onchange: () => { v.custom = customSel.value; v.customFile = ""; void prepareCustom().then(() => load(true)); } });
+    const cFileSel = h("select", { class: "lg-cfile", onchange: () => { v.customFile = cFileSel.value; void load(true); } });
+    const cAdd = h("button", { class: "btn small", type: "button", title: t("서버의 폴더를 보면서 파일이나 폴더를 고릅니다"), onclick: () => void addCustom() }, t("＋ 서버에서 고르기…"));
+    const cEdit = h("button", { class: "btn small ghost", type: "button", onclick: () => void renameCustom() }, t("이름 바꾸기"));
+    const cDel = h("button", { class: "btn small ghost", type: "button", onclick: () => void removeCustom() }, t("목록에서 빼기"));
+    const cRow = h("div", { class: "lg-bar" }, cAdd, cEdit, cDel);
     const sinceSel = h("select", { onchange: () => { v.since = sinceSel.value as View["since"]; void load(true); } },
       ...([["all", t("전체 기간")], ["hour", t("최근 1시간")], ["day", t("최근 24시간")], ["week", t("최근 7일")], ["boot", t("부팅 이후")]] as const).map(([k, l]) => h("option", { value: k, selected: k === v.since }, l)));
     const prioSel = h("select", { onchange: () => { v.priority = prioSel.value === "" ? null : Number(prioSel.value); void load(true); } },
@@ -111,11 +129,87 @@ export function renderLogs(container: HTMLElement, ov: Overview) {
     const sync = () => {
       unitSel.classList.toggle("hidden", v.kind !== "unit");
       fileSel.classList.toggle("hidden", v.kind !== "file");
-      const j = v.kind !== "file";
+      const c = v.kind === "custom";
+      const has = customs.length > 0;
+      customSel.classList.toggle("hidden", !c || !has);
+      cFileSel.classList.toggle("hidden", !c || !curCustom()?.dir);
+      cRow.classList.toggle("hidden", !c);
+      chips?.classList.toggle("hidden", c);
+      cEdit.classList.toggle("hidden", !has);
+      cDel.classList.toggle("hidden", !has);
+      const j = v.kind !== "file" && !c;
       sinceSel.classList.toggle("hidden", !j);
       prioSel.classList.toggle("hidden", !j);
     };
     sync();
+
+    const paintCustomSel = () => {
+      customSel.replaceChildren(...customs.map((c) => h("option", { value: c.id, selected: c.id === v.custom }, `${c.dir ? "📁" : "📄"} ${c.label}`)));
+      cFileSel.replaceChildren(...cFiles.map((f) => h("option", { value: f.path, selected: f.path === v.customFile }, `${f.path.slice((curCustom()?.path.length ?? 0) + 1)} · ${fmtDateTime(f.modified).slice(5, 16)}`)));
+      sync();
+    };
+
+    /** Make `v.custom` / `v.customFile` point at something that exists; for a folder, list its files (newest first). */
+    async function prepareCustom() {
+      cNote = null;
+      if (!customs.some((c) => c.id === v.custom)) { v.custom = customs[0]?.id ?? ""; v.customFile = ""; }
+      const c = curCustom();
+      cFiles = [];
+      if (c?.dir) {
+        const my = ++token;
+        try {
+          const r = await api.customLogFiles(id, c.path, typedSudo || null);
+          if (my !== token) return;
+          cFiles = r.files;
+          cNote = r.note;
+          if (r.admin === "wrong_password") typedSudo = "";
+        } catch (e) { cNote = errText(e); }
+        if (!cFiles.some((f) => f.path === v.customFile)) v.customFile = cFiles[0]?.path ?? "";
+      } else v.customFile = c?.path ?? "";
+      paintCustomSel();
+    }
+
+    async function addCustom() {
+      const picked = await pickServerPath(id, server.name, { title: t("커스텀 로그 고르기"), okLabel: t("이 파일·폴더를 등록") });
+      if (!picked) return;
+      try {
+        const newId = await api.customLogAdd(id, picked.label, picked.path, picked.dir);
+        customs = await api.customLogList(id);
+        customCache.set(id, customs);
+        v.custom = newId; v.customFile = "";
+        toast(t("커스텀 로그로 등록했습니다"));
+        await prepareCustom();
+        void load(true);
+      } catch (e) { toast(errText(e)); }
+    }
+
+    async function renameCustom() {
+      const c = curCustom();
+      if (!c) return;
+      const box = h("input", { type: "text", maxlength: "40", value: c.label }) as HTMLInputElement;
+      const i = await modal(t("이름 바꾸기"), h("div", {}, h("div", { class: "muted" }, c.path), box), [{ label: t("취소"), kind: "ghost" }, { label: t("저장"), kind: "primary", run: async () => {
+        try { await api.customLogRename(id, c.id, box.value); } catch (e) { toast(errText(e)); return false; }
+      } }]);
+      if (i !== 1) return;
+      customs = await api.customLogList(id);
+      customCache.set(id, customs);
+      paintCustomSel();
+    }
+
+    async function removeCustom() {
+      const c = curCustom();
+      if (!c) return;
+      const i = await modal(t("목록에서 빼기"), h("div", {}, t("'{0}' 을(를) 내 로그 목록에서 뺍니다. 서버의 파일은 그대로 둡니다.", c.label)), [{ label: t("취소"), kind: "ghost" }, { label: t("빼기"), kind: "danger" }]);
+      if (i !== 1) return;
+      try {
+        await api.customLogDelete(id, c.id);
+        customs = await api.customLogList(id);
+        customCache.set(id, customs);
+        v.custom = ""; v.customFile = "";
+        await prepareCustom();
+        void load(true);
+      } catch (e) { toast(errText(e)); }
+    }
 
     const paintSudo = () => {
       sudoBox.replaceChildren();
@@ -151,9 +245,24 @@ export function renderLogs(container: HTMLElement, ov: Overview) {
     };
 
     async function load(scroll: boolean) {
+      if (v.kind === "custom") {
+        if (!curCustom() || !cFiles.length && curCustom()?.dir && !v.customFile) {
+          last = null;
+          const hasAny = customs.length > 0;
+          noteEl.replaceChildren(...(cNote ? [h("div", { class: "callout warn lg-note" }, cNote)] : []));
+          view$.replaceChildren(hasAny ? h("div", { class: "muted lg-pad" }, t("이 폴더에서 읽을 수 있는 파일이 없습니다."))
+            : h("div", { class: "lg-pad lg-empty" },
+              h("div", {}, t("이 서버에만 있는 프로그램의 로그를 미리 골라 두면 여기서 바로 열 수 있습니다.")),
+              h("div", { class: "muted" }, t("서버의 폴더를 보면서 로그 파일이나 로그가 쌓이는 폴더를 고르세요. 폴더를 고르면 그 안의 최신 파일부터 보여 줍니다.")),
+              h("button", { class: "btn primary", type: "button", onclick: () => void addCustom() }, t("서버의 폴더에서 고르기…"))));
+          info.textContent = "";
+          return;
+        }
+        if (!v.customFile) await prepareCustom();
+      }
       const my = ++token;
       if (scroll) info.textContent = t("불러오는 중…");
-      const query: LogQuery = { source: sourceOf(v), lines: v.lines, priority: v.kind === "file" ? null : v.priority, since: v.kind === "file" ? "all" : v.since };
+      const query: LogQuery = { source: sourceOf(v), lines: v.lines, priority: v.kind === "file" || v.kind === "custom" ? null : v.priority, since: v.kind === "file" || v.kind === "custom" ? "all" : v.since };
       try {
         const r = await api.fetchLogs(id, query, typedSudo || null);
         if (my !== token || chosen !== id) return;
@@ -182,17 +291,18 @@ export function renderLogs(container: HTMLElement, ov: Overview) {
     };
 
     const chip = (label: string, title: string, apply: () => void) => h("button", { class: "tag lg-chip", type: "button", title, onclick: () => { apply(); kindSel.value = v.kind; sync(); search.value = v.search; void load(true); } }, label);
-    const chips = h("div", { class: "lg-chips" },
+    chips = h("div", { class: "lg-chips" },
       h("span", { class: "muted" }, t("빠른 보기")),
       src.journal ? chip(t("로그인 실패"), t("SSH 로그 중 'Failed' 가 들어간 줄"), () => { v.kind = "ssh"; v.search = "Failed"; v.since = "week"; }) : null,
       src.journal ? chip(t("오류만"), t("오류 이상 수준, 최근 24시간"), () => { v.kind = "system"; v.priority = 3; v.since = "day"; v.search = ""; prioSel.value = "3"; sinceSel.value = "day"; }) : null,
       src.journal ? chip(t("이번 부팅"), t("마지막 부팅 이후의 전체 로그"), () => { v.kind = "system"; v.since = "boot"; v.priority = null; v.search = ""; prioSel.value = ""; sinceSel.value = "boot"; }) : null);
 
+    sync();
     mainEl.replaceChildren(
       h("div", { class: "lg-head" },
         h("div", { class: "lg-name" }, h("b", {}, server.name), h("span", { class: "muted" }, `  ${server.user}@${server.host}`)),
-        h("div", { class: "lg-bar" }, kindSel, unitSel, fileSel, sinceSel, prioSel, linesSel,
-          h("button", { class: "btn small", type: "button", onclick: () => void load(true) }, t("↻ 새로고침")),
+        h("div", { class: "lg-bar" }, kindSel, unitSel, fileSel, customSel, cFileSel, sinceSel, prioSel, linesSel,
+          h("button", { class: "btn small", type: "button", onclick: () => void (v.kind === "custom" ? prepareCustom().then(() => load(true)) : load(true)) }, t("↻ 새로고침")),
           h("label", { class: "ssh-check" }, auto, h("span", {}, t("5초마다 자동 갱신"))),
           h("button", { class: "btn small ghost", type: "button", onclick: () => void copyText((last?.lines ?? []).join("\n"), t("로그를 복사했습니다")) }, t("복사")),
           h("button", { class: "btn small ghost", type: "button", title: t("보이는 로그를 Claude Code 창에 붙입니다"), onclick: () => {
@@ -201,11 +311,13 @@ export function renderLogs(container: HTMLElement, ov: Overview) {
             const w = String(rows[rows.length - 1].n).length;
             attachToAi(t("화면: 로그 ({0}) {1}~{2}번째 줄", server.name, rows[0].n, rows[rows.length - 1].n), rows.map((e) => `${String(e.n).padStart(w)}: ${e.l}`).join("\n"));
           } }, t("Claude Code 에게 묻기"))),
-        h("div", { class: "lg-bar" }, search, chips)),
+        h("div", { class: "lg-bar" }, search, chips),
+        cRow),
       sudoBox, noteEl, info, view$);
     paintSudo();
     setTimer();
-    void load(true);
+    if (v.kind === "custom") void prepareCustom().then(() => load(true));
+    else void load(true);
   }
 
   paintList();

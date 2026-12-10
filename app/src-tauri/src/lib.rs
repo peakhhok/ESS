@@ -443,6 +443,37 @@ fn fe(err: ess_core::Error) -> String {
 }
 
 #[tauri::command]
+fn custom_log_list(state: State<AppState>, server_id: String) -> R<Vec<ess_core::CustomLog>> {
+    state.svc.custom_log_list(&server_id).map_err(fe)
+}
+
+/// Register a file or folder of the server (picked in its folder view) as a custom log. Returns its id.
+#[tauri::command]
+fn custom_log_add(state: State<AppState>, server_id: String, label: String, path: String, dir: bool) -> R<String> {
+    let id = state.svc.custom_log_add(&server_id, &label, &path, dir).map_err(fe)?;
+    state.svc.activity("change", "커스텀 로그를 등록했습니다", Some(&server_id));
+    Ok(id)
+}
+
+#[tauri::command]
+fn custom_log_rename(state: State<AppState>, server_id: String, id: String, label: String) -> R<()> {
+    state.svc.custom_log_rename(&server_id, &id, &label).map_err(fe)
+}
+
+#[tauri::command]
+fn custom_log_delete(state: State<AppState>, server_id: String, id: String) -> R<()> {
+    state.svc.custom_log_delete(&server_id, &id).map_err(fe)
+}
+
+/// The files of a registered folder, newest first. Read-only; sudo password as in `fetch_logs`.
+#[tauri::command]
+async fn custom_log_files(state: State<'_, AppState>, server_id: String, dir: String, sudo_password: Option<String>) -> R<ess_ssh::CustomLogFiles> {
+    let (server, key, via) = state.svc.terminal_target(&server_id).map_err(e)?;
+    let pw = pick_sudo(&state.svc, &server_id, &key, sudo_password, false);
+    ess_ssh::custom_log_files(&server, &key, &via, pw.as_deref(), &dir, ess_ssh::Timeouts::default()).await.map_err(e)
+}
+
+#[tauri::command]
 fn forward_list(state: State<AppState>, server_id: String) -> R<Vec<ess_core::Forward>> {
     state.svc.forward_list(&server_id).map_err(fe)
 }
@@ -2112,6 +2143,11 @@ pub fn run() {
             install_tools,
             log_sources,
             fetch_logs,
+            custom_log_list,
+            custom_log_add,
+            custom_log_rename,
+            custom_log_delete,
+            custom_log_files,
             server_stats,
             server_disks,
             server_detail,
