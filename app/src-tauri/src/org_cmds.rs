@@ -37,6 +37,9 @@ struct SyncReport {
     /// Removed members' names that are free to use again now (nothing of them is left on any server).
     #[serde(default)]
     ready: Vec<String>,
+    /// Something the person should know (the organization's account could not be used and the vault's took over).
+    #[serde(default)]
+    note: Option<String>,
 }
 
 fn org(state: &State<'_, AppState>) -> R<std::sync::Arc<OrgService>> {
@@ -48,24 +51,36 @@ fn org(state: &State<'_, AppState>) -> R<std::sync::Arc<OrgService>> {
 
 
 /// How to reach a prepared server for the organization's own work: through the organization's administration account
-/// (a short-lived certificate, no password, no sudo password) when that is in place, else with the vault's account.
+/// (a short-lived certificate, no password, no sudo password) when that is in place and still works, else with the
+/// vault's account.
 struct Chan {
     server: ess_core::model::Server,
     key: ess_core::model::KeyEntry,
     via: Vec<ess_core::model::Hop>,
     pw: zeroize::Zeroizing<Option<String>>,
+    /// What looking at the server as the administration account already showed (so the caller need not look again).
+    scan: Option<ess_ssh::OrgScan>,
+    /// Said when the administration account could not be used and the vault's account took over.
+    note: Option<String>,
 }
 
-fn chan(state: &State<'_, AppState>, org: &OrgService, server_id: &str, sudo: &Sudo) -> R<Chan> {
+async fn chan(state: &State<'_, AppState>, org: &OrgService, server_id: &str, sudo: &Sudo) -> R<Chan> {
     let vault_id = org.server_vault_id(server_id).map_err(e)?;
-    let (mut server, key, via) = state.svc.terminal_target(&vault_id).map_err(e)?;
+    let (server, key, via) = state.svc.terminal_target(&vault_id).map_err(e)?;
+    let mut note = None;
     if org.has_admin(server_id).map_err(e)? {
         let (account, cred) = org.issue_admin(server_id).map_err(e)?;
-        server.user = account;
-        return Ok(Chan { server, key: cred, via, pw: zeroize::Zeroizing::new(None) });
+        let mut as_admin = server.clone();
+        as_admin.user = account.clone();
+        // One look first: the account can be gone, the server's AllowUsers can have changed, a clock can be off.
+        // Then the vault's account does the work instead, and the person is told how to put it right.
+        match ess_ssh::org_scan(&as_admin, &cred, &via, None, &OrgPaths::default(), Timeouts::default()).await {
+            Ok(scan) => return Ok(Chan { server: as_admin, key: cred, via, pw: zeroize::Zeroizing::new(None), scan: Some(scan), note: None }),
+            Err(err) => note = Some(format!("조직 관리 계정 '{account}' 으로 접속하지 못해 기존 계정으로 처리했습니다({err}). 서버 탭에서 '서버 인증서 갱신'을 누르면 관리 계정을 다시 맞춥니다.")),
+        }
     }
     let pw = pick_sudo(&state.svc, &vault_id, &key, sudo.sudo_password.clone(), sudo.use_login_password);
-    Ok(Chan { server, key, via, pw })
+    Ok(Chan { server, key, via, pw, scan: None, note })
 }
 
 /// Set up (or check again) the organization's own account on a server that now trusts the CA: create it, give it
@@ -76,6 +91,19 @@ async fn ensure_admin(org: &OrgService, server_id: &str, server: &ess_core::mode
         Ok(a) => a,
         Err(err) => return format!("관리 계정 이름을 정하지 못했습니다: {err}"),
     };
+    // A member (or a removed member's name) that equals this name would end up with the account's rights.
+    if org.admin_name_taken().unwrap_or(true) {
+        let _ = org.set_admin(server_id, false);
+        return format!("조직 관리 계정 이름 '{account}' 을(를) 구성원이나 삭제한 구성원이 이미 쓰고 있어 만들지 않았습니다. 기존 계정으로 계속 관리합니다.");
+    }
+    // take away whatever a failed attempt left (only ever an account ESS made: anything else is refused by the server script)
+    let clean_up = || async {
+        match ess_ssh::org_purge(server, key, via, pw, &OrgPaths::default(), std::slice::from_ref(&account), ess_ssh::HomeAction::Remove, Timeouts::default()).await {
+            Ok(rs) if rs.iter().all(|r| r.ok) => String::new(),
+            Ok(rs) => format!(" 서버에 남은 '{account}' 계정을 지우지 못했습니다({}). 서버에서 직접 확인하세요.", rs.iter().map(|r| r.message.clone()).collect::<Vec<_>>().join(" ")),
+            Err(err) => format!(" 서버에 남은 '{account}' 계정을 지우지 못했습니다({err}). 서버에서 직접 확인하세요."),
+        }
+    };
     let op = AccessOp::Allow { account: account.clone(), principals: vec![account.clone()], sudo: true };
     let made = ess_ssh::org_access(server, key, via, pw, &OrgPaths::default(), &[op], Timeouts::default()).await;
     let made_ok = matches!(&made, Ok(rs) if rs.iter().all(|r| r.ok && r.sudo));
@@ -85,12 +113,17 @@ async fn ensure_admin(org: &OrgService, server_id: &str, server: &ess_core::mode
             Err(err) => err.to_string(),
         };
         let _ = org.set_admin(server_id, false);
-        return format!("조직 관리 계정 '{account}' 을 만들지 못해 기존 계정으로 계속 관리합니다: {why}");
+        let left = clean_up().await;
+        return format!("조직 관리 계정 '{account}' 을 만들지 못해 기존 계정으로 계속 관리합니다: {why}{left}");
     }
     // can it log in with a certificate and act as root?
     let (acct, cred) = match org.issue_admin(server_id) {
         Ok(x) => x,
-        Err(err) => return format!("관리 계정 인증서를 만들지 못했습니다: {err}"),
+        Err(err) => {
+            let _ = org.set_admin(server_id, false);
+            let left = clean_up().await;
+            return format!("관리 계정 인증서를 만들지 못해 기존 계정으로 계속 관리합니다: {err}{left}");
+        }
     };
     let mut as_admin = server.clone();
     as_admin.user = acct;
@@ -102,8 +135,8 @@ async fn ensure_admin(org: &OrgService, server_id: &str, server: &ess_core::mode
         Err(err) => {
             let _ = org.set_admin(server_id, false);
             // do not leave a root-level account behind that nothing uses
-            let _ = ess_ssh::org_purge(server, key, via, pw, &OrgPaths::default(), std::slice::from_ref(&account), ess_ssh::HomeAction::Remove, Timeouts::default()).await;
-            format!("관리 계정 '{account}' 으로 접속하지 못해(서버의 AllowUsers 같은 제한일 수 있습니다) 기존 계정으로 계속 관리합니다: {err}")
+            let left = clean_up().await;
+            format!("관리 계정 '{account}' 으로 접속하지 못해(서버의 AllowUsers 같은 제한일 수 있습니다) 기존 계정으로 계속 관리합니다: {err}{left}")
         }
     }
 }
@@ -114,22 +147,31 @@ async fn sync(state: &State<'_, AppState>, server_id: &str, sudo: &Sudo) -> R<Sy
     let first = org.sync_plan(server_id).map_err(e)?;
     if !org.is_enrolled(server_id).map_err(e)? {
         // Nothing is installed on a server that was never set up; there is nothing to bring in line either.
-        return if first.is_empty() { Ok(SyncReport { results: vec![], in_line: true, leftovers: vec![], ready: vec![] }) } else { Err("이 서버는 아직 조직에 설정되지 않았습니다. 먼저 '서버 설정'을 하세요.".into()) };
+        return if first.is_empty() { Ok(SyncReport { results: vec![], in_line: true, leftovers: vec![], ready: vec![], note: None }) } else { Err("이 서버는 아직 조직에 설정되지 않았습니다. 먼저 '서버 설정'을 하세요.".into()) };
     }
-    let c = chan(state, &org, server_id, sudo)?;
+    let mut c = chan(state, &org, server_id, sudo).await?;
+    let looked = c.scan.take();
     let (server, key, via) = (&c.server, &c.key, &c.via);
     org.set_host_key(server_id, server.host_key_fingerprint.as_deref()).map_err(e)?;
     let pw = &c.pw;
     let admin = org.admin_account().map_err(e)?;
     // Look at the server itself first: the host's record may be behind (a file edited by hand, a save that
     // failed halfway, an older backup put back), and a revoke must reach what is really there.
-    let scanned = ess_ssh::org_scan(server, key, via, pw.as_deref(), &OrgPaths::default(), Timeouts::default()).await.map_err(|x| x.to_string())?;
-    // the organization's own account is not a member: never counted, never taken away
-    let found = crate::org::Found { access: scanned.access.into_iter().filter(|a| *a != admin).collect(), sudo: scanned.sudo.into_iter().filter(|a| *a != admin).collect() };
+    let scanned = match looked {
+        Some(s) => s,
+        None => ess_ssh::org_scan(server, key, via, pw.as_deref(), &OrgPaths::default(), Timeouts::default()).await.map_err(|x| x.to_string())?,
+    };
+    // the organization's own account is not a member: never counted, never taken away (while it is in use; one
+    // that is not in use, left by a failed set-up, is taken away like any other account nobody should have)
+    let keep_admin = org.has_admin(server_id).map_err(e)?;
+    let found = crate::org::Found {
+        access: scanned.access.into_iter().filter(|a| !(keep_admin && *a == admin)).collect(),
+        sudo: scanned.sudo.into_iter().filter(|a| !(keep_admin && *a == admin)).collect(),
+    };
     org.reconcile_access(server_id, &found).map_err(e)?;
     let plan = org.sync_plan_with(server_id, Some(&found)).map_err(e)?;
     if plan.is_empty() {
-        return Ok(SyncReport { results: vec![], in_line: true, leftovers: vec![], ready: vec![] });
+        return Ok(SyncReport { results: vec![], in_line: true, leftovers: vec![], ready: vec![], note: c.note.clone() });
     }
     let mut ops: Vec<AccessOp> = plan.allow.iter().map(|u| AccessOp::Allow { account: u.clone(), principals: vec![u.clone()], sudo: plan.sudo.contains(u) }).collect();
     ops.extend(plan.deny.iter().map(|u| AccessOp::Deny { account: u.clone() }));
@@ -152,7 +194,7 @@ async fn sync(state: &State<'_, AppState>, server_id: &str, sudo: &Sudo) -> R<Sy
     let all_ok = results.iter().all(|r| r.ok);
     let detail = results.iter().map(|r| format!("{}: {}", r.account, r.message)).collect::<Vec<_>>().join("\n");
     state.svc.record_change(&plan.vault_server_id, "org", &summary, if all_ok { "applied" } else { "failed" }, &detail);
-    Ok(SyncReport { results, in_line: false, leftovers: vec![], ready: vec![] })
+    Ok(SyncReport { results, in_line: false, leftovers: vec![], ready: vec![], note: c.note.clone() })
 }
 
 /// After a sync the person pressed: look for accounts that removed members left on the server (read-only) and
@@ -169,7 +211,7 @@ async fn leftovers(state: &State<'_, AppState>, server_id: &str, sudo: &Sudo, re
     if candidates.is_empty() {
         return;
     }
-    let Ok(c) = chan(state, &org, server_id, sudo) else { return };
+    let Ok(c) = chan(state, &org, server_id, sudo).await else { return };
     let Ok(present) = ess_ssh::org_leftovers(&c.server, &c.key, &c.via, c.pw.as_deref(), &OrgPaths::default(), &candidates, Timeouts::default()).await else { return };
     let clean: Vec<String> = candidates.iter().filter(|n| !present.contains(n)).cloned().collect();
     report.ready = org.record_scan(server_id, &clean, &present).unwrap_or_default();
@@ -434,7 +476,7 @@ pub async fn call(_app: AppHandle, state: State<'_, AppState>, op: &str, a: Valu
                     Err(err) => return Err(format!("서버에서 현재 상태를 읽지 못했습니다: {err}. 그래도 빼려면 '강제로 빼기'를 하세요.")),
                 }
                 // the organization's own account goes last, on its own (below)
-                left.remove(&admin);
+                let admin_seen = left.remove(&admin);
                 if !left.is_empty() {
                     let ops: Vec<AccessOp> = left.iter().map(|u| AccessOp::Deny { account: u.clone() }).collect();
                     match ess_ssh::org_access(&server, &key, &via, pw.as_deref(), &paths, &ops, Timeouts::default()).await {
@@ -446,7 +488,7 @@ pub async fn call(_app: AppHandle, state: State<'_, AppState>, op: &str, a: Valu
                     }
                 }
                 // the organization's own account: deleted with its home folder (the vault's account does this, not itself)
-                if o.has_admin(&a.server_id).map_err(e)? && server.user != admin {
+                if (admin_seen || o.has_admin(&a.server_id).map_err(e)?) && server.user != admin {
                     match ess_ssh::org_purge(&server, &key, &via, pw.as_deref(), &paths, std::slice::from_ref(&admin), ess_ssh::HomeAction::Remove, Timeouts::default()).await {
                         Ok(rs) if rs.iter().all(|r| r.ok) => {}
                         Ok(_) | Err(_) if a.force => note.push_str(&format!("조직 관리 계정 '{admin}' 을 서버에서 지우지 못했습니다. 서버에서 직접 지워 주세요.  ")),
@@ -498,7 +540,11 @@ pub async fn call(_app: AppHandle, state: State<'_, AppState>, op: &str, a: Valu
             }
             let a: A = args(&a)?;
             org(&state)?;
-            o.revoke(&a.user_id, &a.server_id).map_err(e)?;
+            // Asked again after a sudo password was typed: the grant is gone by then, but the server must still be
+            // brought in line (the access has to leave the server, not only the record).
+            if o.has_grant(&a.user_id, &a.server_id).map_err(e)? {
+                o.revoke(&a.user_id, &a.server_id).map_err(e)?;
+            }
             ok(sync(&state, &a.server_id, &a.sudo).await?)
         }
         "sync" => {
@@ -528,7 +574,7 @@ pub async fn call(_app: AppHandle, state: State<'_, AppState>, op: &str, a: Valu
             if !o.is_enrolled(&a.server_id).map_err(e)? {
                 return Err("이 서버는 아직 조직에 설정되지 않았습니다.".into());
             }
-            let c = chan(&state, &o, &a.server_id, &a.sudo)?;
+            let c = chan(&state, &o, &a.server_id, &a.sudo).await?;
             let ca = o.view().map_err(e)?.ca_fingerprint;
             let all = ess_ssh::org_sessions(&c.server, &c.key, &c.via, c.pw.as_deref(), a.days.unwrap_or(7), Timeouts::default()).await.map_err(|x| x.to_string())?;
             // only this organization's certificates: a login with some other CA's certificate is not ours to show
@@ -556,7 +602,12 @@ pub async fn call(_app: AppHandle, state: State<'_, AppState>, op: &str, a: Valu
                 return Err("이 서버는 아직 조직에 설정되지 않았습니다.".into());
             }
             let vault_id = org.server_vault_id(&a.server_id).map_err(e)?;
-            let c = chan(&state, &org, &a.server_id, &a.sudo)?;
+            // the account ESS itself logs in with is never deleted (the script's own guard only knows the account it runs as)
+            let (vault_server, _, _) = state.svc.terminal_target(&vault_id).map_err(e)?;
+            if a.names.iter().any(|n| *n == vault_server.user) {
+                return Err(format!("'{}' 은(는) ESS 가 이 서버에 접속하는 데 쓰는 계정이라 지울 수 없습니다", vault_server.user));
+            }
+            let c = chan(&state, &org, &a.server_id, &a.sudo).await?;
             let results = ess_ssh::org_purge(&c.server, &c.key, &c.via, c.pw.as_deref(), &OrgPaths::default(), &a.names, a.home, Timeouts::default()).await.map_err(|x| x.to_string())?;
             let cleaned: Vec<String> = results.iter().filter(|r| r.ok).map(|r| r.account.clone()).collect();
             let ready = org.record_scan(&a.server_id, &cleaned, &[]).map_err(e)?;
@@ -582,7 +633,7 @@ pub async fn call(_app: AppHandle, state: State<'_, AppState>, op: &str, a: Valu
             if names.is_empty() {
                 return ok(json!({ "present": Vec::<String>::new(), "ready": Vec::<String>::new() }));
             }
-            let c = chan(&state, &org, &a.server_id, &a.sudo)?;
+            let c = chan(&state, &org, &a.server_id, &a.sudo).await?;
             let present = ess_ssh::org_leftovers(&c.server, &c.key, &c.via, c.pw.as_deref(), &OrgPaths::default(), &names, Timeouts::default()).await.map_err(|x| x.to_string())?;
             let clean: Vec<String> = names.iter().filter(|n| !present.contains(n)).cloned().collect();
             let ready = org.record_scan(&a.server_id, &clean, &present).map_err(e)?;

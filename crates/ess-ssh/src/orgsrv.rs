@@ -71,6 +71,11 @@ if S=$(command -v sshd) && eff=$("$S" -T {sargs} -C "user=ess,host=localhost,add
   if [ -n "$other" ]; then echo ESS_ERR_OTHER_TRUST; printf '%s\n' "$other" | sed 's/^/ESS_SEEN /'; exit 0; fi
 fi
 if [ -s "$CA" ] && ! head -n 1 "$CA" | grep -q 'Managed by ESS'; then echo ESS_ERR_FOREIGN_CA; exit 0; fi
+# Ours by its first line, but another organization's CA: replacing it would cut that organization off.
+if [ -s "$CA" ]; then
+  have=$(sed -n 2p "$CA" | awk '{{print $1" "$2}}'); want=$(printf '%s' '{line}' | awk '{{print $1" "$2}}')
+  if [ -n "$have" ] && [ "$have" != "$want" ]; then echo ESS_ERR_OTHER_ORG; exit 0; fi
+fi
 mkdir -p "$DIR" || {{ echo ESS_ERR_MKDIR; exit 0; }}
 chown root:root "$DIR" 2>/dev/null; chmod 755 "$DIR"
 {{ printf '%s\n' '{mark}'; cat <<'ESS_CA'
@@ -127,6 +132,12 @@ pub async fn org_enroll(
             detail: format!("{} 에 ESS 가 만들지 않은 파일이 이미 있어 건드리지 않았습니다.", paths.ca_pub),
         });
     }
+    if has(&out, "ESS_ERR_OTHER_ORG") {
+        return Ok(ChangeReport {
+            outcome: ChangeOutcome::NotApplied,
+            detail: format!("{} 에는 다른 조직(다른 ESS)의 인증서가 이미 있습니다. 덮어쓰면 그 조직의 접속이 끊기므로 아무것도 바꾸지 않았습니다. 그 조직을 더 쓰지 않는다면 서버에서 이 파일을 지운 뒤 다시 하세요.", paths.ca_pub),
+        });
+    }
     if !has(&out, "ESS_ORG_FILES_OK") {
         return Ok(ChangeReport { outcome: ChangeOutcome::NotApplied, detail: "서버에 조직 파일을 쓰지 못했습니다. 아무것도 바꾸지 않았습니다.".into() });
     }
@@ -171,10 +182,13 @@ ess_mark() { mkdir -p "$MK" && chmod 755 "$MK" && { [ -f "$MK/$1" ] || printf '%
 ess_field() { grep "^$1:" /etc/shadow 2>/dev/null | head -n 1 | cut -d: -f"$2"; }
 # Set shadow field $2 (2 = password, 8 = account expiry) of account $1 to $3 when there is no usermod.
 ess_shadow_set() {
-  t="$MK/.shadow.tmp"
-  awk -F: -v OFS=: -v u="$1" -v n="$2" -v v="$3" '$1==u{$n=v}1' /etc/shadow > "$t" 2>/dev/null \
-    && [ "$(wc -l < "$t")" = "$(wc -l < /etc/shadow)" ] && cat "$t" > /etc/shadow
+  # next to the real file, with its mode and owner (cp -p) before anything is written, moved in only when whole:
+  # never readable by others while it is being made, never cut short
+  t=/etc/.ess-shadow.tmp
   rm -f "${t:?}"
+  cp -p /etc/shadow "$t" 2>/dev/null || return 1
+  awk -F: -v OFS=: -v u="$1" -v n="$2" -v v="$3" '$1==u{$n=v}1' /etc/shadow > "$t" 2>/dev/null \
+    && [ "$(wc -l < "$t")" = "$(wc -l < /etc/shadow)" ] && mv -f "$t" /etc/shadow || { rm -f "${t:?}"; return 1; }
 }
 # "*": no password at all, yet sshd (UsePAM no) does not treat the account as locked.
 # (never `passwd -d`: that would leave an empty password)
@@ -410,7 +424,11 @@ if [ -f "$CA" ] && head -n 1 "$CA" | grep -q 'Managed by ESS'; then rm -f "${{CA
 for f in /etc/sudoers.d/ess-*; do [ -f "$f" ] || continue; head -n 1 "$f" | grep -q 'Managed by ESS' && rm -f "${{f:?}}"; done
 if [ -d "$DIR" ]; then
   for f in "$DIR"/*; do [ -f "$f" ] || continue; head -n 1 "$f" | grep -q 'Managed by ESS' && rm -f "${{f:?}}"; done
-  rm -rf "${{DIR:?}}/.ess-managed"
+  # the markers say which accounts ESS made: only those of accounts that are gone go (the accounts stay, locked)
+  if [ -d "$DIR/.ess-managed" ]; then
+    for m in "$DIR"/.ess-managed/*; do [ -f "$m" ] || continue; id -u "$(basename "$m")" >/dev/null 2>&1 || rm -f "${{m:?}}"; done
+    rmdir "$DIR/.ess-managed" 2>/dev/null
+  fi
   rmdir "$DIR" 2>/dev/null
 fi
 echo ESS_UNENROLL_DONE
@@ -462,7 +480,7 @@ pub async fn org_scan(server: &Server, key: &KeyEntry, via: &[Hop], sudo_passwor
     Ok(OrgScan { access: pick("ESS_HAS "), sudo: pick("ESS_SUDOER ") })
 }
 
-/// Which of `names` still have an account on the server that ESS created (read-only). Used to find what a
+/// Which of `names` still have an account on the server, made by ESS or not (read-only): the name is in use there. Used to find what a
 /// removed member left behind.
 pub async fn org_leftovers(server: &Server, key: &KeyEntry, via: &[Hop], sudo_password: Option<&str>, paths: &OrgPaths, names: &[String], timeouts: Timeouts) -> Result<Vec<String>> {
     paths.check()?;
@@ -471,7 +489,7 @@ pub async fn org_leftovers(server: &Server, key: &KeyEntry, via: &[Hop], sudo_pa
     }
     let mut payload = PREAMBLE.replace("__DIR__", paths.dir());
     for n in names {
-        payload.push_str(&format!("if ess_managed '{n}' && id -u '{n}' >/dev/null 2>&1; then echo \"ESS_LEFT {n}\"; fi\n"));
+        payload.push_str(&format!("if id -u '{n}' >/dev/null 2>&1; then echo \"ESS_LEFT {n}\"; fi\n"));
     }
     payload.push_str("echo ESS_LEFT_DONE\n");
     let a = connect(server, key, via, timeouts.connect, false).await?;
@@ -497,7 +515,10 @@ const PURGE_FN: &str = r#"mode=__MODE__; LOGIN='__LOGIN__'
 umin=$(awk '$1=="UID_MIN"{print $2}' /etc/login.defs 2>/dev/null | tail -1); [ -n "$umin" ] || umin=1000
 ess_purge() {
   A="$1"
-  ess_managed "$A" || { echo "ESS_PURGE_NONE $A"; return; }
+  if ! ess_managed "$A"; then
+    if id -u "$A" >/dev/null 2>&1; then echo "ESS_PURGE_FOREIGN $A"; else echo "ESS_PURGE_NONE $A"; fi
+    return
+  fi
   uid=$(id -u "$A" 2>/dev/null)
   if [ -z "$uid" ]; then ess_sudo_off "$A"; rm -f "${DIR:?}/${A:?}" "${MK:?}/${A:?}"; echo "ESS_PURGED $A"; return; fi
   if [ "$uid" = 0 ] || [ "$uid" -lt "$umin" ] 2>/dev/null || [ "$A" = "$LOGIN" ]; then echo "ESS_PURGE_REFUSED $A"; return; fi
@@ -580,6 +601,8 @@ pub async fn org_purge(server: &Server, key: &KeyEntry, via: &[Hop], sudo_passwo
             }
         } else if line("ESS_PURGE_NONE").is_some() {
             (true, "서버에 ESS 가 만든 이 이름의 계정이 없습니다".to_string())
+        } else if line("ESS_PURGE_FOREIGN").is_some() {
+            (false, "같은 이름의 계정이 서버에 있지만 ESS 가 만든 것이 아니라서 건드리지 않았습니다".to_string())
         } else if line("ESS_PURGE_REFUSED").is_some() {
             (false, "시스템 계정이거나 ESS 가 접속에 쓰는 계정이라 건드리지 않았습니다".to_string())
         } else if line("ESS_PURGE_HOME").is_some() {

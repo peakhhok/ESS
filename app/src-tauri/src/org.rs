@@ -806,6 +806,13 @@ impl OrgService {
             s.data_mut().enrolled.remove(server_id);
             s.data_mut().access.remove(server_id);
             s.data_mut().admin_on.remove(server_id);
+            s.data_mut().sudo_access.remove(server_id);
+            for set in s.data_mut().retired_clean.values_mut() {
+                set.remove(server_id);
+            }
+            for set in s.data_mut().retired_on.values_mut() {
+                set.remove(server_id);
+            }
             s.save().map_err(org_err)
         })
     }
@@ -842,6 +849,10 @@ impl OrgService {
             };
             let ca = Self::ca(s)?;
             let eph = ess_core::keys::EphemeralKey::generate(t)?;
+            // the account's own short certificates are issued on every operation: the ones that expired a day ago are
+            // not kept (the log of members' certificates is never trimmed)
+            let keep_from = t.saturating_sub(86_400);
+            s.data_mut().org.issued.retain(|c| !(c.user_id == root_id && c.key_id.starts_with(&format!("{account}#")) && c.valid_before < keep_from));
             let serial = s.data_mut().org.next_serial_at(t);
             let issued = issue_user_certificate(&ca, &CertRequest::new(&account, eph.public_openssh(), serial, t).with_lifetime(CHECK_LIFETIME_SECS.min(DEFAULT_LIFETIME_SECS))).map_err(org_err)?;
             s.data_mut()
@@ -892,6 +903,21 @@ impl OrgService {
             authz::can(&s.data().org, &actor, &Action::RevokeServer { user: user_id.to_string(), server: server_id.to_string() }, now()).map_err(org_err)?;
             s.data_mut().org.revoke(user_id, server_id).map_err(org_err)?;
             s.save().map_err(org_err)
+        })
+    }
+
+    /// Whether this member has a grant on this server (a revoke that finds none still brings the server in line).
+    pub fn has_grant(&self, user_id: &str, server_id: &str) -> Result<bool> {
+        self.with(|s| Ok(s.data().org.grants.iter().any(|g| g.user_id == user_id && g.server_id == server_id)))
+    }
+
+    /// Whether a member's name (or a removed member's name) equals the organization's own account name: such a
+    /// member would get that account's rights, so the organization account is not set up while it holds.
+    pub fn admin_name_taken(&self) -> Result<bool> {
+        self.with(|s| {
+            let org = &s.data().org;
+            let name = admin_account_name(&org.name, &org.root().username);
+            Ok(org.members.iter().any(|m| m.username == name) || org.retired_usernames.iter().any(|n| *n == name))
         })
     }
 
@@ -1290,6 +1316,48 @@ mod tests {
         s.lock();
         s.unlock(PW).unwrap();
         assert_eq!(s.leftover_candidates(&db).unwrap(), vec!["park".to_string()]);
+    }
+
+    #[test]
+    fn a_revoke_without_a_grant_is_known_and_the_account_name_clash_is_seen_and_a_removed_server_leaves_no_records() {
+        let (_d, s) = svc();
+        s.create("Acme", "hhok", PW).unwrap();
+        s.set_settings(Some(DPW), None).unwrap();
+        s.add_member(Role::User, "park", None).unwrap();
+        let park = s.view().unwrap().members.iter().find(|m| m.username == "park").unwrap().id.clone();
+        let web = s.add_server("web", "10.0.0.1", 22, "vault-web").unwrap();
+        assert!(!s.has_grant(&park, &web).unwrap());
+        s.grant(&park, &web, None, true).unwrap();
+        assert!(s.has_grant(&park, &web).unwrap());
+        s.revoke(&park, &web).unwrap();
+        assert!(!s.has_grant(&park, &web).unwrap(), "a second revoke (after a sudo password was asked for) is skipped by the caller");
+
+        // a name that equals the organization's own account, from before the rule or from an imported backup
+        assert!(!s.admin_name_taken().unwrap());
+        s.with(|st| {
+            st.data_mut().org.retired_usernames.push("acme-hhok".into());
+            Ok(())
+        })
+        .unwrap();
+        assert!(s.admin_name_taken().unwrap());
+
+        // taking the server out leaves nothing about it in the records
+        s.mark_enrolled(&web).unwrap();
+        s.record_sudo(&web, &[("park".into(), true)]).unwrap();
+        s.with(|st| {
+            st.data_mut().retired_clean.entry("old".into()).or_default().insert(web.clone());
+            st.data_mut().retired_on.entry("old".into()).or_default().insert(web.clone());
+            Ok(())
+        })
+        .unwrap();
+        s.remove_server(&web).unwrap();
+        s.with(|st| {
+            let d = st.data();
+            assert!(d.sudo_access.is_empty() && d.access.is_empty() && d.admin_on.is_empty());
+            assert!(d.retired_clean.values().all(|c| c.is_empty()) && d.retired_on.values().all(|c| c.is_empty()));
+            Ok(())
+        })
+        .unwrap();
     }
 
     #[test]

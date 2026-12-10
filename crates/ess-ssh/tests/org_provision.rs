@@ -409,10 +409,32 @@ fn unenrolling_stops_the_trust_and_removes_only_our_files() {
     assert!(!dropin.contains("TrustedUserCAKeys") && !dropin.contains("AuthorizedPrincipalsFile"), "{dropin}");
     assert!(dropin.contains("MaxAuthTries 4"), "{dropin}");
     assert!(!Path::new(&fx.paths.ca_pub).exists());
-    assert!(!Path::new(&fx.paths.principals_dir).exists());
+    // no principals file is left; only the marker of the account that still exists (it is locked, not deleted)
+    let left: Vec<String> = std::fs::read_dir(&fx.paths.principals_dir).map(|d| d.filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().to_string()).collect()).unwrap_or_default();
+    assert_eq!(left, vec![".ess-managed".to_string()], "{left:?}");
+    assert!(Path::new(&format!("{}/.ess-managed/{alice}", fx.paths.principals_dir)).exists(), "the account is still ours");
     assert!(fx.login(&alice, &fx.cert_for(&alice, 2, 3600)).is_err(), "the CA is not trusted any more");
-    // the admin login still works and the server can be enrolled again
+    // the admin login still works and the server can be enrolled again, and the account made before is still recognised as ours
     assert_eq!(fx.enrol().outcome, ChangeOutcome::Applied);
+    fx.settle();
+    let again = fx.access(&[AccessOp::Allow { account: alice.clone(), principals: vec![alice.clone()], sudo: false }]);
+    assert!(again[0].ok && !again[0].created, "{:?}", again[0]);
+}
+
+#[test]
+fn a_server_that_trusts_another_ess_organization_is_not_taken_over() {
+    let Some(fx) = start() else { return };
+    let dir = Path::new(&fx.paths.ca_pub).parent().unwrap().to_path_buf();
+    let other = format!("{}\nssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIotherorgotherorgotherorgotherorgotherorgotherorg other-org\n", ess_ssh::CA_FILE_MARK);
+    sh(&format!("mkdir -p {}", dir.display()));
+    std::fs::write(&fx.paths.ca_pub, other).unwrap();
+    let before = std::fs::read_to_string(&fx.paths.ca_pub).unwrap();
+    assert!(before.contains("other-org"), "{before}");
+    let r = fx.enrol();
+    assert_eq!(r.outcome, ChangeOutcome::NotApplied, "{}", r.detail);
+    assert!(r.detail.contains("다른 조직"), "{}", r.detail);
+    assert_eq!(std::fs::read_to_string(&fx.paths.ca_pub).unwrap(), before, "the other organization's CA is untouched");
+    assert!(!Path::new(&format!("{}/00-ess.conf", fx.paths.sshd.dropin_dir)).exists(), "sshd was not touched");
 }
 
 #[test]
@@ -429,13 +451,13 @@ fn what_a_removed_member_left_is_found_and_only_ess_made_accounts_are_deleted() 
     sh(&format!("useradd -m -s /bin/bash {foreign}"));
     let ask = vec![gone.clone(), foreign.clone(), "nobodyhere".to_string()];
     let left = rt().block_on(org_leftovers(&fx.server, &fx.key, &[], Some(SUDO_PW), &fx.paths, &ask, Timeouts::default())).unwrap();
-    assert_eq!(left, vec![gone.clone()], "only the account ESS made is reported");
+    assert_eq!(left, vec![gone.clone(), foreign.clone()], "a name that is in use is reported, made by ESS or not");
 
     // the home folder has something in it; archive first, then the account and its folder are gone
     sh(&format!("echo precious > /home/{gone}/note.txt && chown {gone}: /home/{gone}/note.txt"));
     let purge = |names: Vec<String>, home| rt().block_on(org_purge(&fx.server, &fx.key, &[], Some(SUDO_PW), &fx.paths, &names, home, Timeouts::default())).unwrap();
     let r = purge(vec![foreign.clone()], HomeAction::Remove);
-    assert!(r[0].ok && r[0].message.contains("없습니다"), "{:?}", r[0]);
+    assert!(!r[0].ok && r[0].message.contains("만든 것이 아니라"), "an account that exists but is not ours is not 'clean': {:?}", r[0]);
     assert!(Command::new("id").args(["-u", &foreign]).output().unwrap().status.success(), "the foreign account is still there");
     let r = purge(vec![gone.clone()], HomeAction::Archive);
     assert!(r[0].ok && r[0].message.contains("보관"), "{:?}", r[0]);
@@ -447,10 +469,12 @@ fn what_a_removed_member_left_is_found_and_only_ess_made_accounts_are_deleted() 
     assert!(listing.contains("note.txt"), "{listing}");
     let _ = std::fs::remove_file(archive.path());
     let left = rt().block_on(org_leftovers(&fx.server, &fx.key, &[], Some(SUDO_PW), &fx.paths, &ask, Timeouts::default())).unwrap();
-    assert!(left.is_empty());
+    assert_eq!(left, vec![foreign.clone()], "only the account that is not ours is still there");
     // the account ESS logs in with can never be purged, even if it is on the list
     let r = purge(vec![fx.server.user.clone()], HomeAction::Remove);
-    assert!(r[0].ok && r[0].message.contains("없습니다"), "not an ESS-made account: {:?}", r[0]);
+    assert!(!r[0].ok && r[0].message.contains("만든 것이 아니라"), "not an ESS-made account: {:?}", r[0]);
+    let r = purge(vec!["nobodyhere".to_string()], HomeAction::Remove);
+    assert!(r[0].ok && r[0].message.contains("없습니다"), "{:?}", r[0]);
 }
 
 #[test]
