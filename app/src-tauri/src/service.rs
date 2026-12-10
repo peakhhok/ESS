@@ -1730,7 +1730,32 @@ impl Service {
     }
 }
 
-#[cfg(test)]
+/// The member product has no personal vault: only what it still has is tested there (see `member_edition_tests`).
+#[cfg(all(test, feature = "member"))]
+mod member_edition_tests {
+    use super::*;
+
+    #[test]
+    fn the_member_product_has_no_personal_vault_only_the_temporary_workspace() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = Service::new(dir.path().join("vault.ess"));
+        assert_eq!(EDITION, "member");
+        assert!(s.create("a-long-password").unwrap_err().to_string().contains("개인 금고가 없습니다"));
+        assert!(s.unlock("a-long-password").is_err());
+        assert!(s.unlock_with_recovery("x", "a-long-password").is_err());
+        assert!(s.stage_backup(vec![1, 2, 3]).is_err());
+        assert!(s.make_backup("a", "b", Default::default(), None).is_err());
+        assert!(!dir.path().join("vault.ess").exists(), "nothing is ever written");
+        // what it has: the empty workspace in memory
+        s.workspace_open().unwrap();
+        assert!(s.status().unlocked && s.status().workspace);
+        s.generate_key("k").ok();
+        assert!(!dir.path().join("vault.ess").exists(), "the workspace never reaches the disk");
+        assert!(std::fs::read_dir(dir.path()).unwrap().next().is_none(), "no file of any kind");
+    }
+}
+
+#[cfg(all(test, not(feature = "member")))]
 mod tests {
     use super::*;
 

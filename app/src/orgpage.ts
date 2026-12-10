@@ -86,11 +86,13 @@ export async function renderOrg(container: HTMLElement, ov: Overview, openServer
   orgIsHost = st.exists;
   if (wasHost !== orgIsHost) window.dispatchEvent(new Event("ess-org-mode"));
   if (!st.exists) {
-    // No organization file here: this PC is either about to become a host or a member's PC.
-    let m;
-    try { m = await memberStatus(); } catch (e) { page.append(h("h1", {}, t("🏢 조직")), h("p", { class: "err" }, errText(e))); return; }
-    // each product has one way in: the member client logs in to a host, the administrator's product creates the organization
-    if (edition === "member") return void (await paintMember(page, m, repaint, openServer, null));
+    // No organization file here. Each product has one way in: the member client logs in to a host, the
+    // administrator's product creates the organization.
+    if (edition === "member") {
+      let m;
+      try { m = await memberStatus(); } catch (e) { page.append(h("h1", {}, t("🏢 조직")), h("p", { class: "err" }, errText(e))); return; }
+      return void (await paintMember(page, m, repaint, openServer, null));
+    }
     return void paintCreate(page, repaint);
   }
   if (!st.unlocked) return void paintLocked(page, repaint);

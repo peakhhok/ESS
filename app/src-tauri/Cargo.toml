@@ -14,10 +14,9 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 # Three products are built from this crate (see docs/EDITIONS.md). With no feature it is the personal edition.
 #   host   = the personal vault plus the organization's administration (CA, members, server lock).
 #   member = the organization client: it has no personal vault at all, only the organization login.
-# `org` is the code both organization editions share; build one edition at a time (never both).
-org = ["dep:ess-host", "dep:ess-link"]
-host = ["org"]
-member = ["org"]
+# Build one edition at a time (never both). The member product does not contain the host's code (CA, members, listener).
+host = ["dep:ess-host", "dep:ess-link"]
+member = ["dep:ess-link"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }

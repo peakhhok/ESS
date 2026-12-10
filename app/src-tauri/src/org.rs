@@ -25,7 +25,6 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 pub mod link;
-pub mod member;
 
 /// How many certificate lines the screen shows.
 const LOG_LINES: usize = 100;
@@ -276,14 +275,13 @@ pub struct OrgService {
     state: Mutex<Option<OrgStore<Payload>>>,
     lockouts: Mutex<Lockouts>,
     link: link::LinkState,
-    member: member::MemberState,
     /// The emergency key while the host works with it (memory only; gone when the file locks or on request).
     emergency_session: Mutex<Option<KeyEntry>>,
 }
 
 impl OrgService {
     pub fn new(path: PathBuf) -> Self {
-        Self { path, state: Mutex::new(None), lockouts: Mutex::new(Lockouts::new()), link: link::LinkState::default(), member: member::MemberState::default(), emergency_session: Mutex::new(None) }
+        Self { path, state: Mutex::new(None), lockouts: Mutex::new(Lockouts::new()), link: link::LinkState::default(), emergency_session: Mutex::new(None) }
     }
 
     fn guard(&self) -> std::sync::MutexGuard<'_, Option<OrgStore<Payload>>> {
@@ -303,7 +301,6 @@ impl OrgService {
     pub fn lock(&self) {
         self.emergency_close();
         self.link_reset();
-        self.member_reset();
         *self.guard() = None;
     }
 

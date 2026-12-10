@@ -5,10 +5,15 @@ pub mod service;
 mod compare;
 #[cfg(windows)]
 mod winlock;
-#[cfg(feature = "org")]
+#[cfg(feature = "host")]
 pub mod org;
-#[cfg(feature = "org")]
+#[cfg(feature = "host")]
 mod org_cmds;
+// The member client lives in the member product; the host product only compiles it to test both sides together.
+#[cfg(any(feature = "member", all(test, feature = "host")))]
+pub mod member;
+#[cfg(feature = "member")]
+mod member_cmds;
 
 use base64::{engine::general_purpose::STANDARD as B64, Engine};
 use ess_core::model::Settings;
@@ -21,10 +26,16 @@ use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_updater::UpdaterExt;
 
+/// What the organization side is in this product: the host's service (administrator) or the member client.
+#[cfg(feature = "host")]
+type OrgSide = org::OrgService;
+#[cfg(feature = "member")]
+type OrgSide = member::MemberService;
+
 struct AppState {
     svc: Arc<Service>,
-    #[cfg(feature = "org")]
-    org: Arc<org::OrgService>,
+    #[cfg(any(feature = "host", feature = "member"))]
+    org: Arc<OrgSide>,
 }
 
 /// Which product this is: "personal", "host" (organization administrator) or "member" (organization client).
@@ -47,14 +58,19 @@ fn workspace_open(state: State<'_, AppState>) -> R<bool> {
 /// All organization operations (beta build only; see `org_cmds`).
 #[tauri::command]
 async fn org_call(app: AppHandle, state: State<'_, AppState>, op: String, args: serde_json::Value) -> R<serde_json::Value> {
-    #[cfg(feature = "org")]
+    #[cfg(feature = "host")]
     {
         org_cmds::call(app, state, &op, args).await
     }
-    #[cfg(not(feature = "org"))]
+    #[cfg(feature = "member")]
+    {
+        let _ = app;
+        member_cmds::call(state, &op, args).await
+    }
+    #[cfg(not(any(feature = "host", feature = "member")))]
     {
         let _ = (app, state, op, args);
-        Err("이 빌드에는 조직 기능이 들어 있지 않습니다".into())
+        Err("이 제품에는 조직 기능이 들어 있지 않습니다".into())
     }
 }
 
@@ -123,7 +139,7 @@ async fn unlock(state: State<'_, AppState>, password: String) -> R<()> {
     let svc = state.svc.clone();
     blocking(move || svc.unlock(&password)).await?;
     // Opening the vault opens the organization (and starts serving members again if that was switched on).
-    #[cfg(feature = "org")]
+    #[cfg(feature = "host")]
     let _ = org_cmds::auto_open(&state.svc, &state.org).await;
     Ok(())
 }
@@ -133,7 +149,7 @@ async fn unlock_with_recovery(state: State<'_, AppState>, recovery_key: String, 
     let (recovery_key, new_password) = (zeroize::Zeroizing::new(recovery_key), zeroize::Zeroizing::new(new_password));
     let svc = state.svc.clone();
     let r = blocking(move || svc.unlock_with_recovery(&recovery_key, &new_password)).await?;
-    #[cfg(feature = "org")]
+    #[cfg(feature = "host")]
     let _ = org_cmds::auto_open(&state.svc, &state.org).await;
     Ok(r)
 }
@@ -141,7 +157,7 @@ async fn unlock_with_recovery(state: State<'_, AppState>, recovery_key: String, 
 #[tauri::command]
 async fn lock(state: State<'_, AppState>) -> R<()> {
     state.svc.lock().map_err(e)?;
-    #[cfg(feature = "org")]
+    #[cfg(any(feature = "host", feature = "member"))]
     state.org.vault_locked();
     state.svc.close_all_terminals().await;
     Ok(())
@@ -208,9 +224,9 @@ async fn backup_export(
 ) -> R<Option<String>> {
     let (master_password, backup_password) = (zeroize::Zeroizing::new(master_password), zeroize::Zeroizing::new(backup_password));
     let svc = state.svc.clone();
-    #[cfg(feature = "org")]
+    #[cfg(feature = "host")]
     let org_file = Some(state.org.path().to_path_buf());
-    #[cfg(not(feature = "org"))]
+    #[cfg(not(feature = "host"))]
     let org_file: Option<std::path::PathBuf> = None;
     let bytes = blocking(move || svc.make_backup(&master_password, &backup_password, options, org_file.as_deref())).await?;
     let app2 = app.clone();
@@ -235,7 +251,7 @@ async fn backup_export(
     if options.keys {
         let _ = state.svc.note_backup(); // only for the reminder: the file is already safe on disk
     }
-    #[cfg(feature = "org")]
+    #[cfg(feature = "host")]
     if options.org {
         let _ = state.org.note_backed_up();
     }
@@ -329,12 +345,12 @@ async fn backup_open(state: State<'_, AppState>, password: String) -> R<ess_core
 
 #[tauri::command]
 async fn backup_load(state: State<'_, AppState>, options: ess_core::backup::MergeOptions) -> R<ess_core::backup::MergeReport> {
-    #[cfg(feature = "org")]
+    #[cfg(feature = "host")]
     let org_file = Some(state.org.path().to_path_buf());
-    #[cfg(not(feature = "org"))]
+    #[cfg(not(feature = "host"))]
     let org_file: Option<std::path::PathBuf> = None;
     let rep = state.svc.load_staged_backup(options, org_file.as_deref()).map_err(e)?;
-    #[cfg(feature = "org")]
+    #[cfg(feature = "host")]
     if rep.org_restored {
         let _ = org_cmds::auto_open(&state.svc, &state.org).await;
     }
@@ -1977,7 +1993,7 @@ async fn install_update(app: AppHandle, state: State<'_, AppState>, pending: Sta
 
     // Verified. From here the app is about to be replaced: nothing may stay unlocked or connected.
     state.svc.lock().map_err(e)?;
-    #[cfg(feature = "org")]
+    #[cfg(any(feature = "host", feature = "member"))]
     state.org.lock();
     state.svc.close_all_terminals().await;
     update.install(bytes).map_err(|e| format!("설치 실패: {e}"))?;
@@ -2020,13 +2036,15 @@ pub fn run() {
             let svc = Arc::new(Service::new(dir.join("vault.ess")));
             app.manage(AppState {
                 svc: svc.clone(),
-                #[cfg(feature = "org")]
+                #[cfg(feature = "host")]
                 org: Arc::new(org::OrgService::new(dir.join("organization.ess-org"))),
+                #[cfg(feature = "member")]
+                org: Arc::new(member::MemberService::new(dir.clone())),
             });
-            #[cfg(feature = "org")]
+            #[cfg(any(feature = "host", feature = "member"))]
             let org_svc = app.state::<AppState>().org.clone();
             // a server the organization locked is reached through the organization's own account
-            #[cfg(feature = "org")]
+            #[cfg(feature = "host")]
             {
                 let o = org_svc.clone();
                 svc.set_login_hook(Some(Arc::new(move |id: &str| o.login_override(id))));
@@ -2038,11 +2056,11 @@ pub fn run() {
             {
                 let svc = svc.clone();
                 let handle = app.handle().clone();
-                #[cfg(feature = "org")]
+                #[cfg(any(feature = "host", feature = "member"))]
                 let org_svc = org_svc.clone();
                 winlock::start(move || {
                     if svc.lock_for_screen_lock() {
-                        #[cfg(feature = "org")]
+                        #[cfg(any(feature = "host", feature = "member"))]
                         org_svc.vault_locked();
                         let (svc, handle) = (svc.clone(), handle.clone());
                         tauri::async_runtime::spawn(async move {
@@ -2061,7 +2079,7 @@ pub fn run() {
                     // The vault's idle lock closes the organization file too, unless this PC is serving members (then it
                     // stays open for them; the screens still need the vault).
                     let locked_now = svc.tick();
-                    #[cfg(feature = "org")]
+                    #[cfg(any(feature = "host", feature = "member"))]
                     if locked_now || !svc.status().unlocked {
                         org_svc.vault_locked();
                     }

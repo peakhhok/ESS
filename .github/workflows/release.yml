@@ -23,11 +23,6 @@ on:
         required: false
         default: true
         type: boolean
-      org:
-        description: "Build with the organization feature (beta builds only; stable builds leave it off)"
-        required: false
-        default: false
-        type: boolean
 
 permissions:
   contents: write
@@ -102,42 +97,44 @@ jobs:
           fi
 
       - name: Tests
-        env:
-          ORG: ${{ github.event_name == 'workflow_dispatch' && inputs.org }}
         run: |
           node --test scripts/release.test.mjs
           cargo test --workspace
-          if [ "$ORG" = "true" ]; then cargo test -p ess-app --features org; fi
+          cargo test -p ess-app --features host
+          cargo test -p ess-app --features member
 
-      - name: Build signed installer
+      # Three products from one version (see docs/EDITIONS.md): the personal app, the organization administrator's
+      # app and the organization member's app. Each has its own app identifier, installer and update feed.
+      - name: Build signed installers
         working-directory: app
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-          ORG: ${{ github.event_name == 'workflow_dispatch' && inputs.org }}
         run: |
           npm ci
-          if [ "$ORG" = "true" ]; then
-            npx tauri build --config src-tauri/tauri.release.conf.json --features org
-          else
-            npx tauri build --config src-tauri/tauri.release.conf.json
-          fi
+          npx tauri build --config src-tauri/tauri.release.conf.json
+          npx tauri build --config src-tauri/tauri.release.conf.json --config src-tauri/tauri.host.conf.json --features host
+          npx tauri build --config src-tauri/tauri.release.conf.json --config src-tauri/tauri.member.conf.json --features member
 
       - name: Assemble release files
         run: |
-          EXE="$(ls target/release/bundle/nsis/*-setup.exe | head -n 1)"
-          SIG="${EXE}.sig"
-          test -f "$EXE" && test -f "$SIG"
-
-          # A signature from a different key than the one compiled into the app would make
-          # every installed copy reject this release. Stop before publishing.
-          node scripts/check-updater-key.mjs app/src-tauri/tauri.conf.json "$SIG"
-
           mkdir release-files
-          cp "$EXE" "$SIG" release-files/
-          URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/$(basename "$EXE")"
-          node scripts/make-latest-json.mjs --version "$VERSION" --notes-file notes.txt \
-            --url "$URL" --sig-file "$SIG" --out release-files/latest.json
+          # product name prefix of the installer -> name of the update feed that product reads
+          for PAIR in "EasySecureSSH:latest.json" "EasySecureSSH-Admin:latest-admin.json" "EasySecureSSH-Member:latest-member.json"; do
+            PREFIX="${PAIR%%:*}"; FEED="${PAIR##*:}"
+            EXE="$(ls target/release/bundle/nsis/${PREFIX}_${VERSION}_*-setup.exe | head -n 1)"
+            SIG="${EXE}.sig"
+            test -f "$EXE" && test -f "$SIG"
+
+            # A signature from a different key than the one compiled into the app would make
+            # every installed copy reject this release. Stop before publishing.
+            node scripts/check-updater-key.mjs app/src-tauri/tauri.conf.json "$SIG"
+
+            cp "$EXE" "$SIG" release-files/
+            URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/$(basename "$EXE")"
+            node scripts/make-latest-json.mjs --version "$VERSION" --notes-file notes.txt \
+              --url "$URL" --sig-file "$SIG" --out "release-files/${FEED}"
+          done
           (cd release-files && sha256sum -- * > SHA256SUMS.txt)
           ls -l release-files
 

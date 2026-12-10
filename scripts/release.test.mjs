@@ -155,3 +155,21 @@ test("a pre-release version is accepted by bump, check and the feed", () => {
   const j = buildLatest({ version: "0.3.2-beta.1", notes: "n", url: "https://x/y.exe", signature: "sig" });
   assert.equal(j.version, "0.3.2-beta.1");
 });
+
+test("the three products have their own app identifier, product name and update feed, and share the signing key", () => {
+  const read = (f) => JSON.parse(fs.readFileSync(path.join(repo, "app/src-tauri", f), "utf8"));
+  const base = read("tauri.conf.json");
+  const host = read("tauri.host.conf.json");
+  const member = read("tauri.member.conf.json");
+  const ids = [base.identifier, host.identifier, member.identifier];
+  assert.equal(new Set(ids).size, 3, "a shared identifier would share the data folder");
+  const names = [base.productName, host.productName, member.productName];
+  assert.equal(new Set(names).size, 3);
+  // installer names are looked up by product name prefix: no name may start with another one followed by "_"
+  for (const n of names) assert.match(n, /^[A-Za-z0-9-]+$/, "no spaces: the file name becomes a download URL");
+  const feeds = [base, host, member].map((c) => c.plugins.updater.endpoints[0].split("/").pop());
+  assert.deepEqual(feeds, ["latest.json", "latest-admin.json", "latest-member.json"]);
+  // an overlay must never replace the signing key every installed copy trusts
+  assert.equal(host.plugins.updater.pubkey, undefined);
+  assert.equal(member.plugins.updater.pubkey, undefined);
+});

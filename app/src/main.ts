@@ -79,7 +79,7 @@ let orgPollTimer = 0;
 /** On a member PC: keep the listed organization servers in step with what the host allows. A login the host
  * ended (the member was removed, disabled, or the session ran out) takes its servers out of the list at once. */
 async function pollOrgLogin() {
-  if (!orgOn || orgIsHost) return;
+  if (!orgOn || edition !== "member") return;
   try {
     const st = await api.org<{ signed_in: boolean; stage: string | null }>("m_status");
     if (workspace && memberSignedIn !== (st.signed_in && st.stage === "ready")) { memberSignedIn = st.signed_in && st.stage === "ready"; applyShellMode(); if (!memberSignedIn) { view = "org"; paintNav(); paintContent(); } }

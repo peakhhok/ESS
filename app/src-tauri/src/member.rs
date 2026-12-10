@@ -4,12 +4,22 @@
 //! What is kept on disk is only where the host is, what its fingerprint was when the member confirmed it,
 //! and the member's own name. No password, no secret, no certificate.
 
-use super::*;
 use crate::service::ORG_CONN_PREFIX;
 use ess_core::keys::EphemeralKey;
 use ess_core::model::Server;
+use ess_core::{Error, Result};
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::path::PathBuf;
+use std::sync::Mutex;
+
+fn now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+fn inv(s: impl Into<String>) -> Error {
+    Error::Invalid(s.into())
+}
 
 const FILE: &str = "org-member.json";
 
@@ -29,21 +39,21 @@ struct Signed {
     role: String,
 }
 
-/// Memory-only sign-in state of this PC as a member.
-#[derive(Default)]
-pub struct MemberState {
-    signed: Mutex<Option<Signed>>,
+/// The member side of this PC: where the host is (kept in one small file in `dir`) and the memory-only sign-in.
+pub struct MemberService {
+    dir: PathBuf,
+    session: Mutex<Option<Signed>>,
 }
 
-fn path(svc: &OrgService) -> PathBuf {
-    svc.path().parent().map(|p| p.join(FILE)).unwrap_or_else(|| PathBuf::from(FILE))
+fn path(svc: &MemberService) -> PathBuf {
+    svc.dir.join(FILE)
 }
 
-fn load(svc: &OrgService) -> Option<Saved> {
+fn load(svc: &MemberService) -> Option<Saved> {
     serde_json::from_slice(&std::fs::read(path(svc)).ok()?).ok()
 }
 
-fn store(svc: &OrgService, s: &Saved) -> Result<()> {
+fn store(svc: &MemberService, s: &Saved) -> Result<()> {
     let bytes = serde_json::to_vec_pretty(s).map_err(|e| inv(e.to_string()))?;
     let p = path(svc);
     let tmp = p.with_extension("json.tmp");
@@ -89,13 +99,17 @@ fn org_server(org_label: &str, server_id: &str, name: &str, host: &str, port: u1
     }
 }
 
-impl OrgService {
+impl MemberService {
+    pub fn new(dir: PathBuf) -> Self {
+        Self { dir, session: Mutex::new(None) }
+    }
+
     fn signed(&self) -> Option<Signed> {
-        self.member.signed.lock().unwrap_or_else(|e| e.into_inner()).clone()
+        self.session.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     fn set_signed(&self, v: Option<Signed>) {
-        *self.member.signed.lock().unwrap_or_else(|e| e.into_inner()) = v;
+        *self.session.lock().unwrap_or_else(|e| e.into_inner()) = v;
     }
 
     fn need_signed(&self) -> Result<Signed> {
@@ -176,7 +190,7 @@ impl OrgService {
 
     fn m_advance(&self, r: &Value) {
         let stage = s(r, "stage").to_string();
-        if let Some(sg) = self.member.signed.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+        if let Some(sg) = self.session.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
             if !stage.is_empty() {
                 sg.stage = stage;
             }
@@ -249,8 +263,12 @@ impl OrgService {
         self.set_signed(None);
     }
 
-    /// Everything a member session holds ends with the vault.
-    pub(crate) fn member_reset(&self) {
+    /// Everything a member session holds ends with the workspace (idle lock, screen lock, quitting).
+    pub fn vault_locked(&self) {
+        self.set_signed(None);
+    }
+
+    pub fn lock(&self) {
         self.set_signed(None);
     }
 }
@@ -264,9 +282,11 @@ pub async fn peek(addr: &str) -> Result<String> {
     ess_link::peek_fingerprint(addr).await.map_err(|e| inv(format!("호스트에 연결하지 못했습니다: {e}")))
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "host"))]
 mod tests {
     use super::*;
+    use crate::org::{link, OrgService};
+    use ess_host::org::Role;
     use std::sync::Arc;
 
     const PW: &str = "correct horse battery staple";
@@ -297,7 +317,7 @@ mod tests {
 
         // member PC
         let md = tempfile::tempdir().unwrap();
-        let me = OrgService::new(md.path().join("organization.ess-org"));
+        let me = MemberService::new(md.path().to_path_buf());
         assert_eq!(me.m_status()["configured"], false);
         let seen = peek(&addr).await.unwrap();
         assert_eq!(seen, fp, "what the host shows is what the administrator reads out");
