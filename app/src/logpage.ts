@@ -30,10 +30,12 @@ let chosen: string | null = null;
 const sourcesCache = new Map<string, LogSources>();
 const customCache = new Map<string, CustomLog[]>();
 const views = new Map<string, View>();
+/** The two pages keep their own view of each server. */
+let vkey = (id: string) => id;
 let timer: number | null = null;
 
 const KIND_LABEL: Record<SourceKind, string> = {
-  system: t("시스템 전체"), ssh: t("SSH 접속·로그인"), kernel: t("커널 메시지"), unit: t("서비스별…"), file: t("로그 파일…"), custom: t("내 로그 (직접 고른 파일·폴더)"),
+  system: t("시스템 전체"), ssh: t("SSH 접속·로그인"), kernel: t("커널 메시지"), unit: t("서비스별…"), file: t("로그 파일…"), custom: t("커스텀 로그 (직접 고른 파일·폴더)"),
 };
 
 function sourceOf(v: View): LogSource {
@@ -46,19 +48,24 @@ function sourceOf(v: View): LogSource {
 const levelOf = (l: string): "err" | "warn" | "" =>
   /\b(error|err|fail(ed|ure)?|fatal|panic|crit(ical)?|denied|refused|invalid|segfault|oom|killed)\b/i.test(l) ? "err" : /\b(warn(ing)?|timeout|retry|deprecated)\b/i.test(l) ? "warn" : "";
 
-export function renderLogs(container: HTMLElement, ov: Overview) {
+/** `mode` "server": the system's own logs (journal, files under /var/log) and the session recordings; "custom": only the
+ *  files and folders the user picked on the server, a page of its own so an important log is one click away. */
+export function renderLogs(container: HTMLElement, ov: Overview, mode: "server" | "custom" = "server") {
   clear(container);
   if (timer !== null) { window.clearInterval(timer); timer = null; }
-  const tabs = logTabs(() => renderLogs(container, ov));
-  if (logTab === "sessions") return renderSessionLogs(container, ov, tabs);
+  const custom = mode === "custom";
+  vkey = (id) => `${mode}:${id}`;
+  const title = custom ? t("🗂 커스텀 로그") : t("📜 서버 로그");
+  const tabs = custom ? null : logTabs(() => renderLogs(container, ov, mode));
+  if (tabs && logTab === "sessions") return renderSessionLogs(container, ov, tabs);
   const servers = [...ov.servers].sort((a, b) => Number(a.jump_only) - Number(b.jump_only) || a.name.localeCompare(b.name));
   if (!servers.length) {
-    container.append(h("div", { class: "page" }, h("h1", {}, t("📜 서버 로그")), h("div", { class: "sub" }, t("서버를 먼저 추가하세요. 서버를 고르면 그 서버의 로그를 바로 볼 수 있습니다."))));
+    container.append(h("div", { class: "page" }, h("h1", {}, title), h("div", { class: "sub" }, t("서버를 먼저 추가하세요. 서버를 고르면 그 서버의 로그를 바로 볼 수 있습니다."))));
     return;
   }
   const listEl = h("div", { class: "lg-servers" });
   const mainEl = h("div", { class: "lg-main" });
-  container.append(h("div", { class: "lg" }, h("div", { class: "lg-side" }, h("div", { class: "lg-title" }, t("📜 서버 로그")), tabs, listEl), mainEl));
+  container.append(h("div", { class: "lg" }, h("div", { class: "lg-side" }, h("div", { class: "lg-title" }, title), ...(tabs ? [tabs] : []), listEl), mainEl));
 
   const paintList = () => {
     clear(listEl);
@@ -85,11 +92,11 @@ export function renderLogs(container: HTMLElement, ov: Overview) {
   function paintViewer(id: string, src: LogSources) {
     const server = servers.find((s) => s.id === id)!;
     const stored = ov.sudo_servers.includes(id);
-    let view = views.get(id);
+    let view = views.get(vkey(id));
     if (!view) {
       const auth = src.files.find((f) => /\/(auth|secure)\.log$/.test(f)) ?? src.files.find((f) => /\/syslog$|\/messages$/.test(f)) ?? src.files[0] ?? "";
-      view = { kind: src.journal ? "system" : src.files.length ? "file" : "custom", unit: src.units[0] ?? "", file: auth, custom: "", customFile: "", since: "day", priority: null, lines: 500, search: "", auto: false };
-      views.set(id, view);
+      view = { kind: custom ? "custom" : src.journal ? "system" : src.files.length ? "file" : "custom", unit: src.units[0] ?? "", file: auth, custom: "", customFile: "", since: "day", priority: null, lines: 500, search: "", auto: false };
+      views.set(vkey(id), view);
     }
     const v = view;
     let typedSudo = "";
@@ -97,7 +104,11 @@ export function renderLogs(container: HTMLElement, ov: Overview) {
     let last: LogReport | null = null;
     let shownLines: { n: number; l: string }[] = [];
 
-    const kinds: SourceKind[] = [...(src.journal ? ["system" as const, "ssh" as const, "kernel" as const, ...(src.units.length ? ["unit" as const] : []), ...(src.files.length ? ["file" as const] : [])] : src.files.length ? ["file" as const] : []), "custom"];
+    const kinds: SourceKind[] = custom ? ["custom"] : [...(src.journal ? ["system" as const, "ssh" as const, "kernel" as const, ...(src.units.length ? ["unit" as const] : []), ...(src.files.length ? ["file" as const] : [])] : src.files.length ? ["file" as const] : [])];
+    if (!kinds.length) {
+      mainEl.replaceChildren(h("div", { class: "callout warn lg-pad" }, t("이 서버에서 읽을 수 있는 기본 로그가 없습니다. 서버에만 있는 프로그램의 로그는 '커스텀 로그' 메뉴에서 직접 골라 보세요.")));
+      return;
+    }
     let customs = customCache.get(id) ?? [];
     let cFiles: CustomLogFile[] = [];
     let cNote: string | null = null;
@@ -199,7 +210,7 @@ export function renderLogs(container: HTMLElement, ov: Overview) {
     async function removeCustom() {
       const c = curCustom();
       if (!c) return;
-      const i = await modal(t("목록에서 빼기"), h("div", {}, t("'{0}' 을(를) 내 로그 목록에서 뺍니다. 서버의 파일은 그대로 둡니다.", c.label)), [{ label: t("취소"), kind: "ghost" }, { label: t("빼기"), kind: "danger" }]);
+      const i = await modal(t("목록에서 빼기"), h("div", {}, t("'{0}' 을(를) 커스텀 로그 목록에서 뺍니다. 서버의 파일은 그대로 둡니다.", c.label)), [{ label: t("취소"), kind: "ghost" }, { label: t("빼기"), kind: "danger" }]);
       if (i !== 1) return;
       try {
         await api.customLogDelete(id, c.id);
@@ -301,7 +312,7 @@ export function renderLogs(container: HTMLElement, ov: Overview) {
     mainEl.replaceChildren(
       h("div", { class: "lg-head" },
         h("div", { class: "lg-name" }, h("b", {}, server.name), h("span", { class: "muted" }, `  ${server.user}@${server.host}`)),
-        h("div", { class: "lg-bar" }, kindSel, unitSel, fileSel, customSel, cFileSel, sinceSel, prioSel, linesSel,
+        h("div", { class: "lg-bar" }, ...(custom ? [] : [kindSel]), unitSel, fileSel, customSel, cFileSel, sinceSel, prioSel, linesSel,
           h("button", { class: "btn small", type: "button", onclick: () => void (v.kind === "custom" ? prepareCustom().then(() => load(true)) : load(true)) }, t("↻ 새로고침")),
           h("label", { class: "ssh-check" }, auto, h("span", {}, t("5초마다 자동 갱신"))),
           h("button", { class: "btn small ghost", type: "button", onclick: () => void copyText((last?.lines ?? []).join("\n"), t("로그를 복사했습니다")) }, t("복사")),

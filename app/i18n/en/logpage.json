@@ -43,14 +43,12 @@
  "Claude Code 에게 묻기": "Ask Claude Code",
  "왼쪽에서 서버를 고르면 그 서버의 로그가 나옵니다. 조회만 하며 서버의 어떤 것도 바꾸지 않습니다.": "Pick a server on the left to see its logs. This only reads and changes nothing on the server.",
  "📜 서버 로그": "📜 Server logs",
- "내 로그 (직접 고른 파일·폴더)": "My logs (files and folders you picked)",
  "서버의 폴더를 보면서 파일이나 폴더를 고릅니다": "Browse the server's folders and pick a file or folder",
  "＋ 서버에서 고르기…": "+ Pick on the server…",
  "목록에서 빼기": "Remove from list",
  "커스텀 로그 고르기": "Pick a custom log",
  "이 파일·폴더를 등록": "Register this file / folder",
  "커스텀 로그로 등록했습니다": "Registered as a custom log",
- "'{0}' 을(를) 내 로그 목록에서 뺍니다. 서버의 파일은 그대로 둡니다.": "'{0}' will be removed from your list of logs. The file on the server is left alone.",
  "이 폴더에서 읽을 수 있는 파일이 없습니다.": "There is no readable file in this folder.",
  "이 서버에만 있는 프로그램의 로그를 미리 골라 두면 여기서 바로 열 수 있습니다.": "Pick the logs of programs that only this server has, and open them from here with one click.",
  "서버의 폴더를 보면서 로그 파일이나 로그가 쌓이는 폴더를 고르세요. 폴더를 고르면 그 안의 최신 파일부터 보여 줍니다.": "Browse the server's folders and pick a log file, or a folder where logs pile up. For a folder, its newest file is shown first.",
@@ -62,5 +60,9 @@
  "목록이 길어 {0}개는 보이지 않습니다. 경로를 직접 입력하세요.": "The list is long: {0} items are not shown. Type the path instead.",
  "이 폴더 안으로": "Into this folder",
  "{0} 의 폴더입니다. 폴더를 눌러 고르거나 › 로 안으로 들어가고, 파일을 눌러 고르세요. 서버에는 아무것도 바꾸지 않습니다.": "These are the folders of {0}. Click a folder to pick it, › to go into it, or click a file to pick it. Nothing on the server is changed.",
- "홈": "Home"
+ "홈": "Home",
+ "커스텀 로그 (직접 고른 파일·폴더)": "Custom logs (files and folders you picked)",
+ "'{0}' 을(를) 커스텀 로그 목록에서 뺍니다. 서버의 파일은 그대로 둡니다.": "'{0}' will be removed from your list of custom logs. The file on the server is left alone.",
+ "🗂 커스텀 로그": "🗂 Custom logs",
+ "이 서버에서 읽을 수 있는 기본 로그가 없습니다. 서버에만 있는 프로그램의 로그는 '커스텀 로그' 메뉴에서 직접 골라 보세요.": "This server has no standard logs to read. For the log of a program that exists only on this server, pick it yourself in the 'Custom logs' menu."
 }
