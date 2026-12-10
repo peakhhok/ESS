@@ -56,6 +56,8 @@ fn load(svc: &MemberService) -> Option<Saved> {
 fn store(svc: &MemberService, s: &Saved) -> Result<()> {
     let bytes = serde_json::to_vec_pretty(s).map_err(|e| inv(e.to_string()))?;
     let p = path(svc);
+    // the member product has no vault, so nothing else made the data folder yet (a first connection on a fresh install)
+    std::fs::create_dir_all(&svc.dir).map_err(|e| inv(format!("저장하지 못했습니다: {e}")))?;
     let tmp = p.with_extension("json.tmp");
     std::fs::write(&tmp, bytes).map_err(|e| inv(format!("저장하지 못했습니다: {e}")))?;
     std::fs::rename(&tmp, &p).map_err(|e| inv(format!("저장하지 못했습니다: {e}")))
@@ -293,6 +295,15 @@ mod tests {
     const DPW: &str = "Welcome-Acme-2026";
 
     /// A host on a loopback port and a member PC (a second service in another directory) that signs in to it.
+    #[test]
+    fn the_first_connection_works_when_the_data_folder_does_not_exist_yet() {
+        let d = tempfile::tempdir().unwrap();
+        let svc = MemberService::new(d.path().join("not").join("made").join("yet"));
+        store(&svc, &Saved { addr: "192.168.0.71:8443".into(), fingerprint: "SHA256:x".into(), org: String::new(), username: "ho".into() }).unwrap();
+        let back = load(&svc).unwrap();
+        assert_eq!((back.addr.as_str(), back.username.as_str()), ("192.168.0.71:8443", "ho"));
+    }
+
     #[tokio::test]
     async fn a_member_pc_pairs_with_the_host_signs_in_and_gets_a_certificate_login_without_keeping_anything_secret_on_disk() {
         // host

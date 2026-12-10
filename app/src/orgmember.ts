@@ -43,26 +43,41 @@ export async function paintMember(page: HTMLElement, st: MemberStatus, repaint: 
 // ---- step 1: find the host ------------------------------------------------------------------------------
 
 function paintPair(page: HTMLElement, repaint: () => Promise<void>, back: (() => void) | null) {
-  const addr = h("input", { type: "text", spellcheck: false, placeholder: t("예: 192.168.0.10:8443") });
+  const host = h("input", { type: "text", spellcheck: false, placeholder: t("예: 192.168.0.10") }) as HTMLInputElement;
+  const port = h("input", { type: "number", min: "1", max: "65535", step: "1", value: "8443", style: "width:7em" }) as HTMLInputElement;
   const user = h("input", { type: "text", spellcheck: false, maxlength: "31", placeholder: t("관리자가 알려준 내 사용자 이름") });
+  // an address pasted with its port ("192.168.0.10:8443") fills both boxes
+  host.addEventListener("change", () => {
+    const m = /^\[?([^\]\s]+?)\]?:(\d{1,5})$/.exec(host.value.trim());
+    if (m && !m[1].includes(":")) { host.value = m[1]; port.value = m[2]; }
+  });
+  const hostAddr = () => {
+    const hv = host.value.trim().replace(/^\[|\]$/g, "");
+    const pn = Number(port.value);
+    if (!hv || /\s/.test(hv)) throw new Error(t("호스트 주소를 입력하세요"));
+    if (!Number.isInteger(pn) || pn < 1 || pn > 65535) throw new Error(t("포트는 1~65535 사이의 숫자로 입력하세요"));
+    return `${hv.includes(":") ? `[${hv}]` : hv}:${pn}`; // an IPv6 address goes in brackets
+  };
   const go = async () => {
     connect.disabled = true;
     try {
+      const addr = hostAddr();
       // the host's fingerprint is taken the first time and checked on every later connection
-      const r = await api.org<{ fingerprint: string }>("m_peek", { addr: addr.value.trim() });
-      await api.org("m_connect", { addr: addr.value.trim(), fingerprint: r.fingerprint, username: user.value.trim() });
+      const r = await api.org<{ fingerprint: string }>("m_peek", { addr });
+      await api.org("m_connect", { addr, fingerprint: r.fingerprint, username: user.value.trim() });
       await repaint();
     } catch (e) { toast(errText(e), "err"); connect.disabled = false; }
   };
   const connect = h("button", { class: "btn primary", onclick: () => void go() }, t("연결"));
-  for (const i of [addr, user]) i.addEventListener("keydown", (e) => { if ((e as KeyboardEvent).key === "Enter") void go(); });
+  for (const i of [host, port, user]) i.addEventListener("keydown", (e) => { if ((e as KeyboardEvent).key === "Enter") void go(); });
   page.append(h("div", { class: "card org-form" },
     h("h2", {}, t("호스트에 연결")),
     h("p", { class: "hint" }, t("관리자에게서 받은 호스트 주소와 사용자 이름을 입력하세요. 처음 연결한 호스트는 기억해 두고, 이후에는 같은 호스트일 때만 연결합니다.")),
-    field(t("호스트 주소"), addr, t("호스트 PC 의 주소와 포트")),
+    field(t("호스트 주소"), host, t("호스트 PC 의 IP 주소나 이름")),
+    field(t("포트"), port, t("호스트가 알려 준 포트입니다. 따로 정하지 않았다면 8443 입니다.")),
     field(t("내 사용자 이름"), user),
     h("div", { class: "actions" }, connect, back ? h("button", { class: "btn ghost", onclick: back }, t("뒤로")) : null)));
-  addr.focus();
+  host.focus();
 }
 
 // ---- step 2: sign in -------------------------------------------------------------------------------------
