@@ -41,8 +41,6 @@ pub enum LogSource {
     Unit(String),
     /// A file under /var/log.
     File(String),
-    /// A file anywhere that the user registered as a custom log (checked by `ess_core::custom_log_path_ok`).
-    Path(String),
 }
 
 #[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
@@ -130,14 +128,6 @@ pub(crate) fn script(q: &LogQuery) -> Result<String> {
             }
             s.push_str(&journal(&format!(" -u \"{u}\""), ""));
         }
-        LogSource::Path(f) => {
-            if !ess_core::custom_log_path_ok(f) {
-                return Err(Error::Invalid("이 경로는 로그로 읽을 수 없습니다".into()));
-            }
-            s.push_str(&format!(
-                "f=\"{f}\"\nif [ -d \"$f\" ]; then echo ESS_IS_DIR; exit 0; fi\nif [ ! -e \"$f\" ]; then echo ESS_NO_FILE; exit 0; fi\nif [ ! -f \"$f\" ]; then echo ESS_NOT_FILE; exit 0; fi\nif [ ! -r \"$f\" ]; then echo ESS_NO_READ; exit 0; fi\necho ESS_BEGIN\ntail -n {n} -- \"$f\" 2>&1 | cut -c1-2000\necho ESS_END\n"
-            ));
-        }
         LogSource::File(f) => {
             if !path_ok(f) {
                 return Err(Error::Invalid("only plain files under /var/log can be read".into()));
@@ -163,12 +153,6 @@ pub(crate) fn parse(out: &str, privileged: bool, admin: Admin) -> LogReport {
             note = Some("이 서버에는 systemd 저널(journalctl)이 없습니다. '파일' 로그를 이용하세요.".to_string());
         } else if l == "ESS_NO_FILE" {
             note = Some("이 파일을 찾지 못했습니다.".to_string());
-        } else if l == "ESS_IS_DIR" {
-            note = Some("폴더입니다. 폴더 안의 파일을 골라 여세요.".to_string());
-        } else if l == "ESS_NOT_FILE" {
-            note = Some("일반 파일이 아니라서 읽지 않았습니다.".to_string());
-        } else if l == "ESS_NO_READ" {
-            note = Some("이 파일을 읽을 권한이 없습니다. 서버 편집에서 sudo 비밀번호를 저장하거나 아래에 입력하면 관리자 권한으로 읽습니다.".to_string());
         } else if inside && !l.starts_with("ESS_RC=") {
             lines.push(l.to_string());
         }
@@ -257,92 +241,6 @@ pub async fn fetch_logs(
     result
 }
 
-/// One file inside a registered folder.
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
-pub struct CustomLogFile {
-    pub path: String,
-    pub size: u64,
-    /// Unix seconds.
-    pub modified: u64,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct CustomLogFiles {
-    pub admin: Admin,
-    pub privileged: bool,
-    /// Newest first.
-    pub files: Vec<CustomLogFile>,
-    pub note: Option<String>,
-}
-
-fn dir_script(dir: &str) -> Result<String> {
-    if !ess_core::custom_log_path_ok(dir) {
-        return Err(Error::Invalid("이 경로는 로그로 읽을 수 없습니다".into()));
-    }
-    Ok(format!(
-        r#"PATH="$PATH:/usr/sbin:/sbin:/usr/local/sbin:/usr/local/bin"
-d="{dir}"
-if [ ! -e "$d" ]; then echo ESS_NO_DIR; exit 0; fi
-if [ -f "$d" ]; then echo ESS_IS_FILE; exit 0; fi
-if [ ! -d "$d" ] || [ ! -r "$d" ] || [ ! -x "$d" ]; then echo ESS_NO_READ; exit 0; fi
-echo ESS_BEGIN
-find "$d" -maxdepth 3 -type f ! -name "*.gz" ! -name "*.xz" ! -name "*.bz2" ! -name "*.zst" ! -name "*.zip" ! -name "*.tgz" ! -name "*.journal" ! -name "*.journal~" -exec stat -c '%Y %s %n' {{}} + 2>/dev/null | sort -rn | head -300 | sed 's/^/ESS_F=/'
-echo ESS_END
-"#
-    ))
-}
-
-pub(crate) fn parse_dir(out: &str, dir: &str, privileged: bool, admin: Admin) -> CustomLogFiles {
-    let mut files = Vec::new();
-    let mut note = None;
-    let prefix = format!("{}/", dir.trim_end_matches('/'));
-    for l in out.replace('\r', "").lines() {
-        if l == "ESS_NO_DIR" {
-            note = Some("이 폴더를 찾지 못했습니다.".to_string());
-        } else if l == "ESS_IS_FILE" {
-            note = Some("폴더가 아니라 파일입니다.".to_string());
-        } else if l == "ESS_NO_READ" {
-            note = Some("이 폴더를 읽을 권한이 없습니다. sudo 비밀번호를 입력하면 관리자 권한으로 봅니다.".to_string());
-        } else if let Some(rest) = l.strip_prefix("ESS_F=") {
-            let mut it = rest.splitn(3, ' ');
-            if let (Some(m), Some(sz), Some(path)) = (it.next(), it.next(), it.next()) {
-                if let (Ok(modified), Ok(size)) = (m.parse::<u64>(), sz.parse::<u64>()) {
-                    if path.starts_with(&prefix) && ess_core::custom_log_path_ok(path) {
-                        files.push(CustomLogFile { path: path.to_string(), size, modified });
-                    }
-                }
-            }
-        }
-    }
-    if note.is_none() && files.is_empty() {
-        note = Some("이 폴더에는 읽을 수 있는 파일이 없습니다.".to_string());
-    }
-    CustomLogFiles { admin, privileged, files, note }
-}
-
-/// The files of a registered folder (up to three levels down), newest first. Read-only, same rights rules as
-/// [`fetch_logs`].
-pub async fn custom_log_files(server: &Server, key: &KeyEntry, via: &[Hop], sudo_password: Option<&str>, dir: &str, timeouts: Timeouts) -> Result<CustomLogFiles> {
-    let script = dir_script(dir)?;
-    let h = connect(server, key, via, timeouts.connect, false).await?;
-    let long = Duration::from_secs(60).max(timeouts.command);
-    let want_root = server.user == "root" || sudo_password.is_some_and(|p| !p.is_empty());
-    let result = if want_root {
-        match run_root(&h, &script, sudo_password, long).await {
-            Ok(RootRun::Output(out)) => Ok(parse_dir(&out, dir, true, if server.user == "root" { Admin::Root } else { Admin::Sudo })),
-            Ok(RootRun::NoAdmin(a)) => {
-                let note = Some(admin_text(&a));
-                Ok(CustomLogFiles { admin: a, privileged: false, files: vec![], note })
-            }
-            Err(e) => Err(e),
-        }
-    } else {
-        run(&h, "sh -s", lf(&script).as_bytes(), long).await.map(|o| parse_dir(&o.stdout, dir, false, Admin::NeedPassword))
-    };
-    let _ = h.disconnect(russh::Disconnect::ByApplication, "", "en").await;
-    result
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -376,53 +274,6 @@ mod tests {
         assert!(script(&LogQuery { lines: 0, ..q(LogSource::System) }).is_err());
         assert!(script(&LogQuery { lines: 5001, ..q(LogSource::System) }).is_err());
         assert!(script(&LogQuery { priority: Some(8), ..q(LogSource::System) }).is_err());
-    }
-
-    #[test]
-    fn a_registered_path_is_checked_and_quoted() {
-        let s = script(&q(LogSource::Path("/opt/my app/logs/app.log".into()))).unwrap();
-        assert!(s.contains("f=\"/opt/my app/logs/app.log\"") && s.contains("tail -n 200 -- \"$f\""), "{s}");
-        assert!(s.contains("ESS_IS_DIR") && s.contains("ESS_NOT_FILE"), "directories and special files are not tailed");
-        for bad in ["/etc/shadow", "/proc/1/environ", "/a/../b", "/a;id", "/a$(id)", "rel/x", "/", "/root/.ssh/id_ed25519"] {
-            assert!(script(&q(LogSource::Path(bad.into()))).is_err(), "{bad:?}");
-        }
-        assert!(dir_script("/etc/shadow").is_err() && dir_script("/opt/app/logs").unwrap().contains("find \"$d\" -maxdepth 3 -type f"));
-    }
-
-    #[test]
-    fn a_folder_listing_is_read_back_and_foreign_paths_are_dropped() {
-        let out = "ESS_BEGIN\nESS_F=1700000300 2048 /opt/app/logs/new.log\nESS_F=1700000100 10 /opt/app/logs/sub dir/old.log\nESS_F=1 5 /etc/passwd\nESS_F=x 5 /opt/app/logs/bad\nESS_F=2 5 /opt/app/logs/../x\nESS_END\n";
-        let r = parse_dir(out, "/opt/app/logs", false, Admin::NeedPassword);
-        assert_eq!(r.files.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(), vec!["/opt/app/logs/new.log", "/opt/app/logs/sub dir/old.log"]);
-        assert_eq!((r.files[0].size, r.files[0].modified), (2048, 1_700_000_300));
-        assert!(r.note.is_none());
-        assert!(parse_dir("ESS_NO_DIR\n", "/x", false, Admin::NeedPassword).note.unwrap().contains("찾지"));
-        assert!(parse_dir("ESS_BEGIN\nESS_END\n", "/x", false, Admin::NeedPassword).note.unwrap().contains("없습니다"));
-        assert!(parse("ESS_NO_READ\n", false, Admin::NeedPassword).note.unwrap().contains("권한"));
-        assert!(parse("ESS_IS_DIR\n", false, Admin::NeedPassword).note.unwrap().contains("폴더"));
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn the_custom_scripts_really_run_here() {
-        let d = tempfile::tempdir().unwrap();
-        let root = d.path().join("my logs");
-        std::fs::create_dir_all(root.join("sub")).unwrap();
-        std::fs::write(root.join("a.log"), "one\ntwo\nthree\n").unwrap();
-        std::fs::write(root.join("sub/b.log"), "x\n").unwrap();
-        std::fs::write(root.join("c.log.gz"), "zz").unwrap();
-        let sh = |script: &str| String::from_utf8_lossy(&std::process::Command::new("/bin/sh").arg("-c").arg(script).output().unwrap().stdout).to_string();
-        let dir = root.display().to_string();
-        let r = parse_dir(&sh(&dir_script(&dir).unwrap()), &dir, false, Admin::NeedPassword);
-        let mut names: Vec<String> = r.files.iter().map(|f| f.path.replace(&dir, "")).collect();
-        names.sort();
-        assert_eq!(names, vec!["/a.log", "/sub/b.log"], "compressed files are left out");
-        let file = format!("{dir}/a.log");
-        let r = parse(&sh(&script(&LogQuery { lines: 2, ..q(LogSource::Path(file.clone())) }).unwrap()), false, Admin::NeedPassword);
-        assert_eq!(r.lines, vec!["two", "three"]);
-        assert!(parse(&sh(&script(&q(LogSource::Path(dir.clone()))).unwrap()), false, Admin::NeedPassword).note.unwrap().contains("폴더"));
-        assert!(parse(&sh(&script(&q(LogSource::Path(format!("{dir}/none.log")))).unwrap()), false, Admin::NeedPassword).note.unwrap().contains("찾지"));
-        assert!(parse_dir(&sh(&dir_script(&file).unwrap()), &file, false, Admin::NeedPassword).note.unwrap().contains("파일"));
     }
 
     #[test]

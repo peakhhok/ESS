@@ -4,7 +4,6 @@
 pub mod backup;
 pub mod commands;
 pub mod crypto;
-pub mod customlog;
 pub mod error;
 pub mod forward;
 pub mod hashcmp;
@@ -19,7 +18,6 @@ pub mod vault;
 
 pub use commands::CustomCommand;
 pub use error::{Error, Result};
-pub use customlog::{custom_log_path_ok, CustomLog};
 pub use forward::{Forward, ForwardInput};
 pub use model::{Chat, ChatMessage, ChangeRecord, Hop, KeyEntry, NewServer, ReportNote, Server, Settings, VaultData, MAX_HOPS};
 pub use vault::Vault;

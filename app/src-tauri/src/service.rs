@@ -1416,42 +1416,6 @@ impl Service {
         }
     }
 
-    // ---- custom logs -----------------------------------------------------------------
-
-    /// The custom logs registered for a server (servers that come from an organization have none).
-    pub fn custom_log_list(&self, server_id: &str) -> Result<Vec<ess_core::CustomLog>> {
-        if server_id.starts_with(ORG_CONN_PREFIX) {
-            return Ok(Vec::new());
-        }
-        self.with_vault(|v| Ok(v.data.custom_logs(server_id)?.to_vec()))
-    }
-
-    /// Register a file or folder of a server as a custom log. Returns its id.
-    pub fn custom_log_add(&self, server_id: &str, label: &str, path: &str, dir: bool) -> Result<String> {
-        if server_id.starts_with(ORG_CONN_PREFIX) {
-            return Err(Error::Invalid("조직이 허락한 서버에는 커스텀 로그를 등록할 수 없습니다.".into()));
-        }
-        self.with_vault_mut(|v| {
-            let id = v.data.add_custom_log(server_id, label, path, dir)?;
-            v.save(&self.path)?;
-            Ok(id)
-        })
-    }
-
-    pub fn custom_log_rename(&self, server_id: &str, id: &str, label: &str) -> Result<()> {
-        self.with_vault_mut(|v| {
-            v.data.rename_custom_log(server_id, id, label)?;
-            v.save(&self.path)
-        })
-    }
-
-    pub fn custom_log_delete(&self, server_id: &str, id: &str) -> Result<()> {
-        self.with_vault_mut(|v| {
-            v.data.delete_custom_log(server_id, id)?;
-            v.save(&self.path)
-        })
-    }
-
     // ---- port forwards ---------------------------------------------------------------
 
     /// The saved forwards of a server.
@@ -2152,7 +2116,7 @@ mod tests {
         let (s, _d) = svc();
         s.create("a-long-password").unwrap();
         let key = ess_core::keys::EphemeralKey::generate(now()).unwrap().with_certificate("ssh-ed25519-cert-v01@openssh.com AAAAIHNzaC1lZDI1NTE5LWNlcnQ alice#1").unwrap();
-        let mk = |id: &str, key_id: &str| Server { id: id.into(), name: "web (조직)".into(), host: "10.0.0.1".into(), port: 22, user: "park".into(), key_id: key_id.into(), tags: vec!["org".into()], host_key_fingerprint: None, authorized_options: None, stale_key_ids: vec![], note: String::new(), auto_tracking_off: true, vi_hint_off: true, via: None, jump_only: false, forwards: vec![], session_log: false, color: String::new(), custom_logs: vec![] };
+        let mk = |id: &str, key_id: &str| Server { id: id.into(), name: "web (조직)".into(), host: "10.0.0.1".into(), port: 22, user: "park".into(), key_id: key_id.into(), tags: vec!["org".into()], host_key_fingerprint: None, authorized_options: None, stale_key_ids: vec![], note: String::new(), auto_tracking_off: true, vi_hint_off: true, via: None, jump_only: false, forwards: vec![], session_log: false, color: String::new() };
         assert!(s.org_conn_put(mk("plain-id", &key.id), key.clone()).is_err(), "only org: ids");
         s.org_conn_put(mk("org:web", &key.id), key.clone()).unwrap();
         assert!(s.overview().unwrap().servers.iter().any(|x| x.id == "org:web"));

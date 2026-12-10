@@ -3,7 +3,7 @@ import { tr, trDeep } from "./i18n";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 
 /** Commands whose answer is data (logs, files, chats) or is translated where it is drawn (the security report). */
-const AS_IS = new Set(["security_report", "report_notes", "fetch_logs", "log_sources", "custom_log_list", "custom_log_files", "browser_list", "local_list", "local_roots", "browser_read_text", "browser_search", "chat_get", "chat_list", "ai_ask", "overview", "forward_list", "command_help", "terminal_write", "account_names", "account_history", "session_log_read", "session_log_list", "activity_list", "report_saved_list", "report_saved_latest", "services_list", "service_status", "containers_list", "container_logs", "updates_list", "account_list", "report_saved_read", "command_save", "command_delete", "command_order", "org_call"]);
+const AS_IS = new Set(["security_report", "report_notes", "fetch_logs", "log_sources", "browser_list", "local_list", "local_roots", "browser_read_text", "browser_search", "chat_get", "chat_list", "ai_ask", "overview", "forward_list", "command_help", "terminal_write", "account_names", "account_history", "session_log_read", "session_log_list", "activity_list", "report_saved_list", "report_saved_latest", "services_list", "service_status", "containers_list", "container_logs", "updates_list", "account_list", "report_saved_read", "command_save", "command_delete", "command_order", "org_call"]);
 
 /** `invoke`, with the sentences the backend wrote (Korean) shown in the language in use. */
 async function invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
@@ -569,13 +569,9 @@ export interface ServerAccount {
 }
 
 export interface LogSources { journal: boolean; root: boolean; units: string[]; files: string[] }
-export type LogSource = { kind: "system" } | { kind: "ssh" } | { kind: "kernel" } | { kind: "unit"; value: string } | { kind: "file"; value: string } | { kind: "path"; value: string };
+export type LogSource = { kind: "system" } | { kind: "ssh" } | { kind: "kernel" } | { kind: "unit"; value: string } | { kind: "file"; value: string };
 export interface LogQuery { source: LogSource; lines: number; priority: number | null; since: "all" | "hour" | "day" | "week" | "boot" }
 export interface LogReport { admin: SshdAdmin; privileged: boolean; lines: string[]; note: string | null }
-/** A file or folder of a server that the user registered as a log. */
-export interface CustomLog { id: string; label: string; path: string; dir: boolean }
-export interface CustomLogFile { path: string; size: number; modified: number }
-export interface CustomLogFiles { admin: SshdAdmin; privileged: boolean; files: CustomLogFile[]; note: string | null }
 
 export interface CpuStats { total: number; user: number; system: number; iowait: number; steal: number; per_core: number[] }
 export interface MemStats { total: number; used: number; available: number; cached: number; buffers: number; swap_total: number; swap_used: number }
@@ -763,11 +759,6 @@ export const api = {
   logSources: (serverId: string) => invoke<LogSources>("log_sources", { serverId }),
   fetchLogs: (serverId: string, query: LogQuery, sudoPassword: string | null) =>
     invoke<LogReport>("fetch_logs", { serverId, query, sudoPassword }),
-  customLogList: (serverId: string) => invoke<CustomLog[]>("custom_log_list", { serverId }),
-  customLogAdd: (serverId: string, label: string, path: string, dir: boolean) => invoke<string>("custom_log_add", { serverId, label, path, dir }),
-  customLogRename: (serverId: string, id: string, label: string) => invoke<void>("custom_log_rename", { serverId, id, label }),
-  customLogDelete: (serverId: string, id: string) => invoke<void>("custom_log_delete", { serverId, id }),
-  customLogFiles: (serverId: string, dir: string, sudoPassword: string | null) => invoke<CustomLogFiles>("custom_log_files", { serverId, dir, sudoPassword }),
   aiStatus: () => invoke<AiStatus>("ai_status"),
   aiLogin: () => invoke<"done" | "failed" | "cancelled" | "timed_out">("ai_login"),
   aiLoginCancel: () => invoke<void>("ai_login_cancel"),
