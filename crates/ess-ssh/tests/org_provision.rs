@@ -527,7 +527,7 @@ fn sudo_is_given_only_when_asked_checked_before_use_and_taken_back_with_the_acce
     // Deleting a removed member's account takes the sudo file with it.
     let res = fx.access(&[AccessOp::Allow { account: alice.clone(), principals: vec![alice.clone()], sudo: true }]);
     assert!(res[0].sudo);
-    let r = rt().block_on(ess_ssh::org_purge(&fx.server, &fx.key, &[], Some(SUDO_PW), &fx.paths, &[alice.clone()], ess_ssh::HomeAction::Remove, Timeouts::default())).unwrap();
+    let r = rt().block_on(ess_ssh::org_purge(&fx.server, &fx.key, &[], Some(SUDO_PW), &fx.paths, std::slice::from_ref(&alice), ess_ssh::HomeAction::Remove, Timeouts::default())).unwrap();
     assert!(r[0].ok, "{:?}", r[0]);
     assert!(!Path::new(&file).exists());
 
@@ -563,7 +563,7 @@ fn the_organizations_own_account_works_as_root_with_a_certificate_and_no_passwor
     // a certificate for another principal does not get into it
     assert!(rt().block_on(ess_ssh::org_scan(&as_admin, &fx.cert_for("mallory", 22, 300), &[], None, &fx.paths, Timeouts::default())).is_err());
     // the vault's account removes it again (an account cannot delete itself while logged in as itself)
-    let r = rt().block_on(ess_ssh::org_purge(&fx.server, &fx.key, &[], Some(SUDO_PW), &fx.paths, &[admin.clone()], ess_ssh::HomeAction::Remove, Timeouts::default())).unwrap();
+    let r = rt().block_on(ess_ssh::org_purge(&fx.server, &fx.key, &[], Some(SUDO_PW), &fx.paths, std::slice::from_ref(&admin), ess_ssh::HomeAction::Remove, Timeouts::default())).unwrap();
     assert!(r[0].ok, "{:?}", r[0]);
     assert!(!Path::new(&format!("/etc/sudoers.d/ess-{admin}")).exists());
     assert!(rt().block_on(ess_ssh::org_scan(&as_admin, &fx.cert_for(&admin, 23, 300), &[], None, &fx.paths, Timeouts::default())).is_err(), "no account any more");

@@ -922,7 +922,7 @@ impl OrgService {
         self.with(|s| {
             let org = &s.data().org;
             let name = admin_account_name(&org.name, &org.root().username);
-            Ok(org.members.iter().any(|m| m.username == name) || org.retired_usernames.iter().any(|n| *n == name))
+            Ok(org.members.iter().any(|m| m.username == name) || org.retired_usernames.contains(&name))
         })
     }
 

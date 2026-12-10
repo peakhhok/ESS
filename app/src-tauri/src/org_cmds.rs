@@ -604,7 +604,7 @@ pub async fn call(_app: AppHandle, state: State<'_, AppState>, op: &str, a: Valu
             let vault_id = org.server_vault_id(&a.server_id).map_err(e)?;
             // the account ESS itself logs in with is never deleted (the script's own guard only knows the account it runs as)
             let (vault_server, _, _) = state.svc.terminal_target(&vault_id).map_err(e)?;
-            if a.names.iter().any(|n| *n == vault_server.user) {
+            if a.names.contains(&vault_server.user) {
                 return Err(format!("'{}' 은(는) ESS 가 이 서버에 접속하는 데 쓰는 계정이라 지울 수 없습니다", vault_server.user));
             }
             let c = chan(&state, &org, &a.server_id, &a.sudo).await?;
