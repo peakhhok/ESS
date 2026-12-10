@@ -88,7 +88,7 @@ adm "$S" -T -C "user=$(id -un),host=localhost,addr=127.0.0.1" 2>&1
 echo "ESS_T_RC=$?"
 echo ESS_T_END
 echo ESS_F_BEGIN
-grep -rnHiE "^[[:space:]]*(#[[:space:]]*ESS-ORG-(BEGIN|END)|include|match|permitrootlogin|passwordauthentication|kbdinteractiveauthentication|challengeresponseauthentication|pubkeyauthentication|usepam|authenticationmethods|permitemptypasswords|allowusers|allowgroups|denyusers|denygroups|port|allowtcpforwarding|allowagentforwarding|gatewayports|x11forwarding|maxauthtries|permituserenvironment|ciphers|macs|kexalgorithms|hostkey)[[:space:]=]" /etc/ssh/sshd_config /etc/ssh/sshd_config.d 2>/dev/null
+grep -rnHiE "^[[:space:]]*(#[[:space:]]*ESS-(ORG|LOCK)-(BEGIN|END)|include|match|permitrootlogin|passwordauthentication|kbdinteractiveauthentication|challengeresponseauthentication|pubkeyauthentication|usepam|authenticationmethods|permitemptypasswords|allowusers|allowgroups|denyusers|denygroups|port|allowtcpforwarding|allowagentforwarding|gatewayports|x11forwarding|maxauthtries|permituserenvironment|ciphers|macs|kexalgorithms|hostkey)[[:space:]=]" /etc/ssh/sshd_config /etc/ssh/sshd_config.d 2>/dev/null
 echo ESS_F_END
 echo ESS_A_BEGIN
 sed -n "/^# ESS-ADVANCED-BEGIN/,/^# ESS-ADVANCED-END/p" /etc/ssh/sshd_config.d/00-ess.conf 2>/dev/null
@@ -164,11 +164,11 @@ pub(crate) fn parse_status(stdout: &str, gave_password: bool) -> SshdStatus {
         if let (Some(file), Some(n), Some(text)) = (it.next(), it.next(), it.next()) {
             if let Ok(line) = n.parse::<u32>() {
                 let text = text.trim().to_string();
-                if text.starts_with('#') && text.contains("ESS-ORG-BEGIN") {
+                if text.starts_with('#') && (text.contains("ESS-ORG-BEGIN") || text.contains("ESS-LOCK-BEGIN")) {
                     in_org = Some(file.to_string());
                     continue;
                 }
-                if text.starts_with('#') && text.contains("ESS-ORG-END") {
+                if text.starts_with('#') && (text.contains("ESS-ORG-END") || text.contains("ESS-LOCK-END")) {
                     in_org = None;
                     continue;
                 }
@@ -442,6 +442,10 @@ pub struct Plan {
     /// The organization's `Match Group` block (see [`ORG_GROUP`]): `Some(true)` writes it, `Some(false)` takes it
     /// out, `None` leaves it as it is. Kept between two marker lines, before the free-form block.
     org_block: Option<bool>,
+    /// The "organization only" lock (see [`lock_text`]): `Some(Some(folder))` writes it (the folder of the emergency key
+    /// file), `Some(None)` takes it out, `None` leaves it as it is. Kept between two marker lines at the very top of the drop-in, so that nothing written
+    /// later can switch a login method back on (sshd takes the first value it sees).
+    lock: Option<Option<String>>,
 }
 
 /// The group every account ESS makes for the organization joins. A server that limits logins with
@@ -452,6 +456,22 @@ pub const ORG_GROUP: &str = "ess-members";
 /// replaces the global one for that group only; `DenyUsers` / `DenyGroups` still win).
 fn org_block_text() -> String {
     format!("Match Group {ORG_GROUP}\n    AllowUsers *\n    AllowGroups {ORG_GROUP}")
+}
+
+/// The directives of the "organization only" lock: what is left is certificate login (and the emergency key's file).
+fn lock_lines(emergency_dir: &str) -> Result<Vec<(&'static str, String)>> {
+    let d = emergency_dir.trim_end_matches('/');
+    if !d.starts_with('/') || d.len() > 200 || d.contains("..") || !d.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '.' | '_' | '-')) {
+        return Err(Error::Invalid("unsafe path for the emergency key".into()));
+    }
+    Ok(vec![
+        ("PasswordAuthentication", "no".into()),
+        ("KbdInteractiveAuthentication", "no".into()),
+        ("PubkeyAuthentication", "yes".into()),
+        ("AuthenticationMethods", "publickey".into()),
+        // a root-owned folder with one file for the administration account: every other account has no key file at all
+        ("AuthorizedKeysFile", format!("{d}/%u")),
+    ])
 }
 
 /// The name under which [`Plan::for_settings`] takes the free-form block.
@@ -468,7 +488,7 @@ fn clean_advanced(text: &str) -> Result<String> {
     if body.chars().any(|c| c.is_control() && c != '\n' && c != '\t') {
         return Err(Error::Invalid("직접 입력한 내용에 쓸 수 없는 문자가 있습니다".into()));
     }
-    if body.contains("ESS_") || body.contains("ESS-ADVANCED") || body.contains("ESS-ORG") {
+    if body.contains("ESS_") || body.contains("ESS-ADVANCED") || body.contains("ESS-ORG") || body.contains("ESS-LOCK") {
         return Err(Error::Invalid("직접 입력한 내용에 ESS 가 쓰는 표식이 들어 있습니다".into()));
     }
     Ok(body)
@@ -491,6 +511,7 @@ impl From<SshdChange> for Plan {
             advanced: None,
             clear: Vec::new(),
             org_block: None,
+            lock: None,
         }
     }
 }
@@ -519,6 +540,7 @@ impl Plan {
             advanced: None,
             clear: Vec::new(),
             org_block: Some(true),
+            lock: None,
         })
     }
 
@@ -532,7 +554,30 @@ impl Plan {
             advanced: None,
             clear: vec!["TrustedUserCAKeys".into(), "AuthorizedPrincipalsFile".into()],
             org_block: Some(false),
+            lock: Some(None), // a server that leaves the organization is not left locked to it
         }
+    }
+
+    /// "Organization only": no password, no keys from `authorized_keys`, no other login method; only a certificate of the
+    /// organization's CA gets in (and the one emergency key in `emergency_dir/<account>`, see `orgsrv`). Written with the
+    /// same safe procedure as every sshd change; the caller must prove a certificate login works afterwards (`verify_with`).
+    pub fn org_lock(emergency_dir: &str) -> Result<Plan> {
+        let lines = lock_lines(emergency_dir)?;
+        Ok(Plan {
+            expected: lines.iter().map(|(k, v)| format!("{} {}", k.to_ascii_lowercase(), ere_escape(&v.to_ascii_lowercase()))).collect(),
+            directives: Vec::new(),
+            revert: false,
+            lists: Vec::new(),
+            advanced: None,
+            clear: Vec::new(),
+            org_block: None,
+            lock: Some(Some(emergency_dir.trim_end_matches('/').to_string())),
+        })
+    }
+
+    /// The opposite of [`Plan::org_lock`]: the login methods the server had before are back.
+    pub fn org_unlock() -> Plan {
+        Plan { expected: Vec::new(), directives: Vec::new(), revert: false, lists: Vec::new(), advanced: None, clear: Vec::new(), org_block: None, lock: Some(None) }
     }
 }
 
@@ -640,7 +685,7 @@ impl Plan {
                 }
             }
         }
-        Ok(Plan { directives, expected, revert: false, lists, advanced, clear: Vec::new(), org_block: None })
+        Ok(Plan { directives, expected, revert: false, lists, advanced, clear: Vec::new(), org_block: None, lock: None })
     }
 }
 
@@ -828,6 +873,18 @@ fn apply_payload(paths: &Paths, user: &str, change: &Plan) -> String {
         Some(false) => "org_split\n: > \"$F.org\"\n".to_string(),
         Some(true) => format!("org_split\ncat > \"$F.org\" <<'ESS_ORGB'\n{}\nESS_ORGB\n", org_block_text()),
     };
+    // the lock goes right after the first (header) line: it is read before anything else in the file
+    let lock_head = match &change.lock {
+        None => "lock_split\n".to_string(),
+        Some(None) => "lock_split\n: > \"$F.lock\"\n".to_string(),
+        Some(Some(dir)) => {
+            let body = lock_lines(dir).map(|l| l.into_iter().map(|(k, v)| format!("{k} {v}")).collect::<Vec<_>>().join("\n")).unwrap_or_default();
+            format!("lock_split\ncat > \"$F.lock\" <<'ESS_LOCKB'\n{body}\nESS_LOCKB\n")
+        }
+    };
+    let lock_tail = r#"if [ -s "$F.lock" ]; then { head -n 1 "$F.new"; echo '# ESS-LOCK-BEGIN'; cat "$F.lock"; echo '# ESS-LOCK-END'; tail -n +2 "$F.new"; } > "$F.tmp"; mv "$F.tmp" "$F.new"; fi
+rm -f "$F.lock"
+"#;
     let adv_tail = r#"if [ -s "$F.org" ]; then { echo '# ESS-ORG-BEGIN'; cat "$F.org"; echo '# ESS-ORG-END'; } >> "$F.new"; fi
 rm -f "$F.org"
 if [ -s "$F.adv" ]; then { echo '# ESS-ADVANCED-BEGIN'; cat "$F.adv"; echo '# ESS-ADVANCED-END'; } >> "$F.new"; fi
@@ -844,7 +901,8 @@ set_dir() {{ grep -iv "^[[:space:]]*$1[[:space:]=]" "$F.new" > "$F.tmp"; printf 
 clear_dir() {{ grep -iv "^[[:space:]]*$1[[:space:]=]" "$F.new" > "$F.tmp"; mv "$F.tmp" "$F.new"; }}
 adv_split() {{ sed -e '/^# ESS-ADVANCED-BEGIN/,/^# ESS-ADVANCED-END/d' "$F.new" > "$F.tmp"; sed -n '/^# ESS-ADVANCED-BEGIN/,/^# ESS-ADVANCED-END/p' "$F.new" | sed -e '1d;$d' > "$F.adv"; mv "$F.tmp" "$F.new"; }}
 org_split() {{ sed -e '/^# ESS-ORG-BEGIN/,/^# ESS-ORG-END/d' "$F.new" > "$F.tmp"; sed -n '/^# ESS-ORG-BEGIN/,/^# ESS-ORG-END/p' "$F.new" | sed -e '1d;$d' > "$F.org"; mv "$F.tmp" "$F.new"; }}
-{STRIP_LIST_FN}{adv_head}{org_head}{set}{adv_tail}chmod 644 "$F.new"
+lock_split() {{ sed -e '/^# ESS-LOCK-BEGIN/,/^# ESS-LOCK-END/d' "$F.new" > "$F.tmp"; sed -n '/^# ESS-LOCK-BEGIN/,/^# ESS-LOCK-END/p' "$F.new" | sed -e '1d;$d' > "$F.lock"; mv "$F.tmp" "$F.new"; }}
+{STRIP_LIST_FN}{adv_head}{org_head}{lock_head}{set}{lock_tail}{adv_tail}chmod 644 "$F.new"
 mv "$F.new" "$F"
 "#
         )
@@ -1190,6 +1248,27 @@ pub async fn sshd_apply_unconfirmed(
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn the_lock_and_organization_blocks_are_not_shown_as_the_users_settings() {
+        let out = "ESS_UID=0\nESS_SSHD=/usr/sbin/sshd\nESS_F_BEGIN\n/etc/ssh/sshd_config.d/00-ess.conf:2:# ESS-LOCK-BEGIN\n/etc/ssh/sshd_config.d/00-ess.conf:3:PasswordAuthentication no\n/etc/ssh/sshd_config.d/00-ess.conf:7:# ESS-LOCK-END\n/etc/ssh/sshd_config.d/00-ess.conf:8:MaxAuthTries 3\n/etc/ssh/sshd_config.d/00-ess.conf:9:# ESS-ORG-BEGIN\n/etc/ssh/sshd_config.d/00-ess.conf:10:Match Group ess-members\n/etc/ssh/sshd_config.d/00-ess.conf:12:# ESS-ORG-END\nESS_F_END\n";
+        let st = parse_status(out, false);
+        let texts: Vec<&str> = st.lines.iter().map(|l| l.text.as_str()).collect();
+        assert_eq!(texts, vec!["MaxAuthTries 3"], "{texts:?}");
+        assert!(!st.has_match);
+    }
+
+    #[test]
+    fn the_lock_plan_writes_what_it_says_and_refuses_unsafe_folders() {
+        assert!(Plan::org_lock("/etc/ssh/ess-emergency").is_ok());
+        for bad in ["relative", "/etc/ssh/../x", "/etc/ssh/a b", "/etc/ssh/$(x)", ""] {
+            assert!(Plan::org_lock(bad).is_err(), "{bad}");
+        }
+        let lines = lock_lines("/etc/ssh/ess-emergency/").unwrap();
+        let text: Vec<String> = lines.iter().map(|(k, v)| format!("{k} {v}")).collect();
+        assert!(text.contains(&"PasswordAuthentication no".to_string()) && text.contains(&"AuthenticationMethods publickey".to_string()));
+        assert!(text.contains(&"AuthorizedKeysFile /etc/ssh/ess-emergency/%u".to_string()), "{text:?}");
+    }
     use super::*;
 
     fn eff(pairs: &[(&str, &str)]) -> Vec<(String, String)> {

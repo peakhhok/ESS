@@ -23,12 +23,15 @@ pub const CA_FILE_MARK: &str = "# Managed by ESS (EasySecureSSH). Certificates s
 pub struct OrgPaths {
     pub ca_pub: String,
     pub principals_dir: String,
+    /// Where the emergency key's file (one per administration account, root-owned) lives; the "organization only" lock
+    /// points sshd's `AuthorizedKeysFile` here.
+    pub emergency_dir: String,
     pub sshd: Paths,
 }
 
 impl Default for OrgPaths {
     fn default() -> Self {
-        Self { ca_pub: "/etc/ssh/ess_ca.pub".into(), principals_dir: "/etc/ssh/auth_principals".into(), sshd: Paths::default() }
+        Self { ca_pub: "/etc/ssh/ess_ca.pub".into(), principals_dir: "/etc/ssh/auth_principals".into(), emergency_dir: "/etc/ssh/ess-emergency".into(), sshd: Paths::default() }
     }
 }
 
@@ -38,7 +41,7 @@ fn path_ok(p: &str) -> bool {
 
 impl OrgPaths {
     fn check(&self) -> Result<()> {
-        if !path_ok(&self.ca_pub) || !path_ok(&self.principals_dir) {
+        if !path_ok(&self.ca_pub) || !path_ok(&self.principals_dir) || !path_ok(&self.emergency_dir) {
             return Err(Error::Invalid("unsafe path for the organization files".into()));
         }
         Ok(())
@@ -46,7 +49,13 @@ impl OrgPaths {
     fn dir(&self) -> &str {
         self.principals_dir.trim_end_matches('/')
     }
+    fn emergency(&self) -> &str {
+        self.emergency_dir.trim_end_matches('/')
+    }
 }
+
+/// First line of an emergency key file written by ESS.
+pub const EMERGENCY_FILE_MARK: &str = "# Managed by ESS (EasySecureSSH). Emergency key of the organization for this account.";
 
 /// `[a-z][a-z0-9_-]{1,30}`: what an account name on a target server may look like.
 fn account_ok(a: &str) -> bool {
@@ -438,6 +447,101 @@ pub async fn org_access(
     Ok(results)
 }
 
+/// Put the organization's emergency key (its public half) on a server for the administration account `account`:
+/// one root-owned file that sshd reads for that account only once the server is locked to the organization. The account
+/// must be one ESS made. Safe to repeat; a file of that name that ESS did not write is left alone.
+#[allow(clippy::too_many_arguments)]
+pub async fn org_emergency_install(server: &Server, key: &KeyEntry, via: &[Hop], sudo_password: Option<&str>, paths: &OrgPaths, account: &str, key_line: &str, timeouts: Timeouts) -> Result<()> {
+    paths.check()?;
+    if !account_ok(account) || !ca_line_ok(key_line) {
+        return Err(Error::Invalid("invalid account or emergency key".into()));
+    }
+    let payload = format!(
+        r#"umask 022
+EM='{em}'; DIR='{dir}'; A='{acct}'; F="$EM/$A"
+[ -f "$DIR/.ess-managed/$A" ] || {{ echo ESS_ERR_NOT_OURS; exit 0; }}
+id -u "$A" >/dev/null 2>&1 || {{ echo ESS_ERR_NOACCT; exit 0; }}
+if [ -e "$F" ] && ! head -n 1 "$F" | grep -q 'Managed by ESS'; then echo ESS_ERR_FOREIGN; exit 0; fi
+mkdir -p "$EM" || {{ echo ESS_ERR_MKDIR; exit 0; }}
+chown root:root "$EM" 2>/dev/null; chmod 755 "$EM"
+{{ printf '%s
+' '{mark}'; cat <<'ESS_EK'
+{line}
+ESS_EK
+}} > "$F.ess.tmp" || {{ echo ESS_ERR_WRITE; exit 0; }}
+chown root:root "$F.ess.tmp" 2>/dev/null; chmod 644 "$F.ess.tmp"
+mv -f "$F.ess.tmp" "$F" || {{ echo ESS_ERR_WRITE; exit 0; }}
+echo ESS_EMERGENCY_OK
+"#,
+        em = paths.emergency(),
+        dir = paths.dir(),
+        acct = account,
+        mark = EMERGENCY_FILE_MARK,
+        line = key_line.trim(),
+    );
+    let a = connect(server, key, via, timeouts.connect, false).await?;
+    let out = run_root(&a, &payload, sudo_password, timeouts.command.max(std::time::Duration::from_secs(30))).await;
+    let _ = a.disconnect(russh::Disconnect::ByApplication, "", "en").await;
+    let out = match out? {
+        RootRun::NoAdmin(adm) => return Err(Error::Invalid(admin_text(&adm))),
+        RootRun::Output(o) => o,
+    };
+    if has(&out, "ESS_EMERGENCY_OK") {
+        return Ok(());
+    }
+    Err(Error::Invalid(if has(&out, "ESS_ERR_FOREIGN") {
+        "비상 키 파일 자리에 ESS 가 만들지 않은 파일이 있어 건드리지 않았습니다".into()
+    } else if has(&out, "ESS_ERR_NOT_OURS") || has(&out, "ESS_ERR_NOACCT") {
+        "이 계정은 ESS 가 만든 조직 관리 계정이 아닙니다".into()
+    } else {
+        "서버에 비상 키를 쓰지 못했습니다".into()
+    }))
+}
+
+/// Lock the server to the organization (see [`Plan::org_lock`]). `server.user` must be the organization's
+/// administration account and `credential` its certificate: the lock is only kept when a brand-new certificate login
+/// works afterwards (otherwise the server undoes it by itself), and it is refused beforehand when the server has no
+/// emergency key file for that account (so the way back in always exists).
+pub async fn org_lock(server: &Server, credential: &KeyEntry, via: &[Hop], paths: &OrgPaths, timeouts: Timeouts) -> Result<ChangeReport> {
+    paths.check()?;
+    let account = server.user.as_str();
+    if !account_ok(account) {
+        return Err(Error::Invalid("invalid administration account".into()));
+    }
+    let plan = Plan::org_lock(&paths.emergency_dir)?;
+    // beforehand: the emergency key's file and the principals file must be there, and sudo must work without a password
+    let payload = format!(
+        "E='{em}/{acct}'; P='{dir}/{acct}'
+[ -f \"$E\" ] && head -n 1 \"$E\" | grep -q 'Managed by ESS' && grep -q 'ssh-ed25519' \"$E\" || {{ echo ESS_ERR_NO_EMERGENCY; exit 0; }}
+[ -f \"$P\" ] || {{ echo ESS_ERR_NO_PRINCIPALS; exit 0; }}
+echo ESS_LOCK_READY\n",
+        em = paths.emergency(),
+        dir = paths.dir(),
+        acct = account
+    );
+    let a = connect(server, credential, via, timeouts.connect, false).await?;
+    let out = run_root(&a, &payload, None, timeouts.command.max(std::time::Duration::from_secs(30))).await;
+    let _ = a.disconnect(russh::Disconnect::ByApplication, "", "en").await;
+    let out = match out? {
+        RootRun::NoAdmin(adm) => return Ok(ChangeReport { outcome: ChangeOutcome::NotApplied, detail: admin_text(&adm) }),
+        RootRun::Output(o) => o,
+    };
+    if has(&out, "ESS_ERR_NO_EMERGENCY") {
+        return Ok(ChangeReport { outcome: ChangeOutcome::NotApplied, detail: "이 서버에는 아직 비상 키가 없어 잠그지 않았습니다. '서버 인증서 갱신'으로 비상 키를 먼저 넣으세요.".into() });
+    }
+    if !has(&out, "ESS_LOCK_READY") {
+        return Ok(ChangeReport { outcome: ChangeOutcome::NotApplied, detail: "이 서버에서 조직 관리 계정의 준비 상태를 확인하지 못해 잠그지 않았습니다.".into() });
+    }
+    sshd_change_with(&paths.sshd, server, credential, None, via, None, plan, timeouts).await
+}
+
+/// Take the "organization only" lock off again (same safe procedure; `credential` is still the administration
+/// account's certificate).
+pub async fn org_unlock(server: &Server, credential: &KeyEntry, via: &[Hop], paths: &OrgPaths, timeouts: Timeouts) -> Result<ChangeReport> {
+    paths.check()?;
+    sshd_change_with(&paths.sshd, server, credential, None, via, None, Plan::org_unlock(), timeouts).await
+}
+
 /// Take a server out of the organization: sshd stops trusting the CA (the safe procedure, with a brand-new
 /// login before it is kept), then the CA file, the principals files and the markers ESS wrote are removed.
 /// Accounts that were created stay (locked by [`AccessOp::Deny`] beforehand); nothing of anybody else's is touched.
@@ -455,8 +559,9 @@ pub async fn org_unenroll(
         return Ok(r);
     }
     let payload = format!(
-        r#"CA='{ca}'; DIR='{dir}'
+        r#"CA='{ca}'; DIR='{dir}'; EM='{em}'
 if [ -f "$CA" ] && head -n 1 "$CA" | grep -q 'Managed by ESS'; then rm -f "${{CA:?}}"; fi
+if [ -d "$EM" ]; then for f in "$EM"/*; do [ -f "$f" ] || continue; head -n 1 "$f" | grep -q 'Managed by ESS' && rm -f "${{f:?}}"; done; rmdir "$EM" 2>/dev/null; fi
 for f in /etc/sudoers.d/ess-*; do [ -f "$f" ] || continue; head -n 1 "$f" | grep -q 'Managed by ESS' && rm -f "${{f:?}}"; done
 if [ -d "$DIR" ]; then
   for f in "$DIR"/*; do [ -f "$f" ] || continue; head -n 1 "$f" | grep -q 'Managed by ESS' && rm -f "${{f:?}}"; done
@@ -478,6 +583,7 @@ echo ESS_UNENROLL_DONE
 "#,
         ca = paths.ca_pub,
         dir = paths.dir(),
+        em = paths.emergency(),
         group = crate::sshd::ORG_GROUP
     );
     let a = connect(server, key, via, timeouts.connect, false).await?;
@@ -497,6 +603,8 @@ pub struct OrgScan {
     pub access: Vec<String>,
     /// Accounts with a sudo file written by ESS.
     pub sudo: Vec<String>,
+    /// The server is set to "organization only" (the lock block is in ESS's sshd file).
+    pub locked: bool,
 }
 
 /// The accounts that have an ESS principals file (and an ESS sudo file) on the server right now (what the
@@ -504,8 +612,10 @@ pub struct OrgScan {
 pub async fn org_scan(server: &Server, key: &KeyEntry, via: &[Hop], sudo_password: Option<&str>, paths: &OrgPaths, timeouts: Timeouts) -> Result<OrgScan> {
     paths.check()?;
     let payload = format!(
-        "DIR='{}'\n[ -d \"$DIR\" ] || {{ echo ESS_ERR_NODIR; exit 0; }}\nfor f in \"$DIR\"/*; do [ -f \"$f\" ] || continue; head -n 1 \"$f\" | grep -q 'Managed by ESS' && echo \"ESS_HAS $(basename \"$f\")\"; done\nfor f in /etc/sudoers.d/ess-*; do [ -f \"$f\" ] || continue; head -n 1 \"$f\" | grep -q 'Managed by ESS' && echo \"ESS_SUDOER $(basename \"$f\" | cut -c5-)\"; done\necho ESS_SCAN_DONE\n",
-        paths.dir()
+        "DIR='{}'\n[ -d \"$DIR\" ] || {{ echo ESS_ERR_NODIR; exit 0; }}\nfor f in \"$DIR\"/*; do [ -f \"$f\" ] || continue; head -n 1 \"$f\" | grep -q 'Managed by ESS' && echo \"ESS_HAS $(basename \"$f\")\"; done\nfor f in /etc/sudoers.d/ess-*; do [ -f \"$f\" ] || continue; head -n 1 \"$f\" | grep -q 'Managed by ESS' && echo \"ESS_SUDOER $(basename \"$f\" | cut -c5-)\"; done\n[ -f '{}/00-ess.conf' ] && grep -q '^# ESS-LOCK-BEGIN' '{}/00-ess.conf' 2>/dev/null && echo ESS_LOCKED\necho ESS_SCAN_DONE\n",
+        paths.dir(),
+        paths.sshd.dropin_dir.trim_end_matches('/'),
+        paths.sshd.dropin_dir.trim_end_matches('/')
     );
     let a = connect(server, key, via, timeouts.connect, false).await?;
     let out = run_root(&a, &payload, sudo_password, timeouts.command.max(std::time::Duration::from_secs(30))).await;
@@ -521,7 +631,7 @@ pub async fn org_scan(server: &Server, key: &KeyEntry, via: &[Hop], sudo_passwor
         return Err(Error::Remote("서버의 답을 이해하지 못했습니다".into()));
     }
     let pick = |tag: &str| out.lines().filter_map(|l| l.trim().strip_prefix(tag)).map(|n| n.trim().to_string()).filter(|n| account_ok(n)).collect::<Vec<_>>();
-    Ok(OrgScan { access: pick("ESS_HAS "), sudo: pick("ESS_SUDOER ") })
+    Ok(OrgScan { access: pick("ESS_HAS "), sudo: pick("ESS_SUDOER "), locked: has(&out, "ESS_LOCKED") })
 }
 
 /// Which of `names` still have an account on the server, made by ESS or not (read-only): the name is in use there. Used to find what a

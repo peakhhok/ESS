@@ -170,6 +170,7 @@ fn start() -> Option<Fx> {
                 let paths = OrgPaths {
                     ca_pub: format!("{base}/ess_ca.pub"),
                     principals_dir: format!("{base}/auth_principals"),
+                    emergency_dir: format!("{base}/ess-emergency"),
                     sshd: SshdPaths {
                         conf: format!("{d}/sshd_config"),
                         dropin_dir: format!("{d}/sshd_config.d"),
@@ -613,4 +614,95 @@ fn the_organizations_own_account_works_as_root_with_a_certificate_and_no_passwor
     assert!(r[0].ok, "{:?}", r[0]);
     assert!(!Path::new(&format!("/etc/sudoers.d/ess-{admin}")).exists());
     assert!(rt().block_on(ess_ssh::org_scan(&as_admin, &fx.cert_for(&admin, 23, 300), &[], None, &fx.paths, Timeouts::default())).is_err(), "no account any more");
+}
+
+#[test]
+fn a_locked_server_lets_only_the_organizations_certificates_and_the_emergency_key_in() {
+    let _turn = SUDO_FILES.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(fx) = start() else { return };
+    assert_eq!(fx.enrol().outcome, ChangeOutcome::Applied);
+    fx.settle();
+    // the organization's own account (sudo without a password) and an ordinary member
+    let adm = fx.account("lkadm");
+    let alice = fx.account("lkal");
+    let res = fx.access(&[
+        AccessOp::Allow { account: adm.clone(), principals: vec![adm.clone()], sudo: true },
+        AccessOp::Allow { account: alice.clone(), principals: vec![alice.clone()], sudo: false },
+    ]);
+    assert!(res.iter().all(|r| r.ok), "{res:?}");
+    let mut as_adm = fx.server.clone();
+    as_adm.user = adm.clone();
+    let f = format!("{}/00-ess.conf", fx.paths.sshd.dropin_dir);
+    let t = Timeouts::default();
+
+    // no emergency key on the server yet: refused before anything is changed
+    let early = rt().block_on(ess_ssh::org_lock(&as_adm, &fx.cert_for(&adm, 10, 600), &[], &fx.paths, t)).unwrap();
+    assert_eq!(early.outcome, ChangeOutcome::NotApplied, "{}", early.detail);
+    assert!(!std::fs::read_to_string(&f).unwrap().contains("ESS-LOCK"), "nothing written without the way back in");
+
+    // the emergency key: a plain key pair, its public half in a root-owned file for the administration account only
+    let em = generate_key("emergency", 1_700_000_000).unwrap();
+    rt().block_on(ess_ssh::org_emergency_install(&fx.server, &fx.key, &[], Some(SUDO_PW), &fx.paths, &adm, &em.public_openssh, t)).unwrap();
+    let efile = format!("{}/{adm}", fx.paths.emergency_dir);
+    let text = std::fs::read_to_string(&efile).unwrap();
+    assert!(text.starts_with(ess_ssh::EMERGENCY_FILE_MARK) && text.contains("ssh-ed25519"), "{text}");
+    // an account ESS did not make gets no emergency file
+    assert!(rt().block_on(ess_ssh::org_emergency_install(&fx.server, &fx.key, &[], Some(SUDO_PW), &fx.paths, &fx.admin, &em.public_openssh, t)).is_err());
+
+    // before the lock: the vault's own key logs in
+    assert_eq!(fx.login(&fx.admin, &fx.key).unwrap(), fx.admin);
+
+    let r = rt().block_on(ess_ssh::org_lock(&as_adm, &fx.cert_for(&adm, 11, 600), &[], &fx.paths, t)).unwrap();
+    assert_eq!(r.outcome, ChangeOutcome::Applied, "{}", r.detail);
+    fx.settle();
+    let dropin = std::fs::read_to_string(&f).unwrap();
+    let lines: Vec<&str> = dropin.lines().collect();
+    assert!(lines[1] == "# ESS-LOCK-BEGIN" && dropin.contains("# ESS-LOCK-END"), "the lock is the first thing sshd reads:\n{dropin}");
+    assert!(dropin.contains(&format!("AuthorizedKeysFile {}/%u", fx.paths.emergency_dir)), "{dropin}");
+    assert!(dropin.find("# ESS-LOCK-END").unwrap() < dropin.find("TrustedUserCAKeys").unwrap(), "{dropin}");
+
+    // locked: the vault's key and every other key-file login are gone ...
+    assert!(fx.login(&fx.admin, &fx.key).is_err(), "the server's own account with its authorized_keys key is shut out");
+    let other = fx.account("lkot");
+    sh(&format!("useradd -m -s /bin/bash {other} && usermod -p '*' {other}"));
+    let ok = fx.key.public_openssh.clone();
+    sh(&format!("mkdir -p /home/{other}/.ssh && echo '{ok}' > /home/{other}/.ssh/authorized_keys && chmod 700 /home/{other}/.ssh && chmod 600 /home/{other}/.ssh/authorized_keys && chown -R {other}: /home/{other}/.ssh"));
+    assert!(fx.login(&other, &fx.key).is_err(), "a key in somebody's own authorized_keys no longer counts");
+    // ... the organization's certificates still get in ...
+    assert_eq!(fx.login(&alice, &fx.cert_for(&alice, 12, 600)).unwrap(), alice);
+    assert_eq!(fx.login(&adm, &fx.cert_for(&adm, 13, 600)).unwrap(), adm);
+    // ... and so does the emergency key, but only for the administration account
+    assert_eq!(fx.login(&adm, &em).unwrap(), adm, "the emergency key works on the locked server");
+    assert!(fx.login(&alice, &em).is_err(), "the emergency key is for the administration account only");
+
+    // what the server says about itself
+    let scan = rt().block_on(ess_ssh::org_scan(&as_adm, &fx.cert_for(&adm, 14, 600), &[], None, &fx.paths, t)).unwrap();
+    assert!(scan.locked && scan.access.contains(&alice), "{scan:?}");
+    // locking again changes nothing and is not an error
+    let again = rt().block_on(ess_ssh::org_lock(&as_adm, &fx.cert_for(&adm, 15, 600), &[], &fx.paths, t)).unwrap();
+    assert_eq!(again.outcome, ChangeOutcome::Applied, "{}", again.detail);
+    fx.settle();
+    assert_eq!(std::fs::read_to_string(&f).unwrap().matches("# ESS-LOCK-BEGIN").count(), 1, "one block, however often it is set");
+
+    // unlocking brings the old way back; the emergency file stays for the next lock
+    let un = rt().block_on(ess_ssh::org_unlock(&as_adm, &fx.cert_for(&adm, 16, 600), &[], &fx.paths, t)).unwrap();
+    assert_eq!(un.outcome, ChangeOutcome::Applied, "{}", un.detail);
+    fx.settle();
+    assert!(!std::fs::read_to_string(&f).unwrap().contains("ESS-LOCK"));
+    assert_eq!(fx.login(&fx.admin, &fx.key).unwrap(), fx.admin, "the vault's key logs in again");
+    assert!(Path::new(&efile).exists());
+
+    // locked once more; to leave the organization the app unlocks first (the vault's key cannot get in while locked)
+    let r = rt().block_on(ess_ssh::org_lock(&as_adm, &fx.cert_for(&adm, 17, 600), &[], &fx.paths, t)).unwrap();
+    assert_eq!(r.outcome, ChangeOutcome::Applied, "{}", r.detail);
+    fx.settle();
+    assert!(fx.login(&fx.admin, &fx.key).is_err());
+    let un = rt().block_on(ess_ssh::org_unlock(&as_adm, &fx.cert_for(&adm, 18, 600), &[], &fx.paths, t)).unwrap();
+    assert_eq!(un.outcome, ChangeOutcome::Applied, "{}", un.detail);
+    fx.settle();
+    let _ = rt().block_on(org_access(&fx.server, &fx.key, &[], Some(SUDO_PW), &fx.paths, &[AccessOp::Deny { account: alice.clone() }, AccessOp::Deny { account: adm.clone() }], t));
+    let gone = rt().block_on(org_unenroll(&fx.server, &fx.key, &[], Some(SUDO_PW), &fx.paths, t)).unwrap();
+    assert_eq!(gone.outcome, ChangeOutcome::Applied, "{}", gone.detail);
+    assert!(!Path::new(&fx.paths.emergency_dir).exists(), "the emergency key files go with the organization");
+    assert!(!std::fs::read_to_string(&f).map(|d| d.contains("ESS-LOCK")).unwrap_or(false));
 }
