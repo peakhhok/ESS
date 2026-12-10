@@ -247,6 +247,8 @@ export interface Overview {
   settings: Settings;
   /** 커스텀 명령어, in the order shown. */
   commands: CustomCommand[];
+  /** Organization-member mode: this is the empty temporary workspace, not the personal vault. */
+  workspace: boolean;
 }
 
 /** A command line the user keeps to put into a terminal with one click. */
@@ -616,12 +618,15 @@ export type OrgSudo = { sudo_password?: string | null; use_login_password?: bool
 
 export const api = {
   orgAvailable: () => invoke<boolean>("org_available"),
+  /** Member-only mode: open the empty temporary workspace on a PC set up as an organization member. `false` = work as before. */
+  workspaceAvailable: () => invoke<boolean>("workspace_available"),
+  workspaceOpen: () => invoke<boolean>("workspace_open"),
   org: <T = unknown>(op: string, args: Record<string, unknown> = {}) => invoke<T>("org_call", { op, args }),
   touch: () => invoke<void>("touch"),
   appVersion: () => invoke<string>("app_version"),
   checkUpdate: () => invoke<UpdateInfo | null>("check_update"),
   installUpdate: () => invoke<void>("install_update"),
-  status: () => invoke<{ exists: boolean; unlocked: boolean }>("vault_status"),
+  status: () => invoke<{ exists: boolean; unlocked: boolean; workspace: boolean }>("vault_status"),
   create: (password: string) => invoke<string>("create_vault", { password }),
   unlock: (password: string) => invoke<void>("unlock", { password }),
   unlockWithRecovery: (recoveryKey: string, newPassword: string) =>

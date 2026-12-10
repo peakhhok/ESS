@@ -168,6 +168,22 @@ export function renderSettings(container: HTMLElement, ov: Overview, version: st
         h("div", { class: "muted", style: "font-size:12px;margin-left:24px" },
           used ? t("이 PC 에는 이미 조직이 있어 항상 켜져 있습니다.") : t("켜면 왼쪽 메뉴에 '조직'이 생깁니다. 이 PC 를 조직의 관리자로 만들거나, 관리자가 만든 조직의 구성원으로 접속할 수 있습니다."))));
   });
+  if (ov.workspace) {
+    // Organization-member mode: nothing personal is open, so what the vault would keep (terminal look, auto lock, backups,
+    // the master password) has no place here. It is changed in the personal vault, which opens after logging out of the organization.
+    container.append(h("div", { class: "page" },
+      h("h1", {}, t("설정")),
+      h("div", { class: "callout" }, t("조직 구성원으로 사용 중입니다. 터미널 모양·자동 잠금·백업·마스터 비밀번호 같은 개인 설정은 조직에서 로그아웃하면 열리는 개인 볼트에서 바꿉니다.")),
+      h("div", { style: "max-width:520px;margin-top:14px" }, field(t("언어 / Language"), langSel, t("화면 글자를 한국어 또는 English 로 바꿉니다. 바꾸면 화면을 다시 불러옵니다. 기본은 시스템(윈도우) 언어를 따릅니다."))),
+      h("h3", { style: "margin:28px 0 10px" }, t("업데이트")),
+      h("div", { style: "max-width:520px" },
+        h("p", { class: "muted", style: "margin-top:0" }, t("현재 버전 v{0}", version)),
+        needsInternet(h("button", { class: "btn", onclick: () => void checkManually() }, t("지금 업데이트 확인"))), " ",
+        h("button", { class: "btn ghost", onclick: () => void api.openProjectPage().catch((e) => toast(errText(e), "err")) }, t("프로젝트 페이지 열기"))),
+      h("h3", { style: "margin:28px 0 10px" }, t("도움")),
+      h("button", { class: "btn", onclick: () => void api.openIssuePage().catch((e) => toast(errText(e), "err")) }, t("문제 신고 (GitHub)"))));
+    return;
+  }
   container.append(h("div", { class: "page" },
     h("h1", {}, t("설정")),
     h("div", { class: "sub" }, t("보안 관련 기본값을 조정합니다.")),

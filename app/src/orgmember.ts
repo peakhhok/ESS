@@ -27,6 +27,8 @@ export async function memberStatus(): Promise<MemberStatus> {
 
 /** The whole member screen. `repaint` redraws the page, `openServer` shows an opened server in the terminal view. */
 export async function paintMember(page: HTMLElement, st: MemberStatus, repaint: () => Promise<void>, _openServer: (id: string) => Promise<void>, back: (() => void) | null) {
+  // the member-only workspace shows its menu only while somebody is fully signed in (see main.ts)
+  window.dispatchEvent(new CustomEvent("ess-member-state", { detail: st.configured && st.signed_in && st.stage === "ready" }));
   page.append(
     h("h1", {}, t("🏢 조직")),
     h("div", { class: "sub" }, t("조직의 관리자가 허락한 서버에, 개인 키 없이 짧게 쓰고 사라지는 인증서로 접속합니다.")),
@@ -49,6 +51,7 @@ function paintPair(page: HTMLElement, repaint: () => Promise<void>, back: (() =>
       // the host's fingerprint is taken the first time and checked on every later connection
       const r = await api.org<{ fingerprint: string }>("m_peek", { addr: addr.value.trim() });
       await api.org("m_connect", { addr: addr.value.trim(), fingerprint: r.fingerprint, username: user.value.trim() });
+      window.dispatchEvent(new Event("ess-member-paired")); // from now on this PC starts with the organization login
       await repaint();
     } catch (e) { toast(errText(e), "err"); connect.disabled = false; }
   };
@@ -182,7 +185,12 @@ function showSetup(body: HTMLElement, r: { secret: string; uri: string; recovery
 // ---- ready: the servers I may open -----------------------------------------------------------------------
 
 function logoutButton(repaint: () => Promise<void>, corner = false): HTMLElement {
-  return h("button", { class: `btn small ghost${corner ? " org-logout" : ""}`, onclick: async () => { try { await api.org("m_logout"); } catch (e) { toast(errText(e), "err"); } await repaint(); } }, t("로그아웃"));
+  return h("button", { class: `btn small ghost${corner ? " org-logout" : ""}`, onclick: async () => {
+    try { await api.org("m_logout"); } catch (e) { toast(errText(e), "err"); }
+    // in the member-only workspace the personal vault's password comes next, and this page is gone
+    if (!window.dispatchEvent(new Event("ess-member-logout", { cancelable: true }))) return;
+    await repaint();
+  } }, t("로그아웃"));
 }
 
 let listedSig = "";

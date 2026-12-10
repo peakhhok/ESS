@@ -1226,3 +1226,8 @@ body.airgap .nav .logo b { color: var(--warn); }
 .lg-cfile { max-width: 340px; }
 .lg-empty { display: flex; flex-direction: column; gap: 10px; align-items: flex-start; max-width: 560px; }
 .lg-empty { font-family: inherit; font-size: 14px; }
+
+/* Organization-member mode before the login: no menu, only the login screen in the middle */
+.shell.ws-login { grid-template-columns: 1fr; }
+.shell.ws-login .nav, .shell.ws-login .ai { display: none; }
+.shell.ws-login .main { margin: 0 auto; max-width: 560px; width: 100%; padding-top: 10vh; }

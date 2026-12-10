@@ -62,9 +62,27 @@ pub struct Vault {
     dek: SecretKey,
     meta: Meta,
     pub data: VaultData,
+    /// A workspace vault lives in memory only: it never reaches the disk and has no password to change.
+    ephemeral: bool,
 }
 
 impl Vault {
+    /// An empty, throw-away vault for a member PC that signed in to the organization but never opened
+    /// the personal vault. Random key, nothing stored; [`Vault::save`] does nothing for it, and it
+    /// refuses to be exported or have its password changed.
+    pub fn workspace() -> Result<Self> {
+        let pw: [u8; 32] = crypto::random_bytes();
+        let kdf = KdfParams { m_kib: 8, t: 1, p: 1 };
+        let (mut v, _recovery) = Self::create_with_params(&B64.encode(pw), kdf)?;
+        v.ephemeral = true;
+        Ok(v)
+    }
+
+    /// True for a [`Vault::workspace`]: nothing in it is kept, and nothing sealed with its keys can be read later.
+    pub fn is_ephemeral(&self) -> bool {
+        self.ephemeral
+    }
+
     /// The key that seals session recordings: derived from the data key, so it changes only if the data
     /// key does (a password change keeps it, so old recordings stay readable). Lives in memory only.
     pub fn session_log_key(&self) -> SecretKey {
@@ -113,6 +131,7 @@ impl Vault {
                 rec_wrap,
             },
             data: VaultData::default(),
+            ephemeral: false,
         };
         Ok((vault, recovery.to_display()))
     }
@@ -133,7 +152,7 @@ impl Vault {
         let body_aad = aad(&file.meta.magic, file.meta.version, &file.meta.kdf, "body");
         let plain = crypto::open(&dek, &body_aad, &file.body)?;
         let data: VaultData = serde_json::from_slice(&plain).map_err(|e| Error::Format(format!("vault data unreadable (line {}, column {}, {:?})", e.line(), e.column(), e.classify())))?; // never the serde text: it can quote values
-        Ok(Self { dek, meta: file.meta, data })
+        Ok(Self { dek, meta: file.meta, data, ephemeral: false })
     }
 
     pub fn open(bytes: &[u8], password: &str) -> Result<Self> {
@@ -159,6 +178,9 @@ impl Vault {
 
     /// Serialize and encrypt. A fresh nonce is used on every call.
     pub fn to_bytes(&self) -> Result<Vec<u8>> {
+        if self.ephemeral {
+            return Err(Error::Invalid("the temporary workspace is not saved".into()));
+        }
         let plain = crypto::json_zeroizing(&self.data)?;
         let body_aad = aad(&self.meta.magic, self.meta.version, &self.meta.kdf, "body");
         let body = crypto::seal(&self.dek, &body_aad, &plain)?;
@@ -166,6 +188,9 @@ impl Vault {
     }
 
     pub fn change_password(&mut self, new_password: &str) -> Result<()> {
+        if self.ephemeral {
+            return Err(Error::Invalid("the temporary workspace has no password".into()));
+        }
         if new_password.is_empty() {
             return Err(Error::Invalid("master password is empty".into()));
         }
@@ -179,6 +204,9 @@ impl Vault {
 
     /// Invalidate the old recovery key and return a new one (shown once).
     pub fn rotate_recovery_key(&mut self) -> Result<String> {
+        if self.ephemeral {
+            return Err(Error::Invalid("the temporary workspace has no recovery key".into()));
+        }
         let salt: [u8; SALT_LEN] = crypto::random_bytes();
         let rk = RecoveryKey::generate();
         let a = aad(&self.meta.magic, self.meta.version, &self.meta.kdf, "rec-wrap");
@@ -190,6 +218,9 @@ impl Vault {
     /// Atomic save: write a temp file, fsync, keep the previous file as `.bak`, then rename.
     pub fn save(&self, path: &Path) -> Result<()> {
         use std::io::Write;
+        if self.ephemeral {
+            return Ok(()); // nothing of a temporary workspace is ever written
+        }
         let bytes = self.to_bytes()?;
         let tmp = path.with_extension("tmp");
         {
@@ -351,6 +382,24 @@ mod tests {
         // backup still holds the previous (empty) state and is itself a valid vault
         let bak = std::fs::read(path.with_extension("bak")).unwrap();
         assert_eq!(Vault::open(&bak, "pw").unwrap().data.servers.len(), 0);
+    }
+
+    #[test]
+    fn a_workspace_vault_is_never_written_or_exported() {
+        let mut w = Vault::workspace().unwrap();
+        assert!(w.is_ephemeral());
+        let dir = std::env::temp_dir().join(format!("ess-ws-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("v.ess");
+        w.save(&p).unwrap();
+        assert!(!p.exists(), "a workspace vault must not create a file");
+        assert!(w.to_bytes().is_err());
+        assert!(w.change_password("x").is_err());
+        assert!(w.rotate_recovery_key().is_err());
+        // two workspaces never share keys
+        let w2 = Vault::workspace().unwrap();
+        assert_ne!(w.session_log_key().as_slice(), w2.session_log_key().as_slice());
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

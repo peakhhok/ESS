@@ -1306,7 +1306,9 @@ function renderList() {
   const roots = ov.servers.filter((s) => !parentOf(s)).filter((s) => visible(s)).sort((a, b) => Number(isGroup(b)) - Number(isGroup(a)) || byName(a, b));
   if (roots.length === 0) {
     listEl.append(h("div", { class: "empty" }, ov.servers.length === 0
-      ? h("div", {}, h("p", {}, h("b", {}, t("아직 서버가 없습니다"))), h("p", {}, t("＋ 버튼으로 서버를 추가하세요. 비밀번호만 있으면 서버 전용 키는 ESS 가 만들어 등록합니다.")))
+      ? (ov.workspace
+        ? h("div", {}, h("p", {}, h("b", {}, t("열 수 있는 서버가 없습니다"))), h("p", {}, t("조직의 관리자가 이 계정에 접속을 허락한 서버가 여기에 나타납니다.")))
+        : h("div", {}, h("p", {}, h("b", {}, t("아직 서버가 없습니다"))), h("p", {}, t("＋ 버튼으로 서버를 추가하세요. 비밀번호만 있으면 서버 전용 키는 ESS 가 만들어 등록합니다."))))
       : h("div", {}, t("검색 결과가 없습니다"))));
     return;
   }
@@ -1605,7 +1607,8 @@ export function renderWorkspace(container: HTMLElement, overview: Overview, onRe
   reload = onReload;
   clear(container);
   const search = h("input", { type: "text", placeholder: t("검색 (이름, 주소, 태그)"), value: query, oninput: (e: Event) => { query = (e.target as HTMLInputElement).value; renderList(); } });
-  const head = h("div", { class: "head" }, search, h("button", { class: "btn primary add-menu", title: t("서버 추가"), onclick: (e: MouseEvent) => {
+  // the member-only workspace has no personal servers: what the organization allows is listed, nothing is added by hand
+  const head = h("div", { class: "head" }, search, overview.workspace ? null : h("button", { class: "btn primary add-menu", title: t("서버 추가"), onclick: (e: MouseEvent) => {
     const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
     contextMenu(r.left, r.bottom + 4, [
       { label: t("🚪 Bastion 서버 추가"), onClick: () => void serverDialog(undefined, { jumpOnly: true }) },

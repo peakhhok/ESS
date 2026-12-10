@@ -39,6 +39,8 @@ pub struct VaultInfo {
 pub struct Status {
     pub exists: bool,
     pub unlocked: bool,
+    /// The open vault is the temporary workspace of a member PC (nothing personal in it, nothing saved).
+    pub workspace: bool,
 }
 
 /// Key metadata for the UI. Never contains the private key.
@@ -76,6 +78,8 @@ pub struct Overview {
     pub settings: Settings,
     /// 커스텀 명령어, in the order shown.
     pub commands: Vec<ess_core::CustomCommand>,
+    /// Member-only mode: this is the temporary workspace, not the personal vault.
+    pub workspace: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -342,14 +346,31 @@ impl Service {
     }
 
     pub fn status(&self) -> Status {
-        Status { exists: self.path.exists(), unlocked: self.inner().vault.is_some() }
+        let g = self.inner();
+        Status { exists: self.path.exists(), unlocked: g.vault.is_some(), workspace: g.vault.as_ref().is_some_and(Vault::is_ephemeral) }
     }
 
     fn install(&self, vault: Vault) {
         let mut g = self.inner();
+        let was_workspace = g.vault.as_ref().is_some_and(Vault::is_ephemeral);
         g.vault = Some(vault);
         g.last_activity = Instant::now();
+        drop(g);
+        if was_workspace {
+            self.org_conn_clear(); // what the organization allowed does not carry over into the personal vault
+        }
     }
+
+    /// Member-only mode: open an empty, temporary workspace so the organization's servers can be used on a
+    /// PC that has no personal vault open. Nothing in it is saved, and it holds no personal server or key.
+    pub fn workspace_open(&self) -> Result<()> {
+        if self.inner().vault.is_some() {
+            return Err(Error::Invalid("a vault is already open".into()));
+        }
+        self.install(Vault::workspace()?);
+        Ok(())
+    }
+
 
     // ---- ESS 로그 (what the user did) ---------------------------------------------------
 
@@ -360,6 +381,9 @@ impl Service {
     /// Write a line of the ESS 로그 for an unlocked vault. Best effort: the action it describes has
     /// already happened, so a failure here never turns it into an error. Never put a secret in `text`.
     fn activity_in(&self, v: &Vault, kind: &str, text: &str, server_id: Option<&str>) {
+        if v.is_ephemeral() {
+            return; // the temporary workspace keeps no log: it could never be read again
+        }
         let name = server_id.and_then(|id| v.data.server(id).ok().map(|s| s.name.clone()));
         let _ = ess_core::activity::append(&self.activity_root(), &v.activity_log_key(), now(), kind, text, name.as_deref());
     }
@@ -578,7 +602,7 @@ impl Service {
             drop(conns);
             org.sort_by(|a, b| a.name.cmp(&b.name));
             servers.extend(org);
-            Ok(Overview { servers, sudo_servers: v.data.sudo.keys().cloned().collect(), keys, settings: v.data.settings.clone(), commands: v.data.commands.clone() })
+            Ok(Overview { servers, sudo_servers: v.data.sudo.keys().cloned().collect(), keys, settings: v.data.settings.clone(), commands: v.data.commands.clone(), workspace: v.is_ephemeral() })
         })
     }
 
@@ -932,6 +956,9 @@ impl Service {
     pub fn save_report(&self, server_id: &str, report: &serde_json::Value) {
         let count = |k: &str| report.get(k).and_then(|v| v.as_u64()).unwrap_or(0) as u32;
         let _ = self.with_vault(|v| {
+            if v.is_ephemeral() {
+                return Ok(());
+            }
             let meta = ess_core::reportstore::Meta {
                 server_id: server_id.to_string(),
                 server_name: v.data.server(server_id)?.name.clone(),
@@ -993,7 +1020,7 @@ impl Service {
         let (key, name, days) = {
             let g = self.with_vault(|v| {
                 let s = v.data.server(server_id)?;
-                Ok(s.session_log.then(|| (v.session_log_key(), s.name.clone(), v.data.settings.session_log_days)))
+                Ok((s.session_log && !v.is_ephemeral()).then(|| (v.session_log_key(), s.name.clone(), v.data.settings.session_log_days)))
             })?;
             match g {
                 Some(x) => x,
@@ -1679,6 +1706,38 @@ mod tests {
 
     fn first_key(s: &Service) -> String {
         s.overview().unwrap().keys[0].id.clone()
+    }
+
+    #[test]
+    fn the_member_workspace_holds_nothing_personal_and_writes_nothing() {
+        let (s, d) = svc();
+        s.workspace_open().unwrap();
+        let st = s.status();
+        assert!(st.unlocked && st.workspace && !st.exists);
+        let ov = s.overview().unwrap();
+        assert!(ov.workspace && ov.servers.is_empty() && ov.keys.is_empty());
+        // things that would normally leave a trace on disk
+        s.activity("vault", "x", None);
+        s.save_report("nope", &serde_json::json!({ "score": 50 }));
+        assert!(s.activity_list(10).unwrap().is_empty());
+        s.lock().unwrap();
+        assert_eq!(std::fs::read_dir(d.path()).unwrap().count(), 0, "nothing may be written for a workspace");
+        assert!(!s.status().unlocked);
+        // a vault that is open already is not replaced
+        s.create("a-long-password").unwrap();
+        assert!(s.workspace_open().is_err());
+        assert!(!s.overview().unwrap().workspace);
+    }
+
+    #[test]
+    fn unlocking_the_personal_vault_drops_what_the_workspace_connected() {
+        let (s, _d) = svc();
+        s.create("a-long-password").unwrap();
+        s.lock().unwrap();
+        s.workspace_open().unwrap();
+        assert!(s.org_conns().is_empty());
+        s.unlock("a-long-password").unwrap();
+        assert!(!s.status().workspace);
     }
 
     #[test]

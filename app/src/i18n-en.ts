@@ -2171,6 +2171,7 @@ export const EN: Record<string, string> = {
  "안전한 곳에 보관했습니다": "I stored it somewhere safe",
  "복구 키를 복사했습니다 (붙여넣은 뒤 클립보드를 비우세요)": "Recovery key copied (clear the clipboard after pasting)",
  "확인": "OK",
+ "🏢 조직으로 돌아가기": "🏢 Back to the organization",
  "시스템 전체": "Whole system",
  "SSH 접속·로그인": "SSH connections · logins",
  "커널 메시지": "Kernel messages",
@@ -2244,6 +2245,8 @@ export const EN: Record<string, string> = {
  "일정 시간 사용이 없어 자동으로 잠겼습니다.": "Locked automatically after a period of inactivity.",
  "ESS 프로젝트 페이지(GitHub)를 브라우저로 엽니다": "Opens the ESS project page (GitHub) in your browser",
  "🖥 서버 목록": "🖥 Server list",
+ "이 PC 는 이제 조직 로그인으로 시작합니다. 개인 볼트는 로그아웃하면 열 수 있습니다.": "From now on this PC starts with the organization login. The personal vault opens after you log out.",
+ "일정 시간 사용이 없어 조직에서 로그아웃되었습니다.": "You were logged out of the organization after a period of inactivity.",
  "▶ 서버에서 실행 요청": "▶ Run request for the server",
  "코드": "Code",
  "터미널에 입력만 해 둡니다 (Enter 는 직접 누르세요)": "Only types it into the terminal (press Enter yourself)",
@@ -4191,6 +4194,7 @@ export const EN: Record<string, string> = {
  "{0} (이 PC에 없음)": "{0} (not installed on this PC)",
  "{0} (직접 입력했던 글꼴)": "{0} (typed earlier)",
  "자주 쓰는 고정폭 글꼴 몇 가지입니다. 이 PC에 설치되어 있어야 보이고, 없는 글꼴을 고르면 자동 글꼴로 보입니다.": "A few common monospaced fonts. A font has to be installed on this PC to show; if you pick one that is missing, the automatic font is used.",
+ "조직 구성원으로 사용 중입니다. 터미널 모양·자동 잠금·백업·마스터 비밀번호 같은 개인 설정은 조직에서 로그아웃하면 열리는 개인 볼트에서 바꿉니다.": "You are using ESS as an organization member. Personal settings such as the terminal look, auto-lock, backups and the master password are changed in the personal vault, which opens after you log out of the organization.",
  "구조": "Structure",
  "트랜잭션": "Transactions",
  "도구": "Tools",
@@ -4961,5 +4965,7 @@ export const EN: Record<string, string> = {
  "▢ 분할 해제": "▢ Unsplit",
  "📁 서버 디렉토리": "📁 Server directory",
  "내 컴퓨터의 폴더 보기 (서버 디렉토리와 같이 켜면 파일을 끌어다 놓아 주고받을 수 있습니다)": "Show this computer's folders (turn it on together with the server directory to send files by dragging them across)",
- "연결 중입니다. 잠시 후 다시 해 보세요": "Still connecting. Try again in a moment."
+ "연결 중입니다. 잠시 후 다시 해 보세요": "Still connecting. Try again in a moment.",
+ "열 수 있는 서버가 없습니다": "No servers to open",
+ "조직의 관리자가 이 계정에 접속을 허락한 서버가 여기에 나타납니다.": "The servers the organization's administrator has allowed this account to reach appear here."
 };

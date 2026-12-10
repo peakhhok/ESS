@@ -33,6 +33,32 @@ fn org_available() -> bool {
     cfg!(feature = "org")
 }
 
+/// Is this PC an organization member's, and not the host (so it starts with the organization login, not the vault)?
+#[tauri::command]
+fn workspace_available(state: State<'_, AppState>) -> bool {
+    #[cfg(feature = "org")]
+    {
+        !state.org.status().exists && state.org.m_status()["configured"].as_bool().unwrap_or(false)
+    }
+    #[cfg(not(feature = "org"))]
+    {
+        let _ = state;
+        false
+    }
+}
+
+/// Member-only mode: on such a PC, open the empty temporary workspace instead of asking for the master password.
+/// `true` = opened (the organization login comes first); `false` = this PC works as before (host PC, no member
+/// setup, a vault already open, or no organization feature in this build).
+#[tauri::command]
+fn workspace_open(state: State<'_, AppState>) -> R<bool> {
+    if state.svc.status().unlocked || !workspace_available(state.clone()) {
+        return Ok(false);
+    }
+    state.svc.workspace_open().map_err(e)?;
+    Ok(true)
+}
+
 /// All organization operations (beta build only; see `org_cmds`).
 #[tauri::command]
 async fn org_call(app: AppHandle, state: State<'_, AppState>, op: String, args: serde_json::Value) -> R<serde_json::Value> {
@@ -2058,6 +2084,8 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             org_available,
+            workspace_available,
+            workspace_open,
             org_call,
             touch,
             app_version,

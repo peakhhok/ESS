@@ -73,5 +73,6 @@
  "자동 (Consolas · Cascadia Mono)": "Automatic (Consolas · Cascadia Mono)",
  "{0} (이 PC에 없음)": "{0} (not installed on this PC)",
  "{0} (직접 입력했던 글꼴)": "{0} (typed earlier)",
- "자주 쓰는 고정폭 글꼴 몇 가지입니다. 이 PC에 설치되어 있어야 보이고, 없는 글꼴을 고르면 자동 글꼴로 보입니다.": "A few common monospaced fonts. A font has to be installed on this PC to show; if you pick one that is missing, the automatic font is used."
+ "자주 쓰는 고정폭 글꼴 몇 가지입니다. 이 PC에 설치되어 있어야 보이고, 없는 글꼴을 고르면 자동 글꼴로 보입니다.": "A few common monospaced fonts. A font has to be installed on this PC to show; if you pick one that is missing, the automatic font is used.",
+ "조직 구성원으로 사용 중입니다. 터미널 모양·자동 잠금·백업·마스터 비밀번호 같은 개인 설정은 조직에서 로그아웃하면 열리는 개인 볼트에서 바꿉니다.": "You are using ESS as an organization member. Personal settings such as the terminal look, auto-lock, backups and the master password are changed in the personal vault, which opens after you log out of the organization."
 }

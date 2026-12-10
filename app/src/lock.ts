@@ -28,13 +28,19 @@ function updateBanner(): HTMLElement {
 }
 
 /** Create / unlock / recover screen. Calls `onUnlocked` once the vault is open. */
-export function showLock(root: HTMLElement, exists: boolean, onUnlocked: () => void, notice?: string) {
+/** `toOrg`: on a PC that is an organization member's, the way back to the organization login (the personal vault is just
+ * one of two ways in). */
+export function showLock(root: HTMLElement, exists: boolean, onUnlocked: () => void, notice?: string, toOrg?: () => void) {
   clear(root);
-  if (!exists) return renderCreate(root, onUnlocked);
-  renderUnlock(root, onUnlocked, notice);
+  if (!exists) return renderCreate(root, onUnlocked, toOrg);
+  renderUnlock(root, onUnlocked, notice, toOrg);
 }
 
-function renderUnlock(root: HTMLElement, onUnlocked: () => void, notice?: string) {
+function orgButton(toOrg?: () => void): HTMLElement | null {
+  return toOrg ? h("button", { class: "btn ghost", type: "button", style: "margin-top:10px;width:100%", onclick: toOrg }, t("🏢 조직으로 돌아가기")) : null;
+}
+
+function renderUnlock(root: HTMLElement, onUnlocked: () => void, notice?: string, toOrg?: () => void) {
   const pw = h("input", { type: "password", autocomplete: "current-password", placeholder: t("마스터 비밀번호") });
   const err = h("div", { class: "error" }, notice ?? "");
   if (notice) err.style.color = "var(--muted)";
@@ -55,17 +61,17 @@ function renderUnlock(root: HTMLElement, onUnlocked: () => void, notice?: string
       pw.select();
     }
   });
-  const forgot = h("button", { class: "link", type: "button", onclick: () => renderRecovery(root, onUnlocked) }, t("비밀번호를 잊었나요? 복구 키 사용"));
+  const forgot = h("button", { class: "link", type: "button", onclick: () => renderRecovery(root, onUnlocked, toOrg) }, t("비밀번호를 잊었나요? 복구 키 사용"));
   root.append(
     h("div", { class: "center-screen" }, h("div", { class: "card" },
       h("h1", { class: "logo" }, "Easy", h("b", {}, "Secure"), "SSH"),
       h("div", { class: "sub" }, t("볼트가 잠겨 있습니다.")),
-      updateBanner(), form, forgot)),
+      updateBanner(), form, forgot, orgButton(toOrg))),
   );
   pw.focus();
 }
 
-function renderCreate(root: HTMLElement, onUnlocked: () => void) {
+function renderCreate(root: HTMLElement, onUnlocked: () => void, toOrg?: () => void) {
   const pw = h("input", { type: "password", autocomplete: "new-password", placeholder: t("8자 이상") });
   const pw2 = h("input", { type: "password", autocomplete: "new-password", placeholder: t("한 번 더") });
   const hint = h("div", { class: "pw-hint" });
@@ -92,12 +98,12 @@ function renderCreate(root: HTMLElement, onUnlocked: () => void) {
     h("div", { class: "center-screen" }, h("div", { class: "card" },
       h("h1", { class: "logo" }, "Easy", h("b", {}, "Secure"), "SSH"),
       h("div", { class: "sub" }, t("처음 오셨네요. 모든 SSH 키는 이 비밀번호로 암호화됩니다. 비밀번호는 어디에도 저장되지 않으며, 잊으면 복구 키 없이는 되돌릴 수 없습니다.")),
-      updateBanner(), form)),
+      updateBanner(), form, orgButton(toOrg))),
   );
   pw.focus();
 }
 
-function renderRecovery(root: HTMLElement, onUnlocked: () => void) {
+function renderRecovery(root: HTMLElement, onUnlocked: () => void, toOrg?: () => void) {
   clear(root);
   const rk = h("textarea", { placeholder: "XXXXX-XXXXX-XXXXX-…", rows: 3, spellcheck: false, class: "mono" });
   const pw = h("input", { type: "password", autocomplete: "new-password", placeholder: t("새 마스터 비밀번호 (8자 이상)") });
@@ -106,7 +112,7 @@ function renderRecovery(root: HTMLElement, onUnlocked: () => void) {
   const btn = h("button", { class: "btn primary", type: "submit" }, t("복구하고 열기"));
   pw.addEventListener("input", () => (hint.textContent = strengthHint(pw.value)));
   const form = h("form", {}, field(t("복구 키"), rk), field(t("새 마스터 비밀번호"), pw), hint, err,
-    h("div", { class: "actions" }, h("button", { class: "btn", type: "button", onclick: () => showLock(root, true, onUnlocked) }, t("취소")), btn));
+    h("div", { class: "actions" }, h("button", { class: "btn", type: "button", onclick: () => showLock(root, true, onUnlocked, undefined, toOrg) }, t("취소")), btn));
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
     btn.disabled = true;
