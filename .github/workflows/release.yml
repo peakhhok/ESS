@@ -120,7 +120,7 @@ jobs:
         run: |
           mkdir release-files
           # product name prefix of the installer -> name of the update feed that product reads
-          for PAIR in "EasySecureSSH:latest.json" "EasySecureSSH-Admin:latest-admin.json" "EasySecureSSH-Member:latest-member.json"; do
+          for PAIR in "EasySecureSSH:latest.json" "EasySecureSSH-Org-Admin:latest-org-admin.json" "EasySecureSSH-Org-Member:latest-org-member.json"; do
             PREFIX="${PAIR%%:*}"; FEED="${PAIR##*:}"
             EXE="$(ls target/release/bundle/nsis/${PREFIX}_${VERSION}_*-setup.exe | head -n 1)"
             SIG="${EXE}.sig"

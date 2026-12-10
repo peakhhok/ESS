@@ -1,6 +1,6 @@
 {
-  "productName": "EasySecureSSH-Member",
-  "identifier": "dev.ess.easysecuressh.member",
+  "productName": "EasySecureSSH-Org-Member",
+  "identifier": "dev.ess.easysecuressh.orgmember",
   "app": {
     "windows": [
       {
@@ -16,7 +16,7 @@
   "plugins": {
     "updater": {
       "endpoints": [
-        "https://github.com/peakhhok/ESS/releases/latest/download/latest-member.json"
+        "https://github.com/peakhhok/ESS/releases/latest/download/latest-org-member.json"
       ]
     }
   }

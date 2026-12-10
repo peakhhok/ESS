@@ -1,6 +1,6 @@
 {
-  "productName": "EasySecureSSH-Admin",
-  "identifier": "dev.ess.easysecuressh.admin",
+  "productName": "EasySecureSSH-Org-Admin",
+  "identifier": "dev.ess.easysecuressh.orgadmin",
   "app": {
     "windows": [
       {
@@ -16,7 +16,7 @@
   "plugins": {
     "updater": {
       "endpoints": [
-        "https://github.com/peakhhok/ESS/releases/latest/download/latest-admin.json"
+        "https://github.com/peakhhok/ESS/releases/latest/download/latest-org-admin.json"
       ]
     }
   }

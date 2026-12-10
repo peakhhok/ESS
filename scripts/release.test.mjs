@@ -168,7 +168,7 @@ test("the three products have their own app identifier, product name and update 
   // installer names are looked up by product name prefix: no name may start with another one followed by "_"
   for (const n of names) assert.match(n, /^[A-Za-z0-9-]+$/, "no spaces: the file name becomes a download URL");
   const feeds = [base, host, member].map((c) => c.plugins.updater.endpoints[0].split("/").pop());
-  assert.deepEqual(feeds, ["latest.json", "latest-admin.json", "latest-member.json"]);
+  assert.deepEqual(feeds, ["latest.json", "latest-org-admin.json", "latest-org-member.json"]);
   // an overlay must never replace the signing key every installed copy trusts
   assert.equal(host.plugins.updater.pubkey, undefined);
   assert.equal(member.plugins.updater.pubkey, undefined);

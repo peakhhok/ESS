@@ -113,7 +113,7 @@ git push origin v0.2.0
 
 ### 세 가지 제품
 
-한 번의 릴리즈가 **세 제품**의 설치 파일을 함께 만듭니다(`docs/EDITIONS.md`): 개인용(`EasySecureSSH`), 조직 관리자(`EasySecureSSH-Admin`), 조직 구성원(`EasySecureSSH-Member`). 설치 파일 세 개와 업데이트 목록 세 개(`latest.json`, `latest-admin.json`, `latest-member.json`)가 한 릴리즈에 올라가고, 각 제품은 자기 목록만 봅니다. 업데이트 서명 키는 하나를 함께 씁니다. 제품마다 앱 식별자가 달라서 같은 PC 에 함께 설치해도 서로의 데이터를 건드리지 않습니다.
+한 번의 릴리즈가 **세 제품**의 설치 파일을 함께 만듭니다(`docs/EDITIONS.md`): 개인용(`EasySecureSSH`), 조직 관리자(`EasySecureSSH-Org-Admin`), 조직 구성원(`EasySecureSSH-Org-Member`). 설치 파일 세 개와 업데이트 목록 세 개(`latest.json`, `latest-org-admin.json`, `latest-org-member.json`)가 한 릴리즈에 올라가고, 각 제품은 자기 목록만 봅니다. 업데이트 서명 키는 하나를 함께 씁니다. 제품마다 앱 식별자가 달라서 같은 PC 에 함께 설치해도 서로의 데이터를 건드리지 않습니다.
 
 - 버전에 `-beta.N` 을 붙이면(`node scripts/bump-version.mjs 1.1.0-beta.1`) 릴리즈가 **사전 릴리즈(pre-release)** 로 만들어집니다. GitHub 의 "최신 릴리즈"(앱의 자동 업데이트가 보는 `releases/latest/download/…`)에는 사전 릴리즈가 나오지 않으므로, 안정 버전 사용자에게 베타가 제안되지 않습니다.
 - 예전 베타(0.x 조직 빌드)는 개인용과 같은 앱 식별자를 썼습니다. 새 조직 관리자·구성원 제품은 식별자와 데이터 폴더가 따로라서 예전 베타의 조직 파일을 자동으로 옮기지 않습니다(조직 백업 파일로 옮기세요).
