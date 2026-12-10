@@ -2040,6 +2040,12 @@ pub fn run() {
             });
             #[cfg(feature = "org")]
             let org_svc = app.state::<AppState>().org.clone();
+            // a server the organization locked is reached through the organization's own account
+            #[cfg(feature = "org")]
+            {
+                let o = org_svc.clone();
+                svc.set_login_hook(Some(Arc::new(move |id: &str| o.login_override(id))));
+            }
 
             // Lock at once when Windows locks the screen or goes to sleep (the same rules as the idle lock:
             // a running transfer or rotation delays it, and auto-lock "never" switches it off).

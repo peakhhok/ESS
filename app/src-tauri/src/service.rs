@@ -182,7 +182,13 @@ pub struct Service {
     /// The servers an organization login may reach, shown in the server list before any certificate exists
     /// (memory only). Connecting asks the host for a certificate first.
     org_listed: Mutex<Vec<Server>>,
+    /// Asked for every login to a server of the vault: for a server the organization locked, the vault's own key
+    /// no longer gets in, so the host's login goes through the organization's account instead (user and credential).
+    login_hook: Mutex<Option<LoginHook>>,
 }
+
+/// What [`Service::set_login_hook`] takes: vault server id -> (user name, credential) to log in with instead.
+pub type LoginHook = Arc<dyn Fn(&str) -> Option<(String, KeyEntry)> + Send + Sync>;
 
 /// The prefix of a server id that comes from an organization login rather than from the vault.
 pub const ORG_CONN_PREFIX: &str = "org:";
@@ -209,6 +215,7 @@ impl Service {
             forwards: tokio::sync::Mutex::new(HashMap::new()),
             forwards_starting: Mutex::new(HashMap::new()),
             org_conns: Mutex::new(HashMap::new()),
+            login_hook: Mutex::new(None),
             org_listed: Mutex::new(Vec::new()),
         }
     }
@@ -1134,8 +1141,26 @@ impl Service {
         self.logged(r, "settings", "설정을 바꿨습니다", None)
     }
 
-    /// What a connection needs: the server, its key and the jump hosts (with their keys) in front of it.
+    pub fn set_login_hook(&self, hook: Option<LoginHook>) {
+        *self.login_hook.lock().unwrap_or_else(|e| e.into_inner()) = hook;
+    }
+
+    /// What a connection needs: the server, its key and the jump hosts (with their keys) in front of it. A server
+    /// the organization locked is reached through the organization's account (see [`Self::set_login_hook`]).
     pub fn terminal_target(&self, server_id: &str) -> Result<(Server, KeyEntry, Vec<Hop>)> {
+        let (mut s, mut k, via) = self.terminal_target_plain(server_id)?;
+        if !server_id.starts_with(ORG_CONN_PREFIX) {
+            let hook = self.login_hook.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            if let Some((user, key)) = hook.and_then(|h| h(server_id)) {
+                s.user = user;
+                k = key;
+            }
+        }
+        Ok((s, k, via))
+    }
+
+    /// [`Self::terminal_target`] with the vault's own entry always (what the organization's set-up work needs).
+    pub fn terminal_target_plain(&self, server_id: &str) -> Result<(Server, KeyEntry, Vec<Hop>)> {
         if server_id.starts_with(ORG_CONN_PREFIX) {
             self.with_vault(|_| Ok(()))?;
             let g = self.org_conns();
@@ -2492,6 +2517,31 @@ mod tests {
         s.set_sudo_password(&b, Some("pw2")).unwrap();
         s.remove_server(&b).unwrap();
         assert!(s.overview().unwrap().sudo_servers.is_empty());
+    }
+
+
+    #[test]
+    fn the_login_hook_replaces_the_vaults_login_for_servers_the_organization_locked_and_plain_targets_ignore_it() {
+        let (s, _d) = svc();
+        s.create("a-long-password").unwrap();
+        s.generate_key("k").unwrap();
+        let kid = first_key(&s);
+        let a = s.add_server(ServerInput { name: "a".into(), ..input(&kid) }).unwrap();
+        let b = s.add_server(ServerInput { name: "b".into(), ..input(&kid) }).unwrap();
+        let (srv_a, key_a, _) = s.terminal_target(&a).unwrap();
+        let cert = ess_core::keys::EphemeralKey::generate(now()).unwrap().with_certificate("ssh-ed25519-cert-v01@openssh.com AAAAIHNzaC1lZDI1NTE5LWNlcnQ acme-hhok#1").unwrap();
+        let (c2, locked) = (cert.clone(), a.clone());
+        s.set_login_hook(Some(Arc::new(move |id: &str| (id == locked).then(|| ("acme-hhok".to_string(), c2.clone())))));
+        let (srv, key, _) = s.terminal_target(&a).unwrap();
+        assert_eq!(srv.user, "acme-hhok");
+        assert!(key.is_cert() && srv.host == srv_a.host);
+        // other servers and the organization's own set-up work still use the vault's entry
+        assert_eq!(s.terminal_target(&b).unwrap().0.user, srv_a.user);
+        let (plain_srv, plain_key, _) = s.terminal_target_plain(&a).unwrap();
+        assert_eq!(plain_srv.user, srv_a.user);
+        assert_eq!(plain_key.id, key_a.id);
+        s.set_login_hook(None);
+        assert_eq!(s.terminal_target(&a).unwrap().0.user, srv_a.user);
     }
 
     #[test]

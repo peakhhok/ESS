@@ -13,6 +13,7 @@
 use ess_core::model::KeyEntry;
 use ess_core::{Error, Result};
 use ess_host::authz::{self, Action};
+use ess_host::emergency::EmergencyKey;
 use ess_host::ca::{issue_user_certificate, CaKey, CertRequest, DEFAULT_LIFETIME_SECS};
 use ess_host::lockout::Lockouts;
 use ess_host::org::{new_id, Grant, IssuedCert, Member, Org, OrgServer, Role};
@@ -78,6 +79,16 @@ pub struct Payload {
     /// certificate and use sudo. Work on those servers goes through it; the others still use the vault's account.
     #[serde(default)]
     pub admin_on: BTreeSet<String>,
+    /// Servers locked to the organization: only certificates of the organization (and the emergency key for the
+    /// host's own account) get in; passwords and the users' own keys are switched off on them.
+    #[serde(default)]
+    pub locked: BTreeSet<String>,
+    /// The organization's emergency key (public half in the clear, private half sealed with its own passphrase).
+    #[serde(default)]
+    pub emergency: Option<EmergencyKey>,
+    /// Servers that have the emergency key's public half installed (for the host's account).
+    #[serde(default)]
+    pub emergency_on: BTreeSet<String>,
 }
 
 /// The name of the account the organization works through on its servers: `<organization>-<root user>`,
@@ -153,6 +164,10 @@ pub struct ServerView {
     pub wanted_sudo: Vec<String>,
     /// The organization's own administration account on this server, once it is in place and was seen to work.
     pub admin_account: Option<String>,
+    /// Locked to the organization (see [`Payload::locked`]).
+    pub locked: bool,
+    /// The emergency key's public half is installed on this server.
+    pub emergency_installed: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -195,6 +210,17 @@ pub struct OrgView {
     pub retired: Vec<RetiredView>,
     /// The account name the organization uses on prepared servers.
     pub admin_account: String,
+    pub emergency: EmergencyInfo,
+}
+
+/// The organization's emergency key as the screen sees it (never the private half).
+#[derive(Debug, Serialize)]
+pub struct EmergencyInfo {
+    pub exists: bool,
+    pub fingerprint: Option<String>,
+    pub created_at: Option<u64>,
+    /// The real key is open right now (the passphrase was typed): logins on servers that carry it go through it.
+    pub active: bool,
 }
 
 /// A removed member's name and what is known about it on the servers.
@@ -251,11 +277,13 @@ pub struct OrgService {
     lockouts: Mutex<Lockouts>,
     link: link::LinkState,
     member: member::MemberState,
+    /// The emergency key while the host works with it (memory only; gone when the file locks or on request).
+    emergency_session: Mutex<Option<KeyEntry>>,
 }
 
 impl OrgService {
     pub fn new(path: PathBuf) -> Self {
-        Self { path, state: Mutex::new(None), lockouts: Mutex::new(Lockouts::new()), link: link::LinkState::default(), member: member::MemberState::default() }
+        Self { path, state: Mutex::new(None), lockouts: Mutex::new(Lockouts::new()), link: link::LinkState::default(), member: member::MemberState::default(), emergency_session: Mutex::new(None) }
     }
 
     fn guard(&self) -> std::sync::MutexGuard<'_, Option<OrgStore<Payload>>> {
@@ -273,6 +301,7 @@ impl OrgService {
     }
 
     pub fn lock(&self) {
+        self.emergency_close();
         self.link_reset();
         self.member_reset();
         *self.guard() = None;
@@ -283,6 +312,7 @@ impl OrgService {
     /// off. Nothing else is reachable meanwhile: the screens and commands need the unlocked vault. Anywhere
     /// that is not serving (a member PC, a host with the listener off) it locks the file as before.
     pub fn vault_locked(&self) {
+        self.emergency_close();
         if self.link_listening().is_none() {
             self.lock();
         }
@@ -306,7 +336,7 @@ impl OrgService {
         let hash = hash_password(password).map_err(org_err)?;
         let org = Org::new(org_name.trim(), new_id(), root_username, hash, now()).map_err(org_err)?;
         let ca = CaKey::generate().map_err(org_err)?;
-        let payload = Payload { org, enrolled: BTreeMap::new(), access: BTreeMap::new(), sudo_access: BTreeMap::new(), link: None, settings: OrgSettings::default(), retired_clean: BTreeMap::new(), retired_on: BTreeMap::new(), admin_on: BTreeSet::new() };
+        let payload = Payload { org, enrolled: BTreeMap::new(), access: BTreeMap::new(), sudo_access: BTreeMap::new(), link: None, settings: OrgSettings::default(), retired_clean: BTreeMap::new(), retired_on: BTreeMap::new(), admin_on: BTreeSet::new(), locked: BTreeSet::new(), emergency: None, emergency_on: BTreeSet::new() };
         let (mut store, recovery) = OrgStore::create(&self.path, password, payload).map_err(org_err)?;
         store.secrets_mut().set_ca_private_openssh(ca.private_openssh_zeroizing().to_string());
         store.save().map_err(org_err)?;
@@ -445,6 +475,8 @@ impl OrgService {
                     installed_sudo: p.sudo_access.get(&sv.id).map(|a| a.iter().cloned().collect()).unwrap_or_default(),
                     wanted_sudo: Self::wanted_sudo(org, &sv.id, t).into_iter().collect(),
                     admin_account: p.admin_on.contains(&sv.id).then(|| admin_account_name(&org.name, &org.root().username)),
+                    locked: p.locked.contains(&sv.id),
+                    emergency_installed: p.emergency_on.contains(&sv.id),
                 })
                 .collect();
             let grants = org
@@ -487,6 +519,7 @@ impl OrgService {
                 path: self.path.display().to_string(),
                 settings: SettingsView { default_password_set: p.settings.default_password.is_some(), otp_required: p.settings.otp_required },
                 admin_account: admin_account_name(&org.name, &org.root().username),
+                emergency: EmergencyInfo { exists: p.emergency.is_some(), fingerprint: p.emergency.as_ref().map(|k| k.fingerprint.clone()), created_at: p.emergency.as_ref().map(|k| k.created_at), active: self.emergency_active() },
                 retired: org
                     .retired_usernames
                     .iter()
@@ -811,6 +844,8 @@ impl OrgService {
             s.data_mut().enrolled.remove(server_id);
             s.data_mut().access.remove(server_id);
             s.data_mut().admin_on.remove(server_id);
+            s.data_mut().locked.remove(server_id);
+            s.data_mut().emergency_on.remove(server_id);
             s.data_mut().sudo_access.remove(server_id);
             for set in s.data_mut().retired_clean.values_mut() {
                 set.remove(server_id);
@@ -838,6 +873,105 @@ impl OrgService {
                 s.data_mut().admin_on.insert(server_id.to_string());
             } else {
                 s.data_mut().admin_on.remove(server_id);
+            }
+            s.save().map_err(org_err)
+        })
+    }
+
+    /// The emergency key as stored (public half readable), if one was made.
+    pub fn emergency(&self) -> Result<Option<EmergencyKey>> {
+        self.with(|s| Ok(s.data().emergency.clone()))
+    }
+
+    /// Make the organization's emergency key, sealed with `passphrase`. Refused when one exists (it would orphan
+    /// the copies already installed on the servers).
+    pub fn emergency_create(&self, passphrase: &str) -> Result<EmergencyKey> {
+        self.with(|s| {
+            let actor = Self::root_id(s);
+            authz::can(&s.data().org, &actor, &Action::RemoveServer, now()).map_err(org_err)?;
+            if s.data().emergency.is_some() {
+                return Err(inv("비상 키가 이미 있습니다."));
+            }
+            let key = EmergencyKey::create(passphrase, now())?;
+            s.data_mut().emergency = Some(key.clone());
+            s.save().map_err(org_err)?;
+            Ok(key)
+        })
+    }
+
+    /// The private key, for the host's own login (needs the passphrase).
+    pub fn emergency_open(&self, passphrase: &str) -> Result<KeyEntry> {
+        self.with(|s| s.data().emergency.as_ref().ok_or_else(|| inv("비상 키가 아직 없습니다."))?.open(passphrase))
+    }
+
+    pub fn set_emergency_on(&self, server_id: &str, on: bool) -> Result<()> {
+        self.with(|s| {
+            if on {
+                s.data_mut().emergency_on.insert(server_id.to_string());
+            } else {
+                s.data_mut().emergency_on.remove(server_id);
+            }
+            s.save().map_err(org_err)
+        })
+    }
+
+    /// Work with the real emergency key from now on (after the passphrase): servers that carry it are logged into with
+    /// it, as the administration account, instead of with a certificate or the vault's key.
+    pub fn emergency_unlock(&self, passphrase: &str) -> Result<()> {
+        let key = self.emergency_open(passphrase)?;
+        *self.emergency_session.lock().unwrap_or_else(|e| e.into_inner()) = Some(key);
+        Ok(())
+    }
+
+    pub fn emergency_close(&self) {
+        *self.emergency_session.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
+    pub fn emergency_info(&self) -> Result<EmergencyInfo> {
+        self.with(|s| {
+            let em = s.data().emergency.as_ref();
+            Ok(EmergencyInfo { exists: em.is_some(), fingerprint: em.map(|k| k.fingerprint.clone()), created_at: em.map(|k| k.created_at), active: self.emergency_active() })
+        })
+    }
+
+    pub fn emergency_active(&self) -> bool {
+        self.emergency_session.lock().unwrap_or_else(|e| e.into_inner()).is_some()
+    }
+
+    /// How the host logs into one of its own vault servers when the vault's key is not the way in: a locked server
+    /// (only the organization's certificates get in) or emergency mode. `None` = use the vault's entry as usual.
+    pub fn login_override(&self, vault_id: &str) -> Option<(String, KeyEntry)> {
+        let emergency = self.emergency_session.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let (server_id, locked, has_admin, em_on, account) = self
+            .with(|s| {
+                let p = s.data();
+                let sv = p.org.servers.iter().find(|x| x.admin_key_ref == vault_id);
+                Ok(sv.map(|sv| (sv.id.clone(), p.locked.contains(&sv.id), p.admin_on.contains(&sv.id), p.emergency_on.contains(&sv.id), admin_account_name(&p.org.name, &p.org.root().username))))
+            })
+            .ok()
+            .flatten()?;
+        if !has_admin {
+            return None;
+        }
+        if let (Some(key), true) = (emergency, em_on) {
+            return Some((account, key));
+        }
+        if !locked {
+            return None;
+        }
+        self.issue_admin(&server_id).ok()
+    }
+
+    pub fn is_locked(&self, server_id: &str) -> Result<bool> {
+        self.with(|s| Ok(s.data().locked.contains(server_id)))
+    }
+
+    pub fn set_locked(&self, server_id: &str, on: bool) -> Result<()> {
+        self.with(|s| {
+            if on {
+                s.data_mut().locked.insert(server_id.to_string());
+            } else {
+                s.data_mut().locked.remove(server_id);
             }
             s.save().map_err(org_err)
         })
@@ -1403,6 +1537,52 @@ mod tests {
         assert!(!s.has_admin(&web).unwrap());
     }
 
+
+    #[test]
+    fn a_locked_server_logs_the_host_in_through_the_organizations_account_and_the_emergency_key_comes_only_with_its_passphrase() {
+        let (_d, s) = svc();
+        s.create("Acme", "hhok", PW).unwrap();
+        s.set_settings(Some(DPW), None).unwrap();
+        let web = s.add_server("web", "10.0.0.1", 22, "vault-web").unwrap();
+        let db = s.add_server("db", "10.0.0.2", 22, "vault-db").unwrap();
+        assert!(!s.is_locked(&web).unwrap() && s.emergency().unwrap().is_none());
+        assert!(s.emergency_open("whatever passphrase").is_err(), "no key yet");
+        assert!(s.emergency_create("short").is_err());
+        // nothing is overridden before the server is locked
+        s.set_admin(&web, true).unwrap();
+        assert!(s.login_override("vault-web").is_none());
+        let em = s.emergency_create("a long enough passphrase").unwrap();
+        assert!(s.emergency_create("another long passphrase").is_err(), "one emergency key only");
+        assert!(!serde_json::to_string(&s.emergency().unwrap()).unwrap().contains("PRIVATE KEY"));
+        // locked: the vault's entry is replaced by the administration account's certificate
+        s.set_locked(&web, true).unwrap();
+        let v = s.view().unwrap();
+        assert!(v.servers.iter().find(|x| x.id == web).unwrap().locked && !v.servers.iter().find(|x| x.id == db).unwrap().locked);
+        let (user, cred) = s.login_override("vault-web").unwrap();
+        assert_eq!(user, "acme-hhok");
+        assert!(cred.certificate.is_some());
+        assert!(s.login_override("vault-db").is_none() && s.login_override("vault-other").is_none());
+        // the real emergency key: only after the passphrase, and only on servers that carry it
+        assert!(s.emergency_unlock("wrong passphrase here").is_err() && !s.emergency_active());
+        s.emergency_unlock("a long enough passphrase").unwrap();
+        assert!(s.emergency_active());
+        assert_eq!(s.login_override("vault-web").map(|(_, k)| k.certificate.is_some()), Some(true), "not installed there: still the certificate");
+        s.set_emergency_on(&web, true).unwrap();
+        let (user, key) = s.login_override("vault-web").unwrap();
+        assert_eq!(user, "acme-hhok");
+        assert!(key.certificate.is_none() && key.public_openssh == em.public);
+        // survives a restart (sealed) but the open key does not
+        s.lock();
+        assert!(!s.emergency_active());
+        s.unlock(PW).unwrap();
+        assert!(s.is_locked(&web).unwrap() && s.emergency().unwrap().is_some());
+        assert!(s.login_override("vault-web").map(|(_, k)| k.certificate.is_some()).unwrap());
+        // gone with the server
+        s.remove_server(&web).unwrap();
+        assert!(!s.is_locked(&web).unwrap());
+        assert!(!s.view().unwrap().servers.iter().any(|x| x.id == web));
+    }
+
     #[test]
     fn what_a_scan_found_is_the_truth_not_the_hosts_record() {
         let (_d, s) = svc();
@@ -1541,7 +1721,7 @@ mod tests {
         let broken = d.path().join("broken.backup");
         {
             let p = d.path().join("tmp-broken.ess-org");
-            let payload = Payload { org: Org { name: "x".into(), members: vec![], servers: vec![], grants: vec![], issued: vec![], next_serial: 1, retired_usernames: vec![] }, enrolled: BTreeMap::new(), access: BTreeMap::new(), sudo_access: BTreeMap::new(), link: None, settings: OrgSettings::default(), retired_clean: BTreeMap::new(), retired_on: BTreeMap::new(), admin_on: BTreeSet::new() };
+            let payload = Payload { org: Org { name: "x".into(), members: vec![], servers: vec![], grants: vec![], issued: vec![], next_serial: 1, retired_usernames: vec![] }, enrolled: BTreeMap::new(), access: BTreeMap::new(), sudo_access: BTreeMap::new(), link: None, settings: OrgSettings::default(), retired_clean: BTreeMap::new(), retired_on: BTreeMap::new(), admin_on: BTreeSet::new(), locked: BTreeSet::new(), emergency: None, emergency_on: BTreeSet::new() };
             let (st, _) = OrgStore::create(&p, PW, payload).unwrap();
             drop(st);
             std::fs::copy(&p, &broken).unwrap();

@@ -11,6 +11,7 @@
 
 pub mod authz;
 pub mod ca;
+pub mod emergency;
 pub mod lockout;
 pub mod org;
 pub mod password;

@@ -66,7 +66,7 @@ struct Chan {
 
 async fn chan(state: &State<'_, AppState>, org: &OrgService, server_id: &str, sudo: &Sudo) -> R<Chan> {
     let vault_id = org.server_vault_id(server_id).map_err(e)?;
-    let (server, key, via) = state.svc.terminal_target(&vault_id).map_err(e)?;
+    let (server, key, via) = state.svc.terminal_target_plain(&vault_id).map_err(e)?;
     let mut note = None;
     if org.has_admin(server_id).map_err(e)? {
         let (account, cred) = org.issue_admin(server_id).map_err(e)?;
@@ -81,6 +81,48 @@ async fn chan(state: &State<'_, AppState>, org: &OrgService, server_id: &str, su
     }
     let pw = pick_sudo(&state.svc, &vault_id, &key, sudo.sudo_password.clone(), sudo.use_login_password);
     Ok(Chan { server, key, via, pw, scan: None, note })
+}
+
+/// The administration account's login for the organization's own work that needs it (and nothing else).
+async fn admin_chan(state: &State<'_, AppState>, o: &OrgService, server_id: &str) -> R<Chan> {
+    if !o.has_admin(server_id).map_err(e)? {
+        return Err("이 서버에는 조직 관리 계정이 없습니다. 서버 탭에서 '서버 인증서 갱신'을 먼저 하세요.".into());
+    }
+    let c = chan(state, o, server_id, &Sudo { sudo_password: None, use_login_password: false }).await?;
+    if c.server.user != o.admin_account().map_err(e)? {
+        return Err(c.note.unwrap_or_else(|| "조직 관리 계정으로 접속하지 못했습니다.".into()));
+    }
+    Ok(c)
+}
+
+/// Put the organization's emergency key on one server (for the administration account).
+async fn emergency_put(state: &State<'_, AppState>, o: &OrgService, server_id: &str) -> R<()> {
+    let em = o.emergency().map_err(e)?.ok_or("비상 키가 아직 없습니다.")?;
+    let c = admin_chan(state, o, server_id).await?;
+    let account = o.admin_account().map_err(e)?;
+    ess_ssh::org_emergency_install(&c.server, &c.key, &c.via, None, &OrgPaths::default(), &account, &em.public, Timeouts::default()).await.map_err(|x| x.to_string())?;
+    o.set_emergency_on(server_id, true).map_err(e)
+}
+
+/// Take the organization-only lock off a server (as the administration account).
+async fn unlock_now(state: &State<'_, AppState>, o: &OrgService, server_id: &str) -> R<ess_ssh::ChangeReport> {
+    let c = admin_chan(state, o, server_id).await?;
+    let vault_id = o.server_vault_id(server_id).map_err(e)?;
+    let r = ess_ssh::org_unlock(&c.server, &c.key, &c.via, &OrgPaths::default(), Timeouts::default()).await;
+    match &r {
+        Ok(rep) => {
+            state.svc.record_change(&vault_id, "org", "서버의 조직 전용 잠금 풀기", super::outcome_key(rep.outcome), &rep.detail);
+            if rep.outcome == ess_ssh::ChangeOutcome::Applied {
+                o.set_locked(server_id, false).map_err(e)?;
+            }
+        }
+        Err(err) => state.svc.record_change(&vault_id, "org", "서버의 조직 전용 잠금 풀기", "error", &err.to_string()),
+    }
+    let rep = r.map_err(|x| x.to_string())?;
+    if rep.outcome != ess_ssh::ChangeOutcome::Applied {
+        return Err(rep.detail);
+    }
+    Ok(rep)
 }
 
 /// Set up (or check again) the organization's own account on a server that now trusts the CA: create it, give it
@@ -413,7 +455,7 @@ pub async fn call(_app: AppHandle, state: State<'_, AppState>, op: &str, a: Valu
             }
             let a: A = args(&a)?;
             org(&state)?;
-            let (server, _, _) = state.svc.terminal_target(&a.vault_server_id).map_err(e)?;
+            let (server, _, _) = state.svc.terminal_target_plain(&a.vault_server_id).map_err(e)?;
             let id = o.add_server(&server.name, &server.host, server.port, &a.vault_server_id).map_err(e)?;
             o.set_host_key(&id, server.host_key_fingerprint.as_deref()).map_err(e)?;
             ok(json!({ "id": id }))
@@ -428,7 +470,10 @@ pub async fn call(_app: AppHandle, state: State<'_, AppState>, op: &str, a: Valu
             let a: A = args(&a)?;
             o.authorize(ess_host::authz::Action::AddServer).map_err(e)?;
             let vault_id = o.server_vault_id(&a.server_id).map_err(e)?;
-            let (server, key, via) = state.svc.terminal_target(&vault_id).map_err(e)?;
+            if o.is_locked(&a.server_id).map_err(e)? {
+                return Err("이 서버는 조직 전용으로 잠겨 있어 개인 키로는 들어갈 수 없습니다. 잠금을 먼저 풀고 다시 하세요.".into());
+            }
+            let (server, key, via) = state.svc.terminal_target_plain(&vault_id).map_err(e)?;
             o.set_host_key(&a.server_id, server.host_key_fingerprint.as_deref()).map_err(e)?;
             let pw = pick_sudo(&state.svc, &vault_id, &key, a.sudo.sudo_password.clone(), a.sudo.use_login_password);
             let ca = o.ca_public().map_err(e)?;
@@ -442,6 +487,14 @@ pub async fn call(_app: AppHandle, state: State<'_, AppState>, op: &str, a: Valu
                         let note = ensure_admin(&o, &a.server_id, &server, &key, &via, pw.as_deref()).await;
                         state.svc.record_change(&vault_id, "org", "조직 관리 계정", "applied", &note);
                         rep.detail = format!("{} {}", rep.detail, note).trim().to_string();
+                        // the organization's emergency key goes onto every server that joins
+                        if o.emergency().map_err(e)?.is_some() && o.has_admin(&a.server_id).map_err(e)? {
+                            let m = match emergency_put(&state, &o, &a.server_id).await {
+                                Ok(()) => "비상 키를 서버에 넣었습니다.".to_string(),
+                                Err(err) => format!("비상 키를 서버에 넣지 못했습니다({err}). 서버 탭에서 '비상 키 다시 넣기'를 하세요."),
+                            };
+                            rep.detail = format!("{} {}", rep.detail, m).trim().to_string();
+                        }
                     }
                 }
                 Err(err) => state.svc.record_change(&vault_id, "org", "서버가 조직 CA 를 믿도록 설정", "error", &err.to_string()),
@@ -465,7 +518,16 @@ pub async fn call(_app: AppHandle, state: State<'_, AppState>, op: &str, a: Valu
             let mut note = String::new();
             if o.is_enrolled(&a.server_id).map_err(e)? {
                 let vault_id = o.server_vault_id(&a.server_id).map_err(e)?;
-                let (server, key, via) = state.svc.terminal_target(&vault_id).map_err(e)?;
+                // a server locked to the organization does not let the vault's key in: lift the lock first (as the
+                // organization's own account), so the rest of the clean-up can work with the vault's account
+                if o.is_locked(&a.server_id).map_err(e)? {
+                    match unlock_now(&state, &o, &a.server_id).await {
+                        Ok(_) => {}
+                        Err(err) if a.force => note.push_str(&format!("서버의 조직 전용 잠금을 풀지 못했습니다({err}). 서버에서 직접 확인하세요.  ")),
+                        Err(err) => return Err(format!("서버의 조직 전용 잠금을 먼저 풀지 못했습니다: {err}. 그래도 빼려면 '강제로 빼기'를 하세요.")),
+                    }
+                }
+                let (server, key, via) = state.svc.terminal_target_plain(&vault_id).map_err(e)?;
                 let pw = pick_sudo(&state.svc, &vault_id, &key, a.sudo.sudo_password.clone(), a.sudo.use_login_password);
                 let paths = OrgPaths::default();
                 let admin = o.admin_account().map_err(e)?;
@@ -511,6 +573,87 @@ pub async fn call(_app: AppHandle, state: State<'_, AppState>, op: &str, a: Valu
             }
             o.remove_server(&a.server_id).map_err(e)?;
             ok(json!({ "note": note }))
+        }
+        "emergency_status" => ok(o.emergency_info().map_err(e)?),
+        "emergency_create" => {
+            #[derive(Deserialize)]
+            struct A {
+                passphrase: String,
+            }
+            let a: A = args(&a)?;
+            o.authorize(ess_host::authz::Action::AddServer).map_err(e)?;
+            let (o2, p) = (o.clone(), zeroize::Zeroizing::new(a.passphrase));
+            tauri::async_runtime::spawn_blocking(move || o2.emergency_create(&p)).await.map_err(|x| x.to_string())?.map_err(e)?;
+            // onto every server that has the organization's own account
+            let mut results = Vec::new();
+            for sv in o.view().map_err(e)?.servers.iter().filter(|s| s.enrolled_at.is_some() && s.admin_account.is_some()) {
+                let r = emergency_put(&state, &o, &sv.id).await;
+                results.push(json!({ "server": sv.name, "ok": r.is_ok(), "message": r.err().unwrap_or_default() }));
+            }
+            ok(json!({ "status": o.emergency_info().map_err(e)?, "results": results }))
+        }
+        "emergency_put" => {
+            #[derive(Deserialize)]
+            struct A {
+                server_id: String,
+            }
+            let a: A = args(&a)?;
+            o.authorize(ess_host::authz::Action::AddServer).map_err(e)?;
+            emergency_put(&state, &o, &a.server_id).await?;
+            ok(json!({}))
+        }
+        "emergency_open" => {
+            #[derive(Deserialize)]
+            struct A {
+                passphrase: String,
+            }
+            let a: A = args(&a)?;
+            o.authorize(ess_host::authz::Action::AddServer).map_err(e)?;
+            let (o2, p) = (o.clone(), zeroize::Zeroizing::new(a.passphrase));
+            tauri::async_runtime::spawn_blocking(move || o2.emergency_unlock(&p)).await.map_err(|x| x.to_string())?.map_err(e)?;
+            ok(o.emergency_info().map_err(e)?)
+        }
+        "emergency_close" => {
+            o.emergency_close();
+            ok(o.emergency_info().map_err(e)?)
+        }
+        "lock_server" => {
+            #[derive(Deserialize)]
+            struct A {
+                server_id: String,
+            }
+            let a: A = args(&a)?;
+            o.authorize(ess_host::authz::Action::AddServer).map_err(e)?;
+            if o.emergency().map_err(e)?.is_none() {
+                return Err("먼저 비상 키를 만드세요. 잠금 뒤에 들어갈 마지막 길이 됩니다.".into());
+            }
+            if !o.is_enrolled(&a.server_id).map_err(e)? {
+                return Err("이 서버는 아직 조직에 설정되지 않았습니다.".into());
+            }
+            // the emergency key must be on the server before the door is closed
+            emergency_put(&state, &o, &a.server_id).await?;
+            let c = admin_chan(&state, &o, &a.server_id).await?;
+            let vault_id = o.server_vault_id(&a.server_id).map_err(e)?;
+            let r = ess_ssh::org_lock(&c.server, &c.key, &c.via, &OrgPaths::default(), Timeouts::default()).await;
+            match &r {
+                Ok(rep) => {
+                    state.svc.record_change(&vault_id, "org", "서버를 조직 전용으로 잠금", super::outcome_key(rep.outcome), &rep.detail);
+                    if rep.outcome == ess_ssh::ChangeOutcome::Applied {
+                        o.set_locked(&a.server_id, true).map_err(e)?;
+                    }
+                }
+                Err(err) => state.svc.record_change(&vault_id, "org", "서버를 조직 전용으로 잠금", "error", &err.to_string()),
+            }
+            ok(r.map_err(|x| x.to_string())?)
+        }
+        "unlock_server" => {
+            #[derive(Deserialize)]
+            struct A {
+                server_id: String,
+            }
+            let a: A = args(&a)?;
+            o.authorize(ess_host::authz::Action::AddServer).map_err(e)?;
+            ok(unlock_now(&state, &o, &a.server_id).await?)
         }
         "grant" => {
             #[derive(Deserialize)]
@@ -603,7 +746,7 @@ pub async fn call(_app: AppHandle, state: State<'_, AppState>, op: &str, a: Valu
             }
             let vault_id = org.server_vault_id(&a.server_id).map_err(e)?;
             // the account ESS itself logs in with is never deleted (the script's own guard only knows the account it runs as)
-            let (vault_server, _, _) = state.svc.terminal_target(&vault_id).map_err(e)?;
+            let (vault_server, _, _) = state.svc.terminal_target_plain(&vault_id).map_err(e)?;
             if a.names.contains(&vault_server.user) {
                 return Err(format!("'{}' 은(는) ESS 가 이 서버에 접속하는 데 쓰는 계정이라 지울 수 없습니다", vault_server.user));
             }
@@ -651,7 +794,7 @@ pub async fn call(_app: AppHandle, state: State<'_, AppState>, op: &str, a: Valu
             if !o.is_installed(&a.user_id, &a.server_id).map_err(e)? {
                 return Err("이 사용자의 접속 권한이 서버에 아직 설치되지 않았습니다. '서버와 맞추기'를 먼저 하세요.".into());
             }
-            let (server, _key, via) = state.svc.terminal_target(&vault_id).map_err(e)?;
+            let (server, _key, via) = state.svc.terminal_target_plain(&vault_id).map_err(e)?;
             let (username, cred) = o.issue_check(&a.user_id, &a.server_id).map_err(e)?;
             match ess_ssh::org_check_login(&server, &username, &cred, &via, Timeouts::default()).await {
                 Ok(who) if who == username => ok(json!({ "ok": true, "message": format!("인증서로 {who} 계정에 접속했습니다") })),

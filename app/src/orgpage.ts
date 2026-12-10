@@ -548,6 +548,55 @@ async function dropServer(s: OrgServerView): Promise<boolean> {
   }
 }
 
+/** The organization's emergency key: made once, installed on every prepared server for the host's own account,
+ *  its private half sealed in the organization file under its own passphrase. */
+function emergencyPanel(v: OrgView, repaint: () => Promise<void>): HTMLElement {
+  const em = v.emergency;
+  const act = (label: string, fn: () => Promise<void>, kind = "", title = "") => h("button", { class: `btn small ${kind}`, title, onclick: busy(fn) }, label);
+  const box = h("div", { class: "org-server", "data-emergency": em.exists ? "yes" : "no" });
+  if (!em.exists) {
+    box.append(h("div", { class: "org-srow" }, h("b", {}, t("비상 키")), h("span", { class: "pill warn" }, t("아직 없음")), h("span", { class: "spacer" }),
+      act(t("비상 키 만들기…"), async () => {
+        const p1 = h("input", { type: "password", autocomplete: "new-password", placeholder: t("비상 키 암호 (10자 이상)") }) as HTMLInputElement;
+        const p2 = h("input", { type: "password", autocomplete: "new-password", placeholder: t("한 번 더") }) as HTMLInputElement;
+        const pick = await modal(t("비상 키 만들기"), h("div", {},
+          h("p", {}, t("조직의 모든 서버에 '호스트 전용' 비상 열쇠를 하나 넣어 둡니다. 서버를 조직 전용으로 잠가도, 이 PC에서 암호를 한 번 더 입력하면 이 열쇠로 조직 관리 계정에 들어갈 수 있습니다.")),
+          h("ul", { class: "org-list" },
+            h("li", {}, t("열쇠의 공개 부분만 서버에 놓이고, 개인 부분은 조직 파일 안에 이 암호로 잠겨 보관됩니다")),
+            h("li", {}, t("이 암호는 조직 파일을 여는 비밀번호와 별개입니다. 잊으면 열쇠를 열 수 없습니다 — 그때는 새로 만들어 서버에 다시 넣어야 합니다")),
+            h("li", {}, t("이미 준비된 서버에는 지금 바로 넣고, 앞으로 준비하는 서버에는 준비할 때 함께 넣습니다"))),
+          field(t("암호"), p1), field(t("암호 확인"), p2)), [{ label: t("취소"), kind: "ghost" }, { label: t("만들기"), kind: "primary" }]);
+        if (pick !== 1) return;
+        if (p1.value.length < 10) { toast(t("비상 키 암호는 10자 이상이어야 합니다"), "err"); return; }
+        if (p1.value !== p2.value) { toast(t("두 암호가 같지 않습니다"), "err"); return; }
+        const r = await api.org<{ results: { server: string; ok: boolean; message: string }[] }>("emergency_create", { passphrase: p1.value });
+        const bad = r.results.filter((x) => !x.ok);
+        if (bad.length) toast(t("비상 키를 만들었습니다. 다음 서버에는 넣지 못했습니다: {0}", bad.map((x) => `${x.server} (${x.message})`).join(", ")), "err");
+        else toast(t("비상 키를 만들고 {0}대 서버에 넣었습니다", String(r.results.length)), "ok");
+        await repaint();
+      }, "primary")));
+    box.append(h("div", { class: "hint" }, t("서버를 '조직 전용'으로 잠그려면 먼저 비상 키를 만드세요. 잠긴 서버에 들어갈 마지막 길이 됩니다.")));
+    return box;
+  }
+  box.append(h("div", { class: "org-srow" }, h("b", {}, t("비상 키")),
+    em.active ? h("span", { class: "pill warn", title: t("서버에 접속할 때 인증서 대신 실제 비상 키를 씁니다") }, t("비상 접속 중")) : h("span", { class: "pill ok" }, t("준비됨")),
+    h("span", { class: "spacer" }),
+    em.active
+      ? act(t("비상 접속 끄기"), async () => { await api.org("emergency_close"); await repaint(); })
+      : act(t("비상 접속…"), async () => {
+        const pw = h("input", { type: "password", autocomplete: "off", placeholder: t("비상 키 암호") }) as HTMLInputElement;
+        const pick = await modal(t("비상 접속"), h("div", {},
+          h("p", {}, t("암호를 입력하면 이 PC에서 조직의 서버에 접속할 때 인증서 대신 실제 비상 키로 조직 관리 계정에 로그인합니다. 호스트의 인증서 경로가 막혔을 때 쓰세요.")),
+          h("p", { class: "hint" }, t("조직 파일을 닫거나 금고를 잠그면 꺼집니다.")), field(t("비상 키 암호"), pw)), [{ label: t("취소"), kind: "ghost" }, { label: t("열기"), kind: "primary" }]);
+        if (pick !== 1 || !pw.value) return;
+        await api.org("emergency_open", { passphrase: pw.value });
+        toast(t("비상 접속을 켰습니다"), "ok");
+        await repaint();
+      })));
+  box.append(h("div", { class: "hint" }, t("지문 {0} · 만든 날 {1} · 비상 키가 들어 있는 서버: {2}/{3}", em.fingerprint ?? "", em.created_at ? fmtDate(em.created_at) : "", String(v.servers.filter((s) => s.emergency_installed).length), String(v.servers.filter((s) => s.enrolled_at !== null).length))));
+  return box;
+}
+
 function paintServers(body: HTMLElement, v: OrgView, ov: Overview, repaint: () => Promise<void>) {
   // Every server of the vault is listed. Those not prepared yet are dimmed with a "서버 준비" button, which also
   // puts the server into the organization (no separate import step).
@@ -555,6 +604,7 @@ function paintServers(body: HTMLElement, v: OrgView, ov: Overview, repaint: () =
   const candidates = ov.servers.filter((s) => !used.has(s.id) && !s.jump_only && !s.id.startsWith("org:"));
   if (!v.servers.length && !candidates.length) body.append(h("p", { class: "hint" }, t("금고에 등록된 서버가 없습니다. 먼저 '서버' 메뉴에서 서버를 추가하세요.")));
   else body.append(h("p", { class: "hint" }, t("금고의 서버가 모두 보입니다. 흐린 서버는 '서버 준비'를 누르면 이 조직의 인증서를 믿도록 설정되어 준비됩니다.")));
+  if (v.servers.length) body.append(emergencyPanel(v, repaint));
   const prepareModal = (name: string) => modal(t("서버 준비"), h("div", {}, h("p", {}, t("{0} 서버가 이 조직의 인증서를 믿도록 설정합니다.", name)), h("ul", { class: "org-list" }, h("li", {}, t("CA 공개키 파일(/etc/ssh/ess_ca.pub)과 접속 허용 목록 폴더(/etc/ssh/auth_principals)를 만듭니다")), h("li", {}, t("sshd 설정(00-ess.conf)에 두 줄을 더합니다. 서버가 AllowUsers·AllowGroups 로 접속을 제한하고 있어도 이 조직의 계정(ess-members 그룹)은 들어올 수 있도록 표시된 Match 블록도 더합니다")), h("li", {}, t("조직 전용 관리 계정 '{0}' 을 만듭니다. 인증서로만 로그인하고(비밀번호 없음) 비밀번호 없이 sudo 를 쓰며, 이후 권한 관리는 이 계정으로 합니다 — 그 뒤로는 sudo 비밀번호를 묻지 않습니다", v.admin_account)), h("li", {}, t("기존 키·비밀번호 로그인은 그대로입니다")))), [{ label: t("취소"), kind: "ghost" }, { label: t("서버 준비"), kind: "primary" }]);
   const enrollNow = async (serverId: string, name: string) => {
     const rep = await withSudo(name, (sd) => api.org<{ outcome: string; detail: string }>("enroll", { server_id: serverId, ...sd }), (r) => (r.outcome === "not_applied" ? r.detail : null));
@@ -602,6 +652,33 @@ function paintServers(body: HTMLElement, v: OrgView, ov: Overview, repaint: () =
       toast(r.message, r.ok ? "ok" : "err");
       await repaint();
     }));
+    if (enrolled && s.admin_account) {
+      if (v.emergency.exists && !s.emergency_installed) actions.push(act(t("비상 키 넣기"), async () => { await api.org("emergency_put", { server_id: s.id }); toast(t("비상 키를 서버에 넣었습니다"), "ok"); await repaint(); }, "", t("이 서버에 조직의 비상 키(공개 부분)를 넣습니다. 서버 준비 때 함께 들어가지만, 비상 키를 나중에 만들었거나 넣지 못했을 때 씁니다")));
+      if (s.locked) {
+        actions.push(act(t("잠금 풀기"), async () => {
+          const pick = await modal(t("조직 전용 잠금 풀기"), h("p", {}, t("{0} 서버의 잠금을 풉니다. 비밀번호 로그인과 개인 키 로그인이 설정대로 다시 가능해집니다. 조직 인증서 로그인과 비상 키는 그대로입니다.", s.name)), [{ label: t("취소"), kind: "ghost" }, { label: t("잠금 풀기"), kind: "primary" }]);
+          if (pick !== 1) return;
+          const r = await api.org<{ outcome: string; detail: string }>("unlock_server", { server_id: s.id });
+          toast(r.detail, r.outcome === "applied" ? "ok" : "err");
+          await repaint();
+        }));
+      } else if (v.emergency.exists) {
+        actions.push(act(t("조직 전용으로 잠그기…"), async () => {
+          const pick = await modal(t("조직 전용으로 잠그기"), h("div", {},
+            h("p", {}, t("{0} 서버를 조직이 발급한 인증서(구성원, 조직 관리 계정)로만 들어올 수 있게 합니다.", s.name)),
+            h("ul", { class: "org-list" },
+              h("li", {}, t("비밀번호 로그인과 사용자 개인 키(authorized_keys)로 들어오던 모든 접속이 막힙니다. 자동 배포·백업용 키도 포함입니다")),
+              h("li", {}, t("이 PC(호스트)가 꺼져 있거나 CA 를 잃으면 구성원은 들어올 수 없습니다. 호스트는 비상 키(암호 필요)나 서버 콘솔로 들어갑니다")),
+              h("li", {}, t("잠그기 직전에 새 인증서로 로그인해 보고, 되지 않으면 서버가 스스로 되돌립니다")),
+              h("li", {}, t("이 PC 에서 이 서버에 접속할 때는 금고의 키 대신 조직 관리 계정(인증서)으로 들어갑니다")))),
+            [{ label: t("취소"), kind: "ghost" }, { label: t("잠그기"), kind: "danger" }]);
+          if (pick !== 1) return;
+          const r = await api.org<{ outcome: string; detail: string }>("lock_server", { server_id: s.id });
+          toast(r.detail, r.outcome === "applied" ? "ok" : "err");
+          await repaint();
+        }, "", t("비밀번호와 개인 키 로그인을 막고, 조직 인증서와 호스트의 비상 키로만 들어오게 합니다")));
+      }
+    }
     actions.push(act(t("조직에서 제외"), async () => {
       const pick = await modal(t("조직에서 제외"), h("p", {}, t("{0} 서버를 조직에서 제외합니다. 먼저 이 조직이 설치한 접속 권한을 서버에서 회수하고, 서버가 조직 인증서를 믿는 설정도 풀어 줍니다. 서버 자체는 지워지지 않고 금고에 그대로 있습니다.", s.name)), [{ label: t("취소"), kind: "ghost" }, { label: t("제외"), kind: "danger" }]);
       if (pick !== 1) return;
@@ -611,6 +688,7 @@ function paintServers(body: HTMLElement, v: OrgView, ov: Overview, repaint: () =
     body.append(h("div", { class: `org-server ${enrolled ? "" : "dim"}`, "data-server": s.name },
       h("div", { class: "org-srow" }, h("b", {}, s.name), h("span", { class: "hint" }, `${s.host}:${s.port}`),
         enrolled ? h("span", { class: "pill ok" }, t("준비됨 {0}", fmtDate(s.enrolled_at!))) : h("span", { class: "pill warn", title: t("'서버 준비'를 눌러야 구성원이 접속할 수 있습니다") }, t("준비 전")),
+        s.locked ? h("span", { class: "pill ok", title: t("이 서버는 조직이 발급한 인증서(와 호스트의 비상 키)로만 들어올 수 있습니다") }, t("🔒 조직 전용")) : null,
         differs && enrolled ? h("span", { class: "pill warn", title: t("조직의 접속 권한 설정과 서버가 다릅니다. '접속 권한 동기화'를 누르세요") }, t("서버와 다름")) : null, h("span", { class: "spacer" }), ...actions),
       enrolled ? h("div", { class: "hint" }, s.admin_account ? t("조직 관리 계정: {0}", s.admin_account) : t("조직 관리 계정이 아직 없습니다 — '서버 인증서 갱신'을 누르면 만들고, 그 뒤로는 sudo 비밀번호를 묻지 않습니다")) : null,
       h("div", { class: "hint" }, s.installed.length ? t("접속할 수 있는 구성원: {0}", s.installed.join(", ")) : t("아직 이 서버에 접속할 수 있는 구성원이 없습니다. '접속 권한'에서 추가하세요."), differs && s.wanted.length ? ` · ${t("조직 기준: {0}", s.wanted.join(", "))}` : "")));
