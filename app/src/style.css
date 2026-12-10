@@ -1177,6 +1177,8 @@ button.sr-base-i:hover { background: var(--panel-2); }
 .db-titlebar h1 { margin: 0; }
 .db-clock { font-size: 12px; font-variant-numeric: tabular-nums; }
 .ops-desc { flex-basis: 100%; }
+/* directly inside the page column (예약 작업) a 100% basis would be 100% of the height: keep its own height */
+.ops-main > .ops-desc { flex-basis: auto; }
 
 /* Closed-network switch next to the logo */
 .logo-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding-right: 6px; }
