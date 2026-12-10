@@ -1,0 +1,23 @@
+{
+  "productName": "EasySecureSSH-Admin",
+  "identifier": "dev.ess.easysecuressh.admin",
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "EasySecureSSH — 조직 관리자",
+        "width": 1180,
+        "height": 740,
+        "minWidth": 860,
+        "minHeight": 540
+      }
+    ]
+  },
+  "plugins": {
+    "updater": {
+      "endpoints": [
+        "https://github.com/peakhhok/ESS/releases/latest/download/latest-admin.json"
+      ]
+    }
+  }
+}

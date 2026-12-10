@@ -27,32 +27,17 @@ struct AppState {
     org: Arc<org::OrgService>,
 }
 
-/// Is this the beta build with the organization feature?
+/// Which product this is: "personal", "host" (organization administrator) or "member" (organization client).
 #[tauri::command]
-fn org_available() -> bool {
-    cfg!(feature = "org")
+fn edition() -> &'static str {
+    service::EDITION
 }
 
-/// Is this PC an organization member's, and not the host (so it starts with the organization login, not the vault)?
-#[tauri::command]
-fn workspace_available(state: State<'_, AppState>) -> bool {
-    #[cfg(feature = "org")]
-    {
-        !state.org.status().exists && state.org.m_status()["configured"].as_bool().unwrap_or(false)
-    }
-    #[cfg(not(feature = "org"))]
-    {
-        let _ = state;
-        false
-    }
-}
-
-/// Member-only mode: on such a PC, open the empty temporary workspace instead of asking for the master password.
-/// `true` = opened (the organization login comes first); `false` = this PC works as before (host PC, no member
-/// setup, a vault already open, or no organization feature in this build).
+/// Member edition: there is no personal vault, so the app starts in the empty temporary workspace and the
+/// organization login comes first. `true` = opened; `false` = this edition has a vault (or one is already open).
 #[tauri::command]
 fn workspace_open(state: State<'_, AppState>) -> R<bool> {
-    if state.svc.status().unlocked || !workspace_available(state.clone()) {
+    if !service::MEMBER_EDITION || state.svc.status().unlocked {
         return Ok(false);
     }
     state.svc.workspace_open().map_err(e)?;
@@ -2089,8 +2074,7 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            org_available,
-            workspace_available,
+            edition,
             workspace_open,
             org_call,
             touch,

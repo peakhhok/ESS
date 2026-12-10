@@ -193,6 +193,28 @@ pub type LoginHook = Arc<dyn Fn(&str) -> Option<(String, KeyEntry)> + Send + Syn
 /// The prefix of a server id that comes from an organization login rather than from the vault.
 pub const ORG_CONN_PREFIX: &str = "org:";
 
+#[cfg(all(feature = "host", feature = "member"))]
+compile_error!("build one edition at a time: the `host` and `member` features exclude each other");
+
+/// Which product this build is (see docs/EDITIONS.md).
+pub const EDITION: &str = if cfg!(feature = "member") {
+    "member"
+} else if cfg!(feature = "host") {
+    "host"
+} else {
+    "personal"
+};
+
+/// The organization client has no personal vault: nothing is created, opened or restored from disk.
+pub const MEMBER_EDITION: bool = cfg!(feature = "member");
+
+fn no_personal_vault() -> Result<()> {
+    if MEMBER_EDITION {
+        return Err(Error::Invalid("이 제품(조직 구성원용)에는 개인 금고가 없습니다. 조직에 로그인해서 사용하세요.".into()));
+    }
+    Ok(())
+}
+
 fn check_new_password(p: &str) -> Result<()> {
     if p.chars().count() < MIN_PASSWORD_LEN {
         return Err(Error::Invalid(format!("master password must be at least {MIN_PASSWORD_LEN} characters")));
@@ -429,6 +451,7 @@ impl Service {
 
     /// Create the vault. Returns the one-time recovery key.
     pub fn create(&self, password: &str) -> Result<String> {
+        no_personal_vault()?;
         if self.path.exists() {
             return Err(Error::Invalid("a vault already exists".into()));
         }
@@ -444,6 +467,7 @@ impl Service {
     }
 
     pub fn unlock(&self, password: &str) -> Result<()> {
+        no_personal_vault()?;
         let vault = Vault::load(&self.path, password)?;
         self.install(vault);
         self.activity("vault", "볼트를 열었습니다", None);
@@ -452,6 +476,7 @@ impl Service {
 
     /// Forgotten password: open with the recovery key, set a new password and issue a new recovery key.
     pub fn unlock_with_recovery(&self, recovery_key: &str, new_password: &str) -> Result<String> {
+        no_personal_vault()?;
         check_new_password(new_password)?;
         let bytes = std::fs::read(&self.path)?;
         let mut vault = Vault::open_with_recovery(&bytes, recovery_key)?;
@@ -737,6 +762,7 @@ impl Service {
     /// With `opts.org` and `org_file` (the organization file's place on this PC) the organization goes in too:
     /// the file as it is on disk and the key that opens it, which the vault holds.
     pub fn make_backup(&self, master_password: &str, backup_password: &str, opts: ess_core::backup::BackupOptions, org_file: Option<&std::path::Path>) -> Result<Vec<u8>> {
+        no_personal_vault()?;
         drop(Vault::load(&self.path, master_password)?);
         check_new_password(backup_password).map_err(|_| Error::Invalid(format!("backup password must be at least {MIN_PASSWORD_LEN} characters")))?;
         let data = self.with_vault(|v| Ok(v.data.clone()))?;
@@ -752,6 +778,7 @@ impl Service {
 
     /// Remember a backup file the user picked (not opened yet).
     pub fn stage_backup(&self, bytes: Vec<u8>) -> Result<()> {
+        no_personal_vault()?;
         self.with_vault(|_| Ok(()))?;
         let mut g = self.inner();
         g.backup_file = Some(bytes);

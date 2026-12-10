@@ -6,6 +6,7 @@ import { api, errText, type AffectedServer, type Overview, type OrgAccess, type 
 import { clear, copyText, field, fmtDate, fmtDateTime, h, modal, strengthHint, toast } from "./util";
 import { t } from "./i18n";
 import { memberStatus, paintMember } from "./orgmember";
+import { edition } from "./edition";
 
 type Tab = "members" | "servers" | "grants" | "dashboard" | "sessions" | "log" | "settings";
 let tab: Tab = "dashboard";
@@ -13,21 +14,6 @@ let tab: Tab = "dashboard";
 export function setOrgTab(t: Tab) { tab = t; }
 /** Is this PC the host (an organization file exists)? Decides how the left menu shows 조직. */
 export let orgIsHost = false;
-const ORG_FLAG = "ess.org.on";
-/** Is the organization feature switched on for this PC (Settings)? Off unless asked for, or already in use here. */
-export function orgFeatureFlag(): boolean {
-  try { return localStorage.getItem(ORG_FLAG) === "1"; } catch { return false; }
-}
-export function setOrgFeatureFlag(on: boolean) {
-  try { if (on) localStorage.setItem(ORG_FLAG, "1"); else localStorage.removeItem(ORG_FLAG); } catch { /* not remembered */ }
-}
-/** An organization was created on this PC, or this PC is connected to one as a member: the feature stays visible. */
-export async function orgInUse(): Promise<boolean> {
-  try { if ((await api.org<{ exists: boolean }>("status")).exists) return true; } catch { /* not in use */ }
-  try { if ((await api.org<{ configured: boolean }>("m_status")).configured) return true; } catch { /* not in use */ }
-  return false;
-}
-
 export async function refreshOrgHost(): Promise<boolean> {
   try { orgIsHost = (await api.org<{ exists: boolean }>("status")).exists; } catch { /* keep */ }
   return orgIsHost;
@@ -103,9 +89,9 @@ export async function renderOrg(container: HTMLElement, ov: Overview, openServer
     // No organization file here: this PC is either about to become a host or a member's PC.
     let m;
     try { m = await memberStatus(); } catch (e) { page.append(h("h1", {}, t("🏢 조직")), h("p", { class: "err" }, errText(e))); return; }
-    if (m.configured || entry === "member") return void (await paintMember(page, m, repaint, openServer, m.configured ? null : () => { entry = "choose"; void repaint(); }));
-    if (entry === "create") return void paintCreate(page, repaint, () => { entry = "choose"; void repaint(); });
-    return void paintChoose(page, repaint);
+    // each product has one way in: the member client logs in to a host, the administrator's product creates the organization
+    if (edition === "member") return void (await paintMember(page, m, repaint, openServer, null));
+    return void paintCreate(page, repaint);
   }
   if (!st.unlocked) return void paintLocked(page, repaint);
   try {
@@ -118,17 +104,6 @@ export async function renderOrg(container: HTMLElement, ov: Overview, openServer
 }
 
 // ---------------------------------------------------------------------------------------------------------
-
-let entry: "choose" | "create" | "member" = "choose";
-
-function paintChoose(page: HTMLElement, repaint: () => Promise<void>) {
-  page.append(h("h1", {}, t("🏢 조직")), h("div", { class: "sub" }, t("이 PC 는 어떤 역할로 쓰나요?")));
-  const card = (title: string, text: string, label: string, go: () => void) => h("div", { class: "card org-form" }, h("h2", {}, title), h("p", { class: "hint" }, text), h("div", { class: "actions" }, h("button", { class: "btn primary", onclick: go }, label)));
-  page.append(
-    card(t("조직 관리자 (호스트)"), t("이 PC 에 조직을 만들고, 사람마다 서버에 접속할 권한을 주고 거둡니다. 구성원은 이 PC 에 접속해 인증서를 받습니다."), t("새 조직 만들기"), () => { entry = "create"; void repaint(); }),
-    card(t("조직 구성원"), t("관리자가 만든 조직에 로그인해서, 허락받은 서버에 인증서로 접속합니다. 관리자에게서 호스트 주소·사용자 이름·처음 비밀번호를 받아야 합니다."), t("조직에 로그인하기"), () => { entry = "member"; void repaint(); }),
-  );
-}
 
 function intro(page: HTMLElement) {
   page.append(
@@ -243,7 +218,6 @@ async function dissolveFlow(v: OrgView, repaint: () => Promise<void>) {
     else {
       await api.org("dissolve");
       toast(t("조직을 해체했습니다"));
-      entry = "choose";
       window.dispatchEvent(new Event("ess-org-feature")); // the menu follows: no organization here any more
     }
   } catch (e) { toast(errText(e), "err"); }

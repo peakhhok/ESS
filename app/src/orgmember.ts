@@ -51,7 +51,6 @@ function paintPair(page: HTMLElement, repaint: () => Promise<void>, back: (() =>
       // the host's fingerprint is taken the first time and checked on every later connection
       const r = await api.org<{ fingerprint: string }>("m_peek", { addr: addr.value.trim() });
       await api.org("m_connect", { addr: addr.value.trim(), fingerprint: r.fingerprint, username: user.value.trim() });
-      window.dispatchEvent(new Event("ess-member-paired")); // from now on this PC starts with the organization login
       await repaint();
     } catch (e) { toast(errText(e), "err"); connect.disabled = false; }
   };
@@ -187,8 +186,6 @@ function showSetup(body: HTMLElement, r: { secret: string; uri: string; recovery
 function logoutButton(repaint: () => Promise<void>, corner = false): HTMLElement {
   return h("button", { class: `btn small ghost${corner ? " org-logout" : ""}`, onclick: async () => {
     try { await api.org("m_logout"); } catch (e) { toast(errText(e), "err"); }
-    // in the member-only workspace the personal vault's password comes next, and this page is gone
-    if (!window.dispatchEvent(new Event("ess-member-logout", { cancelable: true }))) return;
     await repaint();
   } }, t("로그아웃"));
 }

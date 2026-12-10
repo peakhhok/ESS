@@ -617,9 +617,9 @@ export interface OrgSync { results: OrgAccess[]; in_line: boolean; leftovers?: s
 export type OrgSudo = { sudo_password?: string | null; use_login_password?: boolean };
 
 export const api = {
-  orgAvailable: () => invoke<boolean>("org_available"),
-  /** Member-only mode: open the empty temporary workspace on a PC set up as an organization member. `false` = work as before. */
-  workspaceAvailable: () => invoke<boolean>("workspace_available"),
+  /** Which product this is: "personal", "host" (organization administrator) or "member" (organization client). */
+  edition: () => invoke<string>("edition"),
+  /** Member edition: open the empty temporary workspace (there is no personal vault). `false` = this edition has a vault. */
   workspaceOpen: () => invoke<boolean>("workspace_open"),
   org: <T = unknown>(op: string, args: Record<string, unknown> = {}) => invoke<T>("org_call", { op, args }),
   touch: () => invoke<void>("touch"),

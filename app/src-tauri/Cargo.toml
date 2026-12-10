@@ -11,8 +11,13 @@ name = "ess_app_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [features]
-# The organization feature (beta builds only; the stable release leaves it out entirely).
+# Three products are built from this crate (see docs/EDITIONS.md). With no feature it is the personal edition.
+#   host   = the personal vault plus the organization's administration (CA, members, server lock).
+#   member = the organization client: it has no personal vault at all, only the organization login.
+# `org` is the code both organization editions share; build one edition at a time (never both).
 org = ["dep:ess-host", "dep:ess-link"]
+host = ["org"]
+member = ["org"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }

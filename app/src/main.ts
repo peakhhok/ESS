@@ -11,7 +11,8 @@ import { renderEssLog } from "./esslogpage";
 import { chooseStatusServer, renderStatus } from "./statuspage";
 import { rememberCheckUpdates, showLock } from "./lock";
 import { renderSettings } from "./settings";
-import { orgFeatureFlag, orgInUse, orgIsHost, refreshOrgHost, renderOrg, setOrgTab } from "./orgpage";
+import { orgIsHost, refreshOrgHost, renderOrg, setOrgTab } from "./orgpage";
+import { edition, loadEdition } from "./edition";
 import { chooseToolsServer, renderTools } from "./toolspage";
 import { checkManually, checkSilently, clearAvailableUpdate, getAvailableUpdate, onUpdateChange, updateDialog } from "./updates";
 import { isAirgap, needsInternet, setAirgap } from "./airgap";
@@ -55,18 +56,13 @@ async function load(): Promise<Overview> {
   return overview;
 }
 
-/** The organization menu shows when this build has the feature and it was switched on in Settings (or is already in use here). */
-let orgDecideSeq = 0;
+/** The organization menu belongs to the two organization products (host and member); the personal product has none. */
 async function decideOrg() {
-  const mine = ++orgDecideSeq;
-  const avail = await api.orgAvailable().catch(() => false);
-  let on = avail && (workspace || orgFeatureFlag() || (await orgInUse()));
+  const on = edition !== "personal";
   if (on) await refreshOrgHost();
-  // A member PC in its personal mode (after logging out of the organization) shows nothing of the organization: that is
-  // the other side. The way back is on the lock screen.
-  if (on && !workspace && !orgIsHost && (await api.workspaceAvailable().catch(() => false))) on = false;
-  if (mine === orgDecideSeq) orgOn = on; // two quick switches: the later answer stands
+  orgOn = on;
 }
+// the organization was dissolved or this PC forgot its host: the menu follows
 window.addEventListener("ess-org-feature", () => { void decideOrg().then(() => { if (orgOn && !orgPollTimer) orgPollTimer = window.setInterval(() => void pollOrgLogin(), 60_000); if (!orgOn && isOrgView(view)) view = "dashboard"; else if (orgOn && !orgIsHost && isOrgView(view) && view !== "org") view = "org"; paintNav(); paintContent(); }); });
 
 // the member page tells whether somebody is signed in: without a login the workspace shows only the login screen
@@ -77,25 +73,6 @@ window.addEventListener("ess-member-state", (e) => {
   memberSignedIn = on;
   applyShellMode();
   if (on && !was) { view = "servers"; paintNav(); paintContent(); } else paintNav();
-});
-// logging out of the organization in the workspace: the personal vault's password comes next (the personal side)
-window.addEventListener("ess-member-logout", (e) => {
-  if (!workspace) return;
-  e.preventDefault();
-  void (async () => {
-    try { await api.lock(); } catch (er) { toast(errText(er), "err"); return; }
-    await lockedScreen();
-  })();
-});
-// this PC was just connected to an organization as a member: from now on it starts with the organization login
-window.addEventListener("ess-member-paired", () => {
-  if (workspace) return;
-  void (async () => {
-    try { await api.lock(); } catch (er) { toast(errText(er), "err"); return; }
-    disposeAllSessions(); resetAi(); overview = null;
-    if (await api.workspaceOpen().catch(() => false)) { await showApp(); toast(t("이 PC 는 이제 조직 로그인으로 시작합니다. 개인 볼트는 로그아웃하면 열 수 있습니다.")); }
-    else await lockedScreen();
-  })();
 });
 
 let orgPollTimer = 0;
@@ -450,12 +427,10 @@ async function lockedScreen(notice?: string) {
   memberSignedIn = false;
   view = "dashboard";
   const st = await api.status();
-  // a member PC: the organization login is the way in; the vault is the personal side, with a way back
-  const toOrg = (await api.workspaceAvailable().catch(() => false)) ? () => void enterWorkspace() : undefined;
-  showLock(root, st.exists, () => void showApp(), notice, toOrg);
+  showLock(root, st.exists, () => void showApp(), notice);
 }
 
-/** Member PC: open the temporary workspace and the organization login. */
+/** Member product: open the temporary workspace and the organization login (there is no personal vault). */
 async function enterWorkspace(notice?: string): Promise<boolean> {
   let opened = false;
   try { opened = await api.workspaceOpen(); } catch (e) { toast(errText(e), "err"); }
@@ -468,6 +443,7 @@ async function enterWorkspace(notice?: string): Promise<boolean> {
 async function boot() {
   onUpdateChange(() => { if (overview) paintNav(); });
   appVersion = await api.appVersion().catch(() => "?");
+  await loadEdition();
   await events.onLocked(() => {
     // the workspace has nothing to unlock: after the idle lock it asks for the organization login again
     if (workspace) { disposeAllSessions(); resetAi(); overview = null; void enterWorkspace(t("일정 시간 사용이 없어 조직에서 로그아웃되었습니다.")).then((ok) => { if (!ok) void lockedScreen(); }); return; }
@@ -475,7 +451,8 @@ async function boot() {
   });
   const st = await api.status();
   if (st.unlocked) await showApp();
-  else if (!(await enterWorkspace())) await lockedScreen();
+  else if (edition === "member") { if (!(await enterWorkspace())) toast(t("작업 공간을 열지 못했습니다."), "err"); }
+  else await lockedScreen();
 }
 
 // Keep the idle timer honest: any user input counts as activity on the Rust side.

@@ -2247,6 +2247,7 @@ export const EN: Record<string, string> = {
  "🖥 서버 목록": "🖥 Server list",
  "이 PC 는 이제 조직 로그인으로 시작합니다. 개인 볼트는 로그아웃하면 열 수 있습니다.": "From now on this PC starts with the organization login. The personal vault opens after you log out.",
  "일정 시간 사용이 없어 조직에서 로그아웃되었습니다.": "You were logged out of the organization after a period of inactivity.",
+ "작업 공간을 열지 못했습니다.": "Could not open the workspace.",
  "▶ 서버에서 실행 요청": "▶ Run request for the server",
  "코드": "Code",
  "터미널에 입력만 해 둡니다 (Enter 는 직접 누르세요)": "Only types it into the terminal (press Enter yourself)",
