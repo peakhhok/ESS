@@ -843,7 +843,7 @@ mod tests {
         s.set_member_net(&park, "10.9.0.0/16").unwrap();
         assert!(s.link_servers(&l.token).is_err());
         assert!(s.link_login(ip(), "park", NEW_PW, "").is_err());
-        s.set_member_net(&park, &format!("{IP}")).unwrap();
+        s.set_member_net(&park, IP).unwrap();
         assert!(s.link_login(ip(), "park", NEW_PW, "").is_ok());
     }
 
