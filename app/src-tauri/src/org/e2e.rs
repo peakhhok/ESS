@@ -37,7 +37,7 @@ macro_rules! step {
     ($($t:tt)*) => { println!("\n== {}", format!($($t)*)) };
 }
 
-fn now() -> u64 {
+pub(super) fn now() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs()
 }
 
@@ -204,7 +204,7 @@ async fn tap(upstream: String) -> (String, Arc<Mutex<Vec<u8>>>) {
     (addr, seen)
 }
 
-fn contains(hay: &[u8], needle: &str) -> bool {
+pub(super) fn contains(hay: &[u8], needle: &str) -> bool {
     !needle.is_empty() && hay.windows(needle.len()).any(|w| w == needle.as_bytes())
 }
 

@@ -28,6 +28,8 @@ pub mod link;
 pub mod net;
 #[cfg(all(test, unix))]
 mod e2e;
+#[cfg(all(test, unix))]
+mod e2e_multi;
 
 /// How many certificate lines the screen shows.
 const LOG_LINES: usize = 100;
