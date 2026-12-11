@@ -35,10 +35,47 @@ jobs:
           npm run build
       - name: Release scripts
         run: node --test scripts/release.test.mjs
+      - name: English texts are complete and up to date
+        run: |
+          node scripts/i18n-build.mjs --max-missing 224
+          git diff --exit-code app/src/i18n-en.ts
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Tests
         run: cargo test --workspace
+      # The two organization products are separate builds of the app crate (see docs/EDITIONS.md) and used to be
+      # compiled only when a release was made.
+      - name: Clippy (organization admin product)
+        run: cargo clippy -p ess-app --features host --lib --tests -- -D warnings
+      - name: Clippy (organization member product)
+        run: cargo clippy -p ess-app --features member --lib --tests -- -D warnings
+      - name: Tests (organization admin product)
+        run: cargo test -p ess-app --features host --lib
+      - name: Tests (organization member product)
+        run: cargo test -p ess-app --features member --lib
+
+  # The tests that start a real sshd and use the real sudo / visudo / useradd need root. Without root they skip
+  # themselves (and stay green), so this job runs them as root and turns every skip into a failure.
+  test-linux-real:
+    name: Real sshd / sudo tests (root)
+    runs-on: ubuntu-latest
+    env:
+      ESS_REQUIRE_REAL: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Real server programs
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y openssh-server sudo passwd libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev \
+            libayatana-appindicator3-dev librsvg2-dev pkg-config
+      - name: ess-ssh and ess-host integration tests as root
+        run: |
+          sudo -E env "PATH=$PATH" "HOME=$HOME" cargo test -p ess-ssh --tests -- --test-threads=1
+          sudo -E env "PATH=$PATH" "HOME=$HOME" cargo test -p ess-host --tests -- --test-threads=1
+      - name: Organization end-to-end tests as root
+        run: sudo -E env "PATH=$PATH" "HOME=$HOME" cargo test -p ess-app --features host --lib -- --test-threads=1 e2e
 
   build-windows:
     name: Windows installer

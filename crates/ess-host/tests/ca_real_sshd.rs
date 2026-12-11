@@ -161,6 +161,9 @@ fn start(log_level: &str, with_agent: bool) -> Option<Sshd> {
         && Command::new("ssh").arg("-V").output().is_ok()
         && Command::new("id").arg("-u").output().ok()?.stdout == b"0\n";
     if !have_tools {
+        if std::env::var_os("ESS_REQUIRE_REAL").is_some() {
+            panic!("ESS_REQUIRE_REAL is set, but sshd, ssh, ssh-keygen or root not available");
+        }
         eprintln!("SKIP: sshd, ssh, ssh-keygen or root not available");
         return None;
     }

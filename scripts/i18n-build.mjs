@@ -23,3 +23,9 @@ fs.writeFileSync(path.join("app", "src", "i18n-en.ts"), body);
 console.log(`${Object.keys(merged).length} translated, ${missing.length} missing`);
 if (process.argv.includes("--list")) for (const m of missing) console.log("  " + m);
 if (process.argv.includes("--strict") && missing.length) process.exitCode = 1;
+// `--max-missing N`: a ratchet for CI. The number of untranslated sentences may go down, never up.
+const mm = process.argv.indexOf("--max-missing");
+if (mm > 0 && missing.length > Number(process.argv[mm + 1])) {
+  console.error(`${missing.length} sentences have no English text, more than the allowed ${process.argv[mm + 1]}. Translate the new ones (node scripts/i18n-build.mjs --list).`);
+  process.exitCode = 1;
+}

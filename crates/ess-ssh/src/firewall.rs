@@ -403,6 +403,15 @@ pub async fn firewall_status_with(paths: &FwPaths, server: &Server, key: &KeyEnt
 
 // ---- changing -------------------------------------------------------------------------------------
 
+/// A change is "pending" until it is confirmed; the server's own timer (about `DELAY` seconds) undoes it otherwise. If
+/// the timer died (reboot, killed) the marker stays and would block every later change: when it is far older than the
+/// timer, undo the unconfirmed change the way the timer would have, and go on. (The same rule as for sshd.)
+const STALE_PENDING: &str = r#"if [ -f "$B/pending" ]; then
+  if [ -f "$B/rollback.sh" ] && [ -n "$(find "$B/pending" -mmin +$((DELAY / 60 + 3)) 2>/dev/null)" ]; then sh "$B/rollback.sh" >/dev/null 2>&1; rm -f "$B/pending"; fi
+  if [ -f "$B/pending" ]; then echo ESS_ERR_PENDING; exit 0; fi
+fi
+"#;
+
 const PRELUDE: &str = r#"LC_ALL=C; export LC_ALL
 PATH="@BIN@$PATH:/usr/sbin:/sbin:/usr/local/sbin"; export PATH
 B='@BACKUP@'; UFWDIR='@UFWDIR@'; DELAY='@DELAY@'; SSHPORTS='@SSHPORTS@'
@@ -644,8 +653,7 @@ echo "$was" > "$B/was"
         }
     };
     let body = format!(
-        r#"{PRELUDE}if [ -f "$B/pending" ]; then echo ESS_ERR_PENDING; exit 0; fi
-mkdir -p "$B"; chmod 700 "$B"
+        r#"{PRELUDE}{STALE_PENDING}mkdir -p "$B"; chmod 700 "$B"
 {snapshot}{{
   printf "B='%s'\nUFWDIR='%s'\nDELAY='%s'\nPATH='%s'\n" "$B" "$UFWDIR" "$DELAY" "$PATH"
   cat <<'ESS_RB'
@@ -992,5 +1000,31 @@ mod tests {
         assert!(!confirm_payload(&p, FwBackend::Ufw, &FwAction::Enable).contains("--runtime-to-permanent"));
         assert!(FwPaths { backup_dir: "/x'y".into(), ..FwPaths::default() }.check().is_err());
         assert!(FwPaths { ssh_ports: "22; id".into(), ..FwPaths::default() }.check().is_err());
+    }
+
+    /// Run the "stale pending" fragment for real in a temp folder: a marker the timer left behind long ago is undone and
+    /// removed; a fresh one still blocks.
+    #[test]
+    fn a_pending_change_whose_timer_died_is_undone_instead_of_blocking_everything() {
+        let dir = std::env::temp_dir().join(format!("ess-fw-stale-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let b = dir.display().to_string();
+        std::fs::write(dir.join("rollback.sh"), format!("echo undone > '{b}/undone'\n")).unwrap();
+        let run = || {
+            let script = format!("B='{b}'; DELAY=90\n{STALE_PENDING}echo CLEAR\n");
+            String::from_utf8(std::process::Command::new("sh").arg("-c").arg(script).output().unwrap().stdout).unwrap()
+        };
+        // fresh marker: the normal "a change is waiting for its confirmation" refusal, nothing undone
+        std::fs::write(dir.join("pending"), "").unwrap();
+        assert!(run().contains("ESS_ERR_PENDING"));
+        assert!(!dir.join("undone").exists());
+        // old marker (timer long dead): undone, marker gone, the new change may go on
+        let old = std::process::Command::new("touch").args(["-d", "10 minutes ago"]).arg(dir.join("pending")).status().unwrap();
+        assert!(old.success());
+        let out = run();
+        assert!(out.contains("CLEAR") && !out.contains("ESS_ERR_PENDING"), "{out}");
+        assert!(dir.join("undone").exists() && !dir.join("pending").exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

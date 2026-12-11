@@ -98,6 +98,8 @@ pub struct SudoFile {
     /// For [`FileKind::Rule`]: the rule as the app understands it (`None` if the file was changed by hand into
     /// something the app cannot show as one rule).
     pub rule: Option<SudoRule>,
+    /// Non-empty when sudo does NOT read this file (wrong owner, or writable by others): the rules in it are dead.
+    pub ignored: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -358,6 +360,20 @@ fn rule_from_text(id: &str, text: &str) -> Option<SudoRule> {
     (rule_file(&rule).lines().filter(|l| !l.starts_with("# ESS-NOTE")).eq(text.lines().filter(|l| !l.starts_with("# ESS-NOTE")))).then_some(rule)
 }
 
+/// sudo skips a file that somebody other than root could have changed: not owned by root, writable by everyone, or
+/// writable by a group that is not root's. (Plain "not 0440" such as 0644 is only a warning: it is still read.)
+fn ignored_reason(mode: u32, uid: u32, gid: u32) -> String {
+    if uid != 0 {
+        format!("이 파일의 소유자가 root 가 아니라서(uid {uid}) sudo 가 이 파일을 읽지 않고 무시합니다. 안에 적힌 규칙은 효력이 없습니다.")
+    } else if mode & 0o002 != 0 {
+        format!("이 파일을 모든 사용자가 고칠 수 있는 권한({mode:o})이라서 sudo 가 이 파일을 읽지 않고 무시합니다. 안에 적힌 규칙은 효력이 없습니다.")
+    } else if mode & 0o020 != 0 && gid != 0 {
+        format!("이 파일을 root 가 아닌 그룹(gid {gid})이 고칠 수 있는 권한({mode:o})이라서 sudo 가 이 파일을 읽지 않고 무시합니다. 안에 적힌 규칙은 효력이 없습니다.")
+    } else {
+        String::new()
+    }
+}
+
 fn classify(name: &str, text: &str) -> FileKind {
     let first = text.lines().next().unwrap_or("");
     if name == "sudoers" {
@@ -376,8 +392,18 @@ fn parse_status(out: &str) -> SudoStatus {
     let tag = |t: &str| out.lines().find_map(|l| l.strip_prefix(t)).map(|v| v.trim().to_string());
     let mut files = Vec::new();
     let mut cur: Option<(String, Vec<&str>)> = None;
+    let mut meta: std::collections::HashMap<String, (u32, u32, u32)> = Default::default();
     for l in out.lines() {
-        if let Some(p) = l.strip_prefix("ESS_FILE_BEGIN ") {
+        if let Some(m) = l.strip_prefix("ESS_FILE_META ") {
+            // ESS_FILE_META <path> <octal mode> <uid> <gid>
+            let mut it = m.rsplitn(4, ' ');
+            let (gid, uid, mode, path) = (it.next(), it.next(), it.next(), it.next());
+            if let (Some(g), Some(u), Some(md), Some(pa)) = (gid, uid, mode, path) {
+                if let (Ok(g), Ok(u), Ok(md)) = (g.trim().parse(), u.trim().parse(), u32::from_str_radix(md, 8)) {
+                    meta.insert(pa.to_string(), (md, u, g));
+                }
+            }
+        } else if let Some(p) = l.strip_prefix("ESS_FILE_BEGIN ") {
             cur = Some((p.trim().to_string(), Vec::new()));
         } else if l.trim() == "ESS_FILE_END" {
             if let Some((path, lines)) = cur.take() {
@@ -386,7 +412,8 @@ fn parse_status(out: &str) -> SudoStatus {
                 let kind = classify(&name, &text);
                 let entries = text.lines().filter_map(parse_entry).collect();
                 let rule = if kind == FileKind::Rule { rule_from_text(name.strip_prefix(FILE_PREFIX).unwrap_or(""), &text) } else { None };
-                files.push(SudoFile { path, name, kind, entries, text, rule });
+                let ignored = meta.get(&path).map(|&(m, u, g)| ignored_reason(m, u, g)).unwrap_or_default();
+                files.push(SudoFile { path, name, kind, entries, text, rule, ignored });
             }
         } else if let Some((_, lines)) = cur.as_mut() {
             lines.push(l);
@@ -468,7 +495,7 @@ if command -v visudo >/dev/null 2>&1; then
     echo ESS_CHECK_BAD; printf '%s\n' "$VO" | grep -v 'parsed OK$' | head -n 8; echo ESS_CHECK_END
   fi
 fi
-show() {{ echo "ESS_FILE_BEGIN $1"; cat "$1" 2>/dev/null; echo ESS_FILE_END; }}
+show() {{ echo "ESS_FILE_META $1 $(stat -c '%a %u %g' "$1" 2>/dev/null)"; echo "ESS_FILE_BEGIN $1"; cat "$1" 2>/dev/null; echo ESS_FILE_END; }}
 [ -f {SUDOERS} ] && show {SUDOERS}
 for f in {DIR}/*; do
   [ -f "$f" ] || continue
@@ -509,6 +536,10 @@ if ! vc; then echo ESS_ERR_BROKEN; printf '%s\n' "$VO" | grep -v 'parsed OK$' | 
 # Can the account the app uses sudo now? (Only then is "still can" worth enforcing.)
 can_sudo() {{ [ "$LU" = root ] && return 0; ! sudo -l -U "$LU" 2>&1 | grep -qiE 'not allowed to run sudo|may not run sudo|is not in the sudoers'; }}
 base_ok=0; can_sudo && base_ok=1
+# If the login uses sudo WITHOUT a password right now (cloud images do), a rule of ours that is read later and
+# asks for one would shut the app out although `sudo -l` still lists the account: so test what really happens.
+nopw_ok() {{ [ "$LU" = root ] && return 0; sudo -u "$LU" sudo -n true >/dev/null 2>&1; }}
+base_nopw=0; nopw_ok && base_nopw=1
 mkdir -p "$BK" && chmod 700 "$BK" || {{ echo ESS_ERR_BACKUP; exit 0; }}
 "#
     )
@@ -541,6 +572,7 @@ mv -f "$TMP" "$T" || {{ rm -f "$TMP"; echo ESS_ERR_WRITE; exit 0; }}
 restore() {{ if [ -n "$PREV" ]; then cp -p "$PREV" "$T"; else rm -f "$T"; fi; }}
 if ! vc; then restore; echo ESS_ERR_ROLLED_BACK; printf '%s\n' "$VO" | grep -v 'parsed OK$' | head -n 6; exit 0; fi
 if [ "$base_ok" = 1 ] && ! can_sudo; then restore; echo ESS_ERR_LOCKOUT; exit 0; fi
+if [ "$base_nopw" = 1 ] && ! nopw_ok; then restore; echo ESS_ERR_LOCKOUT_NOPW; exit 0; fi
 ls -1t "$BK"/"$NAME".* 2>/dev/null | tail -n +21 | while read -r old; do rm -f "$old"; done
 {cmd_checks}{effective}echo ESS_APPLIED
 "#,
@@ -562,6 +594,7 @@ rm -f "$T"
 restore() {{ cp -p "$PREV" "$T"; }}
 if ! vc; then restore; echo ESS_ERR_ROLLED_BACK; printf '%s\n' "$VO" | grep -v 'parsed OK$' | head -n 6; exit 0; fi
 if [ "$base_ok" = 1 ] && ! can_sudo; then restore; echo ESS_ERR_LOCKOUT; exit 0; fi
+if [ "$base_nopw" = 1 ] && ! nopw_ok; then restore; echo ESS_ERR_LOCKOUT_NOPW; exit 0; fi
 echo ESS_APPLIED
 "#,
         guard = guard_payload(login),
@@ -578,6 +611,7 @@ fn refusal(out: &str) -> Option<String> {
         ("ESS_ERR_WRITE", "규칙 파일을 쓰지 못했습니다. 아무것도 바꾸지 않았습니다."),
         ("ESS_ERR_FOREIGN", "같은 이름의 파일이 이미 있는데 이 앱이 만든 것이 아니라 건드리지 않았습니다. 다른 이름을 쓰세요."),
         ("ESS_ERR_MISSING", "그 규칙 파일이 서버에 없습니다."),
+        ("ESS_ERR_LOCKOUT_NOPW", "이 변경을 하면 지금 접속에 쓰는 계정이 비밀번호 없이 쓰던 sudo 가 막혀(비밀번호를 묻게 되어) 이 앱이 서버를 관리하지 못하게 되므로, 원래대로 되돌렸습니다. 이 계정에는 '비밀번호 없이(NOPASSWD)'로 규칙을 만들거나, 다른 계정에 규칙을 만드세요. 아무것도 바뀌지 않았습니다."),
         ("ESS_ERR_LOCKOUT", "이 변경을 하면 지금 접속에 쓰는 계정이 sudo 를 쓸 수 없게 되어, 원래대로 되돌렸습니다. 아무것도 바뀌지 않았습니다."),
     ];
     for (m, text) in table {
@@ -659,7 +693,7 @@ async fn change(server: &Server, key: &KeyEntry, via: &[Hop], sudo_password: Opt
         RootRun::Output(o) => o,
     };
     if let Some(why) = refusal(&out) {
-        let outcome = if has(&out, "ESS_ERR_ROLLED_BACK") || has(&out, "ESS_ERR_LOCKOUT") { ChangeOutcome::RolledBack } else { ChangeOutcome::NotApplied };
+        let outcome = if has(&out, "ESS_ERR_ROLLED_BACK") || has(&out, "ESS_ERR_LOCKOUT") || has(&out, "ESS_ERR_LOCKOUT_NOPW") { ChangeOutcome::RolledBack } else { ChangeOutcome::NotApplied };
         return Ok(report(outcome, why));
     }
     let mut rep = report(ChangeOutcome::Applied, "검사를 통과해 적용했습니다. 이전 파일은 서버의 /var/backups/ess-sudoers 에 보관했습니다.");

@@ -439,8 +439,8 @@ pub async fn call(_app: AppHandle, state: State<'_, AppState>, op: &str, a: Valu
                 new_parent: String,
             }
             let a: A = args(&a)?;
-            o.move_user(&a.id, &a.new_parent).map_err(e)?;
-            ok(json!({}))
+            let affected = o.move_user(&a.id, &a.new_parent).map_err(e)?;
+            ok(json!({ "affected": affected }))
         }
         "set_inherit" => {
             #[derive(Deserialize)]
@@ -451,8 +451,8 @@ pub async fn call(_app: AppHandle, state: State<'_, AppState>, op: &str, a: Valu
                 on: bool,
             }
             let a: A = args(&a)?;
-            o.set_inherit(&a.id, a.server_id.as_deref(), a.on).map_err(e)?;
-            ok(json!({}))
+            let affected = o.set_inherit(&a.id, a.server_id.as_deref(), a.on).map_err(e)?;
+            ok(json!({ "affected": affected }))
         }
         "remove_member" => {
             #[derive(Deserialize)]

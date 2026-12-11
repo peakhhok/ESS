@@ -1347,5 +1347,9 @@
  "바꾼 뒤 전체 설정 검사(visudo -c)가 실패해 원래대로 되돌렸습니다: {0}": "After the change the full configuration check (visudo -c) failed, so it was rolled back: {0}",
  "서버의 답을 이해하지 못했습니다. 바뀐 것이 없는지 목록을 다시 불러와 확인하세요.": "The server's answer could not be understood. Reload the list to check that nothing changed.",
  "sudo 규칙 '{0}' 저장: {1}": "Saved sudo rule '{0}': {1}",
- "sudo 규칙 '{0}' 삭제": "Deleted sudo rule '{0}'"
+ "sudo 규칙 '{0}' 삭제": "Deleted sudo rule '{0}'",
+ "이 변경을 하면 지금 접속에 쓰는 계정이 비밀번호 없이 쓰던 sudo 가 막혀(비밀번호를 묻게 되어) 이 앱이 서버를 관리하지 못하게 되므로, 원래대로 되돌렸습니다. 이 계정에는 '비밀번호 없이(NOPASSWD)'로 규칙을 만들거나, 다른 계정에 규칙을 만드세요. 아무것도 바뀌지 않았습니다.": "This change would have stopped the account used for the current connection from using sudo without a password (it would have started asking for one), and then this app could no longer manage the server, so it was undone. For this account, make the rule 'without a password (NOPASSWD)', or make the rule for another account. Nothing was changed.",
+ "이 파일의 소유자가 root 가 아니라서(uid {0}) sudo 가 이 파일을 읽지 않고 무시합니다. 안에 적힌 규칙은 효력이 없습니다.": "This file is not owned by root (uid {0}), so sudo does not read it and ignores it. The rules in it have no effect.",
+ "이 파일을 모든 사용자가 고칠 수 있는 권한({0})이라서 sudo 가 이 파일을 읽지 않고 무시합니다. 안에 적힌 규칙은 효력이 없습니다.": "This file can be changed by every user (mode {0}), so sudo does not read it and ignores it. The rules in it have no effect.",
+ "이 파일을 root 가 아닌 그룹(gid {0})이 고칠 수 있는 권한({1})이라서 sudo 가 이 파일을 읽지 않고 무시합니다. 안에 적힌 규칙은 효력이 없습니다.": "This file can be changed by a group other than root's (gid {0}, mode {1}), so sudo does not read it and ignores it. The rules in it have no effect."
 }

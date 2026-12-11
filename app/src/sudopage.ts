@@ -105,7 +105,7 @@ export function renderSudo(container: HTMLElement, ov: Overview) {
     if (!st.visudo) statusEl.append(h("div", { class: "callout warn" }, t("이 서버에는 visudo 가 없어 문법 검사를 할 수 없으므로, 규칙을 바꾸는 기능을 쓸 수 없습니다. (sudo 패키지를 설치하면 됩니다.)")));
     else if (!st.include_ok) statusEl.append(h("div", { class: "callout warn" }, t("/etc/sudoers 가 /etc/sudoers.d 폴더를 읽도록 되어 있지 않아, 여기서 만든 규칙이 적용되지 않습니다. 그래서 바꾸는 기능을 막았습니다. 읽기만 할 수 있습니다.")));
     else if (!st.valid) statusEl.append(h("div", { class: "callout bad" }, t("이 서버의 sudo 설정에 이미 오류가 있습니다. 더 나빠지지 않도록 바꾸는 기능을 막았습니다. 먼저 서버에서 직접 고치세요(visudo -c 로 확인)."), st.problem ? h("pre", { class: "sd-pre" }, st.problem) : null));
-    if (st.valid && st.notes.length) statusEl.append(h("div", { class: "callout warn" }, t("서버의 sudo 설정에 경고가 있지만 사용에는 문제가 없어 바꾸는 기능은 그대로 쓸 수 있습니다. 보통 /etc/sudoers.d 안 파일의 권한이 0440 이 아니라는 안내이며, 서버에서 chmod 440 으로 고칠 수 있습니다."), h("pre", { class: "sd-pre" }, st.notes.join("\n"))));
+    if (st.valid && st.notes.length) statusEl.append(h("div", { class: "callout warn" }, t("서버의 sudo 설정에 경고가 있지만 바꾸는 기능은 그대로 쓸 수 있습니다. 보통 /etc/sudoers.d 안 파일의 권한이 0440 이 아니라는 안내이며 서버에서 chmod 440 으로 고칠 수 있습니다. 0644 처럼 root 만 고칠 수 있는 파일은 sudo 가 그대로 읽지만, 소유자가 root 가 아니거나 다른 사람이 고칠 수 있는 파일은 sudo 가 무시합니다(그런 파일은 아래 목록에 따로 표시됩니다)."), h("pre", { class: "sd-pre" }, st.notes.join("\n"))));
     statusEl.append(result);
 
     // ---- the rules this app wrote ----
@@ -264,7 +264,8 @@ function fileBox(f: SudoFile): HTMLElement {
       h("div", { class: `sd-explain ${x.level}` }, h("span", { class: `pill sd-lv ${x.level}` }, x.label), h("span", {}, x.text)));
   });
   return h("details", { class: "sd-file", "data-file": f.name },
-    h("summary", {}, h("span", { class: "mono" }, f.name), h("span", { class: "pill", style: "margin-left:8px" }, kind), h("span", { class: "muted", style: "margin-left:8px" }, f.entries.length ? t("규칙 {0}줄", f.entries.length) : t("규칙 없음"))),
+    h("summary", {}, h("span", { class: "mono" }, f.name), h("span", { class: "pill", style: "margin-left:8px" }, kind), h("span", { class: "muted", style: "margin-left:8px" }, f.entries.length ? t("규칙 {0}줄", f.entries.length) : t("규칙 없음")), f.ignored ? h("span", { class: "pill bad", style: "margin-left:8px" }, t("무시됨")) : null),
+    ...(f.ignored ? [h("div", { class: "callout bad sd-ignored" }, h("b", {}, t("sudo 가 이 파일을 무시하고 있습니다. ")), f.ignored)] : []),
     h("div", { class: "muted sd-fnote" }, fileNote(f)),
     h("div", { class: "fw-rules" }, ...rows),
     h("details", { class: "sd-raw" }, h("summary", { class: "muted" }, t("원문 보기")), h("pre", { class: "sd-pre" }, f.text)));

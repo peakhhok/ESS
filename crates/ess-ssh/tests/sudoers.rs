@@ -57,6 +57,9 @@ fn start() -> Option<Fx> {
         && Command::new("ssh-keygen").arg("-?").output().is_ok()
         && Command::new("id").arg("-u").output().ok()?.stdout == b"0\n";
     if !have {
+        if std::env::var_os("ESS_REQUIRE_REAL").is_some() {
+            panic!("ESS_REQUIRE_REAL is set, but sshd, ssh-keygen or root not available");
+        }
         eprintln!("SKIP: sshd, ssh-keygen or root not available");
         return None;
     }
@@ -296,6 +299,8 @@ fn a_file_with_the_wrong_mode_is_only_a_hint_not_a_broken_configuration() {
     assert!(st.valid, "not broken: {}", st.problem);
     assert!(st.problem.is_empty());
     assert!(st.notes.iter().any(|n| n.contains("bad permissions")), "{:?}", st.notes);
+    let f = st.files.iter().find(|f| f.path == loose).unwrap();
+    assert!(f.ignored.is_empty(), "0644 root:root is still read by sudo: {}", f.ignored);
     // and changing still works, and closing again too
     let r = rule("m", &fx.admin, &["/usr/bin/uptime"]);
     let rep = fx.save(&r);
@@ -303,6 +308,53 @@ fn a_file_with_the_wrong_mode_is_only_a_hint_not_a_broken_configuration() {
     let _ = std::fs::remove_file(&loose);
     assert_eq!(rep.outcome, ChangeOutcome::Applied, "{rep:?}");
     assert_eq!(del.outcome, ChangeOutcome::Applied, "{del:?}");
+}
+
+#[test]
+fn a_file_sudo_ignores_is_marked_as_dead() {
+    let _g = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(fx) = start() else { return };
+    let bob = fx.user("ig");
+    let dead = format!("/etc/sudoers.d/zz-essbroken-{}", pid());
+    std::fs::write(&dead, format!("{bob} ALL=(ALL) NOPASSWD: /usr/bin/uptime\n")).unwrap();
+    sh(&format!("chmod 666 {dead}"));
+    let st = fx.status();
+    let seen = st.files.iter().find(|f| f.path == dead).map(|f| f.ignored.clone());
+    let really = can_run(&bob, "/usr/bin/uptime");
+    // owned by somebody else (root group-writable is fine, another owner is not)
+    sh(&format!("chmod 440 {dead} && chown {bob} {dead}"));
+    let st2 = fx.status();
+    let seen2 = st2.files.iter().find(|f| f.path == dead).map(|f| f.ignored.clone());
+    let really2 = can_run(&bob, "/usr/bin/uptime");
+    let _ = std::fs::remove_file(&dead);
+    assert!(!really && seen.as_deref().is_some_and(|r| r.contains("모든 사용자가 고칠 수")), "world-writable: sudo ignores it, we say so: {seen:?} / {really}");
+    assert!(!really2 && seen2.as_deref().is_some_and(|r| r.contains("소유자가 root 가 아니라서")), "foreign owner: {seen2:?} / {really2}");
+}
+
+#[test]
+fn a_rule_that_would_make_a_passwordless_login_ask_for_a_password_is_undone() {
+    let _g = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(fx) = start() else { return };
+    // the login uses sudo WITHOUT a password (like cloud images); the app has no password to give
+    let own = format!("/etc/sudoers.d/ess-test-{}", fx.admin);
+    let kept = std::fs::read_to_string(&own).unwrap();
+    std::fs::write(&own, format!("{} ALL=(ALL) NOPASSWD: ALL\n", fx.admin)).unwrap();
+    sh(&format!("chmod 440 {own}"));
+    let mut r = rule("w", &fx.admin, &["ALL"]);
+    r.nopasswd = false;
+    let rep = fx.save(&r);
+    let left = Path::new(&rule_path(&r)).exists();
+    // the same rule without asking for a password changes nothing for the login: allowed
+    let mut ok = rule("x", &fx.admin, &["/usr/bin/uptime"]);
+    ok.nopasswd = true;
+    let rep_ok = fx.save(&ok);
+    let _ = fx.delete(&ok.id);
+    std::fs::write(&own, kept).unwrap();
+    sh(&format!("chmod 440 {own}"));
+    assert_eq!(rep.outcome, ChangeOutcome::RolledBack, "{rep:?}");
+    assert!(rep.detail.contains("비밀번호 없이 쓰던 sudo"), "{}", rep.detail);
+    assert!(!left, "the rule file is gone again");
+    assert_eq!(rep_ok.outcome, ChangeOutcome::Applied, "{rep_ok:?}");
 }
 
 #[test]

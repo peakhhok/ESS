@@ -94,6 +94,9 @@ fn start() -> Option<CertSshd> {
         && Command::new("ssh-keygen").arg("-?").output().is_ok()
         && Command::new("id").arg("-u").output().ok()?.stdout == b"0\n";
     if !have_tools {
+        if std::env::var_os("ESS_REQUIRE_REAL").is_some() {
+            panic!("ESS_REQUIRE_REAL is set, but sshd, ssh-keygen or root not available");
+        }
         eprintln!("SKIP: sshd, ssh-keygen or root not available");
         return None;
     }

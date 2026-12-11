@@ -895,21 +895,37 @@ impl OrgService {
         })
     }
 
-    pub fn move_user(&self, id: &str, new_parent: &str) -> Result<()> {
+    /// Moving a user to another sub-admin changes which servers they take over: returns the servers they touched before
+    /// or touch now, which have to be brought in line (the caller does that, like after a disable).
+    pub fn move_user(&self, id: &str, new_parent: &str) -> Result<Vec<AffectedServer>> {
         self.with(|s| {
             let actor = Self::root_id(s);
             authz::can(&s.data().org, &actor, &Action::MoveUser { user: id.to_string(), new_parent: new_parent.to_string() }, now()).map_err(org_err)?;
+            let mut affected = Self::servers_touching(s, id);
             s.data_mut().org.move_user(id, new_parent).map_err(org_err)?;
-            s.save().map_err(org_err)
+            s.save().map_err(org_err)?;
+            affected.extend(Self::servers_touching(s, id));
+            Ok(Self::dedup_servers(affected))
         })
     }
 
+    fn dedup_servers(mut v: Vec<AffectedServer>) -> Vec<AffectedServer> {
+        let mut seen = std::collections::HashSet::new();
+        v.retain(|a| seen.insert(a.id.clone()));
+        v
+    }
+
     /// Switch a person's taking over of their sub-admin's servers on or off: everything (`server_id` `None`) or one
-    /// server. The servers are brought in line afterwards like after any grant (the screen shows what differs).
-    pub fn set_inherit(&self, user_id: &str, server_id: Option<&str>, on: bool) -> Result<()> {
+    /// server. Returns the servers whose access changes (before or after), which have to be brought in line.
+    pub fn set_inherit(&self, user_id: &str, server_id: Option<&str>, on: bool) -> Result<Vec<AffectedServer>> {
         self.with(|s| {
+            let actor = Self::root_id(s);
+            authz::can(&s.data().org, &actor, &Action::SetInherit, now()).map_err(org_err)?;
+            let mut affected = Self::servers_touching(s, user_id);
             s.data_mut().org.set_inherit(user_id, server_id, on).map_err(org_err)?;
-            s.save().map_err(org_err)
+            s.save().map_err(org_err)?;
+            affected.extend(Self::servers_touching(s, user_id));
+            Ok(Self::dedup_servers(affected))
         })
     }
 
@@ -1500,7 +1516,9 @@ mod tests {
         assert!(!s.sync_plan(&db).unwrap().sudo.contains("park"));
 
         // one server off for park: only that, only him
-        s.set_inherit(&park, Some(&db), false).unwrap();
+        let aff = s.set_inherit(&park, Some(&db), false).unwrap();
+        assert_eq!(aff.iter().map(|a| a.id.clone()).collect::<Vec<_>>().len(), 2, "both servers were touched before, the screen must bring them in line");
+        assert!(aff.iter().any(|a| a.id == db), "the server that was switched off is among them");
         assert!(s.issue_check(&park, &db).is_err());
         assert!(s.issue_check(&park, &web).is_ok());
         assert!(s.issue_check(&choi, &db).is_ok());
@@ -1547,7 +1565,9 @@ mod tests {
         s.grant(&kim, &web, None, false).unwrap();
         s.grant(&lee, &db, None, false).unwrap();
         assert!(s.issue_check(&park, &web).is_ok() && s.issue_check(&park, &db).is_err());
-        s.move_user(&park, &lee).unwrap();
+        let aff = s.move_user(&park, &lee).unwrap();
+        let ids: Vec<_> = aff.iter().map(|a| a.id.as_str()).collect();
+        assert!(ids.contains(&web.as_str()) && ids.contains(&db.as_str()) && ids.len() == 2, "the old and the new admin's servers: {ids:?}");
         assert!(s.issue_check(&park, &web).is_err() && s.issue_check(&park, &db).is_ok());
         // a user cannot be moved under root any more
         let root = s.view().unwrap().root_id;

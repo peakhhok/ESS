@@ -62,6 +62,8 @@ pub enum Action {
     ChangeOrgSettings,
     Backup,
     Restore,
+    /// Switching a user's taking over of the sub-admin's servers on or off.
+    SetInherit,
     // root, or a sub-admin within their own users
     CreateUser {
         parent: String,
@@ -122,6 +124,7 @@ pub fn can(org: &Org, actor_id: &str, action: &Action, now: u64) -> Result<()> {
         | Action::GrantSudo
         | Action::ChangeOrgSettings
         | Action::Backup
+        | Action::SetInherit
         | Action::Restore => root_only(root),
 
         Action::CreateUser { parent } => {
@@ -379,7 +382,7 @@ mod tests {
         Action::IssueCertificate { user: s(user) }
     }
 
-    const ROOT_ONLY: [Action; 8] = [
+    const ROOT_ONLY: [Action; 9] = [
         Action::CreateSubAdmin,
         Action::DismissSubAdmin,
         Action::AddServer,
@@ -388,6 +391,7 @@ mod tests {
         Action::ChangeOrgSettings,
         Action::Backup,
         Action::Restore,
+        Action::SetInherit,
     ];
 
     #[test]

@@ -53,6 +53,9 @@ fn start_sshd(initial_pub: &str) -> Option<Sshd> {
 /// `extra` is appended to sshd_config (e.g. `AllowTcpForwarding no`).
 fn start_sshd_conf(initial_pub: &str, extra: &str) -> Option<Sshd> {
     if !Path::new("/usr/sbin/sshd").exists() || Command::new("id").arg("-u").output().ok()?.stdout != b"0\n" {
+        if std::env::var_os("ESS_REQUIRE_REAL").is_some() {
+            panic!("ESS_REQUIRE_REAL is set, but sshd or root not available");
+        }
         eprintln!("SKIP: sshd or root not available");
         return None;
     }
