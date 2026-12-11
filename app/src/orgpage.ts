@@ -353,8 +353,8 @@ function memberRow(m: OrgMember, repaint: () => Promise<void>, all: OrgMember[])
   if (m.role !== "root") pills.push(m.allowed_ip
     ? h("span", { class: "pill", title: t("이 주소에서만 로그인할 수 있습니다") }, t("허용 IP {0}", m.allowed_ip))
     : h("span", { class: "pill bad", title: t("허용 IP 를 정해야 로그인할 수 있습니다") }, t("허용 IP 없음 — 로그인 불가")));
-  const act = (label: string, fn: () => Promise<void>, kind = "") => h("button", { class: `btn small ${kind}`, onclick: busy(fn) }, label);
-  const actions: HTMLElement[] = [];
+  const act = (label: string, fn: () => Promise<void>, kind = "") => ({ label, fn, kind });
+  const actions: ReturnType<typeof act>[] = [];
   if (m.role !== "root") {
     actions.push(act(m.disabled ? t("활성화") : t("비활성화"), async () => {
       const r = await api.org<{ affected: AffectedServer[] }>("set_disabled", { id: m.id, disabled: !m.disabled });
@@ -393,9 +393,33 @@ function memberRow(m: OrgMember, repaint: () => Promise<void>, all: OrgMember[])
       await bringInLine(r.affected, repaint, m.username, "remove");
     }, "danger"));
   }
-  return h("div", { class: `org-member stacked ${m.disabled ? "off" : ""}`, "data-user": m.username },
+  // One small button; the details (and the rarely used actions) open in a window of their own, so a person is one clean line.
+  const edit = async () => {
+    let chosen: (() => Promise<void>) | null = null;
+    const about: Record<string, [string, string]> = {
+      [t("비활성화")]: [t("로그인 막기"), t("이 사람의 로그인을 막고 서버 접속 권한도 멈춥니다. 언제든 다시 활성화할 수 있습니다.")],
+      [t("활성화")]: [t("다시 켜기"), t("로그인과 서버 접속 권한을 다시 열어 줍니다.")],
+      [t("허용 IP")]: [t("로그인 허용 IP"), m.allowed_ip ? t("지금: {0}", m.allowed_ip) : t("아직 정하지 않았습니다. 정해야 로그인할 수 있습니다.")],
+      [t("초기화")]: [t("비밀번호·2단계 인증 초기화"), t("처음 비밀번호와 2단계 인증을 새로 만듭니다. 이전 값은 쓸 수 없게 됩니다.")],
+      [t("옮기기")]: [t("다른 관리자 아래로 옮기기"), t("구성원 화면에서 사용자 상자를 끌어 놓아도 됩니다.")],
+      [t("삭제")]: [t("조직에서 삭제"), t("맡은 서버의 계정을 잠그고 접속을 끊습니다.")],
+    };
+    const rows = actions.map((a) => {
+      const [title, hint] = about[a.label] ?? [a.label, ""];
+      return h("div", { class: `org-edit-row ${a.kind}` },
+        h("div", { class: "org-edit-text" }, h("b", {}, title), h("span", { class: "hint" }, hint)),
+        h("button", { type: "button", class: `btn small ${a.kind}`, "data-edit": a.label, onclick: (e: Event) => {
+          chosen = a.fn;
+          (e.currentTarget as HTMLElement).closest(".overlay")?.querySelector<HTMLButtonElement>(".modal-actions .btn")?.click();
+        } }, a.label));
+    });
+    await modal(t("{0} 수정", m.username), h("div", { class: "org-edit" }, ...rows), [{ label: t("닫기"), kind: "ghost" }]);
+    const run = chosen as (() => Promise<void>) | null;
+    if (run) { try { await run(); } catch (e) { toast(errText(e), "err"); } }
+  };
+  return h("div", { class: `org-member ${m.disabled ? "off" : ""}`, "data-user": m.username },
     h("div", { class: "org-person" }, h("span", { class: "org-name" }, m.username), ...pills, m.last_login ? h("span", { class: "hint" }, t("마지막 로그인 {0}", fmtDateTime(m.last_login))) : null),
-    actions.length ? h("div", { class: "org-actions" }, ...actions) : null);
+    actions.length ? h("button", { type: "button", class: "btn small", "data-edit-open": "1", onclick: busy(edit) }, t("수정")) : null);
 }
 
 let pickedMember: string | null = null;

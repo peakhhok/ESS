@@ -1027,9 +1027,13 @@ button.sr-base-i:hover { background: var(--panel-2); }
 .org-detail { margin-top: 10px; max-width: 820px; display: flex; flex-direction: column; gap: 12px; overflow: hidden; }
 .org-detail.opening { animation: org-open .28s ease-out; }
 @keyframes org-open { from { opacity: 0; transform: translateY(-8px); max-height: 0; } to { opacity: 1; transform: none; max-height: 900px; } }
-.org-member.stacked { flex-direction: column; align-items: stretch; gap: 8px; }
-.org-member.stacked .org-person { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.org-member.stacked .org-actions { margin-left: 0; }
+.org-person { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; flex: 1; min-width: 0; }
+.org-edit { display: flex; flex-direction: column; gap: 4px; min-width: min(460px, 80vw); padding: 0 6px; box-sizing: border-box; }
+.org-edit-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 10px 0; border-top: 1px solid var(--line); }
+.org-edit-row:first-child { border-top: 0; }
+.org-edit-text { display: flex; flex-direction: column; gap: 2px; }
+.org-edit-row .btn { flex: none; }
+.org-edit-row.danger { margin-top: 6px; }
 .org-detail .org-member { margin-left: 0; background: transparent; border: 0; padding: 0; }
 .org-access { display: flex; flex-direction: column; gap: 8px; border-top: 1px solid var(--line); padding-top: 12px; }
 .org-access h3, .org-access h4 { margin: 0; font-size: 14px; }
