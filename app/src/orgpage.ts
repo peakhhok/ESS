@@ -736,14 +736,14 @@ function emergencyPanel(v: OrgView, repaint: () => Promise<void>): HTMLElement {
 }
 
 function paintServers(body: HTMLElement, v: OrgView, ov: Overview, repaint: () => Promise<void>) {
-  // Every server of the vault is listed. Those not prepared yet are dimmed with a "서버 등록" button, which also
+  // Every server of the vault is listed. Those not prepared yet are dimmed with a "조직 서버로 등록" button, which also
   // puts the server into the organization (no separate import step).
   const used = new Set(v.servers.map((s) => s.vault_server_id));
   const candidates = ov.servers.filter((s) => !used.has(s.id) && !s.jump_only && !s.id.startsWith("org:"));
   if (!v.servers.length && !candidates.length) body.append(h("p", { class: "hint" }, t("금고에 등록된 서버가 없습니다. 먼저 '서버' 메뉴에서 서버를 추가하세요.")));
-  else body.append(h("p", { class: "hint" }, t("금고의 서버가 모두 보입니다. 흐린 서버는 '서버 등록'을 누르면 이 조직의 인증서를 믿도록 설정되어 조직에 등록됩니다.")));
+  else body.append(h("p", { class: "hint" }, t("금고의 서버가 모두 보입니다. 흐린 서버는 '조직 서버로 등록'을 누르면 이 조직의 인증서를 믿도록 설정되어 조직에 등록됩니다.")));
   if (v.servers.length) body.append(emergencyPanel(v, repaint));
-  const prepareModal = (name: string) => modal(t("서버 등록"), h("div", {}, h("p", {}, t("{0} 서버가 이 조직의 인증서를 믿도록 설정합니다.", name)), h("ul", { class: "org-list" }, h("li", {}, t("CA 공개키 파일(/etc/ssh/ess_ca.pub)과 접속 허용 목록 폴더(/etc/ssh/auth_principals)를 만듭니다")), h("li", {}, t("sshd 설정(00-ess.conf)에 두 줄을 더합니다. 서버가 AllowUsers·AllowGroups 로 접속을 제한하고 있어도 이 조직의 계정(ess-members 그룹)은 들어올 수 있도록 표시된 Match 블록도 더합니다")), h("li", {}, t("조직 전용 관리 계정 '{0}' 을 만듭니다. 인증서로만 로그인하고(비밀번호 없음) 비밀번호 없이 sudo 를 쓰며, 이후 권한 관리는 이 계정으로 합니다 — 그 뒤로는 sudo 비밀번호를 묻지 않습니다", v.admin_account)), h("li", {}, t("기존 키·비밀번호 로그인은 그대로입니다")))), [{ label: t("취소"), kind: "ghost" }, { label: t("서버 등록"), kind: "primary" }]);
+  const prepareModal = (name: string) => modal(t("조직 서버로 등록"), h("div", {}, h("p", {}, t("{0} 서버가 이 조직의 인증서를 믿도록 설정합니다.", name)), h("ul", { class: "org-list" }, h("li", {}, t("CA 공개키 파일(/etc/ssh/ess_ca.pub)과 접속 허용 목록 폴더(/etc/ssh/auth_principals)를 만듭니다")), h("li", {}, t("sshd 설정(00-ess.conf)에 두 줄을 더합니다. 서버가 AllowUsers·AllowGroups 로 접속을 제한하고 있어도 이 조직의 계정(ess-members 그룹)은 들어올 수 있도록 표시된 Match 블록도 더합니다")), h("li", {}, t("조직 전용 관리 계정 '{0}' 을 만듭니다. 인증서로만 로그인하고(비밀번호 없음) 비밀번호 없이 sudo 를 쓰며, 이후 권한 관리는 이 계정으로 합니다 — 그 뒤로는 sudo 비밀번호를 묻지 않습니다", v.admin_account)), h("li", {}, t("기존 키·비밀번호 로그인은 그대로입니다")))), [{ label: t("취소"), kind: "ghost" }, { label: t("조직 서버로 등록"), kind: "primary" }]);
   const enrollNow = async (serverId: string, name: string) => {
     const rep = await withSudo(name, (sd) => api.org<{ outcome: string; detail: string }>("enroll", { server_id: serverId, ...sd }), (r) => (r.outcome === "not_applied" ? r.detail : null));
     if (rep) toast(rep.detail, rep.outcome === "applied" ? "ok" : "err");
@@ -754,7 +754,7 @@ function paintServers(body: HTMLElement, v: OrgView, ov: Overview, repaint: () =
   const paintDim = () => { for (const c of dim) {
     body.append(h("div", { class: "org-server dim", "data-server": c.name },
       h("div", { class: "org-srow" }, h("b", {}, c.name), h("span", { class: "hint" }, `${c.host}:${c.port}`),
-        h("span", { class: "pill warn", title: t("'서버 등록'을 눌러야 구성원이 접속할 수 있습니다") }, t("등록 전")), h("span", { class: "spacer" }),
+        h("span", { class: "pill warn", title: t("'조직 서버로 등록'을 눌러야 구성원이 접속할 수 있습니다") }, t("등록 전")), h("span", { class: "spacer" }),
         h("button", { class: "btn small primary", onclick: busy(async () => {
           if ((await prepareModal(c.name)) !== 1) return;
           let id = "";
@@ -767,14 +767,14 @@ function paintServers(body: HTMLElement, v: OrgView, ov: Overview, repaint: () =
             if (!(e instanceof Error && e.message === "not applied")) toast(errText(e), "err");
           }
           await repaint();
-        }) }, t("서버 등록")))));
+        }) }, t("조직 서버로 등록")))));
   } };
   for (const s of ready) {
     const differs = serverDiffers(s);
     const enrolled = s.enrolled_at !== null;
     const act = (label: string, fn: () => Promise<void>, kind = "", title = "") => h("button", { class: `btn small ${kind}`, title, onclick: busy(fn) }, label);
     const actions: HTMLElement[] = [];
-    actions.push(act(enrolled ? t("서버 인증서 갱신") : t("서버 등록"), async () => {
+    actions.push(act(enrolled ? t("서버 인증서 갱신") : t("조직 서버로 등록"), async () => {
       if ((await prepareModal(s.name)) !== 1) return;
       await enrollNow(s.id, s.name);
       await repaint();
@@ -791,7 +791,7 @@ function paintServers(body: HTMLElement, v: OrgView, ov: Overview, repaint: () =
       await repaint();
     }));
     if (enrolled && s.admin_account) {
-      if (v.emergency.exists && !s.emergency_installed) actions.push(act(t("비상 키 넣기"), async () => { await api.org("emergency_put", { server_id: s.id }); toast(t("비상 키를 서버에 넣었습니다"), "ok"); await repaint(); }, "", t("이 서버에 조직의 비상 키(공개 부분)를 넣습니다. 서버 등록 때 함께 들어가지만, 비상 키를 나중에 만들었거나 넣지 못했을 때 씁니다")));
+      if (v.emergency.exists && !s.emergency_installed) actions.push(act(t("비상 키 넣기"), async () => { await api.org("emergency_put", { server_id: s.id }); toast(t("비상 키를 서버에 넣었습니다"), "ok"); await repaint(); }, "", t("이 서버에 조직의 비상 키(공개 부분)를 넣습니다. 조직 서버로 등록할 때 함께 들어가지만, 비상 키를 나중에 만들었거나 넣지 못했을 때 씁니다")));
       if (s.locked) {
         actions.push(act(t("잠금 풀기"), async () => {
           const pick = await modal(t("조직 전용 잠금 풀기"), h("p", {}, t("{0} 서버의 잠금을 풉니다. 비밀번호 로그인과 개인 키 로그인이 설정대로 다시 가능해집니다. 조직 인증서 로그인과 비상 키는 그대로입니다.", s.name)), [{ label: t("취소"), kind: "ghost" }, { label: t("잠금 풀기"), kind: "primary" }]);
@@ -825,7 +825,7 @@ function paintServers(body: HTMLElement, v: OrgView, ov: Overview, repaint: () =
     }, "danger"));
     body.append(h("div", { class: `org-server ${enrolled ? "" : "dim"}`, "data-server": s.name },
       h("div", { class: "org-srow" }, h("b", {}, s.name), h("span", { class: "hint" }, `${s.host}:${s.port}`),
-        enrolled ? h("span", { class: "pill ok" }, t("등록됨 {0}", fmtDate(s.enrolled_at!))) : h("span", { class: "pill warn", title: t("'서버 등록'을 눌러야 구성원이 접속할 수 있습니다") }, t("등록 전")),
+        enrolled ? h("span", { class: "pill ok" }, t("등록됨 {0}", fmtDate(s.enrolled_at!))) : h("span", { class: "pill warn", title: t("'조직 서버로 등록'을 눌러야 구성원이 접속할 수 있습니다") }, t("등록 전")),
         s.locked ? h("span", { class: "pill ok", title: t("이 서버는 조직이 발급한 인증서(와 호스트의 비상 키)로만 들어올 수 있습니다") }, t("🔒 조직 전용")) : null,
         differs && enrolled ? h("span", { class: "pill warn", title: t("조직의 접속 권한 설정과 서버가 다릅니다. '접속 권한 동기화'를 누르세요") }, t("서버와 다름")) : null, h("span", { class: "spacer" }), ...actions),
       enrolled ? h("div", { class: "hint" }, s.admin_account ? t("조직 관리 계정: {0}", s.admin_account) : t("조직 관리 계정이 아직 없습니다 — '서버 인증서 갱신'을 누르면 만들고, 그 뒤로는 sudo 비밀번호를 묻지 않습니다")) : null,
