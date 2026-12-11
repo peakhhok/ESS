@@ -19,7 +19,11 @@
 - **sudo 권한 화면이 서버 설정에 오류가 없는데도 '설정 오류'로 막던 문제**: `/etc/sudoers.d` 안 파일의 권한이 0440 이 아니면(예: 0644) `visudo -c` 가 경고만으로도 실패로 끝나는데, 이것을 설정 오류로 보고 화면을 막았습니다. 이제 권한 경고만 있으면 안내만 하고 그대로 쓸 수 있으며, 진짜 문법 오류만 막습니다.
 - **sudo 권한 화면의 '서버의 모든 sudo 파일'에 설명을 자세히 붙였습니다**: 파일마다 무엇인지와, 규칙 줄마다 "누가·어디서·어떤 권한으로·무엇을·비밀번호 여부"를 쉬운 말과 위험도 표시로 풀어 적습니다.
 
-@@E@@
+### 보안 리포트
+- **비밀번호 로그인 판정이 더 정확해졌습니다**: `PasswordAuthentication` 뿐 아니라 키보드 입력(PAM) 로그인(`KbdInteractiveAuthentication` + `UsePAM`, 우분투 기본 구성)과 `AuthenticationMethods` 도 함께 보고 "키 전용"인지 판단합니다. 비밀번호 정책 섹션 생략, faillock·fail2ban 등급, 기본 점검 항목이 이 판단을 따릅니다.
+- **오탐 줄임**: `$2a$` bcrypt 해시를 약하다고 하지 않습니다. 주석 처리된 줄(`#`)은 설정으로 세지 않습니다(pwquality·pwhistory·faillock·자동 업데이트). ufw·firewalld 없이 nftables·iptables 를 직접 쓰는 서버는 '방화벽 없음' 경고 대신 "ESS 가 규칙을 읽지 못해 확인 못 함"으로 알립니다.
+- **새 점검**: sudoers 의 `Defaults !authenticate`(전역은 문제, 특정 계정은 주의), 지원이 끝난 운영체제(우분투 16.04·18.04·20.04 등), 서명 검사를 건너뛰는 패키지 저장소(`gpgcheck=0`·`trusted=yes`), `/etc/sudoers.d` 파일 권한, SSH 호스트 키·`sshd_config.d` 파일 권한, 다른 사람이 쓸 수 있는 홈 폴더, 암호 없는 개인키(알림만, 키 내용은 보지 않음), `StrictModes no`·`HostbasedAuthentication yes`·`IgnoreRhosts no`·`LogLevel` 과 `Match` 블록 안내. 모두 근거 패널과 설정 파일 위치가 붙습니다.
+
 ## 1.3.0 (관리자 아래 사용자·서버 상속, sudo 권한 화면)
 
 ### 새로 생긴 것
