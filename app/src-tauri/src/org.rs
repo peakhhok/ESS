@@ -1750,9 +1750,10 @@ mod tests {
         let park = id_of(&s, "park");
         let web = s.add_server("web", "10.0.0.1", 22, "vault-web").unwrap();
         s.grant(&park, &web, None, false).unwrap();
+        let before = now(); // taken before issuing: a slow machine may tick over to the next second in between
         s.issue_check(&park, &web).unwrap();
         let serial = s.view().unwrap().issued[0].serial;
-        assert!(serial >= now(), "serials follow the clock: {serial}");
+        assert!(serial >= before, "serials follow the clock: {serial} < {before}");
         // another process (here: another service object) cannot open the same file while this one has it
         let second = OrgService::new(d.path().join("organization.ess-org"));
         let err = second.unlock(PW).unwrap_err().to_string();
