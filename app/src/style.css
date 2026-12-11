@@ -1285,3 +1285,14 @@ body.airgap .nav .logo b { color: var(--warn); }
 .sd-form { display: flex; flex-direction: column; gap: 10px; }
 .sd-form textarea { width: 100%; box-sizing: border-box; font-family: var(--mono, monospace); }
 .sd-preview { border-top: 1px solid var(--line); padding-top: 8px; }
+
+.sd-entry { border-bottom: 1px solid var(--line); }
+.sd-entry:last-child { border-bottom: 0; }
+.sd-entry .sd-row { border-bottom: 0; padding-bottom: 2px; }
+.sd-explain { display: flex; gap: 8px; align-items: baseline; padding: 0 10px 8px; font-size: 12.5px; line-height: 1.5; color: var(--muted); }
+.sd-explain.high { color: #fca5a5; }
+.sd-lv { flex: none; font-size: 11px; }
+.sd-lv.high { color: #fca5a5; border-color: #7f1d1d; }
+.sd-lv.mid { color: #fbbf24; border-color: #78350f; }
+.sd-lv.low { color: var(--muted); }
+.sd-fnote { font-size: 12.5px; line-height: 1.5; margin: 4px 0 6px; }

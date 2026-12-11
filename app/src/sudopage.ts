@@ -138,7 +138,7 @@ export function renderSudo(container: HTMLElement, ov: Overview) {
 
     // ---- everything else, read-only ----
     statusEl.append(h("div", { class: "fw-sec", style: "margin-top:10px" }, t("서버의 모든 sudo 파일 (읽기 전용)")));
-    statusEl.append(h("div", { class: "muted", style: "font-size:12px" }, t("여기에 나오는 파일은 이 앱이 바꾸지 않습니다. 같은 사람에게 규칙이 여러 개면, 나중에 읽는 규칙(파일 이름 순서)이 우선합니다.")));
+    statusEl.append(h("div", { class: "muted", style: "font-size:12px" }, t("여기에 나오는 파일은 이 앱이 바꾸지 않습니다. sudo 는 /etc/sudoers 를 먼저 읽고, 이어서 /etc/sudoers.d 안의 파일을 이름 순서(숫자·영문 순)로 읽습니다. 같은 계정에 규칙이 여러 개면 나중에 읽은 규칙이 이깁니다. 그래서 파일 이름 앞에 90- 같은 숫자를 붙여 순서를 정하기도 합니다. 규칙 줄마다 무슨 뜻인지 풀어 적었습니다. Defaults 같은 설정 줄은 규칙이 아니라서 '규칙 n줄'에 세지 않고, '원문 보기'에서 볼 수 있습니다.")));
     for (const f of st.files) statusEl.append(fileBox(f));
     statusEl.append(h("div", { class: "muted", style: "font-size:12px;margin-top:6px" }, t("안전 장치: {0}", SAFE)));
 
@@ -221,16 +221,51 @@ export function renderSudo(container: HTMLElement, ov: Overview) {
   }
 }
 
+/** One plain sentence for a rule line: who, with or without a password, as whom, what, and how far that reaches. */
+function explain(e: SudoEntry): { level: "high" | "mid" | "low"; label: string; text: string } {
+  const group = e.who.startsWith("%");
+  const who = group ? t("{0} 그룹에 속한 모든 계정은", e.who.slice(1)) : e.who === "ALL" ? t("모든 계정은") : t("{0} 계정은", e.who);
+  const nopw = e.nopasswd === true;
+  const pw = nopw ? t("비밀번호 확인 없이") : t("자기 계정의 비밀번호를 입력하면");
+  const asRoot = !e.run_as || e.run_as === "ALL" || e.run_as === "ALL:ALL" || e.run_as === "root";
+  const as = asRoot ? t("root(최고 관리자) 권한으로") : t("{0} 의 권한으로", e.run_as);
+  const all = e.commands.includes("ALL");
+  const what = all ? t("모든 명령을") : t("아래 {0}개 명령만", e.commands.length);
+  // one template, so that the English can put the words in its own order
+  const line = t("{0} {1} {2} {3} 실행할 수 있습니다.", who, pw, as, what);
+  if (e.who === "root") return { level: "low", label: t("기본"), text: t("root 는 원래 모든 권한을 가지고 있어서, 이 줄은 형식상 있는 것입니다.") };
+  if (all) {
+    return nopw && asRoot
+      ? { level: "high", label: t("위험 높음"), text: `${line} ${t("사실상 비밀번호가 없는 root 입니다. 이 계정에 접속할 수 있는 사람은 누구나 서버를 완전히 제어할 수 있습니다.")}` }
+      : { level: "mid", label: asRoot ? t("관리자급") : t("주의"), text: `${line} ${asRoot ? t("서버 관리자와 같은 권한이지만, 실행할 때마다 비밀번호를 확인합니다.") : ""}`.trim() };
+  }
+  return { level: nopw ? "mid" : "low", label: nopw ? t("주의") : t("제한적"), text: `${line} ${t("그 밖의 명령은 sudo 로 실행할 수 없습니다.")}` };
+}
+
+/** What a file is, in words. */
+function fileNote(f: SudoFile): string {
+  if (f.kind === "main") return t("sudo 의 기본 설정 파일입니다. sudo 는 이 파일을 가장 먼저 읽습니다. 보통 root 와 관리자 그룹(sudo·wheel)에 전체 권한을 주고, 끝에서 /etc/sudoers.d 폴더의 파일들을 이어서 읽어 옵니다.");
+  if (f.kind === "org") return t("조직 화면에서 sudo 를 준 계정의 파일입니다. 여기서 바꾸지 않고 조직 화면의 '접속 권한'에서 바꿉니다.");
+  if (f.kind === "rule") return t("이 앱이 만든 규칙입니다. 위의 '이 앱으로 만든 규칙'에서 고치거나 지웁니다.");
+  if (!f.entries.length) return f.name === "README" ? t("이 폴더에 대한 안내 문서입니다. 설명뿐이라 sudo 권한에는 영향이 없습니다.") : t("규칙이 없는 파일입니다. 설명(# 로 시작하는 줄)이나 Defaults(sudo 의 기본 동작 설정)만 들어 있어서 누구에게도 권한을 주지 않습니다. 내용은 '원문 보기'에서 볼 수 있습니다.");
+  return t("서버에서 직접 만들었거나 다른 프로그램이 만든 파일입니다. 누가 만들었는지는 이 화면으로 알 수 없습니다. 이 파일의 규칙도 sudo 는 그대로 적용합니다.");
+}
+
 function fileBox(f: SudoFile): HTMLElement {
   const kind = f.kind === "main" ? t("기본 파일") : f.kind === "org" ? t("조직 기능이 관리") : f.kind === "rule" ? t("이 앱의 규칙") : t("그 밖의 파일");
-  const rows = f.entries.map((e: SudoEntry) => h("div", { class: "sd-row sd-ro" },
-    h("span", {}, whoText(e.who)),
-    h("span", { class: "muted" }, e.hosts === "ALL" ? "" : t("호스트 {0}", e.hosts)),
-    h("span", {}, h("span", { class: `pill ${e.nopasswd === true ? "warn" : ""}` }, passText(e)), e.run_as && e.run_as !== "ALL" && e.run_as !== "ALL:ALL" ? h("span", { class: "muted", style: "margin-left:6px" }, t("{0} 권한으로", e.run_as)) : null),
-    cmdChips(e.commands)));
+  const rows = f.entries.map((e: SudoEntry) => {
+    const x = explain(e);
+    return h("div", { class: "sd-entry" },
+      h("div", { class: "sd-row sd-ro" },
+        h("span", {}, whoText(e.who)),
+        h("span", { class: "muted" }, e.hosts === "ALL" ? "" : t("호스트 {0}", e.hosts)),
+        h("span", {}, h("span", { class: `pill ${e.nopasswd === true ? "warn" : ""}` }, passText(e)), e.run_as && e.run_as !== "ALL" && e.run_as !== "ALL:ALL" ? h("span", { class: "muted", style: "margin-left:6px" }, t("{0} 권한으로", e.run_as)) : null),
+        cmdChips(e.commands)),
+      h("div", { class: `sd-explain ${x.level}` }, h("span", { class: `pill sd-lv ${x.level}` }, x.label), h("span", {}, x.text)));
+  });
   return h("details", { class: "sd-file", "data-file": f.name },
     h("summary", {}, h("span", { class: "mono" }, f.name), h("span", { class: "pill", style: "margin-left:8px" }, kind), h("span", { class: "muted", style: "margin-left:8px" }, f.entries.length ? t("규칙 {0}줄", f.entries.length) : t("규칙 없음"))),
-    ...(f.kind === "org" ? [h("div", { class: "muted", style: "font-size:12px" }, t("조직 화면에서 sudo 를 준 계정의 파일입니다. 여기서 바꾸지 않고 조직 화면의 '접속 권한'에서 바꿉니다."))] : []),
+    h("div", { class: "muted sd-fnote" }, fileNote(f)),
     h("div", { class: "fw-rules" }, ...rows),
     h("details", { class: "sd-raw" }, h("summary", { class: "muted" }, t("원문 보기")), h("pre", { class: "sd-pre" }, f.text)));
 }
