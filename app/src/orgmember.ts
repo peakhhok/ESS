@@ -5,6 +5,7 @@
 import { api, errText } from "./api";
 import { clear, copyText, field, fmtDateTime, h, modal, strengthHint, toast } from "./util";
 import { t } from "./i18n";
+import { updateBanner } from "./lock";
 import qrcode from "qrcode-generator";
 
 export type MemberStatus = {
@@ -33,6 +34,8 @@ export async function paintMember(page: HTMLElement, st: MemberStatus, repaint: 
     h("h1", {}, t("🏢 조직")),
     h("div", { class: "sub" }, t("조직의 관리자가 허락한 서버에, 개인 키 없이 짧게 쓰고 사라지는 인증서로 접속합니다.")),
   );
+  // the menu (with its "new version" button) is hidden until somebody has signed in, so a new version is announced here
+  if (!st.configured || !st.signed_in) page.append(updateBanner());
   if (!st.configured) return paintPair(page, repaint, back);
   if (!st.signed_in) return paintSignIn(page, st, repaint);
   if (st.stage === "change_password") return paintChangePassword(page, st, repaint);

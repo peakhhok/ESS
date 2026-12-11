@@ -11,7 +11,7 @@ export function rememberCheckUpdates(on: boolean) { try { localStorage.setItem(C
 const checkWanted = () => { try { return localStorage.getItem(CHECK_KEY) !== "0"; } catch { return true; } };
 let lastCheck = 0;
 
-function updateBanner(): HTMLElement {
+export function updateBanner(): HTMLElement {
   const box = h("div", { class: "callout lock-update", hidden: true });
   const paint = () => {
     const u = getAvailableUpdate();
@@ -22,7 +22,9 @@ function updateBanner(): HTMLElement {
       h("button", { class: "btn small primary", type: "button", onclick: () => void updateDialog(u, true) }, t("지금 업데이트")));
   };
   paint();
-  onUpdateChange(() => { if (box.isConnected) paint(); });
+  // an answer can arrive before the box is on the page: paint anyway, and stop only once it has been there and is gone
+  let seen = false;
+  onUpdateChange(() => { if (box.isConnected) seen = true; else if (seen) return; paint(); });
   if (checkWanted() && Date.now() - lastCheck > 10 * 60_000) { lastCheck = Date.now(); void checkSilently(); }
   return box;
 }
