@@ -17,6 +17,8 @@ export type MemberStatus = {
   signed_in: boolean;
   stage: "change_password" | "totp_setup" | "ready" | null;
   role: string | null;
+  record?: boolean;
+  record_required?: boolean;
 };
 
 type MemberServer = { id: string; name: string; host: string; port: number; account: string; expires_at: number | null };
@@ -214,6 +216,9 @@ async function paintServers(page: HTMLElement, st: MemberStatus, repaint: () => 
   page.append(h("div", { class: "org-head" },
     h("div", {}, h("h2", {}, `${st.org ?? ""} · ${st.username ?? ""}`), h("div", { class: "sub" }, t("아래 서버는 서버 목록에서 접속할 수 있습니다."))),
     logoutButton(repaint, true)));
+  if (st.record) page.append(h("div", { class: "callout warn" }, st.record_required
+    ? t("이 조직은 터미널에 나오는 내용을 기록합니다. 기록을 보낼 수 없으면 터미널이 열리지 않거나 닫힙니다.")
+    : t("이 조직은 터미널에 나오는 내용을 기록합니다. 비밀번호처럼 화면에 나오지 않는 입력은 남지 않습니다.")));
   const box = h("div", { class: "card org-form" }, h("div", { class: "hint" }, t("불러오는 중…")));
   page.append(box);
   let list: MemberServer[];

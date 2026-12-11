@@ -865,19 +865,39 @@ async fn open_terminal(
         // user switched that off globally or for this server.
         fix_vi: state.svc.should_auto_fix_vi(&server_id).map_err(e)?,
     };
-    let opened = ess_ssh::open_terminal_with(&server, &key, &via, cols, rows, ess_ssh::Timeouts::default(), options)
-        .await
-        .map_err(e)?;
+    // Member product: an organization that records its members' terminals starts the recording before anything
+    // connects (and, when it requires one, refuses the terminal if it cannot be started).
+    #[cfg(feature = "member")]
+    let rec = match server_id.strip_prefix(service::ORG_CONN_PREFIX) {
+        Some(org_id) => state.org.rec_begin(org_id).await.map_err(e)?,
+        None => None,
+    };
+    let opened = match ess_ssh::open_terminal_with(&server, &key, &via, cols, rows, ess_ssh::Timeouts::default(), options).await {
+        Ok(o) => o,
+        Err(err) => {
+            #[cfg(feature = "member")]
+            if let Some(r) = &rec {
+                r.finish();
+            }
+            return Err(e(err));
+        }
+    };
     let (handle, mut rx, tracking, vi) = (opened.handle, opened.events, opened.tracking, opened.vi);
     let id = session_id;
     state.svc.register_terminal(id.clone(), handle).await;
     state.svc.activity("connect", "터미널을 열었습니다", Some(&server_id));
 
     // 세션 기록: only for a server that has it switched on. Trouble here must never stop the terminal.
-    let (mut logw, log_note) = match state.svc.session_log_writer(&server_id) {
+    #[cfg_attr(not(feature = "member"), allow(unused_mut))]
+    let (mut logw, mut log_note) = match state.svc.session_log_writer(&server_id) {
         Ok(w) => (w, None),
         Err(err) => (None, Some(format!("\r\n[ESS] 세션 기록을 시작하지 못했습니다: {err} / Could not start the session recording.\r\n"))),
     };
+    #[cfg(feature = "member")]
+    if rec.is_some() {
+        log_note = Some("\r\n[ESS] 이 조직은 이 터미널의 화면을 기록합니다. / This organization records what this terminal shows.\r\n".to_string());
+    }
+
     let svc = state.svc.clone();
     let sid = id;
     tauri::async_runtime::spawn(async move {
@@ -902,6 +922,20 @@ async fn open_terminal(
                     logw = None;
                 }
             }
+            #[cfg(feature = "member")]
+            if let Some(r) = rec.as_ref() {
+                if let ess_ssh::TerminalEvent::Data(d) = &ev {
+                    r.push(d);
+                }
+                // the organization requires the recording and it cannot be delivered: the terminal ends here
+                if r.failed() {
+                    let _ = app.emit(&event, json!({ "kind": "data", "data": B64.encode("\r\n[ESS] 조직이 요구하는 터미널 기록을 보낼 수 없어 터미널을 닫습니다. / The required recording cannot be delivered; closing this terminal.\r\n") }));
+                    if let Ok(h) = svc.terminal(&sid).await {
+                        h.close().await;
+                    }
+                    break;
+                }
+            }
             let payload = match ev {
                 ess_ssh::TerminalEvent::Data(d) => json!({ "kind": "data", "data": B64.encode(d) }),
                 ess_ssh::TerminalEvent::Exit(c) => json!({ "kind": "exit", "code": c }),
@@ -911,6 +945,10 @@ async fn open_terminal(
         }
         if let Some(w) = logw.take() {
             let _ = w.finish();
+        }
+        #[cfg(feature = "member")]
+        if let Some(r) = rec.as_ref() {
+            r.finish();
         }
         svc.forget_terminal(&sid).await;
     });

@@ -86,7 +86,23 @@ pub struct LinkState {
     lockouts: Mutex<Lockouts>,
     gate: Mutex<Gate>,
     server: Mutex<Option<ess_link::ServerHandle>>,
+    /// Recordings being written: recording id -> who and how far.
+    recs: Mutex<HashMap<String, Rec>>,
 }
+
+/// One member terminal being recorded.
+struct Rec {
+    member_id: String,
+    writer: ess_core::sesslog::LogWriter,
+    next_seq: u64,
+    last: u64,
+}
+
+/// Most recordings written at once, and the most one request may carry (decoded).
+const MAX_RECS: usize = 256;
+const MAX_REC_CHUNK: usize = 256 * 1024;
+/// A recording nobody has written to for this long is closed.
+const REC_IDLE_SECS: u64 = 600;
 
 /// Verifying against this takes as long as verifying against a real hash.
 fn dummy_hash() -> &'static str {
@@ -116,6 +132,9 @@ pub struct LoginOk {
     pub org: String,
     /// The organization's idle-lock requirement in minutes (0: none).
     pub lock_minutes: u32,
+    /// The organization records members' terminals, and refuses a terminal it cannot record.
+    pub record: bool,
+    pub record_required: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -309,7 +328,8 @@ impl OrgService {
         let org = self.with(|s| Ok(s.data().org.name.clone())).map_err(|_| deny())?;
         let role = self.with(|s| Ok(role_text(s.data().org.member(&snap.id).map(|m| m.role).unwrap_or(Role::User)).to_string())).map_err(|_| deny())?;
         let lock_minutes = self.with(|s| Ok(s.data().settings.member_lock_minutes)).unwrap_or(0);
-        Ok(LoginOk { token: self.open_session(&snap.id, stage, redo, t), stage, username: username.to_string(), role, org, lock_minutes })
+        let (record, record_required) = self.with(|s| Ok((s.data().settings.record_sessions, s.data().settings.record_required))).unwrap_or((false, false));
+        Ok(LoginOk { token: self.open_session(&snap.id, stage, redo, t), stage, username: username.to_string(), role, org, lock_minutes, record, record_required })
     }
 
     /// The TOTP code (or a recovery code) of an enrolled member. The accepted time step (or the used-up recovery
@@ -514,6 +534,105 @@ impl OrgService {
         self.with(|s| Ok((s.data().org.name.clone(), s.data().settings.otp_required)))
     }
 
+    // ---- recording of members' terminals -------------------------------------------------------
+
+    fn rec_root(&self) -> std::path::PathBuf {
+        self.path.parent().map(std::path::Path::to_path_buf).unwrap_or_default().join("org-session-logs")
+    }
+
+    fn rec_key(s: &OrgStore<Payload>) -> ess_core::crypto::SecretKey {
+        ess_core::sesslog::derive_key_from(s.secrets().ca_private_openssh().as_bytes())
+    }
+
+    /// Close the recordings nobody writes to any more (the member's PC went away).
+    fn rec_sweep(recs: &mut HashMap<String, Rec>, t: u64) {
+        let stale: Vec<String> = recs.iter().filter(|(_, r)| t.saturating_sub(r.last) >= REC_IDLE_SECS).map(|(k, _)| k.clone()).collect();
+        for k in stale {
+            if let Some(r) = recs.remove(&k) {
+                let _ = r.writer.finish();
+            }
+        }
+    }
+
+    /// A signed-in member opens a terminal on a server they may reach: start its recording.
+    pub fn link_rec_start(&self, tok: &str, server_id: &str) -> Result<String> {
+        let t = now();
+        let (id, _) = self.session(tok, &[Stage::Ready], t)?;
+        let (key, username, server_name, days) = self.with(|s| {
+            if !s.data().settings.record_sessions {
+                return Err(inv("이 조직은 터미널을 기록하지 않습니다"));
+            }
+            let m = Self::live_member(s, &id)?;
+            s.data().org.effective_grant(&id, server_id, t).ok_or_else(|| inv("이 서버에 대한 권한이 없거나 만료됐습니다"))?;
+            let server = s.data().org.server(server_id).ok_or_else(|| inv("서버를 찾을 수 없습니다"))?;
+            Ok((Self::rec_key(s), m.username.clone(), server.name.clone(), s.data().settings.record_days.unwrap_or(RECORD_DAYS_DEFAULT)))
+        })?;
+        let root = self.rec_root();
+        ess_core::sesslog::prune(&root, days, ess_core::sesslog::MAX_TOTAL_BYTES, t);
+        let writer = ess_core::sesslog::LogWriter::create_for(&root, key, server_id, &server_name, &username, t).map_err(|e| inv(format!("기록을 시작하지 못했습니다: {e}")))?;
+        let rec_id = token();
+        let mut recs = self.link().recs.lock().unwrap_or_else(|e| e.into_inner());
+        Self::rec_sweep(&mut recs, t);
+        if recs.len() >= MAX_RECS {
+            let _ = writer.finish();
+            return Err(inv("동시에 기록할 수 있는 터미널 수를 넘었습니다"));
+        }
+        recs.insert(rec_id.clone(), Rec { member_id: id, writer, next_seq: 0, last: t });
+        Ok(rec_id)
+    }
+
+    /// The next piece of a recording. A piece that was already written (a retry) is accepted and ignored; one that
+    /// skips ahead is refused, so nothing is ever recorded out of order.
+    pub fn link_rec_data(&self, tok: &str, rec_id: &str, seq: u64, data_b64: &str) -> Result<()> {
+        use base64::Engine;
+        let t = now();
+        let (id, _) = self.session(tok, &[Stage::Ready], t)?;
+        if data_b64.len() > MAX_REC_CHUNK * 4 / 3 + 8 {
+            return Err(inv("한 번에 보낼 수 있는 크기를 넘었습니다"));
+        }
+        let data = base64::engine::general_purpose::STANDARD.decode(data_b64).map_err(|_| inv("기록 데이터가 올바르지 않습니다"))?;
+        let mut recs = self.link().recs.lock().unwrap_or_else(|e| e.into_inner());
+        let r = recs.get_mut(rec_id).filter(|r| r.member_id == id).ok_or_else(|| inv("이 기록은 이미 끝났습니다"))?;
+        if seq < r.next_seq {
+            return Ok(());
+        }
+        if seq > r.next_seq {
+            return Err(inv("기록 순서가 맞지 않습니다"));
+        }
+        r.writer.write(&data).and_then(|_| r.writer.flush()).map_err(|e| inv(format!("기록을 저장하지 못했습니다: {e}")))?;
+        r.next_seq += 1;
+        r.last = t;
+        Ok(())
+    }
+
+    pub fn link_rec_end(&self, tok: &str, rec_id: &str) -> Result<()> {
+        let (id, _) = self.session(tok, &[Stage::Ready], now())?;
+        let mut recs = self.link().recs.lock().unwrap_or_else(|e| e.into_inner());
+        if recs.get(rec_id).is_some_and(|r| r.member_id == id) {
+            if let Some(r) = recs.remove(rec_id) {
+                let _ = r.writer.finish();
+            }
+        }
+        Ok(())
+    }
+
+    /// The recordings, newest first (the administrator's screen).
+    pub fn rec_list(&self) -> Result<Vec<ess_core::sesslog::LogInfo>> {
+        let key = self.with(|s| Ok(Self::rec_key(s)))?;
+        Ok(ess_core::sesslog::list(&self.rec_root(), &key, None))
+    }
+
+    /// One recording as text for the screen: (info, text, cut short).
+    pub fn rec_text(&self, id: &str, max: usize) -> Result<(ess_core::sesslog::LogMeta, String, bool)> {
+        let key = self.with(|s| Ok(Self::rec_key(s)))?;
+        ess_core::sesslog::read_text(&self.rec_root(), &key, id, max)
+    }
+
+    pub fn rec_delete(&self, id: &str) -> Result<()> {
+        self.with(|_| Ok(()))?;
+        ess_core::sesslog::delete(&self.rec_root(), id)
+    }
+
     pub fn link_logout(&self, tok: &str) {
         self.link().sessions.lock().unwrap_or_else(|e| e.into_inner()).remove(tok);
     }
@@ -619,12 +738,15 @@ fn handle_blocking(svc: &OrgService, ip: IpAddr, req: &Value) -> Value {
         }
     }
     let out: Result<Value> = match op.as_str() {
-        "login" => svc.link_login(ip, &text(req, "username"), &text(req, "password"), &text(req, "code")).map(|l| json!({ "ok": true, "token": l.token, "stage": l.stage, "username": l.username, "role": l.role, "org": l.org, "lock_minutes": l.lock_minutes })),
+        "login" => svc.link_login(ip, &text(req, "username"), &text(req, "password"), &text(req, "code")).map(|l| json!({ "ok": true, "token": l.token, "stage": l.stage, "username": l.username, "role": l.role, "org": l.org, "lock_minutes": l.lock_minutes, "record": l.record, "record_required": l.record_required })),
         "change_password" => svc.link_change_password(&tok, &text(req, "old"), &text(req, "new")).map(|st| json!({ "ok": true, "stage": st })),
         "totp_begin" => svc.link_totp_begin(&tok).map(|i| json!({ "ok": true, "secret": i.secret, "uri": i.uri, "recovery_codes": i.recovery_codes })),
         "totp_confirm" => svc.link_totp_confirm(&tok, &text(req, "code")).map(|st| json!({ "ok": true, "stage": st })),
         "servers" => svc.link_servers(&tok).map(|v| json!({ "ok": true, "servers": v })),
         "issue" => svc.link_issue(&tok, &text(req, "server_id"), &text(req, "public_key")).map(|i| json!({ "ok": true, "certificate": i.certificate, "account": i.account, "host": i.host, "port": i.port, "server_name": i.server_name, "valid_before": i.valid_before, "host_key_fingerprint": i.host_key_fingerprint })),
+        "rec_start" => svc.link_rec_start(&tok, &text(req, "server_id")).map(|id| json!({ "ok": true, "rec_id": id })),
+        "rec_data" => svc.link_rec_data(&tok, &text(req, "rec_id"), req.get("seq").and_then(Value::as_u64).unwrap_or(u64::MAX), &text(req, "data")).map(|_| json!({ "ok": true })),
+        "rec_end" => svc.link_rec_end(&tok, &text(req, "rec_id")).map(|_| json!({ "ok": true })),
         "info" => svc.link_info().map(|(org, otp)| json!({ "ok": true, "org": org, "otp": otp })),
         "logout" => {
             svc.link_logout(&tok);

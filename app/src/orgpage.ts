@@ -216,6 +216,22 @@ function paintSettings(body: HTMLElement, v: OrgView, repaint: () => Promise<voi
       h("button", { class: "btn primary", onclick: busy(async () => {
         await api.org("member_lock_set", { minutes: Number(lockMin.value) }); toast(t("저장했습니다")); await repaint();
       }) }, t("저장"))))));
+  const recOn = h("input", { type: "checkbox" }) as HTMLInputElement;
+  recOn.checked = v.settings.record_sessions;
+  const recReq = h("input", { type: "checkbox" }) as HTMLInputElement;
+  recReq.checked = v.settings.record_required;
+  const recDays = h("input", { type: "number", min: "1", max: "3650", step: "1", value: String(v.settings.record_days), style: "width:5em" }) as HTMLInputElement;
+  body.append(h("div", { class: "card org-form" },
+    h("h2", {}, t("구성원 터미널 기록")),
+    h("p", { class: "hint" }, t("켜면 구성원이 조직 서버에서 연 터미널에 나온 내용(입력한 명령은 서버가 되돌려 보여 주는 것까지)이 이 PC 에 암호화되어 저장되고, '세션 기록'에서 볼 수 있습니다. 비밀번호처럼 화면에 나오지 않는 입력과 vim·top 같은 전체 화면 프로그램의 화면은 남지 않습니다. 구성원에게는 로그인할 때와 터미널을 열 때마다 기록된다고 알립니다. 터미널을 새로 열 때부터 적용됩니다.")),
+    h("div", { class: "org-inline" }, h("label", { class: "check", style: "flex:1" }, recOn, " ", t("구성원 터미널 기록하기"))),
+    h("div", { class: "field" }, h("span", { class: "label" }, t("보관 기간")), h("div", { class: "org-inline" }, recDays, h("span", {}, t("일 (지나면 자동으로 지웁니다)")))),
+    h("div", { class: "org-inline" }, h("label", { class: "check", style: "flex:1" }, recReq, " ", t("기록할 수 없으면 터미널을 열지 못하게 하기")),
+      h("button", { class: "btn primary", onclick: busy(async () => {
+        await api.org("record_set", { on: recOn.checked, days: Number(recDays.value), required: recReq.checked }); toast(t("저장했습니다")); await repaint();
+      }) }, t("저장"))),
+    h("p", { class: "hint" }, t("기록은 이 PC(호스트)가 켜져 있고 구성원 PC 와 연결되어 있어야 남습니다. 마지막 항목을 켜면 호스트에 닿지 못할 때 구성원이 서버에 접속하지 못하고, 접속 중에 1분 넘게 기록을 보내지 못하면 그 터미널이 닫힙니다.")),
+    h("p", { class: "hint" }, t("이 PC 에서 직접(관리자 제품으로) 연 터미널은 이 기록에 들어가지 않습니다. 서버의 sshd 접속 기록과는 별개입니다."))));
   paintRetired(body, v, repaint);
   // the organization file itself: CA, backup, its password
   paintFile(body, v);
@@ -902,6 +918,15 @@ function emergencyPanel(v: OrgView, repaint: () => Promise<void>): HTMLElement {
   return box;
 }
 
+/** Members connect straight to the address the organization stores, so one that only this PC can use is a problem. */
+function addressWarning(host: string, viaHop: boolean): HTMLElement | string {
+  const local = /^(localhost|127\.\d+\.\d+\.\d+|::1|\[::1\])$/i.test(host.trim());
+  if (!local && !viaHop) return "";
+  return h("div", { class: "callout warn" }, local
+    ? t("이 서버의 주소는 '{0}' 입니다. 구성원은 이 주소로 자기 PC 에서 직접 접속하므로, 이 PC 안에서만 통하는 주소라면 구성원이 접속하지 못합니다(10061 오류). 구성원 PC 에서 닿는 주소로 서버 주소를 바꾼 뒤 등록하세요.", host)
+    : t("이 서버는 다른 서버를 거쳐(경유) 접속하도록 되어 있습니다. 구성원은 경유 없이 서버 주소로 직접 접속하므로, 구성원 PC 에서 그 주소로 바로 닿지 않으면 접속하지 못합니다."));
+}
+
 function paintServers(body: HTMLElement, v: OrgView, ov: Overview, repaint: () => Promise<void>) {
   // Every server of the vault is listed. Those not prepared yet are dimmed with a "조직 서버로 등록" button, which also
   // puts the server into the organization (no separate import step).
@@ -910,7 +935,7 @@ function paintServers(body: HTMLElement, v: OrgView, ov: Overview, repaint: () =
   if (!v.servers.length && !candidates.length) body.append(h("p", { class: "hint" }, t("금고에 등록된 서버가 없습니다. 먼저 '서버' 메뉴에서 서버를 추가하세요.")));
   else body.append(h("p", { class: "hint" }, t("금고의 서버가 모두 보입니다. 흐린 서버는 '조직 서버로 등록'을 누르면 이 조직의 인증서를 믿도록 설정되어 조직에 등록됩니다.")));
   if (v.servers.length) body.append(emergencyPanel(v, repaint));
-  const prepareModal = (name: string) => modal(t("조직 서버로 등록"), h("div", {}, h("p", {}, t("{0} 서버가 이 조직의 인증서를 믿도록 설정합니다.", name)), h("ul", { class: "org-list" }, h("li", {}, t("CA 공개키 파일(/etc/ssh/ess_ca.pub)과 접속 허용 목록 폴더(/etc/ssh/auth_principals)를 만듭니다")), h("li", {}, t("sshd 설정(00-ess.conf)에 두 줄을 더합니다. 서버가 AllowUsers·AllowGroups 로 접속을 제한하고 있어도 이 조직의 계정(ess-members 그룹)은 들어올 수 있도록 표시된 Match 블록도 더합니다")), h("li", {}, t("조직 전용 관리 계정 '{0}' 을 만듭니다. 인증서로만 로그인하고(비밀번호 없음) 비밀번호 없이 sudo 를 쓰며, 이후 권한 관리는 이 계정으로 합니다 — 그 뒤로는 sudo 비밀번호를 묻지 않습니다", v.admin_account)), h("li", {}, t("기존 키·비밀번호 로그인은 그대로입니다")))), [{ label: t("취소"), kind: "ghost" }, { label: t("조직 서버로 등록"), kind: "primary" }]);
+  const prepareModal = (name: string, host = "", viaHop = false) => modal(t("조직 서버로 등록"), h("div", {}, h("p", {}, t("{0} 서버가 이 조직의 인증서를 믿도록 설정합니다.", name)), addressWarning(host, viaHop), h("ul", { class: "org-list" }, h("li", {}, t("CA 공개키 파일(/etc/ssh/ess_ca.pub)과 접속 허용 목록 폴더(/etc/ssh/auth_principals)를 만듭니다")), h("li", {}, t("sshd 설정(00-ess.conf)에 두 줄을 더합니다. 서버가 AllowUsers·AllowGroups 로 접속을 제한하고 있어도 이 조직의 계정(ess-members 그룹)은 들어올 수 있도록 표시된 Match 블록도 더합니다")), h("li", {}, t("조직 전용 관리 계정 '{0}' 을 만듭니다. 인증서로만 로그인하고(비밀번호 없음) 비밀번호 없이 sudo 를 쓰며, 이후 권한 관리는 이 계정으로 합니다 — 그 뒤로는 sudo 비밀번호를 묻지 않습니다", v.admin_account)), h("li", {}, t("기존 키·비밀번호 로그인은 그대로입니다")))), [{ label: t("취소"), kind: "ghost" }, { label: t("조직 서버로 등록"), kind: "primary" }]);
   const enrollNow = async (serverId: string, name: string) => {
     const rep = await withSudo(name, (sd) => api.org<{ outcome: string; detail: string }>("enroll", { server_id: serverId, ...sd }), (r) => (r.outcome === "not_applied" ? r.detail : null));
     if (rep) toast(rep.detail, rep.outcome === "applied" ? "ok" : "err");
@@ -923,7 +948,7 @@ function paintServers(body: HTMLElement, v: OrgView, ov: Overview, repaint: () =
       h("div", { class: "org-srow" }, h("b", {}, c.name), h("span", { class: "hint" }, `${c.host}:${c.port}`),
         h("span", { class: "pill warn", title: t("'조직 서버로 등록'을 눌러야 구성원이 접속할 수 있습니다") }, t("등록 전")), h("span", { class: "spacer" }),
         h("button", { class: "btn small primary", onclick: busy(async () => {
-          if ((await prepareModal(c.name)) !== 1) return;
+          if ((await prepareModal(c.name, c.host, !!c.via)) !== 1) return;
           let id = "";
           try {
             id = (await api.org<{ id: string }>("add_server", { vault_server_id: c.id })).id;
@@ -942,7 +967,7 @@ function paintServers(body: HTMLElement, v: OrgView, ov: Overview, repaint: () =
     const act = (label: string, fn: () => Promise<void>, kind = "", title = "") => h("button", { class: `btn small ${kind}`, title, onclick: busy(fn) }, label);
     const actions: HTMLElement[] = [];
     actions.push(act(enrolled ? t("서버 인증서 갱신") : t("조직 서버로 등록"), async () => {
-      if ((await prepareModal(s.name)) !== 1) return;
+      if ((await prepareModal(s.name, s.host, false)) !== 1) return;
       await enrollNow(s.id, s.name);
       await repaint();
     }, enrolled ? "" : "primary", enrolled ? t("서버가 조직 인증서를 믿는 설정을 처음부터 다시 합니다. 설정이 지워졌거나 문제가 있을 때만 쓰세요") : t("이 서버가 조직이 발급한 인증서로 로그인을 받아 주도록 설정합니다. 서버를 조직에 넣은 뒤 한 번만 하면 됩니다")));
@@ -1070,7 +1095,48 @@ function paintGrants(body: HTMLElement, v: OrgView, repaint: () => Promise<void>
 type OrgSession = { at: number; ended_at: number | null; account: string; from: string; key_id: string; serial: number | null };
 
 /** Who logged in to a server with a certificate of this organization and when, read from that server's own log. */
+type OrgRec = { id: string; server_id: string; server_name: string; member: string; started: number; bytes: number };
+
+/** The recorded terminals of members (what the organization setting "구성원 터미널 기록" saves), newest first. */
+async function paintRecordings(body: HTMLElement, v: OrgView) {
+  const box = h("div", { class: "card org-form" }, h("h2", {}, t("터미널 기록")));
+  body.append(box);
+  const list = h("div", {});
+  box.append(list);
+  const open = async (r: OrgRec) => {
+    let res: { text: string; cut: boolean; started: number; member: string; server_name: string };
+    try { res = await api.org("rec_read", { id: r.id }); } catch (e) { return void toast(errText(e), "err"); }
+    const pre = h("pre", { class: "mono sl-text", style: "max-height:55vh;overflow:auto;white-space:pre-wrap;word-break:break-all;margin:0" }, res.text || t("(비어 있음)"));
+    const pick = await modal(`${res.member} · ${res.server_name} · ${fmtDateTime(res.started)}`, h("div", { style: "min-width:min(720px,80vw)" }, res.cut ? h("p", { class: "hint" }, t("기록이 커서 앞부분만 보여 줍니다.")) : null, pre),
+      [{ label: t("삭제"), kind: "danger" }, { label: t("복사"), kind: "ghost" }, { label: t("닫기"), kind: "primary" }]);
+    if (pick === 1) return void (await copyText(res.text, t("기록을 복사했습니다")));
+    if (pick === 0) {
+      if ((await modal(t("기록 삭제"), h("div", {}, t("이 기록을 삭제할까요? 되돌릴 수 없습니다.")), [{ label: t("취소"), kind: "ghost" }, { label: t("삭제"), kind: "danger" }])) !== 1) return;
+      try { await api.org("rec_delete", { id: r.id }); } catch (e) { toast(errText(e), "err"); }
+      await load();
+    }
+  };
+  const load = async () => {
+    clear(list);
+    let recs: OrgRec[] = [];
+    try { recs = (await api.org<{ recordings: OrgRec[] }>("rec_list")).recordings; } catch (e) { return void list.append(h("p", { class: "err" }, errText(e))); }
+    if (!recs.length) {
+      list.append(h("p", { class: "hint" }, v.settings.record_sessions
+        ? t("아직 기록된 터미널이 없습니다. 구성원이 조직 서버에서 터미널을 열면 여기에 쌓입니다.")
+        : t("기록이 꺼져 있습니다. '조직 설정'의 '구성원 터미널 기록'을 켜면 구성원이 연 터미널이 여기에 쌓입니다.")));
+      return;
+    }
+    const table = h("table", { class: "org-table" }, h("thead", {}, h("tr", {}, ...[t("시작"), t("사용자"), t("서버"), t("크기")].map((x) => h("th", {}, x)))));
+    const tb = h("tbody", {});
+    for (const r of recs) tb.append(h("tr", { class: "clickable", style: "cursor:pointer", onclick: () => void open(r) }, h("td", {}, fmtDateTime(r.started)), h("td", {}, r.member || "-"), h("td", {}, r.server_name), h("td", {}, `${Math.max(1, Math.round(r.bytes / 1024))} KB`)));
+    table.append(tb);
+    list.append(table, h("p", { class: "hint" }, t("줄을 누르면 내용을 볼 수 있습니다. 기록은 {0}일 뒤 자동으로 지워집니다.", v.settings.record_days)));
+  };
+  await load();
+}
+
 function paintSessions(body: HTMLElement, v: OrgView) {
+  void paintRecordings(body, v);
   const servers = v.servers.filter((s) => s.enrolled_at != null);
   if (!servers.length) return void body.append(h("p", { class: "hint" }, t("조직에 설정된 서버가 아직 없습니다. '서버' 탭에서 서버를 설정하면 그 서버의 접속 기록을 볼 수 있습니다.")));
   const srv = h("select", {}, ...servers.map((s) => h("option", { value: s.id }, s.name))) as HTMLSelectElement;

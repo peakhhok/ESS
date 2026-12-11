@@ -54,12 +54,23 @@ pub fn derive_key(dek: &SecretKey) -> SecretKey {
     out
 }
 
+/// A key for recordings that are not tied to a vault (an organization's), derived from `ikm` (a secret of that organization).
+pub fn derive_key_from(ikm: &[u8]) -> SecretKey {
+    let hk = Hkdf::<Sha256>::new(Some(b"ESS org session log"), ikm);
+    let mut out = Zeroizing::new([0u8; KEY_LEN]);
+    hk.expand(b"ESS org session log key v1", &mut *out).expect("32 bytes is a valid HKDF-SHA256 length");
+    out
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct LogMeta {
     pub server_id: String,
     pub server_name: String,
     /// Unix seconds the session started.
     pub started: u64,
+    /// An organization recording: whose terminal it was (empty for a personal recording).
+    #[serde(default)]
+    pub member: String,
 }
 
 /// One recording as listed.
@@ -70,6 +81,8 @@ pub struct LogInfo {
     pub server_id: String,
     pub server_name: String,
     pub started: u64,
+    /// Whose terminal it was (organization recordings only; empty otherwise).
+    pub member: String,
     /// Size of the file on disk.
     pub bytes: u64,
 }
@@ -121,6 +134,11 @@ pub struct LogWriter {
 
 impl LogWriter {
     pub fn create(root: &Path, key: SecretKey, server_id: &str, server_name: &str, now: u64) -> Result<Self> {
+        Self::create_for(root, key, server_id, server_name, "", now)
+    }
+
+    /// Like [`Self::create`], for an organization recording of `member`'s terminal.
+    pub fn create_for(root: &Path, key: SecretKey, server_id: &str, server_name: &str, member: &str, now: u64) -> Result<Self> {
         if !plain_name(server_id) {
             return Err(Error::Invalid("bad server id".into()));
         }
@@ -148,7 +166,7 @@ impl LogWriter {
         file.write_all(MAGIC)?;
         file.write_all(&file_id)?;
         let mut w = Self { file, key, file_id, counter: 0, buf: Vec::new(), recorded: 0, capped: false, alt: false, carry: Vec::new(), last_flush: Instant::now() };
-        let meta = serde_json::to_vec(&LogMeta { server_id: server_id.into(), server_name: server_name.chars().take(200).collect(), started: now })?;
+        let meta = serde_json::to_vec(&LogMeta { server_id: server_id.into(), server_name: server_name.chars().take(200).collect(), started: now, member: member.chars().take(100).collect() })?;
         w.record(KIND_META, &meta)?;
         Ok(w)
     }
@@ -347,7 +365,7 @@ pub fn list(root: &Path, key: &SecretKey, server_id: Option<&str>) -> Vec<LogInf
             }
             let Ok(meta) = read_file(&f.path(), key, false, 0).map(|r| r.0) else { continue };
             let bytes = f.metadata().map(|m| m.len()).unwrap_or(0);
-            out.push(LogInfo { id: format!("{sid}/{stem}"), server_id: sid.clone(), server_name: meta.server_name, started: meta.started, bytes });
+            out.push(LogInfo { id: format!("{sid}/{stem}"), server_id: sid.clone(), server_name: meta.server_name, started: meta.started, member: meta.member, bytes });
         }
     }
     out.sort_by(|a, b| b.started.cmp(&a.started).then_with(|| b.id.cmp(&a.id)));
@@ -533,6 +551,22 @@ mod tests {
         assert_eq!(meta.server_name, "웹 서버");
         assert_eq!(text, "ops@web:~$ ls\na.txt  docs\n한글\n");
         assert!(!cut);
+    }
+
+    #[test]
+    fn an_organization_recording_names_the_member_and_old_ones_still_open() {
+        let d = tempfile::tempdir().unwrap();
+        let k = derive_key_from(b"org secret");
+        assert_ne!(*k, *derive_key_from(b"another secret"));
+        let mut w = LogWriter::create_for(d.path(), k.clone(), "srv1", "web", "park", 2000).unwrap();
+        w.write(b"whoami\r\npark\r\n").unwrap();
+        w.finish().unwrap();
+        let info = one(d.path(), &k);
+        assert_eq!(info.member, "park");
+        assert_eq!(read_text(d.path(), &k, &info.id, MAX_TEXT_BYTES).unwrap().1, "whoami\npark\n");
+        // a header written before `member` existed has none
+        let old: LogMeta = serde_json::from_str(r#"{"server_id":"a","server_name":"b","started":1}"#).unwrap();
+        assert_eq!(old.member, "");
     }
 
     #[test]

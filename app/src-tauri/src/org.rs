@@ -139,7 +139,19 @@ pub struct OrgSettings {
     /// only shorten it, never lengthen it.
     #[serde(default)]
     pub member_lock_minutes: u32,
+    /// Record what members' terminals show (stored encrypted on this PC, read under 세션 기록).
+    #[serde(default)]
+    pub record_sessions: bool,
+    /// How many days recordings are kept (`None`: [`RECORD_DAYS_DEFAULT`]).
+    #[serde(default)]
+    pub record_days: Option<u32>,
+    /// A member whose session cannot be recorded may not open a terminal at all.
+    #[serde(default)]
+    pub record_required: bool,
 }
+
+pub const RECORD_DAYS_DEFAULT: u32 = 90;
+pub const RECORD_DAYS_MAX: u32 = 3650;
 
 /// The longest idle time the administrator may require, in minutes.
 pub const MEMBER_LOCK_MAX: u32 = 240;
@@ -164,6 +176,9 @@ pub struct SettingsView {
     pub cert_hours: u32,
     pub cert_bind_ip: bool,
     pub member_lock_minutes: u32,
+    pub record_sessions: bool,
+    pub record_days: u32,
+    pub record_required: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -586,7 +601,7 @@ impl OrgService {
                 issued,
                 backup_warning: s.backup_warning(t, BACKUP_MAX_AGE_DAYS).map(|w| w.to_string()),
                 path: self.path.display().to_string(),
-                settings: SettingsView { default_password_set: p.settings.default_password.is_some(), otp_required: p.settings.otp_required, cert_hours: (p.settings.cert_lifetime_secs() / 3600) as u32, cert_bind_ip: p.settings.cert_bind_ip, member_lock_minutes: p.settings.member_lock_minutes },
+                settings: SettingsView { default_password_set: p.settings.default_password.is_some(), otp_required: p.settings.otp_required, cert_hours: (p.settings.cert_lifetime_secs() / 3600) as u32, cert_bind_ip: p.settings.cert_bind_ip, member_lock_minutes: p.settings.member_lock_minutes, record_sessions: p.settings.record_sessions, record_days: p.settings.record_days.unwrap_or(RECORD_DAYS_DEFAULT), record_required: p.settings.record_required },
                 admin_account: admin_account_name(&org.name, &org.root().username),
                 emergency: EmergencyInfo { exists: p.emergency.is_some(), fingerprint: p.emergency.as_ref().map(|k| k.fingerprint.clone()), created_at: p.emergency.as_ref().map(|k| k.created_at), active: self.emergency_active() },
                 retired: org
@@ -639,6 +654,33 @@ impl OrgService {
             }
             if let Some(b) = bind_ip {
                 s.data_mut().settings.cert_bind_ip = b;
+            }
+            if s.save().is_err() {
+                s.data_mut().settings = before;
+                return Err(inv("저장하지 못했습니다. 다시 시도하세요"));
+            }
+            Ok(())
+        })
+    }
+
+    /// Recording of members' terminals: on or off, how many days to keep it, and whether a session that cannot be
+    /// recorded is refused (`None` leaves a value). Applies to terminals opened from now on.
+    pub fn set_record_policy(&self, on: Option<bool>, days: Option<u32>, required: Option<bool>) -> Result<()> {
+        self.with(|s| {
+            let actor = Self::root_id(s);
+            authz::can(&s.data().org, &actor, &Action::AddServer, now()).map_err(org_err)?;
+            let before = s.data().settings.clone();
+            if let Some(d) = days {
+                if !(1..=RECORD_DAYS_MAX).contains(&d) {
+                    return Err(inv(format!("보관 기간은 1~{RECORD_DAYS_MAX}일 사이로 정하세요")));
+                }
+                s.data_mut().settings.record_days = Some(d);
+            }
+            if let Some(b) = on {
+                s.data_mut().settings.record_sessions = b;
+            }
+            if let Some(b) = required {
+                s.data_mut().settings.record_required = b;
             }
             if s.save().is_err() {
                 s.data_mut().settings = before;

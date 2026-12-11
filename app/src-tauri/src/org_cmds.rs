@@ -873,6 +873,46 @@ pub async fn call(_app: AppHandle, state: State<'_, AppState>, op: &str, a: Valu
             tauri::async_runtime::spawn_blocking(move || o2.set_member_lock_minutes(a.minutes)).await.map_err(|x| x.to_string())?.map_err(e)?;
             ok(json!({}))
         }
+        "record_set" => {
+            #[derive(Deserialize)]
+            struct A {
+                #[serde(default)]
+                on: Option<bool>,
+                #[serde(default)]
+                days: Option<u32>,
+                #[serde(default)]
+                required: Option<bool>,
+            }
+            let a: A = args(&a)?;
+            let o2 = o.clone();
+            tauri::async_runtime::spawn_blocking(move || o2.set_record_policy(a.on, a.days, a.required)).await.map_err(|x| x.to_string())?.map_err(e)?;
+            ok(json!({}))
+        }
+        "rec_list" => {
+            let o2 = o.clone();
+            let list = tauri::async_runtime::spawn_blocking(move || o2.rec_list()).await.map_err(|x| x.to_string())?.map_err(e)?;
+            ok(json!({ "recordings": list }))
+        }
+        "rec_read" => {
+            #[derive(Deserialize)]
+            struct A {
+                id: String,
+            }
+            let a: A = args(&a)?;
+            let o2 = o.clone();
+            let (meta, text, cut) = tauri::async_runtime::spawn_blocking(move || o2.rec_text(&a.id, ess_core::sesslog::MAX_TEXT_BYTES)).await.map_err(|x| x.to_string())?.map_err(e)?;
+            ok(json!({ "server_name": meta.server_name, "member": meta.member, "started": meta.started, "text": text, "cut": cut }))
+        }
+        "rec_delete" => {
+            #[derive(Deserialize)]
+            struct A {
+                id: String,
+            }
+            let a: A = args(&a)?;
+            let o2 = o.clone();
+            tauri::async_runtime::spawn_blocking(move || o2.rec_delete(&a.id)).await.map_err(|x| x.to_string())?.map_err(e)?;
+            ok(json!({}))
+        }
         "dissolve" => {
             let o2 = o.clone();
             tauri::async_runtime::spawn_blocking(move || o2.dissolve()).await.map_err(|x| x.to_string())?.map_err(e)?;

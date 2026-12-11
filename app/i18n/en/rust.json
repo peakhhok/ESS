@@ -1417,5 +1417,11 @@
  "감사(auditd)가 설치되어 있지만 꺼져 있습니다": "The audit daemon (auditd) is installed but not running",
  "꺼져 있는 동안은 누가 어떤 명령을 실행했는지 남지 않습니다.": "While it is off, nothing records who ran which command.",
  "sudo apt install auditd (또는 sudo dnf install audit) 후 sudo systemctl enable --now auditd. 설치 뒤 '서버 로그'의 '감사 로그'에서 볼 수 있습니다.": "Run sudo apt install auditd (or sudo dnf install audit), then sudo systemctl enable --now auditd. Afterwards you can read it under 'Server logs' → 'Audit log'.",
- "이 서버에는 감사(auditd)가 설치되어 있지 않습니다. 설치하면 누가 어떤 명령을 실행했는지 서버에 기록됩니다(보안 리포트에서도 권장합니다).": "This server has no audit daemon (auditd). Once installed, it records who ran which command (the security report recommends it too)."
+ "이 서버에는 감사(auditd)가 설치되어 있지 않습니다. 설치하면 누가 어떤 명령을 실행했는지 서버에 기록됩니다(보안 리포트에서도 권장합니다).": "This server has no audit daemon (auditd). Once installed, it records who ran which command (the security report recommends it too).",
+ "이 조직은 터미널을 기록하지 않습니다": "This organization does not record terminals",
+ "동시에 기록할 수 있는 터미널 수를 넘었습니다": "Too many terminals are being recorded at once",
+ "한 번에 보낼 수 있는 크기를 넘었습니다": "That is more than can be sent at once",
+ "기록 데이터가 올바르지 않습니다": "The recording data is not valid",
+ "이 기록은 이미 끝났습니다": "This recording has already ended",
+ "기록 순서가 맞지 않습니다": "The recording pieces are out of order"
 }

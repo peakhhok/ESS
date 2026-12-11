@@ -9,9 +9,12 @@ use ess_core::keys::EphemeralKey;
 use ess_core::model::Server;
 use ess_core::{Error, Result};
 use serde::{Deserialize, Serialize};
+use base64::Engine as _;
 use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::sync::Mutex;
+
+const B64: base64::engine::GeneralPurpose = base64::engine::general_purpose::STANDARD;
 
 fn now() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
@@ -39,6 +42,39 @@ struct Signed {
     role: String,
     /// The organization's idle-lock requirement in minutes (0: none).
     lock_minutes: u32,
+    /// The organization records this member's terminals, and refuses a terminal it cannot record.
+    record: bool,
+    record_required: bool,
+}
+
+/// How often waiting output is sent to the host, and the most that waits or goes in one piece.
+const REC_EVERY: std::time::Duration = std::time::Duration::from_secs(2);
+const REC_FLUSH_BYTES: usize = 16 * 1024;
+const REC_CHUNK: usize = 192 * 1024;
+const REC_BUFFER_MAX: usize = 8 * 1024 * 1024;
+/// With recording required: a terminal whose recording cannot be delivered for this long is closed.
+const REC_GIVE_UP: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// The recording of one terminal: what the terminal shows is handed over here and sent to the host.
+pub struct Recorder {
+    tx: tokio::sync::mpsc::UnboundedSender<Option<Vec<u8>>>,
+    failed: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Recorder {
+    pub fn push(&self, data: &[u8]) {
+        let _ = self.tx.send(Some(data.to_vec()));
+    }
+
+    /// The recording cannot be delivered and the organization requires it: the terminal has to close.
+    pub fn failed(&self) -> bool {
+        self.failed.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// The terminal is over: send the rest and close the recording.
+    pub fn finish(&self) {
+        let _ = self.tx.send(None);
+    }
 }
 
 /// The member side of this PC: where the host is (kept in one small file in `dir`) and the memory-only sign-in.
@@ -134,6 +170,8 @@ impl MemberService {
             "stage": sg.as_ref().map(|x| x.stage.clone()),
             "role": sg.as_ref().map(|x| x.role.clone()),
             "lock_minutes": sg.as_ref().map(|x| x.lock_minutes).unwrap_or(0),
+            "record": sg.as_ref().is_some_and(|x| x.record),
+            "record_required": sg.as_ref().is_some_and(|x| x.record_required),
         })
     }
 
@@ -183,7 +221,7 @@ impl MemberService {
     pub async fn m_login(&self, username: &str, password: &str, code: &str) -> Result<Value> {
         let r = self.m_call(json!({ "op": "login", "username": username.trim(), "password": password, "code": code.trim() })).await?;
         let r = ck(&r)?.clone();
-        let sg = Signed { token: s(&r, "token").to_string(), stage: s(&r, "stage").to_string(), username: s(&r, "username").to_string(), role: s(&r, "role").to_string(), lock_minutes: r.get("lock_minutes").and_then(Value::as_u64).unwrap_or(0).min(1000) as u32 };
+        let sg = Signed { token: s(&r, "token").to_string(), stage: s(&r, "stage").to_string(), username: s(&r, "username").to_string(), role: s(&r, "role").to_string(), lock_minutes: r.get("lock_minutes").and_then(Value::as_u64).unwrap_or(0).min(1000) as u32, record: r.get("record").and_then(Value::as_bool).unwrap_or(false), record_required: r.get("record_required").and_then(Value::as_bool).unwrap_or(false) };
         if let Some(mut saved) = load(self) {
             saved.username = sg.username.clone();
             saved.org = s(&r, "org").to_string();
@@ -244,6 +282,83 @@ impl MemberService {
             .unwrap_or_default();
         out.sort_by(|a, b| a.name.cmp(&b.name));
         out
+    }
+
+    /// A terminal on an organization server is about to open: start its recording if the organization records.
+    /// `Ok(None)` = nothing is recorded; `Err` = the organization requires a recording and it could not be started.
+    pub async fn rec_begin(self: &std::sync::Arc<Self>, org_server_id: &str) -> Result<Option<Recorder>> {
+        let Some(sg) = self.signed().filter(|x| x.record) else { return Ok(None) };
+        let required = sg.record_required;
+        let rec_id = match self.m_call(json!({ "op": "rec_start", "token": sg.token, "server_id": org_server_id })).await.and_then(|r| ck(&r).map(|v| s(v, "rec_id").to_string())) {
+            Ok(id) if !id.is_empty() => id,
+            Ok(_) => return Ok(None),
+            Err(e) => {
+                // the organization may have switched recording off since this member signed in
+                if required && !e.to_string().contains("기록하지 않습니다") {
+                    return Err(inv(format!("조직이 터미널 기록을 필수로 해 두어 열 수 없습니다: {e}")));
+                }
+                return Ok(None);
+            }
+        };
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Option<Vec<u8>>>();
+        let failed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = failed.clone();
+        let me = self.clone();
+        tokio::spawn(async move {
+            let mut buf: Vec<u8> = Vec::new();
+            let mut seq = 0u64;
+            let mut failing_since: Option<std::time::Instant> = None;
+            let mut done = false;
+            let mut last_flush = std::time::Instant::now();
+            while !done {
+                match tokio::time::timeout(REC_EVERY, rx.recv()).await {
+                    Ok(Some(Some(d))) => {
+                        if buf.len() + d.len() <= REC_BUFFER_MAX {
+                            buf.extend_from_slice(&d);
+                        } else if required {
+                            flag.store(true, std::sync::atomic::Ordering::SeqCst); // output is being lost
+                        }
+                        if buf.len() < REC_FLUSH_BYTES && last_flush.elapsed() < REC_EVERY {
+                            continue;
+                        }
+                    }
+                    Ok(Some(None)) | Ok(None) => done = true,
+                    Err(_) => {}
+                }
+                // send what is waiting, in pieces the host accepts; a piece that fails stays for the next round
+                last_flush = std::time::Instant::now();
+                while !buf.is_empty() {
+                    let n = buf.len().min(REC_CHUNK);
+                    let Some(sg) = me.signed() else { break };
+                    let sent = match me.m_call(json!({ "op": "rec_data", "token": sg.token, "rec_id": rec_id, "seq": seq, "data": B64.encode(&buf[..n]) })).await {
+                        Ok(r) => ck(&r).is_ok(),
+                        Err(_) => false,
+                    };
+                    if sent {
+                        buf.drain(..n);
+                        seq += 1;
+                        failing_since = None;
+                    } else {
+                        let since = *failing_since.get_or_insert_with(std::time::Instant::now);
+                        if required && since.elapsed() >= REC_GIVE_UP {
+                            flag.store(true, std::sync::atomic::Ordering::SeqCst);
+                        }
+                        break;
+                    }
+                }
+                if done && !buf.is_empty() {
+                    // the terminal is over: one more try, then what could not be sent is lost
+                    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                    if let Some(sg) = me.signed() {
+                        let _ = me.m_call(json!({ "op": "rec_data", "token": sg.token, "rec_id": rec_id, "seq": seq, "data": B64.encode(&buf[..buf.len().min(REC_CHUNK)]) })).await;
+                    }
+                }
+            }
+            if let Some(sg) = me.signed() {
+                let _ = me.m_call(json!({ "op": "rec_end", "token": sg.token, "rec_id": rec_id })).await;
+            }
+        });
+        Ok(Some(Recorder { tx, failed }))
     }
 
     /// Ask the host for a certificate for a fresh temporary key and describe the login it makes possible.
@@ -386,5 +501,82 @@ mod tests {
         me.m_forget().unwrap();
         assert_eq!(me.m_status()["configured"], false);
         server.stop();
+    }
+
+    /// A host with one server and a member `park` who is fully set up and signed in (no second factor).
+    async fn signed_in_member(record: bool, required: bool) -> (Arc<OrgService>, std::sync::Arc<MemberService>, String, ess_link::ServerHandle, tempfile::TempDir, tempfile::TempDir) {
+        let hd = tempfile::tempdir().unwrap();
+        let host = Arc::new(OrgService::new(hd.path().join("organization.ess-org")));
+        host.create("Acme", "hhok", PW).unwrap();
+        host.set_settings(Some(DPW), Some(false)).unwrap();
+        host.set_record_policy(Some(record), None, Some(required)).unwrap();
+        let nm = host.add_desk_user("park", "127.0.0.1").unwrap();
+        let park = host.view().unwrap().members.iter().find(|m| m.username == "park").unwrap().id.clone();
+        let web = host.add_server("web", "10.0.0.1", 22, "vault-web").unwrap();
+        host.grant(&park, &web, None, false).unwrap();
+        let (identity, fp) = host.link_identity().unwrap();
+        let h2 = host.clone();
+        let handler: ess_link::Handler = Arc::new(move |ip, req| {
+            let s = h2.clone();
+            Box::pin(async move { link::handle(s, ip, req).await })
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let server = ess_link::start(listener, &identity, handler).unwrap();
+        let md = tempfile::tempdir().unwrap();
+        let me = std::sync::Arc::new(MemberService::new(md.path().to_path_buf()));
+        me.m_connect(&server.addr.to_string(), &fp, "park").unwrap();
+        me.m_login("park", &nm.initial_password, "").await.unwrap();
+        me.m_change_password(&nm.initial_password, "a brand new passphrase 77").await.unwrap();
+        (host, me, web, server, hd, md)
+    }
+
+    #[tokio::test]
+    async fn a_members_terminal_is_recorded_on_the_host_when_the_organization_asks_for_it() {
+        let (host, me, web, server, _hd, _md) = signed_in_member(true, false).await;
+        let st = me.m_status();
+        assert_eq!((st["record"].as_bool(), st["record_required"].as_bool()), (Some(true), Some(false)), "the member is told at sign-in");
+        let rec = me.rec_begin(&web).await.unwrap().expect("recording starts");
+        rec.push(b"park@web:~$ whoami\r\npark\r\n");
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        rec.push("park@web:~$ ls /srv\r\n한글\r\n".as_bytes());
+        rec.finish();
+        // the host has it, encrypted, with the member's name
+        let mut list = Vec::new();
+        for _ in 0..40 {
+            list = host.rec_list().unwrap();
+            if !list.is_empty() && host.rec_text(&list[0].id, 1 << 20).map(|r| r.1.contains("한글")).unwrap_or(false) {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        }
+        assert_eq!(list.len(), 1);
+        assert_eq!((list[0].member.as_str(), list[0].server_name.as_str()), ("park", "web"));
+        let (meta, text, _) = host.rec_text(&list[0].id, 1 << 20).unwrap();
+        assert_eq!(meta.member, "park");
+        assert_eq!(text, "park@web:~$ whoami\npark\npark@web:~$ ls /srv\n한글\n");
+        let raw = std::fs::read_dir(_hd.path().join("org-session-logs").join(&web)).unwrap().next().unwrap().unwrap().path();
+        assert!(!String::from_utf8_lossy(&std::fs::read(raw).unwrap()).contains("whoami"), "nothing readable on disk");
+        host.rec_delete(&list[0].id).unwrap();
+        assert!(host.rec_list().unwrap().is_empty());
+        server.stop();
+    }
+
+    #[tokio::test]
+    async fn without_the_setting_nothing_is_recorded_and_a_required_recording_that_cannot_start_refuses_the_terminal() {
+        let (host, me, web, server, _hd, _md) = signed_in_member(false, false).await;
+        assert!(me.rec_begin(&web).await.unwrap().is_none());
+        assert!(host.rec_list().unwrap().is_empty());
+        // switched on after the member signed in: the host starts it anyway only if the member asks, and the setting is read there
+        host.set_record_policy(Some(true), Some(30), None).unwrap();
+        assert!(host.link_rec_start("not a session", &web).is_err());
+        server.stop();
+        // required, host gone: no terminal
+        let (host, me, web, server, _hd, _md) = signed_in_member(true, true).await;
+        server.stop();
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        let err = me.rec_begin(&web).await.err().map(|e| e.to_string()).unwrap_or_default();
+        assert!(err.contains("필수"), "{err}");
+        assert!(host.rec_list().unwrap().is_empty());
+        assert!(host.set_record_policy(None, Some(0), None).is_err() && host.set_record_policy(None, Some(5000), None).is_err());
     }
 }
