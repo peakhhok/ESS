@@ -150,6 +150,16 @@ struct Inner {
     backup_open: Option<ess_core::backup::Backup>,
     /// Windows locked the screen or went to sleep: lock as soon as nothing (a transfer, a rotation) is in the way.
     lock_requested: bool,
+    /// Member PC: the organization requires an idle lock of at most this many seconds (the PC's own setting can only be shorter).
+    org_idle_cap: Option<u64>,
+}
+
+/// The idle time that really applies: the PC's own setting (0 = never), shortened to the organization's requirement.
+fn effective_idle_secs(own: u64, org_cap: Option<u64>) -> u64 {
+    match org_cap {
+        Some(c) if c > 0 => if own == 0 { c } else { own.min(c) },
+        _ => own,
+    }
 }
 
 pub struct Service {
@@ -226,7 +236,7 @@ impl Service {
     pub fn new(path: PathBuf) -> Self {
         Self {
             path,
-            inner: Mutex::new(Inner { vault: None, last_activity: Instant::now(), rotating: false, backup_file: None, backup_open: None, lock_requested: false }),
+            inner: Mutex::new(Inner { vault: None, last_activity: Instant::now(), rotating: false, backup_file: None, backup_open: None, lock_requested: false, org_idle_cap: None }),
             terminals: tokio::sync::Mutex::new(HashMap::new()),
             browsers: tokio::sync::Mutex::new(HashMap::new()),
             browser_servers: Mutex::new(HashMap::new()),
@@ -383,6 +393,7 @@ impl Service {
         let mut g = self.inner();
         let was_workspace = g.vault.as_ref().is_some_and(Vault::is_ephemeral);
         g.vault = Some(vault);
+        g.org_idle_cap = None;
         g.last_activity = Instant::now();
         drop(g);
         if was_workspace {
@@ -543,7 +554,7 @@ impl Service {
             g.lock_requested = false;
             return false;
         };
-        let secs = v.data.settings.auto_lock_secs;
+        let secs = effective_idle_secs(v.data.settings.auto_lock_secs, g.org_idle_cap);
         if secs == 0 {
             g.lock_requested = false; // "never lock" is the user's choice, for the screen lock too
             return false;
@@ -559,6 +570,12 @@ impl Service {
         self.ai_exec.lock().unwrap_or_else(|e| e.into_inner()).clear();
         self.org_conn_clear();
         true
+    }
+
+    /// The organization's idle-lock requirement for this member sign-in (`None` or 0: none). Takes effect at once and
+    /// ends with the workspace.
+    pub fn set_org_idle_cap(&self, secs: Option<u64>) {
+        self.inner().org_idle_cap = secs.filter(|s| *s > 0);
     }
 
     pub fn is_rotating(&self) -> bool {
@@ -1984,6 +2001,31 @@ mod tests {
         assert!(s.vault_info().is_err(), "nothing is shown while locked");
         s.unlock("a-long-password").unwrap();
         assert!(s.vault_info().unwrap().last_backup_at > 0, "it survives a restart (it is saved in the vault)");
+    }
+
+    #[test]
+    fn the_organization_can_only_shorten_the_idle_lock() {
+        assert_eq!(effective_idle_secs(300, None), 300);
+        assert_eq!(effective_idle_secs(300, Some(0)), 300);
+        assert_eq!(effective_idle_secs(300, Some(60)), 60, "shorter wins");
+        assert_eq!(effective_idle_secs(30, Some(600)), 30, "a member cannot be made to wait longer than they chose");
+        assert_eq!(effective_idle_secs(0, Some(600)), 600, "'never' does not escape the requirement");
+        assert_eq!(effective_idle_secs(0, None), 0);
+    }
+
+    #[test]
+    fn the_organization_requirement_locks_an_idle_workspace() {
+        let (s, _d) = svc();
+        s.workspace_open().unwrap();
+        {
+            let mut g = s.inner();
+            g.vault.as_mut().unwrap().data.settings.auto_lock_secs = 0; // the PC itself never locks
+            g.last_activity -= Duration::from_secs(1000);
+        }
+        assert!(!s.tick(), "nothing is required yet");
+        s.set_org_idle_cap(Some(600));
+        assert!(s.tick(), "the organization's ten minutes are over");
+        assert!(!s.status().unlocked);
     }
 
     #[test]

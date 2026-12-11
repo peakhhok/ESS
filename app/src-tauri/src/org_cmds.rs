@@ -863,6 +863,16 @@ pub async fn call(_app: AppHandle, state: State<'_, AppState>, op: &str, a: Valu
             tauri::async_runtime::spawn_blocking(move || o2.set_cert_policy(a.hours, a.bind_ip)).await.map_err(|x| x.to_string())?.map_err(e)?;
             ok(json!({}))
         }
+        "member_lock_set" => {
+            #[derive(Deserialize)]
+            struct A {
+                minutes: u32,
+            }
+            let a: A = args(&a)?;
+            let o2 = o.clone();
+            tauri::async_runtime::spawn_blocking(move || o2.set_member_lock_minutes(a.minutes)).await.map_err(|x| x.to_string())?.map_err(e)?;
+            ok(json!({}))
+        }
         "dissolve" => {
             let o2 = o.clone();
             tauri::async_runtime::spawn_blocking(move || o2.dissolve()).await.map_err(|x| x.to_string())?.map_err(e)?;

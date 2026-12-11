@@ -114,6 +114,8 @@ pub struct LoginOk {
     pub username: String,
     pub role: String,
     pub org: String,
+    /// The organization's idle-lock requirement in minutes (0: none).
+    pub lock_minutes: u32,
 }
 
 #[derive(Debug, Serialize)]
@@ -306,7 +308,8 @@ impl OrgService {
         }
         let org = self.with(|s| Ok(s.data().org.name.clone())).map_err(|_| deny())?;
         let role = self.with(|s| Ok(role_text(s.data().org.member(&snap.id).map(|m| m.role).unwrap_or(Role::User)).to_string())).map_err(|_| deny())?;
-        Ok(LoginOk { token: self.open_session(&snap.id, stage, redo, t), stage, username: username.to_string(), role, org })
+        let lock_minutes = self.with(|s| Ok(s.data().settings.member_lock_minutes)).unwrap_or(0);
+        Ok(LoginOk { token: self.open_session(&snap.id, stage, redo, t), stage, username: username.to_string(), role, org, lock_minutes })
     }
 
     /// The TOTP code (or a recovery code) of an enrolled member. The accepted time step (or the used-up recovery
@@ -616,7 +619,7 @@ fn handle_blocking(svc: &OrgService, ip: IpAddr, req: &Value) -> Value {
         }
     }
     let out: Result<Value> = match op.as_str() {
-        "login" => svc.link_login(ip, &text(req, "username"), &text(req, "password"), &text(req, "code")).map(|l| json!({ "ok": true, "token": l.token, "stage": l.stage, "username": l.username, "role": l.role, "org": l.org })),
+        "login" => svc.link_login(ip, &text(req, "username"), &text(req, "password"), &text(req, "code")).map(|l| json!({ "ok": true, "token": l.token, "stage": l.stage, "username": l.username, "role": l.role, "org": l.org, "lock_minutes": l.lock_minutes })),
         "change_password" => svc.link_change_password(&tok, &text(req, "old"), &text(req, "new")).map(|st| json!({ "ok": true, "stage": st })),
         "totp_begin" => svc.link_totp_begin(&tok).map(|i| json!({ "ok": true, "secret": i.secret, "uri": i.uri, "recovery_codes": i.recovery_codes })),
         "totp_confirm" => svc.link_totp_confirm(&tok, &text(req, "code")).map(|st| json!({ "ok": true, "stage": st })),
@@ -877,6 +880,13 @@ mod tests {
         assert!(s.set_cert_policy(Some(0), None).is_err() && s.set_cert_policy(Some(25), None).is_err());
         s.set_cert_policy(Some(2), Some(true)).unwrap();
         assert_eq!((s.view().unwrap().settings.cert_hours, s.view().unwrap().settings.cert_bind_ip), (2, true));
+        assert_eq!(s.view().unwrap().settings.member_lock_minutes, 0);
+        assert!(s.set_member_lock_minutes(241).is_err());
+        s.set_member_lock_minutes(5).unwrap();
+        assert_eq!(s.view().unwrap().settings.member_lock_minutes, 5);
+        let kim = s.add_desk_user("kim", IP).unwrap();
+        let l = s.link_login(IP.parse().unwrap(), "kim", &kim.initial_password, "").unwrap();
+        assert_eq!(l.lock_minutes, 5, "the requirement is handed to the member at sign-in");
         let got = s.link_issue(&tok, &web, &pubkey()).unwrap();
         assert!(got.valid_before <= now() + 2 * 3600 + 5, "now 2 hours");
         let info = ess_host::ca::verify_issued(&s.ca_public().unwrap(), &got.certificate).unwrap();

@@ -208,6 +208,14 @@ function paintSettings(body: HTMLElement, v: OrgView, repaint: () => Promise<voi
       h("button", { class: "btn primary", onclick: busy(async () => {
         await api.org("cert_policy_set", { hours: Number(hours.value), bind_ip: bind.checked }); toast(t("저장했습니다")); await repaint();
       }) }, t("저장")))));
+  const lockMin = h("input", { type: "number", min: "0", max: "240", step: "1", value: String(v.settings.member_lock_minutes), style: "width:5em" }) as HTMLInputElement;
+  body.append(h("div", { class: "card org-form" },
+    h("h2", {}, t("구성원 자동 잠금")),
+    h("p", { class: "hint" }, t("구성원이 이 시간(분) 동안 아무것도 하지 않으면 조직에서 로그아웃되고 열려 있던 터미널이 닫힙니다. 0 이면 강제하지 않고 각자의 설정을 따릅니다. 구성원은 이보다 짧게는 바꿀 수 있지만 길게는 못 바꿉니다. 이미 로그인한 구성원은 다음 로그인부터 적용됩니다.")),
+    h("div", { class: "field" }, h("span", { class: "label" }, t("아무 조작이 없으면")), h("div", { class: "org-inline" }, lockMin, h("span", {}, t("분 뒤 잠금 (0~240, 0 은 강제 안 함)")),
+      h("button", { class: "btn primary", onclick: busy(async () => {
+        await api.org("member_lock_set", { minutes: Number(lockMin.value) }); toast(t("저장했습니다")); await repaint();
+      }) }, t("저장"))))));
   paintRetired(body, v, repaint);
   // the organization file itself: CA, backup, its password
   paintFile(body, v);

@@ -135,7 +135,14 @@ pub struct OrgSettings {
     /// Also limit each certificate to the member's allowed IP on the servers (`source-address`).
     #[serde(default)]
     pub cert_bind_ip: bool,
+    /// Members are signed out after this many idle minutes (0: leave it to each PC's own setting). A member PC can
+    /// only shorten it, never lengthen it.
+    #[serde(default)]
+    pub member_lock_minutes: u32,
 }
+
+/// The longest idle time the administrator may require, in minutes.
+pub const MEMBER_LOCK_MAX: u32 = 240;
 
 /// The shortest and longest certificate life the administrator may choose, in hours.
 pub const CERT_HOURS_MIN: u32 = 1;
@@ -156,6 +163,7 @@ pub struct SettingsView {
     pub otp_required: bool,
     pub cert_hours: u32,
     pub cert_bind_ip: bool,
+    pub member_lock_minutes: u32,
 }
 
 #[derive(Debug, Serialize)]
@@ -578,7 +586,7 @@ impl OrgService {
                 issued,
                 backup_warning: s.backup_warning(t, BACKUP_MAX_AGE_DAYS).map(|w| w.to_string()),
                 path: self.path.display().to_string(),
-                settings: SettingsView { default_password_set: p.settings.default_password.is_some(), otp_required: p.settings.otp_required, cert_hours: (p.settings.cert_lifetime_secs() / 3600) as u32, cert_bind_ip: p.settings.cert_bind_ip },
+                settings: SettingsView { default_password_set: p.settings.default_password.is_some(), otp_required: p.settings.otp_required, cert_hours: (p.settings.cert_lifetime_secs() / 3600) as u32, cert_bind_ip: p.settings.cert_bind_ip, member_lock_minutes: p.settings.member_lock_minutes },
                 admin_account: admin_account_name(&org.name, &org.root().username),
                 emergency: EmergencyInfo { exists: p.emergency.is_some(), fingerprint: p.emergency.as_ref().map(|k| k.fingerprint.clone()), created_at: p.emergency.as_ref().map(|k| k.created_at), active: self.emergency_active() },
                 retired: org
@@ -632,6 +640,25 @@ impl OrgService {
             if let Some(b) = bind_ip {
                 s.data_mut().settings.cert_bind_ip = b;
             }
+            if s.save().is_err() {
+                s.data_mut().settings = before;
+                return Err(inv("저장하지 못했습니다. 다시 시도하세요"));
+            }
+            Ok(())
+        })
+    }
+
+    /// Require members to be signed out after this many idle minutes (0 switches the requirement off). Applies from
+    /// each member's next sign-in.
+    pub fn set_member_lock_minutes(&self, minutes: u32) -> Result<()> {
+        self.with(|s| {
+            let actor = Self::root_id(s);
+            authz::can(&s.data().org, &actor, &Action::AddServer, now()).map_err(org_err)?;
+            if minutes > MEMBER_LOCK_MAX {
+                return Err(inv(format!("자동 잠금 시간은 0~{MEMBER_LOCK_MAX}분 사이로 정하세요 (0 은 강제하지 않음)")));
+            }
+            let before = s.data().settings.clone();
+            s.data_mut().settings.member_lock_minutes = minutes;
             if s.save().is_err() {
                 s.data_mut().settings = before;
                 return Err(inv("저장하지 못했습니다. 다시 시도하세요"));

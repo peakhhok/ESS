@@ -153,5 +153,9 @@
  "조직 기능": "Organization",
  "조직 메뉴 사용 (사람마다 서버 접속 권한을 주고 거둠)": "Use the Organization menu (give and take back each person's server access)",
  "이 PC 에는 이미 조직이 있어 항상 켜져 있습니다.": "This PC already has an organization, so it is always on.",
- "켜면 왼쪽 메뉴에 '조직'이 생깁니다. 이 PC 를 조직의 관리자로 만들거나, 관리자가 만든 조직의 구성원으로 접속할 수 있습니다.": "When on, an 'Organization' item appears in the left menu. You can make this PC an organization's administrator, or connect as a member of one."
+ "켜면 왼쪽 메뉴에 '조직'이 생깁니다. 이 PC 를 조직의 관리자로 만들거나, 관리자가 만든 조직의 구성원으로 접속할 수 있습니다.": "When on, an 'Organization' item appears in the left menu. You can make this PC an organization's administrator, or connect as a member of one.",
+ "구성원 자동 잠금": "Member auto-lock",
+ "구성원이 이 시간(분) 동안 아무것도 하지 않으면 조직에서 로그아웃되고 열려 있던 터미널이 닫힙니다. 0 이면 강제하지 않고 각자의 설정을 따릅니다. 구성원은 이보다 짧게는 바꿀 수 있지만 길게는 못 바꿉니다. 이미 로그인한 구성원은 다음 로그인부터 적용됩니다.": "If a member does nothing for this many minutes, they are signed out of the organization and their open terminals are closed. 0 does not enforce anything; each PC then follows its own setting. A member can shorten it but not lengthen it. Members who are already signed in get it from their next sign-in.",
+ "아무 조작이 없으면": "When there is no activity",
+ "분 뒤 잠금 (0~240, 0 은 강제 안 함)": "minutes until it locks (0–240, 0 = not enforced)"
 }

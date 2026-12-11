@@ -37,6 +37,8 @@ struct Signed {
     stage: String,
     username: String,
     role: String,
+    /// The organization's idle-lock requirement in minutes (0: none).
+    lock_minutes: u32,
 }
 
 /// The member side of this PC: where the host is (kept in one small file in `dir`) and the memory-only sign-in.
@@ -131,6 +133,7 @@ impl MemberService {
             "signed_in": sg.is_some(),
             "stage": sg.as_ref().map(|x| x.stage.clone()),
             "role": sg.as_ref().map(|x| x.role.clone()),
+            "lock_minutes": sg.as_ref().map(|x| x.lock_minutes).unwrap_or(0),
         })
     }
 
@@ -180,7 +183,7 @@ impl MemberService {
     pub async fn m_login(&self, username: &str, password: &str, code: &str) -> Result<Value> {
         let r = self.m_call(json!({ "op": "login", "username": username.trim(), "password": password, "code": code.trim() })).await?;
         let r = ck(&r)?.clone();
-        let sg = Signed { token: s(&r, "token").to_string(), stage: s(&r, "stage").to_string(), username: s(&r, "username").to_string(), role: s(&r, "role").to_string() };
+        let sg = Signed { token: s(&r, "token").to_string(), stage: s(&r, "stage").to_string(), username: s(&r, "username").to_string(), role: s(&r, "role").to_string(), lock_minutes: r.get("lock_minutes").and_then(Value::as_u64).unwrap_or(0).min(1000) as u32 };
         if let Some(mut saved) = load(self) {
             saved.username = sg.username.clone();
             saved.org = s(&r, "org").to_string();

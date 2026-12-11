@@ -52,7 +52,10 @@ pub async fn call(state: State<'_, AppState>, op: &str, a: Value) -> R<Value> {
                 code: String,
             }
             let a: A = args(&a)?;
-            ok(m.m_login(&a.username, &a.password, &a.code).await.map_err(e)?)
+            let st = m.m_login(&a.username, &a.password, &a.code).await.map_err(e)?;
+            // the organization's idle-lock requirement applies to this PC from now on
+            state.svc.set_org_idle_cap(st.get("lock_minutes").and_then(Value::as_u64).map(|x| x * 60));
+            ok(st)
         }
         "m_change_password" => {
             #[derive(Deserialize)]
