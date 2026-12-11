@@ -1411,5 +1411,11 @@
  "ufw·firewalld 는 없고 {0} 가 있습니다. 이 규칙은 ESS 가 읽을 수 없어 방화벽이 켜져 있는지, 어떤 포트를 막는지 확인하지 못했습니다. 서버에서 직접 확인하세요(sudo nft list ruleset 또는 sudo iptables -S).": "There is no ufw/firewalld, but {0} is present. ESS cannot read those rules, so it could not tell whether the firewall is on or which ports it blocks. Check on the server (sudo nft list ruleset or sudo iptables -S).",
  "보안 업데이트가 끝났습니다.": "Security updates have ended.",
  "무료 보안 업데이트가 끝났습니다(유료 Ubuntu Pro/ESM 을 쓰면 계속 받을 수 있습니다).": "Free security updates have ended (you can keep receiving them with paid Ubuntu Pro/ESM).",
- "일반 보안 업데이트가 끝났습니다(유료 연장 지원 제외).": "Regular security updates have ended (paid extended support aside)."
+ "일반 보안 업데이트가 끝났습니다(유료 연장 지원 제외).": "Regular security updates have ended (paid extended support aside).",
+ "감사(auditd)가 설치되어 있지 않습니다 — 설치를 권장합니다": "The audit daemon (auditd) is not installed — recommended",
+ "감사 기능이 없으면 누가 어떤 명령을 실행했는지 서버에 남지 않아, 문제가 생겨도 되짚기 어렵습니다. 여러 사람이 쓰는 서버라면 켜 두는 것을 권장합니다.": "Without auditing, the server keeps no record of who ran which command, so it is hard to trace what happened after a problem. It is recommended on servers used by several people.",
+ "감사(auditd)가 설치되어 있지만 꺼져 있습니다": "The audit daemon (auditd) is installed but not running",
+ "꺼져 있는 동안은 누가 어떤 명령을 실행했는지 남지 않습니다.": "While it is off, nothing records who ran which command.",
+ "sudo apt install auditd (또는 sudo dnf install audit) 후 sudo systemctl enable --now auditd. 설치 뒤 '서버 로그'의 '감사 로그'에서 볼 수 있습니다.": "Run sudo apt install auditd (or sudo dnf install audit), then sudo systemctl enable --now auditd. Afterwards you can read it under 'Server logs' → 'Audit log'.",
+ "이 서버에는 감사(auditd)가 설치되어 있지 않습니다. 설치하면 누가 어떤 명령을 실행했는지 서버에 기록됩니다(보안 리포트에서도 권장합니다).": "This server has no audit daemon (auditd). Once installed, it records who ran which command (the security report recommends it too)."
 }

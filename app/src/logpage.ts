@@ -10,7 +10,7 @@ import { paintServerList } from "./serverlist";
 import { logTab, logTabs, renderSessionLogs } from "./sessionlogs";
 
 import { t } from "./i18n";
-type SourceKind = "system" | "ssh" | "kernel" | "unit" | "file" | "custom";
+type SourceKind = "system" | "ssh" | "kernel" | "unit" | "file" | "audit" | "custom";
 
 interface View {
   kind: SourceKind;
@@ -35,7 +35,7 @@ let vkey = (id: string) => id;
 let timer: number | null = null;
 
 const KIND_LABEL: Record<SourceKind, string> = {
-  system: t("시스템 전체"), ssh: t("SSH 접속·로그인"), kernel: t("커널 메시지"), unit: t("서비스별…"), file: t("로그 파일…"), custom: t("커스텀 로그 (직접 고른 파일·폴더)"),
+  system: t("시스템 전체"), ssh: t("SSH 접속·로그인"), kernel: t("커널 메시지"), unit: t("서비스별…"), file: t("로그 파일…"), audit: t("감사 로그 (누가 무엇을 실행했는지)"), custom: t("커스텀 로그 (직접 고른 파일·폴더)"),
 };
 
 function sourceOf(v: View): LogSource {
@@ -104,7 +104,7 @@ export function renderLogs(container: HTMLElement, ov: Overview, mode: "server" 
     let last: LogReport | null = null;
     let shownLines: { n: number; l: string }[] = [];
 
-    const kinds: SourceKind[] = custom ? ["custom"] : [...(src.journal ? ["system" as const, "ssh" as const, "kernel" as const, ...(src.units.length ? ["unit" as const] : []), ...(src.files.length ? ["file" as const] : [])] : src.files.length ? ["file" as const] : [])];
+    const kinds: SourceKind[] = custom ? ["custom"] : [...(src.journal ? ["system" as const, "ssh" as const, "kernel" as const, ...(src.units.length ? ["unit" as const] : []), ...(src.files.length ? ["file" as const] : []), "audit" as const] : [...(src.files.length ? ["file" as const] : []), "audit" as const])];
     if (!kinds.length) {
       mainEl.replaceChildren(h("div", { class: "callout warn lg-pad" }, t("이 서버에서 읽을 수 있는 기본 로그가 없습니다. 서버에만 있는 프로그램의 로그는 '커스텀 로그' 메뉴에서 직접 골라 보세요.")));
       return;
@@ -148,7 +148,7 @@ export function renderLogs(container: HTMLElement, ov: Overview, mode: "server" 
       chips?.classList.toggle("hidden", c);
       cEdit.classList.toggle("hidden", !has);
       cDel.classList.toggle("hidden", !has);
-      const j = v.kind !== "file" && !c;
+      const j = v.kind !== "file" && v.kind !== "audit" && !c;
       sinceSel.classList.toggle("hidden", !j);
       prioSel.classList.toggle("hidden", !j);
     };
@@ -273,7 +273,7 @@ export function renderLogs(container: HTMLElement, ov: Overview, mode: "server" 
       }
       const my = ++token;
       if (scroll) info.textContent = t("불러오는 중…");
-      const query: LogQuery = { source: sourceOf(v), lines: v.lines, priority: v.kind === "file" || v.kind === "custom" ? null : v.priority, since: v.kind === "file" || v.kind === "custom" ? "all" : v.since };
+      const query: LogQuery = { source: sourceOf(v), lines: v.lines, priority: v.kind === "file" || v.kind === "audit" || v.kind === "custom" ? null : v.priority, since: v.kind === "file" || v.kind === "audit" || v.kind === "custom" ? "all" : v.since };
       try {
         const r = await api.fetchLogs(id, query, typedSudo || null);
         if (my !== token || chosen !== id) return;

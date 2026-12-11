@@ -579,7 +579,7 @@ export interface ServerAccount {
 }
 
 export interface LogSources { journal: boolean; root: boolean; units: string[]; files: string[] }
-export type LogSource = { kind: "system" } | { kind: "ssh" } | { kind: "kernel" } | { kind: "unit"; value: string } | { kind: "file"; value: string } | { kind: "path"; value: string };
+export type LogSource = { kind: "system" } | { kind: "ssh" } | { kind: "kernel" } | { kind: "audit" } | { kind: "unit"; value: string } | { kind: "file"; value: string } | { kind: "path"; value: string };
 export interface LogQuery { source: LogSource; lines: number; priority: number | null; since: "all" | "hour" | "day" | "week" | "boot" }
 export interface LogReport { admin: SshdAdmin; privileged: boolean; lines: string[]; note: string | null }
 /** A file or folder of a server that the user registered as a log. */

@@ -350,6 +350,8 @@ fn system_evidence(f: &Facts, c: &Check) -> Option<Evidence> {
     } else if t.starts_with("지원이 끝난") {
         let lines = [("OS", f.os.clone()), ("ID", f.os_id.clone()), ("VERSION_ID", f.os_version.clone())].into_iter().filter_map(|(k, v)| v.map(|v| format!("{k}={v}"))).collect();
         text(f, "cat /etc/os-release", lines)
+    } else if t.starts_with("감사(auditd)") {
+        raw(f, "command -v auditctl; systemctl is-active auditd", &["AUDITD"])
     } else if t.starts_with("패키지 저장소") {
         raw(f, "grep -rEi 'trusted=yes|allow-insecure|Allow-Insecure|AllowUnauthenticated|gpgcheck *= *0' /etc/apt /etc/yum.repos.d /etc/zypp/repos.d", &["REPOSIG"])
     } else if t.starts_with("디스크") {
@@ -492,6 +494,8 @@ fn config_files(section: &str, title: &str, f: &Facts, ssh: Option<&SshdStatus>,
                 many(&["/etc/fstab"])
             } else if t.starts_with("지원이 끝난") {
                 many(&["/etc/os-release"])
+            } else if t.starts_with("감사(auditd)") {
+                many(&["/etc/audit/auditd.conf", "/etc/audit/rules.d/"])
             } else if t.starts_with("패키지 저장소") {
                 many(&["/etc/apt/sources.list, /etc/apt/sources.list.d/, /etc/apt/apt.conf.d/", "/etc/yum.repos.d/*.repo, /etc/zypp/repos.d/*.repo"])
             } else {

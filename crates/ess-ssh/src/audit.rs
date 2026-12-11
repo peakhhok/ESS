@@ -291,6 +291,12 @@ fi
   grep -rhiE '^[[:space:]]*(Trusted|Allow-Insecure):[[:space:]]*yes' /etc/apt/sources.list.d 2>/dev/null
   grep -rhE '^[[:space:]]*[^#/[:space:]].*(AllowUnauthenticated|AllowInsecureRepositories|AllowDowngradeToInsecureRepositories)[^;]*"(true|1|yes)"' /etc/apt/apt.conf.d /etc/apt/apt.conf 2>/dev/null
 } | head -5 | sed 's/^[[:space:]]*//;s/^/ESS_REPOSIG=/'
+# the kernel audit system (who ran what): installed / running
+if command -v auditctl >/dev/null 2>&1 || [ -x /sbin/auditd ] || [ -x /usr/sbin/auditd ]; then
+  if (systemctl is-active auditd >/dev/null 2>&1) || pgrep -x auditd >/dev/null 2>&1; then echo ESS_AUDITD=running; else echo ESS_AUDITD=stopped; fi
+else
+  echo ESS_AUDITD=missing
+fi
 grep -rlE '^[[:space:]]*gpgcheck[[:space:]]*=[[:space:]]*(0|no|false)[[:space:]]*$' /etc/yum.repos.d /etc/dnf/dnf.conf /etc/yum.conf /etc/zypp/repos.d 2>/dev/null | head -5 | sed 's/^/ESS_REPOSIG=gpgcheck=0 in /'
 
 # --- listening ports ---
@@ -441,6 +447,8 @@ pub(crate) struct Facts {
     pub plain_keys: Vec<(String, String)>,
     /// package sources used without a signature check
     pub repo_unsigned: Vec<String>,
+    /// `running`, `stopped` or `missing` for the audit daemon (auditd); None when the script did not say.
+    pub auditd: Option<String>,
 }
 
 /// `path mode owner:group` (as the script's `stat -c` prints it; the path may hold spaces).
@@ -656,6 +664,7 @@ pub(crate) fn parse_facts(out: &str) -> Facts {
                 }
             }
             "ESS_REPOSIG" => f.repo_unsigned.push(v),
+            "ESS_AUDITD" => f.auditd = Some(v),
             "ESS_PM" => f.pm = Some(v),
             "ESS_REBOOT" => f.reboot = true,
             "ESS_UPG_N" => f.upgrades = num(&v),
@@ -1645,6 +1654,7 @@ fn system_section(f: &Facts) -> Section {
     }
     extra::eol_check(f, &mut c);
     extra::repo_sig_check(f, &mut c);
+    extra::auditd_check(f, &mut c);
     if c.is_empty() {
         c.push(check(Grade::Unknown, "시스템 설정을 확인하지 못했습니다", ""));
     }
@@ -2273,7 +2283,7 @@ ESS_LOGINDEFS=PASS_MAX_DAYS=99999\nESS_FAILLOCK_PAM=/etc/pam.d/common-auth\nESS_
 ESS_UNATT_BIN=1\nESS_SELINUX=Permissive\nESS_SYSCTL=net.ipv4.tcp_syncookies 0\nESS_UFW_IPV6=no\nESS_LISTEN=tcp   LISTEN 0 128 [::]:2375 [::]:*\n\
 ESS_OSID=ubuntu\nESS_OSVER=20.04\nESS_SUDO_NOAUTH=Defaults !authenticate\nESS_SUDOERSD=/etc/sudoers.d 755 root:root\nESS_SUDOERSD=/etc/sudoers.d/90-x 666 root:root\n\
 ESS_HOSTKEY=/etc/ssh/ssh_host_rsa_key 644 root:root\nESS_SSHCONFD=/etc/ssh/sshd_config.d/50-x.conf 664 hhok:hhok\nESS_HOMEPERM=hhok 777\nESS_PLAINKEY=hhok /home/hhok/.ssh/id_ed25519\n\
-ESS_REPOSIG=deb [trusted=yes] http://x.example/repo ./\n";
+ESS_REPOSIG=deb [trusted=yes] http://x.example/repo ./\nESS_AUDITD=missing\n";
         let sample = SAMPLE.replace("ESS_END\n", &format!("{extra}ESS_END\n"));
         let firewall = fw(true, "allow", vec![rule("22/tcp", "ALLOW IN", "Anywhere")]);
         let r = build_report(&parse_facts(&sample), Some(&ssh), Some(&firewall), Admin::Sudo, true, "hhok", vec![]);
@@ -2426,6 +2436,20 @@ ESS_REPOSIG=deb [trusted=yes] http://x.example/repo ./\n";
         let mut none = Vec::new();
         eol_check(&parse_facts("ESS_END\n"), &mut none);
         assert!(none.is_empty(), "unknown release: no claim");
+    }
+
+    #[test]
+    fn a_server_without_a_running_audit_daemon_gets_a_recommendation_only() {
+        for (v, expect) in [("missing", true), ("stopped", true), ("running", false)] {
+            let f = parse_facts(&format!("ESS_AUDITD={v}\nESS_END\n"));
+            let mut c = Vec::new();
+            auditd_check(&f, &mut c);
+            assert_eq!(!c.is_empty(), expect, "{v}");
+            assert!(c.iter().all(|x| x.grade == Grade::Info), "never more than a recommendation");
+        }
+        let mut none = Vec::new();
+        auditd_check(&parse_facts("ESS_END\n"), &mut none);
+        assert!(none.is_empty(), "no answer, no finding");
     }
 
     #[test]

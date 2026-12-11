@@ -718,6 +718,17 @@ pub(crate) fn repo_sig_check(f: &Facts, c: &mut Vec<Check>) {
     );
 }
 
+/// A recommendation (never a finding): without the audit daemon the server keeps no record of which commands
+/// were run by whom, so after an incident there is nothing to look at.
+pub(crate) fn auditd_check(f: &Facts, c: &mut Vec<Check>) {
+    let (title, detail) = match f.auditd.as_deref() {
+        Some("missing") => ("감사(auditd)가 설치되어 있지 않습니다 — 설치를 권장합니다", "감사 기능이 없으면 누가 어떤 명령을 실행했는지 서버에 남지 않아, 문제가 생겨도 되짚기 어렵습니다. 여러 사람이 쓰는 서버라면 켜 두는 것을 권장합니다."),
+        Some("stopped") => ("감사(auditd)가 설치되어 있지만 꺼져 있습니다", "꺼져 있는 동안은 누가 어떤 명령을 실행했는지 남지 않습니다."),
+        _ => return,
+    };
+    c.push(check(Grade::Info, title, detail).fix("sudo apt install auditd (또는 sudo dnf install audit) 후 sudo systemctl enable --now auditd. 설치 뒤 '서버 로그'의 '감사 로그'에서 볼 수 있습니다."));
+}
+
 // ---- extra SSH settings ---------------------------------------------------------------------
 
 pub(crate) fn ssh_extra_checks(ssh: Option<&SshdStatus>, c: &mut Vec<Check>) {

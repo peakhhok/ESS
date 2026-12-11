@@ -39,6 +39,8 @@ pub enum LogSource {
     Kernel,
     /// One service, e.g. `nginx`.
     Unit(String),
+    /// The audit log of the kernel audit system (auditd), when the server has it.
+    Audit,
     /// A file under /var/log.
     File(String),
     /// A file anywhere that the user registered as a custom log (checked by `ess_core::custom_log_path_ok`).
@@ -130,6 +132,12 @@ pub(crate) fn script(q: &LogQuery) -> Result<String> {
             }
             s.push_str(&journal(&format!(" -u \"{u}\""), ""));
         }
+        LogSource::Audit => {
+            // /var/log/audit is only for root: unreadable for a normal login (the answer says so), absent without auditd
+            s.push_str(&format!(
+                "f=/var/log/audit/audit.log\nif [ -r \"$f\" ]; then echo ESS_BEGIN; tail -n {n} -- \"$f\" 2>&1 | cut -c1-2000; echo ESS_END\nelif command -v auditctl >/dev/null 2>&1 || [ -d /var/log/audit ]; then echo ESS_NO_READ\nelse echo ESS_NO_AUDIT; fi\n"
+            ));
+        }
         LogSource::Path(f) => {
             if !ess_core::custom_log_path_ok(f) {
                 return Err(Error::Invalid("이 경로는 로그로 읽을 수 없습니다".into()));
@@ -161,6 +169,8 @@ pub(crate) fn parse(out: &str, privileged: bool, admin: Admin) -> LogReport {
             inside = false;
         } else if l == "ESS_NO_JOURNAL" {
             note = Some("이 서버에는 systemd 저널(journalctl)이 없습니다. '파일' 로그를 이용하세요.".to_string());
+        } else if l == "ESS_NO_AUDIT" {
+            note = Some("이 서버에는 감사(auditd)가 설치되어 있지 않습니다. 설치하면 누가 어떤 명령을 실행했는지 서버에 기록됩니다(보안 리포트에서도 권장합니다).".to_string());
         } else if l == "ESS_NO_FILE" {
             note = Some("이 파일을 찾지 못했습니다.".to_string());
         } else if l == "ESS_IS_DIR" {
@@ -372,6 +382,11 @@ mod tests {
             assert!(script(&q(LogSource::File(bad.into()))).is_err(), "{bad:?}");
         }
         assert!(script(&q(LogSource::File("/var/log/auth.log".into()))).unwrap().contains("tail -n 200 -- \"$f\""));
+        // the audit log: a fixed file (nothing the caller can steer), with answers for "no auditd" and "not allowed to read"
+        let a = script(&q(LogSource::Audit)).unwrap();
+        assert!(a.contains("f=/var/log/audit/audit.log") && a.contains("tail -n 200 -- \"$f\"") && a.contains("ESS_NO_AUDIT") && a.contains("ESS_NO_READ"));
+        let r = parse("ESS_NO_AUDIT\n", false, Admin::Sudo);
+        assert!(r.lines.is_empty() && r.note.as_deref().unwrap().contains("auditd"));
         assert!(script(&q(LogSource::File("/var/log/nginx/error.log".into()))).is_ok());
         assert!(script(&LogQuery { lines: 0, ..q(LogSource::System) }).is_err());
         assert!(script(&LogQuery { lines: 5001, ..q(LogSource::System) }).is_err());
