@@ -345,7 +345,7 @@ async function bringInLine(affected: AffectedServer[], repaint: () => Promise<vo
   await modal(t("아직 서버에 반영되지 않았습니다"), h("div", {}, h("p", { class: "err" }, t("아래 서버에는 {0} 님의 접속 권한이 아직 남아 있을 수 있습니다. 서버에 연결되는 대로 '서버' 탭의 '접속 권한 동기화'를 다시 실행하세요.", who)), h("ul", { class: "org-list" }, ...failed.map((f) => h("li", {}, f)))), [{ label: t("확인"), kind: "primary" }]);
 }
 
-function memberRow(m: OrgMember, repaint: () => Promise<void>, depth: number, all: OrgMember[]): HTMLElement {
+function memberRow(m: OrgMember, repaint: () => Promise<void>, all: OrgMember[]): HTMLElement {
   const pills: HTMLElement[] = [h("span", { class: `pill role-${m.role}` }, roleText(m.role))];
   if (m.disabled) pills.push(h("span", { class: "pill bad" }, t("비활성")));
   if (m.role !== "root" && !m.totp_enrolled) pills.push(h("span", { class: "pill warn", title: t("본인이 인증 앱에 등록하는 단계가 아직 없는 상태입니다") }, t("2단계 미등록")));
@@ -393,42 +393,87 @@ function memberRow(m: OrgMember, repaint: () => Promise<void>, depth: number, al
       await bringInLine(r.affected, repaint, m.username, "remove");
     }, "danger"));
   }
-  return h("div", { class: `org-member depth-${depth} ${m.disabled ? "off" : ""}`, "data-user": m.username },
-    h("span", { class: "org-name" }, m.username), ...pills, m.last_login ? h("span", { class: "hint" }, t("마지막 로그인 {0}", fmtDateTime(m.last_login))) : null,
-    h("span", { class: "org-actions" }, ...actions));
+  return h("div", { class: `org-member stacked ${m.disabled ? "off" : ""}`, "data-user": m.username },
+    h("div", { class: "org-person" }, h("span", { class: "org-name" }, m.username), ...pills, m.last_login ? h("span", { class: "hint" }, t("마지막 로그인 {0}", fmtDateTime(m.last_login))) : null),
+    actions.length ? h("div", { class: "org-actions" }, ...actions) : null);
 }
 
-let memberView: "tree" | "list" = (() => { try { return localStorage.getItem("ess.org.memberView") === "list" ? "list" : "tree"; } catch { return "tree"; } })();
 let pickedMember: string | null = null;
+let lastOpened: string | null = null;
 const foldedAdmins = new Set<string>();
+// The look of the tree (zoom and position) is kept while the page repaints after an action.
+let zoom = 1, panX = 0, panY = 0, fitted = false;
 
-/** The switches of one member under a sub-admin: take over the admin's servers (all), and switch single ones off. */
-function inheritPanel(m: OrgMember, admin: OrgMember, v: OrgView, repaint: () => Promise<void>): HTMLElement {
-  const set = async (server: string | null, on: boolean) => {
-    const r = await api.org<{ affected: AffectedServer[] }>("set_inherit", { id: m.id, server_id: server, on });
-    // the servers follow right away (a server that cannot be reached is named, like after a disable)
-    await bringInLine(r.affected, repaint, m.username, on ? "enable" : "disable");
-  };
-  const all = h("input", { type: "checkbox", "data-inherit": "all" }) as HTMLInputElement;
-  all.checked = m.inherit;
-  all.addEventListener("change", busy(async () => { await set(null, all.checked); }));
-  const box = h("div", { class: "org-inherit" },
-    h("label", { class: "org-inherit-all" }, all, h("span", {}, t("{0} 관리자의 서버를 모두 상속", admin.username))));
-  if (admin.disabled) box.append(h("p", { class: "hint warn", "data-admin-off": "1" }, t("{0} 관리자가 비활성이라 상속이 멈춰 있습니다. 관리자를 다시 활성화하면 이어집니다. 이 사람에게 직접 준 권한은 그대로입니다.", admin.username)));
-  const theirs = v.grants.filter((g) => g.user_id === admin.id && !g.inherited);
-  if (!theirs.length) {
-    box.append(h("p", { class: "hint" }, t("{0} 관리자에게 아직 맡긴 서버가 없습니다. 서버를 맡기면 이 구성원도 기본으로 받습니다.", admin.username)));
+/** What one person can reach. A user under an admin takes over the admin's servers by default: every server is ticked,
+ *  and unticking one + 저장 closes that single server for this person (the admin keeps it). */
+function accessPanel(m: OrgMember, v: OrgView, repaint: () => Promise<void>): HTMLElement {
+  const box = h("div", { class: "org-access" });
+  if (m.role === "root") {
+    box.append(h("p", { class: "hint" }, t("root 는 모든 서버({0}대)에 들어갈 수 있습니다.", v.servers.length)));
     return box;
   }
-  const list = h("div", { class: "org-inherit-list" });
-  for (const g of theirs) {
-    const one = h("input", { type: "checkbox", "data-inherit-server": g.server_name }) as HTMLInputElement;
-    one.checked = m.inherit && !m.inherit_off.includes(g.server_id);
-    one.disabled = !m.inherit;
-    one.addEventListener("change", busy(async () => { await set(g.server_id, one.checked); }));
-    list.append(h("label", {}, one, h("span", {}, g.server_name), g.expires_at ? h("span", { class: "hint" }, t("기한 {0}", fmtDate(g.expires_at))) : null));
+  const uniq = (list: OrgView["grants"]) => {
+    const seen = new Set<string>();
+    return list.filter((g) => !seen.has(g.server_id) && (seen.add(g.server_id), true));
+  };
+  const admin = m.role === "user" && m.parent ? v.members.find((x) => x.id === m.parent && x.role === "subadmin") : undefined;
+  const own = uniq(v.grants.filter((g) => g.user_id === m.id && !g.inherited));
+  box.append(h("h3", {}, t("접근할 수 있는 서버")));
+
+  if (admin) {
+    if (admin.disabled) box.append(h("p", { class: "hint warn", "data-admin-off": "1" }, t("{0} 관리자가 비활성이라 서버 상속이 멈춰 있습니다. 관리자를 다시 활성화하면 이어집니다. 이 사람에게 직접 준 권한은 그대로입니다.", admin.username)));
+    const theirs = uniq(v.grants.filter((g) => g.user_id === admin.id && !g.inherited));
+    if (!theirs.length) {
+      box.append(h("p", { class: "hint" }, t("{0} 관리자에게 아직 맡긴 서버가 없습니다. 서버를 맡기면 이 사람도 기본으로 받습니다.", admin.username)));
+    } else {
+      const shown = (id: string) => m.inherit && !m.inherit_off.includes(id);
+      const want = new Map(theirs.map((g) => [g.server_id, shown(g.server_id)]));
+      const save = h("button", { class: "btn primary small", "data-access-save": "1", disabled: true }, t("저장")) as HTMLButtonElement;
+      const undo = h("button", { class: "btn ghost small", disabled: true }, t("되돌리기")) as HTMLButtonElement;
+      const marks = new Map<string, HTMLInputElement>();
+      const refresh = () => {
+        const changed = theirs.some((g) => want.get(g.server_id) !== shown(g.server_id));
+        save.disabled = !changed;
+        undo.disabled = !changed;
+      };
+      const list = h("div", { class: "org-srv-list" });
+      for (const g of theirs) {
+        const one = h("input", { type: "checkbox", "data-inherit-server": g.server_name }) as HTMLInputElement;
+        one.checked = want.get(g.server_id)!;
+        one.addEventListener("change", () => { want.set(g.server_id, one.checked); refresh(); });
+        marks.set(g.server_id, one);
+        list.append(h("label", { class: "org-srv" }, one, h("span", {}, g.server_name), g.expires_at ? h("span", { class: "hint" }, t("기한 {0}", fmtDate(g.expires_at))) : null));
+      }
+      undo.onclick = () => { for (const g of theirs) { want.set(g.server_id, shown(g.server_id)); marks.get(g.server_id)!.checked = shown(g.server_id); } refresh(); };
+      save.onclick = busy(async () => {
+        const touched = new Map<string, AffectedServer>();
+        const take = (r: { affected: AffectedServer[] } | undefined) => { for (const a of r?.affected ?? []) touched.set(a.id, a); };
+        // a person whose "take everything" switch was off (older versions) starts from everything on
+        if (!m.inherit) take(await api.org<{ affected: AffectedServer[] }>("set_inherit", { id: m.id, server_id: null, on: true }));
+        let closed = false;
+        for (const g of theirs) {
+          const now = want.get(g.server_id)!;
+          const before = m.inherit ? !m.inherit_off.includes(g.server_id) : true;
+          if (now === before) continue;
+          if (!now) closed = true;
+          take(await api.org<{ affected: AffectedServer[] }>("set_inherit", { id: m.id, server_id: g.server_id, on: now }));
+        }
+        await bringInLine([...touched.values()], repaint, m.username, closed ? "disable" : "enable");
+      });
+      box.append(list, h("div", { class: "org-access-bar" }, save, undo,
+        h("span", { class: "hint" }, t("체크를 빼고 저장하면 그 서버에는 이 사람만 접속할 수 없게 됩니다. 관리자의 서버는 그대로입니다."))));
+    }
+  } else if (m.role === "subadmin") {
+    const mine = uniq(v.grants.filter((g) => g.user_id === m.id && !g.inherited));
+    if (!mine.length) box.append(h("p", { class: "hint" }, t("아직 맡은 서버가 없습니다. '접속 권한' 탭에서 서버를 맡기면 아래 사용자도 기본으로 받습니다.")));
+    else box.append(h("div", { class: "org-srv-list" }, ...mine.map((g) => h("div", { class: "org-srv ro" }, h("span", {}, g.server_name), g.sudo ? h("span", { class: "pill warn" }, "sudo") : null, g.expires_at ? h("span", { class: "hint" }, t("기한 {0}", fmtDate(g.expires_at))) : null))),
+      h("p", { class: "hint" }, t("여기 있는 서버는 이 관리자 아래 사용자 모두가 기본으로 받습니다. 맡기거나 빼는 것은 '접속 권한' 탭에서 합니다.")));
   }
-  box.append(list, h("p", { class: "hint" }, t("기본은 관리자가 가진 서버를 모두 받습니다. 끄면 그 사람만 접속할 수 없고, 관리자의 서버는 그대로입니다. sudo 는 상속되지 않고 '접속 권한'에서 따로 줍니다.")));
+  if (admin && own.length) {
+    box.append(h("h4", {}, t("직접 준 권한")),
+      h("div", { class: "org-srv-list" }, ...own.map((g) => h("div", { class: "org-srv ro" }, h("span", {}, g.server_name), g.sudo ? h("span", { class: "pill warn" }, "sudo") : null, g.expires_at ? h("span", { class: "hint" }, t("기한 {0}", fmtDate(g.expires_at))) : null))),
+      h("p", { class: "hint" }, t("직접 준 권한은 '접속 권한' 탭에서 바꿉니다. sudo 는 상속되지 않고 거기서 따로 줍니다.")));
+  }
   return box;
 }
 
@@ -441,12 +486,104 @@ function personBox(m: OrgMember, v: OrgView, pick: (id: string) => void): HTMLEl
   if (boss?.disabled && m.inherit) small.push(h("span", { class: "pill bad", title: t("관리자가 비활성이라 상속이 멈춰 있습니다") }, t("상속 멈춤")));
   else if (boss && !m.inherit) small.push(h("span", { class: "pill warn", title: t("관리자의 서버를 받지 않습니다") }, t("상속 꺼짐")));
   const servers = m.role === "root" ? v.servers.length : new Set(v.grants.filter((g) => g.user_id === m.id && g.active).map((g) => g.server_id)).size;
-  return h("button", { type: "button", class: `org-box role-${m.role} ${m.disabled ? "off" : ""} ${pickedMember === m.id ? "picked" : ""}`, "data-user": m.username, onclick: () => pick(m.id) },
+  return h("button", { type: "button", class: `org-box role-${m.role} ${m.disabled ? "off" : ""} ${pickedMember === m.id ? "picked" : ""}`, "data-user": m.username, "data-id": m.id, "data-role": m.role, onclick: () => pick(m.id) },
     h("span", { class: "org-box-role" }, roleText(m.role)),
     h("span", { class: "org-box-name" }, m.username),
     h("span", { class: "org-box-sub" }, m.role === "root" ? t("서버 {0}대", servers) : m.allowed_ip ?? "—"),
     m.role === "user" ? h("span", { class: "org-box-sub" }, t("서버 {0}대", servers)) : null,
     ...small);
+}
+
+/** Zoom with the wheel, move the picture by dragging the background, and move a user to another admin by dragging the
+ *  user's box onto the admin's box (done with pointer events: the browser's own drag and drop is unreliable in the app). */
+function liveTree(vp: HTMLElement, canvas: HTMLElement, onMove: (userId: string, adminId: string) => void) {
+  const apply = () => { canvas.style.transform = `translate(${panX}px, ${panY}px) scale(${zoom})`; };
+  const fit = () => {
+    const w = canvas.offsetWidth, hh = canvas.offsetHeight;
+    zoom = Math.min(1, (vp.clientWidth - 16) / Math.max(1, w), (vp.clientHeight - 16) / Math.max(1, hh));
+    zoom = Math.max(0.4, zoom);
+    panX = Math.max(8, (vp.clientWidth - w * zoom) / 2);
+    panY = 8;
+    fitted = true;
+    apply();
+  };
+  const zoomAt = (factor: number, cx: number, cy: number) => {
+    const next = Math.min(2.2, Math.max(0.35, zoom * factor));
+    const k = next / zoom;
+    panX = cx - (cx - panX) * k;
+    panY = cy - (cy - panY) * k;
+    zoom = next;
+    apply();
+  };
+  vp.addEventListener("wheel", (e) => {
+    e.preventDefault();
+    const r = vp.getBoundingClientRect();
+    zoomAt(e.deltaY < 0 ? 1.12 : 1 / 1.12, e.clientX - r.left, e.clientY - r.top);
+  }, { passive: false });
+  const tools = h("div", { class: "org-zoom-tools" },
+    h("button", { type: "button", class: "btn small ghost", title: t("확대"), "data-zoom": "in", onclick: () => zoomAt(1.2, vp.clientWidth / 2, vp.clientHeight / 2) }, "＋"),
+    h("button", { type: "button", class: "btn small ghost", title: t("축소"), "data-zoom": "out", onclick: () => zoomAt(1 / 1.2, vp.clientWidth / 2, vp.clientHeight / 2) }, "－"),
+    h("button", { type: "button", class: "btn small ghost", title: t("화면에 맞추기"), "data-zoom": "fit", onclick: fit }, t("맞춤")));
+  vp.append(tools);
+
+  let suppress = false;
+  vp.addEventListener("click", (e) => { if (suppress) { e.stopPropagation(); e.preventDefault(); suppress = false; } }, true);
+  vp.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0 || (e.target as HTMLElement).closest(".org-zoom-tools, .org-fold")) return;
+    const box = (e.target as HTMLElement).closest<HTMLElement>(".org-box");
+    const sx = e.clientX, sy = e.clientY;
+    const startPanX = panX, startPanY = panY;
+    const userBox = box && box.dataset.role === "user" ? box : null;
+    if (box && !userBox) return; // admins and root: a plain click
+    let moved = false;
+    let ghost: HTMLElement | null = null;
+    let over: HTMLElement | null = null;
+    const hit = (x: number, y: number) => document.elementFromPoint(x, y)?.closest<HTMLElement>('.org-box[data-role="subadmin"]') ?? null;
+    const move = (ev: PointerEvent) => {
+      const dx = ev.clientX - sx, dy = ev.clientY - sy;
+      if (!moved && Math.hypot(dx, dy) < 6) return;
+      if (!moved) {
+        moved = true;
+        if (userBox) {
+          ghost = userBox.cloneNode(true) as HTMLElement;
+          ghost.classList.add("org-ghost");
+          (ghost.style as CSSStyleDeclaration & { zoom: string }).zoom = String(zoom);
+          document.body.append(ghost);
+          vp.classList.add("dragging");
+        } else vp.classList.add("panning");
+      }
+      if (userBox && ghost) {
+        ghost.style.left = `${ev.clientX + 10}px`;
+        ghost.style.top = `${ev.clientY + 10}px`;
+        const target = hit(ev.clientX, ev.clientY);
+        if (target !== over) { over?.classList.remove("drop"); over = target && target.dataset.id !== userBox.dataset.parent ? target : null; over?.classList.add("drop"); }
+      } else {
+        panX = startPanX + dx;
+        panY = startPanY + dy;
+        apply();
+      }
+    };
+    const up = (ev: PointerEvent) => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+      window.removeEventListener("pointercancel", up);
+      ghost?.remove();
+      over?.classList.remove("drop");
+      vp.classList.remove("dragging", "panning");
+      if (moved) {
+        suppress = true;
+        setTimeout(() => { suppress = false; }, 0);
+        if (userBox && ev.type === "pointerup") {
+          const target = hit(ev.clientX, ev.clientY);
+          if (target && target.dataset.id && target.dataset.id !== userBox.dataset.parent) onMove(userBox.dataset.id!, target.dataset.id);
+        }
+      }
+    };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+    window.addEventListener("pointercancel", up);
+  });
+  requestAnimationFrame(() => { if (!fitted) fit(); else apply(); });
 }
 
 function paintMembers(body: HTMLElement, v: OrgView, repaint: () => Promise<void>) {
@@ -480,75 +617,73 @@ function paintMembers(body: HTMLElement, v: OrgView, repaint: () => Promise<void
       await showNewMember(m, t("새 구성원"));
     } catch (e) { toast(errText(e), "err"); }
   };
-  const setView = (to: "tree" | "list") => {
-    memberView = to;
-    try { localStorage.setItem("ess.org.memberView", to); } catch { /* ignore */ }
-    void repaint();
-  };
   body.append(h("div", { class: "org-bar" },
     h("button", { class: "btn primary", onclick: () => void add("subadmin") }, t("＋ 관리자")),
     h("button", { class: "btn primary", onclick: () => void add("user") }, t("＋ 사용자")),
     h("span", { class: "spacer" }),
-    h("button", { class: `btn small ${memberView === "tree" ? "primary" : "ghost"}`, "data-view": "tree", onclick: () => setView("tree") }, t("계단식")),
-    h("button", { class: `btn small ${memberView === "list" ? "primary" : "ghost"}`, "data-view": "list", onclick: () => setView("list") }, t("목록"))));
+    h("span", { class: "hint" }, t("사용자 상자를 끌어 다른 관리자 위에 놓으면 옮겨집니다. 휠로 확대·축소, 빈 곳을 끌면 이동합니다."))));
   const stray = usersOf(root.id);
-  if (stray.length) body.append(h("p", { class: "hint warn", "data-stray": "1" }, t("관리자 없이 root 아래에 바로 있는 사용자가 {0}명 있습니다({1}). 사용자는 관리자 아래에 있어야 합니다. 관리자를 만들고 '옮기기'로 옮기세요. 옮기기 전까지는 예전처럼 동작합니다.", stray.length, stray.map((u) => u.username).join(", "))));
+  if (stray.length) body.append(h("p", { class: "hint warn", "data-stray": "1" }, t("관리자 없이 root 아래에 바로 있는 사용자가 {0}명 있습니다({1}). 사용자는 관리자 아래에 있어야 합니다. 관리자를 만들고 그 관리자 위로 끌어 옮기세요. 옮기기 전까지는 예전처럼 동작합니다.", stray.length, stray.map((u) => u.username).join(", "))));
 
-  if (memberView === "list") {
-    const tree = h("div", { class: "org-tree" });
-    tree.append(memberRow(root, repaint, 0, v.members));
-    for (const u of stray) tree.append(memberRow(u, repaint, 1, v.members));
-    for (const s of subs) {
-      tree.append(memberRow(s, repaint, 1, v.members));
-      for (const u of usersOf(s.id)) tree.append(memberRow(u, repaint, 2, v.members));
-    }
-    body.append(tree);
-  } else {
-    const pick = (id: string) => { pickedMember = pickedMember === id ? null : id; void repaint().then(() => document.querySelector(".org-detail")?.scrollIntoView({ block: "nearest", behavior: "smooth" })); };
-    const cols = h("div", { class: "org-cols" });
-    for (const s of subs) {
-      const folded = foldedAdmins.has(s.id);
-      const users = usersOf(s.id);
-      const head = h("div", { class: "org-admin-head" }, personBox(s, v, pick),
-        users.length ? h("button", { type: "button", class: "org-fold", title: folded ? t("펼치기") : t("접기"), "data-fold": s.username, onclick: () => { if (folded) foldedAdmins.delete(s.id); else foldedAdmins.add(s.id); void repaint(); } }, folded ? `＋${users.length}` : "－") : null);
-      const col = h("div", { class: "org-col", "data-admin": s.username }, head);
-      if (!folded) {
-        const kids = h("div", { class: "org-kids" });
-        for (const u of users) kids.append(personBox(u, v, pick));
-        if (!users.length) kids.append(h("span", { class: "hint" }, t("아직 사용자가 없습니다")));
-        col.append(kids);
-      }
-      cols.append(col);
-    }
-    if (stray.length) {
+  const pick = (id: string) => { pickedMember = pickedMember === id ? null : id; void repaint().then(() => document.querySelector(".org-detail")?.scrollIntoView({ block: "nearest", behavior: "smooth" })); };
+  const kidBox = (u: OrgMember) => h("div", { class: "org-kid" }, personBox(u, v, pick));
+  const branches = h("div", { class: "org-branches" });
+  for (const s of subs) {
+    const folded = foldedAdmins.has(s.id);
+    const users = usersOf(s.id);
+    const head = h("div", { class: "org-admin-head" }, personBox(s, v, pick),
+      users.length ? h("button", { type: "button", class: "org-fold", title: folded ? t("펼치기") : t("접기"), "data-fold": s.username, onclick: () => { if (folded) foldedAdmins.delete(s.id); else foldedAdmins.add(s.id); void repaint(); } }, folded ? `＋${users.length}` : "－") : null);
+    const col = h("div", { class: "org-branch", "data-admin": s.username }, head);
+    if (!folded) {
       const kids = h("div", { class: "org-kids" });
-      for (const u of stray) kids.append(personBox(u, v, pick));
-      cols.append(h("div", { class: "org-col stray" }, h("div", { class: "org-admin-head" }, h("span", { class: "org-stray-label" }, t("관리자 없음 (옮겨야 함)"))), kids));
+      for (const u of users) kids.append(kidBox(u));
+      if (!users.length) kids.append(h("span", { class: "hint" }, t("아직 사용자가 없습니다")));
+      col.append(kids);
     }
-    const diagram = h("div", { class: "org-diagram" }, h("div", { class: "org-top" }, personBox(root, v, pick)), h("div", { class: "org-stem" }), cols);
-    if (!subs.length && !stray.length) cols.append(h("p", { class: "hint" }, t("아직 관리자가 없습니다. '＋ 관리자'로 먼저 만드세요.")));
-    body.append(diagram);
-    const who = pickedMember ? v.members.find((m) => m.id === pickedMember) : null;
-    if (who) {
-      const detail = h("div", { class: "org-detail card" }, memberRow(who, repaint, 0, v.members));
-      const admin = who.role === "user" && who.parent ? v.members.find((m) => m.id === who.parent && m.role === "subadmin") : null;
-      if (admin) detail.append(inheritPanel(who, admin, v, repaint));
-      body.append(detail);
-    } else {
-      body.append(h("p", { class: "hint" }, t("상자를 누르면 그 사람의 설정과 작업이 아래에 나옵니다.")));
-    }
+    branches.append(col);
   }
-  if (memberView === "list") {
-    // In the list the switches sit under each user so they are not lost.
-    const withAdmin = v.members.filter((m) => m.role === "user" && m.parent && subs.some((s) => s.id === m.parent));
-    if (withAdmin.length) {
-      const card = h("div", { class: "org-detail card" }, h("h3", {}, t("관리자의 서버 상속")));
-      for (const u of withAdmin) {
-        const admin = subs.find((s) => s.id === u.parent)!;
-        card.append(h("div", { class: "org-inherit-who" }, h("strong", {}, u.username), inheritPanel(u, admin, v, repaint)));
-      }
-      body.append(card);
-    }
+  if (stray.length) {
+    const kids = h("div", { class: "org-kids" });
+    for (const u of stray) kids.append(kidBox(u));
+    branches.append(h("div", { class: "org-branch stray" }, h("div", { class: "org-admin-head" }, h("span", { class: "org-stray-label" }, t("관리자 없음 (끌어서 옮기세요)"))), kids));
+  }
+  if (!subs.length && !stray.length) branches.append(h("p", { class: "hint" }, t("아직 관리자가 없습니다. '＋ 관리자'로 먼저 만드세요.")));
+  const canvas = h("div", { class: "org-canvas" }, h("div", { class: "org-top" }, personBox(root, v, pick)), h("div", { class: "org-stem" }), branches);
+  // the users of an admin know who they belong to (a drop on the same admin does nothing)
+  for (const b of canvas.querySelectorAll<HTMLElement>(".org-box.role-user")) {
+    const u = v.members.find((x) => x.id === b.dataset.id);
+    if (u?.parent) b.dataset.parent = u.parent;
+  }
+  const vp = h("div", { class: "org-zoom" }, canvas);
+  body.append(vp);
+  liveTree(vp, canvas, (userId, adminId) => {
+    const u = v.members.find((x) => x.id === userId);
+    const to = v.members.find((x) => x.id === adminId);
+    if (!u || !to) return;
+    const from = v.members.find((x) => x.id === u.parent);
+    void (async () => {
+      const ok = await modal(t("사용자 옮기기"), h("div", {},
+        h("p", {}, from ? t("{0} 님을 {1} 관리자 아래에서 {2} 관리자 아래로 옮길까요?", u.username, from.username, to.username) : t("{0} 님을 {1} 관리자 아래로 옮길까요?", u.username, to.username)),
+        h("p", { class: "hint" }, t("이전 관리자에게서 받던 서버 접속은 사라지고, 새 관리자의 서버를 기본으로 받습니다(서버에 바로 반영합니다)."))),
+        [{ label: t("취소"), kind: "ghost" }, { label: t("옮기기"), kind: "primary" }]);
+      if (ok !== 1) return;
+      try {
+        const r = await api.org<{ affected: AffectedServer[] }>("move_user", { id: u.id, new_parent: to.id });
+        pickedMember = u.id;
+        await bringInLine(r.affected, repaint, u.username, "disable");
+      } catch (e) { toast(errText(e), "err"); }
+    })();
+  });
+
+  const who = pickedMember ? v.members.find((m) => m.id === pickedMember) : null;
+  if (who) {
+    const fresh = lastOpened !== who.id;
+    lastOpened = who.id;
+    const detail = h("div", { class: `org-detail card ${fresh ? "opening" : ""}`, "data-detail": who.username }, memberRow(who, repaint, v.members), accessPanel(who, v, repaint));
+    body.append(detail);
+  } else {
+    lastOpened = null;
+    body.append(h("p", { class: "hint" }, t("상자를 누르면 그 사람의 설정과 접근할 수 있는 서버가 아래에 나옵니다.")));
   }
   body.append(h("p", { class: "hint" }, t("root 는 모든 서버에 들어갈 수 있고, 관리자(부관리자)는 자기 아래 사용자만 관리합니다. 사용자는 반드시 관리자 아래에 있으며, 관리자가 가진 서버는 기본으로 아래 사용자 모두에게 열립니다(사람별·서버별로 끌 수 있음).")));
 }
