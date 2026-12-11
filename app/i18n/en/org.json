@@ -100,7 +100,6 @@
  "회수": "Revoke",
  "아직 발급한 인증서가 없습니다. '서버' 탭의 '접속 확인'이 인증서를 한 번 만들어 봅니다.": "No certificate has been issued yet. 'Test login' on the Servers tab makes one.",
  "번호": "No.",
- "끝나는 때": "Ends",
  "키 ID": "Key ID",
  "서버의 sshd 로그에는 같은 키 ID 로 남아, 누가 언제 들어왔는지 이 기록과 맞춰 볼 수 있습니다.": "The server's sshd log shows the same key ID, so you can match who logged in and when against this list.",
  "조직 CA": "Organization CA",
@@ -181,7 +180,7 @@
  "로그인할 수 있는 IP (필수)": "IP allowed to sign in (required)",
  "이 사람은 이 주소에서만 호스트에 로그인할 수 있습니다. IP 주소 하나(203.0.113.7)나 대역 하나(10.0.0.0/24)만 적습니다. 보통 조직의 사내망 대역을 적습니다.": "This person can sign in to the host from this address only. Enter one IP address (203.0.113.7) or one range (10.0.0.0/24). Usually the organization's internal network range.",
  "IP 없음": "No IP",
- "root 는 모든 서버에 들어갈 수 있고, 관리자(부관리자)는 자기 아래 사용자만 관리합니다. 사용자는 반드시 관리자 아래에 있으며, 관리자가 가진 서버는 기본으로 아래 사용자 모두에게 열립니다(사람별·서버별로 끌 수 있음).": "root can enter every server; an admin (sub-admin) manages only the users under them. A user always sits under an admin, and the admin's servers are open to all of them by default (switchable per person or per server).",
+ "root 는 모든 서버에 들어갈 수 있고, 관리자는 자기 아래 사용자만 관리합니다. 사용자는 반드시 관리자 아래에 있으며, 관리자가 가진 서버는 기본으로 아래 사용자 모두에게 열립니다(사람별·서버별로 끌 수 있음).": "root can enter every server; an admin manages only the users under them. A user always sits under an admin, and the admin's servers are open to all of them by default (switchable per person or per server).",
  "{0} 관리자에게 아직 맡긴 서버가 없습니다. 서버를 맡기면 이 구성원도 기본으로 받습니다.": "No server has been given to admin {0} yet. Once it is, this member gets it by default.",
  "{0} 관리자의 서버를 모두 상속": "Take over all of {0}'s servers",
  "{0} 관리자의 서버를 상속받은 접속입니다. 끄려면 구성원 화면에서 상속을 끕니다.": "Access taken over from admin {0}. Switch it off on the Members screen.",
@@ -196,7 +195,7 @@
  "기본은 관리자가 가진 서버를 모두 받습니다. 끄면 그 사람만 접속할 수 없고, 관리자의 서버는 그대로입니다. sudo 는 상속되지 않고 '접속 권한'에서 따로 줍니다.": "By default a member gets every server the admin has. Switching one off only stops this person; the admin keeps the server. sudo is never inherited: give it separately under 'Access'.",
  "기한 {0}": "until {0}",
  "바꿨습니다. 서버에는 '서버와 맞추기'를 눌러야 반영됩니다.": "Saved. Press 'Match servers' to apply it on the servers.",
- "사용자는 관리자(부관리자) 아래에만 둘 수 있습니다. 먼저 '＋ 관리자'로 관리자를 만든 뒤, 그 아래에 사용자를 추가하세요.": "A user can only sit under an admin (sub-admin). Create an admin with '＋ Admin' first, then add users under it.",
+ "사용자는 관리자 아래에만 둘 수 있습니다. 먼저 '＋ 관리자'로 관리자를 만든 뒤, 그 아래에 사용자를 추가하세요.": "A user can only sit under an admin. Create an admin with '＋ Admin' first, then add users under it.",
  "상속": "Inherited",
  "상속 · {0}": "Inherited · {0}",
  "상속 꺼짐": "Inherit off",
@@ -243,5 +242,7 @@
  "조직에서 삭제": "Delete from organization",
  "맡은 서버의 계정을 잠그고 접속을 끊습니다.": "Locks the account on the servers they handled and ends their sessions.",
  "{0} 수정": "Edit {0}",
- "수정": "Edit"
+ "수정": "Edit",
+ "{0} 관리자의 서버를 상속받은 접속입니다. 끄려면 구성원 화면에서 그 사람의 서버 체크를 뺍니다.": "Access inherited from admin {0}'s servers. To turn it off, untick that server for the person in the members view.",
+ "만료 시각": "Expires at"
 }

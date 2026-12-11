@@ -1324,3 +1324,16 @@ body.airgap .nav .logo b { color: var(--warn); }
 .sd-lv.mid { color: #fbbf24; border-color: #78350f; }
 .sd-lv.low { color: var(--muted); }
 .sd-fnote { font-size: 12.5px; line-height: 1.5; margin: 4px 0 6px; }
+
+/* 관리자는 금색, 접속 권한 표는 관리자 아래에 상속받은 사람을 들여써서 */
+.org-gold { color: #e5b400; }
+select.org-gold, option.org-gold { color: #e5b400; }
+.pill.role-subadmin { color: #e5b400; border-color: #7a6200; }
+.org-box.role-subadmin { border-color: #7a6200; }
+.org-box.role-subadmin .org-box-name { color: #e5b400; }
+.org-table.grants td.indent { padding-left: 26px; position: relative; }
+.org-table.grants td.indent::before { content: "└"; position: absolute; left: 8px; opacity: .5; }
+.org-table.grants tr.grant-admin td { font-weight: 600; }
+.org-table.grants tr.grant-top.grant-admin:not(:first-child) td { border-top: 10px solid transparent; }
+.org-bar.grant-bar { flex-wrap: wrap; }
+.org-bar.grant-bar .field { min-width: 120px; }

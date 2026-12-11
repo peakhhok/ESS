@@ -21,7 +21,7 @@ export async function refreshOrgHost(): Promise<boolean> {
 const goTab = (t: Tab) => window.dispatchEvent(new CustomEvent("ess-org-tab", { detail: t }));
 let view: OrgView | null = null;
 
-const ROLE: Record<string, string> = { root: "root", subadmin: "부관리자", user: "사용자" };
+const ROLE: Record<string, string> = { root: "root", subadmin: "관리자", user: "사용자" };
 const roleText = (r: string) => t(ROLE[r] ?? r);
 
 type Sudo = { sudo_password?: string | null; use_login_password?: boolean };
@@ -621,7 +621,7 @@ function paintMembers(body: HTMLElement, v: OrgView, repaint: () => Promise<void
       return;
     }
     if (role === "user" && !subs.length) {
-      await modal(t("관리자가 먼저 필요합니다"), h("p", {}, t("사용자는 관리자(부관리자) 아래에만 둘 수 있습니다. 먼저 '＋ 관리자'로 관리자를 만든 뒤, 그 아래에 사용자를 추가하세요.")), [{ label: t("확인"), kind: "primary" }]);
+      await modal(t("관리자가 먼저 필요합니다"), h("p", {}, t("사용자는 관리자 아래에만 둘 수 있습니다. 먼저 '＋ 관리자'로 관리자를 만든 뒤, 그 아래에 사용자를 추가하세요.")), [{ label: t("확인"), kind: "primary" }]);
       return;
     }
     const name = h("input", { type: "text", maxlength: "31", spellcheck: false, placeholder: t("영문 소문자로 시작, 2~31자") });
@@ -709,7 +709,7 @@ function paintMembers(body: HTMLElement, v: OrgView, repaint: () => Promise<void
     lastOpened = null;
     body.append(h("p", { class: "hint" }, t("상자를 누르면 그 사람의 설정과 접근할 수 있는 서버가 아래에 나옵니다.")));
   }
-  body.append(h("p", { class: "hint" }, t("root 는 모든 서버에 들어갈 수 있고, 관리자(부관리자)는 자기 아래 사용자만 관리합니다. 사용자는 반드시 관리자 아래에 있으며, 관리자가 가진 서버는 기본으로 아래 사용자 모두에게 열립니다(사람별·서버별로 끌 수 있음).")));
+  body.append(h("p", { class: "hint" }, t("root 는 모든 서버에 들어갈 수 있고, 관리자는 자기 아래 사용자만 관리합니다. 사용자는 반드시 관리자 아래에 있으며, 관리자가 가진 서버는 기본으로 아래 사용자 모두에게 열립니다(사람별·서버별로 끌 수 있음).")));
 }
 
 /** Servers where a removed member's account was seen again by the last look on this screen (kept until the page is left). */
@@ -1000,14 +1000,17 @@ const EXPIRY: [string, number][] = [[t("기한 없음"), 0], [t("1일"), 1], [t(
 function paintGrants(body: HTMLElement, v: OrgView, repaint: () => Promise<void>) {
   const users = v.members.filter((m) => m.role !== "root" && !m.disabled);
   const servers = v.servers.filter((x) => x.enrolled_at !== null);
-  const user = h("select", {}, ...users.map((m) => h("option", { value: m.id }, `${m.username} (${roleText(m.role)})`))) as HTMLSelectElement;
+  const user = h("select", {}, ...users.map((m) => h("option", { value: m.id, class: m.role === "subadmin" ? "org-gold" : "" }, m.role === "subadmin" ? `★ ${m.username}` : m.username))) as HTMLSelectElement;
+  const goldIfAdmin = () => user.classList.toggle("org-gold", users.find((m) => m.id === user.value)?.role === "subadmin");
+  user.addEventListener("change", goldIfAdmin);
+  goldIfAdmin();
   const srv = h("select", {}, ...servers.map((s) => h("option", { value: s.id }, s.name))) as HTMLSelectElement;
   const exp = h("select", {}, ...EXPIRY.map(([l, d]) => h("option", { value: String(d) }, l))) as HTMLSelectElement;
-  const perm = h("select", {}, h("option", { value: "none" }, t("일반 (sudo 없음)")), h("option", { value: "sudo" }, t("sudo 허용"))) as HTMLSelectElement;
+  const perm = h("select", {}, h("option", { value: "none" }, t("일반")), h("option", { value: "sudo" }, "sudo")) as HTMLSelectElement;
   const permHint = h("p", { class: "hint warn", hidden: true }, t("sudo 를 허용하면 그 사용자는 이 서버에서 비밀번호 없이 root 권한으로 무엇이든 실행할 수 있습니다. 사실상 그 서버의 관리자입니다. 꼭 필요한 사람에게만 주세요."));
   perm.addEventListener("change", () => { permHint.hidden = perm.value !== "sudo"; });
   const ok = users.length > 0 && servers.length > 0;
-  body.append(h("div", { class: "org-bar" },
+  body.append(h("div", { class: "org-bar grant-bar" },
     field(t("사용자"), user), field(t("서버"), srv), field(t("기한"), exp), field(t("권한"), perm),
     h("button", { class: "btn primary", disabled: !ok, title: ok ? "" : t("구성원(사용자)과 서버가 먼저 있어야 합니다"), onclick: busy(async () => {
       const days = Number(exp.value);
@@ -1019,15 +1022,30 @@ function paintGrants(body: HTMLElement, v: OrgView, repaint: () => Promise<void>
       await repaint();
     }) }, t("권한 주기"))), permHint);
   if (!v.grants.length) body.append(h("p", { class: "hint" }, t("아직 준 권한이 없습니다.")));
-  const rows = [...v.grants].sort((a, b) => a.username.localeCompare(b.username) || a.server_name.localeCompare(b.server_name));
-  const table = h("table", { class: "org-table" }, h("thead", {}, h("tr", {}, ...[t("사용자"), t("서버"), t("기한"), t("권한"), t("상태"), ""].map((x) => h("th", {}, x)))));
+  // The admin on top, the people who take over the admin's servers right under (indented), then people's own grants.
+  const byId = new Map(v.members.map((m) => [m.id, m]));
+  const cmp = (a: OrgGrant, b: OrgGrant) => a.username.localeCompare(b.username) || a.server_name.localeCompare(b.server_name);
+  const ordered: { g: OrgGrant; depth: number; admin: boolean }[] = [];
+  const placed = new Set<OrgGrant>();
+  const put = (g: OrgGrant, depth: number, admin: boolean) => { if (!placed.has(g)) { placed.add(g); ordered.push({ g, depth, admin }); } };
+  for (const a of v.members.filter((m) => m.role === "subadmin").sort((x, y) => x.username.localeCompare(y.username))) {
+    const own = v.grants.filter((g) => g.user_id === a.id && !g.inherited).sort(cmp);
+    for (const g of own) {
+      put(g, 0, true);
+      for (const k of v.grants.filter((x) => x.inherited && x.from_name === a.username && x.server_id === g.server_id).sort(cmp)) put(k, 1, false);
+    }
+    for (const g of v.grants.filter((x) => !x.inherited && byId.get(x.user_id)?.parent === a.id && byId.get(x.user_id)?.role === "user").sort(cmp)) put(g, 1, false);
+  }
+  for (const g of [...v.grants].sort(cmp)) put(g, 0, byId.get(g.user_id)?.role === "subadmin");
+  const table = h("table", { class: "org-table grants" }, h("thead", {}, h("tr", {}, ...[t("사용자"), t("서버"), t("기한"), t("권한"), t("상태"), ""].map((x) => h("th", {}, x)))));
   const tb = h("tbody", {});
-  for (const g of rows as OrgGrant[]) {
-    tb.append(h("tr", { "data-grant": `${g.username}@${g.server_name}` },
-      h("td", {}, g.username, g.inherited ? h("span", { class: "pill", "data-inherited": "1", title: t("{0} 관리자의 서버를 상속받은 접속입니다. 끄려면 구성원 화면에서 상속을 끕니다.", g.from_name ?? "") }, t("상속 · {0}", g.from_name ?? "")) : null), h("td", {}, g.server_name), h("td", {}, g.expires_at ? fmtDate(g.expires_at) : t("없음")),
+  for (const { g, depth, admin } of ordered) {
+    tb.append(h("tr", { class: `${depth ? "grant-sub" : "grant-top"} ${admin ? "grant-admin" : ""}`, "data-grant": `${g.username}@${g.server_name}`, ...(g.inherited ? { "data-inherited": "1" } : {}) },
+      h("td", { class: `${admin ? "org-gold" : ""} ${depth ? "indent" : ""}` }, g.username),
+      h("td", {}, g.server_name), h("td", {}, g.expires_at ? fmtDate(g.expires_at) : t("없음")),
       h("td", {}, g.sudo ? h("span", { class: "pill warn", title: t("이 서버에서 비밀번호 없이 root 권한으로 실행할 수 있습니다") }, "sudo") : h("span", { class: "pill" }, t("일반"))),
       h("td", {}, g.active ? h("span", { class: "pill ok" }, t("유효")) : h("span", { class: "pill bad" }, t("만료"))),
-      h("td", { class: "r" }, g.inherited ? h("span", { class: "hint" }, t("상속")) : h("button", { class: "btn small danger", onclick: busy(async () => {
+      h("td", { class: "r" }, g.inherited ? h("span", { class: "hint", title: t("{0} 관리자의 서버를 상속받은 접속입니다. 끄려면 구성원 화면에서 그 사람의 서버 체크를 뺍니다.", g.from_name ?? "") }, t("상속")) : h("button", { class: "btn small danger", onclick: busy(async () => {
         try {
           const r = await withSudo(g.server_name, (s) => api.org<OrgSync>("revoke", { user_id: g.user_id, server_id: g.server_id, ...s }));
           if (r) reportSync(r);
@@ -1035,6 +1053,7 @@ function paintGrants(body: HTMLElement, v: OrgView, repaint: () => Promise<void>
         await repaint();
       }) }, t("회수")))));
   }
+  const rows = ordered;
   table.append(tb);
   if (rows.length) body.append(table);
   body.append(h("p", { class: "hint" }, t("권한을 주면 그 서버에 사용자 이름과 같은 계정이 비밀번호 없이 만들어지고(기본은 sudo 없음), 그 사용자의 인증서만 들어올 수 있게 됩니다. 이미 준 권한의 sudo 는 같은 사용자·서버로 '권한 주기'를 다시 눌러 바꿉니다. 기한이 지나면 새 인증서가 나오지 않으며, 이미 받은 인증서는 최대 8시간 안에 끝납니다. 만료된 권한은 '접속 권한 동기화'로 서버에서도 지웁니다. 회수하면 접속 중인 세션도 끊습니다.")));
@@ -1085,7 +1104,7 @@ function paintSessions(body: HTMLElement, v: OrgView) {
 
 function paintLog(body: HTMLElement, v: OrgView) {
   if (!v.issued.length) return void body.append(h("p", { class: "hint" }, t("아직 발급한 인증서가 없습니다. '서버' 탭의 '접속 확인'이 인증서를 한 번 만들어 봅니다.")));
-  const table = h("table", { class: "org-table" }, h("thead", {}, h("tr", {}, ...[t("번호"), t("사용자"), t("발급"), t("끝나는 때"), t("서버"), t("키 ID")].map((x) => h("th", {}, x)))));
+  const table = h("table", { class: "org-table" }, h("thead", {}, h("tr", {}, ...[t("번호"), t("사용자"), t("발급"), t("만료 시각"), t("서버"), t("키 ID")].map((x) => h("th", {}, x)))));
   const tb = h("tbody", {});
   for (const c of v.issued) tb.append(h("tr", {}, h("td", {}, String(c.serial)), h("td", {}, c.username), h("td", {}, fmtDateTime(c.issued_at)), h("td", {}, fmtDateTime(c.valid_before)), h("td", {}, c.servers.join(", ")), h("td", {}, h("code", {}, c.key_id))));
   table.append(tb);
