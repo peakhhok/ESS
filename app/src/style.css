@@ -988,6 +988,34 @@ button.sr-base-i:hover { background: var(--panel-2); }
 .org-member.off { opacity: .6; }
 .org-member .spacer, .org-srow .spacer { flex: 1; }
 .org-name { font-weight: 600; }
+/* 구성원 계단식 보기 */
+.org-diagram { display: flex; flex-direction: column; align-items: center; gap: 0; margin: 8px 0 14px; overflow-x: auto; padding-bottom: 6px; }
+.org-top { display: flex; justify-content: center; }
+.org-stem { width: 2px; height: 18px; background: var(--line); }
+.org-cols { display: flex; gap: 22px; align-items: flex-start; justify-content: center; flex-wrap: wrap; position: relative; padding-top: 14px; border-top: 2px solid var(--line); min-width: 0; }
+.org-col { display: flex; flex-direction: column; align-items: center; position: relative; min-width: 150px; }
+.org-col::before { content: ""; position: absolute; top: -14px; left: 50%; width: 2px; height: 14px; background: var(--line); }
+.org-admin-head { display: flex; align-items: center; gap: 6px; }
+.org-fold { border: 1px solid var(--line); background: transparent; color: inherit; border-radius: 6px; padding: 2px 6px; font-size: 12px; cursor: pointer; }
+.org-kids { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; padding-left: 14px; border-left: 2px solid var(--line); align-self: stretch; }
+.org-col.stray .org-kids { border-left-color: var(--warn, #d97706); }
+.org-stray-label { font-weight: 600; color: var(--warn, #d97706); padding: 6px 0; }
+.org-box { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; background: var(--panel, #111827); color: inherit; border: 1px solid var(--line); border-radius: 10px; padding: 8px 12px; min-width: 130px; text-align: left; cursor: pointer; font: inherit; }
+.org-box:hover, .org-box.picked { border-color: var(--accent, #3b82f6); box-shadow: 0 0 0 1px var(--accent, #3b82f6) inset; }
+.org-box.off { opacity: .6; }
+.org-box.role-root { border-width: 2px; }
+.org-box.role-subadmin { border-width: 2px; border-style: solid; }
+.org-box-role { font-size: 11px; opacity: .7; }
+.org-box-name { font-weight: 600; }
+.org-box-sub { font-size: 12px; opacity: .8; }
+.org-detail { margin-top: 10px; max-width: 760px; display: flex; flex-direction: column; gap: 10px; }
+.org-detail .org-member { margin-left: 0; }
+.org-inherit { display: flex; flex-direction: column; gap: 6px; }
+.org-inherit label { display: flex; align-items: center; gap: 8px; }
+.org-inherit-all { font-weight: 600; }
+.org-inherit-list { display: flex; flex-direction: column; gap: 4px; padding-left: 22px; }
+.org-inherit-who { border-top: 1px solid var(--line); padding-top: 8px; }
+
 .page.org { position: relative; }
 /* a server that is not prepared yet is dimmed, but its button stays readable */
 .org-server.dim .org-srow > b, .org-server.dim .hint { opacity: .6; }

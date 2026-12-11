@@ -288,7 +288,6 @@ pub async fn peek(addr: &str) -> Result<String> {
 mod tests {
     use super::*;
     use crate::org::{link, OrgService};
-    use ess_host::org::Role;
     use std::sync::Arc;
 
     const PW: &str = "correct horse battery staple";
@@ -311,7 +310,7 @@ mod tests {
         let host = Arc::new(OrgService::new(hd.path().join("organization.ess-org")));
         host.create("Acme", "hhok", PW).unwrap();
         host.set_settings(Some(DPW), Some(true)).unwrap();
-        let nm = host.add_member_in(Role::User, "park", None, "127.0.0.1").unwrap();
+        let nm = host.add_desk_user("park", "127.0.0.1").unwrap();
         let park = host.view().unwrap().members.iter().find(|m| m.username == "park").unwrap().id.clone();
         let web = host.add_server("web", "10.0.0.1", 2222, "vault-web").unwrap();
         host.set_host_key(&web, Some("SHA256:abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG")).unwrap();

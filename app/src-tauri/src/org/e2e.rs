@@ -15,7 +15,6 @@ use crate::member::MemberService;
 use ess_core::keys::{generate_key, EphemeralKey};
 use ess_core::model::{KeyEntry, NewServer, Server, VaultData};
 use ess_host::ca::{issue_user_certificate, CaKey, CertRequest};
-use ess_host::org::Role;
 use ess_ssh::{org_access, org_check_login, org_enroll, org_scan, scan_host_key, AccessOp, ChangeOutcome, OrgPaths, SshdPaths, Timeouts};
 use serde_json::Value;
 use std::net::TcpListener as StdListener;
@@ -290,8 +289,8 @@ async fn from_creating_the_organization_to_a_member_logging_in_and_being_shut_ou
 
     // ---- 3. members and permissions --------------------------------------------------------------------------
     step!("3. 구성원을 만들고 서버 접속 권한을 준다");
-    let na = host.add_member_in(Role::User, &alice, None, "127.0.0.1").unwrap();
-    let nb = host.add_member_in(Role::User, &bob, None, "127.0.0.0/24").unwrap();
+    let na = host.add_desk_user(&alice, "127.0.0.1").unwrap();
+    let nb = host.add_desk_user(&bob, "127.0.0.0/24").unwrap();
     say!("두 구성원 모두 같은 '사용자 기본 비밀번호'를 받는다 (첫 로그인에서 바꿔야 함): {}", if na.initial_password == nb.initial_password { "같음" } else { "다름" });
     assert_eq!(na.initial_password, DEFAULT_PW);
     let view = host.view().unwrap();
@@ -528,7 +527,7 @@ async fn the_member_pc_keeps_no_secret_on_disk_and_the_host_answers_every_failur
     let host = Arc::new(OrgService::new(hd.path().join("organization.ess-org")));
     host.create("Acme", "boss", ORG_PW).unwrap();
     host.set_settings(Some(DEFAULT_PW), Some(false)).unwrap();
-    host.add_member_in(Role::User, "carol", None, "127.0.0.1").unwrap();
+    host.add_desk_user("carol", "127.0.0.1").unwrap();
     let (identity, fp) = host.link_identity().unwrap();
     let h2 = host.clone();
     let handler: ess_link::Handler = Arc::new(move |ip, req| {

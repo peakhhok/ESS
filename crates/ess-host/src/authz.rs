@@ -127,8 +127,8 @@ pub fn can(org: &Org, actor_id: &str, action: &Action, now: u64) -> Result<()> {
         Action::CreateUser { parent } => {
             let p = target(org, parent)?;
             if root {
-                if p.role == Role::User {
-                    return Err(AuthzError::InvalidTarget("사용자 아래에는 둘 수 없습니다"));
+                if p.role != Role::SubAdmin {
+                    return Err(AuthzError::InvalidTarget("구성원은 관리자(부관리자) 아래에만 둘 수 있습니다. 먼저 관리자를 만드세요"));
                 }
                 Ok(())
             } else if p.id == actor.id {
@@ -145,8 +145,8 @@ pub fn can(org: &Org, actor_id: &str, action: &Action, now: u64) -> Result<()> {
             if u.role != Role::User {
                 return Err(AuthzError::InvalidTarget("사용자만 옮길 수 있습니다"));
             }
-            if p.role == Role::User {
-                return Err(AuthzError::InvalidTarget("사용자 아래에는 둘 수 없습니다"));
+            if p.role != Role::SubAdmin {
+                return Err(AuthzError::InvalidTarget("구성원은 관리자(부관리자) 아래에만 둘 수 있습니다"));
             }
             Ok(())
         }
@@ -458,8 +458,8 @@ mod tests {
     #[test]
     fn create_user_scope() {
         let o = sample();
-        // root: under itself or any sub-admin, not under a user or nothing
-        ok(&o, "r", create_user("r"));
+        // root: only under a sub-admin (a person needs an administrator above them), not under itself, a user or nothing
+        assert!(matches!(no(&o, "r", create_user("r")), AuthzError::InvalidTarget(_)));
         ok(&o, "r", create_user("s1"));
         ok(&o, "r", create_user("s2"));
         assert!(matches!(
@@ -484,7 +484,7 @@ mod tests {
     fn move_user_is_root_only_and_checks_shape() {
         let o = sample();
         ok(&o, "r", move_user("u1", "s2"));
-        ok(&o, "r", move_user("u1", "r"));
+        assert!(matches!(no(&o, "r", move_user("u1", "r")), AuthzError::InvalidTarget(_)), "not back under the root");
         ok(&o, "r", move_user("u3", "s1"));
         // not for sub-admins: not even their own users, not even to themselves
         assert_eq!(no(&o, "s1", move_user("u1", "s2")), AuthzError::RootOnly);

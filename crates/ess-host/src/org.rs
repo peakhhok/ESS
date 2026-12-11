@@ -319,6 +319,39 @@ pub struct Org {
     /// certificate log could not tell the two apart.
     #[serde(default)]
     pub retired_usernames: Vec<String>,
+    /// People under a sub-admin who do **not** take over the sub-admin's servers: all of them
+    /// (`server_id` is `None`) or one server. Everybody else under a sub-admin does (see [`Org::effective_grant`]).
+    #[serde(default)]
+    pub inherit_off: Vec<InheritOff>,
+}
+
+/// "`user_id` does not take over the sub-admin's access to `server_id`" (every server when `None`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InheritOff {
+    pub user_id: String,
+    #[serde(default)]
+    pub server_id: Option<String>,
+}
+
+/// A grant as it counts right now: given to the person, or taken over from the sub-admin above them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EffGrant {
+    pub user_id: String,
+    pub server_id: String,
+    pub expires_at: Option<u64>,
+    /// Never inherited: the sub-admin's own sudo does not pass down.
+    pub sudo: bool,
+    /// True when it is (only) the sub-admin's access passed down.
+    pub inherited: bool,
+    /// For an inherited grant: the sub-admin it comes from.
+    pub from: Option<String>,
+}
+
+fn later(a: Option<u64>, b: Option<u64>) -> Option<u64> {
+    match (a, b) {
+        (None, _) | (_, None) => None,
+        (Some(x), Some(y)) => Some(x.max(y)),
+    }
 }
 
 fn first_serial() -> u64 {
@@ -387,6 +420,7 @@ impl Org {
             issued: Vec::new(),
             next_serial: first_serial(),
             retired_usernames: Vec::new(),
+            inherit_off: Vec::new(),
         })
     }
 
@@ -584,6 +618,7 @@ impl Org {
         }
         self.members.retain(|m| m.id != id);
         self.grants.retain(|g| g.user_id != id);
+        self.inherit_off.retain(|o| o.user_id != id);
         Ok(())
     }
 
@@ -623,6 +658,7 @@ impl Org {
         }
         self.servers.retain(|s| s.id != id);
         self.grants.retain(|g| g.server_id != id);
+        self.inherit_off.retain(|o| o.server_id.as_deref() != Some(id));
         Ok(())
     }
 
@@ -673,6 +709,61 @@ impl Org {
             .iter()
             .filter(|g| g.user_id == user_id && g.is_active(now))
             .collect()
+    }
+
+    // ---- taking over the sub-admin's servers ----
+
+    /// The sub-admin a person sits under (only a plain user under a sub-admin takes anything over).
+    pub fn inherits_from(&self, user_id: &str) -> Option<&Member> {
+        let m = self.member(user_id)?;
+        if m.role != Role::User {
+            return None;
+        }
+        self.member(m.parent.as_deref()?).filter(|p| p.role == Role::SubAdmin)
+    }
+
+    /// Whether `user_id` has switched off taking over `server_id` (or everything) from the sub-admin.
+    pub fn inherit_is_off(&self, user_id: &str, server_id: &str) -> bool {
+        self.inherit_off
+            .iter()
+            .any(|o| o.user_id == user_id && o.server_id.as_deref().map_or(true, |s| s == server_id))
+    }
+
+    /// Switch taking over on or off: for every server (`server_id` `None`) or for one. Switching one server
+    /// on while everything is off changes nothing until everything is on again.
+    pub fn set_inherit(&mut self, user_id: &str, server_id: Option<&str>, on: bool) -> Result<()> {
+        if self.inherits_from(user_id).is_none() {
+            return Err(OrgError::InvalidGrant("관리자(부관리자) 아래에 있는 구성원만 관리자의 서버를 이어받습니다".into()));
+        }
+        if let Some(sv) = server_id {
+            if self.server(sv).is_none() {
+                return Err(OrgError::ServerNotFound(sv.to_string()));
+            }
+        }
+        let same = |o: &InheritOff| o.user_id == user_id && o.server_id.as_deref() == server_id;
+        self.inherit_off.retain(|o| !same(o));
+        if !on {
+            self.inherit_off.push(InheritOff { user_id: user_id.to_string(), server_id: server_id.map(str::to_string) });
+        }
+        Ok(())
+    }
+
+    /// What `user_id` may reach on `server_id` at `now`: their own grant, and/or the sub-admin's access taken over
+    /// (while the sub-admin's grant lasts, unless switched off). Sudo is only ever the person's own.
+    pub fn effective_grant(&self, user_id: &str, server_id: &str, now: u64) -> Option<EffGrant> {
+        let direct = self.active_grant(user_id, server_id, now);
+        let passed = self.inherits_from(user_id).filter(|_| !self.inherit_is_off(user_id, server_id)).and_then(|p| self.active_grant(&p.id, server_id, now).map(|g| (p.id.clone(), g.expires_at)));
+        match (direct, passed) {
+            (None, None) => None,
+            (Some(d), None) => Some(EffGrant { user_id: user_id.into(), server_id: server_id.into(), expires_at: d.expires_at, sudo: d.sudo, inherited: false, from: None }),
+            (None, Some((from, exp))) => Some(EffGrant { user_id: user_id.into(), server_id: server_id.into(), expires_at: exp, sudo: false, inherited: true, from: Some(from) }),
+            (Some(d), Some((_, exp))) => Some(EffGrant { user_id: user_id.into(), server_id: server_id.into(), expires_at: later(d.expires_at, exp), sudo: d.sudo, inherited: false, from: None }),
+        }
+    }
+
+    /// Everything `user_id` may reach at `now` (see [`Org::effective_grant`]), in server order.
+    pub fn effective_grants(&self, user_id: &str, now: u64) -> Vec<EffGrant> {
+        self.servers.iter().filter_map(|sv| self.effective_grant(user_id, &sv.id, now)).collect()
     }
 
     // ---- serials and the issuance log ----
@@ -871,6 +962,18 @@ impl Org {
                 return Err(OrgError::InvalidGrant(
                     "같은 사용자와 서버의 권한이 둘 있습니다".into(),
                 ));
+            }
+        }
+
+        // taking over
+        for o in &self.inherit_off {
+            if self.member(&o.user_id).is_none() {
+                return Err(OrgError::MemberNotFound(o.user_id.clone()));
+            }
+            if let Some(sv) = &o.server_id {
+                if self.server(sv).is_none() {
+                    return Err(OrgError::ServerNotFound(sv.clone()));
+                }
             }
         }
 
@@ -1344,6 +1447,77 @@ mod tests {
         assert_eq!(o.grants.len(), 1);
         assert_eq!(o.revoke("u1", "web"), Err(OrgError::GrantNotFound));
         assert_eq!(o.revoke("u2", "db"), Err(OrgError::GrantNotFound));
+    }
+
+    #[test]
+    fn a_user_takes_over_the_sub_admins_servers_unless_switched_off() {
+        let mut o = sample();
+        // s1 (sub1) holds web for ever and db for a day; alice (u1) sits under s1, carol (u3) under the root, bob under s2
+        o.grant(g("s1", "web", "r", None), NOW).unwrap();
+        o.grant(g("s1", "db", "r", Some(NOW + 86_400)), NOW).unwrap();
+        let web = o.effective_grant("u1", "web", NOW).unwrap();
+        assert!(web.inherited && !web.sudo && web.expires_at.is_none() && web.from.as_deref() == Some("s1"));
+        assert_eq!(o.effective_grant("u1", "db", NOW).unwrap().expires_at, Some(NOW + 86_400), "it ends with the sub-admin's grant");
+        assert!(o.effective_grant("u1", "db", NOW + 86_400).is_none());
+        assert_eq!(o.effective_grants("u1", NOW).len(), 2);
+        // nobody else takes it over: bob has another sub-admin, carol sits under the root, the sub-admin has no sub-admin
+        assert!(o.effective_grant("u2", "web", NOW).is_none());
+        assert!(o.effective_grant("u3", "web", NOW).is_none());
+        assert!(o.inherits_from("s1").is_none() && o.inherits_from("u3").is_none());
+        // one server off
+        o.set_inherit("u1", Some("web"), false).unwrap();
+        assert!(o.effective_grant("u1", "web", NOW).is_none());
+        assert!(o.effective_grant("u1", "db", NOW).is_some());
+        // everything off, and switching one server on does not beat that
+        o.set_inherit("u1", None, false).unwrap();
+        assert!(o.effective_grants("u1", NOW).is_empty());
+        o.set_inherit("u1", Some("web"), true).unwrap();
+        assert!(o.effective_grant("u1", "web", NOW).is_none());
+        o.set_inherit("u1", None, true).unwrap();
+        assert!(o.effective_grant("u1", "web", NOW).is_some());
+        assert!(o.effective_grant("u1", "db", NOW).is_some());
+        // only people under a sub-admin have the switch
+        assert!(o.set_inherit("u3", None, false).is_err());
+        assert!(o.set_inherit("u1", Some("ghost"), false).is_err());
+        // the sub-admin loses the server: so does everybody under them
+        o.revoke("s1", "web").unwrap();
+        assert!(o.effective_grant("u1", "web", NOW).is_none());
+        o.validate().unwrap();
+    }
+
+    #[test]
+    fn a_person_s_own_grant_and_the_inherited_one_add_up_and_sudo_never_passes_down() {
+        let mut o = sample();
+        o.grant(Grant { sudo: true, ..g("s1", "web", "r", Some(NOW + 100)) }, NOW).unwrap();
+        // inherited only: no sudo, even though the sub-admin has it
+        let e = o.effective_grant("u1", "web", NOW).unwrap();
+        assert!(e.inherited && !e.sudo);
+        // an own grant that ends sooner does not shorten what is inherited; an own sudo stays the person's own
+        o.grant(Grant { sudo: true, ..g("u1", "web", "r", Some(NOW + 50)) }, NOW).unwrap();
+        let e = o.effective_grant("u1", "web", NOW).unwrap();
+        assert!(!e.inherited && e.sudo && e.expires_at == Some(NOW + 100));
+        let e = o.effective_grant("u1", "web", NOW + 60).unwrap();
+        assert!(e.inherited && !e.sudo, "after the own grant ended only the inherited access (without sudo) is left");
+        // an own grant without end keeps it open after the sub-admin's grant ended
+        o.grant(g("u1", "web", "r", None), NOW).unwrap();
+        let e = o.effective_grant("u1", "web", NOW + 1000).unwrap();
+        assert!(!e.inherited && e.expires_at.is_none());
+    }
+
+    #[test]
+    fn switches_follow_the_member_and_the_server_out_and_a_dangling_one_is_refused() {
+        let mut o = sample();
+        o.set_inherit("u1", Some("web"), false).unwrap();
+        o.set_inherit("u1", None, false).unwrap();
+        assert_eq!(o.inherit_off.len(), 2);
+        o.remove_server("web").unwrap();
+        assert_eq!(o.inherit_off.len(), 1);
+        o.remove_member("u1").unwrap();
+        assert!(o.inherit_off.is_empty());
+        o.validate().unwrap();
+        let mut bad = sample();
+        bad.inherit_off.push(InheritOff { user_id: "ghost".into(), server_id: None });
+        assert!(bad.validate().is_err());
     }
 
     #[test]

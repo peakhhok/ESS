@@ -16,7 +16,6 @@ use super::{link, Found, OrgService};
 use crate::member::MemberService;
 use ess_core::keys::generate_key;
 use ess_core::model::{KeyEntry, NewServer, Server, VaultData};
-use ess_host::org::Role;
 use ess_ssh::{org_access, org_check_login, org_enroll, org_scan, scan_host_key, AccessOp, ChangeOutcome, OrgPaths, Timeouts};
 use std::net::IpAddr;
 use std::path::Path;
@@ -253,9 +252,9 @@ async fn two_servers_three_member_pcs_each_from_its_own_address() {
     // ---- 2. members, addresses and grants ----------------------------------------------------------------------
     step!("2. 구성원 3명: 각자 다른 허용 IP, 서버 권한도 서로 다르게");
     // alice: one address, server A only.  bob: a range, A without sudo and B with sudo.  carol: one address, B only.
-    host.add_member_in(Role::User, "alice", None, "127.0.0.21").unwrap();
-    host.add_member_in(Role::User, "bob", None, "127.0.0.32/28").unwrap();
-    host.add_member_in(Role::User, "carol", None, "127.0.0.50").unwrap();
+    host.add_desk_user("alice", "127.0.0.21").unwrap();
+    host.add_desk_user("bob", "127.0.0.32/28").unwrap();
+    host.add_desk_user("carol", "127.0.0.50").unwrap();
     let view = host.view().unwrap();
     let mid = |n: &str| view.members.iter().find(|m| m.username == n).unwrap().id.clone();
     let (alice_id, bob_id, carol_id) = (mid("alice"), mid("bob"), mid("carol"));

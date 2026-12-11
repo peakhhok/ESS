@@ -42,6 +42,8 @@ fn now() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
+/// Said when a member is added without an administrator above them.
+const NEED_ADMIN_ABOVE: &str = "구성원은 관리자(부관리자) 아래에만 만들 수 있습니다. 먼저 관리자를 만들고, 그 아래에 추가하세요";
 const NEED_DEFAULT_PASSWORD: &str = "먼저 '조직 설정'에서 사용자 기본 비밀번호를 정하세요. 새 구성원은 이 비밀번호로 처음 로그인하고, 그때 본인 비밀번호로 바꿉니다.";
 
 fn inv(s: impl Into<String>) -> Error {
@@ -175,6 +177,11 @@ pub struct MemberView {
     pub last_login: Option<u64>,
     /// The IP or range the member may sign in from (none: they cannot sign in until one is set).
     pub allowed_ip: Option<String>,
+    /// For a person under a sub-admin: whether they take over the sub-admin's servers (unless a server is
+    /// switched off below). `false` also for everybody else.
+    pub inherit: bool,
+    /// Servers (ids) this person does not take over from the sub-admin although `inherit` is on.
+    pub inherit_off: Vec<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -211,6 +218,12 @@ pub struct GrantView {
     pub active: bool,
     /// The member may also use sudo on that server.
     pub sudo: bool,
+    /// Not given to this person: the sub-admin's access, taken over.
+    #[serde(default)]
+    pub inherited: bool,
+    /// For an inherited one: the sub-admin it comes from.
+    #[serde(default)]
+    pub from_name: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -446,22 +459,20 @@ impl OrgService {
     }
 
     fn wanted(org: &Org, server_id: &str, t: u64) -> BTreeSet<String> {
-        org.grants
+        org.members
             .iter()
-            .filter(|g| g.server_id == server_id && g.is_active(t))
-            .filter_map(|g| org.member(&g.user_id))
-            .filter(|m| !m.disabled)
+            .filter(|m| !m.disabled && m.role != Role::Root)
+            .filter(|m| org.effective_grant(&m.id, server_id, t).is_some())
             .map(|m| m.username.clone())
             .collect()
     }
 
-    /// Who should be able to use sudo on `server_id` (a subset of [`Self::wanted`]).
+    /// Who should be able to use sudo on `server_id` (a subset of [`Self::wanted`]). Sudo is only ever a person's own grant.
     fn wanted_sudo(org: &Org, server_id: &str, t: u64) -> BTreeSet<String> {
-        org.grants
+        org.members
             .iter()
-            .filter(|g| g.server_id == server_id && g.sudo && g.is_active(t))
-            .filter_map(|g| org.member(&g.user_id))
-            .filter(|m| !m.disabled)
+            .filter(|m| !m.disabled && m.role != Role::Root)
+            .filter(|m| org.effective_grant(&m.id, server_id, t).is_some_and(|g| g.sudo))
             .map(|m| m.username.clone())
             .collect()
     }
@@ -487,6 +498,8 @@ impl OrgService {
                     must_change_password: m.must_change_password,
                     last_login: m.last_login,
                     allowed_ip: p.allowed_ips.get(&m.id).cloned(),
+                    inherit: org.inherits_from(&m.id).is_some() && !org.inherit_off.iter().any(|o| o.user_id == m.id && o.server_id.is_none()),
+                    inherit_off: org.inherit_off.iter().filter(|o| o.user_id == m.id).filter_map(|o| o.server_id.clone()).collect(),
                 })
                 .collect();
             members.sort_by(|a, b| (role_rank(a.role), a.username.as_str()).cmp(&(role_rank(b.role), b.username.as_str())));
@@ -509,7 +522,7 @@ impl OrgService {
                     emergency_installed: p.emergency_on.contains(&sv.id),
                 })
                 .collect();
-            let grants = org
+            let mut grants: Vec<GrantView> = org
                 .grants
                 .iter()
                 .map(|g| GrantView {
@@ -520,8 +533,26 @@ impl OrgService {
                     expires_at: g.expires_at,
                     active: g.is_active(t),
                     sudo: g.sudo,
+                    inherited: false,
+                    from_name: None,
                 })
                 .collect();
+            // what people take over from their sub-admin (only where they have no grant of their own on that server)
+            for m in org.members.iter().filter(|m| m.role == Role::User) {
+                for g in org.effective_grants(&m.id, t).into_iter().filter(|g| g.inherited) {
+                    grants.push(GrantView {
+                        user_id: m.id.clone(),
+                        username: m.username.clone(),
+                        server_id: g.server_id.clone(),
+                        server_name: org.server(&g.server_id).map(|x| x.name.clone()).unwrap_or_default(),
+                        expires_at: g.expires_at,
+                        active: true,
+                        sudo: false,
+                        inherited: true,
+                        from_name: g.from.as_deref().and_then(name_of),
+                    });
+                }
+            }
             let issued = org
                 .issued
                 .iter()
@@ -718,9 +749,33 @@ impl OrgService {
     }
 
     /// A member with no allowed address yet (cannot sign in until one is set): for tests of everything else.
+    ///
+    /// A user without a given sub-admin goes under a stand-in sub-admin (`deskadm`, made on first use): users
+    /// can only live under a sub-admin, and most tests do not care which. Call `add_member_inner` directly
+    /// to see the rule itself.
     #[cfg(test)]
     pub fn add_member(&self, role: Role, username: &str, parent_id: Option<&str>) -> Result<NewMember> {
+        if role == Role::User && parent_id.is_none() {
+            let desk = self.desk()?;
+            return self.add_member_inner(role, username, Some(&desk), None);
+        }
         self.add_member_inner(role, username, parent_id, None)
+    }
+
+    /// A user (who may sign in from `allowed_ip`) under the stand-in sub-admin, for tests of everything else.
+    #[cfg(test)]
+    pub fn add_desk_user(&self, username: &str, allowed_ip: &str) -> Result<NewMember> {
+        let desk = self.desk()?;
+        self.add_member_in(Role::User, username, Some(&desk), allowed_ip)
+    }
+
+    #[cfg(test)]
+    fn desk(&self) -> Result<String> {
+        if let Some(m) = self.view()?.members.iter().find(|m| m.username == "deskadm") {
+            return Ok(m.id.clone());
+        }
+        self.add_member_inner(Role::SubAdmin, "deskadm", None, None)?;
+        self.view()?.members.iter().find(|m| m.username == "deskadm").map(|m| m.id.clone()).ok_or_else(|| inv("deskadm"))
     }
 
     fn add_member_inner(&self, role: Role, username: &str, parent_id: Option<&str>, allowed: Option<String>) -> Result<NewMember> {
@@ -741,7 +796,7 @@ impl OrgService {
                     actor
                 }
                 Role::User => {
-                    let p = parent_id.map(str::to_string).unwrap_or(actor.clone());
+                    let p = parent_id.map(str::to_string).ok_or_else(|| inv(NEED_ADMIN_ABOVE))?;
                     authz::can(&s.data().org, &actor, &Action::CreateUser { parent: p.clone() }, t).map_err(org_err)?;
                     s.data_mut().org.add_user(&id, username, &p, placeholder, t).map_err(org_err)?;
                     p
@@ -811,7 +866,11 @@ impl OrgService {
         p.org
             .servers
             .iter()
-            .filter(|sv| p.org.grants.iter().any(|g| g.user_id == user_id && g.server_id == sv.id) || p.access.get(&sv.id).is_some_and(|a| a.contains(&m.username)))
+            .filter(|sv| {
+                let own = p.org.grants.iter().any(|g| g.user_id == user_id && g.server_id == sv.id);
+                let passed = p.org.inherits_from(user_id).is_some_and(|par| p.org.grants.iter().any(|g| g.user_id == par.id && g.server_id == sv.id));
+                own || passed || p.access.get(&sv.id).is_some_and(|a| a.contains(&m.username))
+            })
             .map(|sv| AffectedServer { id: sv.id.clone(), name: sv.name.clone() })
             .collect()
     }
@@ -841,6 +900,15 @@ impl OrgService {
             let actor = Self::root_id(s);
             authz::can(&s.data().org, &actor, &Action::MoveUser { user: id.to_string(), new_parent: new_parent.to_string() }, now()).map_err(org_err)?;
             s.data_mut().org.move_user(id, new_parent).map_err(org_err)?;
+            s.save().map_err(org_err)
+        })
+    }
+
+    /// Switch a person's taking over of their sub-admin's servers on or off: everything (`server_id` `None`) or one
+    /// server. The servers are brought in line afterwards like after any grant (the screen shows what differs).
+    pub fn set_inherit(&self, user_id: &str, server_id: Option<&str>, on: bool) -> Result<()> {
+        self.with(|s| {
+            s.data_mut().org.set_inherit(user_id, server_id, on).map_err(org_err)?;
             s.save().map_err(org_err)
         })
     }
@@ -1240,7 +1308,7 @@ impl OrgService {
             if disabled {
                 return Err(inv("비활성화된 구성원입니다"));
             }
-            if s.data().org.active_grant(user_id, server_id, t).is_none() {
+            if s.data().org.effective_grant(user_id, server_id, t).is_none() {
                 return Err(inv("이 서버에 대한 권한이 없거나 만료됐습니다"));
             }
             let ca = Self::ca(s)?;
@@ -1350,7 +1418,7 @@ mod tests {
         // survives a restart
         s.lock();
         s.unlock(PW).unwrap();
-        assert_eq!(s.view().unwrap().members.len(), 2);
+        assert_eq!(s.view().unwrap().members.len(), 3);
     }
 
     #[test]
@@ -1395,6 +1463,92 @@ mod tests {
         let root = s.view().unwrap().root_id;
         assert!(s.grant(&root, &web, None, false).is_err());
         assert!(s.grant(&choi, &web, Some(1), false).is_err());
+    }
+
+    #[test]
+    fn a_user_needs_an_admin_above_and_takes_over_the_admins_servers_unless_switched_off() {
+        let (_d, s) = svc();
+        s.create("Acme", "hhok", PW).unwrap();
+        s.set_settings(Some(DPW), None).unwrap();
+        let root = s.view().unwrap().root_id;
+        // no user without an admin: not with no parent, not with root
+        let e = s.add_member_inner(Role::User, "orphan", None, None).unwrap_err().to_string();
+        assert!(e.contains("관리자"), "{e}");
+        assert!(s.add_member_inner(Role::User, "orphan", Some(&root), None).is_err(), "root is no parent for a user");
+        s.add_member(Role::SubAdmin, "kim", None).unwrap();
+        let kim = id_of(&s, "kim");
+        s.add_member(Role::User, "park", Some(&kim)).unwrap();
+        s.add_member(Role::User, "choi", Some(&kim)).unwrap();
+        let (park, choi) = (id_of(&s, "park"), id_of(&s, "choi"));
+        let web = s.add_server("web", "10.0.0.1", 22, "vault-web").unwrap();
+        let db = s.add_server("db", "10.0.0.2", 22, "vault-db").unwrap();
+
+        // the admin gets two servers: both users follow without any grant of their own
+        s.grant(&kim, &web, None, false).unwrap();
+        s.grant(&kim, &db, None, true).unwrap();
+        let mut a = s.sync_plan(&web).unwrap().allow;
+        a.sort();
+        assert_eq!(a, vec!["choi".to_string(), "kim".to_string(), "park".to_string()]);
+        let v = s.view().unwrap();
+        let pv = v.members.iter().find(|m| m.id == park).unwrap();
+        assert!(pv.inherit && pv.inherit_off.is_empty());
+        let rows: Vec<_> = v.grants.iter().filter(|g| g.user_id == park).collect();
+        assert_eq!(rows.len(), 2);
+        assert!(rows.iter().all(|g| g.inherited && g.from_name.as_deref() == Some("kim") && !g.sudo), "sudo never passes down");
+        assert!(s.issue_check(&park, &web).is_ok(), "a certificate for an inherited server");
+        assert!(s.sync_plan(&db).unwrap().allow.contains(&"park".to_string()));
+        assert!(!s.sync_plan(&db).unwrap().sudo.contains("park"));
+
+        // one server off for park: only that, only him
+        s.set_inherit(&park, Some(&db), false).unwrap();
+        assert!(s.issue_check(&park, &db).is_err());
+        assert!(s.issue_check(&park, &web).is_ok());
+        assert!(s.issue_check(&choi, &db).is_ok());
+        assert_eq!(s.view().unwrap().members.iter().find(|m| m.id == park).unwrap().inherit_off, vec![db.clone()]);
+        // everything off, then back on (the single switch is still remembered)
+        s.set_inherit(&park, None, false).unwrap();
+        assert!(s.issue_check(&park, &web).is_err());
+        assert!(!s.view().unwrap().members.iter().find(|m| m.id == park).unwrap().inherit);
+        s.set_inherit(&park, None, true).unwrap();
+        assert!(s.issue_check(&park, &web).is_ok() && s.issue_check(&park, &db).is_err());
+        // a root's own user (or a sub-admin) has nothing to switch
+        assert!(s.set_inherit(&kim, None, false).is_err());
+
+        // the person's own grant adds to what is inherited (and may carry sudo)
+        s.grant(&park, &db, None, true).unwrap();
+        assert!(s.issue_check(&park, &db).is_ok());
+        assert!(s.sync_plan(&db).unwrap().sudo.contains("park"));
+
+        // revoking the admin's server takes it from everyone under them
+        s.revoke(&kim, &web).unwrap();
+        assert!(s.issue_check(&choi, &web).is_err() && s.issue_check(&park, &web).is_err());
+        assert_eq!(s.sync_plan(&web).unwrap().deny.len(), 0, "nothing was installed yet");
+    }
+
+    #[test]
+    fn moving_a_user_to_another_admin_changes_what_they_take_over() {
+        let (_d, s) = svc();
+        s.create("Acme", "hhok", PW).unwrap();
+        s.set_settings(Some(DPW), None).unwrap();
+        s.add_member(Role::SubAdmin, "kim", None).unwrap();
+        s.add_member(Role::SubAdmin, "lee", None).unwrap();
+        let (kim, lee) = (id_of(&s, "kim"), id_of(&s, "lee"));
+        s.add_member(Role::User, "park", Some(&kim)).unwrap();
+        let park = id_of(&s, "park");
+        let web = s.add_server("web", "10.0.0.1", 22, "vault-web").unwrap();
+        let db = s.add_server("db", "10.0.0.2", 22, "vault-db").unwrap();
+        s.grant(&kim, &web, None, false).unwrap();
+        s.grant(&lee, &db, None, false).unwrap();
+        assert!(s.issue_check(&park, &web).is_ok() && s.issue_check(&park, &db).is_err());
+        s.move_user(&park, &lee).unwrap();
+        assert!(s.issue_check(&park, &web).is_err() && s.issue_check(&park, &db).is_ok());
+        // a user cannot be moved under root any more
+        let root = s.view().unwrap().root_id;
+        assert!(s.move_user(&park, &root).is_err());
+        // removing the server drops the switch that pointed at it
+        s.set_inherit(&park, Some(&db), false).unwrap();
+        s.remove_server(&db).unwrap();
+        assert!(s.view().unwrap().members.iter().find(|m| m.id == park).unwrap().inherit_off.is_empty());
     }
 
     #[test]
@@ -1447,7 +1601,7 @@ mod tests {
         assert!(s.import_backup(&backup, PW).is_err());
         let other = OrgService::new(d.path().join("other.ess-org"));
         other.import_backup(&backup, PW).unwrap();
-        assert_eq!(other.view().unwrap().members.len(), 2);
+        assert_eq!(other.view().unwrap().members.len(), 3);
         assert_eq!(other.ca_public().unwrap(), s.ca_public().unwrap(), "the same CA");
         let bad = OrgService::new(d.path().join("bad.ess-org"));
         assert!(bad.import_backup(&backup, "not the password").is_err());
@@ -1816,7 +1970,7 @@ mod tests {
         let broken = d.path().join("broken.backup");
         {
             let p = d.path().join("tmp-broken.ess-org");
-            let payload = Payload { org: Org { name: "x".into(), members: vec![], servers: vec![], grants: vec![], issued: vec![], next_serial: 1, retired_usernames: vec![] }, enrolled: BTreeMap::new(), access: BTreeMap::new(), sudo_access: BTreeMap::new(), link: None, settings: OrgSettings::default(), retired_clean: BTreeMap::new(), retired_on: BTreeMap::new(), admin_on: BTreeSet::new(), locked: BTreeSet::new(), emergency: None, emergency_on: BTreeSet::new(), allowed_ips: BTreeMap::new() };
+            let payload = Payload { org: Org { name: "x".into(), members: vec![], servers: vec![], grants: vec![], issued: vec![], next_serial: 1, retired_usernames: vec![], inherit_off: vec![] }, enrolled: BTreeMap::new(), access: BTreeMap::new(), sudo_access: BTreeMap::new(), link: None, settings: OrgSettings::default(), retired_clean: BTreeMap::new(), retired_on: BTreeMap::new(), admin_on: BTreeSet::new(), locked: BTreeSet::new(), emergency: None, emergency_on: BTreeSet::new(), allowed_ips: BTreeMap::new() };
             let (st, _) = OrgStore::create(&p, PW, payload).unwrap();
             drop(st);
             std::fs::copy(&p, &broken).unwrap();

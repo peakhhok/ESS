@@ -442,6 +442,18 @@ pub async fn call(_app: AppHandle, state: State<'_, AppState>, op: &str, a: Valu
             o.move_user(&a.id, &a.new_parent).map_err(e)?;
             ok(json!({}))
         }
+        "set_inherit" => {
+            #[derive(Deserialize)]
+            struct A {
+                id: String,
+                #[serde(default)]
+                server_id: Option<String>,
+                on: bool,
+            }
+            let a: A = args(&a)?;
+            o.set_inherit(&a.id, a.server_id.as_deref(), a.on).map_err(e)?;
+            ok(json!({}))
+        }
         "remove_member" => {
             #[derive(Deserialize)]
             struct A {

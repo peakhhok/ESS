@@ -459,7 +459,7 @@ impl OrgService {
             let m = Self::live_member(s, &id)?;
             let org = &s.data().org;
             let mut out: Vec<MemberServer> = org
-                .active_grants(&id, t)
+                .effective_grants(&id, t)
                 .into_iter()
                 .filter_map(|g| org.server(&g.server_id).map(|sv| MemberServer { id: sv.id.clone(), name: sv.name.clone(), host: sv.host.clone(), port: sv.port, account: m.username.clone(), expires_at: g.expires_at, host_key_fingerprint: sv.host_key_fingerprint.clone() }))
                 .collect();
@@ -474,7 +474,7 @@ impl OrgService {
         let (id, _) = self.session(tok, &[Stage::Ready], t)?;
         self.with(|s| {
             let m = Self::live_member(s, &id)?;
-            let grant = s.data().org.active_grant(&id, server_id, t).cloned().ok_or_else(|| inv("이 서버에 대한 권한이 없거나 만료됐습니다"))?;
+            let grant = s.data().org.effective_grant(&id, server_id, t).ok_or_else(|| inv("이 서버에 대한 권한이 없거나 만료됐습니다"))?;
             let server = s.data().org.server(server_id).cloned().ok_or_else(|| inv("서버를 찾을 수 없습니다"))?;
             // never past the member's own permission, and never with a host clock that went backwards
             let mut life = s.data().settings.cert_lifetime_secs();
@@ -654,7 +654,7 @@ mod tests {
         let s = OrgService::new(d.path().join("organization.ess-org"));
         s.create("Acme", "hhok", PW).unwrap();
         s.set_settings(Some(DPW), Some(true)).unwrap();
-        let nm = s.add_member_in(Role::User, "park", None, IP).unwrap();
+        let nm = s.add_desk_user("park", IP).unwrap();
         let park = s.view().unwrap().members.iter().find(|m| m.username == "park").unwrap().id.clone();
         let web = s.add_server("web", "10.0.0.1", 22, "vault-web").unwrap();
         s.grant(&park, &web, expires, false).unwrap();
