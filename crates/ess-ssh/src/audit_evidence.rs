@@ -63,8 +63,16 @@ fn setting_lines(ssh: Option<&SshdStatus>, keys: &[&str]) -> Vec<String> {
 
 fn ssh_keys(title: &str) -> Option<&'static [&'static str]> {
     let t = title;
-    Some(if t.starts_with("비밀번호 로그인") {
-        &["passwordauthentication", "kbdinteractiveauthentication"]
+    Some(if t.starts_with("StrictModes") {
+        &["strictmodes"]
+    } else if t.starts_with("호스트 기반 인증") {
+        &["hostbasedauthentication"]
+    } else if t.contains("IgnoreRhosts") {
+        &["ignorerhosts"]
+    } else if t.starts_with("SSH 로그 수준") {
+        &["loglevel"]
+    } else if t.starts_with("비밀번호 로그인") {
+        &["passwordauthentication", "kbdinteractiveauthentication", "usepam", "authenticationmethods"]
     } else if t.contains("키보드 입력(PAM)") {
         &["kbdinteractiveauthentication", "usepam"]
     } else if t.contains("인증 방식을 조합") {
@@ -107,6 +115,10 @@ fn ssh_keys(title: &str) -> Option<&'static [&'static str]> {
 }
 
 fn ssh_evidence(f: &Facts, c: &Check, ssh: Option<&SshdStatus>) -> Option<Evidence> {
+    if c.title.starts_with("Match 블록") {
+        let lines: Vec<String> = ssh.map(|s| s.lines.iter().filter(|l| l.text.trim_start().to_ascii_lowercase().starts_with("match ")).map(|l| format!("{}:{}   {}", l.file, l.line, l.text.trim())).collect()).unwrap_or_default();
+        return Some(finish(f, "sudo grep -rniE '^[[:space:]]*Match[[:space:]]' /etc/ssh/sshd_config /etc/ssh/sshd_config.d", lines, None));
+    }
     if let Some(keys) = ssh_keys(&c.title) {
         let cmd = format!("sudo sshd -T | grep -iE '^({})'", keys.join("|"));
         let lines = setting_lines(ssh, keys);
@@ -193,6 +205,20 @@ fn accounts_evidence(f: &Facts, c: &Check) -> Option<Evidence> {
     } else if t.starts_with("root 계정") {
         let mut e = labelled(f, "sudo awk -F: '$1==\"root\" {print substr($2,1,1)}' /etc/shadow", &[("ROOTPW", "root 비밀번호 상태: ")]);
         e.note = Some("비밀번호 해시 자체는 읽지도 보여 주지도 않고, 앞 한 글자(! * 잠김 / 비어 있음 / 설정됨)만 봅니다.".to_string());
+        e
+    } else if t.contains("authenticate") {
+        raw(f, "sudo grep -rhE '^[[:space:]]*Defaults[^#]*![[:space:]]*authenticate' /etc/sudoers /etc/sudoers.d", &["SUDO_NOAUTH"])
+    } else if t.starts_with("sudoers.d") {
+        raw(f, "stat -c '%n %a %U:%G' /etc/sudoers.d /etc/sudoers.d/*", &["SUDOERSD"])
+    } else if t.starts_with("SSH 호스트 키") {
+        raw(f, "stat -c '%n %a %U:%G' /etc/ssh/ssh_host_*_key", &["HOSTKEY"])
+    } else if t.starts_with("sshd_config.d") {
+        raw(f, "stat -c '%n %a %U:%G' /etc/ssh/sshd_config.d /etc/ssh/sshd_config.d/*.conf", &["SSHCONFD"])
+    } else if t.contains("홈 폴더") {
+        raw(f, "stat -c '%U %a' /home/*", &["HOMEPERM"])
+    } else if t.contains("개인 키") {
+        let mut e = raw(f, "head -c 200 ~/.ssh/id_* | grep -E 'BEGIN .*PRIVATE KEY|b3BlbnNzaC1rZXktdjE'", &["PLAINKEY"]);
+        e.note.get_or_insert_with(|| "각 줄: 계정 · 키 파일 경로. 키 내용은 읽어 오지 않고 파일 첫 200바이트로 암호 여부만 판별합니다.".to_string());
         e
     } else if t.contains("NOPASSWD") || t.contains("비밀번호 없이") && t.contains("sudo") {
         raw(f, "sudo grep -rhE 'NOPASSWD' /etc/sudoers /etc/sudoers.d", &["NOPASSWD"])
@@ -321,6 +347,11 @@ fn system_evidence(f: &Facts, c: &Check) -> Option<Evidence> {
         text(f, "getenforce; aa-status --enabled", lines)
     } else if t.contains("시간") {
         labelled(f, "timedatectl show -p NTPSynchronized --value", &[("NTP", "NTPSynchronized: ")])
+    } else if t.starts_with("지원이 끝난") {
+        let lines = [("OS", f.os.clone()), ("ID", f.os_id.clone()), ("VERSION_ID", f.os_version.clone())].into_iter().filter_map(|(k, v)| v.map(|v| format!("{k}={v}"))).collect();
+        text(f, "cat /etc/os-release", lines)
+    } else if t.starts_with("패키지 저장소") {
+        raw(f, "grep -rEi 'trusted=yes|allow-insecure|Allow-Insecure|AllowUnauthenticated|gpgcheck *= *0' /etc/apt /etc/yum.repos.d /etc/zypp/repos.d", &["REPOSIG"])
     } else if t.starts_with("디스크") {
         let lines = f.raw.get("DISK").into_iter().flatten().filter(|l| t.contains(l.split(' ').next().unwrap_or("\u{0}"))).cloned().collect();
         text(f, "df -P", lines)
@@ -367,7 +398,17 @@ fn config_files(section: &str, title: &str, f: &Facts, ssh: Option<&SshdStatus>,
         },
         "accounts" => {
             let t = title;
-            if t.contains("NOPASSWD") || t.contains("sudo") && !t.contains("그룹") {
+            if t.starts_with("sudoers.d") {
+                many(&["/etc/sudoers.d/"])
+            } else if t.starts_with("SSH 호스트 키") {
+                many(&["/etc/ssh/ssh_host_*_key"])
+            } else if t.starts_with("sshd_config.d") {
+                many(&["/etc/ssh/sshd_config.d/"])
+            } else if t.contains("홈 폴더") {
+                many(&["/home/*"])
+            } else if t.contains("개인 키") {
+                many(&["~/.ssh/id_* (각 계정의 홈 폴더)"])
+            } else if t.contains("NOPASSWD") || t.contains("sudo") && !t.contains("그룹") {
                 many(&["/etc/sudoers", "/etc/sudoers.d/*"])
             } else if t.contains("비밀번호가 비어") || t.starts_with("root 계정") {
                 many(&["/etc/shadow"])
@@ -449,6 +490,10 @@ fn config_files(section: &str, title: &str, f: &Facts, ssh: Option<&SshdStatus>,
                 many(&["/etc/systemd/timesyncd.conf", "/etc/chrony.conf 또는 /etc/chrony/chrony.conf"])
             } else if t.starts_with("디스크") {
                 many(&["/etc/fstab"])
+            } else if t.starts_with("지원이 끝난") {
+                many(&["/etc/os-release"])
+            } else if t.starts_with("패키지 저장소") {
+                many(&["/etc/apt/sources.list, /etc/apt/sources.list.d/, /etc/apt/apt.conf.d/", "/etc/yum.repos.d/*.repo, /etc/zypp/repos.d/*.repo"])
             } else {
                 Vec::new()
             }

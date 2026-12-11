@@ -182,6 +182,32 @@ pub(crate) fn rules_of(f: &Facts) -> Vec<SudoRule> {
     out
 }
 
+/// `Defaults !authenticate`: sudo stops asking for a password at all — for everybody when it is
+/// plain `Defaults`, for the named user/host/command when it is `Defaults:user` and the like.
+pub(crate) fn noauth_global(line: &str) -> bool {
+    let rest = line.trim_start().strip_prefix("Defaults").unwrap_or("");
+    rest.starts_with(|c: char| c.is_whitespace())
+}
+
+fn noauth_check(f: &Facts, c: &mut Vec<Check>) {
+    if f.sudo_noauth.is_empty() {
+        return;
+    }
+    let global = f.sudo_noauth.iter().any(|l| noauth_global(l));
+    let d = f.sudo_noauth.join("\n");
+    if global {
+        c.push(
+            check(Grade::Bad, "sudo 가 비밀번호를 전혀 묻지 않도록 설정되어 있습니다 (Defaults !authenticate)", format!("{d}\n모든 sudo 사용자에게 적용됩니다. 어떤 계정이든(또는 그 SSH 키가) 털리면 비밀번호 없이 곧바로 root 권한까지 넘어갑니다."))
+                .fix("해당 줄을 지우세요. 파일은 /etc/sudoers 또는 /etc/sudoers.d/ 아래에 있고, sudo visudo -f 파일 로 고칩니다."),
+        );
+    } else {
+        c.push(
+            check(Grade::Warn, "sudo 가 특정 계정·호스트에서는 비밀번호를 묻지 않도록 설정되어 있습니다 (Defaults !authenticate)", format!("{d}\n적용 대상이 좁혀져 있지만, 그 대상의 계정이 털리면 비밀번호 없이 root 권한까지 넘어갑니다."))
+                .fix("꼭 필요하지 않다면 해당 줄을 지우세요(sudo visudo -f 파일)."),
+        );
+    }
+}
+
 /// Checks about sudo rules that need no password (replaces the plain count).
 pub(crate) fn nopasswd_checks(f: &Facts, c: &mut Vec<Check>) {
     if !f.sudoers_read {
@@ -189,7 +215,11 @@ pub(crate) fn nopasswd_checks(f: &Facts, c: &mut Vec<Check>) {
         return;
     }
     let rules: Vec<SudoRule> = rules_of(f).into_iter().filter(|r| r.nopasswd).collect();
+    noauth_check(f, c);
     if rules.is_empty() {
+        if !f.sudo_noauth.is_empty() {
+            return;
+        }
         c.push(check(Grade::Good, "비밀번호 없이 sudo 가 되는 설정이 없습니다", "sudo 를 쓸 때마다 자기 비밀번호를 넣어야 합니다."));
         return;
     }
@@ -396,7 +426,7 @@ const ITEMS: &[(&str, &str, &str, &str, &str)] = &[
     ("대기 중인 보안 업데이트 없음", "설치하지 않은 보안 업데이트 있음", "대기 중인 보안 업데이트", "updates", "보안 업데이트|업데이트"),
     ("보안 업데이트 자동 설치", "보안 업데이트를 자동으로 설치하지 않음", "보안 업데이트 자동 설치", "updates", "자동"),
     ("비밀번호 없는 계정·숨은 root 계정 없음", "비밀번호 없는 계정이나 숨은 root 계정 있음", "비밀번호 없는 계정·숨은 root 계정", "accounts", "UID 0|비어 있는"),
-    ("비밀번호 없이 모든 명령을 sudo 하는 계정 없음", "비밀번호 없이 모든 명령을 sudo 하는 계정 있음", "비밀번호 없는 sudo", "accounts", "비밀번호 없이 모든 명령|빠져나갈|sudo 설정"),
+    ("비밀번호 없이 모든 명령을 sudo 하는 계정 없음", "비밀번호 없이 모든 명령을 sudo 하는 계정 있음", "비밀번호 없는 sudo", "accounts", "비밀번호 없이 모든 명령|빠져나갈|sudo 설정|authenticate"),
     ("확인이 필요한 계정 없음", "확인이 필요한 계정 있음", "확인이 필요한 계정", "accounts-table", "확인이 필요한 계정"),
     ("IPv6 연결도 방화벽이 검사", "IPv6 연결은 방화벽이 검사하지 않음", "IPv6 방화벽", "ports", "IPv6"),
 ];
@@ -436,7 +466,9 @@ pub(crate) fn baseline(f: &Facts, ssh: Option<&SshdStatus>, fw: Option<&Firewall
     b.push(match fw {
         Some(x) if matches!(x.admin, Admin::Root | Admin::Sudo) => {
             let deny = x.default_in.as_deref().is_some_and(crate::firewall::denies_by_default);
-            if x.backend.is_none() {
+            if crate::audit::raw_firewall(x) {
+                item("방화벽이 켜져 있고 기본이 차단", "unknown", "nftables/iptables 로 직접 관리하는 서버라 ESS 가 규칙을 읽지 못했습니다")
+            } else if x.backend.is_none() {
                 item("방화벽이 켜져 있고 기본이 차단", "bad", "방화벽 프로그램이 없습니다")
             } else if !x.active {
                 item("방화벽이 켜져 있고 기본이 차단", "bad", "방화벽이 꺼져 있습니다")
@@ -505,7 +537,10 @@ pub(crate) fn baseline(f: &Facts, ssh: Option<&SshdStatus>, fw: Option<&Firewall
     b.push(if !f.sudoers_read {
         item("비밀번호 없이 모든 명령을 sudo 하는 계정 없음", "unknown", "/etc/sudoers 를 읽으려면 관리자 권한이 필요합니다")
     } else {
-        let who: Vec<String> = rules_of(f).into_iter().filter(|r| r.nopasswd && (r.all || r.cmds.iter().any(|c| escapes(c)))).map(|r| r.who).collect();
+        let mut who: Vec<String> = rules_of(f).into_iter().filter(|r| r.nopasswd && (r.all || r.cmds.iter().any(|c| escapes(c)))).map(|r| r.who).collect();
+        if !f.sudo_noauth.is_empty() {
+            who.push(if f.sudo_noauth.iter().any(|l| noauth_global(l)) { "모든 계정(Defaults !authenticate)".to_string() } else { "일부 계정(Defaults !authenticate)".to_string() });
+        }
         if who.is_empty() {
             item("비밀번호 없이 모든 명령을 sudo 하는 계정 없음", "ok", "")
         } else {
@@ -540,4 +575,169 @@ pub(crate) fn ipv6_gap(f: &Facts, fw: Option<&FirewallStatus>) -> Option<bool> {
         return None;
     }
     Some(!f.ufw_ipv6?)
+}
+
+// ---- permissions of the files that decide who may log in or become root ----------------------
+
+fn owner_parts(owner: &str) -> (&str, &str) {
+    owner.split_once(':').unwrap_or((owner, ""))
+}
+
+/// `path mode owner:group` lines (from `stat`) → the ones whose permissions are too open.
+/// `group_ok`: group names that may legitimately read/hold the file.
+fn loose(items: &[(String, u32, String)], other_bits: u32, group_ok: &[&str], group_read_ok: bool) -> Vec<String> {
+    let mut out = Vec::new();
+    for (path, m, owner) in items {
+        let (user, group) = owner_parts(owner);
+        let mut why = Vec::new();
+        if user != "root" {
+            why.push("소유자가 root 가 아님");
+        }
+        if m & other_bits != 0 {
+            why.push(if other_bits & 0o002 != 0 && other_bits & 0o005 == 0 { "누구나 수정 가능" } else { "아무나 접근 가능" });
+        }
+        if m & 0o020 != 0 && group != "root" {
+            why.push("그룹이 수정 가능");
+        }
+        if !group_read_ok && m & 0o040 != 0 && !group_ok.contains(&group) {
+            why.push("그룹이 읽을 수 있음");
+        }
+        if !why.is_empty() {
+            out.push(format!("{path} ({}, {owner}) — {}", mode_text(*m), why.join(", ")));
+        }
+    }
+    out
+}
+
+pub(crate) fn sudoers_d_check(f: &Facts, c: &mut Vec<Check>) {
+    if f.sudoers_d.is_empty() {
+        return;
+    }
+    let bad = loose(&f.sudoers_d, 0o002, &[], true);
+    if bad.is_empty() {
+        c.push(check(Grade::Good, "sudoers.d 폴더와 파일의 권한이 정상입니다", ""));
+    } else {
+        c.push(
+            check(Grade::Warn, "sudoers.d 의 권한이 느슨해 누군가 sudo 규칙을 바꿀 수 있습니다", bad.join("\n"))
+                .fix("sudo chown root:root 파일 && sudo chmod 440 파일 (폴더는 sudo chmod 755 /etc/sudoers.d). 규칙 파일을 아무나 고칠 수 있으면 곧바로 root 권한이 넘어갑니다."),
+        );
+    }
+}
+
+pub(crate) fn host_key_check(f: &Facts, c: &mut Vec<Check>) {
+    if f.host_keys.is_empty() {
+        return;
+    }
+    // other bits never; RHEL ships them 640 root:ssh_keys
+    let bad = loose(&f.host_keys, 0o007, &["root", "ssh_keys"], false);
+    if bad.is_empty() {
+        c.push(check(Grade::Good, "SSH 호스트 키(개인 키) 파일의 권한이 정상입니다", ""));
+    } else {
+        c.push(
+            check(Grade::Warn, "SSH 호스트 키(개인 키) 파일의 권한이 잘못되어 있습니다", format!("{}\n이 키가 새면 누구든 이 서버인 척할 수 있습니다(접속 내용 가로채기).", bad.join("\n")))
+                .fix("sudo chown root:root /etc/ssh/ssh_host_*_key && sudo chmod 600 /etc/ssh/ssh_host_*_key (키를 이미 남이 읽었을 수 있다면 새로 만드는 것이 안전합니다)"),
+        );
+    }
+}
+
+pub(crate) fn sshd_conf_d_check(f: &Facts, c: &mut Vec<Check>) {
+    if f.sshd_conf_d.is_empty() {
+        return;
+    }
+    let bad = loose(&f.sshd_conf_d, 0o002, &[], true);
+    if bad.is_empty() {
+        c.push(check(Grade::Good, "sshd_config.d 폴더와 설정 파일의 권한이 정상입니다", ""));
+    } else {
+        c.push(
+            check(Grade::Warn, "sshd_config.d 의 설정 파일을 다른 사용자가 바꿀 수 있습니다", format!("{}\n여기를 고칠 수 있으면 SSH 서버 설정(예: 비밀번호 로그인, root 로그인)을 몰래 바꿀 수 있습니다.", bad.join("\n")))
+                .fix("sudo chown root:root 파일 && sudo chmod 644 파일 (폴더는 sudo chmod 755 /etc/ssh/sshd_config.d)"),
+        );
+    }
+}
+
+pub(crate) fn home_perm_check(f: &Facts, c: &mut Vec<Check>) {
+    let bad: Vec<String> = f.home_perms.iter().filter(|(_, m)| m & 0o022 != 0).map(|(u, m)| format!("{u}: 홈 폴더 권한 {} (다른 사람이 수정할 수 있음)", mode_text(*m))).collect();
+    if bad.is_empty() {
+        return;
+    }
+    c.push(
+        check(Grade::Warn, "다른 사용자가 고칠 수 있는 홈 폴더가 있습니다", format!("{}\n홈 폴더를 고칠 수 있으면 그 계정의 .ssh 나 .bashrc 를 바꿔 계정을 가로챌 수 있습니다.", bad.join("\n")))
+            .fix("sudo chmod 750 /home/계정 (남이 읽지 못하게 하려면 700)"),
+    );
+}
+
+pub(crate) fn plain_key_check(f: &Facts, c: &mut Vec<Check>) {
+    if f.plain_keys.is_empty() {
+        return;
+    }
+    let lines: Vec<String> = f.plain_keys.iter().map(|(u, p)| format!("{u}: {p}")).collect();
+    c.push(
+        check(Grade::Info, "비밀번호(암호)로 보호되지 않은 개인 키가 서버에 저장되어 있습니다", format!("{}\n(키 내용은 읽지 않고 파일 머리말만 확인했습니다.) 서버가 뚫리면 이 키로 다른 서버에도 들어갈 수 있습니다. 다른 서버로 접속하는 데 꼭 필요한 키가 아니라면 지우세요.", lines.join("\n")))
+            .fix("필요 없으면 삭제, 필요하면 ssh-keygen -p -f 키파일 로 암호를 거세요."),
+    );
+}
+
+// ---- operating system and package sources ---------------------------------------------------
+
+/// A release that no longer gets security updates (as far as the free channels go).
+pub(crate) fn eol_note(id: &str, ver: &str) -> Option<&'static str> {
+    let major = |s: &str| s.split('.').next().and_then(|x| x.parse::<u32>().ok());
+    match id {
+        "ubuntu" => {
+            let eol = ["12.04", "14.04", "16.04", "18.04", "20.04", "20.10", "21.04", "21.10", "22.10", "23.04", "23.10", "24.10", "25.04"];
+            if !eol.contains(&ver) {
+                return None;
+            }
+            Some(if matches!(ver, "16.04" | "18.04" | "20.04") { "무료 보안 업데이트가 끝났습니다(유료 Ubuntu Pro/ESM 을 쓰면 계속 받을 수 있습니다)." } else { "보안 업데이트가 끝났습니다." })
+        }
+        "debian" => major(ver).filter(|m| *m <= 11).map(|_| "보안 업데이트가 끝났습니다."),
+        "centos" => major(ver).filter(|m| *m <= 8).map(|_| "보안 업데이트가 끝났습니다."),
+        "rhel" => major(ver).filter(|m| *m <= 7).map(|_| "일반 보안 업데이트가 끝났습니다(유료 연장 지원 제외)."),
+        "fedora" => major(ver).filter(|m| *m <= 42).map(|_| "보안 업데이트가 끝났습니다."),
+        _ => None,
+    }
+}
+
+pub(crate) fn eol_check(f: &Facts, c: &mut Vec<Check>) {
+    let (Some(id), Some(ver)) = (f.os_id.as_deref(), f.os_version.as_deref()) else { return };
+    let Some(note) = eol_note(id, ver) else { return };
+    let name = f.os.clone().unwrap_or_else(|| format!("{id} {ver}"));
+    c.push(
+        check(Grade::Warn, format!("지원이 끝난 운영체제입니다: {name}"), format!("{note} 새로 발견되는 취약점이 고쳐지지 않으므로 업데이트를 해도 위험이 남습니다."))
+            .fix("지원되는 새 버전으로 업그레이드(예: do-release-upgrade)하거나 새 서버로 옮기세요. 당장 어렵다면 인터넷에서 접근할 수 있는 포트를 최소로 줄이세요."),
+    );
+}
+
+pub(crate) fn repo_sig_check(f: &Facts, c: &mut Vec<Check>) {
+    if f.repo_unsigned.is_empty() {
+        return;
+    }
+    c.push(
+        check(Grade::Warn, "패키지 저장소가 서명 검사를 건너뜁니다", format!("{}\n서명을 검사하지 않으면 중간에서 바꿔치기한 패키지도 그대로 설치됩니다.", f.repo_unsigned.join("\n")))
+            .fix("해당 저장소의 서명 키(gpg)를 등록하고 trusted=yes / allow-insecure / gpgcheck=0 설정을 지우세요."),
+    );
+}
+
+// ---- extra SSH settings ---------------------------------------------------------------------
+
+pub(crate) fn ssh_extra_checks(ssh: Option<&SshdStatus>, c: &mut Vec<Check>) {
+    let Some(s) = ssh.filter(|s| s.effective.is_some()) else { return };
+    let fix = "서버 목록에서 이 서버를 우클릭 → 'SSH 설정', 또는 sshd_config 를 직접 고친 뒤 sudo sshd -t && sudo systemctl reload sshd.";
+    if effective(ssh, "strictmodes") == Some("no") {
+        c.push(check(Grade::Warn, "StrictModes 가 꺼져 있습니다 (키·폴더 권한을 검사하지 않음)", "켜져 있으면 홈 폴더나 ~/.ssh 를 남이 고칠 수 있을 때 그 키를 거부합니다. 꺼 두면 느슨한 권한의 키도 그대로 받아들입니다.").fix(fix));
+    }
+    if effective(ssh, "hostbasedauthentication") == Some("yes") {
+        c.push(check(Grade::Warn, "호스트 기반 인증(HostbasedAuthentication)이 켜져 있습니다", "다른 서버가 '믿을 수 있는 호스트'라는 이유만으로 사용자를 들여보냅니다. 그 서버 하나가 뚫리면 이 서버도 뚫립니다.").fix(fix));
+    }
+    if effective(ssh, "ignorerhosts") == Some("no") {
+        c.push(check(Grade::Warn, "예전 방식의 .rhosts 파일을 무시하지 않습니다 (IgnoreRhosts no)", ".rhosts/.shosts 파일에 적힌 호스트를 믿고 들여보낼 수 있습니다.").fix(fix));
+    }
+    match effective(ssh, "loglevel") {
+        Some(v @ ("quiet" | "fatal")) => c.push(check(Grade::Warn, format!("SSH 로그 수준이 매우 낮습니다 (LogLevel {})", v.to_ascii_uppercase()), "로그인 실패·성공 기록이 거의 남지 않아, 공격을 받아도 알아채거나 되짚기 어렵습니다. 보통 INFO 를 씁니다.").fix(fix)),
+        Some("error") => c.push(check(Grade::Info, "SSH 로그 수준이 낮습니다 (LogLevel ERROR)", "오류만 기록합니다. 로그인 성공·실패 기록을 남기려면 INFO 로 두세요.")),
+        _ => {}
+    }
+    if s.has_match {
+        c.push(check(Grade::Info, "Match 블록이 있어 일부 값은 접속하는 사용자·주소에 따라 달라집니다", "여기 보이는 SSH 설정값은 지금 접속한 계정 기준입니다. 다른 계정이나 다른 주소에서는 Match 블록이 값을 바꿀 수 있으니 설정 파일의 Match 부분도 확인하세요."));
+    }
 }

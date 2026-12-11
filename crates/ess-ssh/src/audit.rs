@@ -96,7 +96,7 @@ PATH="$PATH:/usr/sbin:/sbin:/usr/local/sbin:/usr/local/bin"
 have() { command -v "$1" >/dev/null 2>&1; }
 echo "ESS_UID=$(id -u)"
 echo ESS_BEGIN
-if [ -r /etc/os-release ]; then ( . /etc/os-release 2>/dev/null; echo "ESS_OS=${PRETTY_NAME:-$NAME}" ); fi
+if [ -r /etc/os-release ]; then ( . /etc/os-release 2>/dev/null; echo "ESS_OS=${PRETTY_NAME:-$NAME}"; echo "ESS_OSID=$ID"; echo "ESS_OSVER=$VERSION_ID" ); fi
 echo "ESS_KERNEL=$(uname -r 2>/dev/null)"
 echo "ESS_NOW=$(date +%s 2>/dev/null)"
 
@@ -115,6 +115,16 @@ for g in sudo wheel admin; do getent group $g 2>/dev/null | awk -F: '$4!="" {pri
 if [ -r "$SUDF" ]; then
   echo ESS_SUDOERS_READ=1
   grep -rhE '^[[:space:]]*[^#[:space:]].*NOPASSWD' "$SUDF" $SUDD 2>/dev/null | head -10 | sed 's/^[[:space:]]*//;s/^/ESS_NOPASSWD=/'
+  grep -rhE '^[[:space:]]*Defaults[^#]*![[:space:]]*authenticate' "$SUDF" $SUDD 2>/dev/null | head -5 | sed 's/^[[:space:]]*//;s/^/ESS_SUDO_NOAUTH=/'
+fi
+if [ -d "$SUDD" ]; then
+  stat -c "ESS_SUDOERSD=%n %a %U:%G" "$SUDD" 2>/dev/null
+  for f in "$SUDD"/*; do
+    [ -f "$f" ] || continue
+    b=${f##*/}
+    case "$b" in *.*|*~) continue;; esac
+    stat -c "ESS_SUDOERSD=%n %a %U:%G" "$f" 2>/dev/null
+  done | head -40
 fi
 
 # --- account inventory ---
@@ -161,8 +171,8 @@ fi
 if [ -r /etc/security/pwquality.conf ]; then
   grep -E '^[[:space:]]*(minlen|minclass|dcredit|ucredit|lcredit|ocredit|maxrepeat|dictcheck)[[:space:]]*=' /etc/security/pwquality.conf 2>/dev/null | sed 's/[[:space:]]//g;s/^/ESS_PWQ=/'
 fi
-grep -lE 'pam_pwquality|pam_cracklib|pam_passwdqc' /etc/pam.d/* 2>/dev/null | head -3 | sed 's/^/ESS_PWQ_PAM=/'
-grep -lE 'pam_pwhistory|pam_unix.*remember=' /etc/pam.d/* 2>/dev/null | head -3 | sed 's/^/ESS_PWHIST=/'
+grep -lE '^[[:space:]]*[^#[:space:]].*(pam_pwquality|pam_cracklib|pam_passwdqc)' /etc/pam.d/* 2>/dev/null | head -3 | sed 's/^/ESS_PWQ_PAM=/'
+grep -lE '^[[:space:]]*[^#[:space:]].*(pam_pwhistory|pam_unix.*remember=)' /etc/pam.d/* 2>/dev/null | head -3 | sed 's/^/ESS_PWHIST=/'
 if [ -r /etc/shadow ]; then
   awk -F: 'NR==FNR { if (($3>=1000 && $3<60000 && $7!~/(nologin|false)$/) || $1=="root") ok[$1]=1; next } ($1 in ok) && $2!="" && $2!~/^[!*]/ { h=(substr($2,1,1)=="$") ? substr($2,1,3) : "des"; print "ESS_PWACCT=" $1 " " $3 " " ($5==""?"-":$5) " " h }' /etc/passwd /etc/shadow 2>/dev/null
 fi
@@ -182,14 +192,42 @@ find /etc -xdev -type f -perm -0002 2>/dev/null | head -5 | sed 's/^/ESS_WW=/'
   fi
   echo "ESS_SSHDIR=$u ${d:--} ${m:--} $n"
 done
+for f in /etc/ssh/ssh_host_*_key; do
+  [ -f "$f" ] && stat -c "ESS_HOSTKEY=%n %a %U:%G" "$f" 2>/dev/null
+done
+if [ -d /etc/ssh/sshd_config.d ]; then
+  stat -c "ESS_SSHCONFD=%n %a %U:%G" /etc/ssh/sshd_config.d 2>/dev/null
+  for f in /etc/ssh/sshd_config.d/*.conf; do
+    [ -f "$f" ] && stat -c "ESS_SSHCONFD=%n %a %U:%G" "$f" 2>/dev/null
+  done
+fi
+awk -F: '$3>=1000 && $3<60000 && $7!~/(nologin|false)$/ {print $1 ":" $6}' /etc/passwd 2>/dev/null | while IFS=: read u h; do
+  [ -n "$h" ] && [ -d "$h" ] || continue
+  m=$(stat -c %a "$h" 2>/dev/null)
+  [ -n "$m" ] && echo "ESS_HOMEPERM=$u $m"
+done
+# private keys lying on the server without a passphrase: only the first 200 bytes of a file are read, never shown
+{ echo "root:/root"; awk -F: '$3>=1000 && $3<60000 && $7!~/(nologin|false)$/ {print $1 ":" $6}' /etc/passwd 2>/dev/null; } | while IFS=: read u h; do
+  [ -n "$h" ] && [ -d "$h/.ssh" ] || continue
+  for k in "$h"/.ssh/*; do
+    [ -f "$k" ] && [ -r "$k" ] || continue
+    case "${k##*/}" in *.pub|known_hosts*|authorized_keys*|config*) continue;; esac
+    hd=$(head -c 200 "$k" 2>/dev/null | tr -d '\r')
+    case "$hd" in
+      *"BEGIN OPENSSH PRIVATE KEY"*) case "$hd" in *b3BlbnNzaC1rZXktdjEAAAAABG5vbmU*) echo "ESS_PLAINKEY=$u $k";; esac;;
+      *ENCRYPTED*) ;;
+      *"BEGIN RSA PRIVATE KEY"*|*"BEGIN EC PRIVATE KEY"*|*"BEGIN DSA PRIVATE KEY"*|*"BEGIN PRIVATE KEY"*) echo "ESS_PLAINKEY=$u $k";;
+    esac
+  done
+done | head -10
 if have timeout; then T="timeout 20"; else T=; fi
 $T find / -xdev -type f -perm -4000 2>/dev/null | grep -vE '^/(usr/)?(s?bin|lib(exec|64)?)/|^/usr/lib' | head -10 | sed 's/^/ESS_SUID_ODD=/'
 
 # --- login protection ---
 if have faillock; then echo ESS_FAILLOCK_BIN=1; fi
 if [ -r /etc/security/faillock.conf ]; then grep -E '^[[:space:]]*(deny|unlock_time|fail_interval|even_deny_root)' /etc/security/faillock.conf 2>/dev/null | sed 's/^[[:space:]]*//;s/[[:space:]]//g;s/^/ESS_FAILLOCK_CONF=/'; fi
-grep -lE 'pam_faillock|pam_tally2|pam_tally\.so' /etc/pam.d/* 2>/dev/null | head -5 | sed 's/^/ESS_FAILLOCK_PAM=/'
-grep -hE 'pam_faillock' /etc/pam.d/* 2>/dev/null | grep -oE '(deny|unlock_time|fail_interval)=[0-9]+' | sort -u | sed 's/^/ESS_FAILLOCK_OPT=/'
+grep -lE '^[[:space:]]*[^#[:space:]].*(pam_faillock|pam_tally2|pam_tally\.so)' /etc/pam.d/* 2>/dev/null | head -5 | sed 's/^/ESS_FAILLOCK_PAM=/'
+grep -hE '^[[:space:]]*[^#[:space:]].*pam_faillock' /etc/pam.d/* 2>/dev/null | grep -oE '(deny|unlock_time|fail_interval)=[0-9]+' | sort -u | sed 's/^/ESS_FAILLOCK_OPT=/'
 if have fail2ban-client; then
   echo ESS_F2B_BIN=1
   if have systemctl; then echo "ESS_F2B_ACTIVE=$(systemctl is-active fail2ban 2>/dev/null)"; fi
@@ -229,7 +267,7 @@ if have apt-get; then
   if [ -f /var/lib/apt/periodic/update-success-stamp ]; then echo "ESS_APT_STAMP=$(stat -c %Y /var/lib/apt/periodic/update-success-stamp 2>/dev/null)"
   elif [ -d /var/lib/apt/lists ]; then echo "ESS_APT_STAMP=$(stat -c %Y /var/lib/apt/lists 2>/dev/null)"; fi
   if dpkg -s unattended-upgrades >/dev/null 2>&1; then echo ESS_UNATT_BIN=1; fi
-  grep -rhE 'Unattended-Upgrade[[:space:]]+"1"' /etc/apt/apt.conf.d 2>/dev/null | head -1 | sed 's/^/ESS_UNATT_ON=/'
+  grep -rhE '^[[:space:]]*[^#/[:space:]].*Unattended-Upgrade[[:space:]]+"1"' /etc/apt/apt.conf.d 2>/dev/null | head -1 | sed 's/^/ESS_UNATT_ON=/'
 elif have dnf; then
   echo ESS_PM=dnf
   if rpm -q dnf-automatic >/dev/null 2>&1; then
@@ -247,6 +285,13 @@ elif have pacman; then
 elif have apk; then
   echo ESS_PM=apk
 fi
+# package sources that are used without checking their signature (a local file: repository is left alone)
+{
+  grep -rhiE '^[[:space:]]*[^#[:space:]].*(trusted=yes|allow-insecure=yes)' /etc/apt/sources.list /etc/apt/sources.list.d 2>/dev/null | grep -v 'file:'
+  grep -rhiE '^[[:space:]]*(Trusted|Allow-Insecure):[[:space:]]*yes' /etc/apt/sources.list.d 2>/dev/null
+  grep -rhE '^[[:space:]]*[^#/[:space:]].*(AllowUnauthenticated|AllowInsecureRepositories|AllowDowngradeToInsecureRepositories)[^;]*"(true|1|yes)"' /etc/apt/apt.conf.d /etc/apt/apt.conf 2>/dev/null
+} | head -5 | sed 's/^[[:space:]]*//;s/^/ESS_REPOSIG=/'
+grep -rlE '^[[:space:]]*gpgcheck[[:space:]]*=[[:space:]]*(0|no|false)[[:space:]]*$' /etc/yum.repos.d /etc/dnf/dnf.conf /etc/yum.conf /etc/zypp/repos.d 2>/dev/null | head -5 | sed 's/^/ESS_REPOSIG=gpgcheck=0 in /'
 
 # --- listening ports ---
 if have ss; then
@@ -380,6 +425,31 @@ pub(crate) struct Facts {
     pub akeys: Vec<(String, AccountKey)>,
     pub sudo_log: Vec<String>,
     pub ufw_ipv6: Option<bool>,
+    pub os_id: Option<String>,
+    pub os_version: Option<String>,
+    /// `Defaults … !authenticate` lines of sudoers
+    pub sudo_noauth: Vec<String>,
+    /// /etc/sudoers.d and the files in it: (path, mode, owner:group)
+    pub sudoers_d: Vec<(String, u32, String)>,
+    /// private host keys under /etc/ssh
+    pub host_keys: Vec<(String, u32, String)>,
+    /// /etc/ssh/sshd_config.d and its `.conf` files
+    pub sshd_conf_d: Vec<(String, u32, String)>,
+    /// (login account, mode of its home folder)
+    pub home_perms: Vec<(String, u32)>,
+    /// (account, path) of private keys that lie on the server without a passphrase
+    pub plain_keys: Vec<(String, String)>,
+    /// package sources used without a signature check
+    pub repo_unsigned: Vec<String>,
+}
+
+/// `path mode owner:group` (as the script's `stat -c` prints it; the path may hold spaces).
+fn perm_triplet(v: &str) -> Option<(String, u32, String)> {
+    let mut it = v.rsplitn(3, ' ');
+    let owner = it.next()?;
+    let m = mode(it.next()?)?;
+    let path = it.next()?;
+    Some((path.to_string(), m, owner.to_string()))
 }
 
 fn clip(s: &str) -> String {
@@ -567,6 +637,25 @@ pub(crate) fn parse_facts(out: &str) -> Facts {
             }
             "ESS_SUDOLOG" => f.sudo_log.push(v),
             "ESS_UFW_IPV6" => f.ufw_ipv6 = Some(v.trim().eq_ignore_ascii_case("yes")),
+            "ESS_OSID" => f.os_id = Some(v.to_ascii_lowercase()).filter(|s| !s.is_empty()),
+            "ESS_OSVER" => f.os_version = Some(v).filter(|s| !s.is_empty()),
+            "ESS_SUDO_NOAUTH" => f.sudo_noauth.push(v),
+            "ESS_SUDOERSD" => f.sudoers_d.extend(perm_triplet(&v)),
+            "ESS_HOSTKEY" => f.host_keys.extend(perm_triplet(&v)),
+            "ESS_SSHCONFD" => f.sshd_conf_d.extend(perm_triplet(&v)),
+            "ESS_HOMEPERM" => {
+                if let Some((u, m)) = v.split_once(' ') {
+                    if let Some(m) = mode(m) {
+                        f.home_perms.push((u.to_string(), m));
+                    }
+                }
+            }
+            "ESS_PLAINKEY" => {
+                if let Some((u, path)) = v.split_once(' ') {
+                    f.plain_keys.push((u.to_string(), path.to_string()));
+                }
+            }
+            "ESS_REPOSIG" => f.repo_unsigned.push(v),
             "ESS_PM" => f.pm = Some(v),
             "ESS_REBOOT" => f.reboot = true,
             "ESS_UPG_N" => f.upgrades = num(&v),
@@ -714,8 +803,17 @@ fn covers(to: &str, port: u16, proto: &str) -> Option<bool> {
     None
 }
 
+/// No ufw/firewalld, but nftables or iptables is there: somebody manages the firewall by hand. ESS
+/// cannot read those rules, so it must not claim "there is no firewall".
+pub(crate) fn raw_firewall(fw: &FirewallStatus) -> bool {
+    fw.backend.is_none() && matches!(fw.admin, Admin::Root | Admin::Sudo) && fw.tools.iter().any(|t| t == "nft" || t == "iptables")
+}
+
 pub(crate) fn cover(fw: Option<&FirewallStatus>, port: u16, proto: &str) -> Cover {
     let Some(fw) = fw else { return Cover::Unknown };
+    if raw_firewall(fw) {
+        return Cover::Unknown;
+    }
     if fw.backend.is_none() || !fw.active {
         return Cover::Open;
     }
@@ -790,8 +888,20 @@ fn effective<'a>(ssh: Option<&'a SshdStatus>, key: &str) -> Option<&'a str> {
 }
 
 /// Is SSH password login on? `None` when the SSH settings could not be read.
+///
+/// A password can be typed in two ways: `PasswordAuthentication`, and keyboard-interactive which, with
+/// `UsePAM`, asks for the very same password (Ubuntu keeps it on even when `PasswordAuthentication no`).
+/// `AuthenticationMethods` that name neither of them close both.
 fn password_login(ssh: Option<&SshdStatus>) -> Option<bool> {
-    effective(ssh, "passwordauthentication").map(|v| v == "yes")
+    let pa = effective(ssh, "passwordauthentication")? == "yes";
+    let kbd = effective(ssh, "kbdinteractiveauthentication").or_else(|| effective(ssh, "challengeresponseauthentication")) == Some("yes");
+    let pam = effective(ssh, "usepam") == Some("yes");
+    if let Some(m) = effective(ssh, "authenticationmethods") {
+        if m != "any" && !m.contains("password") && !m.contains("keyboard-interactive") {
+            return Some(false);
+        }
+    }
+    Some(pa || (kbd && pam))
 }
 
 fn ssh_section(ssh: Option<&SshdStatus>, privileged: bool) -> Section {
@@ -811,6 +921,7 @@ fn ssh_section(ssh: Option<&SshdStatus>, privileged: bool) -> Section {
                 }
                 checks.push(c);
             }
+            extra::ssh_extra_checks(ssh, &mut checks);
         }
         Some(s) if s.sshd_path.is_none() && !matches!(s.admin, Admin::NeedPassword | Admin::WrongPassword | Admin::NoSudo) => {
             checks.push(check(Grade::Info, "이 서버에서 sshd 를 찾지 못했습니다", "SSH 서버 프로그램이 없거나 일반적인 위치에 없습니다."));
@@ -829,6 +940,14 @@ fn firewall_section(fw: Option<&FirewallStatus>) -> Section {
         None => checks.push(check(Grade::Unknown, "방화벽을 확인하지 못했습니다", "읽는 중 문제가 생겼습니다.")),
         Some(f) if !matches!(f.admin, Admin::Root | Admin::Sudo) => {
             checks.push(check(Grade::Unknown, "방화벽을 확인하지 못했습니다", "방화벽은 관리자 권한이 있어야 읽을 수 있습니다. sudo 비밀번호를 입력하고 다시 점검하세요."));
+        }
+        Some(f) if raw_firewall(f) => {
+            let tools: Vec<&str> = f.tools.iter().map(String::as_str).filter(|t| matches!(*t, "nft" | "iptables")).collect();
+            checks.push(check(
+                Grade::Info,
+                "방화벽을 nftables/iptables 로 직접 관리하는 서버로 보입니다",
+                format!("ufw·firewalld 는 없고 {} 가 있습니다. 이 규칙은 ESS 가 읽을 수 없어 방화벽이 켜져 있는지, 어떤 포트를 막는지 확인하지 못했습니다. 서버에서 직접 확인하세요(sudo nft list ruleset 또는 sudo iptables -S).", tools.join("·")),
+            ));
         }
         Some(f) if f.backend.is_none() => {
             checks.push(
@@ -938,6 +1057,7 @@ fn accounts_section(f: &Facts, login_user: &str) -> Section {
         });
     }
     nopasswd_checks(f, &mut c);
+    extra::sudoers_d_check(f, &mut c);
     sudo_log_check(f, &mut c);
     let mut admins: Vec<String> = f.sudo_groups.iter().flat_map(|(_, m)| m.iter().cloned()).collect();
     admins.sort();
@@ -1009,6 +1129,10 @@ fn accounts_section(f: &Facts, login_user: &str) -> Section {
             c.push(check(Grade::Info, format!("{login_user} 의 authorized_keys 에 키가 없습니다"), "이 계정은 키로 로그인하지 않고 있을 수 있습니다(비밀번호 로그인)."));
         }
     }
+    extra::host_key_check(f, &mut c);
+    extra::sshd_conf_d_check(f, &mut c);
+    extra::home_perm_check(f, &mut c);
+    extra::plain_key_check(f, &mut c);
     if !f.suid_odd.is_empty() {
         c.push(check(Grade::Warn, "일반적인 위치 밖에 setuid 파일이 있습니다", f.suid_odd.join("\n")).fix("직접 설치한 프로그램이 아니라면 확인하세요. 필요 없으면 sudo chmod u-s 파일"));
     }
@@ -1058,7 +1182,8 @@ fn password_section(f: &Facts, pw_login: Option<bool>) -> Section {
                 (Some(m), _, _) if *m < 99999 => {}
                 _ => never.push(user.clone()),
             }
-            if matches!(hash.as_str(), "$1$" | "des" | "$2a" | "$3$") {
+            // $2a/$2b/$2y are all bcrypt, which is fine; only MD5, DES and the NT hash are weak
+            if matches!(hash.as_str(), "$1$" | "des" | "$3$") {
                 weak_hash.push(format!("{user} ({})", if hash == "$1$" { "MD5" } else if hash == "des" { "DES" } else { "오래된 방식" }));
             }
         }
@@ -1431,6 +1556,7 @@ fn ports_section(f: &Facts, fw: Option<&FirewallStatus>) -> Section {
         let v6 = mine.iter().any(|l| l.v6);
         let (rank, fwtext) = match cover(fw, *port, proto) {
             _ if fw.is_none() => (2, "방화벽: 확인 못 함 (관리자 권한 필요)".to_string()),
+            Cover::Unknown if fw.is_some_and(raw_firewall) => (2, "방화벽: nftables/iptables 로 직접 관리 중이라 ESS 가 읽지 못해 확인 못 함".to_string()),
             Cover::Open if fw.is_some_and(|x| x.backend.is_none() || !x.active) => (0, "방화벽: 없음/꺼짐 → 어디서나 접속 가능".to_string()),
             Cover::Open => (0, "방화벽: 허용 → 어디서나 접속 가능".to_string()),
             Cover::Limited => (0, "방화벽: 일부 주소만 허용".to_string()),
@@ -1517,6 +1643,8 @@ fn system_section(f: &Facts) -> Section {
             c.push(check(Grade::Warn, format!("디스크 {mount} 가 {pct}% 찼습니다"), "곧 가득 찰 수 있습니다.").fix("도구 메뉴의 ncdu 로 큰 폴더를 찾아 정리하세요.").page("tools"));
         }
     }
+    extra::eol_check(f, &mut c);
+    extra::repo_sig_check(f, &mut c);
     if c.is_empty() {
         c.push(check(Grade::Unknown, "시스템 설정을 확인하지 못했습니다", ""));
     }
@@ -2134,14 +2262,18 @@ ESS_WHO=hhok (192.168.0.10)\nESS_END\n";
             ("passwordauthentication", "yes"), ("kbdinteractiveauthentication", "yes"), ("usepam", "yes"), ("permitrootlogin", "yes"), ("maxauthtries", "10"), ("x11forwarding", "yes"),
             ("pubkeyauthentication", "yes"), ("allowagentforwarding", "yes"), ("permituserenvironment", "yes"), ("gatewayports", "yes"), ("allowtcpforwarding", "yes"), ("port", "2222"),
             ("allowusers", "claude"), ("denyusers", "bob"), ("ciphers", "3des-cbc,aes256-ctr"), ("permitemptypasswords", "yes"), ("authenticationmethods", "publickey,password"),
+            ("strictmodes", "no"), ("hostbasedauthentication", "yes"), ("ignorerhosts", "no"), ("loglevel", "quiet"),
         ]
         .iter()
         .map(|(k, v)| (k.to_string(), v.to_string()))
         .collect();
-        let ssh = SshdStatus { admin: Admin::Sudo, sshd_path: Some("/usr/sbin/sshd".into()), version: None, effective: Some(eff.clone()), lines: vec![crate::sshd::ConfigLine { file: "/etc/ssh/sshd_config.d/50-x.conf".into(), line: 3, text: "AllowAgentForwarding yes".into() }], has_match: false, advanced: String::new(), findings: crate::sshd::assess(&eff) };
+        let ssh = SshdStatus { admin: Admin::Sudo, sshd_path: Some("/usr/sbin/sshd".into()), version: None, effective: Some(eff.clone()), lines: vec![crate::sshd::ConfigLine { file: "/etc/ssh/sshd_config.d/50-x.conf".into(), line: 3, text: "AllowAgentForwarding yes".into() }], has_match: true, advanced: String::new(), findings: crate::sshd::assess(&eff) };
         let extra = "ESS_ACCT=hhok:1000:1000:/home/hhok:/bin/bash\nESS_ACCT=games2:998:998:/var/games:/bin/sh\nESS_SH=hhok:set:20000:\nESS_PWACCT=hhok 100 99999 $1$\nESS_PWQ=minlen=6\nESS_PWQ_PAM=/etc/pam.d/common-password\n\
 ESS_LOGINDEFS=PASS_MAX_DAYS=99999\nESS_FAILLOCK_PAM=/etc/pam.d/common-auth\nESS_FAILLOCK_CONF=deny=5\nESS_NOPASSWD=claude ALL=(ALL) NOPASSWD: ALL\nESS_SUDOLOG=2026-12-01T10:00:00 h sudo[1]:     hhok : TTY=pts/0 ; COMMAND=/usr/bin/ls\n\
-ESS_UNATT_BIN=1\nESS_SELINUX=Permissive\nESS_SYSCTL=net.ipv4.tcp_syncookies 0\nESS_UFW_IPV6=no\nESS_LISTEN=tcp   LISTEN 0 128 [::]:2375 [::]:*\n";
+ESS_UNATT_BIN=1\nESS_SELINUX=Permissive\nESS_SYSCTL=net.ipv4.tcp_syncookies 0\nESS_UFW_IPV6=no\nESS_LISTEN=tcp   LISTEN 0 128 [::]:2375 [::]:*\n\
+ESS_OSID=ubuntu\nESS_OSVER=20.04\nESS_SUDO_NOAUTH=Defaults !authenticate\nESS_SUDOERSD=/etc/sudoers.d 755 root:root\nESS_SUDOERSD=/etc/sudoers.d/90-x 666 root:root\n\
+ESS_HOSTKEY=/etc/ssh/ssh_host_rsa_key 644 root:root\nESS_SSHCONFD=/etc/ssh/sshd_config.d/50-x.conf 664 hhok:hhok\nESS_HOMEPERM=hhok 777\nESS_PLAINKEY=hhok /home/hhok/.ssh/id_ed25519\n\
+ESS_REPOSIG=deb [trusted=yes] http://x.example/repo ./\n";
         let sample = SAMPLE.replace("ESS_END\n", &format!("{extra}ESS_END\n"));
         let firewall = fw(true, "allow", vec![rule("22/tcp", "ALLOW IN", "Anywhere")]);
         let r = build_report(&parse_facts(&sample), Some(&ssh), Some(&firewall), Admin::Sudo, true, "hhok", vec![]);
@@ -2164,8 +2296,189 @@ ESS_UNATT_BIN=1\nESS_SELINUX=Permissive\nESS_SYSCTL=net.ipv4.tcp_syncookies 0\nE
         let port = ev("ports", "MySQL");
         assert!(port.lines.iter().all(|l| l.contains(":3306 ")) && !port.lines.is_empty(), "{:?}", port.lines);
         assert!(!ev("ports", "바깥에서 접속할 수 있는 TCP 포트").lines.iter().any(|l| l.contains("127.0.0.1:6379")), "loopback listeners are left out");
+        // the new checks exist, and show the lines they were judged from
+        assert_eq!(ev("accounts", "authenticate").lines, ["Defaults !authenticate"]);
+        assert_eq!(find(&r, "accounts", "authenticate").unwrap().grade, Grade::Bad);
+        assert!(ev("accounts", "sudoers.d").lines.contains(&"/etc/sudoers.d/90-x 666 root:root".to_string()));
+        assert_eq!(ev("accounts", "SSH 호스트 키").lines, ["/etc/ssh/ssh_host_rsa_key 644 root:root"]);
+        assert_eq!(ev("accounts", "sshd_config.d").lines, ["/etc/ssh/sshd_config.d/50-x.conf 664 hhok:hhok"]);
+        assert_eq!(ev("accounts", "홈 폴더").lines, ["hhok 777"]);
+        assert_eq!(ev("accounts", "보호되지 않은 개인 키").lines, ["hhok /home/hhok/.ssh/id_ed25519"]);
+        assert!(ev("system", "지원이 끝난").lines.contains(&"VERSION_ID=20.04".to_string()));
+        assert_eq!(ev("system", "패키지 저장소").lines, ["deb [trusted=yes] http://x.example/repo ./"]);
+        assert_eq!(ev("ssh", "StrictModes").lines, ["strictmodes no"]);
+        assert_eq!(ev("ssh", "호스트 기반").lines, ["hostbasedauthentication yes"]);
+        assert_eq!(ev("ssh", "IgnoreRhosts").lines, ["ignorerhosts no"]);
+        assert_eq!(ev("ssh", "로그 수준").lines, ["loglevel quiet"]);
+        assert!(find(&r, "ssh", "Match 블록").is_some());
         // nothing printed is said as such, and without admin rights the reason is the missing rights
         let none = evidence::raw(&parse_facts("ESS_UID=1000\nESS_BEGIN\nESS_END\n"), "sudo awk -F: '$2==\"\"' /etc/shadow", &["EMPTYPW"]);
         assert!(none.lines.is_empty() && none.note.as_deref().is_some_and(|n| n.contains("관리자 권한")));
+    }
+
+    fn ssh_with(pairs: &[(&str, &str)]) -> SshdStatus {
+        let eff: Vec<(String, String)> = pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        SshdStatus { admin: Admin::Sudo, sshd_path: Some("/usr/sbin/sshd".into()), version: None, effective: Some(eff.clone()), lines: vec![], has_match: false, advanced: String::new(), findings: crate::sshd::assess(&eff) }
+    }
+
+    #[test]
+    fn password_login_counts_keyboard_interactive_with_pam() {
+        let pl = |p: &[(&str, &str)]| password_login(Some(&ssh_with(p)));
+        assert_eq!(pl(&[("passwordauthentication", "yes")]), Some(true));
+        assert_eq!(pl(&[("passwordauthentication", "no")]), Some(false));
+        // Ubuntu: PasswordAuthentication no, but keyboard-interactive + PAM still asks for the password
+        assert_eq!(pl(&[("passwordauthentication", "no"), ("kbdinteractiveauthentication", "yes"), ("usepam", "yes")]), Some(true));
+        assert_eq!(pl(&[("passwordauthentication", "no"), ("challengeresponseauthentication", "yes"), ("usepam", "yes")]), Some(true), "the old name counts too");
+        assert_eq!(pl(&[("passwordauthentication", "no"), ("kbdinteractiveauthentication", "yes"), ("usepam", "no")]), Some(false), "without PAM it cannot ask");
+        assert_eq!(pl(&[("passwordauthentication", "no"), ("kbdinteractiveauthentication", "yes")]), Some(false), "missing UsePAM is not 'yes'");
+        // AuthenticationMethods that name neither door close both
+        assert_eq!(pl(&[("passwordauthentication", "yes"), ("authenticationmethods", "publickey")]), Some(false));
+        assert_eq!(pl(&[("passwordauthentication", "yes"), ("authenticationmethods", "publickey,password")]), Some(true));
+        assert_eq!(pl(&[("passwordauthentication", "no"), ("kbdinteractiveauthentication", "yes"), ("usepam", "yes"), ("authenticationmethods", "publickey,keyboard-interactive")]), Some(true));
+        assert_eq!(pl(&[("passwordauthentication", "yes"), ("authenticationmethods", "any")]), Some(true));
+        assert_eq!(pl(&[("kbdinteractiveauthentication", "yes")]), None, "no PasswordAuthentication value: unreadable");
+        assert_eq!(password_login(None), None);
+    }
+
+    #[test]
+    fn bcrypt_is_not_a_weak_hash() {
+        let f = parse_facts("ESS_UID=0\nESS_BEGIN\nESS_SHADOW=1\nESS_PWACCT=a 100 99999 $2a\nESS_PWACCT=b 100 99999 $2y\nESS_PWACCT=c 100 99999 $1$\nESS_NOW=200\nESS_END\n");
+        let sec = password_section(&f, Some(true));
+        let weak = sec.checks.iter().find(|c| c.title.contains("약한"));
+        let text = weak.map(|c| format!("{} {}", c.title, c.detail)).unwrap_or_default();
+        assert!(text.contains('c') && !text.contains("a (") && !text.contains("a,"), "{text}");
+        assert!(!text.contains("$2a") || text.contains("$1$"), "{text}");
+        let only_bcrypt = parse_facts("ESS_UID=0\nESS_BEGIN\nESS_SHADOW=1\nESS_PWACCT=a 100 99999 $2a\nESS_NOW=200\nESS_END\n");
+        assert!(!password_section(&only_bcrypt, Some(true)).checks.iter().any(|c| c.title.contains("약한")), "bcrypt alone is fine");
+    }
+
+    #[test]
+    fn the_new_script_lines_are_parsed() {
+        let f = parse_facts("ESS_OSID=Ubuntu\nESS_OSVER=22.04\nESS_SUDOERSD=/etc/sudoers.d/my file 440 root:root\nESS_HOSTKEY=/etc/ssh/ssh_host_ed25519_key 600 root:root\nESS_HOMEPERM=hhok 750\nESS_PLAINKEY=hhok /home/hhok/.ssh/id_rsa\nESS_REPOSIG=gpgcheck=0 in /etc/yum.repos.d/x.repo\nESS_SUDO_NOAUTH=Defaults:bob !authenticate\nESS_END\n");
+        assert_eq!((f.os_id.as_deref(), f.os_version.as_deref()), (Some("ubuntu"), Some("22.04")));
+        assert_eq!(f.sudoers_d, vec![("/etc/sudoers.d/my file".to_string(), 0o440, "root:root".to_string())], "a path with a space survives");
+        assert_eq!(f.host_keys[0].1, 0o600);
+        assert_eq!(f.home_perms, vec![("hhok".to_string(), 0o750)]);
+        assert_eq!(f.plain_keys, vec![("hhok".to_string(), "/home/hhok/.ssh/id_rsa".to_string())]);
+        assert_eq!(f.repo_unsigned.len(), 1);
+        assert!(!noauth_global(&f.sudo_noauth[0]) && noauth_global("Defaults !authenticate") && noauth_global("Defaults\t!authenticate"));
+    }
+
+    fn account_checks_of(extra: &str) -> Vec<Check> {
+        let f = parse_facts(&format!("ESS_UID=0\nESS_BEGIN\nESS_SUDOERS_READ=1\n{extra}ESS_END\n"));
+        let mut c = Vec::new();
+        nopasswd_checks(&f, &mut c);
+        sudoers_d_check(&f, &mut c);
+        host_key_check(&f, &mut c);
+        sshd_conf_d_check(&f, &mut c);
+        home_perm_check(&f, &mut c);
+        plain_key_check(&f, &mut c);
+        c
+    }
+
+    #[test]
+    fn sudo_that_never_asks_is_bad_when_global_and_a_warning_when_scoped() {
+        let c = account_checks_of("ESS_SUDO_NOAUTH=Defaults !authenticate\n");
+        assert_eq!(c.len(), 1, "no 'nothing without password' praise next to it: {c:?}");
+        assert_eq!(c[0].grade, Grade::Bad);
+        let c = account_checks_of("ESS_SUDO_NOAUTH=Defaults:bob !authenticate\n");
+        assert_eq!(c.len(), 1);
+        assert_eq!(c[0].grade, Grade::Warn);
+        let c = account_checks_of("");
+        assert!(c.iter().all(|x| x.grade == Grade::Good), "{c:?}");
+        let f = parse_facts("ESS_UID=0\nESS_BEGIN\nESS_SHADOW=1\nESS_SUDOERS_READ=1\nESS_SUDO_NOAUTH=Defaults !authenticate\nESS_END\n");
+        let b = baseline(&f, None, None, &[]);
+        let it = b.iter().find(|i| i.label.contains("sudo")).unwrap();
+        assert_eq!(it.state, "bad", "{it:?}");
+    }
+
+    #[test]
+    fn sudoers_d_hostkeys_confd_and_homes() {
+        let ok = account_checks_of("ESS_SUDOERSD=/etc/sudoers.d 755 root:root\nESS_SUDOERSD=/etc/sudoers.d/README 440 root:root\nESS_SUDOERSD=/etc/sudoers.d/a 644 root:root\nESS_HOSTKEY=/etc/ssh/ssh_host_rsa_key 600 root:root\nESS_HOSTKEY=/etc/ssh/ssh_host_ed25519_key 640 root:ssh_keys\nESS_SSHCONFD=/etc/ssh/sshd_config.d 755 root:root\nESS_SSHCONFD=/etc/ssh/sshd_config.d/a.conf 644 root:root\nESS_HOMEPERM=hhok 750\nESS_HOMEPERM=bob 700\n");
+        assert!(ok.iter().all(|c| c.grade == Grade::Good), "{ok:#?}");
+        assert_eq!(ok.len(), 4, "sudoers.d, host keys, sshd_config.d and the plain 'no NOPASSWD' praise");
+        let bad = account_checks_of("ESS_SUDOERSD=/etc/sudoers.d/a 660 root:hhok\nESS_HOSTKEY=/etc/ssh/ssh_host_rsa_key 644 root:root\nESS_SSHCONFD=/etc/ssh/sshd_config.d/a.conf 666 root:root\nESS_HOMEPERM=hhok 775\n");
+        assert_eq!(bad.iter().filter(|c| c.grade == Grade::Warn).count(), 4, "{bad:#?}");
+        let owner = account_checks_of("ESS_SUDOERSD=/etc/sudoers.d/a 440 hhok:hhok\nESS_HOSTKEY=/etc/ssh/ssh_host_rsa_key 600 hhok:root\nESS_SSHCONFD=/etc/ssh/sshd_config.d/a.conf 644 hhok:hhok\n");
+        assert_eq!(owner.iter().filter(|c| c.grade == Grade::Warn).count(), 3, "{owner:#?}");
+        let grp = account_checks_of("ESS_HOSTKEY=/etc/ssh/ssh_host_rsa_key 640 root:staff\n");
+        assert_eq!(grp.iter().find(|c| c.title.contains("호스트 키")).unwrap().grade, Grade::Warn, "group-readable by an unrelated group");
+        let plain = account_checks_of("ESS_PLAINKEY=hhok /home/hhok/.ssh/id_ed25519\n");
+        let p = plain.iter().find(|c| c.title.contains("개인 키")).unwrap();
+        assert_eq!(p.grade, Grade::Info);
+        assert!(!p.detail.contains("BEGIN"), "key content is never shown");
+    }
+
+    #[test]
+    fn end_of_life_systems_are_named_and_supported_ones_are_left_alone() {
+        for (id, v) in [("ubuntu", "18.04"), ("ubuntu", "23.10"), ("debian", "10"), ("debian", "11"), ("centos", "7"), ("centos", "8"), ("rhel", "7.9"), ("fedora", "38")] {
+            assert!(eol_note(id, v).is_some(), "{id} {v}");
+        }
+        for (id, v) in [("ubuntu", "22.04"), ("ubuntu", "24.04"), ("debian", "12"), ("debian", "13"), ("centos", "9"), ("rhel", "8.10"), ("rhel", "9.4"), ("fedora", "43"), ("arch", ""), ("alpine", "3.19.1"), ("ubuntu", "")] {
+            assert!(eol_note(id, v).is_none(), "{id} {v}");
+        }
+        assert!(eol_note("ubuntu", "20.04").unwrap().contains("ESM"));
+        let f = parse_facts("ESS_OS=Ubuntu 16.04.7 LTS\nESS_OSID=ubuntu\nESS_OSVER=16.04\nESS_END\n");
+        let mut c = Vec::new();
+        eol_check(&f, &mut c);
+        assert_eq!((c.len(), c[0].grade), (1, Grade::Warn));
+        assert!(c[0].title.contains("Ubuntu 16.04"));
+        let mut none = Vec::new();
+        eol_check(&parse_facts("ESS_END\n"), &mut none);
+        assert!(none.is_empty(), "unknown release: no claim");
+    }
+
+    #[test]
+    fn unsigned_package_sources_are_flagged_but_plain_http_is_not() {
+        let f = parse_facts("ESS_REPOSIG=deb [trusted=yes] http://x ./\nESS_REPOSIG=gpgcheck=0 in /etc/yum.repos.d/a.repo\nESS_END\n");
+        let mut c = Vec::new();
+        repo_sig_check(&f, &mut c);
+        assert_eq!((c.len(), c[0].grade), (1, Grade::Warn));
+        let mut none = Vec::new();
+        repo_sig_check(&parse_facts("ESS_END\n"), &mut none);
+        assert!(none.is_empty());
+        assert!(SCRIPT.contains("file:") && SCRIPT.contains("trusted"), "the script skips file: sources and looks for trusted=yes");
+    }
+
+    #[test]
+    fn extra_ssh_directives() {
+        let mut c = Vec::new();
+        ssh_extra_checks(Some(&ssh_with(&[("passwordauthentication", "no"), ("strictmodes", "yes"), ("hostbasedauthentication", "no"), ("ignorerhosts", "yes"), ("loglevel", "info")])), &mut c);
+        assert!(c.is_empty(), "defaults say nothing: {c:?}");
+        let mut c = Vec::new();
+        let mut s = ssh_with(&[("strictmodes", "no"), ("hostbasedauthentication", "yes"), ("ignorerhosts", "no"), ("loglevel", "fatal")]);
+        s.has_match = true;
+        ssh_extra_checks(Some(&s), &mut c);
+        assert_eq!(c.iter().filter(|x| x.grade == Grade::Warn).count(), 4, "{c:#?}");
+        assert!(c.iter().any(|x| x.grade == Grade::Info && x.title.starts_with("Match")));
+        let mut c = Vec::new();
+        ssh_extra_checks(Some(&ssh_with(&[("loglevel", "error")])), &mut c);
+        assert_eq!((c.len(), c[0].grade), (1, Grade::Info));
+        let mut c = Vec::new();
+        ssh_extra_checks(None, &mut c);
+        assert!(c.is_empty());
+    }
+
+    #[test]
+    fn a_firewall_run_by_hand_is_not_called_missing() {
+        let mut raw = fw(false, "", vec![]);
+        raw.backend = None;
+        raw.tools = vec!["nft".into()];
+        assert_eq!(cover(Some(&raw), 3306, "tcp"), Cover::Unknown);
+        let sec = firewall_section(Some(&raw));
+        assert_eq!((sec.checks.len(), sec.checks[0].grade), (1, Grade::Info), "{:?}", sec.checks);
+        let f = parse_facts("ESS_UID=0\nESS_BEGIN\nESS_END\n");
+        let b = baseline(&f, None, Some(&raw), &[]);
+        assert_eq!(b.iter().find(|i| i.label.contains("방화벽")).unwrap().state, "unknown");
+        // no firewall program at all: still the old warning
+        let mut none = fw(false, "", vec![]);
+        none.backend = None;
+        none.tools = vec![];
+        assert_eq!(cover(Some(&none), 3306, "tcp"), Cover::Open);
+        assert_eq!(firewall_section(Some(&none)).checks[0].grade, Grade::Warn);
+        // not an administrator: cannot tell either way, as before
+        let mut nonadmin = raw.clone();
+        nonadmin.admin = Admin::NeedPassword;
+        assert_eq!(firewall_section(Some(&nonadmin)).checks[0].grade, Grade::Unknown);
     }
 }
