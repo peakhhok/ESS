@@ -906,6 +906,16 @@ async fn open_terminal(
             let _ = app.emit(&event, json!({ "kind": "data", "data": B64.encode(n) }));
         }
         loop {
+            // the organization requires the recording and it cannot be delivered: the terminal ends here
+            // (checked every second, also while the terminal is quiet)
+            #[cfg(feature = "member")]
+            if rec.as_ref().is_some_and(|r| r.failed()) {
+                let _ = app.emit(&event, json!({ "kind": "data", "data": B64.encode("\r\n[ESS] 조직이 요구하는 터미널 기록을 보낼 수 없어 터미널을 닫습니다. / The required recording cannot be delivered; closing this terminal.\r\n") }));
+                if let Ok(h) = svc.terminal(&sid).await {
+                    h.close().await;
+                }
+                break;
+            }
             // wake up now and then so output that is waiting gets written even when the server goes quiet
             let ev = match tokio::time::timeout(std::time::Duration::from_secs(1), rx.recv()).await {
                 Ok(Some(ev)) => ev,
@@ -926,14 +936,6 @@ async fn open_terminal(
             if let Some(r) = rec.as_ref() {
                 if let ess_ssh::TerminalEvent::Data(d) = &ev {
                     r.push(d);
-                }
-                // the organization requires the recording and it cannot be delivered: the terminal ends here
-                if r.failed() {
-                    let _ = app.emit(&event, json!({ "kind": "data", "data": B64.encode("\r\n[ESS] 조직이 요구하는 터미널 기록을 보낼 수 없어 터미널을 닫습니다. / The required recording cannot be delivered; closing this terminal.\r\n") }));
-                    if let Ok(h) = svc.terminal(&sid).await {
-                        h.close().await;
-                    }
-                    break;
                 }
             }
             let payload = match ev {

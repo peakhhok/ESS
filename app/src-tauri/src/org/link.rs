@@ -88,6 +88,8 @@ pub struct LinkState {
     server: Mutex<Option<ess_link::ServerHandle>>,
     /// Recordings being written: recording id -> who and how far.
     recs: Mutex<HashMap<String, Rec>>,
+    /// When the recordings were last cleaned up by age and size (not on every start of a terminal).
+    last_prune: Mutex<u64>,
 }
 
 /// One member terminal being recorded.
@@ -100,9 +102,14 @@ struct Rec {
 
 /// Most recordings written at once, and the most one request may carry (decoded).
 const MAX_RECS: usize = 256;
+/// One member cannot take all of them.
+const MAX_RECS_PER_MEMBER: usize = 8;
+/// Age and size clean-up of the recordings runs at most this often.
+const PRUNE_EVERY_SECS: u64 = 600;
 const MAX_REC_CHUNK: usize = 256 * 1024;
-/// A recording nobody has written to for this long is closed.
-const REC_IDLE_SECS: u64 = 600;
+/// A recording nobody has written to for this long is closed. The member's PC sends a keepalive every few minutes
+/// while a terminal is open, so this only ever closes the recording of a PC that went away.
+const REC_IDLE_SECS: u64 = 30 * 60;
 
 /// Verifying against this takes as long as verifying against a real hash.
 fn dummy_hash() -> &'static str {
@@ -549,9 +556,21 @@ impl OrgService {
         let stale: Vec<String> = recs.iter().filter(|(_, r)| t.saturating_sub(r.last) >= REC_IDLE_SECS).map(|(k, _)| k.clone()).collect();
         for k in stale {
             if let Some(r) = recs.remove(&k) {
-                let _ = r.writer.finish();
+                let _ = r.writer.finish_or_discard();
             }
         }
+    }
+
+    /// Delete recordings past their retention (and, as a disk guard, the oldest ones when the folder grows too big).
+    fn rec_prune(&self, days: u32, t: u64) {
+        {
+            let mut last = self.link().last_prune.lock().unwrap_or_else(|e| e.into_inner());
+            if t.saturating_sub(*last) < PRUNE_EVERY_SECS {
+                return;
+            }
+            *last = t;
+        }
+        ess_core::sesslog::prune(&self.rec_root(), days, ess_core::sesslog::MAX_TOTAL_BYTES, t);
     }
 
     /// A signed-in member opens a terminal on a server they may reach: start its recording.
@@ -567,15 +586,22 @@ impl OrgService {
             let server = s.data().org.server(server_id).ok_or_else(|| inv("서버를 찾을 수 없습니다"))?;
             Ok((Self::rec_key(s), m.username.clone(), server.name.clone(), s.data().settings.record_days.unwrap_or(RECORD_DAYS_DEFAULT)))
         })?;
-        let root = self.rec_root();
-        ess_core::sesslog::prune(&root, days, ess_core::sesslog::MAX_TOTAL_BYTES, t);
-        let writer = ess_core::sesslog::LogWriter::create_for(&root, key, server_id, &server_name, &username, t).map_err(|e| inv(format!("기록을 시작하지 못했습니다: {e}")))?;
+        // the limits are checked before a file is made, and once more when it is entered (two starts at once)
+        let room = |recs: &mut HashMap<String, Rec>| -> Result<()> {
+            Self::rec_sweep(recs, t);
+            if recs.len() >= MAX_RECS || recs.values().filter(|r| r.member_id == id).count() >= MAX_RECS_PER_MEMBER {
+                return Err(inv("동시에 기록할 수 있는 터미널 수를 넘었습니다"));
+            }
+            Ok(())
+        };
+        room(&mut self.link().recs.lock().unwrap_or_else(|e| e.into_inner()))?;
+        self.rec_prune(days, t);
+        let writer = ess_core::sesslog::LogWriter::create_for(&self.rec_root(), key, server_id, &server_name, &username, t).map_err(|e| inv(format!("기록을 시작하지 못했습니다: {e}")))?;
         let rec_id = token();
         let mut recs = self.link().recs.lock().unwrap_or_else(|e| e.into_inner());
-        Self::rec_sweep(&mut recs, t);
-        if recs.len() >= MAX_RECS {
-            let _ = writer.finish();
-            return Err(inv("동시에 기록할 수 있는 터미널 수를 넘었습니다"));
+        if let Err(e) = room(&mut recs) {
+            let _ = writer.finish_or_discard();
+            return Err(e);
         }
         recs.insert(rec_id.clone(), Rec { member_id: id, writer, next_seq: 0, last: t });
         Ok(rec_id)
@@ -593,6 +619,11 @@ impl OrgService {
         let data = base64::engine::general_purpose::STANDARD.decode(data_b64).map_err(|_| inv("기록 데이터가 올바르지 않습니다"))?;
         let mut recs = self.link().recs.lock().unwrap_or_else(|e| e.into_inner());
         let r = recs.get_mut(rec_id).filter(|r| r.member_id == id).ok_or_else(|| inv("이 기록은 이미 끝났습니다"))?;
+        if data.is_empty() {
+            // a keepalive from a terminal that is open but quiet: the recording and the sign-in stay alive
+            r.last = t;
+            return Ok(());
+        }
         if seq < r.next_seq {
             return Ok(());
         }
@@ -610,7 +641,7 @@ impl OrgService {
         let mut recs = self.link().recs.lock().unwrap_or_else(|e| e.into_inner());
         if recs.get(rec_id).is_some_and(|r| r.member_id == id) {
             if let Some(r) = recs.remove(rec_id) {
-                let _ = r.writer.finish();
+                let _ = r.writer.finish_or_discard();
             }
         }
         Ok(())
@@ -618,7 +649,8 @@ impl OrgService {
 
     /// The recordings, newest first (the administrator's screen).
     pub fn rec_list(&self) -> Result<Vec<ess_core::sesslog::LogInfo>> {
-        let key = self.with(|s| Ok(Self::rec_key(s)))?;
+        let (key, days) = self.with(|s| Ok((Self::rec_key(s), s.data().settings.record_days.unwrap_or(RECORD_DAYS_DEFAULT))))?;
+        self.rec_prune(days, now()); // the retention holds even when nobody has opened a terminal for a while
         Ok(ess_core::sesslog::list(&self.rec_root(), &key, None))
     }
 
@@ -640,6 +672,13 @@ impl OrgService {
     /// Called when a member is disabled or removed: whatever they have open ends now.
     pub(crate) fn link_forget_member(&self, member_id: &str) {
         self.drop_sessions_of(member_id);
+        let mut recs = self.link().recs.lock().unwrap_or_else(|e| e.into_inner());
+        let mine: Vec<String> = recs.iter().filter(|(_, r)| r.member_id == member_id).map(|(k, _)| k.clone()).collect();
+        for k in mine {
+            if let Some(r) = recs.remove(&k) {
+                let _ = r.writer.finish_or_discard();
+            }
+        }
     }
 
     // ---- the listener -------------------------------------------------------------------------------
@@ -696,6 +735,11 @@ impl OrgService {
     pub(crate) fn link_reset(&self) {
         self.link_set_server(None);
         self.link().sessions.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        // recordings in progress are closed: their writers hold the key and an open file
+        let drained: Vec<Rec> = self.link().recs.lock().unwrap_or_else(|e| e.into_inner()).drain().map(|(_, r)| r).collect();
+        for r in drained {
+            let _ = r.writer.finish_or_discard();
+        }
     }
 }
 

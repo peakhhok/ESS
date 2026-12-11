@@ -119,6 +119,11 @@ fn private_new(path: &Path) -> std::io::Result<fs::File> {
 /// Appends a session's output to its recording.
 pub struct LogWriter {
     file: fs::File,
+    path: PathBuf,
+    /// Where the last complete record ends: a write that fails half way is cut back to here.
+    good_len: u64,
+    /// Something other than output was written (a note), so the recording is worth keeping even without output.
+    noted: bool,
     key: SecretKey,
     file_id: [u8; 16],
     counter: u64,
@@ -150,9 +155,11 @@ impl LogWriter {
             let _ = fs::set_permissions(&dir, std::os::unix::fs::PermissionsExt::from_mode(0o700));
         }
         let mut file = None;
+        let mut path = PathBuf::new();
         for _ in 0..8 {
             let tag = data_encoding::HEXLOWER.encode(&crypto::random_bytes::<4>());
-            match private_new(&dir.join(format!("{now}-{tag}.esslog"))) {
+            path = dir.join(format!("{now}-{tag}.esslog"));
+            match private_new(&path) {
                 Ok(f) => {
                     file = Some(f);
                     break;
@@ -165,17 +172,32 @@ impl LogWriter {
         let file_id: [u8; 16] = crypto::random_bytes();
         file.write_all(MAGIC)?;
         file.write_all(&file_id)?;
-        let mut w = Self { file, key, file_id, counter: 0, buf: Vec::new(), recorded: 0, capped: false, alt: false, carry: Vec::new(), last_flush: Instant::now() };
+        let mut w = Self { file, path, good_len: (MAGIC.len() + 16) as u64, noted: false, key, file_id, counter: 0, buf: Vec::new(), recorded: 0, capped: false, alt: false, carry: Vec::new(), last_flush: Instant::now() };
         let meta = serde_json::to_vec(&LogMeta { server_id: server_id.into(), server_name: server_name.chars().take(200).collect(), started: now, member: member.chars().take(100).collect() })?;
-        w.record(KIND_META, &meta)?;
+        if let Err(e) = w.record(KIND_META, &meta) {
+            let _ = fs::remove_file(&w.path);
+            return Err(e);
+        }
         Ok(w)
     }
 
     fn record(&mut self, kind: u8, payload: &[u8]) -> Result<()> {
         let blob = crypto::seal_bytes(&self.key, &aad(&self.file_id, self.counter, kind), payload)?;
-        self.file.write_all(&(blob.len() as u32).to_be_bytes())?;
-        self.file.write_all(&blob)?;
+        // One write for the length and the record, so a full disk cannot leave a length without its record.
+        let mut piece = Vec::with_capacity(4 + blob.len());
+        piece.extend_from_slice(&(blob.len() as u32).to_be_bytes());
+        piece.extend_from_slice(&blob);
+        if let Err(e) = self.file.write_all(&piece) {
+            // cut the file back to the last complete record so what is already recorded stays readable
+            let _ = self.file.set_len(self.good_len);
+            let _ = std::io::Seek::seek(&mut self.file, std::io::SeekFrom::Start(self.good_len));
+            return Err(e.into());
+        }
+        self.good_len += piece.len() as u64;
         self.counter += 1;
+        if kind == KIND_NOTE {
+            self.noted = true;
+        }
         Ok(())
     }
 
@@ -208,11 +230,31 @@ impl LogWriter {
     pub fn flush(&mut self) -> Result<()> {
         if !self.buf.is_empty() {
             let data = std::mem::take(&mut self.buf);
+            if let Err(e) = self.record(KIND_DATA, &data) {
+                self.buf = data; // not lost: the next flush tries again
+                return Err(e);
+            }
             self.recorded += data.len() as u64;
-            self.record(KIND_DATA, &data)?;
         }
         self.last_flush = Instant::now();
         Ok(())
+    }
+
+    /// Nothing has been recorded: no output and no note (a session that was opened and closed without a word).
+    pub fn is_empty(&self) -> bool {
+        self.recorded == 0 && self.buf.is_empty() && !self.noted && self.carry.is_empty()
+    }
+
+    /// Like [`Self::finish`], but a recording with nothing in it is removed instead of left as an empty file.
+    pub fn finish_or_discard(self) -> Result<()> {
+        if self.is_empty() {
+            let _ = fs::remove_file(&self.path);
+            if let Some(dir) = self.path.parent() {
+                let _ = fs::remove_dir(dir); // only if empty
+            }
+            return Ok(());
+        }
+        self.finish()
     }
 
     /// Write what is left and close the recording.
@@ -243,6 +285,11 @@ impl LogWriter {
             }
             match alt_sequence(&work[i..]) {
                 Seq::Toggle(on, len) => {
+                    if on != self.alt {
+                        // what a full-screen program draws is not kept, but that it ran is
+                        out.extend_from_slice(if on { ALT_ON_NOTE } else { ALT_OFF_NOTE }.as_bytes());
+                        self.noted = true;
+                    }
                     self.alt = on;
                     i += len;
                 }
@@ -261,6 +308,9 @@ impl LogWriter {
         out
     }
 }
+
+const ALT_ON_NOTE: &str = "\n[ESS] 전체 화면 프로그램 시작 (화면 내용은 기록하지 않음) / full-screen program started (screen not recorded)\n";
+const ALT_OFF_NOTE: &str = "\n[ESS] 전체 화면 프로그램 종료 / full-screen program ended\n";
 
 enum Seq {
     /// A full-screen switch: `true` = entering, and how many bytes it takes.
@@ -322,6 +372,7 @@ fn read_file(path: &Path, key: &SecretKey, want_data: bool, max_data: usize) -> 
         }
         let kind = if counter == 0 { KIND_META } else if want_data { KIND_DATA } else { break };
         // A note shares the counter space with data records: try the kind this record claims in turn.
+        // A record that does not open means the file was changed: that is an error, never a quietly shorter recording.
         let plain = match crypto::open_bytes(key, &aad(&file_id, counter, kind), &blob) {
             Ok(p) => (kind, p),
             Err(_) if kind == KIND_DATA => (KIND_NOTE, crypto::open_bytes(key, &aad(&file_id, counter, KIND_NOTE), &blob)?),
@@ -730,5 +781,43 @@ mod tests {
         assert_eq!(to_text(b"\x1b]0;title\x07\x1b]7;file:///x\x1b\\prompt$ \r\n"), "prompt$\n", "OSC sequences go");
         assert_eq!(to_text(b"50%\r100%\r\ndone"), "100%\ndone");
         assert_eq!(to_text("tab\there\r\n".as_bytes()), "tab\there\n");
+    }
+
+    #[test]
+    fn an_empty_recording_is_removed_but_one_that_ran_a_full_screen_program_is_kept_with_a_note() {
+        let d = tempfile::tempdir().unwrap();
+        let k = key();
+        // opened and closed without a word
+        let w = LogWriter::create(d.path(), k.clone(), "srv1", "web", 1000).unwrap();
+        assert!(w.is_empty());
+        w.finish_or_discard().unwrap();
+        assert!(list(d.path(), &k, None).is_empty());
+        assert!(!d.path().join("srv1").exists(), "the empty folder goes too");
+        // only a full-screen program: the screen is not kept, the fact that it ran is
+        let mut w = LogWriter::create(d.path(), k.clone(), "srv1", "web", 1001).unwrap();
+        w.write(b"\x1b[?1049hVIM SCREEN CONTENT\x1b[?1049l").unwrap();
+        assert!(!w.is_empty());
+        w.finish_or_discard().unwrap();
+        let info = one(d.path(), &k);
+        let text = read_text(d.path(), &k, &info.id, MAX_TEXT_BYTES).unwrap().1;
+        assert!(text.contains("전체 화면 프로그램 시작") && text.contains("종료"), "{text}");
+        assert!(!text.contains("VIM SCREEN CONTENT"));
+    }
+
+    #[test]
+    fn a_flush_that_fails_keeps_the_output_for_the_next_try() {
+        let d = tempfile::tempdir().unwrap();
+        let mut w = LogWriter::create(d.path(), key(), "srv1", "web", 1000).unwrap();
+        w.write(b"kept\r\n").unwrap();
+        // make the file refuse writes: reopen it read-only in place of the writer's handle
+        let ro = fs::File::open(&w.path).unwrap();
+        let good = std::mem::replace(&mut w.file, ro);
+        assert!(w.flush().is_err());
+        assert_eq!(w.buf, b"kept\r\n");
+        w.file = good;
+        w.flush().unwrap();
+        w.finish().unwrap();
+        let info = one(d.path(), &key());
+        assert_eq!(read_text(d.path(), &key(), &info.id, MAX_TEXT_BYTES).unwrap().1, "kept\n");
     }
 }

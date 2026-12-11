@@ -25,13 +25,20 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{watch, Semaphore};
 use tokio_rustls::{TlsAcceptor, TlsConnector};
 
-/// A request or answer is one line, at most this long.
-pub const MAX_LINE: usize = 16 * 1024;
+/// A request is one line, at most this long. Large enough for a terminal-recording chunk (256 KiB, base64).
+pub const MAX_REQUEST: usize = 384 * 1024;
+/// An answer is one line, at most this long (a member with many servers gets a long list).
+pub const MAX_ANSWER: usize = 1024 * 1024;
 /// The whole exchange (handshake, request, answer) must finish within this.
 pub const EXCHANGE_TIMEOUT: Duration = Duration::from_secs(15);
+/// A stranger gets this long to finish the TLS handshake and send the request line.
+pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_CONNECTIONS: usize = 64;
+/// Connections one address may hold open at the same time; more are dropped without an answer.
+pub const PER_IP_OPEN: usize = 8;
 /// Connections one address may open per minute; more are dropped without an answer.
-pub const PER_IP_PER_MINUTE: usize = 60;
+/// Sign-in attempts have their own, much tighter limit in the host.
+pub const PER_IP_PER_MINUTE: usize = 600;
 const SNI: &str = "ess-host";
 
 #[derive(Debug, thiserror::Error)]
@@ -187,7 +194,7 @@ pub async fn call(addr: &str, pin: &str, request: &Value) -> Result<Value> {
         .with_custom_certificate_verifier(Arc::new(verifier))
         .with_no_client_auth();
     let mut line = serde_json::to_vec(request).map_err(cfg)?;
-    if line.len() > MAX_LINE {
+    if line.len() > MAX_REQUEST {
         return Err(LinkError::Config("요청이 너무 큽니다".into()));
     }
     line.push(b'\n');
@@ -204,10 +211,10 @@ pub async fn call(addr: &str, pin: &str, request: &Value) -> Result<Value> {
         })?;
         tls.write_all(&line).await.map_err(|e| LinkError::Connect(e.to_string()))?;
         tls.flush().await.map_err(|e| LinkError::Connect(e.to_string()))?;
-        let mut reader = BufReader::new(tls.take(MAX_LINE as u64 + 1));
+        let mut reader = BufReader::new(tls.take(MAX_ANSWER as u64 + 1));
         let mut answer = Vec::new();
         reader.read_until(b'\n', &mut answer).await.map_err(|e| LinkError::Connect(e.to_string()))?;
-        if answer.is_empty() || answer.len() > MAX_LINE {
+        if answer.is_empty() || answer.len() > MAX_ANSWER {
             return Err(LinkError::BadAnswer);
         }
         serde_json::from_slice::<Value>(&answer).map_err(|_| LinkError::BadAnswer)
@@ -234,23 +241,53 @@ impl ServerHandle {
     }
 }
 
+/// Per address: how many connections in the current minute, and how many are open right now.
 #[derive(Default)]
 struct Rate {
-    seen: HashMap<IpAddr, Vec<Instant>>,
+    seen: HashMap<IpAddr, Window>,
+}
+
+struct Window {
+    start: Instant,
+    count: usize,
+    open: usize,
 }
 
 impl Rate {
-    fn allow(&mut self, ip: IpAddr, now: Instant) -> bool {
+    /// Admit a connection from `ip`, or refuse it (too many this minute, or too many open at once).
+    fn admit(&mut self, ip: IpAddr, now: Instant) -> bool {
         if self.seen.len() > 10_000 {
-            self.seen.retain(|_, v| v.last().is_some_and(|t| now.duration_since(*t) < Duration::from_secs(60)));
+            self.seen.retain(|_, w| w.open > 0 || now.duration_since(w.start) < Duration::from_secs(60));
         }
-        let v = self.seen.entry(ip).or_default();
-        v.retain(|t| now.duration_since(*t) < Duration::from_secs(60));
-        if v.len() >= PER_IP_PER_MINUTE {
+        let w = self.seen.entry(ip).or_insert(Window { start: now, count: 0, open: 0 });
+        if now.duration_since(w.start) >= Duration::from_secs(60) {
+            w.start = now;
+            w.count = 0;
+        }
+        if w.count >= PER_IP_PER_MINUTE || w.open >= PER_IP_OPEN {
             return false;
         }
-        v.push(now);
+        w.count += 1;
+        w.open += 1;
         true
+    }
+
+    fn release(&mut self, ip: IpAddr) {
+        if let Some(w) = self.seen.get_mut(&ip) {
+            w.open = w.open.saturating_sub(1);
+        }
+    }
+}
+
+/// Gives the address's open-connection slot back when the exchange ends, however it ends.
+struct OpenSlot {
+    rate: Arc<Mutex<Rate>>,
+    ip: IpAddr,
+}
+
+impl Drop for OpenSlot {
+    fn drop(&mut self) {
+        self.rate.lock().unwrap_or_else(|e| e.into_inner()).release(self.ip);
     }
 }
 
@@ -276,14 +313,16 @@ pub fn start(listener: TcpListener, identity: &Identity, handler: Handler) -> Re
                 _ = stopped.changed() => return,
             };
             let ip = peer.ip();
-            if !rate.lock().unwrap_or_else(|e| e.into_inner()).allow(ip, Instant::now()) {
+            if !rate.lock().unwrap_or_else(|e| e.into_inner()).admit(ip, Instant::now()) {
                 continue;
             }
+            let open = OpenSlot { rate: rate.clone(), ip };
             let Ok(permit) = slots.clone().try_acquire_owned() else { continue };
             let acceptor = acceptor.clone();
             let handler = handler.clone();
             tokio::spawn(async move {
                 let _permit = permit;
+                let _open = open;
                 let _ = tokio::time::timeout(EXCHANGE_TIMEOUT, serve_one(acceptor, tcp, ip, handler)).await;
             });
         }
@@ -292,17 +331,19 @@ pub fn start(listener: TcpListener, identity: &Identity, handler: Handler) -> Re
 }
 
 async fn serve_one(acceptor: TlsAcceptor, tcp: TcpStream, ip: IpAddr, handler: Handler) {
-    let Ok(mut tls) = acceptor.accept(tcp).await else { return };
-    let (line, ok) = {
-        let mut reader = BufReader::new((&mut tls).take(MAX_LINE as u64 + 1));
-        let mut line = Vec::new();
-        let n = reader.read_until(b'\n', &mut line).await.unwrap_or(0);
-        let ok = n > 0 && n <= MAX_LINE && line.last() == Some(&b'\n');
-        (line, ok)
+    // A stranger who does not finish the handshake and the request line quickly gives up the slot.
+    let first = async {
+        let mut tls = acceptor.accept(tcp).await.ok()?;
+        let (line, ok) = {
+            let mut reader = BufReader::new((&mut tls).take(MAX_REQUEST as u64 + 1));
+            let mut line = Vec::new();
+            let n = reader.read_until(b'\n', &mut line).await.unwrap_or(0);
+            let ok = n > 0 && n <= MAX_REQUEST && line.last() == Some(&b'\n');
+            (line, ok)
+        };
+        ok.then_some((tls, line))
     };
-    if !ok {
-        return;
-    }
+    let Ok(Some((mut tls, line))) = tokio::time::timeout(REQUEST_TIMEOUT, first).await else { return };
     let Ok(request) = serde_json::from_slice::<Value>(&line) else { return };
     let answer = handler(ip, request).await;
     let mut out = serde_json::to_vec(&answer).unwrap_or_default();
@@ -356,7 +397,7 @@ mod tests {
     #[tokio::test]
     async fn a_request_that_is_too_long_or_not_json_gets_no_answer_and_the_host_keeps_working() {
         let (h, id, addr) = host().await;
-        let big = json!({ "x": "a".repeat(MAX_LINE) });
+        let big = json!({ "x": "a".repeat(MAX_REQUEST) });
         assert!(call(&addr, &id.fingerprint(), &big).await.is_err());
         // raw garbage over a valid TLS session
         let prov = provider();
@@ -382,6 +423,34 @@ mod tests {
             }
         }
         assert!(refused >= 5, "refused {refused}");
+        h.stop();
+    }
+
+    #[tokio::test]
+    async fn a_terminal_recording_sized_request_and_a_long_answer_get_through() {
+        let (h, id, addr) = host().await;
+        // 256 KiB of recording is about 350 KB once it is base64 inside a JSON line.
+        let chunk = json!({ "op": "rec_data", "data": "A".repeat(350 * 1024) });
+        let r = call(&addr, &id.fingerprint(), &chunk).await.unwrap();
+        assert_eq!(r["echo"]["data"].as_str().unwrap().len(), 350 * 1024);
+        h.stop();
+    }
+
+    #[tokio::test]
+    async fn one_address_cannot_hold_more_than_a_few_connections_open_and_gives_the_slots_back() {
+        let (h, id, addr) = host().await;
+        // open connections that never say anything
+        let mut idle = Vec::new();
+        for _ in 0..PER_IP_OPEN {
+            idle.push(TcpStream::connect(&addr).await.unwrap());
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        // the next one from the same address is dropped without an answer…
+        assert!(call(&addr, &id.fingerprint(), &json!({ "op": "ping" })).await.is_err());
+        // …and once the idle ones are gone the address can talk again
+        drop(idle);
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(call(&addr, &id.fingerprint(), &json!({ "op": "ping" })).await.is_ok());
         h.stop();
     }
 

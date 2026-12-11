@@ -47,22 +47,39 @@ struct Signed {
     record_required: bool,
 }
 
-/// How often waiting output is sent to the host, and the most that waits or goes in one piece.
+/// How often waiting output is sent to the host (at most one request per this), the most one request carries, and
+/// the most that may wait for the host before newer output is dropped.
 const REC_EVERY: std::time::Duration = std::time::Duration::from_secs(2);
-const REC_FLUSH_BYTES: usize = 16 * 1024;
 const REC_CHUNK: usize = 192 * 1024;
 const REC_BUFFER_MAX: usize = 8 * 1024 * 1024;
+/// A terminal that says nothing still tells the host now and then that it is open, so the host neither closes
+/// the recording nor ends the sign-in for being idle.
+const REC_KEEPALIVE: std::time::Duration = std::time::Duration::from_secs(150);
 /// With recording required: a terminal whose recording cannot be delivered for this long is closed.
 const REC_GIVE_UP: std::time::Duration = std::time::Duration::from_secs(60);
+/// What the host says when it has already closed a recording.
+const REC_GONE: &str = "이미 끝났습니다";
 
 /// The recording of one terminal: what the terminal shows is handed over here and sent to the host.
 pub struct Recorder {
     tx: tokio::sync::mpsc::UnboundedSender<Option<Vec<u8>>>,
     failed: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// Bytes handed over and not yet delivered: past [`REC_BUFFER_MAX`] new output is dropped (and counts as a failure
+    /// when the recording is required), so a host that does not answer cannot make the app grow without limit.
+    queued: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    required: bool,
 }
 
 impl Recorder {
     pub fn push(&self, data: &[u8]) {
+        use std::sync::atomic::Ordering::SeqCst;
+        if self.queued.load(SeqCst) + data.len() > REC_BUFFER_MAX {
+            if self.required {
+                self.failed.store(true, SeqCst); // output is being lost
+            }
+            return;
+        }
+        self.queued.fetch_add(data.len(), SeqCst);
         let _ = self.tx.send(Some(data.to_vec()));
     }
 
@@ -74,6 +91,86 @@ impl Recorder {
     /// The terminal is over: send the rest and close the recording.
     pub fn finish(&self) {
         let _ = self.tx.send(None);
+    }
+}
+
+/// The sending side of one recording (runs as a task until the terminal is over).
+struct RecTask {
+    me: std::sync::Arc<MemberService>,
+    org_server_id: String,
+    rec_id: String,
+    seq: u64,
+    buf: Vec<u8>,
+    queued: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    failed: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    required: bool,
+    failing_since: Option<std::time::Instant>,
+    last_ok: std::time::Instant,
+}
+
+impl RecTask {
+    /// One request to the host about this recording: `Err` with what went wrong.
+    async fn call(&self, data: &[u8]) -> std::result::Result<(), String> {
+        let Some(sg) = self.me.signed() else { return Err("로그인이 끝났습니다".into()) };
+        let r = self.me.m_call(json!({ "op": "rec_data", "token": sg.token, "rec_id": self.rec_id, "seq": self.seq, "data": B64.encode(data) })).await.map_err(|e| e.to_string())?;
+        ck(&r).map(|_| ()).map_err(|e| e.to_string())
+    }
+
+    fn fail_now(&self) {
+        self.failed.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Send what waits (and a keepalive when nothing has gone out for a while). `true` = nothing is left waiting.
+    async fn round(&mut self) -> bool {
+        use std::sync::atomic::Ordering::SeqCst;
+        if self.me.signed().is_none() {
+            // signed out (by the member, the host or a lock): nothing can be delivered any more
+            if self.required {
+                self.fail_now();
+            }
+            return self.buf.is_empty();
+        }
+        let mut restarted = false;
+        loop {
+            let n = self.buf.len().min(REC_CHUNK);
+            if n == 0 && self.last_ok.elapsed() < REC_KEEPALIVE {
+                return true;
+            }
+            let piece = self.buf[..n].to_vec();
+            match self.call(&piece).await {
+                Ok(()) => {
+                    self.buf.drain(..n);
+                    self.queued.fetch_sub(n, SeqCst);
+                    self.seq += u64::from(n > 0);
+                    self.failing_since = None;
+                    self.last_ok = std::time::Instant::now();
+                    if n == 0 {
+                        return true;
+                    }
+                }
+                Err(e) if e.contains(REC_GONE) && !restarted => {
+                    // the host closed this recording (a long silence, a restart): go on in a new one
+                    restarted = true;
+                    match self.me.rec_open(&self.org_server_id).await {
+                        Ok(id) => {
+                            self.rec_id = id;
+                            self.seq = 0;
+                        }
+                        Err(_) => return self.give_up_check(),
+                    }
+                }
+                Err(_) => return self.give_up_check(),
+            }
+        }
+    }
+
+    /// A request failed: with recording required, the terminal is closed once this has gone on too long.
+    fn give_up_check(&mut self) -> bool {
+        let since = *self.failing_since.get_or_insert_with(std::time::Instant::now);
+        if self.required && since.elapsed() >= REC_GIVE_UP {
+            self.fail_now();
+        }
+        false
     }
 }
 
@@ -284,14 +381,24 @@ impl MemberService {
         out
     }
 
+    /// Ask the host to start a recording of a terminal on this organization server: its id.
+    async fn rec_open(&self, org_server_id: &str) -> Result<String> {
+        let sg = self.need_signed()?;
+        let r = self.m_call(json!({ "op": "rec_start", "token": sg.token, "server_id": org_server_id })).await?;
+        let id = s(ck(&r)?, "rec_id").to_string();
+        if id.is_empty() {
+            return Err(inv("호스트가 기록 번호를 주지 않았습니다"));
+        }
+        Ok(id)
+    }
+
     /// A terminal on an organization server is about to open: start its recording if the organization records.
     /// `Ok(None)` = nothing is recorded; `Err` = the organization requires a recording and it could not be started.
     pub async fn rec_begin(self: &std::sync::Arc<Self>, org_server_id: &str) -> Result<Option<Recorder>> {
         let Some(sg) = self.signed().filter(|x| x.record) else { return Ok(None) };
         let required = sg.record_required;
-        let rec_id = match self.m_call(json!({ "op": "rec_start", "token": sg.token, "server_id": org_server_id })).await.and_then(|r| ck(&r).map(|v| s(v, "rec_id").to_string())) {
-            Ok(id) if !id.is_empty() => id,
-            Ok(_) => return Ok(None),
+        let rec_id = match self.rec_open(org_server_id).await {
+            Ok(id) => id,
             Err(e) => {
                 // the organization may have switched recording off since this member signed in
                 if required && !e.to_string().contains("기록하지 않습니다") {
@@ -302,63 +409,39 @@ impl MemberService {
         };
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Option<Vec<u8>>>();
         let failed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let flag = failed.clone();
-        let me = self.clone();
+        let queued = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let mut task = RecTask { me: self.clone(), org_server_id: org_server_id.to_string(), rec_id, seq: 0, buf: Vec::new(), queued: queued.clone(), failed: failed.clone(), required, failing_since: None, last_ok: std::time::Instant::now() };
         tokio::spawn(async move {
-            let mut buf: Vec<u8> = Vec::new();
-            let mut seq = 0u64;
-            let mut failing_since: Option<std::time::Instant> = None;
             let mut done = false;
-            let mut last_flush = std::time::Instant::now();
+            let mut last_send = std::time::Instant::now();
             while !done {
                 match tokio::time::timeout(REC_EVERY, rx.recv()).await {
-                    Ok(Some(Some(d))) => {
-                        if buf.len() + d.len() <= REC_BUFFER_MAX {
-                            buf.extend_from_slice(&d);
-                        } else if required {
-                            flag.store(true, std::sync::atomic::Ordering::SeqCst); // output is being lost
-                        }
-                        if buf.len() < REC_FLUSH_BYTES && last_flush.elapsed() < REC_EVERY {
-                            continue;
-                        }
-                    }
+                    Ok(Some(Some(d))) => task.buf.extend_from_slice(&d),
                     Ok(Some(None)) | Ok(None) => done = true,
                     Err(_) => {}
                 }
-                // send what is waiting, in pieces the host accepts; a piece that fails stays for the next round
-                last_flush = std::time::Instant::now();
-                while !buf.is_empty() {
-                    let n = buf.len().min(REC_CHUNK);
-                    let Some(sg) = me.signed() else { break };
-                    let sent = match me.m_call(json!({ "op": "rec_data", "token": sg.token, "rec_id": rec_id, "seq": seq, "data": B64.encode(&buf[..n]) })).await {
-                        Ok(r) => ck(&r).is_ok(),
-                        Err(_) => false,
-                    };
-                    if sent {
-                        buf.drain(..n);
-                        seq += 1;
-                        failing_since = None;
-                    } else {
-                        let since = *failing_since.get_or_insert_with(std::time::Instant::now);
-                        if required && since.elapsed() >= REC_GIVE_UP {
-                            flag.store(true, std::sync::atomic::Ordering::SeqCst);
-                        }
-                        break;
+                // everything that has arrived meanwhile goes into the same request
+                while let Ok(m) = rx.try_recv() {
+                    match m {
+                        Some(d) => task.buf.extend_from_slice(&d),
+                        None => done = true,
                     }
                 }
-                if done && !buf.is_empty() {
+                if !(done || task.buf.len() >= REC_CHUNK || last_send.elapsed() >= REC_EVERY) {
+                    continue;
+                }
+                last_send = std::time::Instant::now();
+                if !task.round().await && done {
                     // the terminal is over: one more try, then what could not be sent is lost
-                    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
-                    if let Some(sg) = me.signed() {
-                        let _ = me.m_call(json!({ "op": "rec_data", "token": sg.token, "rec_id": rec_id, "seq": seq, "data": B64.encode(&buf[..buf.len().min(REC_CHUNK)]) })).await;
-                    }
+                    tokio::time::sleep(REC_EVERY).await;
+                    task.round().await;
                 }
             }
-            if let Some(sg) = me.signed() {
-                let _ = me.m_call(json!({ "op": "rec_end", "token": sg.token, "rec_id": rec_id })).await;
+            if let Some(sg) = task.me.signed() {
+                let _ = task.me.m_call(json!({ "op": "rec_end", "token": sg.token, "rec_id": task.rec_id })).await;
             }
         });
-        Ok(Some(Recorder { tx, failed }))
+        Ok(Some(Recorder { tx, failed, queued, required }))
     }
 
     /// Ask the host for a certificate for a fresh temporary key and describe the login it makes possible.
@@ -578,5 +661,132 @@ mod tests {
         assert!(err.contains("필수"), "{err}");
         assert!(host.rec_list().unwrap().is_empty());
         assert!(host.set_record_policy(None, Some(0), None).is_err() && host.set_record_policy(None, Some(5000), None).is_err());
+    }
+
+    async fn host_text(host: &Arc<OrgService>, want: impl Fn(&str) -> bool) -> Vec<(ess_core::sesslog::LogInfo, String)> {
+        let mut out = Vec::new();
+        for _ in 0..60 {
+            out = host.rec_list().unwrap().into_iter().map(|i| {
+                let t = host.rec_text(&i.id, 16 << 20).map(|r| r.1).unwrap_or_default();
+                (i, t)
+            }).collect();
+            if out.iter().any(|(_, t)| want(t)) {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        }
+        out
+    }
+
+    #[tokio::test]
+    async fn a_terminal_that_prints_a_lot_is_recorded_completely_and_in_order() {
+        let (host, me, web, server, _hd, _md) = signed_in_member(true, true).await;
+        let rec = me.rec_begin(&web).await.unwrap().expect("recording starts");
+        // about 3 MB: far more than one request carries (and more than the old 16 KiB line limit by a long way)
+        let mut expect = String::new();
+        for chunk in 0..60 {
+            let mut piece = String::new();
+            for l in 0..500 {
+                let line = format!("line {chunk:03}-{l:04} the quick brown fox jumps over the lazy dog 0123456789\r\n");
+                expect.push_str(&line.replace("\r\n", "\n"));
+                piece.push_str(&line);
+            }
+            rec.push(piece.as_bytes());
+        }
+        assert!(!rec.failed());
+        rec.finish();
+        let got = host_text(&host, |t| t.len() >= expect.len()).await;
+        assert_eq!(got.len(), 1, "one recording, not one per request");
+        assert!(got[0].1 == expect, "{} of {} bytes arrived", got[0].1.len(), expect.len());
+        server.stop();
+    }
+
+    #[tokio::test]
+    async fn a_quiet_terminal_keeps_its_recording_alive_and_a_recording_the_host_closed_goes_on_in_a_new_one() {
+        let (host, me, web, server, _hd, _md) = signed_in_member(true, false).await;
+        let rec_id = me.rec_open(&web).await.unwrap();
+        let mut task = RecTask { me: me.clone(), org_server_id: web.clone(), rec_id: rec_id.clone(), seq: 0, buf: Vec::new(), queued: Default::default(), failed: Default::default(), required: true, failing_since: None, last_ok: std::time::Instant::now() };
+        // nothing to say and no reason to call yet
+        assert!(task.round().await);
+        // a long silence: a keepalive goes out (the host takes an empty piece for what it is)
+        task.last_ok = std::time::Instant::now() - REC_KEEPALIVE - std::time::Duration::from_secs(1);
+        assert!(task.round().await);
+        assert!(task.last_ok.elapsed() < std::time::Duration::from_secs(5), "the keepalive was answered");
+        assert_eq!(task.rec_id, rec_id);
+        // the host closed the recording (a restart, a long gap): output goes on in a new one
+        let token = me.signed().unwrap().token;
+        host.link_rec_end(&token, &rec_id).unwrap();
+        task.buf = b"after the gap\r\n".to_vec();
+        task.queued.store(task.buf.len(), std::sync::atomic::Ordering::SeqCst);
+        assert!(task.round().await);
+        assert_ne!(task.rec_id, rec_id);
+        let got = host_text(&host, |t| t.contains("after the gap")).await;
+        assert!(got.iter().any(|(_, t)| t == "after the gap\n"), "{got:?}");
+        assert_eq!(got.len(), 1, "the first, empty recording left no file behind");
+        // the host's side: a keepalive for a recording that is gone says so, an empty piece for a live one is fine
+        assert!(host.link_rec_data(&token, &rec_id, 0, "").unwrap_err().to_string().contains(REC_GONE));
+        assert!(host.link_rec_data(&token, &task.rec_id, 0, "").is_ok());
+        server.stop();
+    }
+
+    #[tokio::test]
+    async fn signing_out_while_a_recording_is_required_closes_the_terminal_instead_of_leaving_it_unrecorded() {
+        let (_host, me, web, server, _hd, _md) = signed_in_member(true, true).await;
+        let rec = me.rec_begin(&web).await.unwrap().expect("recording starts");
+        assert!(!rec.failed());
+        me.m_logout().await;
+        let mut closed = false;
+        for _ in 0..30 {
+            if rec.failed() {
+                closed = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        }
+        assert!(closed, "the recorder reports that nothing can be delivered any more");
+        server.stop();
+        // not required: the same sign-out does not close anything
+        let (_host, me, web, server, _hd, _md) = signed_in_member(true, false).await;
+        let rec = me.rec_begin(&web).await.unwrap().expect("recording starts");
+        me.m_logout().await;
+        tokio::time::sleep(std::time::Duration::from_millis(2600)).await;
+        assert!(!rec.failed());
+        server.stop();
+    }
+
+    #[test]
+    fn what_waits_for_a_host_that_does_not_answer_is_bounded() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let queued = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let rec = Recorder { tx, failed: Default::default(), queued: queued.clone(), required: false };
+        let mb = vec![b'x'; 1 << 20];
+        for _ in 0..12 {
+            rec.push(&mb);
+        }
+        assert!(queued.load(std::sync::atomic::Ordering::SeqCst) <= REC_BUFFER_MAX);
+        assert!(!rec.failed(), "an optional recording just loses the overflow");
+        let mut held = 0;
+        while let Ok(Some(d)) = rx.try_recv() {
+            held += d.len();
+        }
+        assert!(held <= REC_BUFFER_MAX);
+        // a required one is a failure the moment output is lost
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let rec = Recorder { tx, failed: Default::default(), queued: Default::default(), required: true };
+        for _ in 0..9 {
+            rec.push(&mb);
+        }
+        assert!(rec.failed());
+    }
+
+    #[tokio::test]
+    async fn one_member_cannot_take_all_the_recordings_the_host_can_write_at_once() {
+        let (_host, me, web, server, _hd, _md) = signed_in_member(true, false).await;
+        for _ in 0..8 {
+            me.rec_open(&web).await.unwrap();
+        }
+        let err = me.rec_open(&web).await.unwrap_err().to_string();
+        assert!(err.contains("동시에"), "{err}");
+        server.stop();
     }
 }
