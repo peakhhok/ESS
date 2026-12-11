@@ -1267,3 +1267,21 @@ body.airgap .nav .logo b { color: var(--warn); }
 .shell.ws-login { grid-template-columns: 1fr; }
 .shell.ws-login .nav, .shell.ws-login .ai { display: none; }
 .shell.ws-login .main { margin: 0 auto; max-width: 560px; width: 100%; padding-top: 10vh; }
+
+/* sudo 권한 */
+.sd-rules .sd-row, .sd-row { display: grid; grid-template-columns: 1.1fr 1fr 150px 2fr 76px; gap: 10px; align-items: center; padding: 8px 10px; border-bottom: 1px solid var(--line); font-size: 13px; }
+.sd-row:last-child { border-bottom: 0; }
+.sd-row.sd-ro { grid-template-columns: 1fr 90px 190px 2.4fr; }
+.sd-note { font-size: 11px; margin-top: 2px; }
+.sd-cmds { display: flex; flex-wrap: wrap; gap: 4px; }
+.sd-cmd { background: var(--panel-2); border: 1px solid var(--line); border-radius: 5px; padding: 1px 6px; font-size: 12px; word-break: break-all; }
+.sd-cmd.all { color: #fca5a5; border-color: #7f1d1d; }
+.sd-pre { background: var(--panel-2); border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; margin: 4px 0; font-size: 12px; white-space: pre-wrap; word-break: break-all; max-height: 260px; overflow: auto; }
+.sd-warn { color: #fbbf24; font-size: 12.5px; margin-top: 4px; }
+.sd-warn.bad { color: #fca5a5; }
+.sd-file { border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; margin-top: 6px; }
+.sd-file > summary { cursor: pointer; padding: 3px 0; }
+.sd-raw { margin-top: 6px; }
+.sd-form { display: flex; flex-direction: column; gap: 10px; }
+.sd-form textarea { width: 100%; box-sizing: border-box; font-family: var(--mono, monospace); }
+.sd-preview { border-top: 1px solid var(--line); padding-top: 8px; }

@@ -89,6 +89,14 @@ export interface ChangeReport {
   detail: string;
 }
 
+/** One sudo rule the app can write: `who ALL=(run_as) [NOPASSWD:] [NOEXEC:] commands`. */
+export interface SudoRule { id: string; who: string; run_as: string; nopasswd: boolean; noexec: boolean; commands: string[]; note: string }
+export interface SudoEntry { who: string; hosts: string; run_as: string; nopasswd: boolean | null; tags: string[]; commands: string[] }
+export interface SudoFile { path: string; name: string; kind: "main" | "rule" | "org" | "other"; entries: SudoEntry[]; text: string; rule: SudoRule | null }
+export interface SudoStatus { admin: SshdAdmin; message: string; valid: boolean; problem: string; include_ok: boolean; visudo: boolean; login_user: string; files: SudoFile[]; users: string[]; groups: string[] }
+export interface SudoPreview { line: string; file: string; warnings: string[] }
+export interface SudoReport { outcome: ChangeReport["outcome"]; detail: string; warnings: string[]; effective: string }
+
 export interface ConvertReport {
   key_label: string;
   password_login: ChangeReport | null;
@@ -475,7 +483,7 @@ export interface ChangeRecord {
   at: number;
   server_id: string;
   server_name: string;
-  kind: "firewall" | "sshd" | "ai" | "account";
+  kind: "firewall" | "sshd" | "ai" | "account" | "sudo";
   summary: string;
   outcome: "applied" | "rolled_back" | "auto_restore_pending" | "not_applied" | "error";
   detail: string;
@@ -708,6 +716,13 @@ export const api = {
   /** `previous`: the values before (kept with the history entry so the change can be undone). */
   sshdSet: (serverId: string, settings: [string, string][], previous: [string, string][] | null, sudoPassword: string | null, useLoginPassword: boolean) =>
     invoke<ChangeReport>("sshd_set", { serverId, settings, previous, sudoPassword, useLoginPassword }),
+  sudoStatus: (serverId: string, sudoPassword: string | null, useLoginPassword: boolean) =>
+    invoke<SudoStatus>("sudo_status", { serverId, sudoPassword, useLoginPassword }),
+  sudoRulePreview: (rule: SudoRule) => invoke<SudoPreview>("sudo_rule_preview", { rule }),
+  sudoRuleSave: (serverId: string, rule: SudoRule, sudoPassword: string | null, useLoginPassword: boolean) =>
+    invoke<SudoReport>("sudo_rule_save", { serverId, rule, sudoPassword, useLoginPassword }),
+  sudoRuleDelete: (serverId: string, id: string, sudoPassword: string | null, useLoginPassword: boolean) =>
+    invoke<SudoReport>("sudo_rule_delete", { serverId, id, sudoPassword, useLoginPassword }),
   convertToKey: (serverId: string, disablePasswordLogin: boolean, sudoPassword: string | null, useLoginPassword: boolean) =>
     invoke<ConvertReport>("convert_to_key", { serverId, disablePasswordLogin, sudoPassword, useLoginPassword }),
   sshdRegisterSudo: (serverId: string, sudoPassword: string | null, useLoginPassword: boolean) =>

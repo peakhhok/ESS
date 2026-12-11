@@ -3,6 +3,7 @@ import { api, errText, events, type Overview } from "./api";
 import { aiIsOpen, mountAi, resetAi, toggleAi } from "./aichat";
 import { renderKeys } from "./keys";
 import { chooseFirewallServer, renderFirewall } from "./firewallpage";
+import { renderSudo } from "./sudopage";
 import { chooseSecurityServer, renderSecurity } from "./securitypage";
 import { renderDashboard } from "./dashboard";
 import { renderAccounts, renderContainers, renderSchedules, renderServices, renderUpdates } from "./opspages";
@@ -20,7 +21,7 @@ import { clear, h, toast } from "./util";
 import { bindWorkspace, disposeAllSessions, openServerNow, renderWorkspace } from "./workspace";
 
 import { t } from "./i18n";
-type View = "dashboard" | "servers" | "commands" | "logs" | "customlogs" | "status" | "security" | "saved" | "services" | "containers" | "updates" | "schedules" | "accounts" | "firewall" | "keys" | "tools" | "esslog" | "org" | "orgdash" | "orgservers" | "orggrants" | "orglog" | "orgsessions" | "orgsettings" | "settings";
+type View = "dashboard" | "servers" | "commands" | "logs" | "customlogs" | "status" | "security" | "saved" | "services" | "containers" | "updates" | "schedules" | "accounts" | "firewall" | "sudo" | "keys" | "tools" | "esslog" | "org" | "orgdash" | "orgservers" | "orggrants" | "orglog" | "orgsessions" | "orgsettings" | "settings";
 
 // The browser's own right-click menu (back, reload, save as, print, developer tools) means nothing in this app.
 // Menus the app draws itself call preventDefault first; what is left is plain space. Text fields and a selected
@@ -43,7 +44,7 @@ let workspace = false;
 /** In that mode: is the member signed in to the organization? Until then only the login is shown, no menu. */
 let memberSignedIn = false;
 /** Pages that belong to the personal vault and have no place in the workspace. */
-const WORKSPACE_HIDDEN: View[] = ["dashboard", "commands", "keys", "customlogs", "esslog", "saved"];
+const WORKSPACE_HIDDEN: View[] = ["dashboard", "commands", "keys", "customlogs", "esslog", "saved", "sudo"];
 function applyShellMode() {
   const shell = root.querySelector<HTMLElement>(".shell");
   shell?.classList.toggle("ws-login", workspace && !memberSignedIn);
@@ -140,7 +141,7 @@ window.addEventListener("ess-goto", (e) => {
 window.addEventListener("ess-org-listed", () => { void load().then(() => { if (view === "servers") paintContent(); }).catch(() => {}); });
 const navDefault = () => (orgOn ? ["dashboard", "servers", "security", "ops", "tools", "org", "esslog", "settings"] : NAV_DEFAULT);
 /** The pages inside the 서버 group, in this order. */
-const SERVER_PAGES: View[] = ["servers", "commands", "keys", "logs", "customlogs", "status", "firewall"];
+const SERVER_PAGES: View[] = ["servers", "commands", "keys", "logs", "customlogs", "status", "firewall", "sudo"];
 const inServerGroup = (v: View) => SERVER_PAGES.includes(v);
 const FOLD_KEY = "ess.navServerFold";
 // a group starts folded; only one the person has opened (saved "0") starts open
@@ -269,7 +270,7 @@ function paintNav() {
         h("span", { class: "fold", title: open ? t("접기") : t("펼치기") }, open ? "▾" : "▸")));
     const subItems: Record<string, HTMLElement> = {
       servers: item("servers", t("🖥 서버 목록"), 0, true), commands: item("commands", t("⚡ 커스텀 명령어"), 0, true), keys: item("keys", t("🔑 키"), due, true),
-      logs: item("logs", t("📜 서버 로그"), 0, true), customlogs: item("customlogs", t("🗂 커스텀 로그"), 0, true), status: item("status", t("📊 서버 상태"), 0, true), firewall: item("firewall", t("🛡 방화벽"), 0, true),
+      logs: item("logs", t("📜 서버 로그"), 0, true), customlogs: item("customlogs", t("🗂 커스텀 로그"), 0, true), status: item("status", t("📊 서버 상태"), 0, true), firewall: item("firewall", t("🛡 방화벽"), 0, true), sudo: item("sudo", t("🔑 sudo 권한"), 0, true),
     };
     // press and hold a page to move it within the group (the list is built before it is attached, so the scope finds it)
     const subs = h("div", { class: "nav-sub" }, ...subOrder().map((v) => subItems[v]));
@@ -381,6 +382,7 @@ function paintContent() {
   else if (view === "schedules") renderSchedules(content, overview);
   else if (view === "accounts") renderAccounts(content, overview);
   else if (view === "firewall") renderFirewall(content, overview);
+  else if (view === "sudo") renderSudo(content, overview);
   else if (view === "keys") renderKeys(content, overview, reload);
   else if (view === "tools") renderTools(content, overview);
   else if (view === "esslog") renderEssLog(content);

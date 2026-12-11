@@ -1780,6 +1780,47 @@ async fn sshd_set(
     logged_with(&state.svc, &server_id, "sshd", &format!("SSH 설정 변경: {what}"), revert, r)
 }
 
+/// The sudo rules of a server: every file as it is, and the ones this app wrote as editable rules.
+#[tauri::command]
+async fn sudo_status(state: State<'_, AppState>, server_id: String, sudo_password: Option<String>, use_login_password: bool) -> R<ess_ssh::SudoStatus> {
+    let (server, key, via) = state.svc.terminal_target(&server_id).map_err(e)?;
+    let pw = pick_sudo(&state.svc, &server_id, &key, sudo_password, use_login_password);
+    ess_ssh::sudo_status(&server, &key, &via, pw.as_deref(), ess_ssh::Timeouts::default()).await.map_err(e)
+}
+
+/// The line and file a rule would become, and what to think about before saving it (no server involved).
+#[tauri::command]
+fn sudo_rule_preview(rule: ess_ssh::SudoRule) -> R<ess_ssh::SudoPreview> {
+    ess_ssh::sudo_rule_preview(&rule).map_err(e)
+}
+
+fn logged_sudo(svc: &service::Service, server_id: &str, summary: &str, r: ess_core::Result<ess_ssh::SudoReport>) -> R<ess_ssh::SudoReport> {
+    match &r {
+        Ok(rep) => svc.record_change_with(server_id, "sudo", summary, outcome_key(rep.outcome), &rep.detail, None),
+        Err(err) => svc.record_change(server_id, "sudo", summary, "error", &err.to_string()),
+    }
+    r.map_err(e)
+}
+
+/// Add or replace one sudo rule with the safe procedure (see `ess_ssh::sudo_rule_save`).
+#[tauri::command]
+async fn sudo_rule_save(state: State<'_, AppState>, server_id: String, rule: ess_ssh::SudoRule, sudo_password: Option<String>, use_login_password: bool) -> R<ess_ssh::SudoReport> {
+    let (server, key, via) = state.svc.terminal_target(&server_id).map_err(e)?;
+    let pw = pick_sudo(&state.svc, &server_id, &key, sudo_password, use_login_password);
+    let r = ess_ssh::sudo_rule_save(&server, &key, &via, pw.as_deref(), &rule, ess_ssh::Timeouts::default()).await;
+    let line = ess_ssh::sudo_rule_preview(&rule).map(|p| p.line).unwrap_or_else(|_| rule.id.clone());
+    logged_sudo(&state.svc, &server_id, &format!("sudo 규칙 '{}' 저장: {line}", rule.id), r)
+}
+
+/// Remove one sudo rule file that this app wrote.
+#[tauri::command]
+async fn sudo_rule_delete(state: State<'_, AppState>, server_id: String, id: String, sudo_password: Option<String>, use_login_password: bool) -> R<ess_ssh::SudoReport> {
+    let (server, key, via) = state.svc.terminal_target(&server_id).map_err(e)?;
+    let pw = pick_sudo(&state.svc, &server_id, &key, sudo_password, use_login_password);
+    let r = ess_ssh::sudo_rule_delete(&server, &key, &via, pw.as_deref(), &id, ess_ssh::Timeouts::default()).await;
+    logged_sudo(&state.svc, &server_id, &format!("sudo 규칙 '{id}' 삭제"), r)
+}
+
 /// What is known about one account of a server (logins, processes, scheduled jobs, files …) and
 /// whether it may be locked or deleted. Reads only.
 #[tauri::command]
@@ -2195,6 +2236,10 @@ pub fn run() {
             set_sudo,
             sshd_change,
             sshd_set,
+            sudo_status,
+            sudo_rule_preview,
+            sudo_rule_save,
+            sudo_rule_delete,
             account_info,
             account_history,
             account_act,
