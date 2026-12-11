@@ -205,5 +205,8 @@
  "아직 관리자가 없습니다. '＋ 관리자'로 먼저 만드세요.": "No admin yet. Create one with '＋ Admin' first.",
  "아직 사용자가 없습니다": "No users yet",
  "이 관리자가 가진 서버는 기본으로 모두 이 사용자에게도 열립니다. 만든 뒤 사람별·서버별로 끌 수 있습니다.": "Every server this admin has is open to this user by default. You can switch it off per person or per server afterwards.",
- "＋ 관리자": "＋ Admin"
+ "＋ 관리자": "＋ Admin",
+ "관리자가 비활성이라 상속이 멈춰 있습니다": "Inheritance is paused because the admin is disabled",
+ "상속 멈춤": "Inherit paused",
+ "{0} 관리자가 비활성이라 상속이 멈춰 있습니다. 관리자를 다시 활성화하면 이어집니다. 이 사람에게 직접 준 권한은 그대로입니다.": "Admin {0} is disabled, so inheritance is paused. It resumes when the admin is enabled again. Access given to this person directly is unchanged."
 }

@@ -752,7 +752,7 @@ impl Org {
     /// (while the sub-admin's grant lasts, unless switched off). Sudo is only ever the person's own.
     pub fn effective_grant(&self, user_id: &str, server_id: &str, now: u64) -> Option<EffGrant> {
         let direct = self.active_grant(user_id, server_id, now);
-        let passed = self.inherits_from(user_id).filter(|_| !self.inherit_is_off(user_id, server_id)).and_then(|p| self.active_grant(&p.id, server_id, now).map(|g| (p.id.clone(), g.expires_at)));
+        let passed = self.inherits_from(user_id).filter(|p| !p.disabled && !self.inherit_is_off(user_id, server_id)).and_then(|p| self.active_grant(&p.id, server_id, now).map(|g| (p.id.clone(), g.expires_at)));
         match (direct, passed) {
             (None, None) => None,
             (Some(d), None) => Some(EffGrant { user_id: user_id.into(), server_id: server_id.into(), expires_at: d.expires_at, sudo: d.sudo, inherited: false, from: None }),
@@ -1479,6 +1479,13 @@ mod tests {
         // only people under a sub-admin have the switch
         assert!(o.set_inherit("u3", None, false).is_err());
         assert!(o.set_inherit("u1", Some("ghost"), false).is_err());
+        // a disabled sub-admin passes nothing down; a person's own grant is not touched; enabling brings it back
+        o.grant(g("u1", "db", "r", None), NOW).unwrap();
+        o.set_disabled("s1", true).unwrap();
+        assert!(o.effective_grant("u1", "web", NOW).is_none(), "nothing inherited while the admin is disabled");
+        assert!(o.effective_grant("u1", "db", NOW).is_some_and(|e| !e.inherited), "own grant stays");
+        o.set_disabled("s1", false).unwrap();
+        assert!(o.effective_grant("u1", "web", NOW).is_some());
         // the sub-admin loses the server: so does everybody under them
         o.revoke("s1", "web").unwrap();
         assert!(o.effective_grant("u1", "web", NOW).is_none());

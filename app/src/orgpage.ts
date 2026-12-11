@@ -414,6 +414,7 @@ function inheritPanel(m: OrgMember, admin: OrgMember, v: OrgView, repaint: () =>
   all.addEventListener("change", busy(async () => { await set(null, all.checked); }));
   const box = h("div", { class: "org-inherit" },
     h("label", { class: "org-inherit-all" }, all, h("span", {}, t("{0} 관리자의 서버를 모두 상속", admin.username))));
+  if (admin.disabled) box.append(h("p", { class: "hint warn", "data-admin-off": "1" }, t("{0} 관리자가 비활성이라 상속이 멈춰 있습니다. 관리자를 다시 활성화하면 이어집니다. 이 사람에게 직접 준 권한은 그대로입니다.", admin.username)));
   const theirs = v.grants.filter((g) => g.user_id === admin.id && !g.inherited);
   if (!theirs.length) {
     box.append(h("p", { class: "hint" }, t("{0} 관리자에게 아직 맡긴 서버가 없습니다. 서버를 맡기면 이 구성원도 기본으로 받습니다.", admin.username)));
@@ -436,7 +437,9 @@ function personBox(m: OrgMember, v: OrgView, pick: (id: string) => void): HTMLEl
   const small: HTMLElement[] = [];
   if (m.disabled) small.push(h("span", { class: "pill bad" }, t("비활성")));
   else if (m.role !== "root" && !m.allowed_ip) small.push(h("span", { class: "pill bad" }, t("IP 없음")));
-  if (m.role === "user" && v.members.some((x) => x.id === m.parent && x.role === "subadmin") && !m.inherit) small.push(h("span", { class: "pill warn", title: t("관리자의 서버를 받지 않습니다") }, t("상속 꺼짐")));
+  const boss = m.role === "user" ? v.members.find((x) => x.id === m.parent && x.role === "subadmin") : undefined;
+  if (boss?.disabled && m.inherit) small.push(h("span", { class: "pill bad", title: t("관리자가 비활성이라 상속이 멈춰 있습니다") }, t("상속 멈춤")));
+  else if (boss && !m.inherit) small.push(h("span", { class: "pill warn", title: t("관리자의 서버를 받지 않습니다") }, t("상속 꺼짐")));
   const servers = m.role === "root" ? v.servers.length : new Set(v.grants.filter((g) => g.user_id === m.id && g.active).map((g) => g.server_id)).size;
   return h("button", { type: "button", class: `org-box role-${m.role} ${m.disabled ? "off" : ""} ${pickedMember === m.id ? "picked" : ""}`, "data-user": m.username, onclick: () => pick(m.id) },
     h("span", { class: "org-box-role" }, roleText(m.role)),

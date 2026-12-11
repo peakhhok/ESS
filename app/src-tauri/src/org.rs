@@ -1519,6 +1519,13 @@ mod tests {
         assert!(s.issue_check(&park, &db).is_ok());
         assert!(s.sync_plan(&db).unwrap().sudo.contains("park"));
 
+        // a disabled admin passes nothing down (and the servers show the difference to bring in line)
+        s.set_disabled(&kim, true).unwrap();
+        assert!(s.issue_check(&choi, &web).is_err(), "no inherited access while the admin is disabled");
+        assert!(s.issue_check(&park, &db).is_ok(), "park's own grant stays");
+        assert!(s.sync_plan(&web).unwrap().allow.is_empty());
+        s.set_disabled(&kim, false).unwrap();
+        assert!(s.issue_check(&choi, &web).is_ok());
         // revoking the admin's server takes it from everyone under them
         s.revoke(&kim, &web).unwrap();
         assert!(s.issue_check(&choi, &web).is_err() && s.issue_check(&park, &web).is_err());
