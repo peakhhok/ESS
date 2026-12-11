@@ -109,6 +109,9 @@ pub struct SudoStatus {
     pub valid: bool,
     /// Why not, when it is not valid.
     pub problem: String,
+    /// Things `visudo -c` complains about that do not make the configuration unusable (a file
+    /// in `sudoers.d` that is not mode 0440, …). Shown as a hint; changes stay possible.
+    pub notes: Vec<String>,
     /// Rules written here can only take effect when `sudoers` includes the `sudoers.d` folder.
     pub include_ok: bool,
     pub visudo: bool,
@@ -406,12 +409,28 @@ fn parse_status(out: &str) -> SudoStatus {
         v.dedup();
         v
     };
-    let problem = if has(out, "ESS_CHECK_BAD") { after(out, "ESS_CHECK_BAD") } else { String::new() };
+    let problem = {
+        let mut v = Vec::new();
+        let mut inside = false;
+        for l in out.lines() {
+            let t = l.trim_end();
+            if t == "ESS_CHECK_BAD" {
+                inside = true;
+            } else if t == "ESS_CHECK_END" {
+                inside = false;
+            } else if inside && !t.trim().is_empty() {
+                v.push(t.to_string());
+            }
+        }
+        v.join("\n")
+    };
+    let notes = list("ESS_CHECK_NOTES_BEGIN", "ESS_CHECK_NOTES_END");
     SudoStatus {
         admin: if tag("ESS_UID=").as_deref() == Some("0") { Admin::Root } else { Admin::Sudo },
         message: String::new(),
         valid: has(out, "ESS_CHECK_OK"),
         problem,
+        notes,
         include_ok: has(out, "ESS_INCLUDE_OK"),
         visudo: has(out, "ESS_VISUDO_OK"),
         login_user: tag("ESS_LOGIN=").unwrap_or_default(),
@@ -433,8 +452,21 @@ echo "ESS_UID=$(id -u)"
 echo "ESS_LOGIN={login}"
 command -v visudo >/dev/null 2>&1 && echo ESS_VISUDO_OK
 grep -qsE '^[[:space:]]*[#@]includedir[[:space:]]+{DIR}' {SUDOERS} && echo ESS_INCLUDE_OK
+# `visudo -c` also exits 1 for a file that is merely not mode 0440 / not owned by root. That is a
+# warning, not a broken configuration (sudo still reads it): only other complaints count as broken.
+vc() {{
+  VO=$(visudo -c 2>&1) && return 0
+  [ -n "$VO" ] || return 1
+  printf '%s\n' "$VO" | grep -vE 'parsed OK$|bad permissions, should be mode|wrong owner' | grep -q . && return 1
+  return 0
+}}
 if command -v visudo >/dev/null 2>&1; then
-  if o=$(visudo -c 2>&1); then echo ESS_CHECK_OK; else echo ESS_CHECK_BAD; echo "$o" | head -n 8; echo ESS_CHECK_END; fi
+  if vc; then
+    echo ESS_CHECK_OK
+    echo ESS_CHECK_NOTES_BEGIN; printf '%s\n' "$VO" | grep -E 'bad permissions, should be mode|wrong owner' | head -n 10; echo ESS_CHECK_NOTES_END
+  else
+    echo ESS_CHECK_BAD; printf '%s\n' "$VO" | grep -v 'parsed OK$' | head -n 8; echo ESS_CHECK_END
+  fi
 fi
 show() {{ echo "ESS_FILE_BEGIN $1"; cat "$1" 2>/dev/null; echo ESS_FILE_END; }}
 [ -f {SUDOERS} ] && show {SUDOERS}
@@ -465,7 +497,15 @@ SD='{DIR}'; BK='{BACKUP_DIR}'; LU='{login}'
 command -v visudo >/dev/null 2>&1 || {{ echo ESS_ERR_NOVISUDO; exit 0; }}
 [ -f '{SUDOERS}' ] && [ -d "$SD" ] || {{ echo ESS_ERR_NOSUDOERS; exit 0; }}
 grep -qsE '^[[:space:]]*[#@]includedir[[:space:]]+{DIR}' '{SUDOERS}' || {{ echo ESS_ERR_NOINCLUDE; exit 0; }}
-if ! o=$(visudo -c 2>&1); then echo ESS_ERR_BROKEN; echo "$o" | head -n 6; exit 0; fi
+# `visudo -c` also exits 1 for a file that is merely not mode 0440 / not owned by root. That is a
+# warning, not a broken configuration (sudo still reads it): only other complaints count as broken.
+vc() {{
+  VO=$(visudo -c 2>&1) && return 0
+  [ -n "$VO" ] || return 1
+  printf '%s\n' "$VO" | grep -vE 'parsed OK$|bad permissions, should be mode|wrong owner' | grep -q . && return 1
+  return 0
+}}
+if ! vc; then echo ESS_ERR_BROKEN; printf '%s\n' "$VO" | grep -v 'parsed OK$' | head -n 6; exit 0; fi
 # Can the account the app uses sudo now? (Only then is "still can" worth enforcing.)
 can_sudo() {{ [ "$LU" = root ] && return 0; ! sudo -l -U "$LU" 2>&1 | grep -qiE 'not allowed to run sudo|may not run sudo|is not in the sudoers'; }}
 base_ok=0; can_sudo && base_ok=1
@@ -499,7 +539,7 @@ PREV=""
 if [ -e "$T" ]; then PREV="$BK/$NAME.$(date +%Y%m%d%H%M%S)"; cp -p "$T" "$PREV" || {{ rm -f "$TMP"; echo ESS_ERR_BACKUP; exit 0; }}; fi
 mv -f "$TMP" "$T" || {{ rm -f "$TMP"; echo ESS_ERR_WRITE; exit 0; }}
 restore() {{ if [ -n "$PREV" ]; then cp -p "$PREV" "$T"; else rm -f "$T"; fi; }}
-if ! o=$(visudo -c 2>&1); then restore; echo ESS_ERR_ROLLED_BACK; echo "$o" | head -n 6; exit 0; fi
+if ! vc; then restore; echo ESS_ERR_ROLLED_BACK; printf '%s\n' "$VO" | grep -v 'parsed OK$' | head -n 6; exit 0; fi
 if [ "$base_ok" = 1 ] && ! can_sudo; then restore; echo ESS_ERR_LOCKOUT; exit 0; fi
 ls -1t "$BK"/"$NAME".* 2>/dev/null | tail -n +21 | while read -r old; do rm -f "$old"; done
 {cmd_checks}{effective}echo ESS_APPLIED
@@ -520,7 +560,7 @@ PREV="$BK/$NAME.$(date +%Y%m%d%H%M%S)"
 cp -p "$T" "$PREV" || {{ echo ESS_ERR_BACKUP; exit 0; }}
 rm -f "$T"
 restore() {{ cp -p "$PREV" "$T"; }}
-if ! o=$(visudo -c 2>&1); then restore; echo ESS_ERR_ROLLED_BACK; echo "$o" | head -n 6; exit 0; fi
+if ! vc; then restore; echo ESS_ERR_ROLLED_BACK; printf '%s\n' "$VO" | grep -v 'parsed OK$' | head -n 6; exit 0; fi
 if [ "$base_ok" = 1 ] && ! can_sudo; then restore; echo ESS_ERR_LOCKOUT; exit 0; fi
 echo ESS_APPLIED
 "#,
@@ -598,6 +638,7 @@ pub async fn sudo_status(server: &Server, key: &KeyEntry, via: &[Hop], sudo_pass
             admin: adm,
             valid: false,
             problem: String::new(),
+            notes: Vec::new(),
             include_ok: false,
             visudo: false,
             login_user: server.user.clone(),
@@ -776,7 +817,9 @@ mod tests {
         assert_eq!(s.users, vec!["alice", "bob"]);
         assert_eq!(s.groups, vec!["ops", "sudo"]);
         let bad = parse_status("ESS_UID=1000\nESS_CHECK_BAD\n>>> /etc/sudoers: syntax error near line 3 <<<\nESS_CHECK_END\nESS_DONE\n");
-        assert!(!bad.valid && bad.problem.contains("syntax error"));
+        assert!(!bad.valid && bad.problem.contains("syntax error") && bad.notes.is_empty());
+        let warn = parse_status("ESS_UID=0\nESS_CHECK_OK\nESS_CHECK_NOTES_BEGIN\n/etc/sudoers.d/mc: bad permissions, should be mode 0440\nESS_CHECK_NOTES_END\nESS_DONE\n");
+        assert!(warn.valid && warn.problem.is_empty() && warn.notes == vec!["/etc/sudoers.d/mc: bad permissions, should be mode 0440"]);
     }
 
     #[test]
@@ -784,7 +827,7 @@ mod tests {
         let p = save_payload(&rule("alice", &["/bin/ls"]), "admin");
         // order: the whole setup is valid -> the new file is valid -> moved in -> everything valid again -> still can sudo
         let at = |needle: &str| p.find(needle).unwrap_or_else(|| panic!("missing {needle}"));
-        assert!(at("visudo -c 2>&1") < at("visudo -cf \"$TMP\"") && at("visudo -cf \"$TMP\"") < at("mv -f \"$TMP\"") && at("mv -f \"$TMP\"") < at("restore() {") && at("restore() {") < at("ESS_ERR_LOCKOUT"));
+        assert!(at("if ! vc; then echo ESS_ERR_BROKEN") < at("visudo -cf \"$TMP\"") && at("visudo -cf \"$TMP\"") < at("mv -f \"$TMP\"") && at("mv -f \"$TMP\"") < at("restore() {") && at("restore() {") < at("ESS_ERR_LOCKOUT"));
         assert!(p.contains("ESS_ERR_FOREIGN") && p.contains("Managed by ESS-RULES") && p.contains("chmod 440"));
         assert!(!p.contains("ESS_PAYLOAD\n"), "must not end the outer heredoc");
         let d = delete_payload("ops", "admin");

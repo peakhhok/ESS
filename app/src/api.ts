@@ -93,7 +93,7 @@ export interface ChangeReport {
 export interface SudoRule { id: string; who: string; run_as: string; nopasswd: boolean; noexec: boolean; commands: string[]; note: string }
 export interface SudoEntry { who: string; hosts: string; run_as: string; nopasswd: boolean | null; tags: string[]; commands: string[] }
 export interface SudoFile { path: string; name: string; kind: "main" | "rule" | "org" | "other"; entries: SudoEntry[]; text: string; rule: SudoRule | null }
-export interface SudoStatus { admin: SshdAdmin; message: string; valid: boolean; problem: string; include_ok: boolean; visudo: boolean; login_user: string; files: SudoFile[]; users: string[]; groups: string[] }
+export interface SudoStatus { admin: SshdAdmin; message: string; valid: boolean; problem: string; notes: string[]; include_ok: boolean; visudo: boolean; login_user: string; files: SudoFile[]; users: string[]; groups: string[] }
 export interface SudoPreview { line: string; file: string; warnings: string[] }
 export interface SudoReport { outcome: ChangeReport["outcome"]; detail: string; warnings: string[]; effective: string }
 

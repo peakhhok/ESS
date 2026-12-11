@@ -285,6 +285,27 @@ fn what_the_server_cannot_vouch_for_is_never_touched() {
 }
 
 #[test]
+fn a_file_with_the_wrong_mode_is_only_a_hint_not_a_broken_configuration() {
+    let _g = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(fx) = start() else { return };
+    // `visudo -c` exits 1 for this, but the configuration is fine (the real-life case: a leftover 0644 file)
+    let loose = format!("/etc/sudoers.d/zz-essbroken-{}", pid());
+    std::fs::write(&loose, "# harmless\n").unwrap();
+    sh(&format!("chmod 644 {loose}"));
+    let st = fx.status();
+    assert!(st.valid, "not broken: {}", st.problem);
+    assert!(st.problem.is_empty());
+    assert!(st.notes.iter().any(|n| n.contains("bad permissions")), "{:?}", st.notes);
+    // and changing still works, and closing again too
+    let r = rule("m", &fx.admin, &["/usr/bin/uptime"]);
+    let rep = fx.save(&r);
+    let del = fx.delete(&r.id);
+    let _ = std::fs::remove_file(&loose);
+    assert_eq!(rep.outcome, ChangeOutcome::Applied, "{rep:?}");
+    assert_eq!(del.outcome, ChangeOutcome::Applied, "{del:?}");
+}
+
+#[test]
 fn a_change_that_would_cost_the_login_its_sudo_is_undone() {
     let _g = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     let Some(fx) = start() else { return };

@@ -105,6 +105,7 @@ export function renderSudo(container: HTMLElement, ov: Overview) {
     if (!st.visudo) statusEl.append(h("div", { class: "callout warn" }, t("이 서버에는 visudo 가 없어 문법 검사를 할 수 없으므로, 규칙을 바꾸는 기능을 쓸 수 없습니다. (sudo 패키지를 설치하면 됩니다.)")));
     else if (!st.include_ok) statusEl.append(h("div", { class: "callout warn" }, t("/etc/sudoers 가 /etc/sudoers.d 폴더를 읽도록 되어 있지 않아, 여기서 만든 규칙이 적용되지 않습니다. 그래서 바꾸는 기능을 막았습니다. 읽기만 할 수 있습니다.")));
     else if (!st.valid) statusEl.append(h("div", { class: "callout bad" }, t("이 서버의 sudo 설정에 이미 오류가 있습니다. 더 나빠지지 않도록 바꾸는 기능을 막았습니다. 먼저 서버에서 직접 고치세요(visudo -c 로 확인)."), st.problem ? h("pre", { class: "sd-pre" }, st.problem) : null));
+    if (st.valid && st.notes.length) statusEl.append(h("div", { class: "callout warn" }, t("서버의 sudo 설정에 경고가 있지만 사용에는 문제가 없어 바꾸는 기능은 그대로 쓸 수 있습니다. 보통 /etc/sudoers.d 안 파일의 권한이 0440 이 아니라는 안내이며, 서버에서 chmod 440 으로 고칠 수 있습니다."), h("pre", { class: "sd-pre" }, st.notes.join("\n"))));
     statusEl.append(result);
 
     // ---- the rules this app wrote ----
