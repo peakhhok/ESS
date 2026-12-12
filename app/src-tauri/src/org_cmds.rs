@@ -903,6 +903,7 @@ pub async fn call(app: AppHandle, state: State<'_, AppState>, op: &str, a: Value
             let a: A = args(&a)?;
             let o2 = o.clone();
             let (meta, text, cut, ended) = tauri::async_runtime::spawn_blocking(move || o2.rec_text(&a.id, ess_core::sesslog::MAX_TEXT_BYTES).map(|(m, t, c)| (m, t, c, o2.rec_ended(&a.id)))).await.map_err(|x| x.to_string())?.map_err(e)?;
+            o.audit("rec_view", &format!("{} · {} · {}", meta.member, meta.server_name, meta.started)).map_err(e)?;
             ok(json!({ "server_name": meta.server_name, "member": meta.member, "started": meta.started, "text": text, "cut": cut, "source": meta.source, "cert_serial": meta.cert_serial, "ended": ended }))
         }
         "rec_search" => {
@@ -912,7 +913,10 @@ pub async fn call(app: AppHandle, state: State<'_, AppState>, op: &str, a: Value
             }
             let a: A = args(&a)?;
             let o2 = o.clone();
+            let n = a.query.trim().chars().count();
             let hits = tauri::async_runtime::spawn_blocking(move || o2.rec_search(&a.query)).await.map_err(|x| x.to_string())?.map_err(e)?;
+            // the text itself is not written down (it may be a secret someone is looking for): only that a search was made
+            o.audit("rec_search", &format!("본문 검색 ({n}자), 일치 {}건", hits.len())).map_err(e)?;
             ok(json!({ "hits": hits }))
         }
         "rec_export" => {
@@ -931,8 +935,14 @@ pub async fn call(app: AppHandle, state: State<'_, AppState>, op: &str, a: Value
                 .await
                 .map_err(|x| x.to_string())?;
             let Some(path) = picked.and_then(|p| p.into_path().ok()) else { return ok(json!({ "saved": null })) };
+            o.audit("rec_export", &format!("{member} · {server} · {started} → 암호화되지 않은 텍스트 파일 {}", path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default())).map_err(e)?;
             std::fs::write(&path, text.as_bytes()).map_err(|x| x.to_string())?;
             ok(json!({ "saved": path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default() }))
+        }
+        "audit_report" => {
+            let o2 = o.clone();
+            let r = tauri::async_runtime::spawn_blocking(move || o2.audit_report()).await.map_err(|x| x.to_string())?.map_err(e)?;
+            ok(r)
         }
         "rec_delete" => {
             #[derive(Deserialize)]

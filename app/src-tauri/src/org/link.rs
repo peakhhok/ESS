@@ -630,7 +630,11 @@ impl OrgService {
             }
             *last = t;
         }
-        ess_core::sesslog::prune(&self.rec_root(), days, u64::MAX, t); // age only; a full folder refuses new recordings instead
+        let gone = ess_core::sesslog::prune(&self.rec_root(), days, u64::MAX, t); // age only; a full folder refuses new recordings instead
+        if gone > 0 {
+            // the retention rule did this, not a person: written down all the same (the deletion is already done)
+            let _ = self.audit("rec_prune", &format!("보관 기간({days}일)이 지나 기록 {gone}개를 자동으로 지웠습니다"));
+        }
     }
 
     /// A signed-in member opens a terminal on a server they may reach: start its recording.
@@ -763,7 +767,18 @@ impl OrgService {
         if self.link().recs.lock().unwrap_or_else(|e| e.into_inner()).values().any(|r| r.writer.id() == id) {
             return Err(inv("지금 기록 중인 터미널의 기록은 지울 수 없습니다. 터미널이 끝난 뒤 지우세요"));
         }
-        ess_core::sesslog::delete(&self.rec_root(), id)
+        // what it was is written down first; if that cannot be done, nothing is deleted
+        let key = self.with(|s| Ok(Self::rec_key(s)))?;
+        let what = match ess_core::sesslog::info(&self.rec_root(), &key, id) {
+            Ok(i) => format!("{} · {} · {} ({}) · {}KB", i.member, i.server_name, i.started, id, i.bytes / 1024),
+            Err(_) => format!("읽을 수 없는 기록 ({id})"),
+        };
+        self.audit("rec_delete", &what)?;
+        let r = ess_core::sesslog::delete(&self.rec_root(), id);
+        if let Err(e) = &r {
+            let _ = self.audit("rec_delete_failed", &format!("{id}: {e}"));
+        }
+        r
     }
 
     /// The recording policy as it is now (members who are already signed in learn about a change from their next

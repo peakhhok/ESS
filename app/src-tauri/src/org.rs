@@ -99,6 +99,10 @@ pub struct Payload {
     /// an entry cannot sign in at all (members made before this existed have to be given one).
     #[serde(default)]
     pub allowed_ips: BTreeMap<String, String>,
+    /// The newest entry of the audit log file (see `ess_host::auditlog`): keeping it here, inside the encrypted file,
+    /// is what lets a log that was cut short be noticed.
+    #[serde(default)]
+    pub audit_head: Option<ess_host::auditlog::Head>,
 }
 
 /// The name of the account the organization works through on its servers: `<organization>-<root user>`,
@@ -401,7 +405,12 @@ impl OrgService {
         let hash = hash_password(password).map_err(org_err)?;
         let org = Org::new(org_name.trim(), new_id(), root_username, hash, now()).map_err(org_err)?;
         let ca = CaKey::generate().map_err(org_err)?;
-        let payload = Payload { org, enrolled: BTreeMap::new(), access: BTreeMap::new(), sudo_access: BTreeMap::new(), link: None, settings: OrgSettings::default(), retired_clean: BTreeMap::new(), retired_on: BTreeMap::new(), admin_on: BTreeSet::new(), locked: BTreeSet::new(), emergency: None, emergency_on: BTreeSet::new(), allowed_ips: BTreeMap::new() };
+        let payload = Payload { org, enrolled: BTreeMap::new(), access: BTreeMap::new(), sudo_access: BTreeMap::new(), link: None, settings: OrgSettings::default(), retired_clean: BTreeMap::new(), retired_on: BTreeMap::new(), admin_on: BTreeSet::new(), locked: BTreeSet::new(), emergency: None, emergency_on: BTreeSet::new(), allowed_ips: BTreeMap::new(), audit_head: None };
+        // an audit log left by an earlier organization at this place is not continued: it is put aside
+        let old_audit = self.audit_path();
+        if old_audit.exists() {
+            let _ = std::fs::rename(&old_audit, old_audit.with_file_name(format!("org-audit-{}.jsonl.old", now())));
+        }
         let (mut store, recovery) = OrgStore::create(&self.path, password, payload).map_err(org_err)?;
         store.secrets_mut().set_ca_private_openssh(ca.private_openssh_zeroizing().to_string());
         store.save().map_err(org_err)?;
@@ -682,9 +691,23 @@ impl OrgService {
             if let Some(b) = required {
                 s.data_mut().settings.record_required = b;
             }
-            if s.save().is_err() {
+            let after = s.data().settings.clone();
+            let onoff = |b: bool| if b { "켬" } else { "끔" };
+            let mut changes = Vec::new();
+            if before.record_sessions != after.record_sessions {
+                changes.push(format!("기록 {}→{}", onoff(before.record_sessions), onoff(after.record_sessions)));
+            }
+            if before.record_required != after.record_required {
+                changes.push(format!("기록 필수 {}→{}", onoff(before.record_required), onoff(after.record_required)));
+            }
+            if before.record_days != after.record_days {
+                changes.push(format!("보관 기간 {}일→{}일", before.record_days.unwrap_or(RECORD_DAYS_DEFAULT), after.record_days.unwrap_or(RECORD_DAYS_DEFAULT)));
+            }
+            // the change and its audit entry are saved together (audit_in saves the file); neither stays without the other
+            let saved = if changes.is_empty() { s.save().map_err(|_| inv("저장하지 못했습니다. 다시 시도하세요")) } else { self.audit_in(s, "rec_policy", &changes.join(", ")) };
+            if let Err(e) = saved {
                 s.data_mut().settings = before;
-                return Err(inv("저장하지 못했습니다. 다시 시도하세요"));
+                return Err(e);
             }
             Ok(())
         })
@@ -793,6 +816,29 @@ impl OrgService {
 
     fn root_id(s: &OrgStore<Payload>) -> String {
         s.data().org.root().id.clone()
+    }
+
+    fn audit_path(&self) -> std::path::PathBuf {
+        self.path.with_file_name("org-audit.jsonl")
+    }
+
+    /// Write one line of the audit log (the administrator's own doing: a recording opened, exported, deleted, the
+    /// recording rules changed ...) and save where it ended. Whoever calls this has not done the thing yet: when
+    /// this fails, the thing is not done.
+    pub(crate) fn audit_in(&self, s: &mut OrgStore<Payload>, what: &str, detail: &str) -> Result<()> {
+        let who = s.data().org.root().username.clone();
+        let head = ess_host::auditlog::append(&self.audit_path(), s.data().audit_head.as_ref(), now(), &who, what, detail).map_err(|e| inv(format!("감사 기록을 쓰지 못해 중단했습니다: {e}")))?;
+        s.data_mut().audit_head = Some(head);
+        s.save().map_err(|_| inv("감사 기록의 끝 위치를 저장하지 못해 중단했습니다"))
+    }
+
+    pub fn audit(&self, what: &str, detail: &str) -> Result<()> {
+        self.with(|s| self.audit_in(s, what, detail))
+    }
+
+    /// The audit log as it stands: the newest entries and whether the chain is intact.
+    pub fn audit_report(&self) -> Result<ess_host::auditlog::Report> {
+        self.with(|s| Ok(ess_host::auditlog::verify(&self.audit_path(), s.data().audit_head.as_ref(), 200)))
     }
 
     /// A fresh initial password for `member`; stored hashed in the encrypted file, returned in plain text to
@@ -1474,6 +1520,45 @@ mod tests {
     const DPW: &str = "Welcome-Acme-2026";
 
     #[test]
+    fn recording_rule_changes_are_written_to_a_log_that_notices_edits() {
+        let (d, s) = svc();
+        s.create("Acme", "hhok", PW).unwrap();
+        assert!(s.audit_report().unwrap().ok, "nothing written yet is fine");
+        s.set_record_policy(Some(true), Some(30), None).unwrap();
+        s.set_record_policy(Some(true), Some(30), None).unwrap(); // the same again: not a change, not an entry
+        s.set_record_policy(None, None, Some(true)).unwrap();
+        s.audit("rec_view", "park · web").unwrap();
+        let r = s.audit_report().unwrap();
+        assert!(r.ok, "{}", r.problem);
+        assert_eq!(r.entries, 3);
+        assert_eq!((r.recent[0].what.as_str(), r.recent[0].who.as_str()), ("rec_view", "hhok"));
+        assert!(r.recent[2].detail.contains("기록 끔→켬") && r.recent[2].detail.contains("보관 기간 90일→30일"), "{}", r.recent[2].detail);
+        assert!(r.recent[1].detail.contains("기록 필수 끔→켬"), "{}", r.recent[1].detail);
+        // the head lives in the encrypted file: it survives a lock and unlock
+        s.lock();
+        s.unlock(PW).unwrap();
+        assert!(s.audit_report().unwrap().ok);
+        // a rejected change leaves no entry
+        assert!(s.set_record_policy(None, Some(0), None).is_err());
+        assert_eq!(s.audit_report().unwrap().entries, 3);
+        // edits to the file are found: a line changed, the end cut off, the file removed
+        let p = d.path().join("org-audit.jsonl");
+        let orig = std::fs::read_to_string(&p).unwrap();
+        std::fs::write(&p, orig.replace("park · web", "someone else")).unwrap();
+        assert!(!s.audit_report().unwrap().ok);
+        let lines: Vec<&str> = orig.lines().collect();
+        std::fs::write(&p, format!("{}\n{}\n", lines[0], lines[1])).unwrap();
+        assert!(s.audit_report().unwrap().problem.contains("끝 1건"));
+        std::fs::remove_file(&p).unwrap();
+        assert!(!s.audit_report().unwrap().ok);
+        std::fs::write(&p, &orig).unwrap();
+        assert!(s.audit_report().unwrap().ok);
+        // the next entry carries on the chain
+        s.audit("rec_export", "x").unwrap();
+        assert!(s.audit_report().unwrap().ok);
+    }
+
+    #[test]
     fn create_lock_unlock_and_the_pyramid() {
         let (_d, s) = svc();
         assert!(!s.status().exists);
@@ -2073,7 +2158,7 @@ mod tests {
         let broken = d.path().join("broken.backup");
         {
             let p = d.path().join("tmp-broken.ess-org");
-            let payload = Payload { org: Org { name: "x".into(), members: vec![], servers: vec![], grants: vec![], issued: vec![], next_serial: 1, retired_usernames: vec![], inherit_off: vec![] }, enrolled: BTreeMap::new(), access: BTreeMap::new(), sudo_access: BTreeMap::new(), link: None, settings: OrgSettings::default(), retired_clean: BTreeMap::new(), retired_on: BTreeMap::new(), admin_on: BTreeSet::new(), locked: BTreeSet::new(), emergency: None, emergency_on: BTreeSet::new(), allowed_ips: BTreeMap::new() };
+            let payload = Payload { org: Org { name: "x".into(), members: vec![], servers: vec![], grants: vec![], issued: vec![], next_serial: 1, retired_usernames: vec![], inherit_off: vec![] }, enrolled: BTreeMap::new(), access: BTreeMap::new(), sudo_access: BTreeMap::new(), link: None, settings: OrgSettings::default(), retired_clean: BTreeMap::new(), retired_on: BTreeMap::new(), admin_on: BTreeSet::new(), locked: BTreeSet::new(), emergency: None, emergency_on: BTreeSet::new(), allowed_ips: BTreeMap::new(), audit_head: None };
             let (st, _) = OrgStore::create(&p, PW, payload).unwrap();
             drop(st);
             std::fs::copy(&p, &broken).unwrap();

@@ -558,6 +558,14 @@ pub fn list(root: &Path, key: &SecretKey, server_id: Option<&str>) -> Vec<LogInf
     out
 }
 
+/// What the list shows about one recording.
+pub fn info(root: &Path, key: &SecretKey, id: &str) -> Result<LogInfo> {
+    let path = file_for(root, id)?;
+    let meta = read_file(&path, key, false, 0)?.0;
+    let (sid, stem) = id.split_once('/').unwrap_or_default();
+    Ok(LogInfo { id: format!("{sid}/{stem}"), server_id: sid.into(), server_name: meta.server_name, started: meta.started, member: meta.member, bytes: fs::metadata(&path).map(|m| m.len()).unwrap_or(0), source: meta.source, cert_serial: meta.cert_serial, ended: file_end(&path, key) })
+}
+
 /// One recording as plain text (control sequences removed), and whether it was cut at `max` bytes.
 pub fn read_text(root: &Path, key: &SecretKey, id: &str, max: usize) -> Result<(LogMeta, String, bool)> {
     let (meta, data, cut) = read_file(&file_for(root, id)?, key, true, max)?;

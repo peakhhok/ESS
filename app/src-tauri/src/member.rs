@@ -689,8 +689,12 @@ mod tests {
         assert_eq!((m.as_str(), srv.as_str(), full.as_str()), ("park", "web", text.as_str()));
         let raw = std::fs::read_dir(_hd.path().join("org-session-logs").join(&web)).unwrap().next().unwrap().unwrap().path();
         assert!(!String::from_utf8_lossy(&std::fs::read(raw).unwrap()).contains("whoami"), "nothing readable on disk");
-        host.rec_delete(&list[0].id).unwrap();
+        let doomed = list[0].id.clone();
+        host.rec_delete(&doomed).unwrap();
         assert!(host.rec_list().unwrap().is_empty());
+        let log = host.audit_report().unwrap();
+        assert!(log.ok, "{}", log.problem);
+        assert!(log.recent[0].what == "rec_delete" && log.recent[0].detail.contains("park") && log.recent[0].detail.contains(&doomed), "{:?}", log.recent[0]);
         server.stop();
     }
 

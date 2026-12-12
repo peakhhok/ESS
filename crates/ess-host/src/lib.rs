@@ -9,6 +9,7 @@
 //! * [`ca`], [`principals`] — the SSH certificate authority and what the target servers need.
 //! * [`store`] — the encrypted organization file, backup and restore.
 
+pub mod auditlog;
 pub mod authz;
 pub mod ca;
 pub mod emergency;

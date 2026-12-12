@@ -1226,8 +1226,32 @@ async function paintRecordings(body: HTMLElement, v: OrgView) {
   await load();
 }
 
+type AuditEntry = { n: number; t: number; who: string; what: string; detail: string };
+type AuditReport = { entries: number; ok: boolean; problem: string; recent: AuditEntry[] };
+const AUDIT_LABELS: Record<string, string> = {
+  rec_view: "기록을 열람함", rec_search: "본문을 검색함", rec_export: "텍스트 파일로 내보냄", rec_delete: "기록을 삭제함",
+  rec_delete_failed: "기록 삭제에 실패함", rec_prune: "보관 기간이 지나 자동 삭제됨", rec_policy: "기록 규칙을 바꿈",
+};
+
+/** What the administrator did with the recordings and the recording rules, in a log that notices later edits. */
+async function paintAudit(body: HTMLElement) {
+  const box = h("div", { class: "card org-form" }, h("h2", {}, t("감사 기록")));
+  body.append(box);
+  let r: AuditReport;
+  try { r = await api.org<AuditReport>("audit_report"); } catch (e) { return void box.append(h("p", { class: "err" }, errText(e))); }
+  box.append(r.ok
+    ? h("p", { class: "hint" }, t("{0}건 · 이어짐 정상: 중간에 고치거나 지운 흔적이 없습니다.", r.entries))
+    : h("div", { class: "callout warn" }, t("감사 기록이 바뀐 흔적이 있습니다: {0}", r.problem)));
+  if (r.recent.length) {
+    const tb = h("tbody", {});
+    for (const e of r.recent) tb.append(h("tr", {}, h("td", {}, fmtDateTime(e.t)), h("td", {}, e.who), h("td", {}, t(AUDIT_LABELS[e.what] ?? e.what)), h("td", { class: "hint" }, e.detail)));
+    box.append(h("div", { style: "max-height:260px;overflow:auto" }, h("table", { class: "org-table" }, h("thead", {}, h("tr", {}, ...[t("시각"), t("사람"), t("한 일"), t("상세 내용")].map((x) => h("th", {}, x)))), tb)));
+  }
+  box.append(h("p", { class: "hint" }, t("기록은 앞 항목과 해시로 이어져 있고, 끝 위치는 암호화된 조직 파일에도 적혀 있어 일부를 고치거나 끝을 잘라 내면 위 표시가 바뀝니다. 다만 조직 비밀번호를 아는 사람이 파일과 조직 파일을 함께 고치는 것까지는 막지 못합니다. 기록 본문을 검색한 글자는 남기지 않고 검색했다는 사실만 남깁니다.")));
+}
+
 function paintSessions(body: HTMLElement, v: OrgView) {
-  void paintRecordings(body, v);
+  void paintRecordings(body, v).then(() => paintAudit(body));
   const servers = v.servers.filter((s) => s.enrolled_at != null);
   if (!servers.length) return void body.append(h("p", { class: "hint" }, t("조직에 설정된 서버가 아직 없습니다. '서버' 탭에서 서버를 설정하면 그 서버의 접속 기록을 볼 수 있습니다.")));
   const srv = h("select", {}, ...servers.map((s) => h("option", { value: s.id }, s.name))) as HTMLSelectElement;

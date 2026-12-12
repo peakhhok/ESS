@@ -112,6 +112,5 @@
  "새 키로 바꿀 서버를 고르세요. 서버마다 새 키를 만들어 등록하고, 새 키로 로그인되는지 확인한 서버에서만 옛 키를 지웁니다.": "Pick the servers to move to a new key. A new key is registered, and the old key is removed only on servers where logging in with the new one has been verified.",
  "전체 선택": "Select all",
  "회전 권장만": "Due only",
- "모두 해제": "Clear",
  "회전할 서버를 고르세요": "Pick the servers to rotate"
 }
