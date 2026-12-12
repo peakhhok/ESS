@@ -939,6 +939,25 @@ pub async fn call(app: AppHandle, state: State<'_, AppState>, op: &str, a: Value
             std::fs::write(&path, text.as_bytes()).map_err(|x| x.to_string())?;
             ok(json!({ "saved": path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default() }))
         }
+        "syslog_set" => {
+            #[derive(Deserialize)]
+            struct A {
+                host: String,
+                port: u16,
+                tcp: bool,
+            }
+            let a: A = args(&a)?;
+            let o2 = o.clone();
+            let target = if a.host.trim().is_empty() { None } else { Some(ess_host::auditlog::SyslogTarget { host: a.host.trim().to_string(), port: a.port, tcp: a.tcp }) };
+            tauri::async_runtime::spawn_blocking(move || o2.set_syslog(target)).await.map_err(|x| x.to_string())?.map_err(e)?;
+            ok(json!({}))
+        }
+        "syslog_test" => {
+            let o2 = o.clone();
+            tauri::async_runtime::spawn_blocking(move || o2.syslog_test()).await.map_err(|x| x.to_string())?.map_err(e)?;
+            ok(json!({}))
+        }
+        "syslog_status" => ok(json!({ "last": crate::org::syslog_status().map(|(t, err)| json!({ "at": t, "error": err })) })),
         "audit_report" => {
             let o2 = o.clone();
             let r = tauri::async_runtime::spawn_blocking(move || o2.audit_report()).await.map_err(|x| x.to_string())?.map_err(e)?;

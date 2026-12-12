@@ -232,6 +232,7 @@ function paintSettings(body: HTMLElement, v: OrgView, repaint: () => Promise<voi
       }) }, t("저장"))),
     h("p", { class: "hint" }, t("기록은 이 PC(호스트)가 켜져 있고 구성원 PC 와 연결되어 있어야 남습니다. 마지막 항목을 켜면 호스트에 닿지 못할 때 구성원이 서버에 접속하지 못하고, 접속 중에 1분 넘게 기록을 보내지 못하면 그 터미널이 닫힙니다. 이 항목은 구성원이 ESS 의 터미널로 접속할 때만 적용되고, 앱 밖에서 직접 ssh 로 접속하는 것까지 막지는 못합니다. 그런 접속은 서버의 감사 로그(auditd)로 확인하세요. 저장 공간(구성원당 100 MB, 전체 500 MB)이 차면 새 기록을 만들지 않으니 오래된 기록을 지우세요.")),
     h("p", { class: "hint" }, t("이 PC 에서 직접(관리자 제품으로) 연 터미널은 이 기록에 들어가지 않습니다. 서버의 sshd 접속 기록과는 별개입니다."))));
+  paintSyslog(body, v, repaint);
   paintRetired(body, v, repaint);
   // the organization file itself: CA, backup, its password
   paintFile(body, v);
@@ -240,6 +241,34 @@ function paintSettings(body: HTMLElement, v: OrgView, repaint: () => Promise<voi
       h("h2", {}, t("조직 해체")),
       h("p", { class: "hint" }, t("모든 서버에서 구성원 접속 권한과 조직 인증서 신뢰 설정을 풀고, 조직 파일을 지웁니다. 되돌릴 수 없습니다. 지우기 전에 받아 둔 백업 파일은 그대로 남습니다.")),
       h("div", { class: "actions" }, h("button", { class: "btn danger", onclick: busy(() => dissolveFlow(v, repaint)) }, t("조직 해체…")))));
+}
+
+/** Send the audit log lines to a syslog collector as well. */
+function paintSyslog(body: HTMLElement, v: OrgView, repaint: () => Promise<void>) {
+  const sys = v.settings.syslog;
+  const host = h("input", { type: "text", placeholder: t("예: log.example.com 또는 10.0.0.5"), value: sys?.host ?? "", style: "min-width:220px" }) as HTMLInputElement;
+  const port = h("input", { type: "number", min: "1", max: "65535", value: String(sys?.port ?? 514), style: "width:6em" }) as HTMLInputElement;
+  const proto = h("select", {}, h("option", { value: "udp" }, "UDP"), h("option", { value: "tcp", selected: !!sys?.tcp }, "TCP")) as HTMLSelectElement;
+  const status = h("p", { class: "hint" }, "");
+  const showStatus = async () => {
+    try {
+      const r = await api.org<{ last: { at: number; error: string } | null }>("syslog_status");
+      status.textContent = !sys ? "" : !r.last ? t("아직 보낸 적이 없습니다.") : r.last.error ? t("마지막 전달 실패 ({0}): {1}", fmtDateTime(r.last.at), r.last.error) : t("마지막 전달 성공 ({0})", fmtDateTime(r.last.at));
+    } catch { /* the line is only a hint */ }
+  };
+  const run = (f: () => Promise<void>) => async (ev: Event) => {
+    const b = ev.currentTarget as HTMLButtonElement; b.disabled = true;
+    try { await f(); } catch (e) { toast(errText(e), "err"); } finally { b.disabled = false; }
+  };
+  body.append(h("div", { class: "card org-form" },
+    h("h2", {}, t("감사 기록 전달 (syslog)")),
+    h("p", { class: "hint" }, t("감사 기록에 한 줄이 생길 때마다 syslog 수집 서버로도 보냅니다(RFC 5424, 시설 13). 수집 서버에 따로 쌓이면 이 PC 의 파일이 지워져도 사본이 남습니다. 주소를 비워 저장하면 전달을 끕니다. 보내지 못해도 감사 기록 자체는 정상으로 남고, 전달 결과는 아래에 표시됩니다. UDP 는 도착을 확인하지 않고, TCP 는 한 줄에 한 메시지로 보냅니다. 암호화는 하지 않으니 같은 사내망의 수집 서버에만 보내세요.")),
+    h("div", { class: "field" }, h("span", { class: "label" }, t("수신 서버")), h("div", { class: "org-inline" }, host, h("span", {}, ":"), port, proto)),
+    h("div", { class: "actions" },
+      h("button", { class: "btn primary", onclick: run(async () => { await api.org("syslog_set", { host: host.value, port: Number(port.value), tcp: proto.value === "tcp" }); toast(t("저장했습니다")); await repaint(); }) }, t("저장")),
+      sys ? h("button", { class: "btn", onclick: run(async () => { await api.org("syslog_test"); toast(t("시험 메시지를 보냈습니다")); await showStatus(); }) }, t("시험 전송")) : null),
+    status));
+  void showStatus();
 }
 
 async function dissolveFlow(v: OrgView, repaint: () => Promise<void>) {
@@ -1230,7 +1259,7 @@ type AuditEntry = { n: number; t: number; who: string; what: string; detail: str
 type AuditReport = { entries: number; ok: boolean; problem: string; recent: AuditEntry[] };
 const AUDIT_LABELS: Record<string, string> = {
   rec_view: "기록을 열람함", rec_search: "본문을 검색함", rec_export: "텍스트 파일로 내보냄", rec_delete: "기록을 삭제함",
-  rec_delete_failed: "기록 삭제에 실패함", rec_prune: "보관 기간이 지나 자동 삭제됨", rec_policy: "기록 규칙을 바꿈",
+  rec_delete_failed: "기록 삭제에 실패함", rec_prune: "보관 기간이 지나 자동 삭제됨", rec_policy: "기록 규칙을 바꿈", syslog_set: "감사 기록 전달 대상을 바꿈",
 };
 
 /** What the administrator did with the recordings and the recording rules, in a log that notices later edits. */

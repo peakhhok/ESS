@@ -172,6 +172,81 @@ pub fn verify(path: &Path, head: Option<&Head>, keep: usize) -> Report {
     Report { entries: total, ok: problem.is_empty(), problem, recent }
 }
 
+/// The newest entry in the file (if it can be read).
+pub fn last(path: &Path) -> Option<Entry> {
+    last_entry(path)
+}
+
+// ---- forwarding to a syslog collector ---------------------------------------------------------------------------
+
+/// Where the audit lines are also sent (RFC 5424 over UDP, or over TCP with one message per line).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SyslogTarget {
+    pub host: String,
+    pub port: u16,
+    pub tcp: bool,
+}
+
+impl SyslogTarget {
+    pub fn check(&self) -> Result<(), String> {
+        let h = self.host.trim();
+        if h.is_empty() || h.len() > 253 || !h.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == ':' || c == '_') {
+            return Err("수신 서버 주소는 호스트 이름이나 IP 주소여야 합니다".into());
+        }
+        if self.port == 0 {
+            return Err("포트는 1~65535 사이여야 합니다".into());
+        }
+        Ok(())
+    }
+
+    pub fn label(&self) -> String {
+        format!("{}:{} ({})", self.host, self.port, if self.tcp { "TCP" } else { "UDP" })
+    }
+}
+
+/// `YYYY-MM-DDTHH:MM:SSZ` for a Unix time.
+fn rfc3339(t: u64) -> String {
+    let (days, rem) = ((t / 86_400) as i64, t % 86_400);
+    // days since 1970-01-01 -> civil date (Howard Hinnant's algorithm)
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z", rem / 3600, rem % 3600 / 60, rem % 60)
+}
+
+fn sd_escape(s: &str) -> String {
+    s.replace('\\', "\\\\").replace('"', "\\\"").replace(']', "\\]")
+}
+
+/// One entry as an RFC 5424 message: facility 13 (log audit), severity 6 (informational).
+pub fn syslog_message(e: &Entry, hostname: &str) -> String {
+    let host: String = hostname.chars().filter(|c| c.is_ascii_graphic()).take(100).collect();
+    let host = if host.is_empty() { "-".to_string() } else { host };
+    format!("<110>1 {} {} ess - audit [ess@32473 n=\"{}\" who=\"{}\" what=\"{}\"] {}", rfc3339(e.t), host, e.n, sd_escape(&e.who), sd_escape(&e.what), e.detail)
+}
+
+/// Send one message. UDP is fire-and-forget; TCP waits up to a few seconds for the connection and the write.
+pub fn send_syslog(target: &SyslogTarget, message: &str) -> std::io::Result<()> {
+    use std::net::{TcpStream, ToSocketAddrs, UdpSocket};
+    use std::time::Duration;
+    target.check().map_err(|m| std::io::Error::new(std::io::ErrorKind::InvalidInput, m))?;
+    let addr = (target.host.trim(), target.port).to_socket_addrs()?.next().ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "주소를 찾을 수 없습니다"))?;
+    if target.tcp {
+        let mut c = TcpStream::connect_timeout(&addr, Duration::from_secs(3))?;
+        c.set_write_timeout(Some(Duration::from_secs(3)))?;
+        c.write_all(format!("{message}\n").as_bytes())
+    } else {
+        let sock = UdpSocket::bind(if addr.is_ipv6() { "[::]:0" } else { "0.0.0.0:0" })?;
+        sock.send_to(message.as_bytes(), addr).map(|_| ())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -266,5 +341,47 @@ mod tests {
         assert_eq!((r.recent[0].who.as_str(), r.recent[0].what.as_str()), ("ro ot", "do it"));
         assert_eq!(r.recent[0].detail.chars().count(), MAX_DETAIL);
         assert_eq!(fs::read_to_string(&p).unwrap().lines().count(), 1, "one line per entry");
+    }
+
+    #[test]
+    fn a_syslog_message_is_rfc5424_and_cannot_be_broken_by_the_text() {
+        let e = Entry { n: 7, t: 1_700_000_000, who: "ho\"k".into(), what: "rec_delete".into(), detail: "park · web ] x".into(), prev: String::new(), h: String::new() };
+        assert_eq!(syslog_message(&e, "ADMIN-PC"), "<110>1 2023-11-14T22:13:20Z ADMIN-PC ess - audit [ess@32473 n=\"7\" who=\"ho\\\"k\" what=\"rec_delete\"] park · web ] x");
+        assert_eq!(rfc3339(0), "1970-01-01T00:00:00Z");
+        assert_eq!(rfc3339(951_782_400 + 86_399), "2000-02-29T23:59:59Z", "a leap day");
+        assert!(syslog_message(&e, "").contains(" - ess "), "no host name: the dash");
+    }
+
+    #[test]
+    fn targets_are_checked_and_messages_arrive_over_udp_and_tcp() {
+        use std::io::BufRead;
+        assert!(SyslogTarget { host: String::new(), port: 514, tcp: false }.check().is_err());
+        assert!(SyslogTarget { host: "a b".into(), port: 514, tcp: false }.check().is_err());
+        assert!(SyslogTarget { host: "log.example.com".into(), port: 0, tcp: true }.check().is_err());
+        assert!(SyslogTarget { host: "10.0.0.5".into(), port: 514, tcp: false }.check().is_ok());
+        // UDP
+        let u = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        u.set_read_timeout(Some(std::time::Duration::from_secs(3))).unwrap();
+        let t = SyslogTarget { host: "127.0.0.1".into(), port: u.local_addr().unwrap().port(), tcp: false };
+        send_syslog(&t, "<110>1 hello udp").unwrap();
+        let mut buf = [0u8; 256];
+        let n = u.recv(&mut buf).unwrap();
+        assert_eq!(&buf[..n], b"<110>1 hello udp");
+        // TCP, one message per line
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let t = SyslogTarget { host: "127.0.0.1".into(), port: l.local_addr().unwrap().port(), tcp: true };
+        let h = std::thread::spawn(move || {
+            let (c, _) = l.accept().unwrap();
+            let mut line = String::new();
+            std::io::BufReader::new(c).read_line(&mut line).unwrap();
+            line
+        });
+        send_syslog(&t, "<110>1 hello tcp").unwrap();
+        assert_eq!(h.join().unwrap(), "<110>1 hello tcp\n");
+        // nobody listening over TCP: an error, not a hang
+        let dead = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = dead.local_addr().unwrap().port();
+        drop(dead);
+        assert!(send_syslog(&SyslogTarget { host: "127.0.0.1".into(), port, tcp: true }, "x").is_err());
     }
 }

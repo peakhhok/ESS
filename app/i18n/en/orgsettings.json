@@ -221,5 +221,15 @@
  "보관 기간이 지나 자동 삭제됨": "Deleted automatically after the retention period",
  "기록 규칙을 바꿈": "Changed the recording rules",
  "한 일": "Action",
- "상세 내용": "Details"
+ "상세 내용": "Details",
+ "예: log.example.com 또는 10.0.0.5": "e.g. log.example.com or 10.0.0.5",
+ "아직 보낸 적이 없습니다.": "Nothing has been sent yet.",
+ "마지막 전달 실패 ({0}): {1}": "Last delivery failed ({0}): {1}",
+ "마지막 전달 성공 ({0})": "Last delivery succeeded ({0})",
+ "감사 기록 전달 (syslog)": "Audit log forwarding (syslog)",
+ "감사 기록에 한 줄이 생길 때마다 syslog 수집 서버로도 보냅니다(RFC 5424, 시설 13). 수집 서버에 따로 쌓이면 이 PC 의 파일이 지워져도 사본이 남습니다. 주소를 비워 저장하면 전달을 끕니다. 보내지 못해도 감사 기록 자체는 정상으로 남고, 전달 결과는 아래에 표시됩니다. UDP 는 도착을 확인하지 않고, TCP 는 한 줄에 한 메시지로 보냅니다. 암호화는 하지 않으니 같은 사내망의 수집 서버에만 보내세요.": "Every new audit log line is also sent to a syslog collector (RFC 5424, facility 13). Once it is stored on the collector, a copy survives even if this PC's file is deleted. Save with an empty address to switch it off. If sending fails, the audit log itself is still written and the result is shown below. UDP is not acknowledged; TCP sends one message per line. Nothing is encrypted, so send only to a collector on the same internal network.",
+ "수신 서버": "Collector",
+ "시험 메시지를 보냈습니다": "Test message sent",
+ "시험 전송": "Send test",
+ "감사 기록 전달 대상을 바꿈": "Changed the audit log forwarding target"
 }

@@ -38,6 +38,21 @@ const BACKUP_MAX_AGE_DAYS: u64 = 30;
 /// The certificate made by "접속 확인": long enough for one login, short enough to be harmless.
 const CHECK_LIFETIME_SECS: u64 = 5 * 60;
 
+/// The result of the last send to the syslog collector: (when, error text or empty when it went out).
+static SYSLOG_LAST: std::sync::Mutex<Option<(u64, String)>> = std::sync::Mutex::new(None);
+
+fn set_syslog_status(r: std::result::Result<(), String>) {
+    *SYSLOG_LAST.lock().unwrap_or_else(|e| e.into_inner()) = Some((now(), r.err().unwrap_or_default()));
+}
+
+pub fn syslog_status() -> Option<(u64, String)> {
+    SYSLOG_LAST.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+fn host_name() -> String {
+    std::env::var("COMPUTERNAME").or_else(|_| std::env::var("HOSTNAME")).unwrap_or_default()
+}
+
 fn now() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
@@ -152,6 +167,9 @@ pub struct OrgSettings {
     /// A member whose session cannot be recorded may not open a terminal at all.
     #[serde(default)]
     pub record_required: bool,
+    /// Where the audit log lines are also sent (a syslog collector); `None`: nowhere.
+    #[serde(default)]
+    pub syslog: Option<ess_host::auditlog::SyslogTarget>,
 }
 
 pub const RECORD_DAYS_DEFAULT: u32 = 90;
@@ -183,6 +201,7 @@ pub struct SettingsView {
     pub record_sessions: bool,
     pub record_days: u32,
     pub record_required: bool,
+    pub syslog: Option<ess_host::auditlog::SyslogTarget>,
 }
 
 #[derive(Debug, Serialize)]
@@ -610,7 +629,7 @@ impl OrgService {
                 issued,
                 backup_warning: s.backup_warning(t, BACKUP_MAX_AGE_DAYS).map(|w| w.to_string()),
                 path: self.path.display().to_string(),
-                settings: SettingsView { default_password_set: p.settings.default_password.is_some(), otp_required: p.settings.otp_required, cert_hours: (p.settings.cert_lifetime_secs() / 3600) as u32, cert_bind_ip: p.settings.cert_bind_ip, member_lock_minutes: p.settings.member_lock_minutes, record_sessions: p.settings.record_sessions, record_days: p.settings.record_days.unwrap_or(RECORD_DAYS_DEFAULT), record_required: p.settings.record_required },
+                settings: SettingsView { default_password_set: p.settings.default_password.is_some(), otp_required: p.settings.otp_required, cert_hours: (p.settings.cert_lifetime_secs() / 3600) as u32, cert_bind_ip: p.settings.cert_bind_ip, member_lock_minutes: p.settings.member_lock_minutes, record_sessions: p.settings.record_sessions, record_days: p.settings.record_days.unwrap_or(RECORD_DAYS_DEFAULT), record_required: p.settings.record_required, syslog: p.settings.syslog.clone() },
                 admin_account: admin_account_name(&org.name, &org.root().username),
                 emergency: EmergencyInfo { exists: p.emergency.is_some(), fingerprint: p.emergency.as_ref().map(|k| k.fingerprint.clone()), created_at: p.emergency.as_ref().map(|k| k.created_at), active: self.emergency_active() },
                 retired: org
@@ -829,7 +848,49 @@ impl OrgService {
         let who = s.data().org.root().username.clone();
         let head = ess_host::auditlog::append(&self.audit_path(), s.data().audit_head.as_ref(), now(), &who, what, detail).map_err(|e| inv(format!("감사 기록을 쓰지 못해 중단했습니다: {e}")))?;
         s.data_mut().audit_head = Some(head);
-        s.save().map_err(|_| inv("감사 기록의 끝 위치를 저장하지 못해 중단했습니다"))
+        s.save().map_err(|_| inv("감사 기록의 끝 위치를 저장하지 못해 중단했습니다"))?;
+        // also to the collector, if one is set: in the background and best effort (the file above is the record)
+        if let (Some(target), Some(entry)) = (s.data().settings.syslog.clone(), ess_host::auditlog::last(&self.audit_path())) {
+            std::thread::spawn(move || {
+                let res = ess_host::auditlog::send_syslog(&target, &ess_host::auditlog::syslog_message(&entry, &host_name()));
+                set_syslog_status(res.map_err(|e| e.to_string()));
+            });
+        }
+        Ok(())
+    }
+
+    /// Choose where audit lines are also sent (`None` switches it off). The change itself is an audit entry.
+    pub fn set_syslog(&self, target: Option<ess_host::auditlog::SyslogTarget>) -> Result<()> {
+        if let Some(t) = &target {
+            t.check().map_err(inv)?;
+        }
+        self.with(|s| {
+            let actor = Self::root_id(s);
+            authz::can(&s.data().org, &actor, &Action::AddServer, now()).map_err(org_err)?;
+            let before = s.data().settings.syslog.clone();
+            if before == target {
+                return Ok(());
+            }
+            let what = match &target {
+                Some(t) => format!("감사 기록 전달 대상: {}", t.label()),
+                None => "감사 기록 전달을 껐습니다".to_string(),
+            };
+            s.data_mut().settings.syslog = target;
+            if let Err(e) = self.audit_in(s, "syslog_set", &what) {
+                s.data_mut().settings.syslog = before;
+                return Err(e);
+            }
+            Ok(())
+        })
+    }
+
+    /// Send one test line to the collector that is set now and say what happened.
+    pub fn syslog_test(&self) -> Result<()> {
+        let target = self.with(|s| Ok(s.data().settings.syslog.clone()))?.ok_or_else(|| inv("전달 대상이 정해져 있지 않습니다"))?;
+        let entry = ess_host::auditlog::Entry { n: 0, t: now(), who: "ess".into(), what: "syslog_test".into(), detail: "ESS 감사 기록 전달 시험".into(), prev: String::new(), h: String::new() };
+        let r = ess_host::auditlog::send_syslog(&target, &ess_host::auditlog::syslog_message(&entry, &host_name())).map_err(|e| e.to_string());
+        set_syslog_status(r.clone());
+        r.map_err(|e| inv(format!("보내지 못했습니다: {e}")))
     }
 
     pub fn audit(&self, what: &str, detail: &str) -> Result<()> {
@@ -1556,6 +1617,45 @@ mod tests {
         // the next entry carries on the chain
         s.audit("rec_export", "x").unwrap();
         assert!(s.audit_report().unwrap().ok);
+    }
+
+    #[test]
+    fn audit_lines_also_go_to_the_syslog_collector_that_is_set() {
+        let (_d, s) = svc();
+        s.create("Acme", "hhok", PW).unwrap();
+        let u = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        u.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
+        let port = u.local_addr().unwrap().port();
+        assert!(s.set_syslog(Some(ess_host::auditlog::SyslogTarget { host: "bad host".into(), port, tcp: false })).is_err());
+        assert!(s.syslog_test().is_err(), "no target yet");
+        s.set_syslog(Some(ess_host::auditlog::SyslogTarget { host: "127.0.0.1".into(), port, tcp: false })).unwrap();
+        let mut got = Vec::new();
+        let mut buf = [0u8; 2048];
+        // the change of the target is itself an entry and is sent; then a test line; then another action
+        s.syslog_test().unwrap();
+        s.audit("rec_view", "park · web").unwrap();
+        for _ in 0..3 {
+            let n = u.recv(&mut buf).unwrap();
+            got.push(String::from_utf8_lossy(&buf[..n]).to_string());
+        }
+        assert!(got.iter().all(|m| m.starts_with("<110>1 ")), "{got:?}");
+        assert!(got.iter().any(|m| m.contains("what=\"syslog_set\"") && m.contains(&format!("127.0.0.1:{port} (UDP)"))), "{got:?}");
+        assert!(got.iter().any(|m| m.contains("what=\"syslog_test\"")), "{got:?}");
+        assert!(got.iter().any(|m| m.contains("what=\"rec_view\"") && m.ends_with("park · web") && m.contains("who=\"hhok\"")), "{got:?}");
+        assert!(syslog_status().is_some_and(|(_, e)| e.is_empty()));
+        // switched off: nothing more is sent, and the log still records
+        s.set_syslog(None).unwrap();
+        u.set_read_timeout(Some(std::time::Duration::from_millis(300))).unwrap();
+        let _ = u.recv(&mut buf); // the "switched off" line itself may or may not have been sent before the setting changed
+        s.audit("rec_view", "again").unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let mut extra = 0;
+        while u.recv(&mut buf).is_ok() {
+            extra += 1;
+        }
+        assert_eq!(extra, 0, "nothing after it was switched off");
+        assert!(s.audit_report().unwrap().ok);
+        assert!(s.view().unwrap().settings.syslog.is_none());
     }
 
     #[test]
