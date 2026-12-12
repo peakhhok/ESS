@@ -279,17 +279,37 @@ fn local_ips() -> Vec<String> {
     out
 }
 
+/// Why the listener could not be opened the last time (a port that is taken, ...). Shown on the screen.
+static LINK_ERROR: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+fn set_link_error(err: Option<String>) {
+    *LINK_ERROR.lock().unwrap_or_else(|x| x.into_inner()) = err;
+}
+
 fn link_status(o: &OrgService) -> R<Value> {
-    let (port, enabled) = o.link_config().map_err(e)?;
+    let (port, _) = o.link_config().map_err(e)?;
     let (_, fingerprint) = o.link_identity().map_err(e)?;
-    Ok(json!({ "port": port, "enabled": enabled, "listening": o.link_listening().map(|a| a.to_string()), "fingerprint": fingerprint, "ips": local_ips() }))
+    let error = LINK_ERROR.lock().unwrap_or_else(|x| x.into_inner()).clone();
+    Ok(json!({ "port": port, "listening": o.link_listening().map(|a| a.to_string()), "error": error, "fingerprint": fingerprint, "ips": local_ips() }))
 }
 
 /// Start listening for members' PCs (replacing an earlier listener).
 async fn link_up(o: &std::sync::Arc<OrgService>, port: u16) -> R<()> {
     let (identity, _) = o.link_identity().map_err(e)?;
     o.link_set_server(None);
-    let listener = tokio::net::TcpListener::bind(("0.0.0.0", port)).await.map_err(|x| format!("{port} 번 포트를 열지 못했습니다 (이미 쓰고 있거나 권한이 없습니다): {x}"))?;
+    // The listener that was just stopped lets go of its port a moment later (its task ends at its next
+    // await), so "in use" right after a restart on the same port is tried again for a short while.
+    let mut tries = 0;
+    let listener = loop {
+        match tokio::net::TcpListener::bind(("0.0.0.0", port)).await {
+            Ok(l) => break l,
+            Err(x) if x.kind() == std::io::ErrorKind::AddrInUse && tries < 20 => {
+                tries += 1;
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            }
+            Err(x) => return Err(format!("{port} 번 포트를 열지 못했습니다 (이미 쓰고 있거나 권한이 없습니다): {x}")),
+        }
+    };
     let o2 = o.clone();
     let handler: ess_link::Handler = std::sync::Arc::new(move |ip, req| {
         let o = o2.clone();
@@ -302,13 +322,18 @@ async fn link_up(o: &std::sync::Arc<OrgService>, port: u16) -> R<()> {
     Ok(())
 }
 
-/// After the organization file opens: listen again if the host had it switched on.
+/// After the organization file opens (or is made): listen for members' PCs. This host exists to serve them, so
+/// there is no switch: the listener is up whenever the organization file is open, on the saved port (8443 at
+/// first). It stays up while the vault is locked and goes down with the app. A port that cannot be opened is
+/// kept as an error the settings screen shows, with the port field to choose another one.
 async fn link_resume(o: &std::sync::Arc<OrgService>) -> Option<String> {
-    let (port, enabled) = o.link_config().ok()?;
-    if !enabled {
+    if o.link_listening().is_some() {
         return None;
     }
-    link_up(o, port).await.err()
+    let (port, _) = o.link_config().ok()?;
+    let err = link_up(o, port).await.err();
+    set_link_error(err.clone());
+    err
 }
 
 /// A random key for a new organization file: 256 bits, hex. Nobody ever types it.
@@ -368,7 +393,8 @@ pub async fn call(app: AppHandle, state: State<'_, AppState>, op: &str, a: Value
                 let _ = state.svc.set_org_key(None);
                 return Err(e(err));
             }
-            ok(json!({}))
+            // a new organization starts taking members' sign-ins at once
+            ok(json!({ "link_error": link_resume(&o).await }))
         }
         "unlock" => {
             #[derive(Deserialize)]
@@ -992,17 +1018,62 @@ pub async fn call(app: AppHandle, state: State<'_, AppState>, op: &str, a: Value
             if port < 1024 {
                 return Err("1024 이상의 포트를 쓰세요 (예: 8443)".into());
             }
-            link_up(&o, port).await?;
+            let (old, _) = o.link_config().map_err(e)?;
+            if let Err(err) = link_up(&o, port).await {
+                // the new port could not be opened: go back to the one that worked
+                if port != old {
+                    let _ = link_up(&o, old).await;
+                }
+                set_link_error(Some(err.clone()));
+                return Err(err);
+            }
+            set_link_error(None);
             o.link_remember(port, true).map_err(e)?;
             ok(link_status(&o)?)
         }
-        "link_stop" => {
-            o.authorize(ess_host::authz::Action::AddServer).map_err(e)?;
-            o.link_set_server(None);
-            let (port, _) = o.link_config().map_err(e)?;
-            o.link_remember(port, false).map_err(e)?;
-            ok(link_status(&o)?)
-        }
+        // "link_stop" is gone: a host that exists to serve members does not switch itself off. Closing the
+        // app (or locking the organization file) ends it.
         other => Err(format!("unknown organization operation: {other}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A port that is free right now.
+    fn free_port() -> u16 {
+        std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
+    }
+
+    #[tokio::test]
+    async fn the_host_takes_members_whenever_the_organization_file_is_open_with_no_switch_to_turn_it_off() {
+        let d = tempfile::tempdir().unwrap();
+        let o = std::sync::Arc::new(OrgService::new(d.path().join("organization.ess-org")));
+        o.create("Acme", "hhok", "correct horse battery staple").unwrap();
+        // an organization an older version left "switched off" is picked up too
+        let port = free_port();
+        o.link_remember(port, false).unwrap();
+        assert!(o.link_listening().is_none());
+        assert_eq!(link_resume(&o).await, None, "a free port opens without an error");
+        assert_eq!(o.link_listening().map(|a| a.port()), Some(port));
+        // asking again while it is up changes nothing (no rebinding of its own port)
+        assert_eq!(link_resume(&o).await, None);
+        assert_eq!(o.link_listening().map(|a| a.port()), Some(port));
+        // the file locks: the listener goes with it; opening it again brings the listener back
+        o.lock();
+        assert!(o.link_listening().is_none());
+        o.unlock("correct horse battery staple").unwrap();
+        assert_eq!(link_resume(&o).await, None);
+        assert_eq!(o.link_listening().map(|a| a.port()), Some(port));
+        // a port someone else holds is an error the screen can show, not a silent "on"
+        o.link_set_server(None);
+        let taken = std::net::TcpListener::bind("0.0.0.0:0").unwrap();
+        let tp = taken.local_addr().unwrap().port();
+        o.link_remember(tp, true).unwrap();
+        let err = link_resume(&o).await.expect("the port is taken");
+        assert!(err.contains(&tp.to_string()), "{err}");
+        assert!(o.link_listening().is_none());
+        assert_eq!(link_status(&o).unwrap()["error"].as_str().map(|s| s.contains(&tp.to_string())), Some(true));
     }
 }

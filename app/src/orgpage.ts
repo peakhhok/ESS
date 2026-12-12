@@ -122,7 +122,8 @@ function paintCreate(page: HTMLElement, repaint: () => Promise<void>, back?: () 
   const go = h("button", { class: "btn primary", onclick: async () => {
     go.disabled = true;
     try {
-      await api.org("create", { name: name.value, root_username: user.value.trim() });
+      const made = await api.org<{ link_error?: string | null }>("create", { name: name.value, root_username: user.value.trim() });
+      if (made?.link_error) toast(t("구성원 접속을 다시 켜지 못했습니다: {0}", made.link_error), "err");
       toast(t("조직을 만들었습니다. 설정의 '백업 파일 만들기'에서 '조직 포함'으로 백업해 두세요."));
       await repaint();
     } catch (e) {
@@ -297,7 +298,7 @@ function serverDiffers(s: OrgServerView): boolean {
   return !same(s.wanted, s.installed) || !same(s.wanted_sudo ?? [], s.installed_sudo ?? []);
 }
 
-type LinkStatus = { port: number; enabled: boolean; listening: string | null; fingerprint: string; ips: string[] };
+type LinkStatus = { port: number; listening: string | null; error: string | null; fingerprint: string; ips: string[] };
 
 /** What needs a look: servers not set up, servers that differ from the organization, names waiting to be checked. */
 export function orgTodoItems(v: OrgView, repaint: () => Promise<void>): Node[] {
@@ -320,14 +321,14 @@ export function orgDoorCard(cls = "card org-form"): HTMLElement {
     try { l = await api.org<LinkStatus>("link_status"); } catch (e) { clear(box); box.append(h("p", { class: "err" }, errText(e))); return; }
     clear(box);
     const port = h("input", { type: "number", min: "1024", max: "65535", value: String(l.port), style: "width:6.5em" }) as HTMLInputElement;
-    const act = (op: "link_start" | "link_stop") => busy(async () => { await api.org(op, { port: Number(port.value) }); await draw(); });
+    const apply = busy(async () => { await api.org("link_start", { port: Number(port.value) }); await draw(); });
     box.append(
       h("h2", {}, t("구성원 접속"), " ", h("span", { class: `pill ${l.listening ? "ok" : "warn"}` }, l.listening ? t("켜짐") : t("꺼짐"))),
-      h("p", { class: "hint" }, t("켜 두면 구성원이 자기 PC 에서 이 PC 로 로그인해 접속 인증서를 받습니다. 이 프로그램이 켜져 있는 동안 받을 수 있고, 금고를 잠가도 접속은 계속됩니다.")),
+      h("p", { class: "hint" }, t("조직 파일이 열려 있는 동안 구성원이 자기 PC 에서 이 PC 로 로그인해 접속 인증서를 받습니다. 이 프로그램을 끄면 접속도 끝나고, 금고를 잠가도 접속은 계속됩니다. 처음 열 때 Windows 방화벽이 허용 여부를 물으면 허용해야 구성원이 들어올 수 있습니다.")),
+      ...(l.error ? [h("p", { class: "err" }, l.error)] : []),
       ...(l.ips.length ? l.ips.map((ip) => h("div", { class: "org-kv" }, h("span", { class: "k" }, t("호스트 주소")), h("code", { class: "v" }, `${ip}:${l.port}`), h("button", { class: "btn small", onclick: () => void copyText(`${ip}:${l.port}`) }, t("복사")))) : [h("div", { class: "hint" }, t("이 PC 의 주소를 알아내지 못했습니다. 직접 알려 주세요."))]),
       h("div", { class: "actions" }, h("span", { class: "hint", style: "align-self:center" }, t("포트")), port,
-        l.listening ? h("button", { class: "btn", onclick: act("link_stop") }, t("끄기")) : null,
-        h("button", { class: "btn primary", onclick: act("link_start") }, l.listening ? t("포트 바꿔 다시 켜기") : t("켜기"))));
+        h("button", { class: "btn primary", onclick: apply }, l.listening ? t("포트 바꾸기") : t("다시 열기"))));
   };
   void draw();
 
