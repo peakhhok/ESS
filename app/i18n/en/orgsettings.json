@@ -175,5 +175,15 @@
  "기록이 꺼져 있습니다. '조직 설정'의 '구성원 터미널 기록'을 켜면 구성원이 연 터미널이 여기에 쌓입니다.": "Recording is off. Turn on 'Member terminal recording' in the organization settings and members' terminals will appear here.",
  "줄을 누르면 내용을 볼 수 있습니다. 기록은 {0}일 뒤 자동으로 지워집니다.": "Click a row to read it. Recordings are deleted automatically after {0} days.",
  "이 조직은 터미널에 나오는 내용을 기록합니다. 기록을 보낼 수 없으면 터미널이 열리지 않거나 닫힙니다.": "This organization records what terminals show. If the recording cannot be sent, the terminal will not open or will be closed.",
- "이 조직은 터미널에 나오는 내용을 기록합니다. 비밀번호처럼 화면에 나오지 않는 입력은 남지 않습니다.": "This organization records what terminals show. Input that is not shown on screen, such as passwords, is not kept."
+ "이 조직은 터미널에 나오는 내용을 기록합니다. 비밀번호처럼 화면에 나오지 않는 입력은 남지 않습니다.": "This organization records what terminals show. Input that is not shown on screen, such as passwords, is not kept.",
+ "{0}초": "{0}s",
+ "{0}분 {1}초": "{0}m {1}s",
+ "{0}시간 {1}분": "{0}h {1}m",
+ "끝 기록 없음": "No end record",
+ "접속 주소: {0}": "From: {0}",
+ "인증서 일련번호: {0}": "Certificate serial: {0}",
+ "끝: {0} ({1})": "Ended: {0} ({1})",
+ "끝 기록 없음 — 아직 진행 중이거나 중간에 끊긴 기록입니다.": "No end record: still in progress, or it was cut off.",
+ "길이": "Length",
+ "접속 주소": "Source address"
 }

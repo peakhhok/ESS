@@ -616,7 +616,7 @@ impl OrgService {
         let stale: Vec<String> = recs.iter().filter(|(_, r)| t.saturating_sub(r.last) >= REC_IDLE_SECS).map(|(k, _)| k.clone()).collect();
         for k in stale {
             if let Some(r) = recs.remove(&k) {
-                let _ = r.writer.finish_or_discard();
+                let _ = r.writer.finish_or_discard_at(r.last);
             }
         }
     }
@@ -634,17 +634,19 @@ impl OrgService {
     }
 
     /// A signed-in member opens a terminal on a server they may reach: start its recording.
-    pub fn link_rec_start(&self, tok: &str, server_id: &str) -> Result<String> {
+    pub fn link_rec_start(&self, tok: &str, server_id: &str, ip: IpAddr) -> Result<String> {
         let t = now();
         let (id, _) = self.session(tok, &[Stage::Ready], t)?;
-        let (key, username, server_name, days) = self.with(|s| {
+        let (key, username, server_name, days, cert_serial) = self.with(|s| {
             if !s.data().settings.record_sessions {
                 return Err(inv("이 조직은 터미널을 기록하지 않습니다"));
             }
             let m = Self::live_member(s, &id)?;
             s.data().org.effective_grant(&id, server_id, t).ok_or_else(|| inv("이 서버에 대한 권한이 없거나 만료됐습니다"))?;
             let server = s.data().org.server(server_id).ok_or_else(|| inv("서버를 찾을 수 없습니다"))?;
-            Ok((Self::rec_key(s), m.username.clone(), server.name.clone(), s.data().settings.record_days.unwrap_or(RECORD_DAYS_DEFAULT)))
+            // the certificate this session was opened with: the member's newest one for this server that is valid now
+            let cert_serial = s.data().org.issued.iter().filter(|c| c.user_id == id && c.server_ids.iter().any(|x| x == server_id) && c.issued_at <= t && c.valid_before >= t).max_by_key(|c| c.issued_at).map(|c| c.serial);
+            Ok((Self::rec_key(s), m.username.clone(), server.name.clone(), s.data().settings.record_days.unwrap_or(RECORD_DAYS_DEFAULT), cert_serial))
         })?;
         // the limits are checked before a file is made, and once more when it is entered (two starts at once)
         let room = |recs: &mut HashMap<String, Rec>| -> Result<()> {
@@ -663,7 +665,8 @@ impl OrgService {
         if mine >= ess_core::sesslog::MAX_MEMBER_BYTES || all >= ess_core::sesslog::MAX_TOTAL_BYTES {
             return Err(inv("이 조직의 터미널 기록 저장 공간이 가득 차 새 기록을 시작할 수 없습니다. 관리자가 오래된 기록을 지우거나 보관 기간을 줄여야 합니다"));
         }
-        let writer = ess_core::sesslog::LogWriter::create_for(&self.rec_root(), key, server_id, &server_name, &username, t).map_err(|e| inv(format!("기록을 시작하지 못했습니다: {e}")))?;
+        let origin = ess_core::sesslog::Origin { source: ip.to_string(), cert_serial };
+        let writer = ess_core::sesslog::LogWriter::create_with(&self.rec_root(), key, server_id, &server_name, &username, &origin, t).map_err(|e| inv(format!("기록을 시작하지 못했습니다: {e}")))?;
         let rec_id = token();
         let mut recs = self.link().recs.lock().unwrap_or_else(|e| e.into_inner());
         if let Err(e) = room(&mut recs) {
@@ -733,6 +736,12 @@ impl OrgService {
     pub fn rec_text(&self, id: &str, max: usize) -> Result<(ess_core::sesslog::LogMeta, String, bool)> {
         let key = self.with(|s| Ok(Self::rec_key(s)))?;
         ess_core::sesslog::read_text(&self.rec_root(), &key, id, max)
+    }
+
+    /// When the recording was closed properly (None: still being written, or cut off).
+    pub fn rec_ended(&self, id: &str) -> Option<u64> {
+        let key = self.with(|s| Ok(Self::rec_key(s))).ok()?;
+        ess_core::sesslog::read_ended(&self.rec_root(), &key, id)
     }
 
     pub fn rec_delete(&self, id: &str) -> Result<()> {
@@ -873,7 +882,7 @@ fn handle_blocking(svc: &OrgService, ip: IpAddr, req: &Value) -> Value {
         "totp_confirm" => svc.link_totp_confirm(&tok, &text(req, "code")).map(|st| json!({ "ok": true, "stage": st })),
         "servers" => svc.link_servers(&tok).map(|v| json!({ "ok": true, "servers": v, "record": svc.link_record_flags().0, "record_required": svc.link_record_flags().1 })),
         "issue" => svc.link_issue(&tok, &text(req, "server_id"), &text(req, "public_key")).map(|i| json!({ "ok": true, "certificate": i.certificate, "account": i.account, "host": i.host, "port": i.port, "server_name": i.server_name, "valid_before": i.valid_before, "host_key_fingerprint": i.host_key_fingerprint, "record": svc.link_record_flags().0, "record_required": svc.link_record_flags().1 })),
-        "rec_start" => svc.link_rec_start(&tok, &text(req, "server_id")).map(|id| json!({ "ok": true, "rec_id": id })),
+        "rec_start" => svc.link_rec_start(&tok, &text(req, "server_id"), ip).map(|id| json!({ "ok": true, "rec_id": id })),
         "rec_data" => svc.link_rec_data(&tok, &text(req, "rec_id"), req.get("seq").and_then(Value::as_u64).unwrap_or(u64::MAX), &text(req, "data")).map(|_| json!({ "ok": true })),
         "rec_end" => svc.link_rec_end(&tok, &text(req, "rec_id")).map(|_| json!({ "ok": true })),
         "info" => svc.link_info().map(|(org, otp)| json!({ "ok": true, "org": org, "otp": otp })),

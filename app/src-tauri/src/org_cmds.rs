@@ -902,8 +902,8 @@ pub async fn call(_app: AppHandle, state: State<'_, AppState>, op: &str, a: Valu
             }
             let a: A = args(&a)?;
             let o2 = o.clone();
-            let (meta, text, cut) = tauri::async_runtime::spawn_blocking(move || o2.rec_text(&a.id, ess_core::sesslog::MAX_TEXT_BYTES)).await.map_err(|x| x.to_string())?.map_err(e)?;
-            ok(json!({ "server_name": meta.server_name, "member": meta.member, "started": meta.started, "text": text, "cut": cut }))
+            let (meta, text, cut, ended) = tauri::async_runtime::spawn_blocking(move || o2.rec_text(&a.id, ess_core::sesslog::MAX_TEXT_BYTES).map(|(m, t, c)| (m, t, c, o2.rec_ended(&a.id)))).await.map_err(|x| x.to_string())?.map_err(e)?;
+            ok(json!({ "server_name": meta.server_name, "member": meta.member, "started": meta.started, "text": text, "cut": cut, "source": meta.source, "cert_serial": meta.cert_serial, "ended": ended }))
         }
         "rec_delete" => {
             #[derive(Deserialize)]

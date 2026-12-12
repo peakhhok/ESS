@@ -7,7 +7,8 @@
 //! ```text
 //! "ESSLOG1\n" | file id (16 random bytes) | { u32 BE length | nonce(24) || AEAD ciphertext }*
 //! record AAD  = "ESSLOG1\n" | file id | counter (u64 BE) | kind (1 byte)
-//! kind 0 = meta (JSON), kind 1 = terminal output, kind 2 = note
+//! kind 0 = meta (JSON), kind 1 = terminal output, kind 2 = note, kind 3 = end (JSON, last record of an organization
+//! recording that was closed properly: a file without one was cut off or is still being written)
 //! ```
 //!
 //! The counter in the associated data makes a record that is removed, repeated or moved fail to open.
@@ -33,6 +34,7 @@ const MAGIC: &[u8; 8] = b"ESSLOG1\n";
 const KIND_META: u8 = 0;
 const KIND_DATA: u8 = 1;
 const KIND_NOTE: u8 = 2;
+const KIND_END: u8 = 3;
 /// A record is flushed to disk when this much output is waiting.
 const FLUSH_BYTES: usize = 16 * 1024;
 /// ... or when it has waited this long.
@@ -74,6 +76,24 @@ pub struct LogMeta {
     /// An organization recording: whose terminal it was (empty for a personal recording).
     #[serde(default)]
     pub member: String,
+    /// An organization recording: the address the member's PC connected from (empty when unknown).
+    #[serde(default)]
+    pub source: String,
+    /// An organization recording: the serial of the certificate that opened the session, as in the issuance log.
+    #[serde(default)]
+    pub cert_serial: Option<u64>,
+}
+
+/// What the organization knows about a session besides whose terminal it is.
+#[derive(Debug, Clone, Default)]
+pub struct Origin {
+    pub source: String,
+    pub cert_serial: Option<u64>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct EndRecord {
+    ended: u64,
 }
 
 /// One recording as listed.
@@ -88,6 +108,17 @@ pub struct LogInfo {
     pub member: String,
     /// Size of the file on disk.
     pub bytes: u64,
+    /// Where the member's PC connected from (organization recordings; empty when unknown).
+    pub source: String,
+    /// The certificate that opened the session (organization recordings).
+    pub cert_serial: Option<u64>,
+    /// When the recording was closed properly. `None`: it is still being written, or it was cut off (a crash, a lost
+    /// connection, or the end of the file removed).
+    pub ended: Option<u64>,
+}
+
+fn unix_now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
 fn aad(file_id: &[u8; 16], counter: u64, kind: u8) -> Vec<u8> {
@@ -147,6 +178,8 @@ pub struct LogWriter {
     /// member cannot hide commands by switching to the alternate screen by hand.
     keep_alt: bool,
     alt_kept: usize,
+    /// Closing writes an end record (organization recordings).
+    ends: bool,
     /// The start of an escape sequence that the next chunk may finish.
     carry: Vec<u8>,
     last_flush: Instant,
@@ -159,6 +192,12 @@ impl LogWriter {
 
     /// Like [`Self::create`], for an organization recording of `member`'s terminal.
     pub fn create_for(root: &Path, key: SecretKey, server_id: &str, server_name: &str, member: &str, now: u64) -> Result<Self> {
+        Self::create_with(root, key, server_id, server_name, member, &Origin::default(), now)
+    }
+
+    /// An organization recording that also says where the session came from and which certificate opened it. It is
+    /// closed with an end record, so a file that lacks one is known to have been cut off.
+    pub fn create_with(root: &Path, key: SecretKey, server_id: &str, server_name: &str, member: &str, origin: &Origin, now: u64) -> Result<Self> {
         if !plain_name(server_id) {
             return Err(Error::Invalid("bad server id".into()));
         }
@@ -188,8 +227,8 @@ impl LogWriter {
         let file_id: [u8; 16] = crypto::random_bytes();
         file.write_all(MAGIC)?;
         file.write_all(&file_id)?;
-        let mut w = Self { file, path, good_len: (MAGIC.len() + 16) as u64, noted: false, key, file_id, counter: 0, buf: Vec::new(), recorded: 0, capped: false, alt: false, keep_alt: !member.is_empty(), alt_kept: 0, carry: Vec::new(), last_flush: Instant::now() };
-        let meta = serde_json::to_vec(&LogMeta { server_id: server_id.into(), server_name: server_name.chars().take(200).collect(), started: now, member: member.chars().take(100).collect() })?;
+        let mut w = Self { file, path, good_len: (MAGIC.len() + 16) as u64, noted: false, key, file_id, counter: 0, buf: Vec::new(), recorded: 0, capped: false, alt: false, keep_alt: !member.is_empty(), ends: !member.is_empty(), alt_kept: 0, carry: Vec::new(), last_flush: Instant::now() };
+        let meta = serde_json::to_vec(&LogMeta { server_id: server_id.into(), server_name: server_name.chars().take(200).collect(), started: now, member: member.chars().take(100).collect(), source: origin.source.chars().take(64).collect(), cert_serial: origin.cert_serial })?;
         if let Err(e) = w.record(KIND_META, &meta) {
             let _ = fs::remove_file(&w.path);
             return Err(e);
@@ -275,6 +314,12 @@ impl LogWriter {
 
     /// Like [`Self::finish`], but a recording with nothing in it is removed instead of left as an empty file.
     pub fn finish_or_discard(self) -> Result<()> {
+        self.finish_or_discard_at(unix_now())
+    }
+
+    /// [`Self::finish_or_discard`] with the time the session really ended (a recording closed later because the
+    /// member's PC went quiet ends when it was last heard from).
+    pub fn finish_or_discard_at(self, ended: u64) -> Result<()> {
         if self.is_empty() {
             let _ = fs::remove_file(&self.path);
             if let Some(dir) = self.path.parent() {
@@ -282,16 +327,23 @@ impl LogWriter {
             }
             return Ok(());
         }
-        self.finish()
+        self.finish_at(ended)
     }
 
     /// Write what is left and close the recording.
-    pub fn finish(mut self) -> Result<()> {
+    pub fn finish(self) -> Result<()> {
+        self.finish_at(unix_now())
+    }
+
+    pub fn finish_at(mut self, ended: u64) -> Result<()> {
         if !self.alt && !self.capped && !self.carry.is_empty() {
             let c = std::mem::take(&mut self.carry);
             self.buf.extend_from_slice(&c);
         }
         self.flush()?;
+        if self.ends {
+            self.record(KIND_END, &serde_json::to_vec(&EndRecord { ended })?)?;
+        }
         self.file.sync_data().ok();
         Ok(())
     }
@@ -417,12 +469,16 @@ fn read_file(path: &Path, key: &SecretKey, want_data: bool, max_data: usize) -> 
         // A record that does not open means the file was changed: that is an error, never a quietly shorter recording.
         let plain = match crypto::open_bytes(key, &aad(&file_id, counter, kind), &blob) {
             Ok(p) => (kind, p),
-            Err(_) if kind == KIND_DATA => (KIND_NOTE, crypto::open_bytes(key, &aad(&file_id, counter, KIND_NOTE), &blob)?),
+            Err(_) if kind == KIND_DATA => match crypto::open_bytes(key, &aad(&file_id, counter, KIND_NOTE), &blob) {
+                Ok(p) => (KIND_NOTE, p),
+                Err(_) => (KIND_END, crypto::open_bytes(key, &aad(&file_id, counter, KIND_END), &blob)?),
+            },
             Err(e) => return Err(e),
         };
         counter += 1;
         match plain.0 {
             KIND_META => meta = Some(serde_json::from_slice(&plain.1).map_err(|e| Error::Format(e.to_string()))?),
+            KIND_END => {}
             _ => {
                 if data.len() + plain.1.len() > max_data {
                     let room = max_data.saturating_sub(data.len());
@@ -438,6 +494,43 @@ fn read_file(path: &Path, key: &SecretKey, want_data: bool, max_data: usize) -> 
         }
     }
     Ok((meta.ok_or_else(|| Error::Format("recording has no header".into()))?, data, cut))
+}
+
+/// When a recording was closed properly: the last record, if it is an end record. Only the lengths of the records
+/// before it are read, so listing many recordings stays cheap. `None` for a recording that was cut off.
+fn file_end(path: &Path, key: &SecretKey) -> Option<u64> {
+    let mut f = fs::File::open(path).ok()?;
+    let total = f.metadata().ok()?.len();
+    let mut head = [0u8; 24];
+    f.read_exact(&mut head).ok()?;
+    if &head[..8] != MAGIC {
+        return None;
+    }
+    let mut file_id = [0u8; 16];
+    file_id.copy_from_slice(&head[8..]);
+    let mut pos = 24u64;
+    let (mut counter, mut last): (u64, Option<(u64, u64, u64)>) = (0, None); // the last record: position, length, counter
+    while pos + 4 <= total {
+        let mut len = [0u8; 4];
+        f.read_exact(&mut len).ok()?;
+        let n = u32::from_be_bytes(len) as u64;
+        if n as usize > MAX_RECORD || pos + 4 + n > total {
+            return None;
+        }
+        last = Some((pos + 4, n, counter));
+        counter += 1;
+        pos += 4 + n;
+        std::io::Seek::seek(&mut f, std::io::SeekFrom::Start(pos)).ok()?;
+    }
+    let (at, n, c) = last?;
+    if c == 0 {
+        return None;
+    }
+    std::io::Seek::seek(&mut f, std::io::SeekFrom::Start(at)).ok()?;
+    let mut blob = vec![0u8; n as usize];
+    f.read_exact(&mut blob).ok()?;
+    let plain = crypto::open_bytes(key, &aad(&file_id, c, KIND_END), &blob).ok()?;
+    serde_json::from_slice::<EndRecord>(&plain).ok().map(|e| e.ended)
 }
 
 /// All recordings (of one server, or of every server), newest first. Files that cannot be read are skipped.
@@ -458,7 +551,7 @@ pub fn list(root: &Path, key: &SecretKey, server_id: Option<&str>) -> Vec<LogInf
             }
             let Ok(meta) = read_file(&f.path(), key, false, 0).map(|r| r.0) else { continue };
             let bytes = f.metadata().map(|m| m.len()).unwrap_or(0);
-            out.push(LogInfo { id: format!("{sid}/{stem}"), server_id: sid.clone(), server_name: meta.server_name, started: meta.started, member: meta.member, bytes });
+            out.push(LogInfo { id: format!("{sid}/{stem}"), server_id: sid.clone(), server_name: meta.server_name, started: meta.started, member: meta.member, bytes, source: meta.source, cert_serial: meta.cert_serial, ended: file_end(&f.path(), key) });
         }
     }
     out.sort_by(|a, b| b.started.cmp(&a.started).then_with(|| b.id.cmp(&a.id)));
@@ -469,6 +562,11 @@ pub fn list(root: &Path, key: &SecretKey, server_id: Option<&str>) -> Vec<LogInf
 pub fn read_text(root: &Path, key: &SecretKey, id: &str, max: usize) -> Result<(LogMeta, String, bool)> {
     let (meta, data, cut) = read_file(&file_for(root, id)?, key, true, max)?;
     Ok((meta, to_text(&data), cut))
+}
+
+/// When the recording `id` was closed properly (see [`LogInfo::ended`]).
+pub fn read_ended(root: &Path, key: &SecretKey, id: &str) -> Option<u64> {
+    file_end(&file_for(root, id).ok()?, key)
 }
 
 pub fn delete(root: &Path, id: &str) -> Result<()> {
@@ -696,6 +794,65 @@ mod tests {
         let other = derive_key(&Zeroizing::new([8u8; KEY_LEN]));
         assert!(list(d.path(), &other, None).is_empty(), "another key cannot even list it");
         assert!(read_text(d.path(), &other, &info.id, MAX_TEXT_BYTES).is_err());
+    }
+
+    #[test]
+    fn an_organization_recording_says_where_it_came_from_and_when_it_was_closed() {
+        let d = tempfile::tempdir().unwrap();
+        let origin = Origin { source: "203.0.113.7".into(), cert_serial: Some(41) };
+        let mut w = LogWriter::create_with(d.path(), key(), "s", "web", "park", &origin, 100).unwrap();
+        w.write(b"hello\n").unwrap();
+        w.flush().unwrap();
+        let live = one(d.path(), &key());
+        assert_eq!((live.source.as_str(), live.cert_serial, live.ended), ("203.0.113.7", Some(41), None), "still being written");
+        w.finish_at(160).unwrap();
+        let i = one(d.path(), &key());
+        assert_eq!((i.member.as_str(), i.source.as_str(), i.cert_serial, i.ended), ("park", "203.0.113.7", Some(41), Some(160)));
+        assert_eq!(read_ended(d.path(), &key(), &i.id), Some(160));
+        let (meta, text, cut) = read_text(d.path(), &key(), &i.id, MAX_TEXT_BYTES).unwrap();
+        assert_eq!((text.as_str(), cut, meta.cert_serial), ("hello\n", false, Some(41)), "the end record is not output");
+        // a cut-off cap still ends properly
+        let mut c = LogWriter::create_with(d.path(), key(), "s2", "db", "kim", &Origin::default(), 200).unwrap();
+        c.write(b"x").unwrap();
+        c.finish_at(210).unwrap();
+        assert_eq!(list(d.path(), &key(), Some("s2"))[0].ended, Some(210));
+    }
+
+    #[test]
+    fn a_recording_without_its_end_is_shown_as_cut_off() {
+        let d = tempfile::tempdir().unwrap();
+        let mut w = LogWriter::create_with(d.path(), key(), "s", "web", "park", &Origin::default(), 100).unwrap();
+        w.write(b"one\n").unwrap();
+        w.flush().unwrap();
+        w.write(b"two\n").unwrap();
+        w.flush().unwrap();
+        w.finish_at(150).unwrap();
+        let id = one(d.path(), &key()).id;
+        let p = file_for(d.path(), &id).unwrap();
+        let full = fs::read(&p).unwrap();
+        assert_eq!(read_ended(d.path(), &key(), &id), Some(150));
+        // the end record taken off: the rest still reads, but nobody can claim it was closed
+        let end_len = {
+            let mut pos = 24usize;
+            let mut last = 0usize;
+            while pos < full.len() {
+                last = pos;
+                pos += 4 + u32::from_be_bytes(full[pos..pos + 4].try_into().unwrap()) as usize;
+            }
+            last
+        };
+        fs::write(&p, &full[..end_len]).unwrap();
+        assert_eq!(read_ended(d.path(), &key(), &id), None);
+        assert_eq!(read_text(d.path(), &key(), &id, MAX_TEXT_BYTES).unwrap().1, "one\ntwo\n");
+        // a half-written last record is not an end either
+        fs::write(&p, &full[..full.len() - 3]).unwrap();
+        assert_eq!(read_ended(d.path(), &key(), &id), None);
+        // a personal recording has no end record at all
+        let d2 = tempfile::tempdir().unwrap();
+        let mut w = LogWriter::create(d2.path(), key(), "s", "n", 5).unwrap();
+        w.write(b"a\n").unwrap();
+        w.finish().unwrap();
+        assert_eq!(one(d2.path(), &key()).ended, None);
     }
 
     #[test]

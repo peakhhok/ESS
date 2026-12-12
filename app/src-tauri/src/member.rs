@@ -651,6 +651,9 @@ mod tests {
         let (host, me, web, server, _hd, _md) = signed_in_member(true, false).await;
         let st = me.m_status();
         assert_eq!((st["record"].as_bool(), st["record_required"].as_bool()), (Some(true), Some(false)), "the member is told at sign-in");
+        // a terminal is opened with a certificate: the recording remembers which one
+        me.m_issue(&web).await.unwrap();
+        let issued = host.view().unwrap().issued.iter().filter(|i| i.username == "park").map(|i| i.serial).max().expect("a certificate was issued");
         let rec = me.rec_begin(&web).await.unwrap().expect("recording starts");
         rec.push(b"park@web:~$ whoami\r\npark\r\n");
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
@@ -669,6 +672,15 @@ mod tests {
         assert_eq!((list[0].member.as_str(), list[0].server_name.as_str()), ("park", "web"));
         let (meta, text, _) = host.rec_text(&list[0].id, 1 << 20).unwrap();
         assert_eq!(meta.member, "park");
+        assert_eq!((meta.source.as_str(), meta.cert_serial), ("127.0.0.1", Some(issued)), "where from, and the certificate of the issuance log");
+        for _ in 0..40 {
+            if host.rec_ended(&list[0].id).is_some() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        }
+        let ended = host.rec_ended(&list[0].id).expect("closed properly: an end time");
+        assert!(ended >= meta.started && ended - meta.started < 120);
         assert_eq!(text, "park@web:~$ whoami\npark\npark@web:~$ ls /srv\n한글\n");
         let raw = std::fs::read_dir(_hd.path().join("org-session-logs").join(&web)).unwrap().next().unwrap().unwrap().path();
         assert!(!String::from_utf8_lossy(&std::fs::read(raw).unwrap()).contains("whoami"), "nothing readable on disk");
@@ -684,7 +696,7 @@ mod tests {
         assert!(host.rec_list().unwrap().is_empty());
         // switched on after the member signed in: the host starts it anyway only if the member asks, and the setting is read there
         host.set_record_policy(Some(true), Some(30), None).unwrap();
-        assert!(host.link_rec_start("not a session", &web).is_err());
+        assert!(host.link_rec_start("not a session", &web, "127.0.0.1".parse().unwrap()).is_err());
         server.stop();
         // required, host gone: no terminal
         let (host, me, web, server, _hd, _md) = signed_in_member(true, true).await;

@@ -1095,7 +1095,16 @@ function paintGrants(body: HTMLElement, v: OrgView, repaint: () => Promise<void>
 type OrgSession = { at: number; ended_at: number | null; account: string; from: string; key_id: string; serial: number | null };
 
 /** Who logged in to a server with a certificate of this organization and when, read from that server's own log. */
-type OrgRec = { id: string; server_id: string; server_name: string; member: string; started: number; bytes: number };
+type OrgRec = { id: string; server_id: string; server_name: string; member: string; started: number; bytes: number; source: string; cert_serial: number | null; ended: number | null };
+
+function fmtSpan(sec: number): string {
+  if (sec < 60) return t("{0}초", sec);
+  if (sec < 3600) return t("{0}분 {1}초", Math.floor(sec / 60), sec % 60);
+  return t("{0}시간 {1}분", Math.floor(sec / 3600), Math.floor((sec % 3600) / 60));
+}
+
+/** How long a recording ran, or why that is not known: no end record means still open, or cut off. */
+const recSpan = (r: { started: number; ended: number | null }) => (r.ended != null ? fmtSpan(Math.max(0, r.ended - r.started)) : t("끝 기록 없음"));
 
 /** The recorded terminals of members (what the organization setting "구성원 터미널 기록" saves), newest first. */
 async function paintRecordings(body: HTMLElement, v: OrgView) {
@@ -1104,10 +1113,16 @@ async function paintRecordings(body: HTMLElement, v: OrgView) {
   const list = h("div", {});
   box.append(list);
   const open = async (r: OrgRec) => {
-    let res: { text: string; cut: boolean; started: number; member: string; server_name: string };
+    let res: { text: string; cut: boolean; started: number; member: string; server_name: string; source: string; cert_serial: number | null; ended: number | null };
     try { res = await api.org("rec_read", { id: r.id }); } catch (e) { return void toast(errText(e), "err"); }
     const pre = h("pre", { class: "mono sl-text", style: "max-height:55vh;overflow:auto;white-space:pre-wrap;word-break:break-all;margin:0" }, res.text || t("(비어 있음)"));
-    const pick = await modal(`${res.member} · ${res.server_name} · ${fmtDateTime(res.started)}`, h("div", { style: "min-width:min(720px,80vw)" }, res.cut ? h("p", { class: "hint" }, t("기록이 커서 앞부분만 보여 줍니다.")) : null, pre),
+    const pick = await modal(`${res.member} · ${res.server_name} · ${fmtDateTime(res.started)}`, h("div", { style: "min-width:min(720px,80vw)" },
+      h("p", { class: "hint" }, [
+        t("접속 주소: {0}", res.source || "-"),
+        t("인증서 일련번호: {0}", res.cert_serial != null ? String(res.cert_serial) : "-"),
+        res.ended != null ? t("끝: {0} ({1})", fmtDateTime(res.ended), recSpan(res)) : t("끝 기록 없음 — 아직 진행 중이거나 중간에 끊긴 기록입니다."),
+      ].join(" · ")),
+      res.cut ? h("p", { class: "hint" }, t("기록이 커서 앞부분만 보여 줍니다.")) : null, pre),
       [{ label: t("삭제"), kind: "danger" }, { label: t("복사"), kind: "ghost" }, { label: t("닫기"), kind: "primary" }]);
     if (pick === 1) return void (await copyText(res.text, t("기록을 복사했습니다")));
     if (pick === 0) {
@@ -1126,9 +1141,9 @@ async function paintRecordings(body: HTMLElement, v: OrgView) {
         : t("기록이 꺼져 있습니다. '조직 설정'의 '구성원 터미널 기록'을 켜면 구성원이 연 터미널이 여기에 쌓입니다.")));
       return;
     }
-    const table = h("table", { class: "org-table" }, h("thead", {}, h("tr", {}, ...[t("시작"), t("사용자"), t("서버"), t("크기")].map((x) => h("th", {}, x)))));
+    const table = h("table", { class: "org-table" }, h("thead", {}, h("tr", {}, ...[t("시작"), t("길이"), t("사용자"), t("서버"), t("접속 주소"), t("크기")].map((x) => h("th", {}, x)))));
     const tb = h("tbody", {});
-    for (const r of recs) tb.append(h("tr", { class: "clickable", style: "cursor:pointer", onclick: () => void open(r) }, h("td", {}, fmtDateTime(r.started)), h("td", {}, r.member || "-"), h("td", {}, r.server_name), h("td", {}, `${Math.max(1, Math.round(r.bytes / 1024))} KB`)));
+    for (const r of recs) tb.append(h("tr", { class: "clickable", style: "cursor:pointer", onclick: () => void open(r) }, h("td", {}, fmtDateTime(r.started)), h("td", {}, recSpan(r)), h("td", {}, r.member || "-"), h("td", {}, r.server_name), h("td", {}, r.source || "-"), h("td", {}, `${Math.max(1, Math.round(r.bytes / 1024))} KB`)));
     table.append(tb);
     list.append(table, h("p", { class: "hint" }, t("줄을 누르면 내용을 볼 수 있습니다. 기록은 {0}일 뒤 자동으로 지워집니다.", v.settings.record_days)));
   };
