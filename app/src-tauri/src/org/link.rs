@@ -704,6 +704,15 @@ impl OrgService {
         if seq > r.next_seq {
             return Err(inv("기록 순서가 맞지 않습니다"));
         }
+        // A piece that would not fit under the size limit is not cut: this recording ends here and the piece is
+        // refused as "already ended", so the member PC sends the whole piece again into a new recording.
+        if data.len() > r.writer.room() {
+            if let Some(mut done) = recs.remove(rec_id) {
+                let _ = done.writer.cap_now();
+                let _ = done.writer.finish_or_discard();
+            }
+            return Err(inv("이 기록은 이미 끝났습니다"));
+        }
         // Once the piece has been handed to the writer it counts as received even if the disk then refuses it: the
         // writer keeps it for its next flush, and a retry of the same piece must not add it a second time.
         let wrote = r.writer.write(&data).and_then(|_| r.writer.flush());

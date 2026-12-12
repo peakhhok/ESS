@@ -33,7 +33,7 @@ pub const MAX_ANSWER: usize = 1024 * 1024;
 pub const EXCHANGE_TIMEOUT: Duration = Duration::from_secs(15);
 /// A stranger gets this long to finish the TLS handshake and send the request line.
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
-const MAX_CONNECTIONS: usize = 64;
+const MAX_CONNECTIONS: usize = 256;
 /// Connections one address may hold open at the same time; more are dropped without an answer.
 pub const PER_IP_OPEN: usize = 32;
 /// Connections one address may open per minute; more are dropped without an answer.

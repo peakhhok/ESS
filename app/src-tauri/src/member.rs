@@ -426,7 +426,13 @@ impl MemberService {
     /// A terminal on an organization server is about to open: start its recording if the organization records.
     /// `Ok(None)` = nothing is recorded; `Err` = the organization requires a recording and it could not be started.
     pub async fn rec_begin(self: &std::sync::Arc<Self>, org_server_id: &str) -> Result<Option<Recorder>> {
-        let Some(sg) = self.signed().filter(|x| x.record) else { return Ok(None) };
+        // A terminal on an organization server needs the sign-in: without it (it ended at the host, or the member
+        // signed out while an earlier connection was still held) nothing is opened, so no terminal can slip past a
+        // recording the organization requires.
+        let Some(sg) = self.signed() else { return Err(inv("조직에서 로그아웃되어 터미널을 열 수 없습니다. 다시 로그인하세요")) };
+        if !sg.record {
+            return Ok(None);
+        }
         let required = sg.record_required;
         let rec_id = match self.rec_open(org_server_id).await {
             Ok(id) => id,
@@ -868,7 +874,7 @@ mod tests {
         let live = host.rec_list().unwrap();
         assert_eq!(live.len(), 1);
         assert!(host.rec_delete(&live[0].id).unwrap_err().to_string().contains("기록 중"));
-        let piece = B64.encode(vec![b'z'; 192 * 1024]);
+        let piece = B64.encode(vec![b'q'; 192 * 1024]);
         let mut seq = 0u64;
         let mut ended = false;
         for _ in 0..200 {
@@ -883,11 +889,17 @@ mod tests {
         }
         assert!(ended, "past the limit the host closes the recording, so the member's PC starts another");
         // the member side does exactly that
-        let mut task = RecTask { me: me.clone(), org_server_id: web.clone(), rec_id: rec_id.clone(), seq, buf: b"next part\r\n".to_vec(), queued: Default::default(), lost: Default::default(), failed: Default::default(), required: true, inflight: 0, failing_since: None, last_ok: std::time::Instant::now() };
+        // the piece the host refused is sent again, whole, into the new recording (nothing at the border is lost)
+        let mut again = vec![b'q'; 192 * 1024];
+        again.extend_from_slice(b"next part\r\n");
+        let mut task = RecTask { me: me.clone(), org_server_id: web.clone(), rec_id: rec_id.clone(), seq, buf: again, queued: Default::default(), lost: Default::default(), failed: Default::default(), required: true, inflight: 0, failing_since: None, last_ok: std::time::Instant::now() };
         assert!(task.round().await);
         assert_ne!(task.rec_id, rec_id);
         let got = host_text(&host, |t| t.contains("next part")).await;
         assert_eq!(got.len(), 2);
+        // (read each recording whole: host_text cuts at 16 MiB, below the 20 MiB the first one holds)
+        let total: usize = got.iter().map(|(i, _)| host.rec_text(&i.id, ess_core::sesslog::MAX_LOG_BYTES as usize + 4096).unwrap().1.matches('q').count()).sum();
+        assert_eq!(total, (seq as usize + 1) * 192 * 1024, "every byte that was sent is in one of the two recordings");
         // the finished one can be deleted now
         let old = got.iter().find(|(_, t)| !t.contains("next part")).unwrap().0.id.clone();
         host.rec_delete(&old).unwrap();

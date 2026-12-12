@@ -13,7 +13,7 @@ export function renderKeys(container: HTMLElement, overview: Overview, onReload:
   const retired = ov.keys.filter((k) => k.retired_at !== null);
   const page = h("div", { class: "page" },
     h("h1", {}, t("키 · 비밀번호")),
-    h("div", { class: "sub" }, t("키는 마스터 비밀번호로 암호화되어 이 PC에만 저장됩니다. 회전하면 새 키를 모든 서버에 배포·검증한 뒤에야 옛 키를 지웁니다.")),
+    h("div", { class: "sub" }, t("키는 마스터 비밀번호로 암호화되어 이 PC에만 저장됩니다. 회전하면 새 키를 고른 서버에 배포·검증한 뒤에야 옛 키를 지웁니다.")),
     h("div", { class: "toolbar" },
       h("button", { class: "btn primary", onclick: () => void generateDialog() }, t("＋ 새 키 생성")),
       h("button", { class: "btn", onclick: () => void importDialog() }, t("기존 키 가져오기")),
@@ -168,7 +168,7 @@ function describe(o: Outcome): { text: string; kind: "ok" | "warn" | "bad" } {
   return { text: t("{0} 실패 (옛 키는 그대로): {1}{2}", f.stage === "Authorize" ? t("새 키 등록") : t("새 키 검증"), f.error, f.cleaned_up ? "" : t(" — 서버에 새 키가 남았을 수 있음")), kind: "bad" };
 }
 
-type Merged = { servers: RotationReport["servers"]; retired: number; newKeys: Record<string, string> };
+type Merged = { servers: RotationReport["servers"]; retired: number; newKeys: Record<string, string>; skipped?: { names: string[]; why: string } };
 
 /** Pick servers (any number, across keys) and move them onto new keys. `only` limits the list (a retry of the failures);
  * `resume` names, per old key, the new key an earlier run already made, so a retry does not make another. */
@@ -188,8 +188,20 @@ async function rotateDialog(only: string[] | null = null, resume: Record<string,
     const chosen = rows.filter((r) => picks.get(r.s.id)?.checked);
     count.textContent = t("선택 {0}대", chosen.length);
     const partial = [...new Set(chosen.map((r) => r.k.id))].map((id) => ov.keys.find((k) => k.id === id)!).filter((k) => chosen.filter((r) => r.k.id === k.id).length < k.servers_using);
-    note.style.display = partial.length ? "" : "none";
-    note.textContent = partial.length ? t("여러 서버가 함께 쓰는 키({0})는 고른 서버만 새 키로 바뀌고, 나머지 서버는 옛 키를 그대로 씁니다.", partial.map((k) => k.label).join(", ")) : "";
+    // another entry for the same account on the same machine (e.g. also reached through a bastion) shares the
+    // account's authorized_keys: rotating one entry takes the old key away from the other one
+    const pickedIds = new Set(chosen.map((r) => r.s.id));
+    const twins = new Set<string>();
+    for (const r of chosen) {
+      for (const o of ov.servers) {
+        if (!pickedIds.has(o.id) && o.id !== r.s.id && o.key_id === r.k.id && o.host.toLowerCase() === r.s.host.toLowerCase() && o.port === r.s.port && o.user === r.s.user) twins.add(o.name);
+      }
+    }
+    const msgs: string[] = [];
+    if (partial.length) msgs.push(t("여러 서버가 함께 쓰는 키({0})는 고른 서버만 새 키로 바뀌고, 나머지 서버는 옛 키를 그대로 씁니다.", partial.map((k) => k.label).join(", ")));
+    if (twins.size) msgs.push(t("같은 주소·계정의 다른 항목({0})도 함께 고르세요. 서버의 같은 계정에서 옛 키가 지워지면 그 항목은 접속하지 못합니다.", [...twins].join(", ")));
+    note.style.display = msgs.length ? "" : "none";
+    note.textContent = msgs.join(" ");
   };
   const list = h("div", { class: "rotlist" }, ...rows.map((r) => {
     const cb = h("input", { type: "checkbox", checked: !!only || r.k.due_for_rotation, onchange: refresh }) as HTMLInputElement;
@@ -230,11 +242,13 @@ async function rotateDialog(only: string[] | null = null, resume: Record<string,
       chosen.forEach((r) => byKey.set(r.k.id, [...(byKey.get(r.k.id) ?? []), r.s.id]));
       totalAll = chosen.length;
       base = 0;
+      const doneKeys = new Set<string>();
       try {
         status.textContent = t("진행 중… (창을 닫지 마세요)");
         for (const [keyId, ids] of byKey) {
           const rep = await api.rotate(keyId, merged.newKeys[keyId] ?? null, ids);
           ran = true;
+          doneKeys.add(keyId);
           merged.servers.push(...rep.servers);
           if (rep.new_key_id) merged.newKeys[keyId] = rep.new_key_id;
           if (rep.old_key_retired) merged.retired++;
@@ -244,6 +258,8 @@ async function rotateDialog(only: string[] | null = null, resume: Record<string,
         status.textContent = errText(e);
         toast(errText(e), "err");
         if (!ran) return false;
+        // some keys were done and a later one was not: the report must not read as "all done"
+        merged.skipped = { names: chosen.filter((r) => !doneKeys.has(r.k.id)).map((r) => r.s.name), why: errText(e) };
       }
     } },
   ]);
@@ -256,11 +272,13 @@ async function rotateDialog(only: string[] | null = null, resume: Record<string,
 async function showReport(r: Merged) {
   r.servers.sort((a, b) => a.server_name.localeCompare(b.server_name));
   const bad = r.servers.filter((s) => describe(s.outcome).kind !== "ok");
+  const skipped = r.skipped?.names ?? [];
   const failed = r.servers.filter((s) => typeof s.outcome === "object" && "Failed" in s.outcome);
   const rows = r.servers.map((s) => { const d = describe(s.outcome); return h("tr", {}, h("td", {}, s.server_name), h("td", {}, h("span", { class: `pill ${d.kind}` }, d.text))); });
   const body = h("div", {},
-    h("div", { class: `callout ${bad.length ? "warn" : ""}` }, bad.length === 0
-      ? t("서버 {0}대 모두 새 키로 교체했습니다. {1}", r.servers.length, r.retired ? t("옛 키는 '퇴역'으로 보관됩니다.") : "")
+    ...(skipped.length ? [h("div", { class: "callout warn" }, t("서버 {0}대는 처리하지 못했습니다(일부는 서버에 이미 반영됐을 수 있습니다): {1}. 이유: {2}. 키 목록에서 상태를 확인한 뒤 다시 회전하세요.", skipped.length, skipped.join(", "), r.skipped!.why))] : []),
+    h("div", { class: `callout ${bad.length || skipped.length ? "warn" : ""}` }, bad.length === 0
+      ? (skipped.length ? t("처리한 서버 {0}대는 새 키로 교체했습니다.", r.servers.length) : t("서버 {0}대 모두 새 키로 교체했습니다. {1}", r.servers.length, r.retired ? t("옛 키는 '퇴역'으로 보관됩니다.") : ""))
       : t("{0}대 완료, {1}대는 확인이 필요합니다. 옛 키는 아직 필요하므로 퇴역하지 않았습니다.", r.servers.length - bad.length, bad.length)),
     h("table", { class: "report" }, h("tbody", {}, ...rows)));
   const actions: { label: string; kind?: "primary" | "ghost"; run?: () => void }[] = [{ label: t("닫기"), kind: "primary" }];

@@ -2038,7 +2038,8 @@ fn vi_hint_off(state: State<AppState>, server_id: String, off: bool) -> R<()> {
 
 // ---- quit ---------------------------------------------------------------------------
 
-/// Open an address in the default browser. Only fixed addresses built here are ever passed in (the page never supplies one).
+/// Open an address in the default browser. Callers pass either a fixed address or one that `web_link_ok` accepted
+/// (a link the user clicked in the terminal, after confirming it).
 fn open_in_browser(url: &str) -> R<()> {
     #[cfg(windows)]
     let mut cmd = {

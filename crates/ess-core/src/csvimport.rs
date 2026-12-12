@@ -31,6 +31,14 @@ pub struct CsvRow {
     pub note: String,
 }
 
+impl Drop for CsvRow {
+    fn drop(&mut self) {
+        use zeroize::Zeroize;
+        self.password.zeroize();
+        self.sudo_password.zeroize();
+    }
+}
+
 impl std::fmt::Debug for CsvRow {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("CsvRow")
@@ -149,13 +157,36 @@ fn records(text: &str, delim: char) -> Vec<(usize, Vec<String>)> {
         fields.push(cur);
         out.push((start, fields));
     }
+    // A quote that never closes swallowed everything after it: mark that record so the caller reports it
+    // instead of importing a row with a made-up multi-line password.
+    if in_q {
+        if let Some((_, f)) = out.last_mut() {
+            f.push(UNCLOSED.to_string());
+        }
+    }
     out
 }
+
+/// Marker field appended to a record whose quote never closed (cannot occur in real data: it holds a NUL).
+const UNCLOSED: &str = "\u{0}unclosed";
 
 /// A comma, semicolon or tab: whichever the first line uses most (Excel in some locales writes semicolons).
 fn delimiter(text: &str) -> char {
     let first = text.lines().next().unwrap_or("");
-    [',', ';', '\t'].into_iter().max_by_key(|d| first.matches(*d).count()).filter(|d| first.contains(*d)).unwrap_or(',')
+    // only what is outside double quotes counts: a password such as "a;;;b" must not decide the delimiter
+    let mut outside = String::new();
+    let mut in_q = false;
+    for c in first.chars() {
+        if c == '"' {
+            in_q = !in_q;
+        } else if !in_q {
+            outside.push(c);
+        }
+    }
+    let count = |d: char| outside.matches(d).count();
+    // on a tie the comma wins (then the semicolon, then the tab)
+    let best = [',', ';', '\t'].into_iter().fold((',', 0usize), |b, d| if count(d) > b.1 { (d, count(d)) } else { b });
+    if best.1 == 0 { ',' } else { best.0 }
 }
 
 fn looks_like_header(first: &str) -> bool {
@@ -170,7 +201,8 @@ pub fn parse(text: &str, encoding: &str) -> CsvParsed {
     let mut seen: Vec<(String, u16, String)> = Vec::new();
     let mut first = true;
     for (line, f) in recs {
-        if std::mem::take(&mut first) && f.first().is_some_and(|c| looks_like_header(c)) {
+        // a header line, unless the third cell is a port number (then it is a server that happens to be called "name")
+        if std::mem::take(&mut first) && f.first().is_some_and(|c| looks_like_header(c)) && !f.get(2).is_some_and(|p| p.trim().parse::<u16>().is_ok()) {
             continue;
         }
         if f.iter().all(|c| c.trim().is_empty()) {
@@ -197,6 +229,9 @@ pub fn parse(text: &str, encoding: &str) -> CsvParsed {
 }
 
 fn one_row(line: usize, f: &[String]) -> Result<CsvRow, String> {
+    if f.last().map(|s| s.as_str()) == Some(UNCLOSED) {
+        return Err("큰따옴표가 닫히지 않았습니다(이 줄부터 파일 끝까지가 한 칸으로 읽혀 버립니다). 비밀번호의 따옴표는 \"\" 로 쓰세요".into());
+    }
     if f.len() < 5 {
         return Err(format!("열이 {}개뿐입니다(서버이름, 호스트, 포트, 사용자, 비밀번호는 필요합니다)", f.len()));
     }
@@ -277,6 +312,35 @@ mod tests {
         assert_eq!(r.rows.len(), 1);
         assert_eq!(r.rows[0].line, 1);
         assert_eq!(r.rows[0].sudo_password, "");
+    }
+
+    #[test]
+    fn a_quote_that_never_closes_is_reported_and_does_not_swallow_the_servers_after_it_silently() {
+        let r = p("a,h.example,22,u,\"pw\nb,h2.example,22,u,pw2\nc,h3.example,22,u,pw3\n");
+        assert!(r.rows.is_empty(), "{:?}", r.rows);
+        assert_eq!(r.problems.len(), 1);
+        assert!(r.problems[0].message.contains("닫히지 않았"), "{}", r.problems[0].message);
+        assert_eq!(r.problems[0].line, 1);
+        // a well-formed quoted password still works, also with a delimiter, a quote and a line break inside
+        let ok = p("a,h.example,22,u,\"p,\"\"w\nx\"\nb,h2.example,22,u,pw2\n");
+        assert!(ok.problems.is_empty(), "{:?}", ok.problems);
+        assert_eq!(ok.rows[0].password, "p,\"w\nx");
+        assert_eq!(ok.rows.len(), 2);
+    }
+
+    #[test]
+    fn a_first_server_called_name_is_not_mistaken_for_the_header_and_semicolons_in_a_password_do_not_pick_the_delimiter() {
+        let r = p("name,h.example,22,u,pw\nweb,h2.example,22,u,pw2\n");
+        assert_eq!(r.rows.len(), 2, "{:?}", r.problems);
+        assert_eq!(r.rows[0].name, "name");
+        // but a real header is still skipped
+        assert_eq!(p("name,host,port,user,password\nweb,h2.example,22,u,pw2\n").rows.len(), 1);
+        let r = p("a,h.example,22,u,\"p;;;;w\"\nb,h2.example,22,u,pw2\n");
+        assert!(r.problems.is_empty(), "{:?}", r.problems);
+        assert_eq!(r.rows.len(), 2);
+        assert_eq!(r.rows[0].password, "p;;;;w");
+        // a real semicolon file still reads
+        assert_eq!(p("a;h.example;22;u;pw\n").rows.len(), 1);
     }
 
     #[test]

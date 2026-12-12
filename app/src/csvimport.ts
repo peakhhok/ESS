@@ -169,6 +169,9 @@ export async function importServersCsv(deps: ImportDeps): Promise<void> {
       say(errText(e), true);
       await deps.reload().catch(() => {});
       onlyClose();
+    } finally {
+      // however it ended, the passwords of the file (also of rows that were not picked) are not kept in this window
+      for (const r of picked?.rows ?? []) { r.password = ""; r.sudo_password = ""; }
     }
     return false; // stay open to show how it went
   };
@@ -257,7 +260,7 @@ export async function importServersCsv(deps: ImportDeps): Promise<void> {
       try {
         const r = await api.convertToKey(w.serverId!, disable, w.row.sudo_password || null, true);
         let note = t("✔ 키 '{0}' 로 로그인 확인 · 키 접속으로 전환됨", r.key_label);
-        if (w.row.sudo_password) await api.setSudo(w.serverId!, w.row.sudo_password).catch((e) => { note += t(" · sudo 비밀번호는 저장하지 못했습니다: {0}", errText(e)); });
+        if (keep && w.row.sudo_password) await api.setSudo(w.serverId!, w.row.sudo_password).catch((e) => { note += t(" · sudo 비밀번호는 저장하지 못했습니다: {0}", errText(e)); });
         if (disable) {
           if (r.password_login?.outcome === "applied") note += t(" · 비밀번호 로그인 끔");
           else note += t(" · 비밀번호 로그인은 끄지 못했습니다: {0}", r.password_login_error ?? r.password_login?.detail ?? "");

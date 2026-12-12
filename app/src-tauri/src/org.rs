@@ -430,6 +430,14 @@ impl OrgService {
         if old_audit.exists() {
             let _ = std::fs::rename(&old_audit, old_audit.with_file_name(format!("org-audit-{}.jsonl.old", now())));
         }
+        // the recordings of an earlier organization here cannot be opened with the new CA key, yet they would count
+        // against the storage limit: they are put aside too
+        if let Some(dir) = self.path.parent() {
+            let old = dir.join("org-session-logs");
+            if old.exists() {
+                let _ = std::fs::rename(&old, dir.join(format!("org-session-logs-{}.old", now())));
+            }
+        }
         let (mut store, recovery) = OrgStore::create(&self.path, password, payload).map_err(org_err)?;
         store.secrets_mut().set_ca_private_openssh(ca.private_openssh_zeroizing().to_string());
         store.save().map_err(org_err)?;
@@ -845,15 +853,38 @@ impl OrgService {
     /// recording rules changed ...) and save where it ended. Whoever calls this has not done the thing yet: when
     /// this fails, the thing is not done.
     pub(crate) fn audit_in(&self, s: &mut OrgStore<Payload>, what: &str, detail: &str) -> Result<()> {
+        self.audit_in_to(s, what, detail, None)
+    }
+
+    /// The key the audit chain is sealed with: derived from a secret inside the encrypted organization file, so a
+    /// line cannot be made up by someone who only has the files.
+    fn audit_key(s: &OrgStore<Payload>) -> Vec<u8> {
+        ess_host::auditlog::derive_key(s.secrets().ca_private_openssh().as_bytes())
+    }
+
+    /// [`audit_in`], and the line also goes to `also` (the collector that was set before a change of the target).
+    fn audit_in_to(&self, s: &mut OrgStore<Payload>, what: &str, detail: &str, also: Option<ess_host::auditlog::SyslogTarget>) -> Result<()> {
         let who = s.data().org.root().username.clone();
-        let head = ess_host::auditlog::append(&self.audit_path(), s.data().audit_head.as_ref(), now(), &who, what, detail).map_err(|e| inv(format!("감사 기록을 쓰지 못해 중단했습니다: {e}")))?;
-        s.data_mut().audit_head = Some(head);
+        let key = Self::audit_key(s);
+        let done = ess_host::auditlog::append(&self.audit_path(), &key, s.data().audit_head.as_ref(), now(), &who, what, detail).map_err(|e| inv(format!("감사 기록을 쓰지 못해 중단했습니다: {e}")))?;
+        s.data_mut().audit_head = Some(done.head);
         s.save().map_err(|_| inv("감사 기록의 끝 위치를 저장하지 못해 중단했습니다"))?;
-        // also to the collector, if one is set: in the background and best effort (the file above is the record)
-        if let (Some(target), Some(entry)) = (s.data().settings.syslog.clone(), ess_host::auditlog::last(&self.audit_path())) {
+        // also to the collector(s), if set: in the background and best effort (the file above is the record)
+        let mut targets: Vec<ess_host::auditlog::SyslogTarget> = s.data().settings.syslog.iter().cloned().collect();
+        if let Some(t) = also {
+            if !targets.contains(&t) {
+                targets.push(t);
+            }
+        }
+        if !targets.is_empty() {
+            let entries = done.written;
             std::thread::spawn(move || {
-                let res = ess_host::auditlog::send_syslog(&target, &ess_host::auditlog::syslog_message(&entry, &host_name()));
-                set_syslog_status(res.map_err(|e| e.to_string()));
+                for target in targets {
+                    for entry in &entries {
+                        let res = ess_host::auditlog::send_syslog(&target, &ess_host::auditlog::syslog_message(entry, &host_name()));
+                        set_syslog_status(res.map_err(|e| e.to_string()));
+                    }
+                }
             });
         }
         Ok(())
@@ -876,7 +907,9 @@ impl OrgService {
                 None => "감사 기록 전달을 껐습니다".to_string(),
             };
             s.data_mut().settings.syslog = target;
-            if let Err(e) = self.audit_in(s, "syslog_set", &what) {
+            // the collector that was used until now hears about it too (switching forwarding off or to another host
+            // must not be something it never learns)
+            if let Err(e) = self.audit_in_to(s, "syslog_set", &what, before.clone()) {
                 s.data_mut().settings.syslog = before;
                 return Err(e);
             }
@@ -899,7 +932,7 @@ impl OrgService {
 
     /// The audit log as it stands: the newest entries and whether the chain is intact.
     pub fn audit_report(&self) -> Result<ess_host::auditlog::Report> {
-        self.with(|s| Ok(ess_host::auditlog::verify(&self.audit_path(), s.data().audit_head.as_ref(), 200)))
+        self.with(|s| Ok(ess_host::auditlog::verify(&self.audit_path(), &Self::audit_key(s), s.data().audit_head.as_ref(), 200)))
     }
 
     /// A fresh initial password for `member`; stored hashed in the encrypted file, returned in plain text to

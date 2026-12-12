@@ -295,6 +295,23 @@ impl LogWriter {
         Ok(())
     }
 
+    /// How many more bytes this recording takes before it reaches [`MAX_LOG_BYTES`] (what is waiting counts).
+    pub fn room(&self) -> usize {
+        MAX_LOG_BYTES.saturating_sub(self.recorded).saturating_sub(self.buf.len() as u64) as usize
+    }
+
+    /// End the recording here because the next piece would not fit: what is waiting is written, a note says so, and
+    /// nothing more is taken. The caller sends the piece that did not fit to a new recording, so none of it is lost.
+    pub fn cap_now(&mut self) -> Result<()> {
+        if self.capped {
+            return Ok(());
+        }
+        self.flush()?;
+        self.record(KIND_NOTE, "\n[ESS] 기록 크기 한도에 도달해 여기서 기록을 멈췄습니다. / Size limit reached; recording stopped here.\n".as_bytes())?;
+        self.capped = true;
+        Ok(())
+    }
+
     /// The size limit was reached: nothing more is taken, so the next piece belongs in a new recording.
     pub fn is_capped(&self) -> bool {
         self.capped

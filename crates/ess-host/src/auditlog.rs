@@ -5,19 +5,25 @@
 //!
 //! ```text
 //! {"n":3,"t":1700000000,"who":"hhok","what":"rec_delete","detail":"...","prev":"<hex>","h":"<hex>"}
-//! h = SHA-256( JSON array [prev, n, t, who, what, detail] ),  prev of line 1 = 64 zeros
+//! h = HMAC-SHA256( key, JSON array [prev, n, t, who, what, detail] ),  prev of line 1 = 64 zeros
 //! ```
 //!
 //! Every line commits to the one before it, so changing, removing or reordering a line in the middle breaks the
-//! chain from there on. The newest `(n, h)` is also kept as the *head* inside the encrypted organization file
-//! (the caller stores it), so cutting lines off the end is noticed as well: the file would end before the head.
+//! chain from there on. The key comes from a secret inside the encrypted organization file, so a line cannot be
+//! made up (not even one appended at the end) without opening that file. The newest `(n, h)` is also kept as the
+//! *head* inside the organization file (the caller stores it), so cutting lines off the end is noticed as well.
+//!
+//! A log that no longer fits its head (a backup restored on another PC, a file lost or replaced) is not silently
+//! continued and not left broken for good: [`append`] puts the old file aside and starts a new chain whose first
+//! entry, `audit_rebased`, says what was found.
 //!
 //! What this does **not** do: it cannot stop someone who holds the organization password from rewriting both the
 //! file and the head, and it cannot prove nothing happened before the first line. It makes quiet edits by anyone
 //! with access to the files alone show up.
 
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
+use hmac::{Hmac, Mac};
+use sha2::Sha256;
 use std::fs;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::Path;
@@ -44,14 +50,16 @@ pub struct Head {
     pub h: String,
 }
 
-fn digest(prev: &str, n: u64, t: u64, who: &str, what: &str, detail: &str) -> String {
+fn digest(key: &[u8], prev: &str, n: u64, t: u64, who: &str, what: &str, detail: &str) -> String {
     let bytes = serde_json::to_vec(&(prev, n, t, who, what, detail)).unwrap_or_default();
-    data_encoding::HEXLOWER.encode(&Sha256::digest(bytes))
+    let mut m = <Hmac<Sha256> as Mac>::new_from_slice(key).expect("HMAC takes a key of any length");
+    m.update(&bytes);
+    data_encoding::HEXLOWER.encode(&m.finalize().into_bytes())
 }
 
 impl Entry {
-    fn sealed(&self) -> bool {
-        self.h == digest(&self.prev, self.n, self.t, &self.who, &self.what, &self.detail)
+    fn sealed(&self, key: &[u8]) -> bool {
+        self.h == digest(key, &self.prev, self.n, self.t, &self.who, &self.what, &self.detail)
     }
 }
 
@@ -80,31 +88,102 @@ fn last_entry(path: &Path) -> Option<Entry> {
     serde_json::from_str(line).ok()
 }
 
-/// Add one entry after `head` (None = the log is new) and return the new head. The caller must save the new head
-/// (in the organization file) *after* this returns: a crash in between leaves the file one entry ahead of the head,
-/// which the next append (and [`verify`]) accepts as a normal interruption.
-pub fn append(path: &Path, head: Option<&Head>, t: u64, who: &str, what: &str, detail: &str) -> std::io::Result<Head> {
-    // A file that is exactly one entry ahead of the head (an interrupted save): carry on from that entry.
-    let mut base = head.cloned();
-    if let Some(last) = last_entry(path) {
-        let expected = base.as_ref().map_or(0, |h| h.n);
-        if last.n == expected + 1 && last.sealed() && last.prev == base.as_ref().map_or(GENESIS, |h| h.h.as_str()) {
-            base = Some(Head { n: last.n, h: last.h });
+/// The key a log is sealed with, derived from a secret that lives inside the encrypted organization file.
+pub fn derive_key(secret: &[u8]) -> Vec<u8> {
+    let mut m = <Hmac<Sha256> as Mac>::new_from_slice(secret).expect("HMAC takes a key of any length");
+    m.update(b"ess-org-audit-chain-v1");
+    m.finalize().into_bytes().to_vec()
+}
+
+/// What [`append`] wrote: the new head, and every entry that went into the file (the entry itself, preceded by
+/// an `audit_rebased` entry when a new chain had to be started), in order.
+#[derive(Debug, Clone)]
+pub struct Appended {
+    pub head: Head,
+    pub written: Vec<Entry>,
+}
+
+/// How the file stands against the head, looking only at its last line (cheap).
+enum Tail {
+    /// Continue after this head (`None` = a new log).
+    Continue(Option<Head>),
+    /// The file does not fit the head: why.
+    Mismatch(String),
+}
+
+fn tail(path: &Path, key: &[u8], head: Option<&Head>) -> Tail {
+    let last = last_entry(path);
+    let file_end = last.as_ref().map_or("비어 있음".to_string(), |e| format!("{}번", e.n));
+    match (head, last) {
+        (None, None) => Tail::Continue(None),
+        // the first entry was written, then the app stopped before it saved the head: one ahead of "nothing"
+        (None, Some(l)) if l.n == 1 && l.sealed(key) && l.prev == GENESIS => Tail::Continue(Some(Head { n: l.n, h: l.h })),
+        (None, Some(_)) => Tail::Mismatch(format!("조직 파일에는 기록된 끝 위치가 없는데 감사 기록 파일에는 항목이 있음(파일의 끝 {file_end})")),
+        (Some(h), None) => Tail::Mismatch(format!("감사 기록 파일이 없거나 비어 있음(조직 파일의 끝 {}번)", h.n)),
+        (Some(h), Some(l)) => {
+            if l.n == h.n && l.h == h.h && l.sealed(key) {
+                Tail::Continue(Some(h.clone()))
+            } else if l.n == h.n + 1 && l.sealed(key) && l.prev == h.h {
+                // one ahead of the head: written, then the head could not be saved (an interrupted save)
+                Tail::Continue(Some(Head { n: l.n, h: l.h }))
+            } else {
+                Tail::Mismatch(format!("감사 기록 파일의 끝({file_end})이 조직 파일에 적어 둔 끝({}번)과 맞지 않음", h.n))
+            }
         }
     }
-    let n = base.as_ref().map_or(1, |h| h.n + 1);
-    let prev = base.as_ref().map_or(GENESIS.to_string(), |h| h.h.clone());
-    let (who, what, detail) = (clean(who, 100), clean(what, 60), clean(detail, MAX_DETAIL));
-    let h = digest(&prev, n, t, &who, &what, &detail);
-    let line = serde_json::to_string(&Entry { n, t, who, what, detail, prev, h: h.clone() }).map_err(std::io::Error::other)?;
+}
+
+fn write_line(path: &Path, e: &Entry) -> std::io::Result<()> {
+    let line = serde_json::to_string(e).map_err(std::io::Error::other)?;
     let mut o = fs::OpenOptions::new();
     o.append(true).create(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
     let mut f = o.open(path)?;
     f.write_all(format!("{line}\n").as_bytes())?;
-    f.sync_data()?;
-    Ok(Head { n, h })
+    f.sync_data()
+}
+
+fn seal(key: &[u8], prev: &str, n: u64, t: u64, who: &str, what: &str, detail: &str) -> Entry {
+    let (who, what, detail) = (clean(who, 100), clean(what, 60), clean(detail, MAX_DETAIL));
+    let h = digest(key, prev, n, t, &who, &what, &detail);
+    Entry { n, t, who, what, detail, prev: prev.to_string(), h }
+}
+
+/// Add one entry after `head` (None = the log is new). The caller must save the new head (in the organization
+/// file) *after* this returns: a crash in between leaves the file one entry ahead of the head, which the next
+/// append (and [`verify`]) accepts as a normal interruption. When the file does not fit the head at all, the
+/// file is put aside as `org-audit-<t>.jsonl.old` and a new chain starts with an `audit_rebased` entry.
+pub fn append(path: &Path, key: &[u8], head: Option<&Head>, t: u64, who: &str, what: &str, detail: &str) -> std::io::Result<Appended> {
+    let mut written = Vec::new();
+    let mut base = match tail(path, key, head) {
+        Tail::Continue(h) => h,
+        Tail::Mismatch(why) => {
+            let mut note = format!("이전 기록과 이어지지 않아 새 기록을 시작함: {why}");
+            if path.exists() {
+                let mut aside = path.with_file_name(format!("org-audit-{t}.jsonl.old"));
+                let mut k = 1;
+                while aside.exists() {
+                    aside = path.with_file_name(format!("org-audit-{t}-{k}.jsonl.old"));
+                    k += 1;
+                }
+                fs::rename(path, &aside)?;
+                note.push_str(&format!(" · 이전 파일은 {} 로 보관", aside.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()));
+            }
+            let e = seal(key, GENESIS, 1, t, "ess", "audit_rebased", &note);
+            write_line(path, &e)?;
+            let h = Head { n: e.n, h: e.h.clone() };
+            written.push(e);
+            Some(h)
+        }
+    };
+    let n = base.as_ref().map_or(1, |h| h.n + 1);
+    let prev = base.take().map_or(GENESIS.to_string(), |h| h.h);
+    let e = seal(key, &prev, n, t, who, what, detail);
+    write_line(path, &e)?;
+    let head = Head { n: e.n, h: e.h.clone() };
+    written.push(e);
+    Ok(Appended { head, written })
 }
 
 /// The state of the log.
@@ -121,7 +200,7 @@ pub struct Report {
 }
 
 /// Read the whole log and check every link, then compare the end with `head`. `recent` is at most `keep` entries.
-pub fn verify(path: &Path, head: Option<&Head>, keep: usize) -> Report {
+pub fn verify(path: &Path, key: &[u8], head: Option<&Head>, keep: usize) -> Report {
     let lines = match read_lines(path) {
         Ok(l) => l,
         Err(e) => return Report { entries: 0, ok: false, problem: format!("감사 기록 파일을 읽지 못했습니다: {e}"), recent: Vec::new() },
@@ -138,7 +217,7 @@ pub fn verify(path: &Path, head: Option<&Head>, keep: usize) -> Report {
             problem = format!("{}번째 줄의 번호가 맞지 않습니다 (빠지거나 순서가 바뀜)", i + 1);
             break;
         }
-        if e.prev != prev || !e.sealed() {
+        if e.prev != prev || !e.sealed(key) {
             problem = format!("{}번 항목이 바뀌었거나 앞 항목과 이어지지 않습니다", e.n);
             break;
         }
@@ -251,8 +330,10 @@ pub fn send_syslog(target: &SyslogTarget, message: &str) -> std::io::Result<()> 
 mod tests {
     use super::*;
 
+    const K: &[u8] = b"test key";
+
     fn add(p: &Path, head: &mut Option<Head>, what: &str) {
-        *head = Some(append(p, head.as_ref(), 1000, "root", what, "x").unwrap());
+        *head = Some(append(p, K, head.as_ref(), 1000, "root", what, "x").unwrap().head);
     }
 
     #[test]
@@ -260,11 +341,11 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let p = d.path().join("a.jsonl");
         let mut head = None;
-        assert!(verify(&p, None, 10).ok, "no file, no head: fine");
+        assert!(verify(&p, K, None, 10).ok, "no file, no head: fine");
         for w in ["one", "two", "three"] {
             add(&p, &mut head, w);
         }
-        let r = verify(&p, head.as_ref(), 2);
+        let r = verify(&p, K, head.as_ref(), 2);
         assert!(r.ok, "{}", r.problem);
         assert_eq!(r.entries, 3);
         assert_eq!(r.recent.iter().map(|e| e.what.as_str()).collect::<Vec<_>>(), ["three", "two"], "newest first, capped");
@@ -283,7 +364,7 @@ mod tests {
         let lines: Vec<&str> = orig.lines().collect();
         let check = |text: String| {
             fs::write(&p, text).unwrap();
-            verify(&p, head.as_ref(), 10)
+            verify(&p, K, head.as_ref(), 10)
         };
         let r = check(orig.replace("\"two\"", "\"2\""));
         assert!(!r.ok && r.problem.contains("2번"), "{}", r.problem);
@@ -299,7 +380,7 @@ mod tests {
         assert!(r.ok, "{}", r.problem);
         // a change of the last entry that keeps its own hash valid still disagrees with the head
         let forged = Entry { n: 4, t: 1000, who: "root".into(), what: "four".into(), detail: "other".into(), prev: serde_json::from_str::<Entry>(lines[2]).unwrap().h, h: String::new() };
-        let forged = Entry { h: digest(&forged.prev, 4, 1000, "root", "four", "other"), ..forged };
+        let forged = Entry { h: digest(K, &forged.prev, 4, 1000, "root", "four", "other"), ..forged };
         let r = check(format!("{}\n{}\n{}\n{}\n", lines[0], lines[1], lines[2], serde_json::to_string(&forged).unwrap()));
         assert!(!r.ok && r.problem.contains("4번"), "{}", r.problem);
     }
@@ -313,14 +394,14 @@ mod tests {
         add(&p, &mut head, "two");
         let saved = head.clone();
         add(&p, &mut head, "three"); // written, but the caller never saved this head
-        assert!(verify(&p, saved.as_ref(), 10).ok, "one ahead is a normal interruption");
-        let next = append(&p, saved.as_ref(), 1001, "root", "four", "").unwrap();
+        assert!(verify(&p, K, saved.as_ref(), 10).ok, "one ahead is a normal interruption");
+        let next = append(&p, K, saved.as_ref(), 1001, "root", "four", "").unwrap().head;
         assert_eq!(next.n, 4, "carries on from the entry that was written");
-        assert!(verify(&p, Some(&next), 10).ok);
+        assert!(verify(&p, K, Some(&next), 10).ok);
         // the very first entry written and the head never saved
         let p2 = d.path().join("b.jsonl");
-        append(&p2, None, 5, "root", "first", "").unwrap();
-        assert!(verify(&p2, None, 10).ok);
+        append(&p2, K, None, 5, "root", "first", "").unwrap();
+        assert!(verify(&p2, K, None, 10).ok);
         // two or more ahead is not an interruption
         let p3 = d.path().join("c.jsonl");
         let mut h3 = None;
@@ -328,15 +409,69 @@ mod tests {
         let old = h3.clone();
         add(&p3, &mut h3, "b");
         add(&p3, &mut h3, "c");
-        assert!(!verify(&p3, old.as_ref(), 10).ok);
+        assert!(!verify(&p3, K, old.as_ref(), 10).ok);
+    }
+
+    #[test]
+    fn a_line_made_up_without_the_key_is_not_accepted_not_even_one_at_the_end() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("a.jsonl");
+        let mut head = None;
+        add(&p, &mut head, "one");
+        add(&p, &mut head, "two");
+        // someone with the files but not the organization's secret appends a line that chains correctly, hashed with a key of their own
+        let last = last_entry(&p).unwrap();
+        let forged = seal(b"not the key", &last.h, 3, 1000, "root", "rec_delete", "x");
+        let mut f = fs::OpenOptions::new().append(true).open(&p).unwrap();
+        writeln!(f, "{}", serde_json::to_string(&forged).unwrap()).unwrap();
+        let r = verify(&p, K, head.as_ref(), 10);
+        assert!(!r.ok, "a forged newest entry must not pass as an interrupted save");
+        // and the next real entry does not adopt it: the log starts a new chain and says why
+        let a = append(&p, K, head.as_ref(), 2000, "root", "rec_view", "").unwrap();
+        assert_eq!(a.written.len(), 2);
+        assert_eq!(a.written[0].what, "audit_rebased");
+        assert!(verify(&p, K, Some(&a.head), 10).ok);
+        let aside: Vec<_> = fs::read_dir(d.path()).unwrap().filter_map(|e| e.ok()).filter(|e| e.file_name().to_string_lossy().ends_with(".jsonl.old")).collect();
+        assert_eq!(aside.len(), 1, "the old file is kept");
+    }
+
+    #[test]
+    fn a_log_that_does_not_fit_its_head_after_a_restore_starts_a_new_chain_instead_of_staying_broken() {
+        let d = tempfile::tempdir().unwrap();
+        // a backup restored on a new PC: the organization file says 5, there is no log file here
+        let p = d.path().join("a.jsonl");
+        let head = Head { n: 5, h: "ab".repeat(32) };
+        assert!(!verify(&p, K, Some(&head), 10).ok);
+        let a = append(&p, K, Some(&head), 1000, "root", "rec_view", "x").unwrap();
+        assert_eq!(a.written.len(), 2);
+        assert!(a.written[0].detail.contains("5번"), "{}", a.written[0].detail);
+        let r = verify(&p, K, Some(&a.head), 10);
+        assert!(r.ok, "{}", r.problem);
+        assert_eq!(r.entries, 2);
+        // the log on this PC is newer than the backup the organization file came from
+        let q = d.path().join("b.jsonl");
+        let mut h = None;
+        for w in ["a", "b", "c", "d"] {
+            add(&q, &mut h, w);
+        }
+        let old = Head { n: 2, h: serde_json::from_str::<Entry>(fs::read_to_string(&q).unwrap().lines().nth(1).unwrap()).unwrap().h };
+        let a = append(&q, K, Some(&old), 1001, "root", "x", "").unwrap();
+        assert_eq!(a.written.len(), 2);
+        assert!(verify(&q, K, Some(&a.head), 10).ok);
+        // a normal log is never rebased
+        let r = d.path().join("c.jsonl");
+        let mut h = None;
+        add(&r, &mut h, "a");
+        let a = append(&r, K, h.as_ref(), 5, "root", "b", "").unwrap();
+        assert_eq!(a.written.len(), 1);
     }
 
     #[test]
     fn text_is_made_safe_and_bounded() {
         let d = tempfile::tempdir().unwrap();
         let p = d.path().join("a.jsonl");
-        let h = append(&p, None, 1, "ro\not", "do\tit", &"가".repeat(2000)).unwrap();
-        let r = verify(&p, Some(&h), 1);
+        let h = append(&p, K, None, 1, "ro\not", "do\tit", &"가".repeat(2000)).unwrap().head;
+        let r = verify(&p, K, Some(&h), 1);
         assert!(r.ok);
         assert_eq!((r.recent[0].who.as_str(), r.recent[0].what.as_str()), ("ro ot", "do it"));
         assert_eq!(r.recent[0].detail.chars().count(), MAX_DETAIL);

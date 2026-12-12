@@ -2256,6 +2256,10 @@ export const EN: Record<string, string> = {
  "전체 선택": "Select all",
  "회전 권장만": "Due only",
  "회전할 서버를 고르세요": "Pick the servers to rotate",
+ "서버 {0}대는 처리하지 못했습니다(일부는 서버에 이미 반영됐을 수 있습니다): {1}. 이유: {2}. 키 목록에서 상태를 확인한 뒤 다시 회전하세요.": "{0} servers were not processed (some may already be changed on the server): {1}. Reason: {2}. Check the state in the key list, then rotate again.",
+ "처리한 서버 {0}대는 새 키로 교체했습니다.": "The {0} servers that were processed now use the new key.",
+ "같은 주소·계정의 다른 항목({0})도 함께 고르세요. 서버의 같은 계정에서 옛 키가 지워지면 그 항목은 접속하지 못합니다.": "Pick the other entries for the same address and account ({0}) too. When the old key is removed from that account on the server, those entries can no longer sign in.",
+ "키는 마스터 비밀번호로 암호화되어 이 PC에만 저장됩니다. 회전하면 새 키를 고른 서버에 배포·검증한 뒤에야 옛 키를 지웁니다.": "Keys are encrypted with the master password and stored only on this PC. When you rotate, the old key is removed only after the new one has been deployed to the chosen servers and verified.",
  "지금 업데이트": "Update now",
  "새 버전 v{0}이 있습니다. ": "A new version v{0} is available. ",
  "비밀번호를 잊었나요? 복구 키 사용": "Forgot your password? Use the recovery key",
@@ -2988,6 +2992,7 @@ export const EN: Record<string, string> = {
  "조직 파일이 열려 있는 동안 구성원이 자기 PC 에서 이 PC 로 로그인해 접속 인증서를 받습니다. 이 프로그램을 끄면 접속도 끝나고, 금고를 잠가도 접속은 계속됩니다. 처음 열 때 Windows 방화벽이 허용 여부를 물으면 허용해야 구성원이 들어올 수 있습니다.": "While the organization file is open, members sign in to this PC from their own PCs and receive their access certificates. Closing this program ends access; locking the vault does not. If Windows Firewall asks the first time the port is opened, allow it, or members cannot get in.",
  "포트 바꾸기": "Change port",
  "다시 열기": "Open again",
+ "감사 기록을 새로 시작함(이전 기록과 이어지지 않음)": "Audit log started anew (it did not continue the earlier one)",
  " · 홈 {0}": " · home {0}",
  " · UDP 포트 {0}개: {1}": " · {0} UDP ports: {1}",
  " (그중 방화벽이 막는 것 {0}개)": " (of which {0} are blocked by the firewall)",
@@ -5479,5 +5484,5 @@ export const EN: Record<string, string> = {
  "링크는 Ctrl 키를 누른 채 클릭하면 엽니다": "Hold Ctrl and click to open a link",
  "이 주소를 브라우저로 열까요?": "Open this address in the browser?",
  "터미널에 나온 글자일 뿐, ESS 가 확인한 주소가 아닙니다. 모르는 주소는 열지 마세요.": "This is only text from the terminal, not an address ESS has checked. Do not open addresses you do not know.",
- "이 주소에는 영문·숫자·기호가 아닌 글자가 있어, 비슷하게 생긴 다른 주소일 수 있습니다.": "This address has characters that are not Latin letters, digits or symbols; it may be a look-alike of another address."
+ "이 주소에는 영문·숫자·기호가 아닌 글자나 '@' 가 있어, 보이는 것과 다른 곳으로 갈 수 있습니다.": "This address has characters that are not Latin letters, digits or symbols, or an '@': it may lead somewhere other than it looks."
 };

@@ -921,11 +921,12 @@ async function openTerminalLink(ev: MouseEvent, uri: string): Promise<void> {
     return;
   }
   // an address with letters that merely look like Latin ones can lead somewhere else than it seems
-  const odd = /[^\x21-\x7e]/.test(uri) || /\/\/[^/?#]*xn--/i.test(uri);
+  // (and `https://trusted.com@evil.example/` shows a trusted-looking name before the real host)
+  const odd = /[^\x21-\x7e]/.test(uri) || /\/\/[^/?#]*xn--/i.test(uri) || /\/\/[^/?#]*@/.test(uri);
   const i = await modal(t("이 주소를 브라우저로 열까요?"), h("div", {},
     h("code", { style: "display:block;word-break:break-all;user-select:text" }, uri),
     h("p", { class: "hint" }, t("터미널에 나온 글자일 뿐, ESS 가 확인한 주소가 아닙니다. 모르는 주소는 열지 마세요.")),
-    ...(odd ? [h("p", { class: "err" }, t("이 주소에는 영문·숫자·기호가 아닌 글자가 있어, 비슷하게 생긴 다른 주소일 수 있습니다."))] : [])),
+    ...(odd ? [h("p", { class: "err" }, t("이 주소에는 영문·숫자·기호가 아닌 글자나 '@' 가 있어, 보이는 것과 다른 곳으로 갈 수 있습니다."))] : [])),
     [{ label: t("취소"), kind: "ghost" }, { label: t("열기"), kind: "primary" }]);
   if (i !== 1) return;
   try { await api.openLink(uri); } catch (e) { toast(errText(e), "err"); }
@@ -997,6 +998,8 @@ async function openSession(server: Server, opts: OpenOptions = {}): Promise<stri
     cursorStyle: look.cursorStyle,
     scrollback: look.scrollback,
     allowProposedApi: true, // the search addon colours matches with decorations
+    // OSC 8 hyperlinks (a program can show one text and link another) go through the same Ctrl+click + confirmation
+    linkHandler: { activate: (ev, uri) => void openTerminalLink(ev, uri), allowNonHttpProtocols: false },
     theme: look.theme,
   });
   pane.style.background = look.theme.background ?? "";

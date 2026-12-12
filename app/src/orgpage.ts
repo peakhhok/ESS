@@ -1221,7 +1221,7 @@ async function paintRecordings(body: HTMLElement, v: OrgView) {
     clear(list);
     const now = Math.floor(Date.now() / 1000);
     const days = Number(period.value || 0);
-    const since = days === 1 ? now - (now % 86_400) : days ? now - days * 86_400 : 0;
+    const since = days === 1 ? Math.floor(new Date().setHours(0, 0, 0, 0) / 1000) : days ? now - days * 86_400 : 0; // "today" starts at local midnight
     const rows = recs.filter((r) => (!member.value || r.member === member.value) && (!server.value || r.server_id === server.value) && r.started >= since && (!found || found.has(r.id)));
     info.textContent = t("{0}개 / 전체 {1}개", rows.length, recs.length);
     if (!recs.length) {
@@ -1260,7 +1260,7 @@ type AuditEntry = { n: number; t: number; who: string; what: string; detail: str
 type AuditReport = { entries: number; ok: boolean; problem: string; recent: AuditEntry[] };
 const AUDIT_LABELS: Record<string, string> = {
   rec_view: "기록을 열람함", rec_search: "본문을 검색함", rec_export: "텍스트 파일로 내보냄", rec_delete: "기록을 삭제함",
-  rec_delete_failed: "기록 삭제에 실패함", rec_prune: "보관 기간이 지나 자동 삭제됨", rec_policy: "기록 규칙을 바꿈", syslog_set: "감사 기록 전달 대상을 바꿈",
+  rec_delete_failed: "기록 삭제에 실패함", rec_prune: "보관 기간이 지나 자동 삭제됨", rec_policy: "기록 규칙을 바꿈", syslog_set: "감사 기록 전달 대상을 바꿈", audit_rebased: "감사 기록을 새로 시작함(이전 기록과 이어지지 않음)",
 };
 
 /** What the administrator did with the recordings and the recording rules, in a log that notices later edits. */
