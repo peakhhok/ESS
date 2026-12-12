@@ -34,6 +34,8 @@ export interface Server {
   session_log: boolean;
   /** Colour marking the server: "" = automatic (red for prod), "none", or a colour name. */
   color: string;
+  /** Not empty = the CSV import could not switch this server to a key (the reason); it waits for a retry or delete. */
+  import_error: string;
 }
 
 /** One saved terminal recording. */
@@ -276,6 +278,13 @@ export interface ServerInput {
   session_log?: boolean;
   color?: string;
 }
+
+/** One usable line of the server CSV (the passwords are only in this window's memory while the import runs). */
+export interface CsvRow {
+  line: number; name: string; host: string; port: number; user: string;
+  password: string; sudo_password: string; tags: string[]; note: string;
+}
+export interface CsvPicked { file: string; rows: CsvRow[]; problems: { line: number; message: string }[]; encoding: string }
 
 export type Outcome =
   | "Rotated"
@@ -652,6 +661,9 @@ export const api = {
   backupExport: (masterPassword: string, backupPassword: string, options: BackupOptions) => invoke<string | null>("backup_export", { masterPassword, backupPassword, options }),
   vaultInfo: () => invoke<VaultInfo>("vault_info"),
   backupPick: () => invoke<string | null>("backup_pick"),
+  csvPickServers: () => invoke<CsvPicked | null>("csv_pick_servers"),
+  csvSaveTemplate: () => invoke<string | null>("csv_save_template"),
+  setImportError: (serverId: string, message: string) => invoke<void>("set_import_error", { serverId, message }),
   backupOpen: (password: string) => invoke<BackupSummary>("backup_open", { password }),
   backupLoad: (options: { settings: boolean }) => invoke<MergeReport>("backup_load", { options }),
   backupCancel: () => invoke<void>("backup_cancel"),

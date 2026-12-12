@@ -19,6 +19,7 @@ import { clampRatio, MIN_PANE_PX, SNAP_EDGE, snapPlan, snapZoneAt, SplitLayout, 
 import { commandPane } from "./commands";
 import { colorLabel, lookOf, serverColor, SERVER_COLORS } from "./termlook";
 import { serverWizard } from "./wizard";
+import { deleteImported, importServersCsv, retryImport } from "./csvimport";
 import { hasProd, pickTargets, type BcastTarget } from "./broadcast";
 import { b64decode, b64encode, clear, contextMenu, copyText, field, h, modal, toast, type MenuEntry } from "./util";
 
@@ -1317,6 +1318,19 @@ function renderList() {
     const isLive = live.has(s.id);
     const isBusy = connecting.has(s.id);
     const dotClass = isLive ? "live" : s.host_key_fingerprint ? "" : "untrusted";
+    const importBad = !!s.import_error;
+    // A server the CSV import could not switch to a key: a red ! instead of the connect button (retry / delete).
+    const bang = h("button", {
+      class: "btn small danger bang", title: t("가져오기를 끝내지 못했습니다: {0}", s.import_error),
+      onclick: (e: MouseEvent) => {
+        e.stopPropagation();
+        const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
+        contextMenu(r.left, r.bottom + 4, [
+          { label: t("↻ 다시 시도"), onClick: () => void retryImport(s, importDeps()) },
+          { label: t("🗑 삭제"), danger: true, onClick: () => void deleteImported(s, importDeps()) },
+        ]);
+      },
+    }, "!");
     const toggle = h("button", {
       class: `btn small conn ${isLive ? "danger" : "primary"}`,
       disabled: isBusy,
@@ -1325,7 +1339,7 @@ function renderList() {
     }, isBusy ? t("연결 중…") : isLive ? t("연결 끊기") : t("연결"));
     const open = !folded.has(s.id) || !!q || !!tagFilter;
     const mark = group ? null : serverColor(s);
-    return h("div", { class: `server ${group ? "bastion" : ""} ${selectedId === s.id ? "sel" : ""} ${mark ? "colored" : ""}`, style: mark ? `--srv:${mark}` : "", "data-id": s.id, title: s.host_key_fingerprint ? t("더블클릭: 새 세션 · 우클릭: 세션 메뉴(복제·종료)") : t("처음 접속 시 호스트 키를 확인합니다"),
+    return h("div", { class: `server ${group ? "bastion" : ""} ${selectedId === s.id ? "sel" : ""} ${mark ? "colored" : ""} ${importBad ? "import-bad" : ""}`, style: mark ? `--srv:${mark}` : "", "data-id": s.id, title: s.host_key_fingerprint ? t("더블클릭: 새 세션 · 우클릭: 세션 메뉴(복제·종료)") : t("처음 접속 시 호스트 키를 확인합니다"),
       onclick: () => { selectedId = s.id; renderList(); },
       oncontextmenu: (e: MouseEvent) => {
         e.preventDefault();
@@ -1345,12 +1359,13 @@ function renderList() {
         h("div", { class: "name" }, group ? `🚪 ${s.name}` : s.name),
         h("div", { class: "addr mono" }, `${s.user}@${s.host}${s.port === 22 ? "" : ":" + s.port}`),
         !nested && s.via ? h("div", { class: "via", title: t("이 서버는 경유 서버를 거쳐 접속합니다") }, t("↳ {0} 경유", ov.servers.find((x) => x.id === s.via)?.name ?? t("(없는 서버)"))) : null,
+        importBad ? h("div", { class: "import-err", title: s.import_error }, t("⚠ 키 전환 실패: {0}", s.import_error)) : null,
         s.tags.length ? h("div", {}, ...s.tags.map((t) => h("span", { class: "tag" }, t))) : null),
       h("div", { class: "actions" },
         group ? h("button", { class: "btn small ghost add-in", title: t("이 경유 서버 안에 서버 추가"), onclick: (e: Event) => { e.stopPropagation(); void addServerWizard({ via: s.id }); } }, "＋") : null,
         isOrgServer(s) ? null : h("button", { class: "btn small ghost edit", title: t("편집"), onclick: (e: Event) => { e.stopPropagation(); void serverDialog(s); } }, "✎"),
         // Nobody logs into a bastion much: its button only shows while it is connected (double-click or the menu opens a session).
-        group && !isLive && !isBusy ? null : toggle));
+        importBad && !isLive ? bang : group && !isLive && !isBusy ? null : toggle));
   };
   const addRows = (into: HTMLElement | null, s: Server, nested: boolean, depth: number) => {
     const out = (el: HTMLElement) => (into ?? listEl).append(el);
@@ -1600,6 +1615,8 @@ export function addServerWizard(preset: { via?: string } = {}) {
   }, preset);
 }
 
+const importDeps = () => ({ reload: () => reload(), confirmHostKey });
+
 // ---- view -----------------------------------------------------------------------------
 
 export function renderWorkspace(container: HTMLElement, overview: Overview, onReload: () => Promise<void>, mode: "servers" | "commands" = "servers") {
@@ -1613,6 +1630,7 @@ export function renderWorkspace(container: HTMLElement, overview: Overview, onRe
     contextMenu(r.left, r.bottom + 4, [
       { label: t("🚪 Bastion 서버 추가"), onClick: () => void serverDialog(undefined, { jumpOnly: true }) },
       { label: t("🖥 서버 추가"), onClick: () => void addServerWizard() },
+      { label: t("📥 CSV 로 서버 한꺼번에 추가"), onClick: () => void importServersCsv(importDeps()) },
     ]);
   } }, "＋"));
   // 커스텀 명령어 take the place of the server list; the terminal stays where it is.

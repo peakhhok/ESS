@@ -251,6 +251,7 @@ fn org_server(org_label: &str, server_id: &str, name: &str, host: &str, port: u1
         session_log: false,
         color: String::new(),
         custom_logs: Vec::new(),
+        import_error: String::new(),
     }
 }
 

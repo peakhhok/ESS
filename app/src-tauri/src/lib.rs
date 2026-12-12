@@ -336,6 +336,56 @@ async fn backup_pick(app: AppHandle, state: State<'_, AppState>) -> R<Option<Str
     Ok(Some(path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()))
 }
 
+/// What the CSV import screen gets: the lines that can be used and the ones that cannot.
+#[derive(serde::Serialize)]
+struct CsvPicked {
+    file: String,
+    #[serde(flatten)]
+    parsed: ess_core::csvimport::CsvParsed,
+}
+
+/// Pick a CSV file of servers in a native dialog, read it on this PC (nothing is sent anywhere) and split it into
+/// lines. `None` = the dialog was closed.
+#[tauri::command]
+async fn csv_pick_servers(app: AppHandle) -> R<Option<CsvPicked>> {
+    let app2 = app.clone();
+    let picked = tauri::async_runtime::spawn_blocking(move || {
+        app2.dialog().file().set_title("서버 목록 CSV 선택").add_filter("CSV", &["csv", "txt"]).blocking_pick_file()
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    let Some(path) = picked.and_then(|p| p.into_path().ok()) else { return Ok(None) };
+    let len = std::fs::metadata(&path).map_err(|e| e.to_string())?.len();
+    if len > ess_core::csvimport::MAX_BYTES as u64 {
+        return Err("CSV 파일이 너무 큽니다(최대 1 MB)".into());
+    }
+    let bytes = zeroize::Zeroizing::new(std::fs::read(&path).map_err(|e| e.to_string())?);
+    let (text, encoding) = ess_core::csvimport::decode(&bytes)?;
+    let text = zeroize::Zeroizing::new(text);
+    let parsed = ess_core::csvimport::parse(&text, encoding);
+    Ok(Some(CsvPicked { file: path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), parsed }))
+}
+
+/// Save the fill-in sheet for the CSV import. Returns where it was saved, `None` = the dialog was closed.
+#[tauri::command]
+async fn csv_save_template(app: AppHandle) -> R<Option<String>> {
+    let app2 = app.clone();
+    let picked = tauri::async_runtime::spawn_blocking(move || {
+        app2.dialog().file().set_title("서버 목록 틀 저장").set_file_name("ESS-servers.csv").add_filter("CSV", &["csv"]).blocking_save_file()
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    let Some(path) = picked.and_then(|p| p.into_path().ok()) else { return Ok(None) };
+    std::fs::write(&path, ess_core::csvimport::template()).map_err(|e| e.to_string())?;
+    Ok(Some(path.display().to_string()))
+}
+
+/// Mark (or, with an empty text, unmark) a server the CSV import could not switch to a key.
+#[tauri::command]
+fn set_import_error(state: State<AppState>, server_id: String, message: String) -> R<()> {
+    state.svc.set_import_error(&server_id, &message).map_err(e)
+}
+
 #[tauri::command]
 async fn backup_open(state: State<'_, AppState>, password: String) -> R<ess_core::backup::BackupSummary> {
     let password = zeroize::Zeroizing::new(password);
@@ -2197,6 +2247,9 @@ pub fn run() {
             backup_export,
             vault_info,
             backup_pick,
+            csv_pick_servers,
+            csv_save_template,
+            set_import_error,
             backup_open,
             backup_load,
             backup_cancel,

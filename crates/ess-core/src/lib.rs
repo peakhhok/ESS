@@ -4,6 +4,7 @@
 pub mod backup;
 pub mod commands;
 pub mod crypto;
+pub mod csvimport;
 pub mod customlog;
 pub mod error;
 pub mod forward;

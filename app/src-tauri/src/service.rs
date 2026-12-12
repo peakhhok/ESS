@@ -1236,7 +1236,19 @@ impl Service {
         self.with_vault_mut(|v| {
             v.data.server(server_id)?;
             let id = v.data.add_key(key);
-            v.data.server_mut(server_id)?.key_id = id;
+            let s = v.data.server_mut(server_id)?;
+            s.key_id = id;
+            s.import_error.clear();
+            v.save(&self.path)
+        })
+    }
+
+    /// Mark a server the CSV import could not switch to a key (`message` = why), or clear the mark (empty).
+    /// Kept short and on one line: it is shown next to the server.
+    pub fn set_import_error(&self, server_id: &str, message: &str) -> Result<()> {
+        let clean: String = message.chars().map(|c| if c.is_control() { ' ' } else { c }).take(300).collect();
+        self.with_vault_mut(|v| {
+            v.data.server_mut(server_id)?.import_error = clean.trim().to_string();
             v.save(&self.path)
         })
     }
@@ -2330,7 +2342,7 @@ mod tests {
         let (s, _d) = svc();
         s.create("a-long-password").unwrap();
         let key = ess_core::keys::EphemeralKey::generate(now()).unwrap().with_certificate("ssh-ed25519-cert-v01@openssh.com AAAAIHNzaC1lZDI1NTE5LWNlcnQ alice#1").unwrap();
-        let mk = |id: &str, key_id: &str| Server { id: id.into(), name: "web (조직)".into(), host: "10.0.0.1".into(), port: 22, user: "park".into(), key_id: key_id.into(), tags: vec!["org".into()], host_key_fingerprint: None, authorized_options: None, stale_key_ids: vec![], note: String::new(), auto_tracking_off: true, vi_hint_off: true, via: None, jump_only: false, forwards: vec![], session_log: false, color: String::new(), custom_logs: vec![] };
+        let mk = |id: &str, key_id: &str| Server { id: id.into(), name: "web (조직)".into(), host: "10.0.0.1".into(), port: 22, user: "park".into(), key_id: key_id.into(), tags: vec!["org".into()], host_key_fingerprint: None, authorized_options: None, stale_key_ids: vec![], note: String::new(), auto_tracking_off: true, vi_hint_off: true, via: None, jump_only: false, forwards: vec![], session_log: false, color: String::new(), custom_logs: vec![], import_error: String::new() };
         assert!(s.org_conn_put(mk("plain-id", &key.id), key.clone()).is_err(), "only org: ids");
         s.org_conn_put(mk("org:web", &key.id), key.clone()).unwrap();
         assert!(s.overview().unwrap().servers.iter().any(|x| x.id == "org:web"));
@@ -2583,6 +2595,41 @@ mod tests {
         assert_eq!(ov.servers.iter().find(|x| x.id == nas).unwrap().key_id, key.id);
         assert!(ov.keys.iter().any(|k| k.id == pw_id), "the password entry stays");
         assert!(s.prepare_conversion(&nas).is_err(), "now a key server");
+    }
+
+    #[test]
+    fn a_server_the_import_could_not_finish_is_marked_until_it_is_converted_or_deleted() {
+        let (s, _d) = svc();
+        s.create("a-long-password").unwrap();
+        s.add_password("web pw", "pw1").unwrap();
+        let pw_id = s.overview().unwrap().keys[0].id.clone();
+        let web = s.add_server(ServerInput { name: "web".into(), ..input(&pw_id) }).unwrap();
+        assert!(s.overview().unwrap().servers[0].import_error.is_empty());
+
+        // one line, bounded, control characters turned into spaces
+        s.set_import_error(&web, "인증 거부\n두 번째 줄\t끝").unwrap();
+        let shown = s.overview().unwrap().servers[0].import_error.clone();
+        assert_eq!(shown, "인증 거부 두 번째 줄 끝");
+        s.set_import_error(&web, &"x".repeat(1000)).unwrap();
+        assert_eq!(s.overview().unwrap().servers[0].import_error.chars().count(), 300);
+        assert!(s.set_import_error("nope", "x").is_err());
+
+        // editing the server keeps the mark (only the conversion or an explicit clear removes it)
+        s.update_server(&web, ServerInput { name: "web2".into(), ..input(&pw_id) }).unwrap();
+        assert!(!s.overview().unwrap().servers[0].import_error.is_empty());
+
+        // a finished conversion clears it
+        let (_server, _pw, _via, key) = s.prepare_conversion(&web).unwrap();
+        s.finish_conversion(&web, key).unwrap();
+        assert!(s.overview().unwrap().servers[0].import_error.is_empty());
+
+        // the mark survives a lock and re-open (it is part of the vault)
+        s.set_import_error(&web, "again").unwrap();
+        s.lock().unwrap();
+        s.unlock("a-long-password").unwrap();
+        assert_eq!(s.overview().unwrap().servers[0].import_error, "again");
+        s.set_import_error(&web, "").unwrap();
+        assert!(s.overview().unwrap().servers[0].import_error.is_empty());
     }
 
     #[test]

@@ -1337,3 +1337,23 @@ select.org-gold, option.org-gold { color: #e5b400; }
 .org-table.grants tr.grant-top.grant-admin:not(:first-child) td { border-top: 10px solid transparent; }
 .org-bar.grant-bar { flex-wrap: wrap; }
 .org-bar.grant-bar .field { min-width: 120px; }
+
+/* CSV import of servers (csvimport.ts) */
+.csv { min-width: 0; }
+.modal.wide:has(.csv) { max-width: 920px; }
+.csv-pick { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 8px 0 4px; }
+.csv-cols { font-size: 12px; margin-bottom: 6px; }
+.csv-opts { margin: 6px 0; }
+.csv-opts .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.csv-list { max-height: 38vh; overflow: auto; margin-top: 6px; }
+.csv-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+.csv-table th { color: var(--muted); font-weight: 500; text-align: left; padding: 4px 6px; border-bottom: 1px solid var(--line); position: sticky; top: 0; background: var(--panel); }
+.csv-table td { padding: 4px 6px; border-bottom: 1px solid var(--line); vertical-align: top; }
+.csv-fp { max-height: 46vh; overflow: auto; }
+.csv-bad { color: var(--danger); font-weight: 600; }
+.csv-ok { color: var(--accent); }
+.csv-problems { margin-top: 8px; }
+.csv-foot { margin-top: 6px; }
+.server.import-bad .name { color: var(--danger); }
+.server .import-err { color: var(--danger); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.btn.bang { font-weight: 800; min-width: 34px; }

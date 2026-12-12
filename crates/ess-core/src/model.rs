@@ -135,6 +135,11 @@ pub struct Server {
     /// Logs of this server's own programs that the user registered (a file, or a folder), opened in the 서버 로그 page.
     #[serde(default)]
     pub custom_logs: Vec<crate::customlog::CustomLog>,
+    /// Set when this server came in through the CSV import and could not be switched to a key: why it failed.
+    /// The server is then still logged into with the password entry kept in the vault, and is shown with a red
+    /// mark until it is retried or deleted. Empty = nothing wrong.
+    #[serde(default)]
+    pub import_error: String,
 }
 
 /// The colours a server can be marked with.
@@ -564,6 +569,7 @@ impl VaultData {
             session_log: false,
             color: String::new(),
             custom_logs: vec![],
+            import_error: String::new(),
         });
         Ok(id)
     }
