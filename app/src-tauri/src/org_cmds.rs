@@ -333,7 +333,7 @@ pub async fn auto_open(svc: &std::sync::Arc<crate::service::Service>, o: &std::s
     link_resume(o).await
 }
 
-pub async fn call(_app: AppHandle, state: State<'_, AppState>, op: &str, a: Value) -> R<Value> {
+pub async fn call(app: AppHandle, state: State<'_, AppState>, op: &str, a: Value) -> R<Value> {
     let o = state.org.clone();
     // The organization file is only usable while the vault is open (it locks with it): nothing but
     // looking at the state and locking works otherwise, whatever the command.
@@ -904,6 +904,35 @@ pub async fn call(_app: AppHandle, state: State<'_, AppState>, op: &str, a: Valu
             let o2 = o.clone();
             let (meta, text, cut, ended) = tauri::async_runtime::spawn_blocking(move || o2.rec_text(&a.id, ess_core::sesslog::MAX_TEXT_BYTES).map(|(m, t, c)| (m, t, c, o2.rec_ended(&a.id)))).await.map_err(|x| x.to_string())?.map_err(e)?;
             ok(json!({ "server_name": meta.server_name, "member": meta.member, "started": meta.started, "text": text, "cut": cut, "source": meta.source, "cert_serial": meta.cert_serial, "ended": ended }))
+        }
+        "rec_search" => {
+            #[derive(Deserialize)]
+            struct A {
+                query: String,
+            }
+            let a: A = args(&a)?;
+            let o2 = o.clone();
+            let hits = tauri::async_runtime::spawn_blocking(move || o2.rec_search(&a.query)).await.map_err(|x| x.to_string())?.map_err(e)?;
+            ok(json!({ "hits": hits }))
+        }
+        "rec_export" => {
+            use tauri_plugin_dialog::DialogExt;
+            #[derive(Deserialize)]
+            struct A {
+                id: String,
+            }
+            let a: A = args(&a)?;
+            let o2 = o.clone();
+            let (member, server, started, text) = tauri::async_runtime::spawn_blocking(move || o2.rec_full_text(&a.id)).await.map_err(|x| x.to_string())?.map_err(e)?;
+            let safe = |s: &str| -> String { s.chars().map(|c| if c.is_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).take(40).collect() };
+            let name = format!("ESS-org-{}-{}-{started}.txt", safe(&member), safe(&server));
+            let app2 = app.clone();
+            let picked = tauri::async_runtime::spawn_blocking(move || app2.dialog().file().set_title("터미널 기록 저장").set_file_name(name).add_filter("텍스트", &["txt"]).blocking_save_file())
+                .await
+                .map_err(|x| x.to_string())?;
+            let Some(path) = picked.and_then(|p| p.into_path().ok()) else { return ok(json!({ "saved": null })) };
+            std::fs::write(&path, text.as_bytes()).map_err(|x| x.to_string())?;
+            ok(json!({ "saved": path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default() }))
         }
         "rec_delete" => {
             #[derive(Deserialize)]

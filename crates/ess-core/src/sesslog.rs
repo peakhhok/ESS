@@ -569,6 +569,38 @@ pub fn read_ended(root: &Path, key: &SecretKey, id: &str) -> Option<u64> {
     file_end(&file_for(root, id).ok()?, key)
 }
 
+/// One recording that contains a searched text.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct SearchHit {
+    pub id: String,
+    /// The first line that matched (cut to a readable length).
+    pub line: String,
+}
+
+/// The longest searched text.
+pub const MAX_QUERY_CHARS: usize = 200;
+
+/// Recordings whose text contains `needle` (case does not matter), newest first, at most `max_hits`. Each file is
+/// read in full up to the per-recording size limit, so a hit near the end of a long recording is found too.
+/// Recordings that cannot be read are skipped.
+pub fn search(root: &Path, key: &SecretKey, needle: &str, max_hits: usize) -> Vec<SearchHit> {
+    let needle = needle.trim().to_lowercase();
+    if needle.is_empty() || needle.chars().count() > MAX_QUERY_CHARS {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    for info in list(root, key, None) {
+        if out.len() >= max_hits {
+            break;
+        }
+        let Ok((_, text, _)) = read_text(root, key, &info.id, MAX_LOG_BYTES as usize + 4096) else { continue };
+        if let Some(line) = text.lines().find(|l| l.to_lowercase().contains(&needle)) {
+            out.push(SearchHit { id: info.id, line: line.trim().chars().take(160).collect() });
+        }
+    }
+    out
+}
+
 pub fn delete(root: &Path, id: &str) -> Result<()> {
     let p = file_for(root, id)?;
     match fs::remove_file(&p) {
@@ -816,6 +848,25 @@ mod tests {
         c.write(b"x").unwrap();
         c.finish_at(210).unwrap();
         assert_eq!(list(d.path(), &key(), Some("s2"))[0].ended, Some(210));
+    }
+
+    #[test]
+    fn a_text_search_finds_the_recordings_that_contain_it() {
+        let d = tempfile::tempdir().unwrap();
+        for (server, member, text, at) in [("s1", "park", "sudo systemctl restart nginx\n", 10u64), ("s2", "kim", "ls -la\nDROP TABLE users;\n", 20), ("s1", "kim", "uptime\n", 30)] {
+            let mut w = LogWriter::create_with(d.path(), key(), server, "n", member, &Origin::default(), at).unwrap();
+            w.write(text.as_bytes()).unwrap();
+            w.finish_at(at + 5).unwrap();
+        }
+        let hit = search(d.path(), &key(), "drop table", 10);
+        assert_eq!(hit.len(), 1);
+        assert_eq!(hit[0].line, "DROP TABLE users;");
+        assert_eq!(search(d.path(), &key(), "  NGINX ", 10).len(), 1, "case and outer spaces do not matter");
+        assert!(search(d.path(), &key(), "nothing like this", 10).is_empty());
+        assert!(search(d.path(), &key(), "", 10).is_empty());
+        assert!(search(d.path(), &key(), &"a".repeat(MAX_QUERY_CHARS + 1), 10).is_empty());
+        assert_eq!(search(d.path(), &key(), "s", 2).len(), 2, "capped");
+        assert!(search(d.path(), &derive_key(&Zeroizing::new([9u8; KEY_LEN])), "uptime", 10).is_empty(), "the wrong key finds nothing");
     }
 
     #[test]

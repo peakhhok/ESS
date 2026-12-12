@@ -1111,41 +1111,117 @@ async function paintRecordings(body: HTMLElement, v: OrgView) {
   const box = h("div", { class: "card org-form" }, h("h2", {}, t("터미널 기록")));
   body.append(box);
   const list = h("div", {});
-  box.append(list);
+  let recs: OrgRec[] = [];
+  /** ids (with the first matching line) of a text search over all recordings; null = no search active */
+  let found: Map<string, string> | null = null;
+  const member = h("select", {}, h("option", { value: "" }, t("모든 사용자"))) as HTMLSelectElement;
+  const server = h("select", {}, h("option", { value: "" }, t("모든 서버"))) as HTMLSelectElement;
+  const period = h("select", {}, ...[["", t("전체 기간")], ["1", t("오늘")], ["7", t("최근 7일")], ["30", t("최근 30일")]].map(([d, l]) => h("option", { value: d }, l))) as HTMLSelectElement;
+  const q = h("input", { type: "search", placeholder: t("기록 본문에서 찾기 (Enter)"), style: "min-width:220px", onkeydown: (e: Event) => { if ((e as KeyboardEvent).key === "Enter") void searchBody(); } }) as HTMLInputElement;
+  const info = h("span", { class: "hint" }, "");
+  for (const el of [member, server, period]) el.addEventListener("change", () => paintTable());
+  const bar = h("div", { class: "rotbar" }, member, server, period, q,
+    h("button", { class: "btn small", onclick: () => void searchBody() }, t("본문 검색")),
+    h("button", { class: "btn small ghost", onclick: () => { q.value = ""; found = null; paintTable(); } }, t("검색 해제")), info);
+  box.append(bar, list);
+
+  const searchBody = async () => {
+    const text = q.value.trim();
+    if (!text) { found = null; return paintTable(); }
+    info.textContent = t("찾는 중…");
+    try {
+      const res = await api.org<{ hits: { id: string; line: string }[] }>("rec_search", { query: text });
+      found = new Map(res.hits.map((x) => [x.id, x.line]));
+    } catch (e) { info.textContent = ""; return void toast(errText(e), "err"); }
+    paintTable();
+  };
+
   const open = async (r: OrgRec) => {
     let res: { text: string; cut: boolean; started: number; member: string; server_name: string; source: string; cert_serial: number | null; ended: number | null };
     try { res = await api.org("rec_read", { id: r.id }); } catch (e) { return void toast(errText(e), "err"); }
-    const pre = h("pre", { class: "mono sl-text", style: "max-height:55vh;overflow:auto;white-space:pre-wrap;word-break:break-all;margin:0" }, res.text || t("(비어 있음)"));
+    const needleBox = h("input", { type: "search", placeholder: t("이 기록 안에서 검색"), value: q.value.trim() }) as HTMLInputElement;
+    const count = h("span", { class: "hint" }, "");
+    const pre = h("div", { class: "mono sl-text", style: "max-height:50vh;overflow:auto;white-space:pre-wrap;word-break:break-all;margin:0;font-size:12.5px" });
+    const paint = () => {
+      clear(pre);
+      const needle = needleBox.value.trim().toLowerCase();
+      if (!res.text) { pre.append(t("(비어 있음)")); count.textContent = ""; return; }
+      const lines = res.text.split("\n");
+      let shown = 0;
+      const frag = document.createDocumentFragment();
+      for (const l of lines) {
+        if (needle && !l.toLowerCase().includes(needle)) continue;
+        shown++;
+        const row = h("div", {});
+        if (needle) { const k = l.toLowerCase().indexOf(needle); row.append(l.slice(0, k), h("mark", {}, l.slice(k, k + needle.length)), l.slice(k + needle.length)); } else row.append(l || " ");
+        frag.append(row);
+      }
+      pre.append(frag);
+      count.textContent = needle ? t("{0}줄 일치", shown) : t("{0}줄", lines.length);
+    };
+    needleBox.addEventListener("input", paint);
+    paint();
     const pick = await modal(`${res.member} · ${res.server_name} · ${fmtDateTime(res.started)}`, h("div", { style: "min-width:min(720px,80vw)" },
       h("p", { class: "hint" }, [
         t("접속 주소: {0}", res.source || "-"),
         t("인증서 일련번호: {0}", res.cert_serial != null ? String(res.cert_serial) : "-"),
         res.ended != null ? t("끝: {0} ({1})", fmtDateTime(res.ended), recSpan(res)) : t("끝 기록 없음 — 아직 진행 중이거나 중간에 끊긴 기록입니다."),
       ].join(" · ")),
-      res.cut ? h("p", { class: "hint" }, t("기록이 커서 앞부분만 보여 줍니다.")) : null, pre),
-      [{ label: t("삭제"), kind: "danger" }, { label: t("복사"), kind: "ghost" }, { label: t("닫기"), kind: "primary" }]);
+      res.cut ? h("p", { class: "hint" }, t("기록이 커서 앞부분만 보여 줍니다. ‘텍스트로 내보내기’에는 전체가 들어갑니다.")) : null,
+      h("div", { class: "rotbar" }, needleBox, count), pre),
+      [{ label: t("삭제"), kind: "danger" }, { label: t("복사"), kind: "ghost" }, { label: t("텍스트로 내보내기…"), kind: "ghost" }, { label: t("닫기"), kind: "primary" }]);
     if (pick === 1) return void (await copyText(res.text, t("기록을 복사했습니다")));
+    if (pick === 2) return void (await exportRec(r));
     if (pick === 0) {
       if ((await modal(t("기록 삭제"), h("div", {}, t("이 기록을 삭제할까요? 되돌릴 수 없습니다.")), [{ label: t("취소"), kind: "ghost" }, { label: t("삭제"), kind: "danger" }])) !== 1) return;
       try { await api.org("rec_delete", { id: r.id }); } catch (e) { toast(errText(e), "err"); }
       await load();
     }
   };
-  const load = async () => {
+
+  const exportRec = async (r: OrgRec) => {
+    const i = await modal(t("텍스트로 내보내기"), h("div", {},
+      h("p", {}, t("내보낸 파일은 암호화되지 않은 일반 텍스트입니다. 구성원 터미널에 나온 내용(서버가 보낸 비밀 값이 있었다면 그것도)이 그대로 들어 있으니 보관과 전달에 주의하세요.")),
+      h("p", { class: "muted" }, t("파일 위치는 다음 창에서 고릅니다."))), [{ label: t("취소"), kind: "ghost" }, { label: t("내보내기"), kind: "primary" }]);
+    if (i !== 1) return;
+    try { const res = await api.org<{ saved: string | null }>("rec_export", { id: r.id }); if (res.saved) toast(t("저장했습니다: {0}", res.saved)); } catch (e) { toast(errText(e), "err"); }
+  };
+
+  const paintTable = () => {
     clear(list);
-    let recs: OrgRec[] = [];
-    try { recs = (await api.org<{ recordings: OrgRec[] }>("rec_list")).recordings; } catch (e) { return void list.append(h("p", { class: "err" }, errText(e))); }
+    const now = Math.floor(Date.now() / 1000);
+    const days = Number(period.value || 0);
+    const since = days === 1 ? now - (now % 86_400) : days ? now - days * 86_400 : 0;
+    const rows = recs.filter((r) => (!member.value || r.member === member.value) && (!server.value || r.server_id === server.value) && r.started >= since && (!found || found.has(r.id)));
+    info.textContent = t("{0}개 / 전체 {1}개", rows.length, recs.length);
     if (!recs.length) {
       list.append(h("p", { class: "hint" }, v.settings.record_sessions
         ? t("아직 기록된 터미널이 없습니다. 구성원이 조직 서버에서 터미널을 열면 여기에 쌓입니다.")
         : t("기록이 꺼져 있습니다. '조직 설정'의 '구성원 터미널 기록'을 켜면 구성원이 연 터미널이 여기에 쌓입니다.")));
       return;
     }
+    if (!rows.length) return void list.append(h("p", { class: "hint" }, t("조건에 맞는 기록이 없습니다.")));
     const table = h("table", { class: "org-table" }, h("thead", {}, h("tr", {}, ...[t("시작"), t("길이"), t("사용자"), t("서버"), t("접속 주소"), t("크기")].map((x) => h("th", {}, x)))));
     const tb = h("tbody", {});
-    for (const r of recs) tb.append(h("tr", { class: "clickable", style: "cursor:pointer", onclick: () => void open(r) }, h("td", {}, fmtDateTime(r.started)), h("td", {}, recSpan(r)), h("td", {}, r.member || "-"), h("td", {}, r.server_name), h("td", {}, r.source || "-"), h("td", {}, `${Math.max(1, Math.round(r.bytes / 1024))} KB`)));
+    for (const r of rows) {
+      tb.append(h("tr", { class: "clickable", style: "cursor:pointer", onclick: () => void open(r) }, h("td", {}, fmtDateTime(r.started)), h("td", {}, recSpan(r)), h("td", {}, r.member || "-"), h("td", {}, r.server_name), h("td", {}, r.source || "-"), h("td", {}, `${Math.max(1, Math.round(r.bytes / 1024))} KB`)));
+      const line = found?.get(r.id);
+      if (line) tb.append(h("tr", {}, h("td", { colspan: "6", class: "hint mono", style: "padding-top:0" }, `↳ ${line}`)));
+    }
     table.append(tb);
     list.append(table, h("p", { class: "hint" }, t("줄을 누르면 내용을 볼 수 있습니다. 기록은 {0}일 뒤 자동으로 지워집니다.", v.settings.record_days)));
+  };
+
+  const load = async () => {
+    try { recs = (await api.org<{ recordings: OrgRec[] }>("rec_list")).recordings; } catch (e) { clear(list); return void list.append(h("p", { class: "err" }, errText(e))); }
+    const keep = [member.value, server.value];
+    const names = [...new Set(recs.map((r) => r.member).filter(Boolean))].sort();
+    const servers = [...new Map(recs.map((r) => [r.server_id, r.server_name])).entries()].sort((a, b) => a[1].localeCompare(b[1]));
+    member.replaceChildren(h("option", { value: "" }, t("모든 사용자")), ...names.map((n) => h("option", { value: n }, n)));
+    server.replaceChildren(h("option", { value: "" }, t("모든 서버")), ...servers.map(([id, name]) => h("option", { value: id }, name)));
+    member.value = names.includes(keep[0]) ? keep[0] : "";
+    server.value = servers.some(([id]) => id === keep[1]) ? keep[1] : "";
+    paintTable();
   };
   await load();
 }

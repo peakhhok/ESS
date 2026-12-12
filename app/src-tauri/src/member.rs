@@ -682,6 +682,11 @@ mod tests {
         let ended = host.rec_ended(&list[0].id).expect("closed properly: an end time");
         assert!(ended >= meta.started && ended - meta.started < 120);
         assert_eq!(text, "park@web:~$ whoami\npark\npark@web:~$ ls /srv\n한글\n");
+        let hits = host.rec_search("LS /srv").unwrap();
+        assert_eq!((hits.len(), hits[0].id.as_str(), hits[0].line.as_str()), (1, list[0].id.as_str(), "park@web:~$ ls /srv"), "the text search finds it");
+        assert!(host.rec_search("not in there").unwrap().is_empty());
+        let (m, srv, _, full) = host.rec_full_text(&list[0].id).unwrap();
+        assert_eq!((m.as_str(), srv.as_str(), full.as_str()), ("park", "web", text.as_str()));
         let raw = std::fs::read_dir(_hd.path().join("org-session-logs").join(&web)).unwrap().next().unwrap().unwrap().path();
         assert!(!String::from_utf8_lossy(&std::fs::read(raw).unwrap()).contains("whoami"), "nothing readable on disk");
         host.rec_delete(&list[0].id).unwrap();

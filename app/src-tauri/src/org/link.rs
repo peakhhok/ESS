@@ -738,6 +738,19 @@ impl OrgService {
         ess_core::sesslog::read_text(&self.rec_root(), &key, id, max)
     }
 
+    /// Recordings that contain a text (see [`ess_core::sesslog::search`]).
+    pub fn rec_search(&self, query: &str) -> Result<Vec<ess_core::sesslog::SearchHit>> {
+        let key = self.with(|s| Ok(Self::rec_key(s)))?;
+        Ok(ess_core::sesslog::search(&self.rec_root(), &key, query, 200))
+    }
+
+    /// One recording in full, for saving as a file: (member, server name, started, text).
+    pub fn rec_full_text(&self, id: &str) -> Result<(String, String, u64, String)> {
+        let key = self.with(|s| Ok(Self::rec_key(s)))?;
+        let (meta, text, _) = ess_core::sesslog::read_text(&self.rec_root(), &key, id, ess_core::sesslog::MAX_LOG_BYTES as usize + 4096)?;
+        Ok((meta.member, meta.server_name, meta.started, text))
+    }
+
     /// When the recording was closed properly (None: still being written, or cut off).
     pub fn rec_ended(&self, id: &str) -> Option<u64> {
         let key = self.with(|s| Ok(Self::rec_key(s))).ok()?;
