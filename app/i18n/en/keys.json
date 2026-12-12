@@ -98,5 +98,20 @@
  "{0}대 완료, {1}대는 확인이 필요합니다. 옛 키는 아직 필요하므로 퇴역하지 않았습니다.": "{0} done, {1} need attention. The old key is still needed, so it was not retired.",
  "닫기": "Close",
  "실패한 {0}대 재시도": "Retry {0} failed",
- "회전 결과": "Rotation result"
+ "회전 결과": "Rotation result",
+ "키 이름·지문으로 찾기": "Find by key name or fingerprint",
+ "키 {0}개": "{0} keys",
+ "서버를 골라 새 키로 교체합니다": "Pick servers and move them to new keys",
+ "🔄 키 회전…": "🔄 Rotate keys…",
+ "회전할 수 있는 키 방식 서버가 없습니다": "No key-based servers to rotate",
+ "선택 {0}대": "{0} selected",
+ "여러 서버가 함께 쓰는 키({0})는 고른 서버만 새 키로 바뀌고, 나머지 서버는 옛 키를 그대로 씁니다.": "For a key shared by several servers ({0}), only the servers you picked move to a new key; the others keep the old one.",
+ "키 {0}": "Key {0}",
+ "회전 권장": "Rotation due",
+ "서버·키 이름으로 찾기": "Find by server or key name",
+ "새 키로 바꿀 서버를 고르세요. 서버마다 새 키를 만들어 등록하고, 새 키로 로그인되는지 확인한 서버에서만 옛 키를 지웁니다.": "Pick the servers to move to a new key. A new key is registered, and the old key is removed only on servers where logging in with the new one has been verified.",
+ "전체 선택": "Select all",
+ "회전 권장만": "Due only",
+ "모두 해제": "Clear",
+ "회전할 서버를 고르세요": "Pick the servers to rotate"
 }

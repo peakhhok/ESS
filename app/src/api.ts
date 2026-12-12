@@ -825,8 +825,8 @@ export const api = {
   forwardStart: (serverId: string, id: string) => invoke<void>("forward_start", { serverId, id }),
   forwardStop: (id: string) => invoke<void>("forward_stop", { id }),
   forwardStates: () => invoke<ForwardStatus[]>("forward_states"),
-  rotate: (keyId: string, resumeKeyId: string | null) =>
-    invoke<RotationReport>("rotate_key", { keyId, resumeKeyId }),
+  rotate: (keyId: string, resumeKeyId: string | null, serverIds: string[] | null = null) =>
+    invoke<RotationReport>("rotate_key", { keyId, resumeKeyId, serverIds }),
 };
 
 export const events = {

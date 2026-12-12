@@ -1034,13 +1034,14 @@ async fn rotate_key(
     state: State<'_, AppState>,
     key_id: String,
     resume_key_id: Option<String>,
+    server_ids: Option<Vec<String>>,
     concurrency: Option<usize>,
 ) -> R<RotationReport> {
     let svc = state.svc.clone();
     let conc = concurrency.unwrap_or(8).clamp(1, 32);
     let note = svc.clone();
     let r = blocking(move || {
-        svc.rotate(&key_id, resume_key_id, conc, ess_ssh::Timeouts::default(), |done, total| {
+        svc.rotate(&key_id, resume_key_id, server_ids, conc, ess_ssh::Timeouts::default(), |done, total| {
             let _ = app.emit("rotate-progress", json!({ "done": done, "total": total }));
         })
     })

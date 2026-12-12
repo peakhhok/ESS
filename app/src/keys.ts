@@ -1,4 +1,4 @@
-import { api, errText, events, type KeyInfo, type Outcome, type Overview, type RotationReport } from "./api";
+import { api, errText, events, type KeyInfo, type Outcome, type Overview, type RotationReport, type Server } from "./api";
 import { ageDays, clear, copyText, field, fmtDate, h, modal, toast } from "./util";
 
 import { t } from "./i18n";
@@ -18,15 +18,27 @@ export function renderKeys(container: HTMLElement, overview: Overview, onReload:
       h("button", { class: "btn primary", onclick: () => void generateDialog() }, t("＋ 새 키 생성")),
       h("button", { class: "btn", onclick: () => void importDialog() }, t("기존 키 가져오기")),
       h("button", { class: "btn", onclick: () => void passwordDialog() }, t("＋ 비밀번호 등록")),
+      h("button", { class: "btn", title: t("서버를 골라 새 키로 교체합니다"), onclick: () => void rotateDialog() }, t("🔄 키 회전…")),
       h("button", { class: "btn", title: t("회전하고 남은 옛 키를 며칠 보관한 뒤 지울지"), onclick: () => void retiredDialog() }, t("🗄 퇴역 키 보관 설정")),
     ),
     active.length === 0 ? h("div", { class: "callout" }, t("아직 키가 없습니다. 새로 만들거나, 서버에서 이미 쓰고 있는 키를 가져오세요 (현재 Ed25519 키만 지원).")) : null,
+    keySearch(),
     ...active.map(card),
     retired.length ? h("h3", { style: "margin:22px 0 10px" }, t("퇴역한 키")) : null,
     retired.length ? h("div", { class: "sub" }, retentionText()) : null,
     ...retired.map(card),
   );
   container.append(page);
+}
+
+/** A filter box, shown once the list is long enough to need one (per-server keys add up). */
+function keySearch(): HTMLElement | null {
+  if (ov.keys.length < 8) return null;
+  const q = h("input", { type: "search", placeholder: t("키 이름·지문으로 찾기"), class: "keysearch", oninput: () => {
+    const v = q.value.trim().toLowerCase();
+    document.querySelectorAll<HTMLElement>(".keycard").forEach((el) => { el.style.display = !v || (el.dataset.q ?? "").includes(v) ? "" : "none"; });
+  } }) as HTMLInputElement;
+  return h("div", { class: "keysearch-row" }, q, h("span", { class: "hint" }, t("키 {0}개", ov.keys.length)));
 }
 
 const DAY = 86_400;
@@ -68,31 +80,21 @@ async function retiredDialog() {
 function card(k: KeyInfo): HTMLElement {
   const days = ageDays(k.created_at);
   const pw = k.kind === "password";
-  const btns = h("div", { class: "btns" },
-    pw ? h("button", { class: "btn small", onclick: () => void changePasswordDialog(k) }, t("저장된 비밀번호 바꾸기"))
-       : h("button", { class: "btn small", onclick: () => void copyText(k.public_openssh, t("공개키를 복사했습니다")) }, t("공개키 복사")),
-    h("button", { class: "btn small", onclick: () => void renameDialog(k) }, t("이름 변경")),
-  );
-  if (!pw && k.retired_at === null && k.servers_using > 0) {
-    btns.append(h("button", { class: `btn small ${k.due_for_rotation ? "primary" : ""}`, onclick: () => void rotateDialog(k) }, t("🔄 회전 ({0}대)", k.servers_using)));
-  }
-  if (k.servers_using === 0 && k.stale_on === 0) {
-    btns.append(h("button", { class: "btn small danger", onclick: () => void deleteDialog(k) }, t("삭제")));
-  }
-  return h("div", { class: `keycard ${k.retired_at !== null ? "retired" : ""}` },
-    h("div", { class: "top" },
-      h("h3", {}, k.label),
-      pw ? h("span", { class: "pill warn" }, t("비밀번호 방식")) : h("span", { class: "pill ok" }, t("키 방식")),
-      k.retired_at !== null ? h("span", { class: "pill" }, t("퇴역 {0}", fmtDate(k.retired_at))) : null,
-      k.retired_at !== null && expiryLabel(k) ? h("span", { class: "pill warn" }, expiryLabel(k)) : null,
-      k.due_for_rotation ? h("span", { class: "pill warn" }, t("{0}일 경과 · 회전 권장", days)) : null,
-      k.stale_on > 0 ? h("span", { class: "pill bad" }, t("서버 {0}대에 옛 키 잔존", k.stale_on)) : null),
-    pw ? h("div", { class: "fp" }, t("계정 비밀번호 · 암호화된 볼트에만 저장됩니다. 키보다 약하므로 가능하면 키로 바꾸세요."))
-       : h("div", { class: "fp mono" }, `${k.algorithm} · ${k.fingerprint}`),
-    h("div", { class: "stats" },
-      h("span", {}, t("생성 {0} ({1}일 전)", fmtDate(k.created_at), days)),
-      h("span", {}, t("사용 중인 서버 {0}대", k.servers_using))),
-    btns);
+  const icon = (glyph: string, title: string, cls: string, run: () => void) => h("button", { class: `kicon ${cls}`, title, "aria-label": title, onclick: run }, glyph);
+  const short = k.fingerprint.length > 24 ? `${k.fingerprint.slice(0, 22)}…` : k.fingerprint;
+  const canDelete = k.servers_using === 0 && k.stale_on === 0;
+  return h("div", { class: `keycard ${k.retired_at !== null ? "retired" : ""}`, "data-q": `${k.label} ${k.fingerprint}`.toLowerCase() },
+    h("h3", { class: "kname", title: k.label }, k.label),
+    icon("✎", t("이름 변경"), "", () => void renameDialog(k)),
+    pw ? h("span", { class: "pill warn", title: t("계정 비밀번호 · 암호화된 볼트에만 저장됩니다. 키보다 약하므로 가능하면 키로 바꾸세요.") }, t("비밀번호 방식")) : h("span", { class: "pill ok" }, t("키 방식")),
+    k.retired_at !== null ? h("span", { class: "pill" }, t("퇴역 {0}", fmtDate(k.retired_at))) : null,
+    k.retired_at !== null && expiryLabel(k) ? h("span", { class: "pill warn" }, expiryLabel(k)) : null,
+    k.due_for_rotation ? h("span", { class: "pill warn" }, t("{0}일 경과 · 회전 권장", days)) : null,
+    k.stale_on > 0 ? h("span", { class: "pill bad" }, t("서버 {0}대에 옛 키 잔존", k.stale_on)) : null,
+    h("span", { class: "kinfo mono", title: pw ? "" : `${k.algorithm} · ${k.fingerprint}` }, pw ? "" : `${k.algorithm.replace("ssh-", "")} · ${short}`),
+    pw ? icon("🔑", t("저장된 비밀번호 바꾸기"), "", () => void changePasswordDialog(k)) : icon("⧉", t("공개키 복사"), "", () => void copyText(k.public_openssh, t("공개키를 복사했습니다"))),
+    h("span", { class: "kinfo", title: t("생성 {0} ({1}일 전)", fmtDate(k.created_at), days) }, `${fmtDate(k.created_at)} · ${t("서버 {0}대", k.servers_using)}`),
+    canDelete ? icon("🗑", t("삭제"), "danger", () => void deleteDialog(k)) : null);
 }
 
 async function generateDialog() {
@@ -166,54 +168,105 @@ function describe(o: Outcome): { text: string; kind: "ok" | "warn" | "bad" } {
   return { text: t("{0} 실패 (옛 키는 그대로): {1}{2}", f.stage === "Authorize" ? t("새 키 등록") : t("새 키 검증"), f.error, f.cleaned_up ? "" : t(" — 서버에 새 키가 남았을 수 있음")), kind: "bad" };
 }
 
-async function rotateDialog(k: KeyInfo, resumeKeyId: string | null = null) {
+type Merged = { servers: RotationReport["servers"]; retired: number; newKeys: Record<string, string> };
+
+/** Pick servers (any number, across keys) and move them onto new keys. `only` limits the list (a retry of the failures);
+ * `resume` names, per old key, the new key an earlier run already made, so a retry does not make another. */
+async function rotateDialog(only: string[] | null = null, resume: Record<string, string> = {}) {
+  const keyOf = (s: Server) => ov.keys.find((k) => k.id === s.key_id);
+  const rows = ov.servers
+    .map((s) => ({ s, k: keyOf(s) }))
+    .filter((r): r is { s: Server; k: KeyInfo } => !!r.k && r.k.kind === "key" && r.k.retired_at === null && (!only || only.includes(r.s.id)))
+    .sort((a, b) => Number(b.k.due_for_rotation) - Number(a.k.due_for_rotation) || a.s.name.localeCompare(b.s.name));
+  if (!rows.length) return void toast(t("회전할 수 있는 키 방식 서버가 없습니다"), "err");
   const bar = h("progress", { max: "1", value: "0" });
   const status = h("div", { class: "muted", style: "margin-top:6px" }, t("대기 중"));
+  const picks = new Map<string, HTMLInputElement>();
+  const count = h("span", { class: "hint" }, "");
+  const note = h("div", { class: "callout", style: "display:none" }, "");
+  const refresh = () => {
+    const chosen = rows.filter((r) => picks.get(r.s.id)?.checked);
+    count.textContent = t("선택 {0}대", chosen.length);
+    const partial = [...new Set(chosen.map((r) => r.k.id))].map((id) => ov.keys.find((k) => k.id === id)!).filter((k) => chosen.filter((r) => r.k.id === k.id).length < k.servers_using);
+    note.style.display = partial.length ? "" : "none";
+    note.textContent = partial.length ? t("여러 서버가 함께 쓰는 키({0})는 고른 서버만 새 키로 바뀌고, 나머지 서버는 옛 키를 그대로 씁니다.", partial.map((k) => k.label).join(", ")) : "";
+  };
+  const list = h("div", { class: "rotlist" }, ...rows.map((r) => {
+    const cb = h("input", { type: "checkbox", checked: !!only || r.k.due_for_rotation, onchange: refresh }) as HTMLInputElement;
+    picks.set(r.s.id, cb);
+    return h("label", { class: "rotrow", "data-q": `${r.s.name} ${r.k.label}`.toLowerCase() }, cb,
+      h("span", { class: "rname" }, r.s.name),
+      h("span", { class: "hint" }, t("키 {0}", r.k.label)),
+      h("span", { class: "hint" }, t("{0}일 전", ageDays(r.k.created_at))),
+      r.k.due_for_rotation ? h("span", { class: "pill warn" }, t("회전 권장")) : null);
+  }));
+  const setAll = (f: (r: { s: Server; k: KeyInfo }) => boolean) => { rows.forEach((r) => { picks.get(r.s.id)!.checked = f(r); }); refresh(); };
+  const q = h("input", { type: "search", class: "keysearch", placeholder: t("서버·키 이름으로 찾기"), oninput: () => {
+    const v = q.value.trim().toLowerCase();
+    list.querySelectorAll<HTMLElement>(".rotrow").forEach((el) => { el.style.display = !v || (el.dataset.q ?? "").includes(v) ? "" : "none"; });
+  } }) as HTMLInputElement;
   const body = h("div", {},
-    h("p", {}, t("'{0}' 키를 쓰는 서버 {1}대에서 새 키로 교체합니다.", k.label, k.servers_using)),
-    h("ol", { class: "muted" },
-      h("li", {}, t("새 키를 만들어 볼트에 먼저 저장")),
-      h("li", {}, t("각 서버에 새 공개키 등록 (설정한 서버 측 제한 포함)")),
-      h("li", {}, t("새 키로 실제 로그인되는지 검증")),
-      h("li", {}, t("검증된 서버에서만 옛 키 제거"))),
+    h("p", {}, t("새 키로 바꿀 서버를 고르세요. 서버마다 새 키를 만들어 등록하고, 새 키로 로그인되는지 확인한 서버에서만 옛 키를 지웁니다.")),
+    h("div", { class: "rotbar" }, rows.length > 8 ? q : null,
+      h("button", { class: "btn small", onclick: () => setAll(() => true) }, t("전체 선택")),
+      h("button", { class: "btn small", onclick: () => setAll((r) => r.k.due_for_rotation) }, t("회전 권장만")),
+      h("button", { class: "btn small", onclick: () => setAll(() => false) }, t("모두 해제")),
+      count),
+    list, note,
     h("div", { class: "callout" }, t("중간에 실패해도 해당 서버의 옛 키는 그대로 남아 접속이 끊기지 않습니다.")),
     bar, status);
-  const unlistenP = events.onRotateProgress((p) => { bar.max = p.total || 1; bar.value = p.done; status.textContent = t("{0} / {1} 서버 처리", p.done, p.total); });
-  let report: RotationReport | null = null;
-  const choice = await modal(resumeKeyId ? t("실패한 서버 재시도") : t("키 회전"), body, [
+  refresh();
+  let base = 0;
+  let totalAll = 1;
+  const unlistenP = events.onRotateProgress((p) => { bar.max = totalAll; bar.value = base + p.done; status.textContent = t("{0} / {1} 서버 처리", base + p.done, totalAll); });
+  const merged: Merged = { servers: [], retired: 0, newKeys: { ...resume } };
+  let ran = false;
+  const choice = await modal(only ? t("실패한 서버 재시도") : t("키 회전"), body, [
     { label: t("취소"), kind: "ghost" },
-    { label: resumeKeyId ? t("재시도") : t("회전 시작"), kind: "primary", run: async () => {
+    { label: only ? t("재시도") : t("회전 시작"), kind: "primary", run: async () => {
+      const chosen = rows.filter((r) => picks.get(r.s.id)?.checked);
+      if (!chosen.length) { toast(t("회전할 서버를 고르세요"), "err"); return false; }
+      const byKey = new Map<string, string[]>();
+      chosen.forEach((r) => byKey.set(r.k.id, [...(byKey.get(r.k.id) ?? []), r.s.id]));
+      totalAll = chosen.length;
+      base = 0;
       try {
         status.textContent = t("진행 중… (창을 닫지 마세요)");
-        report = await api.rotate(k.id, resumeKeyId);
-      } catch (e) { status.textContent = errText(e); toast(errText(e), "err"); return false; }
+        for (const [keyId, ids] of byKey) {
+          const rep = await api.rotate(keyId, merged.newKeys[keyId] ?? null, ids);
+          ran = true;
+          merged.servers.push(...rep.servers);
+          if (rep.new_key_id) merged.newKeys[keyId] = rep.new_key_id;
+          if (rep.old_key_retired) merged.retired++;
+          base += ids.length;
+        }
+      } catch (e) {
+        status.textContent = errText(e);
+        toast(errText(e), "err");
+        if (!ran) return false;
+      }
     } },
   ]);
   (await unlistenP)();
-  if (choice !== 1 || !report) return;
+  if (choice !== 1 || !ran) return;
   await reload();
-  await showReport(k, report);
+  await showReport(merged);
 }
 
-async function showReport(k: KeyInfo, r: RotationReport) {
+async function showReport(r: Merged) {
+  r.servers.sort((a, b) => a.server_name.localeCompare(b.server_name));
   const bad = r.servers.filter((s) => describe(s.outcome).kind !== "ok");
   const failed = r.servers.filter((s) => typeof s.outcome === "object" && "Failed" in s.outcome);
   const rows = r.servers.map((s) => { const d = describe(s.outcome); return h("tr", {}, h("td", {}, s.server_name), h("td", {}, h("span", { class: `pill ${d.kind}` }, d.text))); });
   const body = h("div", {},
     h("div", { class: `callout ${bad.length ? "warn" : ""}` }, bad.length === 0
-      ? t("서버 {0}대 모두 새 키로 교체했습니다. {1}", r.servers.length, r.old_key_retired ? t("옛 키는 '퇴역'으로 보관됩니다.") : "")
+      ? t("서버 {0}대 모두 새 키로 교체했습니다. {1}", r.servers.length, r.retired ? t("옛 키는 '퇴역'으로 보관됩니다.") : "")
       : t("{0}대 완료, {1}대는 확인이 필요합니다. 옛 키는 아직 필요하므로 퇴역하지 않았습니다.", r.servers.length - bad.length, bad.length)),
     h("table", { class: "report" }, h("tbody", {}, ...rows)));
   const actions: { label: string; kind?: "primary" | "ghost"; run?: () => void }[] = [{ label: t("닫기"), kind: "primary" }];
-  if (failed.length > 0 && r.new_key_id) {
-    const newKey = r.new_key_id;
-    actions.unshift({ label: t("실패한 {0}대 재시도", failed.length), kind: "ghost", run: () => { setTimeout(() => void retry(k, newKey), 0); } });
+  if (failed.length > 0) {
+    const ids = failed.map((f) => f.server_id);
+    actions.unshift({ label: t("실패한 {0}대 재시도", failed.length), kind: "ghost", run: () => { setTimeout(() => void rotateDialog(ids, r.newKeys), 0); } });
   }
   await modal(t("회전 결과"), body, actions, { wide: true });
-}
-
-async function retry(k: KeyInfo, newKeyId: string) {
-  // Refresh counts, then resume with the same new key so no extra key is created.
-  const fresh = ov.keys.find((x) => x.id === k.id) ?? k;
-  await rotateDialog(fresh, newKeyId);
 }

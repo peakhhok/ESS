@@ -190,7 +190,7 @@ export async function serverWizard(deps: WizardDeps, preset: { via?: string } = 
     try {
       say(t("키를 만들고 서버를 등록하는 중…"));
       const before = await keyIds();
-      await api.generateKey(t("{0} 키", name.value.trim()));
+      await api.generateKey(name.value.trim());
       const ov = await api.overview();
       const key = ov.keys.find((k) => !before.has(k.id));
       if (!key) throw new Error("key was not created");

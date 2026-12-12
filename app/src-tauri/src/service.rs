@@ -1226,7 +1226,7 @@ impl Service {
         if !pw.is_password() {
             return Err(Error::Invalid("this server already logs in with a key".into()));
         }
-        let key = generate_key(&format!("{} 키", server.name), now())?;
+        let key = generate_key(&server.name, now())?;
         Ok((server, pw, via, key))
     }
 
@@ -1453,6 +1453,7 @@ impl Service {
         &self,
         old_key_id: &str,
         resume_key_id: Option<String>,
+        only_servers: Option<Vec<String>>,
         concurrency: usize,
         timeouts: Timeouts,
         mut progress: impl FnMut(usize, usize) + Send,
@@ -1469,21 +1470,24 @@ impl Service {
             g.last_activity = Instant::now();
             data
         };
-        let total = data.servers.iter().filter(|s| s.key_id == old_key_id).count();
+        let picked = |s: &Server| only_servers.as_ref().map_or(true, |ids| ids.contains(&s.id));
+        let total = data.servers.iter().filter(|s| s.key_id == old_key_id && picked(s)).count();
         let old = old_key_id.to_string();
+        let ids = only_servers.clone();
 
         let result = (|| {
             let exec = SshExecutor::new(timeouts)?;
             let mut opts = RotateOptions::new(now());
             opts.concurrency = concurrency;
             opts.resume_key_id = resume_key_id;
+            opts.only_servers = ids;
             let mut persist = |d: &ess_core::VaultData| -> Result<()> {
                 let mut g = self.inner();
                 g.last_activity = Instant::now();
                 let v = g.vault.as_mut().ok_or_else(|| Error::Invalid("vault was locked during rotation".into()))?;
                 v.data = d.clone();
                 v.save(&self.path)?;
-                let done = total - d.servers.iter().filter(|s| s.key_id == old).count();
+                let done = total.saturating_sub(d.servers.iter().filter(|s| s.key_id == old && picked(s)).count());
                 progress(done, total);
                 Ok(())
             };
@@ -2585,7 +2589,7 @@ mod tests {
         let (server, pw, _via, key) = s.prepare_conversion(&nas).unwrap();
         assert_eq!(server.id, nas);
         assert!(pw.is_password() && !key.is_password());
-        assert_eq!(key.label, "nas 키");
+        assert_eq!(key.label, "nas");
         // Nothing is saved until the key has been proven on the server.
         assert_eq!(s.overview().unwrap().keys.len(), 2);
 

@@ -170,13 +170,22 @@ body.tab-dragging { user-select: none; cursor: grabbing; }
 .empty b { color: var(--text); }
 
 /* keys */
-.keycard { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 14px 16px; margin-bottom: 12px; }
+.keycard { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 6px 12px; margin-bottom: 6px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-height: 40px; }
 .keycard.retired { opacity: .6; }
-.keycard .top { display: flex; align-items: center; gap: 10px; }
-.keycard .top h3 { flex: 1; }
-.keycard .fp { color: var(--muted); font-size: 12px; margin: 4px 0 8px; word-break: break-all; }
-.keycard .stats { display: flex; gap: 16px; color: var(--muted); font-size: 12px; margin-bottom: 10px; flex-wrap: wrap; }
-.keycard .btns { display: flex; gap: 8px; flex-wrap: wrap; }
+.keycard .kname { font-size: 14px; margin: 0; min-width: 120px; max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.keycard .kinfo { color: var(--muted); font-size: 12px; white-space: nowrap; }
+.keycard .kinfo.mono { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.keycard .kinfo:not(.mono) { margin-left: auto; }
+.keycard .kicon { background: none; border: 0; color: var(--muted); cursor: pointer; padding: 2px 5px; font-size: 14px; line-height: 1; border-radius: 4px; }
+.keycard .kicon:hover { color: var(--text); background: var(--line); }
+.keycard .kicon.danger:hover { color: #ff6b6b; }
+.rotbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 8px 0; }
+.rotlist { max-height: 42vh; overflow: auto; border: 1px solid var(--line); border-radius: 8px; margin-bottom: 8px; }
+.rotrow { display: flex; align-items: center; gap: 10px; padding: 6px 10px; border-bottom: 1px solid var(--line); cursor: pointer; }
+.rotrow:last-child { border-bottom: 0; }
+.rotrow .rname { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.keysearch-row { display: flex; align-items: center; gap: 12px; margin: 0 0 8px; }
+.keysearch { max-width: 280px; padding: 6px 10px; }
 .pill { font-size: 11px; border-radius: 10px; padding: 1px 8px; border: 1px solid var(--line); color: var(--muted); }
 .pill.warn { color: var(--warn); border-color: #6b5313; }
 .pill.bad { color: var(--danger); border-color: #7f1d1d; }
