@@ -35,10 +35,10 @@ pub const EXCHANGE_TIMEOUT: Duration = Duration::from_secs(15);
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_CONNECTIONS: usize = 64;
 /// Connections one address may hold open at the same time; more are dropped without an answer.
-pub const PER_IP_OPEN: usize = 8;
+pub const PER_IP_OPEN: usize = 32;
 /// Connections one address may open per minute; more are dropped without an answer.
 /// Sign-in attempts have their own, much tighter limit in the host.
-pub const PER_IP_PER_MINUTE: usize = 600;
+pub const PER_IP_PER_MINUTE: usize = 1500;
 const SNI: &str = "ess-host";
 
 #[derive(Debug, thiserror::Error)]
@@ -165,7 +165,7 @@ pub async fn peek_fingerprint(addr: &str) -> Result<String> {
     let seen = Arc::new(Mutex::new(None));
     let prov = provider();
     let config = rustls::ClientConfig::builder_with_provider(prov.clone())
-        .with_safe_default_protocol_versions()
+        .with_protocol_versions(&[&rustls::version::TLS13])
         .map_err(cfg)?
         .dangerous()
         .with_custom_certificate_verifier(Arc::new(Any(seen.clone(), prov.signature_verification_algorithms)))
@@ -188,7 +188,7 @@ pub async fn call(addr: &str, pin: &str, request: &Value) -> Result<Value> {
     let prov = provider();
     let verifier = Pinned { pin: pin_bytes(pin)?, algs: prov.signature_verification_algorithms };
     let config = rustls::ClientConfig::builder_with_provider(prov)
-        .with_safe_default_protocol_versions()
+        .with_protocol_versions(&[&rustls::version::TLS13])
         .map_err(cfg)?
         .dangerous()
         .with_custom_certificate_verifier(Arc::new(verifier))
@@ -291,13 +291,22 @@ impl Drop for OpenSlot {
     }
 }
 
+/// Decides, before anything is read or any TLS work is done, whether a connection from this address is served at all.
+pub type Admit = Arc<dyn Fn(IpAddr) -> bool + Send + Sync>;
+
 /// Listen on `listener` with `identity`; every complete request is passed to `handler`.
 pub fn start(listener: TcpListener, identity: &Identity, handler: Handler) -> Result<ServerHandle> {
+    start_with(listener, identity, handler, None)
+}
+
+/// Like [`start`]; with `admit`, a connection from an address it refuses is closed at once, without a TLS handshake
+/// (and without counting against anybody's limits), so addresses that can never be served cannot take up the listener.
+pub fn start_with(listener: TcpListener, identity: &Identity, handler: Handler, admit: Option<Admit>) -> Result<ServerHandle> {
     let addr = listener.local_addr().map_err(cfg)?;
     let certs = vec![CertificateDer::from(identity.cert_der.clone())];
     let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(identity.key_der.clone()));
     let config = rustls::ServerConfig::builder_with_provider(provider())
-        .with_safe_default_protocol_versions()
+        .with_protocol_versions(&[&rustls::version::TLS13])
         .map_err(cfg)?
         .with_no_client_auth()
         .with_single_cert(certs, key)
@@ -313,6 +322,9 @@ pub fn start(listener: TcpListener, identity: &Identity, handler: Handler) -> Re
                 _ = stopped.changed() => return,
             };
             let ip = peer.ip();
+            if admit.as_ref().is_some_and(|a| !a(ip)) {
+                continue;
+            }
             if !rate.lock().unwrap_or_else(|e| e.into_inner()).admit(ip, Instant::now()) {
                 continue;
             }
@@ -402,7 +414,7 @@ mod tests {
         // raw garbage over a valid TLS session
         let prov = provider();
         let v = Pinned { pin: pin_bytes(&id.fingerprint()).unwrap(), algs: prov.signature_verification_algorithms };
-        let config = rustls::ClientConfig::builder_with_provider(prov).with_safe_default_protocol_versions().unwrap().dangerous().with_custom_certificate_verifier(Arc::new(v)).with_no_client_auth();
+        let config = rustls::ClientConfig::builder_with_provider(prov).with_protocol_versions(&[&rustls::version::TLS13]).unwrap().dangerous().with_custom_certificate_verifier(Arc::new(v)).with_no_client_auth();
         let tcp = TcpStream::connect(&addr).await.unwrap();
         let mut tls = TlsConnector::from(Arc::new(config)).connect(ServerName::try_from(SNI).unwrap(), tcp).await.unwrap();
         tls.write_all(b"this is not json\n").await.unwrap();
@@ -423,6 +435,21 @@ mod tests {
             }
         }
         assert!(refused >= 5, "refused {refused}");
+        h.stop();
+    }
+
+    #[tokio::test]
+    async fn an_address_the_host_does_not_admit_is_closed_on_without_a_handshake() {
+        let id = Identity::generate().unwrap();
+        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let h = start_with(l, &id, echo(), Some(Arc::new(|ip: IpAddr| !ip.is_loopback()))).unwrap();
+        let addr = h.addr.to_string();
+        assert!(call(&addr, &id.fingerprint(), &json!({ "op": "ping" })).await.is_err());
+        assert!(peek_fingerprint(&addr).await.is_err(), "not even the certificate is shown");
+        h.stop();
+        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let h = start_with(l, &id, echo(), Some(Arc::new(|ip: IpAddr| ip.is_loopback()))).unwrap();
+        assert!(call(&h.addr.to_string(), &id.fingerprint(), &json!({ "op": "ping" })).await.is_ok());
         h.stop();
     }
 

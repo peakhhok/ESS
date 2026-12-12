@@ -295,7 +295,9 @@ async fn link_up(o: &std::sync::Arc<OrgService>, port: u16) -> R<()> {
         let o = o2.clone();
         Box::pin(async move { crate::org::link::handle(o, ip, req).await })
     });
-    let h = ess_link::start(listener, &identity, handler).map_err(|x| x.to_string())?;
+    let o3 = o.clone();
+    let admit: ess_link::Admit = std::sync::Arc::new(move |ip| o3.link_admit(ip));
+    let h = ess_link::start_with(listener, &identity, handler, Some(admit)).map_err(|x| x.to_string())?;
     o.link_set_server(Some(h));
     Ok(())
 }

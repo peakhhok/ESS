@@ -223,14 +223,14 @@ function paintSettings(body: HTMLElement, v: OrgView, repaint: () => Promise<voi
   const recDays = h("input", { type: "number", min: "1", max: "3650", step: "1", value: String(v.settings.record_days), style: "width:5em" }) as HTMLInputElement;
   body.append(h("div", { class: "card org-form" },
     h("h2", {}, t("구성원 터미널 기록")),
-    h("p", { class: "hint" }, t("켜면 구성원이 조직 서버에서 연 터미널에 나온 내용(입력한 명령은 서버가 되돌려 보여 주는 것까지)이 이 PC 에 암호화되어 저장되고, '세션 기록'에서 볼 수 있습니다. 비밀번호처럼 화면에 나오지 않는 입력과 vim·top 같은 전체 화면 프로그램의 화면은 남지 않습니다. 구성원에게는 로그인할 때와 터미널을 열 때마다 기록된다고 알립니다. 터미널을 새로 열 때부터 적용됩니다.")),
+    h("p", { class: "hint" }, t("켜면 구성원이 조직 서버에서 연 터미널에 나온 내용(입력한 명령은 서버가 되돌려 보여 주는 것까지)이 이 PC 에 암호화되어 저장되고, '세션 기록'에서 볼 수 있습니다. 비밀번호처럼 화면에 나오지 않는 입력은 남지 않고, vim·top 같은 전체 화면 프로그램의 화면은 처음 256 KiB 까지만 남습니다. 구성원에게는 로그인할 때와 터미널을 열 때마다 기록된다고 알립니다. 터미널을 새로 열 때부터 적용됩니다.")),
     h("div", { class: "org-inline" }, h("label", { class: "check", style: "flex:1" }, recOn, " ", t("구성원 터미널 기록하기"))),
     h("div", { class: "field" }, h("span", { class: "label" }, t("보관 기간")), h("div", { class: "org-inline" }, recDays, h("span", {}, t("일 (지나면 자동으로 지웁니다)")))),
     h("div", { class: "org-inline" }, h("label", { class: "check", style: "flex:1" }, recReq, " ", t("기록할 수 없으면 터미널을 열지 못하게 하기")),
       h("button", { class: "btn primary", onclick: busy(async () => {
         await api.org("record_set", { on: recOn.checked, days: Number(recDays.value), required: recReq.checked }); toast(t("저장했습니다")); await repaint();
       }) }, t("저장"))),
-    h("p", { class: "hint" }, t("기록은 이 PC(호스트)가 켜져 있고 구성원 PC 와 연결되어 있어야 남습니다. 마지막 항목을 켜면 호스트에 닿지 못할 때 구성원이 서버에 접속하지 못하고, 접속 중에 1분 넘게 기록을 보내지 못하면 그 터미널이 닫힙니다.")),
+    h("p", { class: "hint" }, t("기록은 이 PC(호스트)가 켜져 있고 구성원 PC 와 연결되어 있어야 남습니다. 마지막 항목을 켜면 호스트에 닿지 못할 때 구성원이 서버에 접속하지 못하고, 접속 중에 1분 넘게 기록을 보내지 못하면 그 터미널이 닫힙니다. 이 항목은 구성원이 ESS 의 터미널로 접속할 때만 적용되고, 앱 밖에서 직접 ssh 로 접속하는 것까지 막지는 못합니다. 그런 접속은 서버의 감사 로그(auditd)로 확인하세요. 저장 공간(구성원당 100 MB, 전체 500 MB)이 차면 새 기록을 만들지 않으니 오래된 기록을 지우세요.")),
     h("p", { class: "hint" }, t("이 PC 에서 직접(관리자 제품으로) 연 터미널은 이 기록에 들어가지 않습니다. 서버의 sshd 접속 기록과는 별개입니다."))));
   paintRetired(body, v, repaint);
   // the organization file itself: CA, backup, its password

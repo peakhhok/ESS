@@ -911,6 +911,13 @@ impl OrgService {
 
     /// A new initial password, and the second factor is cleared so the person sets it up again (a lost phone, a forgotten password).
     pub fn reset_member(&self, id: &str) -> Result<NewMember> {
+        let shown = self.reset_member_inner(id)?;
+        // a reset is what an administrator does after a suspected compromise: whatever is open ends now
+        self.link_forget_member(id);
+        Ok(shown)
+    }
+
+    fn reset_member_inner(&self, id: &str) -> Result<NewMember> {
         self.with(|s| {
             let actor = Self::root_id(s);
             let t = now();

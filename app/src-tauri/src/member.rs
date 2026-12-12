@@ -49,7 +49,7 @@ struct Signed {
 
 /// How often waiting output is sent to the host (at most one request per this), the most one request carries, and
 /// the most that may wait for the host before newer output is dropped.
-const REC_EVERY: std::time::Duration = std::time::Duration::from_secs(2);
+const REC_EVERY: std::time::Duration = std::time::Duration::from_secs(4);
 const REC_CHUNK: usize = 192 * 1024;
 const REC_BUFFER_MAX: usize = 8 * 1024 * 1024;
 /// A terminal that says nothing still tells the host now and then that it is open, so the host neither closes
@@ -67,6 +67,8 @@ pub struct Recorder {
     /// Bytes handed over and not yet delivered: past [`REC_BUFFER_MAX`] new output is dropped (and counts as a failure
     /// when the recording is required), so a host that does not answer cannot make the app grow without limit.
     queued: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    /// Bytes that were dropped because too much was waiting: reported in the recording as a gap.
+    lost: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     required: bool,
 }
 
@@ -74,6 +76,7 @@ impl Recorder {
     pub fn push(&self, data: &[u8]) {
         use std::sync::atomic::Ordering::SeqCst;
         if self.queued.load(SeqCst) + data.len() > REC_BUFFER_MAX {
+            self.lost.fetch_add(data.len(), SeqCst);
             if self.required {
                 self.failed.store(true, SeqCst); // output is being lost
             }
@@ -102,8 +105,12 @@ struct RecTask {
     seq: u64,
     buf: Vec<u8>,
     queued: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    lost: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     failed: std::sync::Arc<std::sync::atomic::AtomicBool>,
     required: bool,
+    /// How long the piece that was sent last time was, when its answer never came: the same bytes go again, so the
+    /// host (which skips a piece it already has) and this side agree on what was delivered.
+    inflight: usize,
     failing_since: Option<std::time::Instant>,
     last_ok: std::time::Instant,
 }
@@ -132,13 +139,24 @@ impl RecTask {
         }
         let mut restarted = false;
         loop {
-            let n = self.buf.len().min(REC_CHUNK);
+            // output that was dropped while the host could not be reached is marked in the recording
+            let lost = self.lost.swap(0, SeqCst);
+            if lost > 0 && self.inflight == 0 {
+                let note = format!("\r\n[ESS] 이 사이 약 {lost}바이트의 출력은 기록하지 못했습니다 / about {lost} bytes of output were not recorded here\r\n");
+                self.queued.fetch_add(note.len(), SeqCst);
+                self.buf.extend_from_slice(note.as_bytes());
+            } else if lost > 0 {
+                self.lost.fetch_add(lost, SeqCst); // after the piece in flight
+            }
+            let n = if self.inflight > 0 { self.inflight.min(self.buf.len()) } else { self.buf.len().min(REC_CHUNK) };
             if n == 0 && self.last_ok.elapsed() < REC_KEEPALIVE {
                 return true;
             }
+            self.inflight = n;
             let piece = self.buf[..n].to_vec();
             match self.call(&piece).await {
                 Ok(()) => {
+                    self.inflight = 0;
                     self.buf.drain(..n);
                     self.queued.fetch_sub(n, SeqCst);
                     self.seq += u64::from(n > 0);
@@ -328,6 +346,16 @@ impl MemberService {
         Ok(self.m_status())
     }
 
+    /// The host's answers carry the recording policy as it is now, so a change made while this member is signed in
+    /// applies to the terminals they open from then on.
+    fn m_learn_policy(&self, r: &Value) {
+        let (Some(rec), Some(req)) = (r.get("record").and_then(Value::as_bool), r.get("record_required").and_then(Value::as_bool)) else { return };
+        if let Some(sg) = self.session.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+            sg.record = rec;
+            sg.record_required = req;
+        }
+    }
+
     fn m_advance(&self, r: &Value) {
         let stage = s(r, "stage").to_string();
         if let Some(sg) = self.session.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
@@ -362,7 +390,9 @@ impl MemberService {
     pub async fn m_servers(&self) -> Result<Value> {
         let sg = self.need_signed()?;
         let r = self.m_call(json!({ "op": "servers", "token": sg.token })).await?;
-        Ok(ck(&r)?["servers"].clone())
+        let r = ck(&r)?;
+        self.m_learn_policy(r);
+        Ok(r["servers"].clone())
     }
 
     /// The server-list entries for what the host says this member may reach (no certificate yet: connecting
@@ -410,7 +440,8 @@ impl MemberService {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Option<Vec<u8>>>();
         let failed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let queued = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let mut task = RecTask { me: self.clone(), org_server_id: org_server_id.to_string(), rec_id, seq: 0, buf: Vec::new(), queued: queued.clone(), failed: failed.clone(), required, failing_since: None, last_ok: std::time::Instant::now() };
+        let lost = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let mut task = RecTask { me: self.clone(), org_server_id: org_server_id.to_string(), rec_id, seq: 0, buf: Vec::new(), queued: queued.clone(), lost: lost.clone(), failed: failed.clone(), required, inflight: 0, failing_since: None, last_ok: std::time::Instant::now() };
         tokio::spawn(async move {
             let mut done = false;
             let mut last_send = std::time::Instant::now();
@@ -441,7 +472,7 @@ impl MemberService {
                 let _ = task.me.m_call(json!({ "op": "rec_end", "token": sg.token, "rec_id": task.rec_id })).await;
             }
         });
-        Ok(Some(Recorder { tx, failed, queued, required }))
+        Ok(Some(Recorder { tx, failed, queued, lost, required }))
     }
 
     /// Ask the host for a certificate for a fresh temporary key and describe the login it makes possible.
@@ -451,6 +482,7 @@ impl MemberService {
         let eph = EphemeralKey::generate(now()).map_err(|e| inv(e.to_string()))?;
         let r = self.m_call(json!({ "op": "issue", "token": sg.token, "server_id": server_id, "public_key": eph.public_openssh() })).await?;
         let r = ck(&r)?.clone();
+        self.m_learn_policy(&r);
         let key = eph.with_certificate(s(&r, "certificate")).map_err(|e| inv(e.to_string()))?;
         let port = r.get("port").and_then(Value::as_u64).and_then(|p| u16::try_from(p).ok()).filter(|p| *p != 0).unwrap_or(22);
         let org_label = load(self).map(|x| x.org).filter(|o| !o.is_empty()).unwrap_or_else(|| "org".to_string());
@@ -705,7 +737,7 @@ mod tests {
     async fn a_quiet_terminal_keeps_its_recording_alive_and_a_recording_the_host_closed_goes_on_in_a_new_one() {
         let (host, me, web, server, _hd, _md) = signed_in_member(true, false).await;
         let rec_id = me.rec_open(&web).await.unwrap();
-        let mut task = RecTask { me: me.clone(), org_server_id: web.clone(), rec_id: rec_id.clone(), seq: 0, buf: Vec::new(), queued: Default::default(), failed: Default::default(), required: true, failing_since: None, last_ok: std::time::Instant::now() };
+        let mut task = RecTask { me: me.clone(), org_server_id: web.clone(), rec_id: rec_id.clone(), seq: 0, buf: Vec::new(), queued: Default::default(), lost: Default::default(), failed: Default::default(), required: true, inflight: 0, failing_since: None, last_ok: std::time::Instant::now() };
         // nothing to say and no reason to call yet
         assert!(task.round().await);
         // a long silence: a keepalive goes out (the host takes an empty piece for what it is)
@@ -749,7 +781,7 @@ mod tests {
         let (_host, me, web, server, _hd, _md) = signed_in_member(true, false).await;
         let rec = me.rec_begin(&web).await.unwrap().expect("recording starts");
         me.m_logout().await;
-        tokio::time::sleep(std::time::Duration::from_millis(2600)).await;
+        tokio::time::sleep(std::time::Duration::from_millis(4800)).await;
         assert!(!rec.failed());
         server.stop();
     }
@@ -758,7 +790,7 @@ mod tests {
     fn what_waits_for_a_host_that_does_not_answer_is_bounded() {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let queued = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let rec = Recorder { tx, failed: Default::default(), queued: queued.clone(), required: false };
+        let rec = Recorder { tx, failed: Default::default(), queued: queued.clone(), lost: Default::default(), required: false };
         let mb = vec![b'x'; 1 << 20];
         for _ in 0..12 {
             rec.push(&mb);
@@ -772,7 +804,7 @@ mod tests {
         assert!(held <= REC_BUFFER_MAX);
         // a required one is a failure the moment output is lost
         let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
-        let rec = Recorder { tx, failed: Default::default(), queued: Default::default(), required: true };
+        let rec = Recorder { tx, failed: Default::default(), queued: Default::default(), lost: Default::default(), required: true };
         for _ in 0..9 {
             rec.push(&mb);
         }
@@ -787,6 +819,86 @@ mod tests {
         }
         let err = me.rec_open(&web).await.unwrap_err().to_string();
         assert!(err.contains("동시에"), "{err}");
+        server.stop();
+    }
+
+    #[tokio::test]
+    async fn a_piece_whose_answer_was_lost_is_sent_again_unchanged_and_nothing_is_lost_or_doubled() {
+        let (host, me, web, server, _hd, _md) = signed_in_member(true, false).await;
+        let rec_id = me.rec_open(&web).await.unwrap();
+        let token = me.signed().unwrap().token;
+        // the host took piece 0, but the answer never got back
+        host.link_rec_data(&token, &rec_id, 0, &B64.encode(b"AAAAAAAAAA\r\n")).unwrap();
+        // meanwhile more output arrived, and the retry must still be the same 12 bytes
+        let mut task = RecTask { me: me.clone(), org_server_id: web.clone(), rec_id: rec_id.clone(), seq: 0, buf: b"AAAAAAAAAA\r\nBBBBB\r\n".to_vec(), queued: Default::default(), lost: Default::default(), failed: Default::default(), required: false, inflight: 12, failing_since: None, last_ok: std::time::Instant::now() };
+        assert!(task.round().await);
+        let got = host_text(&host, |t| t.contains("BBBBB")).await;
+        assert_eq!(got[0].1, "AAAAAAAAAA\nBBBBB\n");
+        server.stop();
+    }
+
+    #[tokio::test]
+    async fn a_recording_that_reaches_its_size_limit_goes_on_in_a_new_one_and_a_running_one_is_not_deleted() {
+        let (host, me, web, server, _hd, _md) = signed_in_member(true, false).await;
+        let rec_id = me.rec_open(&web).await.unwrap();
+        let token = me.signed().unwrap().token;
+        // the host refuses to delete a recording that is being written
+        let live = host.rec_list().unwrap();
+        assert_eq!(live.len(), 1);
+        assert!(host.rec_delete(&live[0].id).unwrap_err().to_string().contains("기록 중"));
+        let piece = B64.encode(vec![b'z'; 192 * 1024]);
+        let mut seq = 0u64;
+        let mut ended = false;
+        for _ in 0..200 {
+            match host.link_rec_data(&token, &rec_id, seq, &piece) {
+                Ok(()) => seq += 1,
+                Err(e) => {
+                    assert!(e.to_string().contains(REC_GONE), "{e}");
+                    ended = true;
+                    break;
+                }
+            }
+        }
+        assert!(ended, "past the limit the host closes the recording, so the member's PC starts another");
+        // the member side does exactly that
+        let mut task = RecTask { me: me.clone(), org_server_id: web.clone(), rec_id: rec_id.clone(), seq, buf: b"next part\r\n".to_vec(), queued: Default::default(), lost: Default::default(), failed: Default::default(), required: true, inflight: 0, failing_since: None, last_ok: std::time::Instant::now() };
+        assert!(task.round().await);
+        assert_ne!(task.rec_id, rec_id);
+        let got = host_text(&host, |t| t.contains("next part")).await;
+        assert_eq!(got.len(), 2);
+        // the finished one can be deleted now
+        let old = got.iter().find(|(_, t)| !t.contains("next part")).unwrap().0.id.clone();
+        host.rec_delete(&old).unwrap();
+        server.stop();
+    }
+
+    #[tokio::test]
+    async fn a_full_recording_space_refuses_new_recordings_instead_of_deleting_old_ones() {
+        let (host, me, web, server, hd, _md) = signed_in_member(true, true).await;
+        let first = me.rec_open(&web).await.unwrap();
+        let token = me.signed().unwrap().token;
+        host.link_rec_data(&token, &first, 0, &B64.encode(b"evidence\r\n")).unwrap();
+        host.link_rec_end(&token, &first).unwrap();
+        // make that member's recordings take their whole share (a sparse file, so no disk is used)
+        let f = std::fs::read_dir(hd.path().join("org-session-logs").join(&web)).unwrap().next().unwrap().unwrap().path();
+        std::fs::OpenOptions::new().write(true).open(&f).unwrap().set_len(ess_core::sesslog::MAX_MEMBER_BYTES).unwrap();
+        let err = me.rec_open(&web).await.unwrap_err().to_string();
+        assert!(err.contains("가득"), "{err}");
+        // with the recording required the terminal is refused too, and nothing was deleted to make room
+        let err = me.rec_begin(&web).await.err().map(|e| e.to_string()).unwrap_or_default();
+        assert!(err.contains("필수") && err.contains("가득"), "{err}");
+        assert!(f.exists());
+        server.stop();
+    }
+
+    #[tokio::test]
+    async fn a_policy_change_reaches_a_member_who_is_already_signed_in() {
+        let (host, me, web, server, _hd, _md) = signed_in_member(false, false).await;
+        assert!(me.rec_begin(&web).await.unwrap().is_none());
+        host.set_record_policy(Some(true), None, Some(true)).unwrap();
+        me.m_servers().await.unwrap(); // the next answer from the host carries the new policy
+        assert_eq!((me.m_status()["record"].as_bool(), me.m_status()["record_required"].as_bool()), (Some(true), Some(true)));
+        assert!(me.rec_begin(&web).await.unwrap().is_some());
         server.stop();
     }
 }

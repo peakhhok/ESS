@@ -14,7 +14,7 @@ use ess_host::{recovery, totp};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::net::IpAddr;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Condvar, OnceLock};
 
 /// The one answer to every failed sign-in.
 pub const GENERIC_DENY: &str = "로그인할 수 없습니다. 이름·비밀번호·인증 코드를 확인하세요.";
@@ -62,17 +62,22 @@ struct Gate {
 }
 
 impl Gate {
-    fn allow(&mut self, ip: IpAddr, t: u64) -> bool {
+    /// `trusted`: the address is inside the allowed range of the member it signs in as. Such an attempt counts only
+    /// against its own address, never against the shared budget, so strangers cannot use that budget up to keep
+    /// members out (the member's own lock-out still limits guesses at their password).
+    fn allow(&mut self, ip: IpAddr, t: u64, trusted: bool) -> bool {
         self.all.retain(|x| t.saturating_sub(*x) < 60);
         if self.by_ip.len() > 5000 {
             self.by_ip.retain(|_, v| v.last().is_some_and(|x| t.saturating_sub(*x) < 60));
         }
         let v = self.by_ip.entry(ip).or_default();
         v.retain(|x| t.saturating_sub(*x) < 60);
-        if self.all.len() >= GLOBAL_PER_MINUTE || v.len() >= IP_PER_MINUTE {
+        if v.len() >= IP_PER_MINUTE || (!trusted && self.all.len() >= GLOBAL_PER_MINUTE) {
             return false;
         }
-        self.all.push(t);
+        if !trusted {
+            self.all.push(t);
+        }
         v.push(t);
         true
     }
@@ -88,8 +93,48 @@ pub struct LinkState {
     server: Mutex<Option<ess_link::ServerHandle>>,
     /// Recordings being written: recording id -> who and how far.
     recs: Mutex<HashMap<String, Rec>>,
+    /// How many password checks (each takes tens of MiB) run at once; the rest wait.
+    argon: ArgonSlots,
+    /// The sign-in ranges of all members, refreshed every few seconds: what the listener checks at accept.
+    nets: Mutex<(u64, Vec<super::net::AllowedNet>)>,
     /// When the recordings were last cleaned up by age and size (not on every start of a terminal).
     last_prune: Mutex<u64>,
+}
+
+/// A password check allocates a lot of memory; many at once could exhaust it (and a failed allocation ends the
+/// app), so only a few run together.
+const ARGON_AT_ONCE: usize = 4;
+
+struct ArgonSlots {
+    free: Mutex<usize>,
+    cv: Condvar,
+}
+
+impl Default for ArgonSlots {
+    fn default() -> Self {
+        Self { free: Mutex::new(ARGON_AT_ONCE), cv: Condvar::new() }
+    }
+}
+
+impl ArgonSlots {
+    fn run<T>(&self, f: impl FnOnce() -> T) -> T {
+        {
+            let mut free = self.free.lock().unwrap_or_else(|e| e.into_inner());
+            while *free == 0 {
+                free = self.cv.wait(free).unwrap_or_else(|e| e.into_inner());
+            }
+            *free -= 1;
+        }
+        struct Back<'a>(&'a ArgonSlots);
+        impl Drop for Back<'_> {
+            fn drop(&mut self) {
+                *self.0.free.lock().unwrap_or_else(|e| e.into_inner()) += 1;
+                self.0.cv.notify_one();
+            }
+        }
+        let _back = Back(self);
+        f()
+    }
 }
 
 /// One member terminal being recorded.
@@ -247,6 +292,20 @@ impl OrgService {
         Ok(m.clone())
     }
 
+    /// May a connection from `ip` be served at all? Only addresses inside some member's sign-in range can ever sign
+    /// in, so a connection from anywhere else is closed before any TLS work and takes no listener slot from members.
+    /// (The ranges are re-read every few seconds, so a change reaches the listener almost at once.)
+    pub fn link_admit(&self, ip: IpAddr) -> bool {
+        let t = now();
+        let mut cache = self.link().nets.lock().unwrap_or_else(|e| e.into_inner());
+        if t.saturating_sub(cache.0) >= 5 {
+            if let Ok(list) = self.with(|s| Ok(s.data().allowed_ips.values().filter_map(|x| super::net::AllowedNet::parse(x).ok()).collect::<Vec<_>>())) {
+                *cache = (t, list);
+            }
+        }
+        cache.1.iter().any(|n| n.contains(ip))
+    }
+
     /// Is `ip` inside the one address or range this member may sign in from? No entry (or an unreadable one): no.
     fn ip_allowed(&self, member_id: &str, ip: IpAddr) -> bool {
         self.with(|s| Ok(s.data().allowed_ips.get(member_id).and_then(|t| super::net::AllowedNet::parse(t).ok()).is_some_and(|n| n.contains(ip)))).unwrap_or(false)
@@ -280,7 +339,7 @@ impl OrgService {
             lo.fail(username, t, known);
         }
         // Argon2 runs outside every lock.
-        let ok = verify_password(password, if hash.is_empty() { dummy_hash() } else { hash });
+        let ok = self.link().argon.run(|| verify_password(password, if hash.is_empty() { dummy_hash() } else { hash }));
         ok && known && !hash.is_empty()
     }
 
@@ -291,19 +350,20 @@ impl OrgService {
         if password.len() > MAX_PASSWORD || code.len() > MAX_CODE || ess_host::org::validate_username(username).is_err() {
             return Err(deny());
         }
-        if !self.link().gate.lock().unwrap_or_else(|e| e.into_inner()).allow(ip, t) {
-            return Err(deny());
-        }
         let snap = self.with(|s| {
             Ok(s.data().org.member_by_username(username).filter(|m| !m.disabled && m.role != Role::Root).map(|m| Snapshot { id: m.id.clone(), hash: m.password_hash.clone(), enrolled: m.totp_enrolled, must_change: m.must_change_password }))
         });
         let snap = snap.unwrap_or(None);
+        let trusted = snap.as_ref().is_some_and(|sn| self.ip_allowed(&sn.id, ip));
+        if !self.link().gate.lock().unwrap_or_else(|e| e.into_inner()).allow(ip, t, trusted) {
+            return Err(deny());
+        }
         // The member's one allowed address or range comes first: from anywhere else the password is not even looked
         // at, and nothing is counted against the name (so a stranger cannot lock a member out). The answer is the same
         // as for a wrong password and takes as long (a dummy check), so it tells nothing about who is a member.
         if let Some(sn) = &snap {
             if !self.ip_allowed(&sn.id, ip) {
-                let _ = verify_password(password, dummy_hash());
+                let _ = self.link().argon.run(|| verify_password(password, dummy_hash()));
                 return Err(deny());
             }
         }
@@ -570,7 +630,7 @@ impl OrgService {
             }
             *last = t;
         }
-        ess_core::sesslog::prune(&self.rec_root(), days, ess_core::sesslog::MAX_TOTAL_BYTES, t);
+        ess_core::sesslog::prune(&self.rec_root(), days, u64::MAX, t); // age only; a full folder refuses new recordings instead
     }
 
     /// A signed-in member opens a terminal on a server they may reach: start its recording.
@@ -596,6 +656,13 @@ impl OrgService {
         };
         room(&mut self.link().recs.lock().unwrap_or_else(|e| e.into_inner()))?;
         self.rec_prune(days, t);
+        // Nothing inside the retention period is ever deleted because of volume (a member must not be able to push
+        // their own trail out by making noise): when the space is used up, no new recording is made, and the
+        // administrator is told to delete old ones or shorten the retention.
+        let (all, mine) = ess_core::sesslog::usage(&self.rec_root(), &username);
+        if mine >= ess_core::sesslog::MAX_MEMBER_BYTES || all >= ess_core::sesslog::MAX_TOTAL_BYTES {
+            return Err(inv("이 조직의 터미널 기록 저장 공간이 가득 차 새 기록을 시작할 수 없습니다. 관리자가 오래된 기록을 지우거나 보관 기간을 줄여야 합니다"));
+        }
         let writer = ess_core::sesslog::LogWriter::create_for(&self.rec_root(), key, server_id, &server_name, &username, t).map_err(|e| inv(format!("기록을 시작하지 못했습니다: {e}")))?;
         let rec_id = token();
         let mut recs = self.link().recs.lock().unwrap_or_else(|e| e.into_inner());
@@ -630,10 +697,18 @@ impl OrgService {
         if seq > r.next_seq {
             return Err(inv("기록 순서가 맞지 않습니다"));
         }
-        r.writer.write(&data).and_then(|_| r.writer.flush()).map_err(|e| inv(format!("기록을 저장하지 못했습니다: {e}")))?;
+        // Once the piece has been handed to the writer it counts as received even if the disk then refuses it: the
+        // writer keeps it for its next flush, and a retry of the same piece must not add it a second time.
+        let wrote = r.writer.write(&data).and_then(|_| r.writer.flush());
         r.next_seq += 1;
         r.last = t;
-        Ok(())
+        if r.writer.is_capped() {
+            // the size limit of one recording: close it, so the next piece finds it ended and goes on in a new one
+            if let Some(done) = recs.remove(rec_id) {
+                let _ = done.writer.finish_or_discard();
+            }
+        }
+        wrote.map_err(|e| inv(format!("기록을 저장하지 못했습니다: {e}")))
     }
 
     pub fn link_rec_end(&self, tok: &str, rec_id: &str) -> Result<()> {
@@ -662,7 +737,17 @@ impl OrgService {
 
     pub fn rec_delete(&self, id: &str) -> Result<()> {
         self.with(|_| Ok(()))?;
+        // a recording that is still being written is not deleted (on Windows the writer would go on into a file nobody sees)
+        if self.link().recs.lock().unwrap_or_else(|e| e.into_inner()).values().any(|r| r.writer.id() == id) {
+            return Err(inv("지금 기록 중인 터미널의 기록은 지울 수 없습니다. 터미널이 끝난 뒤 지우세요"));
+        }
         ess_core::sesslog::delete(&self.rec_root(), id)
+    }
+
+    /// The recording policy as it is now (members who are already signed in learn about a change from their next
+    /// `servers` or `issue` answer).
+    pub fn link_record_flags(&self) -> (bool, bool) {
+        self.with(|s| Ok((s.data().settings.record_sessions, s.data().settings.record_required))).unwrap_or((false, false))
     }
 
     pub fn link_logout(&self, tok: &str) {
@@ -786,8 +871,8 @@ fn handle_blocking(svc: &OrgService, ip: IpAddr, req: &Value) -> Value {
         "change_password" => svc.link_change_password(&tok, &text(req, "old"), &text(req, "new")).map(|st| json!({ "ok": true, "stage": st })),
         "totp_begin" => svc.link_totp_begin(&tok).map(|i| json!({ "ok": true, "secret": i.secret, "uri": i.uri, "recovery_codes": i.recovery_codes })),
         "totp_confirm" => svc.link_totp_confirm(&tok, &text(req, "code")).map(|st| json!({ "ok": true, "stage": st })),
-        "servers" => svc.link_servers(&tok).map(|v| json!({ "ok": true, "servers": v })),
-        "issue" => svc.link_issue(&tok, &text(req, "server_id"), &text(req, "public_key")).map(|i| json!({ "ok": true, "certificate": i.certificate, "account": i.account, "host": i.host, "port": i.port, "server_name": i.server_name, "valid_before": i.valid_before, "host_key_fingerprint": i.host_key_fingerprint })),
+        "servers" => svc.link_servers(&tok).map(|v| json!({ "ok": true, "servers": v, "record": svc.link_record_flags().0, "record_required": svc.link_record_flags().1 })),
+        "issue" => svc.link_issue(&tok, &text(req, "server_id"), &text(req, "public_key")).map(|i| json!({ "ok": true, "certificate": i.certificate, "account": i.account, "host": i.host, "port": i.port, "server_name": i.server_name, "valid_before": i.valid_before, "host_key_fingerprint": i.host_key_fingerprint, "record": svc.link_record_flags().0, "record_required": svc.link_record_flags().1 })),
         "rec_start" => svc.link_rec_start(&tok, &text(req, "server_id")).map(|id| json!({ "ok": true, "rec_id": id })),
         "rec_data" => svc.link_rec_data(&tok, &text(req, "rec_id"), req.get("seq").and_then(Value::as_u64).unwrap_or(u64::MAX), &text(req, "data")).map(|_| json!({ "ok": true })),
         "rec_end" => svc.link_rec_end(&tok, &text(req, "rec_id")).map(|_| json!({ "ok": true })),
@@ -1014,6 +1099,30 @@ mod tests {
         assert!(s.link_login(ip(), "park", NEW_PW, "").is_err());
         s.set_member_net(&park, IP).unwrap();
         assert!(s.link_login(ip(), "park", NEW_PW, "").is_ok());
+    }
+
+    #[test]
+    fn strangers_cannot_use_up_the_shared_login_budget_to_keep_members_out() {
+        let (_d, s, initial, _park, _web) = setup(None);
+        let (_tok, _secret, _) = onboard(&s, &initial);
+        s.set_settings(None, Some(false)).unwrap();
+        // enough different addresses, each within its own limit, to spend the whole shared budget
+        for i in 0..(GLOBAL_PER_MINUTE / IP_PER_MINUTE + 2) {
+            let stranger: IpAddr = format!("198.51.100.{}", 10 + i).parse().unwrap();
+            for _ in 0..IP_PER_MINUTE {
+                let _ = s.link_login(stranger, "ghost12", "guess guess guess 1", "");
+            }
+        }
+        // strangers are now refused by the budget itself (even before looking at the password) ...
+        let late: IpAddr = "203.0.113.7".parse().unwrap();
+        assert!(!s.link().gate.lock().unwrap().allow(late, now(), false));
+        // ... but the member, from their own address, still signs in
+        assert!(s.link_login(ip(), "park", NEW_PW, "").is_ok());
+        // an address of its own is still limited: it cannot hammer the sign-in
+        for _ in 0..IP_PER_MINUTE {
+            let _ = s.link_login(ip(), "park", "wrong password 123", "");
+        }
+        assert!(!s.link().gate.lock().unwrap().allow(ip(), now(), true));
     }
 
     #[test]

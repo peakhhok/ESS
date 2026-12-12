@@ -43,6 +43,9 @@ const MAX_RECORD: usize = 4 * 1024 * 1024;
 pub const MAX_LOG_BYTES: u64 = 20 * 1024 * 1024;
 /// Most disk space all recordings may use; the oldest are removed first.
 pub const MAX_TOTAL_BYTES: u64 = 500 * 1024 * 1024;
+/// What one member's organization recordings may take together: past this their own oldest ones go first, so one
+/// member cannot make the shared limit delete everybody else's recordings.
+pub const MAX_MEMBER_BYTES: u64 = 100 * 1024 * 1024;
 /// Most text [`read_text`] returns to the screen.
 pub const MAX_TEXT_BYTES: usize = 8 * 1024 * 1024;
 
@@ -96,6 +99,14 @@ fn aad(file_id: &[u8; 16], counter: u64, kind: u8) -> Vec<u8> {
     a
 }
 
+/// A short, stable mark of whose recording a file is, kept in its name (empty for a personal recording).
+fn owner_tag(member: &str) -> String {
+    if member.is_empty() {
+        return String::new();
+    }
+    data_encoding::HEXLOWER.encode(&<Sha256 as sha2::Digest>::digest(member.as_bytes())[..4])
+}
+
 fn plain_name(s: &str) -> bool {
     !s.is_empty() && s.len() <= 100 && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
@@ -130,8 +141,12 @@ pub struct LogWriter {
     buf: Vec<u8>,
     recorded: u64,
     capped: bool,
-    /// Inside a full-screen program: output is dropped.
+    /// Inside a full-screen program: output is dropped (organization recordings keep the start of it, see `keep_alt`).
     alt: bool,
+    /// An organization recording keeps what a full-screen program prints (up to [`ALT_KEEP_BYTES`] per run), so a
+    /// member cannot hide commands by switching to the alternate screen by hand.
+    keep_alt: bool,
+    alt_kept: usize,
     /// The start of an escape sequence that the next chunk may finish.
     carry: Vec<u8>,
     last_flush: Instant,
@@ -154,11 +169,12 @@ impl LogWriter {
             let _ = fs::set_permissions(root, std::os::unix::fs::PermissionsExt::from_mode(0o700));
             let _ = fs::set_permissions(&dir, std::os::unix::fs::PermissionsExt::from_mode(0o700));
         }
+        let owner = owner_tag(member);
         let mut file = None;
         let mut path = PathBuf::new();
         for _ in 0..8 {
             let tag = data_encoding::HEXLOWER.encode(&crypto::random_bytes::<4>());
-            path = dir.join(format!("{now}-{tag}.esslog"));
+            path = dir.join(if owner.is_empty() { format!("{now}-{tag}.esslog") } else { format!("{now}-{owner}-{tag}.esslog") });
             match private_new(&path) {
                 Ok(f) => {
                     file = Some(f);
@@ -172,7 +188,7 @@ impl LogWriter {
         let file_id: [u8; 16] = crypto::random_bytes();
         file.write_all(MAGIC)?;
         file.write_all(&file_id)?;
-        let mut w = Self { file, path, good_len: (MAGIC.len() + 16) as u64, noted: false, key, file_id, counter: 0, buf: Vec::new(), recorded: 0, capped: false, alt: false, carry: Vec::new(), last_flush: Instant::now() };
+        let mut w = Self { file, path, good_len: (MAGIC.len() + 16) as u64, noted: false, key, file_id, counter: 0, buf: Vec::new(), recorded: 0, capped: false, alt: false, keep_alt: !member.is_empty(), alt_kept: 0, carry: Vec::new(), last_flush: Instant::now() };
         let meta = serde_json::to_vec(&LogMeta { server_id: server_id.into(), server_name: server_name.chars().take(200).collect(), started: now, member: member.chars().take(100).collect() })?;
         if let Err(e) = w.record(KIND_META, &meta) {
             let _ = fs::remove_file(&w.path);
@@ -240,6 +256,18 @@ impl LogWriter {
         Ok(())
     }
 
+    /// The size limit was reached: nothing more is taken, so the next piece belongs in a new recording.
+    pub fn is_capped(&self) -> bool {
+        self.capped
+    }
+
+    /// What the other functions take to name this recording (`<server id>/<file name without extension>`).
+    pub fn id(&self) -> String {
+        let stem = self.path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+        let dir = self.path.parent().and_then(|d| d.file_name()).map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+        format!("{dir}/{stem}")
+    }
+
     /// Nothing has been recorded: no output and no note (a session that was opened and closed without a word).
     pub fn is_empty(&self) -> bool {
         self.recorded == 0 && self.buf.is_empty() && !self.noted && self.carry.is_empty()
@@ -268,6 +296,20 @@ impl LogWriter {
         Ok(())
     }
 
+    /// One byte of output: kept outside a full-screen program, and inside one only for organization recordings
+    /// (and only the first [`ALT_KEEP_BYTES`] of each run, so `top` cannot fill the file).
+    fn keep_byte(&mut self, out: &mut Vec<u8>, b: u8) {
+        if !self.alt {
+            out.push(b);
+        } else if self.keep_alt && self.alt_kept < ALT_KEEP_BYTES {
+            out.push(b);
+            self.alt_kept += 1;
+            if self.alt_kept == ALT_KEEP_BYTES {
+                out.extend_from_slice(ALT_CUT_NOTE.as_bytes());
+            }
+        }
+    }
+
     /// Output without what a full-screen program draws. `ESC [ ? 1049 h` (also 47 and 1047) enters it,
     /// `... l` leaves it; a sequence cut in two by a chunk boundary is joined with the next chunk.
     fn filter(&mut self, data: &[u8]) -> Vec<u8> {
@@ -277,9 +319,7 @@ impl LogWriter {
         let mut i = 0;
         while i < work.len() {
             if work[i] != 0x1b {
-                if !self.alt {
-                    out.push(work[i]);
-                }
+                self.keep_byte(&mut out, work[i]);
                 i += 1;
                 continue;
             }
@@ -289,6 +329,7 @@ impl LogWriter {
                         // what a full-screen program draws is not kept, but that it ran is
                         out.extend_from_slice(if on { ALT_ON_NOTE } else { ALT_OFF_NOTE }.as_bytes());
                         self.noted = true;
+                        self.alt_kept = 0;
                     }
                     self.alt = on;
                     i += len;
@@ -298,9 +339,7 @@ impl LogWriter {
                     break;
                 }
                 Seq::Other => {
-                    if !self.alt {
-                        out.push(0x1b);
-                    }
+                    self.keep_byte(&mut out, 0x1b);
                     i += 1;
                 }
             }
@@ -309,7 +348,10 @@ impl LogWriter {
     }
 }
 
-const ALT_ON_NOTE: &str = "\n[ESS] 전체 화면 프로그램 시작 (화면 내용은 기록하지 않음) / full-screen program started (screen not recorded)\n";
+const ALT_ON_NOTE: &str = "\n[ESS] 전체 화면 프로그램 시작 / full-screen program started\n";
+const ALT_CUT_NOTE: &str = "\n[ESS] 전체 화면 프로그램의 출력이 길어 여기부터 기록하지 않습니다 / the rest of this full-screen program's output is not recorded\n";
+/// How much of one full-screen program run an organization recording keeps.
+const ALT_KEEP_BYTES: usize = 256 * 1024;
 const ALT_OFF_NOTE: &str = "\n[ESS] 전체 화면 프로그램 종료 / full-screen program ended\n";
 
 enum Seq {
@@ -483,6 +525,27 @@ pub fn prune(root: &Path, max_age_days: u32, max_total: u64, now: u64) -> usize 
         }
     }
     gone
+}
+
+/// What the organization recordings take on disk: all of them, and those of `member` (named by their file names).
+pub fn usage(root: &Path, member: &str) -> (u64, u64) {
+    let tag = owner_tag(member);
+    let (mut all, mut mine) = (0u64, 0u64);
+    let Ok(dirs) = fs::read_dir(root) else { return (0, 0) };
+    for d in dirs.flatten() {
+        let Ok(inner) = fs::read_dir(d.path()) else { continue };
+        for f in inner.flatten() {
+            let name = f.file_name().to_string_lossy().to_string();
+            let Some(stem) = name.strip_suffix(".esslog") else { continue };
+            let Ok(m) = f.metadata() else { continue };
+            all += m.len();
+            let mut parts = stem.split('-');
+            if !tag.is_empty() && parts.nth(1) == Some(tag.as_str()) && parts.next().is_some() {
+                mine += m.len();
+            }
+        }
+    }
+    (all, mine)
 }
 
 /// Terminal output as text: control sequences dropped, `\r`, backspace and "erase to end of line"
@@ -819,5 +882,57 @@ mod tests {
         w.finish().unwrap();
         let info = one(d.path(), &key());
         assert_eq!(read_text(d.path(), &key(), &info.id, MAX_TEXT_BYTES).unwrap().1, "kept\n");
+    }
+
+    #[test]
+    fn usage_is_counted_per_member_from_the_file_names() {
+        let d = tempfile::tempdir().unwrap();
+        let k = key();
+        let make = |member: &str, at: u64, text: &str| {
+            let mut w = LogWriter::create_for(d.path(), k.clone(), "srv1", "web", member, at).unwrap();
+            w.write(text.as_bytes()).unwrap();
+            w.finish().unwrap();
+        };
+        make("park", 1000, &"park ".repeat(400));
+        make("kim", 1001, "kim\r\n");
+        make("park", 1002, &"park ".repeat(400));
+        let l = list(d.path(), &k, None);
+        let sum = |m: &str| l.iter().filter(|i| i.member == m).map(|i| i.bytes).sum::<u64>();
+        let (all, mine) = usage(d.path(), "park");
+        assert_eq!((all, mine), (sum("park") + sum("kim"), sum("park")));
+        assert_eq!(usage(d.path(), "kim").1, sum("kim"));
+        assert_eq!(usage(d.path(), "nobody").1, 0);
+        assert_eq!(usage(d.path(), "").1, 0, "personal recordings have no owner");
+    }
+
+    #[test]
+    fn an_organization_recording_keeps_the_start_of_a_full_screen_run() {
+        let d = tempfile::tempdir().unwrap();
+        let k = key();
+        let mut w = LogWriter::create_for(d.path(), k.clone(), "srv1", "web", "park", 1000).unwrap();
+        w.write(b"\x1b[?1049hsecret-command-typed-on-the-alternate-screen\r\n").unwrap();
+        w.write(&vec![b'x'; ALT_KEEP_BYTES]).unwrap();
+        w.write(b"\x1b[?1049lback\r\n").unwrap();
+        w.finish().unwrap();
+        let info = one(d.path(), &k);
+        let text = read_text(d.path(), &k, &info.id, MAX_TEXT_BYTES).unwrap().1;
+        assert!(text.contains("secret-command-typed-on-the-alternate-screen"));
+        assert!(text.contains("여기부터 기록하지 않습니다") && text.ends_with("back\n"), "{}", &text[text.len().saturating_sub(200)..]);
+        assert!(w_is_small(&text), "the run is cut, not kept whole");
+    }
+
+    fn w_is_small(t: &str) -> bool {
+        t.len() < ALT_KEEP_BYTES + 4096
+    }
+
+    #[test]
+    fn a_recording_that_hit_the_size_limit_says_so_and_has_an_id() {
+        let d = tempfile::tempdir().unwrap();
+        let mut w = LogWriter::create_for(d.path(), key(), "srv1", "web", "park", 1000).unwrap();
+        assert!(!w.is_capped());
+        assert!(w.id().starts_with("srv1/1000-"), "{}", w.id());
+        w.write(&vec![b'y'; MAX_LOG_BYTES as usize + 10]).unwrap();
+        assert!(w.is_capped());
+        w.finish().unwrap();
     }
 }
