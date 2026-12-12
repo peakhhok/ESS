@@ -1,9 +1,11 @@
 # EasySecureSSH (ESS)
 
+**한국어** · [English](README.en.md)
+
 **내 PC 하나에서 SSH 키를 안전하게 보관하고, 서버에 접속하고, 서버를 점검·관리하는 Windows 앱.**
 서버에 설치하는 것도, 관리자도, 계정 시스템도 없습니다. 폐쇄망에서도 외부 서비스 없이 동작합니다.
 
-> 상태: **0.1** — Windows 설치 파일은 GitHub Actions 가 빌드·서명하고, 앱은 서명을 확인한 업데이트만 받습니다. 코어와 SSH 계층은 실제 `sshd` 대상 통합 테스트를 거칩니다. 문제가 있으면 앱 설정의 **문제 신고**로 알려 주세요.
+> 상태: **1.x** (정식 공개) — Windows 설치 파일은 GitHub Actions 가 빌드·서명하고, 앱은 서명을 확인한 업데이트만 받습니다. 코어와 SSH 계층은 실제 `sshd` 대상 통합 테스트를 거칩니다. 문제가 있으면 앱 설정의 **문제 신고**로 알려 주세요.
 
 ## 왜 쓰나요
 
@@ -23,9 +25,20 @@
 | 🛡 **서버 보안** | 보안 리포트(점수·항목별 해결법), 방화벽(ufw/firewalld), sshd 설정 점검·변경, 변경 기록 |
 | 📊 **운영** | 서버 상태(CPU·메모리·디스크·네트워크·프로세스), 로그 보기, 유용한 도구 원클릭 설치 |
 | 💡 **도우미** | 터미널 아래 리눅스 명령어·옵션·SQL 설명 사전, 없는 명령의 설치 안내 |
+| 🏢 **조직(선택)** | 관리자 PC 가 SSH CA 가 되어 구성원에게 서버별 접속 권한을 주고, 구성원은 단기 SSH 인증서로만 접속합니다. 개인용과 별도 제품이며 [아래](#제품-세-가지)에 설명합니다 |
 | ✳ **Claude Code** | 내 PC 의 Claude Code 에 질문(선택). 기본은 꺼져 있고, 보내기 전에 비밀번호·키 모양을 가립니다 |
 
 기능별 자세한 설명은 **[docs/FEATURES.md](docs/FEATURES.md)** 에 있습니다.
+
+## 제품 세 가지
+
+같은 저장소에서 목적별로 세 가지 설치 파일이 만들어집니다. 앱 식별자가 달라 한 PC 에 함께 설치해도 서로의 데이터를 건드리지 않습니다. 자세한 내용은 [docs/EDITIONS.md](docs/EDITIONS.md).
+
+| 제품 | 용도 |
+|---|---|
+| **EasySecureSSH** (개인용) | 위의 모든 기능. 조직 코드가 들어 있지 않습니다. |
+| **EasySecureSSH-Org-Admin** | 개인용 기능 + 조직 관리: 조직 CA, 구성원·접속 권한, 서버 잠금, 비상 키, 구성원 접속 받기, 구성원 터미널 기록. |
+| **EasySecureSSH-Org-Member** | 조직 로그인 전용 클라이언트. 개인 금고·개인 키가 없고, 관리자가 허락한 서버에만 접속합니다. |
 
 ## 시작하기
 
@@ -57,7 +70,8 @@ gh attestation verify EasySecureSSH_<버전>_x64-setup.exe --repo peakhhok/ESS
 ```
 crates/ess-core   볼트 / 키 생성 / 회전 엔진 (GUI·네트워크 없음, 완전한 단위 테스트)
 crates/ess-ssh    russh 기반: 호스트 키 고정, 회전용 RemoteExecutor, 내장 터미널, SFTP, 폴더 추적
-crates/ess-host   조직 기능용 라이브러리 (SSH CA·단기 인증서·TOTP). 아직 앱에는 연결되지 않음
+crates/ess-host   조직 기능 라이브러리 (SSH CA·단기 인증서·TOTP) — 조직 관리자 제품에서 쓰임
+crates/ess-link   구성원 ↔ 관리자 PC 통신 (지문 고정 TLS 1.3, JSON 한 줄 프로토콜)
 app/src-tauri     Tauri 앱 백엔드 (service.rs = 테스트 가능한 앱 로직)
 app/src           웹 UI (TypeScript + xterm.js, 프레임워크 없음)
 ```
