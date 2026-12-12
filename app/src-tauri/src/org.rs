@@ -870,19 +870,21 @@ impl OrgService {
         s.data_mut().audit_head = Some(done.head);
         s.save().map_err(|_| inv("감사 기록의 끝 위치를 저장하지 못해 중단했습니다"))?;
         // also to the collector(s), if set: in the background and best effort (the file above is the record)
-        let mut targets: Vec<ess_host::auditlog::SyslogTarget> = s.data().settings.syslog.iter().cloned().collect();
+        let mut targets: Vec<(ess_host::auditlog::SyslogTarget, bool)> = s.data().settings.syslog.iter().cloned().map(|t| (t, true)).collect();
         if let Some(t) = also {
-            if !targets.contains(&t) {
-                targets.push(t);
+            if !targets.iter().any(|(x, _)| *x == t) {
+                targets.push((t, false)); // the previous collector gets this line too, but its result is not the status
             }
         }
         if !targets.is_empty() {
             let entries = done.written;
             std::thread::spawn(move || {
-                for target in targets {
+                for (target, current) in targets {
                     for entry in &entries {
                         let res = ess_host::auditlog::send_syslog(&target, &ess_host::auditlog::syslog_message(entry, &host_name()));
-                        set_syslog_status(res.map_err(|e| e.to_string()));
+                        if current {
+                            set_syslog_status(res.map_err(|e| e.to_string()));
+                        }
                     }
                 }
             });

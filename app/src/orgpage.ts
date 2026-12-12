@@ -1257,7 +1257,7 @@ async function paintRecordings(body: HTMLElement, v: OrgView) {
 }
 
 type AuditEntry = { n: number; t: number; who: string; what: string; detail: string };
-type AuditReport = { entries: number; ok: boolean; problem: string; recent: AuditEntry[] };
+type AuditReport = { entries: number; ok: boolean; problem: string; recent: AuditEntry[]; rebased: AuditEntry | null };
 const AUDIT_LABELS: Record<string, string> = {
   rec_view: "기록을 열람함", rec_search: "본문을 검색함", rec_export: "텍스트 파일로 내보냄", rec_delete: "기록을 삭제함",
   rec_delete_failed: "기록 삭제에 실패함", rec_prune: "보관 기간이 지나 자동 삭제됨", rec_policy: "기록 규칙을 바꿈", syslog_set: "감사 기록 전달 대상을 바꿈", audit_rebased: "감사 기록을 새로 시작함(이전 기록과 이어지지 않음)",
@@ -1269,9 +1269,12 @@ async function paintAudit(body: HTMLElement) {
   body.append(box);
   let r: AuditReport;
   try { r = await api.org<AuditReport>("audit_report"); } catch (e) { return void box.append(h("p", { class: "err" }, errText(e))); }
-  box.append(r.ok
-    ? h("p", { class: "hint" }, t("{0}건 · 이어짐 정상: 중간에 고치거나 지운 흔적이 없습니다.", r.entries))
-    : h("div", { class: "callout warn" }, t("감사 기록이 바뀐 흔적이 있습니다: {0}", r.problem)));
+  if (!r.ok) box.append(h("div", { class: "callout warn" }, t("감사 기록이 바뀐 흔적이 있습니다: {0}", r.problem)));
+  // a new chain after a mismatch is healthy from then on, but what came before it is not in this file
+  if (r.rebased) box.append(h("div", { class: "callout warn" }, t("{0}에 감사 기록이 이전 기록과 이어지지 않아 새로 시작했습니다. 그 이전 기록은 이 파일에 없습니다(옛 파일은 org-audit-*.jsonl.old 로 따로 남아 있을 수 있습니다). 사유: {1}", fmtDateTime(r.rebased.t), r.rebased.detail)));
+  if (r.ok) box.append(h("p", { class: "hint" }, r.rebased
+    ? t("{0}건 · 새로 시작한 뒤로는 이어짐 정상입니다.", r.entries)
+    : t("{0}건 · 이어짐 정상: 중간에 고치거나 지운 흔적이 없습니다.", r.entries)));
   if (r.recent.length) {
     const tb = h("tbody", {});
     for (const e of r.recent) tb.append(h("tr", {}, h("td", {}, fmtDateTime(e.t)), h("td", {}, e.who), h("td", {}, t(AUDIT_LABELS[e.what] ?? e.what)), h("td", { class: "hint" }, e.detail)));

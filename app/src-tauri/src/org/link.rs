@@ -706,7 +706,9 @@ impl OrgService {
         }
         // A piece that would not fit under the size limit is not cut: this recording ends here and the piece is
         // refused as "already ended", so the member PC sends the whole piece again into a new recording.
-        if data.len() > r.writer.room() {
+        // (the writer replaces each full-screen switch of 6 bytes by a note of up to 71, so what it stores can be
+        // about 12 times the piece; a piece that could be cut is sent to a new recording instead)
+        if data.len().saturating_mul(12).saturating_add(512) > r.writer.room() {
             if let Some(mut done) = recs.remove(rec_id) {
                 let _ = done.writer.cap_now();
                 let _ = done.writer.finish_or_discard();

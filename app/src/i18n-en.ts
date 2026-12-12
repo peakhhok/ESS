@@ -2993,6 +2993,8 @@ export const EN: Record<string, string> = {
  "포트 바꾸기": "Change port",
  "다시 열기": "Open again",
  "감사 기록을 새로 시작함(이전 기록과 이어지지 않음)": "Audit log started anew (it did not continue the earlier one)",
+ "{0}에 감사 기록이 이전 기록과 이어지지 않아 새로 시작했습니다. 그 이전 기록은 이 파일에 없습니다(옛 파일은 org-audit-*.jsonl.old 로 따로 남아 있을 수 있습니다). 사유: {1}": "The audit log was started anew on {0} because it did not continue the earlier one. The history before that is not in this file (the old file may be kept beside it as org-audit-*.jsonl.old). Reason: {1}",
+ "{0}건 · 새로 시작한 뒤로는 이어짐 정상입니다.": "{0} entries · continuous since the new start.",
  " · 홈 {0}": " · home {0}",
  " · UDP 포트 {0}개: {1}": " · {0} UDP ports: {1}",
  " (그중 방화벽이 막는 것 {0}개)": " (of which {0} are blocked by the firewall)",

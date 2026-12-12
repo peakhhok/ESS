@@ -197,13 +197,16 @@ pub struct Report {
     pub problem: String,
     /// The newest entries, newest first.
     pub recent: Vec<Entry>,
+    /// The log was started anew because the old file did not fit (the first entry is `audit_rebased`): the earlier
+    /// history is not in this file, whatever `ok` says. It stays reported for as long as this file lives.
+    pub rebased: Option<Entry>,
 }
 
 /// Read the whole log and check every link, then compare the end with `head`. `recent` is at most `keep` entries.
 pub fn verify(path: &Path, key: &[u8], head: Option<&Head>, keep: usize) -> Report {
     let lines = match read_lines(path) {
         Ok(l) => l,
-        Err(e) => return Report { entries: 0, ok: false, problem: format!("감사 기록 파일을 읽지 못했습니다: {e}"), recent: Vec::new() },
+        Err(e) => return Report { entries: 0, ok: false, problem: format!("감사 기록 파일을 읽지 못했습니다: {e}"), recent: Vec::new(), rebased: None },
     };
     let mut entries: Vec<Entry> = Vec::new();
     let mut problem = String::new();
@@ -247,8 +250,9 @@ pub fn verify(path: &Path, key: &[u8], head: Option<&Head>, keep: usize) -> Repo
         }
     }
     let total = entries.len();
+    let rebased = entries.first().filter(|e| e.what == "audit_rebased").cloned();
     let recent: Vec<Entry> = entries.into_iter().rev().take(keep).collect();
-    Report { entries: total, ok: problem.is_empty(), problem, recent }
+    Report { entries: total, ok: problem.is_empty(), problem, recent, rebased }
 }
 
 /// The newest entry in the file (if it can be read).
@@ -448,6 +452,21 @@ mod tests {
         let r = verify(&p, K, Some(&a.head), 10);
         assert!(r.ok, "{}", r.problem);
         assert_eq!(r.entries, 2);
+        // a new chain is reported as such, however healthy it is: the earlier history is not in this file
+        assert_eq!(r.rebased.as_ref().map(|e| e.what.as_str()), Some("audit_rebased"));
+        // a truncated log is rebased as well (with the old file kept aside), and still reported
+        let t = d.path().join("t.jsonl");
+        let mut th = None;
+        for w in ["a", "b", "c"] {
+            add(&t, &mut th, w);
+        }
+        let kept: Vec<String> = fs::read_to_string(&t).unwrap().lines().take(1).map(String::from).collect();
+        fs::write(&t, kept.join("\n") + "\n").unwrap();
+        let a = append(&t, K, th.as_ref(), 7, "root", "x", "").unwrap();
+        assert_eq!(a.written.len(), 2);
+        let r = verify(&t, K, Some(&a.head), 10);
+        assert!(r.ok && r.rebased.is_some(), "{}", r.problem);
+        assert!(fs::read_dir(d.path()).unwrap().any(|e| e.unwrap().file_name().to_string_lossy().ends_with(".jsonl.old")));
         // the log on this PC is newer than the backup the organization file came from
         let q = d.path().join("b.jsonl");
         let mut h = None;
