@@ -2055,6 +2055,29 @@ fn open_in_browser(url: &str) -> R<()> {
     cmd.spawn().map(|_| ()).map_err(|x| x.to_string())
 }
 
+/// The address a link in the terminal may open: `http://` or `https://` with a host, no spaces or control
+/// characters, not absurdly long. Anything else (`file:`, `javascript:`, `ms-msdt:` and other handlers the
+/// system would run) is refused: what a server prints is not trusted.
+fn web_link_ok(url: &str) -> bool {
+    if url.len() > 2048 || url.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return false;
+    }
+    let lower = url.to_ascii_lowercase();
+    let rest = if let Some(r) = lower.strip_prefix("http://") { r } else if let Some(r) = lower.strip_prefix("https://") { r } else { return false };
+    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host = host.rsplit('@').next().unwrap_or(""); // `user@host` is the host after the `@`
+    !host.is_empty() && !host.starts_with(':')
+}
+
+/// Open a link the user clicked in the terminal (after the screen showed them the address and they agreed).
+#[tauri::command]
+fn open_link(url: String) -> R<()> {
+    if !web_link_ok(&url) {
+        return Err("http:// 또는 https:// 주소만 열 수 있습니다".into());
+    }
+    open_in_browser(&url)
+}
+
 /// Open the project page in the default browser.
 #[tauri::command]
 fn open_project_page() -> R<()> {
@@ -2372,6 +2395,7 @@ pub fn run() {
             vi_undo,
             vi_hint_off,
             open_project_page,
+            open_link,
             open_issue_page,
             forward_list,
             forward_save,
@@ -2386,7 +2410,18 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
-    use super::with_typed_secret;
+    use super::{web_link_ok, with_typed_secret};
+
+    #[test]
+    fn only_plain_web_addresses_open_from_the_terminal() {
+        assert!(web_link_ok("https://example.com/a?b=c#d"));
+        assert!(web_link_ok("http://10.0.0.5:8080/"));
+        assert!(web_link_ok("HTTPS://Example.com"));
+        for bad in ["file:///c:/windows/system32/calc.exe", "javascript:alert(1)", "ms-msdt:/id", "ftp://x.org", "https://", "https:///x", "http://:80/", "https://a b.com", "https://a.com/\u{0}", "//example.com", "example.com", "https://a.com/\nrun", ""] {
+            assert!(!web_link_ok(bad), "{bad:?}");
+        }
+        assert!(!web_link_ok(&format!("https://a.com/{}", "x".repeat(2100))));
+    }
 
     #[test]
     fn a_password_typed_for_one_command_is_hidden_from_the_ai() {

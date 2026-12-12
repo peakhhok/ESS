@@ -5475,5 +5475,9 @@ export const EN: Record<string, string> = {
  "내 컴퓨터의 폴더 보기 (서버 디렉토리와 같이 켜면 파일을 끌어다 놓아 주고받을 수 있습니다)": "Show this computer's folders (turn it on together with the server directory to send files by dragging them across)",
  "연결 중입니다. 잠시 후 다시 해 보세요": "Still connecting. Try again in a moment.",
  "열 수 있는 서버가 없습니다": "No servers to open",
- "조직의 관리자가 이 계정에 접속을 허락한 서버가 여기에 나타납니다.": "The servers the organization's administrator has allowed this account to reach appear here."
+ "조직의 관리자가 이 계정에 접속을 허락한 서버가 여기에 나타납니다.": "The servers the organization's administrator has allowed this account to reach appear here.",
+ "링크는 Ctrl 키를 누른 채 클릭하면 엽니다": "Hold Ctrl and click to open a link",
+ "이 주소를 브라우저로 열까요?": "Open this address in the browser?",
+ "터미널에 나온 글자일 뿐, ESS 가 확인한 주소가 아닙니다. 모르는 주소는 열지 마세요.": "This is only text from the terminal, not an address ESS has checked. Do not open addresses you do not know.",
+ "이 주소에는 영문·숫자·기호가 아닌 글자가 있어, 비슷하게 생긴 다른 주소일 수 있습니다.": "This address has characters that are not Latin letters, digits or symbols; it may be a look-alike of another address."
 };

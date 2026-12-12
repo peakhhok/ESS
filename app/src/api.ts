@@ -818,6 +818,8 @@ export const api = {
   chatSave: (chat: Chat) => invoke<void>("chat_save", { chat }),
   chatDelete: (id: string | null) => invoke<void>("chat_delete", { id }),
   openProjectPage: () => invoke<void>("open_project_page"),
+  /** A link clicked in the terminal (http/https only; the backend checks it again). */
+  openLink: (url: string) => invoke<void>("open_link", { url }),
   openIssuePage: () => invoke<void>("open_issue_page"),
   forwardList: (serverId: string) => invoke<Forward[]>("forward_list", { serverId }),
   forwardSave: (serverId: string, id: string | null, input: ForwardInput) => invoke<string>("forward_save", { serverId, id, input }),

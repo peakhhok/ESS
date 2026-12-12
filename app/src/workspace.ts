@@ -5,6 +5,8 @@ import { forwardsEntry } from "./forwards";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { SearchAddon } from "@xterm/addon-search";
+import { WebLinksAddon } from "@xterm/addon-web-links";
+import { WebglAddon } from "@xterm/addon-webgl";
 import "@xterm/xterm/css/xterm.css";
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import { api, errText, events, type Overview, type Server, type ServerInput } from "./api";
@@ -909,6 +911,26 @@ export function parseOsc7(data: string): string | null {
  * The small search box at the top right of a terminal (Ctrl+F): finds text in everything the terminal still
  * remembers, Enter / Shift+Enter go to the next / previous match, Esc closes it.
  */
+let linkHintShown = false;
+
+/** A link in the terminal was clicked. Plain clicks only select text, so they do nothing (one hint per run);
+ *  Ctrl/⌘+click shows the address and opens it in the browser if the user agrees. */
+async function openTerminalLink(ev: MouseEvent, uri: string): Promise<void> {
+  if (!(ev.ctrlKey || ev.metaKey)) {
+    if (!linkHintShown) { linkHintShown = true; toast(t("링크는 Ctrl 키를 누른 채 클릭하면 엽니다")); }
+    return;
+  }
+  // an address with letters that merely look like Latin ones can lead somewhere else than it seems
+  const odd = /[^\x21-\x7e]/.test(uri) || /\/\/[^/?#]*xn--/i.test(uri);
+  const i = await modal(t("이 주소를 브라우저로 열까요?"), h("div", {},
+    h("code", { style: "display:block;word-break:break-all;user-select:text" }, uri),
+    h("p", { class: "hint" }, t("터미널에 나온 글자일 뿐, ESS 가 확인한 주소가 아닙니다. 모르는 주소는 열지 마세요.")),
+    ...(odd ? [h("p", { class: "err" }, t("이 주소에는 영문·숫자·기호가 아닌 글자가 있어, 비슷하게 생긴 다른 주소일 수 있습니다."))] : [])),
+    [{ label: t("취소"), kind: "ghost" }, { label: t("열기"), kind: "primary" }]);
+  if (i !== 1) return;
+  try { await api.openLink(uri); } catch (e) { toast(errText(e), "err"); }
+}
+
 function searchBar(term: Terminal, search: SearchAddon, pane: HTMLElement): { open: () => void } {
   let caseOn = false;
   let regexOn = false;
@@ -983,6 +1005,15 @@ async function openSession(server: Server, opts: OpenOptions = {}): Promise<stri
   const search = new SearchAddon();
   term.loadAddon(search);
   term.open(pane);
+  // Links that a program printed (http/https): Ctrl+click asks first, then opens in the browser.
+  term.loadAddon(new WebLinksAddon((ev, uri) => void openTerminalLink(ev, uri)));
+  // The graphics card draws the text (much faster with a lot of output). Where WebGL is not available, or the
+  // browser takes the context away (it allows only a handful at once), the plain renderer carries on.
+  try {
+    const gl = new WebglAddon();
+    gl.onContextLoss(() => gl.dispose());
+    term.loadAddon(gl);
+  } catch { /* the DOM renderer stays */ }
   const finder = searchBar(term, search, pane);
   // Make the new pane visible before measuring.
   for (const s of sessions.values()) { s.pane.classList.add("hidden"); s.tab.classList.remove("active"); }
