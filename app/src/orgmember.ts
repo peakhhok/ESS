@@ -267,8 +267,8 @@ async function paintServers(page: HTMLElement, st: MemberStatus, repaint: () => 
 // ---- a sub-admin's own team ---------------------------------------------------------------------------------
 
 type TeamServer = { id: string; name: string; expires_at: number | null; sudo: boolean; inherited: boolean };
-type TeamPerson = { id: string; username: string; role: string; display_name: string; tags: string[]; disabled: boolean; totp_enrolled: boolean; must_change_password: boolean; last_login: number | null; allowed_ip: string | null; servers: TeamServer[] };
-type Team = { me: string; org: string; members: TeamPerson[]; pending?: { name: string; error: string | null }[] };
+type TeamPerson = { id: string; username: string; role: string; display_name: string; tags: string[]; disabled: boolean; totp_enrolled: boolean; must_change_password: boolean; last_login: number | null; allowed_ip: string | null; devices: { id: string; label: string; added: number; last_used: number }[]; servers: TeamServer[] };
+type Team = { me: string; org: string; ip_optional?: boolean; members: TeamPerson[]; pending?: { name: string; error: string | null }[] };
 
 /** The organization as far as this sub-admin is responsible for it: themselves at the top and their users below, with
  *  what each one reaches. The host answers only about this subtree. */
@@ -316,7 +316,7 @@ function person(m: TeamPerson, self: boolean, team: Team, again: () => Promise<v
   if (m.disabled) pills.push(h("span", { class: "pill bad" }, t("비활성")));
   if (!self && !m.totp_enrolled) pills.push(h("span", { class: "pill warn" }, t("2단계 미등록")));
   if (!self && m.must_change_password) pills.push(h("span", { class: "pill warn" }, t("처음 비밀번호")));
-  if (!self) pills.push(m.allowed_ip ? h("span", { class: "pill" }, t("허용 IP {0}", m.allowed_ip)) : h("span", { class: "pill bad" }, t("허용 IP 없음 — 로그인 불가")));
+  if (!self) pills.push(m.allowed_ip ? h("span", { class: "pill" }, t("허용 IP {0}", m.allowed_ip)) : team.ip_optional ? h("span", { class: "pill", title: t("어느 곳에서든 로그인할 수 있고, 이 사람의 PC(최대 2대)에서만 열립니다") }, t("IP 제한 없음")) : h("span", { class: "pill bad" }, t("허용 IP 없음 — 로그인 불가")));
   return h("div", { class: `org-member org-team-row ${m.disabled ? "off" : ""}`, "data-user": m.username },
     h("div", { class: "org-person" },
       h("span", { class: "org-name" }, m.display_name),
@@ -362,7 +362,7 @@ async function addUser(team: Team, again: () => Promise<void>) {
     field(t("표시 이름"), shown, t("화면에 보이는 이름입니다. 나중에 언제든 바꿀 수 있습니다.")),
     field(t("계정명"), name, t("서버에서 이 이름으로 계정이 만들어지고 로그인에도 씁니다. 영문 소문자·숫자·_·- 만 쓰며, 만든 뒤에는 바꿀 수 없습니다.")),
     field(t("태그"), tags, t("부서 같은 꼬리표입니다. 쉼표로 나누어 적습니다.")),
-    field(t("로그인할 수 있는 IP (필수)"), ip, t("이 사람은 이 주소에서만 호스트에 로그인할 수 있습니다. IP 주소 하나(203.0.113.7)나 대역 하나(10.0.0.0/24)만 적습니다.")),
+    field(team.ip_optional ? t("로그인할 수 있는 IP (선택)") : t("로그인할 수 있는 IP (필수)"), ip, team.ip_optional ? t("비워 두면 어디에서든 로그인할 수 있고, 이 사람의 PC(최대 2대)에서만 열립니다. 정하면 그 주소에서만 로그인할 수 있습니다. IP 주소 하나(203.0.113.7)나 대역 하나(10.0.0.0/24)만 적습니다.") : t("이 사람은 이 주소에서만 호스트에 로그인할 수 있습니다. IP 주소 하나(203.0.113.7)나 대역 하나(10.0.0.0/24)만 적습니다.")),
     h("p", { class: "hint" }, t("새 사용자는 내가 접속할 수 있는 서버를 기본으로 이어받습니다."))), [{ label: t("취소"), kind: "ghost" }, { label: t("추가"), kind: "primary" }]);
   if (pick !== 1) return;
   const r = await teamAct({ act: "add_user", username: name.value.trim(), display_name: shown.value.trim(), tags: splitTags(tags.value), allowed_ip: ip.value.trim() }, again);
@@ -416,6 +416,13 @@ async function editUser(u: TeamPerson, team: Team, again: () => Promise<void>) {
         h("div", { class: "org-grant-add" }, pickSrv, days, h("span", { class: "hint" }, t("일")),
           h("button", { type: "button", class: "btn small primary", "data-grant": "1", onclick: (e: Event) => closeWith(e, async () => { await api.org("m_team_act", { act: "grant", user_id: u.id, server_id: pickSrv.value, days: days.value ? Number(days.value) : null }); toast(t("접속을 허용했습니다")); }) }, t("허용")))) : null,
     ].filter((x): x is HTMLElement => x !== null)),
+    rows("devices", [
+      h("div", { class: "org-edit-head" }, h("b", {}, t("로그인한 기기 (최대 2대)"))),
+      h("p", { class: "hint" }, t("처음 로그인한 PC 가 자동으로 등록됩니다. 기기를 바꾸거나 잃어버렸다면 지우세요. 지우면 그 기기의 로그인은 끝나고, 새 기기에서 다시 로그인하면 등록됩니다.")),
+      ...(u.devices.length ? u.devices.map((d) => h("div", { class: "org-edit-row", "data-device": d.id },
+        h("div", { class: "org-edit-text" }, h("b", {}, d.label || t("이름 없는 기기")), h("span", { class: "hint mono" }, `${t("등록")} ${new Date(d.added * 1000).toLocaleDateString()} · ${t("마지막 로그인")} ${new Date(d.last_used * 1000).toLocaleString()}`)),
+        h("button", { type: "button", class: "btn small", "data-remove-device": d.label, onclick: (e: Event) => closeWith(e, async () => { await api.org("m_team_act", { act: "remove_device", user_id: u.id, device_id: d.id }); toast(t("기기를 지웠습니다")); }) }, t("지우기")))) : [h("p", { class: "hint" }, t("아직 등록된 기기가 없습니다."))]),
+    ]),
     rows("account", [
       h("div", { class: "org-edit-head" }, h("b", {}, t("계정 관리"))),
       u.disabled

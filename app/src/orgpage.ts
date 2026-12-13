@@ -216,6 +216,15 @@ function paintSettings(body: HTMLElement, v: OrgView, repaint: () => Promise<voi
       h("button", { class: "btn primary", onclick: busy(async () => {
         await api.org("cert_policy_set", { hours: Number(hours.value), bind_ip: bind.checked }); toast(t("저장했습니다")); await repaint();
       }) }, t("저장")))));
+  const ipOpt = h("input", { type: "checkbox" }) as HTMLInputElement;
+  ipOpt.checked = v.settings.ip_optional;
+  body.append(h("div", { class: "card org-form" },
+    h("h2", {}, t("로그인 IP 제한")),
+    h("p", { class: "hint" }, t("기본은 구성원마다 로그인할 수 있는 IP 를 꼭 정하는 방식입니다. 이동이 잦거나 휴대폰에서 쓰는 사람이 있다면 켜서, 그 사람의 IP 칸을 비워 둘 수 있게 하세요. IP 제한이 없는 구성원은 아이디·비밀번호·인증 앱 코드와 함께 처음 로그인한 PC(최대 2대)에서만 들어올 수 있습니다. 호스트의 접속 포트는 어디에서나 닿는 상태가 됩니다.")),
+    h("div", { class: "org-inline" }, h("label", { class: "check", style: "flex:1" }, ipOpt, " ", t("구성원의 IP 제한을 선택 사항으로 하기")),
+      h("button", { class: "btn primary", onclick: busy(async () => {
+        await api.org("ip_optional_set", { on: ipOpt.checked }); toast(t("저장했습니다")); await repaint();
+      }) }, t("저장")))));
   const lockMin = h("input", { type: "number", min: "0", max: "240", step: "1", value: String(v.settings.member_lock_minutes), style: "width:5em" }) as HTMLInputElement;
   body.append(h("div", { class: "card org-form" },
     h("h2", {}, t("구성원 자동 잠금")),
@@ -406,6 +415,9 @@ async function bringInLine(affected: AffectedServer[], repaint: () => Promise<vo
   await modal(t("아직 서버에 반영되지 않았습니다"), h("div", {}, h("p", { class: "err" }, t("아래 서버에는 {0} 님의 접속 권한이 아직 남아 있을 수 있습니다. 서버에 연결되는 대로 '서버' 탭의 '접속 권한 동기화'를 다시 실행하세요.", who)), h("ul", { class: "org-list" }, ...failed.map((f) => h("li", {}, f)))), [{ label: t("확인"), kind: "primary" }]);
 }
 
+/** Whether members may have no allowed address (set when the member list is painted). */
+let ipOptional = false;
+
 function memberRow(m: OrgMember, repaint: () => Promise<void>, all: OrgMember[]): HTMLElement {
   const pills: HTMLElement[] = [h("span", { class: `pill role-${m.role}` }, roleText(m.role))];
   if (m.disabled) pills.push(h("span", { class: "pill bad" }, t("비활성")));
@@ -413,7 +425,9 @@ function memberRow(m: OrgMember, repaint: () => Promise<void>, all: OrgMember[])
   if (m.must_change_password) pills.push(h("span", { class: "pill warn" }, t("처음 비밀번호")));
   if (m.role !== "root") pills.push(m.allowed_ip
     ? h("span", { class: "pill", title: t("이 주소에서만 로그인할 수 있습니다") }, t("허용 IP {0}", m.allowed_ip))
-    : h("span", { class: "pill bad", title: t("허용 IP 를 정해야 로그인할 수 있습니다") }, t("허용 IP 없음 — 로그인 불가")));
+    : ipOptional
+      ? h("span", { class: "pill", title: t("어느 곳에서든 로그인할 수 있고, 이 사람의 PC(최대 2대)에서만 열립니다") }, t("IP 제한 없음"))
+      : h("span", { class: "pill bad", title: t("허용 IP 를 정해야 로그인할 수 있습니다") }, t("허용 IP 없음 — 로그인 불가")));
   const act = (label: string, fn: () => Promise<void>, kind = "") => ({ label, fn, kind });
   const actions: ReturnType<typeof act>[] = [];
   if (m.role !== "root") {
@@ -485,7 +499,7 @@ function memberRow(m: OrgMember, repaint: () => Promise<void>, all: OrgMember[])
         h("div", { class: "org-edit-grid" },
           field(t("표시 이름"), nameIn, t("화면에 보이는 이름. 비우면 계정명")),
           field(t("태그"), tagsIn, t("부서 같은 꼬리표. 쉼표로 나눔"))),
-        field(t("로그인할 수 있는 IP"), ipIn, m.allowed_ip ? t("IP 주소 하나나 대역 하나만 적습니다. 바꾸면 지금 열려 있는 로그인은 끝납니다.") : t("아직 정하지 않았습니다. 정해야 로그인할 수 있습니다."))));
+        field(t("로그인할 수 있는 IP"), ipIn, m.allowed_ip ? t("IP 주소 하나나 대역 하나만 적습니다. 바꾸면 지금 열려 있는 로그인은 끝납니다.") : ipOptional ? t("비워 두면 어디에서든 로그인할 수 있습니다(등록된 PC 에서만).") : t("아직 정하지 않았습니다. 정해야 로그인할 수 있습니다."))));
     }
     const about: Record<string, [string, string]> = {
       [t("비활성화")]: [t("로그인 막기"), t("이 사람의 로그인을 막고 서버 접속 권한도 멈춥니다. 언제든 다시 활성화할 수 있습니다.")],
@@ -503,6 +517,12 @@ function memberRow(m: OrgMember, repaint: () => Promise<void>, all: OrgMember[])
     const doing = actions.filter((a) => a.label !== t("허용 IP") && a.kind !== "danger");
     const del = actions.find((a) => a.kind === "danger");
     if (doing.length) parts.push(h("section", { class: "org-edit-sec", "data-sec": "account" }, h("div", { class: "org-edit-head" }, h("b", {}, t("계정 관리"))), ...doing.map(rowFor)));
+    if (m.role !== "root") parts.push(h("section", { class: "org-edit-sec", "data-sec": "devices" },
+      h("div", { class: "org-edit-head" }, h("b", {}, t("로그인한 기기 (최대 2대)"))),
+      h("p", { class: "hint" }, t("처음 로그인한 PC 가 자동으로 등록됩니다. 기기를 바꾸거나 잃어버렸다면 지우세요. 지우면 그 기기의 로그인은 끝나고, 새 기기에서 다시 로그인하면 등록됩니다.")),
+      ...(m.devices.length ? m.devices.map((d) => h("div", { class: "org-edit-row", "data-device": d.id },
+        h("div", { class: "org-edit-text" }, h("b", {}, d.label || t("이름 없는 기기")), h("span", { class: "hint mono" }, `${t("등록")} ${new Date(d.added * 1000).toLocaleDateString()} · ${t("마지막 로그인")} ${new Date(d.last_used * 1000).toLocaleString()}`)),
+        h("button", { type: "button", class: "btn small", "data-remove-device": d.label, onclick: (e: Event) => closeWith(e, async () => { await api.org("remove_device", { id: m.id, device_id: d.id }); toast(t("기기를 지웠습니다")); await repaint(); }) }, t("지우기")))) : [h("p", { class: "hint" }, t("아직 등록된 기기가 없습니다."))])));
     if (del) parts.push(h("section", { class: "org-edit-sec danger", "data-sec": "danger" }, rowFor(del)));
     await modal(t("{0} 수정", shownName(m)), h("div", { class: "org-edit" }, tagList("org-tag-list", all), ...parts), [{ label: t("닫기"), kind: "ghost" }], { wide: true });
     const run = chosen as (() => Promise<void>) | null;
@@ -598,7 +618,7 @@ function accessPanel(m: OrgMember, v: OrgView, repaint: () => Promise<void>): HT
 function personBox(m: OrgMember, v: OrgView, pick: (id: string) => void): HTMLElement {
   const small: HTMLElement[] = [];
   if (m.disabled) small.push(h("span", { class: "pill bad" }, t("비활성")));
-  else if (m.role !== "root" && !m.allowed_ip) small.push(h("span", { class: "pill bad" }, t("IP 없음")));
+  else if (m.role !== "root" && !m.allowed_ip && !v.settings.ip_optional) small.push(h("span", { class: "pill bad" }, t("IP 없음")));
   const boss = m.role === "user" ? v.members.find((x) => x.id === m.parent && x.role === "subadmin") : undefined;
   if (boss?.disabled && m.inherit) small.push(h("span", { class: "pill bad", title: t("관리자가 비활성이라 상속이 멈춰 있습니다") }, t("상속 멈춤")));
   else if (boss && !m.inherit) small.push(h("span", { class: "pill warn", title: t("관리자의 서버를 받지 않습니다") }, t("상속 꺼짐")));
@@ -706,6 +726,7 @@ function liveTree(vp: HTMLElement, canvas: HTMLElement, onMove: (userId: string,
 }
 
 function paintMembers(body: HTMLElement, v: OrgView, repaint: () => Promise<void>) {
+  ipOptional = v.settings.ip_optional;
   const root = v.members.find((m) => m.role === "root")!;
   const subs = v.members.filter((m) => m.role === "subadmin");
   const usersOf = (id: string) => v.members.filter((m) => m.role === "user" && m.parent === id);
@@ -732,7 +753,7 @@ function paintMembers(body: HTMLElement, v: OrgView, repaint: () => Promise<void
     ];
     if (role === "user") fields.push(field(t("속할 관리자"), parent, t("이 관리자가 가진 서버는 기본으로 모두 이 사용자에게도 열립니다. 만든 뒤 사람별·서버별로 끌 수 있습니다.")));
     fields.push(field(t("태그"), tagsIn, t("부서 같은 꼬리표입니다. 쉼표로 나누어 적습니다.")));
-    fields.push(field(t("로그인할 수 있는 IP (필수)"), ip, t("이 사람은 이 주소에서만 호스트에 로그인할 수 있습니다. IP 주소 하나(203.0.113.7)나 대역 하나(10.0.0.0/24)만 적습니다. 보통 조직의 사내망 대역을 적습니다.")));
+    fields.push(field(v.settings.ip_optional ? t("로그인할 수 있는 IP (선택)") : t("로그인할 수 있는 IP (필수)"), ip, v.settings.ip_optional ? t("비워 두면 어디에서든 로그인할 수 있고, 이 사람의 PC(최대 2대)에서만 열립니다. 정하면 그 주소에서만 로그인할 수 있습니다. IP 주소 하나(203.0.113.7)나 대역 하나(10.0.0.0/24)만 적습니다.") : t("이 사람은 이 주소에서만 호스트에 로그인할 수 있습니다. IP 주소 하나(203.0.113.7)나 대역 하나(10.0.0.0/24)만 적습니다. 보통 조직의 사내망 대역을 적습니다.")));
     const pick = await modal(role === "subadmin" ? t("관리자 추가") : t("사용자 추가"), h("div", {}, tagList("org-tag-list", v.members), ...fields), [{ label: t("취소"), kind: "ghost" }, { label: t("추가"), kind: "primary" }]);
     if (pick !== 1) return;
     try {

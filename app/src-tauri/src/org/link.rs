@@ -32,6 +32,9 @@ pub const RECOVERY_CODES: usize = 10;
 /// Longest password / code the host looks at (nothing longer is hashed).
 const MAX_PASSWORD: usize = 256;
 const MAX_CODE: usize = 32;
+/// How long a challenge for a device signature stays valid, and how many may be waiting at once.
+const NONCE_SECS: u64 = 60;
+const MAX_NONCES: usize = 4096;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -53,6 +56,9 @@ struct Session {
     /// The secret and recovery code hashes made by `totp_begin`; kept only here until a first code proves the
     /// phone has the secret, so a half-done setup never replaces what the member has.
     pending: Option<(Vec<u8>, Vec<String>)>,
+    /// The device this sign-in was made from; it is written to the member's list (or its last-used time updated)
+    /// once the sign-in is complete (a first sign-in still has a password and a second factor to set up).
+    device: Option<DeviceRec>,
 }
 
 #[derive(Default)]
@@ -96,7 +102,9 @@ pub struct LinkState {
     /// How many password checks (each takes tens of MiB) run at once; the rest wait.
     argon: ArgonSlots,
     /// The sign-in ranges of all members, refreshed every few seconds: what the listener checks at accept.
-    nets: Mutex<(u64, Vec<super::net::AllowedNet>)>,
+    nets: Mutex<(u64, bool, Vec<super::net::AllowedNet>)>,
+    /// Challenges handed out for device signatures (one use each): value -> when.
+    nonces: Mutex<HashMap<String, u64>>,
     /// When the recordings were last cleaned up by age and size (not on every start of a terminal).
     last_prune: Mutex<u64>,
 }
@@ -227,6 +235,15 @@ fn role_text(r: Role) -> &'static str {
     }
 }
 
+/// What a device sends with a sign-in: the challenge it was given, its public key, the signature over the challenge
+/// (made for this account), and what it calls itself.
+pub struct DeviceProof {
+    pub nonce: String,
+    pub public: String,
+    pub signature: String,
+    pub label: String,
+}
+
 struct Snapshot {
     id: String,
     hash: String,
@@ -250,8 +267,70 @@ impl OrgService {
             }
         }
         let tok = token();
-        sessions.insert(tok.clone(), Session { member_id: member_id.to_string(), stage, last_used: t, setup_fails: 0, redo_totp, pending: None });
+        sessions.insert(tok.clone(), Session { member_id: member_id.to_string(), stage, last_used: t, setup_fails: 0, redo_totp, pending: None, device: None });
         tok
+    }
+
+    /// A one-time challenge for a device to sign. They are cheap, but only a limited number wait at once.
+    pub fn link_challenge(&self) -> Result<String> {
+        let t = now();
+        let mut n = self.link().nonces.lock().unwrap_or_else(|e| e.into_inner());
+        n.retain(|_, at| t.saturating_sub(*at) < NONCE_SECS);
+        if n.len() >= MAX_NONCES {
+            return Err(inv("지금은 로그인 요청이 너무 많습니다. 잠시 뒤에 다시 시도하세요"));
+        }
+        let c = token();
+        n.insert(c.clone(), t);
+        Ok(c)
+    }
+
+    /// Use up a challenge: true only the first time, and only while it is fresh.
+    fn take_nonce(&self, nonce: &str) -> bool {
+        let t = now();
+        let mut n = self.link().nonces.lock().unwrap_or_else(|e| e.into_inner());
+        n.remove(nonce).is_some_and(|at| t.saturating_sub(at) < NONCE_SECS)
+    }
+
+    /// Put the device this sign-in came from on the member's list (or note that it was used again). Called when the
+    /// sign-in is complete. A new device is refused when the list is full.
+    fn finish_device(&self, tok: &str) -> Result<()> {
+        let (id, dev) = {
+            let mut sessions = self.link().sessions.lock().unwrap_or_else(|e| e.into_inner());
+            match sessions.get_mut(tok) {
+                Some(x) => (x.member_id.clone(), x.device.take()),
+                None => return Ok(()),
+            }
+        };
+        let Some(dev) = dev else { return Ok(()) };
+        let t = now();
+        let res = self.with(|s| {
+            let username = s.data().org.member(&id).map(|m| m.username.clone()).ok_or_else(ended)?;
+            let before = s.data().devices.get(&id).cloned().unwrap_or_default();
+            let mut list = before.clone();
+            if let Some(x) = list.iter_mut().find(|x| x.id == dev.id) {
+                x.last_used = t;
+                if !dev.label.is_empty() {
+                    x.label = dev.label.clone();
+                }
+            } else {
+                if list.len() >= MAX_DEVICES {
+                    return Err(inv(format!("이 계정에 등록된 기기가 이미 {MAX_DEVICES}대입니다. 이 기기를 쓰려면 관리자에게 기존 기기를 지워 달라고 요청하세요")));
+                }
+                list.push(DeviceRec { added: t, last_used: t, ..dev.clone() });
+            }
+            let is_new = !before.iter().any(|x| x.id == dev.id);
+            s.data_mut().devices.insert(id.clone(), list);
+            let done = if is_new { self.audit_in_by(s, &username, "device_added", &format!("{username}: {} ({})", dev.label, dev.id)) } else { s.save().map_err(org_err) };
+            if let Err(err) = done {
+                if before.is_empty() { s.data_mut().devices.remove(&id); } else { s.data_mut().devices.insert(id.clone(), before); }
+                return Err(err);
+            }
+            Ok(())
+        });
+        if res.is_err() {
+            self.drop_sessions_of(&id);
+        }
+        res
     }
 
     /// The session behind `tok`, if it is still alive and in one of `allowed` stages.
@@ -299,15 +378,33 @@ impl OrgService {
         let t = now();
         let mut cache = self.link().nets.lock().unwrap_or_else(|e| e.into_inner());
         if t.saturating_sub(cache.0) >= 5 {
-            if let Ok(list) = self.with(|s| Ok(s.data().allowed_ips.values().filter_map(|x| super::net::AllowedNet::parse(x).ok()).collect::<Vec<_>>())) {
-                *cache = (t, list);
+            let read = self.with(|s| {
+                let p = s.data();
+                // when the organization lets members have no address, anyone who has such a member could be signing in from anywhere
+                let open = p.settings.ip_optional && p.org.members.iter().any(|m| m.role != Role::Root && !m.disabled && !p.allowed_ips.contains_key(&m.id));
+                Ok((open, p.allowed_ips.values().filter_map(|x| super::net::AllowedNet::parse(x).ok()).collect::<Vec<_>>()))
+            });
+            if let Ok((open, list)) = read {
+                *cache = (t, open, list);
             }
         }
-        cache.1.iter().any(|n| n.contains(ip))
+        cache.1 || cache.2.iter().any(|n| n.contains(ip))
     }
 
-    /// Is `ip` inside the one address or range this member may sign in from? No entry (or an unreadable one): no.
+    /// May this member sign in from `ip`? With an address on file: only from it. Without one: from anywhere if the
+    /// organization allows members without an address (then the PC itself is what is checked), otherwise never.
     fn ip_allowed(&self, member_id: &str, ip: IpAddr) -> bool {
+        self.with(|s| {
+            Ok(match s.data().allowed_ips.get(member_id) {
+                Some(t) => super::net::AllowedNet::parse(t).ok().is_some_and(|n| n.contains(ip)),
+                None => s.data().settings.ip_optional,
+            })
+        })
+        .unwrap_or(false)
+    }
+
+    /// Is `ip` inside the address on file for this member? (No address on file: no; such a sign-in counts against the shared budget.)
+    fn ip_trusted(&self, member_id: &str, ip: IpAddr) -> bool {
         self.with(|s| Ok(s.data().allowed_ips.get(member_id).and_then(|t| super::net::AllowedNet::parse(t).ok()).is_some_and(|n| n.contains(ip)))).unwrap_or(false)
     }
 
@@ -345,16 +442,33 @@ impl OrgService {
 
     /// Sign in. Every failure is the same error.
     pub fn link_login(&self, ip: IpAddr, username: &str, password: &str, code: &str) -> Result<LoginOk> {
+        self.link_login_from(ip, username, password, code, None)
+    }
+
+    /// [`Self::link_login`] from a device that proves itself with a signature over a fresh challenge.
+    pub fn link_login_from(&self, ip: IpAddr, username: &str, password: &str, code: &str, proof: Option<DeviceProof>) -> Result<LoginOk> {
         let t = now();
         let username = username.trim();
         if password.len() > MAX_PASSWORD || code.len() > MAX_CODE || ess_host::org::validate_username(username).is_err() {
             return Err(deny());
         }
+        // a device's proof is checked first and costs next to nothing; one that does not hold up ends here, whoever the account is
+        let device = match proof {
+            None => None,
+            Some(p) => {
+                if p.label.len() > 200 || !self.take_nonce(&p.nonce) {
+                    return Err(deny());
+                }
+                let id = ess_core::device::verify(&p.public, &p.signature, username, &p.nonce).map_err(|_| deny())?;
+                let label: String = p.label.chars().filter(|c| !c.is_control()).take(60).collect();
+                Some(DeviceRec { id, public: p.public.trim().to_string(), label, added: 0, last_used: 0 })
+            }
+        };
         let snap = self.with(|s| {
             Ok(s.data().org.member_by_username(username).filter(|m| !m.disabled && m.role != Role::Root).map(|m| Snapshot { id: m.id.clone(), hash: m.password_hash.clone(), enrolled: m.totp_enrolled, must_change: m.must_change_password }))
         });
         let snap = snap.unwrap_or(None);
-        let trusted = snap.as_ref().is_some_and(|sn| self.ip_allowed(&sn.id, ip));
+        let trusted = snap.as_ref().is_some_and(|sn| self.ip_trusted(&sn.id, ip));
         if !self.link().gate.lock().unwrap_or_else(|e| e.into_inner()).allow(ip, t, trusted) {
             return Err(deny());
         }
@@ -383,6 +497,19 @@ impl OrgService {
                 stage = Stage::TotpSetup;
             }
         }
+        // the device: once a member has one, or when no address binds them, a sign-in has to come from a known device
+        // (a new one is added when there is room, after the whole sign-in is done)
+        let (listed, bound) = self.with(|s| Ok((s.data().devices.get(&snap.id).cloned().unwrap_or_default(), s.data().allowed_ips.contains_key(&snap.id)))).map_err(|_| deny())?;
+        let known = device.as_ref().is_some_and(|d| listed.iter().any(|x| x.id == d.id));
+        match &device {
+            None if !listed.is_empty() || !bound => {
+                return Err(inv("이 로그인에는 기기 확인이 필요합니다. 앱을 최신 버전으로 업데이트하세요"));
+            }
+            Some(_) if !known && listed.len() >= MAX_DEVICES => {
+                return Err(inv(format!("이 계정에 등록된 기기가 이미 {MAX_DEVICES}대입니다. 이 기기를 쓰려면 관리자에게 기존 기기를 지워 달라고 요청하세요")));
+            }
+            _ => {}
+        }
         self.link().lockouts.lock().unwrap_or_else(|e| e.into_inner()).success(username);
         if stage == Stage::Ready {
             let _ = self.with(|s| {
@@ -396,7 +523,16 @@ impl OrgService {
         let role = self.with(|s| Ok(role_text(s.data().org.member(&snap.id).map(|m| m.role).unwrap_or(Role::User)).to_string())).map_err(|_| deny())?;
         let lock_minutes = self.with(|s| Ok(s.data().settings.member_lock_minutes)).unwrap_or(0);
         let (record, record_required) = self.with(|s| Ok((s.data().settings.record_sessions, s.data().settings.record_required))).unwrap_or((false, false));
-        Ok(LoginOk { token: self.open_session(&snap.id, stage, redo, t), stage, username: username.to_string(), role, org, lock_minutes, record, record_required })
+        let token = self.open_session(&snap.id, stage, redo, t);
+        if let Some(d) = device {
+            if let Some(x) = self.link().sessions.lock().unwrap_or_else(|e| e.into_inner()).get_mut(&token) {
+                x.device = Some(d);
+            }
+            if stage == Stage::Ready {
+                self.finish_device(&token)?;
+            }
+        }
+        Ok(LoginOk { token, stage, username: username.to_string(), role, org, lock_minutes, record, record_required })
     }
 
     /// The TOTP code (or a recovery code) of an enrolled member. The accepted time step (or the used-up recovery
@@ -474,6 +610,9 @@ impl OrgService {
         })?;
         self.link().lockouts.lock().unwrap_or_else(|e| e.into_inner()).success(&username);
         self.set_stage(tok, stage);
+        if stage == Stage::Ready {
+            self.finish_device(tok)?;
+        }
         Ok(stage)
     }
 
@@ -525,6 +664,7 @@ impl OrgService {
                     s.redo_totp = false;
                     s.pending = None;
                 }
+                self.finish_device(tok)?;
                 Ok(Stage::Ready)
             }
             Err(e) => {
@@ -583,11 +723,12 @@ impl OrgService {
                     "tags": p.tags.get(&m.id).cloned().unwrap_or_default(),
                     "disabled": m.disabled, "totp_enrolled": m.totp_enrolled, "must_change_password": m.must_change_password,
                     "last_login": m.last_login, "allowed_ip": p.allowed_ips.get(&m.id), "servers": servers,
+                    "devices": p.devices.get(&m.id).map(|d| d.iter().map(|x| json!({ "id": x.id, "label": x.label, "added": x.added, "last_used": x.last_used })).collect::<Vec<_>>()).unwrap_or_default(),
                 })
             };
             let mut people = vec![person(&me)];
             people.extend(org.children_of(&id).into_iter().filter(|m| m.role == Role::User).map(person));
-            Ok(json!({ "me": id, "org": org.name, "members": people }))
+            Ok(json!({ "me": id, "org": org.name, "ip_optional": p.settings.ip_optional, "members": people }))
         })
         .map(|mut v| {
             // servers still being brought in line after a change (the host does it by itself)
@@ -633,8 +774,8 @@ impl OrgService {
                 let username = text(req, "username").trim().to_string();
                 let display = text(req, "display_name");
                 self.check_profile(&display, &tags)?;
-                let net = net::AllowedNet::parse(&text(req, "allowed_ip")).map_err(inv)?;
-                let made = self.add_member_core(Some(actor), Role::User, &username, Some(actor), Some(net.text()))?;
+                let net = self.net_choice(&text(req, "allowed_ip"))?;
+                let made = self.add_member_core(Some(actor), Role::User, &username, Some(actor), net)?;
                 let new_id = self.view()?.members.iter().find(|m| m.username == username).map(|m| m.id.clone()).ok_or_else(|| inv("구성원을 찾을 수 없습니다"))?;
                 if !display.trim().is_empty() || !tags.is_empty() {
                     self.set_member_profile_as(Some(actor), &new_id, &display, &tags)?;
@@ -655,6 +796,10 @@ impl OrgService {
                 let ip = text(req, "allowed_ip");
                 self.set_member_net_as(Some(actor), &uid, &ip)?;
                 Ok((json!({ "ok": true }), Vec::new(), format!("{} 허용 IP {}", name_of(&uid)?, ip.trim())))
+            }
+            "remove_device" => {
+                self.remove_device_as(Some(actor), &uid, &text(req, "device_id"))?;
+                Ok((json!({ "ok": true }), Vec::new(), format!("{} 기기 삭제", name_of(&uid)?)))
             }
             "set_profile" => {
                 let display = text(req, "display_name");
@@ -701,7 +846,7 @@ impl OrgService {
             let mut req = CertRequest::new(&m.username, public_key, serial, t).with_lifetime(life);
             if s.data().settings.cert_bind_ip {
                 // the servers only accept the certificate from the member's own address or range
-                let net = s.data().allowed_ips.get(&id).and_then(|t| super::net::AllowedNet::parse(t).ok()).ok_or_else(|| inv("이 구성원의 허용 IP 가 없습니다"))?;
+                let net = s.data().allowed_ips.get(&id).and_then(|t| super::net::AllowedNet::parse(t).ok()).ok_or_else(|| inv("인증서를 IP 에 묶는 설정이 켜져 있어서, 이 구성원에게 허용 IP 가 필요합니다"))?;
                 req = req.with_source_address(net.text());
             }
             let issued = issue_user_certificate(&ca, &req).map_err(|e| inv(format!("인증서를 만들지 못했습니다: {e}")))?;
@@ -1024,6 +1169,15 @@ pub async fn handle(svc: Arc<OrgService>, ip: IpAddr, req: Value) -> Value {
     }
 }
 
+/// The device proof a sign-in request carries, if it does.
+fn device_proof(req: &Value) -> Option<DeviceProof> {
+    let public = text(req, "device_public");
+    if public.is_empty() {
+        return None;
+    }
+    Some(DeviceProof { nonce: text(req, "nonce"), public, signature: text(req, "device_signature"), label: text(req, "device_label") })
+}
+
 fn handle_blocking(svc: &OrgService, ip: IpAddr, req: &Value) -> Value {
     let tok = text(req, "token");
     let op = text(req, "op");
@@ -1034,7 +1188,8 @@ fn handle_blocking(svc: &OrgService, ip: IpAddr, req: &Value) -> Value {
         }
     }
     let out: Result<Value> = match op.as_str() {
-        "login" => svc.link_login(ip, &text(req, "username"), &text(req, "password"), &text(req, "code")).map(|l| json!({ "ok": true, "token": l.token, "stage": l.stage, "username": l.username, "role": l.role, "org": l.org, "lock_minutes": l.lock_minutes, "record": l.record, "record_required": l.record_required })),
+        "challenge" => svc.link_challenge().map(|c| json!({ "ok": true, "challenge": c })),
+        "login" => svc.link_login_from(ip, &text(req, "username"), &text(req, "password"), &text(req, "code"), device_proof(req)).map(|l| json!({ "ok": true, "token": l.token, "stage": l.stage, "username": l.username, "role": l.role, "org": l.org, "lock_minutes": l.lock_minutes, "record": l.record, "record_required": l.record_required })),
         "change_password" => svc.link_change_password(&tok, &text(req, "old"), &text(req, "new")).map(|st| json!({ "ok": true, "stage": st })),
         "totp_begin" => svc.link_totp_begin(&tok).map(|i| json!({ "ok": true, "secret": i.secret, "uri": i.uri, "recovery_codes": i.recovery_codes })),
         "totp_confirm" => svc.link_totp_confirm(&tok, &text(req, "code")).map(|st| json!({ "ok": true, "stage": st })),
@@ -1098,6 +1253,130 @@ mod tests {
 
     fn pubkey() -> String {
         ess_core::keys::EphemeralKey::generate(now()).unwrap().public_openssh().to_string()
+    }
+
+    fn new_key() -> String {
+        ess_core::device::generate().unwrap().0
+    }
+
+    fn proof_for(s: &OrgService, key: &str, user: &str, label: &str) -> DeviceProof {
+        let nonce = s.link_challenge().unwrap();
+        let (public, signature) = ess_core::device::sign(key, user, &nonce).unwrap();
+        DeviceProof { nonce, public, signature, label: label.to_string() }
+    }
+
+    fn devices_of(s: &OrgService, name: &str) -> Vec<DeviceView> {
+        s.view().unwrap().members.iter().find(|m| m.username == name).unwrap().devices.clone()
+    }
+
+    #[test]
+    fn a_device_is_added_when_the_first_sign_in_is_complete_and_then_every_sign_in_has_to_come_from_a_listed_one() {
+        let (_d, s, initial, park, _web) = setup(None);
+        s.set_settings(Some(DPW), Some(false)).unwrap(); // no second factor: the sign-in is complete after the new password
+        let (k1, k2, k3) = (new_key(), new_key(), new_key());
+        // first sign-in: nothing is written until the password has been changed
+        let l = s.link_login_from(ip(), "park", &initial, "", Some(proof_for(&s, &k1, "park", "사무실 PC"))).unwrap();
+        assert_eq!(l.stage, Stage::ChangePassword);
+        assert!(devices_of(&s, "park").is_empty());
+        assert_eq!(s.link_change_password(&l.token, &initial, NEW_PW).unwrap(), Stage::Ready);
+        let d = devices_of(&s, "park");
+        assert_eq!((d.len(), d[0].label.as_str()), (1, "사무실 PC"));
+        // an address-bound member who already has a device can no longer come without one
+        assert!(s.link_login(ip(), "park", NEW_PW, "").is_err());
+        // the same device again: fine, and it is not added twice
+        assert!(s.link_login_from(ip(), "park", NEW_PW, "", Some(proof_for(&s, &k1, "park", "사무실 PC"))).is_ok());
+        assert_eq!(devices_of(&s, "park").len(), 1);
+        // a second device is added; a third is refused until one is removed
+        assert!(s.link_login_from(ip(), "park", NEW_PW, "", Some(proof_for(&s, &k2, "park", "노트북"))).is_ok());
+        assert_eq!(devices_of(&s, "park").len(), 2);
+        let e = s.link_login_from(ip(), "park", NEW_PW, "", Some(proof_for(&s, &k3, "park", "폰"))).err().unwrap();
+        assert!(e.to_string().contains("이미 2대"), "{e}");
+        let first = devices_of(&s, "park")[0].id.clone();
+        s.remove_device(&park, &first).unwrap();
+        assert_eq!(devices_of(&s, "park").len(), 1);
+        assert!(s.link_login_from(ip(), "park", NEW_PW, "", Some(proof_for(&s, &k3, "park", "폰"))).is_ok());
+        assert!(s.link_login_from(ip(), "park", NEW_PW, "", Some(proof_for(&s, &k1, "park", "사무실 PC"))).is_err(), "the removed one is a stranger now");
+        // proofs that do not hold up: reused challenge, another account's signature, a made-up signature
+        let p = proof_for(&s, &k2, "park", "노트북");
+        let again = DeviceProof { nonce: p.nonce.clone(), public: p.public.clone(), signature: p.signature.clone(), label: p.label.clone() };
+        assert!(s.link_login_from(ip(), "park", NEW_PW, "", Some(p)).is_ok());
+        assert!(s.link_login_from(ip(), "park", NEW_PW, "", Some(again)).is_err(), "a challenge works once");
+        let mut other = proof_for(&s, &k2, "kim", "노트북");
+        assert!(s.link_login_from(ip(), "park", NEW_PW, "", Some(DeviceProof { signature: std::mem::take(&mut other.signature), ..proof_for(&s, &k2, "park", "x") })).is_err());
+        assert!(s.link_login_from(ip(), "park", NEW_PW, "", Some(DeviceProof { nonce: "nope".into(), ..proof_for(&s, &k2, "park", "x") })).is_err(), "a challenge nobody handed out");
+        // a reset starts the devices over
+        s.reset_member(&park).unwrap();
+        assert!(devices_of(&s, "park").is_empty());
+    }
+
+    #[test]
+    fn with_a_second_factor_the_device_is_added_only_after_the_authenticator_is_set_up() {
+        let (_d, s, initial, _park, _web) = setup(None);
+        let k = new_key();
+        let l = s.link_login_from(ip(), "park", &initial, "", Some(proof_for(&s, &k, "park", "PC"))).unwrap();
+        assert_eq!(s.link_change_password(&l.token, &initial, NEW_PW).unwrap(), Stage::TotpSetup);
+        assert!(devices_of(&s, "park").is_empty(), "a leaked first password alone gets nothing registered");
+        let info = s.link_totp_begin(&l.token).unwrap();
+        let secret = data_encoding::BASE32_NOPAD.decode(info.secret.as_bytes()).unwrap();
+        assert_eq!(s.link_totp_confirm(&l.token, &totp::code_at(&secret, now())).unwrap(), Stage::Ready);
+        assert_eq!(devices_of(&s, "park").len(), 1);
+        // the audit log has it, in the member's name
+        let log = s.audit_report().unwrap();
+        assert!(log.recent.iter().any(|e| e.what == "device_added" && e.who == "park"));
+    }
+
+    #[test]
+    fn a_member_without_an_address_can_only_come_from_a_device() {
+        let (_d, s, _initial, _park, _web) = setup(None);
+        s.set_settings(Some(DPW), Some(false)).unwrap();
+        s.set_ip_optional(true).unwrap();
+        let desk = s.view().unwrap().members.iter().find(|m| m.username == "deskadm").unwrap().id.clone();
+        let free = s.add_member_in(Role::User, "free", Some(&desk), "").unwrap();
+        let elsewhere: IpAddr = "198.51.100.9".parse().unwrap();
+        let e = s.link_login(elsewhere, "free", &free.initial_password, "").err().unwrap();
+        assert!(e.to_string().contains("기기 확인"), "{e}");
+        let k = new_key();
+        let l = s.link_login_from(elsewhere, "free", &free.initial_password, "", Some(proof_for(&s, &k, "free", "폰"))).unwrap();
+        assert_eq!(s.link_change_password(&l.token, &free.initial_password, NEW_PW).unwrap(), Stage::Ready);
+        assert!(s.link_login_from(elsewhere, "free", NEW_PW, "", Some(proof_for(&s, &k, "free", "폰"))).is_ok());
+        assert!(s.link_login_from(elsewhere, "free", NEW_PW, "", Some(proof_for(&s, &new_key(), "free", "다른 폰"))).is_ok(), "a second device fits");
+        assert!(s.link_login_from(elsewhere, "free", NEW_PW, "", Some(proof_for(&s, &new_key(), "free", "세 번째"))).is_err());
+    }
+
+    #[test]
+    fn a_member_may_have_no_allowed_address_only_when_the_organization_says_so() {
+        let (_d, s, _initial, _park, _web) = setup(None);
+        let elsewhere: IpAddr = "198.51.100.9".parse().unwrap();
+        let desk = s.view().unwrap().members.iter().find(|m| m.username == "deskadm").unwrap().id.clone();
+        // by default an address is required, as before
+        assert!(s.add_member_in(Role::User, "free", Some(&desk), "").is_err());
+        assert!(!s.link_admit(elsewhere), "nobody is allowed from there yet");
+        // root turns it on
+        s.set_ip_optional(true).unwrap();
+        let free = s.add_member_in(Role::User, "free", Some(&desk), "").unwrap();
+        let v = s.view().unwrap();
+        assert!(v.settings.ip_optional);
+        let m = v.members.iter().find(|m| m.username == "free").unwrap();
+        assert_eq!(m.allowed_ip, None);
+        // the listener now lets connections from anywhere reach the sign-in (the cache is refreshed within seconds)
+        s.link().nets.lock().unwrap().0 = 0;
+        assert!(s.link_admit(elsewhere));
+        // such a member signs in from anywhere; an address-bound member still only from theirs
+        assert!(s.link_login(elsewhere, "free", &free.initial_password, "").is_err(), "without an address, only a known device gets in");
+        let key = new_key();
+        assert!(s.link_login_from(elsewhere, "free", &free.initial_password, "", Some(proof_for(&s, &key, "free", "폰"))).is_ok());
+        assert!(s.link_login(elsewhere, "park", "whatever", "").is_err());
+        // and a range can be set and removed again
+        s.set_member_net(&m.id, "10.9.0.0/24").unwrap();
+        assert!(s.link_login(elsewhere, "free", NEW_PW, "").is_err());
+        s.set_member_net(&m.id, "").unwrap();
+        assert_eq!(s.view().unwrap().members.iter().find(|m| m.username == "free").unwrap().allowed_ip, None);
+        // turning it off is refused while someone has no address, and works once they have one
+        assert!(s.set_ip_optional(false).is_err());
+        s.set_member_net(&m.id, IP).unwrap();
+        s.set_member_net(&desk, IP).unwrap(); // the stand-in sub-admin of these tests has none either
+        s.set_ip_optional(false).unwrap();
+        assert!(s.set_member_net(&m.id, "").is_err());
     }
 
     #[test]
@@ -1171,6 +1450,19 @@ mod tests {
         assert_eq!((h.allowed_ip.as_deref(), h.display_name.as_str()), (Some("10.9.0.0/24"), "한 대리"));
         let r = act(json!({ "act": "reset", "user_id": han })).unwrap();
         assert!(r["initial_password"].as_str().is_some_and(|p| !p.is_empty()));
+
+        // a user's device can be taken off the list (a lost phone); another team's cannot
+        let rec = |id: &str| DeviceRec { id: id.into(), public: "x".into(), label: "폰".into(), added: 1, last_used: 1 };
+        s.with(|st| {
+            st.data_mut().devices.insert(han.clone(), vec![rec("SHA256:han")]);
+            st.data_mut().devices.insert(oh.clone(), vec![rec("SHA256:oh")]);
+            Ok(())
+        })
+        .unwrap();
+        assert!(act(json!({ "act": "remove_device", "user_id": oh, "device_id": "SHA256:oh" })).is_err());
+        act(json!({ "act": "remove_device", "user_id": han, "device_id": "SHA256:han" })).unwrap();
+        assert!(s.view().unwrap().members.iter().find(|m| m.id == han).unwrap().devices.is_empty());
+        assert_eq!(s.view().unwrap().members.iter().find(|m| m.id == oh).unwrap().devices.len(), 1);
 
         // grants: a server kim holds, yes; one kim does not hold, no; never sudo (the request cannot ask for it)
         act(json!({ "act": "grant", "user_id": han, "server_id": web, "days": 7 })).unwrap();
@@ -1492,6 +1784,49 @@ mod tests {
         s.lock();
         let after = call(json!({ "op": "servers", "token": tok })).await;
         assert_eq!(after["ok"], false);
+        server.stop();
+    }
+
+    #[tokio::test]
+    async fn a_device_signs_the_hosts_challenge_over_the_pinned_channel() {
+        let (_d, s, initial, park, _web) = setup(None);
+        s.set_settings(Some(DPW), Some(false)).unwrap();
+        s.set_member_net(&park, "127.0.0.1").unwrap();
+        let s = Arc::new(s);
+        let (identity, fp) = s.link_identity().unwrap();
+        let h2 = s.clone();
+        let handler: ess_link::Handler = Arc::new(move |ip, req| {
+            let s = h2.clone();
+            Box::pin(async move { handle(s, ip, req).await })
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let server = ess_link::start(listener, &identity, handler).unwrap();
+        let addr = server.addr.to_string();
+        let call = |v: Value| {
+            let (a, f) = (addr.clone(), fp.clone());
+            async move { ess_link::call(&a, &f, &v).await.unwrap() }
+        };
+        let key = new_key();
+        let signed_login = |pw: String| {
+            let key = key.clone();
+            let call = &call;
+            async move {
+                let ch = call(json!({ "op": "challenge" })).await;
+                let nonce = ch["challenge"].as_str().unwrap().to_string();
+                let (public, sig) = ess_core::device::sign(&key, "park", &nonce).unwrap();
+                call(json!({ "op": "login", "username": "park", "password": pw, "code": "", "nonce": nonce, "device_public": public, "device_signature": sig, "device_label": "PC" })).await
+            }
+        };
+        let first = signed_login(initial.clone()).await;
+        assert_eq!(first["ok"], true, "{first}");
+        let tok = first["token"].as_str().unwrap().to_string();
+        let c = call(json!({ "op": "change_password", "token": tok, "old": initial, "new": NEW_PW })).await;
+        assert_eq!(c["stage"], "ready", "{c}");
+        // from now on a sign-in without the device is refused, with it it works
+        let plain = call(json!({ "op": "login", "username": "park", "password": NEW_PW, "code": "" })).await;
+        assert_eq!(plain["ok"], false);
+        assert!(plain["error"].as_str().unwrap().contains("기기 확인"), "{plain}");
+        assert_eq!(signed_login(NEW_PW.to_string()).await["ok"], true);
         server.stop();
     }
 

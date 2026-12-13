@@ -121,6 +121,10 @@ pub struct Payload {
     /// Member id -> free-form labels (e.g. departments) to filter and group by. They grant nothing.
     #[serde(default)]
     pub tags: BTreeMap<String, Vec<String>>,
+    /// Member id -> the devices (PCs, later phones) the member has signed in from; at most [`MAX_DEVICES`]. Once a
+    /// member has one, every sign-in has to be signed by one of them.
+    #[serde(default)]
+    pub devices: BTreeMap<String, Vec<DeviceRec>>,
     /// The newest entry of the audit log file (see `ess_host::auditlog`): keeping it here, inside the encrypted file,
     /// is what lets a log that was cut short be noticed.
     #[serde(default)]
@@ -146,6 +150,30 @@ pub fn admin_account_name(org_name: &str, root_username: &str) -> String {
     name.chars().take(31).collect()
 }
 
+/// How many devices one member may have.
+pub const MAX_DEVICES: usize = 2;
+
+/// A device a member signs in from: named by the fingerprint of its public key.
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct DeviceRec {
+    /// `SHA256:...` fingerprint of `public`.
+    pub id: String,
+    /// The public key (OpenSSH text).
+    pub public: String,
+    /// What the device calls itself (its computer name): only a hint for whoever manages the list.
+    pub label: String,
+    pub added: u64,
+    pub last_used: u64,
+}
+
+#[derive(Debug, Serialize, Clone)]
+pub struct DeviceView {
+    pub id: String,
+    pub label: String,
+    pub added: u64,
+    pub last_used: u64,
+}
+
 /// Organization-wide choices (kept inside the encrypted file).
 #[derive(Serialize, Deserialize, Default, Clone)]
 pub struct OrgSettings {
@@ -161,6 +189,10 @@ pub struct OrgSettings {
     /// Also limit each certificate to the member's allowed IP on the servers (`source-address`).
     #[serde(default)]
     pub cert_bind_ip: bool,
+    /// A member may have no allowed address (then they sign in from anywhere, and their PC must be one the
+    /// organization has seen before: see the device keys). Off: every member needs one, as before.
+    #[serde(default)]
+    pub ip_optional: bool,
     /// Members are signed out after this many idle minutes (0: leave it to each PC's own setting). A member PC can
     /// only shorten it, never lengthen it.
     #[serde(default)]
@@ -204,6 +236,7 @@ pub struct SettingsView {
     pub otp_required: bool,
     pub cert_hours: u32,
     pub cert_bind_ip: bool,
+    pub ip_optional: bool,
     pub member_lock_minutes: u32,
     pub record_sessions: bool,
     pub record_days: u32,
@@ -234,6 +267,8 @@ pub struct MemberView {
     pub display_name: String,
     /// Free-form labels such as departments.
     pub tags: Vec<String>,
+    /// The devices the member has signed in from.
+    pub devices: Vec<DeviceView>,
     /// For a person under a sub-admin: whether they take over the sub-admin's servers (unless a server is
     /// switched off below). `false` also for everybody else.
     pub inherit: bool,
@@ -472,7 +507,7 @@ impl OrgService {
         let hash = hash_password(password).map_err(org_err)?;
         let org = Org::new(org_name.trim(), new_id(), root_username, hash, now()).map_err(org_err)?;
         let ca = CaKey::generate().map_err(org_err)?;
-        let payload = Payload { org, enrolled: BTreeMap::new(), access: BTreeMap::new(), sudo_access: BTreeMap::new(), link: None, settings: OrgSettings::default(), retired_clean: BTreeMap::new(), retired_on: BTreeMap::new(), admin_on: BTreeSet::new(), locked: BTreeSet::new(), emergency: None, emergency_on: BTreeSet::new(), allowed_ips: BTreeMap::new(), display_names: BTreeMap::new(), tags: BTreeMap::new(), audit_head: None };
+        let payload = Payload { org, enrolled: BTreeMap::new(), access: BTreeMap::new(), sudo_access: BTreeMap::new(), link: None, settings: OrgSettings::default(), retired_clean: BTreeMap::new(), retired_on: BTreeMap::new(), admin_on: BTreeSet::new(), locked: BTreeSet::new(), emergency: None, emergency_on: BTreeSet::new(), allowed_ips: BTreeMap::new(), display_names: BTreeMap::new(), tags: BTreeMap::new(), devices: BTreeMap::new(), audit_head: None };
         // an audit log left by an earlier organization at this place is not continued: it is put aside
         let old_audit = self.audit_path();
         if old_audit.exists() {
@@ -607,6 +642,7 @@ impl OrgService {
                     allowed_ip: p.allowed_ips.get(&m.id).cloned(),
                     display_name: p.display_names.get(&m.id).filter(|d| !d.is_empty()).cloned().unwrap_or_else(|| m.username.clone()),
                     tags: p.tags.get(&m.id).cloned().unwrap_or_default(),
+                    devices: p.devices.get(&m.id).map(|d| d.iter().map(|x| DeviceView { id: x.id.clone(), label: x.label.clone(), added: x.added, last_used: x.last_used }).collect()).unwrap_or_default(),
                     inherit: org.inherits_from(&m.id).is_some() && !org.inherit_off.iter().any(|o| o.user_id == m.id && o.server_id.is_none()),
                     inherit_off: org.inherit_off.iter().filter(|o| o.user_id == m.id).filter_map(|o| o.server_id.clone()).collect(),
                 })
@@ -687,7 +723,7 @@ impl OrgService {
                 issued,
                 backup_warning: s.backup_warning(t, BACKUP_MAX_AGE_DAYS).map(|w| w.to_string()),
                 path: self.path.display().to_string(),
-                settings: SettingsView { default_password_set: p.settings.default_password.is_some(), otp_required: p.settings.otp_required, cert_hours: (p.settings.cert_lifetime_secs() / 3600) as u32, cert_bind_ip: p.settings.cert_bind_ip, member_lock_minutes: p.settings.member_lock_minutes, record_sessions: p.settings.record_sessions, record_days: p.settings.record_days.unwrap_or(RECORD_DAYS_DEFAULT), record_required: p.settings.record_required, syslog: p.settings.syslog.clone() },
+                settings: SettingsView { default_password_set: p.settings.default_password.is_some(), otp_required: p.settings.otp_required, cert_hours: (p.settings.cert_lifetime_secs() / 3600) as u32, cert_bind_ip: p.settings.cert_bind_ip, ip_optional: p.settings.ip_optional, member_lock_minutes: p.settings.member_lock_minutes, record_sessions: p.settings.record_sessions, record_days: p.settings.record_days.unwrap_or(RECORD_DAYS_DEFAULT), record_required: p.settings.record_required, syslog: p.settings.syslog.clone() },
                 admin_account: admin_account_name(&org.name, &org.root().username),
                 emergency: EmergencyInfo { exists: p.emergency.is_some(), fingerprint: p.emergency.as_ref().map(|k| k.fingerprint.clone()), created_at: p.emergency.as_ref().map(|k| k.created_at), active: self.emergency_active() },
                 retired: org
@@ -1010,8 +1046,76 @@ impl OrgService {
     /// Add a sub-admin (`parent_id` ignored: always under root) or a user (under root or a sub-admin), who may sign
     /// in from `allowed_ip` only: one address or one range.
     pub fn add_member_in(&self, role: Role, username: &str, parent_id: Option<&str>, allowed_ip: &str) -> Result<NewMember> {
-        let net = net::AllowedNet::parse(allowed_ip).map_err(inv)?;
-        self.add_member_inner(role, username, parent_id, Some(net.text()))
+        let net = self.net_choice(allowed_ip)?;
+        self.add_member_inner(role, username, parent_id, net)
+    }
+
+    /// The allowed address as typed: a valid IP or range, or (only when the organization lets members have none)
+    /// nothing at all.
+    pub(crate) fn net_choice(&self, text: &str) -> Result<Option<String>> {
+        if text.trim().is_empty() {
+            let optional = self.with(|s| Ok(s.data().settings.ip_optional))?;
+            if optional {
+                return Ok(None);
+            }
+        }
+        Ok(Some(net::AllowedNet::parse(text).map_err(inv)?.text()))
+    }
+
+    /// Take one device off a member's list (a lost phone, a replaced PC). They sign in again from a new device, which
+    /// is then added if there is room.
+    pub fn remove_device_as(&self, actor_in: Option<&str>, id: &str, device_id: &str) -> Result<()> {
+        let removed = self.with(|s| {
+            let actor = actor_in.map(str::to_string).unwrap_or_else(|| Self::root_id(s));
+            authz::can(&s.data().org, &actor, &Action::SetDisabled { user: id.to_string() }, now()).map_err(org_err)?;
+            let account = s.data().org.member(id).map(|m| m.username.clone()).ok_or_else(|| inv("구성원을 찾을 수 없습니다"))?;
+            let before = s.data().devices.get(id).cloned().unwrap_or_default();
+            let Some(gone) = before.iter().find(|d| d.id == device_id).cloned() else { return Err(inv("그런 기기가 없습니다")) };
+            let left: Vec<DeviceRec> = before.iter().filter(|d| d.id != device_id).cloned().collect();
+            if left.is_empty() { s.data_mut().devices.remove(id); } else { s.data_mut().devices.insert(id.to_string(), left); }
+            let detail = format!("{account}: {} ({})", gone.label, gone.id);
+            let done = match actor_in {
+                Some(who) => {
+                    let by = s.data().org.member(who).map(|m| m.username.clone()).unwrap_or_default();
+                    self.audit_in_by(s, &by, "device_removed", &detail)
+                }
+                None => self.audit_in(s, "device_removed", &detail),
+            };
+            if let Err(err) = done {
+                s.data_mut().devices.insert(id.to_string(), before);
+                return Err(err);
+            }
+            Ok(())
+        });
+        removed?;
+        // whoever is signed in from it must sign in again
+        self.link_forget_member(id);
+        Ok(())
+    }
+
+    pub fn remove_device(&self, id: &str, device_id: &str) -> Result<()> {
+        self.remove_device_as(None, id, device_id)
+    }
+
+    /// Whether members may have no allowed address (root's choice; off by default).
+    pub fn set_ip_optional(&self, on: bool) -> Result<()> {
+        self.with(|s| {
+            let actor = Self::root_id(s);
+            authz::can(&s.data().org, &actor, &Action::AddServer, now()).map_err(org_err)?;
+            if !on {
+                let without = s.data().org.members.iter().filter(|m| m.role != Role::Root && !s.data().allowed_ips.contains_key(&m.id)).count();
+                if without > 0 {
+                    return Err(inv(format!("허용 IP 가 없는 구성원이 {without}명 있습니다. 먼저 그분들의 허용 IP 를 정하세요")));
+                }
+            }
+            let before = s.data().settings.ip_optional;
+            s.data_mut().settings.ip_optional = on;
+            if let Err(err) = self.audit_in(s, "ip_optional", if on { "허용 IP 없이도 구성원을 둘 수 있음" } else { "구성원마다 허용 IP 필수" }) {
+                s.data_mut().settings.ip_optional = before;
+                return Err(err);
+            }
+            Ok(())
+        })
     }
 
     /// A member with no allowed address yet (cannot sign in until one is set): for tests of everything else.
@@ -1141,7 +1245,7 @@ impl OrgService {
     }
 
     pub fn set_member_net_as(&self, actor_in: Option<&str>, id: &str, allowed_ip: &str) -> Result<()> {
-        let net = net::AllowedNet::parse(allowed_ip).map_err(inv)?;
+        let net = self.net_choice(allowed_ip)?;
         self.with(|s| {
             let actor = actor_in.map(str::to_string).unwrap_or_else(|| Self::root_id(s));
             authz::can(&s.data().org, &actor, &Action::SetDisabled { user: id.to_string() }, now()).map_err(org_err)?;
@@ -1150,7 +1254,10 @@ impl OrgService {
                 return Err(inv("root 는 이 PC 에서만 쓰므로 허용 IP 가 필요 없습니다"));
             }
             let before = s.data().allowed_ips.get(id).cloned();
-            s.data_mut().allowed_ips.insert(id.to_string(), net.text());
+            match &net {
+                Some(n) => s.data_mut().allowed_ips.insert(id.to_string(), n.clone()),
+                None => s.data_mut().allowed_ips.remove(id),
+            };
             if s.save().is_err() {
                 match before {
                     Some(b) => s.data_mut().allowed_ips.insert(id.to_string(), b),
@@ -1186,9 +1293,17 @@ impl OrgService {
                 return Err(inv("root 의 비밀번호는 '조직 파일 비밀번호 바꾸기'로 바꿉니다"));
             }
             let default_pw = s.data().settings.default_password.clone().ok_or_else(|| inv(NEED_DEFAULT_PASSWORD))?;
+            let before = s.data().devices.get(id).cloned();
             let m = s.data_mut().org.member_mut(id).ok_or_else(|| inv("구성원을 찾을 수 없습니다"))?;
             let shown = Self::credentials_for(m, &default_pw)?;
-            s.save().map_err(org_err)?;
+            // a reset is what follows a lost phone or a suspected leak: the devices start over too
+            s.data_mut().devices.remove(id);
+            if let Err(err) = s.save().map_err(org_err) {
+                if let Some(b) = before {
+                    s.data_mut().devices.insert(id.to_string(), b);
+                }
+                return Err(err);
+            }
             Ok(shown)
         })
     }
@@ -1297,6 +1412,7 @@ impl OrgService {
             s.data_mut().allowed_ips.remove(id);
             s.data_mut().display_names.remove(id);
             s.data_mut().tags.remove(id);
+            s.data_mut().devices.remove(id);
             if let Some(n) = name {
                 s.data_mut().retired_clean.remove(&n); // a fresh start: nothing is known to be cleaned up yet
                 s.data_mut().retired_on.insert(n, affected.iter().map(|a| a.id.clone()).collect());
@@ -2479,7 +2595,7 @@ mod tests {
         let broken = d.path().join("broken.backup");
         {
             let p = d.path().join("tmp-broken.ess-org");
-            let payload = Payload { org: Org { name: "x".into(), members: vec![], servers: vec![], grants: vec![], issued: vec![], next_serial: 1, retired_usernames: vec![], inherit_off: vec![] }, enrolled: BTreeMap::new(), access: BTreeMap::new(), sudo_access: BTreeMap::new(), link: None, settings: OrgSettings::default(), retired_clean: BTreeMap::new(), retired_on: BTreeMap::new(), admin_on: BTreeSet::new(), locked: BTreeSet::new(), emergency: None, emergency_on: BTreeSet::new(), allowed_ips: BTreeMap::new(), display_names: BTreeMap::new(), tags: BTreeMap::new(), audit_head: None };
+            let payload = Payload { org: Org { name: "x".into(), members: vec![], servers: vec![], grants: vec![], issued: vec![], next_serial: 1, retired_usernames: vec![], inherit_off: vec![] }, enrolled: BTreeMap::new(), access: BTreeMap::new(), sudo_access: BTreeMap::new(), link: None, settings: OrgSettings::default(), retired_clean: BTreeMap::new(), retired_on: BTreeMap::new(), admin_on: BTreeSet::new(), locked: BTreeSet::new(), emergency: None, emergency_on: BTreeSet::new(), allowed_ips: BTreeMap::new(), display_names: BTreeMap::new(), tags: BTreeMap::new(), devices: BTreeMap::new(), audit_head: None };
             let (st, _) = OrgStore::create(&p, PW, payload).unwrap();
             drop(st);
             std::fs::copy(&p, &broken).unwrap();
