@@ -143,19 +143,16 @@ const navDefault = () => (orgOn ? ["dashboard", "servers", "security", "ops", "t
 /** The pages inside the 서버 group, in this order. */
 const SERVER_PAGES: View[] = ["servers", "commands", "keys", "logs", "customlogs", "status", "firewall", "sudo"];
 const inServerGroup = (v: View) => SERVER_PAGES.includes(v);
-const FOLD_KEY = "ess.navServerFold";
-// a group starts folded; only one the person has opened (saved "0") starts open
-let serverFolded = (() => { try { return localStorage.getItem(FOLD_KEY) !== "0"; } catch { return true; } })();
+// Every group starts folded each time the app is opened: what was open when it was closed is not remembered.
+let serverFolded = true;
 function setServerFolded(v: boolean) {
   serverFolded = v;
-  try { localStorage.setItem(FOLD_KEY, v ? "1" : "0"); } catch { /* ignore */ }
 }
-/** 보안 리포트 group: 점검 and 저장된 리포트. */
+/** The other groups (보안 리포트, 서버 운영, …), by id; folded until the person opens one in this run. */
 const GROUP_FOLD: Record<string, boolean> = {};
-const groupFolded = (id: string) => (GROUP_FOLD[id] ??= (() => { try { return localStorage.getItem(`ess.navFold.${id}`) !== "0"; } catch { return true; } })());
+const groupFolded = (id: string) => GROUP_FOLD[id] ?? true;
 function setGroupFolded(id: string, v: boolean) {
   GROUP_FOLD[id] = v;
-  try { localStorage.setItem(`ess.navFold.${id}`, v ? "1" : "0"); } catch { /* ignore */ }
 }
 
 let navDragged = false;
