@@ -262,17 +262,9 @@
  "태그로 보기": "View by tag",
  "화면에 보이는 이름. 비우면 계정명": "Shown on screen. Empty: the account name",
  "부서 같은 꼬리표. 쉼표로 나눔": "Labels such as departments, comma separated",
- "어느 곳에서든 로그인할 수 있고, 이 사람의 PC(최대 2대)에서만 열립니다": "Can sign in from anywhere, but only from this person's own PCs (up to 2)",
  "IP 제한 없음": "No IP limit",
  "로그인할 수 있는 IP (선택)": "IP they may sign in from (optional)",
- "비워 두면 어디에서든 로그인할 수 있고, 이 사람의 PC(최대 2대)에서만 열립니다. 정하면 그 주소에서만 로그인할 수 있습니다. IP 주소 하나(203.0.113.7)나 대역 하나(10.0.0.0/24)만 적습니다.": "Left empty, they can sign in from anywhere, but only from their own PCs (up to 2). If set, they can sign in only from that address. Enter one IP address (203.0.113.7) or one range (10.0.0.0/24).",
- "로그인한 기기 (최대 2대)": "Devices signed in from (up to 2)",
- "처음 로그인한 PC 가 자동으로 등록됩니다. 기기를 바꾸거나 잃어버렸다면 지우세요. 지우면 그 기기의 로그인은 끝나고, 새 기기에서 다시 로그인하면 등록됩니다.": "The PC they first sign in from is registered automatically. If they change or lose a device, remove it. Removing it ends that device's sign-in, and signing in again from a new device registers it.",
- "이름 없는 기기": "Unnamed device",
- "기기를 지웠습니다": "Device removed",
- "아직 등록된 기기가 없습니다.": "No device registered yet.",
  "로그인 IP 제한": "Sign-in IP limit",
- "기본은 구성원마다 로그인할 수 있는 IP 를 꼭 정하는 방식입니다. 이동이 잦거나 휴대폰에서 쓰는 사람이 있다면 켜서, 그 사람의 IP 칸을 비워 둘 수 있게 하세요. IP 제한이 없는 구성원은 아이디·비밀번호·인증 앱 코드와 함께 처음 로그인한 PC(최대 2대)에서만 들어올 수 있습니다. 호스트의 접속 포트는 어디에서나 닿는 상태가 됩니다.": "By default every member must have an IP they may sign in from. If some people travel a lot or use a phone, turn this on so their IP field can be left empty. A member without an IP limit can only come in with their ID, password and authenticator code from the PC(s) they first signed in from (up to 2). The host's port then becomes reachable from anywhere.",
  "구성원의 IP 제한을 선택 사항으로 하기": "Make the IP limit optional for members",
  "비워 두면 어디에서든 로그인할 수 있습니다(등록된 PC 에서만).": "Left empty, they can sign in from anywhere (only from registered PCs).",
  "{0} 아래 사용자 {1}명": "Users under {0}: {1}",
@@ -280,5 +272,8 @@
  "다른 관리자 아래로 옮기기…": "Move under another admin…",
  "허용 IP 바꾸기…": "Change allowed IP…",
  "수정…": "Edit…",
- "삭제…": "Delete…"
+ "삭제…": "Delete…",
+ "비워 두면 어디에서든 로그인할 수 있습니다(여러 PC 에서 같은 계정을 쓸 수 있습니다). 정하면 그 주소에서만 로그인할 수 있습니다. IP 주소 하나(203.0.113.7)나 대역 하나(10.0.0.0/24)만 적습니다.": "Leave empty to sign in from anywhere (the same account can be used on several PCs). If set, they can sign in only from that address. Enter one IP address (203.0.113.7) or one range (10.0.0.0/24).",
+ "어느 주소에서든 로그인할 수 있습니다. 아이디·비밀번호(조직이 켜면 인증 앱 코드)만 맞으면 됩니다": "Can sign in from any address. The name and password (and the authenticator code, if the organization turns it on) are all it takes",
+ "기본은 구성원마다 로그인할 수 있는 IP 를 꼭 정하는 방식입니다. 이동이 잦거나 휴대폰에서 쓰는 사람, 여러 PC 에서 같은 계정을 쓰는 사람이 있다면 켜서 그 사람의 IP 칸을 비워 둘 수 있게 하세요. IP 제한이 없는 구성원은 아이디·비밀번호만으로 어디에서든 들어올 수 있으니, 보안이 중요하면 조직 설정에서 인증 앱 코드(2단계 인증)를 켜세요. 처음 보는 주소에서의 로그인은 감사 로그에 남습니다. 호스트의 접속 포트는 어디에서나 닿는 상태가 됩니다.": "By default every member must have an address they can sign in from. If somebody moves around a lot, uses a phone, or shares one account across several PCs, turn this on so their IP field can stay empty. A member without an IP limit can come in from anywhere with just the name and password, so turn on the authenticator code (two-step sign-in) in the organization settings if security matters. A sign-in from an address not seen before is noted in the audit log. The host's port becomes reachable from anywhere."
 }

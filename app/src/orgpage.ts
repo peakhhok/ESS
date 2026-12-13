@@ -220,7 +220,7 @@ function paintSettings(body: HTMLElement, v: OrgView, repaint: () => Promise<voi
   ipOpt.checked = v.settings.ip_optional;
   body.append(h("div", { class: "card org-form" },
     h("h2", {}, t("로그인 IP 제한")),
-    h("p", { class: "hint" }, t("기본은 구성원마다 로그인할 수 있는 IP 를 꼭 정하는 방식입니다. 이동이 잦거나 휴대폰에서 쓰는 사람이 있다면 켜서, 그 사람의 IP 칸을 비워 둘 수 있게 하세요. IP 제한이 없는 구성원은 아이디·비밀번호·인증 앱 코드와 함께 처음 로그인한 PC(최대 2대)에서만 들어올 수 있습니다. 호스트의 접속 포트는 어디에서나 닿는 상태가 됩니다.")),
+    h("p", { class: "hint" }, t("기본은 구성원마다 로그인할 수 있는 IP 를 꼭 정하는 방식입니다. 이동이 잦거나 휴대폰에서 쓰는 사람, 여러 PC 에서 같은 계정을 쓰는 사람이 있다면 켜서 그 사람의 IP 칸을 비워 둘 수 있게 하세요. IP 제한이 없는 구성원은 아이디·비밀번호만으로 어디에서든 들어올 수 있으니, 보안이 중요하면 조직 설정에서 인증 앱 코드(2단계 인증)를 켜세요. 처음 보는 주소에서의 로그인은 감사 로그에 남습니다. 호스트의 접속 포트는 어디에서나 닿는 상태가 됩니다.")),
     h("div", { class: "org-inline" }, h("label", { class: "check", style: "flex:1" }, ipOpt, " ", t("구성원의 IP 제한을 선택 사항으로 하기")),
       h("button", { class: "btn primary", onclick: busy(async () => {
         await api.org("ip_optional_set", { on: ipOpt.checked }); toast(t("저장했습니다")); await repaint();
@@ -538,7 +538,7 @@ function memberRow(m: OrgMember, repaint: () => Promise<void>, all: OrgMember[])
   if (m.role !== "root") pills.push(m.allowed_ip
     ? h("span", { class: "pill", title: t("이 주소에서만 로그인할 수 있습니다") }, t("허용 IP {0}", m.allowed_ip))
     : ipOptional
-      ? h("span", { class: "pill", title: t("어느 곳에서든 로그인할 수 있고, 이 사람의 PC(최대 2대)에서만 열립니다") }, t("IP 제한 없음"))
+      ? h("span", { class: "pill", title: t("어느 주소에서든 로그인할 수 있습니다. 아이디·비밀번호(조직이 켜면 인증 앱 코드)만 맞으면 됩니다") }, t("IP 제한 없음"))
       : h("span", { class: "pill bad", title: t("허용 IP 를 정해야 로그인할 수 있습니다") }, t("허용 IP 없음 — 로그인 불가")));
   const { actions, edit } = memberTools(m, repaint, all);
   return h("div", { class: `org-member ${m.disabled ? "off" : ""}`, "data-user": m.username },
@@ -762,7 +762,7 @@ function paintMembers(body: HTMLElement, v: OrgView, repaint: () => Promise<void
     ];
     if (role === "user") fields.push(field(t("속할 관리자"), parent, t("이 관리자가 가진 서버는 기본으로 모두 이 사용자에게도 열립니다. 만든 뒤 사람별·서버별로 끌 수 있습니다.")));
     fields.push(field(t("태그"), tagsIn, t("부서 같은 꼬리표입니다. 쉼표로 나누어 적습니다.")));
-    fields.push(field(v.settings.ip_optional ? t("로그인할 수 있는 IP (선택)") : t("로그인할 수 있는 IP (필수)"), ip, v.settings.ip_optional ? t("비워 두면 어디에서든 로그인할 수 있고, 이 사람의 PC(최대 2대)에서만 열립니다. 정하면 그 주소에서만 로그인할 수 있습니다. IP 주소 하나(203.0.113.7)나 대역 하나(10.0.0.0/24)만 적습니다.") : t("이 사람은 이 주소에서만 호스트에 로그인할 수 있습니다. IP 주소 하나(203.0.113.7)나 대역 하나(10.0.0.0/24)만 적습니다. 보통 조직의 사내망 대역을 적습니다.")));
+    fields.push(field(v.settings.ip_optional ? t("로그인할 수 있는 IP (선택)") : t("로그인할 수 있는 IP (필수)"), ip, v.settings.ip_optional ? t("비워 두면 어디에서든 로그인할 수 있습니다(여러 PC 에서 같은 계정을 쓸 수 있습니다). 정하면 그 주소에서만 로그인할 수 있습니다. IP 주소 하나(203.0.113.7)나 대역 하나(10.0.0.0/24)만 적습니다.") : t("이 사람은 이 주소에서만 호스트에 로그인할 수 있습니다. IP 주소 하나(203.0.113.7)나 대역 하나(10.0.0.0/24)만 적습니다. 보통 조직의 사내망 대역을 적습니다.")));
     const pick = await modal(role === "subadmin" ? t("관리자 추가") : t("사용자 추가"), h("div", {}, tagList("org-tag-list", v.members), ...fields), [{ label: t("취소"), kind: "ghost" }, { label: t("추가"), kind: "primary" }]);
     if (pick !== 1) return;
     try {

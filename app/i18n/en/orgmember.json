@@ -86,17 +86,12 @@
  "내가 접속할 수 있는 서버만 줄 수 있습니다. sudo 권한은 조직 관리자만 줍니다.": "You can only give servers you can reach yourself. Only the organization administrator gives sudo.",
  "활성화했습니다": "Enabled",
  "비활성화했습니다": "Disabled",
- "어느 곳에서든 로그인할 수 있고, 이 사람의 PC(최대 2대)에서만 열립니다": "Can sign in from anywhere, but only from this person's own PCs (up to 2)",
  "IP 제한 없음": "No IP limit",
  "로그인할 수 있는 IP (선택)": "IP they may sign in from (optional)",
- "비워 두면 어디에서든 로그인할 수 있고, 이 사람의 PC(최대 2대)에서만 열립니다. 정하면 그 주소에서만 로그인할 수 있습니다. IP 주소 하나(203.0.113.7)나 대역 하나(10.0.0.0/24)만 적습니다.": "Left empty, they can sign in from anywhere, but only from their own PCs (up to 2). If set, they can sign in only from that address. Enter one IP address (203.0.113.7) or one range (10.0.0.0/24).",
- "로그인한 기기 (최대 2대)": "Devices signed in from (up to 2)",
- "처음 로그인한 PC 가 자동으로 등록됩니다. 기기를 바꾸거나 잃어버렸다면 지우세요. 지우면 그 기기의 로그인은 끝나고, 새 기기에서 다시 로그인하면 등록됩니다.": "The PC they first sign in from is registered automatically. If they change or lose a device, remove it. Removing it ends that device's sign-in, and signing in again from a new device registers it.",
- "이름 없는 기기": "Unnamed device",
- "기기를 지웠습니다": "Device removed",
- "아직 등록된 기기가 없습니다.": "No device registered yet.",
  "인증 앱(Google Authenticator)의 6자리 코드입니다. 복구 코드를 쓰면 한 번만 들어가고, 바로 인증 앱을 다시 설정해야 합니다.": "The 6-digit code from your authenticator app (Google Authenticator). A recovery code works once, and you then have to set up the authenticator app again.",
  "인증 앱의 6자리 코드를 입력하세요": "Enter the 6-digit code from your authenticator app",
  "수정…": "Edit…",
- "{0} 님의 비밀번호·2단계 인증을 새로 만듭니다. 이전 값은 쓸 수 없게 됩니다.": "New password and second factor are made for {0}. The old ones stop working."
+ "{0} 님의 비밀번호·2단계 인증을 새로 만듭니다. 이전 값은 쓸 수 없게 됩니다.": "New password and second factor are made for {0}. The old ones stop working.",
+ "비워 두면 어디에서든 로그인할 수 있습니다(여러 PC 에서 같은 계정을 쓸 수 있습니다). 정하면 그 주소에서만 로그인할 수 있습니다. IP 주소 하나(203.0.113.7)나 대역 하나(10.0.0.0/24)만 적습니다.": "Leave empty to sign in from anywhere (the same account can be used on several PCs). If set, they can sign in only from that address. Enter one IP address (203.0.113.7) or one range (10.0.0.0/24).",
+ "어느 주소에서든 로그인할 수 있습니다. 아이디·비밀번호(조직이 켜면 인증 앱 코드)만 맞으면 됩니다": "Can sign in from any address. The name and password (and the authenticator code, if the organization turns it on) are all it takes"
 }

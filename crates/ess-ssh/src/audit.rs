@@ -133,11 +133,15 @@ getent group sudo wheel admin adm docker lxd libvirt disk ess-root ess-admins 2>
 if [ -r /etc/shadow ]; then
   awk -F: '{ s = ($2=="") ? "empty" : (substr($2,1,1)=="!" || substr($2,1,1)=="*") ? "locked" : "set"; print "ESS_SH=" $1 ":" s ":" $3 ":" $8 }' /etc/shadow 2>/dev/null
 fi
-# accounts and sudo rules the organization part of ESS made (marked in the account's comment field and in the
+# accounts and sudo rules the organization part of ESS made (marked by its root-only marker files and in the
 # header of its own sudoers file), so the report can tell them from hand-made ones
-awk -F: '$5=="ESS managed" {print "ESS_ORGACCT=" $1}' /etc/passwd 2>/dev/null
+# (the comment field is the account owner's to change, so it only names candidates: ESS's own root-only marker decides)
+PD=/etc/ssh/auth_principals
+awk -F: '$5=="ESS managed" {print $1}' /etc/passwd 2>/dev/null | while read -r _u; do
+  if [ -f "$PD/.ess-managed/$_u" ] || { [ -f "$PD/$_u" ] && head -n 1 "$PD/$_u" 2>/dev/null | grep -q 'Managed by ESS'; }; then echo "ESS_ORGACCT=$_u"; fi
+done
 # the organization's name (a root-owned file next to the principals files; absent on servers set up by older versions)
-[ -r /etc/ssh/auth_principals/.ess-org ] && head -n 1 /etc/ssh/auth_principals/.ess-org 2>/dev/null | cut -c1-200 | sed 's/^/ESS_ORGNAME=/'
+[ -r "$PD/.ess-org" ] && head -n 1 "$PD/.ess-org" 2>/dev/null | cut -c1-200 | sed 's/^/ESS_ORGNAME=/'
 if [ -r "$SUDF" ]; then
   for f in "$SUDD"/ess-*; do
     [ -f "$f" ] || continue

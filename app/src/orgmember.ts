@@ -327,7 +327,7 @@ function person(m: TeamPerson, self: boolean, team: Team, again: () => Promise<v
   if (m.disabled) pills.push(h("span", { class: "pill bad" }, t("비활성")));
   if (!self && !m.totp_enrolled) pills.push(h("span", { class: "pill warn" }, t("2단계 미등록")));
   if (!self && m.must_change_password) pills.push(h("span", { class: "pill warn" }, t("처음 비밀번호")));
-  if (!self) pills.push(m.allowed_ip ? h("span", { class: "pill" }, t("허용 IP {0}", m.allowed_ip)) : team.ip_optional ? h("span", { class: "pill", title: t("어느 곳에서든 로그인할 수 있고, 이 사람의 PC(최대 2대)에서만 열립니다") }, t("IP 제한 없음")) : h("span", { class: "pill bad" }, t("허용 IP 없음 — 로그인 불가")));
+  if (!self) pills.push(m.allowed_ip ? h("span", { class: "pill" }, t("허용 IP {0}", m.allowed_ip)) : team.ip_optional ? h("span", { class: "pill", title: t("어느 주소에서든 로그인할 수 있습니다. 아이디·비밀번호(조직이 켜면 인증 앱 코드)만 맞으면 됩니다") }, t("IP 제한 없음")) : h("span", { class: "pill bad" }, t("허용 IP 없음 — 로그인 불가")));
   const menu = (e: MouseEvent) => {
     if (self) return;
     e.preventDefault();
@@ -389,7 +389,7 @@ async function addUser(team: Team, again: () => Promise<void>) {
     field(t("표시 이름"), shown, t("화면에 보이는 이름입니다. 나중에 언제든 바꿀 수 있습니다.")),
     field(t("계정명"), name, t("서버에서 이 이름으로 계정이 만들어지고 로그인에도 씁니다. 영문 소문자·숫자·_·- 만 쓰며, 만든 뒤에는 바꿀 수 없습니다.")),
     field(t("태그"), tags, t("부서 같은 꼬리표입니다. 쉼표로 나누어 적습니다.")),
-    field(team.ip_optional ? t("로그인할 수 있는 IP (선택)") : t("로그인할 수 있는 IP (필수)"), ip, team.ip_optional ? t("비워 두면 어디에서든 로그인할 수 있고, 이 사람의 PC(최대 2대)에서만 열립니다. 정하면 그 주소에서만 로그인할 수 있습니다. IP 주소 하나(203.0.113.7)나 대역 하나(10.0.0.0/24)만 적습니다.") : t("이 사람은 이 주소에서만 호스트에 로그인할 수 있습니다. IP 주소 하나(203.0.113.7)나 대역 하나(10.0.0.0/24)만 적습니다.")),
+    field(team.ip_optional ? t("로그인할 수 있는 IP (선택)") : t("로그인할 수 있는 IP (필수)"), ip, team.ip_optional ? t("비워 두면 어디에서든 로그인할 수 있습니다(여러 PC 에서 같은 계정을 쓸 수 있습니다). 정하면 그 주소에서만 로그인할 수 있습니다. IP 주소 하나(203.0.113.7)나 대역 하나(10.0.0.0/24)만 적습니다.") : t("이 사람은 이 주소에서만 호스트에 로그인할 수 있습니다. IP 주소 하나(203.0.113.7)나 대역 하나(10.0.0.0/24)만 적습니다.")),
     h("p", { class: "hint" }, t("새 사용자는 내가 접속할 수 있는 서버를 기본으로 이어받습니다."))), [{ label: t("취소"), kind: "ghost" }, { label: t("추가"), kind: "primary" }]);
   if (pick !== 1) return;
   const r = await teamAct({ act: "add_user", username: name.value.trim(), display_name: shown.value.trim(), tags: splitTags(tags.value), allowed_ip: ip.value.trim() }, again);

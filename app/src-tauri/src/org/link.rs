@@ -349,10 +349,10 @@ impl OrgService {
         .unwrap_or(false)
     }
 
-    /// Does this member need the second factor? When the organization asks for it, yes; and always for a member without
-    /// an allowed address (nothing else says where they sign in from). If the setting cannot be read: yes.
-    fn otp_needed(&self, member_id: &str) -> bool {
-        self.with(|s| Ok(s.data().settings.otp_required || !s.data().allowed_ips.contains_key(member_id))).unwrap_or(true)
+    /// Does this member need the second factor? Only when the organization asks for it: whoever cares about security turns
+    /// that on; a member without an allowed address is not forced into it. If the setting cannot be read: yes.
+    fn otp_needed(&self, _member_id: &str) -> bool {
+        self.with(|s| Ok(s.data().settings.otp_required)).unwrap_or(true)
     }
 
     /// Is `ip` inside the address on file for this member? (No address on file: no; such a sign-in counts against the shared budget.)
@@ -1177,25 +1177,25 @@ mod tests {
     }
 
     #[test]
-    fn a_member_without_an_address_needs_the_second_factor_and_new_addresses_are_logged() {
+    fn a_member_without_an_address_is_not_forced_into_the_second_factor_but_new_addresses_are_logged() {
         let (_d, s, _initial, _park, _web) = setup(None);
-        s.set_settings(Some(DPW), Some(false)).unwrap(); // the organization does not ask for a code ...
+        s.set_settings(Some(DPW), Some(false)).unwrap(); // the organization does not ask for a code
         s.set_ip_optional(true).unwrap();
         let desk = s.view().unwrap().members.iter().find(|m| m.username == "deskadm").unwrap().id.clone();
         let free = s.add_member_in(Role::User, "free", Some(&desk), "").unwrap();
-        let elsewhere: IpAddr = "198.51.100.9".parse().unwrap();
+        let (elsewhere, other): (IpAddr, IpAddr) = ("198.51.100.9".parse().unwrap(), "203.0.113.5".parse().unwrap());
         let l = s.link_login(elsewhere, "free", &free.initial_password, "").unwrap();
-        // ... but this member has no address, so the second factor is set up all the same
-        assert_eq!(s.link_change_password(&l.token, &free.initial_password, NEW_PW).unwrap(), Stage::TotpSetup);
-        let info = s.link_totp_begin(&l.token).unwrap();
-        let secret = data_encoding::BASE32_NOPAD.decode(info.secret.as_bytes()).unwrap();
-        assert_eq!(s.link_totp_confirm(&l.token, &totp::code_at(&secret, now())).unwrap(), Stage::Ready);
-        // a sign-in without the code fails even though the organization does not ask for codes
-        assert!(s.link_login(elsewhere, "free", NEW_PW, "").is_err());
-        assert!(s.link_login(elsewhere, "free", NEW_PW, &totp::code_at(&secret, now() + 30)).is_ok());
-        // the first sign-in from an address is in the audit log (once per address)
+        // no address does not mean a code: the member ends the first-login steps with a new password only
+        assert_eq!(s.link_change_password(&l.token, &free.initial_password, NEW_PW).unwrap(), Stage::Ready);
+        // the same account signs in from several PCs / addresses with name and password
+        assert!(s.link_login(elsewhere, "free", NEW_PW, "").is_ok());
+        assert!(s.link_login(other, "free", NEW_PW, "").is_ok());
+        // each address is in the audit log once
         let noted = audit_whats(&s).iter().filter(|w| w.as_str() == "login_new_ip").count();
-        assert_eq!(noted, 1);
+        assert_eq!(noted, 2);
+        // an organization that asks for codes still gets them from this member as well
+        s.set_settings(Some(DPW), Some(true)).unwrap();
+        assert_eq!(s.link_login(other, "free", NEW_PW, "").unwrap().stage, Stage::TotpSetup, "once the organization turns codes on, this member has to set one up like everybody else");
     }
 
     #[test]
