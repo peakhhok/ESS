@@ -116,5 +116,11 @@
  "서버 {0}대는 처리하지 못했습니다(일부는 서버에 이미 반영됐을 수 있습니다): {1}. 이유: {2}. 키 목록에서 상태를 확인한 뒤 다시 회전하세요.": "{0} servers were not processed (some may already be changed on the server): {1}. Reason: {2}. Check the state in the key list, then rotate again.",
  "처리한 서버 {0}대는 새 키로 교체했습니다.": "The {0} servers that were processed now use the new key.",
  "같은 주소·계정의 다른 항목({0})도 함께 고르세요. 서버의 같은 계정에서 옛 키가 지워지면 그 항목은 접속하지 못합니다.": "Pick the other entries for the same address and account ({0}) too. When the old key is removed from that account on the server, those entries can no longer sign in.",
- "키는 마스터 비밀번호로 암호화되어 이 PC에만 저장됩니다. 회전하면 새 키를 고른 서버에 배포·검증한 뒤에야 옛 키를 지웁니다.": "Keys are encrypted with the master password and stored only on this PC. When you rotate, the old key is removed only after the new one has been deployed to the chosen servers and verified."
+ "키는 마스터 비밀번호로 암호화되어 이 PC에만 저장됩니다. 회전하면 새 키를 고른 서버에 배포·검증한 뒤에야 옛 키를 지웁니다.": "Keys are encrypted with the master password and stored only on this PC. When you rotate, the old key is removed only after the new one has been deployed to the chosen servers and verified.",
+ "{0}대는 이미 고른 키를 쓰고 있어 옮길 수 없습니다. 선택에서 빼 주세요: {1}": "{0} server(s) already use the chosen key and cannot be moved. Uncheck them: {1}",
+ "새 키를 만들어서 바꾸기": "Make a new key and switch to it",
+ "기존 키로 바꾸기: {0} ({1} · {2})": "Switch to an existing key: {0} ({1} · {2})",
+ "바꿀 키": "Target key",
+ "이미 있는 키를 고르면 새 키를 만들지 않고 고른 서버를 그 키로 옮깁니다. 그 키를 서버에 등록하고, 로그인되는지 확인한 서버에서만 옛 키를 지웁니다.": "If you pick a key that already exists, no new key is made and the chosen servers are moved onto it. The key is added to each server, and the old key is removed only from servers where it is proven to log in.",
+ "이미 고른 키를 쓰는 서버는 선택에서 빼 주세요": "Uncheck the servers that already use the chosen key"
 }

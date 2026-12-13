@@ -144,7 +144,7 @@ pub fn rotate_key(
     let new = match &opts.resume_key_id {
         Some(id) => {
             let k = data.key(id)?.clone();
-            if !k.is_active() || k.id == old.id {
+            if !k.is_key() || !k.is_active() || k.id == old.id {
                 return Err(Error::Invalid("cannot resume with that key".into()));
             }
             k
@@ -639,6 +639,41 @@ mod tests {
         assert!(r2.old_key_retired);
         assert_eq!(d.keys.len(), 2);
         assert!(d.servers.iter().all(|s| s.key_id == new_id));
+    }
+
+    #[test]
+    fn servers_can_be_moved_onto_a_key_that_already_exists_and_that_key_is_not_touched_otherwise() {
+        // keys a (5 servers), b (in use elsewhere): move a's servers onto b
+        let (mut d, a) = setup(6);
+        let b = d.add_key(generate_key("b", 5).unwrap());
+        d.servers[5].key_id = b.clone();
+        let mut fleet = MockFleet::with_servers(&d);
+        let b_line = d.key(&b).unwrap().public_openssh.clone();
+        fleet.authorized.lock().unwrap().insert("10.0.0.5".into(), vec![b_line.clone()]);
+        let before = d.keys.len();
+        let mut opts = RotateOptions::new(10);
+        opts.resume_key_id = Some(b.clone());
+        let (r, _) = run(&mut d, &a, &fleet, &opts);
+        let r = r.unwrap();
+        assert!(r.is_clean(), "{:?}", r.servers);
+        assert_eq!(r.new_key_id.as_deref(), Some(b.as_str()));
+        assert!(r.old_key_retired, "nothing uses a any more");
+        assert_eq!(d.keys.len(), before, "no extra key is made");
+        assert!(d.servers.iter().all(|s| s.key_id == b));
+        let (ab, bb) = (key_blob(&d.key(&a).unwrap().public_openssh).unwrap(), key_blob(&b_line).unwrap());
+        for i in 0..5 {
+            assert!(fleet.has(&format!("10.0.0.{i}"), &bb) && !fleet.has(&format!("10.0.0.{i}"), &ab));
+        }
+        assert_eq!(fleet.lines("10.0.0.5"), vec![b_line], "the other server is untouched");
+        // a password entry or the old key itself cannot be the target
+        let (mut d2, a2) = setup(1);
+        let pw = d2.add_key(crate::keys::new_password_entry("pw", "secret-1", 1).unwrap());
+        let fleet2 = MockFleet::with_servers(&d2);
+        for bad in [pw, a2.clone()] {
+            let mut o = RotateOptions::new(11);
+            o.resume_key_id = Some(bad);
+            assert!(run(&mut d2, &a2, &fleet2, &o).0.is_err());
+        }
     }
 
     #[test]

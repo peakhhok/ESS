@@ -198,6 +198,8 @@ async function rotateDialog(only: string[] | null = null, resume: Record<string,
       }
     }
     const msgs: string[] = [];
+    const same = chosen.filter((r) => r.k.id === target.value);
+    if (same.length) msgs.push(t("{0}대는 이미 고른 키를 쓰고 있어 옮길 수 없습니다. 선택에서 빼 주세요: {1}", same.length, same.map((r) => r.s.name).join(", ")));
     if (partial.length) msgs.push(t("여러 서버가 함께 쓰는 키({0})는 고른 서버만 새 키로 바뀌고, 나머지 서버는 옛 키를 그대로 씁니다.", partial.map((k) => k.label).join(", ")));
     if (twins.size) msgs.push(t("같은 주소·계정의 다른 항목({0})도 함께 고르세요. 서버의 같은 계정에서 옛 키가 지워지면 그 항목은 접속하지 못합니다.", [...twins].join(", ")));
     note.style.display = msgs.length ? "" : "none";
@@ -217,8 +219,13 @@ async function rotateDialog(only: string[] | null = null, resume: Record<string,
     const v = q.value.trim().toLowerCase();
     list.querySelectorAll<HTMLElement>(".rotrow").forEach((el) => { el.style.display = !v || (el.dataset.q ?? "").includes(v) ? "" : "none"; });
   } }) as HTMLInputElement;
+  // where the servers go: a key made now (the default), or a key that already exists in the vault
+  const targets = ov.keys.filter((k) => k.kind === "key" && k.retired_at === null);
+  const target = h("select", { onchange: () => refresh() }, h("option", { value: "" }, t("새 키를 만들어서 바꾸기")),
+    ...targets.map((k) => h("option", { value: k.id }, t("기존 키로 바꾸기: {0} ({1} · {2})", k.label, fmtDate(k.created_at), k.fingerprint.slice(0, 16))))) as HTMLSelectElement;
   const body = h("div", {},
     h("p", {}, t("새 키로 바꿀 서버를 고르세요. 서버마다 새 키를 만들어 등록하고, 새 키로 로그인되는지 확인한 서버에서만 옛 키를 지웁니다.")),
+    only ? null : field(t("바꿀 키"), target, t("이미 있는 키를 고르면 새 키를 만들지 않고 고른 서버를 그 키로 옮깁니다. 그 키를 서버에 등록하고, 로그인되는지 확인한 서버에서만 옛 키를 지웁니다.")),
     h("div", { class: "rotbar" }, rows.length > 8 ? q : null,
       h("button", { class: "btn small", onclick: () => setAll(() => true) }, t("전체 선택")),
       h("button", { class: "btn small", onclick: () => setAll((r) => r.k.due_for_rotation) }, t("회전 권장만")),
@@ -238,6 +245,7 @@ async function rotateDialog(only: string[] | null = null, resume: Record<string,
     { label: only ? t("재시도") : t("회전 시작"), kind: "primary", run: async () => {
       const chosen = rows.filter((r) => picks.get(r.s.id)?.checked);
       if (!chosen.length) { toast(t("회전할 서버를 고르세요"), "err"); return false; }
+      if (chosen.some((r) => r.k.id === target.value)) { toast(t("이미 고른 키를 쓰는 서버는 선택에서 빼 주세요"), "err"); return false; }
       const byKey = new Map<string, string[]>();
       chosen.forEach((r) => byKey.set(r.k.id, [...(byKey.get(r.k.id) ?? []), r.s.id]));
       totalAll = chosen.length;
@@ -246,7 +254,7 @@ async function rotateDialog(only: string[] | null = null, resume: Record<string,
       try {
         status.textContent = t("진행 중… (창을 닫지 마세요)");
         for (const [keyId, ids] of byKey) {
-          const rep = await api.rotate(keyId, merged.newKeys[keyId] ?? null, ids);
+          const rep = await api.rotate(keyId, (only ? null : target.value) || (merged.newKeys[keyId] ?? null), ids);
           ran = true;
           doneKeys.add(keyId);
           merged.servers.push(...rep.servers);
