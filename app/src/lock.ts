@@ -25,7 +25,11 @@ export function updateBanner(): HTMLElement {
   // an answer can arrive before the box is on the page: paint anyway, and stop only once it has been there and is gone
   let seen = false;
   onUpdateChange(() => { if (box.isConnected) seen = true; else if (seen) return; paint(); });
-  if (checkWanted() && Date.now() - lastCheck > 10 * 60_000) { lastCheck = Date.now(); void checkSilently(); }
+  const check = () => { if (checkWanted() && Date.now() - lastCheck > 10 * 60_000) { lastCheck = Date.now(); void checkSilently(); } };
+  check();
+  // a window left on this screen (locked by the timer, or just never unlocked) would never hear of a release made later:
+  // look again every 10 minutes for as long as this screen is shown
+  const again = window.setInterval(() => { if (box.isConnected) check(); else if (seen) window.clearInterval(again); }, 10 * 60_000);
   return box;
 }
 
