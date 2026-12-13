@@ -195,6 +195,9 @@ pub struct Service {
     /// Asked for every login to a server of the vault: for a server the organization locked, the vault's own key
     /// no longer gets in, so the host's login goes through the organization's account instead (user and credential).
     login_hook: Mutex<Option<LoginHook>>,
+    /// Asked only when a terminal is opened (a person's action, not a poll): the organization account for a server
+    /// that has one even though the server is not locked. The vault's own entry stays as the way back.
+    session_hook: Mutex<Option<LoginHook>>,
 }
 
 /// What [`Service::set_login_hook`] takes: vault server id -> (user name, credential) to log in with instead.
@@ -248,6 +251,7 @@ impl Service {
             forwards_starting: Mutex::new(HashMap::new()),
             org_conns: Mutex::new(HashMap::new()),
             login_hook: Mutex::new(None),
+            session_hook: Mutex::new(None),
             org_listed: Mutex::new(Vec::new()),
         }
     }
@@ -1187,6 +1191,29 @@ impl Service {
 
     pub fn set_login_hook(&self, hook: Option<LoginHook>) {
         *self.login_hook.lock().unwrap_or_else(|e| e.into_inner()) = hook;
+    }
+
+    pub fn set_session_hook(&self, hook: Option<LoginHook>) {
+        *self.session_hook.lock().unwrap_or_else(|e| e.into_inner()) = hook;
+    }
+
+    /// [`Self::terminal_target`] for opening a terminal: a server that has an organization account is entered with it,
+    /// and the vault's own entry comes back as the second try (`.3`) in case the organization's login is refused.
+    /// A server that is locked (or in emergency mode) already goes through the organization and has no second try.
+    #[allow(clippy::type_complexity)]
+    pub fn terminal_target_session(&self, server_id: &str) -> Result<(Server, KeyEntry, Vec<Hop>, Option<(Server, KeyEntry)>)> {
+        let (plain_s, plain_k, _) = self.terminal_target_plain(server_id)?;
+        let (mut s, mut k, via) = self.terminal_target(server_id)?;
+        if server_id.starts_with(ORG_CONN_PREFIX) || s.user != plain_s.user || k.id != plain_k.id {
+            return Ok((s, k, via, None));
+        }
+        let hook = self.session_hook.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if let Some((user, key)) = hook.and_then(|h| h(server_id)) {
+            s.user = user;
+            k = key;
+            return Ok((s, k, via, Some((plain_s, plain_k))));
+        }
+        Ok((s, k, via, None))
     }
 
     /// What a connection needs: the server, its key and the jump hosts (with their keys) in front of it. A server
@@ -2687,6 +2714,41 @@ mod tests {
         assert_eq!(plain_key.id, key_a.id);
         s.set_login_hook(None);
         assert_eq!(s.terminal_target(&a).unwrap().0.user, srv_a.user);
+    }
+
+    #[test]
+    fn a_terminal_uses_the_organization_account_when_there_is_one_and_keeps_the_vault_entry_as_the_way_back() {
+        let (s, _d) = svc();
+        s.create("a-long-password").unwrap();
+        s.generate_key("k").unwrap();
+        let kid = first_key(&s);
+        let a = s.add_server(ServerInput { name: "a".into(), ..input(&kid) }).unwrap();
+        let b = s.add_server(ServerInput { name: "b".into(), ..input(&kid) }).unwrap();
+        let (plain, plain_key, _) = s.terminal_target_plain(&a).unwrap();
+        // no hook: the vault's entry, no way back needed
+        let (srv, _, _, back) = s.terminal_target_session(&a).unwrap();
+        assert_eq!(srv.user, plain.user);
+        assert!(back.is_none());
+
+        let cert = ess_core::keys::EphemeralKey::generate(now()).unwrap().with_certificate("ssh-ed25519-cert-v01@openssh.com AAAAIHNzaC1lZDI1NTE5LWNlcnQ acme-hhok#1").unwrap();
+        let (c2, only) = (cert.clone(), a.clone());
+        s.set_session_hook(Some(Arc::new(move |id: &str| (id == only).then(|| ("acme-master".to_string(), c2.clone())))));
+        let (srv, key, _, back) = s.terminal_target_session(&a).unwrap();
+        assert_eq!(srv.user, "acme-master");
+        assert!(key.is_cert() && srv.host == plain.host);
+        let (bs, bk) = back.expect("the vault entry is kept as the way back");
+        assert_eq!((bs.user.as_str(), bk.id.as_str()), (plain.user.as_str(), plain_key.id.as_str()));
+        // another server and the organization's own set-up path are untouched
+        assert_eq!(s.terminal_target_session(&b).unwrap().0.user, plain.user);
+        assert_eq!(s.terminal_target_plain(&a).unwrap().0.user, plain.user);
+        assert_eq!(s.terminal_target(&a).unwrap().0.user, plain.user);
+
+        // a server the organization locked already goes through its own account: no second guess
+        let (c3, locked) = (cert.clone(), a.clone());
+        s.set_login_hook(Some(Arc::new(move |id: &str| (id == locked).then(|| ("acme-locked".to_string(), c3.clone())))));
+        let (srv, _, _, back) = s.terminal_target_session(&a).unwrap();
+        assert_eq!(srv.user, "acme-locked");
+        assert!(back.is_none());
     }
 
     #[test]

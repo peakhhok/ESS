@@ -1005,6 +1005,8 @@ pub async fn call(app: AppHandle, state: State<'_, AppState>, op: &str, a: Value
             ok(json!({}))
         }
         // ---- the host listens for members' PCs ----
+        // vault server id -> the organization account a terminal on it is entered with
+        "admin_logins" => ok(json!(o.admin_logins().into_iter().collect::<std::collections::BTreeMap<_, _>>())),
         "link_status" => ok(link_status(&o)?),
         "link_start" => {
             #[derive(Deserialize)]

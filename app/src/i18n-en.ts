@@ -4174,6 +4174,9 @@ export const EN: Record<string, string> = {
  "기록 데이터가 올바르지 않습니다": "The recording data is not valid",
  "이 기록은 이미 끝났습니다": "This recording has already ended",
  "기록 순서가 맞지 않습니다": "The recording pieces are out of order",
+ "조직(ESS)이 준 sudo 권한 {0}개: {1}": "{0} sudo permission(s) granted by the organization (ESS): {1}",
+ "ESS 의 조직 기능이 만든 계정입니다 (조직 화면에서 관리 — 권한을 회수하면 잠기거나 정리됩니다)": "This account was made by ESS's organization feature (managed from the organization screen; revoking access locks or cleans it up)",
+ "필요 없어지면 조직 화면에서 그 사람의 sudo 권한을 끄세요. 서버의 파일을 직접 고치면 다음 동기화 때 되돌려집니다.": "When it is no longer needed, turn off that person's sudo permission in the organization screen. Editing the file on the server directly is reverted at the next sync.",
  "화면 아래의 ^ 는 Ctrl 키, M- 는 Alt 키입니다 (^X = Ctrl+X).": "^ at the bottom of the screen is the Ctrl key, M- is the Alt key (^X = Ctrl+X).",
  "화면 가운데의 상태 안내 — 파일에서 한 줄을 읽었다는 뜻이에요 (저장하면 [ N 행 기록함 ])": "status message in the middle of the screen — means a line was read from the file (when saved: [ N lines written ])",
  "나가기 — 고친 내용이 있으면 저장할지 묻습니다 (Y 저장 · N 저장 안 함 · ^C 취소)": "exit — asks whether to save if you made changes (Y save · N don't save · ^C cancel)",
@@ -5492,5 +5495,8 @@ export const EN: Record<string, string> = {
  "링크는 Ctrl 키를 누른 채 클릭하면 엽니다": "Hold Ctrl and click to open a link",
  "이 주소를 브라우저로 열까요?": "Open this address in the browser?",
  "터미널에 나온 글자일 뿐, ESS 가 확인한 주소가 아닙니다. 모르는 주소는 열지 마세요.": "This is only text from the terminal, not an address ESS has checked. Do not open addresses you do not know.",
- "이 주소에는 영문·숫자·기호가 아닌 글자나 '@' 가 있어, 보이는 것과 다른 곳으로 갈 수 있습니다.": "This address has characters that are not Latin letters, digits or symbols, or an '@': it may lead somewhere other than it looks."
+ "이 주소에는 영문·숫자·기호가 아닌 글자나 '@' 가 있어, 보이는 것과 다른 곳으로 갈 수 있습니다.": "This address has characters that are not Latin letters, digits or symbols, or an '@': it may lead somewhere other than it looks.",
+ "{0}: 조직 관리 계정으로 접속하지 못해 원래 계정 {1} 으로 접속했습니다": "{0}: could not sign in with the organization's admin account, so the original account {1} was used",
+ "조직 서버: 터미널은 조직 관리 계정으로 접속합니다 (원래 계정 {0} 은 그대로 보관)": "Organization server: the terminal signs in with the organization's admin account (the original account {0} is kept)",
+ "(조직)": "(org)"
 };

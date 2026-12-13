@@ -240,6 +240,10 @@ export type VimrcOutcome = "created" | "already_exists" | "removed" | "absent" |
 export interface OpenInfo {
   tracking: Tracking;
   vi: ViState;
+  /** The account the terminal was really entered with (an organization server uses the organization's admin account). */
+  login_user: string;
+  /** The organization's account was refused, so the server's own entry in the vault was used instead. */
+  fell_back: boolean;
 }
 
 export interface UpdateInfo {

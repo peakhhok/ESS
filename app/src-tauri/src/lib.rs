@@ -885,6 +885,10 @@ struct OpenInfo {
     tracking: ess_ssh::Tracking,
     /// The server's `vi`: `compat` means Insert/arrow keys misbehave while typing (see the UI hint).
     vi: ess_ssh::ViState,
+    /// The account the terminal was entered with.
+    login_user: String,
+    /// The organization account was refused and the vault's own entry was used instead.
+    fell_back: bool,
 }
 
 #[tauri::command]
@@ -904,7 +908,7 @@ async fn open_terminal(
     {
         return Err("invalid session id".into());
     }
-    let (server, key, via) = state.svc.terminal_target(&server_id).map_err(e)?;
+    let (mut server, key, via, second) = state.svc.terminal_target_session(&server_id).map_err(e)?;
     // Install folder tracking on first connect unless the user switched it off (globally, or by
     // removing it from this server). It is idempotent, so a server that has it is left untouched.
     let options = ess_ssh::OpenOptions {
@@ -922,7 +926,17 @@ async fn open_terminal(
         Some(org_id) => state.org.rec_begin(org_id).await.map_err(e)?,
         None => None,
     };
-    let opened = match ess_ssh::open_terminal_with(&server, &key, &via, cols, rows, ess_ssh::Timeouts::default(), options).await {
+    let mut fell_back = false;
+    let mut first = ess_ssh::open_terminal_with(&server, &key, &via, cols, rows, ess_ssh::Timeouts::default(), options).await;
+    // the organization's account was refused: the vault's own entry is the way back (not for a locked server)
+    if let (Err(_), Some((s2, k2))) = (&first, second) {
+        first = ess_ssh::open_terminal_with(&s2, &k2, &via, cols, rows, ess_ssh::Timeouts::default(), options).await;
+        if first.is_ok() {
+            server = s2;
+            fell_back = true;
+        }
+    }
+    let opened = match first {
         Ok(o) => o,
         Err(err) => {
             #[cfg(feature = "member")]
@@ -1004,7 +1018,7 @@ async fn open_terminal(
         }
         svc.forget_terminal(&sid).await;
     });
-    Ok(OpenInfo { tracking, vi })
+    Ok(OpenInfo { tracking, vi, login_user: server.user.clone(), fell_back })
 }
 
 #[tauri::command]
@@ -2204,6 +2218,8 @@ pub fn run() {
             {
                 let o = org_svc.clone();
                 svc.set_login_hook(Some(Arc::new(move |id: &str| o.login_override(id))));
+                let o = org_svc.clone();
+                svc.set_session_hook(Some(Arc::new(move |id: &str| o.login_for_terminal(id))));
             }
 
             // Lock at once when Windows locks the screen or goes to sleep (the same rules as the idle lock:

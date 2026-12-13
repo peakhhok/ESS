@@ -22,6 +22,7 @@ import { commandPane } from "./commands";
 import { colorLabel, lookOf, serverColor, SERVER_COLORS } from "./termlook";
 import { serverWizard } from "./wizard";
 import { deleteImported, importServersCsv, retryImport } from "./csvimport";
+import { edition } from "./edition";
 import { hasProd, pickTargets, type BcastTarget } from "./broadcast";
 import { b64decode, b64encode, clear, contextMenu, copyText, field, h, modal, toast, type MenuEntry } from "./util";
 
@@ -221,6 +222,17 @@ files.onLocalPanelToggle((open) => {
 });
 
 let ov: Overview;
+/** Host edition: vault server id -> the organization account a terminal on it is entered with (shown in the list). */
+let orgLogins: Record<string, string> = {};
+async function loadOrgLogins(): Promise<boolean> {
+  if (edition !== "host") return false;
+  try {
+    const next = await api.org<Record<string, string>>("admin_logins", {});
+    const changed = JSON.stringify(next) !== JSON.stringify(orgLogins);
+    orgLogins = next;
+    return changed;
+  } catch { return false; }
+}
 let reload: () => Promise<void> = async () => {};
 let query = "";
 let tagFilter: string | null = null;
@@ -1113,6 +1125,7 @@ async function openSession(server: Server, opts: OpenOptions = {}): Promise<stri
     s.sent = { cols: term.cols, rows: term.rows };
     const info = await api.openTerminal(id, fresh.id, s.sent.cols, s.sent.rows);
     s.ready = true;
+    if (info.fell_back) toast(t("{0}: 조직 관리 계정으로 접속하지 못해 원래 계정 {1} 으로 접속했습니다", fresh.name, info.login_user), "err");
     refit(s); // the layout may have changed while connecting
     const tr = info.tracking;
     if (tr.state === "installed") {
@@ -1391,7 +1404,8 @@ function renderList() {
       h("span", { class: `dot ${dotClass}` }),
       h("div", { class: "meta" },
         h("div", { class: "name" }, group ? `🚪 ${s.name}` : s.name),
-        h("div", { class: "addr mono" }, `${s.user}@${s.host}${s.port === 22 ? "" : ":" + s.port}`),
+        h("div", { class: "addr mono", title: orgLogins[s.id] ? t("조직 서버: 터미널은 조직 관리 계정으로 접속합니다 (원래 계정 {0} 은 그대로 보관)", s.user) : "" },
+          orgLogins[s.id] ? `${orgLogins[s.id]} ${t("(조직)")}` : `${s.user}@${s.host}${s.port === 22 ? "" : ":" + s.port}`),
         !nested && s.via ? h("div", { class: "via", title: t("이 서버는 경유 서버를 거쳐 접속합니다") }, t("↳ {0} 경유", ov.servers.find((x) => x.id === s.via)?.name ?? t("(없는 서버)"))) : null,
         importBad ? h("div", { class: "import-err", title: s.import_error }, t("⚠ 키 전환 실패: {0}", s.import_error)) : null,
         s.tags.length ? h("div", {}, ...s.tags.map((t) => h("span", { class: "tag" }, t))) : null),
@@ -1679,7 +1693,7 @@ export function renderWorkspace(container: HTMLElement, overview: Overview, onRe
     })()
     : h("div", { class: "slist" }, head, tagEl, listEl);
   container.append(h("div", { class: "work" }, left, termArea));
-  if (mode === "servers") renderList();
+  if (mode === "servers") { renderList(); void loadOrgLogins().then((changed) => { if (changed && container.isConnected) renderList(); }); }
   void initDragDrop();
   if (!panes.querySelector(".pane")) renderEmptyHint();
   if (activeId) activate(activeId);

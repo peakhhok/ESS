@@ -1334,6 +1334,29 @@ impl OrgService {
         self.emergency_session.lock().unwrap_or_else(|e| e.into_inner()).is_some()
     }
 
+    /// The organization's account for a terminal the host opens on one of its own vault servers that has one but is not
+    /// locked: `None` when there is none, or when the organization file is not open (the vault's entry is used then).
+    pub fn login_for_terminal(&self, vault_id: &str) -> Option<(String, KeyEntry)> {
+        let server_id = self
+            .with(|s| {
+                let p = s.data();
+                Ok(p.org.servers.iter().find(|x| x.admin_key_ref == vault_id && p.admin_on.contains(&x.id) && !p.locked.contains(&x.id)).map(|x| x.id.clone()))
+            })
+            .ok()
+            .flatten()?;
+        self.issue_admin(&server_id).ok()
+    }
+
+    /// Vault server id -> the organization account it is entered with (for the server list).
+    pub fn admin_logins(&self) -> Vec<(String, String)> {
+        self.with(|s| {
+            let p = s.data();
+            let account = admin_account_name(&p.org.name, &p.org.root().username);
+            Ok(p.org.servers.iter().filter(|x| p.admin_on.contains(&x.id)).map(|x| (x.admin_key_ref.clone(), account.clone())).collect())
+        })
+        .unwrap_or_default()
+    }
+
     /// How the host logs into one of its own vault servers when the vault's key is not the way in: a locked server
     /// (only the organization's certificates get in) or emergency mode. `None` = use the vault's entry as usual.
     pub fn login_override(&self, vault_id: &str) -> Option<(String, KeyEntry)> {
