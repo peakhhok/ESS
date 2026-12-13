@@ -150,7 +150,7 @@ pub fn rotate_key(
             k
         }
         None => {
-            let k = generate_key(&old.label, opts.now)?;
+            let k = generate_key(&dated_label(&old.label, opts.now), opts.now)?;
             data.add_key(k.clone());
             k
         }
@@ -275,6 +275,24 @@ pub fn rotate_key(
     Ok(RotationReport { new_key_id: Some(new.id), old_key_retired: retired, servers: reports })
 }
 
+/// The name of the key that replaces `label`: the same name with the day it was made, `name (2026-12-13)`. A name
+/// that already ends in such a date gets the new date instead, so repeated rotations do not pile dates up.
+fn dated_label(label: &str, now: u64) -> String {
+    let (y, m, d) = crate::keys::ymd(now);
+    let base = label.trim();
+    let base = match base.rfind(" (") {
+        Some(i) if is_date_suffix(&base[i + 2..]) => base[..i].trim_end(),
+        _ => base,
+    };
+    format!("{base} ({y:04}-{m:02}-{d:02})")
+}
+
+/// `2026-12-13)`
+fn is_date_suffix(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.len() == 11 && b[10] == b')' && b[..10].iter().enumerate().all(|(i, c)| if i == 4 || i == 7 { *c == b'-' } else { c.is_ascii_digit() })
+}
+
 #[allow(clippy::too_many_arguments)]
 fn rotate_one(
     exec: &dyn RemoteExecutor,
@@ -389,6 +407,19 @@ mod tests {
             self.authorized.lock().unwrap().get_mut(&s.host).unwrap().retain(|l| !l.contains(blob));
             Ok(())
         }
+    }
+
+    #[test]
+    fn the_new_key_is_named_after_the_old_one_with_the_day_and_a_second_rotation_swaps_the_day() {
+        assert_eq!(dated_label("prod", 1_764_633_600), "prod (2025-12-02)");
+        assert_eq!(dated_label("prod (2025-12-02)", 1_764_633_600 + 86_400 * 40), "prod (2026-01-11)");
+        assert_eq!(dated_label("  my key (v2) ", 1_764_633_600), "my key (v2) (2025-12-02)");
+        assert_eq!(dated_label("a (2025-12-0x)", 1_764_633_600), "a (2025-12-0x) (2025-12-02)");
+        let (mut d, old) = setup(2);
+        let fleet = MockFleet::with_servers(&d);
+        let (r, _) = run(&mut d, &old, &fleet, &RotateOptions::new(1_764_633_600));
+        let new = d.key(&r.unwrap().new_key_id.unwrap()).unwrap().label.clone();
+        assert_eq!(new, "fleet (2025-12-02)");
     }
 
     fn setup(n: usize) -> (VaultData, String) {

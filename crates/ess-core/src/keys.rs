@@ -10,7 +10,7 @@ fn ssh_err(e: ssh_key::Error) -> Error {
 }
 
 /// Days since 1970-01-01 -> (year, month, day). Howard Hinnant's civil-from-days.
-fn ymd(unix: u64) -> (i64, u32, u32) {
+pub(crate) fn ymd(unix: u64) -> (i64, u32, u32) {
     let z = (unix / 86_400) as i64 + 719_468;
     let era = z.div_euclid(146_097);
     let doe = z.rem_euclid(146_097);
