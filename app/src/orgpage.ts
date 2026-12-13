@@ -517,12 +517,6 @@ function memberRow(m: OrgMember, repaint: () => Promise<void>, all: OrgMember[])
     const doing = actions.filter((a) => a.label !== t("허용 IP") && a.kind !== "danger");
     const del = actions.find((a) => a.kind === "danger");
     if (doing.length) parts.push(h("section", { class: "org-edit-sec", "data-sec": "account" }, h("div", { class: "org-edit-head" }, h("b", {}, t("계정 관리"))), ...doing.map(rowFor)));
-    if (m.role !== "root") parts.push(h("section", { class: "org-edit-sec", "data-sec": "devices" },
-      h("div", { class: "org-edit-head" }, h("b", {}, t("로그인한 기기 (최대 2대)"))),
-      h("p", { class: "hint" }, t("처음 로그인한 PC 가 자동으로 등록됩니다. 기기를 바꾸거나 잃어버렸다면 지우세요. 지우면 그 기기의 로그인은 끝나고, 새 기기에서 다시 로그인하면 등록됩니다.")),
-      ...(m.devices.length ? m.devices.map((d) => h("div", { class: "org-edit-row", "data-device": d.id },
-        h("div", { class: "org-edit-text" }, h("b", {}, d.label || t("이름 없는 기기")), h("span", { class: "hint mono" }, `${t("등록")} ${new Date(d.added * 1000).toLocaleDateString()} · ${t("마지막 로그인")} ${new Date(d.last_used * 1000).toLocaleString()}`)),
-        h("button", { type: "button", class: "btn small", "data-remove-device": d.label, onclick: (e: Event) => closeWith(e, async () => { await api.org("remove_device", { id: m.id, device_id: d.id }); toast(t("기기를 지웠습니다")); await repaint(); }) }, t("지우기")))) : [h("p", { class: "hint" }, t("아직 등록된 기기가 없습니다."))])));
     if (del) parts.push(h("section", { class: "org-edit-sec danger", "data-sec": "danger" }, rowFor(del)));
     await modal(t("{0} 수정", shownName(m)), h("div", { class: "org-edit" }, tagList("org-tag-list", all), ...parts), [{ label: t("닫기"), kind: "ghost" }], { wide: true });
     const run = chosen as (() => Promise<void>) | null;

@@ -939,17 +939,6 @@ pub async fn call(app: AppHandle, state: State<'_, AppState>, op: &str, a: Value
             tauri::async_runtime::spawn_blocking(move || o2.set_cert_policy(a.hours, a.bind_ip)).await.map_err(|x| x.to_string())?.map_err(e)?;
             ok(json!({}))
         }
-        "remove_device" => {
-            #[derive(Deserialize)]
-            struct A {
-                id: String,
-                device_id: String,
-            }
-            let a: A = args(&a)?;
-            let o2 = o.clone();
-            tauri::async_runtime::spawn_blocking(move || o2.remove_device(&a.id, &a.device_id)).await.map_err(|x| x.to_string())?.map_err(e)?;
-            ok(json!({}))
-        }
         "ip_optional_set" => {
             #[derive(Deserialize)]
             struct A {

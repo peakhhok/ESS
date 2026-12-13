@@ -6,7 +6,6 @@ pub mod commands;
 pub mod crypto;
 pub mod csvimport;
 pub mod customlog;
-pub mod device;
 pub mod error;
 pub mod forward;
 pub mod hashcmp;

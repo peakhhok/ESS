@@ -2,8 +2,7 @@
 //! the certificate it gets into a login that exists in memory only.
 //!
 //! What is kept on disk is only where the host is, what its fingerprint was when the member confirmed it,
-//! the member's own name, and this PC's device key (`org-device.key`, which proves to the host that a sign-in comes
-//! from a PC it has seen before; its private half never leaves this PC). No password, no certificate.
+//! and the member's own name. No password, no certificate, no key.
 
 use crate::service::ORG_CONN_PREFIX;
 use ess_core::keys::EphemeralKey;
@@ -26,8 +25,6 @@ fn inv(s: impl Into<String>) -> Error {
 }
 
 const FILE: &str = "org-member.json";
-const DEVICE_FILE: &str = "org-device.key";
-const DEVICE_SEQ_FILE: &str = "org-device.seq";
 
 #[derive(Serialize, Deserialize, Clone, Default)]
 struct Saved {
@@ -205,63 +202,6 @@ fn path(svc: &MemberService) -> PathBuf {
     svc.dir.join(FILE)
 }
 
-/// What this PC calls itself, shown to whoever manages the member's device list.
-fn device_label() -> String {
-    for var in ["COMPUTERNAME", "HOSTNAME", "HOST"] {
-        if let Ok(v) = std::env::var(var) {
-            let v = v.trim().to_string();
-            if !v.is_empty() {
-                return v;
-            }
-        }
-    }
-    "PC".to_string()
-}
-
-/// This PC's device key (OpenSSH text), made the first time it is needed and kept in the data folder. The private
-/// half never leaves this PC; the host only ever sees the public half and signatures made with it.
-fn device_key(svc: &MemberService) -> Result<String> {
-    let p = svc.dir.join(DEVICE_FILE);
-    if let Ok(text) = std::fs::read_to_string(&p) {
-        if ess_core::device::sign(&text, "x", "x", 0).is_ok() {
-            return Ok(text);
-        }
-    }
-    let (private, _public) = ess_core::device::generate()?;
-    std::fs::create_dir_all(&svc.dir).map_err(|e| inv(format!("저장하지 못했습니다: {e}")))?;
-    let tmp = p.with_extension("key.tmp");
-    write_private(&tmp, private.as_bytes()).map_err(|e| inv(format!("기기 키를 저장하지 못했습니다: {e}")))?;
-    std::fs::rename(&tmp, &p).map_err(|e| inv(format!("기기 키를 저장하지 못했습니다: {e}")))?;
-    Ok(private)
-}
-
-/// How many sign-ins the host has counted for this device (0 for a new one).
-fn device_seq(svc: &MemberService) -> u64 {
-    std::fs::read_to_string(svc.dir.join(DEVICE_SEQ_FILE)).ok().and_then(|t| t.trim().parse().ok()).unwrap_or(0)
-}
-
-fn store_device_seq(svc: &MemberService, n: u64) -> std::io::Result<()> {
-    let p = svc.dir.join(DEVICE_SEQ_FILE);
-    let tmp = p.with_extension("seq.tmp");
-    std::fs::write(&tmp, n.to_string())?;
-    std::fs::rename(&tmp, &p)
-}
-
-/// Write a file only its owner can read (on Windows the data folder is already inside the user's own profile).
-fn write_private(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
-    use std::io::Write;
-    let mut opts = std::fs::OpenOptions::new();
-    opts.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
-    }
-    let mut f = opts.open(path)?;
-    f.write_all(bytes)?;
-    f.sync_all()
-}
-
 fn load(svc: &MemberService) -> Option<Saved> {
     serde_json::from_slice(&std::fs::read(path(svc)).ok()?).ok()
 }
@@ -396,32 +336,13 @@ impl MemberService {
 
     pub async fn m_login(&self, username: &str, password: &str, code: &str) -> Result<Value> {
         let username = username.trim();
-        let mut req = json!({ "op": "login", "username": username, "password": password, "code": code.trim() });
-        // this PC proves itself with its device key: the host sends a challenge and gets it back signed. (A host that
-        // does not know challenges answers with an error and is simply asked without.)
-        if let Ok(ch) = self.m_call(json!({ "op": "challenge" })).await {
-            if let Some(challenge) = ch.get("challenge").and_then(Value::as_str) {
-                let key = device_key(self)?;
-                let seq = device_seq(self);
-                let (public, signature) = ess_core::device::sign(&key, username, challenge, seq)?;
-                req["device_seq"] = json!(seq);
-                req["nonce"] = json!(challenge);
-                req["device_public"] = json!(public);
-                req["device_signature"] = json!(signature);
-                req["device_label"] = json!(device_label());
-            }
-        }
+        let req = json!({ "op": "login", "username": username, "password": password, "code": code.trim() });
         let r = self.m_call(req).await?;
         // name and password were right, the code is still missing: the form asks for it now
         if r.get("need_code").and_then(Value::as_bool) == Some(true) {
             return Ok(json!({ "need_code": true }));
         }
         let r = ck(&r)?.clone();
-        // the host moved this device's sign-in counter on: keep it for the next time (a copy of the key made earlier
-        // is behind and gets found out)
-        if let Some(n) = r.get("device_seq").and_then(Value::as_u64) {
-            let _ = store_device_seq(self, n);
-        }
         let sg = Signed { token: s(&r, "token").to_string(), stage: s(&r, "stage").to_string(), username: s(&r, "username").to_string(), role: s(&r, "role").to_string(), lock_minutes: r.get("lock_minutes").and_then(Value::as_u64).unwrap_or(0).min(1000) as u32, record: r.get("record").and_then(Value::as_bool).unwrap_or(false), record_required: r.get("record_required").and_then(Value::as_bool).unwrap_or(false) };
         if let Some(mut saved) = load(self) {
             saved.username = sg.username.clone();
@@ -702,14 +623,8 @@ mod tests {
         let mut found = String::new();
         for e in std::fs::read_dir(md.path()).unwrap() {
             let p = e.unwrap().path();
-            // the device key is the one secret that belongs on this PC (its private half never leaves it); it is checked below
-            if p.file_name().is_some_and(|n| n == DEVICE_FILE) {
-                continue;
-            }
             found.push_str(&std::fs::read_to_string(&p).unwrap_or_default());
         }
-        let device = std::fs::read_to_string(md.path().join(DEVICE_FILE)).expect("the PC made its device key");
-        assert!(device.contains("PRIVATE KEY") && !device.contains(new_pw) && !device.contains(nm.initial_password.as_str()), "the device key file holds the key and nothing else");
         for secret_text in [new_pw, nm.initial_password.as_str(), info["secret"].as_str().unwrap(), "PRIVATE KEY", "cert-v01"] {
             assert!(!found.contains(secret_text), "{secret_text} must not be on disk");
         }
