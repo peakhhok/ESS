@@ -395,6 +395,15 @@ impl MemberService {
         Ok(ck(&r)?["team"].clone())
     }
 
+    /// One change to the sub-admin's own part of the organization (`act`: add_user, set_disabled, reset, set_net, set_profile, grant, revoke).
+    pub async fn m_team_act(&self, mut args: Value) -> Result<Value> {
+        let sg = self.need_signed()?;
+        args["op"] = json!("team_act");
+        args["token"] = json!(sg.token);
+        let r = self.m_call(args).await?;
+        Ok(ck(&r)?["result"].clone())
+    }
+
     pub async fn m_servers(&self) -> Result<Value> {
         let sg = self.need_signed()?;
         let r = self.m_call(json!({ "op": "servers", "token": sg.token })).await?;

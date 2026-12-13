@@ -379,11 +379,14 @@ pub struct OrgService {
     link: link::LinkState,
     /// The emergency key while the host works with it (memory only; gone when the file locks or on request).
     emergency_session: Mutex<Option<KeyEntry>>,
+    /// Servers whose access has to be brought in line after a sub-admin changed something remotely (server id -> when to
+    /// try next, and the last error). The host app works through these by itself; see [`OrgService::due_pending`].
+    pending: Mutex<BTreeMap<String, (u64, Option<String>)>>,
 }
 
 impl OrgService {
     pub fn new(path: PathBuf) -> Self {
-        Self { path, state: Mutex::new(None), lockouts: Mutex::new(Lockouts::new()), link: link::LinkState::default(), emergency_session: Mutex::new(None) }
+        Self { path, state: Mutex::new(None), lockouts: Mutex::new(Lockouts::new()), link: link::LinkState::default(), emergency_session: Mutex::new(None), pending: Mutex::new(BTreeMap::new()) }
     }
 
     fn guard(&self) -> std::sync::MutexGuard<'_, Option<OrgStore<Payload>>> {
@@ -394,6 +397,40 @@ impl OrgService {
         let mut g = self.guard();
         let s = g.as_mut().ok_or_else(|| inv("조직 파일이 잠겨 있습니다"))?;
         f(s)
+    }
+
+    /// Remember servers that have to be brought in line (a remote change was made on the organization file).
+    pub fn mark_pending(&self, ids: impl IntoIterator<Item = String>) {
+        let mut g = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+        for id in ids {
+            g.entry(id).or_insert((0, None));
+        }
+    }
+
+    /// The servers to try now (not tried in the last minute).
+    pub fn due_pending(&self) -> Vec<String> {
+        let t = now();
+        self.pending.lock().unwrap_or_else(|e| e.into_inner()).iter().filter(|(_, (next, _))| *next <= t).map(|(id, _)| id.clone()).collect()
+    }
+
+    pub fn pending_done(&self, id: &str) {
+        self.pending.lock().unwrap_or_else(|e| e.into_inner()).remove(id);
+    }
+
+    pub fn pending_failed(&self, id: &str, why: String) {
+        self.pending.lock().unwrap_or_else(|e| e.into_inner()).insert(id.to_string(), (now() + 60, Some(why)));
+    }
+
+    /// Names of the servers still waiting to be brought in line, with the last error if there was one.
+    pub fn pending_names(&self) -> Vec<(String, Option<String>)> {
+        let g = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+        let names: BTreeMap<String, String> = self.with(|s| Ok(s.data().org.servers.iter().map(|x| (x.id.clone(), x.name.clone())).collect())).unwrap_or_default();
+        g.iter().map(|(id, (_, err))| (names.get(id).cloned().unwrap_or_else(|| id.clone()), err.clone())).collect()
+    }
+
+    /// The servers a member's access touches (where a change to the member has to be carried out).
+    pub fn servers_of(&self, id: &str) -> Result<Vec<AffectedServer>> {
+        self.with(|s| Ok(Self::servers_touching(s, id)))
     }
 
     pub fn status(&self) -> OrgStatus {
@@ -866,7 +903,12 @@ impl OrgService {
     /// recording rules changed ...) and save where it ended. Whoever calls this has not done the thing yet: when
     /// this fails, the thing is not done.
     pub(crate) fn audit_in(&self, s: &mut OrgStore<Payload>, what: &str, detail: &str) -> Result<()> {
-        self.audit_in_to(s, what, detail, None)
+        self.audit_in_to(s, what, detail, None, None)
+    }
+
+    /// [`audit_in`], written in the name of `who` (a sub-admin acting through the link): who did it is part of the record.
+    pub(crate) fn audit_in_by(&self, s: &mut OrgStore<Payload>, who: &str, what: &str, detail: &str) -> Result<()> {
+        self.audit_in_to(s, what, detail, None, Some(who.to_string()))
     }
 
     /// The key the audit chain is sealed with: derived from a secret inside the encrypted organization file, so a
@@ -876,8 +918,8 @@ impl OrgService {
     }
 
     /// [`audit_in`], and the line also goes to `also` (the collector that was set before a change of the target).
-    fn audit_in_to(&self, s: &mut OrgStore<Payload>, what: &str, detail: &str, also: Option<ess_host::auditlog::SyslogTarget>) -> Result<()> {
-        let who = s.data().org.root().username.clone();
+    fn audit_in_to(&self, s: &mut OrgStore<Payload>, what: &str, detail: &str, also: Option<ess_host::auditlog::SyslogTarget>, by: Option<String>) -> Result<()> {
+        let who = by.unwrap_or_else(|| s.data().org.root().username.clone());
         let key = Self::audit_key(s);
         let done = ess_host::auditlog::append(&self.audit_path(), &key, s.data().audit_head.as_ref(), now(), &who, what, detail).map_err(|e| inv(format!("감사 기록을 쓰지 못해 중단했습니다: {e}")))?;
         s.data_mut().audit_head = Some(done.head);
@@ -924,7 +966,7 @@ impl OrgService {
             s.data_mut().settings.syslog = target;
             // the collector that was used until now hears about it too (switching forwarding off or to another host
             // must not be something it never learns)
-            if let Err(e) = self.audit_in_to(s, "syslog_set", &what, before.clone()) {
+            if let Err(e) = self.audit_in_to(s, "syslog_set", &what, before.clone(), None) {
                 s.data_mut().settings.syslog = before;
                 return Err(e);
             }
@@ -1003,12 +1045,17 @@ impl OrgService {
     }
 
     fn add_member_inner(&self, role: Role, username: &str, parent_id: Option<&str>, allowed: Option<String>) -> Result<NewMember> {
+        self.add_member_core(None, role, username, parent_id, allowed)
+    }
+
+    /// [`add_member_inner`], done by `actor_in` (a sub-admin adding a user of their own) instead of the root.
+    pub(crate) fn add_member_core(&self, actor_in: Option<&str>, role: Role, username: &str, parent_id: Option<&str>, allowed: Option<String>) -> Result<NewMember> {
         self.with(|s| {
             let default_pw = s.data().settings.default_password.clone().ok_or_else(|| inv(NEED_DEFAULT_PASSWORD))?;
             if username == admin_account_name(&s.data().org.name, &s.data().org.root().username) {
                 return Err(inv("이 이름은 조직이 서버에서 관리용으로 쓰는 계정 이름입니다. 다른 이름을 쓰세요"));
             }
-            let actor = Self::root_id(s);
+            let actor = actor_in.map(str::to_string).unwrap_or_else(|| Self::root_id(s));
             let t = now();
             let id = new_id();
             // An account can only be created with a hash; the real one is made right after.
@@ -1065,9 +1112,13 @@ impl OrgService {
     /// The name shown for a member and the labels (e.g. departments) put on them. Neither changes who the person
     /// is on the servers: the account name stays. An empty name means "show the account name".
     pub fn set_member_profile(&self, id: &str, display_name: &str, tags: &[String]) -> Result<()> {
+        self.set_member_profile_as(None, id, display_name, tags)
+    }
+
+    pub fn set_member_profile_as(&self, actor_in: Option<&str>, id: &str, display_name: &str, tags: &[String]) -> Result<()> {
         let (name, clean) = self.check_profile(display_name, tags)?;
         self.with(|s| {
-            let actor = Self::root_id(s);
+            let actor = actor_in.map(str::to_string).unwrap_or_else(|| Self::root_id(s));
             authz::can(&s.data().org, &actor, &Action::SetDisabled { user: id.to_string() }, now()).map_err(org_err)?;
             let m = s.data().org.member(id).ok_or_else(|| inv("구성원을 찾을 수 없습니다"))?;
             let account = m.username.clone();
@@ -1086,9 +1137,13 @@ impl OrgService {
 
     /// Change the one address or range a member may sign in from. What the member has open ends now.
     pub fn set_member_net(&self, id: &str, allowed_ip: &str) -> Result<()> {
+        self.set_member_net_as(None, id, allowed_ip)
+    }
+
+    pub fn set_member_net_as(&self, actor_in: Option<&str>, id: &str, allowed_ip: &str) -> Result<()> {
         let net = net::AllowedNet::parse(allowed_ip).map_err(inv)?;
         self.with(|s| {
-            let actor = Self::root_id(s);
+            let actor = actor_in.map(str::to_string).unwrap_or_else(|| Self::root_id(s));
             authz::can(&s.data().org, &actor, &Action::SetDisabled { user: id.to_string() }, now()).map_err(org_err)?;
             let m = s.data().org.member(id).ok_or_else(|| inv("구성원을 찾을 수 없습니다"))?;
             if m.role == Role::Root {
@@ -1111,15 +1166,19 @@ impl OrgService {
 
     /// A new initial password, and the second factor is cleared so the person sets it up again (a lost phone, a forgotten password).
     pub fn reset_member(&self, id: &str) -> Result<NewMember> {
-        let shown = self.reset_member_inner(id)?;
+        self.reset_member_as(None, id)
+    }
+
+    pub fn reset_member_as(&self, actor_in: Option<&str>, id: &str) -> Result<NewMember> {
+        let shown = self.reset_member_inner(actor_in, id)?;
         // a reset is what an administrator does after a suspected compromise: whatever is open ends now
         self.link_forget_member(id);
         Ok(shown)
     }
 
-    fn reset_member_inner(&self, id: &str) -> Result<NewMember> {
+    fn reset_member_inner(&self, actor_in: Option<&str>, id: &str) -> Result<NewMember> {
         self.with(|s| {
-            let actor = Self::root_id(s);
+            let actor = actor_in.map(str::to_string).unwrap_or_else(|| Self::root_id(s));
             let t = now();
             authz::can(&s.data().org, &actor, &Action::ResetPassword { user: id.to_string() }, t).map_err(org_err)?;
             authz::can(&s.data().org, &actor, &Action::ResetTotp { user: id.to_string() }, t).map_err(org_err)?;
@@ -1153,16 +1212,20 @@ impl OrgService {
 
     /// Disable or enable. Returns the servers that now have to be brought in line (the caller does that).
     pub fn set_disabled(&self, id: &str, disabled: bool) -> Result<Vec<AffectedServer>> {
-        let r = self.set_disabled_inner(id, disabled);
+        self.set_disabled_as(None, id, disabled)
+    }
+
+    pub fn set_disabled_as(&self, actor_in: Option<&str>, id: &str, disabled: bool) -> Result<Vec<AffectedServer>> {
+        let r = self.set_disabled_inner(actor_in, id, disabled);
         if r.is_ok() && disabled {
             self.link_forget_member(id);
         }
         r
     }
 
-    fn set_disabled_inner(&self, id: &str, disabled: bool) -> Result<Vec<AffectedServer>> {
+    fn set_disabled_inner(&self, actor_in: Option<&str>, id: &str, disabled: bool) -> Result<Vec<AffectedServer>> {
         self.with(|s| {
-            let actor = Self::root_id(s);
+            let actor = actor_in.map(str::to_string).unwrap_or_else(|| Self::root_id(s));
             authz::can(&s.data().org, &actor, &Action::SetDisabled { user: id.to_string() }, now()).map_err(org_err)?;
             let affected = Self::servers_touching(s, id);
             s.data_mut().org.set_disabled(id, disabled).map_err(org_err)?;
@@ -1506,8 +1569,12 @@ impl OrgService {
     // ---- grants -------------------------------------------------------------------------------------
 
     pub fn grant(&self, user_id: &str, server_id: &str, expires_at: Option<u64>, sudo: bool) -> Result<()> {
+        self.grant_as(None, user_id, server_id, expires_at, sudo)
+    }
+
+    pub fn grant_as(&self, actor_in: Option<&str>, user_id: &str, server_id: &str, expires_at: Option<u64>, sudo: bool) -> Result<()> {
         self.with(|s| {
-            let actor = Self::root_id(s);
+            let actor = actor_in.map(str::to_string).unwrap_or_else(|| Self::root_id(s));
             let t = now();
             authz::can_grant(&s.data().org, &actor, user_id, server_id, sudo, t).map_err(org_err)?;
             s.data_mut().org.grant(Grant { user_id: user_id.to_string(), server_id: server_id.to_string(), granted_by: actor, expires_at, sudo }, t).map_err(org_err)?;
@@ -1516,8 +1583,12 @@ impl OrgService {
     }
 
     pub fn revoke(&self, user_id: &str, server_id: &str) -> Result<()> {
+        self.revoke_as(None, user_id, server_id)
+    }
+
+    pub fn revoke_as(&self, actor_in: Option<&str>, user_id: &str, server_id: &str) -> Result<()> {
         self.with(|s| {
-            let actor = Self::root_id(s);
+            let actor = actor_in.map(str::to_string).unwrap_or_else(|| Self::root_id(s));
             authz::can(&s.data().org, &actor, &Action::RevokeServer { user: user_id.to_string(), server: server_id.to_string() }, now()).map_err(org_err)?;
             s.data_mut().org.revoke(user_id, server_id).map_err(org_err)?;
             s.save().map_err(org_err)

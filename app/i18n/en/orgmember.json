@@ -72,5 +72,18 @@
  "나 (관리자)": "Me (admin)",
  "관리자에게서 이어받음": "Inherited from the admin",
  "직접 부여": "Granted directly",
- "접속 가능한 서버 없음": "No server can be reached"
+ "접속 가능한 서버 없음": "No server can be reached",
+ "서버에 반영하는 중입니다: {0}": "Bringing the servers in line: {0}",
+ "본인이 첫 로그인에서 비밀번호를 바꾸고, 2단계 인증을 직접 등록합니다.": "They change the password at the first sign-in and set up the second factor themselves.",
+ "이 사람은 이 주소에서만 호스트에 로그인할 수 있습니다. IP 주소 하나(203.0.113.7)나 대역 하나(10.0.0.0/24)만 적습니다.": "This person can sign in to the host only from this address. Enter one IP address (203.0.113.7) or one range (10.0.0.0/24).",
+ "새 사용자는 내가 접속할 수 있는 서버를 기본으로 이어받습니다.": "A new user takes over the servers I can reach by default.",
+ "이어받음": "inherited",
+ "무기한": "no limit",
+ "접속할 수 있는 서버": "Servers they can reach",
+ "내 서버를 이어받음 (이어받기는 조직 관리자가 끌 수 있습니다)": "Takes over my server (the organization administrator can switch this off)",
+ "접속 권한을 회수했습니다": "Access revoked",
+ "서버 허용": "Allow a server",
+ "내가 접속할 수 있는 서버만 줄 수 있습니다. sudo 권한은 조직 관리자만 줍니다.": "You can only give servers you can reach yourself. Only the organization administrator gives sudo.",
+ "활성화했습니다": "Enabled",
+ "비활성화했습니다": "Disabled"
 }

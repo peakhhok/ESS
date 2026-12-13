@@ -1388,3 +1388,4 @@ select.org-gold, option.org-gold { color: #e5b400; }
 .org-team { display: flex; flex-direction: column; gap: 6px; }
 .org-team-row { flex-direction: column; align-items: stretch; gap: 6px; }
 .org-team-servers { display: flex; flex-wrap: wrap; gap: 6px; }
+.org-grant-add { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }

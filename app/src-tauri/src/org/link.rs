@@ -589,6 +589,92 @@ impl OrgService {
             people.extend(org.children_of(&id).into_iter().filter(|m| m.role == Role::User).map(person));
             Ok(json!({ "me": id, "org": org.name, "members": people }))
         })
+        .map(|mut v| {
+            // servers still being brought in line after a change (the host does it by itself)
+            v["pending"] = Value::Array(self.pending_names().into_iter().map(|(name, error)| json!({ "name": name, "error": error })).collect());
+            v
+        })
+    }
+
+    /// A change a sub-admin makes to their own part of the organization from their PC. The person is found from the login
+    /// token, every change goes through the same `authz` rules the host's own screen uses (acting as that sub-admin: only
+    /// their own users, only servers they hold themselves, never sudo, never anything of the root), and the result is
+    /// written to the audit log in the sub-admin's name. The servers touched are remembered so the host brings them in
+    /// line by itself (see [`OrgService::due_pending`]).
+    pub fn link_team_act(&self, tok: &str, req: &Value) -> Result<Value> {
+        let t = now();
+        let (id, _) = self.session(tok, &[Stage::Ready], t)?;
+        let me = self.with(|s| {
+            let m = Self::live_member(s, &id)?;
+            if m.role != Role::SubAdmin {
+                return Err(inv("이 화면은 부관리자만 쓸 수 있습니다"));
+            }
+            Ok(m.username)
+        })?;
+        let act = text(req, "act");
+        let done = self.team_do(&id, &act, req);
+        let (what, detail) = match &done {
+            Ok((_, _, d)) => (format!("team_{act}"), d.clone()),
+            Err(e) => (format!("team_{act}_refused"), format!("{} ({})", text(req, "user_id"), e.to_string().trim_start_matches("invalid input: "))),
+        };
+        let logged = self.with(|s| self.audit_in_by(s, &me, &what, &detail));
+        let (value, affected, _) = done?;
+        logged.map_err(|e| inv(format!("처리했지만 감사 기록을 쓰지 못했습니다: {e}")))?;
+        self.mark_pending(affected.into_iter().map(|a| a.id));
+        Ok(value)
+    }
+
+    fn team_do(&self, actor: &str, act: &str, req: &Value) -> Result<(Value, Vec<AffectedServer>, String)> {
+        let uid = text(req, "user_id");
+        let name_of = |id: &str| self.with(|s| Ok(s.data().org.member(id).map(|m| m.username.clone()).unwrap_or_default()));
+        let tags: Vec<String> = req.get("tags").and_then(Value::as_array).map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default();
+        match act {
+            "add_user" => {
+                let username = text(req, "username").trim().to_string();
+                let display = text(req, "display_name");
+                self.check_profile(&display, &tags)?;
+                let net = net::AllowedNet::parse(&text(req, "allowed_ip")).map_err(inv)?;
+                let made = self.add_member_core(Some(actor), Role::User, &username, Some(actor), Some(net.text()))?;
+                let new_id = self.view()?.members.iter().find(|m| m.username == username).map(|m| m.id.clone()).ok_or_else(|| inv("구성원을 찾을 수 없습니다"))?;
+                if !display.trim().is_empty() || !tags.is_empty() {
+                    self.set_member_profile_as(Some(actor), &new_id, &display, &tags)?;
+                }
+                let affected = self.servers_of(&new_id)?;
+                Ok((json!({ "ok": true, "username": made.username, "initial_password": made.initial_password }), affected, format!("{username} 추가")))
+            }
+            "set_disabled" => {
+                let disabled = req.get("disabled").and_then(Value::as_bool).unwrap_or(false);
+                let affected = self.set_disabled_as(Some(actor), &uid, disabled)?;
+                Ok((json!({ "ok": true }), affected, format!("{} {}", name_of(&uid)?, if disabled { "비활성" } else { "활성" })))
+            }
+            "reset" => {
+                let m = self.reset_member_as(Some(actor), &uid)?;
+                Ok((json!({ "ok": true, "username": m.username, "initial_password": m.initial_password }), Vec::new(), format!("{} 비밀번호·2단계 초기화", m.username)))
+            }
+            "set_net" => {
+                let ip = text(req, "allowed_ip");
+                self.set_member_net_as(Some(actor), &uid, &ip)?;
+                Ok((json!({ "ok": true }), Vec::new(), format!("{} 허용 IP {}", name_of(&uid)?, ip.trim())))
+            }
+            "set_profile" => {
+                let display = text(req, "display_name");
+                self.set_member_profile_as(Some(actor), &uid, &display, &tags)?;
+                Ok((json!({ "ok": true }), Vec::new(), format!("{} 표시 이름·태그", name_of(&uid)?)))
+            }
+            "grant" | "revoke" => {
+                let sid = text(req, "server_id");
+                let sname = self.with(|s| Ok(s.data().org.server(&sid).map(|x| x.name.clone()).unwrap_or_default()))?;
+                let affected = vec![AffectedServer { id: sid.clone(), name: sname.clone() }];
+                if act == "grant" {
+                    let days = req.get("days").and_then(Value::as_u64).filter(|d| (1..=3650).contains(d));
+                    self.grant_as(Some(actor), &uid, &sid, days.map(|d| now() + d * 86_400), false)?;
+                } else {
+                    self.revoke_as(Some(actor), &uid, &sid)?;
+                }
+                Ok((json!({ "ok": true }), affected, format!("{} → {} {}", name_of(&uid)?, sname, if act == "grant" { "접속 허용" } else { "접속 회수" })))
+            }
+            _ => Err(inv("알 수 없는 요청입니다")),
+        }
     }
 
     /// A certificate for the member's temporary public key, for one server they may reach now.
@@ -953,6 +1039,7 @@ fn handle_blocking(svc: &OrgService, ip: IpAddr, req: &Value) -> Value {
         "totp_begin" => svc.link_totp_begin(&tok).map(|i| json!({ "ok": true, "secret": i.secret, "uri": i.uri, "recovery_codes": i.recovery_codes })),
         "totp_confirm" => svc.link_totp_confirm(&tok, &text(req, "code")).map(|st| json!({ "ok": true, "stage": st })),
         "servers" => svc.link_servers(&tok).map(|v| json!({ "ok": true, "servers": v, "record": svc.link_record_flags().0, "record_required": svc.link_record_flags().1 })),
+        "team_act" => svc.link_team_act(&tok, req).map(|v| json!({ "ok": true, "result": v })),
         "team" => svc.link_team(&tok).map(|v| json!({ "ok": true, "team": v })),
         "issue" => svc.link_issue(&tok, &text(req, "server_id"), &text(req, "public_key")).map(|i| json!({ "ok": true, "certificate": i.certificate, "account": i.account, "host": i.host, "port": i.port, "server_name": i.server_name, "valid_before": i.valid_before, "host_key_fingerprint": i.host_key_fingerprint, "record": svc.link_record_flags().0, "record_required": svc.link_record_flags().1 })),
         "rec_start" => svc.link_rec_start(&tok, &text(req, "server_id"), ip).map(|id| json!({ "ok": true, "rec_id": id })),
@@ -1043,6 +1130,77 @@ mod tests {
         let (tok, _, _) = onboard(&s, &initial);
         assert!(s.link_team(&tok).is_err());
         assert!(s.link_team("nope").is_err());
+    }
+
+    #[test]
+    fn a_sub_admin_changes_their_own_users_only_and_every_change_is_logged_in_their_name() {
+        let (_d, s, _initial, _park, web) = setup(None);
+        let db = s.add_server("db", "10.0.0.2", 22, "vault-db").unwrap();
+        let kim = s.add_member_in(Role::SubAdmin, "kim", None, IP).unwrap();
+        s.add_member_in(Role::SubAdmin, "choi", None, IP).unwrap();
+        let id_of = |name: &str| s.view().unwrap().members.iter().find(|m| m.username == name).unwrap().id.clone();
+        let (kim_id, choi_id) = (id_of("kim"), id_of("choi"));
+        s.add_member_in(Role::User, "han", Some(&kim_id), IP).unwrap();
+        s.add_member_in(Role::User, "oh", Some(&choi_id), IP).unwrap();
+        s.grant(&kim_id, &web, None, false).unwrap(); // kim holds web, not db
+        let l = s.link_login(ip(), "kim", &kim.initial_password, "").unwrap();
+        s.link_change_password(&l.token, &kim.initial_password, NEW_PW).unwrap();
+        let info = s.link_totp_begin(&l.token).unwrap();
+        let secret = data_encoding::BASE32_NOPAD.decode(info.secret.as_bytes()).unwrap();
+        s.link_totp_confirm(&l.token, &totp::code_at(&secret, now())).unwrap();
+        let act = |v: Value| s.link_team_act(&l.token, &v);
+        let (han, oh) = (id_of("han"), id_of("oh"));
+
+        // add a user: under kim, with a name and a label, who inherits kim's servers (so web has to be brought in line)
+        let made = act(json!({ "act": "add_user", "username": "min", "display_name": "민 사원", "tags": ["영업"], "allowed_ip": IP })).unwrap();
+        assert_eq!(made["username"], "min");
+        assert!(!made["initial_password"].as_str().unwrap().is_empty());
+        let min = s.view().unwrap().members.into_iter().find(|m| m.username == "min").unwrap();
+        assert_eq!((min.parent.as_deref(), min.display_name.as_str(), min.tags.len()), (Some(kim_id.as_str()), "민 사원", 1));
+        assert_eq!(s.pending_names().iter().map(|p| p.0.as_str()).collect::<Vec<_>>(), vec!["web"]);
+        s.pending_done(&web);
+
+        // disable / enable, a new address, a new name, a reset
+        act(json!({ "act": "set_disabled", "user_id": han, "disabled": true })).unwrap();
+        assert!(s.view().unwrap().members.iter().find(|m| m.id == han).unwrap().disabled);
+        act(json!({ "act": "set_disabled", "user_id": han, "disabled": false })).unwrap();
+        act(json!({ "act": "set_net", "user_id": han, "allowed_ip": "10.9.0.0/24" })).unwrap();
+        act(json!({ "act": "set_profile", "user_id": han, "display_name": "한 대리", "tags": ["지원"] })).unwrap();
+        let v = s.view().unwrap();
+        let h = v.members.iter().find(|m| m.id == han).unwrap();
+        assert_eq!((h.allowed_ip.as_deref(), h.display_name.as_str()), (Some("10.9.0.0/24"), "한 대리"));
+        let r = act(json!({ "act": "reset", "user_id": han })).unwrap();
+        assert!(r["initial_password"].as_str().is_some_and(|p| !p.is_empty()));
+
+        // grants: a server kim holds, yes; one kim does not hold, no; never sudo (the request cannot ask for it)
+        act(json!({ "act": "grant", "user_id": han, "server_id": web, "days": 7 })).unwrap();
+        assert!(s.has_grant(&han, &web).unwrap());
+        assert!(act(json!({ "act": "grant", "user_id": han, "server_id": db })).is_err());
+        act(json!({ "act": "revoke", "user_id": han, "server_id": web })).unwrap();
+        assert!(!s.has_grant(&han, &web).unwrap());
+        assert!(!s.view().unwrap().grants.iter().any(|g| g.user_id == han && g.sudo));
+
+        // somebody else's user, a sub-admin, the root: all refused, and nothing changed
+        assert!(act(json!({ "act": "set_disabled", "user_id": oh, "disabled": true })).is_err());
+        assert!(act(json!({ "act": "reset", "user_id": oh })).is_err());
+        assert!(act(json!({ "act": "set_disabled", "user_id": choi_id, "disabled": true })).is_err());
+        assert!(act(json!({ "act": "set_disabled", "user_id": kim_id, "disabled": true })).is_err());
+        assert!(act(json!({ "act": "set_net", "user_id": oh, "allowed_ip": IP })).is_err());
+        assert!(act(json!({ "act": "bogus" })).is_err());
+        assert!(!s.view().unwrap().members.iter().find(|m| m.id == oh).unwrap().disabled);
+
+        // an ordinary user has no way in
+        let (_d2, s2, initial, park, _w) = setup(None);
+        let (tok, _, _) = onboard(&s2, &initial);
+        assert!(s2.link_team_act(&tok, &json!({ "act": "set_disabled", "user_id": park, "disabled": true })).is_err());
+
+        // the log carries the sub-admin's name, for what was done and for what was refused
+        let r = s.audit_report().unwrap();
+        assert!(r.ok, "{}", r.problem);
+        let all: Vec<(String, String, String)> = r.recent.iter().map(|e| (e.who.clone(), e.what.clone(), e.detail.clone())).collect();
+        assert!(all.iter().any(|(who, what, d)| who == "kim" && what == "team_add_user" && d.contains("min")), "{all:?}");
+        assert!(all.iter().any(|(who, what, _)| who == "kim" && what == "team_set_disabled_refused"), "{all:?}");
+        assert!(all.iter().all(|(who, what, _)| !what.starts_with("team_") || who == "kim"));
     }
 
     #[test]

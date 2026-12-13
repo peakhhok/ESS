@@ -184,6 +184,23 @@ async fn ensure_admin(org: &OrgService, server_id: &str, server: &ess_core::mode
 }
 
 /// Make one server match the organization: allow whoever should have access, take it from whoever should not.
+/// Bring one server in line after a sub-admin changed something from their PC: through the organization's own
+/// account only (nobody is there to type a sudo password). `Ok` also when there is nothing to do.
+pub(crate) async fn sync_for_team(state: &State<'_, AppState>, server_id: &str) -> R<()> {
+    let o = org(state)?;
+    if !o.is_enrolled(server_id).map_err(e)? {
+        return Ok(());
+    }
+    if !o.has_admin(server_id).map_err(e)? {
+        return Err("이 서버에는 조직 관리 계정이 없어, 호스트 관리자가 '접속 권한 동기화'를 눌러야 반영됩니다".into());
+    }
+    let r = sync(state, server_id, &Sudo { sudo_password: None, use_login_password: false }).await?;
+    if let Some(bad) = r.results.iter().find(|x| !x.ok) {
+        return Err(format!("{}: {}", bad.account, bad.message));
+    }
+    Ok(())
+}
+
 async fn sync(state: &State<'_, AppState>, server_id: &str, sudo: &Sudo) -> R<SyncReport> {
     let org = org(state)?;
     let first = org.sync_plan(server_id).map_err(e)?;

@@ -90,6 +90,7 @@ pub async fn call(state: State<'_, AppState>, op: &str, a: Value) -> R<Value> {
             ok(json!({ "servers": list, "changed": changed }))
         }
         "m_team" => ok(m.m_team().await.map_err(e)?),
+        "m_team_act" => ok(m.m_team_act(a.clone()).await.map_err(e)?),
         "m_connect_server" => {
             #[derive(Deserialize)]
             struct A {

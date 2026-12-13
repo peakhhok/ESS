@@ -2243,6 +2243,26 @@ pub fn run() {
                 });
             }
 
+            // A sub-admin changed something from their PC: the servers it touches are brought in line here, with the
+            // organization's own account (nobody is at this PC to type a sudo password).
+            #[cfg(feature = "host")]
+            {
+                let handle = app.handle().clone();
+                let o = org_svc.clone();
+                tauri::async_runtime::spawn(async move {
+                    loop {
+                        tokio::time::sleep(Duration::from_secs(5)).await;
+                        for id in o.due_pending() {
+                            let state = handle.state::<AppState>();
+                            match org_cmds::sync_for_team(&state, &id).await {
+                                Ok(()) => o.pending_done(&id),
+                                Err(why) => o.pending_failed(&id, why),
+                            }
+                        }
+                    }
+                });
+            }
+
             // Idle auto-lock watchdog.
             let handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
