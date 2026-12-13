@@ -129,13 +129,15 @@ fi
 
 # --- account inventory ---
 awk -F: '{print "ESS_ACCT=" $1 ":" $3 ":" $4 ":" $6 ":" $7}' /etc/passwd 2>/dev/null
-getent group sudo wheel admin adm docker lxd libvirt disk 2>/dev/null | sed 's/^/ESS_GRP=/'
+getent group sudo wheel admin adm docker lxd libvirt disk ess-root ess-admins 2>/dev/null | sed 's/^/ESS_GRP=/'
 if [ -r /etc/shadow ]; then
   awk -F: '{ s = ($2=="") ? "empty" : (substr($2,1,1)=="!" || substr($2,1,1)=="*") ? "locked" : "set"; print "ESS_SH=" $1 ":" s ":" $3 ":" $8 }' /etc/shadow 2>/dev/null
 fi
 # accounts and sudo rules the organization part of ESS made (marked in the account's comment field and in the
 # header of its own sudoers file), so the report can tell them from hand-made ones
 awk -F: '$5=="ESS managed" {print "ESS_ORGACCT=" $1}' /etc/passwd 2>/dev/null
+# the organization's name (a root-owned file next to the principals files; absent on servers set up by older versions)
+[ -r /etc/ssh/auth_principals/.ess-org ] && head -n 1 /etc/ssh/auth_principals/.ess-org 2>/dev/null | cut -c1-200 | sed 's/^/ESS_ORGNAME=/'
 if [ -r "$SUDF" ]; then
   for f in "$SUDD"/ess-*; do
     [ -f "$f" ] || continue
@@ -434,6 +436,8 @@ pub(crate) struct Facts {
     pub sudo_rules: Vec<String>,
     /// Accounts the organization part of ESS made (comment field `ESS managed`).
     pub org_accts: Vec<String>,
+    /// The organization's name the server has on file (cleaned; empty when it has none).
+    pub org_label: String,
     /// The sudo rules in the sudoers files ESS wrote for those accounts.
     pub sudo_org: Vec<String>,
     pub last: BTreeMap<String, String>,
@@ -626,6 +630,7 @@ pub(crate) fn parse_facts(out: &str) -> Facts {
             }
             "ESS_SUDORULE" => f.sudo_rules.push(v),
             "ESS_ORGACCT" => f.org_accts.push(v),
+            "ESS_ORGNAME" => f.org_label = crate::orgsrv::clean_org_label(&v),
             "ESS_SUDO_ORG" => f.sudo_org.push(v),
             "ESS_LASTCMD" => f.last_ok = true,
             "ESS_LAST" => {
@@ -2198,6 +2203,36 @@ ESS_SUDO_ORG=submaster ALL=(ALL) NOPASSWD: ALL\nESS_ORGACCT=submaster\nESS_ACCT=
         // the account list says who made the account
         let accts = accounts_of(&f);
         assert!(accts.iter().find(|a| a.name == "submaster").unwrap().notes.iter().any(|n| n.contains("조직 기능이 만든")));
+    }
+
+    #[test]
+    fn the_report_says_whose_account_it_is_and_what_it_is_in_the_organization() {
+        let base = "ESS_UID=0\nESS_BEGIN\nESS_SHADOW=1\nESS_SUDOERS_READ=1\n\
+ESS_ACCT=acmeroot:1001:1001:/home/acmeroot:/bin/bash\nESS_ACCT=boss:1002:1002:/home/boss:/bin/bash\nESS_ACCT=need-top:1003:1003:/home/need-top:/bin/bash\nESS_ACCT=hand:1004:1004:/home/hand:/bin/bash\n\
+ESS_ORGACCT=acmeroot\nESS_ORGACCT=boss\nESS_ORGACCT=need-top\n\
+ESS_GRP=ess-root:x:990:acmeroot\nESS_GRP=ess-admins:x:991:boss,hand\n";
+        let note = |facts: &str, who: &str| -> String {
+            let f = parse_facts(&format!("{base}{facts}"));
+            accounts_of(&f).into_iter().find(|a| a.name == who).unwrap().notes.join(" | ")
+        };
+        let named = "ESS_ORGNAME=Acme 본사\n";
+        let n = note(named, "acmeroot");
+        assert!(n.contains("'Acme 본사' 조직의 ROOT") && n.contains("조직 기능이 만든"), "{n}");
+        let n = note(named, "boss");
+        assert!(n.contains("'Acme 본사' 조직의 관리자 계정"), "{n}");
+        let n = note(named, "need-top");
+        assert!(n.contains("'Acme 본사' 조직의 구성원 계정"), "{n}");
+        // a server set up by an older version has neither label: the old wording stays
+        let n = note("", "need-top");
+        assert!(n.contains("ESS 의 조직 기능이 만든 계정입니다") && !n.contains("ROOT") && !n.contains("관리자"), "{n}");
+        let n = note("", "acmeroot");
+        assert!(n.contains("조직의 ROOT"), "role without a name still says what it is: {n}");
+        // a hand-made account is never taken for the organization's by being put in a label group
+        let n = note(named, "hand");
+        assert!(!n.contains("ESS 의"), "{n}");
+        // the name read from the server is cleaned again (it is shown on screen)
+        let n = note("ESS_ORGNAME=<b>x</b>\n", "boss");
+        assert!(!n.contains('<') && !n.contains('>') && n.contains("'bxb' 조직"), "{n}");
     }
 
     const ACCTS: &str = "ESS_UID=0\nESS_BEGIN\nESS_NOW=1000000000\nESS_SHADOW=1\nESS_SUDOERS_READ=1\n\

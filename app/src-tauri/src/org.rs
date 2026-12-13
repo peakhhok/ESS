@@ -365,6 +365,10 @@ pub struct AffectedServer {
 pub struct Found {
     pub access: BTreeSet<String>,
     pub sudo: BTreeSet<String>,
+    /// The label group each account is in on the server (see `ess_ssh::ROOT_GROUP`); an account in none is not listed.
+    pub roles: BTreeMap<String, ess_ssh::OrgRole>,
+    /// The organization name the server has on file; `None` = not looked at (then the name is never compared).
+    pub label: Option<String>,
 }
 
 /// What to do on one server to make it match the organization.
@@ -376,6 +380,10 @@ pub struct SyncPlan {
     /// The members of `allow` who also get sudo (the others have it taken away).
     pub sudo: BTreeSet<String>,
     pub deny: Vec<String>,
+    /// What each member of `allow` is in the organization (picks the label group on the server).
+    pub roles: BTreeMap<String, ess_ssh::OrgRole>,
+    /// The organization's name for the server's label file (cleaned).
+    pub label: String,
 }
 
 impl SyncPlan {
@@ -583,6 +591,14 @@ impl OrgService {
             .filter(|m| !m.disabled && m.role != Role::Root)
             .filter(|m| org.effective_grant(&m.id, server_id, t).is_some())
             .map(|m| m.username.clone())
+            .collect()
+    }
+
+    /// What each member is in the organization, for the label groups on the servers (the root's own account is handled apart).
+    fn role_of(org: &Org) -> BTreeMap<String, ess_ssh::OrgRole> {
+        org.members
+            .iter()
+            .map(|m| (m.username.clone(), if m.role == Role::SubAdmin { ess_ssh::OrgRole::Admin } else { ess_ssh::OrgRole::Member }))
             .collect()
     }
 
@@ -1430,6 +1446,12 @@ impl OrgService {
         self.with(|s| Ok(admin_account_name(&s.data().org.name, &s.data().org.root().username)))
     }
 
+    /// The file paths on target servers, with the organization's name for the server's label file.
+    pub fn server_paths(&self) -> ess_ssh::OrgPaths {
+        let label = self.with(|s| Ok(ess_ssh::clean_org_label(&s.data().org.name))).unwrap_or_default();
+        ess_ssh::OrgPaths { org_label: label, ..Default::default() }
+    }
+
     /// Whether work on this server goes through the organization's own account.
     pub fn has_admin(&self, server_id: &str) -> Result<bool> {
         self.with(|s| Ok(s.data().admin_on.contains(server_id)))
@@ -1679,10 +1701,18 @@ impl OrgService {
                 None => (s.data().access.get(server_id).cloned().unwrap_or_default(), s.data().sudo_access.get(server_id).cloned().unwrap_or_default()),
             };
             // Allow whoever lacks access, and whoever has access but the wrong sudo state.
-            let allow: Vec<String> = wanted.iter().filter(|u| !have.contains(*u) || wanted_sudo.contains(*u) != have_sudo.contains(*u)).cloned().collect();
+            let roles = Self::role_of(&s.data().org);
+            let label = ess_ssh::clean_org_label(&s.data().org.name);
+            // A scan also tells which label group each account is in and which organization name the server has on file: an
+            // account set up by an older version (no label yet) is looked at again, once, so the label gets written.
+            let stale = |u: &String| match found {
+                Some(f) => f.roles.get(u).copied().unwrap_or(ess_ssh::OrgRole::Member) != roles.get(u).copied().unwrap_or(ess_ssh::OrgRole::Member) || f.label.as_ref().is_some_and(|l| !label.is_empty() && *l != label),
+                None => false,
+            };
+            let allow: Vec<String> = wanted.iter().filter(|u| !have.contains(*u) || wanted_sudo.contains(*u) != have_sudo.contains(*u) || stale(u)).cloned().collect();
             // Deny whoever should not have access — and whoever has a sudo file without any right to be there.
             let deny: Vec<String> = have.union(&have_sudo).filter(|u| !wanted.contains(*u)).cloned().collect();
-            Ok(SyncPlan { server_id: server_id.to_string(), vault_server_id: sv.admin_key_ref.clone(), allow, sudo: wanted_sudo, deny })
+            Ok(SyncPlan { server_id: server_id.to_string(), vault_server_id: sv.admin_key_ref.clone(), allow, sudo: wanted_sudo, deny, roles, label })
         })
     }
 
@@ -2402,12 +2432,42 @@ mod tests {
         s.grant(&choi, &web, None, false).unwrap();
         // the record says park is installed (a save was lost); the server shows choi and a stranger the host never knew
         s.record_sync(&web, true, &[("park".into(), true)]).unwrap();
-        let found = Found { access: ["choi".to_string(), "olduser".to_string()].into(), sudo: BTreeSet::new() };
+        let found = Found { access: ["choi".to_string(), "olduser".to_string()].into(), sudo: BTreeSet::new(), ..Default::default() };
         let plan = s.sync_plan_with(&web, Some(&found)).unwrap();
         assert_eq!(plan.allow, vec!["park".to_string()], "park is missing on the server");
         assert_eq!(plan.deny, vec!["olduser".to_string()], "an orphan the host lost track of is taken away");
         s.reconcile_access(&web, &found).unwrap();
         assert_eq!(s.installed_on(&web).unwrap(), vec!["choi".to_string(), "olduser".to_string()]);
+    }
+
+    #[test]
+    fn a_server_set_up_before_the_labels_is_looked_at_again_once_and_then_left_alone() {
+        use ess_ssh::OrgRole;
+        let (_d, s) = svc();
+        s.create("Acme 본사", "hhok", PW).unwrap();
+        s.set_settings(Some(DPW), None).unwrap();
+        s.add_member(Role::SubAdmin, "boss", None).unwrap();
+        s.add_member(Role::User, "park", None).unwrap();
+        let (boss, park) = (id_of(&s, "boss"), id_of(&s, "park"));
+        let web = s.add_server("web", "10.0.0.1", 22, "vault-web").unwrap();
+        s.grant(&boss, &web, None, false).unwrap();
+        s.grant(&park, &web, None, false).unwrap();
+        // what an older version left: both have access, no label group (the name is on file here, so only the role differs)
+        let old = Found { access: ["boss".to_string(), "park".to_string()].into(), label: Some("Acme 본사".into()), ..Default::default() };
+        let plan = s.sync_plan_with(&web, Some(&old)).unwrap();
+        assert_eq!(plan.allow, vec!["boss".to_string()], "only the one whose role is not what the server shows is done again");
+        assert_eq!(plan.roles.get("boss"), Some(&OrgRole::Admin));
+        assert_eq!(plan.roles.get("park"), Some(&OrgRole::Member));
+        assert_eq!(plan.label, "Acme 본사");
+        // the name on file is missing (or another): everybody is written again, once, so the name gets there
+        let nameless = Found { access: old.access.clone(), roles: [("boss".to_string(), OrgRole::Admin)].into(), label: Some(String::new()), ..Default::default() };
+        assert_eq!(s.sync_plan_with(&web, Some(&nameless)).unwrap().allow, vec!["boss".to_string(), "park".to_string()]);
+        // in line: labels and name match, nothing to do
+        let now = Found { access: old.access.clone(), roles: [("boss".to_string(), OrgRole::Admin)].into(), label: Some("Acme 본사".into()), ..Default::default() };
+        assert!(s.sync_plan_with(&web, Some(&now)).unwrap().is_empty());
+        // a scan that did not look at the name (None) never makes work by itself
+        let unseen = Found { access: old.access.clone(), roles: now.roles.clone(), label: None, ..Default::default() };
+        assert!(s.sync_plan_with(&web, Some(&unseen)).unwrap().is_empty());
     }
 
     #[test]
@@ -2429,24 +2489,24 @@ mod tests {
         assert_eq!(plan.allow, vec!["choi".to_string(), "park".to_string()]);
         assert_eq!(plan.sudo, BTreeSet::from(["choi".to_string()]));
         // the server has both, choi without sudo: only choi needs another allow (to get the sudo file)
-        let found = Found { access: ["park".to_string(), "choi".to_string()].into(), sudo: BTreeSet::new() };
+        let found = Found { access: ["park".to_string(), "choi".to_string()].into(), sudo: BTreeSet::new(), ..Default::default() };
         let plan = s.sync_plan_with(&web, Some(&found)).unwrap();
         assert_eq!(plan.allow, vec!["choi".to_string()]);
         // in line when choi has the sudo file; and park holding a sudo file nobody granted is put right
-        let found = Found { access: ["park".to_string(), "choi".to_string()].into(), sudo: ["choi".to_string()].into() };
+        let found = Found { access: ["park".to_string(), "choi".to_string()].into(), sudo: ["choi".to_string()].into(), ..Default::default() };
         assert!(s.sync_plan_with(&web, Some(&found)).unwrap().is_empty());
-        let found = Found { access: ["park".to_string(), "choi".to_string()].into(), sudo: ["choi".to_string(), "park".to_string()].into() };
+        let found = Found { access: ["park".to_string(), "choi".to_string()].into(), sudo: ["choi".to_string(), "park".to_string()].into(), ..Default::default() };
         assert_eq!(s.sync_plan_with(&web, Some(&found)).unwrap().allow, vec!["park".to_string()]);
         // taking the sudo away (grant again without it) shows up as one more allow
         s.grant(&choi, &web, None, false).unwrap();
-        let found = Found { access: ["park".to_string(), "choi".to_string()].into(), sudo: ["choi".to_string()].into() };
+        let found = Found { access: ["park".to_string(), "choi".to_string()].into(), sudo: ["choi".to_string()].into(), ..Default::default() };
         assert_eq!(s.sync_plan_with(&web, Some(&found)).unwrap().allow, vec!["choi".to_string()]);
         // a sudo file left by somebody who has no access at all is removed through a deny
-        let found = Found { access: BTreeSet::new(), sudo: ["ghost".to_string()].into() };
+        let found = Found { access: BTreeSet::new(), sudo: ["ghost".to_string()].into(), ..Default::default() };
         assert_eq!(s.sync_plan_with(&web, Some(&found)).unwrap().deny, vec!["ghost".to_string()]);
         // the record follows what the server says
         s.record_sudo(&web, &[("choi".into(), true), ("park".into(), false)]).unwrap();
-        s.reconcile_access(&web, &Found { access: ["choi".to_string()].into(), sudo: ["choi".to_string()].into() }).unwrap();
+        s.reconcile_access(&web, &Found { access: ["choi".to_string()].into(), sudo: ["choi".to_string()].into(), ..Default::default() }).unwrap();
         // a disabled member loses sudo with the rest
         s.set_disabled(&choi, true).unwrap();
         let plan = s.sync_plan_with(&web, None).unwrap();

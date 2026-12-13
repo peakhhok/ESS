@@ -27,12 +27,42 @@ pub struct OrgPaths {
     /// points sshd's `AuthorizedKeysFile` here.
     pub emergency_dir: String,
     pub sshd: Paths,
+    /// The organization's name, written (cleaned) to a root-owned file next to the principals so the security report can
+    /// say whose account it is. Empty = write nothing, change nothing.
+    pub org_label: String,
 }
 
 impl Default for OrgPaths {
     fn default() -> Self {
-        Self { ca_pub: "/etc/ssh/ess_ca.pub".into(), principals_dir: "/etc/ssh/auth_principals".into(), emergency_dir: "/etc/ssh/ess-emergency".into(), sshd: Paths::default() }
+        Self { ca_pub: "/etc/ssh/ess_ca.pub".into(), principals_dir: "/etc/ssh/auth_principals".into(), emergency_dir: "/etc/ssh/ess-emergency".into(), sshd: Paths::default(), org_label: String::new() }
     }
+}
+
+/// The two label groups: who in the organization an account is. They only *name* the role (the security report reads them);
+/// nothing grants anything through them, and a failure to make or fill them never stops a login.
+pub const ROOT_GROUP: &str = "ess-root";
+pub const ADMIN_GROUP: &str = "ess-admins";
+
+/// The file (inside the principals directory) that holds the organization's name.
+pub const ORG_LABEL_FILE: &str = ".ess-org";
+
+/// What an account is in the organization.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OrgRole {
+    /// The organization's own management account (the root administrator's).
+    Root,
+    /// A sub-administrator.
+    Admin,
+    /// An ordinary user.
+    Member,
+}
+
+/// An organization name as it is written to the server: one line, letters (any script), digits, spaces and a few
+/// harmless marks, at most 60 characters. Anything else is dropped, so it can never break out of a quoted shell word.
+pub fn clean_org_label(name: &str) -> String {
+    let t: String = name.chars().filter(|c| c.is_alphanumeric() || matches!(c, ' ' | '-' | '_' | '.' | '(' | ')' | '&')).collect();
+    let t = t.split_whitespace().collect::<Vec<_>>().join(" ");
+    t.chars().take(60).collect()
 }
 
 fn path_ok(p: &str) -> bool {
@@ -92,7 +122,7 @@ G='{group}'; MK="$DIR/.ess-managed"
 if ! getent group "$G" >/dev/null 2>&1; then
   if groupadd -r "$G" >/dev/null 2>&1 || addgroup -S "$G" >/dev/null 2>&1; then mkdir -p "$MK" && chmod 755 "$MK" && printf '%s\n' 'Group made by ESS (EasySecureSSH).' > "$MK/.group"; fi
 fi
-{{ printf '%s\n' '{mark}'; cat <<'ESS_CA'
+{label}{{ printf '%s\n' '{mark}'; cat <<'ESS_CA'
 {line}
 ESS_CA
 }} > "$CA.ess.tmp" || {{ echo ESS_ERR_WRITE; exit 0; }}
@@ -105,8 +135,19 @@ echo ESS_ORG_FILES_OK
         sargs = paths.sshd.sshd_args,
         mark = CA_FILE_MARK,
         group = crate::sshd::ORG_GROUP,
+        label = label_script(paths),
         line = ca_line.trim(),
     )
+}
+
+/// The shell line that writes the organization's name (nothing when there is none). Only cleaned text goes in, inside
+/// single quotes, so it cannot end the quote. Not fatal when it fails: the label is only for the report.
+fn label_script(paths: &OrgPaths) -> String {
+    let l = clean_org_label(&paths.org_label);
+    if l.is_empty() {
+        return String::new();
+    }
+    format!("{{ printf '%s\\n' '{l}' > \"$DIR/{ORG_LABEL_FILE}.tmp\" && chmod 644 \"$DIR/{ORG_LABEL_FILE}.tmp\" && mv -f \"$DIR/{ORG_LABEL_FILE}.tmp\" \"$DIR/{ORG_LABEL_FILE}\"; }} 2>/dev/null || true\n")
 }
 
 /// Make `server` trust the CA: write the CA public key file and the principals directory, then switch the
@@ -166,7 +207,8 @@ pub enum AccessOp {
     /// locked, and that exactly `principals` may log in as it.
     /// With `sudo`, the account may also run any command as root without a password (a `sudoers.d` file
     /// ESS writes and checks with `visudo`); without it, a sudo file ESS wrote earlier is removed.
-    Allow { account: String, principals: Vec<String>, sudo: bool },
+    /// `role` only picks the label group (see [`ROOT_GROUP`]); it changes nothing about what the account may do.
+    Allow { account: String, principals: Vec<String>, sudo: bool, role: OrgRole },
     /// Take the access away: remove the principals file, lock the account (expired, no login shell, so a
     /// key the user planted in their own `~/.ssh/authorized_keys` does not work either) and end its
     /// processes. The account and its files stay; `Allow` opens it again.
@@ -212,6 +254,36 @@ ess_group_del() {
   ess_in_group "$1" || return 0
   if command -v gpasswd >/dev/null 2>&1; then gpasswd -d "$1" "$G" >/dev/null 2>&1; else deluser "$1" "$G" >/dev/null 2>&1; fi
   ! ess_in_group "$1"
+}
+# Label groups (ess-root / ess-admins) name who an account is in the organization; nothing is granted through them and a
+# failure here never stops a login. Only a group ESS made itself (marker `.group-NAME`) is ever filled or emptied.
+ess_lbl_ok() {
+  if getent group "$1" >/dev/null 2>&1; then [ -f "$MK/.group-$1" ]; return; fi
+  { groupadd -r "$1" >/dev/null 2>&1 || addgroup -S "$1" >/dev/null 2>&1; } || return 1
+  mkdir -p "$MK" && chmod 755 "$MK" && printf '%s\n' 'Group made by ESS (EasySecureSSH).' > "$MK/.group-$1"
+  getent group "$1" >/dev/null 2>&1
+}
+ess_lbl_in() { id -Gn "$1" 2>/dev/null | tr ' ' '\n' | grep -qx "$2"; }
+ess_lbl_add() {
+  ess_lbl_in "$1" "$2" && return 0
+  if command -v usermod >/dev/null 2>&1; then usermod -aG "$2" "$1" >/dev/null 2>&1; else addgroup "$1" "$2" >/dev/null 2>&1; fi
+  ess_lbl_in "$1" "$2"
+}
+ess_lbl_del() {
+  ess_lbl_in "$1" "$2" || return 0
+  if command -v gpasswd >/dev/null 2>&1; then gpasswd -d "$1" "$2" >/dev/null 2>&1; else deluser "$1" "$2" >/dev/null 2>&1; fi
+  ! ess_lbl_in "$1" "$2"
+}
+# $2: root, admin, or anything else (= no label): the account ends up in exactly the label group that fits.
+ess_role() {
+  want=''; case "$2" in root) want=__ROOTG__;; admin) want=__ADMING__;; esac
+  r=0
+  for g in __ROOTG__ __ADMING__; do
+    [ "$g" = "$want" ] && continue
+    if getent group "$g" >/dev/null 2>&1 && [ -f "$MK/.group-$g" ]; then ess_lbl_del "$1" "$g" || r=1; fi
+  done
+  if [ -n "$want" ]; then { ess_lbl_ok "$want" && ess_lbl_add "$1" "$want"; } || r=1; fi
+  return "$r"
 }
 ess_field() { grep "^$1:" /etc/shadow 2>/dev/null | head -n 1 | cut -d: -f"$2"; }
 # Set shadow field $2 (2 = password, 8 = account expiry) of account $1 to $3 when there is no usermod.
@@ -299,6 +371,8 @@ fi
 if [ "$ok" = 1 ]; then
   # In the organization's group, so a server's own AllowUsers / AllowGroups does not shut the account out.
   { ess_group_make && ess_group_add "$A"; } || echo "ESS_GROUP_FAIL $A"
+  # Which role the account has in the organization (a label for the security report; never needed for the login).
+  ess_role "$A" '__ROLE__' || echo "ESS_ROLE_FAIL $A"
   { printf '%s\n' '# Managed by ESS (EasySecureSSH). Manual changes are overwritten.'; cat <<'ESS_PR'
 __BODY__ESS_PR
   } > "$DIR/$A.ess.tmp" && chmod 644 "$DIR/$A.ess.tmp" && mv -f "$DIR/$A.ess.tmp" "$DIR/$A" && { if [ "$made" = 1 ]; then echo "ESS_ACCT_CREATED $A"; else echo "ESS_ACCT_OK $A"; fi; } || echo "ESS_ACCT_FAIL $A"
@@ -318,6 +392,7 @@ if ess_managed "$A"; then
     rm -f "${DIR:?}/${A:?}"
     ess_expire "$A" on; ess_shell "$A" off
     ess_group_del "$A" || echo "ESS_GROUP_STUCK $A"
+    ess_role "$A" none || echo "ESS_ROLE_STUCK $A"
     if [ "$(ess_field "$A" 8)" != 1 ]; then echo "ESS_DENIED_NOLOCK $A"
     elif ess_kill "$A"; then echo "ESS_DENIED $A"
     else echo "ESS_DENIED_LIVE $A"; fi
@@ -329,16 +404,30 @@ else
 fi
 "#;
 
+/// The shared shell helpers with the directory and group names filled in.
+fn preamble(paths: &OrgPaths) -> String {
+    PREAMBLE.replace("__DIR__", paths.dir()).replace("__GROUP__", crate::sshd::ORG_GROUP).replace("__ROOTG__", ROOT_GROUP).replace("__ADMING__", ADMIN_GROUP)
+}
+
 fn access_payload(paths: &OrgPaths, ops: &[AccessOp]) -> Result<String> {
-    let mut s = PREAMBLE.replace("__DIR__", paths.dir()).replace("__GROUP__", crate::sshd::ORG_GROUP);
+    let mut s = preamble(paths);
+    // the organization's name, once for the whole script (only when there are accounts to allow)
+    if ops.iter().any(|o| matches!(o, AccessOp::Allow { .. })) {
+        s.push_str(&label_script(paths));
+    }
     for op in ops {
         match op {
-            AccessOp::Allow { account, principals, sudo } => {
+            AccessOp::Allow { account, principals, sudo, role } => {
                 if !account_ok(account) || principals.is_empty() || principals.len() > 20 || principals.iter().any(|p| !account_ok(p)) {
                     return Err(Error::Invalid(format!("invalid account or principal name for '{account}'")));
                 }
                 let body: String = principals.iter().map(|p| format!("{p}\n")).collect();
-                s.push_str(&ALLOW.replace("__A__", account).replace("__BODY__", &body).replace("__SUDO__", if *sudo { "1" } else { "0" }));
+                let role = match role {
+                    OrgRole::Root => "root",
+                    OrgRole::Admin => "admin",
+                    OrgRole::Member => "member",
+                };
+                s.push_str(&ALLOW.replace("__A__", account).replace("__BODY__", &body).replace("__SUDO__", if *sudo { "1" } else { "0" }).replace("__ROLE__", role));
             }
             AccessOp::Deny { account } => {
                 if !account_ok(account) {
@@ -438,6 +527,13 @@ pub async fn org_access(
         // the organization's group then, so sshd would turn it away. Not an error otherwise.
         if matches!(op, AccessOp::Allow { .. }) && r.ok && tagged("ESS_GROUP_FAIL") {
             r.message.push_str(" (조직 그룹에 넣지 못했습니다. 서버가 AllowUsers·AllowGroups 로 접속을 제한하고 있으면 막힐 수 있습니다)");
+        }
+        // The role label is only for the security report's note: never a reason to call the account's access failed.
+        if matches!(op, AccessOp::Allow { .. }) && r.ok && tagged("ESS_ROLE_FAIL") {
+            r.message.push_str(" (역할 표시 그룹에 넣지 못했습니다. 접속에는 영향이 없고 보안 리포트의 설명에만 쓰입니다)");
+        }
+        if matches!(op, AccessOp::Deny { .. }) && tagged("ESS_ROLE_STUCK") {
+            r.message.push_str(" (역할 표시 그룹에서 빼지 못했습니다)");
         }
         if matches!(op, AccessOp::Deny { .. }) && tagged("ESS_GROUP_STUCK") {
             r.message.push_str(" (조직 그룹에서 빼지 못했습니다)");
@@ -572,6 +668,14 @@ if [ -d "$DIR" ]; then
     if groupdel "$G" >/dev/null 2>&1 || delgroup "$G" >/dev/null 2>&1; then rm -f "$DIR/.ess-managed/.group"; fi
     getent group "$G" >/dev/null 2>&1 || rm -f "$DIR/.ess-managed/.group"
   fi
+  # the label groups ESS made (ess-root / ess-admins) and the organization's name
+  for G in {rootg} {adming}; do
+    [ -f "$DIR/.ess-managed/.group-$G" ] || continue
+    for u in $(getent group "$G" 2>/dev/null | cut -d: -f4 | tr ',' ' '); do if command -v gpasswd >/dev/null 2>&1; then gpasswd -d "$u" "$G" >/dev/null 2>&1; else deluser "$u" "$G" >/dev/null 2>&1; fi; done
+    if groupdel "$G" >/dev/null 2>&1 || delgroup "$G" >/dev/null 2>&1; then rm -f "$DIR/.ess-managed/.group-$G"; fi
+    getent group "$G" >/dev/null 2>&1 || rm -f "$DIR/.ess-managed/.group-$G"
+  done
+  rm -f "${{DIR:?}}/{label_file}" "${{DIR:?}}/{label_file}.tmp"
   # the markers say which accounts ESS made: only those of accounts that are gone go (the accounts stay, locked)
   if [ -d "$DIR/.ess-managed" ]; then
     for m in "$DIR"/.ess-managed/*; do [ -f "$m" ] || continue; id -u "$(basename "$m")" >/dev/null 2>&1 || rm -f "${{m:?}}"; done
@@ -584,7 +688,10 @@ echo ESS_UNENROLL_DONE
         ca = paths.ca_pub,
         dir = paths.dir(),
         em = paths.emergency(),
-        group = crate::sshd::ORG_GROUP
+        group = crate::sshd::ORG_GROUP,
+        rootg = ROOT_GROUP,
+        adming = ADMIN_GROUP,
+        label_file = ORG_LABEL_FILE
     );
     let a = connect(server, key, via, timeouts.connect, false).await?;
     let out = run_root(&a, &payload, sudo_password, timeouts.command.max(std::time::Duration::from_secs(30))).await;
@@ -605,6 +712,11 @@ pub struct OrgScan {
     pub sudo: Vec<String>,
     /// The server is set to "organization only" (the lock block is in ESS's sshd file).
     pub locked: bool,
+    /// The label group each account is in right now (`Root` or `Admin`; an account in neither is not listed). Only groups
+    /// ESS made count.
+    pub roles: Vec<(String, OrgRole)>,
+    /// The organization name the server has on file (empty when none).
+    pub label: String,
 }
 
 /// The accounts that have an ESS principals file (and an ESS sudo file) on the server right now (what the
@@ -612,10 +724,13 @@ pub struct OrgScan {
 pub async fn org_scan(server: &Server, key: &KeyEntry, via: &[Hop], sudo_password: Option<&str>, paths: &OrgPaths, timeouts: Timeouts) -> Result<OrgScan> {
     paths.check()?;
     let payload = format!(
-        "DIR='{}'\n[ -d \"$DIR\" ] || {{ echo ESS_ERR_NODIR; exit 0; }}\nfor f in \"$DIR\"/*; do [ -f \"$f\" ] || continue; head -n 1 \"$f\" | grep -q 'Managed by ESS' && echo \"ESS_HAS $(basename \"$f\")\"; done\nfor f in /etc/sudoers.d/ess-*; do [ -f \"$f\" ] || continue; head -n 1 \"$f\" | grep -q 'Managed by ESS' && echo \"ESS_SUDOER $(basename \"$f\" | cut -c5-)\"; done\n[ -f '{}/00-ess.conf' ] && grep -q '^# ESS-LOCK-BEGIN' '{}/00-ess.conf' 2>/dev/null && echo ESS_LOCKED\necho ESS_SCAN_DONE\n",
+        "DIR='{}'\n[ -d \"$DIR\" ] || {{ echo ESS_ERR_NODIR; exit 0; }}\nfor f in \"$DIR\"/*; do [ -f \"$f\" ] || continue; head -n 1 \"$f\" | grep -q 'Managed by ESS' && echo \"ESS_HAS $(basename \"$f\")\"; done\nfor f in /etc/sudoers.d/ess-*; do [ -f \"$f\" ] || continue; head -n 1 \"$f\" | grep -q 'Managed by ESS' && echo \"ESS_SUDOER $(basename \"$f\" | cut -c5-)\"; done\n[ -f '{}/00-ess.conf' ] && grep -q '^# ESS-LOCK-BEGIN' '{}/00-ess.conf' 2>/dev/null && echo ESS_LOCKED\nfor g in {rg} {ag}; do [ -f \"$DIR/.ess-managed/.group-$g\" ] || continue; for u in $(getent group \"$g\" 2>/dev/null | cut -d: -f4 | tr ',' ' '); do echo \"ESS_ROLE $g $u\"; done; done\n[ -f \"$DIR/{lf}\" ] && echo \"ESS_LABEL $(head -n 1 \"$DIR/{lf}\" | cut -c1-200)\"\necho ESS_SCAN_DONE\n",
         paths.dir(),
         paths.sshd.dropin_dir.trim_end_matches('/'),
-        paths.sshd.dropin_dir.trim_end_matches('/')
+        paths.sshd.dropin_dir.trim_end_matches('/'),
+        rg = ROOT_GROUP,
+        ag = ADMIN_GROUP,
+        lf = ORG_LABEL_FILE
     );
     let a = connect(server, key, via, timeouts.connect, false).await?;
     let out = run_root(&a, &payload, sudo_password, timeouts.command.max(std::time::Duration::from_secs(30))).await;
@@ -631,7 +746,23 @@ pub async fn org_scan(server: &Server, key: &KeyEntry, via: &[Hop], sudo_passwor
         return Err(Error::Remote("서버의 답을 이해하지 못했습니다".into()));
     }
     let pick = |tag: &str| out.lines().filter_map(|l| l.trim().strip_prefix(tag)).map(|n| n.trim().to_string()).filter(|n| account_ok(n)).collect::<Vec<_>>();
-    Ok(OrgScan { access: pick("ESS_HAS "), sudo: pick("ESS_SUDOER "), locked: has(&out, "ESS_LOCKED") })
+    let roles = out
+        .lines()
+        .filter_map(|l| {
+            let mut it = l.trim().strip_prefix("ESS_ROLE ")?.split_whitespace();
+            let (g, u) = (it.next()?, it.next()?);
+            let role = if g == ROOT_GROUP {
+                OrgRole::Root
+            } else if g == ADMIN_GROUP {
+                OrgRole::Admin
+            } else {
+                return None;
+            };
+            account_ok(u).then(|| (u.to_string(), role))
+        })
+        .collect();
+    let label = out.lines().find_map(|l| l.trim().strip_prefix("ESS_LABEL ")).map(clean_org_label).unwrap_or_default();
+    Ok(OrgScan { access: pick("ESS_HAS "), sudo: pick("ESS_SUDOER "), locked: has(&out, "ESS_LOCKED"), roles, label })
 }
 
 /// Which of `names` still have an account on the server, made by ESS or not (read-only): the name is in use there. Used to find what a
@@ -641,7 +772,7 @@ pub async fn org_leftovers(server: &Server, key: &KeyEntry, via: &[Hop], sudo_pa
     if names.iter().any(|n| !account_ok(n)) {
         return Err(Error::Invalid("invalid account name".into()));
     }
-    let mut payload = PREAMBLE.replace("__DIR__", paths.dir());
+    let mut payload = preamble(paths);
     for n in names {
         payload.push_str(&format!("if id -u '{n}' >/dev/null 2>&1; then echo \"ESS_LEFT {n}\"; fi\n"));
     }
@@ -721,7 +852,7 @@ pub async fn org_purge(server: &Server, key: &KeyEntry, via: &[Hop], sudo_passwo
         crate::HomeAction::Remove => "remove",
     };
     let login = if account_ok(&server.user) { server.user.as_str() } else { "" };
-    let mut payload = PREAMBLE.replace("__DIR__", paths.dir());
+    let mut payload = preamble(paths);
     payload.push_str(&PURGE_FN.replace("__MODE__", mode).replace("__LOGIN__", login));
     for n in names {
         payload.push_str(&format!("ess_purge '{n}'\n"));
@@ -796,6 +927,33 @@ pub async fn org_check_login(server: &Server, account: &str, credential: &KeyEnt
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_organizations_name_is_cleaned_before_it_goes_anywhere_near_a_shell() {
+        assert_eq!(clean_org_label("  Acme   Corp  "), "Acme Corp");
+        assert_eq!(clean_org_label("한글 조직 (본사)"), "한글 조직 (본사)");
+        let nasty = clean_org_label("a'; rm -rf / #\n$(reboot) `x` \"q\" \\ {y}");
+        assert!(!nasty.contains(['\'', '"', '`', '$', ';', '\n', '\\', '{', '}', '/', '#']), "{nasty}");
+        assert_eq!(clean_org_label(&"가".repeat(200)).chars().count(), 60);
+        assert_eq!(clean_org_label("''\n"), "");
+    }
+
+    #[test]
+    fn a_role_is_only_ever_a_label_group_and_the_label_file_is_written_only_with_a_name() {
+        let mut p = OrgPaths::default();
+        let ops = [AccessOp::Allow { account: "alice".into(), principals: vec!["alice".into()], sudo: false, role: OrgRole::Admin }];
+        let none = access_payload(&p, &ops).unwrap();
+        assert!(!none.contains(ORG_LABEL_FILE), "no name, no file");
+        assert!(none.contains("ess_role \"$A\" 'admin'") && none.contains("ess-root") && none.contains("ess-admins"));
+        p.org_label = "Acme's \"Corp\"".into();
+        let named = access_payload(&p, &ops).unwrap();
+        assert!(named.contains("printf '%s\\n' 'Acmes Corp' >"), "{named}");
+        // a deny script never writes the name
+        let deny = access_payload(&p, &[AccessOp::Deny { account: "alice".into() }]).unwrap();
+        assert!(!deny.contains("Acmes"));
+        // the sshd Match block is untouched by roles: it names the members group only
+        assert!(!crate::sshd::ORG_GROUP.contains("root") && ROOT_GROUP != crate::sshd::ORG_GROUP);
+    }
+
     use super::*;
 
     #[test]
@@ -808,8 +966,8 @@ mod tests {
         }
         let p = OrgPaths::default();
         assert!(access_payload(&p, &[AccessOp::Deny { account: "a;b".into() }]).is_err());
-        assert!(access_payload(&p, &[AccessOp::Allow { account: "alice".into(), principals: vec!["x'y".into()], sudo: false }]).is_err());
-        assert!(access_payload(&p, &[AccessOp::Allow { account: "alice".into(), principals: vec![], sudo: false }]).is_err());
+        assert!(access_payload(&p, &[AccessOp::Allow { account: "alice".into(), principals: vec!["x'y".into()], sudo: false, role: OrgRole::Member }]).is_err());
+        assert!(access_payload(&p, &[AccessOp::Allow { account: "alice".into(), principals: vec![], sudo: false, role: OrgRole::Member }]).is_err());
     }
 
     #[test]

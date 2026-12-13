@@ -146,8 +146,8 @@ async fn ensure_admin(org: &OrgService, server_id: &str, server: &ess_core::mode
             Err(err) => format!(" 서버에 남은 '{account}' 계정을 지우지 못했습니다({err}). 서버에서 직접 확인하세요."),
         }
     };
-    let op = AccessOp::Allow { account: account.clone(), principals: vec![account.clone()], sudo: true };
-    let made = ess_ssh::org_access(server, key, via, pw, &OrgPaths::default(), &[op], Timeouts::default()).await;
+    let op = AccessOp::Allow { account: account.clone(), principals: vec![account.clone()], sudo: true, role: ess_ssh::OrgRole::Root };
+    let made = ess_ssh::org_access(server, key, via, pw, &org.server_paths(), &[op], Timeouts::default()).await;
     let made_ok = matches!(&made, Ok(rs) if rs.iter().all(|r| r.ok && r.sudo));
     if !made_ok {
         let why = match made {
@@ -220,23 +220,40 @@ async fn sync(state: &State<'_, AppState>, server_id: &str, sudo: &Sudo) -> R<Sy
         Some(s) => s,
         None => ess_ssh::org_scan(server, key, via, pw.as_deref(), &OrgPaths::default(), Timeouts::default()).await.map_err(|x| x.to_string())?,
     };
+    let want_label = ess_ssh::clean_org_label(&org.server_paths().org_label);
+    // The organization's own account was set up by an older version (no label group yet, or no name on file): say who it is, once.
+    let admin_stale = org.has_admin(server_id).map_err(e)?
+        && scanned.access.contains(&admin)
+        && (scanned.roles.iter().find(|(a, _)| *a == admin).map(|(_, r)| *r) != Some(ess_ssh::OrgRole::Root) || (!want_label.is_empty() && scanned.label != want_label));
     // the organization's own account is not a member: never counted, never taken away (while it is in use; one
     // that is not in use, left by a failed set-up, is taken away like any other account nobody should have)
     let keep_admin = org.has_admin(server_id).map_err(e)?;
     let found = crate::org::Found {
         access: scanned.access.into_iter().filter(|a| !(keep_admin && *a == admin)).collect(),
         sudo: scanned.sudo.into_iter().filter(|a| !(keep_admin && *a == admin)).collect(),
+        roles: scanned.roles.into_iter().filter(|(a, _)| !(keep_admin && *a == admin)).collect(),
+        label: Some(scanned.label),
     };
     org.reconcile_access(server_id, &found).map_err(e)?;
     let plan = org.sync_plan_with(server_id, Some(&found)).map_err(e)?;
-    if plan.is_empty() {
+    let backfill = admin_stale && keep_admin;
+    if plan.is_empty() && !backfill {
         return Ok(SyncReport { results: vec![], in_line: true, leftovers: vec![], ready: vec![], note: c.note.clone() });
     }
-    let mut ops: Vec<AccessOp> = plan.allow.iter().map(|u| AccessOp::Allow { account: u.clone(), principals: vec![u.clone()], sudo: plan.sudo.contains(u) }).collect();
+    let mut ops: Vec<AccessOp> = plan.allow.iter().map(|u| AccessOp::Allow { account: u.clone(), principals: vec![u.clone()], sudo: plan.sudo.contains(u), role: plan.roles.get(u).copied().unwrap_or(ess_ssh::OrgRole::Member) }).collect();
     ops.extend(plan.deny.iter().map(|u| AccessOp::Deny { account: u.clone() }));
-    let r = ess_ssh::org_access(server, key, via, pw.as_deref(), &OrgPaths::default(), &ops, Timeouts::default()).await;
+    if backfill {
+        ops.push(AccessOp::Allow { account: admin.clone(), principals: vec![admin.clone()], sudo: true, role: ess_ssh::OrgRole::Root });
+    }
+    let r = ess_ssh::org_access(server, key, via, pw.as_deref(), &org.server_paths(), &ops, Timeouts::default()).await;
     let results = match r {
-        Ok(r) => r,
+        Ok(mut r) => {
+            // the label of the organization's own account is a courtesy: never a failure of the sync, never recorded as a member
+            if backfill {
+                r.retain(|x| x.account != admin || plan.allow.contains(&admin) || plan.deny.contains(&admin));
+            }
+            r
+        }
         Err(err) => {
             state.svc.record_change(&plan.vault_server_id, "org", "조직 접속 권한 맞추기", "error", &err.to_string());
             return Err(err.to_string());
@@ -554,7 +571,7 @@ pub async fn call(app: AppHandle, state: State<'_, AppState>, op: &str, a: Value
             o.set_host_key(&a.server_id, server.host_key_fingerprint.as_deref()).map_err(e)?;
             let pw = pick_sudo(&state.svc, &vault_id, &key, a.sudo.sudo_password.clone(), a.sudo.use_login_password);
             let ca = o.ca_public().map_err(e)?;
-            let mut r = ess_ssh::org_enroll(&server, &key, &via, pw.as_deref(), &ca, &OrgPaths::default(), Timeouts::default()).await;
+            let mut r = ess_ssh::org_enroll(&server, &key, &via, pw.as_deref(), &ca, &o.server_paths(), Timeouts::default()).await;
             match &mut r {
                 Ok(rep) => {
                     state.svc.record_change(&vault_id, "org", "서버가 조직 CA 를 믿도록 설정", super::outcome_key(rep.outcome), &rep.detail);

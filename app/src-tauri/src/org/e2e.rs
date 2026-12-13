@@ -106,6 +106,7 @@ impl Sshd {
                     data.server_mut(&sid).unwrap().host_key_fingerprint = Some(hk.fingerprint);
                     let server = data.server(&sid).unwrap().clone();
                     let paths = OrgPaths {
+                        org_label: String::new(),
                         ca_pub: format!("{base}/ess_ca.pub"),
                         principals_dir: format!("{base}/auth_principals"),
                         emergency_dir: format!("{base}/ess-emergency"),
@@ -213,10 +214,10 @@ pub(super) fn contains(hay: &[u8], needle: &str) -> bool {
 /// What the host does when the administrator presses "서버와 맞추기" (same steps as `org_cmds::sync`).
 async fn sync(host: &OrgService, fx: &Sshd, server_id: &str) -> Vec<ess_ssh::AccessResult> {
     let scanned = org_scan(&fx.server, &fx.key, &[], Some(SUDO_PW), &fx.paths, Timeouts::default()).await.unwrap();
-    let found = Found { access: scanned.access.into_iter().collect(), sudo: scanned.sudo.into_iter().collect() };
+    let found = Found { access: scanned.access.into_iter().collect(), sudo: scanned.sudo.into_iter().collect(), ..Default::default() };
     host.reconcile_access(server_id, &found).unwrap();
     let plan = host.sync_plan_with(server_id, Some(&found)).unwrap();
-    let mut ops: Vec<AccessOp> = plan.allow.iter().map(|u| AccessOp::Allow { account: u.clone(), principals: vec![u.clone()], sudo: plan.sudo.contains(u) }).collect();
+    let mut ops: Vec<AccessOp> = plan.allow.iter().map(|u| AccessOp::Allow { account: u.clone(), principals: vec![u.clone()], sudo: plan.sudo.contains(u), role: plan.roles.get(u).copied().unwrap_or(ess_ssh::OrgRole::Member) }).collect();
     ops.extend(plan.deny.iter().map(|u| AccessOp::Deny { account: u.clone() }));
     if ops.is_empty() {
         return vec![];

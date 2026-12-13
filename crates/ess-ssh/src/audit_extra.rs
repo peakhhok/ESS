@@ -300,6 +300,32 @@ pub(crate) fn sudo_log_check(f: &Facts, c: &mut Vec<Check>) {
 
 // ---- accounts ----------------------------------------------------------------------------
 
+/// What the organization's label groups say the account is: `Some(true)` the organization's own management (ROOT) account,
+/// `Some(false)` a sub-administrator, `None` neither (an ordinary member, or a server set up before the labels existed).
+fn org_role_of(f: &Facts, name: &str) -> Option<bool> {
+    let has = |g: &str| f.groups.iter().any(|(n, _, m)| n == g && m.iter().any(|x| x == name));
+    if has(crate::orgsrv::ROOT_GROUP) {
+        Some(true)
+    } else if has(crate::orgsrv::ADMIN_GROUP) {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+/// The note on an account ESS made: whose it is and what it is there. Without the organization's name or a label group
+/// (an older server) it says only that the organization part of ESS made it.
+fn org_account_note(label: &str, role: Option<bool>) -> String {
+    let tail = "조직 기능이 만든 계정 — 조직 화면에서 관리하며 권한을 회수하면 잠기거나 정리됩니다";
+    let org = if label.is_empty() { "조직".to_string() } else { format!("'{label}' 조직") };
+    match role {
+        Some(true) => format!("ESS 의 {org}의 ROOT(관리) 계정입니다 ({tail})"),
+        Some(false) => format!("ESS 의 {org}의 관리자 계정입니다 ({tail})"),
+        None if !label.is_empty() => format!("ESS 의 {org}의 구성원 계정입니다 ({tail})"),
+        None => "ESS 의 조직 기능이 만든 계정입니다 (조직 화면에서 관리 — 권한을 회수하면 잠기거나 정리됩니다)".to_string(),
+    }
+}
+
 const DAY: u64 = 86_400;
 
 pub(crate) fn accounts_of(f: &Facts) -> Vec<Account> {
@@ -345,7 +371,7 @@ pub(crate) fn accounts_of(f: &Facts) -> Vec<Account> {
         }
         roles.dedup();
         if f.org_accts.iter().any(|a| a == name) {
-            notes.push("ESS 의 조직 기능이 만든 계정입니다 (조직 화면에서 관리 — 권한을 회수하면 잠기거나 정리됩니다)".to_string());
+            notes.push(org_account_note(&f.org_label, org_role_of(f, name)));
         }
         let (password, pw_changed, expires) = match f.sh.get(name) {
             Some((state, ch, exp)) => (state.clone(), ch.filter(|d| *d > 0).map(|d| d * DAY), exp.filter(|d| *d > 0).map(|d| d * DAY)),
