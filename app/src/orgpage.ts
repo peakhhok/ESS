@@ -703,7 +703,27 @@ function paintMembers(body: HTMLElement, v: OrgView, repaint: () => Promise<void
   const stray = usersOf(root.id);
   if (stray.length) body.append(h("p", { class: "hint warn", "data-stray": "1" }, t("관리자 없이 root 아래에 바로 있는 사용자가 {0}명 있습니다({1}). 사용자는 관리자 아래에 있어야 합니다. 관리자를 만들고 그 관리자 위로 끌어 옮기세요. 옮기기 전까지는 예전처럼 동작합니다.", stray.length, stray.map((u) => u.username).join(", "))));
 
-  const pick = (id: string) => { pickedMember = pickedMember === id ? null : id; void repaint().then(() => document.querySelector(".org-detail")?.scrollIntoView({ block: "nearest", behavior: "smooth" })); };
+  // Pressing a box only changes the highlight and the detail underneath: the tree is not drawn again (which made the
+  // whole page flash). The detail is the one place that is rebuilt, from the view that was just read for this page.
+  const detailHost = h("div", {});
+  const showDetail = () => {
+    clear(detailHost);
+    const who = pickedMember ? v.members.find((m) => m.id === pickedMember) : null;
+    if (who) {
+      const fresh = lastOpened !== who.id;
+      lastOpened = who.id;
+      detailHost.append(h("div", { class: `org-detail card ${fresh ? "opening" : ""}`, "data-detail": who.username }, memberRow(who, repaint, v.members), accessPanel(who, v, repaint)));
+    } else {
+      lastOpened = null;
+      detailHost.append(h("p", { class: "hint" }, t("상자를 누르면 그 사람의 설정과 접근할 수 있는 서버가 아래에 나옵니다.")));
+    }
+  };
+  const pick = (id: string) => {
+    pickedMember = pickedMember === id ? null : id;
+    for (const b of body.querySelectorAll<HTMLElement>(".org-box")) b.classList.toggle("picked", b.dataset.id === pickedMember);
+    showDetail();
+    if (pickedMember) detailHost.querySelector(".org-detail")?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  };
   const kidBox = (u: OrgMember) => h("div", { class: "org-kid" }, personBox(u, v, pick));
   const branches = h("div", { class: "org-branches" });
   for (const s of subs) {
@@ -753,16 +773,8 @@ function paintMembers(body: HTMLElement, v: OrgView, repaint: () => Promise<void
     })();
   });
 
-  const who = pickedMember ? v.members.find((m) => m.id === pickedMember) : null;
-  if (who) {
-    const fresh = lastOpened !== who.id;
-    lastOpened = who.id;
-    const detail = h("div", { class: `org-detail card ${fresh ? "opening" : ""}`, "data-detail": who.username }, memberRow(who, repaint, v.members), accessPanel(who, v, repaint));
-    body.append(detail);
-  } else {
-    lastOpened = null;
-    body.append(h("p", { class: "hint" }, t("상자를 누르면 그 사람의 설정과 접근할 수 있는 서버가 아래에 나옵니다.")));
-  }
+  showDetail();
+  body.append(detailHost);
   body.append(h("p", { class: "hint" }, t("root 는 모든 서버에 들어갈 수 있고, 관리자는 자기 아래 사용자만 관리합니다. 사용자는 반드시 관리자 아래에 있으며, 관리자가 가진 서버는 기본으로 아래 사용자 모두에게 열립니다(사람별·서버별로 끌 수 있음).")));
 }
 
