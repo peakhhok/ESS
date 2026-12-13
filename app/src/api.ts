@@ -625,7 +625,7 @@ export interface MergeReport {
 }
 
 /** The organization feature (beta build): one backend command, dispatched by name. */
-export interface OrgMember { id: string; username: string; role: "root" | "subadmin" | "user"; parent: string | null; parent_name: string | null; disabled: boolean; totp_enrolled: boolean; must_change_password: boolean; last_login: number | null; allowed_ip: string | null; inherit: boolean; inherit_off: string[] }
+export interface OrgMember { id: string; username: string; role: "root" | "subadmin" | "user"; parent: string | null; parent_name: string | null; disabled: boolean; totp_enrolled: boolean; must_change_password: boolean; last_login: number | null; allowed_ip: string | null; display_name: string; tags: string[]; inherit: boolean; inherit_off: string[] }
 export interface OrgServerView { id: string; name: string; host: string; port: number; vault_server_id: string; enrolled_at: number | null; installed: string[]; wanted: string[]; installed_sudo: string[]; wanted_sudo: string[]; admin_account: string | null; locked: boolean; emergency_installed: boolean }
 export interface OrgGrant { user_id: string; username: string; server_id: string; server_name: string; expires_at: number | null; active: boolean; sudo: boolean; inherited: boolean; from_name: string | null }
 export interface OrgIssued { serial: number; username: string; key_id: string; issued_at: number; valid_before: number; servers: string[] }

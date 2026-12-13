@@ -23,6 +23,13 @@ let view: OrgView | null = null;
 
 const ROLE: Record<string, string> = { root: "root", subadmin: "관리자", user: "사용자" };
 const roleText = (r: string) => t(ROLE[r] ?? r);
+/** The name shown for a person (the account name when no other name was given). */
+const shownName = (m: OrgMember) => m.display_name || m.username;
+const splitTags = (text: string) => text.split(/[,，]/).map((x) => x.trim()).filter(Boolean);
+/** The labels already used, offered as suggestions while typing a new one. */
+function tagList(id: string, all: OrgMember[]): HTMLElement {
+  return h("datalist", { id }, ...[...new Set(all.flatMap((m) => m.tags))].sort().map((x) => h("option", { value: x })));
+}
 
 type Sudo = { sudo_password?: string | null; use_login_password?: boolean };
 
@@ -433,7 +440,7 @@ function memberRow(m: OrgMember, repaint: () => Promise<void>, all: OrgMember[])
     if (m.role === "user") {
       const parents = all.filter((x) => x.role !== "user" && x.id !== m.parent);
       if (parents.length) actions.push(act(t("옮기기"), async () => {
-        const sel = h("select", {}, ...parents.map((p) => h("option", { value: p.id }, `${p.username} (${roleText(p.role)})`))) as HTMLSelectElement;
+        const sel = h("select", {}, ...parents.map((p) => h("option", { value: p.id }, `${shownName(p)} (${roleText(p.role)})`))) as HTMLSelectElement;
         const pick = await modal(t("사용자 옮기기"), field(t("새 상위"), sel), [{ label: t("취소"), kind: "ghost" }, { label: t("옮기기"), kind: "primary" }]);
         if (pick !== 1) return;
         const r = await api.org<{ affected: AffectedServer[] }>("move_user", { id: m.id, new_parent: sel.value });
@@ -447,36 +454,68 @@ function memberRow(m: OrgMember, repaint: () => Promise<void>, all: OrgMember[])
       await bringInLine(r.affected, repaint, m.username, "remove");
     }, "danger"));
   }
-  // One small button; the details (and the rarely used actions) open in a window of their own, so a person is one clean line.
+  // One small button. The window has three parts: what is set day to day (one form, one save button), the things you do
+  // to the account (rarely), and the delete at the very bottom.
   const edit = async () => {
     let chosen: (() => Promise<void>) | null = null;
+    const closeWith = (e: Event, fn: (() => Promise<void>) | null) => {
+      chosen = fn;
+      (e.currentTarget as HTMLElement).closest(".overlay")?.querySelector<HTMLButtonElement>(".modal-actions .btn")?.click();
+    };
+    const parts: HTMLElement[] = [];
+    if (m.role !== "root") {
+      const nameIn = h("input", { type: "text", maxlength: "40", "data-f": "display", value: m.display_name === m.username ? "" : m.display_name, placeholder: m.username }) as HTMLInputElement;
+      const tagsIn = h("input", { type: "text", "data-f": "tags", value: m.tags.join(", "), placeholder: t("예: 영업, 서울"), list: "org-tag-list" }) as HTMLInputElement;
+      const ipIn = h("input", { type: "text", "data-f": "ip", spellcheck: false, value: m.allowed_ip ?? "", placeholder: t("예: 203.0.113.7 또는 10.0.0.0/24") }) as HTMLInputElement;
+      const save = (e: Event) => {
+        const fns: (() => Promise<void>)[] = [];
+        const nameNow = nameIn.value.trim(), tagsNow = splitTags(tagsIn.value), ipNow = ipIn.value.trim();
+        if (nameNow !== (m.display_name === m.username ? "" : m.display_name) || tagsNow.join("\n") !== m.tags.join("\n")) fns.push(async () => { await api.org("set_member_profile", { id: m.id, display_name: nameNow, tags: tagsNow }); });
+        if (ipNow !== (m.allowed_ip ?? "")) fns.push(async () => {
+          await api.org("set_member_net", { id: m.id, allowed_ip: ipNow });
+          try { localStorage.setItem("ess.org.lastNet", ipNow); } catch { /* ignore */ }
+        });
+        if (!fns.length) return void toast(t("바뀐 내용이 없습니다"));
+        closeWith(e, async () => { for (const f of fns) await f(); toast(t("저장했습니다")); await repaint(); });
+      };
+      parts.push(h("section", { class: "org-edit-sec", "data-sec": "daily" },
+        h("div", { class: "org-edit-head" }, h("b", {}, t("기본 정보")),
+          h("button", { type: "button", class: "btn small primary", "data-save": "1", onclick: save }, t("저장"))),
+        h("div", { class: "org-kv" }, h("span", { class: "k" }, t("계정명")), h("code", { class: "v" }, m.username), h("span", { class: "hint" }, t("서버에서 쓰는 이름이라 바꿀 수 없습니다"))),
+        h("div", { class: "org-edit-grid" },
+          field(t("표시 이름"), nameIn, t("화면에 보이는 이름. 비우면 계정명")),
+          field(t("태그"), tagsIn, t("부서 같은 꼬리표. 쉼표로 나눔"))),
+        field(t("로그인할 수 있는 IP"), ipIn, m.allowed_ip ? t("IP 주소 하나나 대역 하나만 적습니다. 바꾸면 지금 열려 있는 로그인은 끝납니다.") : t("아직 정하지 않았습니다. 정해야 로그인할 수 있습니다."))));
+    }
     const about: Record<string, [string, string]> = {
       [t("비활성화")]: [t("로그인 막기"), t("이 사람의 로그인을 막고 서버 접속 권한도 멈춥니다. 언제든 다시 활성화할 수 있습니다.")],
       [t("활성화")]: [t("다시 켜기"), t("로그인과 서버 접속 권한을 다시 열어 줍니다.")],
-      [t("허용 IP")]: [t("로그인 허용 IP"), m.allowed_ip ? t("지금: {0}", m.allowed_ip) : t("아직 정하지 않았습니다. 정해야 로그인할 수 있습니다.")],
       [t("초기화")]: [t("비밀번호·2단계 인증 초기화"), t("처음 비밀번호와 2단계 인증을 새로 만듭니다. 이전 값은 쓸 수 없게 됩니다.")],
       [t("옮기기")]: [t("다른 관리자 아래로 옮기기"), t("구성원 화면에서 사용자 상자를 끌어 놓아도 됩니다.")],
       [t("삭제")]: [t("조직에서 삭제"), t("맡은 서버의 계정을 잠그고 접속을 끊습니다.")],
     };
-    const rows = actions.map((a) => {
+    const rowFor = (a: ReturnType<typeof act>) => {
       const [title, hint] = about[a.label] ?? [a.label, ""];
       return h("div", { class: `org-edit-row ${a.kind}` },
         h("div", { class: "org-edit-text" }, h("b", {}, title), h("span", { class: "hint" }, hint)),
-        h("button", { type: "button", class: `btn small ${a.kind}`, "data-edit": a.label, onclick: (e: Event) => {
-          chosen = a.fn;
-          (e.currentTarget as HTMLElement).closest(".overlay")?.querySelector<HTMLButtonElement>(".modal-actions .btn")?.click();
-        } }, a.label));
-    });
-    await modal(t("{0} 수정", m.username), h("div", { class: "org-edit" }, ...rows), [{ label: t("닫기"), kind: "ghost" }]);
+        h("button", { type: "button", class: `btn small ${a.kind}`, "data-edit": a.label, onclick: (e: Event) => closeWith(e, a.fn) }, a.label));
+    };
+    const doing = actions.filter((a) => a.label !== t("허용 IP") && a.kind !== "danger");
+    const del = actions.find((a) => a.kind === "danger");
+    if (doing.length) parts.push(h("section", { class: "org-edit-sec", "data-sec": "account" }, h("div", { class: "org-edit-head" }, h("b", {}, t("계정 관리"))), ...doing.map(rowFor)));
+    if (del) parts.push(h("section", { class: "org-edit-sec danger", "data-sec": "danger" }, rowFor(del)));
+    await modal(t("{0} 수정", shownName(m)), h("div", { class: "org-edit" }, tagList("org-tag-list", all), ...parts), [{ label: t("닫기"), kind: "ghost" }], { wide: true });
     const run = chosen as (() => Promise<void>) | null;
     if (run) { try { await run(); } catch (e) { toast(errText(e), "err"); } }
   };
   return h("div", { class: `org-member ${m.disabled ? "off" : ""}`, "data-user": m.username },
-    h("div", { class: "org-person" }, h("span", { class: "org-name" }, m.username), ...pills, m.last_login ? h("span", { class: "hint" }, t("마지막 로그인 {0}", fmtDateTime(m.last_login))) : null),
+    h("div", { class: "org-person" }, h("span", { class: "org-name" }, shownName(m)), m.display_name !== m.username ? h("span", { class: "hint mono" }, `@${m.username}`) : null, ...m.tags.map((x) => h("span", { class: "pill tag", title: t("태그") }, x)), ...pills, m.last_login ? h("span", { class: "hint" }, t("마지막 로그인 {0}", fmtDateTime(m.last_login))) : null),
     actions.length ? h("button", { type: "button", class: "btn small", "data-edit-open": "1", onclick: busy(edit) }, t("수정")) : null);
 }
 
 let pickedMember: string | null = null;
+/** Only the people with this tag stand out in the diagram (the others are dimmed). */
+let tagFilter: string | null = null;
 let lastOpened: string | null = null;
 const foldedAdmins = new Set<string>();
 // The look of the tree (zoom and position) is kept while the page repaints after an action.
@@ -564,9 +603,11 @@ function personBox(m: OrgMember, v: OrgView, pick: (id: string) => void): HTMLEl
   if (boss?.disabled && m.inherit) small.push(h("span", { class: "pill bad", title: t("관리자가 비활성이라 상속이 멈춰 있습니다") }, t("상속 멈춤")));
   else if (boss && !m.inherit) small.push(h("span", { class: "pill warn", title: t("관리자의 서버를 받지 않습니다") }, t("상속 꺼짐")));
   const servers = m.role === "root" ? v.servers.length : new Set(v.grants.filter((g) => g.user_id === m.id && g.active).map((g) => g.server_id)).size;
-  return h("button", { type: "button", class: `org-box role-${m.role} ${m.disabled ? "off" : ""} ${pickedMember === m.id ? "picked" : ""}`, "data-user": m.username, "data-id": m.id, "data-role": m.role, onclick: () => pick(m.id) },
+  return h("button", { type: "button", class: `org-box role-${m.role} ${m.disabled ? "off" : ""} ${pickedMember === m.id ? "picked" : ""} ${tagFilter && !m.tags.includes(tagFilter) ? "dim" : ""}`, "data-user": m.username, "data-id": m.id, "data-role": m.role, "data-tags": m.tags.join("\n"), title: m.display_name !== m.username ? `${m.display_name} · ${m.username}` : "", onclick: () => pick(m.id) },
     h("span", { class: "org-box-role" }, roleText(m.role)),
-    h("span", { class: "org-box-name" }, m.username),
+    h("span", { class: "org-box-name" }, shownName(m)),
+    m.display_name !== m.username ? h("span", { class: "org-box-acct mono" }, `@${m.username}`) : null,
+    m.tags.length ? h("span", { class: "org-box-tags" }, ...m.tags.map((x) => h("span", { class: "org-tag" }, x))) : null,
     h("span", { class: "org-box-sub" }, m.role === "root" ? t("서버 {0}대", servers) : m.allowed_ip ?? "—"),
     m.role === "user" ? h("span", { class: "org-box-sub" }, t("서버 {0}대", servers)) : null,
     ...small);
@@ -678,18 +719,24 @@ function paintMembers(body: HTMLElement, v: OrgView, repaint: () => Promise<void
       await modal(t("관리자가 먼저 필요합니다"), h("p", {}, t("사용자는 관리자 아래에만 둘 수 있습니다. 먼저 '＋ 관리자'로 관리자를 만든 뒤, 그 아래에 사용자를 추가하세요.")), [{ label: t("확인"), kind: "primary" }]);
       return;
     }
-    const name = h("input", { type: "text", maxlength: "31", spellcheck: false, placeholder: t("영문 소문자로 시작, 2~31자") });
-    const parent = h("select", {}, ...subs.map((s) => h("option", { value: s.id, selected: s.id === pickedMember || undefined }, `${s.username} (${t("관리자")})`))) as HTMLSelectElement;
+    const shown = h("input", { type: "text", maxlength: "40", "data-f": "display", placeholder: t("예: 박 과장 (비우면 계정명이 보입니다)") }) as HTMLInputElement;
+    const name = h("input", { type: "text", maxlength: "31", "data-f": "account", spellcheck: false, placeholder: t("영문 소문자로 시작, 2~31자") }) as HTMLInputElement;
+    const tagsIn = h("input", { type: "text", "data-f": "tags", placeholder: t("예: 영업, 서울 (선택)"), list: "org-tag-list" }) as HTMLInputElement;
+    const parent = h("select", {}, ...subs.map((s) => h("option", { value: s.id, selected: s.id === pickedMember || undefined }, `${shownName(s)} (${t("관리자")})`))) as HTMLSelectElement;
     let last = "";
     try { last = localStorage.getItem("ess.org.lastNet") ?? ""; } catch { /* ignore */ }
     const ip = h("input", { type: "text", spellcheck: false, value: last, placeholder: t("예: 203.0.113.7 또는 10.0.0.0/24") });
-    const fields = [field(t("사용자 이름"), name, t("서버에서 이 이름으로 계정이 만들어집니다. 영문 소문자·숫자·_·- 만 쓰며, 만든 뒤에는 바꿀 수 없습니다."))];
+    const fields = [
+      field(t("표시 이름"), shown, t("화면에 보이는 이름입니다. 나중에 언제든 바꿀 수 있습니다.")),
+      field(t("계정명"), name, t("서버에서 이 이름으로 계정이 만들어지고 로그인에도 씁니다. 영문 소문자·숫자·_·- 만 쓰며, 만든 뒤에는 바꿀 수 없습니다.")),
+    ];
     if (role === "user") fields.push(field(t("속할 관리자"), parent, t("이 관리자가 가진 서버는 기본으로 모두 이 사용자에게도 열립니다. 만든 뒤 사람별·서버별로 끌 수 있습니다.")));
+    fields.push(field(t("태그"), tagsIn, t("부서 같은 꼬리표입니다. 쉼표로 나누어 적습니다.")));
     fields.push(field(t("로그인할 수 있는 IP (필수)"), ip, t("이 사람은 이 주소에서만 호스트에 로그인할 수 있습니다. IP 주소 하나(203.0.113.7)나 대역 하나(10.0.0.0/24)만 적습니다. 보통 조직의 사내망 대역을 적습니다.")));
-    const pick = await modal(role === "subadmin" ? t("관리자 추가") : t("사용자 추가"), h("div", {}, ...fields), [{ label: t("취소"), kind: "ghost" }, { label: t("추가"), kind: "primary" }]);
+    const pick = await modal(role === "subadmin" ? t("관리자 추가") : t("사용자 추가"), h("div", {}, tagList("org-tag-list", v.members), ...fields), [{ label: t("취소"), kind: "ghost" }, { label: t("추가"), kind: "primary" }]);
     if (pick !== 1) return;
     try {
-      const m = await api.org<OrgNewMember>("add_member", { role, username: name.value.trim(), parent_id: role === "user" ? parent.value : null, allowed_ip: ip.value.trim() });
+      const m = await api.org<OrgNewMember>("add_member", { role, username: name.value.trim(), display_name: shown.value.trim(), tags: splitTags(tagsIn.value), parent_id: role === "user" ? parent.value : null, allowed_ip: ip.value.trim() });
       try { localStorage.setItem("ess.org.lastNet", ip.value.trim()); } catch { /* ignore */ }
       await repaint();
       await showNewMember(m, t("새 구성원"));
@@ -700,6 +747,18 @@ function paintMembers(body: HTMLElement, v: OrgView, repaint: () => Promise<void
     h("button", { class: "btn primary", onclick: () => void add("user") }, t("＋ 사용자")),
     h("span", { class: "spacer" }),
     h("span", { class: "hint" }, t("사용자 상자를 끌어 다른 관리자 위에 놓으면 옮겨집니다. 휠로 확대·축소, 빈 곳을 끌면 이동합니다."))));
+  // Tags: pressing one makes the people who have it stand out (a class change only: the diagram is not drawn again).
+  const allTags = [...new Set(v.members.flatMap((m) => m.tags))].sort();
+  if (tagFilter && !allTags.includes(tagFilter)) tagFilter = null;
+  if (allTags.length) {
+    const chipRow = h("div", { class: "org-tagbar", "data-tagbar": "1" }, h("span", { class: "hint" }, t("태그로 보기")));
+    const apply = () => {
+      for (const c of chipRow.querySelectorAll<HTMLElement>(".org-tagchip")) c.classList.toggle("on", c.dataset.tag === tagFilter);
+      for (const b of body.querySelectorAll<HTMLElement>(".org-box")) b.classList.toggle("dim", !!tagFilter && !(b.dataset.tags ?? "").split("\n").includes(tagFilter));
+    };
+    for (const tg of allTags) chipRow.append(h("button", { type: "button", class: "org-tagchip", "data-tag": tg, onclick: () => { tagFilter = tagFilter === tg ? null : tg; apply(); } }, `${tg} ${v.members.filter((m) => m.tags.includes(tg)).length}`));
+    body.append(chipRow);
+  }
   const stray = usersOf(root.id);
   if (stray.length) body.append(h("p", { class: "hint warn", "data-stray": "1" }, t("관리자 없이 root 아래에 바로 있는 사용자가 {0}명 있습니다({1}). 사용자는 관리자 아래에 있어야 합니다. 관리자를 만들고 그 관리자 위로 끌어 옮기세요. 옮기기 전까지는 예전처럼 동작합니다.", stray.length, stray.map((u) => u.username).join(", "))));
 

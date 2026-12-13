@@ -1426,5 +1426,8 @@
  "기록 순서가 맞지 않습니다": "The recording pieces are out of order",
  "조직(ESS)이 준 sudo 권한 {0}개: {1}": "{0} sudo permission(s) granted by the organization (ESS): {1}",
  "ESS 의 조직 기능이 만든 계정입니다 (조직 화면에서 관리 — 권한을 회수하면 잠기거나 정리됩니다)": "This account was made by ESS's organization feature (managed from the organization screen; revoking access locks or cleans it up)",
- "필요 없어지면 조직 화면에서 그 사람의 sudo 권한을 끄세요. 서버의 파일을 직접 고치면 다음 동기화 때 되돌려집니다.": "When it is no longer needed, turn off that person's sudo permission in the organization screen. Editing the file on the server directly is reverted at the next sync."
+ "필요 없어지면 조직 화면에서 그 사람의 sudo 권한을 끄세요. 서버의 파일을 직접 고치면 다음 동기화 때 되돌려집니다.": "When it is no longer needed, turn off that person's sudo permission in the organization screen. Editing the file on the server directly is reverted at the next sync.",
+ "표시 이름은 40자 이내로, 줄바꿈 없이 적으세요": "Write the display name in 40 characters or fewer, on one line",
+ "태그는 24자 이내로, 쉼표 없이 적으세요": "Write each tag in 24 characters or fewer, without commas",
+ "태그는 한 사람에 10개까지 붙일 수 있습니다": "A person can have up to 10 tags"
 }

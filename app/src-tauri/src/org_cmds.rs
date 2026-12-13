@@ -427,6 +427,11 @@ pub async fn call(app: AppHandle, state: State<'_, AppState>, op: &str, a: Value
                 /// The one IP or range the member may sign in from (required).
                 #[serde(default)]
                 allowed_ip: String,
+                /// The name shown for the person; the account name (`username`) is what servers and certificates use.
+                #[serde(default)]
+                display_name: String,
+                #[serde(default)]
+                tags: Vec<String>,
             }
             let a: A = args(&a)?;
             let role = match a.role.as_str() {
@@ -435,7 +440,19 @@ pub async fn call(app: AppHandle, state: State<'_, AppState>, op: &str, a: Value
                 _ => return Err("역할은 부관리자나 사용자여야 합니다".into()),
             };
             let o2 = o.clone();
-            let m = tauri::async_runtime::spawn_blocking(move || o2.add_member_in(role, a.username.trim(), a.parent_id.as_deref(), &a.allowed_ip)).await.map_err(|x| x.to_string())?.map_err(e)?;
+            let (name, tags) = (a.display_name.clone(), a.tags.clone());
+            let username = a.username.trim().to_string();
+            // check the name and the labels before anything is made, so a bad label does not leave a half-made person
+            o.check_profile(&name, &tags).map_err(e)?;
+            let m = tauri::async_runtime::spawn_blocking(move || {
+                let m = o2.add_member_in(role, a.username.trim(), a.parent_id.as_deref(), &a.allowed_ip)?;
+                if !name.trim().is_empty() || !tags.is_empty() {
+                    if let Some(id) = o2.view()?.members.iter().find(|x| x.username == username).map(|x| x.id.clone()) {
+                        o2.set_member_profile(&id, &name, &tags)?;
+                    }
+                }
+                Ok::<_, ess_core::Error>(m)
+            }).await.map_err(|x| x.to_string())?.map_err(e)?;
             ok(m)
         }
         "reset_member" => {
@@ -865,6 +882,20 @@ pub async fn call(app: AppHandle, state: State<'_, AppState>, op: &str, a: Value
             let a: A = args(&a)?;
             let o2 = o.clone();
             tauri::async_runtime::spawn_blocking(move || o2.set_settings(a.default_password.as_deref(), a.otp_required)).await.map_err(|x| x.to_string())?.map_err(e)?;
+            ok(json!({}))
+        }
+        "set_member_profile" => {
+            #[derive(Deserialize)]
+            struct A {
+                id: String,
+                #[serde(default)]
+                display_name: String,
+                #[serde(default)]
+                tags: Vec<String>,
+            }
+            let a: A = args(&a)?;
+            let o2 = o.clone();
+            tauri::async_runtime::spawn_blocking(move || o2.set_member_profile(&a.id, &a.display_name, &a.tags)).await.map_err(|x| x.to_string())?.map_err(e)?;
             ok(json!({}))
         }
         "set_member_net" => {

@@ -114,6 +114,13 @@ pub struct Payload {
     /// an entry cannot sign in at all (members made before this existed have to be given one).
     #[serde(default)]
     pub allowed_ips: BTreeMap<String, String>,
+    /// Member id -> the name shown for the person (free to change; the account name `username` is what servers,
+    /// certificates and the audit log use and never changes). Without an entry the account name is shown.
+    #[serde(default)]
+    pub display_names: BTreeMap<String, String>,
+    /// Member id -> free-form labels (e.g. departments) to filter and group by. They grant nothing.
+    #[serde(default)]
+    pub tags: BTreeMap<String, Vec<String>>,
     /// The newest entry of the audit log file (see `ess_host::auditlog`): keeping it here, inside the encrypted file,
     /// is what lets a log that was cut short be noticed.
     #[serde(default)]
@@ -223,6 +230,10 @@ pub struct MemberView {
     pub last_login: Option<u64>,
     /// The IP or range the member may sign in from (none: they cannot sign in until one is set).
     pub allowed_ip: Option<String>,
+    /// The name shown for the person (the account name when none was given).
+    pub display_name: String,
+    /// Free-form labels such as departments.
+    pub tags: Vec<String>,
     /// For a person under a sub-admin: whether they take over the sub-admin's servers (unless a server is
     /// switched off below). `false` also for everybody else.
     pub inherit: bool,
@@ -424,7 +435,7 @@ impl OrgService {
         let hash = hash_password(password).map_err(org_err)?;
         let org = Org::new(org_name.trim(), new_id(), root_username, hash, now()).map_err(org_err)?;
         let ca = CaKey::generate().map_err(org_err)?;
-        let payload = Payload { org, enrolled: BTreeMap::new(), access: BTreeMap::new(), sudo_access: BTreeMap::new(), link: None, settings: OrgSettings::default(), retired_clean: BTreeMap::new(), retired_on: BTreeMap::new(), admin_on: BTreeSet::new(), locked: BTreeSet::new(), emergency: None, emergency_on: BTreeSet::new(), allowed_ips: BTreeMap::new(), audit_head: None };
+        let payload = Payload { org, enrolled: BTreeMap::new(), access: BTreeMap::new(), sudo_access: BTreeMap::new(), link: None, settings: OrgSettings::default(), retired_clean: BTreeMap::new(), retired_on: BTreeMap::new(), admin_on: BTreeSet::new(), locked: BTreeSet::new(), emergency: None, emergency_on: BTreeSet::new(), allowed_ips: BTreeMap::new(), display_names: BTreeMap::new(), tags: BTreeMap::new(), audit_head: None };
         // an audit log left by an earlier organization at this place is not continued: it is put aside
         let old_audit = self.audit_path();
         if old_audit.exists() {
@@ -557,6 +568,8 @@ impl OrgService {
                     must_change_password: m.must_change_password,
                     last_login: m.last_login,
                     allowed_ip: p.allowed_ips.get(&m.id).cloned(),
+                    display_name: p.display_names.get(&m.id).filter(|d| !d.is_empty()).cloned().unwrap_or_else(|| m.username.clone()),
+                    tags: p.tags.get(&m.id).cloned().unwrap_or_default(),
                     inherit: org.inherits_from(&m.id).is_some() && !org.inherit_off.iter().any(|o| o.user_id == m.id && o.server_id.is_none()),
                     inherit_off: org.inherit_off.iter().filter(|o| o.user_id == m.id).filter_map(|o| o.server_id.clone()).collect(),
                 })
@@ -1026,6 +1039,51 @@ impl OrgService {
         })
     }
 
+    /// Check a display name and labels, and return them cleaned (trimmed, empty and repeated labels dropped).
+    pub fn check_profile(&self, display_name: &str, tags: &[String]) -> Result<(String, Vec<String>)> {
+        let name = display_name.trim().to_string();
+        if name.chars().count() > 40 || name.chars().any(char::is_control) {
+            return Err(inv("표시 이름은 40자 이내로, 줄바꿈 없이 적으세요"));
+        }
+        let mut clean: Vec<String> = Vec::new();
+        for t in tags {
+            let t = t.trim().to_string();
+            if t.is_empty() || clean.contains(&t) {
+                continue;
+            }
+            if t.chars().count() > 24 || t.chars().any(|c| c.is_control() || c == ',') {
+                return Err(inv("태그는 24자 이내로, 쉼표 없이 적으세요"));
+            }
+            clean.push(t);
+        }
+        if clean.len() > 10 {
+            return Err(inv("태그는 한 사람에 10개까지 붙일 수 있습니다"));
+        }
+        Ok((name, clean))
+    }
+
+    /// The name shown for a member and the labels (e.g. departments) put on them. Neither changes who the person
+    /// is on the servers: the account name stays. An empty name means "show the account name".
+    pub fn set_member_profile(&self, id: &str, display_name: &str, tags: &[String]) -> Result<()> {
+        let (name, clean) = self.check_profile(display_name, tags)?;
+        self.with(|s| {
+            let actor = Self::root_id(s);
+            authz::can(&s.data().org, &actor, &Action::SetDisabled { user: id.to_string() }, now()).map_err(org_err)?;
+            let m = s.data().org.member(id).ok_or_else(|| inv("구성원을 찾을 수 없습니다"))?;
+            let account = m.username.clone();
+            let before = (s.data().display_names.get(id).cloned(), s.data().tags.get(id).cloned());
+            if name.is_empty() { s.data_mut().display_names.remove(id); } else { s.data_mut().display_names.insert(id.to_string(), name.clone()); }
+            if clean.is_empty() { s.data_mut().tags.remove(id); } else { s.data_mut().tags.insert(id.to_string(), clean.clone()); }
+            let done = self.audit_in(s, "member_profile", &format!("{account}: name '{name}', tags [{}]", clean.join(", ")));
+            if let Err(err) = done {
+                match before.0 { Some(b) => s.data_mut().display_names.insert(id.to_string(), b), None => s.data_mut().display_names.remove(id) };
+                match before.1 { Some(b) => s.data_mut().tags.insert(id.to_string(), b), None => s.data_mut().tags.remove(id) };
+                return Err(err);
+            }
+            Ok(())
+        })
+    }
+
     /// Change the one address or range a member may sign in from. What the member has open ends now.
     pub fn set_member_net(&self, id: &str, allowed_ip: &str) -> Result<()> {
         let net = net::AllowedNet::parse(allowed_ip).map_err(inv)?;
@@ -1174,6 +1232,8 @@ impl OrgService {
             let name = s.data().org.member(id).map(|m| m.username.clone());
             s.data_mut().org.remove_member(id).map_err(org_err)?;
             s.data_mut().allowed_ips.remove(id);
+            s.data_mut().display_names.remove(id);
+            s.data_mut().tags.remove(id);
             if let Some(n) = name {
                 s.data_mut().retired_clean.remove(&n); // a fresh start: nothing is known to be cleaned up yet
                 s.data_mut().retired_on.insert(n, affected.iter().map(|a| a.id.clone()).collect());
@@ -1637,6 +1697,38 @@ mod tests {
 
     const PW: &str = "correct horse battery staple";
     const DPW: &str = "Welcome-Acme-2026";
+
+    #[test]
+    fn a_member_has_a_free_display_name_and_labels_while_the_account_name_stays_what_servers_use() {
+        let (_d, s) = svc();
+        s.create("Acme", "hhok", PW).unwrap();
+        s.set_settings(Some(DPW), None).unwrap();
+        let u = s.add_desk_user("park", "10.0.0.0/24").unwrap();
+        assert_eq!(u.username, "park");
+        let id = s.view().unwrap().members.iter().find(|m| m.username == "park").unwrap().id.clone();
+        let m = s.view().unwrap().members.into_iter().find(|m| m.id == id).unwrap();
+        assert_eq!((m.display_name.as_str(), m.tags.len()), ("park", 0), "no name given: the account name is shown");
+        s.set_member_profile(&id, "  박 과장 ", &["영업".into(), " 영업 ".into(), "".into(), "서울".into()]).unwrap();
+        let m = s.view().unwrap().members.into_iter().find(|m| m.id == id).unwrap();
+        assert_eq!(m.display_name, "박 과장");
+        assert_eq!(m.tags, vec!["영업".to_string(), "서울".to_string()], "trimmed, empty and repeated labels dropped");
+        assert_eq!(m.username, "park", "the account name never follows the display name");
+        // the change is in the audit log and survives a lock
+        assert!(s.audit_report().unwrap().recent.iter().any(|e| e.what == "member_profile" && e.detail.contains("park")));
+        s.lock();
+        s.unlock(PW).unwrap();
+        assert_eq!(s.view().unwrap().members.iter().find(|m| m.id == id).unwrap().display_name, "박 과장");
+        // bad input changes nothing
+        assert!(s.set_member_profile(&id, &"가".repeat(41), &[]).is_err());
+        assert!(s.set_member_profile(&id, "ok", &["a,b".into()]).is_err());
+        assert!(s.set_member_profile(&id, "ok", &(0..11).map(|i| format!("t{i}")).collect::<Vec<_>>()).is_err());
+        assert!(s.set_member_profile("nobody", "x", &[]).is_err());
+        assert_eq!(s.view().unwrap().members.iter().find(|m| m.id == id).unwrap().display_name, "박 과장");
+        // emptying both goes back to the account name
+        s.set_member_profile(&id, "", &[]).unwrap();
+        let m = s.view().unwrap().members.into_iter().find(|m| m.id == id).unwrap();
+        assert_eq!((m.display_name.as_str(), m.tags.len()), ("park", 0));
+    }
 
     #[test]
     fn recording_rule_changes_are_written_to_a_log_that_notices_edits() {
@@ -2316,7 +2408,7 @@ mod tests {
         let broken = d.path().join("broken.backup");
         {
             let p = d.path().join("tmp-broken.ess-org");
-            let payload = Payload { org: Org { name: "x".into(), members: vec![], servers: vec![], grants: vec![], issued: vec![], next_serial: 1, retired_usernames: vec![], inherit_off: vec![] }, enrolled: BTreeMap::new(), access: BTreeMap::new(), sudo_access: BTreeMap::new(), link: None, settings: OrgSettings::default(), retired_clean: BTreeMap::new(), retired_on: BTreeMap::new(), admin_on: BTreeSet::new(), locked: BTreeSet::new(), emergency: None, emergency_on: BTreeSet::new(), allowed_ips: BTreeMap::new(), audit_head: None };
+            let payload = Payload { org: Org { name: "x".into(), members: vec![], servers: vec![], grants: vec![], issued: vec![], next_serial: 1, retired_usernames: vec![], inherit_off: vec![] }, enrolled: BTreeMap::new(), access: BTreeMap::new(), sudo_access: BTreeMap::new(), link: None, settings: OrgSettings::default(), retired_clean: BTreeMap::new(), retired_on: BTreeMap::new(), admin_on: BTreeSet::new(), locked: BTreeSet::new(), emergency: None, emergency_on: BTreeSet::new(), allowed_ips: BTreeMap::new(), display_names: BTreeMap::new(), tags: BTreeMap::new(), audit_head: None };
             let (st, _) = OrgStore::create(&p, PW, payload).unwrap();
             drop(st);
             std::fs::copy(&p, &broken).unwrap();

@@ -244,5 +244,22 @@
  "{0} 수정": "Edit {0}",
  "수정": "Edit",
  "{0} 관리자의 서버를 상속받은 접속입니다. 끄려면 구성원 화면에서 그 사람의 서버 체크를 뺍니다.": "Access inherited from admin {0}'s servers. To turn it off, untick that server for the person in the members view.",
- "만료 시각": "Expires at"
+ "만료 시각": "Expires at",
+ "예: 영업, 서울": "e.g. Sales, Seoul",
+ "계정명": "Account name",
+ "서버에서 쓰는 이름이라 바꿀 수 없습니다": "Used on the servers, so it cannot be changed",
+ "표시 이름": "Display name",
+ "화면에 보이는 이름입니다. 비워 두면 계정명이 보입니다. 서버 계정에는 영향이 없습니다.": "The name shown on screen. Left empty, the account name is shown. It does not affect the server account.",
+ "부서 같은 꼬리표입니다. 쉼표로 나누어 적습니다. 구성원 화면에서 태그로 걸러 볼 수 있습니다.": "Labels such as departments, separated by commas. The members screen can highlight people by tag.",
+ "로그인할 수 있는 IP": "IP allowed to sign in",
+ "IP 주소 하나나 대역 하나만 적습니다. 바꾸면 지금 열려 있는 로그인은 끝납니다.": "Enter one IP address or one range. Changing it ends the sign-ins that are open now.",
+ "계정 관리": "Account",
+ "예: 박 과장 (비우면 계정명이 보입니다)": "e.g. Manager Park (empty: the account name is shown)",
+ "예: 영업, 서울 (선택)": "e.g. Sales, Seoul (optional)",
+ "화면에 보이는 이름입니다. 나중에 언제든 바꿀 수 있습니다.": "The name shown on screen. You can change it any time.",
+ "서버에서 이 이름으로 계정이 만들어지고 로그인에도 씁니다. 영문 소문자·숫자·_·- 만 쓰며, 만든 뒤에는 바꿀 수 없습니다.": "This name becomes the account on the servers and is used to sign in. Lowercase letters, digits, _ and - only; it cannot be changed after creation.",
+ "부서 같은 꼬리표입니다. 쉼표로 나누어 적습니다.": "Labels such as departments, separated by commas.",
+ "태그로 보기": "View by tag",
+ "화면에 보이는 이름. 비우면 계정명": "Shown on screen. Empty: the account name",
+ "부서 같은 꼬리표. 쉼표로 나눔": "Labels such as departments, comma separated"
 }
