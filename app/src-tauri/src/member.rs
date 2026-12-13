@@ -27,6 +27,7 @@ fn inv(s: impl Into<String>) -> Error {
 
 const FILE: &str = "org-member.json";
 const DEVICE_FILE: &str = "org-device.key";
+const DEVICE_SEQ_FILE: &str = "org-device.seq";
 
 #[derive(Serialize, Deserialize, Clone, Default)]
 struct Saved {
@@ -222,7 +223,7 @@ fn device_label() -> String {
 fn device_key(svc: &MemberService) -> Result<String> {
     let p = svc.dir.join(DEVICE_FILE);
     if let Ok(text) = std::fs::read_to_string(&p) {
-        if ess_core::device::sign(&text, "x", "x").is_ok() {
+        if ess_core::device::sign(&text, "x", "x", 0).is_ok() {
             return Ok(text);
         }
     }
@@ -232,6 +233,18 @@ fn device_key(svc: &MemberService) -> Result<String> {
     write_private(&tmp, private.as_bytes()).map_err(|e| inv(format!("기기 키를 저장하지 못했습니다: {e}")))?;
     std::fs::rename(&tmp, &p).map_err(|e| inv(format!("기기 키를 저장하지 못했습니다: {e}")))?;
     Ok(private)
+}
+
+/// How many sign-ins the host has counted for this device (0 for a new one).
+fn device_seq(svc: &MemberService) -> u64 {
+    std::fs::read_to_string(svc.dir.join(DEVICE_SEQ_FILE)).ok().and_then(|t| t.trim().parse().ok()).unwrap_or(0)
+}
+
+fn store_device_seq(svc: &MemberService, n: u64) -> std::io::Result<()> {
+    let p = svc.dir.join(DEVICE_SEQ_FILE);
+    let tmp = p.with_extension("seq.tmp");
+    std::fs::write(&tmp, n.to_string())?;
+    std::fs::rename(&tmp, &p)
 }
 
 /// Write a file only its owner can read (on Windows the data folder is already inside the user's own profile).
@@ -389,7 +402,9 @@ impl MemberService {
         if let Ok(ch) = self.m_call(json!({ "op": "challenge" })).await {
             if let Some(challenge) = ch.get("challenge").and_then(Value::as_str) {
                 let key = device_key(self)?;
-                let (public, signature) = ess_core::device::sign(&key, username, challenge)?;
+                let seq = device_seq(self);
+                let (public, signature) = ess_core::device::sign(&key, username, challenge, seq)?;
+                req["device_seq"] = json!(seq);
                 req["nonce"] = json!(challenge);
                 req["device_public"] = json!(public);
                 req["device_signature"] = json!(signature);
@@ -397,7 +412,16 @@ impl MemberService {
             }
         }
         let r = self.m_call(req).await?;
+        // name and password were right, the code is still missing: the form asks for it now
+        if r.get("need_code").and_then(Value::as_bool) == Some(true) {
+            return Ok(json!({ "need_code": true }));
+        }
         let r = ck(&r)?.clone();
+        // the host moved this device's sign-in counter on: keep it for the next time (a copy of the key made earlier
+        // is behind and gets found out)
+        if let Some(n) = r.get("device_seq").and_then(Value::as_u64) {
+            let _ = store_device_seq(self, n);
+        }
         let sg = Signed { token: s(&r, "token").to_string(), stage: s(&r, "stage").to_string(), username: s(&r, "username").to_string(), role: s(&r, "role").to_string(), lock_minutes: r.get("lock_minutes").and_then(Value::as_u64).unwrap_or(0).min(1000) as u32, record: r.get("record").and_then(Value::as_bool).unwrap_or(false), record_required: r.get("record_required").and_then(Value::as_bool).unwrap_or(false) };
         if let Some(mut saved) = load(self) {
             saved.username = sg.username.clone();

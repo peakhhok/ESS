@@ -53,6 +53,9 @@ pub async fn call(state: State<'_, AppState>, op: &str, a: Value) -> R<Value> {
             }
             let a: A = args(&a)?;
             let st = m.m_login(&a.username, &a.password, &a.code).await.map_err(e)?;
+            if st.get("need_code").and_then(Value::as_bool) == Some(true) {
+                return ok(st); // not signed in yet: the form asks for the code
+            }
             // the organization's idle-lock requirement applies to this PC from now on
             state.svc.set_org_idle_cap(st.get("lock_minutes").and_then(Value::as_u64).map(|x| x * 60));
             ok(st)

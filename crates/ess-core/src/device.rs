@@ -24,16 +24,17 @@ pub fn generate() -> Result<(String, String)> {
     Ok((private, public))
 }
 
-/// What is signed: the account name and the challenge, so a signature fits one sign-in of one account only.
-fn message(username: &str, challenge: &str) -> Vec<u8> {
-    format!("ess-device-login\n{username}\n{challenge}").into_bytes()
+/// What is signed: the account name, the challenge and the sign-in counter the device believes it is at, so a
+/// signature fits one sign-in of one account only and the host can tell a copy of the key (which has a stale counter).
+fn message(username: &str, challenge: &str, seq: u64) -> Vec<u8> {
+    format!("ess-device-login\n{username}\n{challenge}\n{seq}").into_bytes()
 }
 
 /// Sign the host's `challenge` for `username` with the device's private key (OpenSSH text).
 /// Returns the public key (OpenSSH text) and the signature (PEM).
-pub fn sign(private_openssh: &str, username: &str, challenge: &str) -> Result<(String, String)> {
+pub fn sign(private_openssh: &str, username: &str, challenge: &str, seq: u64) -> Result<(String, String)> {
     let sk = PrivateKey::from_openssh(private_openssh).map_err(err)?;
-    let sig = sk.sign(NAMESPACE, HashAlg::Sha512, &message(username, challenge)).map_err(err)?;
+    let sig = sk.sign(NAMESPACE, HashAlg::Sha512, &message(username, challenge, seq)).map_err(err)?;
     let pem = sig.to_pem(LineEnding::LF).map_err(err)?;
     let public = sk.public_key().to_openssh().map_err(err)?;
     Ok((public, pem))
@@ -41,7 +42,7 @@ pub fn sign(private_openssh: &str, username: &str, challenge: &str) -> Result<(S
 
 /// Check that `signature_pem` is `public_openssh`'s signature over this challenge for this account, and that the
 /// key is an Ed25519 one. Returns the key's SHA-256 fingerprint (`SHA256:...`), which names the device.
-pub fn verify(public_openssh: &str, signature_pem: &str, username: &str, challenge: &str) -> Result<String> {
+pub fn verify(public_openssh: &str, signature_pem: &str, username: &str, challenge: &str, seq: u64) -> Result<String> {
     if public_openssh.len() > 400 || signature_pem.len() > 2000 {
         return Err(Error::Invalid("device proof too large".into()));
     }
@@ -50,7 +51,7 @@ pub fn verify(public_openssh: &str, signature_pem: &str, username: &str, challen
         return Err(Error::Invalid("device key must be Ed25519".into()));
     }
     let sig = SshSig::from_pem(signature_pem).map_err(err)?;
-    pk.verify(NAMESPACE, &message(username, challenge), &sig).map_err(err)?;
+    pk.verify(NAMESPACE, &message(username, challenge, seq), &sig).map_err(err)?;
     Ok(pk.fingerprint(HashAlg::Sha256).to_string())
 }
 
@@ -61,15 +62,16 @@ mod tests {
     #[test]
     fn a_signature_fits_one_challenge_of_one_account_and_one_key() {
         let (private, public) = generate().unwrap();
-        let (pk, sig) = sign(&private, "park", "abc123").unwrap();
+        let (pk, sig) = sign(&private, "park", "abc123", 7).unwrap();
         assert_eq!(pk, public);
-        let fp = verify(&public, &sig, "park", "abc123").unwrap();
+        let fp = verify(&public, &sig, "park", "abc123", 7).unwrap();
         assert!(fp.starts_with("SHA256:"));
-        assert!(verify(&public, &sig, "kim", "abc123").is_err(), "another account");
-        assert!(verify(&public, &sig, "park", "abc124").is_err(), "another challenge");
+        assert!(verify(&public, &sig, "kim", "abc123", 7).is_err(), "another account");
+        assert!(verify(&public, &sig, "park", "abc124", 7).is_err(), "another challenge");
+        assert!(verify(&public, &sig, "park", "abc123", 8).is_err(), "another counter");
         let (_p2, other) = generate().unwrap();
-        assert!(verify(&other, &sig, "park", "abc123").is_err(), "another key");
-        assert!(verify("not a key", &sig, "park", "abc123").is_err());
-        assert!(verify(&public, "not a signature", "park", "abc123").is_err());
+        assert!(verify(&other, &sig, "park", "abc123", 7).is_err(), "another key");
+        assert!(verify("not a key", &sig, "park", "abc123", 7).is_err());
+        assert!(verify(&public, "not a signature", "park", "abc123", 7).is_err());
     }
 }

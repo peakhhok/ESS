@@ -5,6 +5,10 @@
 
 import { t } from "./i18n";
 
+/** The setting lives in the vault, which is shut on the lock screen: its last value is mirrored here so that screen
+ *  does not look for updates on a PC that is meant to stay off the internet. */
+export const AIRGAP_KEY = "ess.airgap";
+export const airgapRemembered = () => { try { return localStorage.getItem(AIRGAP_KEY) === "1"; } catch { return false; } };
 let on = false;
 const listeners: Array<() => void> = [];
 
@@ -14,6 +18,7 @@ export const onAirgapChange = (f: () => void) => void listeners.push(f);
 export function setAirgap(v: boolean) {
   if (on === v) return;
   on = v;
+  try { localStorage.setItem(AIRGAP_KEY, v ? "1" : "0"); } catch { /* not saved */ }
   document.body.classList.toggle("airgap", v);
   listeners.forEach((f) => f());
 }

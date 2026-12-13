@@ -616,6 +616,15 @@ fn require_ai_on(state: &AppState) -> R<()> {
 
 const AIRGAP_MSG: &str = "폐쇄망 모드가 켜져 있어 인터넷이 필요한 기능은 쓸 수 없습니다 / Closed-network mode is on: features that need the internet are off.";
 
+/// The update check and the installer also run on the lock screen, where the vault (and with it the closed-network
+/// setting) cannot be read: the screen itself skips them when the setting was on at the last unlock.
+fn require_online_or_locked(state: &AppState) -> R<()> {
+    match state.svc.settings() {
+        Ok(s) if s.airgap => Err(AIRGAP_MSG.into()),
+        _ => Ok(()),
+    }
+}
+
 /// Closed-network mode (see `Settings::airgap`): refuse what needs the internet, whatever the screen shows.
 fn require_online(state: &AppState) -> R<()> {
     if state.svc.settings().map_err(e)?.airgap {
@@ -2118,7 +2127,7 @@ fn app_version(app: AppHandle) -> String {
 /// Ask the release feed whether a newer, correctly signed version exists.
 #[tauri::command]
 async fn check_update(app: AppHandle, state: State<'_, AppState>, pending: State<'_, PendingUpdate>) -> R<Option<UpdateInfo>> {
-    require_online(&state)?;
+    require_online_or_locked(&state)?;
     if updater_pubkey(&app).is_none() {
         return Err("이 빌드에는 업데이트 서명 키가 설정되어 있지 않아 업데이트를 확인할 수 없습니다".into());
     }
@@ -2138,7 +2147,7 @@ async fn check_update(app: AppHandle, state: State<'_, AppState>, pending: State
 /// On Windows the installer ends this process and starts the new version.
 #[tauri::command]
 async fn install_update(app: AppHandle, state: State<'_, AppState>, pending: State<'_, PendingUpdate>) -> R<()> {
-    require_online(&state)?;
+    require_online_or_locked(&state)?;
     if state.svc.is_rotating() {
         return Err("키 회전이 진행 중입니다. 끝난 뒤에 업데이트하세요".into());
     }

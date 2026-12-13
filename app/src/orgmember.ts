@@ -91,18 +91,29 @@ function paintSignIn(page: HTMLElement, st: MemberStatus, repaint: () => Promise
   const user = h("input", { type: "text", spellcheck: false, value: st.username ?? "", autocomplete: "username" });
   const pw = h("input", { type: "password", autocomplete: "current-password" });
   const code = h("input", { type: "text", inputmode: "numeric", autocomplete: "one-time-code", maxlength: "20", placeholder: t("인증 앱의 6자리 코드") });
-  const codeRow = field(t("인증 코드"), code, t("인증 앱(Google Authenticator)의 6자리 코드입니다. 처음 등록하기 전이면 비워 두세요. 복구 코드를 쓰면 한 번만 들어가고, 바로 인증 앱을 다시 설정해야 합니다."));
+  // the code box only appears once the name and password were right and the host asks for a code
+  const codeRow = field(t("인증 코드"), code, t("인증 앱(Google Authenticator)의 6자리 코드입니다. 복구 코드를 쓰면 한 번만 들어가고, 바로 인증 앱을 다시 설정해야 합니다."));
   codeRow.style.display = "none";
-  // the organization says whether it asks for a code at all
-  api.org<{ otp: boolean }>("m_info").then((i) => { if (i.otp) codeRow.style.display = ""; }).catch(() => { codeRow.style.display = ""; });
   let signing = false; // Enter pressed twice must not send the same one-time code twice
   const go = async () => {
     if (signing) return;
     signing = true;
     try {
-      await api.org("m_login", { username: user.value.trim(), password: pw.value, code: code.value.trim() });
+      const r = await api.org<{ need_code?: boolean }>("m_login", { username: user.value.trim(), password: pw.value, code: code.value.trim() });
+      if (r && r.need_code) {
+        codeRow.style.display = "";
+        toast(t("인증 앱의 6자리 코드를 입력하세요"), "ok");
+        code.focus();
+        return;
+      }
       await repaint();
-    } catch (e) { toast(errText(e), "err"); pw.value = ""; code.value = ""; }
+    } catch (e) {
+      toast(errText(e), "err");
+      // with the code box open only the code is typed again; otherwise start over
+      code.value = "";
+      if (codeRow.style.display === "none") pw.value = "";
+      else code.focus();
+    }
     finally { signing = false; }
   };
   for (const i of [user, pw, code]) i.addEventListener("keydown", (e) => { if ((e as KeyboardEvent).key === "Enter") void go(); });

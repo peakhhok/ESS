@@ -614,22 +614,18 @@ function accessPanel(m: OrgMember, v: OrgView, repaint: () => Promise<void>): HT
   return box;
 }
 
-/** One box of the diagram: name and the few things worth seeing at a glance. */
+/** One box of the diagram: only who it is (role, name, tags). Everything else is in the detail under the diagram. */
 function personBox(m: OrgMember, v: OrgView, pick: (id: string) => void): HTMLElement {
   const small: HTMLElement[] = [];
   if (m.disabled) small.push(h("span", { class: "pill bad" }, t("비활성")));
-  else if (m.role !== "root" && !m.allowed_ip && !v.settings.ip_optional) small.push(h("span", { class: "pill bad" }, t("IP 없음")));
   const boss = m.role === "user" ? v.members.find((x) => x.id === m.parent && x.role === "subadmin") : undefined;
   if (boss?.disabled && m.inherit) small.push(h("span", { class: "pill bad", title: t("관리자가 비활성이라 상속이 멈춰 있습니다") }, t("상속 멈춤")));
   else if (boss && !m.inherit) small.push(h("span", { class: "pill warn", title: t("관리자의 서버를 받지 않습니다") }, t("상속 꺼짐")));
-  const servers = m.role === "root" ? v.servers.length : new Set(v.grants.filter((g) => g.user_id === m.id && g.active).map((g) => g.server_id)).size;
   return h("button", { type: "button", class: `org-box role-${m.role} ${m.disabled ? "off" : ""} ${pickedMember === m.id ? "picked" : ""} ${tagFilter && !m.tags.includes(tagFilter) ? "dim" : ""}`, "data-user": m.username, "data-id": m.id, "data-role": m.role, "data-tags": m.tags.join("\n"), title: m.display_name !== m.username ? `${m.display_name} · ${m.username}` : "", onclick: () => pick(m.id) },
     h("span", { class: "org-box-role" }, roleText(m.role)),
     h("span", { class: "org-box-name" }, shownName(m)),
     m.display_name !== m.username ? h("span", { class: "org-box-acct mono" }, `@${m.username}`) : null,
     m.tags.length ? h("span", { class: "org-box-tags" }, ...m.tags.map((x) => h("span", { class: "org-tag" }, x))) : null,
-    h("span", { class: "org-box-sub" }, m.role === "root" ? t("서버 {0}대", servers) : m.allowed_ip ?? "—"),
-    m.role === "user" ? h("span", { class: "org-box-sub" }, t("서버 {0}대", servers)) : null,
     ...small);
 }
 
@@ -792,10 +788,17 @@ function paintMembers(body: HTMLElement, v: OrgView, repaint: () => Promise<void
     if (who) {
       const fresh = lastOpened !== who.id;
       lastOpened = who.id;
-      detailHost.append(h("div", { class: `org-detail card ${fresh ? "opening" : ""}`, "data-detail": who.username }, memberRow(who, repaint, v.members), accessPanel(who, v, repaint)));
+      const card = (m: OrgMember, extra = "") => h("div", { class: `org-detail card ${extra}`, "data-detail": m.username }, memberRow(m, repaint, v.members), accessPanel(m, v, repaint));
+      detailHost.append(card(who, fresh ? "opening" : ""));
+      // an admin also shows what is under them; a user shows only themselves
+      if (who.role === "subadmin") {
+        const under = usersOf(who.id);
+        detailHost.append(h("h4", { class: "org-under", "data-under": who.username }, t("{0} 아래 사용자 {1}명", shownName(who), under.length)),
+          ...under.map((u) => card(u, "under")));
+      }
     } else {
       lastOpened = null;
-      detailHost.append(h("p", { class: "hint" }, t("상자를 누르면 그 사람의 설정과 접근할 수 있는 서버가 아래에 나옵니다.")));
+      detailHost.append(h("p", { class: "hint" }, t("상자를 누르면 그 사람의 정보가 아래에 나옵니다. 관리자를 누르면 그 아래 사용자의 정보도 함께 나옵니다.")));
     }
   };
   const pick = (id: string) => {

@@ -94,5 +94,7 @@
  "처음 로그인한 PC 가 자동으로 등록됩니다. 기기를 바꾸거나 잃어버렸다면 지우세요. 지우면 그 기기의 로그인은 끝나고, 새 기기에서 다시 로그인하면 등록됩니다.": "The PC they first sign in from is registered automatically. If they change or lose a device, remove it. Removing it ends that device's sign-in, and signing in again from a new device registers it.",
  "이름 없는 기기": "Unnamed device",
  "기기를 지웠습니다": "Device removed",
- "아직 등록된 기기가 없습니다.": "No device registered yet."
+ "아직 등록된 기기가 없습니다.": "No device registered yet.",
+ "인증 앱(Google Authenticator)의 6자리 코드입니다. 복구 코드를 쓰면 한 번만 들어가고, 바로 인증 앱을 다시 설정해야 합니다.": "The 6-digit code from your authenticator app (Google Authenticator). A recovery code works once, and you then have to set up the authenticator app again.",
+ "인증 앱의 6자리 코드를 입력하세요": "Enter the 6-digit code from your authenticator app"
 }

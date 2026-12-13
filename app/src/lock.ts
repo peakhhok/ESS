@@ -1,7 +1,7 @@
 import { api, errText } from "./api";
 import { clear, copyText, field, h, modal, strengthHint } from "./util";
 
-import { isAirgap } from "./airgap";
+import { airgapRemembered, isAirgap } from "./airgap";
 import { checkSilently, getAvailableUpdate, getCheckError, onUpdateChange, updateDialog } from "./updates";
 import { t } from "./i18n";
 
@@ -9,7 +9,7 @@ import { t } from "./i18n";
  *  The "check for updates" setting lives inside the vault, so its last value is mirrored in localStorage. */
 const CHECK_KEY = "ess.checkUpdates";
 export function rememberCheckUpdates(on: boolean) { try { localStorage.setItem(CHECK_KEY, on ? "1" : "0"); } catch { /* not saved */ } }
-const checkWanted = () => { try { return localStorage.getItem(CHECK_KEY) !== "0"; } catch { return true; } };
+const checkWanted = () => { if (airgapRemembered()) return false; try { return localStorage.getItem(CHECK_KEY) !== "0"; } catch { return true; } };
 let lastCheck = 0;
 
 export function updateBanner(): HTMLElement {

@@ -32,6 +32,9 @@ pub const RECOVERY_CODES: usize = 10;
 /// Longest password / code the host looks at (nothing longer is hashed).
 const MAX_PASSWORD: usize = 256;
 const MAX_CODE: usize = 32;
+/// Said after the name and password were right when the second factor is still missing: the sign-in form then asks for
+/// the code (so the code box appears after the password, not before).
+pub const NEED_CODE: &str = "인증 코드가 필요합니다";
 /// How long a challenge for a device signature stays valid, and how many may be waiting at once.
 const NONCE_SECS: u64 = 60;
 const MAX_NONCES: usize = 4096;
@@ -195,6 +198,8 @@ pub struct LoginOk {
     /// The organization records members' terminals, and refuses a terminal it cannot record.
     pub record: bool,
     pub record_required: bool,
+    /// The sign-in counter the device keeps for its next sign-in (only when it came with a device proof).
+    pub device_seq: Option<u64>,
 }
 
 #[derive(Debug, Serialize)]
@@ -242,6 +247,8 @@ pub struct DeviceProof {
     pub public: String,
     pub signature: String,
     pub label: String,
+    /// The sign-in counter the device believes it is at (it was part of what was signed).
+    pub seq: u64,
 }
 
 struct Snapshot {
@@ -291,6 +298,59 @@ impl OrgService {
         n.remove(nonce).is_some_and(|at| t.saturating_sub(at) < NONCE_SECS)
     }
 
+    /// Write the counter and last use of a device that has just signed in.
+    fn bump_device(&self, member_id: &str, dev: &DeviceRec, t: u64) -> Result<()> {
+        self.with(|s| {
+            let before = s.data().devices.get(member_id).cloned().unwrap_or_default();
+            let mut list = before.clone();
+            if let Some(x) = list.iter_mut().find(|x| x.id == dev.id) {
+                x.seq = dev.seq;
+                x.last_used = t;
+            }
+            s.data_mut().devices.insert(member_id.to_string(), list);
+            if s.save().is_err() {
+                s.data_mut().devices.insert(member_id.to_string(), before);
+                return Err(inv("저장하지 못했습니다. 다시 시도하세요"));
+            }
+            Ok(())
+        })
+    }
+
+    /// A device presented a counter that does not match: take it off the list, end the member's sessions and say so
+    /// in the audit log (best effort: the sign-in is refused whether or not the entry could be written).
+    fn device_copy_suspected(&self, member_id: &str, username: &str, rec: &DeviceRec) {
+        let _ = self.with(|s| {
+            let before = s.data().devices.get(member_id).cloned().unwrap_or_default();
+            let left: Vec<DeviceRec> = before.iter().filter(|x| x.id != rec.id).cloned().collect();
+            if left.is_empty() { s.data_mut().devices.remove(member_id); } else { s.data_mut().devices.insert(member_id.to_string(), left); }
+            let _ = self.audit_in_by(s, username, "device_copy_suspected", &format!("{username}: {} ({}) — 기기의 로그인 횟수가 맞지 않아 폐기", rec.label, rec.id));
+            Ok(())
+        });
+        self.drop_sessions_of(member_id);
+    }
+
+    /// Remember where a member without an allowed address signs in from, and write a sign-in from a new address to
+    /// the audit log (best effort).
+    fn note_ip(&self, member_id: &str, username: &str, ip: IpAddr) {
+        let text = ip.to_canonical().to_string();
+        let _ = self.with(|s| {
+            let mut list = s.data().seen_ips.get(member_id).cloned().unwrap_or_default();
+            if list.contains(&text) {
+                return Ok(());
+            }
+            let before = s.data().seen_ips.get(member_id).cloned();
+            list.push(text.clone());
+            while list.len() > SEEN_IPS {
+                list.remove(0);
+            }
+            s.data_mut().seen_ips.insert(member_id.to_string(), list);
+            if self.audit_in_by(s, username, "login_new_ip", &format!("{username}: 처음 보는 주소 {text} 에서 로그인")).is_err() {
+                match before { Some(b) => s.data_mut().seen_ips.insert(member_id.to_string(), b), None => s.data_mut().seen_ips.remove(member_id) };
+            }
+            Ok(())
+        });
+    }
+
     /// Put the device this sign-in came from on the member's list (or note that it was used again). Called when the
     /// sign-in is complete. A new device is refused when the list is full.
     fn finish_device(&self, tok: &str) -> Result<()> {
@@ -308,7 +368,7 @@ impl OrgService {
             let before = s.data().devices.get(&id).cloned().unwrap_or_default();
             let mut list = before.clone();
             if let Some(x) = list.iter_mut().find(|x| x.id == dev.id) {
-                x.last_used = t;
+                x.last_used = t; // (the counter was already moved on when the sign-in was accepted)
                 if !dev.label.is_empty() {
                     x.label = dev.label.clone();
                 }
@@ -403,6 +463,12 @@ impl OrgService {
         .unwrap_or(false)
     }
 
+    /// Does this member need the second factor? When the organization asks for it, yes; and always for a member without
+    /// an allowed address (nothing else says where they sign in from). If the setting cannot be read: yes.
+    fn otp_needed(&self, member_id: &str) -> bool {
+        self.with(|s| Ok(s.data().settings.otp_required || !s.data().allowed_ips.contains_key(member_id))).unwrap_or(true)
+    }
+
     /// Is `ip` inside the address on file for this member? (No address on file: no; such a sign-in counts against the shared budget.)
     fn ip_trusted(&self, member_id: &str, ip: IpAddr) -> bool {
         self.with(|s| Ok(s.data().allowed_ips.get(member_id).and_then(|t| super::net::AllowedNet::parse(t).ok()).is_some_and(|n| n.contains(ip)))).unwrap_or(false)
@@ -459,9 +525,9 @@ impl OrgService {
                 if p.label.len() > 200 || !self.take_nonce(&p.nonce) {
                     return Err(deny());
                 }
-                let id = ess_core::device::verify(&p.public, &p.signature, username, &p.nonce).map_err(|_| deny())?;
+                let id = ess_core::device::verify(&p.public, &p.signature, username, &p.nonce, p.seq).map_err(|_| deny())?;
                 let label: String = p.label.chars().filter(|c| !c.is_control()).take(60).collect();
-                Some(DeviceRec { id, public: p.public.trim().to_string(), label, added: 0, last_used: 0 })
+                Some(DeviceRec { id, public: p.public.trim().to_string(), label, added: 0, last_used: 0, seq: p.seq })
             }
         };
         let snap = self.with(|s| {
@@ -488,9 +554,12 @@ impl OrgService {
         }
         let snap = snap.ok_or_else(deny)?;
         // second factor (only when the organization asks for it; if the setting cannot be read, it is asked for)
-        let otp = self.with(|s| Ok(s.data().settings.otp_required)).unwrap_or(true);
+        let otp = self.otp_needed(&snap.id);
         let mut stage = if snap.must_change { Stage::ChangePassword } else if !otp || snap.enrolled { Stage::Ready } else { Stage::TotpSetup };
         let mut redo = false;
+        if otp && snap.enrolled && code.trim().is_empty() {
+            return Err(inv(NEED_CODE));
+        }
         if otp && snap.enrolled {
             redo = self.second_factor(&snap.id, code)?;
             if redo && stage == Stage::Ready {
@@ -500,15 +569,37 @@ impl OrgService {
         // the device: once a member has one, or when no address binds them, a sign-in has to come from a known device
         // (a new one is added when there is room, after the whole sign-in is done)
         let (listed, bound) = self.with(|s| Ok((s.data().devices.get(&snap.id).cloned().unwrap_or_default(), s.data().allowed_ips.contains_key(&snap.id)))).map_err(|_| deny())?;
-        let known = device.as_ref().is_some_and(|d| listed.iter().any(|x| x.id == d.id));
-        match &device {
+        let mut device = device;
+        match &mut device {
             None if !listed.is_empty() || !bound => {
                 return Err(inv("이 로그인에는 기기 확인이 필요합니다. 앱을 최신 버전으로 업데이트하세요"));
             }
-            Some(_) if !known && listed.len() >= MAX_DEVICES => {
-                return Err(inv(format!("이 계정에 등록된 기기가 이미 {MAX_DEVICES}대입니다. 이 기기를 쓰려면 관리자에게 기존 기기를 지워 달라고 요청하세요")));
-            }
+            Some(d) => match listed.iter().find(|x| x.id == d.id) {
+                Some(rec) if rec.seq != d.seq => {
+                    // the device's counter is not where the host left it: the key was used from somewhere else too (a copy),
+                    // or this PC lost an answer. Either way that device is finished; signing in again registers it anew.
+                    self.device_copy_suspected(&snap.id, username, rec);
+                    return Err(inv("이 기기의 열쇠가 다른 곳에서도 쓰인 흔적이 있어 기기를 폐기했습니다. 다시 로그인하면 이 PC 가 새로 등록되니, 관리자에게 알려 주세요"));
+                }
+                Some(_) => {
+                    d.seq += 1; // the answer carries the new counter; the PC keeps it
+                }
+                None if listed.len() >= MAX_DEVICES => {
+                    return Err(inv(format!("이 계정에 등록된 기기가 이미 {MAX_DEVICES}대입니다. 이 기기를 쓰려면 관리자에게 기존 기기를 지워 달라고 요청하세요")));
+                }
+                None => {
+                    d.seq += 1;
+                }
+            },
             _ => {}
+        }
+        if let Some(d) = &device {
+            if listed.iter().any(|x| x.id == d.id) {
+                self.bump_device(&snap.id, d, t)?;
+            }
+        }
+        if !bound {
+            self.note_ip(&snap.id, username, ip);
         }
         self.link().lockouts.lock().unwrap_or_else(|e| e.into_inner()).success(username);
         if stage == Stage::Ready {
@@ -524,6 +615,7 @@ impl OrgService {
         let lock_minutes = self.with(|s| Ok(s.data().settings.member_lock_minutes)).unwrap_or(0);
         let (record, record_required) = self.with(|s| Ok((s.data().settings.record_sessions, s.data().settings.record_required))).unwrap_or((false, false));
         let token = self.open_session(&snap.id, stage, redo, t);
+        let device_seq = device.as_ref().map(|d| d.seq);
         if let Some(d) = device {
             if let Some(x) = self.link().sessions.lock().unwrap_or_else(|e| e.into_inner()).get_mut(&token) {
                 x.device = Some(d);
@@ -532,7 +624,7 @@ impl OrgService {
                 self.finish_device(&token)?;
             }
         }
-        Ok(LoginOk { token, stage, username: username.to_string(), role, org, lock_minutes, record, record_required })
+        Ok(LoginOk { token, stage, username: username.to_string(), role, org, lock_minutes, record, record_required, device_seq })
     }
 
     /// The TOTP code (or a recovery code) of an enrolled member. The accepted time step (or the used-up recovery
@@ -578,7 +670,7 @@ impl OrgService {
         if old.len() > MAX_PASSWORD || new.len() > MAX_PASSWORD {
             return Err(inv("비밀번호가 너무 깁니다"));
         }
-        let otp_on = self.with(|s| Ok(s.data().settings.otp_required)).unwrap_or(true);
+        let otp_on = self.otp_needed(&id);
         let (username, hash) = self.with(|s| {
             let m = Self::live_member(s, &id)?;
             Ok((m.username, m.password_hash))
@@ -1175,7 +1267,7 @@ fn device_proof(req: &Value) -> Option<DeviceProof> {
     if public.is_empty() {
         return None;
     }
-    Some(DeviceProof { nonce: text(req, "nonce"), public, signature: text(req, "device_signature"), label: text(req, "device_label") })
+    Some(DeviceProof { nonce: text(req, "nonce"), public, signature: text(req, "device_signature"), label: text(req, "device_label"), seq: req.get("device_seq").and_then(Value::as_u64).unwrap_or(0) })
 }
 
 fn handle_blocking(svc: &OrgService, ip: IpAddr, req: &Value) -> Value {
@@ -1189,7 +1281,7 @@ fn handle_blocking(svc: &OrgService, ip: IpAddr, req: &Value) -> Value {
     }
     let out: Result<Value> = match op.as_str() {
         "challenge" => svc.link_challenge().map(|c| json!({ "ok": true, "challenge": c })),
-        "login" => svc.link_login_from(ip, &text(req, "username"), &text(req, "password"), &text(req, "code"), device_proof(req)).map(|l| json!({ "ok": true, "token": l.token, "stage": l.stage, "username": l.username, "role": l.role, "org": l.org, "lock_minutes": l.lock_minutes, "record": l.record, "record_required": l.record_required })),
+        "login" => svc.link_login_from(ip, &text(req, "username"), &text(req, "password"), &text(req, "code"), device_proof(req)).map(|l| json!({ "ok": true, "token": l.token, "stage": l.stage, "username": l.username, "role": l.role, "org": l.org, "lock_minutes": l.lock_minutes, "record": l.record, "record_required": l.record_required, "device_seq": l.device_seq })),
         "change_password" => svc.link_change_password(&tok, &text(req, "old"), &text(req, "new")).map(|st| json!({ "ok": true, "stage": st })),
         "totp_begin" => svc.link_totp_begin(&tok).map(|i| json!({ "ok": true, "secret": i.secret, "uri": i.uri, "recovery_codes": i.recovery_codes })),
         "totp_confirm" => svc.link_totp_confirm(&tok, &text(req, "code")).map(|st| json!({ "ok": true, "stage": st })),
@@ -1209,6 +1301,7 @@ fn handle_blocking(svc: &OrgService, ip: IpAddr, req: &Value) -> Value {
     };
     match out {
         Ok(v) => v,
+        Err(e) if op == "login" && e.to_string().contains(NEED_CODE) => json!({ "ok": false, "error": NEED_CODE, "need_code": true }),
         Err(e) => fail(e),
     }
 }
@@ -1259,23 +1352,55 @@ mod tests {
         ess_core::device::generate().unwrap().0
     }
 
-    fn proof_for(s: &OrgService, key: &str, user: &str, label: &str) -> DeviceProof {
+    /// A PC (or phone) with its device key and the sign-in counter it keeps, as the real client does.
+    struct Pc {
+        key: String,
+        seq: std::cell::Cell<u64>,
+        label: &'static str,
+    }
+
+    impl Pc {
+        fn new(label: &'static str) -> Pc {
+            Pc { key: new_key(), seq: std::cell::Cell::new(0), label }
+        }
+
+        fn proof(&self, s: &OrgService, user: &str) -> DeviceProof {
+            proof_at(s, &self.key, user, self.label, self.seq.get())
+        }
+
+        fn login(&self, s: &OrgService, from: IpAddr, user: &str, pw: &str, code: &str) -> Result<LoginOk> {
+            let r = s.link_login_from(from, user, pw, code, Some(self.proof(s, user)));
+            if let Ok(l) = &r {
+                if let Some(n) = l.device_seq {
+                    self.seq.set(n);
+                }
+            }
+            r
+        }
+    }
+
+    /// A proof from a device that believes it is at sign-in `seq`.
+    fn proof_at(s: &OrgService, key: &str, user: &str, label: &str, seq: u64) -> DeviceProof {
         let nonce = s.link_challenge().unwrap();
-        let (public, signature) = ess_core::device::sign(key, user, &nonce).unwrap();
-        DeviceProof { nonce, public, signature, label: label.to_string() }
+        let (public, signature) = ess_core::device::sign(key, user, &nonce, seq).unwrap();
+        DeviceProof { nonce, public, signature, label: label.to_string(), seq }
     }
 
     fn devices_of(s: &OrgService, name: &str) -> Vec<DeviceView> {
         s.view().unwrap().members.iter().find(|m| m.username == name).unwrap().devices.clone()
     }
 
+    fn audit_whats(s: &OrgService) -> Vec<String> {
+        s.audit_report().unwrap().recent.iter().map(|e| e.what.clone()).collect()
+    }
+
     #[test]
     fn a_device_is_added_when_the_first_sign_in_is_complete_and_then_every_sign_in_has_to_come_from_a_listed_one() {
         let (_d, s, initial, park, _web) = setup(None);
         s.set_settings(Some(DPW), Some(false)).unwrap(); // no second factor: the sign-in is complete after the new password
-        let (k1, k2, k3) = (new_key(), new_key(), new_key());
+        let (office, laptop, phone) = (Pc::new("사무실 PC"), Pc::new("노트북"), Pc::new("폰"));
         // first sign-in: nothing is written until the password has been changed
-        let l = s.link_login_from(ip(), "park", &initial, "", Some(proof_for(&s, &k1, "park", "사무실 PC"))).unwrap();
+        let l = office.login(&s, ip(), "park", &initial, "").unwrap();
         assert_eq!(l.stage, Stage::ChangePassword);
         assert!(devices_of(&s, "park").is_empty());
         assert_eq!(s.link_change_password(&l.token, &initial, NEW_PW).unwrap(), Stage::Ready);
@@ -1284,63 +1409,100 @@ mod tests {
         // an address-bound member who already has a device can no longer come without one
         assert!(s.link_login(ip(), "park", NEW_PW, "").is_err());
         // the same device again: fine, and it is not added twice
-        assert!(s.link_login_from(ip(), "park", NEW_PW, "", Some(proof_for(&s, &k1, "park", "사무실 PC"))).is_ok());
+        assert!(office.login(&s, ip(), "park", NEW_PW, "").is_ok());
         assert_eq!(devices_of(&s, "park").len(), 1);
         // a second device is added; a third is refused until one is removed
-        assert!(s.link_login_from(ip(), "park", NEW_PW, "", Some(proof_for(&s, &k2, "park", "노트북"))).is_ok());
+        assert!(laptop.login(&s, ip(), "park", NEW_PW, "").is_ok());
         assert_eq!(devices_of(&s, "park").len(), 2);
-        let e = s.link_login_from(ip(), "park", NEW_PW, "", Some(proof_for(&s, &k3, "park", "폰"))).err().unwrap();
+        let e = phone.login(&s, ip(), "park", NEW_PW, "").err().unwrap();
         assert!(e.to_string().contains("이미 2대"), "{e}");
         let first = devices_of(&s, "park")[0].id.clone();
         s.remove_device(&park, &first).unwrap();
         assert_eq!(devices_of(&s, "park").len(), 1);
-        assert!(s.link_login_from(ip(), "park", NEW_PW, "", Some(proof_for(&s, &k3, "park", "폰"))).is_ok());
-        assert!(s.link_login_from(ip(), "park", NEW_PW, "", Some(proof_for(&s, &k1, "park", "사무실 PC"))).is_err(), "the removed one is a stranger now");
-        // proofs that do not hold up: reused challenge, another account's signature, a made-up signature
-        let p = proof_for(&s, &k2, "park", "노트북");
-        let again = DeviceProof { nonce: p.nonce.clone(), public: p.public.clone(), signature: p.signature.clone(), label: p.label.clone() };
+        assert!(phone.login(&s, ip(), "park", NEW_PW, "").is_ok());
+        assert!(office.login(&s, ip(), "park", NEW_PW, "").is_err(), "the removed one is a stranger now");
+        // proofs that do not hold up: reused challenge, another account's signature, a made-up challenge
+        let p = laptop.proof(&s, "park");
+        let again = DeviceProof { nonce: p.nonce.clone(), public: p.public.clone(), signature: p.signature.clone(), label: p.label.clone(), seq: p.seq };
         assert!(s.link_login_from(ip(), "park", NEW_PW, "", Some(p)).is_ok());
+        laptop.seq.set(laptop.seq.get() + 1); // (that sign-in moved the counter on)
         assert!(s.link_login_from(ip(), "park", NEW_PW, "", Some(again)).is_err(), "a challenge works once");
-        let mut other = proof_for(&s, &k2, "kim", "노트북");
-        assert!(s.link_login_from(ip(), "park", NEW_PW, "", Some(DeviceProof { signature: std::mem::take(&mut other.signature), ..proof_for(&s, &k2, "park", "x") })).is_err());
-        assert!(s.link_login_from(ip(), "park", NEW_PW, "", Some(DeviceProof { nonce: "nope".into(), ..proof_for(&s, &k2, "park", "x") })).is_err(), "a challenge nobody handed out");
+        let mut other = laptop.proof(&s, "kim");
+        assert!(s.link_login_from(ip(), "park", NEW_PW, "", Some(DeviceProof { signature: std::mem::take(&mut other.signature), ..laptop.proof(&s, "park") })).is_err());
+        assert!(s.link_login_from(ip(), "park", NEW_PW, "", Some(DeviceProof { nonce: "nope".into(), ..laptop.proof(&s, "park") })).is_err(), "a challenge nobody handed out");
         // a reset starts the devices over
         s.reset_member(&park).unwrap();
         assert!(devices_of(&s, "park").is_empty());
     }
 
     #[test]
+    fn a_copy_of_a_device_key_gives_itself_away_by_its_counter_and_the_device_is_finished() {
+        let (_d, s, initial, _park, _web) = setup(None);
+        s.set_settings(Some(DPW), Some(false)).unwrap();
+        let pc = Pc::new("PC");
+        let l = pc.login(&s, ip(), "park", &initial, "").unwrap();
+        s.link_change_password(&l.token, &initial, NEW_PW).unwrap();
+        assert!(pc.login(&s, ip(), "park", NEW_PW, "").is_ok());
+        // someone copies the key now (and the counter), the member goes on
+        let copy = Pc { key: pc.key.clone(), seq: std::cell::Cell::new(pc.seq.get()), label: "PC" };
+        assert!(pc.login(&s, ip(), "park", NEW_PW, "").is_ok());
+        // the copy is behind: refused, the device is taken off the list, and the audit log says why
+        let e = copy.login(&s, ip(), "park", NEW_PW, "").err().unwrap();
+        assert!(e.to_string().contains("폐기"), "{e}");
+        assert!(devices_of(&s, "park").is_empty());
+        assert!(audit_whats(&s).contains(&"device_copy_suspected".to_string()));
+        // the real PC has the same key and is now "new" again: it signs in and is registered afresh
+        assert!(pc.login(&s, ip(), "park", NEW_PW, "").is_ok());
+        assert_eq!(devices_of(&s, "park").len(), 1);
+    }
+
+    #[test]
     fn with_a_second_factor_the_device_is_added_only_after_the_authenticator_is_set_up() {
         let (_d, s, initial, _park, _web) = setup(None);
-        let k = new_key();
-        let l = s.link_login_from(ip(), "park", &initial, "", Some(proof_for(&s, &k, "park", "PC"))).unwrap();
+        let pc = Pc::new("PC");
+        let l = pc.login(&s, ip(), "park", &initial, "").unwrap();
         assert_eq!(s.link_change_password(&l.token, &initial, NEW_PW).unwrap(), Stage::TotpSetup);
         assert!(devices_of(&s, "park").is_empty(), "a leaked first password alone gets nothing registered");
         let info = s.link_totp_begin(&l.token).unwrap();
         let secret = data_encoding::BASE32_NOPAD.decode(info.secret.as_bytes()).unwrap();
         assert_eq!(s.link_totp_confirm(&l.token, &totp::code_at(&secret, now())).unwrap(), Stage::Ready);
         assert_eq!(devices_of(&s, "park").len(), 1);
+        // later: right name and password but no code -> the form is told to ask for the code; a wrong password is not told that
+        let e = pc.login(&s, ip(), "park", NEW_PW, "").err().unwrap();
+        assert!(e.to_string().contains(NEED_CODE), "{e}");
+        let e = pc.login(&s, ip(), "park", "not the password 1", "").err().unwrap();
+        assert!(!e.to_string().contains(NEED_CODE), "{e}");
+        // and over the wire it comes as a flag the form can read
+        let out = handle_blocking(&s, ip(), &json!({ "op": "login", "username": "park", "password": NEW_PW, "code": "" }));
+        assert_eq!((out["ok"].as_bool(), out["need_code"].as_bool()), (Some(false), Some(true)));
         // the audit log has it, in the member's name
         let log = s.audit_report().unwrap();
         assert!(log.recent.iter().any(|e| e.what == "device_added" && e.who == "park"));
     }
 
     #[test]
-    fn a_member_without_an_address_can_only_come_from_a_device() {
+    fn a_member_without_an_address_needs_the_second_factor_and_a_known_device_and_new_addresses_are_logged() {
         let (_d, s, _initial, _park, _web) = setup(None);
-        s.set_settings(Some(DPW), Some(false)).unwrap();
+        s.set_settings(Some(DPW), Some(false)).unwrap(); // the organization does not ask for a code ...
         s.set_ip_optional(true).unwrap();
         let desk = s.view().unwrap().members.iter().find(|m| m.username == "deskadm").unwrap().id.clone();
         let free = s.add_member_in(Role::User, "free", Some(&desk), "").unwrap();
         let elsewhere: IpAddr = "198.51.100.9".parse().unwrap();
         let e = s.link_login(elsewhere, "free", &free.initial_password, "").err().unwrap();
         assert!(e.to_string().contains("기기 확인"), "{e}");
-        let k = new_key();
-        let l = s.link_login_from(elsewhere, "free", &free.initial_password, "", Some(proof_for(&s, &k, "free", "폰"))).unwrap();
-        assert_eq!(s.link_change_password(&l.token, &free.initial_password, NEW_PW).unwrap(), Stage::Ready);
-        assert!(s.link_login_from(elsewhere, "free", NEW_PW, "", Some(proof_for(&s, &k, "free", "폰"))).is_ok());
-        assert!(s.link_login_from(elsewhere, "free", NEW_PW, "", Some(proof_for(&s, &new_key(), "free", "다른 폰"))).is_ok(), "a second device fits");
-        assert!(s.link_login_from(elsewhere, "free", NEW_PW, "", Some(proof_for(&s, &new_key(), "free", "세 번째"))).is_err());
+        let phone = Pc::new("폰");
+        let l = phone.login(&s, elsewhere, "free", &free.initial_password, "").unwrap();
+        // ... but this member has no address, so the second factor is set up all the same
+        assert_eq!(s.link_change_password(&l.token, &free.initial_password, NEW_PW).unwrap(), Stage::TotpSetup);
+        let info = s.link_totp_begin(&l.token).unwrap();
+        let secret = data_encoding::BASE32_NOPAD.decode(info.secret.as_bytes()).unwrap();
+        assert_eq!(s.link_totp_confirm(&l.token, &totp::code_at(&secret, now())).unwrap(), Stage::Ready);
+        // a sign-in without the code fails even though the organization does not ask for codes
+        assert!(phone.login(&s, elsewhere, "free", NEW_PW, "").is_err());
+        assert!(phone.login(&s, elsewhere, "free", NEW_PW, &totp::code_at(&secret, now() + 30)).is_ok());
+        // the first sign-in from an address is in the audit log (once per address)
+        let noted = s.audit_report().unwrap().recent.iter().filter(|e| e.what == "login_new_ip").count();
+        assert_eq!(noted, 1);
     }
 
     #[test]
@@ -1363,8 +1525,8 @@ mod tests {
         assert!(s.link_admit(elsewhere));
         // such a member signs in from anywhere; an address-bound member still only from theirs
         assert!(s.link_login(elsewhere, "free", &free.initial_password, "").is_err(), "without an address, only a known device gets in");
-        let key = new_key();
-        assert!(s.link_login_from(elsewhere, "free", &free.initial_password, "", Some(proof_for(&s, &key, "free", "폰"))).is_ok());
+        let pc = Pc::new("폰");
+        assert!(pc.login(&s, elsewhere, "free", &free.initial_password, "").is_ok());
         assert!(s.link_login(elsewhere, "park", "whatever", "").is_err());
         // and a range can be set and removed again
         s.set_member_net(&m.id, "10.9.0.0/24").unwrap();
@@ -1452,7 +1614,7 @@ mod tests {
         assert!(r["initial_password"].as_str().is_some_and(|p| !p.is_empty()));
 
         // a user's device can be taken off the list (a lost phone); another team's cannot
-        let rec = |id: &str| DeviceRec { id: id.into(), public: "x".into(), label: "폰".into(), added: 1, last_used: 1 };
+        let rec = |id: &str| DeviceRec { id: id.into(), public: "x".into(), label: "폰".into(), added: 1, last_used: 1, seq: 0 };
         s.with(|st| {
             st.data_mut().devices.insert(han.clone(), vec![rec("SHA256:han")]);
             st.data_mut().devices.insert(oh.clone(), vec![rec("SHA256:oh")]);
@@ -1807,14 +1969,19 @@ mod tests {
             async move { ess_link::call(&a, &f, &v).await.unwrap() }
         };
         let key = new_key();
+        let seq_cell = std::sync::atomic::AtomicU64::new(0);
         let signed_login = |pw: String| {
             let key = key.clone();
+            let seq_cell = &seq_cell;
             let call = &call;
             async move {
                 let ch = call(json!({ "op": "challenge" })).await;
                 let nonce = ch["challenge"].as_str().unwrap().to_string();
-                let (public, sig) = ess_core::device::sign(&key, "park", &nonce).unwrap();
-                call(json!({ "op": "login", "username": "park", "password": pw, "code": "", "nonce": nonce, "device_public": public, "device_signature": sig, "device_label": "PC" })).await
+                let seq = seq_cell.load(std::sync::atomic::Ordering::SeqCst);
+                let (public, sig) = ess_core::device::sign(&key, "park", &nonce, seq).unwrap();
+                let r = call(json!({ "op": "login", "username": "park", "password": pw, "code": "", "nonce": nonce, "device_public": public, "device_signature": sig, "device_label": "PC", "device_seq": seq })).await;
+                if let Some(n) = r["device_seq"].as_u64() { seq_cell.store(n, std::sync::atomic::Ordering::SeqCst); }
+                r
             }
         };
         let first = signed_login(initial.clone()).await;

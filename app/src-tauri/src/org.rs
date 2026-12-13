@@ -125,6 +125,10 @@ pub struct Payload {
     /// member has one, every sign-in has to be signed by one of them.
     #[serde(default)]
     pub devices: BTreeMap<String, Vec<DeviceRec>>,
+    /// Member id -> the addresses (newest last, at most [`SEEN_IPS`]) a member without an allowed address has signed in
+    /// from; a sign-in from a new one is written to the audit log.
+    #[serde(default)]
+    pub seen_ips: BTreeMap<String, Vec<String>>,
     /// The newest entry of the audit log file (see `ess_host::auditlog`): keeping it here, inside the encrypted file,
     /// is what lets a log that was cut short be noticed.
     #[serde(default)]
@@ -152,6 +156,8 @@ pub fn admin_account_name(org_name: &str, root_username: &str) -> String {
 
 /// How many devices one member may have.
 pub const MAX_DEVICES: usize = 2;
+/// How many sign-in addresses are remembered per member without an allowed address.
+pub const SEEN_IPS: usize = 20;
 
 /// A device a member signs in from: named by the fingerprint of its public key.
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -164,6 +170,10 @@ pub struct DeviceRec {
     pub label: String,
     pub added: u64,
     pub last_used: u64,
+    /// The sign-in counter the device has to present next (it goes up at every sign-in; a copy of the key made
+    /// earlier is behind and gives itself away).
+    #[serde(default)]
+    pub seq: u64,
 }
 
 #[derive(Debug, Serialize, Clone)]
@@ -507,7 +517,7 @@ impl OrgService {
         let hash = hash_password(password).map_err(org_err)?;
         let org = Org::new(org_name.trim(), new_id(), root_username, hash, now()).map_err(org_err)?;
         let ca = CaKey::generate().map_err(org_err)?;
-        let payload = Payload { org, enrolled: BTreeMap::new(), access: BTreeMap::new(), sudo_access: BTreeMap::new(), link: None, settings: OrgSettings::default(), retired_clean: BTreeMap::new(), retired_on: BTreeMap::new(), admin_on: BTreeSet::new(), locked: BTreeSet::new(), emergency: None, emergency_on: BTreeSet::new(), allowed_ips: BTreeMap::new(), display_names: BTreeMap::new(), tags: BTreeMap::new(), devices: BTreeMap::new(), audit_head: None };
+        let payload = Payload { org, enrolled: BTreeMap::new(), access: BTreeMap::new(), sudo_access: BTreeMap::new(), link: None, settings: OrgSettings::default(), retired_clean: BTreeMap::new(), retired_on: BTreeMap::new(), admin_on: BTreeSet::new(), locked: BTreeSet::new(), emergency: None, emergency_on: BTreeSet::new(), allowed_ips: BTreeMap::new(), display_names: BTreeMap::new(), tags: BTreeMap::new(), devices: BTreeMap::new(), seen_ips: BTreeMap::new(), audit_head: None };
         // an audit log left by an earlier organization at this place is not continued: it is put aside
         let old_audit = self.audit_path();
         if old_audit.exists() {
@@ -1413,6 +1423,7 @@ impl OrgService {
             s.data_mut().display_names.remove(id);
             s.data_mut().tags.remove(id);
             s.data_mut().devices.remove(id);
+            s.data_mut().seen_ips.remove(id);
             if let Some(n) = name {
                 s.data_mut().retired_clean.remove(&n); // a fresh start: nothing is known to be cleaned up yet
                 s.data_mut().retired_on.insert(n, affected.iter().map(|a| a.id.clone()).collect());
@@ -2595,7 +2606,7 @@ mod tests {
         let broken = d.path().join("broken.backup");
         {
             let p = d.path().join("tmp-broken.ess-org");
-            let payload = Payload { org: Org { name: "x".into(), members: vec![], servers: vec![], grants: vec![], issued: vec![], next_serial: 1, retired_usernames: vec![], inherit_off: vec![] }, enrolled: BTreeMap::new(), access: BTreeMap::new(), sudo_access: BTreeMap::new(), link: None, settings: OrgSettings::default(), retired_clean: BTreeMap::new(), retired_on: BTreeMap::new(), admin_on: BTreeSet::new(), locked: BTreeSet::new(), emergency: None, emergency_on: BTreeSet::new(), allowed_ips: BTreeMap::new(), display_names: BTreeMap::new(), tags: BTreeMap::new(), devices: BTreeMap::new(), audit_head: None };
+            let payload = Payload { org: Org { name: "x".into(), members: vec![], servers: vec![], grants: vec![], issued: vec![], next_serial: 1, retired_usernames: vec![], inherit_off: vec![] }, enrolled: BTreeMap::new(), access: BTreeMap::new(), sudo_access: BTreeMap::new(), link: None, settings: OrgSettings::default(), retired_clean: BTreeMap::new(), retired_on: BTreeMap::new(), admin_on: BTreeSet::new(), locked: BTreeSet::new(), emergency: None, emergency_on: BTreeSet::new(), allowed_ips: BTreeMap::new(), display_names: BTreeMap::new(), tags: BTreeMap::new(), devices: BTreeMap::new(), seen_ips: BTreeMap::new(), audit_head: None };
             let (st, _) = OrgStore::create(&p, PW, payload).unwrap();
             drop(st);
             std::fs::copy(&p, &broken).unwrap();
