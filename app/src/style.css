@@ -1384,3 +1384,7 @@ select.org-gold, option.org-gold { color: #e5b400; }
 .server.import-bad .name { color: var(--danger); }
 .server .import-err { color: var(--danger); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .btn.bang { font-weight: 800; min-width: 34px; }
+
+.org-team { display: flex; flex-direction: column; gap: 6px; }
+.org-team-row { flex-direction: column; align-items: stretch; gap: 6px; }
+.org-team-servers { display: flex; flex-wrap: wrap; gap: 6px; }

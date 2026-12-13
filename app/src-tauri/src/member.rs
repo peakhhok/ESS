@@ -388,6 +388,13 @@ impl MemberService {
         Ok(self.m_status())
     }
 
+    /// The sub-admin's own part of the organization (the host answers only a sub-admin, and only about their subtree).
+    pub async fn m_team(&self) -> Result<Value> {
+        let sg = self.need_signed()?;
+        let r = self.m_call(json!({ "op": "team", "token": sg.token })).await?;
+        Ok(ck(&r)?["team"].clone())
+    }
+
     pub async fn m_servers(&self) -> Result<Value> {
         let sg = self.need_signed()?;
         let r = self.m_call(json!({ "op": "servers", "token": sg.token })).await?;

@@ -89,6 +89,7 @@ pub async fn call(state: State<'_, AppState>, op: &str, a: Value) -> R<Value> {
             let changed = state.svc.org_list_set(m.m_listed(&list)).map_err(e)?;
             ok(json!({ "servers": list, "changed": changed }))
         }
+        "m_team" => ok(m.m_team().await.map_err(e)?),
         "m_connect_server" => {
             #[derive(Deserialize)]
             struct A {

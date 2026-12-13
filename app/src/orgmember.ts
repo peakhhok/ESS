@@ -221,6 +221,12 @@ async function paintServers(page: HTMLElement, st: MemberStatus, repaint: () => 
     : t("이 조직은 터미널에 나오는 내용을 기록합니다. 비밀번호처럼 화면에 나오지 않는 입력은 남지 않습니다.")));
   const box = h("div", { class: "card org-form" }, h("div", { class: "hint" }, t("불러오는 중…")));
   page.append(box);
+  // a sub-admin also sees their own part of the organization (read only for now)
+  if (st.role === "subadmin") {
+    const teamBox = h("div", { class: "card org-form", "data-team": "1" }, h("div", { class: "hint" }, t("불러오는 중…")));
+    page.append(teamBox);
+    void paintTeam(teamBox);
+  }
   let list: MemberServer[];
   try {
     const r = await api.org<{ servers: MemberServer[]; changed: boolean }>("m_servers");
@@ -255,4 +261,61 @@ async function paintServers(page: HTMLElement, st: MemberStatus, repaint: () => 
       h("span", { class: "hint" }, `${s.account}@${s.host}${s.port === 22 ? "" : `:${s.port}`}`),
       s.expires_at ? h("span", { class: "pill warn" }, t("권한 만료 {0}", fmtDateTime(s.expires_at))) : null));
   }
+}
+
+
+// ---- a sub-admin's own team ---------------------------------------------------------------------------------
+
+type TeamServer = { id: string; name: string; expires_at: number | null; sudo: boolean; inherited: boolean };
+type TeamPerson = { id: string; username: string; role: string; display_name: string; tags: string[]; disabled: boolean; totp_enrolled: boolean; must_change_password: boolean; last_login: number | null; allowed_ip: string | null; servers: TeamServer[] };
+type Team = { me: string; org: string; members: TeamPerson[] };
+
+/** The organization as far as this sub-admin is responsible for it: themselves at the top and their users below, with
+ *  what each one reaches. The host answers only about this subtree. */
+async function paintTeam(box: HTMLElement) {
+  let team: Team;
+  try { team = await api.org<Team>("m_team"); } catch (e) {
+    clear(box);
+    box.append(h("h3", {}, t("우리 조직")), h("p", { class: "err" }, errText(e).replace(/^invalid input: /, "")));
+    return;
+  }
+  clear(box);
+  const me = team.members.find((m) => m.id === team.me);
+  const users = team.members.filter((m) => m.id !== team.me);
+  const tagsOf = [...new Set(users.flatMap((u) => u.tags))].sort();
+  let filter: string | null = null;
+  box.append(h("h3", {}, t("우리 조직")), h("p", { class: "hint" }, t("내가 맡은 사용자와 그들이 접속할 수 있는 서버입니다. 다른 부서의 사람은 보이지 않습니다.")));
+  const chips = h("div", { class: "org-tagbar" });
+  const list = h("div", { class: "org-team" });
+  const draw = () => {
+    clear(chips); clear(list);
+    if (tagsOf.length) {
+      chips.append(h("span", { class: "hint" }, t("태그로 보기")));
+      for (const tg of tagsOf) chips.append(h("button", { type: "button", class: `org-tagchip ${filter === tg ? "on" : ""}`, "data-tag": tg, onclick: () => { filter = filter === tg ? null : tg; draw(); } }, tg));
+    }
+    const shown = users.filter((u) => !filter || u.tags.includes(filter));
+    if (me) list.append(person(me, true));
+    for (const u of shown) list.append(person(u, false));
+    if (!users.length) list.append(h("p", { class: "hint" }, t("아직 내 아래에 사용자가 없습니다. 사용자는 조직 관리자가 추가합니다.")));
+  };
+  box.append(chips, list);
+  draw();
+}
+
+function person(m: TeamPerson, self: boolean): HTMLElement {
+  const pills: HTMLElement[] = [];
+  if (self) pills.push(h("span", { class: "pill role-subadmin" }, t("나 (관리자)")));
+  if (m.disabled) pills.push(h("span", { class: "pill bad" }, t("비활성")));
+  if (!self && !m.totp_enrolled) pills.push(h("span", { class: "pill warn" }, t("2단계 미등록")));
+  if (!self && m.must_change_password) pills.push(h("span", { class: "pill warn" }, t("처음 비밀번호")));
+  if (!self) pills.push(m.allowed_ip ? h("span", { class: "pill" }, t("허용 IP {0}", m.allowed_ip)) : h("span", { class: "pill bad" }, t("허용 IP 없음 — 로그인 불가")));
+  return h("div", { class: `org-member org-team-row ${m.disabled ? "off" : ""}`, "data-user": m.username },
+    h("div", { class: "org-person" },
+      h("span", { class: "org-name" }, m.display_name),
+      m.display_name !== m.username ? h("span", { class: "hint mono" }, `@${m.username}`) : null,
+      ...m.tags.map((x) => h("span", { class: "pill tag" }, x)), ...pills,
+      m.last_login ? h("span", { class: "hint" }, t("마지막 로그인 {0}", fmtDateTime(m.last_login))) : null),
+    h("div", { class: "org-team-servers" }, ...(m.servers.length
+      ? m.servers.map((s) => h("span", { class: `pill ${s.inherited ? "" : "role-user"}`, title: [s.inherited ? t("관리자에게서 이어받음") : t("직접 부여"), s.sudo ? "sudo" : "", s.expires_at ? t("권한 만료 {0}", fmtDateTime(s.expires_at)) : ""].filter(Boolean).join(" · ") }, s.name + (s.sudo ? " ⚡" : "")))
+      : [h("span", { class: "hint" }, t("접속 가능한 서버 없음"))])));
 }

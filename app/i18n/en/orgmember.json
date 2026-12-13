@@ -65,5 +65,12 @@
  "호스트 주소를 입력하세요": "Enter the host address",
  "포트는 1~65535 사이의 숫자로 입력하세요": "Enter a port number between 1 and 65535",
  "호스트 PC 의 IP 주소나 이름": "The host PC's IP address or name",
- "호스트가 알려 준 포트입니다. 따로 정하지 않았다면 8443 입니다.": "The port the host told you. If none was chosen, it is 8443."
+ "호스트가 알려 준 포트입니다. 따로 정하지 않았다면 8443 입니다.": "The port the host told you. If none was chosen, it is 8443.",
+ "우리 조직": "Our organization",
+ "내가 맡은 사용자와 그들이 접속할 수 있는 서버입니다. 다른 부서의 사람은 보이지 않습니다.": "The users you are responsible for and the servers they can reach. People of other departments are not shown.",
+ "아직 내 아래에 사용자가 없습니다. 사용자는 조직 관리자가 추가합니다.": "There are no users under you yet. The organization administrator adds users.",
+ "나 (관리자)": "Me (admin)",
+ "관리자에게서 이어받음": "Inherited from the admin",
+ "직접 부여": "Granted directly",
+ "접속 가능한 서버 없음": "No server can be reached"
 }

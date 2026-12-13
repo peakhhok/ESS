@@ -558,6 +558,39 @@ impl OrgService {
         })
     }
 
+    /// What a sub-admin may see of their own part of the organization: themselves, the users under them and what each of
+    /// them reaches. Nothing outside that subtree is ever put in the answer, and the person is found from the login
+    /// token, never from a name the member's PC sends. Any other role is turned away.
+    pub fn link_team(&self, tok: &str) -> Result<Value> {
+        let t = now();
+        let (id, _) = self.session(tok, &[Stage::Ready], t)?;
+        self.with(|s| {
+            let me = Self::live_member(s, &id)?;
+            if me.role != Role::SubAdmin {
+                return Err(inv("이 화면은 부관리자만 쓸 수 있습니다"));
+            }
+            let p = s.data();
+            let org = &p.org;
+            let person = |m: &Member| {
+                let servers: Vec<Value> = org
+                    .effective_grants(&m.id, t)
+                    .into_iter()
+                    .filter_map(|g| org.server(&g.server_id).map(|sv| json!({ "id": sv.id, "name": sv.name, "expires_at": g.expires_at, "sudo": g.sudo, "inherited": g.inherited })))
+                    .collect();
+                json!({
+                    "id": m.id, "username": m.username, "role": m.role,
+                    "display_name": p.display_names.get(&m.id).filter(|d| !d.is_empty()).cloned().unwrap_or_else(|| m.username.clone()),
+                    "tags": p.tags.get(&m.id).cloned().unwrap_or_default(),
+                    "disabled": m.disabled, "totp_enrolled": m.totp_enrolled, "must_change_password": m.must_change_password,
+                    "last_login": m.last_login, "allowed_ip": p.allowed_ips.get(&m.id), "servers": servers,
+                })
+            };
+            let mut people = vec![person(&me)];
+            people.extend(org.children_of(&id).into_iter().filter(|m| m.role == Role::User).map(person));
+            Ok(json!({ "me": id, "org": org.name, "members": people }))
+        })
+    }
+
     /// A certificate for the member's temporary public key, for one server they may reach now.
     pub fn link_issue(&self, tok: &str, server_id: &str, public_key: &str) -> Result<IssuedLogin> {
         let t = now();
@@ -920,6 +953,7 @@ fn handle_blocking(svc: &OrgService, ip: IpAddr, req: &Value) -> Value {
         "totp_begin" => svc.link_totp_begin(&tok).map(|i| json!({ "ok": true, "secret": i.secret, "uri": i.uri, "recovery_codes": i.recovery_codes })),
         "totp_confirm" => svc.link_totp_confirm(&tok, &text(req, "code")).map(|st| json!({ "ok": true, "stage": st })),
         "servers" => svc.link_servers(&tok).map(|v| json!({ "ok": true, "servers": v, "record": svc.link_record_flags().0, "record_required": svc.link_record_flags().1 })),
+        "team" => svc.link_team(&tok).map(|v| json!({ "ok": true, "team": v })),
         "issue" => svc.link_issue(&tok, &text(req, "server_id"), &text(req, "public_key")).map(|i| json!({ "ok": true, "certificate": i.certificate, "account": i.account, "host": i.host, "port": i.port, "server_name": i.server_name, "valid_before": i.valid_before, "host_key_fingerprint": i.host_key_fingerprint, "record": svc.link_record_flags().0, "record_required": svc.link_record_flags().1 })),
         "rec_start" => svc.link_rec_start(&tok, &text(req, "server_id"), ip).map(|id| json!({ "ok": true, "rec_id": id })),
         "rec_data" => svc.link_rec_data(&tok, &text(req, "rec_id"), req.get("seq").and_then(Value::as_u64).unwrap_or(u64::MAX), &text(req, "data")).map(|_| json!({ "ok": true })),
@@ -977,6 +1011,38 @@ mod tests {
 
     fn pubkey() -> String {
         ess_core::keys::EphemeralKey::generate(now()).unwrap().public_openssh().to_string()
+    }
+
+    #[test]
+    fn a_sub_admin_sees_only_their_own_team_and_nobody_else_does() {
+        let (_d, s, initial, _park, web) = setup(None);
+        // a second team the first sub-admin must never see
+        let kim = s.add_member_in(Role::SubAdmin, "kim", None, IP).unwrap();
+        let ids = |name: &str| s.view().unwrap().members.iter().find(|m| m.username == name).unwrap().id.clone();
+        let (kim_id, choi) = (ids("kim"), s.add_member_in(Role::SubAdmin, "choi", None, IP).unwrap());
+        let _ = choi;
+        s.add_member_in(Role::User, "han", Some(&kim_id), IP).unwrap();
+        s.add_member_in(Role::User, "oh", Some(&ids("choi")), IP).unwrap();
+        s.grant(&kim_id, &web, None, false).unwrap();
+        s.set_member_profile(&ids("han"), "한 대리", &["지원".to_string()]).unwrap();
+        // sign kim in (first login, password, second factor)
+        let l = s.link_login(ip(), "kim", &kim.initial_password, "").unwrap();
+        s.link_change_password(&l.token, &kim.initial_password, NEW_PW).unwrap();
+        let info = s.link_totp_begin(&l.token).unwrap();
+        let secret = data_encoding::BASE32_NOPAD.decode(info.secret.as_bytes()).unwrap();
+        assert_eq!(s.link_totp_confirm(&l.token, &totp::code_at(&secret, now())).unwrap(), Stage::Ready);
+        let team = s.link_team(&l.token).unwrap();
+        let names: Vec<&str> = team["members"].as_array().unwrap().iter().map(|m| m["username"].as_str().unwrap()).collect();
+        assert_eq!(names, vec!["kim", "han"], "themselves and their own users only: {team}");
+        let han = &team["members"][1];
+        assert_eq!((han["display_name"].as_str(), han["tags"][0].as_str()), (Some("한 대리"), Some("지원")));
+        assert_eq!(han["servers"][0]["name"], "web");
+        assert!(!team.to_string().contains("park") && !team.to_string().contains("choi") && !team.to_string().contains("\"oh\""));
+        assert!(team.to_string().find("password_hash").is_none() && team.to_string().find("totp_secret").is_none());
+        // an ordinary user is turned away, and a bad token too
+        let (tok, _, _) = onboard(&s, &initial);
+        assert!(s.link_team(&tok).is_err());
+        assert!(s.link_team("nope").is_err());
     }
 
     #[test]
