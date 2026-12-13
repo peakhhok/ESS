@@ -133,6 +133,16 @@ getent group sudo wheel admin adm docker lxd libvirt disk 2>/dev/null | sed 's/^
 if [ -r /etc/shadow ]; then
   awk -F: '{ s = ($2=="") ? "empty" : (substr($2,1,1)=="!" || substr($2,1,1)=="*") ? "locked" : "set"; print "ESS_SH=" $1 ":" s ":" $3 ":" $8 }' /etc/shadow 2>/dev/null
 fi
+# accounts and sudo rules the organization part of ESS made (marked in the account's comment field and in the
+# header of its own sudoers file), so the report can tell them from hand-made ones
+awk -F: '$5=="ESS managed" {print "ESS_ORGACCT=" $1}' /etc/passwd 2>/dev/null
+if [ -r "$SUDF" ]; then
+  for f in "$SUDD"/ess-*; do
+    [ -f "$f" ] || continue
+    head -n 1 "$f" 2>/dev/null | grep -q '^# Managed by ESS (EasySecureSSH)' || continue
+    grep -vE '^[[:space:]]*(#|$)' "$f" 2>/dev/null | head -3 | sed 's/^[[:space:]]*//;s/^/ESS_SUDO_ORG=/'
+  done
+fi
 if [ -r "$SUDF" ]; then
   cat "$SUDF" "$SUDD"/* 2>/dev/null | grep -vE '^[[:space:]]*(#|$|Defaults|[A-Z_]+_Alias|@include)' | head -40 | sed 's/^[[:space:]]*//;s/^/ESS_SUDORULE=/'
 fi
@@ -422,6 +432,10 @@ pub(crate) struct Facts {
     /// /etc/shadow, without hashes: name -> (set|locked|empty, last change day, account end day)
     pub sh: BTreeMap<String, (String, Option<u64>, Option<u64>)>,
     pub sudo_rules: Vec<String>,
+    /// Accounts the organization part of ESS made (comment field `ESS managed`).
+    pub org_accts: Vec<String>,
+    /// The sudo rules in the sudoers files ESS wrote for those accounts.
+    pub sudo_org: Vec<String>,
     pub last: BTreeMap<String, String>,
     /// `last` exists and its login record could be read
     pub last_ok: bool,
@@ -611,6 +625,8 @@ pub(crate) fn parse_facts(out: &str) -> Facts {
                 }
             }
             "ESS_SUDORULE" => f.sudo_rules.push(v),
+            "ESS_ORGACCT" => f.org_accts.push(v),
+            "ESS_SUDO_ORG" => f.sudo_org.push(v),
             "ESS_LASTCMD" => f.last_ok = true,
             "ESS_LAST" => {
                 if let Some((u, l)) = v.split_once('|') {
@@ -2154,6 +2170,34 @@ ESS_SYSCTL=kernel.randomize_va_space 2\nESS_NTP=yes\nESS_APPARMOR=1\nESS_END\n";
         let mut c = vec![];
         nopasswd_checks(&f, &mut c);
         assert!(c[0].grade == Grade::Unknown, "unreadable sudoers is never 'no problem'");
+    }
+
+    #[test]
+    fn sudo_rules_the_organization_part_of_ess_wrote_are_told_apart_from_hand_made_ones() {
+        let f = parse_facts(
+            "ESS_UID=0\nESS_BEGIN\nESS_SUDOERS_READ=1\n\
+ESS_SUDORULE=submaster ALL=(ALL) NOPASSWD: ALL\nESS_SUDORULE=hhok ALL=(root) NOPASSWD: ALL\nESS_SUDORULE=claude ALL=(ALL) NOPASSWD: ALL\n\
+ESS_SUDO_ORG=submaster ALL=(ALL) NOPASSWD: ALL\nESS_ORGACCT=submaster\nESS_ACCT=submaster:1002:1002:/home/submaster:/bin/bash\n",
+        );
+        let mut c = vec![];
+        nopasswd_checks(&f, &mut c);
+        let org = c.iter().find(|x| x.title.contains("조직(ESS)이 준")).unwrap();
+        assert!(org.grade == Grade::Info && org.title.contains("submaster") && !org.title.contains("hhok"));
+        let warn = c.iter().find(|x| x.title.contains("모든 명령을")).unwrap();
+        assert!(warn.grade == Grade::Warn && warn.title.contains("hhok") && warn.title.contains("claude") && !warn.title.contains("submaster"), "{}", warn.title);
+        // only org rules: no warning, and no "there is none" praise either
+        let f2 = parse_facts("ESS_UID=0\nESS_BEGIN\nESS_SUDOERS_READ=1\nESS_SUDORULE=submaster ALL=(ALL) NOPASSWD: ALL\nESS_SUDO_ORG=submaster ALL=(ALL) NOPASSWD: ALL\n");
+        let mut c2 = vec![];
+        nopasswd_checks(&f2, &mut c2);
+        assert!(c2.len() == 1 && c2[0].grade == Grade::Info);
+        // a hand-made rule is never taken for an organization one by its name alone
+        let f3 = parse_facts("ESS_UID=0\nESS_BEGIN\nESS_SUDOERS_READ=1\nESS_SUDORULE=submaster ALL=(ALL) NOPASSWD: ALL\nESS_ORGACCT=submaster\n");
+        let mut c3 = vec![];
+        nopasswd_checks(&f3, &mut c3);
+        assert!(c3.iter().any(|x| x.grade == Grade::Warn));
+        // the account list says who made the account
+        let accts = accounts_of(&f);
+        assert!(accts.iter().find(|a| a.name == "submaster").unwrap().notes.iter().any(|n| n.contains("조직 기능이 만든")));
     }
 
     const ACCTS: &str = "ESS_UID=0\nESS_BEGIN\nESS_NOW=1000000000\nESS_SHADOW=1\nESS_SUDOERS_READ=1\n\

@@ -4,6 +4,9 @@ import { h, modal, toast } from "./util";
 import { t } from "./i18n";
 /** The newest update found so far (silent check or manual), shown in the navigation. */
 let available: UpdateInfo | null = null;
+/** Why the last quiet check failed (offline, feed unreachable, ...), or null when it worked. */
+let checkError: string | null = null;
+export const getCheckError = () => checkError;
 const listeners: (() => void)[] = [];
 
 export const getAvailableUpdate = () => available;
@@ -18,9 +21,12 @@ function set(u: UpdateInfo | null) {
 /** Quiet check (e.g. at startup): failures such as being offline are ignored. */
 export async function checkSilently() {
   try {
+    checkError = null;
     set(await api.checkUpdate());
-  } catch {
-    /* offline or feed unreachable: not worth interrupting the user */
+  } catch (e) {
+    // offline or feed unreachable: not worth a pop-up, but the lock screen says so in a line
+    checkError = errText(e);
+    set(available);
   }
 }
 

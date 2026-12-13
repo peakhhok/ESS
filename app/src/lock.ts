@@ -1,7 +1,8 @@
 import { api, errText } from "./api";
 import { clear, copyText, field, h, modal, strengthHint } from "./util";
 
-import { checkSilently, getAvailableUpdate, onUpdateChange, updateDialog } from "./updates";
+import { isAirgap } from "./airgap";
+import { checkSilently, getAvailableUpdate, getCheckError, onUpdateChange, updateDialog } from "./updates";
 import { t } from "./i18n";
 
 /** The update check also runs here, before the vault is open, so a new version can be installed without logging in twice.
@@ -15,8 +16,9 @@ export function updateBanner(): HTMLElement {
   const box = h("div", { class: "callout lock-update", hidden: true });
   const paint = () => {
     const u = getAvailableUpdate();
-    box.hidden = !u;
-    if (!u) return;
+    const err = getCheckError();
+    box.hidden = !u && !(err && !isAirgap());
+    if (!u) return void box.replaceChildren(h("span", { class: "muted" }, err ?? ""));
     box.replaceChildren(
       h("span", {}, t("새 버전 v{0}이 있습니다. ", u.version)),
       h("button", { class: "btn small primary", type: "button", onclick: () => void updateDialog(u, true) }, t("지금 업데이트")));

@@ -208,16 +208,29 @@ fn noauth_check(f: &Facts, c: &mut Vec<Check>) {
     }
 }
 
+/// A rule the organization part of ESS wrote itself (same text as in an `ess-<account>` file it marked).
+fn is_org_rule(f: &Facts, r: &SudoRule) -> bool {
+    f.sudo_org.iter().any(|l| l.trim() == r.line.trim())
+}
+
 /// Checks about sudo rules that need no password (replaces the plain count).
 pub(crate) fn nopasswd_checks(f: &Facts, c: &mut Vec<Check>) {
     if !f.sudoers_read {
         c.push(check(Grade::Unknown, "sudo 설정(NOPASSWD)을 확인하지 못했습니다", "/etc/sudoers 는 관리자 권한이 있어야 읽을 수 있습니다."));
         return;
     }
-    let rules: Vec<SudoRule> = rules_of(f).into_iter().filter(|r| r.nopasswd).collect();
+    let (org, rules): (Vec<SudoRule>, Vec<SudoRule>) = rules_of(f).into_iter().filter(|r| r.nopasswd).partition(|r| is_org_rule(f, r));
     noauth_check(f, c);
+    if !org.is_empty() {
+        let who: Vec<String> = org.iter().map(|r| r.who.clone()).collect();
+        let lines = org.iter().map(|r| format!("{}\n  → {}", r.line, explain(r))).collect::<Vec<_>>().join("\n");
+        c.push(
+            check(Grade::Info, format!("조직(ESS)이 준 sudo 권한 {}개: {}", org.len(), list(&who, 5)), format!("{lines}\n\nESS 의 조직 기능이 관리자가 준 권한대로 만든 설정입니다(/etc/sudoers.d/ess-계정, 첫 줄에 '# Managed by ESS'). 손으로 만든 설정과 구분해 경고에서 뺐습니다."))
+                .fix("필요 없어지면 조직 화면에서 그 사람의 sudo 권한을 끄세요. 서버의 파일을 직접 고치면 다음 동기화 때 되돌려집니다."),
+        );
+    }
     if rules.is_empty() {
-        if !f.sudo_noauth.is_empty() {
+        if !f.sudo_noauth.is_empty() || !org.is_empty() {
             return;
         }
         c.push(check(Grade::Good, "비밀번호 없이 sudo 가 되는 설정이 없습니다", "sudo 를 쓸 때마다 자기 비밀번호를 넣어야 합니다."));
@@ -331,6 +344,9 @@ pub(crate) fn accounts_of(f: &Facts) -> Vec<Account> {
             }
         }
         roles.dedup();
+        if f.org_accts.iter().any(|a| a == name) {
+            notes.push("ESS 의 조직 기능이 만든 계정입니다 (조직 화면에서 관리 — 권한을 회수하면 잠기거나 정리됩니다)".to_string());
+        }
         let (password, pw_changed, expires) = match f.sh.get(name) {
             Some((state, ch, exp)) => (state.clone(), ch.filter(|d| *d > 0).map(|d| d * DAY), exp.filter(|d| *d > 0).map(|d| d * DAY)),
             None => ((if f.shadow { "none" } else { "unknown" }).to_string(), None, None),
