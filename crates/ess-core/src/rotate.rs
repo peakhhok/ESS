@@ -647,7 +647,7 @@ mod tests {
         let (mut d, a) = setup(6);
         let b = d.add_key(generate_key("b", 5).unwrap());
         d.servers[5].key_id = b.clone();
-        let mut fleet = MockFleet::with_servers(&d);
+        let fleet = MockFleet::with_servers(&d);
         let b_line = d.key(&b).unwrap().public_openssh.clone();
         fleet.authorized.lock().unwrap().insert("10.0.0.5".into(), vec![b_line.clone()]);
         let before = d.keys.len();
