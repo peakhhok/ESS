@@ -3,7 +3,7 @@
 // Nothing secret is kept on this PC: the host's address and fingerprint, and the member's own name.
 
 import { api, errText } from "./api";
-import { clear, copyText, field, fmtDateTime, h, modal, strengthHint, toast } from "./util";
+import { clear, contextMenu, copyText, field, fmtDateTime, h, modal, strengthHint, toast, type MenuEntry } from "./util";
 import { t } from "./i18n";
 import { updateBanner } from "./lock";
 import qrcode from "qrcode-generator";
@@ -328,7 +328,23 @@ function person(m: TeamPerson, self: boolean, team: Team, again: () => Promise<v
   if (!self && !m.totp_enrolled) pills.push(h("span", { class: "pill warn" }, t("2단계 미등록")));
   if (!self && m.must_change_password) pills.push(h("span", { class: "pill warn" }, t("처음 비밀번호")));
   if (!self) pills.push(m.allowed_ip ? h("span", { class: "pill" }, t("허용 IP {0}", m.allowed_ip)) : team.ip_optional ? h("span", { class: "pill", title: t("어느 곳에서든 로그인할 수 있고, 이 사람의 PC(최대 2대)에서만 열립니다") }, t("IP 제한 없음")) : h("span", { class: "pill bad" }, t("허용 IP 없음 — 로그인 불가")));
-  return h("div", { class: `org-member org-team-row ${m.disabled ? "off" : ""}`, "data-user": m.username },
+  const menu = (e: MouseEvent) => {
+    if (self) return;
+    e.preventDefault();
+    const act = (fn: () => Promise<void>) => () => { void (async () => { try { await fn(); } catch (er) { toast(errText(er).replace(/^invalid input: /, ""), "err"); } await again(); })(); };
+    const entries: MenuEntry[] = [{ heading: m.display_name }, { label: t("수정…"), onClick: () => void editUser(m, team, again) }, "sep",
+      m.disabled
+        ? { label: t("활성화"), onClick: act(async () => { await api.org("m_team_act", { act: "set_disabled", user_id: m.id, disabled: false }); toast(t("활성화했습니다")); }) }
+        : { label: t("비활성화"), onClick: act(async () => { await api.org("m_team_act", { act: "set_disabled", user_id: m.id, disabled: true }); toast(t("비활성화했습니다")); }) },
+      { label: t("비밀번호·2단계 인증 초기화"), onClick: act(async () => {
+        const ok = await modal(t("초기화"), h("p", {}, t("{0} 님의 비밀번호·2단계 인증을 새로 만듭니다. 이전 값은 쓸 수 없게 됩니다.", m.username)), [{ label: t("취소"), kind: "ghost" }, { label: t("초기화"), kind: "primary" }]);
+        if (ok !== 1) return;
+        const r = await api.org<{ username: string; initial_password: string }>("m_team_act", { act: "reset", user_id: m.id });
+        await showInitial(r.username, r.initial_password, t("새 정보"));
+      }) }];
+    contextMenu(e.clientX, e.clientY, entries);
+  };
+  return h("div", { class: `org-member org-team-row ${m.disabled ? "off" : ""}`, "data-user": m.username, oncontextmenu: menu },
     h("div", { class: "org-person" },
       h("span", { class: "org-name" }, m.display_name),
       m.display_name !== m.username ? h("span", { class: "hint mono" }, `@${m.username}`) : null,

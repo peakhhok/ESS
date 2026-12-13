@@ -3,7 +3,7 @@
 // The PC that shows this page is the host: its root administrator does everything here.
 
 import { api, errText, type AffectedServer, type Overview, type OrgAccess, type OrgGrant, type OrgMember, type OrgNewMember, type OrgServerView, type OrgSync, type OrgView } from "./api";
-import { clear, copyText, field, fmtDate, fmtDateTime, h, modal, strengthHint, toast } from "./util";
+import { clear, contextMenu, copyText, field, fmtDate, fmtDateTime, h, modal, strengthHint, toast, type MenuEntry } from "./util";
 import { t } from "./i18n";
 import { memberStatus, paintMember } from "./orgmember";
 import { edition } from "./edition";
@@ -418,16 +418,8 @@ async function bringInLine(affected: AffectedServer[], repaint: () => Promise<vo
 /** Whether members may have no allowed address (set when the member list is painted). */
 let ipOptional = false;
 
-function memberRow(m: OrgMember, repaint: () => Promise<void>, all: OrgMember[]): HTMLElement {
-  const pills: HTMLElement[] = [h("span", { class: `pill role-${m.role}` }, roleText(m.role))];
-  if (m.disabled) pills.push(h("span", { class: "pill bad" }, t("비활성")));
-  if (m.role !== "root" && !m.totp_enrolled) pills.push(h("span", { class: "pill warn", title: t("본인이 인증 앱에 등록하는 단계가 아직 없는 상태입니다") }, t("2단계 미등록")));
-  if (m.must_change_password) pills.push(h("span", { class: "pill warn" }, t("처음 비밀번호")));
-  if (m.role !== "root") pills.push(m.allowed_ip
-    ? h("span", { class: "pill", title: t("이 주소에서만 로그인할 수 있습니다") }, t("허용 IP {0}", m.allowed_ip))
-    : ipOptional
-      ? h("span", { class: "pill", title: t("어느 곳에서든 로그인할 수 있고, 이 사람의 PC(최대 2대)에서만 열립니다") }, t("IP 제한 없음"))
-      : h("span", { class: "pill bad", title: t("허용 IP 를 정해야 로그인할 수 있습니다") }, t("허용 IP 없음 — 로그인 불가")));
+/** What can be done to one member (the buttons of the edit window and the right-click menu share this). */
+function memberTools(m: OrgMember, repaint: () => Promise<void>, all: OrgMember[]) {
   const act = (label: string, fn: () => Promise<void>, kind = "") => ({ label, fn, kind });
   const actions: ReturnType<typeof act>[] = [];
   if (m.role !== "root") {
@@ -522,6 +514,33 @@ function memberRow(m: OrgMember, repaint: () => Promise<void>, all: OrgMember[])
     const run = chosen as (() => Promise<void>) | null;
     if (run) { try { await run(); } catch (e) { toast(errText(e), "err"); } }
   };
+  return { actions, edit };
+}
+
+/** Right-click on a box of the diagram: the everyday things done to that person without opening anything first. */
+function memberMenu(m: OrgMember, repaint: () => Promise<void>, all: OrgMember[], x: number, y: number) {
+  if (m.role === "root") return;
+  const { actions, edit } = memberTools(m, repaint, all);
+  const run = (fn: () => Promise<void>) => () => { void (async () => { try { await fn(); } catch (e) { toast(errText(e), "err"); } })(); };
+  const names: Record<string, string> = { [t("초기화")]: t("비밀번호·2단계 인증 초기화"), [t("옮기기")]: t("다른 관리자 아래로 옮기기…"), [t("허용 IP")]: t("허용 IP 바꾸기…") };
+  const entries: MenuEntry[] = [{ heading: shownName(m) }, { label: t("수정…"), onClick: run(edit) }, "sep"];
+  for (const a of actions.filter((x) => x.kind !== "danger")) entries.push({ label: names[a.label] ?? a.label, onClick: run(a.fn) });
+  const del = actions.find((x) => x.kind === "danger");
+  if (del) entries.push("sep", { label: t("삭제…"), danger: true, onClick: run(del.fn) });
+  contextMenu(x, y, entries);
+}
+
+function memberRow(m: OrgMember, repaint: () => Promise<void>, all: OrgMember[]): HTMLElement {
+  const pills: HTMLElement[] = [h("span", { class: `pill role-${m.role}` }, roleText(m.role))];
+  if (m.disabled) pills.push(h("span", { class: "pill bad" }, t("비활성")));
+  if (m.role !== "root" && !m.totp_enrolled) pills.push(h("span", { class: "pill warn", title: t("본인이 인증 앱에 등록하는 단계가 아직 없는 상태입니다") }, t("2단계 미등록")));
+  if (m.must_change_password) pills.push(h("span", { class: "pill warn" }, t("처음 비밀번호")));
+  if (m.role !== "root") pills.push(m.allowed_ip
+    ? h("span", { class: "pill", title: t("이 주소에서만 로그인할 수 있습니다") }, t("허용 IP {0}", m.allowed_ip))
+    : ipOptional
+      ? h("span", { class: "pill", title: t("어느 곳에서든 로그인할 수 있고, 이 사람의 PC(최대 2대)에서만 열립니다") }, t("IP 제한 없음"))
+      : h("span", { class: "pill bad", title: t("허용 IP 를 정해야 로그인할 수 있습니다") }, t("허용 IP 없음 — 로그인 불가")));
+  const { actions, edit } = memberTools(m, repaint, all);
   return h("div", { class: `org-member ${m.disabled ? "off" : ""}`, "data-user": m.username },
     h("div", { class: "org-person" }, h("span", { class: "org-name" }, shownName(m)), m.display_name !== m.username ? h("span", { class: "hint mono" }, `@${m.username}`) : null, ...m.tags.map((x) => h("span", { class: "pill tag", title: t("태그") }, x)), ...pills, m.last_login ? h("span", { class: "hint" }, t("마지막 로그인 {0}", fmtDateTime(m.last_login))) : null),
     actions.length ? h("button", { type: "button", class: "btn small", "data-edit-open": "1", onclick: busy(edit) }, t("수정")) : null);
@@ -609,13 +628,13 @@ function accessPanel(m: OrgMember, v: OrgView, repaint: () => Promise<void>): HT
 }
 
 /** One box of the diagram: only who it is (role, name, tags). Everything else is in the detail under the diagram. */
-function personBox(m: OrgMember, v: OrgView, pick: (id: string) => void): HTMLElement {
+function personBox(m: OrgMember, v: OrgView, pick: (id: string) => void, menu?: (m: OrgMember, x: number, y: number) => void): HTMLElement {
   const small: HTMLElement[] = [];
   if (m.disabled) small.push(h("span", { class: "pill bad" }, t("비활성")));
   const boss = m.role === "user" ? v.members.find((x) => x.id === m.parent && x.role === "subadmin") : undefined;
   if (boss?.disabled && m.inherit) small.push(h("span", { class: "pill bad", title: t("관리자가 비활성이라 상속이 멈춰 있습니다") }, t("상속 멈춤")));
   else if (boss && !m.inherit) small.push(h("span", { class: "pill warn", title: t("관리자의 서버를 받지 않습니다") }, t("상속 꺼짐")));
-  return h("button", { type: "button", class: `org-box role-${m.role} ${m.disabled ? "off" : ""} ${pickedMember === m.id ? "picked" : ""} ${tagFilter && !m.tags.includes(tagFilter) ? "dim" : ""}`, "data-user": m.username, "data-id": m.id, "data-role": m.role, "data-tags": m.tags.join("\n"), title: m.display_name !== m.username ? `${m.display_name} · ${m.username}` : "", onclick: () => pick(m.id) },
+  return h("button", { type: "button", class: `org-box role-${m.role} ${m.disabled ? "off" : ""} ${pickedMember === m.id ? "picked" : ""} ${tagFilter && !m.tags.includes(tagFilter) ? "dim" : ""}`, "data-user": m.username, "data-id": m.id, "data-role": m.role, "data-tags": m.tags.join("\n"), title: m.display_name !== m.username ? `${m.display_name} · ${m.username}` : "", onclick: () => pick(m.id), oncontextmenu: (e: MouseEvent) => { if (!menu) return; e.preventDefault(); menu(m, e.clientX, e.clientY); } },
     h("span", { class: "org-box-role" }, roleText(m.role)),
     h("span", { class: "org-box-name" }, shownName(m)),
     m.display_name !== m.username ? h("span", { class: "org-box-acct mono" }, `@${m.username}`) : null,
@@ -801,12 +820,13 @@ function paintMembers(body: HTMLElement, v: OrgView, repaint: () => Promise<void
     showDetail();
     if (pickedMember) detailHost.querySelector(".org-detail")?.scrollIntoView({ block: "nearest", behavior: "smooth" });
   };
-  const kidBox = (u: OrgMember) => h("div", { class: "org-kid" }, personBox(u, v, pick));
+  const rowMenu = (m: OrgMember, x: number, y: number) => memberMenu(m, repaint, v.members, x, y);
+  const kidBox = (u: OrgMember) => h("div", { class: "org-kid" }, personBox(u, v, pick, rowMenu));
   const branches = h("div", { class: "org-branches" });
   for (const s of subs) {
     const folded = foldedAdmins.has(s.id);
     const users = usersOf(s.id);
-    const head = h("div", { class: "org-admin-head" }, personBox(s, v, pick),
+    const head = h("div", { class: "org-admin-head" }, personBox(s, v, pick, rowMenu),
       users.length ? h("button", { type: "button", class: "org-fold", title: folded ? t("펼치기") : t("접기"), "data-fold": s.username, onclick: () => { if (folded) foldedAdmins.delete(s.id); else foldedAdmins.add(s.id); void repaint(); } }, folded ? `＋${users.length}` : "－") : null);
     const col = h("div", { class: "org-branch", "data-admin": s.username }, head);
     if (!folded) {
@@ -823,7 +843,7 @@ function paintMembers(body: HTMLElement, v: OrgView, repaint: () => Promise<void
     branches.append(h("div", { class: "org-branch stray" }, h("div", { class: "org-admin-head" }, h("span", { class: "org-stray-label" }, t("관리자 없음 (끌어서 옮기세요)"))), kids));
   }
   if (!subs.length && !stray.length) branches.append(h("p", { class: "hint" }, t("아직 관리자가 없습니다. '＋ 관리자'로 먼저 만드세요.")));
-  const canvas = h("div", { class: "org-canvas" }, h("div", { class: "org-top" }, personBox(root, v, pick)), h("div", { class: "org-stem" }), branches);
+  const canvas = h("div", { class: "org-canvas" }, h("div", { class: "org-top" }, personBox(root, v, pick, rowMenu)), h("div", { class: "org-stem" }), branches);
   // the users of an admin know who they belong to (a drop on the same admin does nothing)
   for (const b of canvas.querySelectorAll<HTMLElement>(".org-box.role-user")) {
     const u = v.members.find((x) => x.id === b.dataset.id);

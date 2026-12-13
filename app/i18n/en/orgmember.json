@@ -96,5 +96,7 @@
  "기기를 지웠습니다": "Device removed",
  "아직 등록된 기기가 없습니다.": "No device registered yet.",
  "인증 앱(Google Authenticator)의 6자리 코드입니다. 복구 코드를 쓰면 한 번만 들어가고, 바로 인증 앱을 다시 설정해야 합니다.": "The 6-digit code from your authenticator app (Google Authenticator). A recovery code works once, and you then have to set up the authenticator app again.",
- "인증 앱의 6자리 코드를 입력하세요": "Enter the 6-digit code from your authenticator app"
+ "인증 앱의 6자리 코드를 입력하세요": "Enter the 6-digit code from your authenticator app",
+ "수정…": "Edit…",
+ "{0} 님의 비밀번호·2단계 인증을 새로 만듭니다. 이전 값은 쓸 수 없게 됩니다.": "New password and second factor are made for {0}. The old ones stop working."
 }

@@ -276,5 +276,9 @@
  "구성원의 IP 제한을 선택 사항으로 하기": "Make the IP limit optional for members",
  "비워 두면 어디에서든 로그인할 수 있습니다(등록된 PC 에서만).": "Left empty, they can sign in from anywhere (only from registered PCs).",
  "{0} 아래 사용자 {1}명": "Users under {0}: {1}",
- "상자를 누르면 그 사람의 정보가 아래에 나옵니다. 관리자를 누르면 그 아래 사용자의 정보도 함께 나옵니다.": "Press a box to see that person's details below. For an admin, the users under them are shown too."
+ "상자를 누르면 그 사람의 정보가 아래에 나옵니다. 관리자를 누르면 그 아래 사용자의 정보도 함께 나옵니다.": "Press a box to see that person's details below. For an admin, the users under them are shown too.",
+ "다른 관리자 아래로 옮기기…": "Move under another admin…",
+ "허용 IP 바꾸기…": "Change allowed IP…",
+ "수정…": "Edit…",
+ "삭제…": "Delete…"
 }
