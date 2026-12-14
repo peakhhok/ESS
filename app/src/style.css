@@ -680,7 +680,12 @@ button.sr-base-i:hover { background: var(--panel-2); }
 .sr-terms dd { margin: 2px 0 0 0; }
 
 /* AI helper drawer */
-.shell.ai-open { grid-template-columns: 200px 1fr 400px; }
+.shell { position: relative; }
+.shell.ai-open { grid-template-columns: 200px minmax(0, 1fr) var(--ai-w, 400px); }
+/* drag the drawer's left edge to change its width (double-click: back to 400px) */
+.ai-resize { display: none; position: absolute; top: 0; bottom: 0; right: calc(var(--ai-w, 400px) - 3px); width: 7px; cursor: col-resize; z-index: 20; touch-action: none; background: transparent; }
+.shell.ai-open .ai-resize { display: block; }
+.ai-resize:hover, .ai-resize.dragging { background: var(--accent); opacity: .55; }
 .ai { display: none; min-width: 0; height: 100%; flex-direction: column; background: var(--panel); border-left: 1px solid var(--line); overflow: hidden; }
 .shell.ai-open .ai { display: flex; }
 .ai-head { display: flex; align-items: center; gap: 6px; padding: 10px 12px; border-bottom: 1px solid var(--line); }

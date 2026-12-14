@@ -83,9 +83,66 @@ export function mountAi(shell: HTMLElement, ovGetter: () => Overview | null, tog
   getOv = ovGetter;
   onToggle = toggled;
   drawer = h("aside", { class: "ai" });
-  shell.append(drawer);
+  shell.append(drawer, aiHandle());
+  setAiWidth(savedAiWidth(), false);
   shell.classList.toggle("ai-open", open);
   if (open) paint();
+}
+
+// ---- width: drag the drawer's left edge ---------------------------------------------
+
+const AI_WIDTH_KEY = "ess.ai.width";
+const AI_DEFAULT = 400;
+const AI_MIN = 320;
+/** The drawer may take most of the window, but the work area keeps this much. */
+const AI_KEEP = 200 + 360;
+
+function aiMax(): number {
+  return Math.max(AI_MIN, window.innerWidth - AI_KEEP);
+}
+
+function savedAiWidth(): number {
+  try {
+    const n = Number(localStorage.getItem(AI_WIDTH_KEY));
+    if (Number.isFinite(n) && n > 0) return n;
+  } catch { /* nothing saved */ }
+  return AI_DEFAULT;
+}
+
+function setAiWidth(w: number, save: boolean) {
+  const width = Math.round(Math.min(Math.max(w, AI_MIN), aiMax()));
+  shellEl?.style.setProperty("--ai-w", `${width}px`);
+  if (save) { try { localStorage.setItem(AI_WIDTH_KEY, String(width)); } catch { /* not saved */ } }
+}
+
+window.addEventListener("resize", () => setAiWidth(savedAiWidth(), false));
+
+function aiHandle(): HTMLElement {
+  const handle = h("div", { class: "ai-resize", title: t("끌어서 너비 조절 · 더블클릭: 기본 너비"), role: "separator", "aria-orientation": "vertical" });
+  handle.addEventListener("pointerdown", (e) => {
+    e.preventDefault();
+    handle.setPointerCapture(e.pointerId);
+    handle.classList.add("dragging");
+    document.body.classList.add("resizing");
+  });
+  handle.addEventListener("pointermove", (e) => {
+    if (!handle.hasPointerCapture(e.pointerId)) return;
+    const right = shellEl?.getBoundingClientRect().right ?? window.innerWidth;
+    setAiWidth(right - e.clientX, false);
+  });
+  const end = (e: PointerEvent) => {
+    if (!handle.hasPointerCapture(e.pointerId)) return;
+    handle.releasePointerCapture(e.pointerId);
+    handle.classList.remove("dragging");
+    document.body.classList.remove("resizing");
+    const w = Number.parseFloat(shellEl?.style.getPropertyValue("--ai-w") ?? "");
+    if (Number.isFinite(w)) setAiWidth(w, true);
+    window.dispatchEvent(new Event("resize"));
+  };
+  handle.addEventListener("pointerup", end);
+  handle.addEventListener("pointercancel", end);
+  handle.addEventListener("dblclick", () => setAiWidth(AI_DEFAULT, true));
+  return handle;
 }
 
 export function aiIsOpen(): boolean {
