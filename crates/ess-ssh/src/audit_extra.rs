@@ -801,7 +801,7 @@ pub(crate) fn ssh_extra_checks(ssh: Option<&SshdStatus>, c: &mut Vec<Check>) {
 pub(crate) fn umask_check(f: &Facts, c: &mut Vec<Check>) {
     let fix = "sudo 로 /etc/login.defs 의 UMASK 와 /etc/profile(또는 /etc/bashrc)의 umask 를 022 로(더 막으려면 027) 바꾸세요. 이미 만들어진 파일에는 영향이 없고, 새 로그인부터 적용됩니다.";
     if f.umask.is_empty() {
-        c.push(check(Grade::Info, "기본 umask 설정을 찾지 못했습니다", "/etc/login.defs 와 /etc/profile 계열에 umask 가 적혀 있지 않아 배포판 기본값(대개 022)이 쓰입니다. 점검 기준에서 명시를 요구하면 직접 적어 두세요.").fix(fix));
+        // nothing written: the distribution's default (usually 022) applies, not worth a line
         return;
     }
     let lines: Vec<String> = f.umask.iter().map(|(file, how, m)| format!("{file}: {how} {m:03o}")).collect();
@@ -868,8 +868,8 @@ pub(crate) fn at_check(f: &Facts, c: &mut Vec<Check>) {
 
 // ---- identities, trust files, login files, idle timeout, /dev and logs ------------------------
 
-/// Two accounts with one UID are one identity to the system; primary groups that do not exist, a `su` anybody may use,
-/// a PATH that runs programs from the current folder, files whose owner is gone, `.rhosts` trust.
+/// Two accounts with one UID are one identity to the system; a PATH that runs programs from the current folder,
+/// a loose /root, `.rhosts` trust.
 pub(crate) fn identity_checks(f: &Facts, c: &mut Vec<Check>) {
     // UID 0 has its own finding
     let dup: Vec<String> = f.dup_uid.iter().filter(|(u, _)| u != "0").map(|(u, who)| format!("UID {u}: {who}")).collect();
@@ -878,23 +878,6 @@ pub(crate) fn identity_checks(f: &Facts, c: &mut Vec<Check>) {
             check(Grade::Warn, "UID 가 같은 계정이 있습니다", format!("{}\n시스템은 같은 UID 를 한 사람으로 보므로, 한 계정으로 다른 계정의 파일과 프로세스를 마음대로 다룹니다. 누가 무엇을 했는지 기록으로도 구분되지 않습니다.", dup.join("\n")))
                 .fix("sudo usermod -u 새UID 계정 (그 계정 소유의 파일은 sudo find / -xdev -uid 옛UID -exec chown 계정 {} + 로 함께 바꾸세요)"),
         );
-    }
-    if !f.no_gid.is_empty() {
-        let lines: Vec<String> = f.no_gid.iter().map(|(u, g)| format!("{u}: 기본 그룹 {g}")).collect();
-        c.push(check(Grade::Info, "기본 그룹(GID)이 /etc/group 에 없는 계정이 있습니다", format!("{}\n나중에 같은 번호로 만든 그룹이 이 계정의 기본 그룹이 되어 버릴 수 있습니다.", lines.join("\n"))).fix("sudo groupadd -g 번호 그룹이름 으로 그룹을 만들거나 sudo usermod -g 그룹 계정 으로 기본 그룹을 바꾸세요."));
-    }
-    if let Some(state) = f.su_pam.as_deref() {
-        let restricted_by_mode = f.su_bin.as_ref().is_some_and(|(m, _)| m & 0o001 == 0);
-        if state == "pam" {
-            c.push(check(Grade::Good, "su 는 지정한 그룹(wheel 등)만 쓸 수 있습니다", "pam_wheel 이 su 를 제한하고 있습니다."));
-        } else if restricted_by_mode {
-            c.push(check(Grade::Good, "su 는 파일 권한으로 제한되어 있습니다", "su 실행 파일을 아무나 실행할 수 없습니다."));
-        } else {
-            c.push(
-                check(Grade::Info, "su 명령에 사용 제한이 없습니다", "누구나 su 로 다른 계정(root 포함)의 비밀번호를 시도해 볼 수 있습니다. sudo 로만 관리자 일을 하는 서버라면 su 를 관리자 그룹으로 좁혀 두는 편이 안전합니다.")
-                    .fix("/etc/pam.d/su 에서 'auth required pam_wheel.so use_uid' 줄의 # 를 지우세요(wheel 또는 sudo 그룹 사용자만 su 가능). 편집 전에 다른 관리자 통로(sudo·SSH 키)가 열려 있는지 확인하세요."),
-            );
-        }
     }
     if !f.path_dot.is_empty() {
         c.push(
@@ -909,12 +892,6 @@ pub(crate) fn identity_checks(f: &Facts, c: &mut Vec<Check>) {
                     .fix("sudo chown root:root /root && sudo chmod 700 /root"),
             );
         }
-    }
-    if !f.no_owner.is_empty() {
-        c.push(
-            check(Grade::Info, "주인(계정·그룹)이 없는 파일이 있습니다", format!("{}\n지운 계정이 남긴 파일일 수 있습니다. 나중에 같은 UID 로 새 계정을 만들면 그 사람이 이 파일을 갖게 됩니다.", f.no_owner.join("\n")))
-                .fix("필요 없으면 지우고, 필요하면 sudo chown 계정:그룹 파일 로 주인을 지정하세요. (찾기: sudo find / -xdev \\( -nouser -o -nogroup \\))"),
-        );
     }
     let trust: Vec<String> = f.rhosts.iter().filter(|(_, n)| *n > 0).map(|(p, n)| format!("{p} ({n}줄)")).collect();
     if !trust.is_empty() {
@@ -933,10 +910,6 @@ pub(crate) fn login_file_checks(f: &Facts, c: &mut Vec<Check>) {
             check(Grade::Warn, "다른 사용자가 고칠 수 있는 로그인 설정 파일이 있습니다", format!("{}\n.bashrc·.profile 같은 파일은 그 계정이 로그인할 때마다 실행됩니다. 남이 고칠 수 있으면 그 계정(root 라면 서버 전체)을 가로챌 수 있습니다.", lines.join("\n")))
                 .fix("sudo chmod go-w 파일 (소유자도 그 계정이 맞는지 확인하세요)"),
         );
-    }
-    if !f.no_home.is_empty() {
-        let lines: Vec<String> = f.no_home.iter().map(|(u, h)| format!("{u}: {h}")).collect();
-        c.push(check(Grade::Info, "홈 폴더가 없는 로그인 계정이 있습니다", format!("{}\n로그인하면 홈이 없는 상태(/ 에서 시작)로 들어오게 되어 의도치 않은 위치에 파일이 만들어질 수 있습니다.", lines.join("\n"))).fix("sudo mkhomedir_helper 계정 (또는 sudo mkdir -p 홈 && sudo chown 계정: 홈), 쓰지 않는 계정이면 잠그세요."));
     }
 }
 

@@ -200,26 +200,16 @@ fn accounts_evidence(f: &Facts, c: &Check) -> Option<Evidence> {
     let t = c.title.as_str();
     Some(if t.starts_with("UID 가 같은") {
         raw(f, "awk -F: '{print $3}' /etc/passwd | sort | uniq -d", &["DUPUID"])
-    } else if t.starts_with("기본 그룹(GID)") {
-        raw(f, "awk -F: 'NR==FNR {g[$3]=1; next} !($4 in g) {print $1, $4}' /etc/group /etc/passwd", &["NOGID"])
-    } else if t.starts_with("su ") {
-        raw(f, "grep -E 'pam_wheel' /etc/pam.d/su; stat -L -c '%a %U:%G' /bin/su", &["SU", "SUBIN"])
     } else if t.starts_with("root 의 PATH") {
         raw(f, "grep -nE '^[[:space:]]*(export[[:space:]]+)?PATH=' /root/.bash_profile /root/.bashrc /root/.profile /etc/profile", &["PATHDOT"])
     } else if t.starts_with("root 홈 폴더") {
         raw(f, "stat -c '%a %U:%G' /root", &["ROOTHOME"])
-    } else if t.starts_with("주인(계정") {
-        let mut e = raw(f, "sudo find / -xdev \\( -nouser -o -nogroup \\) -print", &["NOUSER"]);
-        e.note.get_or_insert_with(|| "컨테이너 이미지·런타임 폴더(/var/lib/docker, /var/lib/containers, /run 등)는 점검에서 뺐습니다. 5개까지만 읽습니다.".to_string());
-        e
     } else if t.starts_with(".rhosts") {
         let mut e = raw(f, "ls -l /etc/hosts.equiv ~/.rhosts; grep -c . /etc/hosts.equiv", &["RHOSTS"]);
         e.note.get_or_insert_with(|| "각 줄: 파일 · 설정이 적힌(주석 아닌) 줄 수".to_string());
         e
     } else if t.starts_with("다른 사용자가 고칠 수 있는 로그인") {
         raw(f, "stat -c '%a %n' ~/.profile ~/.bashrc ~/.bash_profile (각 계정의 홈 폴더)", &["ENVPERM"])
-    } else if t.starts_with("홈 폴더가 없는") {
-        raw(f, "awk -F: '$3>=1000 {print $1, $6}' /etc/passwd | while read u h; do [ -d \"$h\" ] || echo $u $h; done", &["NOHOME"])
     } else if t.contains("UID 0") {
         raw(f, "awk -F: '$3==0 && $1!=\"root\" {print $1}' /etc/passwd", &["UID0"])
     } else if t.contains("비밀번호가 비어 있는") {
@@ -442,10 +432,8 @@ fn config_files(section: &str, title: &str, f: &Facts, ssh: Option<&SshdStatus>,
         },
         "accounts" => {
             let t = title;
-            if t.starts_with("UID 가 같은") || t.starts_with("기본 그룹(GID)") {
+            if t.starts_with("UID 가 같은") {
                 many(&["/etc/passwd", "/etc/group"])
-            } else if t.starts_with("su ") {
-                many(&["/etc/pam.d/su"])
             } else if t.starts_with("root 의 PATH") {
                 many(&["/root/.bash_profile", "/root/.bashrc", "/root/.profile", "/etc/profile"])
             } else if t.starts_with("root 홈 폴더") {
@@ -454,8 +442,6 @@ fn config_files(section: &str, title: &str, f: &Facts, ssh: Option<&SshdStatus>,
                 many(&["/etc/hosts.equiv", "~/.rhosts (각 계정의 홈 폴더)"])
             } else if t.starts_with("다른 사용자가 고칠 수 있는 로그인") {
                 many(&["~/.profile, ~/.bashrc … (각 계정의 홈 폴더)"])
-            } else if t.starts_with("홈 폴더가 없는") {
-                many(&["/etc/passwd"])
             } else if t.starts_with("sudoers.d") {
                 many(&["/etc/sudoers.d/"])
             } else if t.starts_with("SSH 호스트 키") {
