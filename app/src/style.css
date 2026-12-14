@@ -1090,6 +1090,8 @@ button.sr-base-i:hover { background: var(--panel-2); }
 .org-table { border-collapse: collapse; width: 100%; max-width: 760px; margin-bottom: 12px; }
 .org-table th, .org-table td { text-align: left; padding: 6px 10px; border-bottom: 1px solid var(--line); font-size: 13px; }
 .org-table td.r { text-align: right; }
+/* the revoke button and the "inherited" label of a grant row share one box, so they sit on the same centre line */
+.org-table td.r .grant-act { display: inline-block; min-width: 52px; box-sizing: border-box; text-align: center; }
 .org-kv { display: flex; gap: 8px; align-items: center; margin: 6px 0; }
 .org-kv .k { width: 120px; flex: none; color: var(--muted); }
 .org-kv .v { flex: 1; min-width: 0; overflow-wrap: anywhere; font-size: 12px; }

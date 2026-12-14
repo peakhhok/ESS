@@ -1217,7 +1217,7 @@ function paintGrants(body: HTMLElement, v: OrgView, repaint: () => Promise<void>
       h("td", {}, g.server_name), h("td", {}, g.expires_at ? fmtDate(g.expires_at) : t("없음")),
       h("td", {}, g.sudo ? h("span", { class: "pill warn", title: t("이 서버에서 비밀번호 없이 root 권한으로 실행할 수 있습니다") }, "sudo") : h("span", { class: "pill" }, t("일반"))),
       h("td", {}, g.active ? h("span", { class: "pill ok" }, t("유효")) : h("span", { class: "pill bad" }, t("만료"))),
-      h("td", { class: "r" }, g.inherited ? h("span", { class: "hint", title: t("{0} 관리자의 서버를 상속받은 접속입니다. 끄려면 구성원 화면에서 그 사람의 서버 체크를 뺍니다.", g.from_name ?? "") }, t("상속")) : h("button", { class: "btn small danger", onclick: busy(async () => {
+      h("td", { class: "r" }, g.inherited ? h("span", { class: "hint grant-act", title: t("{0} 관리자의 서버를 상속받은 접속입니다. 끄려면 구성원 화면에서 그 사람의 서버 체크를 뺍니다.", g.from_name ?? "") }, t("상속")) : h("button", { class: "btn small danger grant-act", onclick: busy(async () => {
         try {
           const r = await withSudo(g.server_name, (s) => api.org<OrgSync>("revoke", { user_id: g.user_id, server_id: g.server_id, ...s }));
           if (r) reportSync(r);
@@ -1336,7 +1336,7 @@ async function paintRecordings(body: HTMLElement, v: OrgView) {
     if (!recs.length) {
       list.append(h("p", { class: "hint" }, v.settings.record_sessions
         ? t("아직 기록된 터미널이 없습니다. 구성원이 조직 서버에서 터미널을 열면 여기에 쌓입니다.")
-        : t("기록이 꺼져 있습니다. '조직 설정'의 '구성원 터미널 기록'을 켜면 구성원이 연 터미널이 여기에 쌓입니다.")));
+        : t("기록이 꺼져 있습니다. 위쪽 '조직 설정' 탭의 '구성원 터미널 기록하기'를 켜고 저장하면, 그 뒤로 구성원이 연 터미널이 여기에 쌓입니다(이미 지나간 접속은 기록되지 않습니다).")));
       return;
     }
     if (!rows.length) return void list.append(h("p", { class: "hint" }, t("조건에 맞는 기록이 없습니다.")));
@@ -1428,6 +1428,8 @@ function paintSessions(body: HTMLElement, v: OrgView) {
     } catch (e) { toast(errText(e), "err"); }
   }) }, t("기록 불러오기"));
   body.append(
+    h("h3", { class: "sess-head" }, t("서버 접속 기록")),
+    h("p", { class: "hint" }, t("위의 '터미널 기록'(터미널에 나온 내용)과 다른 것입니다. 서버가 남긴 로그에서 조직 인증서로 접속한 시각·사용자·주소만 보여 주며, 항목을 눌러도 열리는 내용은 없습니다.")),
     h("div", { class: "org-bar" }, field(t("서버"), srv), field(t("기간"), days), field(t("사용자"), who), load),
     out,
     h("p", { class: "hint" }, t("서버의 로그(journald 또는 /var/log/auth.log)에서 읽어 오므로 서버가 로그를 보관하는 기간까지만 보입니다. 서버의 관리자 권한(sudo)이 필요하며, 이 기록은 조직 파일에 저장하지 않습니다. 접속 시각은 서버가 남긴 그대로입니다.")));
