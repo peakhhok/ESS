@@ -865,3 +865,133 @@ pub(crate) fn at_check(f: &Facts, c: &mut Vec<Check>) {
         c.push(check(Grade::Good, "at 는 설치되어 있지만 꺼져 있고, 접근 제어 파일에 문제가 없습니다", if f.at_files.is_empty() { String::new() } else { listing() }));
     }
 }
+
+// ---- identities, trust files, login files, idle timeout, /dev and logs ------------------------
+
+/// Two accounts with one UID are one identity to the system; primary groups that do not exist, a `su` anybody may use,
+/// a PATH that runs programs from the current folder, files whose owner is gone, `.rhosts` trust.
+pub(crate) fn identity_checks(f: &Facts, c: &mut Vec<Check>) {
+    // UID 0 has its own finding
+    let dup: Vec<String> = f.dup_uid.iter().filter(|(u, _)| u != "0").map(|(u, who)| format!("UID {u}: {who}")).collect();
+    if !dup.is_empty() {
+        c.push(
+            check(Grade::Warn, "UID 가 같은 계정이 있습니다", format!("{}\n시스템은 같은 UID 를 한 사람으로 보므로, 한 계정으로 다른 계정의 파일과 프로세스를 마음대로 다룹니다. 누가 무엇을 했는지 기록으로도 구분되지 않습니다.", dup.join("\n")))
+                .fix("sudo usermod -u 새UID 계정 (그 계정 소유의 파일은 sudo find / -xdev -uid 옛UID -exec chown 계정 {} + 로 함께 바꾸세요)"),
+        );
+    }
+    if !f.no_gid.is_empty() {
+        let lines: Vec<String> = f.no_gid.iter().map(|(u, g)| format!("{u}: 기본 그룹 {g}")).collect();
+        c.push(check(Grade::Info, "기본 그룹(GID)이 /etc/group 에 없는 계정이 있습니다", format!("{}\n나중에 같은 번호로 만든 그룹이 이 계정의 기본 그룹이 되어 버릴 수 있습니다.", lines.join("\n"))).fix("sudo groupadd -g 번호 그룹이름 으로 그룹을 만들거나 sudo usermod -g 그룹 계정 으로 기본 그룹을 바꾸세요."));
+    }
+    if let Some(state) = f.su_pam.as_deref() {
+        let restricted_by_mode = f.su_bin.as_ref().is_some_and(|(m, _)| m & 0o001 == 0);
+        if state == "pam" {
+            c.push(check(Grade::Good, "su 는 지정한 그룹(wheel 등)만 쓸 수 있습니다", "pam_wheel 이 su 를 제한하고 있습니다."));
+        } else if restricted_by_mode {
+            c.push(check(Grade::Good, "su 는 파일 권한으로 제한되어 있습니다", "su 실행 파일을 아무나 실행할 수 없습니다."));
+        } else {
+            c.push(
+                check(Grade::Info, "su 명령에 사용 제한이 없습니다", "누구나 su 로 다른 계정(root 포함)의 비밀번호를 시도해 볼 수 있습니다. sudo 로만 관리자 일을 하는 서버라면 su 를 관리자 그룹으로 좁혀 두는 편이 안전합니다.")
+                    .fix("/etc/pam.d/su 에서 'auth required pam_wheel.so use_uid' 줄의 # 를 지우세요(wheel 또는 sudo 그룹 사용자만 su 가능). 편집 전에 다른 관리자 통로(sudo·SSH 키)가 열려 있는지 확인하세요."),
+            );
+        }
+    }
+    if !f.path_dot.is_empty() {
+        c.push(
+            check(Grade::Warn, "root 의 PATH 에 현재 폴더(.)나 빈 항목이 들어 있습니다", format!("{}\nPATH 에 '.' 이나 빈 항목(::)이 있으면 어느 폴더에서든 그 폴더의 같은 이름 파일(예: ls)이 먼저 실행됩니다. 누군가 심어 둔 프로그램이 root 권한으로 돌 수 있습니다.", f.path_dot.join("\n")))
+                .fix("해당 줄에서 '.' 과 빈 항목을 지우거나 PATH 의 맨 뒤로 옮기세요."),
+        );
+    }
+    if let Some((m, owner)) = &f.root_home {
+        if m & 0o022 != 0 || !owner.starts_with("root:") {
+            c.push(
+                check(Grade::Warn, "root 홈 폴더(/root)의 권한이 느슨합니다", format!("/root {} {owner}\n다른 사용자가 root 의 홈 폴더를 고칠 수 있으면 root 의 .bashrc 등을 바꿔 root 권한을 얻을 수 있습니다.", mode_text(*m)))
+                    .fix("sudo chown root:root /root && sudo chmod 700 /root"),
+            );
+        }
+    }
+    if !f.no_owner.is_empty() {
+        c.push(
+            check(Grade::Info, "주인(계정·그룹)이 없는 파일이 있습니다", format!("{}\n지운 계정이 남긴 파일일 수 있습니다. 나중에 같은 UID 로 새 계정을 만들면 그 사람이 이 파일을 갖게 됩니다.", f.no_owner.join("\n")))
+                .fix("필요 없으면 지우고, 필요하면 sudo chown 계정:그룹 파일 로 주인을 지정하세요. (찾기: sudo find / -xdev \\( -nouser -o -nogroup \\))"),
+        );
+    }
+    let trust: Vec<String> = f.rhosts.iter().filter(|(_, n)| *n > 0).map(|(p, n)| format!("{p} ({n}줄)")).collect();
+    if !trust.is_empty() {
+        c.push(
+            check(Grade::Warn, ".rhosts / hosts.equiv 로 접속을 믿어 주는 설정이 있습니다", format!("{}\n비밀번호 없이 다른 호스트·사용자를 믿어 주는 옛 방식(r 계열 서비스)입니다. 요즘에는 쓸 이유가 거의 없고, 한 곳이 뚫리면 번져 갑니다.", trust.join("\n")))
+                .fix("파일을 지우세요(sudo rm /etc/hosts.equiv ~/.rhosts). r 계열 서비스(rsh·rlogin)도 쓰지 않는지 확인하세요."),
+        );
+    }
+}
+
+/// Login files other users can edit run as that user at the next login.
+pub(crate) fn login_file_checks(f: &Facts, c: &mut Vec<Check>) {
+    if !f.env_perms.is_empty() {
+        let lines: Vec<String> = f.env_perms.iter().map(|(p, m)| format!("{p} ({})", mode_text(*m))).collect();
+        c.push(
+            check(Grade::Warn, "다른 사용자가 고칠 수 있는 로그인 설정 파일이 있습니다", format!("{}\n.bashrc·.profile 같은 파일은 그 계정이 로그인할 때마다 실행됩니다. 남이 고칠 수 있으면 그 계정(root 라면 서버 전체)을 가로챌 수 있습니다.", lines.join("\n")))
+                .fix("sudo chmod go-w 파일 (소유자도 그 계정이 맞는지 확인하세요)"),
+        );
+    }
+    if !f.no_home.is_empty() {
+        let lines: Vec<String> = f.no_home.iter().map(|(u, h)| format!("{u}: {h}")).collect();
+        c.push(check(Grade::Info, "홈 폴더가 없는 로그인 계정이 있습니다", format!("{}\n로그인하면 홈이 없는 상태(/ 에서 시작)로 들어오게 되어 의도치 않은 위치에 파일이 만들어질 수 있습니다.", lines.join("\n"))).fix("sudo mkhomedir_helper 계정 (또는 sudo mkdir -p 홈 && sudo chown 계정: 홈), 쓰지 않는 계정이면 잠그세요."));
+    }
+}
+
+/// Idle sessions: TMOUT ends an idle shell; ClientAlive only drops a client that no longer answers.
+pub(crate) fn session_timeout_check(f: &Facts, c: &mut Vec<Check>) {
+    // None = the script did not run this read (an older answer): say nothing rather than guess
+    if f.client_alive.is_none() {
+        return;
+    }
+    let tmout_ok = f.tmout.iter().filter(|(_, n)| (1..=600).contains(n)).map(|(_, n)| *n).min();
+    let alive = f.client_alive.and_then(|(i, m)| i.filter(|i| *i > 0).and_then(|i| m.unwrap_or(3).checked_mul(i)).filter(|t| *t > 0));
+    let alive_ok = alive.filter(|t| *t <= 600);
+    let mut lines: Vec<String> = f.tmout.iter().map(|(p, n)| format!("{p}: TMOUT={n}")).collect();
+    if let Some((i, m)) = f.client_alive.filter(|(i, m)| i.is_some() || m.is_some()) {
+        lines.push(format!("sshd_config: ClientAliveInterval {} · ClientAliveCountMax {}", i.map_or("(없음)".to_string(), |v| v.to_string()), m.map_or("(없음, 기본 3)".to_string(), |v| v.to_string())));
+    }
+    let fix = "/etc/profile.d/ess-timeout.sh 에 'TMOUT=600; readonly TMOUT; export TMOUT' 를 쓰세요(10분 동안 입력이 없으면 셸이 끝남, 새 로그인부터 적용). SSH 쪽은 sshd_config 의 ClientAliveInterval 300 · ClientAliveCountMax 2 도 함께 두면 응답 없는 접속도 정리됩니다.";
+    if let Some(n) = tmout_ok {
+        c.push(check(Grade::Good, format!("세션 종료 — 입력이 없으면 {n}초 뒤 셸이 끝납니다 (TMOUT)"), lines.join("\n")));
+    } else if let Some(t) = alive_ok {
+        c.push(
+            check(Grade::Info, format!("세션 종료 — 응답이 없는 SSH 접속만 {t}초 뒤 끊습니다"), format!("{}\nClientAlive 는 연결이 끊긴 클라이언트를 정리할 뿐, 자리를 비운 채 열려 있는 세션은 그대로 둡니다. 입력이 없는 세션까지 끊으려면 셸의 TMOUT 이 필요합니다.", lines.join("\n")))
+                .fix(fix),
+        );
+    } else {
+        let detail = if lines.is_empty() { "TMOUT 도 SSH ClientAlive 도 설정되어 있지 않습니다.".to_string() } else { lines.join("\n") };
+        c.push(check(Grade::Warn, "세션 종료 — 입력이 없어도 세션이 끊기지 않습니다", format!("{detail}\n자리를 비운 관리자 터미널이 열려 있으면 누구든 그 권한을 쓸 수 있습니다. 보통 10분(600초) 이하로 둡니다.")).fix(fix));
+    }
+}
+
+pub(crate) fn dev_and_log_checks(f: &Facts, c: &mut Vec<Check>) {
+    if !f.dev_files.is_empty() {
+        c.push(
+            check(Grade::Warn, "/dev 안에 장치가 아닌 일반 파일이 있습니다", format!("{}\n/dev 에는 장치 파일만 있어야 합니다. 공격자가 도구나 백도어를 숨기는 곳으로 자주 쓰입니다.", f.dev_files.join("\n")))
+                .fix("무엇인지 확인하세요(ls -l, file). 직접 만든 것이 아니면 지우고, 침입 가능성을 의심해 로그를 살펴보세요."),
+        );
+    }
+    let mut bad: Vec<String> = f.log_ww.iter().map(|p| format!("{p} (누구나 수정 가능)")).collect();
+    if let Some((m, o)) = &f.log_dir {
+        if m & 0o002 != 0 && m & 0o1000 == 0 {
+            bad.push(format!("/var/log ({}, {o}) 폴더를 누구나 고칠 수 있음", mode_text(*m)));
+        }
+    }
+    if !bad.is_empty() {
+        c.push(
+            check(Grade::Warn, "로그 파일·폴더의 권한이 느슨합니다", format!("{}\n로그를 아무나 고치거나 지울 수 있으면 침입 흔적을 지울 수 있어 사고 뒤에 되짚을 수 없습니다.", bad.join("\n")))
+                .fix("sudo chmod o-w 파일 (폴더는 sudo chmod 755 /var/log)"),
+        );
+    } else if f.log_dir.is_some() {
+        c.push(check(Grade::Good, "로그 폴더(/var/log)와 로그 파일의 권한이 정상입니다", ""));
+    }
+    if f.logging.as_deref() == Some("volatile") {
+        c.push(
+            check(Grade::Info, "로그가 재부팅하면 사라집니다 (로그 서비스 없음, 저널이 메모리에만 있음)", "rsyslog 같은 로그 서비스가 없고 systemd 저널도 /var/log/journal 이 없어 메모리에만 쌓입니다. 재부팅이나 침입 뒤 되짚을 기록이 남지 않습니다.")
+                .fix("sudo mkdir -p /var/log/journal && sudo systemctl restart systemd-journald (또는 rsyslog 설치)"),
+        );
+    }
+}

@@ -198,7 +198,29 @@ fn listening(f: &Facts, only: Option<u16>) -> Evidence {
 
 fn accounts_evidence(f: &Facts, c: &Check) -> Option<Evidence> {
     let t = c.title.as_str();
-    Some(if t.contains("UID 0") {
+    Some(if t.starts_with("UID 가 같은") {
+        raw(f, "awk -F: '{print $3}' /etc/passwd | sort | uniq -d", &["DUPUID"])
+    } else if t.starts_with("기본 그룹(GID)") {
+        raw(f, "awk -F: 'NR==FNR {g[$3]=1; next} !($4 in g) {print $1, $4}' /etc/group /etc/passwd", &["NOGID"])
+    } else if t.starts_with("su ") {
+        raw(f, "grep -E 'pam_wheel' /etc/pam.d/su; stat -L -c '%a %U:%G' /bin/su", &["SU", "SUBIN"])
+    } else if t.starts_with("root 의 PATH") {
+        raw(f, "grep -nE '^[[:space:]]*(export[[:space:]]+)?PATH=' /root/.bash_profile /root/.bashrc /root/.profile /etc/profile", &["PATHDOT"])
+    } else if t.starts_with("root 홈 폴더") {
+        raw(f, "stat -c '%a %U:%G' /root", &["ROOTHOME"])
+    } else if t.starts_with("주인(계정") {
+        let mut e = raw(f, "sudo find / -xdev \\( -nouser -o -nogroup \\) -print", &["NOUSER"]);
+        e.note.get_or_insert_with(|| "컨테이너 이미지·런타임 폴더(/var/lib/docker, /var/lib/containers, /run 등)는 점검에서 뺐습니다. 5개까지만 읽습니다.".to_string());
+        e
+    } else if t.starts_with(".rhosts") {
+        let mut e = raw(f, "ls -l /etc/hosts.equiv ~/.rhosts; grep -c . /etc/hosts.equiv", &["RHOSTS"]);
+        e.note.get_or_insert_with(|| "각 줄: 파일 · 설정이 적힌(주석 아닌) 줄 수".to_string());
+        e
+    } else if t.starts_with("다른 사용자가 고칠 수 있는 로그인") {
+        raw(f, "stat -c '%a %n' ~/.profile ~/.bashrc ~/.bash_profile (각 계정의 홈 폴더)", &["ENVPERM"])
+    } else if t.starts_with("홈 폴더가 없는") {
+        raw(f, "awk -F: '$3>=1000 {print $1, $6}' /etc/passwd | while read u h; do [ -d \"$h\" ] || echo $u $h; done", &["NOHOME"])
+    } else if t.contains("UID 0") {
         raw(f, "awk -F: '$3==0 && $1!=\"root\" {print $1}' /etc/passwd", &["UID0"])
     } else if t.contains("비밀번호가 비어 있는") {
         raw(f, "sudo awk -F: '$2==\"\" {print $1}' /etc/shadow", &["EMPTYPW"])
@@ -333,7 +355,19 @@ fn ports_evidence(f: &Facts, c: &Check) -> Option<Evidence> {
 
 fn system_evidence(f: &Facts, c: &Check) -> Option<Evidence> {
     let t = c.title.as_str();
-    Some(if t.contains("ASLR") {
+    Some(if t.starts_with("세션 종료") {
+        let mut e = raw(f, "grep -hE '^[[:space:]]*(readonly +|export +)*TMOUT=' /etc/profile /etc/profile.d/*.sh /etc/bashrc; grep -iE '^[[:space:]]*ClientAlive' /etc/ssh/sshd_config /etc/ssh/sshd_config.d/*.conf", &["TMOUT", "CLIENTALIVE"]);
+        e.note.get_or_insert_with(|| "CLIENTALIVE 줄: 간격(초) 횟수 (- 는 적혀 있지 않음, 횟수 기본값은 3). 두 값의 곱이 응답 없는 접속을 끊기까지의 시간입니다.".to_string());
+        e
+    } else if t.starts_with("/dev 안에") {
+        raw(f, "find /dev -xdev -type f", &["DEVFILE"])
+    } else if t.starts_with("로그 파일·폴더") || t.starts_with("로그 폴더(/var/log)") {
+        let mut lines: Vec<String> = f.raw.get("LOGDIR").into_iter().flatten().map(|l| format!("/var/log {l}")).collect();
+        lines.extend(f.raw.get("LOGWW").into_iter().flatten().map(|p| format!("{p} (누구나 수정 가능)")));
+        text(f, "stat -c '%a %U:%G' /var/log; find /var/log -xdev -type f -perm -0002", lines)
+    } else if t.starts_with("로그가 재부팅") {
+        raw(f, "systemctl is-active rsyslog; ls -d /var/log/journal", &["LOGGING"])
+    } else if t.contains("ASLR") {
         labelled(f, "sysctl kernel.randomize_va_space", &[("SYSCTL", "")]).retain_lines("kernel.randomize_va_space")
     } else if t.contains("SYN") {
         labelled(f, "sysctl net.ipv4.tcp_syncookies", &[("SYSCTL", "")]).retain_lines("net.ipv4.tcp_syncookies")
@@ -408,7 +442,21 @@ fn config_files(section: &str, title: &str, f: &Facts, ssh: Option<&SshdStatus>,
         },
         "accounts" => {
             let t = title;
-            if t.starts_with("sudoers.d") {
+            if t.starts_with("UID 가 같은") || t.starts_with("기본 그룹(GID)") {
+                many(&["/etc/passwd", "/etc/group"])
+            } else if t.starts_with("su ") {
+                many(&["/etc/pam.d/su"])
+            } else if t.starts_with("root 의 PATH") {
+                many(&["/root/.bash_profile", "/root/.bashrc", "/root/.profile", "/etc/profile"])
+            } else if t.starts_with("root 홈 폴더") {
+                many(&["/root"])
+            } else if t.starts_with(".rhosts") {
+                many(&["/etc/hosts.equiv", "~/.rhosts (각 계정의 홈 폴더)"])
+            } else if t.starts_with("다른 사용자가 고칠 수 있는 로그인") {
+                many(&["~/.profile, ~/.bashrc … (각 계정의 홈 폴더)"])
+            } else if t.starts_with("홈 폴더가 없는") {
+                many(&["/etc/passwd"])
+            } else if t.starts_with("sudoers.d") {
                 many(&["/etc/sudoers.d/"])
             } else if t.starts_with("SSH 호스트 키") {
                 many(&["/etc/ssh/ssh_host_*_key"])
@@ -504,6 +552,12 @@ fn config_files(section: &str, title: &str, f: &Facts, ssh: Option<&SshdStatus>,
                 many(&["/etc/os-release"])
             } else if t.starts_with("감사(auditd)") {
                 many(&["/etc/audit/auditd.conf", "/etc/audit/rules.d/"])
+            } else if t.starts_with("세션 종료") {
+                many(&["/etc/profile", "/etc/profile.d/*.sh", "/etc/bashrc 또는 /etc/bash.bashrc", "/etc/ssh/sshd_config", "/etc/ssh/sshd_config.d/"])
+            } else if t.starts_with("로그 파일·폴더") || t.starts_with("로그 폴더(/var/log)") {
+                many(&["/var/log/"])
+            } else if t.starts_with("로그가 재부팅") {
+                many(&["/etc/systemd/journald.conf", "/etc/rsyslog.conf"])
             } else if t.contains("umask") {
                 many(&["/etc/login.defs", "/etc/profile", "/etc/bashrc 또는 /etc/bash.bashrc", "/etc/profile.d/*.sh"])
             } else if t.contains("경고 배너") {

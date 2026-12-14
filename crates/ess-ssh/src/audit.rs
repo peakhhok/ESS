@@ -331,6 +331,46 @@ fi
 for f in /etc/at.allow /etc/at.deny; do
   [ -e "$f" ] && echo "ESS_ATFILE=$(stat -c '%n %a %U:%G' "$f" 2>/dev/null) $(grep -c '[^[:space:]]' "$f" 2>/dev/null)"
 done
+# more items the usual hardening lists ask about: idle timeout, su, PATH, orphans, trust files, login files, /dev, logs
+ca=$(grep -hsiE '^[[:space:]]*ClientAliveInterval[[:space:]]+[0-9]+' /etc/ssh/sshd_config /etc/ssh/sshd_config.d/*.conf 2>/dev/null | head -1 | awk '{print $2}')
+cm=$(grep -hsiE '^[[:space:]]*ClientAliveCountMax[[:space:]]+[0-9]+' /etc/ssh/sshd_config /etc/ssh/sshd_config.d/*.conf 2>/dev/null | head -1 | awk '{print $2}')
+echo "ESS_CLIENTALIVE=${ca:--} ${cm:--}"
+for f in /etc/profile /etc/bashrc /etc/bash.bashrc /etc/profile.d/*.sh; do
+  [ -f "$f" ] && awk -v F="$f" '/^[[:space:]]*(readonly[[:space:]]+|export[[:space:]]+)*TMOUT=[0-9]+/ { v=$0; sub(/.*TMOUT=/,"",v); sub(/[^0-9].*/,"",v); print "ESS_TMOUT=" F " " v }' "$f" 2>/dev/null
+done | head -4
+awk -F: '{c[$3]=c[$3] (c[$3]==""?"":",") $1; n[$3]++} END {for (u in n) if (n[u]>1) print "ESS_DUPUID=" u " " c[u]}' /etc/passwd 2>/dev/null | head -5
+awk -F: 'NR==FNR {g[$3]=1; next} !($4 in g) {print "ESS_NOGID=" $1 " " $4}' /etc/group /etc/passwd 2>/dev/null | head -5
+if [ -f /etc/pam.d/su ]; then
+  if grep -qE '^[[:space:]]*auth[[:space:]]+(required|requisite)[[:space:]]+pam_wheel\.so' /etc/pam.d/su 2>/dev/null; then echo ESS_SU=pam; else echo ESS_SU=open; fi
+fi
+stat -L -c "ESS_SUBIN=%a %U:%G" /bin/su 2>/dev/null || stat -L -c "ESS_SUBIN=%a %U:%G" /usr/bin/su 2>/dev/null
+for f in /root/.bash_profile /root/.bashrc /root/.profile /etc/profile; do
+  [ -r "$f" ] && awk -v F="$f" '/^[[:space:]]*(export[[:space:]]+)?PATH=/ { v=$0; sub(/^[^=]*=/,"",v); gsub(/["\047]/,"",v); sub(/[[:space:]]*#.*/,"",v); gsub(/\$\{?PATH\}?/,"X",v); n=split(v,a,":"); for (i=1;i<=n;i++) if (a[i]=="." || a[i]=="") { print "ESS_PATHDOT=" F ":" NR ": " $0; break } }' "$f" 2>/dev/null
+done | head -4
+stat -c "ESS_ROOTHOME=%a %U:%G" /root 2>/dev/null
+# container layers and runtime state are skipped: their owners are numbers from inside the image
+$T find / -xdev \( -path /var/lib/docker -o -path /var/lib/containers -o -path /var/lib/lxc -o -path /var/lib/lxd -o -path /var/snap -o -path /snap -o -path /run -o -path '*/.local/share/containers' \) -prune -o \( -nouser -o -nogroup \) -print 2>/dev/null | head -5 | sed 's/^/ESS_NOUSER=/'
+[ -f /etc/hosts.equiv ] && echo "ESS_RHOSTS=/etc/hosts.equiv $(grep -c '^[[:space:]]*[^#[:space:]]' /etc/hosts.equiv 2>/dev/null)"
+{ echo "root:/root"; awk -F: '$3>=1000 && $3<60000 && $7!~/(nologin|false)$/ {print $1 ":" $6}' /etc/passwd 2>/dev/null; } | while IFS=: read u h; do
+  [ -n "$h" ] || continue
+  [ -f "$h/.rhosts" ] && echo "ESS_RHOSTS=$h/.rhosts $(grep -c '^[[:space:]]*[^#[:space:]]' "$h/.rhosts" 2>/dev/null)"
+  for f in .profile .bash_profile .bash_login .bashrc .bash_logout .zshrc .zprofile .kshrc .cshrc .login; do
+    if [ -f "$h/$f" ]; then
+      m=$(stat -c %a "$h/$f" 2>/dev/null)
+      [ -n "$m" ] && [ $(( 0$m & 022 )) -ne 0 ] && echo "ESS_ENVPERM=$h/$f $m"
+    fi
+  done
+done | head -8
+awk -F: '$3>=1000 && $3<60000 && $7!~/(nologin|false)$/ {print $1 ":" $6}' /etc/passwd 2>/dev/null | while IFS=: read u h; do
+  [ -d "$h" ] || echo "ESS_NOHOME=$u ${h:--}"
+done | head -5
+find /dev -xdev -type f 2>/dev/null | head -5 | sed 's/^/ESS_DEVFILE=/'
+find /var/log -xdev -type f -perm -0002 2>/dev/null | head -5 | sed 's/^/ESS_LOGWW=/'
+stat -c "ESS_LOGDIR=%a %U:%G" /var/log 2>/dev/null
+if (systemctl is-active rsyslog >/dev/null 2>&1) || pgrep -x rsyslogd >/dev/null 2>&1 || pgrep -x syslog-ng >/dev/null 2>&1; then echo ESS_LOGGING=syslog
+elif [ -d /var/log/journal ]; then echo ESS_LOGGING=journal
+elif [ -d /run/systemd/system ]; then echo ESS_LOGGING=volatile
+fi
 grep -rlE '^[[:space:]]*gpgcheck[[:space:]]*=[[:space:]]*(0|no|false)[[:space:]]*$' /etc/yum.repos.d /etc/dnf/dnf.conf /etc/yum.conf /etc/zypp/repos.d 2>/dev/null | head -5 | sed 's/^/ESS_REPOSIG=gpgcheck=0 in /'
 
 # --- listening ports ---
@@ -499,6 +539,38 @@ pub(crate) struct Facts {
     pub at_state: Option<String>,
     /// (path, mode, owner:group, non-blank lines) of /etc/at.allow and /etc/at.deny
     pub at_files: Vec<(String, u32, String, usize)>,
+    /// (ClientAliveInterval, ClientAliveCountMax) as written in the sshd config files (each None = not written); None = the script did not say
+    pub client_alive: Option<(Option<u32>, Option<u32>)>,
+    /// (file, seconds) of every `TMOUT=` the login files set
+    pub tmout: Vec<(String, u32)>,
+    /// (uid, accounts) that share one UID
+    pub dup_uid: Vec<(String, String)>,
+    /// (account, gid) whose primary group is in no /etc/group line
+    pub no_gid: Vec<(String, String)>,
+    /// `pam` when su is limited by pam_wheel, `open` when it is not; None when there is no /etc/pam.d/su
+    pub su_pam: Option<String>,
+    /// mode and owner:group of the su binary
+    pub su_bin: Option<(u32, String)>,
+    /// root's startup lines that put the current folder (or an empty entry) into PATH
+    pub path_dot: Vec<String>,
+    /// mode and owner:group of /root
+    pub root_home: Option<(u32, String)>,
+    /// files without an owner or group
+    pub no_owner: Vec<String>,
+    /// (path, lines) of .rhosts / hosts.equiv
+    pub rhosts: Vec<(String, usize)>,
+    /// (path, mode) of login files other users can change
+    pub env_perms: Vec<(String, u32)>,
+    /// (account, home) of login accounts whose home folder does not exist
+    pub no_home: Vec<(String, String)>,
+    /// ordinary files below /dev
+    pub dev_files: Vec<String>,
+    /// log files anybody can change
+    pub log_ww: Vec<String>,
+    /// mode and owner:group of /var/log
+    pub log_dir: Option<(u32, String)>,
+    /// `syslog`, `journal` (persistent) or `volatile`; None when unknown
+    pub logging: Option<String>,
 }
 
 /// `path mode owner:group` (as the script's `stat -c` prints it; the path may hold spaces).
@@ -736,6 +808,72 @@ pub(crate) fn parse_facts(out: &str) -> Facts {
                     f.issues.push((path.to_string(), num::<usize>(n).unwrap_or(0)));
                 }
             }
+            "ESS_CLIENTALIVE" => {
+                if let Some((a, b)) = v.split_once(' ') {
+                    f.client_alive = Some((num::<u32>(a), num::<u32>(b)));
+                }
+            }
+            "ESS_TMOUT" => {
+                if let Some((file, n)) = v.rsplit_once(' ') {
+                    if let Some(n) = num::<u32>(n) {
+                        f.tmout.push((file.to_string(), n));
+                    }
+                }
+            }
+            "ESS_DUPUID" => {
+                if let Some((u, who)) = v.split_once(' ') {
+                    f.dup_uid.push((u.to_string(), who.to_string()));
+                }
+            }
+            "ESS_NOGID" => {
+                if let Some((u, g)) = v.split_once(' ') {
+                    f.no_gid.push((u.to_string(), g.to_string()));
+                }
+            }
+            "ESS_SU" => f.su_pam = Some(v),
+            "ESS_SUBIN" => {
+                if let Some((m, o)) = v.split_once(' ') {
+                    if let Some(m) = mode(m) {
+                        f.su_bin = Some((m, o.to_string()));
+                    }
+                }
+            }
+            "ESS_PATHDOT" => f.path_dot.push(v),
+            "ESS_ROOTHOME" => {
+                if let Some((m, o)) = v.split_once(' ') {
+                    if let Some(m) = mode(m) {
+                        f.root_home = Some((m, o.to_string()));
+                    }
+                }
+            }
+            "ESS_NOUSER" => f.no_owner.push(v),
+            "ESS_RHOSTS" => {
+                if let Some((path, n)) = v.rsplit_once(' ') {
+                    f.rhosts.push((path.to_string(), num::<usize>(n).unwrap_or(0)));
+                }
+            }
+            "ESS_ENVPERM" => {
+                if let Some((path, m)) = v.rsplit_once(' ') {
+                    if let Some(m) = mode(m) {
+                        f.env_perms.push((path.to_string(), m));
+                    }
+                }
+            }
+            "ESS_NOHOME" => {
+                if let Some((u, h)) = v.split_once(' ') {
+                    f.no_home.push((u.to_string(), h.to_string()));
+                }
+            }
+            "ESS_DEVFILE" => f.dev_files.push(v),
+            "ESS_LOGWW" => f.log_ww.push(v),
+            "ESS_LOGDIR" => {
+                if let Some((m, o)) = v.split_once(' ') {
+                    if let Some(m) = mode(m) {
+                        f.log_dir = Some((m, o.to_string()));
+                    }
+                }
+            }
+            "ESS_LOGGING" => f.logging = Some(v),
             "ESS_AT" => f.at_state = Some(v),
             "ESS_ATFILE" => {
                 let p: Vec<&str> = v.split(' ').collect();
@@ -1222,6 +1360,8 @@ fn accounts_section(f: &Facts, login_user: &str) -> Section {
     extra::sshd_conf_d_check(f, &mut c);
     extra::home_perm_check(f, &mut c);
     extra::plain_key_check(f, &mut c);
+    extra::identity_checks(f, &mut c);
+    extra::login_file_checks(f, &mut c);
     if !f.suid_odd.is_empty() {
         c.push(check(Grade::Warn, "일반적인 위치 밖에 setuid 파일이 있습니다", f.suid_odd.join("\n")).fix("직접 설치한 프로그램이 아니라면 확인하세요. 필요 없으면 sudo chmod u-s 파일"));
     }
@@ -1738,6 +1878,8 @@ fn system_section(f: &Facts) -> Section {
     extra::umask_check(f, &mut c);
     extra::banner_check(f, &mut c);
     extra::at_check(f, &mut c);
+    extra::session_timeout_check(f, &mut c);
+    extra::dev_and_log_checks(f, &mut c);
     if c.is_empty() {
         c.push(check(Grade::Unknown, "시스템 설정을 확인하지 못했습니다", ""));
     }
@@ -2424,7 +2566,7 @@ ESS_LOGINDEFS=PASS_MAX_DAYS=99999\nESS_FAILLOCK_PAM=/etc/pam.d/common-auth\nESS_
 ESS_UNATT_BIN=1\nESS_SELINUX=Permissive\nESS_SYSCTL=net.ipv4.tcp_syncookies 0\nESS_UFW_IPV6=no\nESS_LISTEN=tcp   LISTEN 0 128 [::]:2375 [::]:*\n\
 ESS_OSID=ubuntu\nESS_OSVER=20.04\nESS_SUDO_NOAUTH=Defaults !authenticate\nESS_SUDOERSD=/etc/sudoers.d 755 root:root\nESS_SUDOERSD=/etc/sudoers.d/90-x 666 root:root\n\
 ESS_HOSTKEY=/etc/ssh/ssh_host_rsa_key 644 root:root\nESS_SSHCONFD=/etc/ssh/sshd_config.d/50-x.conf 664 hhok:hhok\nESS_HOMEPERM=hhok 777\nESS_PLAINKEY=hhok /home/hhok/.ssh/id_ed25519\n\
-ESS_REPOSIG=deb [trusted=yes] http://x.example/repo ./\nESS_AUDITD=missing\nESS_UMASK=/etc/login.defs UMASK 000\nESS_BANNER=none 0\nESS_ISSUE=/etc/issue.net 1\nESS_AT=running\nESS_ATFILE=/etc/at.deny 644 root:root 0\n";
+ESS_REPOSIG=deb [trusted=yes] http://x.example/repo ./\nESS_AUDITD=missing\nESS_UMASK=/etc/login.defs UMASK 000\nESS_BANNER=none 0\nESS_ISSUE=/etc/issue.net 1\nESS_AT=running\nESS_ATFILE=/etc/at.deny 644 root:root 0\nESS_CLIENTALIVE=- -\nESS_DUPUID=1001 a,b\nESS_NOGID=x 4242\nESS_SU=open\nESS_SUBIN=4755 root:root\nESS_PATHDOT=/root/.bashrc:3: export PATH=.:$PATH\nESS_ROOTHOME=755 root:root\nESS_NOUSER=/home/gone/file\nESS_RHOSTS=/etc/hosts.equiv 2\nESS_ENVPERM=/home/hhok/.bashrc 666\nESS_NOHOME=hhok /home/hhok\nESS_DEVFILE=/dev/.x\nESS_LOGWW=/var/log/x.log\nESS_LOGDIR=777 root:root\nESS_LOGGING=volatile\n";
         let sample = SAMPLE.replace("ESS_END\n", &format!("{extra}ESS_END\n"));
         let firewall = fw(true, "allow", vec![rule("22/tcp", "ALLOW IN", "Anywhere")]);
         let r = build_report(&parse_facts(&sample), Some(&ssh), Some(&firewall), Admin::Sudo, true, "hhok", vec![]);
@@ -2681,5 +2823,53 @@ ESS_REPOSIG=deb [trusted=yes] http://x.example/repo ./\nESS_AUDITD=missing\nESS_
         assert_eq!(grade(&run("ESS_AT=running\nESS_ATFILE=/etc/at.allow 640 root:root 1\n"), "켜져"), Some(Grade::Info));
         assert_eq!(grade(&run("ESS_AT=running\n"), "켜져"), Some(Grade::Info));
         assert_eq!(grade(&run("ESS_AT=stopped\n"), "꺼져"), Some(Grade::Good));
+    }
+
+    #[test]
+    fn hardening_list_items_are_judged_from_what_the_script_read() {
+        let run = |extra: &str| -> Vec<Check> {
+            let f = parse_facts(&format!("{extra}ESS_END\n"));
+            let mut c = Vec::new();
+            identity_checks(&f, &mut c);
+            login_file_checks(&f, &mut c);
+            session_timeout_check(&f, &mut c);
+            dev_and_log_checks(&f, &mut c);
+            c
+        };
+        let grade = |c: &[Check], needle: &str| c.iter().find(|x| x.title.contains(needle)).map(|x| x.grade);
+        // nothing read -> nothing said
+        assert!(run("").is_empty());
+        // identities: UID 0 duplicates are the other finding's business
+        assert!(grade(&run("ESS_DUPUID=0 root,toor\n"), "UID 가 같은").is_none());
+        assert_eq!(grade(&run("ESS_DUPUID=1001 a,b\n"), "UID 가 같은"), Some(Grade::Warn));
+        assert_eq!(grade(&run("ESS_NOGID=x 4242\n"), "기본 그룹"), Some(Grade::Info));
+        // su: pam_wheel good, 4750 good, open info
+        assert_eq!(grade(&run("ESS_SU=pam\n"), "su"), Some(Grade::Good));
+        assert_eq!(grade(&run("ESS_SU=open\nESS_SUBIN=4750 root:wheel\n"), "su"), Some(Grade::Good));
+        assert_eq!(grade(&run("ESS_SU=open\nESS_SUBIN=4755 root:root\n"), "su"), Some(Grade::Info));
+        assert_eq!(grade(&run("ESS_PATHDOT=/root/.bashrc:1: PATH=.:$PATH\n"), "PATH"), Some(Grade::Warn));
+        assert!(grade(&run("ESS_ROOTHOME=700 root:root\n"), "root 홈").is_none());
+        assert_eq!(grade(&run("ESS_ROOTHOME=775 root:root\n"), "root 홈"), Some(Grade::Warn));
+        assert_eq!(grade(&run("ESS_NOUSER=/srv/old\n"), "주인"), Some(Grade::Info));
+        assert!(grade(&run("ESS_RHOSTS=/etc/hosts.equiv 0\n"), "rhosts").is_none());
+        assert_eq!(grade(&run("ESS_RHOSTS=/etc/hosts.equiv 2\n"), "rhosts"), Some(Grade::Warn));
+        assert_eq!(grade(&run("ESS_ENVPERM=/home/a/.bashrc 666\n"), "로그인 설정"), Some(Grade::Warn));
+        assert_eq!(grade(&run("ESS_NOHOME=a /home/a\n"), "홈 폴더가 없는"), Some(Grade::Info));
+        // idle timeout: TMOUT <= 600 good; only ClientAlive (<= 600) info; neither warn; TMOUT=0 or 900 does not count
+        assert_eq!(grade(&run("ESS_CLIENTALIVE=- -\nESS_TMOUT=/etc/profile 600\n"), "세션 종료"), Some(Grade::Good));
+        assert_eq!(grade(&run("ESS_CLIENTALIVE=300 2\n"), "세션 종료"), Some(Grade::Info));
+        assert_eq!(grade(&run("ESS_CLIENTALIVE=300 -\n"), "세션 종료"), Some(Grade::Warn)); // 300 x default count 3 = 900
+        assert_eq!(grade(&run("ESS_CLIENTALIVE=150 -\n"), "세션 종료"), Some(Grade::Info));
+        assert_eq!(grade(&run("ESS_CLIENTALIVE=300 0\n"), "세션 종료"), Some(Grade::Warn));
+        assert_eq!(grade(&run("ESS_CLIENTALIVE=600 3\n"), "세션 종료"), Some(Grade::Warn));
+        assert_eq!(grade(&run("ESS_CLIENTALIVE=- -\nESS_TMOUT=/etc/profile 0\nESS_TMOUT=/etc/profile.d/a.sh 900\n"), "세션 종료"), Some(Grade::Warn));
+        // /dev and logs
+        assert_eq!(grade(&run("ESS_DEVFILE=/dev/.x\n"), "/dev"), Some(Grade::Warn));
+        assert_eq!(grade(&run("ESS_LOGDIR=755 root:root\n"), "로그 폴더(/var/log)"), Some(Grade::Good));
+        assert_eq!(grade(&run("ESS_LOGDIR=755 root:root\nESS_LOGWW=/var/log/x\n"), "로그 파일·폴더"), Some(Grade::Warn));
+        assert_eq!(grade(&run("ESS_LOGDIR=777 root:root\n"), "로그 파일·폴더"), Some(Grade::Warn));
+        assert_eq!(grade(&run("ESS_LOGDIR=1777 root:root\n"), "로그 폴더(/var/log)"), Some(Grade::Good));
+        assert_eq!(grade(&run("ESS_LOGGING=volatile\n"), "재부팅"), Some(Grade::Info));
+        assert!(grade(&run("ESS_LOGGING=journal\n"), "재부팅").is_none());
     }
 }
