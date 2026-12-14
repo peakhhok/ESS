@@ -96,7 +96,7 @@ export function renderDashboard(container: HTMLElement, ov: Overview, go: DashGo
       tile(t("🏢 구성원"), t("{0}명", org.members.length), [off ? t("비활성 {0}", off) : "", noIp ? t("허용 IP 없음 {0}", noIp) : ""].filter(Boolean).join(" · ") || org.name, noIp ? "warn" : "", () => orgGoTab("members")),
       tile(t("조직 서버"), t("{0}대", org.servers.length), org.servers.length ? t("조직에 설정됨 {0}대", setUp) : t("아직 없음"), org.servers.length && setUp < org.servers.length ? "warn" : "", () => orgGoTab("servers")),
       tile(t("접속 권한"), t("{0}개", grants.length), sudo ? t("sudo {0}", sudo) : t("지금 유효한 권한"), "", () => orgGoTab("grants")),
-      tile(t("최근 발급"), t("{0}건", org.issued.length), org.issued[0] ? ago(org.issued[0].issued_at) : t("아직 없음"), "", () => orgGoTab("log")));
+      tile(t("최근 발급"), t("{0}건", org.issued.length), org.issued[0] ? ago(org.issued[0].issued_at) : t("아직 없음"), "", () => orgGoTab("audit")));
   };
 
   /** One list of everything that needs a look: the organization's items and the vault's (backup, keys due). */

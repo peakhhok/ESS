@@ -8,7 +8,7 @@ import { t } from "./i18n";
 import { memberStatus, paintMember } from "./orgmember";
 import { edition } from "./edition";
 
-type Tab = "members" | "servers" | "grants" | "dashboard" | "sessions" | "audit" | "log" | "settings";
+type Tab = "members" | "servers" | "grants" | "dashboard" | "sessions" | "audit" | "settings";
 let tab: Tab = "dashboard";
 /** Which page of the organization the left menu asked for. */
 export function setOrgTab(t: Tab) { tab = t; }
@@ -167,7 +167,7 @@ function paintLocked(page: HTMLElement, repaint: () => Promise<void>) {
 
 function paintMain(page: HTMLElement, ov: Overview, repaint: () => Promise<void>) {
   const v = view!;
-  const titles: Record<Tab, string> = { members: t("구성원"), servers: t("서버"), grants: t("접속 권한"), dashboard: t("현황"), sessions: t("세션 기록"), audit: t("감사"), log: t("발급 기록"), settings: t("조직 설정") };
+  const titles: Record<Tab, string> = { members: t("구성원"), servers: t("서버"), grants: t("접속 권한"), dashboard: t("현황"), sessions: t("세션 기록"), audit: t("감사"), settings: t("조직 설정") };
   page.append(h("div", { class: "org-head" },
     h("div", {}, h("h1", {}, `🏢 ${v.name} · ${titles[tab]}`), h("div", { class: "sub" }, t("구성원 {0}명 · 서버 {1}대 · 권한 {2}개", v.members.length, v.servers.length, v.grants.length)))));
   if (v.backup_warning) page.append(h("div", { class: "org-warn" }, v.backup_warning, " ", h("button", { class: "btn", onclick: () => window.dispatchEvent(new CustomEvent("ess-goto", { detail: "settings" })) }, t("백업하러 가기"))));
@@ -179,7 +179,6 @@ function paintMain(page: HTMLElement, ov: Overview, repaint: () => Promise<void>
   else if (tab === "dashboard") paintDashboard(body, v, repaint);
   else if (tab === "sessions") void paintRecordings(body, v);
   else if (tab === "audit") paintAuditTab(body, v);
-  else if (tab === "log") paintLog(body, v);
   else paintSettings(body, v, repaint);
 }
 
@@ -376,7 +375,7 @@ function paintDashboard(body: HTMLElement, v: OrgView, repaint: () => Promise<vo
     tile(v.members.length, t("구성원"), off ? t("비활성 {0}", off) : "", "members"),
     tile(v.servers.length, t("서버"), v.servers.length ? t("설정됨 {0}", setUp) : "", "servers"),
     tile(activeGrants.length, t("접속 권한"), activeGrants.some((g) => g.sudo) ? t("sudo {0}", activeGrants.filter((g) => g.sudo).length) : "", "grants"),
-    tile(v.issued.length, t("최근 발급"), "", "log")));
+    tile(v.issued.length, t("최근 발급"), "", "audit")));
 
   body.append(h("div", { class: "card org-form" }, h("h2", {}, t("확인할 일")),
     ...((todo => todo.length ? todo : [h("p", { class: "hint", style: "margin:0" }, t("지금 처리할 일이 없습니다."))])(orgTodoItems(v, repaint)))));
@@ -1397,19 +1396,19 @@ async function paintAudit(body: HTMLElement) {
 function paintAuditTab(body: HTMLElement, v: OrgView) {
   void paintAudit(body);
   paintServerAccess(body, v);
-  paintRecentIssued(body, v);
+  paintIssued(body, v);
 }
 
-function paintRecentIssued(body: HTMLElement, v: OrgView) {
-  const recent = [...v.issued].sort((a, b) => b.issued_at - a.issued_at).slice(0, 10);
-  const box = h("div", { class: "card org-form" }, h("h2", {}, t("최근 발급한 인증서")));
+function paintIssued(body: HTMLElement, v: OrgView) {
+  const all = [...v.issued].sort((a, b) => b.issued_at - a.issued_at);
+  const box = h("div", { class: "card org-form" }, h("h2", {}, t("발급한 인증서")));
   body.append(box);
-  if (!recent.length) return void box.append(h("p", { class: "hint" }, t("아직 발급한 인증서가 없습니다. '서버' 탭의 '접속 확인'이 인증서를 한 번 만들어 봅니다.")));
+  if (!all.length) return void box.append(h("p", { class: "hint" }, t("아직 발급한 인증서가 없습니다. '서버' 탭의 '접속 확인'이 인증서를 한 번 만들어 봅니다.")));
   const tb = h("tbody", {});
-  for (const c of recent) tb.append(h("tr", {}, h("td", {}, String(c.serial)), h("td", {}, c.username), h("td", {}, fmtDateTime(c.issued_at)), h("td", {}, fmtDateTime(c.valid_before)), h("td", {}, c.servers.join(", "))));
+  for (const c of all) tb.append(h("tr", {}, h("td", {}, String(c.serial)), h("td", {}, c.username), h("td", {}, fmtDateTime(c.issued_at)), h("td", {}, fmtDateTime(c.valid_before)), h("td", {}, c.servers.join(", ")), h("td", {}, h("code", {}, c.key_id))));
   box.append(
-    h("table", { class: "org-table" }, h("thead", {}, h("tr", {}, ...[t("번호"), t("사용자"), t("발급"), t("만료 시각"), t("서버")].map((x) => h("th", {}, x)))), tb),
-    h("p", { class: "hint" }, t("전체 목록은 '발급 기록' 탭에 있습니다. 서버의 sshd 로그에는 같은 키 ID 로 남아, 누가 언제 들어왔는지 맞춰 볼 수 있습니다.")));
+    h("div", { style: "max-height:300px;overflow:auto" }, h("table", { class: "org-table" }, h("thead", {}, h("tr", {}, ...[t("번호"), t("사용자"), t("발급"), t("만료 시각"), t("서버"), t("키 ID")].map((x) => h("th", {}, x)))), tb)),
+    h("p", { class: "hint" }, t("서버의 sshd 로그에는 같은 키 ID 로 남아, 누가 언제 들어왔는지 위의 서버 접속 기록과 맞춰 볼 수 있습니다.")));
 }
 
 function paintServerAccess(body: HTMLElement, v: OrgView) {
@@ -1452,15 +1451,6 @@ function paintServerAccess(body: HTMLElement, v: OrgView) {
     h("div", { class: "org-bar" }, field(t("서버"), srv), field(t("기간"), days), field(t("사용자"), who), load),
     out,
     h("p", { class: "hint" }, t("서버의 로그(journald 또는 /var/log/auth.log)에서 읽어 오므로 서버가 로그를 보관하는 기간까지만 보입니다. 서버의 관리자 권한(sudo)이 필요하며, 이 기록은 조직 파일에 저장하지 않습니다. 접속 시각은 서버가 남긴 그대로입니다."))));
-}
-
-function paintLog(body: HTMLElement, v: OrgView) {
-  if (!v.issued.length) return void body.append(h("p", { class: "hint" }, t("아직 발급한 인증서가 없습니다. '서버' 탭의 '접속 확인'이 인증서를 한 번 만들어 봅니다.")));
-  const table = h("table", { class: "org-table" }, h("thead", {}, h("tr", {}, ...[t("번호"), t("사용자"), t("발급"), t("만료 시각"), t("서버"), t("키 ID")].map((x) => h("th", {}, x)))));
-  const tb = h("tbody", {});
-  for (const c of v.issued) tb.append(h("tr", {}, h("td", {}, String(c.serial)), h("td", {}, c.username), h("td", {}, fmtDateTime(c.issued_at)), h("td", {}, fmtDateTime(c.valid_before)), h("td", {}, c.servers.join(", ")), h("td", {}, h("code", {}, c.key_id))));
-  table.append(tb);
-  body.append(table, h("p", { class: "hint" }, t("서버의 sshd 로그에는 같은 키 ID 로 남아, 누가 언제 들어왔는지 이 기록과 맞춰 볼 수 있습니다.")));
 }
 
 function paintFile(body: HTMLElement, v: OrgView) {

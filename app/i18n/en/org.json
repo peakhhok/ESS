@@ -280,6 +280,6 @@
  "서버 접속 기록": "Server sign-in log",
  "'세션 기록' 탭의 터미널 기록(터미널에 나온 내용)과 다른 것입니다. 서버가 남긴 로그에서 조직 인증서로 접속한 시각·사용자·주소만 보여 줍니다.": "This is not the terminal recordings on the 'Session records' tab (what appeared in the terminal). It only shows when, who and from where somebody signed in with an organization certificate, as read from the server's log.",
  "감사": "Audit",
- "최근 발급한 인증서": "Recently issued certificates",
- "전체 목록은 '발급 기록' 탭에 있습니다. 서버의 sshd 로그에는 같은 키 ID 로 남아, 누가 언제 들어왔는지 맞춰 볼 수 있습니다.": "The full list is on the 'Certificate log' tab. The server's sshd log carries the same key ID, so you can match who came in and when."
+ "발급한 인증서": "Issued certificates",
+ "서버의 sshd 로그에는 같은 키 ID 로 남아, 누가 언제 들어왔는지 위의 서버 접속 기록과 맞춰 볼 수 있습니다.": "The server's sshd log carries the same key ID, so you can match who came in and when with the server sign-in log above."
 }
