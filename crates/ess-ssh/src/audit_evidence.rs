@@ -231,7 +231,7 @@ fn accounts_evidence(f: &Facts, c: &Check) -> Option<Evidence> {
     } else if t.contains("중요 파일") {
         let mut lines: Vec<String> = f.raw.get("PERM").cloned().unwrap_or_default();
         lines.extend(f.raw.get("WW").into_iter().flatten().map(|p| format!("{p} (누구나 수정 가능)")));
-        text(f, "stat -c '%n %a %U:%G' /etc/passwd /etc/shadow /etc/gshadow /etc/sudoers /etc/ssh/sshd_config; find /etc -xdev -type f -perm -0002", lines)
+        text(f, "stat -c '%n %a %U:%G' /etc/passwd /etc/shadow /etc/gshadow /etc/group /etc/sudoers /etc/ssh/sshd_config /etc/hosts /etc/services /etc/rsyslog.conf; find /etc -xdev -type f -perm -0002", lines)
     } else if t.contains("SSH 키 폴더") || t.contains("SSH 키가") || t.contains("authorized_keys 에 키가") {
         let lines = f.raw.get("SSHDIR").into_iter().flatten().map(|l| format!("{l}   (계정 ~/.ssh권한 authorized_keys권한 키개수)")).collect();
         text(f, "stat -c %a ~/.ssh ~/.ssh/authorized_keys; grep -cE '^(ssh-|ecdsa-|sk-)' ~/.ssh/authorized_keys", lines)
@@ -352,6 +352,14 @@ fn system_evidence(f: &Facts, c: &Check) -> Option<Evidence> {
         text(f, "cat /etc/os-release", lines)
     } else if t.starts_with("감사(auditd)") {
         raw(f, "command -v auditctl; systemctl is-active auditd", &["AUDITD"])
+    } else if t.contains("umask") {
+        raw(f, "grep -iE '^\\s*(UMASK|umask)\\s' /etc/login.defs /etc/profile /etc/bashrc /etc/bash.bashrc /etc/profile.d/*.sh", &["UMASK"])
+    } else if t.contains("경고 배너") {
+        let mut e = raw(f, "grep -iE '^\\s*Banner\\s' /etc/ssh/sshd_config /etc/ssh/sshd_config.d/*.conf; grep -c '[^[:space:]]' /etc/issue /etc/issue.net /etc/motd", &["BANNER", "ISSUE"]);
+        e.note.get_or_insert_with(|| "각 줄: 파일 · 공백이 아닌 줄 수. Banner 가 none 이면 지정되어 있지 않다는 뜻입니다.".to_string());
+        e
+    } else if t.starts_with("at(") || t.starts_with("at ") {
+        raw(f, "systemctl is-active atd; stat -c '%n %a %U:%G' /etc/at.allow /etc/at.deny", &["AT", "ATFILE"])
     } else if t.starts_with("패키지 저장소") {
         raw(f, "grep -rEi 'trusted=yes|allow-insecure|Allow-Insecure|AllowUnauthenticated|gpgcheck *= *0' /etc/apt /etc/yum.repos.d /etc/zypp/repos.d", &["REPOSIG"])
     } else if t.starts_with("디스크") {
@@ -419,7 +427,7 @@ fn config_files(section: &str, title: &str, f: &Facts, ssh: Option<&SshdStatus>,
             } else if t.contains("SSH 키") || t.contains("authorized_keys") {
                 many(&["~/.ssh/authorized_keys (각 계정의 홈 폴더)"])
             } else if t.contains("중요 파일") {
-                many(&["/etc/passwd", "/etc/shadow", "/etc/gshadow", "/etc/sudoers", "/etc/ssh/sshd_config"])
+                many(&["/etc/passwd", "/etc/shadow", "/etc/gshadow", "/etc/group", "/etc/sudoers", "/etc/ssh/sshd_config", "/etc/hosts", "/etc/services", "/etc/rsyslog.conf"])
             } else if t.contains("setuid") {
                 Vec::new()
             } else {
@@ -496,6 +504,12 @@ fn config_files(section: &str, title: &str, f: &Facts, ssh: Option<&SshdStatus>,
                 many(&["/etc/os-release"])
             } else if t.starts_with("감사(auditd)") {
                 many(&["/etc/audit/auditd.conf", "/etc/audit/rules.d/"])
+            } else if t.contains("umask") {
+                many(&["/etc/login.defs", "/etc/profile", "/etc/bashrc 또는 /etc/bash.bashrc", "/etc/profile.d/*.sh"])
+            } else if t.contains("경고 배너") {
+                many(&["/etc/ssh/sshd_config", "/etc/ssh/sshd_config.d/", "/etc/issue.net", "/etc/issue", "/etc/motd"])
+            } else if t.starts_with("at(") || t.starts_with("at ") {
+                many(&["/etc/at.allow", "/etc/at.deny"])
             } else if t.starts_with("패키지 저장소") {
                 many(&["/etc/apt/sources.list, /etc/apt/sources.list.d/, /etc/apt/apt.conf.d/", "/etc/yum.repos.d/*.repo, /etc/zypp/repos.d/*.repo"])
             } else {

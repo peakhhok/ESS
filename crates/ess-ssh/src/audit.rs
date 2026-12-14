@@ -194,7 +194,7 @@ if [ -r /etc/shadow ]; then
 fi
 
 # --- file permissions ---
-for f in /etc/passwd /etc/shadow /etc/gshadow /etc/sudoers /etc/ssh/sshd_config; do
+for f in /etc/passwd /etc/shadow /etc/gshadow /etc/group /etc/sudoers /etc/ssh/sshd_config /etc/hosts /etc/services /etc/rsyslog.conf; do
   if [ -e "$f" ]; then stat -c "ESS_PERM=%n %a %U:%G" "$f" 2>/dev/null; fi
 done
 find /etc -xdev -type f -perm -0002 2>/dev/null | head -5 | sed 's/^/ESS_WW=/'
@@ -313,6 +313,24 @@ if command -v auditctl >/dev/null 2>&1 || [ -x /sbin/auditd ] || [ -x /usr/sbin/
 else
   echo ESS_AUDITD=missing
 fi
+# default file mode of new files (umask), warning banner and the at scheduler: what the usual hardening lists ask about
+awk '$1=="UMASK" && $2 ~ /^[0-7]+$/ {print "ESS_UMASK=/etc/login.defs UMASK " $2}' /etc/login.defs 2>/dev/null
+for f in /etc/profile /etc/bashrc /etc/bash.bashrc /etc/profile.d/*.sh; do
+  [ -f "$f" ] && awk -v F="$f" 'tolower($1)=="umask" && $2 ~ /^[0-7]+$/ {print "ESS_UMASK=" F " umask " $2}' "$f" 2>/dev/null
+done | head -8
+bn=$(grep -hsiE '^[[:space:]]*Banner[[:space:]]+' /etc/ssh/sshd_config /etc/ssh/sshd_config.d/*.conf 2>/dev/null | head -1 | awk '{print $2}')
+if [ -z "$bn" ] || [ "$bn" = none ]; then echo "ESS_BANNER=none 0"; elif [ -s "$bn" ]; then echo "ESS_BANNER=$bn $(grep -c '[^[:space:]]' "$bn" 2>/dev/null)"; else echo "ESS_BANNER=$bn 0"; fi
+for f in /etc/issue /etc/issue.net /etc/motd; do
+  [ -e "$f" ] && echo "ESS_ISSUE=$f $(grep -c '[^[:space:]]' "$f" 2>/dev/null)"
+done
+if command -v at >/dev/null 2>&1 || [ -x /usr/bin/at ]; then
+  if (systemctl is-active atd >/dev/null 2>&1) || pgrep -x atd >/dev/null 2>&1; then echo ESS_AT=running; else echo ESS_AT=stopped; fi
+else
+  echo ESS_AT=missing
+fi
+for f in /etc/at.allow /etc/at.deny; do
+  [ -e "$f" ] && echo "ESS_ATFILE=$(stat -c '%n %a %U:%G' "$f" 2>/dev/null) $(grep -c '[^[:space:]]' "$f" 2>/dev/null)"
+done
 grep -rlE '^[[:space:]]*gpgcheck[[:space:]]*=[[:space:]]*(0|no|false)[[:space:]]*$' /etc/yum.repos.d /etc/dnf/dnf.conf /etc/yum.conf /etc/zypp/repos.d 2>/dev/null | head -5 | sed 's/^/ESS_REPOSIG=gpgcheck=0 in /'
 
 # --- listening ports ---
@@ -471,6 +489,16 @@ pub(crate) struct Facts {
     pub repo_unsigned: Vec<String>,
     /// `running`, `stopped` or `missing` for the audit daemon (auditd); None when the script did not say.
     pub auditd: Option<String>,
+    /// (file, how it is set, value) for every `umask` the login files set
+    pub umask: Vec<(String, String, u32)>,
+    /// (path of the SSH warning banner or `none`, number of non-blank lines in it); None when the script did not say
+    pub banner: Option<(String, usize)>,
+    /// (/etc/issue, /etc/issue.net, /etc/motd, number of non-blank lines)
+    pub issues: Vec<(String, usize)>,
+    /// `running`, `stopped` or `missing` for the `at` scheduler; None when the script did not say
+    pub at_state: Option<String>,
+    /// (path, mode, owner:group, non-blank lines) of /etc/at.allow and /etc/at.deny
+    pub at_files: Vec<(String, u32, String, usize)>,
 }
 
 /// `path mode owner:group` (as the script's `stat -c` prints it; the path may hold spaces).
@@ -690,6 +718,33 @@ pub(crate) fn parse_facts(out: &str) -> Facts {
             }
             "ESS_REPOSIG" => f.repo_unsigned.push(v),
             "ESS_AUDITD" => f.auditd = Some(v),
+            "ESS_UMASK" => {
+                let p: Vec<&str> = v.split(' ').collect();
+                if let [file, how, val] = p[..] {
+                    if let Ok(m) = u32::from_str_radix(val, 8) {
+                        f.umask.push((file.to_string(), how.to_string(), m & 0o777));
+                    }
+                }
+            }
+            "ESS_BANNER" => {
+                if let Some((path, n)) = v.rsplit_once(' ') {
+                    f.banner = Some((path.to_string(), num::<usize>(n).unwrap_or(0)));
+                }
+            }
+            "ESS_ISSUE" => {
+                if let Some((path, n)) = v.rsplit_once(' ') {
+                    f.issues.push((path.to_string(), num::<usize>(n).unwrap_or(0)));
+                }
+            }
+            "ESS_AT" => f.at_state = Some(v),
+            "ESS_ATFILE" => {
+                let p: Vec<&str> = v.split(' ').collect();
+                if let [path, m, owner, n] = p[..] {
+                    if let Some(m) = mode(m) {
+                        f.at_files.push((path.to_string(), m, owner.to_string(), num::<usize>(n).unwrap_or(0)));
+                    }
+                }
+            }
             "ESS_PM" => f.pm = Some(v),
             "ESS_REBOOT" => f.reboot = true,
             "ESS_UPG_N" => f.upgrades = num(&v),
@@ -1110,7 +1165,7 @@ fn accounts_section(f: &Facts, login_user: &str) -> Section {
         let wrong = match path.as_str() {
             "/etc/shadow" | "/etc/gshadow" => o != 0 || (g & 2) != 0,
             "/etc/sudoers" => o != 0 || (g & 2) != 0 || (m & 0o200) == 0o200 && !owner.starts_with("root"),
-            "/etc/passwd" | "/etc/ssh/sshd_config" => (g & 2) != 0 || (o & 2) != 0,
+            "/etc/passwd" | "/etc/group" | "/etc/ssh/sshd_config" | "/etc/hosts" | "/etc/services" | "/etc/rsyslog.conf" => (g & 2) != 0 || (o & 2) != 0,
             _ => false,
         };
         if wrong {
@@ -1124,7 +1179,7 @@ fn accounts_section(f: &Facts, login_user: &str) -> Section {
         if f.perms.is_empty() {
             c.push(check(Grade::Unknown, "중요 파일의 권한을 확인하지 못했습니다", ""));
         } else {
-            c.push(check(Grade::Good, "중요 파일(/etc/passwd·shadow·sudoers·sshd_config)의 권한이 정상입니다", ""));
+            c.push(check(Grade::Good, "중요 파일(/etc/passwd·shadow·group·sudoers·sshd_config·hosts·services·rsyslog.conf)의 권한이 정상입니다", ""));
         }
     } else {
         c.push(check(Grade::Bad, "권한이 위험하게 열려 있는 중요 파일이 있습니다", bad_perm.join("\n")).fix("예: sudo chmod 640 /etc/shadow · sudo chmod 644 /etc/passwd · sudo chmod 440 /etc/sudoers"));
@@ -1680,6 +1735,9 @@ fn system_section(f: &Facts) -> Section {
     extra::eol_check(f, &mut c);
     extra::repo_sig_check(f, &mut c);
     extra::auditd_check(f, &mut c);
+    extra::umask_check(f, &mut c);
+    extra::banner_check(f, &mut c);
+    extra::at_check(f, &mut c);
     if c.is_empty() {
         c.push(check(Grade::Unknown, "시스템 설정을 확인하지 못했습니다", ""));
     }
@@ -2366,7 +2424,7 @@ ESS_LOGINDEFS=PASS_MAX_DAYS=99999\nESS_FAILLOCK_PAM=/etc/pam.d/common-auth\nESS_
 ESS_UNATT_BIN=1\nESS_SELINUX=Permissive\nESS_SYSCTL=net.ipv4.tcp_syncookies 0\nESS_UFW_IPV6=no\nESS_LISTEN=tcp   LISTEN 0 128 [::]:2375 [::]:*\n\
 ESS_OSID=ubuntu\nESS_OSVER=20.04\nESS_SUDO_NOAUTH=Defaults !authenticate\nESS_SUDOERSD=/etc/sudoers.d 755 root:root\nESS_SUDOERSD=/etc/sudoers.d/90-x 666 root:root\n\
 ESS_HOSTKEY=/etc/ssh/ssh_host_rsa_key 644 root:root\nESS_SSHCONFD=/etc/ssh/sshd_config.d/50-x.conf 664 hhok:hhok\nESS_HOMEPERM=hhok 777\nESS_PLAINKEY=hhok /home/hhok/.ssh/id_ed25519\n\
-ESS_REPOSIG=deb [trusted=yes] http://x.example/repo ./\nESS_AUDITD=missing\n";
+ESS_REPOSIG=deb [trusted=yes] http://x.example/repo ./\nESS_AUDITD=missing\nESS_UMASK=/etc/login.defs UMASK 000\nESS_BANNER=none 0\nESS_ISSUE=/etc/issue.net 1\nESS_AT=running\nESS_ATFILE=/etc/at.deny 644 root:root 0\n";
         let sample = SAMPLE.replace("ESS_END\n", &format!("{extra}ESS_END\n"));
         let firewall = fw(true, "allow", vec![rule("22/tcp", "ALLOW IN", "Anywhere")]);
         let r = build_report(&parse_facts(&sample), Some(&ssh), Some(&firewall), Admin::Sudo, true, "hhok", vec![]);
@@ -2587,5 +2645,41 @@ ESS_REPOSIG=deb [trusted=yes] http://x.example/repo ./\nESS_AUDITD=missing\n";
         let mut nonadmin = raw.clone();
         nonadmin.admin = Admin::NeedPassword;
         assert_eq!(firewall_section(Some(&nonadmin)).checks[0].grade, Grade::Unknown);
+    }
+
+    #[test]
+    fn umask_banner_and_at_are_each_their_own_finding() {
+        let run = |extra: &str| -> Vec<Check> {
+            let f = parse_facts(&format!("{extra}ESS_END\n"));
+            let mut c = Vec::new();
+            umask_check(&f, &mut c);
+            banner_check(&f, &mut c);
+            at_check(&f, &mut c);
+            c
+        };
+        let grade = |c: &[Check], needle: &str| c.iter().find(|x| x.title.contains(needle)).map(|x| x.grade);
+        // nothing said: nothing invented for banner / at, an umask that cannot be found is only mentioned
+        let none = run("");
+        assert_eq!(grade(&none, "umask"), Some(Grade::Info));
+        assert!(grade(&none, "배너").is_none() && grade(&none, "at").is_none());
+        // 022 / 027 are fine, 002 only informs, 000 and 020 (other write open) warn
+        assert_eq!(grade(&run("ESS_UMASK=/etc/login.defs UMASK 022\nESS_UMASK=/etc/profile umask 027\n"), "umask"), Some(Grade::Good));
+        assert_eq!(grade(&run("ESS_UMASK=/etc/bashrc umask 002\nESS_UMASK=/etc/bashrc umask 022\n"), "umask"), Some(Grade::Info));
+        assert_eq!(grade(&run("ESS_UMASK=/etc/login.defs UMASK 000\n"), "umask"), Some(Grade::Warn));
+        assert_eq!(grade(&run("ESS_UMASK=/etc/profile umask 020\n"), "umask"), Some(Grade::Warn));
+        // the banner: none -> advice (with what issue/motd hold), a file with text -> good, an empty file -> advice
+        let nb = run("ESS_BANNER=none 0\nESS_ISSUE=/etc/issue.net 1\n");
+        assert_eq!(grade(&nb, "배너"), Some(Grade::Info));
+        assert!(nb.iter().any(|x| x.detail.contains("/etc/issue.net: 내용 1줄")));
+        assert_eq!(grade(&run("ESS_BANNER=/etc/issue.net 3\n"), "배너"), Some(Grade::Good));
+        assert_eq!(grade(&run("ESS_BANNER=/etc/issue.net 0\n"), "배너"), Some(Grade::Info));
+        // at: not installed is good; an empty at.deny and no at.allow lets everybody; loose or foreign files warn
+        assert_eq!(grade(&run("ESS_AT=missing\n"), "at"), Some(Grade::Good));
+        assert_eq!(grade(&run("ESS_AT=running\nESS_ATFILE=/etc/at.deny 640 root:daemon 0\n"), "모든 계정"), Some(Grade::Warn));
+        assert_eq!(grade(&run("ESS_AT=running\nESS_ATFILE=/etc/at.allow 644 root:root 1\n"), "권한"), Some(Grade::Warn));
+        assert_eq!(grade(&run("ESS_AT=running\nESS_ATFILE=/etc/at.allow 640 hhok:hhok 1\n"), "권한"), Some(Grade::Warn));
+        assert_eq!(grade(&run("ESS_AT=running\nESS_ATFILE=/etc/at.allow 640 root:root 1\n"), "켜져"), Some(Grade::Info));
+        assert_eq!(grade(&run("ESS_AT=running\n"), "켜져"), Some(Grade::Info));
+        assert_eq!(grade(&run("ESS_AT=stopped\n"), "꺼져"), Some(Grade::Good));
     }
 }

@@ -794,3 +794,74 @@ pub(crate) fn ssh_extra_checks(ssh: Option<&SshdStatus>, c: &mut Vec<Check>) {
         c.push(check(Grade::Info, "Match 블록이 있어 일부 값은 접속하는 사용자·주소에 따라 달라집니다", "여기 보이는 SSH 설정값은 지금 접속한 계정 기준입니다. 다른 계정이나 다른 주소에서는 Match 블록이 값을 바꿀 수 있으니 설정 파일의 Match 부분도 확인하세요."));
     }
 }
+
+// ---- umask, warning banner, at --------------------------------------------------------------
+
+/// What new files get by default. Group write open is common (one private group per user), other write open is not.
+pub(crate) fn umask_check(f: &Facts, c: &mut Vec<Check>) {
+    let fix = "sudo 로 /etc/login.defs 의 UMASK 와 /etc/profile(또는 /etc/bashrc)의 umask 를 022 로(더 막으려면 027) 바꾸세요. 이미 만들어진 파일에는 영향이 없고, 새 로그인부터 적용됩니다.";
+    if f.umask.is_empty() {
+        c.push(check(Grade::Info, "기본 umask 설정을 찾지 못했습니다", "/etc/login.defs 와 /etc/profile 계열에 umask 가 적혀 있지 않아 배포판 기본값(대개 022)이 쓰입니다. 점검 기준에서 명시를 요구하면 직접 적어 두세요.").fix(fix));
+        return;
+    }
+    let lines: Vec<String> = f.umask.iter().map(|(file, how, m)| format!("{file}: {how} {m:03o}")).collect();
+    let other_open: Vec<&String> = f.umask.iter().filter(|(_, _, m)| m & 0o002 == 0).map(|(file, _, _)| file).collect();
+    let group_open = f.umask.iter().any(|(_, _, m)| m & 0o020 == 0);
+    if !other_open.is_empty() {
+        c.push(check(Grade::Warn, "기본 umask 가 느슨해 새 파일을 아무나 고칠 수 있습니다", format!("{}\n새로 만든 파일에 다른 사용자의 쓰기 권한이 붙는 값(002 보다 느슨)입니다. 보통 022 이상으로 둡니다.", lines.join("\n"))).fix(fix));
+    } else if group_open {
+        c.push(check(Grade::Info, "기본 umask 에 그룹 쓰기가 열려 있는 값이 있습니다 (002)", format!("{}\n사용자마다 개인 그룹을 쓰는 배포판(RHEL 계열)의 기본 동작이면 정상입니다. 다른 사람과 그룹을 공유하는 계정이 있다면 022 로 더 막으세요.", lines.join("\n"))).fix(fix));
+    } else {
+        c.push(check(Grade::Good, "기본 umask 가 022 이상으로 막혀 있습니다", lines.join("\n")));
+    }
+}
+
+/// The warning shown before login (what the usual hardening lists ask for). Only the SSH banner decides: the
+/// text of /etc/issue* is shown but not judged, a distribution's own name there is not a warning.
+pub(crate) fn banner_check(f: &Facts, c: &mut Vec<Check>) {
+    let Some((path, n)) = &f.banner else { return };
+    let others: Vec<String> = f.issues.iter().map(|(p, n)| format!("{p}: 내용 {n}줄")).collect();
+    let fix = "경고 문구를 /etc/issue.net 에 적고(예: 허가받지 않은 접속 금지) sshd_config 에 Banner /etc/issue.net 을 넣은 뒤 sudo sshd -t && sudo systemctl reload sshd. 서버 목록에서 우클릭 → 'SSH 설정'에서도 볼 수 있습니다.";
+    if path != "none" && *n > 0 {
+        c.push(check(Grade::Good, "SSH 접속 경고 배너가 설정되어 있습니다", format!("Banner {path} (내용 {n}줄)")));
+    } else if path != "none" {
+        c.push(check(Grade::Info, "SSH 접속 경고 배너 파일이 비어 있거나 없습니다", format!("Banner {path} 로 지정되어 있지만 내용이 없습니다.")).fix(fix));
+    } else {
+        let more = if others.is_empty() { String::new() } else { format!("\n{} (내용만 보여 드리고 판단하지는 않습니다)", others.join(" · ")) };
+        c.push(check(Grade::Info, "SSH 접속 경고 배너가 설정되어 있지 않습니다", format!("접속하는 사람에게 '허가받지 않은 접속 금지' 같은 경고를 보여 주지 않습니다. 보안 점검 기준에서 자주 요구하는 항목이며, 법적 대응에도 쓰입니다.{more}")).fix(fix));
+    }
+}
+
+/// `at` runs one-off jobs: its access lists are checked, not the jobs (the 예약 작업 page lists those).
+pub(crate) fn at_check(f: &Facts, c: &mut Vec<Check>) {
+    let Some(state) = f.at_state.as_deref() else { return };
+    if state == "missing" {
+        c.push(check(Grade::Good, "at(1회성 예약 실행)가 설치되어 있지 않습니다", "쓰지 않는 예약 실행 수단이 없어 공격에 쓰일 길이 하나 줄어 있습니다."));
+        return;
+    }
+    let fix = "sudo 로 허용할 계정만 /etc/at.allow 에 적고(없으면 만들기) sudo chown root:root /etc/at.allow && sudo chmod 640 /etc/at.allow. 안 쓰면 sudo systemctl disable --now atd (또는 패키지 제거).";
+    let mut problems: Vec<String> = Vec::new();
+    for (path, m, owner, _) in &f.at_files {
+        if m & 0o027 != 0 {
+            problems.push(format!("{path} 권한 {} (640 이하여야 함)", mode_text(*m)));
+        }
+        if !owner.starts_with("root:") {
+            problems.push(format!("{path} 소유자 {owner} (root 여야 함)"));
+        }
+    }
+    let allow = f.at_files.iter().any(|(p, _, _, _)| p == "/etc/at.allow");
+    let deny_lines = f.at_files.iter().find(|(p, _, _, _)| p == "/etc/at.deny").map(|(_, _, _, n)| *n);
+    // with neither file only root may use at; an empty at.deny and no at.allow lets everybody
+    let open_to_all = !allow && deny_lines == Some(0);
+    let listing = || -> String { f.at_files.iter().map(|(p, m, o, n)| format!("{p} {} {o} (내용 {n}줄)", mode_text(*m))).collect::<Vec<_>>().join("\n") };
+    if !problems.is_empty() {
+        c.push(check(Grade::Warn, "at 접근 제어 파일의 권한이 잘못되어 있습니다", format!("{}\n{}", problems.join("\n"), listing())).fix(fix));
+    } else if open_to_all {
+        c.push(check(Grade::Warn, "at 를 모든 계정이 쓸 수 있습니다", format!("{}\nat.allow 가 없고 at.deny 가 비어 있으면 누구나 1회성 예약 작업을 만들 수 있습니다.", listing())).fix(fix));
+    } else if state == "running" {
+        let who = if allow { "at.allow 에 적힌 계정만" } else { "root 만(또는 at.deny 에 없는 계정만)" };
+        c.push(check(Grade::Info, "at(1회성 예약 실행)가 켜져 있습니다", format!("{who} 쓸 수 있도록 제한되어 있습니다. 쓰지 않는다면 꺼 두는 편이 안전합니다.\n{}", if f.at_files.is_empty() { "(접근 제어 파일 없음)".to_string() } else { listing() })).fix(fix));
+    } else {
+        c.push(check(Grade::Good, "at 는 설치되어 있지만 꺼져 있고, 접근 제어 파일에 문제가 없습니다", if f.at_files.is_empty() { String::new() } else { listing() }));
+    }
+}
