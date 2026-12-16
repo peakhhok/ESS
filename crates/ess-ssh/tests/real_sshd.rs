@@ -65,6 +65,12 @@ fn start_sshd_conf(initial_pub: &str, extra: &str) -> Option<Sshd> {
     let user = format!("esst{}x{}", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::SeqCst));
     sh(&format!("useradd -m -s /bin/bash {user} && usermod -p '*' {user}"));
     let home = format!("/home/{user}");
+    // A login shell reads ~/.bashrc only through ~/.profile (or .bash_profile). Some images ship an /etc/skel without
+    // one, which would hide every rc-file feature under test; give such a home the standard Ubuntu lines.
+    sh(&format!(
+        "[ -e {home}/.profile ] || [ -e {home}/.bash_profile ] || [ -e {home}/.bash_login ] || \
+         {{ printf '%s\\n' 'if [ -n \"$BASH_VERSION\" ] && [ -f \"$HOME/.bashrc\" ]; then . \"$HOME/.bashrc\"; fi' > {home}/.profile && chown {user}: {home}/.profile; }}"
+    ));
     sh(&format!(
         "mkdir -p {home}/.ssh && chmod 700 {home}/.ssh && cat > {home}/.ssh/authorized_keys <<'EOF'\n{initial_pub}\nEOF\n\
          chmod 600 {home}/.ssh/authorized_keys && chown -R {user}: {home}/.ssh"
@@ -2991,12 +2997,16 @@ fn services_and_containers_are_read_and_changed_over_real_ssh_and_sudo() {
     let tm = Timeouts::default();
     let log = |name: &str| std::fs::read_to_string(format!("{}/{name}.log", f.sshd.home)).unwrap_or_default();
 
-    // A server without /run/systemd/system is told so (this machine has none).
-    let r = rt().block_on(ess_ssh::services_list(&f.server, &f.key, &[], tm)).unwrap();
-    assert!(!r.systemd && r.units.is_empty(), "{r:?}");
+    // A server without /run/systemd/system is told so (checked where this machine has none; a CI image with systemd
+    // already has the directory, and then it must also be left alone afterwards).
+    let had_systemd = std::path::Path::new("/run/systemd/system").exists();
+    if !had_systemd {
+        let r = rt().block_on(ess_ssh::services_list(&f.server, &f.key, &[], tm)).unwrap();
+        assert!(!r.systemd && r.units.is_empty(), "{r:?}");
+    }
 
     // With systemd the list is read as the login user, sorted, "not found" ghosts left out.
-    let _c = Cleanup(vec!["rmdir /run/systemd/system 2>/dev/null; rmdir /run/systemd 2>/dev/null; true".into()]);
+    let _c = Cleanup(if had_systemd { vec![] } else { vec!["rmdir /run/systemd/system 2>/dev/null; rmdir /run/systemd 2>/dev/null; true".into()] });
     sh("mkdir -p /run/systemd/system");
     let r = rt().block_on(ess_ssh::services_list(&f.server, &f.key, &[], tm)).unwrap();
     assert!(r.systemd, "{r:?}");
