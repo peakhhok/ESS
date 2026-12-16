@@ -183,7 +183,7 @@ fn start() -> Option<Fx> {
                         backup_dir: format!("{d}/ess-backup"),
                         sshd_args: format!("-f {d}/sshd_config"),
                         reload_pidfile: format!("{d}/sshd.pid"),
-                        restore_after_secs: 8,
+                        restore_after_secs: 30,
                     },
                 };
                 return Some(Fx { child, admin, port, dir, server, key, paths, extra_users: Default::default() });
