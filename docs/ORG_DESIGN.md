@@ -228,7 +228,7 @@ Accepted publickey for esscert8661x11 from 127.0.0.1 port 55326 ssh2: ED25519-CE
 
 일반 키 로그인은 같은 줄이 `ssh2: ED25519 SHA256:…` 로 끝나서 `ID`/`CA` 가 없다. 이것으로 인증서 로그인과 구분한다.
 
-**INFO 에서 거부된 인증서** — 이유만 남고 **누구의 인증서인지는 남지 않는다**(키 ID·serial·계정 모두 없음):
+**INFO 에서 거부된 인증서** — OpenSSH 9.6 에서는 이유만 남고 **누구의 인증서인지는 남지 않는다**(키 ID·serial·계정 모두 없음). OpenSSH 10.2 는 `Refusing certificate ID "…" serial=… signed by … CA …: <이유>` 로 ID 와 serial 도 남긴다(감사에는 더 좋은 쪽). 이유 문구는 같다:
 
 ```
 Certificate does not contain an authorized principal
