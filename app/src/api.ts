@@ -560,8 +560,10 @@ export interface SecurityRemedyParam {
   recommended: string;
   current: string | null;
   lower_is_stricter: boolean;
+  /** `Key value` (sshd) or `Key=value` (shell file). */
+  sep: string;
 }
-export interface SecurityRemedy { kind: string; args: string[]; label: string; preview: string[]; params?: SecurityRemedyParam[] }
+export interface SecurityRemedy { kind: string; args: string[]; label: string; preview: string[]; params?: SecurityRemedyParam[]; file?: string }
 export interface SecurityCheck { grade: Grade; title: string; detail: string; fix: string | null; page: "firewall" | "tools" | null; remedies?: SecurityRemedy[]; evidence?: SecurityEvidence }
 export interface SecuritySection { id: string; title: string; checks: SecurityCheck[] }
 export interface SecurityReport {

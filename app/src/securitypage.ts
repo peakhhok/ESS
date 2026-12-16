@@ -274,14 +274,13 @@ export function renderSecurity(container: HTMLElement, ov: Overview, go: (page: 
     paintReport(id, report, at);
   }
 
-  /** One fix: show exactly what changes, ask, apply with the safe procedure, then check the server again. */
-  async function applyFix(id: string, c: SecurityCheck, rm: SecurityRemedy) {
+  /** The form of one fix: what changes (with the editable lines for adjustable values), the sudo password, and a `submit` that applies it with the safe procedure. */
+  function fixForm(id: string, c: SecurityCheck, rm: SecurityRemedy, inline = false): { el: HTMLElement; submit: () => Promise<ChangeReport | null>; typed: () => string } {
     const pw = h("input", { type: "password", autocomplete: "off", placeholder: t("sudo 비밀번호 (서버에 저장해 둔 것이 있으면 비워 두세요)"), style: "width:100%;margin-top:8px" }) as HTMLInputElement;
     const err = h("div", {});
     const params = rm.params ?? [];
     // the values as chosen now (the recommended ones to begin with)
     const values = new Map<string, string>(params.map((p) => [p.name, p.recommended]));
-    const inputs = new Map<string, HTMLInputElement | HTMLSelectElement>();
     const previewEl = h("ul", { style: "margin:0 0 8px 18px;padding:0" });
     const paintPreview = () => {
       clear(previewEl);
@@ -290,41 +289,64 @@ export function renderSecurity(container: HTMLElement, ov: Overview, go: (page: 
     /** Why a value is not acceptable (empty = fine), and whether it is weaker than the recommendation. */
     const judge = (p: SecurityRemedyParam, v: string): { bad: string; weak: boolean } => {
       if (p.kind === "choice") {
-        const i = p.options.indexOf(v), r = p.options.indexOf(p.recommended);
-        return { bad: i < 0 ? t("목록에 없는 값입니다") : "", weak: i >= 0 && i < r };
+        const i = p.options.findIndex((o) => o.toLowerCase() === v.toLowerCase()), r = p.options.indexOf(p.recommended);
+        return { bad: i < 0 ? t("{0} 중 하나만 쓸 수 있습니다", p.options.join(" / ")) : "", weak: i >= 0 && i < r };
       }
       const n = Number(v);
-      if (v.trim() === "" || !Number.isInteger(n) || n < p.min || n > p.max) return { bad: t("{0} ~ {1}{2} 사이의 정수만 쓸 수 있습니다", p.min, p.max, p.unit), weak: false };
+      if (v.trim() === "" || !/^\d+$/.test(v.trim()) || n < p.min || n > p.max) return { bad: t("{0} ~ {1}{2} 사이의 정수만 쓸 수 있습니다", p.min, p.max, p.unit), weak: false };
       const r = Number(p.recommended);
       return { bad: "", weak: p.lower_is_stricter ? n > r : n < r };
     };
-    const paramRow = (p: SecurityRemedyParam) => {
-      const note = h("div", { style: "font-size:12px;min-height:16px;margin-top:2px" });
-      const reset = () => { inputs.get(p.name)!.value = p.recommended; update(); };
-      const input = p.kind === "choice"
-        ? h("select", { onchange: () => update() }, ...p.options.map((o) => h("option", { value: o, selected: o === p.recommended }, o))) as HTMLSelectElement
-        : h("input", { type: "number", min: String(p.min), max: String(p.max), step: "1", value: p.recommended, style: "width:110px", oninput: () => update() }) as HTMLInputElement;
-      inputs.set(p.name, input);
-      const update = () => {
-        const v = input.value;
-        values.set(p.name, v);
-        clear(err);
-        const j = judge(p, v);
-        note.className = j.bad ? "callout bad" : j.weak ? "callout warn" : "muted";
-        note.style.padding = j.bad || j.weak ? "4px 8px" : "";
-        note.textContent = j.bad || (j.weak ? t("추천값({0})보다 약한 설정입니다. 알고 쓰는 경우가 아니면 추천값을 권합니다.", p.recommended + (p.unit ?? "")) : "");
+    const lineOf = (p: SecurityRemedyParam, v: string) => `${p.name}${p.sep}${v}`;
+    /** Two panes like a diff: the lines on the server now (read only) and the lines that will be written (editable). */
+    let editor: HTMLElement | null = null;
+    let apply: () => string = () => ""; // "" = fine, else the reason the text cannot be applied
+    if (params.length) {
+      const current = params.map((p) => (p.current !== null ? lineOf(p, p.current) : `# ${p.name} ${t("(설정 없음)")}`)).join("\n");
+      const area = h("textarea", { class: "mono", rows: String(params.length + 1), spellcheck: false, style: "width:100%;box-sizing:border-box;resize:vertical" }) as HTMLTextAreaElement;
+      area.value = params.map((p) => lineOf(p, p.recommended)).join("\n");
+      const report = h("div", { style: "font-size:12px;margin-top:6px" });
+      const check = (): string => {
+        clear(report);
+        const seen = new Map<string, string>();
+        let first = "";
+        const fail = (msg: string) => { report.append(h("div", { class: "callout bad", style: "padding:4px 8px;margin-top:4px" }, msg)); first ||= msg; };
+        for (const raw of area.value.split("\n")) {
+          const ln = raw.trim();
+          if (!ln || ln.startsWith("#")) continue;
+          const m = /^([A-Za-z]+)\s*[=\s]\s*(\S+)$/.exec(ln);
+          const p = m ? params.find((x) => x.name.toLowerCase() === m[1].toLowerCase()) : undefined;
+          if (!m || !p) { fail(t("알 수 없는 줄입니다: {0} (이 창에서는 {1} 만 고칠 수 있습니다)", ln, params.map((x) => x.name).join(", "))); continue; }
+          if (seen.has(p.name)) { fail(t("{0} 줄이 두 번 있습니다", p.name)); continue; }
+          seen.set(p.name, m[2]);
+        }
+        for (const p of params) {
+          const v = seen.get(p.name);
+          if (v === undefined) { if (!first.includes(p.name)) fail(t("{0} 줄이 없습니다", p.name)); continue; }
+          const j = judge(p, v);
+          if (j.bad) fail(`${p.name}: ${j.bad}`);
+          else {
+            values.set(p.name, p.kind === "choice" ? p.options.find((o) => o.toLowerCase() === v.toLowerCase())! : String(Number(v)));
+            if (j.weak) report.append(h("div", { class: "callout warn", style: "padding:4px 8px;margin-top:4px" }, t("{0}: 추천값({1})보다 약한 설정입니다. 알고 쓰는 경우가 아니면 추천값을 권합니다.", p.name, p.recommended + (p.unit ?? ""))));
+          }
+        }
         paintPreview();
+        return first;
       };
-      return h("div", { style: "margin:8px 0" },
-        h("div", { style: "display:flex;gap:8px;align-items:center;flex-wrap:wrap" },
-          h("b", {}, tr(p.label)), input, p.unit ? h("span", { class: "muted" }, p.unit) : null,
-          h("span", { class: "muted", style: "font-size:12px" }, p.current !== null ? t("지금: {0} · 추천: {1}", p.current, p.recommended) : t("지금: 설정 없음 · 추천: {0}", p.recommended)),
-          h("button", { class: "btn small ghost", type: "button", onclick: reset }, t("추천값으로"))),
-        note);
-    };
+      area.addEventListener("input", () => { clear(err); check(); });
+      apply = check;
+      const pane = (title: string, body: HTMLElement) => h("div", { style: "flex:1;min-width:0" }, h("div", { class: "muted", style: "font-size:12px;margin-bottom:4px" }, title), body);
+      editor = h("div", { class: "sr-params", style: "margin:6px 0 10px" },
+        h("div", { style: "display:flex;gap:12px;align-items:stretch" },
+          pane(rm.file ? t("지금 · {0}", rm.file) : t("지금"), h("pre", { class: "mono", style: "margin:0;padding:8px;border:1px solid var(--border,#333);border-radius:6px;white-space:pre-wrap;min-height:" + (params.length * 1.5 + 1) + "em;opacity:.85" }, current)),
+          h("div", { style: "align-self:center;opacity:.6" }, "→"),
+          pane(t("적용할 내용 (직접 고칠 수 있습니다)"), area)),
+        h("div", { style: "margin-top:4px" }, h("button", { class: "btn small ghost", type: "button", onclick: () => { area.value = params.map((p) => lineOf(p, p.recommended)).join("\n"); clear(err); check(); } }, t("추천값으로 되돌리기")), h("span", { class: "muted", style: "font-size:12px;margin-left:8px" }, t("# 로 시작하는 줄과 빈 줄은 무시합니다."))),
+        report);
+    }
     const content = h("div", { class: "sr-fixdlg" },
-      h("p", { style: "margin:0 0 6px" }, h("b", {}, tr(c.title))),
-      params.length ? h("div", { class: "sr-params" }, h("div", { class: "muted", style: "margin-bottom:2px" }, t("값 조정 (추천값이 미리 들어 있습니다)")), ...params.map(paramRow)) : null,
+      ...(inline ? [] : [h("p", { style: "margin:0 0 6px" }, h("b", {}, tr(c.title)))]),
+      editor,
       h("div", { class: "muted", style: "margin-bottom:4px" }, t("이렇게 바뀝니다")),
       previewEl,
       h("div", { class: "muted", style: "font-size:12px" }, t("순서: 지금 상태를 기억 → 변경 → 새로 접속해서 로그인 확인 → 안 되면 원래대로 되돌림 → 끝나면 다시 점검해 정말 해결됐는지 확인합니다. 변경 내용은 서버의 '변경 기록'에 남습니다.")),
@@ -335,36 +357,88 @@ export function renderSecurity(container: HTMLElement, ov: Overview, go: (page: 
     paintPreview();
     // the arguments with the chosen values put back (`NAME=value` entries)
     const chosenArgs = () => rm.args.map((a) => { const k = a.split("=")[0]; return values.has(k) && a.includes("=") ? `${k}=${values.get(k)}` : a; });
-    let done: ChangeReport | null = null;
     const typed = () => pw.value;
-    const ans = await modal(t("바로 고치기"), content, [
-      { label: t("취소"), kind: "ghost" },
-      { label: rm.label ? tr(rm.label) : t("고치기"), kind: "primary", run: async () => {
-        clear(err);
-        const badOne = params.map((p) => ({ p, j: judge(p, values.get(p.name) ?? "") })).find((x) => x.j.bad);
-        if (badOne) {
-          err.append(h("div", { class: "callout bad" }, `${tr(badOne.p.label)}: ${badOne.j.bad}`));
-          return false;
-        }
-        try {
-          done = await api.reportFix(id, { ...rm, args: chosenArgs() }, typed() || null, true);
-        } catch (e) {
-          err.append(h("div", { class: "callout bad" }, errText(e)));
-          return false;
-        }
-        return true;
-      } },
-    ], { wide: true });
-    const r = done as ChangeReport | null;
-    if (ans !== 1 || !r || chosen !== id) return;
+    const submit = async (): Promise<ChangeReport | null> => {
+      clear(err);
+      const why = apply();
+      if (why) {
+        err.append(h("div", { class: "callout bad" }, why));
+        return null;
+      }
+      try {
+        return await api.reportFix(id, { ...rm, args: chosenArgs() }, typed() || null, true);
+      } catch (e) {
+        err.append(h("div", { class: "callout bad" }, errText(e)));
+        return null;
+      }
+    };
+    return { el: content, submit, typed };
+  }
+
+  /** What happens after a fix ran: re-check when it worked, say so when it did not. */
+  async function afterFix(id: string, c: SecurityCheck, rm: SecurityRemedy, r: ChangeReport, sudo: string) {
+    if (chosen !== id) return;
     if (r.outcome === "applied") {
       lastFix = { id, title: c.title, label: rm.label, detail: r.detail };
       cache.delete(id);
-      await run(id, typed());
+      await run(id, sudo);
       return;
     }
     const text = r.outcome === "rolled_back" ? t("바꿨다가 되돌렸습니다") : r.outcome === "auto_restore_pending" ? t("확정하지 못했습니다") : t("바꾸지 않았습니다");
     await modal(text, h("div", { class: "callout warn", style: "white-space:pre-wrap" }, tr(r.detail)), [{ label: t("닫기"), kind: "primary" }]);
+  }
+
+  /** One fix in a dialog: show exactly what changes, ask, apply, then check the server again. */
+  async function applyFix(id: string, c: SecurityCheck, rm: SecurityRemedy) {
+    const form = fixForm(id, c, rm);
+    let done: ChangeReport | null = null;
+    const ans = await modal(t("바로 고치기"), form.el, [
+      { label: t("취소"), kind: "ghost" },
+      { label: rm.label ? tr(rm.label) : t("고치기"), kind: "primary", run: async () => {
+        done = await form.submit();
+        return done !== null;
+      } },
+    ], { wide: true });
+    const r = done as ChangeReport | null;
+    if (ans !== 1 || !r) return;
+    await afterFix(id, c, rm, r, form.typed());
+  }
+
+  /** The same form inside the finding itself (for fixes with values to adjust): two panes, then an apply button. */
+  function inlineFix(id: string, c: SecurityCheck, rm: SecurityRemedy): HTMLElement {
+    const form = fixForm(id, c, rm, true);
+    const go = h("button", { class: "btn small primary", type: "button" }, `🩹 ${rm.label ? tr(rm.label) : t("적용")}`) as HTMLButtonElement;
+    const note = h("span", { class: "muted", style: "font-size:12px;margin-left:8px" }, "");
+    go.addEventListener("click", async () => {
+      go.disabled = true;
+      note.textContent = t("적용하고 새 로그인으로 확인하는 중입니다…");
+      const r = await form.submit();
+      note.textContent = "";
+      go.disabled = false;
+      if (r) await afterFix(id, c, rm, r, form.typed());
+    });
+    return h("div", { class: "sr-inline", style: "margin-top:8px;padding:10px;border:1px solid var(--border,#333);border-radius:8px" }, form.el, h("div", { style: "margin-top:8px" }, go, note));
+  }
+
+  /** The fix buttons of a finding. A fix with values to adjust opens its two-pane editor right inside the finding. */
+  function remediesBlock(id: string, c: SecurityCheck): HTMLElement {
+    const panels = h("div", {});
+    const open = new Map<SecurityRemedy, HTMLElement>();
+    const buttons = (c.remedies ?? []).map((rm) => h("button", {
+      class: "btn small primary", type: "button",
+      title: rm.params?.length ? t("지금 값과 적용할 값을 나란히 보고, 값을 고쳐서 적용합니다") : t("무엇이 바뀌는지 보여 준 뒤 확인을 받고 적용합니다"),
+      onclick: () => {
+        if (!rm.params?.length) return void applyFix(id, c, rm);
+        const cur = open.get(rm);
+        if (cur) { cur.remove(); open.delete(rm); return; }
+        for (const [, el] of open) el.remove();
+        open.clear();
+        const el = inlineFix(id, c, rm);
+        open.set(rm, el);
+        panels.append(el);
+      },
+    }, `🩹 ${tr(rm.label)}`));
+    return h("div", {}, h("div", { class: "sr-remedies" }, ...buttons), panels);
   }
 
   function paintReport(id: string, r: SecurityReport, at: number, ro?: { info: SavedReportInfo; back: () => void }) {
@@ -469,7 +543,7 @@ export function renderSecurity(container: HTMLElement, ov: Overview, go: (page: 
         noteEl,
         c.detail ? h("div", { class: "sr-d muted" }, tr(c.detail)) : null,
         c.fix ? h("div", { class: "sr-fix" }, h("span", {}, `→ ${tr(c.fix)} `), c.page && !ro ? h("button", { class: "btn small", type: "button", onclick: () => go(c.page!, id) }, c.page === "firewall" ? t("방화벽 열기") : t("도구 열기")) : null) : null,
-        c.remedies?.length && !ro ? h("div", { class: "sr-remedies" }, ...c.remedies.map((rm) => h("button", { class: "btn small primary", type: "button", title: t("무엇이 바뀌는지 보여 준 뒤 확인을 받고 적용합니다"), onclick: () => void applyFix(id, c, rm) }, `🩹 ${tr(rm.label)}`))) : null,
+        c.remedies?.length && !ro ? remediesBlock(id, c) : null,
         c.evidence ? evidenceBox(c.evidence) : null),
       c.evidence ? h("span", { class: "sr-chev", "aria-hidden": "true" }, "▾") : null);
       if (c.evidence) {
@@ -478,7 +552,7 @@ export function renderSecurity(container: HTMLElement, ov: Overview, go: (page: 
         el.setAttribute("aria-expanded", "false");
         const toggle = () => { const on = el.classList.toggle("open"); el.setAttribute("aria-expanded", String(on)); };
         el.addEventListener("click", (ev) => {
-          if ((ev.target as HTMLElement).closest("button, a, input, textarea, .sr-ev") || window.getSelection()?.toString()) return;
+          if ((ev.target as HTMLElement).closest("button, a, input, textarea, select, label, .sr-ev, .sr-inline") || window.getSelection()?.toString()) return;
           toggle();
         });
         el.addEventListener("keydown", (ev) => {

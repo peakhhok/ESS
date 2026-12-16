@@ -35,6 +35,9 @@ pub struct Remedy {
     /// puts the chosen value back; the server checks it again against [`FIX_RANGES`] and its option table.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub params: Vec<Param>,
+    /// Where the setting lives (shown above the editable lines).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub file: String,
 }
 
 /// One adjustable value of a [`Remedy`]: a number inside a range, or one of a few words.
@@ -55,16 +58,18 @@ pub struct Param {
     pub current: Option<String>,
     /// For `number`: a smaller value is the stricter one (a shorter time-out).
     pub lower_is_stricter: bool,
+    /// How the line is written in the file: `Key value` (sshd) or `Key=value` (shell).
+    pub sep: &'static str,
 }
 
 impl Param {
     pub fn number(name: &str, label: &str, unit: &str, recommended: u32, current: Option<u32>) -> Param {
         let (min, max) = fix_range(name).unwrap_or((0, 0));
-        Param { name: name.into(), label: label.into(), kind: "number", min, max, unit: unit.into(), options: Vec::new(), recommended: recommended.to_string(), current: current.map(|c| c.to_string()), lower_is_stricter: true }
+        Param { name: name.into(), label: label.into(), kind: "number", min, max, unit: unit.into(), options: Vec::new(), recommended: recommended.to_string(), current: current.map(|c| c.to_string()), lower_is_stricter: true, sep: " " }
     }
 
     pub fn choice(name: &str, label: &str, options: &[&str], recommended: &str, current: Option<&str>) -> Param {
-        Param { name: name.into(), label: label.into(), kind: "choice", min: 0, max: 0, unit: String::new(), options: options.iter().map(|o| o.to_string()).collect(), recommended: recommended.into(), current: current.map(str::to_string), lower_is_stricter: false }
+        Param { name: name.into(), label: label.into(), kind: "choice", min: 0, max: 0, unit: String::new(), options: options.iter().map(|o| o.to_string()).collect(), recommended: recommended.into(), current: current.map(str::to_string), lower_is_stricter: false, sep: " " }
     }
 }
 
@@ -108,12 +113,13 @@ const BANNER_FILE: &str = "/etc/issue.net";
 impl Remedy {
     /// Set sshd options (`Key`, `value`) with the safe sshd procedure.
     pub fn sshd(label: &str, settings: &[(&str, &str)], preview: &[&str]) -> Remedy {
-        Remedy { kind: "sshd".into(), args: settings.iter().map(|(k, v)| format!("{k}={v}")).collect(), label: label.into(), preview: preview.iter().map(|s| s.to_string()).collect(), params: Vec::new() }
+        Remedy { kind: "sshd".into(), args: settings.iter().map(|(k, v)| format!("{k}={v}")).collect(), label: label.into(), preview: preview.iter().map(|s| s.to_string()).collect(), params: Vec::new(), file: String::new() }
     }
 
     /// The same fix with values the user may adjust (see [`Param`]).
-    pub fn with_params(mut self, params: Vec<Param>) -> Remedy {
+    pub fn with_params(mut self, file: &str, params: Vec<Param>) -> Remedy {
         self.params = params;
+        self.file = file.into();
         self
     }
 
@@ -129,13 +135,14 @@ impl Remedy {
                 "지금 쓰는 키로 새로 접속이 되는지 확인하고, 안 되면 서버가 스스로 원래대로 되돌립니다.".into(),
             ],
             params: Vec::new(),
+            file: String::new(),
         }
     }
 
     /// Take permission bits away (`mode` is a symbolic removal such as `go-w`, `o-rwx`).
     /// `target` is a path, or `~user` for a user's home folder.
     pub fn chmod(label: &str, targets: &[(String, &str)], preview: &[String]) -> Remedy {
-        Remedy { kind: "chmod".into(), args: targets.iter().map(|(t, m)| format!("{t}:{m}")).collect(), label: label.into(), preview: preview.to_vec(), params: Vec::new() }
+        Remedy { kind: "chmod".into(), args: targets.iter().map(|(t, m)| format!("{t}:{m}")).collect(), label: label.into(), preview: preview.to_vec(), params: Vec::new(), file: String::new() }
     }
 
     /// End an idle login shell after a while (default 10 minutes; `current` = the value found on the server).
@@ -149,7 +156,8 @@ impl Remedy {
                 "{TMOUT}초 동안 입력이 없으면 로그인 셸이 끝납니다. 새로 로그인하는 세션부터 적용되고, 지금 열려 있는 세션은 그대로입니다.".into(),
                 "오래 걸리는 작업은 tmux·screen·nohup 안에서 돌리면 영향을 받지 않습니다.".into(),
             ],
-            params: vec![Param::number("TMOUT", "입력이 없으면 셸을 끝낼 때까지", "초", 600, current)],
+            params: vec![Param { sep: "=", ..Param::number("TMOUT", "입력이 없으면 셸을 끝낼 때까지", "초", 600, current) }],
+            file: TMOUT_FILE.into(),
         }
     }
 
@@ -164,6 +172,7 @@ impl Remedy {
                 "그 뒤로는 목록에 있는 계정만 at 로 예약 작업을 만들 수 있습니다. 필요한 계정은 이 파일에 한 줄씩 추가하면 됩니다.".into(),
             ],
             params: Vec::new(),
+            file: String::new(),
         }
     }
 
@@ -179,6 +188,7 @@ impl Remedy {
                 "경고문은 파일을 직접 고쳐서 바꿀 수 있습니다.".into(),
             ],
             params: Vec::new(),
+            file: String::new(),
         }
     }
 }
