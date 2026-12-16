@@ -627,6 +627,12 @@ impl Plan {
     /// Several settings at once. Unknown names, repeated names and values outside the table are
     /// refused (`Error::Invalid`).
     pub fn for_settings(pairs: &[(String, String)]) -> Result<Plan> {
+        Self::for_settings_in(pairs, &[])
+    }
+
+    /// [`Plan::for_settings`] that also accepts the settings in `more` (the security report's
+    /// one-click fixes touch a few options the hand-editing table does not list).
+    pub(crate) fn for_settings_in(pairs: &[(String, String)], more: &[(&'static str, OptionKind)]) -> Result<Plan> {
         if pairs.is_empty() {
             return Err(Error::Invalid("nothing to change".into()));
         }
@@ -644,6 +650,7 @@ impl Plan {
             }
             let (canon, kind) = SSHD_OPTIONS
                 .iter()
+                .chain(more.iter())
                 .find(|(n, _)| n.eq_ignore_ascii_case(name.trim()))
                 .ok_or_else(|| Error::Invalid(format!("'{name}' cannot be changed here")))?;
             if !seen.insert(*canon) {
@@ -709,7 +716,7 @@ pub struct ChangeReport {
     pub detail: String,
 }
 
-fn report(outcome: ChangeOutcome, detail: impl Into<String>) -> ChangeReport {
+pub(crate) fn report(outcome: ChangeOutcome, detail: impl Into<String>) -> ChangeReport {
     ChangeReport { outcome, detail: detail.into() }
 }
 
@@ -1060,7 +1067,7 @@ fn apply_refusal(out: &str) -> Option<String> {
     None
 }
 
-fn valid_login_name(u: &str) -> bool {
+pub(crate) fn valid_login_name(u: &str) -> bool {
     !u.is_empty() && u.len() <= 64 && u.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-')) && !u.starts_with('-')
 }
 
@@ -1096,7 +1103,20 @@ pub async fn sshd_set(
     settings: &[(String, String)],
     timeouts: Timeouts,
 ) -> Result<ChangeReport> {
-    let plan = Plan::for_settings(settings)?;
+    sshd_set_more(server, key, via, sudo_password, settings, &[], timeouts).await
+}
+
+/// [`sshd_set`] that also accepts the extra options in `more` (see [`Plan::for_settings_in`]).
+pub(crate) async fn sshd_set_more(
+    server: &Server,
+    key: &KeyEntry,
+    via: &[Hop],
+    sudo_password: Option<&str>,
+    settings: &[(String, String)],
+    more: &[(&'static str, OptionKind)],
+    timeouts: Timeouts,
+) -> Result<ChangeReport> {
+    let plan = Plan::for_settings_in(settings, more)?;
     let wants = |name: &str, v: &str| settings.iter().any(|(n, x)| n.trim().eq_ignore_ascii_case(name) && x.trim().eq_ignore_ascii_case(v));
     if wants("PasswordAuthentication", "no") && key.is_password() {
         return Err(Error::Invalid("이 서버는 비밀번호로 접속 중이라 비밀번호 로그인을 끌 수 없습니다. 먼저 키로 전환하세요.".into()));

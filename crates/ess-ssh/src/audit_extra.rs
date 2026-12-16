@@ -3,6 +3,7 @@
 //! the read-only script printed; when a fact could not be read it says so instead of guessing.
 
 use super::*;
+use crate::remedy::{chmod_remedy, Remedy};
 
 /// One line of the "기본 점검" checklist.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -656,12 +657,14 @@ pub(crate) fn sudoers_d_check(f: &Facts, c: &mut Vec<Check>) {
         return;
     }
     let bad = loose(&f.sudoers_d, 0o002, &[], true);
+    let targets: Vec<(String, &'static str)> = f.sudoers_d.iter().filter(|(_, m, _)| m & 0o022 != 0).map(|(p, _, _)| (p.clone(), "go-w")).collect();
     if bad.is_empty() {
         c.push(check(Grade::Good, "sudoers.d 폴더와 파일의 권한이 정상입니다", ""));
     } else {
         c.push(
             check(Grade::Warn, "sudoers.d 의 권한이 느슨해 누군가 sudo 규칙을 바꿀 수 있습니다", bad.join("\n"))
-                .fix("sudo chown root:root 파일 && sudo chmod 440 파일 (폴더는 sudo chmod 755 /etc/sudoers.d). 규칙 파일을 아무나 고칠 수 있으면 곧바로 root 권한이 넘어갑니다."),
+                .fix("sudo chown root:root 파일 && sudo chmod 440 파일 (폴더는 sudo chmod 755 /etc/sudoers.d). 규칙 파일을 아무나 고칠 수 있으면 곧바로 root 권한이 넘어갑니다.")
+                .maybe(chmod_remedy("권한 줄이기", &targets)),
         );
     }
 }
@@ -672,12 +675,14 @@ pub(crate) fn host_key_check(f: &Facts, c: &mut Vec<Check>) {
     }
     // other bits never; RHEL ships them 640 root:ssh_keys
     let bad = loose(&f.host_keys, 0o007, &["root", "ssh_keys"], false);
+    let targets: Vec<(String, &'static str)> = f.host_keys.iter().filter(|(_, m, _)| m & 0o007 != 0).map(|(p, _, _)| (p.clone(), "o-rwx")).collect();
     if bad.is_empty() {
         c.push(check(Grade::Good, "SSH 호스트 키(개인 키) 파일의 권한이 정상입니다", ""));
     } else {
         c.push(
             check(Grade::Warn, "SSH 호스트 키(개인 키) 파일의 권한이 잘못되어 있습니다", format!("{}\n이 키가 새면 누구든 이 서버인 척할 수 있습니다(접속 내용 가로채기).", bad.join("\n")))
-                .fix("sudo chown root:root /etc/ssh/ssh_host_*_key && sudo chmod 600 /etc/ssh/ssh_host_*_key (키를 이미 남이 읽었을 수 있다면 새로 만드는 것이 안전합니다)"),
+                .fix("sudo chown root:root /etc/ssh/ssh_host_*_key && sudo chmod 600 /etc/ssh/ssh_host_*_key (키를 이미 남이 읽었을 수 있다면 새로 만드는 것이 안전합니다)")
+                .maybe(chmod_remedy("권한 줄이기", &targets)),
         );
     }
 }
@@ -687,12 +692,14 @@ pub(crate) fn sshd_conf_d_check(f: &Facts, c: &mut Vec<Check>) {
         return;
     }
     let bad = loose(&f.sshd_conf_d, 0o002, &[], true);
+    let targets: Vec<(String, &'static str)> = f.sshd_conf_d.iter().filter(|(_, m, _)| m & 0o022 != 0).map(|(p, _, _)| (p.clone(), "go-w")).collect();
     if bad.is_empty() {
         c.push(check(Grade::Good, "sshd_config.d 폴더와 설정 파일의 권한이 정상입니다", ""));
     } else {
         c.push(
             check(Grade::Warn, "sshd_config.d 의 설정 파일을 다른 사용자가 바꿀 수 있습니다", format!("{}\n여기를 고칠 수 있으면 SSH 서버 설정(예: 비밀번호 로그인, root 로그인)을 몰래 바꿀 수 있습니다.", bad.join("\n")))
-                .fix("sudo chown root:root 파일 && sudo chmod 644 파일 (폴더는 sudo chmod 755 /etc/ssh/sshd_config.d)"),
+                .fix("sudo chown root:root 파일 && sudo chmod 644 파일 (폴더는 sudo chmod 755 /etc/ssh/sshd_config.d)")
+                .maybe(chmod_remedy("권한 줄이기", &targets)),
         );
     }
 }
@@ -704,7 +711,8 @@ pub(crate) fn home_perm_check(f: &Facts, c: &mut Vec<Check>) {
     }
     c.push(
         check(Grade::Warn, "다른 사용자가 고칠 수 있는 홈 폴더가 있습니다", format!("{}\n홈 폴더를 고칠 수 있으면 그 계정의 .ssh 나 .bashrc 를 바꿔 계정을 가로챌 수 있습니다.", bad.join("\n")))
-            .fix("sudo chmod 750 /home/계정 (남이 읽지 못하게 하려면 700)"),
+            .fix("sudo chmod 750 /home/계정 (남이 읽지 못하게 하려면 700)")
+            .maybe(chmod_remedy("쓰기 권한 줄이기", &f.home_perms.iter().filter(|(_, m)| m & 0o022 != 0).map(|(u, _)| (format!("~{u}"), "go-w")).collect::<Vec<_>>())),
     );
 }
 
@@ -777,16 +785,16 @@ pub(crate) fn ssh_extra_checks(ssh: Option<&SshdStatus>, c: &mut Vec<Check>) {
     let Some(s) = ssh.filter(|s| s.effective.is_some()) else { return };
     let fix = "서버 목록에서 이 서버를 우클릭 → 'SSH 설정', 또는 sshd_config 를 직접 고친 뒤 sudo sshd -t && sudo systemctl reload sshd.";
     if effective(ssh, "strictmodes") == Some("no") {
-        c.push(check(Grade::Warn, "StrictModes 가 꺼져 있습니다 (키·폴더 권한을 검사하지 않음)", "켜져 있으면 홈 폴더나 ~/.ssh 를 남이 고칠 수 있을 때 그 키를 거부합니다. 꺼 두면 느슨한 권한의 키도 그대로 받아들입니다.").fix(fix));
+        c.push(check(Grade::Warn, "StrictModes 가 꺼져 있습니다 (키·폴더 권한을 검사하지 않음)", "켜져 있으면 홈 폴더나 ~/.ssh 를 남이 고칠 수 있을 때 그 키를 거부합니다. 꺼 두면 느슨한 권한의 키도 그대로 받아들입니다.").fix(fix).remedy(Remedy::sshd("StrictModes 켜기", &[("StrictModes", "yes")], &["sshd 설정에 StrictModes yes 를 씁니다.", "홈 폴더나 ~/.ssh 를 남이 고칠 수 있는 계정의 키는 거부됩니다. 그런 계정이 있으면 먼저 '계정 · 권한'의 권한 항목을 고치세요(고친 뒤 로그인이 안 되면 서버가 스스로 되돌립니다).", "새로 접속이 되는지 확인하고, 안 되면 서버가 스스로 원래대로 되돌립니다."])));
     }
     if effective(ssh, "hostbasedauthentication") == Some("yes") {
-        c.push(check(Grade::Warn, "호스트 기반 인증(HostbasedAuthentication)이 켜져 있습니다", "다른 서버가 '믿을 수 있는 호스트'라는 이유만으로 사용자를 들여보냅니다. 그 서버 하나가 뚫리면 이 서버도 뚫립니다.").fix(fix));
+        c.push(check(Grade::Warn, "호스트 기반 인증(HostbasedAuthentication)이 켜져 있습니다", "다른 서버가 '믿을 수 있는 호스트'라는 이유만으로 사용자를 들여보냅니다. 그 서버 하나가 뚫리면 이 서버도 뚫립니다.").fix(fix).remedy(Remedy::sshd("호스트 기반 인증 끄기", &[("HostbasedAuthentication", "no")], &["sshd 설정에 HostbasedAuthentication no 를 씁니다.", "새로 접속이 되는지 확인하고, 안 되면 서버가 스스로 원래대로 되돌립니다."])));
     }
     if effective(ssh, "ignorerhosts") == Some("no") {
-        c.push(check(Grade::Warn, "예전 방식의 .rhosts 파일을 무시하지 않습니다 (IgnoreRhosts no)", ".rhosts/.shosts 파일에 적힌 호스트를 믿고 들여보낼 수 있습니다.").fix(fix));
+        c.push(check(Grade::Warn, "예전 방식의 .rhosts 파일을 무시하지 않습니다 (IgnoreRhosts no)", ".rhosts/.shosts 파일에 적힌 호스트를 믿고 들여보낼 수 있습니다.").fix(fix).remedy(Remedy::sshd("IgnoreRhosts 켜기", &[("IgnoreRhosts", "yes")], &["sshd 설정에 IgnoreRhosts yes 를 씁니다.", "새로 접속이 되는지 확인하고, 안 되면 서버가 스스로 원래대로 되돌립니다."])));
     }
     match effective(ssh, "loglevel") {
-        Some(v @ ("quiet" | "fatal")) => c.push(check(Grade::Warn, format!("SSH 로그 수준이 매우 낮습니다 (LogLevel {})", v.to_ascii_uppercase()), "로그인 실패·성공 기록이 거의 남지 않아, 공격을 받아도 알아채거나 되짚기 어렵습니다. 보통 INFO 를 씁니다.").fix(fix)),
+        Some(v @ ("quiet" | "fatal")) => c.push(check(Grade::Warn, format!("SSH 로그 수준이 매우 낮습니다 (LogLevel {})", v.to_ascii_uppercase()), "로그인 실패·성공 기록이 거의 남지 않아, 공격을 받아도 알아채거나 되짚기 어렵습니다. 보통 INFO 를 씁니다.").fix(fix).remedy(Remedy::sshd("로그 수준을 INFO 로", &[("LogLevel", "INFO")], &["sshd 설정에 LogLevel INFO 를 씁니다. 로그인 성공·실패가 로그에 남습니다.", "새로 접속이 되는지 확인하고, 안 되면 서버가 스스로 원래대로 되돌립니다."]))),
         Some("error") => c.push(check(Grade::Info, "SSH 로그 수준이 낮습니다 (LogLevel ERROR)", "오류만 기록합니다. 로그인 성공·실패 기록을 남기려면 INFO 로 두세요.")),
         _ => {}
     }
@@ -825,10 +833,10 @@ pub(crate) fn banner_check(f: &Facts, c: &mut Vec<Check>) {
     if path != "none" && *n > 0 {
         c.push(check(Grade::Good, "SSH 접속 경고 배너가 설정되어 있습니다", format!("Banner {path} (내용 {n}줄)")));
     } else if path != "none" {
-        c.push(check(Grade::Info, "SSH 접속 경고 배너 파일이 비어 있거나 없습니다", format!("Banner {path} 로 지정되어 있지만 내용이 없습니다.")).fix(fix));
+        c.push(check(Grade::Info, "SSH 접속 경고 배너 파일이 비어 있거나 없습니다", format!("Banner {path} 로 지정되어 있지만 내용이 없습니다.")).fix(fix).remedy(Remedy::banner()));
     } else {
         let more = if others.is_empty() { String::new() } else { format!("\n{} (내용만 보여 드리고 판단하지는 않습니다)", others.join(" · ")) };
-        c.push(check(Grade::Info, "SSH 접속 경고 배너가 설정되어 있지 않습니다", format!("접속하는 사람에게 '허가받지 않은 접속 금지' 같은 경고를 보여 주지 않습니다. 보안 점검 기준에서 자주 요구하는 항목이며, 법적 대응에도 쓰입니다.{more}")).fix(fix));
+        c.push(check(Grade::Info, "SSH 접속 경고 배너가 설정되어 있지 않습니다", format!("접속하는 사람에게 '허가받지 않은 접속 금지' 같은 경고를 보여 주지 않습니다. 보안 점검 기준에서 자주 요구하는 항목이며, 법적 대응에도 쓰입니다.{more}")).fix(fix).remedy(Remedy::banner()));
     }
 }
 
@@ -855,9 +863,10 @@ pub(crate) fn at_check(f: &Facts, c: &mut Vec<Check>) {
     let open_to_all = !allow && deny_lines == Some(0);
     let listing = || -> String { f.at_files.iter().map(|(p, m, o, n)| format!("{p} {} {o} (내용 {n}줄)", mode_text(*m))).collect::<Vec<_>>().join("\n") };
     if !problems.is_empty() {
-        c.push(check(Grade::Warn, "at 접근 제어 파일의 권한이 잘못되어 있습니다", format!("{}\n{}", problems.join("\n"), listing())).fix(fix));
+        let targets: Vec<(String, &'static str)> = f.at_files.iter().filter(|(_, m, _, _)| m & 0o027 != 0).map(|(p, _, _, _)| (p.clone(), "g-w,o-rwx")).collect();
+        c.push(check(Grade::Warn, "at 접근 제어 파일의 권한이 잘못되어 있습니다", format!("{}\n{}", problems.join("\n"), listing())).fix(fix).maybe(chmod_remedy("권한 줄이기", &targets)));
     } else if open_to_all {
-        c.push(check(Grade::Warn, "at 를 모든 계정이 쓸 수 있습니다", format!("{}\nat.allow 가 없고 at.deny 가 비어 있으면 누구나 1회성 예약 작업을 만들 수 있습니다.", listing())).fix(fix));
+        c.push(check(Grade::Warn, "at 를 모든 계정이 쓸 수 있습니다", format!("{}\nat.allow 가 없고 at.deny 가 비어 있으면 누구나 1회성 예약 작업을 만들 수 있습니다.", listing())).fix(fix).remedy(Remedy::at_allow()));
     } else if state == "running" {
         let who = if allow { "at.allow 에 적힌 계정만" } else { "root 만(또는 at.deny 에 없는 계정만)" };
         c.push(check(Grade::Info, "at(1회성 예약 실행)가 켜져 있습니다", format!("{who} 쓸 수 있도록 제한되어 있습니다. 쓰지 않는다면 꺼 두는 편이 안전합니다.\n{}", if f.at_files.is_empty() { "(접근 제어 파일 없음)".to_string() } else { listing() })).fix(fix));
@@ -889,7 +898,8 @@ pub(crate) fn identity_checks(f: &Facts, c: &mut Vec<Check>) {
         if m & 0o022 != 0 || !owner.starts_with("root:") {
             c.push(
                 check(Grade::Warn, "root 홈 폴더(/root)의 권한이 느슨합니다", format!("/root {} {owner}\n다른 사용자가 root 의 홈 폴더를 고칠 수 있으면 root 의 .bashrc 등을 바꿔 root 권한을 얻을 수 있습니다.", mode_text(*m)))
-                    .fix("sudo chown root:root /root && sudo chmod 700 /root"),
+                    .fix("sudo chown root:root /root && sudo chmod 700 /root")
+                    .maybe(chmod_remedy("쓰기 권한 줄이기", &if m & 0o022 != 0 { vec![("/root".to_string(), "go-w")] } else { Vec::new() })),
             );
         }
     }
@@ -908,7 +918,8 @@ pub(crate) fn login_file_checks(f: &Facts, c: &mut Vec<Check>) {
         let lines: Vec<String> = f.env_perms.iter().map(|(p, m)| format!("{p} ({})", mode_text(*m))).collect();
         c.push(
             check(Grade::Warn, "다른 사용자가 고칠 수 있는 로그인 설정 파일이 있습니다", format!("{}\n.bashrc·.profile 같은 파일은 그 계정이 로그인할 때마다 실행됩니다. 남이 고칠 수 있으면 그 계정(root 라면 서버 전체)을 가로챌 수 있습니다.", lines.join("\n")))
-                .fix("sudo chmod go-w 파일 (소유자도 그 계정이 맞는지 확인하세요)"),
+                .fix("sudo chmod go-w 파일 (소유자도 그 계정이 맞는지 확인하세요)")
+                .maybe(chmod_remedy("쓰기 권한 줄이기", &f.env_perms.iter().map(|(p, _)| (p.clone(), "go-w")).collect::<Vec<_>>())),
         );
     }
 }
@@ -932,11 +943,16 @@ pub(crate) fn session_timeout_check(f: &Facts, c: &mut Vec<Check>) {
     } else if let Some(t) = alive_ok {
         c.push(
             check(Grade::Info, format!("세션 종료 — 응답이 없는 SSH 접속만 {t}초 뒤 끊습니다"), format!("{}\nClientAlive 는 연결이 끊긴 클라이언트를 정리할 뿐, 자리를 비운 채 열려 있는 세션은 그대로 둡니다. 입력이 없는 세션까지 끊으려면 셸의 TMOUT 이 필요합니다.", lines.join("\n")))
-                .fix(fix),
+                .fix(fix)
+                .remedy(Remedy::tmout()),
         );
     } else {
         let detail = if lines.is_empty() { "TMOUT 도 SSH ClientAlive 도 설정되어 있지 않습니다.".to_string() } else { lines.join("\n") };
-        c.push(check(Grade::Warn, "세션 종료 — 입력이 없어도 세션이 끊기지 않습니다", format!("{detail}\n자리를 비운 관리자 터미널이 열려 있으면 누구든 그 권한을 쓸 수 있습니다. 보통 10분(600초) 이하로 둡니다.")).fix(fix));
+        c.push(check(Grade::Warn, "세션 종료 — 입력이 없어도 세션이 끊기지 않습니다", format!("{detail}\n자리를 비운 관리자 터미널이 열려 있으면 누구든 그 권한을 쓸 수 있습니다. 보통 10분(600초) 이하로 둡니다.")).fix(fix).remedy(Remedy::tmout()).remedy(Remedy::sshd(
+            "응답 없는 접속 정리 (SSH)",
+            &[("ClientAliveInterval", "300"), ("ClientAliveCountMax", "2")],
+            &["sshd 설정에 ClientAliveInterval 300 · ClientAliveCountMax 2 를 씁니다.", "5분마다 접속이 살아 있는지 물어보고, 두 번 연속 응답이 없으면 그 접속을 끊습니다(10분). 자리를 비운 채 열려 있는 세션은 그대로이므로 '셸 자동 종료'와 함께 쓰는 것이 좋습니다.", "새로 접속이 되는지 확인하고, 안 되면 서버가 스스로 원래대로 되돌립니다."],
+        )));
     }
 }
 
@@ -956,7 +972,8 @@ pub(crate) fn dev_and_log_checks(f: &Facts, c: &mut Vec<Check>) {
     if !bad.is_empty() {
         c.push(
             check(Grade::Warn, "로그 파일·폴더의 권한이 느슨합니다", format!("{}\n로그를 아무나 고치거나 지울 수 있으면 침입 흔적을 지울 수 있어 사고 뒤에 되짚을 수 없습니다.", bad.join("\n")))
-                .fix("sudo chmod o-w 파일 (폴더는 sudo chmod 755 /var/log)"),
+                .fix("sudo chmod o-w 파일 (폴더는 sudo chmod 755 /var/log)")
+                .maybe(chmod_remedy("쓰기 권한 줄이기", &f.log_ww.iter().map(|p| (p.clone(), "o-w")).collect::<Vec<_>>())),
         );
     } else if f.log_dir.is_some() {
         c.push(check(Grade::Good, "로그 폴더(/var/log)와 로그 파일의 권한이 정상입니다", ""));

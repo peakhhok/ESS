@@ -629,6 +629,9 @@ ol.steps { margin: 8px 0 8px 18px; padding: 0; font-size: 13px; line-height: 1.6
 .sr-txt { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
 .sr-t { font-weight: 600; }
 .sr-d { font-size: 12px; white-space: pre-wrap; word-break: break-word; }
+.sr-remedies { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 6px; }
+.sr-fixed { margin: 8px 0; }
+.sr-fixed .sr-fixed-d { white-space: pre-wrap; font-size: 12px; margin: 4px 0 6px; }
 .sr-fix { font-size: 12px; color: #a7f3d0; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .sr-none { padding: 10px 12px; }
 button.sr-ic.mark { background: none; cursor: pointer; padding: 0; font: inherit; font-size: 12px; }

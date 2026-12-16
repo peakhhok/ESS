@@ -14,6 +14,7 @@ use crate::conn::connect;
 use crate::cwd::lf;
 use crate::executor::run;
 use crate::firewall::{firewall_status, FirewallStatus};
+use crate::remedy::{chmod_remedy, Remedy};
 use crate::sshd::{admin_text, run_root, sshd_status, Admin, Level, RootRun, SshdStatus};
 use crate::Timeouts;
 use ess_core::model::{Hop, KeyEntry, Server};
@@ -42,6 +43,9 @@ pub struct Check {
     pub fix: Option<String>,
     /// Where in the app the fix can be done: `firewall` or `tools`.
     pub page: Option<String>,
+    /// Fixes the app can apply from this report (button, preview, safe procedure).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub remedies: Vec<crate::remedy::Remedy>,
     /// The command that shows the same thing and what the server answered ("근거").
     #[serde(skip_serializing_if = "Option::is_none")]
     pub evidence: Option<Evidence>,
@@ -1049,13 +1053,23 @@ pub(crate) fn cover(fw: Option<&FirewallStatus>, port: u16, proto: &str) -> Cove
 // ---------------------------------------------------------------------------------------------
 
 fn check(grade: Grade, title: impl Into<String>, detail: impl Into<String>) -> Check {
-    Check { grade, title: title.into(), detail: detail.into(), fix: None, page: None, evidence: None }
+    Check { grade, title: title.into(), detail: detail.into(), fix: None, page: None, remedies: Vec::new(), evidence: None }
 }
 
 impl Check {
     fn fix(mut self, text: &str) -> Self {
         self.fix = Some(text.to_string());
         self
+    }
+    fn remedy(mut self, r: crate::remedy::Remedy) -> Self {
+        self.remedies.push(r);
+        self
+    }
+    fn maybe(self, r: Option<crate::remedy::Remedy>) -> Self {
+        match r {
+            Some(r) => self.remedy(r),
+            None => self,
+        }
     }
     fn page(mut self, page: &str) -> Self {
         self.page = Some(page.to_string());
@@ -1104,6 +1118,13 @@ fn ssh_section(ssh: Option<&SshdStatus>, privileged: bool) -> Section {
                     Level::Bad => Grade::Bad,
                 };
                 let mut c = check(grade, f.title.clone(), f.detail.clone());
+                c = match f.title.as_str() {
+                    "비밀번호 로그인 가능" => c.remedy(Remedy::password_login_off()),
+                    "빈 비밀번호 허용" => c.remedy(Remedy::sshd("빈 비밀번호 막기", &[("PermitEmptyPasswords", "no")], &["sshd 설정에 PermitEmptyPasswords no 를 씁니다.", "비밀번호가 비어 있는 계정으로는 더 이상 들어올 수 없습니다.", "새로 접속이 되는지 확인하고, 안 되면 서버가 스스로 원래대로 되돌립니다."])),
+                    "root로 바로 로그인 가능" => c.remedy(Remedy::sshd("root 로그인 막기", &[("PermitRootLogin", "no")], &["sshd 설정에 PermitRootLogin no 를 씁니다.", "root 로는 직접 들어올 수 없게 되고, 일반 계정으로 들어와 sudo 를 써야 합니다. 이 앱이 지금 root 로 접속 중이면 막히므로 먼저 일반 계정으로 바꾸세요.", "새로 접속이 되는지 확인하고, 안 되면 서버가 스스로 원래대로 되돌립니다."])),
+                    "사용자가 접속 환경 변수를 바꿀 수 있음" => c.remedy(Remedy::sshd("환경 변수 변경 막기", &[("PermitUserEnvironment", "no")], &["sshd 설정에 PermitUserEnvironment no 를 씁니다.", "새로 접속이 되는지 확인하고, 안 되면 서버가 스스로 원래대로 되돌립니다."])),
+                    _ => c,
+                };
                 if matches!(grade, Grade::Warn | Grade::Bad) {
                     c = c.fix("서버 목록에서 이 서버를 우클릭 → 'SSH 설정'에서 값을 골라 바꿀 수 있습니다(바꾸기 전 백업, 실패하면 자동 복구).");
                 }
@@ -1259,6 +1280,7 @@ fn accounts_section(f: &Facts, login_user: &str) -> Section {
 
     // permissions of the files that matter
     let mut bad_perm: Vec<String> = Vec::new();
+    let mut perm_fix: Vec<(String, &'static str)> = Vec::new();
     for (path, m, owner) in &f.perms {
         let (g, o) = ((m >> 3) & 7, m & 7);
         let wrong = match path.as_str() {
@@ -1269,10 +1291,12 @@ fn accounts_section(f: &Facts, login_user: &str) -> Section {
         };
         if wrong {
             bad_perm.push(format!("{path} ({}, {owner})", mode_text(*m)));
+            perm_fix.push((path.clone(), if matches!(path.as_str(), "/etc/shadow" | "/etc/gshadow" | "/etc/sudoers") { "g-w,o-rwx" } else { "go-w" }));
         }
     }
     if !f.world_writable.is_empty() {
         bad_perm.extend(f.world_writable.iter().map(|p| format!("{p} (누구나 수정 가능)")));
+        perm_fix.extend(f.world_writable.iter().map(|p| (p.clone(), "o-w")));
     }
     if bad_perm.is_empty() {
         if f.perms.is_empty() {
@@ -1281,21 +1305,24 @@ fn accounts_section(f: &Facts, login_user: &str) -> Section {
             c.push(check(Grade::Good, "중요 파일(/etc/passwd·shadow·group·sudoers·sshd_config·hosts·services·rsyslog.conf)의 권한이 정상입니다", ""));
         }
     } else {
-        c.push(check(Grade::Bad, "권한이 위험하게 열려 있는 중요 파일이 있습니다", bad_perm.join("\n")).fix("예: sudo chmod 640 /etc/shadow · sudo chmod 644 /etc/passwd · sudo chmod 440 /etc/sudoers"));
+        c.push(check(Grade::Bad, "권한이 위험하게 열려 있는 중요 파일이 있습니다", bad_perm.join("\n")).fix("예: sudo chmod 640 /etc/shadow · sudo chmod 644 /etc/passwd · sudo chmod 440 /etc/sudoers").maybe(chmod_remedy("권한 줄이기", &perm_fix)));
     }
 
     // ~/.ssh
     let mut ssh_problems = Vec::new();
+    let mut ssh_fix: Vec<(String, &'static str)> = Vec::new();
     let mut key_counts = Vec::new();
     for SshDir { user, dir_mode: d, keys_mode: m, keys: n } in &f.ssh_dirs {
         if let Some(d) = d {
             if d & 0o077 != 0 {
                 ssh_problems.push(format!("{user}: ~/.ssh 권한 {} (700 이어야 함)", mode_text(*d)));
+                ssh_fix.push((format!("~{user}/.ssh"), "go-rwx"));
             }
         }
         if let Some(m) = m {
             if m & 0o022 != 0 {
                 ssh_problems.push(format!("{user}: authorized_keys 권한 {} (다른 사람이 수정할 수 있음)", mode_text(*m)));
+                ssh_fix.push((format!("~{user}/.ssh/authorized_keys"), "go-w"));
             }
         }
         if let Some(n) = n {
@@ -1303,7 +1330,7 @@ fn accounts_section(f: &Facts, login_user: &str) -> Section {
         }
     }
     if !ssh_problems.is_empty() {
-        c.push(check(Grade::Warn, "SSH 키 폴더의 권한이 느슨합니다", ssh_problems.join("\n")).fix("chmod 700 ~/.ssh && chmod 600 ~/.ssh/authorized_keys (권한이 느슨하면 sshd 가 그 키를 거부하기도 합니다)"));
+        c.push(check(Grade::Warn, "SSH 키 폴더의 권한이 느슨합니다", ssh_problems.join("\n")).fix("chmod 700 ~/.ssh && chmod 600 ~/.ssh/authorized_keys (권한이 느슨하면 sshd 가 그 키를 거부하기도 합니다)").maybe(chmod_remedy("권한 고치기", &ssh_fix)));
     } else if !f.ssh_dirs.is_empty() {
         c.push(check(Grade::Good, "SSH 키 폴더(~/.ssh)의 권한이 정상입니다", ""));
     }
@@ -2783,6 +2810,38 @@ ESS_REPOSIG=deb [trusted=yes] http://x.example/repo ./\nESS_AUDITD=missing\nESS_
         assert_eq!(grade(&run("ESS_AT=running\nESS_ATFILE=/etc/at.allow 640 root:root 1\n"), "켜져"), Some(Grade::Info));
         assert_eq!(grade(&run("ESS_AT=running\n"), "켜져"), Some(Grade::Info));
         assert_eq!(grade(&run("ESS_AT=stopped\n"), "꺼져"), Some(Grade::Good));
+    }
+
+    #[test]
+    fn findings_that_can_be_fixed_carry_a_fix_the_app_can_apply() {
+        let facts = |extra: &str| parse_facts(&format!("{extra}ESS_END\n"));
+        let one = |c: &[Check], needle: &str| c.iter().find(|x| x.title.contains(needle)).unwrap_or_else(|| panic!("no '{needle}' in {:?}", c.iter().map(|x| &x.title).collect::<Vec<_>>())).clone();
+        // idle timeout: the shell timer and the sshd one are two separate buttons
+        let mut c = Vec::new();
+        session_timeout_check(&facts("ESS_CLIENTALIVE=- -\n"), &mut c);
+        let t = one(&c, "세션 종료");
+        assert_eq!(t.remedies.iter().map(|r| r.kind.as_str()).collect::<Vec<_>>(), ["tmout", "sshd"]);
+        assert_eq!(t.remedies[1].args, ["ClientAliveInterval=300", "ClientAliveCountMax=2"]);
+        // a login file other people may write: only the offending file, only taking permission away
+        let mut c = Vec::new();
+        login_file_checks(&facts("ESS_ENVPERM=/home/a/.bashrc 666\nESS_ENVPERM=/home/b c/.profile 666\n"), &mut c);
+        let r = &one(&c, "로그인 설정").remedies[0];
+        assert_eq!((r.kind.as_str(), r.args.as_slice()), ("chmod", &["/home/a/.bashrc:go-w".to_string()][..]), "a path with a space is left to the user");
+        // nothing wrong -> no button
+        let mut c = Vec::new();
+        identity_checks(&facts("ESS_ROOTHOME=700 root:root\n"), &mut c);
+        assert!(c.iter().all(|x| x.remedies.is_empty()));
+        // important files: shadow loses group write + all of "other"; passwd only group/other write
+        let f = facts("ESS_PERM=/etc/shadow 666 root:root\nESS_PERM=/etc/passwd 646 root:root\nESS_PERM=/etc/group 644 root:root\n");
+        let mut c = Vec::new();
+        let s = accounts_section(&f, "hhok");
+        c.extend(s.checks);
+        let r = &one(&c, "권한이 위험하게").remedies[0];
+        assert_eq!(r.args, ["/etc/shadow:g-w,o-rwx", "/etc/passwd:go-w"], "{r:?}");
+        // the report serialises the buttons for the app
+        let v = serde_json::to_value(one(&c, "권한이 위험하게")).unwrap();
+        assert_eq!(v["remedies"][0]["kind"], "chmod");
+        assert!(serde_json::to_value(check(Grade::Good, "x", "")).unwrap().get("remedies").is_none());
     }
 
     #[test]

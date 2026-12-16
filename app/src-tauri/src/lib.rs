@@ -1535,6 +1535,17 @@ async fn security_report(state: State<'_, AppState>, server_id: String, sudo_pas
     Ok(r)
 }
 
+/// One fix offered by the security report (see `ess_ssh::fix_apply`): change, check that a new login
+/// still works, undo when it does not. The result is written to the change history.
+#[tauri::command]
+async fn report_fix(state: State<'_, AppState>, server_id: String, kind: String, args: Vec<String>, label: String, sudo_password: Option<String>, use_login_password: bool) -> R<ess_ssh::ChangeReport> {
+    let (server, key, via) = state.svc.terminal_target(&server_id).map_err(e)?;
+    let pw = pick_sudo(&state.svc, &server_id, &key, sudo_password, use_login_password);
+    let r = ess_ssh::fix_apply(&server, &key, &via, pw.as_deref(), &kind, &args, ess_ssh::Timeouts::default()).await;
+    let label: String = label.chars().filter(|c| !c.is_control()).take(80).collect();
+    logged(&state.svc, &server_id, "fix", &format!("보안 리포트에서 고침: {label}"), r)
+}
+
 fn outcome_key(o: ess_ssh::ChangeOutcome) -> &'static str {
     use ess_ssh::ChangeOutcome::*;
     match o {
@@ -2399,6 +2410,7 @@ pub fn run() {
             set_sudo,
             sshd_change,
             sshd_set,
+            report_fix,
             sudo_status,
             sudo_rule_preview,
             sudo_rule_save,

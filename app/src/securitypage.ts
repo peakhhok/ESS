@@ -1,11 +1,12 @@
 // "보안 리포트" page: pick a server and get the basics of its security in one place — SSH settings,
 // firewall, accounts and permissions, login protection (faillock, fail2ban, failed logins), updates,
 // open ports and a few system settings — as plain-language checks with a rough score.
-// Checking is strictly read-only. A fix is only suggested (with a shortcut to the page that can do it);
-// for SSH settings the page also shows what would change (before → after) and applies it with the same
-// safe procedure as the SSH settings dialog — only after the user agrees — and then checks again.
+// Checking is strictly read-only. A finding that has a fix the app knows (SSH settings, loose file
+// permissions, idle timeout …) gets a button: it shows exactly what would change, and only after the
+// user agrees changes it — remembering the old state, logging in again to prove access still works,
+// undoing everything when it does not — and then checks the server again to see the finding is gone.
 
-import { api, errText, type AccountKey, type Grade, type KeyInfo, type Overview, type ReportNote, type SecurityBaseline, type SavedReportInfo, type SecurityCheck, type SecurityEvidence, type SecurityReport, type ServerAccount } from "./api";
+import { api, errText, type AccountKey, type SecurityRemedy, type ChangeReport, type Grade, type KeyInfo, type Overview, type ReportNote, type SecurityBaseline, type SavedReportInfo, type SecurityCheck, type SecurityEvidence, type SecurityReport, type ServerAccount } from "./api";
 import { adminProblem } from "./sshd";
 import { attachToAi } from "./aichat";
 import { clear, copyText, h, modal, toast, type ModalAction } from "./util";
@@ -38,6 +39,8 @@ const NOTE: Record<string, { label: string; icon: string; cls: string }> = {
 const waives = (n: ReportNote | undefined): n is ReportNote => !!n && (n.status === "false_positive" || n.status === "accepted");
 const problem = (g: Grade) => g === "bad" || g === "warn" || g === "unknown";
 const noteCache = new Map<string, NoteMap>();
+/** The fix that was just applied: the next report shows how it went and whether the finding is really gone. */
+let lastFix: { id: string; title: string; label: string; detail: string } | null = null;
 
 /** The score with waived findings taken out. */
 function adjusted(r: SecurityReport, notes: NoteMap): { score: number; waived: number } {
@@ -271,6 +274,43 @@ export function renderSecurity(container: HTMLElement, ov: Overview, go: (page: 
     paintReport(id, report, at);
   }
 
+  /** One fix: show exactly what changes, ask, apply with the safe procedure, then check the server again. */
+  async function applyFix(id: string, c: SecurityCheck, rm: SecurityRemedy) {
+    const pw = h("input", { type: "password", autocomplete: "off", placeholder: t("sudo 비밀번호 (서버에 저장해 둔 것이 있으면 비워 두세요)"), style: "width:100%;margin-top:8px" }) as HTMLInputElement;
+    const err = h("div", {});
+    const content = h("div", { class: "sr-fixdlg" },
+      h("p", { style: "margin:0 0 6px" }, h("b", {}, tr(c.title))),
+      h("div", { class: "muted", style: "margin-bottom:4px" }, t("이렇게 바뀝니다")),
+      h("ul", { style: "margin:0 0 8px 18px;padding:0" }, ...rm.preview.map((p) => h("li", {}, tr(p)))),
+      h("div", { class: "muted", style: "font-size:12px" }, t("순서: 지금 상태를 기억 → 변경 → 새로 접속해서 로그인 확인 → 안 되면 원래대로 되돌림 → 끝나면 다시 점검해 정말 해결됐는지 확인합니다. 변경 내용은 서버의 '변경 기록'에 남습니다.")),
+      pw, err);
+    let done: ChangeReport | null = null;
+    const typed = () => pw.value;
+    const ans = await modal(t("바로 고치기"), content, [
+      { label: t("취소"), kind: "ghost" },
+      { label: rm.label ? tr(rm.label) : t("고치기"), kind: "primary", run: async () => {
+        clear(err);
+        try {
+          done = await api.reportFix(id, rm, typed() || null, true);
+        } catch (e) {
+          err.append(h("div", { class: "callout bad" }, errText(e)));
+          return false;
+        }
+        return true;
+      } },
+    ], { wide: true });
+    const r = done as ChangeReport | null;
+    if (ans !== 1 || !r || chosen !== id) return;
+    if (r.outcome === "applied") {
+      lastFix = { id, title: c.title, label: rm.label, detail: r.detail };
+      cache.delete(id);
+      await run(id, typed());
+      return;
+    }
+    const text = r.outcome === "rolled_back" ? t("바꿨다가 되돌렸습니다") : r.outcome === "auto_restore_pending" ? t("확정하지 못했습니다") : t("바꾸지 않았습니다");
+    await modal(text, h("div", { class: "callout warn", style: "white-space:pre-wrap" }, tr(r.detail)), [{ label: t("닫기"), kind: "primary" }]);
+  }
+
   function paintReport(id: string, r: SecurityReport, at: number, ro?: { info: SavedReportInfo; back: () => void }) {
     const server = servers.find((s) => s.id === id)!;
     // a saved report is shown as it was: today's marks do not belong to it
@@ -313,6 +353,18 @@ export function renderSecurity(container: HTMLElement, ov: Overview, go: (page: 
           adj.waived ? h("span", { class: "sr-waived-note" }, t(" 오탐·위험 감수로 표시한 {0}개는 점수에서 뺐습니다 (원래 {1}점).", adj.waived, r.score)) : null)));
     if (ro) mainEl.append(h("div", { class: "callout sr-saved-banner" }, t("🗂 저장된 리포트입니다 — {0} 에 점검한 그때의 모습이며, 지금 서버 상태와 다를 수 있습니다. 표시(조치 완료·오탐)나 계정 작업은 새로 점검한 화면에서 하세요.", new Date(at).toLocaleString())));
     if (confirmed.length) mainEl.append(h("div", { class: "callout ok sr-confirmed" }, t("✔ 조치 완료로 표시했던 {0}개가 이번 점검에서 더 이상 나오지 않습니다: {1}", confirmed.length, confirmed.map((n) => tr(n.title)).join(" · "))));
+
+    if (lastFix && lastFix.id === id && !ro) {
+      const f = lastFix;
+      lastFix = null;
+      const still = r.sections.some((s) => s.checks.some((c) => c.title === f.title && problem(c.grade)));
+      const box = h("div", { class: `callout ${still ? "warn" : "ok"} sr-fixed` },
+        h("b", {}, still ? t("고쳤지만 이 항목이 아직 남아 있습니다: {0}", tr(f.label)) : t("✔ 고쳤고, 다시 점검해 보니 해결되었습니다: {0}", tr(f.label))),
+        h("div", { class: "sr-fixed-d" }, f.detail),
+        still ? h("div", { class: "muted" }, t("다른 설정 파일에도 같은 값이 남아 있을 수 있습니다. 항목을 눌러 '설정 파일 위치'를 확인하세요.")) : null,
+        h("button", { class: "btn small", type: "button", onclick: () => box.remove() }, t("닫기")));
+      mainEl.append(box);
+    }
 
     // Without administrator rights half of the facts are hidden: offer the password right here.
     if (!r.privileged && !ro) {
@@ -361,6 +413,7 @@ export function renderSecurity(container: HTMLElement, ov: Overview, go: (page: 
         noteEl,
         c.detail ? h("div", { class: "sr-d muted" }, tr(c.detail)) : null,
         c.fix ? h("div", { class: "sr-fix" }, h("span", {}, `→ ${tr(c.fix)} `), c.page && !ro ? h("button", { class: "btn small", type: "button", onclick: () => go(c.page!, id) }, c.page === "firewall" ? t("방화벽 열기") : t("도구 열기")) : null) : null,
+        c.remedies?.length && !ro ? h("div", { class: "sr-remedies" }, ...c.remedies.map((rm) => h("button", { class: "btn small primary", type: "button", title: t("무엇이 바뀌는지 보여 준 뒤 확인을 받고 적용합니다"), onclick: () => void applyFix(id, c, rm) }, `🩹 ${tr(rm.label)}`))) : null,
         c.evidence ? evidenceBox(c.evidence) : null),
       c.evidence ? h("span", { class: "sr-chev", "aria-hidden": "true" }, "▾") : null);
       if (c.evidence) {

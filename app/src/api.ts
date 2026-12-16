@@ -496,7 +496,7 @@ export interface ChangeRecord {
   at: number;
   server_id: string;
   server_name: string;
-  kind: "firewall" | "sshd" | "ai" | "account" | "sudo";
+  kind: "firewall" | "sshd" | "ai" | "account" | "sudo" | "fix";
   summary: string;
   outcome: "applied" | "rolled_back" | "auto_restore_pending" | "not_applied" | "error";
   detail: string;
@@ -525,7 +525,9 @@ export interface ActivityEntry { at: number; kind: string; text: string; server?
 export type Grade = "good" | "info" | "warn" | "bad" | "unknown";
 /** How a check was reached: a command that shows the same thing, and what the server printed. */
 export interface SecurityEvidence { command: string; lines: string[]; note: string | null; files: string[] }
-export interface SecurityCheck { grade: Grade; title: string; detail: string; fix: string | null; page: "firewall" | "tools" | null; evidence?: SecurityEvidence }
+/** A fix the report can apply by itself: `kind` + `args` go back to the app unchanged, the rest is for the confirmation. */
+export interface SecurityRemedy { kind: string; args: string[]; label: string; preview: string[] }
+export interface SecurityCheck { grade: Grade; title: string; detail: string; fix: string | null; page: "firewall" | "tools" | null; remedies?: SecurityRemedy[]; evidence?: SecurityEvidence }
 export interface SecuritySection { id: string; title: string; checks: SecurityCheck[] }
 export interface SecurityReport {
   admin: SshdAdmin;
@@ -732,6 +734,9 @@ export const api = {
   /** `previous`: the values before (kept with the history entry so the change can be undone). */
   sshdSet: (serverId: string, settings: [string, string][], previous: [string, string][] | null, sudoPassword: string | null, useLoginPassword: boolean) =>
     invoke<ChangeReport>("sshd_set", { serverId, settings, previous, sudoPassword, useLoginPassword }),
+  /** Apply one fix of the security report: change, check a new login works, undo when it does not. */
+  reportFix: (serverId: string, remedy: SecurityRemedy, sudoPassword: string | null, useLoginPassword: boolean) =>
+    invoke<ChangeReport>("report_fix", { serverId, kind: remedy.kind, args: remedy.args, label: remedy.label, sudoPassword, useLoginPassword }),
   sudoStatus: (serverId: string, sudoPassword: string | null, useLoginPassword: boolean) =>
     invoke<SudoStatus>("sudo_status", { serverId, sudoPassword, useLoginPassword }),
   sudoRulePreview: (rule: SudoRule) => invoke<SudoPreview>("sudo_rule_preview", { rule }),

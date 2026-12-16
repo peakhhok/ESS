@@ -196,5 +196,16 @@
  "리포트 생성": "Create report",
  "NOPASSWD: 비밀번호 없이 모든 명령을 sudo 로 실행할 수 있습니다.": "NOPASSWD: can run every command with sudo without a password.",
  "계정 잠금 풀기": "Unlock account",
- "계정 잠그기": "Lock account"
+ "계정 잠그기": "Lock account",
+ "고쳤지만 이 항목이 아직 남아 있습니다: {0}": "Fixed, but this finding is still there: {0}",
+ "✔ 고쳤고, 다시 점검해 보니 해결되었습니다: {0}": "✔ Fixed, and the new check shows it is resolved: {0}",
+ "다른 설정 파일에도 같은 값이 남아 있을 수 있습니다. 항목을 눌러 '설정 파일 위치'를 확인하세요.": "The same value may be set in another configuration file too. Open the finding and look at 'where the setting lives'.",
+ "닫기": "Close",
+ "무엇이 바뀌는지 보여 준 뒤 확인을 받고 적용합니다": "Shows exactly what will change, asks first, then applies it",
+ "sudo 비밀번호 (서버에 저장해 둔 것이 있으면 비워 두세요)": "sudo password (leave empty if one is saved for the server)",
+ "이렇게 바뀝니다": "This is what will change",
+ "순서: 지금 상태를 기억 → 변경 → 새로 접속해서 로그인 확인 → 안 되면 원래대로 되돌림 → 끝나면 다시 점검해 정말 해결됐는지 확인합니다. 변경 내용은 서버의 '변경 기록'에 남습니다.": "Steps: remember the current state → change it → log in again with a new connection → undo everything if that fails → check the server again to see it is really resolved. The change is written to the server's change history.",
+ "바로 고치기": "Fix it now",
+ "고치기": "Fix",
+ "바꿨다가 되돌렸습니다": "Changed and undone"
 }
