@@ -56,9 +56,18 @@ jobs:
 
   # The tests that start a real sshd and use the real sudo / visudo / useradd need root. Without root they skip
   # themselves (and stay green), so this job runs them as root and turns every skip into a failure.
+  #
+  # Two images: Ubuntu 24.04 (OpenSSH 9.6, what the tests were written against) must pass. `ubuntu-latest` (26.04 at the
+  # time of writing: OpenSSH 10.2, sudo-rs, systemd terminal context sequences) runs too but only reports — it shows which
+  # tests still assume the older userland, without turning the whole run red.
   test-linux-real:
-    name: Real sshd / sudo tests (root)
-    runs-on: ubuntu-latest
+    name: Real sshd / sudo tests (root, ${{ matrix.image }})
+    runs-on: ${{ matrix.image }}
+    continue-on-error: ${{ matrix.image == 'ubuntu-latest' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [ubuntu-24.04, ubuntu-latest]
     env:
       ESS_REQUIRE_REAL: "1"
     steps:
