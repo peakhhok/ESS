@@ -3,6 +3,7 @@
 //! change), create / allow / deny accounts, and log in with a certificate. Needs `/usr/sbin/sshd`,
 //! `ssh-keygen` and root; without them every test skips itself.
 
+mod common;
 use ess_core::keys::{generate_key, EphemeralKey};
 use ess_core::model::{KeyEntry, NewServer, Server, VaultData};
 use ess_ssh::{org_access, org_check_login, org_enroll, org_leftovers, org_purge, org_unenroll, HomeAction, OrgRole, scan_host_key, AccessOp, ChangeOutcome, OrgPaths, SshdPaths, Timeouts};
@@ -141,10 +142,11 @@ fn start() -> Option<Fx> {
     let _guard = STARTUP.lock().unwrap_or_else(|e| e.into_inner());
     for attempt in 1..=5 {
         let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let pen = common::loopback_exemption();
         std::fs::write(
             format!("{d}/sshd_config"),
             format!(
-                "Include {d}/sshd_config.d/*.conf\nPort {port}\nListenAddress 127.0.0.1\nHostKey {d}/host_key\nPidFile {d}/sshd.pid\n\
+                "Include {d}/sshd_config.d/*.conf\nPort {port}\n{pen}ListenAddress 127.0.0.1\nHostKey {d}/host_key\nPidFile {d}/sshd.pid\n\
                  PasswordAuthentication no\nPubkeyAuthentication yes\nUsePAM no\nStrictModes yes\nLogLevel ERROR\n\
                  Subsystem sftp /usr/lib/openssh/sftp-server\n"
             ),

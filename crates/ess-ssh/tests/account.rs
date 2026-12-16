@@ -2,6 +2,7 @@
 //! Looking at, locking, unlocking and deleting accounts on a real `sshd`. Needs `/usr/sbin/sshd`,
 //! `ssh-keygen` and root; without them every test skips itself.
 
+mod common;
 use ess_core::keys::generate_key;
 use ess_core::model::{KeyEntry, NewServer, Server, VaultData};
 use ess_ssh::{account_act, account_history, account_info, scan_host_key, AccountAction, HomeAction, Timeouts};
@@ -97,10 +98,11 @@ fn start() -> Option<Fx> {
     let _guard = STARTUP.lock().unwrap_or_else(|e| e.into_inner());
     for attempt in 1..=5 {
         let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let pen = common::loopback_exemption();
         std::fs::write(
             format!("{d}/sshd_config"),
             format!(
-                "Include {d}/sshd_config.d/*.conf\nPort {port}\nListenAddress 127.0.0.1\nHostKey {d}/host_key\nPidFile {d}/sshd.pid\n\
+                "Include {d}/sshd_config.d/*.conf\nPort {port}\n{pen}ListenAddress 127.0.0.1\nHostKey {d}/host_key\nPidFile {d}/sshd.pid\n\
                  PasswordAuthentication no\nPubkeyAuthentication yes\nUsePAM no\nStrictModes yes\nLogLevel ERROR\n\
                  Subsystem sftp /usr/lib/openssh/sftp-server\n"
             ),

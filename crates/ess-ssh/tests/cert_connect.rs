@@ -6,6 +6,7 @@
 //! Like `cert_login.rs` this needs `/usr/sbin/sshd`, `ssh-keygen` and root; without them every test
 //! skips itself. See `docs/ORG_DESIGN.md`, section "실험 결과: SSH 인증서 로그인".
 
+mod common;
 use ess_core::keys::{generate_key, EphemeralKey};
 use ess_core::model::{CredKind, Hop, KeyEntry, NewServer, Secret, Server, VaultData};
 use ess_ssh::{open_terminal_with, scan_host_key, Browser, OpenOptions, RunRequest, TerminalEvent, Timeouts};
@@ -115,10 +116,11 @@ fn start() -> Option<CertSshd> {
     let _guard = STARTUP.lock().unwrap_or_else(|e| e.into_inner());
     for attempt in 1..=5 {
         let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let pen = common::loopback_exemption();
         std::fs::write(
             format!("{d}/sshd_config"),
             format!(
-                "Port {port}\nListenAddress 127.0.0.1\nHostKey {d}/host_key\nPidFile {d}/sshd.pid\n\
+                "Port {port}\n{pen}ListenAddress 127.0.0.1\nHostKey {d}/host_key\nPidFile {d}/sshd.pid\n\
                  PasswordAuthentication no\nPubkeyAuthentication yes\nUsePAM no\nStrictModes yes\n\
                  TrustedUserCAKeys {d}/ca.pub\nAuthorizedPrincipalsFile {PRINCIPALS_DIR}/%u\n\
                  AllowUsers {user}\nLogLevel ERROR\nSubsystem sftp /usr/lib/openssh/sftp-server\n"

@@ -6,6 +6,7 @@
 //! login is done with the real `ssh` command line client. Modelled on `ess-ssh/tests/cert_login.rs`.
 //! Needs `/usr/sbin/sshd`, `ssh`, `ssh-keygen` and root; without them every test skips itself.
 
+mod common;
 use ess_host::ca::{issue_user_certificate, verify_issued, CaKey, CertRequest};
 use ess_host::principals::{
     parse_accepted_line, principals_file_content, sshd_dropin_snippet, username_from_key_id,
@@ -198,10 +199,11 @@ fn start(log_level: &str, with_agent: bool) -> Option<Sshd> {
             .local_addr()
             .unwrap()
             .port();
+        let pen = common::loopback_exemption();
         std::fs::write(
             format!("{d}/sshd_config"),
             format!(
-                "Port {port}\nListenAddress 127.0.0.1\nHostKey {d}/host_key\nPidFile {d}/sshd.pid\n\
+                "Port {port}\n{pen}ListenAddress 127.0.0.1\nHostKey {d}/host_key\nPidFile {d}/sshd.pid\n\
                  PasswordAuthentication no\nPubkeyAuthentication yes\nUsePAM no\nStrictModes yes\n\
                  {snippet}AllowUsers {user}\nLogLevel {log_level}\n"
             ),

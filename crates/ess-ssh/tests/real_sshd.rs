@@ -2,6 +2,7 @@
 //! End-to-end tests against a real OpenSSH `sshd` started on a random port with a
 //! throw-away system user. Skipped automatically when sshd / root is unavailable.
 
+mod common;
 use ess_core::keys::{authorized_line, generate_key, key_blob};
 use ess_core::model::{NewServer, VaultData};
 use ess_core::rotate::{rotate_key, Outcome, RotateOptions};
@@ -86,10 +87,11 @@ fn start_sshd_conf(initial_pub: &str, extra: &str) -> Option<Sshd> {
             let l = TcpListener::bind("127.0.0.1:0").unwrap();
             l.local_addr().unwrap().port()
         };
+        let pen = common::loopback_exemption();
         std::fs::write(
             format!("{d}/sshd_config"),
             format!(
-                "Include {d}/sshd_config.d/*.conf\nPort {port}\nListenAddress 127.0.0.1\nHostKey {d}/host_key\nPidFile {d}/sshd.pid\n\
+                "Include {d}/sshd_config.d/*.conf\nPort {port}\n{pen}ListenAddress 127.0.0.1\nHostKey {d}/host_key\nPidFile {d}/sshd.pid\n\
                  {extra}\nPasswordAuthentication no\nPubkeyAuthentication yes\nUsePAM no\nStrictModes yes\n\
                  AllowUsers {user}\nLogLevel ERROR\nSubsystem sftp /usr/lib/openssh/sftp-server\n"
             ),

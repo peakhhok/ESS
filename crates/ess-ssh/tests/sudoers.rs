@@ -3,6 +3,7 @@
 //! Needs `/usr/sbin/sshd`, `ssh-keygen`, `sudo` and root; without them every test skips itself. The tests run one at a
 //! time: some of them deliberately leave a broken sudo configuration in place for a moment.
 
+mod common;
 use ess_core::keys::generate_key;
 use ess_core::model::{KeyEntry, NewServer, Server, VaultData};
 use ess_ssh::{scan_host_key, sudo_rule_delete, sudo_rule_save, sudo_status, Admin, ChangeOutcome, SudoFileKind, SudoRule, Timeouts};
@@ -86,10 +87,11 @@ fn start() -> Option<Fx> {
     let _guard = STARTUP.lock().unwrap_or_else(|e| e.into_inner());
     for attempt in 1..=5 {
         let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let pen = common::loopback_exemption();
         std::fs::write(
             format!("{d}/sshd_config"),
             format!(
-                "Include {d}/sshd_config.d/*.conf\nPort {port}\nListenAddress 127.0.0.1\nHostKey {d}/host_key\nPidFile {d}/sshd.pid\n\
+                "Include {d}/sshd_config.d/*.conf\nPort {port}\n{pen}ListenAddress 127.0.0.1\nHostKey {d}/host_key\nPidFile {d}/sshd.pid\n\
                  PasswordAuthentication no\nPubkeyAuthentication yes\nUsePAM no\nStrictModes yes\nLogLevel ERROR\n\
                  Subsystem sftp /usr/lib/openssh/sftp-server\n"
             ),

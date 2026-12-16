@@ -6,6 +6,7 @@
 //! Like `real_sshd.rs` this needs `/usr/sbin/sshd`, `ssh-keygen` and root; without them every test
 //! skips itself. See `docs/ORG_DESIGN.md`, section "실험 결과: SSH 인증서 로그인".
 
+mod common;
 use ess_core::keys::generate_key;
 use russh::client::{self, AuthResult, Handle};
 use russh::keys::ssh_key::certificate::{Builder, CertType};
@@ -123,12 +124,7 @@ fn start_in(plain_pub: &str, principals: &str, log_level: &str, extra: &str, pri
     let pdir = if private_pdir { format!("{PRINCIPALS_DIR}.{user}") } else { PRINCIPALS_DIR.to_string() };
     sh(&format!("mkdir -p /run/sshd {pdir} && chmod 755 {pdir}"));
     std::fs::write(format!("{pdir}/{user}"), principals).unwrap();
-    let mut extra = extra.replace("{d}", &d);
-    // OpenSSH 9.8+ refuses a source address for a while after a few failed logins (PerSourcePenalties).
-    // These tests fail logins on purpose and reconnect from 127.0.0.1 at once, so exempt it where the option exists.
-    if openssh_at_least(9, 8) {
-        extra.push_str("\nPerSourcePenaltyExemptList 127.0.0.0/8,::1");
-    }
+    let extra = extra.replace("{d}", &d);
 
     // Same start-up discipline as real_sshd.rs: take a free port, start, and only accept the port when
     // OUR sshd is still alive; serialised so two tests are never handed the same port.
@@ -136,10 +132,11 @@ fn start_in(plain_pub: &str, principals: &str, log_level: &str, extra: &str, pri
     let _guard = STARTUP.lock().unwrap_or_else(|e| e.into_inner());
     for attempt in 1..=5 {
         let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let pen = common::loopback_exemption();
         std::fs::write(
             format!("{d}/sshd_config"),
             format!(
-                "Port {port}\nListenAddress 127.0.0.1\nHostKey {d}/host_key\nPidFile {d}/sshd.pid\n\
+                "Port {port}\n{pen}ListenAddress 127.0.0.1\nHostKey {d}/host_key\nPidFile {d}/sshd.pid\n\
                  PasswordAuthentication no\nPubkeyAuthentication yes\nUsePAM no\nStrictModes yes\n\
                  TrustedUserCAKeys {d}/ca.pub\nAuthorizedPrincipalsFile {pdir}/%u\n\
                  AllowUsers {user}\nLogLevel {log_level}\n{extra}\n"
@@ -177,15 +174,6 @@ struct Ephemeral {
 fn ephemeral() -> Ephemeral {
     let k = generate_key("cert-test", 1_700_000_000).unwrap();
     Ephemeral { private: k.private_openssh.expose().to_string(), public: k.public_openssh.clone() }
-}
-
-/// The installed OpenSSH is at least `major.minor` (from `ssh -V`, e.g. "OpenSSH_10.2p1 ...").
-fn openssh_at_least(major: u32, minor: u32) -> bool {
-    let out = Command::new("ssh").arg("-V").output().map(|o| format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr))).unwrap_or_default();
-    let Some(v) = out.split("OpenSSH_").nth(1) else { return false };
-    let mut it = v.split(|c: char| !c.is_ascii_digit()).filter(|x| !x.is_empty()).map(|x| x.parse::<u32>().unwrap_or(0));
-    let (a, b) = (it.next().unwrap_or(0), it.next().unwrap_or(0));
-    (a, b) >= (major, minor)
 }
 
 struct AcceptAny;
@@ -553,7 +541,7 @@ fn log_info_level_for_refused_certificates_has_the_reason_but_not_the_id() {
     assert!(log.contains("Certificate does not contain an authorized principal"), "{log}");
     // OpenSSH up to 9.x leaves the refused certificate's ID out at INFO; 10.x names it. Either way no account is
     // granted, so only the older behaviour is asserted where it is known to hold.
-    if !openssh_at_least(10, 0) {
+    if !common::openssh_at_least(10, 0) {
         assert!(!log.contains("bob#1"), "INFO does not name the refused certificate: {log}");
     }
 }
