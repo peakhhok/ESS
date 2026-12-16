@@ -120,7 +120,7 @@ fn tagged<'a>(text: &'a str, tag: &str) -> Option<&'a str> {
     text.lines().find_map(|l| l.strip_prefix(tag)).map(str::trim)
 }
 
-fn classify_sudo_error(msg: &str, gave_password: bool) -> Admin {
+pub(crate) fn classify_sudo_error(msg: &str, gave_password: bool) -> Admin {
     let m = msg.to_lowercase();
     if m.contains("incorrect password") || m.contains("sorry, try again") {
         Admin::WrongPassword

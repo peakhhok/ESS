@@ -67,6 +67,22 @@ pub struct KeyInfo {
     pub servers_using: usize,
     pub stale_on: usize,
     pub due_for_rotation: bool,
+    /// Password entries: the rules a rotation follows, when the password was last changed, and whether a
+    /// rotation was interrupted (a new password is waiting in the vault).
+    pub policy: Option<ess_core::pwpolicy::PasswordPolicy>,
+    pub changed_at: Option<u64>,
+    pub rotation_pending: bool,
+}
+
+/// What a password rotation is about to do (see [`Service::password_rotation_start`]).
+pub struct PasswordPlan {
+    pub label: String,
+    pub old: zeroize::Zeroizing<String>,
+    pub new: zeroize::Zeroizing<String>,
+    /// (server id, name) of every server that logs in with this entry.
+    pub servers: Vec<(String, String)>,
+    /// A new password from an interrupted rotation is being used again.
+    pub resumed: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -645,7 +661,10 @@ impl Service {
                     retired_at: k.retired_at,
                     servers_using: v.data.servers.iter().filter(|s| s.key_id == k.id).count(),
                     stale_on: v.data.servers.iter().filter(|s| s.stale_key_ids.contains(&k.id)).count(),
-                    due_for_rotation: due.contains(&k.id.as_str()),
+                    due_for_rotation: due.contains(&k.id.as_str()) || k.password_due(now),
+                    policy: k.policy,
+                    changed_at: k.changed_at,
+                    rotation_pending: k.next_password.is_some(),
                 })
                 .collect();
             let mut servers = v.data.servers.clone();
@@ -712,6 +731,106 @@ impl Service {
             }
             Err(e) => Err(e),
         }
+    }
+
+    /// Start a password rotation: choose the new password (or take the one an interrupted rotation left behind) and
+    /// write it to the vault **before** any server is touched, so no crash can lose it.
+    pub fn password_rotation_start(&self, id: &str, policy: Option<ess_core::pwpolicy::PasswordPolicy>) -> Result<PasswordPlan> {
+        self.with_vault_mut(|v| {
+            let servers: Vec<(String, String)> = v.data.servers.iter().filter(|s| s.key_id == id).map(|s| (s.id.clone(), s.name.clone())).collect();
+            let k = v.data.keys.iter_mut().find(|k| k.id == id).ok_or_else(|| Error::NotFound(format!("key {id}")))?;
+            if !k.is_password() {
+                return Err(Error::Invalid("this entry is a key, not a password".into()));
+            }
+            if servers.is_empty() {
+                return Err(Error::Invalid("no server uses this password".into()));
+            }
+            let resumed = k.next_password.is_some();
+            if !resumed {
+                let p = policy.or(k.policy).unwrap_or_default();
+                p.validate()?;
+                k.policy = Some(p);
+                k.next_password = Some(ess_core::model::Secret::new(p.generate()?));
+            }
+            let plan = PasswordPlan {
+                label: k.label.clone(),
+                old: zeroize::Zeroizing::new(k.private_openssh.expose().to_string()),
+                new: zeroize::Zeroizing::new(k.next_password.as_ref().map(|p| p.expose().to_string()).unwrap_or_default()),
+                servers,
+                resumed,
+            };
+            v.save(&self.path)?;
+            Ok(plan)
+        })
+    }
+
+    /// End a rotation. `Some(server ids)`: every server now has the new password - it becomes the entry's password
+    /// (and a kept `sudo` password that was the same as the login password follows). `None`: everything was put back,
+    /// so the unused new password is dropped.
+    pub fn password_rotation_finish(&self, id: &str, changed: Option<&[String]>) -> Result<()> {
+        let label = self.with_vault_mut(|v| {
+            let now = now();
+            let k = v.data.keys.iter_mut().find(|k| k.id == id).ok_or_else(|| Error::NotFound(format!("key {id}")))?;
+            let label = k.label.clone();
+            let old = k.private_openssh.expose().to_string();
+            match changed {
+                Some(ids) => {
+                    let Some(new) = k.next_password.take() else { return Err(Error::Invalid("no rotation is pending".into())) };
+                    k.private_openssh = new.clone();
+                    k.changed_at = Some(now);
+                    for sid in ids {
+                        if let Some(p) = v.data.sudo.get_mut(sid) {
+                            if p.expose() == old {
+                                *p = new.clone();
+                            }
+                        }
+                    }
+                }
+                None => k.next_password = None,
+            }
+            v.save(&self.path)?;
+            Ok(label)
+        })?;
+        match changed {
+            Some(ids) => self.activity("key", &format!("비밀번호를 회전했습니다: {label} (서버 {}대)", ids.len()), None),
+            None => self.activity("key", &format!("비밀번호 회전을 취소하고 원래대로 되돌렸습니다: {label}"), None),
+        }
+        Ok(())
+    }
+
+    /// Save (or, with `None`, remove) the rules a password entry follows.
+    pub fn password_policy_set(&self, id: &str, policy: Option<ess_core::pwpolicy::PasswordPolicy>) -> Result<()> {
+        if let Some(p) = &policy {
+            p.validate()?;
+        }
+        let label = self.with_vault_mut(|v| {
+            let k = v.data.keys.iter_mut().find(|k| k.id == id).ok_or_else(|| Error::NotFound(format!("key {id}")))?;
+            if !k.is_password() {
+                return Err(Error::Invalid("this entry is a key, not a password".into()));
+            }
+            k.policy = policy;
+            let label = k.label.clone();
+            v.save(&self.path)?;
+            Ok(label)
+        })?;
+        self.activity("key", &format!("비밀번호 규칙을 저장했습니다: {label}"), None);
+        Ok(())
+    }
+
+    /// Show a stored password: only after the vault (master) password is typed again. Returns the current password
+    /// and, when a rotation was interrupted, the pending one. The value is never written to the activity log.
+    pub fn password_reveal(&self, id: &str, master_password: &str) -> Result<(zeroize::Zeroizing<String>, Option<zeroize::Zeroizing<String>>)> {
+        no_personal_vault()?;
+        drop(Vault::load(&self.path, master_password)?);
+        let (label, cur, next) = self.with_vault(|v| {
+            let k = v.data.key(id)?;
+            if !k.is_password() {
+                return Err(Error::Invalid("this entry is a key, not a password".into()));
+            }
+            Ok((k.label.clone(), zeroize::Zeroizing::new(k.private_openssh.expose().to_string()), k.next_password.as_ref().map(|p| zeroize::Zeroizing::new(p.expose().to_string()))))
+        })?;
+        self.activity("key", &format!("저장된 비밀번호를 열어 보았습니다: {label}"), None);
+        Ok((cur, next))
     }
 
     pub fn rename_key(&self, id: &str, label: &str) -> Result<()> {

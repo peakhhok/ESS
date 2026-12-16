@@ -1073,6 +1073,162 @@ async fn rotate_key(
     r
 }
 
+// ---- password rotation ------------------------------------------------------------------
+
+#[derive(serde::Serialize)]
+struct PasswordServerResult {
+    server_id: String,
+    name: String,
+    /// `applied`, `not_applied`, `rolled_back`, `error`, `revert_failed` or `skipped`.
+    outcome: String,
+    detail: String,
+}
+
+#[derive(serde::Serialize)]
+struct PasswordRotationReport {
+    /// Every server has the new password and the vault holds it.
+    ok: bool,
+    /// An interrupted rotation's new password was used again.
+    resumed: bool,
+    servers: Vec<PasswordServerResult>,
+    /// A new password is still waiting in the vault (some server could not be put back).
+    pending: bool,
+}
+
+/// The sudo password to use on one server: typed, else the one kept for the server, else the login password.
+fn rotation_sudo(svc: &service::Service, server_id: &str, typed: Option<&str>, login: &str) -> zeroize::Zeroizing<String> {
+    if let Some(t) = typed.filter(|t| !t.is_empty()) {
+        return zeroize::Zeroizing::new(t.to_string());
+    }
+    if let Ok(Some(k)) = svc.sudo_password(server_id) {
+        return k;
+    }
+    zeroize::Zeroizing::new(login.to_string())
+}
+
+fn password_entry_with(key: &ess_core::model::KeyEntry, password: &str) -> ess_core::model::KeyEntry {
+    let mut k = key.clone();
+    k.private_openssh = ess_core::model::Secret::new(password);
+    k
+}
+
+/// Rotate a stored password: choose a new one by the entry's rules, change it on every server that uses it
+/// (checking each with a new login), and keep it in the vault only when all of them accepted it. When one server
+/// fails, the ones already changed are put back.
+#[tauri::command]
+async fn password_rotate(
+    state: State<'_, AppState>,
+    key_id: String,
+    policy: Option<ess_core::pwpolicy::PasswordPolicy>,
+    sudo_password: Option<String>,
+) -> R<PasswordRotationReport> {
+    let svc = state.svc.clone();
+    let plan = {
+        let (s, id) = (svc.clone(), key_id.clone());
+        blocking(move || s.password_rotation_start(&id, policy)).await?
+    };
+    let t = ess_ssh::Timeouts::default();
+    let mut rows: Vec<PasswordServerResult> = Vec::new();
+    let mut done: Vec<(String, zeroize::Zeroizing<String>)> = Vec::new(); // (server id, sudo password used)
+    let mut failed = false;
+    let label = format!("비밀번호 회전: {}", plan.label);
+    for (sid, name) in &plan.servers {
+        let mut row = PasswordServerResult { server_id: sid.clone(), name: name.clone(), outcome: "skipped".into(), detail: "앞의 서버에서 멈춰서 건드리지 않았습니다.".into() };
+        if !failed {
+            let sudo = rotation_sudo(&svc, sid, sudo_password.as_deref(), &plan.old);
+            let r = match svc.terminal_target(sid) {
+                Ok((server, key, via)) if key.id == key_id => ess_ssh::change_login_password(&server, &key, &via, &plan.new, Some(&sudo), t).await,
+                Ok(_) => Err(ess_core::Error::Invalid("이 서버는 다른 계정으로 접속하도록 되어 있어 비밀번호를 바꾸지 않았습니다.".into())),
+                Err(err) => Err(err),
+            };
+            match &r {
+                Ok(rep) if rep.outcome == ess_ssh::ChangeOutcome::Applied => {
+                    row.outcome = "applied".into();
+                    row.detail = rep.detail.clone();
+                    done.push((sid.clone(), sudo));
+                }
+                Ok(rep) => {
+                    row.outcome = outcome_key(rep.outcome).into();
+                    row.detail = rep.detail.clone();
+                    failed = true;
+                }
+                Err(err) => {
+                    row.outcome = "error".into();
+                    row.detail = err.to_string();
+                    failed = true;
+                }
+            }
+            match &r {
+                Ok(rep) => svc.record_change(sid, "password", &label, outcome_key(rep.outcome), &rep.detail),
+                Err(err) => svc.record_change(sid, "password", &label, "error", &err.to_string()),
+            }
+        }
+        rows.push(row);
+    }
+
+    let ids: Vec<String> = done.iter().map(|(s, _)| s.clone()).collect();
+    if !failed {
+        let (s, id) = (svc.clone(), key_id.clone());
+        let ids2 = ids.clone();
+        blocking(move || s.password_rotation_finish(&id, Some(&ids2))).await?;
+        return Ok(PasswordRotationReport { ok: true, resumed: plan.resumed, servers: rows, pending: false });
+    }
+
+    // one server refused: put the others back, newest first
+    let mut all_back = true;
+    for (sid, sudo) in done.iter().rev() {
+        let back_sudo = if sudo.as_str() == plan.old.as_str() { plan.new.as_str() } else { sudo.as_str() };
+        let r = match svc.terminal_target(sid) {
+            Ok((server, key, via)) => ess_ssh::change_login_password(&server, &password_entry_with(&key, &plan.new), &via, &plan.old, Some(back_sudo), t).await,
+            Err(err) => Err(err),
+        };
+        let (outcome, detail) = match &r {
+            Ok(rep) if rep.outcome == ess_ssh::ChangeOutcome::Applied => ("rolled_back", "다른 서버가 새 비밀번호를 받지 않아 이 서버도 옛 비밀번호로 되돌렸습니다.".to_string()),
+            Ok(rep) => ("revert_failed", rep.detail.clone()),
+            Err(err) => ("revert_failed", err.to_string()),
+        };
+        all_back &= outcome == "rolled_back";
+        if let Some(row) = rows.iter_mut().find(|r| &r.server_id == sid) {
+            row.outcome = outcome.into();
+            row.detail = detail.clone();
+        }
+        svc.record_change(sid, "password", &format!("{label} (되돌림)"), if outcome == "rolled_back" { "rolled_back" } else { "error" }, &detail);
+    }
+    // A resumed rotation may have changed servers in an earlier run that we did not reach this time, so its new
+    // password stays in the vault until the user finishes it.
+    let drop_pending = all_back && !plan.resumed;
+    if drop_pending {
+        let (s, id) = (svc.clone(), key_id.clone());
+        blocking(move || s.password_rotation_finish(&id, None)).await?;
+    }
+    Ok(PasswordRotationReport { ok: false, resumed: plan.resumed, servers: rows, pending: !drop_pending })
+}
+
+/// The rules of a password entry (`None` removes them).
+#[tauri::command]
+async fn password_policy_set(state: State<'_, AppState>, key_id: String, policy: Option<ess_core::pwpolicy::PasswordPolicy>) -> R<()> {
+    let svc = state.svc.clone();
+    blocking(move || svc.password_policy_set(&key_id, policy)).await
+}
+
+#[derive(serde::Serialize)]
+struct PasswordReveal {
+    current: String,
+    pending: Option<String>,
+}
+
+/// Show a stored password after the master password is typed again.
+#[tauri::command]
+async fn password_reveal(state: State<'_, AppState>, key_id: String, master_password: String) -> R<PasswordReveal> {
+    let svc = state.svc.clone();
+    let master = zeroize::Zeroizing::new(master_password);
+    blocking(move || {
+        let (cur, next) = svc.password_reveal(&key_id, &master)?;
+        Ok(PasswordReveal { current: cur.to_string(), pending: next.map(|p| p.to_string()) })
+    })
+    .await
+}
+
 // ---- file upload (SFTP) -------------------------------------------------------------
 
 #[derive(serde::Serialize)]
@@ -2410,6 +2566,9 @@ pub fn run() {
             set_sudo,
             sshd_change,
             sshd_set,
+            password_rotate,
+            password_policy_set,
+            password_reveal,
             report_fix,
             sudo_status,
             sudo_rule_preview,

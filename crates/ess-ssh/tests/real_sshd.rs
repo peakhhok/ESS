@@ -3144,3 +3144,69 @@ fn updates_and_accounts_are_read_over_real_ssh_and_a_bad_update_fails_cleanly() 
     let a = rt().block_on(ess_ssh::account_list(&f.server, &f.key, &[], Some("wrong"), tm)).unwrap();
     assert!(!a.privileged && a.admin != ess_ssh::Admin::Sudo);
 }
+
+// ---- password rotation -----------------------------------------------------------------------
+
+#[test]
+fn a_login_password_is_changed_on_the_server_and_the_new_one_is_checked() {
+    use ess_core::keys::new_password_entry;
+    use ess_ssh::{change_login_password, ChangeOutcome};
+    let Some(fx) = change_fixture() else { return };
+    let t = Timeouts::default();
+    let old = new_password_entry("pw", SUDO_PW, 1).unwrap();
+    // characters a shell would mangle: a colon, both quotes, `$`, a backtick, a backslash and a space
+    let new = "Pa:ss'w\"rd $x`y` \\z 9";
+
+    // wrong sudo password: nothing changes
+    let r = rt().block_on(change_login_password(&fx.server, &old, &[], new, Some("not-the-sudo-password"), t)).unwrap();
+    assert_eq!(r.outcome, ChangeOutcome::NotApplied, "{r:?}");
+    assert!(password_login_works(&fx, SUDO_PW) && !password_login_works(&fx, new));
+    // no sudo password at all: nothing changes
+    let r = rt().block_on(change_login_password(&fx.server, &old, &[], new, None, t)).unwrap();
+    assert_eq!(r.outcome, ChangeOutcome::NotApplied, "{r:?}");
+    assert!(password_login_works(&fx, SUDO_PW));
+
+    // the right one (the login password doubles as the sudo password here)
+    let r = rt().block_on(change_login_password(&fx.server, &old, &[], new, Some(SUDO_PW), t)).unwrap();
+    assert_eq!(r.outcome, ChangeOutcome::Applied, "{r:?}");
+    assert!(password_login_works(&fx, new), "the new password logs in");
+    assert!(!password_login_works(&fx, SUDO_PW), "the old one no longer does");
+
+    // an interrupted rotation that is run again finds the server already on the new password
+    let r = rt().block_on(change_login_password(&fx.server, &old, &[], new, Some(SUDO_PW), t)).unwrap();
+    assert_eq!(r.outcome, ChangeOutcome::Applied, "{r:?}");
+    assert!(r.detail.contains("이미"), "{r:?}");
+
+    // and on to the next one, now that the entry holds the current password
+    let cur = new_password_entry("pw", new, 1).unwrap();
+    let next = "Next-Pass-42!";
+    let r = rt().block_on(change_login_password(&fx.server, &cur, &[], next, Some(new), t)).unwrap();
+    assert_eq!(r.outcome, ChangeOutcome::Applied, "{r:?}");
+    assert!(password_login_works(&fx, next) && !password_login_works(&fx, new));
+}
+
+#[test]
+fn a_passwordless_sudoer_does_not_mistake_a_given_sudo_password_for_input() {
+    use ess_core::keys::new_password_entry;
+    use ess_ssh::{change_login_password, ChangeOutcome};
+    let Some(fx) = change_fixture() else { return };
+    std::fs::write(format!("/etc/sudoers.d/ess-test-{}", fx.sshd.user), format!("{} ALL=(ALL) NOPASSWD: ALL\n", fx.sshd.user)).unwrap();
+    let t = Timeouts::default();
+    let old = new_password_entry("pw", SUDO_PW, 1).unwrap();
+    let r = rt().block_on(change_login_password(&fx.server, &old, &[], "Fresh-Pass-3x", Some("whatever-this-is"), t)).unwrap();
+    assert_eq!(r.outcome, ChangeOutcome::Applied, "{r:?}");
+    assert!(password_login_works(&fx, "Fresh-Pass-3x") && !password_login_works(&fx, SUDO_PW));
+}
+
+#[test]
+fn a_key_login_or_a_bad_new_password_is_refused_before_the_server_is_touched() {
+    use ess_core::keys::new_password_entry;
+    use ess_ssh::change_login_password;
+    let Some(fx) = change_fixture() else { return };
+    let t = Timeouts::default();
+    let old = new_password_entry("pw", SUDO_PW, 1).unwrap();
+    assert!(rt().block_on(change_login_password(&fx.server, &fx.key, &[], "New-Pass-1x", Some(SUDO_PW), t)).is_err(), "a key entry is not a password");
+    assert!(rt().block_on(change_login_password(&fx.server, &old, &[], "two\nlines", Some(SUDO_PW), t)).is_err());
+    assert!(rt().block_on(change_login_password(&fx.server, &old, &[], "", Some(SUDO_PW), t)).is_err());
+    assert!(password_login_works(&fx, SUDO_PW));
+}

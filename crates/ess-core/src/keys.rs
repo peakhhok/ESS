@@ -58,6 +58,9 @@ pub fn generate_key(label: &str, now: u64) -> Result<KeyEntry> {
         created_at: now,
         retired_at: None,
         certificate: None,
+        policy: None,
+        changed_at: None,
+        next_password: None,
     })
 }
 
@@ -130,6 +133,9 @@ pub fn new_password_entry(label: &str, password: &str, now: u64) -> Result<KeyEn
         created_at: now,
         retired_at: None,
         certificate: None,
+        policy: None,
+        changed_at: None,
+        next_password: None,
     })
 }
 
@@ -186,6 +192,9 @@ pub fn import_private_key(label: &str, openssh_text: &str, passphrase: Option<&s
         created_at: now,
         retired_at: None,
         certificate: None,
+        policy: None,
+        changed_at: None,
+        next_password: None,
     })
 }
 

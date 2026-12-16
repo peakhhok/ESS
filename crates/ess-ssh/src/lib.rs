@@ -16,6 +16,7 @@ mod hashsum;
 mod install;
 mod logs;
 mod ops;
+mod pwchange;
 mod remedy;
 mod orgsessions;
 mod orgsrv;
@@ -45,6 +46,7 @@ pub use firewall::{firewall_change, firewall_change_with, firewall_status, firew
 pub use logs::{custom_log_files, fetch_logs, log_sources, CustomLogFile, CustomLogFiles, LogQuery, LogReport, LogSince, LogSource, LogSources};
 pub use orgsessions::{org_sessions, OrgSession};
 pub use orgsrv::{clean_org_label, org_access, org_check_login, org_emergency_install, org_enroll, org_leftovers, org_lock, org_purge, org_scan, org_unenroll, org_unlock, AccessOp, AccessResult, OrgPaths, OrgRole, OrgScan, ADMIN_GROUP, CA_FILE_MARK, ORG_LABEL_FILE, ROOT_GROUP, EMERGENCY_FILE_MARK};
+pub use pwchange::change_login_password;
 pub use remedy::{fix_apply, Remedy};
 pub use ops::{container_action, container_logs, containers_list, schedules_list, service_action, service_status, services_list, updates_apply, updates_changelog, updates_list, ChangelogReport, Container, ContainersReport, OpResult, PkgUpdate, ServiceUnit, ServicesReport, UpdatesReport};
 pub use install::{install_packages, InstallReport};

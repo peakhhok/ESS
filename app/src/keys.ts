@@ -1,4 +1,4 @@
-import { api, errText, events, type KeyInfo, type Outcome, type Overview, type RotationReport, type Server } from "./api";
+import { api, errText, events, type KeyInfo, type Outcome, type PasswordPolicy, type PasswordRotationReport, type Overview, type RotationReport, type Server } from "./api";
 import { ageDays, clear, copyText, field, fmtDate, h, modal, toast } from "./util";
 
 import { t } from "./i18n";
@@ -89,9 +89,12 @@ function card(k: KeyInfo): HTMLElement {
     pw ? h("span", { class: "pill warn", title: t("계정 비밀번호 · 암호화된 볼트에만 저장됩니다. 키보다 약하므로 가능하면 키로 바꾸세요.") }, t("비밀번호 방식")) : h("span", { class: "pill ok" }, t("키 방식")),
     k.retired_at !== null ? h("span", { class: "pill" }, t("퇴역 {0}", fmtDate(k.retired_at))) : null,
     k.retired_at !== null && expiryLabel(k) ? h("span", { class: "pill warn" }, expiryLabel(k)) : null,
-    k.due_for_rotation ? h("span", { class: "pill warn" }, t("{0}일 경과 · 회전 권장", days)) : null,
+    k.due_for_rotation ? h("span", { class: "pill warn" }, t("{0}일 경과 · 회전 권장", pw && k.changed_at ? ageDays(k.changed_at) : days)) : null,
+    k.rotation_pending ? h("span", { class: "pill bad", title: t("회전하다가 멈췄습니다. 다시 회전하면 이어서 진행합니다.") }, t("중단된 회전 있음")) : null,
     k.stale_on > 0 ? h("span", { class: "pill bad" }, t("서버 {0}대에 옛 키 잔존", k.stale_on)) : null,
     h("span", { class: "kinfo mono", title: pw ? "" : `${k.algorithm} · ${k.fingerprint}` }, pw ? "" : `${k.algorithm.replace("ssh-", "")} · ${short}`),
+    pw && k.retired_at === null ? icon("👁", t("비밀번호 보기 (마스터 비밀번호 필요)"), "", () => void revealDialog(k)) : null,
+    pw && k.retired_at === null ? icon("🔄", t("비밀번호 회전 (서버의 비밀번호도 바꿉니다)"), "", () => void rotatePasswordDialog(k)) : null,
     pw ? icon("🔑", t("저장된 비밀번호 바꾸기"), "", () => void changePasswordDialog(k)) : icon("⧉", t("공개키 복사"), "", () => void copyText(k.public_openssh, t("공개키를 복사했습니다"))),
     h("span", { class: "kinfo", title: t("생성 {0} ({1}일 전)", fmtDate(k.created_at), days) }, `${fmtDate(k.created_at)} · ${t("서버 {0}대", k.servers_using)}`),
     canDelete ? icon("🗑", t("삭제"), "danger", () => void deleteDialog(k)) : null);
@@ -142,6 +145,81 @@ async function changePasswordDialog(k: KeyInfo) {
     [{ label: t("취소"), kind: "ghost" }, { label: t("저장"), kind: "primary", run: async () => {
       try { await api.setPassword(k.id, pass.value); pass.value = ""; await reload(); toast(t("저장했습니다")); } catch (e) { toast(errText(e), "err"); return false; }
     } }]);
+}
+
+const DEFAULT_POLICY: PasswordPolicy = { min_len: 16, upper: true, lower: true, digit: true, symbol: true, no_ambiguous: true, max_age_days: 90 };
+
+/** Show a stored password after the master password is typed again; it hides itself again after a while. */
+async function revealDialog(k: KeyInfo) {
+  const master = h("input", { type: "password", autocomplete: "off", placeholder: t("마스터 비밀번호") }) as HTMLInputElement;
+  const shown = h("div", { style: "display:none" });
+  let timer: number | undefined;
+  const hide = () => { shown.style.display = "none"; clear(shown); };
+  const show = (label: string, value: string) => h("div", { style: "display:flex;gap:8px;align-items:center;margin:6px 0" },
+    h("span", { class: "hint", style: "min-width:90px" }, label),
+    h("code", { class: "mono", style: "user-select:all;word-break:break-all;flex:1" }, value),
+    h("button", { class: "btn small", type: "button", onclick: () => void copyText(value, t("복사했습니다 (클립보드는 잠시 뒤 비워 주세요)")) }, t("복사")));
+  await modal(t("'{0}' 비밀번호 보기", k.label), h("div", {},
+    field(t("마스터 비밀번호"), master, t("볼트를 연 비밀번호를 한 번 더 입력해야 보여 줍니다. 값은 30초 뒤에 다시 가려집니다.")),
+    shown),
+    [{ label: t("닫기"), kind: "ghost" }, { label: t("보기"), kind: "primary", run: async () => {
+      try {
+        const r = await api.passwordReveal(k.id, master.value);
+        master.value = "";
+        clear(shown);
+        shown.append(show(t("현재 비밀번호"), r.current));
+        if (r.pending) shown.append(show(t("회전 중인 새 비밀번호"), r.pending), h("div", { class: "hint" }, t("중단된 회전이 남아 있습니다. 어떤 서버에는 이 새 비밀번호가 이미 적용되어 있을 수 있습니다.")));
+        shown.style.display = "";
+        window.clearTimeout(timer);
+        timer = window.setTimeout(hide, 30_000);
+      } catch (e) { toast(errText(e), "err"); }
+      return false;
+    } }]);
+  window.clearTimeout(timer);
+  hide();
+}
+
+/** Pick the rules, then change the password on every server that uses this entry (each is checked with a new login). */
+async function rotatePasswordDialog(k: KeyInfo) {
+  const p0 = k.policy ?? DEFAULT_POLICY;
+  const servers = ov.servers.filter((s) => s.key_id === k.id);
+  if (!servers.length) return void toast(t("이 비밀번호를 쓰는 서버가 없습니다"), "err");
+  const len = h("input", { type: "number", min: "8", max: "64", value: String(p0.min_len), style: "width:80px" }) as HTMLInputElement;
+  const box = (label: string, on: boolean) => { const c = h("input", { type: "checkbox", checked: on }) as HTMLInputElement; return { c, el: h("label", { class: "rotrow", style: "display:inline-flex;gap:6px;margin-right:14px" }, c, label) }; };
+  const up = box(t("대문자"), p0.upper), lo = box(t("소문자"), p0.lower), di = box(t("숫자"), p0.digit), sy = box(t("기호"), p0.symbol), am = box(t("헷갈리는 글자(0 O 1 l I |) 빼기"), p0.no_ambiguous);
+  const age = h("input", { type: "number", min: "0", max: "3650", value: String(p0.max_age_days), style: "width:80px" }) as HTMLInputElement;
+  const sudo = h("input", { type: "password", autocomplete: "off", placeholder: t("비워 두면 서버에 저장해 둔 것 → 로그인 비밀번호 순서로 씁니다") }) as HTMLInputElement;
+  const result = h("div", { style: "margin-top:10px" });
+  const policy = (): PasswordPolicy => ({ min_len: Math.floor(Number(len.value) || 16), upper: up.c.checked, lower: lo.c.checked, digit: di.c.checked, symbol: sy.c.checked, no_ambiguous: am.c.checked, max_age_days: Math.max(0, Math.floor(Number(age.value) || 0)) });
+  const names = servers.map((s) => `${s.name} (${s.user}@${s.host})`).join(", ");
+  const body = h("div", {},
+    k.rotation_pending ? h("div", { class: "callout warn" }, t("이전 회전이 중간에 멈춰 있습니다. 같은 새 비밀번호로 이어서 진행하며, 아래 규칙은 이번에는 쓰이지 않습니다.")) : null,
+    h("div", { class: "callout" }, t("새 비밀번호를 만들어 아래 서버의 계정 비밀번호를 실제로 바꿉니다. 서버마다 새 비밀번호로 다시 로그인되는지 확인하고, 한 곳이라도 실패하면 이미 바꾼 서버도 원래대로 되돌립니다. 모두 성공했을 때만 볼트의 비밀번호를 바꿉니다.")),
+    field(t("대상 서버 {0}대", servers.length), h("div", { class: "hint" }, names)),
+    field(t("길이"), len),
+    field(t("들어갈 글자"), h("div", {}, up.el, lo.el, di.el, sy.el, am.el)),
+    field(t("회전 권장 주기(일)"), age, t("0 = 알리지 않음. 이 기간이 지나면 이 항목에 '회전 권장'이 표시됩니다.")),
+    field(t("sudo 비밀번호 (선택)"), sudo, t("로그인 계정이 root 가 아니면 sudo 로 비밀번호를 바꿉니다. 이 서버들의 sudo 비밀번호가 로그인 비밀번호와 같다면 비워 두세요.")),
+    result);
+  const render = (r: PasswordRotationReport) => {
+    clear(result);
+    const label = (o: string) => ({ applied: t("바뀜"), not_applied: t("바꾸지 않음"), rolled_back: t("원래대로 되돌림"), error: t("오류"), revert_failed: t("되돌리지 못함"), skipped: t("건드리지 않음"), auto_restore_pending: t("확인 필요") } as Record<string, string>)[o] ?? o;
+    result.append(h("div", { class: `callout ${r.ok ? "" : "warn"}` }, r.ok
+      ? t("모든 서버의 비밀번호를 바꾸고 새 비밀번호로 로그인되는 것을 확인했습니다. 볼트에도 저장했습니다.")
+      : r.pending ? t("회전을 끝내지 못했고, 일부 서버를 원래대로 되돌리지 못했습니다. 아래를 확인하고, 다시 회전하면 이어서 진행합니다.") : t("회전하지 못했습니다. 서버와 볼트의 비밀번호는 원래대로입니다.")),
+      ...r.servers.map((s) => h("div", { class: "hint", style: "margin:4px 0" }, `${s.outcome === "applied" ? "✔" : s.outcome === "skipped" ? "–" : "✕"} ${s.name} — ${label(s.outcome)}: ${s.detail}`)));
+  };
+  await modal(t("'{0}' 비밀번호 회전", k.label), body, [{ label: t("닫기"), kind: "ghost" }, { label: t("회전 실행"), kind: "primary", run: async () => {
+    clear(result);
+    result.append(h("div", { class: "muted" }, t("서버마다 바꾸고 새 비밀번호로 로그인해 확인하는 중입니다…")));
+    try {
+      const r = await api.passwordRotate(k.id, policy(), sudo.value || null);
+      sudo.value = "";
+      render(r);
+      await reload();
+    } catch (e) { clear(result); toast(errText(e), "err"); }
+    return false;
+  } }], { wide: true });
 }
 
 async function renameDialog(k: KeyInfo) {

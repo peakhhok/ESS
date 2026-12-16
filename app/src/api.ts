@@ -118,6 +118,28 @@ export interface KeyInfo {
   servers_using: number;
   stale_on: number;
   due_for_rotation: boolean;
+  /** Password entries: the rules a rotation follows, when the password was last changed, and an interrupted rotation. */
+  policy?: PasswordPolicy | null;
+  changed_at?: number | null;
+  rotation_pending?: boolean;
+}
+
+export interface PasswordPolicy {
+  min_len: number;
+  upper: boolean;
+  lower: boolean;
+  digit: boolean;
+  symbol: boolean;
+  no_ambiguous: boolean;
+  /** Days until a rotation is recommended; 0 = never. */
+  max_age_days: number;
+}
+
+export interface PasswordRotationReport {
+  ok: boolean;
+  resumed: boolean;
+  pending: boolean;
+  servers: { server_id: string; name: string; outcome: "applied" | "not_applied" | "rolled_back" | "error" | "revert_failed" | "skipped" | "auto_restore_pending"; detail: string }[];
 }
 
 export interface Settings {
@@ -496,7 +518,7 @@ export interface ChangeRecord {
   at: number;
   server_id: string;
   server_name: string;
-  kind: "firewall" | "sshd" | "ai" | "account" | "sudo" | "fix";
+  kind: "firewall" | "sshd" | "ai" | "account" | "sudo" | "fix" | "password";
   summary: string;
   outcome: "applied" | "rolled_back" | "auto_restore_pending" | "not_applied" | "error";
   detail: string;
@@ -664,6 +686,9 @@ export const api = {
   renameKey: (id: string, label: string) => invoke<void>("rename_key", { id, label }),
   addPassword: (label: string, password: string) => invoke<void>("add_password", { label, password }),
   setPassword: (id: string, password: string) => invoke<void>("set_password", { id, password }),
+  passwordRotate: (keyId: string, policy: PasswordPolicy, sudoPassword: string | null) => invoke<PasswordRotationReport>("password_rotate", { keyId, policy, sudoPassword }),
+  passwordPolicySet: (keyId: string, policy: PasswordPolicy | null) => invoke<void>("password_policy_set", { keyId, policy }),
+  passwordReveal: (keyId: string, masterPassword: string) => invoke<{ current: string; pending: string | null }>("password_reveal", { keyId, masterPassword }),
   backupExport: (masterPassword: string, backupPassword: string, options: BackupOptions) => invoke<string | null>("backup_export", { masterPassword, backupPassword, options }),
   vaultInfo: () => invoke<VaultInfo>("vault_info"),
   backupPick: () => invoke<string | null>("backup_pick"),

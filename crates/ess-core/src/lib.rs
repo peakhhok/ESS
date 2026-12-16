@@ -12,6 +12,7 @@ pub mod hashcmp;
 pub mod keys;
 pub mod localfs;
 pub mod model;
+pub mod pwpolicy;
 pub mod rotate;
 pub mod activity;
 pub mod reportstore;

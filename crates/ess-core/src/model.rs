@@ -65,9 +65,27 @@ pub struct KeyEntry {
     /// set exactly when `kind` is [`CredKind::Cert`]. Memory only: never written to the vault.
     #[serde(skip)]
     pub certificate: Option<String>,
+    /// Password entries: the rules a new password must follow (also used to remind of rotation).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub policy: Option<crate::pwpolicy::PasswordPolicy>,
+    /// Password entries: when the password was last changed through ESS (rotation); `created_at` before that.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changed_at: Option<u64>,
+    /// Password entries: the new password of a rotation that is under way (or was interrupted). It is
+    /// written to the vault *before* any server is touched, so a crash can never lose it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_password: Option<Secret>,
 }
 
 impl KeyEntry {
+    /// A password older than its policy's reminder (`max_age_days`, 0 = none).
+    pub fn password_due(&self, now: u64) -> bool {
+        match (&self.policy, self.is_password()) {
+            (Some(p), true) if p.max_age_days > 0 && self.is_active() => now.saturating_sub(self.changed_at.unwrap_or(self.created_at)) > p.max_age_days as u64 * 86_400,
+            _ => false,
+        }
+    }
+
     pub fn is_active(&self) -> bool {
         self.retired_at.is_none()
     }
