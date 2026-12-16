@@ -1399,3 +1399,41 @@ select.org-gold, option.org-gold { color: #e5b400; }
 .org-team-row { flex-direction: column; align-items: stretch; gap: 6px; }
 .org-team-servers { display: flex; flex-wrap: wrap; gap: 6px; }
 .org-grant-add { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+
+/* 전체 점검 */
+.fl-page .db-card { margin-bottom: 14px; }
+.fl-controls { padding: 12px 14px; }
+.fl-picks { display: flex; flex-wrap: wrap; gap: 6px 16px; margin-bottom: 10px; }
+.fl-pick { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+.fl-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.fl-bar { height: 6px; border-radius: 3px; background: var(--panel-2); margin-top: 10px; overflow: hidden; }
+.fl-bar-in { height: 100%; background: var(--accent); transition: width .3s; }
+.fl-note { font-size: 12px; padding: 8px 12px 0; }
+.fl-controls .fl-note { padding: 10px 0 0; }
+.fl-scroll { overflow-x: auto; padding: 8px 12px 12px; }
+.fl-table { border-collapse: separate; border-spacing: 3px; width: 100%; }
+.fl-table th { font-size: 11px; font-weight: 600; color: var(--muted); text-align: center; padding: 4px 6px; white-space: nowrap; }
+.fl-table th:first-child, .fl-table td.fl-name { text-align: left; }
+.fl-name { white-space: nowrap; }
+.fl-open { text-decoration: none; color: var(--text); font-weight: 600; }
+.fl-open:hover { text-decoration: underline; }
+.fl-c { text-align: center; border-radius: 6px; padding: 7px 8px; min-width: 52px; font-weight: 700; cursor: pointer; border: 1px solid var(--line); background: var(--panel-2); }
+.fl-c.good { color: var(--accent); background: #0b2a20; border-color: #14513c; }
+.fl-c.info { color: #93c5fd; background: #0d1f3a; border-color: #1e3a66; }
+.fl-c.warn { color: var(--warn); background: #2b2208; border-color: #6b5313; }
+.fl-c.unknown { color: var(--muted); }
+.fl-c.bad { color: var(--danger); background: #2e1113; border-color: #7f1d1d; }
+.fl-c.na { color: var(--muted); cursor: default; opacity: .5; }
+.fl-c:not(.na):hover { filter: brightness(1.25); }
+.fl-when { white-space: nowrap; font-size: 12px; }
+.fl-err { color: var(--warn); font-size: 12px; }
+.fl-row.busy { opacity: .75; }
+.fl-pad { padding: 14px; }
+.fl-common > div:not(.db-card-h):not(.fl-note) { margin: 8px 12px; }
+.fl-issue { padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel-2); margin-bottom: 8px; }
+.fl-i-h { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.fl-i-t { font-weight: 600; flex: 1 1 260px; }
+.fl-i-ic { font-weight: 700; }
+.fl-i-ic.bad { color: var(--danger); } .fl-i-ic.warn { color: var(--warn); } .fl-i-ic.unknown { color: var(--muted); }
+.fl-i-s { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.fl-chip { padding: 2px 10px; }

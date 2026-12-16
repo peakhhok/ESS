@@ -28,22 +28,22 @@ const ORDER: Grade[] = ["bad", "warn", "unknown", "info", "good"];
 
 // ---- the user's verdicts on findings (조치 완료 · 오탐 · 위험 감수), kept in the vault ----
 
-type NoteMap = Map<string, ReportNote>;
-const nkey = (section: string, title: string) => `${section}\u0000${title}`;
+export type NoteMap = Map<string, ReportNote>;
+export const nkey = (section: string, title: string) => `${section}\u0000${title}`;
 const NOTE: Record<string, { label: string; icon: string; cls: string }> = {
   fixed: { label: t("조치 완료"), icon: "✔", cls: "fixed" },
   false_positive: { label: t("오탐"), icon: "✓", cls: "fp" },
   accepted: { label: t("위험 감수"), icon: "!", cls: "acc" },
 };
 /** A note that takes the finding out of the count (a false alarm, or a risk the user accepts). */
-const waives = (n: ReportNote | undefined): n is ReportNote => !!n && (n.status === "false_positive" || n.status === "accepted");
-const problem = (g: Grade) => g === "bad" || g === "warn" || g === "unknown";
+export const waives = (n: ReportNote | undefined): n is ReportNote => !!n && (n.status === "false_positive" || n.status === "accepted");
+export const problem = (g: Grade) => g === "bad" || g === "warn" || g === "unknown";
 const noteCache = new Map<string, NoteMap>();
 /** The fix that was just applied: the next report shows how it went and whether the finding is really gone. */
 let lastFix: { id: string; title: string; label: string; detail: string } | null = null;
 
 /** The score with waived findings taken out. */
-function adjusted(r: SecurityReport, notes: NoteMap): { score: number; waived: number } {
+export function adjusted(r: SecurityReport, notes: NoteMap): { score: number; waived: number } {
   let score = r.score;
   let waived = 0;
   for (const s of r.sections) for (const c of s.checks) {
@@ -75,6 +75,11 @@ const noteText = (n: ReportNote) => t("[{0}로 표시{1}]", NOTE[n.status]?.labe
 let chosen: string | null = null;
 /** Open the security pages with this server already picked. */
 export function chooseSecurityServer(id: string) { chosen = id; }
+/** A report just read by the overview check: opening that server's report page shows it at once instead of checking again. */
+export function primeSecurityReport(id: string, report: SecurityReport, notes: NoteMap) {
+  cache.set(id, { at: Date.now(), report });
+  noteCache.set(id, notes);
+}
 let onlyProblems = false;
 const cache = new Map<string, { at: number; report: SecurityReport }>();
 
