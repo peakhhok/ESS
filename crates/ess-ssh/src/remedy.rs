@@ -28,8 +28,64 @@ pub struct Remedy {
     pub args: Vec<String>,
     /// Button text.
     pub label: String,
-    /// What will change, one plain-language line each (shown before anything is touched).
+    /// What will change, one plain-language line each (shown before anything is touched). A `{NAME}` in a line
+    /// stands for the value of the adjustable setting `NAME` (see `params`) and is filled in by the dialog.
     pub preview: Vec<String>,
+    /// Values the user may adjust before applying. Each is also an `NAME=value` entry of `args`, where the dialog
+    /// puts the chosen value back; the server checks it again against [`FIX_RANGES`] and its option table.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub params: Vec<Param>,
+}
+
+/// One adjustable value of a [`Remedy`]: a number inside a range, or one of a few words.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Param {
+    pub name: String,
+    pub label: String,
+    /// `number` or `choice`.
+    pub kind: &'static str,
+    pub min: u32,
+    pub max: u32,
+    /// Unit shown after a number (`초`).
+    pub unit: String,
+    /// For `choice`: the words, weakest first.
+    pub options: Vec<String>,
+    pub recommended: String,
+    /// What the server has now, when the report read it.
+    pub current: Option<String>,
+    /// For `number`: a smaller value is the stricter one (a shorter time-out).
+    pub lower_is_stricter: bool,
+}
+
+impl Param {
+    pub fn number(name: &str, label: &str, unit: &str, recommended: u32, current: Option<u32>) -> Param {
+        let (min, max) = fix_range(name).unwrap_or((0, 0));
+        Param { name: name.into(), label: label.into(), kind: "number", min, max, unit: unit.into(), options: Vec::new(), recommended: recommended.to_string(), current: current.map(|c| c.to_string()), lower_is_stricter: true }
+    }
+
+    pub fn choice(name: &str, label: &str, options: &[&str], recommended: &str, current: Option<&str>) -> Param {
+        Param { name: name.into(), label: label.into(), kind: "choice", min: 0, max: 0, unit: String::new(), options: options.iter().map(|o| o.to_string()).collect(), recommended: recommended.into(), current: current.map(str::to_string), lower_is_stricter: false }
+    }
+}
+
+/// Numbers a fix may use, checked again on the server side (name, smallest, largest).
+const FIX_RANGES: &[(&str, u32, u32)] = &[("TMOUT", 60, 3600), ("ClientAliveInterval", 30, 900), ("ClientAliveCountMax", 1, 10)];
+
+fn fix_range(name: &str) -> Option<(u32, u32)> {
+    FIX_RANGES.iter().find(|(n, _, _)| *n == name).map(|(_, lo, hi)| (*lo, *hi))
+}
+
+/// Refuse a number outside the range the fix allows.
+fn check_ranges(pairs: &[(String, String)]) -> Result<()> {
+    for (k, v) in pairs {
+        if let Some((lo, hi)) = fix_range(k) {
+            let n: u32 = v.parse().map_err(|_| Error::Invalid(format!("{k}: '{v}' is not a number")))?;
+            if !(lo..=hi).contains(&n) {
+                return Err(Error::Invalid(format!("{k} must be between {lo} and {hi}")));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Value of `args` that switches password login off (both the password and the PAM keyboard route).
@@ -52,7 +108,13 @@ const BANNER_FILE: &str = "/etc/issue.net";
 impl Remedy {
     /// Set sshd options (`Key`, `value`) with the safe sshd procedure.
     pub fn sshd(label: &str, settings: &[(&str, &str)], preview: &[&str]) -> Remedy {
-        Remedy { kind: "sshd".into(), args: settings.iter().map(|(k, v)| format!("{k}={v}")).collect(), label: label.into(), preview: preview.iter().map(|s| s.to_string()).collect() }
+        Remedy { kind: "sshd".into(), args: settings.iter().map(|(k, v)| format!("{k}={v}")).collect(), label: label.into(), preview: preview.iter().map(|s| s.to_string()).collect(), params: Vec::new() }
+    }
+
+    /// The same fix with values the user may adjust (see [`Param`]).
+    pub fn with_params(mut self, params: Vec<Param>) -> Remedy {
+        self.params = params;
+        self
     }
 
     /// Switch password login off.
@@ -66,26 +128,28 @@ impl Remedy {
                 "그 뒤로는 키가 없는 계정은 이 서버에 들어올 수 없습니다. 모든 계정에 키가 등록되어 있는지 먼저 확인하세요.".into(),
                 "지금 쓰는 키로 새로 접속이 되는지 확인하고, 안 되면 서버가 스스로 원래대로 되돌립니다.".into(),
             ],
+            params: Vec::new(),
         }
     }
 
     /// Take permission bits away (`mode` is a symbolic removal such as `go-w`, `o-rwx`).
     /// `target` is a path, or `~user` for a user's home folder.
     pub fn chmod(label: &str, targets: &[(String, &str)], preview: &[String]) -> Remedy {
-        Remedy { kind: "chmod".into(), args: targets.iter().map(|(t, m)| format!("{t}:{m}")).collect(), label: label.into(), preview: preview.to_vec() }
+        Remedy { kind: "chmod".into(), args: targets.iter().map(|(t, m)| format!("{t}:{m}")).collect(), label: label.into(), preview: preview.to_vec(), params: Vec::new() }
     }
 
-    /// End an idle login shell after 10 minutes.
-    pub fn tmout() -> Remedy {
+    /// End an idle login shell after a while (default 10 minutes; `current` = the value found on the server).
+    pub fn tmout(current: Option<u32>) -> Remedy {
         Remedy {
             kind: "tmout".into(),
-            args: Vec::new(),
-            label: "셸 자동 종료 켜기 (10분)".into(),
+            args: vec!["TMOUT=600".into()],
+            label: "셸 자동 종료 켜기".into(),
             preview: vec![
-                format!("{TMOUT_FILE} 파일을 새로 만들어 TMOUT=600 을 씁니다 (이미 있으면 건드리지 않습니다)."),
-                "10분 동안 입력이 없으면 로그인 셸이 끝납니다. 새로 로그인하는 세션부터 적용되고, 지금 열려 있는 세션은 그대로입니다.".into(),
+                format!("{TMOUT_FILE} 파일을 새로 만들어 TMOUT={{TMOUT}} 을 씁니다 (이미 있으면 건드리지 않습니다)."),
+                "{TMOUT}초 동안 입력이 없으면 로그인 셸이 끝납니다. 새로 로그인하는 세션부터 적용되고, 지금 열려 있는 세션은 그대로입니다.".into(),
                 "오래 걸리는 작업은 tmux·screen·nohup 안에서 돌리면 영향을 받지 않습니다.".into(),
             ],
+            params: vec![Param::number("TMOUT", "입력이 없으면 셸을 끝낼 때까지", "초", 600, current)],
         }
     }
 
@@ -99,6 +163,7 @@ impl Remedy {
                 format!("{AT_ALLOW_FILE} 파일을 새로 만들어 root 한 줄만 적습니다 (이미 있으면 건드리지 않습니다)."),
                 "그 뒤로는 목록에 있는 계정만 at 로 예약 작업을 만들 수 있습니다. 필요한 계정은 이 파일에 한 줄씩 추가하면 됩니다.".into(),
             ],
+            params: Vec::new(),
         }
     }
 
@@ -113,6 +178,7 @@ impl Remedy {
                 format!("sshd 설정에 Banner {BANNER_FILE} 를 씁니다. 접속하는 사람에게 로그인 전에 이 글이 보입니다."),
                 "경고문은 파일을 직접 고쳐서 바꿀 수 있습니다.".into(),
             ],
+            params: Vec::new(),
         }
     }
 }
@@ -217,15 +283,15 @@ fi
     Ok(s)
 }
 
-fn tmout_script() -> String {
+fn tmout_script(secs: u32) -> String {
     format!(
         r#"f='{TMOUT_FILE}'
 [ -d /etc/profile.d ] || {{ echo ESS_ERR_NODIR; exit 0; }}
 [ ! -e "$f" ] || {{ echo ESS_ERR_EXISTS; exit 0; }}
 umask 022
 cat > "$f" <<'ESS_TM'
-# Added by EasySecureSSH: end an idle login shell after 10 minutes.
-TMOUT=600
+# Added by EasySecureSSH: end an idle login shell after {secs} seconds without input.
+TMOUT={secs}
 readonly TMOUT
 export TMOUT
 ESS_TM
@@ -319,6 +385,16 @@ fn summary(d: &Done) -> String {
 
 // ---- apply ----------------------------------------------------------------------------------
 
+/// The time-out of a `tmout` fix: `TMOUT=<seconds>` (none given = 600), inside the allowed range.
+fn tmout_seconds(args: &[String]) -> Result<u32> {
+    let pairs = parse_settings(args)?;
+    if pairs.iter().any(|(k, _)| k != "TMOUT") || pairs.len() > 1 {
+        return Err(Error::Invalid("unexpected argument for the time-out fix".into()));
+    }
+    check_ranges(&pairs)?;
+    Ok(pairs.first().map(|(_, v)| v.parse().unwrap_or(600)).unwrap_or(600))
+}
+
 fn parse_settings(args: &[String]) -> Result<Vec<(String, String)>> {
     args.iter()
         .map(|a| a.split_once('=').map(|(k, v)| (k.to_string(), v.to_string())).ok_or_else(|| Error::Invalid(format!("'{a}' is not Key=value"))))
@@ -334,6 +410,7 @@ pub async fn fix_apply(server: &Server, key: &KeyEntry, via: &[Hop], sudo_passwo
                 return sshd_change(server, key, via, sudo_password, SshdChange::PasswordLoginOff, timeouts).await;
             }
             let pairs = parse_settings(args)?;
+            check_ranges(&pairs)?;
             sshd_set_more(server, key, via, sudo_password, &pairs, MORE_OPTIONS, timeouts).await
         }
         "banner" => {
@@ -350,7 +427,10 @@ pub async fn fix_apply(server: &Server, key: &KeyEntry, via: &[Hop], sudo_passwo
             })
         }
         "chmod" => file_fix(server, key, via, sudo_password, chmod_script(args)?, timeouts, true).await,
-        "tmout" => file_fix(server, key, via, sudo_password, tmout_script(), timeouts, true).await,
+        "tmout" => {
+            let secs = tmout_seconds(args)?;
+            file_fix(server, key, via, sudo_password, tmout_script(secs), timeouts, true).await
+        }
         "at_allow" => file_fix(server, key, via, sudo_password, at_allow_script(), timeouts, true).await,
         other => Err(Error::Invalid(format!("unknown fix '{other}'"))),
     }
@@ -445,6 +525,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn adjustable_numbers_stay_inside_their_range_and_cannot_carry_anything_else() {
+        let ok = |a: &[&str]| tmout_seconds(&a.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        assert_eq!(ok(&[]).unwrap(), 600);
+        assert_eq!(ok(&["TMOUT=60"]).unwrap(), 60);
+        assert_eq!(ok(&["TMOUT=3600"]).unwrap(), 3600);
+        for bad in ["TMOUT=59", "TMOUT=3601", "TMOUT=", "TMOUT=-1", "TMOUT=1e3", "TMOUT=600 ", "TMOUT=0x10", "FOO=600"] {
+            assert!(ok(&[bad]).is_err(), "{bad}");
+        }
+        assert!(ok(&["TMOUT=600", "TMOUT=700"]).is_err(), "only one value");
+        let p = |k: &str, v: &str| vec![(k.to_string(), v.to_string())];
+        assert!(check_ranges(&p("ClientAliveInterval", "30")).is_ok() && check_ranges(&p("ClientAliveInterval", "900")).is_ok());
+        assert!(check_ranges(&p("ClientAliveInterval", "29")).is_err() && check_ranges(&p("ClientAliveInterval", "901")).is_err());
+        assert!(check_ranges(&p("ClientAliveCountMax", "0")).is_err(), "0 would switch the clean-up off");
+        assert!(check_ranges(&p("ClientAliveCountMax", "10")).is_ok() && check_ranges(&p("ClientAliveCountMax", "11")).is_err());
+        assert!(check_ranges(&p("LogLevel", "anything")).is_ok(), "words are checked by the option table, not here");
+    }
+
+    #[test]
     fn only_plain_paths_and_removals_are_accepted() {
         assert!(path_ok("/etc/passwd") && path_ok("/home/hhok") && path_ok("/root") && path_ok("/var/log/auth.log"));
         for bad in ["etc/passwd", "/etc/../root", "/etc/a b", "/etc/a;rm", "/tmp/x", "/etc/$(id)", "/etc/'x", "/usr/bin/sudo", "/etc//x"] {
@@ -491,7 +589,7 @@ mod tests {
 
     #[test]
     fn scripts_for_the_new_files_never_overwrite_one_that_exists() {
-        for s in [tmout_script(), at_allow_script()] {
+        for s in [tmout_script(600), at_allow_script()] {
             assert!(s.contains("ESS_ERR_EXISTS") && s.contains("ESS_NEW"), "{s}");
         }
         assert!(banner_script().contains("ESS_KEEP"));

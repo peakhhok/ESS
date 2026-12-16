@@ -6,7 +6,7 @@
 // user agrees changes it — remembering the old state, logging in again to prove access still works,
 // undoing everything when it does not — and then checks the server again to see the finding is gone.
 
-import { api, errText, type AccountKey, type SecurityRemedy, type ChangeReport, type Grade, type KeyInfo, type Overview, type ReportNote, type SecurityBaseline, type SavedReportInfo, type SecurityCheck, type SecurityEvidence, type SecurityReport, type ServerAccount } from "./api";
+import { api, errText, type AccountKey, type SecurityRemedy, type SecurityRemedyParam, type ChangeReport, type Grade, type KeyInfo, type Overview, type ReportNote, type SecurityBaseline, type SavedReportInfo, type SecurityCheck, type SecurityEvidence, type SecurityReport, type ServerAccount } from "./api";
 import { adminProblem } from "./sshd";
 import { attachToAi } from "./aichat";
 import { clear, copyText, h, modal, toast, type ModalAction } from "./util";
@@ -278,20 +278,76 @@ export function renderSecurity(container: HTMLElement, ov: Overview, go: (page: 
   async function applyFix(id: string, c: SecurityCheck, rm: SecurityRemedy) {
     const pw = h("input", { type: "password", autocomplete: "off", placeholder: t("sudo 비밀번호 (서버에 저장해 둔 것이 있으면 비워 두세요)"), style: "width:100%;margin-top:8px" }) as HTMLInputElement;
     const err = h("div", {});
+    const params = rm.params ?? [];
+    // the values as chosen now (the recommended ones to begin with)
+    const values = new Map<string, string>(params.map((p) => [p.name, p.recommended]));
+    const inputs = new Map<string, HTMLInputElement | HTMLSelectElement>();
+    const previewEl = h("ul", { style: "margin:0 0 8px 18px;padding:0" });
+    const paintPreview = () => {
+      clear(previewEl);
+      for (const line of rm.preview) previewEl.append(h("li", {}, tr(line).replace(/\{(\w+)\}/g, (m, k: string) => (values.has(k) ? values.get(k)! : m))));
+    };
+    /** Why a value is not acceptable (empty = fine), and whether it is weaker than the recommendation. */
+    const judge = (p: SecurityRemedyParam, v: string): { bad: string; weak: boolean } => {
+      if (p.kind === "choice") {
+        const i = p.options.indexOf(v), r = p.options.indexOf(p.recommended);
+        return { bad: i < 0 ? t("목록에 없는 값입니다") : "", weak: i >= 0 && i < r };
+      }
+      const n = Number(v);
+      if (v.trim() === "" || !Number.isInteger(n) || n < p.min || n > p.max) return { bad: t("{0} ~ {1}{2} 사이의 정수만 쓸 수 있습니다", p.min, p.max, p.unit), weak: false };
+      const r = Number(p.recommended);
+      return { bad: "", weak: p.lower_is_stricter ? n > r : n < r };
+    };
+    const paramRow = (p: SecurityRemedyParam) => {
+      const note = h("div", { style: "font-size:12px;min-height:16px;margin-top:2px" });
+      const reset = () => { inputs.get(p.name)!.value = p.recommended; update(); };
+      const input = p.kind === "choice"
+        ? h("select", { onchange: () => update() }, ...p.options.map((o) => h("option", { value: o, selected: o === p.recommended }, o))) as HTMLSelectElement
+        : h("input", { type: "number", min: String(p.min), max: String(p.max), step: "1", value: p.recommended, style: "width:110px", oninput: () => update() }) as HTMLInputElement;
+      inputs.set(p.name, input);
+      const update = () => {
+        const v = input.value;
+        values.set(p.name, v);
+        clear(err);
+        const j = judge(p, v);
+        note.className = j.bad ? "callout bad" : j.weak ? "callout warn" : "muted";
+        note.style.padding = j.bad || j.weak ? "4px 8px" : "";
+        note.textContent = j.bad || (j.weak ? t("추천값({0})보다 약한 설정입니다. 알고 쓰는 경우가 아니면 추천값을 권합니다.", p.recommended + (p.unit ?? "")) : "");
+        paintPreview();
+      };
+      return h("div", { style: "margin:8px 0" },
+        h("div", { style: "display:flex;gap:8px;align-items:center;flex-wrap:wrap" },
+          h("b", {}, tr(p.label)), input, p.unit ? h("span", { class: "muted" }, p.unit) : null,
+          h("span", { class: "muted", style: "font-size:12px" }, p.current !== null ? t("지금: {0} · 추천: {1}", p.current, p.recommended) : t("지금: 설정 없음 · 추천: {0}", p.recommended)),
+          h("button", { class: "btn small ghost", type: "button", onclick: reset }, t("추천값으로"))),
+        note);
+    };
     const content = h("div", { class: "sr-fixdlg" },
       h("p", { style: "margin:0 0 6px" }, h("b", {}, tr(c.title))),
+      params.length ? h("div", { class: "sr-params" }, h("div", { class: "muted", style: "margin-bottom:2px" }, t("값 조정 (추천값이 미리 들어 있습니다)")), ...params.map(paramRow)) : null,
       h("div", { class: "muted", style: "margin-bottom:4px" }, t("이렇게 바뀝니다")),
-      h("ul", { style: "margin:0 0 8px 18px;padding:0" }, ...rm.preview.map((p) => h("li", {}, tr(p)))),
+      previewEl,
       h("div", { class: "muted", style: "font-size:12px" }, t("순서: 지금 상태를 기억 → 변경 → 새로 접속해서 로그인 확인 → 안 되면 원래대로 되돌림 → 끝나면 다시 점검해 정말 해결됐는지 확인합니다. 변경 내용은 서버의 '변경 기록'에 남습니다.")),
+      h("div", { class: "callout", style: "font-size:12px;margin-top:8px" },
+        h("div", {}, h("b", {}, t("확인하는 것: ")), t("설정 문법, 새로 접속했을 때의 로그인, 적용 뒤 이 항목이 정말 사라졌는지.")),
+        h("div", {}, h("b", {}, t("확인하지 못하는 것: ")), t("이 서버의 다른 서비스·자동화 스크립트·다른 사용자에게 미치는 영향. 서버의 용도를 아는 사람이 값을 정해 주세요."))),
       pw, err);
+    paintPreview();
+    // the arguments with the chosen values put back (`NAME=value` entries)
+    const chosenArgs = () => rm.args.map((a) => { const k = a.split("=")[0]; return values.has(k) && a.includes("=") ? `${k}=${values.get(k)}` : a; });
     let done: ChangeReport | null = null;
     const typed = () => pw.value;
     const ans = await modal(t("바로 고치기"), content, [
       { label: t("취소"), kind: "ghost" },
       { label: rm.label ? tr(rm.label) : t("고치기"), kind: "primary", run: async () => {
         clear(err);
+        const badOne = params.map((p) => ({ p, j: judge(p, values.get(p.name) ?? "") })).find((x) => x.j.bad);
+        if (badOne) {
+          err.append(h("div", { class: "callout bad" }, `${tr(badOne.p.label)}: ${badOne.j.bad}`));
+          return false;
+        }
         try {
-          done = await api.reportFix(id, rm, typed() || null, true);
+          done = await api.reportFix(id, { ...rm, args: chosenArgs() }, typed() || null, true);
         } catch (e) {
           err.append(h("div", { class: "callout bad" }, errText(e)));
           return false;

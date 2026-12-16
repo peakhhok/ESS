@@ -2822,6 +2822,16 @@ ESS_REPOSIG=deb [trusted=yes] http://x.example/repo ./\nESS_AUDITD=missing\nESS_
         let t = one(&c, "세션 종료");
         assert_eq!(t.remedies.iter().map(|r| r.kind.as_str()).collect::<Vec<_>>(), ["tmout", "sshd"]);
         assert_eq!(t.remedies[1].args, ["ClientAliveInterval=300", "ClientAliveCountMax=2"]);
+        // the values can be adjusted: each one names its range and the recommended value
+        let tm = &t.remedies[0].params[0];
+        assert_eq!((tm.name.as_str(), tm.kind, tm.min, tm.max, tm.recommended.as_str(), tm.lower_is_stricter), ("TMOUT", "number", 60, 3600, "600", true));
+        assert_eq!(t.remedies[1].params.iter().map(|p| (p.name.as_str(), p.min, p.max, p.recommended.as_str())).collect::<Vec<_>>(), [("ClientAliveInterval", 30, 900, "300"), ("ClientAliveCountMax", 1, 10, "2")]);
+        assert!(t.remedies[1].preview.iter().any(|l| l.contains("{ClientAliveInterval}")), "the preview follows the chosen value");
+        // what the server has now is shown next to the recommendation
+        let mut c = Vec::new();
+        session_timeout_check(&facts("ESS_CLIENTALIVE=1800 5\n"), &mut c);
+        let cur = &one(&c, "세션 종료").remedies[1].params;
+        assert_eq!((cur[0].current.as_deref(), cur[1].current.as_deref()), (Some("1800"), Some("5")));
         // a login file other people may write: only the offending file, only taking permission away
         let mut c = Vec::new();
         login_file_checks(&facts("ESS_ENVPERM=/home/a/.bashrc 666\nESS_ENVPERM=/home/b c/.profile 666\n"), &mut c);

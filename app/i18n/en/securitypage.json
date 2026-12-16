@@ -207,5 +207,16 @@
  "순서: 지금 상태를 기억 → 변경 → 새로 접속해서 로그인 확인 → 안 되면 원래대로 되돌림 → 끝나면 다시 점검해 정말 해결됐는지 확인합니다. 변경 내용은 서버의 '변경 기록'에 남습니다.": "Steps: remember the current state → change it → log in again with a new connection → undo everything if that fails → check the server again to see it is really resolved. The change is written to the server's change history.",
  "바로 고치기": "Fix it now",
  "고치기": "Fix",
- "바꿨다가 되돌렸습니다": "Changed and undone"
+ "바꿨다가 되돌렸습니다": "Changed and undone",
+ "목록에 없는 값입니다": "Not one of the listed values",
+ "{0} ~ {1}{2} 사이의 정수만 쓸 수 있습니다": "Only a whole number from {0} to {1}{2} is allowed",
+ "추천값({0})보다 약한 설정입니다. 알고 쓰는 경우가 아니면 추천값을 권합니다.": "This is weaker than the recommended value ({0}). Unless you know why, keep the recommendation.",
+ "지금: {0} · 추천: {1}": "Now: {0} · Recommended: {1}",
+ "지금: 설정 없음 · 추천: {0}": "Now: not set · Recommended: {0}",
+ "추천값으로": "Use recommended",
+ "값 조정 (추천값이 미리 들어 있습니다)": "Adjust values (the recommended ones are filled in)",
+ "확인하는 것: ": "What is checked: ",
+ "설정 문법, 새로 접속했을 때의 로그인, 적용 뒤 이 항목이 정말 사라졌는지.": "The setting's syntax, a login with a brand-new connection, and whether this finding is really gone afterwards.",
+ "확인하지 못하는 것: ": "What cannot be checked: ",
+ "이 서버의 다른 서비스·자동화 스크립트·다른 사용자에게 미치는 영향. 서버의 용도를 아는 사람이 값을 정해 주세요.": "The effect on this server's other services, automation scripts and other users. Someone who knows what the server is used for should choose the value."
 }

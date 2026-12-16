@@ -548,7 +548,20 @@ export type Grade = "good" | "info" | "warn" | "bad" | "unknown";
 /** How a check was reached: a command that shows the same thing, and what the server printed. */
 export interface SecurityEvidence { command: string; lines: string[]; note: string | null; files: string[] }
 /** A fix the report can apply by itself: `kind` + `args` go back to the app unchanged, the rest is for the confirmation. */
-export interface SecurityRemedy { kind: string; args: string[]; label: string; preview: string[] }
+/** A value of a fix the user may adjust: a number inside a range, or one of a few words (weakest first). */
+export interface SecurityRemedyParam {
+  name: string;
+  label: string;
+  kind: "number" | "choice";
+  min: number;
+  max: number;
+  unit: string;
+  options: string[];
+  recommended: string;
+  current: string | null;
+  lower_is_stricter: boolean;
+}
+export interface SecurityRemedy { kind: string; args: string[]; label: string; preview: string[]; params?: SecurityRemedyParam[] }
 export interface SecurityCheck { grade: Grade; title: string; detail: string; fix: string | null; page: "firewall" | "tools" | null; remedies?: SecurityRemedy[]; evidence?: SecurityEvidence }
 export interface SecuritySection { id: string; title: string; checks: SecurityCheck[] }
 export interface SecurityReport {

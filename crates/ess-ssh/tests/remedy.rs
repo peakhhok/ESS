@@ -29,6 +29,10 @@ impl Fx {
         let args: Vec<String> = args.iter().map(|s| s.to_string()).collect();
         rt().block_on(fix_apply(&self.server, &self.key, &[], Some(SUDO_PW), kind, &args, Timeouts::default())).unwrap()
     }
+    fn try_fix(&self, kind: &str, args: &[&str]) -> ess_core::Result<ess_ssh::ChangeReport> {
+        let args: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+        rt().block_on(fix_apply(&self.server, &self.key, &[], Some(SUDO_PW), kind, &args, Timeouts::default()))
+    }
     fn mode(&self, path: &str) -> String {
         let o = Command::new("stat").args(["-c", "%a", path]).output().unwrap();
         String::from_utf8_lossy(&o.stdout).trim().to_string()
@@ -204,6 +208,17 @@ fn the_idle_timeout_and_at_files_are_new_files_only_and_can_be_taken_away_again(
     assert_eq!(fx.fix("tmout", &[]).outcome, ChangeOutcome::NotApplied);
     assert_eq!(std::fs::read_to_string("/etc/profile.d/ess-timeout.sh").unwrap(), "# mine\n", "a file that is already there is left alone");
     let _ = std::fs::remove_file("/etc/profile.d/ess-timeout.sh");
+
+    // a value the user chose is used; one outside the allowed range is refused before the server is touched
+    let r = fx.fix("tmout", &["TMOUT=1200"]);
+    assert_eq!(r.outcome, ChangeOutcome::Applied, "{}", r.detail);
+    let t = std::fs::read_to_string("/etc/profile.d/ess-timeout.sh").unwrap();
+    assert!(t.contains("TMOUT=1200") && !t.contains("TMOUT=600"), "{t}");
+    let _ = std::fs::remove_file("/etc/profile.d/ess-timeout.sh");
+    for bad in ["TMOUT=5", "TMOUT=99999", "TMOUT=abc", "TMOUT=600; rm -rf /", "OTHER=600"] {
+        assert!(fx.try_fix("tmout", &[bad]).is_err(), "{bad} must be refused");
+    }
+    assert!(!std::path::Path::new("/etc/profile.d/ess-timeout.sh").exists(), "nothing was written");
 
     let r = fx.fix("at_allow", &[]);
     assert_eq!(r.outcome, ChangeOutcome::Applied, "{}", r.detail);

@@ -3,7 +3,7 @@
 //! the read-only script printed; when a fact could not be read it says so instead of guessing.
 
 use super::*;
-use crate::remedy::{chmod_remedy, Remedy};
+use crate::remedy::{chmod_remedy, Param, Remedy};
 
 /// One line of the "기본 점검" checklist.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -794,7 +794,7 @@ pub(crate) fn ssh_extra_checks(ssh: Option<&SshdStatus>, c: &mut Vec<Check>) {
         c.push(check(Grade::Warn, "예전 방식의 .rhosts 파일을 무시하지 않습니다 (IgnoreRhosts no)", ".rhosts/.shosts 파일에 적힌 호스트를 믿고 들여보낼 수 있습니다.").fix(fix).remedy(Remedy::sshd("IgnoreRhosts 켜기", &[("IgnoreRhosts", "yes")], &["sshd 설정에 IgnoreRhosts yes 를 씁니다.", "새로 접속이 되는지 확인하고, 안 되면 서버가 스스로 원래대로 되돌립니다."])));
     }
     match effective(ssh, "loglevel") {
-        Some(v @ ("quiet" | "fatal")) => c.push(check(Grade::Warn, format!("SSH 로그 수준이 매우 낮습니다 (LogLevel {})", v.to_ascii_uppercase()), "로그인 실패·성공 기록이 거의 남지 않아, 공격을 받아도 알아채거나 되짚기 어렵습니다. 보통 INFO 를 씁니다.").fix(fix).remedy(Remedy::sshd("로그 수준을 INFO 로", &[("LogLevel", "INFO")], &["sshd 설정에 LogLevel INFO 를 씁니다. 로그인 성공·실패가 로그에 남습니다.", "새로 접속이 되는지 확인하고, 안 되면 서버가 스스로 원래대로 되돌립니다."]))),
+        Some(v @ ("quiet" | "fatal")) => c.push(check(Grade::Warn, format!("SSH 로그 수준이 매우 낮습니다 (LogLevel {})", v.to_ascii_uppercase()), "로그인 실패·성공 기록이 거의 남지 않아, 공격을 받아도 알아채거나 되짚기 어렵습니다. 보통 INFO 를 씁니다.").fix(fix).remedy(Remedy::sshd("로그 수준 올리기", &[("LogLevel", "INFO")], &["sshd 설정에 LogLevel {LogLevel} 를 씁니다. 로그인 성공·실패가 로그에 남습니다.", "새로 접속이 되는지 확인하고, 안 되면 서버가 스스로 원래대로 되돌립니다."]).with_params(vec![Param::choice("LogLevel", "로그 수준", &["INFO", "VERBOSE"], "INFO", Some(&v.to_ascii_uppercase()))]))),
         Some("error") => c.push(check(Grade::Info, "SSH 로그 수준이 낮습니다 (LogLevel ERROR)", "오류만 기록합니다. 로그인 성공·실패 기록을 남기려면 INFO 로 두세요.")),
         _ => {}
     }
@@ -944,15 +944,18 @@ pub(crate) fn session_timeout_check(f: &Facts, c: &mut Vec<Check>) {
         c.push(
             check(Grade::Info, format!("세션 종료 — 응답이 없는 SSH 접속만 {t}초 뒤 끊습니다"), format!("{}\nClientAlive 는 연결이 끊긴 클라이언트를 정리할 뿐, 자리를 비운 채 열려 있는 세션은 그대로 둡니다. 입력이 없는 세션까지 끊으려면 셸의 TMOUT 이 필요합니다.", lines.join("\n")))
                 .fix(fix)
-                .remedy(Remedy::tmout()),
+                .remedy(Remedy::tmout(f.tmout.iter().map(|(_, n)| *n).min())),
         );
     } else {
         let detail = if lines.is_empty() { "TMOUT 도 SSH ClientAlive 도 설정되어 있지 않습니다.".to_string() } else { lines.join("\n") };
-        c.push(check(Grade::Warn, "세션 종료 — 입력이 없어도 세션이 끊기지 않습니다", format!("{detail}\n자리를 비운 관리자 터미널이 열려 있으면 누구든 그 권한을 쓸 수 있습니다. 보통 10분(600초) 이하로 둡니다.")).fix(fix).remedy(Remedy::tmout()).remedy(Remedy::sshd(
+        c.push(check(Grade::Warn, "세션 종료 — 입력이 없어도 세션이 끊기지 않습니다", format!("{detail}\n자리를 비운 관리자 터미널이 열려 있으면 누구든 그 권한을 쓸 수 있습니다. 보통 10분(600초) 이하로 둡니다.")).fix(fix).remedy(Remedy::tmout(f.tmout.iter().map(|(_, n)| *n).min())).remedy(Remedy::sshd(
             "응답 없는 접속 정리 (SSH)",
             &[("ClientAliveInterval", "300"), ("ClientAliveCountMax", "2")],
-            &["sshd 설정에 ClientAliveInterval 300 · ClientAliveCountMax 2 를 씁니다.", "5분마다 접속이 살아 있는지 물어보고, 두 번 연속 응답이 없으면 그 접속을 끊습니다(10분). 자리를 비운 채 열려 있는 세션은 그대로이므로 '셸 자동 종료'와 함께 쓰는 것이 좋습니다.", "새로 접속이 되는지 확인하고, 안 되면 서버가 스스로 원래대로 되돌립니다."],
-        )));
+            &["sshd 설정에 ClientAliveInterval {ClientAliveInterval} · ClientAliveCountMax {ClientAliveCountMax} 를 씁니다.", "{ClientAliveInterval}초마다 접속이 살아 있는지 물어보고, {ClientAliveCountMax}번 연속 응답이 없으면 그 접속을 끊습니다. 자리를 비운 채 열려 있는 세션은 그대로이므로 '셸 자동 종료'와 함께 쓰는 것이 좋습니다.", "새로 접속이 되는지 확인하고, 안 되면 서버가 스스로 원래대로 되돌립니다."],
+        ).with_params(vec![
+            Param::number("ClientAliveInterval", "응답을 물어보는 간격", "초", 300, f.client_alive.and_then(|(i, _)| i)),
+            Param::number("ClientAliveCountMax", "연속으로 응답이 없을 때 끊는 횟수", "번", 2, f.client_alive.and_then(|(_, m)| m)),
+        ])));
     }
 }
 
