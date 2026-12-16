@@ -303,7 +303,7 @@ function paintNav() {
   const items: Record<string, HTMLElement> = {
     dashboard: item("dashboard", t("🏠 대시보드")),
     servers: serverGroup(),
-    security: workspace ? item("security", t("🔍 보안 리포트")) : pageGroup("security", t("🔍 보안 리포트"), [["security", t("리포트 생성")], ["fleet", t("🧭 전체 점검")], ["saved", t("🗂 저장된 리포트")]]),
+    security: workspace ? item("security", t("🔍 보안 리포트")) : pageGroup("security", t("🔍 보안 리포트"), [["security", t("리포트 생성")], ["fleet", t("🧭 일괄 점검")], ["saved", t("🗂 저장된 리포트")]]),
     ops: pageGroup("ops", t("🛠 서버 운영"), [["services", t("🧩 서비스")], ["containers", t("🐳 컨테이너")], ["updates", t("⬆ 업데이트")], ["schedules", t("⏰ 예약 작업")], ["accounts", t("👤 계정 목록")]]), tools: item("tools", t("🧰 운용 도구")), esslog: item("esslog", t("📋 ESS 로그")), ...(orgOn ? { org: orgIsHost ? pageGroup("org", t("🏢 조직"), [["org", t("구성원")], ["orgservers", t("서버")], ["orggrants", t("접속 권한")], ["orgsessions", t("세션 기록")], ["orgaudit", t("감사")], ["orgsettings", t("조직 설정")]]) : item("org", t("🏢 조직")) } : {}), settings: item("settings", t("⚙  설정")),
   };
   const order = navOrder();

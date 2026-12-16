@@ -2085,7 +2085,7 @@ export const EN: Record<string, string> = {
  "칸의 숫자는 문제·주의·확인 못 한 항목 수입니다. 칸을 누르면 그 서버의 리포트가 열립니다. 오탐·위험 감수로 표시한 항목은 뺍니다.": "A cell's number counts problem, warning and unchecked items. Click a cell to open that server's report. Items marked as false alarm or accepted risk are left out.",
  "평균 점수": "Average score",
  "확인 못 한 항목 {0}개": "{0} items could not be checked",
- "🧭 전체 점검": "🧭 Check all",
+ "🧭 일괄 점검": "🧭 Batch check",
  "🔀 포트 포워딩": "🔀 Port forwarding",
  "이름은 40자까지 쓸 수 있습니다.": "The name can be up to 40 characters.",
  "출발지 포트는 1~65535 사이의 숫자여야 합니다.": "The source port must be a number from 1 to 65535.",

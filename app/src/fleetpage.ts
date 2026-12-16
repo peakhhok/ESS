@@ -1,4 +1,4 @@
-// "전체 점검": check several servers one after another and see them all on one screen — a score per server, a
+// "일괄 점검": check several servers one after another and see them all on one screen — a score per server, a
 // section-by-section heat map, and the problems that several servers share. It only reads (the same read-only check
 // as the security report, one server at a time); fixing is still done in a server's own report.
 
@@ -112,7 +112,7 @@ function columns(rs: Result[]): { id: string; title: string }[] {
 export function renderFleet(container: HTMLElement, ov: Overview, go: (serverId: string) => void) {
   clear(container);
   const servers = ov.servers.filter((s) => !s.jump_only).sort((a, b) => a.name.localeCompare(b.name));
-  const page = h("div", { class: "page fl-page" }, h("h1", {}, t("🧭 전체 점검")),
+  const page = h("div", { class: "page fl-page" }, h("h1", {}, t("🧭 일괄 점검")),
     h("div", { class: "sub" }, t("서버 여러 대를 차례로 점검해서 한 화면에 모아 봅니다. 읽기만 하며 서버를 바꾸지 않습니다. 고치는 것은 서버를 눌러 그 서버의 리포트에서 합니다.")));
   container.append(page);
   if (!servers.length) {
