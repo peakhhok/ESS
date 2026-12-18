@@ -1092,15 +1092,25 @@ fn console_delete(state: State<AppState>, id: String) -> R<Vec<ess_core::Console
 /// `terminal_write` / `terminal_close` as an SSH terminal; nothing is recorded or installed on the device.
 #[tauri::command]
 async fn console_open(app: AppHandle, state: State<'_, AppState>, session_id: String, console_id: String) -> R<()> {
+    let dev = state.svc.console(&console_id).map_err(e)?;
+    open_console(app, state.svc.clone(), session_id, dev).await
+}
+
+/// Connect to a serial port straight away from the settings typed in the quick-connect box; nothing is saved.
+#[tauri::command]
+async fn console_open_now(app: AppHandle, state: State<'_, AppState>, session_id: String, device: ess_core::Console) -> R<()> {
+    let dev = device.checked().map_err(e)?;
+    open_console(app, state.svc.clone(), session_id, dev).await
+}
+
+async fn open_console(app: AppHandle, svc: Arc<Service>, session_id: String, dev: ess_core::Console) -> R<()> {
     if session_id.is_empty() || session_id.len() > 64 || !session_id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
         return Err("invalid session id".into());
     }
-    let dev = state.svc.console(&console_id).map_err(e)?;
     let d2 = dev.clone();
     let (handle, mut rx) = tauri::async_runtime::spawn_blocking(move || ess_ssh::open_serial(&d2)).await.map_err(|e| e.to_string())?.map_err(e)?;
-    state.svc.register_terminal(session_id.clone(), handle).await;
-    state.svc.activity("connect", &format!("스위치 콘솔을 열었습니다: {} ({})", dev.name, dev.port), None);
-    let svc = state.svc.clone();
+    svc.register_terminal(session_id.clone(), handle).await;
+    svc.activity("connect", &format!("스위치 콘솔을 열었습니다: {} ({})", dev.name, dev.port), None);
     tauri::async_runtime::spawn(async move {
         let event = format!("terminal-{session_id}");
         while let Some(ev) = rx.recv().await {
@@ -2915,6 +2925,7 @@ pub fn run() {
             netlab_solution,
             console_delete,
             console_open,
+            console_open_now,
             terminal_break,
             sandbox_status,
             sandbox_online,

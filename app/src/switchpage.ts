@@ -29,6 +29,8 @@ interface Sess {
   closed: boolean;
 }
 
+/** Id prefix of a console that was connected from the quick-connect box (not saved). */
+const ADHOC = "adhoc:";
 const BAUDS = [1200, 2400, 4800, 9600, 14400, 19200, 38400, 57600, 115200, 230400, 460800, 921600];
 
 // The terminal area outlives view switches, so a console stays open while another menu is on screen.
@@ -73,8 +75,8 @@ function hint() {
   panes.querySelector(".empty")?.remove();
   if (sessions.size > 0) return;
   panes.append(h("div", { class: "empty" }, h("div", {},
-    h("p", {}, h("b", {}, t("스위치의 '연결' 버튼")), t("을 누르면 콘솔 포트(COM)로 접속합니다.")),
-    h("p", { class: "muted" }, t("장치관리자에서 'COM 번호'를 확인한 뒤, ＋ 로 장비를 등록하세요. PuTTY 의 Serial 접속과 같은 방식입니다 (보통 9600 bps).")),
+    h("p", {}, h("b", {}, t("왼쪽에서 포트를 고르고 '연결'")), t("을 누르면 바로 접속합니다. 장비를 미리 등록할 필요는 없습니다.")),
+    h("p", { class: "muted" }, t("PuTTY 의 Serial 접속과 같은 방식입니다 (보통 9600 bps). 자주 쓰는 설정만 ＋ 로 저장해 두면 됩니다.")),
     h("p", { class: "muted" }, t("시스코 장비를 고르면 입력 중인 명령어를 설명해 주는 도우미가 아래에 나타납니다.")))));
 }
 
@@ -232,7 +234,8 @@ async function connect(device: Console) {
   });
   activate(id);
   try {
-    await api.consoleOpen(id, device.id);
+    if (device.id.startsWith(ADHOC)) await api.consoleOpenNow(id, { ...device, id: "" });
+    else await api.consoleOpen(id, device.id);
     // Many consoles say nothing until a key is pressed: an Enter brings the prompt up (and the helper with it).
     toast(t("{0}: 연결했습니다. 아무것도 안 보이면 Enter 를 눌러 보세요", device.name));
   } catch (e) {
@@ -320,6 +323,40 @@ async function removeDevice(d: Console) {
   renderList();
 }
 
+// ---------------------------------------------------------------- quick connect
+
+const LAST = "ess.switch.last";
+const lastUsed = (): { port?: string; baud?: number } => { try { return JSON.parse(localStorage.getItem(LAST) ?? "{}"); } catch { return {}; } };
+
+/** Pick a COM port and connect: nothing has to be registered first. */
+function quickConnectBox(): HTMLElement {
+  const last = lastUsed();
+  const port = h("select", { class: "qc-port", "aria-label": t("시리얼 포트 (COM)") }) as HTMLSelectElement;
+  const baud = h("select", { class: "qc-baud", "aria-label": t("속도 (baud)") }, ...BAUDS.map((b) => h("option", { value: String(b) }, String(b)))) as HTMLSelectElement;
+  baud.value = String(last.baud ?? 9600);
+  const info = h("div", { class: "muted small" });
+  const scan = async () => {
+    const keep = port.value || last.port || "";
+    clear(port);
+    let list: SerialPortEntry[] = [];
+    try { list = await api.serialPorts(); } catch (e) { info.textContent = errText(e); return; }
+    for (const p of list) port.append(h("option", { value: p.name }, p.description ? `${p.name} · ${p.description}` : p.name));
+    if (keep && list.some((p) => p.name === keep)) port.value = keep;
+    info.textContent = list.length ? "" : t("연결된 시리얼 포트가 없습니다. USB-시리얼 케이블을 꽂았는지 확인하세요.");
+  };
+  void scan();
+  const go = h("button", { class: "btn primary qc-go", type: "button", onclick: () => {
+    const p = port.value;
+    if (!p) { toast(t("포트(COM)를 고르세요"), "err"); return; }
+    const b = Number(baud.value);
+    try { localStorage.setItem(LAST, JSON.stringify({ port: p, baud: b })); } catch { /* not remembered */ }
+    void connect({ id: ADHOC + p, name: p.replace(/^\\\\\.\\/, ""), port: p, baud: b, data_bits: 8, parity: "none", stop_bits: 1, flow: "none", vendor: "cisco", note: "" });
+  } }, t("연결"));
+  return h("div", { class: "qc" },
+    h("div", { class: "qc-row" }, port, h("button", { class: "btn small ghost", type: "button", title: t("포트 목록을 다시 찾습니다"), onclick: () => void scan() }, "↻")),
+    h("div", { class: "qc-row" }, baud, go), info);
+}
+
 // ---------------------------------------------------------------- view
 
 export function renderSwitch(container: HTMLElement, overview: Overview, onReload: () => Promise<void>) {
@@ -330,17 +367,14 @@ export function renderSwitch(container: HTMLElement, overview: Overview, onReloa
   const listEl = h("div", { class: "list" });
   const head = h("div", { class: "head" },
     h("b", { class: "slist-title" }, t("🔀 스위치")),
-    h("button", { class: "btn primary add-menu", title: t("스위치 추가"), onclick: () => void deviceDialog() }, "＋"));
+    h("button", { class: "btn add-menu", title: t("자주 쓰는 연결 설정을 저장해 둡니다"), onclick: () => void deviceDialog() }, "＋"));
+  const quick = quickConnectBox();
   renderList = () => {
     if (!listEl.isConnected) return;
     clear(listEl);
     const devices = [...(ov.consoles ?? [])].sort((a, b) => a.name.localeCompare(b.name));
-    if (devices.length === 0) {
-      listEl.append(h("div", { class: "empty" }, h("div", {},
-        h("p", {}, h("b", {}, t("아직 등록한 스위치가 없습니다"))),
-        h("p", {}, t("＋ 버튼으로 콘솔 포트(COM)에 연결할 장비를 추가하세요.")))));
-      return;
-    }
+    if (devices.length === 0) return;
+    listEl.append(h("div", { class: "muted small", style: "padding:6px 4px 2px" }, t("저장해 둔 연결")));
     for (const d of devices) {
       const live = liveFor(d.id);
       const menu = (x: number, y: number) => contextMenu(x, y, [
@@ -364,7 +398,7 @@ export function renderSwitch(container: HTMLElement, overview: Overview, onReloa
             onclick: (e: Event) => { e.stopPropagation(); if (live) void closeSession(live.id); else void connect(d); } }, live ? t("연결 끊기") : t("연결")))));
     }
   };
-  container.append(h("div", { class: "work" }, h("div", { class: "slist" }, head, listEl), termArea));
+  container.append(h("div", { class: "work" }, h("div", { class: "slist" }, head, quick, listEl), termArea));
   renderList();
   hint();
   if (activeId) activate(activeId);

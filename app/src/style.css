@@ -1525,3 +1525,9 @@ select.org-gold, option.org-gold { color: #e5b400; }
 .fold-wrap > pre, .fold-wrap > div { align-self: stretch; }
 pre.folded { max-height: none !important; overflow: hidden !important; }
 .fold-more { margin: 0 0 2px; }
+
+/* quick connect (스위치) */
+.qc { padding: 8px; display: flex; flex-direction: column; gap: 6px; border-bottom: 1px solid var(--border, #3a3f4b); }
+.qc-row { display: flex; gap: 6px; align-items: center; }
+.qc-port { flex: 1; min-width: 0; }
+.qc-baud { flex: 1; }

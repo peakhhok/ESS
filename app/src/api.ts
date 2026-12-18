@@ -772,6 +772,7 @@ export const api = {
   consoleSave: (device: Console) => invoke<Console[]>("console_save", { device }),
   consoleDelete: (id: string) => invoke<Console[]>("console_delete", { id }),
   consoleOpen: (sessionId: string, consoleId: string) => invoke<void>("console_open", { sessionId, consoleId }),
+  consoleOpenNow: (sessionId: string, device: Console) => invoke<void>("console_open_now", { sessionId, device }),
   terminalBreak: (id: string) => invoke<void>("terminal_break", { id }),
   sandboxStatus: () => invoke<WslStatus>("sandbox_status"),
   sandboxOnline: () => invoke<OnlineDistro[]>("sandbox_online"),
