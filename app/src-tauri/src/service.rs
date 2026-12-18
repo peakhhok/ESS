@@ -1666,6 +1666,7 @@ impl Service {
         for h in all {
             h.close().await;
         }
+        self.browser_servers.lock().unwrap_or_else(|e| e.into_inner()).clear();
         let browsers: Vec<_> = self.browsers.lock().await.drain().map(|(_, b)| b).collect();
         for b in browsers {
             if let Some(b) = Arc::into_inner(b) {
@@ -1878,6 +1879,7 @@ impl Service {
     }
 
     pub async fn close_browser(&self, id: &str) {
+        self.browser_servers.lock().unwrap_or_else(|e| e.into_inner()).remove(id);
         let b = self.browsers.lock().await.remove(id);
         if let Some(b) = b.and_then(Arc::into_inner) {
             b.close().await;

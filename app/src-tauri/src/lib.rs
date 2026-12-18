@@ -2621,8 +2621,23 @@ pub fn run() {
             forward_stop,
             forward_states,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running EasySecureSSH");
+        .build(tauri::generate_context!())
+        .expect("error while building EasySecureSSH")
+        .run(|app, event| {
+            // Quitting while an AI answer or login is still running: stop that `claude` process too, so it does not
+            // outlive the app (killing a child only happens when its task is cancelled, and a quitting process never gets there).
+            if let tauri::RunEvent::Exit = event {
+                if let Some(c) = app.try_state::<AiCancels>() {
+                    let running: Vec<_> = c.0.lock().map(|m| m.values().cloned().collect()).unwrap_or_default();
+                    for n in &running {
+                        n.notify_one();
+                    }
+                    if !running.is_empty() {
+                        std::thread::sleep(Duration::from_millis(500));
+                    }
+                }
+            }
+        });
 }
 
 #[cfg(test)]

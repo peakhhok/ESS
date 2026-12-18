@@ -3224,3 +3224,52 @@ fn a_key_login_or_a_bad_new_password_is_refused_before_the_server_is_touched() {
     assert!(rt().block_on(change_login_password(&fx.server, &old, &[], "", Some(SUDO_PW), t)).is_err());
     assert!(password_login_works(&fx, SUDO_PW));
 }
+
+// ---- nothing is left behind after connections are closed ----------------------------------------
+
+/// (resident memory in KB, open file descriptors, threads) of this very process (Linux).
+fn footprint() -> (u64, usize, usize) {
+    let statm = std::fs::read_to_string("/proc/self/statm").unwrap();
+    let pages: u64 = statm.split_whitespace().nth(1).unwrap().parse().unwrap();
+    let fds = std::fs::read_dir("/proc/self/fd").unwrap().count();
+    let status = std::fs::read_to_string("/proc/self/status").unwrap();
+    let threads = status.lines().find_map(|l| l.strip_prefix("Threads:")).unwrap().trim().parse().unwrap();
+    (pages * 4, fds, threads)
+}
+
+/// Opening and closing terminals and folder panels over and over must not grow memory, sockets or threads:
+/// whatever a connection needed is released when it is closed.
+#[test]
+fn closing_terminals_and_folder_panels_releases_everything() {
+    let Some(u) = up_fixture() else { return };
+    let rt = rt();
+    let t = Timeouts::default();
+    let cycle = || {
+        rt.block_on(async {
+            let mut o = open_terminal_with(&u.server, &u.key, &[], 80, 24, t, OpenOptions::default()).await.unwrap();
+            o.handle.write(b"echo MEMCHECK-$((6*7))\n".to_vec()).await.unwrap();
+            let mut out = String::new();
+            read_until(&mut o.events, &mut out, "MEMCHECK-42").await;
+            o.handle.close().await;
+            drop(o);
+            let b = Browser::open(&u.server, &u.key, &[], t).await.unwrap();
+            let _ = b.list(b.home()).await.unwrap();
+            b.close().await;
+        })
+    };
+    for _ in 0..15 {
+        cycle();
+    }
+    std::thread::sleep(Duration::from_millis(500));
+    let (rss0, fds0, thr0) = footprint();
+    const ROUNDS: usize = 120;
+    for _ in 0..ROUNDS {
+        cycle();
+    }
+    std::thread::sleep(Duration::from_millis(500));
+    let (rss1, fds1, thr1) = footprint();
+    eprintln!("after {ROUNDS} more open/close rounds: rss {rss0} KB -> {rss1} KB, fds {fds0} -> {fds1}, threads {thr0} -> {thr1}");
+    assert!(fds1 <= fds0 + 2, "sockets/files leaked: {fds0} -> {fds1}");
+    assert!(thr1 <= thr0 + 2, "threads leaked: {thr0} -> {thr1}");
+    assert!(rss1 < rss0 + 8 * 1024, "memory grew by {} KB over {ROUNDS} rounds", rss1.saturating_sub(rss0));
+}
