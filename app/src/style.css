@@ -1437,3 +1437,17 @@ select.org-gold, option.org-gold { color: #e5b400; }
 .fl-i-ic.bad { color: var(--danger); } .fl-i-ic.warn { color: var(--warn); } .fl-i-ic.unknown { color: var(--muted); }
 .fl-i-s { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
 .fl-chip { padding: 2px 10px; }
+
+/* 스위치 (serial console) */
+.slist-title { flex: 1; align-self: center; font-size: 14px; }
+.cisco-helper .hp-k { max-width: 360px; }
+.hp-k.hole { color: #fcd34d; }
+.hp-item.static { cursor: default; }
+.field-row { display: flex; gap: 12px; }
+.field-row > .field { flex: 1; min-width: 0; }
+.serial-pick { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: -4px 0 12px; }
+.serial-pick .hint { flex: 1 1 100%; margin: 0; }
+.serial-ports { display: flex; flex-wrap: wrap; gap: 6px; }
+.serial-adv { margin: 4px 0 12px; }
+.serial-adv summary { cursor: pointer; color: var(--muted); font-size: 12px; margin-bottom: 8px; }
+.serial-pick .hint { color: var(--muted); font-size: 12px; }

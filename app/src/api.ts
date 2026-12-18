@@ -3,7 +3,7 @@ import { tr, trDeep } from "./i18n";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 
 /** Commands whose answer is data (logs, files, chats) or is translated where it is drawn (the security report). */
-const AS_IS = new Set(["security_report", "report_notes", "fetch_logs", "log_sources", "custom_log_list", "custom_log_files", "browser_list", "local_list", "local_roots", "browser_read_text", "browser_search", "chat_get", "chat_list", "ai_ask", "overview", "forward_list", "command_help", "terminal_write", "account_names", "account_history", "session_log_read", "session_log_list", "activity_list", "report_saved_list", "report_saved_latest", "services_list", "service_status", "containers_list", "container_logs", "updates_list", "account_list", "report_saved_read", "command_save", "command_delete", "command_order", "org_call"]);
+const AS_IS = new Set(["security_report", "report_notes", "fetch_logs", "log_sources", "custom_log_list", "custom_log_files", "browser_list", "local_list", "local_roots", "browser_read_text", "browser_search", "chat_get", "chat_list", "ai_ask", "overview", "forward_list", "command_help", "terminal_write", "account_names", "account_history", "session_log_read", "session_log_list", "activity_list", "report_saved_list", "report_saved_latest", "services_list", "service_status", "containers_list", "container_logs", "updates_list", "account_list", "report_saved_read", "command_save", "command_delete", "command_order", "org_call", "serial_ports", "console_save", "console_delete"]);
 
 /** `invoke`, with the sentences the backend wrote (Korean) shown in the language in use. */
 async function invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
@@ -283,9 +283,20 @@ export interface Overview {
   settings: Settings;
   /** 커스텀 명령어, in the order shown. */
   commands: CustomCommand[];
+  /** 스위치: devices reached through a serial (COM) port. Never SSH servers. */
+  consoles: Console[];
   /** Organization-member mode: this is the empty temporary workspace, not the personal vault. */
   workspace: boolean;
 }
+
+/** A switch or router console: how to talk to it through a serial port (a Cisco console is 9600 8N1, no flow control). */
+export interface Console {
+  id: string; name: string; port: string; baud: number; data_bits: number;
+  parity: "none" | "odd" | "even"; stop_bits: number; flow: "none" | "hardware" | "software";
+  /** Device type, so the helper knows its commands: "cisco", or "" for none. */
+  vendor: "" | "cisco"; note: string;
+}
+export interface SerialPortEntry { name: string; description: string }
 
 /** A command line the user keeps to put into a terminal with one click. */
 export interface CustomCommand { id: string; name: string; command: string }
@@ -657,10 +668,10 @@ export interface DiskFinding { level: "bad" | "warn" | "info" | "good"; title: s
 export interface DiskReport { devices: DiskDev[]; filesystems: DiskFs[]; raid: string[]; smart: DiskSmart[]; smart_state: "read" | "no_smartctl" | "need_admin" | "wrong_password"; note: string | null; findings: DiskFinding[] }
 
 export interface BackupOptions { keys: boolean; sudo: boolean; history: boolean; chats: boolean; org?: boolean }
-export interface BackupSummary { created_at: number; includes: BackupOptions; servers: number; keys: number; passwords: number; sudo: number; history: number; report_notes: number; chats: number; commands: number; org?: boolean }
+export interface BackupSummary { created_at: number; includes: BackupOptions; servers: number; keys: number; passwords: number; sudo: number; history: number; report_notes: number; chats: number; commands: number; consoles: number; org?: boolean }
 export interface MergeReport {
   servers_added: number; servers_skipped: number; servers_invalid: number; keys_added: number; keys_skipped: number;
-  sudo_added: number; history_added: number; notes_added: number; chats_added: number; commands_added: number; settings_applied: boolean; servers_without_key: number; org_restored?: boolean; org_skipped?: boolean;
+  sudo_added: number; history_added: number; notes_added: number; chats_added: number; commands_added: number; consoles_added: number; settings_applied: boolean; servers_without_key: number; org_restored?: boolean; org_skipped?: boolean;
 }
 
 /** The organization feature (beta build): one backend command, dispatched by name. */
@@ -726,6 +737,11 @@ export const api = {
   terminalWrite: (id: string, data: string) => invoke<void>("terminal_write", { id, data }),
   terminalResize: (id: string, cols: number, rows: number) => invoke<void>("terminal_resize", { id, cols, rows }),
   terminalClose: (id: string) => invoke<void>("terminal_close", { id }),
+  serialPorts: () => invoke<SerialPortEntry[]>("serial_ports"),
+  consoleSave: (device: Console) => invoke<Console[]>("console_save", { device }),
+  consoleDelete: (id: string) => invoke<Console[]>("console_delete", { id }),
+  consoleOpen: (sessionId: string, consoleId: string) => invoke<void>("console_open", { sessionId, consoleId }),
+  terminalBreak: (id: string) => invoke<void>("terminal_break", { id }),
   dropInfo: (paths: string[]) => invoke<DropInfo>("drop_info", { paths }),
   sftpUpload: (transferId: string, serverId: string, paths: string[], dest: string, replace: boolean) =>
     invoke<UploadReport>("sftp_upload", { transferId, serverId, paths, dest, replace }),

@@ -10,6 +10,7 @@ import { CURSORS, FONT_CHOICES, fontInstalled, lookOf, THEMES, themeLabel } from
 
 import { langPref, setLangPref, systemLang, t, type LangPref } from "./i18n";
 import { openSessionCount } from "./workspace";
+import { openSwitchCount } from "./switchpage";
 
 const LOCK_CHOICES: [number, string][] = [[60, t("1분")], [300, t("5분")], [900, t("15분")], [1800, t("30분")], [3600, t("1시간")], [0, t("자동 잠금 안 함 (비권장)")]];
 
@@ -144,7 +145,7 @@ export function renderSettings(container: HTMLElement, ov: Overview, version: st
     h("option", { value: "en", selected: langPref() === "en" }, "English")) as HTMLSelectElement;
   langSel.addEventListener("change", async () => {
     const next = langSel.value as LangPref;
-    const open = openSessionCount();
+    const open = openSessionCount() + openSwitchCount();
     if (open > 0) {
       const ok = await modal(t("언어 바꾸기"), h("p", { style: "margin:0" }, t("화면을 다시 불러오므로 열려 있는 서버 연결 {0}개가 끊깁니다. 계속할까요?", open)), [{ label: t("취소"), kind: "ghost" }, { label: t("바꾸기"), kind: "primary" }]);
       if (ok !== 1) { langSel.value = langPref(); return; }
