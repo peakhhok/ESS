@@ -96,5 +96,7 @@
  "통신이 안 될 때 점검 순서": "What to check when traffic does not flow",
  "VLAN": "VLAN",
  "라우팅": "Routing",
- "관리": "Management"
+ "관리": "Management",
+ "콘솔 선택 ({0})": "Console selection ({0})",
+ "콘솔 화면 ({0})": "Console screen ({0})"
 }

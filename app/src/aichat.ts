@@ -4,6 +4,7 @@ import { api, errText, events, type AiEvent, type AiStatus, type AiWindow, type 
 import { renderMarkdown } from "./md";
 import { clear, copyText, field, fmtDateTime, h, modal, toast } from "./util";
 import { activeServerId, pasteToActiveTerminal, terminalText } from "./workspace";
+import { pasteToSwitchTerminal, switchTerminalText } from "./switchpage";
 
 import { t } from "./i18n";
 import { airgapTip, isAirgap } from "./airgap";
@@ -205,7 +206,8 @@ export function screenText(): { title: string; text: string } | null {
   const active = document.querySelector(".nav button.item.active:not([title^='AI'])")?.textContent ?? "";
   const label = active.replace(/^[^\p{L}\p{N}]+/u, "").trim() || t("화면");
   if (main.querySelector(".term-area")) {
-    const tt = terminalText();
+    // the 스위치 menu has its own terminal area: never read (or type into) an SSH session that is not on screen
+    const tt = main.querySelector(".switch-area") ? switchTerminalText() : terminalText();
     if (tt) return { title: t("화면: {0} · {1}", label, tt.title), text: tt.text };
   }
   const rows = [...main.querySelectorAll<HTMLElement>(".lg-line")];
@@ -552,7 +554,8 @@ function paintChips() {
 
 function pasteCode(code: string) {
   const go = () => {
-    if (!pasteToActiveTerminal(code)) toast(t("열려 있는 터미널이 없습니다"), "err");
+    const onSwitch = !!document.querySelector(".shell .main .switch-area");
+    if (!(onSwitch ? pasteToSwitchTerminal(code) : pasteToActiveTerminal(code))) toast(t("열려 있는 터미널이 없습니다"), "err");
     else toast(t("터미널에 입력했습니다 — Enter 는 직접 누르세요"));
   };
   if (!code.includes("\n")) return go();

@@ -5328,6 +5328,8 @@ export const EN: Record<string, string> = {
  "VLAN": "VLAN",
  "라우팅": "Routing",
  "관리": "Management",
+ "콘솔 선택 ({0})": "Console selection ({0})",
+ "콘솔 화면 ({0})": "Console screen ({0})",
  "비워 두면 Consolas, Cascadia Mono": "Leave empty for Consolas, Cascadia Mono",
  "터미널 모양": "Terminal look",
  "글자 크기": "Font size",

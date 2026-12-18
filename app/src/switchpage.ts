@@ -53,7 +53,7 @@ const typeInto = (text: string) => {
 const helper = createCiscoHelper(typeInto);
 const termMain = h("div", { class: "term-main" }, panes, helper.el);
 const termBody = h("div", { class: "term-body" }, termMain);
-const termArea = h("div", { class: "term-area" }, tabbar, termBody);
+const termArea = h("div", { class: "term-area switch-area" }, tabbar, termBody);
 
 const shown = (s: Sess) => s.id === activeId && s.pane.isConnected && s.pane.getClientRects().length > 0;
 const refit = (s: Sess) => { if (shown(s)) try { s.fit.fit(); } catch { /* not laid out yet */ } };
@@ -126,6 +126,28 @@ export function disposeSwitchSessions() {
   activeId = null;
   clear(tabs);
   helper.schedule(null);
+}
+
+/** Type text into the console in front (no Enter). False when there is none. */
+export function pasteToSwitchTerminal(text: string): boolean {
+  const s = activeId ? sessions.get(activeId) : undefined;
+  if (!s || s.closed) return false;
+  s.term.paste(text);
+  s.term.focus();
+  return true;
+}
+
+/** What the console in front shows (the selection, else the last lines), for the Claude Code panel. */
+export function switchTerminalText(): { title: string; text: string } | null {
+  const s = activeId ? sessions.get(activeId) : undefined;
+  if (!s || s.closed) return null;
+  const sel = s.term.getSelection();
+  if (sel.trim()) return { title: t("콘솔 선택 ({0})", s.device.name), text: sel };
+  const buf = s.term.buffer.active;
+  const lines: string[] = [];
+  for (let i = Math.max(0, buf.length - 150); i < buf.length; i++) lines.push(buf.getLine(i)?.translateToString(true) ?? "");
+  while (lines.length && !lines[lines.length - 1].trim()) lines.pop();
+  return lines.length ? { title: t("콘솔 화면 ({0})", s.device.name), text: lines.join("\n") } : null;
 }
 
 export function openSwitchCount(): number {
