@@ -3,6 +3,7 @@
 
 pub mod backup;
 pub mod commands;
+pub mod console;
 pub mod crypto;
 pub mod csvimport;
 pub mod customlog;
@@ -20,6 +21,7 @@ pub mod sesslog;
 pub mod vault;
 
 pub use commands::CustomCommand;
+pub use console::Console;
 pub use error::{Error, Result};
 pub use customlog::{custom_log_path_ok, CustomLog};
 pub use forward::{Forward, ForwardInput};

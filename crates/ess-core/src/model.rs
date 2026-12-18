@@ -342,6 +342,9 @@ pub struct VaultData {
     /// The user's own command snippets (커스텀 명령어), in the order shown.
     #[serde(default)]
     pub commands: Vec<crate::commands::CustomCommand>,
+    /// Switches and routers reached through a serial port (콘솔 장비). Never touched by anything that uses SSH.
+    #[serde(default)]
+    pub consoles: Vec<crate::console::Console>,
     /// When the user last made a backup file (unix seconds; 0 = never). Only for the "vault status" reminder.
     #[serde(default)]
     pub last_backup_at: u64,

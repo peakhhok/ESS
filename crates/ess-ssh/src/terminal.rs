@@ -21,9 +21,11 @@ pub enum TerminalEvent {
     Closed,
 }
 
-enum Cmd {
+pub(crate) enum Cmd {
     Write(Vec<u8>),
     Resize(u16, u16),
+    /// A serial line break (the way a Cisco switch is interrupted into its boot loader). Means nothing over SSH.
+    Break,
     Close,
 }
 
@@ -41,6 +43,13 @@ impl TerminalHandle {
     }
     pub async fn close(&self) {
         let _ = self.tx.send(Cmd::Close).await;
+    }
+    /// Send a break on a serial line (no effect on an SSH session).
+    pub async fn send_break(&self) -> Result<()> {
+        self.tx.send(Cmd::Break).await.map_err(|_| Error::Remote("session closed".into()))
+    }
+    pub(crate) fn from_sender(tx: mpsc::Sender<Cmd>) -> Self {
+        Self { tx }
     }
 }
 
@@ -109,6 +118,7 @@ pub async fn open_terminal_with(
                 cmd = cmd_rx.recv() => match cmd {
                     Some(Cmd::Write(b)) => { if ch.data(&b[..]).await.is_err() { break; } }
                     Some(Cmd::Resize(c, r)) => { let _ = ch.window_change(c as u32, r as u32, 0, 0).await; }
+                    Some(Cmd::Break) => {}
                     Some(Cmd::Close) | None => break,
                 },
                 msg = ch.wait() => match msg {

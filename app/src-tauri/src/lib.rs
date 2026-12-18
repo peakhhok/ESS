@@ -1030,6 +1030,58 @@ async fn open_terminal(
     Ok(OpenInfo { tracking, vi, login_user: server.user.clone(), fell_back })
 }
 
+// ---- 스위치: serial console ---------------------------------------------------------------
+
+/// The serial ports this PC has right now (for the port picker).
+#[tauri::command]
+async fn serial_ports() -> R<Vec<ess_ssh::SerialPortEntry>> {
+    tauri::async_runtime::spawn_blocking(ess_ssh::list_serial_ports).await.map_err(|e| e.to_string())?.map_err(e)
+}
+
+#[tauri::command]
+fn console_save(state: State<AppState>, device: ess_core::Console) -> R<Vec<ess_core::Console>> {
+    state.svc.save_console(&device).map_err(e)
+}
+
+#[tauri::command]
+fn console_delete(state: State<AppState>, id: String) -> R<Vec<ess_core::Console>> {
+    state.svc.delete_console(&id).map_err(e)
+}
+
+/// Open the serial port of a console device in a terminal. Same event stream (`terminal-<id>`) and same
+/// `terminal_write` / `terminal_close` as an SSH terminal; nothing is recorded or installed on the device.
+#[tauri::command]
+async fn console_open(app: AppHandle, state: State<'_, AppState>, session_id: String, console_id: String) -> R<()> {
+    if session_id.is_empty() || session_id.len() > 64 || !session_id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+        return Err("invalid session id".into());
+    }
+    let dev = state.svc.console(&console_id).map_err(e)?;
+    let d2 = dev.clone();
+    let (handle, mut rx) = tauri::async_runtime::spawn_blocking(move || ess_ssh::open_serial(&d2)).await.map_err(|e| e.to_string())?.map_err(e)?;
+    state.svc.register_terminal(session_id.clone(), handle).await;
+    state.svc.activity("connect", &format!("스위치 콘솔을 열었습니다: {} ({})", dev.name, dev.port), None);
+    let svc = state.svc.clone();
+    tauri::async_runtime::spawn(async move {
+        let event = format!("terminal-{session_id}");
+        while let Some(ev) = rx.recv().await {
+            let payload = match ev {
+                ess_ssh::TerminalEvent::Data(d) => json!({ "kind": "data", "data": B64.encode(d) }),
+                ess_ssh::TerminalEvent::Exit(c) => json!({ "kind": "exit", "code": c }),
+                ess_ssh::TerminalEvent::Closed => json!({ "kind": "closed" }),
+            };
+            let _ = app.emit(&event, payload);
+        }
+        svc.forget_terminal(&session_id).await;
+    });
+    Ok(())
+}
+
+/// A serial break (Cisco: interrupts the boot into ROMMON; Ctrl+Break in PuTTY).
+#[tauri::command]
+async fn terminal_break(state: State<'_, AppState>, id: String) -> R<()> {
+    state.svc.terminal(&id).await.map_err(e)?.send_break().await.map_err(e)
+}
+
 #[tauri::command]
 async fn terminal_write(state: State<'_, AppState>, id: String, data: String) -> R<()> {
     let bytes = B64.decode(data).map_err(|e| e.to_string())?;
@@ -2532,6 +2584,11 @@ pub fn run() {
             trust_host_key,
             open_terminal,
             terminal_write,
+            serial_ports,
+            console_save,
+            console_delete,
+            console_open,
+            terminal_break,
             terminal_resize,
             terminal_close,
             rotate_key,

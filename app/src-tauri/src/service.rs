@@ -94,6 +94,8 @@ pub struct Overview {
     pub settings: Settings,
     /// 커스텀 명령어, in the order shown.
     pub commands: Vec<ess_core::CustomCommand>,
+    /// 스위치: console devices reached through a serial port (never SSH servers).
+    pub consoles: Vec<ess_core::Console>,
     /// Member-only mode: this is the temporary workspace, not the personal vault.
     pub workspace: bool,
 }
@@ -674,7 +676,7 @@ impl Service {
             drop(conns);
             org.sort_by(|a, b| a.name.cmp(&b.name));
             servers.extend(org);
-            Ok(Overview { servers, sudo_servers: v.data.sudo.keys().cloned().collect(), keys, settings: v.data.settings.clone(), commands: v.data.commands.clone(), workspace: v.is_ephemeral() })
+            Ok(Overview { servers, sudo_servers: v.data.sudo.keys().cloned().collect(), keys, settings: v.data.settings.clone(), commands: v.data.commands.clone(), consoles: v.data.consoles.clone(), workspace: v.is_ephemeral() })
         })
     }
 
@@ -1455,6 +1457,29 @@ impl Service {
             v.data.delete_command(id);
             v.save(&self.path)?;
             Ok(v.data.commands.clone())
+        })
+    }
+
+    // ---- 스위치 (console devices) --------------------------------------------------------
+
+    pub fn console(&self, id: &str) -> Result<ess_core::Console> {
+        self.with_vault(|v| v.data.console(id).cloned().ok_or_else(|| Error::NotFound("console device".into())))
+    }
+
+    /// Add (empty `id`) or change a console device. Returns the whole list.
+    pub fn save_console(&self, c: &ess_core::Console) -> Result<Vec<ess_core::Console>> {
+        self.with_vault_mut(|v| {
+            v.data.save_console(c)?;
+            v.save(&self.path)?;
+            Ok(v.data.consoles.clone())
+        })
+    }
+
+    pub fn delete_console(&self, id: &str) -> Result<Vec<ess_core::Console>> {
+        self.with_vault_mut(|v| {
+            v.data.delete_console(id);
+            v.save(&self.path)?;
+            Ok(v.data.consoles.clone())
         })
     }
 

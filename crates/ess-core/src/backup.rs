@@ -8,11 +8,12 @@
 //! { magic, version, kdf{m_kib,t,p}, salt, body = AEAD(Argon2id(password, salt), JSON(Body)) }
 //! ```
 //!
-//! What goes in is chosen by [`BackupOptions`]. Servers, settings and the custom commands are always there; keys and
+//! What goes in is chosen by [`BackupOptions`]. Servers, settings, the custom commands and the console devices are always there; keys and
 //! passwords, `sudo` passwords, the change history and the AI conversations are opt-in. Loading never
 //! replaces anything: it adds what is missing ([`merge`]).
 
 use crate::commands::{command_is_sane, COMMANDS_MAX};
+use crate::console::{port_is_sane, CONSOLES_MAX};
 use crate::crypto::{self, derive_kek, KdfParams, Sealed, SALT_LEN};
 use crate::error::{Error, Result};
 use crate::model::{
@@ -103,6 +104,7 @@ pub struct BackupSummary {
     pub report_notes: usize,
     pub chats: usize,
     pub commands: usize,
+    pub consoles: usize,
     /// The backup carries an organization.
     pub org: bool,
 }
@@ -134,6 +136,7 @@ impl Backup {
             report_notes: d.report_notes.len(),
             chats: d.chats.len(),
             commands: d.commands.len(),
+            consoles: d.consoles.len(),
             org: self.org.is_some(),
         }
     }
@@ -158,7 +161,7 @@ fn build(data: &VaultData, opts: BackupOptions, org: Option<OrgBlob>, password: 
     if password.is_empty() {
         return Err(Error::Invalid("backup password is empty".into()));
     }
-    let mut part = VaultData { servers: data.servers.clone(), settings: data.settings.clone(), commands: data.commands.clone(), ..Default::default() };
+    let mut part = VaultData { servers: data.servers.clone(), settings: data.settings.clone(), commands: data.commands.clone(), consoles: data.consoles.clone(), ..Default::default() };
     if opts.keys {
         // A temporary certificate login lives in memory only and is never part of a backup.
         part.keys = data.keys.iter().filter(|k| k.kind != CredKind::Cert).cloned().collect();
@@ -223,6 +226,7 @@ pub struct MergeReport {
     pub notes_added: usize,
     pub chats_added: usize,
     pub commands_added: usize,
+    pub consoles_added: usize,
     pub settings_applied: bool,
     /// Servers now in the vault whose login key is not there (a backup without keys): they need a key
     /// chosen (edit the server) before they can connect.
@@ -362,6 +366,17 @@ pub fn merge(vault: &mut VaultData, backup: Backup, opts: MergeOptions) -> Merge
         if command_is_sane(&c) && known_commands.insert(c.id.clone()) {
             vault.commands.push(c);
             r.commands_added += 1;
+        }
+    }
+
+    let mut known_consoles: HashSet<String> = vault.consoles.iter().map(|c| c.id.clone()).collect();
+    for c in b.consoles.into_iter().take(MAX_ITEMS) {
+        if vault.consoles.len() >= CONSOLES_MAX {
+            break;
+        }
+        if !c.id.is_empty() && port_is_sane(&c.port) && c.checked().is_ok() && known_consoles.insert(c.id.clone()) {
+            vault.consoles.push(c);
+            r.consoles_added += 1;
         }
     }
 

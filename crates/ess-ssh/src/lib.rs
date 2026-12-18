@@ -30,6 +30,7 @@ mod stats;
 mod sftp;
 mod textfile;
 mod tools;
+mod serial;
 mod terminal;
 mod vi;
 
@@ -57,6 +58,7 @@ pub use stats::{server_stats, CpuStats, Disk, Iface, MemStats, NetStats, Proc, S
 pub use sshd::{sshd_apply_unconfirmed, sshd_change, sshd_change_with, sshd_set, sshd_status, Admin, ChangeOutcome, ChangeReport, ConfigLine, Finding, Level, Paths as SshdPaths, OptionKind, Plan as SshdPlan, SshdChange, SshdStatus, ADVANCED_KEY as SSHD_ADVANCED_KEY, SSHD_OPTIONS};
 pub use sudoers::{sudo_rule_delete, sudo_rule_preview, sudo_rule_save, sudo_status, FileKind as SudoFileKind, SudoEntry, SudoFile, SudoPreview, SudoReport, SudoRule, SudoStatus};
 pub use sftp::{plan_local, upload, Failure, LocalEntry, Overwrite, Plan, Progress, UploadReport, UploadRequest};
+pub use serial::{list_serial_ports, open_serial, SerialPortEntry};
 pub use terminal::{open_terminal, open_terminal_with, OpenOptions, OpenedTerminal, TerminalEvent, TerminalHandle};
 pub use textfile::{SaveOutcome, SaveRequest, Seen, TextFile, MAX_EDIT_BYTES};
 pub use vi::{create_vimrc, remove_vimrc, vi_state, vimrc_text, ViState, VimrcOutcome};
