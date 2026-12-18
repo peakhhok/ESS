@@ -250,7 +250,7 @@ function parityLabel(p: string) { return p === "odd" ? t("홀수") : p === "even
 
 /** Add (`existing` undefined) or change a device. */
 async function deviceDialog(existing?: Console) {
-  const name = h("input", { type: "text", maxlength: "80", value: existing?.name ?? "", placeholder: t("예) 3층 스위치"), spellcheck: false }) as HTMLInputElement;
+  const name = h("input", { type: "text", maxlength: "80", value: existing?.name ?? "", placeholder: t("비워 두면 포트 이름(예: COM3)으로 표시됩니다"), spellcheck: false }) as HTMLInputElement;
   const port = h("input", { type: "text", class: "mono", maxlength: "64", value: existing?.port ?? "", placeholder: "COM3", spellcheck: false, autocomplete: "off", list: "ess-serial-ports" }) as HTMLInputElement;
   const portList = h("datalist", { id: "ess-serial-ports" });
   const found = h("div", { class: "hint" }, t("컴퓨터의 시리얼 포트를 찾는 중…"));
@@ -285,7 +285,7 @@ async function deviceDialog(existing?: Console) {
   const note = h("input", { type: "text", maxlength: "500", value: existing?.note ?? "", placeholder: t("예) 콘솔 케이블은 파란색, 3층 IDF"), spellcheck: false }) as HTMLInputElement;
   const row = (...els: HTMLElement[]) => h("div", { class: "field-row" }, ...els);
   const body = h("div", {},
-    field(t("이름"), name),
+    field(t("이름 (선택)"), name),
     field(t("시리얼 포트 (COM)"), port, undefined), portList,
     h("div", { class: "serial-pick" }, pickRow, found, rescan),
     row(field(t("속도 (baud)"), baud, t("Cisco 콘솔의 기본값은 9600 입니다")), field(t("장비 종류"), vendor)),
@@ -297,9 +297,9 @@ async function deviceDialog(existing?: Console) {
     { label: t("취소"), kind: "ghost" },
     { label: t("저장"), kind: "primary", run: async () => {
       const n = name.value.trim(), p = port.value.trim();
-      if (!n || !p) { toast(t("이름과 포트(COM)를 입력하세요"), "err"); return false; }
+      if (!p) { toast(t("포트(COM)를 입력하세요"), "err"); return false; }
       const dev: Console = {
-        id: existing?.id ?? "", name: n, port: p, baud: Number(baud.value), data_bits: Number(bits.value),
+        id: existing?.id ?? "", name: n || p.replace(/^\\\\\.\\/, ""), port: p, baud: Number(baud.value), data_bits: Number(bits.value),
         parity: parity.value as Console["parity"], stop_bits: Number(stop.value), flow: flow.value as Console["flow"],
         vendor: vendor.value as Console["vendor"], note: note.value.trim(),
       };

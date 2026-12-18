@@ -12,6 +12,7 @@ pub mod forward;
 pub mod hashcmp;
 pub mod keys;
 pub mod localfs;
+pub mod netlab;
 pub mod model;
 pub mod pwpolicy;
 pub mod rotate;

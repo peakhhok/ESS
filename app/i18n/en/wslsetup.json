@@ -41,5 +41,8 @@
  "폐쇄망 모드에서는 내려받을 수 없습니다. 아래 'msi 파일로 설치'를 쓰세요": "Cannot download in air-gapped mode. Use 'Install from msi file' below.",
  "변경하기": "Apply",
  "서버에 sudo 비밀번호가 설정되어 있지 않습니다": "No sudo password is set for this server",
- "서버에 sudo 비밀번호가 설정되어 있지 않습니다 (서버 편집 창에서 저장하면 바로 고칠 수 있습니다)": "No sudo password is set for this server (save one in the server edit window to fix it right here)"
+ "서버에 sudo 비밀번호가 설정되어 있지 않습니다 (서버 편집 창에서 저장하면 바로 고칠 수 있습니다)": "No sudo password is set for this server (save one in the server edit window to fix it right here)",
+ "비워 두면 포트 이름(예: COM3)으로 표시됩니다": "If left empty, the port name (e.g. COM3) is shown",
+ "포트(COM)를 입력하세요": "Enter the port (COM)",
+ "이름 (선택)": "Name (optional)"
 }

@@ -1,0 +1,747 @@
+//! The Cisco IOS-style console of a practice device: prompts and modes, abbreviated commands
+//! (`conf t`, `sh vlan br`, `int gi0/1`), `no …`, `do …`, and the `show` outputs people look at.
+//! Only the commands whose effect the model calculates are interpreted; a list of common ones that
+//! do not matter for packet flow is accepted with a note, everything else is "Invalid input".
+
+use super::reach;
+use super::*;
+use serde::Serialize;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Mode {
+    User,
+    Priv,
+    Config,
+    If,
+    Vlan,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct Session {
+    pub device: String,
+    pub mode: Mode,
+    /// Interface mode: the ports (or `VlanN`) being configured. Vlan mode: the VLAN id.
+    pub targets: Vec<String>,
+    pub vlan: Option<u16>,
+}
+
+struct Cmd {
+    modes: &'static str,
+    pat: &'static str,
+    id: &'static str,
+}
+
+// modes: U user, P privileged, C global config, I interface, V vlan
+const CMDS: &[Cmd] = &[
+    Cmd { modes: "U", pat: "enable", id: "enable" },
+    Cmd { modes: "P", pat: "disable", id: "disable" },
+    Cmd { modes: "P", pat: "configure terminal", id: "conf" },
+    Cmd { modes: "UPCIV", pat: "exit", id: "exit" },
+    Cmd { modes: "UP", pat: "logout", id: "logout" },
+    Cmd { modes: "CIV", pat: "end", id: "end" },
+    Cmd { modes: "UP", pat: "show running-config", id: "sh-run" },
+    Cmd { modes: "UP", pat: "show vlan brief", id: "sh-vlan" },
+    Cmd { modes: "UP", pat: "show vlan", id: "sh-vlan" },
+    Cmd { modes: "UP", pat: "show interfaces status", id: "sh-status" },
+    Cmd { modes: "UP", pat: "show interfaces trunk", id: "sh-trunk" },
+    Cmd { modes: "UP", pat: "show interfaces <n> switchport", id: "sh-swport" },
+    Cmd { modes: "UP", pat: "show ip interface brief", id: "sh-ipbr" },
+    Cmd { modes: "UP", pat: "show ip route", id: "sh-route" },
+    Cmd { modes: "UP", pat: "ping <n>", id: "ping" },
+    Cmd { modes: "P", pat: "write memory", id: "save" },
+    Cmd { modes: "P", pat: "write", id: "save" },
+    Cmd { modes: "P", pat: "copy running-config startup-config", id: "save" },
+    Cmd { modes: "CIV", pat: "hostname <n>", id: "hostname" },
+    Cmd { modes: "CIV", pat: "vlan <n>", id: "vlan" },
+    Cmd { modes: "V", pat: "name <n>", id: "vlan-name" },
+    Cmd { modes: "CIV", pat: "interface <rest>", id: "interface" },
+    Cmd { modes: "CIV", pat: "ip routing", id: "ip-routing" },
+    Cmd { modes: "CIV", pat: "ip route <n> <n> <n>", id: "ip-route" },
+    Cmd { modes: "CIV", pat: "ip default-gateway <n>", id: "default-gw" },
+    Cmd { modes: "I", pat: "switchport mode <n>", id: "sw-mode" },
+    Cmd { modes: "I", pat: "switchport access vlan <n>", id: "sw-access" },
+    Cmd { modes: "I", pat: "switchport trunk allowed vlan <rest>", id: "sw-allowed" },
+    Cmd { modes: "I", pat: "switchport trunk native vlan <n>", id: "sw-native" },
+    Cmd { modes: "I", pat: "switchport", id: "switchport" },
+    Cmd { modes: "I", pat: "shutdown", id: "shutdown" },
+    Cmd { modes: "I", pat: "ip address <n> <n>", id: "ip-address" },
+    Cmd { modes: "I", pat: "description <rest>", id: "description" },
+];
+
+/// Accepted without an effect on the model (typed in real configs, irrelevant to where packets go here).
+const NO_EFFECT: &[&str] = &[
+    "spanning-tree", "logging", "service", "line", "banner", "ntp", "snmp-server", "username", "enable secret", "enable password",
+    "ip domain", "crypto", "login", "password", "transport", "exec-timeout", "speed", "duplex", "switchport nonegotiate", "switchport port-security",
+    "switchport trunk encapsulation", "mls", "errdisable", "no ip domain", "cdp", "lldp", "vtp", "clock", "ip ssh", "aaa", "archive", "ip name-server",
+    "storm-control", "power inline", "udld", "ip http", "no ip http", "ip classless", "no ip classless", "interface-vlan",
+];
+
+enum Matched {
+    Hit(&'static Cmd, Vec<String>),
+    Incomplete,
+    Ambiguous,
+    Invalid,
+}
+
+fn mode_ch(m: Mode) -> char {
+    match m {
+        Mode::User => 'U',
+        Mode::Priv => 'P',
+        Mode::Config => 'C',
+        Mode::If => 'I',
+        Mode::Vlan => 'V',
+    }
+}
+
+/// Every word may be shortened (`sh vl br`); `<n>` takes one word, `<rest>` the rest of the line.
+fn match_cmd(mode: Mode, toks: &[&str]) -> Matched {
+    let ch = mode_ch(mode);
+    let mut full: Vec<(&'static Cmd, Vec<String>, bool)> = Vec::new();
+    let mut incomplete = false;
+    for c in CMDS.iter().filter(|c| c.modes.contains(ch)) {
+        let words: Vec<&str> = c.pat.split(' ').collect();
+        let mut args = Vec::new();
+        let mut exact = true;
+        let mut i = 0;
+        let mut ok = true;
+        let mut short = false;
+        for w in &words {
+            if i >= toks.len() {
+                short = true;
+                break;
+            }
+            match *w {
+                "<n>" => {
+                    args.push(toks[i].to_string());
+                    i += 1;
+                }
+                "<rest>" => {
+                    args.push(toks[i..].join(" "));
+                    i = toks.len();
+                }
+                lit => {
+                    let t = toks[i].to_ascii_lowercase();
+                    if !lit.starts_with(&t) {
+                        ok = false;
+                        break;
+                    }
+                    exact &= t == lit;
+                    i += 1;
+                }
+            }
+        }
+        if !ok {
+            continue;
+        }
+        if short {
+            incomplete = true;
+        } else if i == toks.len() {
+            full.push((c, args, exact));
+        }
+    }
+    match full.len() {
+        0 => {
+            if incomplete {
+                Matched::Incomplete
+            } else {
+                Matched::Invalid
+            }
+        }
+        1 => {
+            let (c, a, _) = full.remove(0);
+            Matched::Hit(c, a)
+        }
+        _ => {
+            let exacts: Vec<_> = full.iter().filter(|f| f.2).collect();
+            if exacts.len() == 1 {
+                let (c, a, _) = exacts[0].clone();
+                Matched::Hit(c, a)
+            } else if full.windows(2).all(|w| w[0].0.id == w[1].0.id) {
+                let (c, a, _) = full.remove(0);
+                Matched::Hit(c, a)
+            } else {
+                Matched::Ambiguous
+            }
+        }
+    }
+}
+
+const INVALID: &str = "% Invalid input detected.";
+
+fn ports_of(arg: &str) -> Option<Vec<String>> {
+    // "gi0/1", "gi0/1 - 3", "gi0/1-3,gi0/5"
+    let joined: String = arg.split_whitespace().collect::<Vec<_>>().join("");
+    let mut out = Vec::new();
+    for part in joined.split(',') {
+        if let Some((l, r)) = part.rsplit_once('-') {
+            let first = canon_port(l)?;
+            let (pre, a) = first.rsplit_once('/')?;
+            let a: u32 = a.parse().ok()?;
+            let b: u32 = r.rsplit('/').next()?.parse().ok()?;
+            if b < a || b - a > 48 {
+                return None;
+            }
+            for n in a..=b {
+                out.push(format!("{pre}/{n}"));
+            }
+        } else {
+            out.push(canon_port(part)?);
+        }
+    }
+    (!out.is_empty()).then_some(out)
+}
+
+fn vlan_id(s: &str) -> Option<u16> {
+    let n: u16 = s.parse().ok()?;
+    (1..=4094).contains(&n).then_some(n)
+}
+
+/// `10,20,30-40` → ids.
+fn vlan_set(s: &str) -> Option<BTreeSet<u16>> {
+    let mut out = BTreeSet::new();
+    for part in s.split(',') {
+        let part = part.trim();
+        if let Some((a, b)) = part.split_once('-') {
+            let (a, b) = (vlan_id(a.trim())?, vlan_id(b.trim())?);
+            if b < a {
+                return None;
+            }
+            out.extend(a..=b);
+        } else {
+            out.insert(vlan_id(part)?);
+        }
+    }
+    Some(out)
+}
+
+fn range_text(set: &BTreeSet<u16>) -> String {
+    let v: Vec<u16> = set.iter().copied().collect();
+    let mut parts = Vec::new();
+    let mut i = 0;
+    while i < v.len() {
+        let mut j = i;
+        while j + 1 < v.len() && v[j + 1] == v[j] + 1 {
+            j += 1;
+        }
+        parts.push(if j > i { format!("{}-{}", v[i], v[j]) } else { v[i].to_string() });
+        i = j + 1;
+    }
+    parts.join(",")
+}
+
+impl Session {
+    pub fn new(device: &str) -> Session {
+        Session { device: device.into(), mode: Mode::User, targets: Vec::new(), vlan: None }
+    }
+
+    pub fn prompt(&self, lab: &Lab) -> String {
+        let h = lab.dev(&self.device).map(|d| d.hostname.clone()).unwrap_or_default();
+        match self.mode {
+            Mode::User => format!("{h}>"),
+            Mode::Priv => format!("{h}#"),
+            Mode::Config => format!("{h}(config)#"),
+            Mode::If => format!("{h}(config-{})#", if self.targets.len() > 1 { "if-range" } else { "if" }),
+            Mode::Vlan => format!("{h}(config-vlan)#"),
+        }
+    }
+
+    /// Run one line and return what the console prints (empty for most configuration commands).
+    pub fn exec(&mut self, lab: &mut Lab, line: &str) -> String {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('!') {
+            return String::new();
+        }
+        let mut toks: Vec<&str> = line.split_whitespace().collect();
+        let mut neg = false;
+        let mut run_mode = self.mode;
+        if matches!(self.mode, Mode::Config | Mode::If | Mode::Vlan) && toks[0].eq_ignore_ascii_case("do") {
+            toks.remove(0);
+            run_mode = Mode::Priv;
+            if toks.is_empty() {
+                return "% Incomplete command.".into();
+            }
+        } else if matches!(self.mode, Mode::Config | Mode::If | Mode::Vlan) && toks[0].eq_ignore_ascii_case("no") {
+            neg = true;
+            toks.remove(0);
+            if toks.is_empty() {
+                return "% Incomplete command.".into();
+            }
+        }
+        if toks.last() == Some(&"?") {
+            return "(? 도움말은 연습 콘솔에서 지원하지 않습니다. 위 도우미의 명령 목록을 참고하세요)".into();
+        }
+        let mut m = match_cmd(run_mode, &toks);
+        if neg {
+            // `no switchport access vlan` / `no ip route <net> <mask>`: the value may be left out
+            let mut padded = toks.clone();
+            while matches!(m, Matched::Incomplete) && padded.len() < toks.len() + 3 {
+                padded.push("_");
+                m = match_cmd(run_mode, &padded);
+            }
+        }
+        let hit = match m {
+            Matched::Hit(c, a) => Some((c, a)),
+            Matched::Incomplete => return "% Incomplete command.".into(),
+            Matched::Ambiguous => return "% Ambiguous command.".into(),
+            Matched::Invalid => None,
+        };
+        let Some((cmd, args)) = hit else {
+            let joined = toks.join(" ").to_ascii_lowercase();
+            let full = if neg { format!("no {joined}") } else { joined.clone() };
+            if matches!(self.mode, Mode::Config | Mode::If | Mode::Vlan) && NO_EFFECT.iter().any(|p| full.starts_with(p) || joined.starts_with(p)) {
+                return "(연습 모델은 이 명령을 받아들이지만 패킷 흐름에는 반영하지 않습니다)".into();
+            }
+            return INVALID.into();
+        };
+        self.run(lab, cmd.id, &args, neg)
+    }
+
+    fn targets_ports<'a>(&self, lab: &'a mut Lab) -> Option<&'a mut Device> {
+        lab.dev_mut(&self.device)
+    }
+
+    fn run(&mut self, lab: &mut Lab, id: &str, a: &[String], neg: bool) -> String {
+        let is_switch = lab.dev(&self.device).map_or(false, |d| d.kind == Kind::Switch);
+        if neg && !matches!(id, "vlan" | "interface" | "ip-routing" | "ip-route" | "switchport" | "shutdown" | "ip-address" | "description" | "default-gw" | "sw-access" | "sw-allowed" | "sw-native") {
+            return INVALID.into();
+        }
+        match id {
+            "enable" => {
+                self.mode = Mode::Priv;
+                String::new()
+            }
+            "disable" => {
+                self.mode = Mode::User;
+                String::new()
+            }
+            "conf" => {
+                self.mode = Mode::Config;
+                "Enter configuration commands, one per line.  End with CNTL/Z.".into()
+            }
+            "exit" => {
+                match self.mode {
+                    Mode::If | Mode::Vlan => self.mode = Mode::Config,
+                    Mode::Config => self.mode = Mode::Priv,
+                    Mode::Priv => self.mode = Mode::User,
+                    Mode::User => return "(연습 콘솔은 종료하지 않습니다)".into(),
+                }
+                String::new()
+            }
+            "logout" => "(연습 콘솔은 종료하지 않습니다)".into(),
+            "end" => {
+                self.mode = Mode::Priv;
+                String::new()
+            }
+            "save" => "Building configuration...\n[OK]".into(),
+            "sh-run" => show_running(lab, &self.device),
+            "sh-vlan" => show_vlan(lab, &self.device),
+            "sh-status" => show_status(lab, &self.device),
+            "sh-trunk" => show_trunk(lab, &self.device),
+            "sh-swport" => match canon_port(&a[0]).and_then(|p| lab.dev(&self.device).and_then(|d| d.port(&p).cloned())) {
+                Some(p) => show_swport(&p),
+                None => "% Invalid interface.".into(),
+            },
+            "sh-ipbr" => show_ipbr(lab, &self.device),
+            "sh-route" => show_route(lab, &self.device),
+            "ping" => {
+                let Some(ip) = parse_ip(&a[0]) else { return "% Unrecognized host or address.".into() };
+                let r = reach::ping(lab, &self.device, ip);
+                let mut out = format!("Type escape sequence to abort.\nSending 5, 100-byte ICMP Echos to {}, timeout is 2 seconds:\n", a[0]);
+                if r.ok {
+                    out += "!!!!!\nSuccess rate is 100 percent (5/5), round-trip min/avg/max = 1/1/2 ms";
+                } else {
+                    out += ".....\nSuccess rate is 0 percent (0/5)";
+                    if let Some(d) = r.failure() {
+                        out += &format!("\n\n[연습 진단] {}", d.why);
+                    }
+                }
+                out
+            }
+            _ => self.config(lab, id, a, neg, is_switch),
+        }
+    }
+
+    fn config(&mut self, lab: &mut Lab, id: &str, a: &[String], neg: bool, is_switch: bool) -> String {
+        let dev_name = self.device.clone();
+        let Some(dev) = self.targets_ports(lab) else { return INVALID.into() };
+        match id {
+            "hostname" => {
+                dev.hostname = a[0].clone();
+                String::new()
+            }
+            "vlan" => {
+                if !is_switch {
+                    return INVALID.into();
+                }
+                let Some(v) = vlan_id(&a[0]) else { return "% Invalid input detected (VLAN 번호는 1-4094).".into() };
+                if neg {
+                    if v == 1 {
+                        return "%Default VLAN 1 may not be deleted.".into();
+                    }
+                    dev.vlans.remove(&v);
+                    return String::new();
+                }
+                dev.vlans.entry(v).or_insert_with(|| format!("VLAN{v:04}"));
+                self.mode = Mode::Vlan;
+                self.vlan = Some(v);
+                self.targets = vec![v.to_string()];
+                String::new()
+            }
+            "vlan-name" => {
+                if let Some(v) = self.vlan {
+                    dev.vlans.insert(v, a[0].clone());
+                }
+                String::new()
+            }
+            "interface" => {
+                let arg = a[0].trim();
+                let low = arg.to_ascii_lowercase();
+                if let Some(rest) = low.strip_prefix("vlan") {
+                    if !is_switch {
+                        return INVALID.into();
+                    }
+                    let Some(v) = vlan_id(rest.trim()) else { return "% Invalid input detected (VLAN 번호는 1-4094).".into() };
+                    if neg {
+                        dev.svis.remove(&v);
+                        return String::new();
+                    }
+                    dev.svis.entry(v).or_insert(Svi { ip: None, shutdown: false });
+                    self.targets = vec![format!("Vlan{v}")];
+                } else {
+                    let (first, rest) = low.split_once(' ').unwrap_or((low.as_str(), ""));
+                    let list = if !first.is_empty() && "range".starts_with(first) && !rest.trim().is_empty() { ports_of(rest.trim()) } else { ports_of(arg) };
+                    let Some(list) = list else { return "% Invalid interface.".into() };
+                    if neg {
+                        return "(연습 모델은 인터페이스 삭제를 지원하지 않습니다)".into();
+                    }
+                    if let Some(missing) = list.iter().find(|p| dev.port(p).is_none()) {
+                        return format!("% Invalid interface {}", short_port(missing));
+                    }
+                    self.targets = list;
+                }
+                self.mode = Mode::If;
+                String::new()
+            }
+            "ip-routing" => {
+                dev.ip_routing = !neg || dev.kind == Kind::Router;
+                String::new()
+            }
+            "ip-route" => {
+                let (Some(n), Some(l)) = (parse_ip(&a[0]), mask_len(&a[1])) else { return "% Invalid input detected.".into() };
+                let len = l;
+                let nh = parse_ip(&a[2]);
+                if nh.is_none() && !(neg && a[2] == "_") {
+                    return "% Invalid input detected.".into();
+                }
+                let nh = nh.unwrap_or(0);
+                let any = nh == 0;
+                dev.routes.retain(|r| !(r.net == (n & mask_bits_pub(len)) && r.len == len && (!neg || any || r.next_hop == nh)));
+                if !neg {
+                    dev.routes.push(Route { net: n & mask_bits_pub(len), len, next_hop: nh });
+                }
+                String::new()
+            }
+            "default-gw" => {
+                if !is_switch {
+                    return INVALID.into();
+                }
+                dev.gateway = if neg { None } else { parse_ip(&a[0]) };
+                String::new()
+            }
+            _ => {
+                // interface-mode commands
+                let targets = self.targets.clone();
+                let mut msgs: Vec<String> = Vec::new();
+                for t in &targets {
+                    if let Some(vid) = t.strip_prefix("Vlan").and_then(|s| s.parse::<u16>().ok()) {
+                        let Some(s) = dev.svis.get_mut(&vid) else { continue };
+                        match id {
+                            "shutdown" => s.shutdown = !neg,
+                            "ip-address" => {
+                                if neg {
+                                    s.ip = None;
+                                } else {
+                                    match (parse_ip(&a[0]), mask_len(&a[1])) {
+                                        (Some(ip), Some(l)) => s.ip = Some((ip, l)),
+                                        _ => return "% Invalid input detected (주소/마스크 형식).".into(),
+                                    }
+                                }
+                            }
+                            "description" => {}
+                            _ => return INVALID.into(),
+                        }
+                        continue;
+                    }
+                    let kind = dev.kind;
+                    let Some(p) = dev.port_mut(t) else { continue };
+                    match id {
+                        "shutdown" => p.shutdown = !neg,
+                        "description" => p.description = if neg { String::new() } else { a[0].clone() },
+                        "switchport" => {
+                            if kind != Kind::Switch {
+                                return INVALID.into();
+                            }
+                            p.routed = neg;
+                            if neg {
+                                p.trunk = false;
+                            }
+                        }
+                        "ip-address" => {
+                            if !p.routed {
+                                return INVALID.into();
+                            }
+                            if neg {
+                                p.ip = None;
+                            } else {
+                                match (parse_ip(&a[0]), mask_len(&a[1])) {
+                                    (Some(ip), Some(l)) => p.ip = Some((ip, l)),
+                                    _ => return "% Invalid input detected (주소/마스크 형식).".into(),
+                                }
+                            }
+                        }
+                        "sw-mode" | "sw-access" | "sw-allowed" | "sw-native" => {
+                            if kind != Kind::Switch || p.routed {
+                                return INVALID.into();
+                            }
+                            match id {
+                                "sw-mode" => match a[0].to_ascii_lowercase().as_str() {
+                                    m if "access".starts_with(m) && !m.is_empty() => p.trunk = false,
+                                    m if "trunk".starts_with(m) && !m.is_empty() => p.trunk = true,
+                                    _ => return INVALID.into(),
+                                },
+                                "sw-access" => {
+                                    if neg {
+                                        p.access_vlan = 1;
+                                        continue;
+                                    }
+                                    let Some(v) = vlan_id(&a[0]) else { return "% Invalid input detected (VLAN 번호는 1-4094).".into() };
+                                    p.access_vlan = v;
+                                    if !dev.vlans.contains_key(&v) {
+                                        dev.vlans.insert(v, format!("VLAN{v:04}"));
+                                        msgs.push(format!("% Access VLAN does not exist. Creating vlan {v}"));
+                                    }
+                                }
+                                "sw-native" => {
+                                    p.native = if neg { 1 } else { vlan_id(&a[0]).unwrap_or(p.native) };
+                                }
+                                _ => {
+                                    // sw-allowed
+                                    if neg {
+                                        p.allowed = None;
+                                        continue;
+                                    }
+                                    let arg = a[0].trim();
+                                    let (verb, rest) = arg.split_once(' ').unwrap_or((arg, ""));
+                                    match verb.to_ascii_lowercase().as_str() {
+                                        "all" => p.allowed = None,
+                                        "none" => p.allowed = Some(BTreeSet::new()),
+                                        "add" | "remove" | "except" => {
+                                            let Some(set) = vlan_set(rest) else { return INVALID.into() };
+                                            let cur = p.allowed.clone().unwrap_or_else(|| (1..=4094).collect());
+                                            p.allowed = Some(match verb.to_ascii_lowercase().as_str() {
+                                                "add" => cur.union(&set).copied().collect(),
+                                                "remove" => cur.difference(&set).copied().collect(),
+                                                _ => (1..=4094).filter(|v| !set.contains(v)).collect(),
+                                            });
+                                            if p.allowed.as_ref().map_or(false, |s| s.len() == 4094) {
+                                                p.allowed = None;
+                                            }
+                                        }
+                                        _ => match vlan_set(arg) {
+                                            Some(set) => p.allowed = Some(set),
+                                            None => return INVALID.into(),
+                                        },
+                                    }
+                                }
+                            }
+                        }
+                        _ => return INVALID.into(),
+                    }
+                }
+                let _ = &dev_name;
+                msgs.join("\n")
+            }
+        }
+    }
+}
+
+fn mask_bits_pub(len: u8) -> u32 {
+    if len == 0 { 0 } else { !0u32 << (32 - len as u32) }
+}
+
+// ---- show output ----------------------------------------------------------------------------------
+
+fn link_up(lab: &Lab, dev: &Device, p: &Port) -> bool {
+    if p.shutdown {
+        return false;
+    }
+    match lab.peer(&dev.name, &p.name) {
+        Some((q, qp)) => lab.dev(q).and_then(|d| d.port(qp)).map_or(false, |pp| !pp.shutdown),
+        None => false,
+    }
+}
+
+fn show_vlan(lab: &Lab, dev: &str) -> String {
+    let Some(d) = lab.dev(dev) else { return String::new() };
+    let mut out = String::from("VLAN Name                             Status    Ports\n---- -------------------------------- --------- -------------------------------\n");
+    for (id, name) in &d.vlans {
+        let ports: Vec<String> = d.ports.iter().filter(|p| !p.routed && !p.trunk && p.access_vlan == *id).map(|p| short_port(&p.name)).collect();
+        out += &format!("{:<4} {:<32} {:<9} {}\n", id, name, "active", ports.join(", "));
+    }
+    out.trim_end().into()
+}
+
+fn show_status(lab: &Lab, dev: &str) -> String {
+    let Some(d) = lab.dev(dev) else { return String::new() };
+    let mut out = String::from("Port      Name               Status       Vlan       Duplex  Speed Type\n");
+    for p in &d.ports {
+        let status = if p.shutdown { "disabled" } else if link_up(lab, d, p) { "connected" } else { "notconnect" };
+        let vlan = if p.routed { "routed".to_string() } else if p.trunk { "trunk".to_string() } else { p.access_vlan.to_string() };
+        out += &format!("{:<9} {:<18} {:<12} {:<10} auto    auto  10/100/1000BaseTX\n", short_port(&p.name), p.description.chars().take(18).collect::<String>(), status, vlan);
+    }
+    out.trim_end().into()
+}
+
+fn show_trunk(lab: &Lab, dev: &str) -> String {
+    let Some(d) = lab.dev(dev) else { return String::new() };
+    let trunks: Vec<&Port> = d.ports.iter().filter(|p| p.trunk && !p.routed).collect();
+    if trunks.is_empty() {
+        return String::new();
+    }
+    let mut out = String::from("Port        Mode         Encapsulation  Status        Native vlan\n");
+    for p in &trunks {
+        out += &format!("{:<11} on           802.1q         {:<13} {}\n", short_port(&p.name), if link_up(lab, d, p) { "trunking" } else { "not-trunking" }, p.native);
+    }
+    out += "\nPort        Vlans allowed on trunk\n";
+    for p in &trunks {
+        out += &format!("{:<11} {}\n", short_port(&p.name), p.allowed.as_ref().map_or("1-4094".to_string(), |s| if s.is_empty() { "none".into() } else { range_text(s) }));
+    }
+    out += "\nPort        Vlans allowed and active in management domain\n";
+    for p in &trunks {
+        let active: BTreeSet<u16> = d.vlans.keys().copied().filter(|v| p.allows(*v)).collect();
+        out += &format!("{:<11} {}\n", short_port(&p.name), if active.is_empty() { "none".into() } else { range_text(&active) });
+    }
+    out.trim_end().into()
+}
+
+fn show_swport(p: &Port) -> String {
+    format!(
+        "Name: {}\nSwitchport: {}\nAdministrative Mode: {}\nOperational Mode: {}\nAccess Mode VLAN: {}\nTrunking Native Mode VLAN: {}\nTrunking VLANs Enabled: {}",
+        short_port(&p.name),
+        if p.routed { "Disabled" } else { "Enabled" },
+        if p.trunk { "trunk" } else { "static access" },
+        if p.routed { "down" } else if p.trunk { "trunk" } else { "static access" },
+        p.access_vlan,
+        p.native,
+        p.allowed.as_ref().map_or("ALL".to_string(), |s| if s.is_empty() { "NONE".into() } else { range_text(s) })
+    )
+}
+
+fn show_ipbr(lab: &Lab, dev: &str) -> String {
+    let Some(d) = lab.dev(dev) else { return String::new() };
+    let mut out = String::from("Interface              IP-Address      OK? Method Status                Protocol\n");
+    for (id, s) in &d.svis {
+        let up = !s.shutdown && d.vlans.contains_key(id);
+        out += &format!("{:<22} {:<15} YES {:<6} {:<21} {}\n", format!("Vlan{id}"), s.ip.map_or("unassigned".to_string(), |(i, _)| fmt_ip(i)), if s.ip.is_some() { "manual" } else { "unset" }, if s.shutdown { "administratively down" } else if up { "up" } else { "down" }, if up { "up" } else { "down" });
+    }
+    for p in &d.ports {
+        let up = link_up(lab, d, p);
+        out += &format!("{:<22} {:<15} YES {:<6} {:<21} {}\n", p.name, p.ip.map_or("unassigned".to_string(), |(i, _)| fmt_ip(i)), if p.ip.is_some() { "manual" } else { "unset" }, if p.shutdown { "administratively down" } else if up { "up" } else { "down" }, if up { "up" } else { "down" });
+    }
+    out.trim_end().into()
+}
+
+fn show_route(lab: &Lab, dev: &str) -> String {
+    let Some(d) = lab.dev(dev) else { return String::new() };
+    let mut out = String::from("Codes: C - connected, S - static\n\n");
+    if d.kind == Kind::Switch && !d.ip_routing {
+        return "% IP routing not enabled".into();
+    }
+    let mut any = false;
+    for p in d.ports.iter().filter(|p| p.routed && !p.shutdown) {
+        if let Some((ip, l)) = p.ip {
+            out += &format!("C        {}/{} is directly connected, {}\n", fmt_ip(ip & mask_bits_pub(l)), l, p.name);
+            any = true;
+        }
+    }
+    for (id, s) in &d.svis {
+        if let (Some((ip, l)), false) = (s.ip, s.shutdown) {
+            out += &format!("C        {}/{} is directly connected, Vlan{}\n", fmt_ip(ip & mask_bits_pub(l)), l, id);
+            any = true;
+        }
+    }
+    for r in &d.routes {
+        out += &format!("S        {}/{} [1/0] via {}\n", fmt_ip(r.net), r.len, fmt_ip(r.next_hop));
+        any = true;
+    }
+    if !any {
+        out += "(경로 없음)";
+    }
+    out.trim_end().into()
+}
+
+fn show_running(lab: &Lab, dev: &str) -> String {
+    let Some(d) = lab.dev(dev) else { return String::new() };
+    let mut o = format!("Building configuration...\n\nhostname {}\n!\n", d.hostname);
+    if d.kind == Kind::Switch {
+        if d.ip_routing {
+            o += "ip routing\n!\n";
+        }
+        for (id, name) in d.vlans.iter().filter(|(id, _)| **id != 1) {
+            o += &format!("vlan {id}\n name {name}\n!\n");
+        }
+    }
+    for p in &d.ports {
+        o += &format!("interface {}\n", p.name);
+        if !p.description.is_empty() {
+            o += &format!(" description {}\n", p.description);
+        }
+        if d.kind == Kind::Switch {
+            if p.routed {
+                o += " no switchport\n";
+            } else if p.trunk {
+                o += " switchport mode trunk\n";
+                if p.native != 1 {
+                    o += &format!(" switchport trunk native vlan {}\n", p.native);
+                }
+                if let Some(s) = &p.allowed {
+                    o += &format!(" switchport trunk allowed vlan {}\n", if s.is_empty() { "none".to_string() } else { range_text(s) });
+                }
+            } else {
+                if p.access_vlan != 1 {
+                    o += &format!(" switchport access vlan {}\n", p.access_vlan);
+                }
+                o += " switchport mode access\n";
+            }
+        }
+        match p.ip {
+            Some((ip, l)) => o += &format!(" ip address {} {}\n", fmt_ip(ip), mask_str(l)),
+            None if p.routed => o += " no ip address\n",
+            None => {}
+        }
+        if p.shutdown {
+            o += " shutdown\n";
+        }
+        o += "!\n";
+    }
+    for (id, s) in &d.svis {
+        o += &format!("interface Vlan{id}\n");
+        match s.ip {
+            Some((ip, l)) => o += &format!(" ip address {} {}\n", fmt_ip(ip), mask_str(l)),
+            None => o += " no ip address\n",
+        }
+        if s.shutdown {
+            o += " shutdown\n";
+        }
+        o += "!\n";
+    }
+    for r in &d.routes {
+        o += &format!("ip route {} {} {}\n", fmt_ip(r.net), mask_str(r.len), fmt_ip(r.next_hop));
+    }
+    if let (Some(g), Kind::Switch) = (d.gateway, d.kind) {
+        o += &format!("ip default-gateway {}\n", fmt_ip(g));
+    }
+    o += "end";
+    o
+}
