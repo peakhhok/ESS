@@ -296,7 +296,7 @@ export function renderSwitch(container: HTMLElement, overview: Overview, onReloa
   void reload; // kept for symmetry with the other pages: the list lives in the overview that this page updates itself
   clear(container);
   const listEl = h("div", { class: "list" });
-  const head = h("div", { class: "head" }, h("b", { class: "slist-title" }, t("🔀 스위치")));
+  const head = h("div", { class: "head" }, h("b", { class: "slist-title" }, t("🔀 스위치 연결")));
   const quick = quickConnectBox();
   renderList = () => {
     if (!listEl.isConnected) return;
