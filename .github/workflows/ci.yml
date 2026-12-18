@@ -35,9 +35,9 @@ jobs:
           npm run build
       - name: Release scripts
         run: node --test scripts/release.test.mjs
-      - name: English texts are complete and up to date
+      - name: English texts file matches its JSON (English is frozen; new Korean text needs no translation)
         run: |
-          node scripts/i18n-build.mjs --max-missing 224
+          node scripts/i18n-build.mjs
           git diff --exit-code app/src/i18n-en.ts
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
