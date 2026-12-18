@@ -79,16 +79,22 @@ fn builder(c: &Console) -> Result<serialport::SerialPortBuilder> {
         .timeout(Duration::from_millis(50)))
 }
 
+/// The port the keyboard thread writes to; emptied when the port is closed.
+type Writer = Arc<Mutex<Option<Box<dyn SerialPort>>>>;
+
 /// Open the port of a console device. Output arrives as [`TerminalEvent::Data`]; [`TerminalEvent::Closed`] is always last
 /// (also when the cable is pulled or the adapter is unplugged).
 pub fn open_serial(c: &Console) -> Result<(TerminalHandle, mpsc::Receiver<TerminalEvent>)> {
     let port = builder(c)?.open().map_err(|e| match e.kind {
+        // the library reports a failed exclusive lock as "no device"; it means another program (or a not yet closed
+        // earlier session) has the port
+        serialport::ErrorKind::NoDevice if e.description.contains("exclusive lock") => Error::Remote(format!("port {} is in use by another program (PuTTY, another terminal?) or not allowed", c.port)),
         serialport::ErrorKind::NoDevice | serialport::ErrorKind::Io(ErrorKind::NotFound) => Error::Remote(format!("port {} was not found (is the cable or USB adapter plugged in?)", c.port)),
         serialport::ErrorKind::Io(ErrorKind::PermissionDenied) => Error::Remote(format!("port {} is in use by another program (PuTTY, another terminal?) or not allowed", c.port)),
         _ => err(&e.description),
     })?;
     let mut reader = port.try_clone().map_err(err)?;
-    let writer = Arc::new(Mutex::new(port));
+    let writer: Writer = Arc::new(Mutex::new(Some(port)));
     let stop = Arc::new(AtomicBool::new(false));
 
     let (cmd_tx, mut cmd_rx) = mpsc::channel::<Cmd>(256);
@@ -96,7 +102,7 @@ pub fn open_serial(c: &Console) -> Result<(TerminalHandle, mpsc::Receiver<Termin
 
     // Device -> screen.
     {
-        let (stop, ev_tx) = (stop.clone(), ev_tx.clone());
+        let (stop, ev_tx, writer) = (stop.clone(), ev_tx.clone(), writer.clone());
         std::thread::Builder::new()
             .name("ess-serial-read".into())
             .spawn(move || {
@@ -114,6 +120,11 @@ pub fn open_serial(c: &Console) -> Result<(TerminalHandle, mpsc::Receiver<Termin
                     }
                 }
                 stop.store(true, Ordering::Relaxed);
+                // let go of the port *before* saying it is closed: whoever opens it again right away must find it free
+                drop(reader);
+                if let Ok(mut w) = writer.lock() {
+                    w.take();
+                }
                 let _ = ev_tx.blocking_send(TerminalEvent::Closed);
             })
             .map_err(err)?;
@@ -134,10 +145,12 @@ pub fn open_serial(c: &Console) -> Result<(TerminalHandle, mpsc::Receiver<Termin
                         }
                     }
                     Cmd::Break => {
-                        if let Ok(p) = writer.lock() {
-                            let _ = p.set_break();
-                            std::thread::sleep(Duration::from_millis(300));
-                            let _ = p.clear_break();
+                        if let Ok(g) = writer.lock() {
+                            if let Some(p) = g.as_ref() {
+                                let _ = p.set_break();
+                                std::thread::sleep(Duration::from_millis(300));
+                                let _ = p.clear_break();
+                            }
                         }
                     }
                     Cmd::Resize(..) => {}
@@ -152,10 +165,13 @@ pub fn open_serial(c: &Console) -> Result<(TerminalHandle, mpsc::Receiver<Termin
 }
 
 /// Write everything, retrying while the line is busy (a device that keeps flow control closed for a moment).
-fn write_all(port: &Arc<Mutex<Box<dyn SerialPort>>>, mut bytes: &[u8]) -> std::io::Result<()> {
+fn write_all(port: &Writer, mut bytes: &[u8]) -> std::io::Result<()> {
     let mut idle = 0;
     while !bytes.is_empty() {
-        let r = port.lock().map_err(|_| std::io::Error::other("port lock poisoned"))?.write(bytes);
+        let r = match port.lock().map_err(|_| std::io::Error::other("port lock poisoned"))?.as_mut() {
+            Some(p) => p.write(bytes),
+            None => return Err(ErrorKind::BrokenPipe.into()),
+        };
         match r {
             Ok(0) => return Err(ErrorKind::WriteZero.into()),
             Ok(n) => {
@@ -171,7 +187,10 @@ fn write_all(port: &Arc<Mutex<Box<dyn SerialPort>>>, mut bytes: &[u8]) -> std::i
             Err(e) => return Err(e),
         }
     }
-    port.lock().map_err(|_| std::io::Error::other("port lock poisoned"))?.flush()
+    match port.lock().map_err(|_| std::io::Error::other("port lock poisoned"))?.as_mut() {
+        Some(p) => p.flush(),
+        None => Err(ErrorKind::BrokenPipe.into()),
+    }
 }
 
 #[cfg(test)]
