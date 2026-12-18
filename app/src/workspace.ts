@@ -9,7 +9,7 @@ import { WebLinksAddon } from "@xterm/addon-web-links";
 import { WebglAddon } from "@xterm/addon-webgl";
 import "@xterm/xterm/css/xterm.css";
 import type { UnlistenFn } from "@tauri-apps/api/event";
-import { api, errText, events, type Overview, type Server, type ServerInput } from "./api";
+import { api, errText, events, winEvents, winLabel, type Overview, type Server, type ServerInput } from "./api";
 import { handleDrop, initTransfers, resetTransfers, shQuote, showCwd, showTip, statusBar, type UploadTarget } from "./transfers";
 import * as files from "./files";
 import { createHelper, helperEnabled, onHelperEnabled } from "./helper";
@@ -73,8 +73,14 @@ const connecting = new Set<string>();
 // What is typed in one of the chosen sessions is typed into the others as well. Only sessions that are
 // connected can take part; a session that closes drops out, and the mode ends when fewer than two remain.
 
-/** Sessions that share input (empty = the mode is off). */
+/** Sessions that share input (empty = the mode is off). With 멀티 (several windows) it also holds the sessions of
+ *  the other windows: every window keeps the same set, and typing is passed on to the other windows as a message. */
 const bcast = new Set<string>();
+/** Which window each session of the set that is not in this window belongs to. */
+const bcastOwner = new Map<string, string>();
+const ME = winLabel();
+const winNo = (label: string) => (label === "main" ? 1 : Number(label.split("-")[1]) || 0);
+const isRemote = (id: string) => !sessions.has(id);
 const bcastBanner = h("div", { class: "bcast-banner hidden" });
 const bcastBtn = h("button", { class: "btn small bcast-toggle", title: t("연결된 여러 세션에 같은 입력을 동시에 보냅니다"), onclick: () => void openBcastPicker() }, t("⌨ 동시 입력"));
 
@@ -87,25 +93,72 @@ function paintBcast() {
   bcastBtn.classList.toggle("on", bcast.size > 0);
   bcastBanner.classList.toggle("hidden", bcast.size === 0);
   bcastBanner.replaceChildren(
-    h("span", { class: "bcast-text" }, t("{0}개 세션에 동시 입력 중", bcast.size), h("span", { class: "muted" }, t(" — 주황색 테두리의 터미널에 같은 입력이 갑니다")) ),
+    h("span", { class: "bcast-text" }, t("{0}개 세션에 동시 입력 중", bcast.size), h("span", { class: "muted" }, [...bcast].some(isRemote) ? t(" — 다른 창의 세션 {0}개 포함 (이 창에서는 주황색 테두리의 터미널에 입력이 갑니다)", [...bcast].filter(isRemote).length) : t(" — 주황색 테두리의 터미널에 같은 입력이 갑니다")) ),
     h("span", { style: "flex:1" }),
     h("button", { class: "btn small", type: "button", onclick: () => void openBcastPicker() }, t("설정")),
     h("button", { class: "btn small danger", type: "button", onclick: () => bcastOff() }, t("끄기")));
   requestAnimationFrame(refitShown);
 }
 
+/** Tell the other windows what the set is now. */
+function bcastShare() {
+  void winEvents.emit("bcast-state", { from: ME, items: [...bcast].map((id) => ({ id, win: sessions.has(id) ? ME : bcastOwner.get(id) ?? "" })) });
+}
+
 function bcastOff(note?: string) {
   const was = bcast.size > 0;
-  bcast.clear();
+  bcast.clear(); bcastOwner.clear();
   paintBcast();
-  if (was) toast(note ?? t("동시 입력을 껐습니다"));
+  if (was) { toast(note ?? t("동시 입력을 껐습니다")); bcastShare(); }
 }
 
 /** A session ended (or was closed): it no longer takes part. */
 function bcastDrop(id: string) {
   if (!bcast.delete(id)) return;
+  bcastOwner.delete(id);
   if (bcast.size < 2) bcastOff(t("동시 입력을 껐습니다 (함께 입력할 세션이 2개 미만이 되었습니다)"));
-  else paintBcast();
+  else { paintBcast(); bcastShare(); }
+}
+
+// Messages from the other windows (a message from this very window is ignored).
+void winEvents.on<{ from: string; items: { id: string; win: string }[] }>("bcast-state", (m) => {
+  if (m.from === ME) return;
+  bcast.clear(); bcastOwner.clear();
+  for (const i of m.items) { bcast.add(i.id); if (!sessions.has(i.id)) bcastOwner.set(i.id, i.win); }
+  paintBcast();
+});
+void winEvents.on<{ from: string; src: string; data: string }>("bcast-input", (m) => {
+  if (m.from === ME || !bcast.has(m.src)) return;
+  for (const id of bcast) {
+    const o = sessions.get(id);
+    if (id === m.src || !o || o.closed || o.term.buffer.active.type !== "normal") continue;
+    void api.terminalWrite(o.id, b64encode(m.data)).catch(() => {});
+  }
+});
+void winEvents.on<{ from: string; req: string }>("bcast-list-req", (m) => {
+  if (m.from === ME) return;
+  const items: BcastTarget[] = [...sessions.values()].filter((x) => !x.closed).map((x) => ({ id: x.id, name: x.server.name, address: `${x.server.user}@${x.server.host}:${x.server.port}`, tags: x.server.tags, session: `${sessionName(x)} · ${t("창 {0}", winNo(ME))}`, win: ME }));
+  void winEvents.emit("bcast-list-res", { to: m.from, req: m.req, items });
+});
+void winEvents.on<{ win: string }>("bcast-gone", (m) => {
+  let any = false;
+  for (const [id, w] of [...bcastOwner]) if (w === m.win) { bcast.delete(id); bcastOwner.delete(id); any = true; }
+  if (!any) return;
+  if (bcast.size < 2) { bcast.clear(); bcastOwner.clear(); }
+  paintBcast();
+});
+window.addEventListener("pagehide", () => { if (bcast.size) void winEvents.emit("bcast-gone", { win: ME }); });
+
+/** The sessions of the other windows that could take part (empty when this is the only window). */
+async function remoteTargets(): Promise<BcastTarget[]> {
+  if ((await api.windowCount().catch(() => 1)) < 2) return [];
+  const req = Math.random().toString(36).slice(2);
+  const got: BcastTarget[] = [];
+  const un = await winEvents.on<{ to: string; req: string; items: BcastTarget[] }>("bcast-list-res", (m) => { if (m.to === ME && m.req === req) got.push(...m.items); });
+  await winEvents.emit("bcast-list-req", { from: ME, req });
+  await new Promise((r) => setTimeout(r, 400));
+  un();
+  return got;
 }
 
 /** Type into a session, and into the other chosen sessions when this one is one of them. A full-screen
@@ -119,6 +172,8 @@ function sendInput(s: Session, d: string) {
     if (id === s.id || !o || o.closed || o.term.buffer.active.type !== "normal") continue;
     void api.terminalWrite(o.id, b64encode(d)).catch(() => {});
   }
+  // the sessions of the other windows get it as a message (each window checks its own full-screen programs)
+  if ([...bcast].some(isRemote)) void winEvents.emit("bcast-input", { from: ME, src: s.id, data: d });
 }
 
 /** Paste text; with shared input on and a line break in it, every chosen server would run the lines, so ask first. */
@@ -138,25 +193,28 @@ async function pasteInto(s: Session, text: string) {
 
 async function openBcastPicker() {
   const live = [...sessions.values()].filter((x) => !x.closed);
-  if (live.length < 2) return void toast(t("동시 입력은 연결된 세션이 2개 이상일 때 쓸 수 있습니다"));
-  const all: BcastTarget[] = live.map((x) => ({ id: x.id, name: x.server.name, address: `${x.server.user}@${x.server.host}:${x.server.port}`, tags: x.server.tags, session: sessionName(x) }));
+  const here: BcastTarget[] = live.map((x) => ({ id: x.id, name: x.server.name, address: `${x.server.user}@${x.server.host}:${x.server.port}`, tags: x.server.tags, session: sessionName(x) }));
+  const there = await remoteTargets();
+  const all = [...here, ...there];
+  if (all.length < 2) return void toast(t("동시 입력은 연결된 세션이 2개 이상일 때 쓸 수 있습니다"));
   const r = await pickTargets(all, bcast, bcast.size > 0);
   if (!r) return;
   if (r.kind === "off") return bcastOff();
-  const chosen = r.ids.map((id) => sessions.get(id)).filter((x): x is Session => !!x && !x.closed);
-  const prod = chosen.filter((x) => hasProd(x.server.tags) && !bcast.has(x.id));
+  const chosen = all.filter((x) => r.ids.includes(x.id));
+  const prod = chosen.filter((x) => hasProd(x.tags) && !bcast.has(x.id));
   if (prod.length) {
     const i = await modal(t("운영 서버가 포함되어 있습니다"), h("div", {},
       h("p", {}, t("다음 운영(prod) 서버에도 입력이 동시에 전달됩니다. 잘못 친 명령은 모든 서버에서 한꺼번에 실행됩니다."), " "),
-      h("ul", {}, ...prod.map((x) => h("li", {}, `${x.server.name} (${x.server.user}@${x.server.host})`)))), [
+      h("ul", {}, ...prod.map((x) => h("li", {}, `${x.name} (${x.address})`)))), [
       { label: t("취소"), kind: "ghost" }, { label: t("알고 시작"), kind: "danger" },
     ]);
     if (i !== 1) return;
   }
-  bcast.clear();
-  for (const x of chosen) bcast.add(x.id);
+  bcast.clear(); bcastOwner.clear();
+  for (const x of chosen) { bcast.add(x.id); if (x.win && x.win !== ME) bcastOwner.set(x.id, x.win); }
   if (bcast.size < 2) return bcastOff();
   paintBcast();
+  bcastShare();
   toast(t("{0}개 세션에 동시 입력을 시작했습니다", bcast.size));
   (activeId ? sessions.get(activeId) : undefined)?.term.focus();
 }

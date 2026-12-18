@@ -1585,3 +1585,4 @@ pre.folded { max-height: none !important; overflow: hidden !important; }
 .nm-c-row input { flex: 1; min-width: 0; }
 .nm-p-act { margin-top: auto; display: flex; justify-content: flex-end; }
 .nm-l-row { text-align: left; justify-content: flex-start; }
+.nav .nav-multi { margin-bottom: 6px; }

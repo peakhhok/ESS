@@ -1,5 +1,5 @@
 import "./style.css";
-import { api, errText, events, type Overview } from "./api";
+import { api, errText, events, winLabel, type Overview } from "./api";
 import { aiIsOpen, mountAi, resetAi, toggleAi } from "./aichat";
 import { renderKeys } from "./keys";
 import { chooseFirewallServer, renderFirewall } from "./firewallpage";
@@ -331,6 +331,7 @@ function paintNav() {
     nav.append(h("button", { class: "btn primary", style: "margin-bottom:8px", title: t("새 버전이 있습니다"), onclick: () => void updateDialog(upd) }, t("⬆ 새 버전 v{0}", upd.version)));
   }
   // Claude Code sits right above the version button so it opens the same way from every page
+  nav.append(h("button", { class: "btn nav-multi", "data-act": "multi", title: t("같은 금고로 ESS 창을 하나 더 엽니다. 서버를 나란히 두고 쓰거나 모니터를 나눠 쓸 때 편하고, 동시 입력은 창을 넘어서도 됩니다"), onclick: () => void api.openWindow().catch((e) => toast(errText(e), "err")) }, t("🪟 멀티")));
   nav.append(needsInternet(h("button", { class: `btn ai-toggle nav-ai ${aiIsOpen() ? "on" : ""}`, title: t("Claude Code 창 열기·닫기 (내 PC의 Claude Code 로 질문). 지금 보고 있는 화면을 함께 보냅니다"), onclick: () => toggleAi() }, "Claude Code")));
   nav.append(needsInternet(h("button", { class: "btn ver", title: t("눌러서 새 버전이 있는지 확인합니다 (우클릭: 프로젝트 페이지 열기)"), onclick: () => void checkManually(), oncontextmenu: (e: Event) => { e.preventDefault(); void api.openProjectPage().catch((er) => toast(String(er), "err")); } }, `ESS v${appVersion}`)));
 }
@@ -410,6 +411,7 @@ function paintContent() {
 }
 
 async function showApp() {
+  lockShown = false;
   clear(root);
   nav = h("div", { class: "nav" });
   content = h("div", { class: "main" });
@@ -441,7 +443,11 @@ async function showApp() {
 // A vault that stays unlocked for hours would never notice a release made in the meantime: look again every hour.
 window.setInterval(() => { if (overview?.settings.check_updates && !isAirgap()) void checkSilently(); }, 60 * 60_000);
 
+/** The lock screen is showing in this window (another window may unlock the vault). */
+let lockShown = false;
+
 async function lockedScreen(notice?: string) {
+  lockShown = true;
   disposeAllSessions();
   disposeSwitchSessions();
   resetAi();
@@ -467,6 +473,7 @@ async function boot() {
   onUpdateChange(() => { if (overview) paintNav(); });
   appVersion = await api.appVersion().catch(() => "?");
   await loadEdition();
+  await events.onUnlocked((from) => { if (lockShown && from !== winLabel()) void showApp(); });
   await events.onLocked(() => {
     // the workspace has nothing to unlock: after the idle lock it asks for the organization login again
     if (workspace) { disposeAllSessions(); disposeSwitchSessions(); resetAi(); overview = null; void enterWorkspace(t("일정 시간 사용이 없어 조직에서 로그아웃되었습니다.")).then((ok) => { if (!ok) void lockedScreen(); }); return; }

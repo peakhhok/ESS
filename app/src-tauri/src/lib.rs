@@ -135,23 +135,26 @@ async fn create_vault(state: State<'_, AppState>, password: String) -> R<String>
 }
 
 #[tauri::command]
-async fn unlock(state: State<'_, AppState>, password: String) -> R<()> {
+async fn unlock(app: AppHandle, window: tauri::Window, state: State<'_, AppState>, password: String) -> R<()> {
     let password = zeroize::Zeroizing::new(password);
     let svc = state.svc.clone();
     blocking(move || svc.unlock(&password)).await?;
     // Opening the vault opens the organization (and starts serving members again if that was switched on).
     #[cfg(feature = "host")]
     let _ = org_cmds::auto_open(&state.svc, &state.org).await;
+    // other windows of this program that sit on the lock screen continue too
+    let _ = app.emit("unlocked", json!({ "from": window.label() }));
     Ok(())
 }
 
 #[tauri::command]
-async fn unlock_with_recovery(state: State<'_, AppState>, recovery_key: String, new_password: String) -> R<String> {
+async fn unlock_with_recovery(app: AppHandle, window: tauri::Window, state: State<'_, AppState>, recovery_key: String, new_password: String) -> R<String> {
     let (recovery_key, new_password) = (zeroize::Zeroizing::new(recovery_key), zeroize::Zeroizing::new(new_password));
     let svc = state.svc.clone();
     let r = blocking(move || svc.unlock_with_recovery(&recovery_key, &new_password)).await?;
     #[cfg(feature = "host")]
     let _ = org_cmds::auto_open(&state.svc, &state.org).await;
+    let _ = app.emit("unlocked", json!({ "from": window.label() }));
     Ok(r)
 }
 
@@ -904,6 +907,7 @@ struct OpenInfo {
 #[tauri::command]
 async fn open_terminal(
     app: AppHandle,
+    window: tauri::Window,
     state: State<'_, AppState>,
     session_id: String,
     server_id: String,
@@ -918,6 +922,7 @@ async fn open_terminal(
     {
         return Err("invalid session id".into());
     }
+    own_terminal(&app, &window, &session_id);
     let (mut server, key, via, second) = state.svc.terminal_target_session(&server_id).map_err(e)?;
     // Install folder tracking on first connect unless the user switched it off (globally, or by
     // removing it from this server). It is idempotent, so a server that has it is left untouched.
@@ -1116,15 +1121,17 @@ fn console_delete(state: State<AppState>, id: String) -> R<Vec<ess_core::Console
 /// Open the serial port of a console device in a terminal. Same event stream (`terminal-<id>`) and same
 /// `terminal_write` / `terminal_close` as an SSH terminal; nothing is recorded or installed on the device.
 #[tauri::command]
-async fn console_open(app: AppHandle, state: State<'_, AppState>, session_id: String, console_id: String) -> R<()> {
+async fn console_open(app: AppHandle, window: tauri::Window, state: State<'_, AppState>, session_id: String, console_id: String) -> R<()> {
     let dev = state.svc.console(&console_id).map_err(e)?;
+    own_terminal(&app, &window, &session_id);
     open_console(app, state.svc.clone(), session_id, dev).await
 }
 
 /// Connect to a serial port straight away from the settings typed in the quick-connect box; nothing is saved.
 #[tauri::command]
-async fn console_open_now(app: AppHandle, state: State<'_, AppState>, session_id: String, device: ess_core::Console) -> R<()> {
+async fn console_open_now(app: AppHandle, window: tauri::Window, state: State<'_, AppState>, session_id: String, device: ess_core::Console) -> R<()> {
     let dev = device.checked().map_err(e)?;
+    own_terminal(&app, &window, &session_id);
     open_console(app, state.svc.clone(), session_id, dev).await
 }
 
@@ -1436,6 +1443,45 @@ async fn sandbox_delete(state: State<'_, AppState>, id: String, force: bool) -> 
         }
     }
     state.svc.sandbox_forget(&id).map_err(e)
+}
+
+/// Remember which window a terminal belongs to: it is closed with that window.
+fn own_terminal(app: &AppHandle, window: &tauri::Window, id: &str) {
+    if let Some(o) = app.try_state::<TermOwners>() {
+        if let Ok(mut m) = o.0.lock() {
+            m.insert(id.to_string(), window.label().to_string());
+        }
+    }
+}
+
+/// Terminals opened by each window (session id → window label), so that closing a window closes its terminals.
+#[derive(Default)]
+struct TermOwners(std::sync::Mutex<std::collections::HashMap<String, String>>);
+
+static WINDOW_SEQ: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(2);
+
+/// 멀티: another window of the same program. It shares the unlocked vault and every setting; each window has its
+/// own tabs and terminals.
+#[tauri::command]
+async fn open_window(app: AppHandle) -> R<String> {
+    if app.webview_windows().len() >= 6 {
+        return Err("창은 6개까지 열 수 있습니다".into());
+    }
+    let n = WINDOW_SEQ.fetch_add(1, Ordering::SeqCst);
+    let label = format!("ess-{n}");
+    let base = app.get_webview_window("main").and_then(|w| w.title().ok()).unwrap_or_else(|| "EasySecureSSH".into());
+    tauri::WebviewWindowBuilder::new(&app, &label, tauri::WebviewUrl::App("index.html".into()))
+        .title(format!("{base} ({n})"))
+        .inner_size(1180.0, 740.0)
+        .min_inner_size(860.0, 540.0)
+        .build()
+        .map_err(|e| e.to_string())?;
+    Ok(label)
+}
+
+#[tauri::command]
+fn window_count(app: AppHandle) -> usize {
+    app.webview_windows().len()
 }
 
 #[tauri::command]
@@ -2763,7 +2809,34 @@ pub fn run() {
         .manage(PendingUpdate::default())
         .manage(AiCancels::default())
         .manage(NetLab::default())
+        .manage(TermOwners::default())
         .on_window_event(|window, event| {
+            // A window of its own (멀티) takes its terminals with it.
+            if let tauri::WindowEvent::Destroyed = event {
+                let label = window.label().to_string();
+                let app = window.app_handle().clone();
+                let ids: Vec<String> = app
+                    .try_state::<TermOwners>()
+                    .and_then(|o| o.0.lock().ok().map(|mut m| {
+                        let mine: Vec<String> = m.iter().filter(|(_, l)| **l == label).map(|(i, _)| i.clone()).collect();
+                        for i in &mine {
+                            m.remove(i);
+                        }
+                        mine
+                    }))
+                    .unwrap_or_default();
+                if !ids.is_empty() {
+                    tauri::async_runtime::spawn(async move {
+                        if let Some(st) = app.try_state::<AppState>() {
+                            for id in ids {
+                                if let Ok(h) = st.svc.terminal(&id).await {
+                                    h.close().await;
+                                }
+                            }
+                        }
+                    });
+                }
+            }
             // Closing the window ends the program. While a key rotation is running that can leave servers
             // half-updated, so ask first (the dialog is native: the page may be busy or already gone).
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
@@ -2880,6 +2953,8 @@ pub fn run() {
             create_vault,
             unlock,
             unlock_with_recovery,
+            open_window,
+            window_count,
             lock,
             change_password,
             new_recovery_key,

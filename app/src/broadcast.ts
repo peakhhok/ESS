@@ -12,6 +12,8 @@ export interface BcastTarget {
   tags: string[];
   /** "세션 N" or the name the user gave it. */
   session: string;
+  /** The window the session is in (멀티): empty for this window. */
+  win?: string;
 }
 
 /** Tags that mean "careful: this is a live server". */

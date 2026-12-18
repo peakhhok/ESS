@@ -1,9 +1,10 @@
 import { invoke as tauriInvoke } from "@tauri-apps/api/core";
 import { tr, trDeep } from "./i18n";
-import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { emit as tauriEmit, listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 
 /** Commands whose answer is data (logs, files, chats) or is translated where it is drawn (the security report). */
-const AS_IS = new Set(["diagram_get", "diagram_save", "netlab_list", "netlab_start", "netlab_exec", "netlab_complete", "netlab_commands", "netlab_test", "netlab_solution", "security_report", "report_notes", "fetch_logs", "log_sources", "custom_log_list", "custom_log_files", "browser_list", "local_list", "local_roots", "browser_read_text", "browser_search", "chat_get", "chat_list", "ai_ask", "overview", "forward_list", "command_help", "terminal_write", "account_names", "account_history", "session_log_read", "session_log_list", "activity_list", "report_saved_list", "report_saved_latest", "services_list", "service_status", "containers_list", "container_logs", "updates_list", "account_list", "report_saved_read", "command_save", "command_delete", "command_order", "org_call", "serial_ports", "console_save", "console_delete"]);
+const AS_IS = new Set(["open_window", "window_count", "diagram_get", "diagram_save", "netlab_list", "netlab_start", "netlab_exec", "netlab_complete", "netlab_commands", "netlab_test", "netlab_solution", "security_report", "report_notes", "fetch_logs", "log_sources", "custom_log_list", "custom_log_files", "browser_list", "local_list", "local_roots", "browser_read_text", "browser_search", "chat_get", "chat_list", "ai_ask", "overview", "forward_list", "command_help", "terminal_write", "account_names", "account_history", "session_log_read", "session_log_list", "activity_list", "report_saved_list", "report_saved_latest", "services_list", "service_status", "containers_list", "container_logs", "updates_list", "account_list", "report_saved_read", "command_save", "command_delete", "command_order", "org_call", "serial_ports", "console_save", "console_delete"]);
 
 /** `invoke`, with the sentences the backend wrote (Korean) shown in the language in use. */
 async function invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
@@ -732,6 +733,8 @@ export const api = {
   installUpdate: () => invoke<void>("install_update"),
   status: () => invoke<{ exists: boolean; unlocked: boolean; workspace: boolean }>("vault_status"),
   create: (password: string) => invoke<string>("create_vault", { password }),
+  openWindow: () => invoke<string>("open_window"),
+  windowCount: () => invoke<number>("window_count"),
   unlock: (password: string) => invoke<void>("unlock", { password }),
   unlockWithRecovery: (recoveryKey: string, newPassword: string) =>
     invoke<string>("unlock_with_recovery", { recoveryKey, newPassword }),
@@ -954,13 +957,23 @@ export const api = {
     invoke<RotationReport>("rotate_key", { keyId, resumeKeyId, serverIds }),
 };
 
+/** This window's label ("main", "ess-2"…). */
+export const winLabel = (): string => { try { return getCurrentWebviewWindow().label; } catch { return "main"; } };
+/** Messages between the windows of this program (everything typed in them stays inside the program). */
+export const winEvents = {
+  emit: (name: string, payload: unknown): Promise<void> => tauriEmit(name, payload).catch(() => {}),
+  on: <T>(name: string, f: (p: T) => void): Promise<UnlistenFn> => listen<T>(name, (e) => f(e.payload)),
+};
+
 export const events = {
+  onUnlocked: (f: (from: string) => void): Promise<UnlistenFn> => listen<{ from: string }>("unlocked", (e) => f(e.payload?.from ?? "")),
   onLocked: (f: () => void): Promise<UnlistenFn> => listen("locked", f),
   onTransferProgress: (f: (p: { id: string; progress: TransferProgress }) => void): Promise<UnlistenFn> =>
     listen<{ id: string; progress: TransferProgress }>("transfer-progress", (e) => f(e.payload)),
   /** OS-level file drag & drop over the window (Tauri delivers real file paths). */
   onDrag: (kind: "enter" | "over" | "leave" | "drop", f: (p: DragPayload) => void): Promise<UnlistenFn> =>
-    listen<DragPayload>(`tauri://drag-${kind}`, (e) => f(e.payload ?? {})),
+    // only this window's own drops (with several windows a drop must not reach the others)
+    getCurrentWebviewWindow().listen<DragPayload>(`tauri://drag-${kind}`, (e) => f(e.payload ?? {})),
   onUpdateProgress: (f: (p: { downloaded: number; total: number | null }) => void): Promise<UnlistenFn> =>
     listen<{ downloaded: number; total: number | null }>("update-progress", (e) => f(e.payload)),
   onRotateProgress: (f: (p: { done: number; total: number }) => void): Promise<UnlistenFn> =>
