@@ -230,6 +230,97 @@ fn range_text(set: &BTreeSet<u16>) -> String {
     parts.join(",")
 }
 
+#[derive(Serialize)]
+pub struct Completion {
+    pub line: String,
+    pub options: Vec<String>,
+}
+
+#[derive(Serialize)]
+pub struct CmdInfo {
+    pub usage: String,
+    pub desc: String,
+}
+
+#[derive(Serialize)]
+pub struct CommandList {
+    pub mode: String,
+    pub tip: String,
+    pub items: Vec<CmdInfo>,
+}
+
+/// What each `<n>` of a command stands for, in order.
+fn arg_names(id: &str) -> &'static [&'static str] {
+    match id {
+        "sh-swport" => &["포트"],
+        "ping" => &["주소"],
+        "hostname" | "vlan-name" => &["이름"],
+        "vlan" | "sw-access" | "sw-native" => &["VLAN번호"],
+        "interface" => &["포트"],
+        "ip-route" => &["네트워크", "마스크", "다음 홉"],
+        "default-gw" => &["주소"],
+        "sw-mode" => &["access 또는 trunk"],
+        "sw-allowed" => &["VLAN목록"],
+        "ip-address" => &["주소", "마스크"],
+        "description" => &["설명"],
+        _ => &[],
+    }
+}
+
+fn usage(c: &Cmd) -> String {
+    let names = arg_names(c.id);
+    let mut k = 0;
+    c.pat
+        .split(' ')
+        .map(|w| {
+            if w == "<n>" || w == "<rest>" {
+                let n = names.get(k).copied().unwrap_or("값");
+                k += 1;
+                format!("<{n}>")
+            } else {
+                w.to_string()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn desc(id: &str) -> &'static str {
+    match id {
+        "enable" => "특권 모드로 올라갑니다",
+        "disable" => "사용자 모드로 내려갑니다",
+        "conf" => "설정을 시작합니다 (줄여서 conf t)",
+        "exit" => "한 단계 나갑니다",
+        "logout" => "콘솔을 끝냅니다",
+        "end" => "설정 모드에서 한 번에 특권 모드로 나갑니다 (Ctrl+Z 와 같음)",
+        "sh-run" => "지금 설정 전체를 봅니다",
+        "sh-vlan" => "VLAN 목록과 각 VLAN 에 속한 포트를 봅니다",
+        "sh-status" => "포트별 연결 상태·VLAN·속도를 한눈에 봅니다",
+        "sh-trunk" => "트렁크 포트와 허용된 VLAN 을 봅니다",
+        "sh-swport" => "한 포트의 스위치포트 설정(모드·VLAN)을 봅니다",
+        "sh-ipbr" => "인터페이스별 IP 주소와 상태를 한 줄씩 봅니다",
+        "sh-route" => "라우팅 테이블을 봅니다",
+        "ping" => "해당 주소로 패킷이 가는지 확인합니다",
+        "save" => "지금 설정을 저장합니다 (저장하지 않으면 재부팅 때 사라짐)",
+        "hostname" => "장비 이름을 바꿉니다",
+        "vlan" => "VLAN 을 만들거나 설정 모드로 들어갑니다",
+        "vlan-name" => "VLAN 에 이름을 붙입니다",
+        "interface" => "포트 설정 모드로 들어갑니다 (예: interface gi0/1, interface range gi0/1 - 4, interface vlan 10)",
+        "ip-routing" => "스위치를 라우터처럼 쓰는 라우팅 기능을 켭니다 (L3 스위치)",
+        "ip-route" => "고정 경로를 추가합니다 (예: ip route 10.2.0.0 255.255.0.0 10.0.0.2)",
+        "default-gw" => "L2 스위치가 관리용으로 쓰는 게이트웨이를 정합니다",
+        "sw-mode" => "포트를 access(PC 연결) 또는 trunk(스위치 연결)로 정합니다",
+        "sw-access" => "access 포트가 속할 VLAN 을 정합니다",
+        "sw-allowed" => "트렁크로 통과시킬 VLAN 을 정합니다 (예: 10,20 또는 add 30)",
+        "sw-native" => "트렁크에서 태그 없이 지나가는 VLAN(native)을 정합니다",
+        "switchport" => "포트를 L2 스위치 포트로 만듭니다",
+        "shutdown" => "포트를 끕니다 (켜려면 no shutdown)",
+        "ip-address" => "IP 주소와 마스크를 줍니다 (예: ip address 10.0.0.1 255.255.255.0)",
+        "description" => "포트에 설명을 적어 둡니다",
+        _ => "",
+    }
+}
+
 impl Session {
     pub fn new(device: &str) -> Session {
         Session { device: device.into(), mode: Mode::User, targets: Vec::new(), vlan: None }
@@ -268,8 +359,16 @@ impl Session {
                 return "% Incomplete command.".into();
             }
         }
-        if toks.last() == Some(&"?") {
-            return "(? 도움말은 연습 콘솔에서 지원하지 않습니다. 위 도우미의 명령 목록을 참고하세요)".into();
+        if line.ends_with('?') {
+            // `show ?` lists what may follow, `sh?` the words starting with "sh" (as on a real device)
+            let before = &line[..line.len() - 1];
+            let (words, holes) = self.next_options(self.mode, before);
+            if words.is_empty() && holes.is_empty() {
+                return "% Unrecognized command".into();
+            }
+            let mut o: Vec<String> = words.iter().map(|w| format!("  {w}")).collect();
+            o.extend(holes.iter().map(|h| format!("  <{h}>")));
+            return o.join("\n");
         }
         let mut m = match_cmd(run_mode, &toks);
         if neg {
@@ -295,6 +394,114 @@ impl Session {
             return INVALID.into();
         };
         self.run(lab, cmd.id, &args, neg)
+    }
+
+    /// The words that may come next in `before` (everything typed so far; a last word without a trailing blank is the
+    /// start of the word being typed) plus the names of the values that may be typed there.
+    fn next_options(&self, mode: Mode, before: &str) -> (Vec<String>, Vec<&'static str>) {
+        let config_like = matches!(mode, Mode::Config | Mode::If | Mode::Vlan);
+        let mut toks: Vec<&str> = before.split_whitespace().collect();
+        let partial = !before.is_empty() && !before.ends_with(char::is_whitespace);
+        let prefix = if partial { toks.pop().unwrap_or("") } else { "" }.to_ascii_lowercase();
+        let mut mode = mode;
+        let mut words: Vec<String> = Vec::new();
+        let mut holes: Vec<&'static str> = Vec::new();
+        if config_like {
+            if let Some(first) = toks.first().map(|t| t.to_ascii_lowercase()) {
+                if first == "do" {
+                    toks.remove(0);
+                    mode = Mode::Priv;
+                } else if first == "no" {
+                    toks.remove(0);
+                }
+            } else {
+                for w in ["no", "do"] {
+                    if w.starts_with(&prefix) {
+                        words.push(w.into());
+                    }
+                }
+            }
+        }
+        let ch = mode_ch(mode);
+        'cmd: for c in CMDS.iter().filter(|c| c.modes.contains(ch)) {
+            let pat: Vec<&str> = c.pat.split(' ').collect();
+            for (i, t) in toks.iter().enumerate() {
+                match pat.get(i) {
+                    None => continue 'cmd,
+                    Some(&"<rest>") => continue 'cmd,
+                    Some(&"<n>") => {}
+                    Some(lit) => {
+                        if !lit.starts_with(&t.to_ascii_lowercase()) {
+                            continue 'cmd;
+                        }
+                    }
+                }
+            }
+            match pat.get(toks.len()) {
+                Some(&"<n>") | Some(&"<rest>") => {
+                    if prefix.is_empty() {
+                        let k = pat[..toks.len()].iter().filter(|w| **w == "<n>").count();
+                        holes.push(arg_names(c.id).get(k).copied().unwrap_or("값"));
+                    }
+                }
+                Some(lit) if lit.starts_with(&prefix) => {
+                    if !words.iter().any(|w| w == lit) {
+                        words.push((*lit).into());
+                    }
+                }
+                _ => {}
+            }
+        }
+        holes.dedup();
+        (words, holes)
+    }
+
+    /// Tab: finish the word being typed (`conf` → `configure `), or extend it as far as the candidates agree.
+    pub fn complete(&self, line: &str) -> Completion {
+        let (words, _) = self.next_options(self.mode, line);
+        let partial = !line.is_empty() && !line.ends_with(char::is_whitespace);
+        let prefix = if partial { line.split_whitespace().last().unwrap_or("") } else { "" };
+        let base = &line[..line.len() - prefix.len()];
+        match words.len() {
+            0 => Completion { line: line.into(), options: Vec::new() },
+            1 => Completion { line: format!("{base}{} ", words[0]), options: Vec::new() },
+            _ => {
+                let mut common = words[0].clone();
+                for w in &words[1..] {
+                    while !w.starts_with(&common) {
+                        common.pop();
+                    }
+                }
+                let line = if common.len() > prefix.len() { format!("{base}{common}") } else { line.to_string() };
+                Completion { line, options: words }
+            }
+        }
+    }
+
+    /// The commands usable at the current prompt, for the helper beside the console.
+    pub fn commands(&self) -> CommandList {
+        let ch = mode_ch(self.mode);
+        let mut seen: Vec<&str> = Vec::new();
+        let mut items = Vec::new();
+        for c in CMDS.iter().filter(|c| c.modes.contains(ch)) {
+            if seen.contains(&c.id) {
+                continue;
+            }
+            seen.push(c.id);
+            items.push(CmdInfo { usage: usage(c), desc: desc(c.id).into() });
+        }
+        if matches!(self.mode, Mode::Config | Mode::If | Mode::Vlan) {
+            items.push(CmdInfo { usage: "no <명령>".into(), desc: "설정을 지웁니다 (예: no vlan 20, no shutdown)".into() });
+            items.push(CmdInfo { usage: "do <명령>".into(), desc: "설정 중에 특권 모드 명령을 실행합니다 (예: do show vlan brief)".into() });
+        }
+        let (mode, tip) = match self.mode {
+            Mode::User => ("사용자 모드 (>)", "보기만 가능한 가장 낮은 단계입니다. enable 로 특권 모드로 올라갑니다."),
+            Mode::Priv => ("특권 모드 (#)", "show 로 상태를 보고 write 로 저장합니다. configure terminal 로 설정을 시작합니다."),
+            Mode::Config => ("전역 설정 모드 ((config)#)", "장비 전체 설정입니다. interface·vlan 으로 세부 설정으로 들어갑니다. 나갈 때는 exit, 한 번에 특권 모드로는 end."),
+            Mode::If => ("인터페이스 설정 모드 ((config-if)#)", "선택한 포트의 설정입니다. 끝나면 exit 로 한 단계, end 로 특권 모드까지 나갑니다."),
+            Mode::Vlan => ("VLAN 설정 모드 ((config-vlan)#)", "VLAN 이름 같은 설정입니다. 끝나면 exit."),
+        };
+        CommandList { mode: mode.into(), tip: tip.into(), items }
     }
 
     fn targets_ports<'a>(&self, lab: &'a mut Lab) -> Option<&'a mut Device> {

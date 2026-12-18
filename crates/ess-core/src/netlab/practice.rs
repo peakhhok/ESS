@@ -1,6 +1,6 @@
 //! One running exercise: the lab, a console session per device, and the pieces the screen needs.
 
-use super::cisco::Session;
+use super::cisco::{CommandList, Completion, Session};
 use super::scenarios::{self, Def, GoalResult};
 use super::*;
 use serde::Serialize;
@@ -117,6 +117,14 @@ impl Practice {
         let s = self.sessions.get_mut(device)?;
         let out = s.exec(&mut self.lab, line);
         Some(Reply { out, prompt: s.prompt(&self.lab) })
+    }
+
+    pub fn complete(&self, device: &str, line: &str) -> Option<Completion> {
+        Some(self.sessions.get(device)?.complete(line))
+    }
+
+    pub fn commands(&self, device: &str) -> Option<CommandList> {
+        Some(self.sessions.get(device)?.commands())
     }
 
     pub fn test(&self) -> Vec<GoalResult> {

@@ -18,6 +18,9 @@ let activeDev = "";
 let results: NetlabGoalResult[] | null = null;
 let solution: { device: string; commands: string[] }[] | null = null;
 let showHints = false;
+let helperFilter = "";
+const helperOn = () => { try { return localStorage.getItem("ess.netlab.helper") !== "0"; } catch { return true; } };
+const setHelperOn = (v: boolean) => { try { localStorage.setItem("ess.netlab.helper", v ? "1" : "0"); } catch { /* keep going without it */ } };
 let paint: () => void = () => {};
 
 async function start(id: string) {
@@ -75,6 +78,20 @@ function consolePane() {
       await run(dev, cmd);
       paint();
       queueMicrotask(() => document.querySelector<HTMLInputElement>(".nl-input")?.focus());
+    } else if (ev.key === "Tab") {
+      // finish the word being typed; when several words fit, extend as far as they agree and list them (like a real console)
+      ev.preventDefault();
+      try {
+        const typed = input.value;
+        const r = await api.netlabComplete(dev, typed);
+        input.value = r.line;
+        if (r.options.length > 1) {
+          const out = r.options.join("   ");
+          logs.get(dev)?.push({ prompt: prompts.get(dev) ?? "", cmd: typed, out });
+          screen.append(h("div", { class: "nl-cmd" }, `${prompts.get(dev) ?? ""} ${typed}`), h("pre", { class: "nl-out" }, out));
+          screen.scrollTop = screen.scrollHeight;
+        }
+      } catch { /* the console keeps what was typed */ }
     } else if (ev.key === "ArrowUp" && hs.length) {
       ev.preventDefault();
       hi = hi < 0 ? hs.length - 1 : Math.max(0, hi - 1);
@@ -90,7 +107,39 @@ function consolePane() {
     h("button", { class: `btn small${d.name === dev ? " primary" : " ghost"}`, "data-tab": d.name, onclick: () => { activeDev = d.name; paint(); } }, d.name)));
   const pane = h("div", { class: "nl-console" }, tabs, screen, h("div", { class: "nl-row" }, h("span", { class: "nl-prompt" }, prompts.get(dev) ?? ""), input));
   queueMicrotask(() => { screen.scrollTop = screen.scrollHeight; input.focus(); });
-  return pane;
+  const hint = h("div", { class: "muted small nl-keys" }, t("Tab: 명령 완성 · ?: 다음에 올 수 있는 것 · ↑↓: 이전 명령 · 줄여 써도 됩니다 (예: conf t, sh vlan br)"));
+  const wrap = h("div", { class: "nl-split" }, h("div", { class: "nl-left" }, pane, hint));
+  if (helperOn()) wrap.append(helperPane(dev, input));
+  return wrap;
+}
+
+/** 📖 The commands usable at the current prompt, with one-line explanations; a click puts the command in the input. */
+function helperPane(dev: string, input: HTMLInputElement) {
+  const box = h("div", { class: "nl-helper", "data-helper": "1" }, h("div", { class: "muted small" }, t("불러오는 중…")));
+  void api.netlabCommands(dev).then((c) => {
+    clear(box);
+    const list = h("div", { class: "nl-h-list" });
+    const fill = () => {
+      clear(list);
+      const q = helperFilter.trim().toLowerCase();
+      const rows = c.items.filter((i) => !q || i.usage.toLowerCase().includes(q) || i.desc.toLowerCase().includes(q));
+      if (!rows.length) list.append(h("div", { class: "muted small" }, t("맞는 명령이 없습니다")));
+      for (const i of rows) {
+        const usage = h("div", { class: "nl-h-use mono" });
+        for (const part of i.usage.split(/(<[^>]+>)/)) if (part) usage.append(part.startsWith("<") ? h("span", { class: "nl-h-arg" }, part) : part);
+        list.append(h("button", { class: "nl-h-row", type: "button", "data-usage": i.usage, title: t("누르면 입력창에 넣습니다"), onclick: () => {
+          const cut = i.usage.indexOf("<");
+          input.value = cut < 0 ? i.usage : i.usage.slice(0, cut);
+          input.focus();
+        } }, usage, h("div", { class: "muted small" }, i.desc)));
+      }
+    };
+    const filter = h("input", { type: "text", class: "nl-h-filter", placeholder: t("명령 찾기"), value: helperFilter, spellcheck: "false" }) as HTMLInputElement;
+    filter.addEventListener("input", () => { helperFilter = filter.value; fill(); });
+    box.append(h("div", { class: "nl-h-mode" }, c.mode), h("div", { class: "muted small nl-h-tip" }, c.tip), filter, list);
+    fill();
+  }).catch(() => { clear(box); });
+  return box;
 }
 
 function resultsPane() {
@@ -133,6 +182,7 @@ export function renderNetlab(container: HTMLElement) {
       h("div", { class: "nl-devs" }, ...current.devices.map(deviceCard)),
       consolePane(),
       h("div", { class: "nl-actions" },
+        h("button", { class: "btn small ghost", "data-act": "helper", onclick: () => { setHelperOn(!helperOn()); paint(); } }, helperOn() ? t("📖 명령어 도우미 숨기기") : t("📖 명령어 도우미 보기")),
         h("button", { class: "btn primary", "data-act": "test", onclick: () => void runTest() }, t("▶ 테스트 시작")),
         h("button", { class: "btn small ghost", "data-act": "solution", onclick: async () => { try { solution = solution ? null : await api.netlabSolution(); paint(); } catch (e) { toast(errText(e), "err"); } } }, solution ? t("정답 숨기기") : t("정답 보기"))),
       resultsPane());

@@ -1067,6 +1067,21 @@ fn netlab_exec(lab: State<NetLab>, device: String, line: String) -> R<ess_core::
 }
 
 #[tauri::command]
+fn netlab_complete(lab: State<NetLab>, device: String, line: String) -> R<ess_core::netlab::cisco::Completion> {
+    if line.len() > 500 {
+        return Err("명령이 너무 깁니다".into());
+    }
+    let g = lab.0.lock().map_err(|_| "연습 상태를 읽을 수 없습니다")?;
+    g.as_ref().ok_or("연습을 먼저 시작하세요")?.complete(&device, &line).ok_or_else(|| "이 장비에는 콘솔이 없습니다".to_string())
+}
+
+#[tauri::command]
+fn netlab_commands(lab: State<NetLab>, device: String) -> R<ess_core::netlab::cisco::CommandList> {
+    let g = lab.0.lock().map_err(|_| "연습 상태를 읽을 수 없습니다")?;
+    g.as_ref().ok_or("연습을 먼저 시작하세요")?.commands(&device).ok_or_else(|| "이 장비에는 콘솔이 없습니다".to_string())
+}
+
+#[tauri::command]
 fn netlab_test(lab: State<NetLab>) -> R<Vec<ess_core::netlab::scenarios::GoalResult>> {
     let g = lab.0.lock().map_err(|_| "연습 상태를 읽을 수 없습니다")?;
     Ok(g.as_ref().ok_or("연습을 먼저 시작하세요")?.test())
@@ -2933,6 +2948,8 @@ pub fn run() {
             netlab_list,
             netlab_start,
             netlab_exec,
+            netlab_complete,
+            netlab_commands,
             netlab_test,
             netlab_solution,
             console_delete,

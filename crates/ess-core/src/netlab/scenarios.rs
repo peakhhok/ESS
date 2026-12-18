@@ -329,4 +329,59 @@ mod tests {
         let g = &evaluate(&lab, def)[0];
         assert!(!g.pass && g.detail.contains("ip routing"), "{}", g.detail);
     }
+
+    #[test]
+    fn tab_finishes_words_and_lists_candidates() {
+        let lab = (find("vlan-split").unwrap().build)();
+        let mut lab = lab;
+        let mut s = Session::new("SW1");
+        assert_eq!(s.complete("en").line, "enable ");
+        assert_eq!(s.complete("conf").line, "conf"); // not a user-mode command: nothing to add
+        s.exec(&mut lab, "enable");
+        assert_eq!(s.complete("conf").line, "configure ");
+        assert_eq!(s.complete("configure t").line, "configure terminal ");
+        let c = s.complete("sh");
+        assert_eq!(c.line, "show ");
+        let c = s.complete("show ");
+        assert!(c.options.iter().any(|o| o == "vlan") && c.options.iter().any(|o| o == "interfaces") && c.options.iter().any(|o| o == "ip"), "{:?}", c.options);
+        assert_eq!(s.complete("show v").line, "show vlan ");
+        assert_eq!(s.complete("show ip i").line, "show ip interface ");
+        s.exec(&mut lab, "configure terminal");
+        let c = s.complete("i");
+        assert!(c.options.iter().any(|o| o == "interface") && c.options.iter().any(|o| o == "ip"), "{:?}", c.options);
+        assert_eq!(s.complete("no sh").line, "no sh"); // `shutdown` is an interface-mode command
+        s.exec(&mut lab, "interface gi0/1");
+        assert_eq!(s.complete("no shu").line, "no shutdown ");
+        assert_eq!(s.complete("switchport m").line, "switchport mode ");
+        assert_eq!(s.complete("switchport trunk a").line, "switchport trunk allowed ");
+        assert_eq!(s.complete("do sh").line, "do show ");
+    }
+
+    #[test]
+    fn question_mark_lists_what_may_follow() {
+        let mut lab = (find("vlan-split").unwrap().build)();
+        let mut s = Session::new("SW1");
+        s.exec(&mut lab, "enable");
+        let o = s.exec(&mut lab, "show ?");
+        assert!(o.contains("vlan") && o.contains("running-config"), "{o}");
+        let o = s.exec(&mut lab, "ping ?");
+        assert!(o.contains("<주소>"), "{o}");
+        let o = s.exec(&mut lab, "sh?");
+        assert!(o.contains("show"), "{o}");
+    }
+
+    #[test]
+    fn the_command_list_follows_the_prompt() {
+        let mut lab = (find("vlan-split").unwrap().build)();
+        let mut s = Session::new("SW1");
+        let u = s.commands();
+        assert!(u.items.iter().any(|i| i.usage == "enable") && !u.items.iter().any(|i| i.usage.starts_with("vlan")));
+        s.exec(&mut lab, "enable");
+        s.exec(&mut lab, "configure terminal");
+        let c = s.commands();
+        assert!(c.items.iter().any(|i| i.usage == "vlan <VLAN번호>") && c.items.iter().any(|i| i.usage.starts_with("no ")));
+        assert!(c.items.iter().all(|i| !i.desc.is_empty()), "every command has a description");
+        s.exec(&mut lab, "interface gi0/1");
+        assert!(s.commands().items.iter().any(|i| i.usage == "switchport access vlan <VLAN번호>"));
+    }
 }
