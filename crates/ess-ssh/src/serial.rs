@@ -83,7 +83,7 @@ fn builder(c: &Console) -> Result<serialport::SerialPortBuilder> {
 /// (also when the cable is pulled or the adapter is unplugged).
 pub fn open_serial(c: &Console) -> Result<(TerminalHandle, mpsc::Receiver<TerminalEvent>)> {
     let port = builder(c)?.open().map_err(|e| match e.kind {
-        serialport::ErrorKind::NoDevice => Error::Remote(format!("port {} was not found (is the cable or USB adapter plugged in?)", c.port)),
+        serialport::ErrorKind::NoDevice | serialport::ErrorKind::Io(ErrorKind::NotFound) => Error::Remote(format!("port {} was not found (is the cable or USB adapter plugged in?)", c.port)),
         serialport::ErrorKind::Io(ErrorKind::PermissionDenied) => Error::Remote(format!("port {} is in use by another program (PuTTY, another terminal?) or not allowed", c.port)),
         _ => err(&e.description),
     })?;
