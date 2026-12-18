@@ -1153,6 +1153,77 @@ async fn sandbox_pick_image(app: AppHandle) -> R<Option<String>> {
     Ok(Some(name))
 }
 
+/// The `.msi` picked for an offline WSL setup (the page never supplies a path of its own).
+static SANDBOX_MSI: std::sync::Mutex<Option<std::path::PathBuf>> = std::sync::Mutex::new(None);
+
+async fn host_blocking<T: Send + 'static>(f: impl FnOnce(&ess_ssh::wslsetup::SystemHost) -> ess_core::Result<T> + Send + 'static) -> R<T> {
+    tauri::async_runtime::spawn_blocking(move || f(&ess_ssh::wslsetup::SystemHost)).await.map_err(|e| e.to_string())?.map_err(e)
+}
+
+/// Is hardware virtualization on? (`None` = could not tell.) Only asked when WSL is not ready, to name the likely cause.
+#[tauri::command]
+async fn sandbox_virtualization() -> R<Option<bool>> {
+    host_blocking(|h| Ok(ess_ssh::wslsetup::virtualization(h))).await
+}
+
+/// Pick the `wsl.<version>.x64.msi` for a PC without internet.
+#[tauri::command]
+async fn sandbox_pick_msi(app: AppHandle) -> R<Option<String>> {
+    let app2 = app.clone();
+    let picked = tauri::async_runtime::spawn_blocking(move || app2.dialog().file().set_title("WSL 설치 파일 선택 (wsl.<버전>.x64.msi)").add_filter("Windows Installer", &["msi"]).blocking_pick_file())
+        .await
+        .map_err(|e| e.to_string())?;
+    let Some(path) = picked.and_then(|p| p.into_path().ok()) else { return Ok(None) };
+    if !ess_ssh::wslsetup::msi_ok(&path) {
+        return Err("WSL 설치 파일(.msi)을 골라 주세요 / Pick the WSL installer (.msi).".into());
+    }
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    *SANDBOX_MSI.lock().unwrap_or_else(|e| e.into_inner()) = Some(path);
+    Ok(Some(name))
+}
+
+#[derive(serde::Serialize)]
+struct WslSetupDone {
+    outcome: String,
+    code: i32,
+    status: ess_ssh::sandbox::WslStatus,
+}
+
+/// Set WSL up with administrator rights (Windows asks once): `install`, `update`, or `msi` (the file picked before).
+/// Install and update download from the internet and are refused in closed-network mode.
+#[tauri::command]
+async fn sandbox_wsl_setup(state: State<'_, AppState>, kind: String) -> R<WslSetupDone> {
+    let _busy = SandboxBusy::take()?;
+    let msi = match kind.as_str() {
+        "install" | "update" => {
+            require_online(&state)?;
+            None
+        }
+        "msi" => Some(SANDBOX_MSI.lock().unwrap_or_else(|e| e.into_inner()).clone().ok_or("먼저 .msi 파일을 고르세요 / Pick the .msi file first.")?),
+        _ => return Err("unknown setup step".into()),
+    };
+    state.svc.activity("sandbox", &format!("WSL setup: {kind}"), None);
+    tauri::async_runtime::spawn_blocking(move || {
+        let host = ess_ssh::wslsetup::SystemHost;
+        let step = match (&msi, kind.as_str()) {
+            (Some(p), _) => ess_ssh::wslsetup::Setup::Msi(p),
+            (None, "update") => ess_ssh::wslsetup::Setup::Update,
+            _ => ess_ssh::wslsetup::Setup::Install,
+        };
+        let r = ess_ssh::wslsetup::run_setup(&host, &step).map_err(e)?;
+        let status = ess_ssh::sandbox::wsl_status(&ess_ssh::sandbox::SystemRunner);
+        Ok::<_, String>(WslSetupDone { outcome: r.outcome, code: r.code, status })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Restart Windows in 30 seconds (the page asks first).
+#[tauri::command]
+async fn sandbox_restart() -> R<()> {
+    host_blocking(|h| ess_ssh::wslsetup::restart(h)).await
+}
+
 #[derive(serde::Serialize)]
 struct SandboxMade {
     sandbox: ess_core::Sandbox,
@@ -2805,6 +2876,10 @@ pub fn run() {
             sandbox_installed,
             sandbox_scenarios,
             sandbox_pick_image,
+            sandbox_virtualization,
+            sandbox_pick_msi,
+            sandbox_wsl_setup,
+            sandbox_restart,
             sandbox_create,
             sandbox_start,
             sandbox_stop,

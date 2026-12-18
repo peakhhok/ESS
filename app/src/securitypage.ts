@@ -12,7 +12,7 @@ import { attachToAi } from "./aichat";
 import { clear, copyText, h, modal, toast, type ModalAction } from "./util";
 import { roleTags } from "./roles";
 import { paintServerList } from "./serverlist";
-import { accountPanel } from "./accountpanel";
+import { accountPanel, accountNotes, accountMark } from "./accountpanel";
 
 import { t, tr } from "./i18n";
 type Target = "firewall" | "tools";
@@ -92,6 +92,25 @@ const scoreLabel = (n: number) => (n >= 90 ? t("양호") : n >= 70 ? t("보통")
 const scoreClass = (n: number) => (n >= 90 ? "good" : n >= 70 ? "info" : n >= 40 ? "warn" : "bad");
 
 const BL: Record<string, { icon: string; cls: string }> = { ok: { icon: "✓", cls: "good" }, bad: { icon: "✕", cls: "bad" }, unknown: { icon: "?", cls: "unknown" }, na: { icon: "–", cls: "info" } };
+
+/** A long detail (e.g. 95 sudo lines) shows the first few lines; the rest opens on request. */
+const FOLD_AT = 5;
+function foldedDetail(text: string): HTMLElement {
+  const lines = text.split("\n");
+  const box = h("div", { class: "sr-d muted" });
+  if (lines.length <= FOLD_AT + 1) { box.textContent = text; return box; }
+  const head = h("div", {}, lines.slice(0, FOLD_AT).join("\n"));
+  const rest = h("div", {}, lines.slice(FOLD_AT).join("\n"));
+  rest.hidden = true;
+  const btn = h("button", { class: "btn small ghost sr-more", type: "button" }, t("나머지 {0}줄 보기", lines.length - FOLD_AT));
+  btn.addEventListener("click", () => {
+    const on = rest.hidden;
+    rest.hidden = !on;
+    btn.textContent = on ? t("접기") : t("나머지 {0}줄 보기", lines.length - FOLD_AT);
+  });
+  box.append(head, rest, btn);
+  return box;
+}
 
 const day = (secs: number) => new Date(secs * 1000).toLocaleDateString();
 
@@ -280,8 +299,7 @@ export function renderSecurity(container: HTMLElement, ov: Overview, go: (page: 
   }
 
   /** The form of one fix: what changes (with the editable lines for adjustable values), the sudo password, and a `submit` that applies it with the safe procedure. */
-  function fixForm(id: string, c: SecurityCheck, rm: SecurityRemedy, inline = false): { el: HTMLElement; submit: () => Promise<ChangeReport | null>; typed: () => string } {
-    const pw = h("input", { type: "password", autocomplete: "off", placeholder: t("sudo 비밀번호 (서버에 저장해 둔 것이 있으면 비워 두세요)"), style: "width:100%;margin-top:8px" }) as HTMLInputElement;
+  function fixForm(id: string, c: SecurityCheck, rm: SecurityRemedy, inline = false, actions?: HTMLElement): { el: HTMLElement; submit: () => Promise<ChangeReport | null>; typed: () => string } {
     const err = h("div", {});
     const params = rm.params ?? [];
     // the values as chosen now (the recommended ones to begin with)
@@ -289,7 +307,15 @@ export function renderSecurity(container: HTMLElement, ov: Overview, go: (page: 
     const previewEl = h("ul", { style: "margin:0 0 8px 18px;padding:0" });
     const paintPreview = () => {
       clear(previewEl);
-      for (const line of rm.preview) previewEl.append(h("li", {}, tr(line).replace(/\{(\w+)\}/g, (m, k: string) => (values.has(k) ? values.get(k)! : m))));
+      const fill = (line: string) => tr(line).replace(/\{(\w+)\}/g, (m, k: string) => (values.has(k) ? values.get(k)! : m));
+      let ex: string[] = [];
+      const flush = () => { if (ex.length) { previewEl.append(h("li", { style: "list-style:none;margin-left:-18px" }, h("pre", { class: "mono", style: "margin:2px 0 6px;padding:8px;border:1px solid var(--border,#333);border-radius:6px;white-space:pre-wrap;font-size:12px" }, ex.join("\n")))); ex = []; } };
+      for (const line of rm.preview) {
+        if (line.startsWith("> ")) { ex.push(line.slice(2)); continue; }
+        flush();
+        previewEl.append(h("li", {}, fill(line)));
+      }
+      flush();
     };
     /** Why a value is not acceptable (empty = fine), and whether it is weaker than the recommendation. */
     const judge = (p: SecurityRemedyParam, v: string): { bad: string; weak: boolean } => {
@@ -345,7 +371,7 @@ export function renderSecurity(container: HTMLElement, ov: Overview, go: (page: 
         h("div", { style: "display:flex;gap:12px;align-items:stretch" },
           pane(rm.file ? t("지금 · {0}", rm.file) : t("지금"), h("pre", { class: "mono", style: "margin:0;padding:8px;border:1px solid var(--border,#333);border-radius:6px;white-space:pre-wrap;min-height:" + (params.length * 1.5 + 1) + "em;opacity:.85" }, current)),
           h("div", { style: "align-self:center;opacity:.6" }, "→"),
-          pane(t("적용할 내용 (직접 고칠 수 있습니다)"), area)),
+          pane(t("적용할 내용 (직접 고칠 수 있습니다)"), h("div", {}, area, ...(actions ? [h("div", { style: "display:flex;justify-content:flex-end;margin-top:8px" }, actions)] : [])))),
         h("div", { style: "margin-top:4px" }, h("button", { class: "btn small ghost", type: "button", onclick: () => { area.value = params.map((p) => lineOf(p, p.recommended)).join("\n"); clear(err); check(); } }, t("추천값으로 되돌리기")), h("span", { class: "muted", style: "font-size:12px;margin-left:8px" }, t("# 로 시작하는 줄과 빈 줄은 무시합니다."))),
         report);
     }
@@ -358,11 +384,12 @@ export function renderSecurity(container: HTMLElement, ov: Overview, go: (page: 
       h("div", { class: "callout", style: "font-size:12px;margin-top:8px" },
         h("div", {}, h("b", {}, t("확인하는 것: ")), t("설정 문법, 새로 접속했을 때의 로그인, 적용 뒤 이 항목이 정말 사라졌는지.")),
         h("div", {}, h("b", {}, t("확인하지 못하는 것: ")), t("이 서버의 다른 서비스·자동화 스크립트·다른 사용자에게 미치는 영향. 서버의 용도를 아는 사람이 값을 정해 주세요."))),
-      pw, err);
+      err,
+      ...(!editor && actions ? [h("div", { style: "display:flex;justify-content:flex-end;margin-top:8px" }, actions)] : []));
     paintPreview();
     // the arguments with the chosen values put back (`NAME=value` entries)
     const chosenArgs = () => rm.args.map((a) => { const k = a.split("=")[0]; return values.has(k) && a.includes("=") ? `${k}=${values.get(k)}` : a; });
-    const typed = () => pw.value;
+    const typed = () => "";
     const submit = async (): Promise<ChangeReport | null> => {
       clear(err);
       const why = apply();
@@ -393,27 +420,19 @@ export function renderSecurity(container: HTMLElement, ov: Overview, go: (page: 
     await modal(text, h("div", { class: "callout warn", style: "white-space:pre-wrap" }, tr(r.detail)), [{ label: t("닫기"), kind: "primary" }]);
   }
 
-  /** One fix in a dialog: show exactly what changes, ask, apply, then check the server again. */
-  async function applyFix(id: string, c: SecurityCheck, rm: SecurityRemedy) {
-    const form = fixForm(id, c, rm);
-    let done: ChangeReport | null = null;
-    const ans = await modal(t("바로 고치기"), form.el, [
-      { label: t("취소"), kind: "ghost" },
-      { label: rm.label ? tr(rm.label) : t("고치기"), kind: "primary", run: async () => {
-        done = await form.submit();
-        return done !== null;
-      } },
-    ], { wide: true });
-    const r = done as ChangeReport | null;
-    if (ans !== 1 || !r) return;
-    await afterFix(id, c, rm, r, form.typed());
+  /** A fix needs administrator rights: root login, sudo without a password, or the sudo password kept for the server. */
+  function fixAllowed(id: string): boolean {
+    const admin = cache.get(id)?.report.admin;
+    return ov.sudo_servers.includes(id) || admin === "root" || admin === "sudo";
   }
 
   /** The same form inside the finding itself (for fixes with values to adjust): two panes, then an apply button. */
   function inlineFix(id: string, c: SecurityCheck, rm: SecurityRemedy): HTMLElement {
-    const form = fixForm(id, c, rm, true);
-    const go = h("button", { class: "btn small primary", type: "button" }, `🩹 ${rm.label ? tr(rm.label) : t("적용")}`) as HTMLButtonElement;
-    const note = h("span", { class: "muted", style: "font-size:12px;margin-left:8px" }, "");
+    const go = h("button", { class: "btn small primary", type: "button", title: rm.label ? tr(rm.label) : "" }, t("변경하기")) as HTMLButtonElement;
+    const note = h("span", { class: "muted", style: "font-size:12px;margin-right:8px" }, "");
+    const form = fixForm(id, c, rm, true, h("div", { style: "display:flex;align-items:center" }, note, go));
+    const allowed = fixAllowed(id);
+    if (!allowed) { go.disabled = true; go.title = t("서버에 sudo 비밀번호가 설정되어 있지 않습니다"); }
     go.addEventListener("click", async () => {
       go.disabled = true;
       note.textContent = t("적용하고 새 로그인으로 확인하는 중입니다…");
@@ -422,18 +441,18 @@ export function renderSecurity(container: HTMLElement, ov: Overview, go: (page: 
       go.disabled = false;
       if (r) await afterFix(id, c, rm, r, form.typed());
     });
-    return h("div", { class: "sr-inline", style: "margin-top:8px;padding:10px;border:1px solid var(--border,#333);border-radius:8px" }, form.el, h("div", { style: "margin-top:8px" }, go, note));
+    return h("div", { class: "sr-inline", style: "margin-top:8px;padding:10px;border:1px solid var(--border,#333);border-radius:8px" }, form.el);
   }
 
-  /** The fix buttons of a finding. A fix with values to adjust opens its two-pane editor right inside the finding. */
+  /** The fix buttons of a finding. A fix opens right inside the finding (no dialog): what changes, then one apply button. */
   function remediesBlock(id: string, c: SecurityCheck): HTMLElement {
     const panels = h("div", {});
+    const allowed = fixAllowed(id);
     const open = new Map<SecurityRemedy, HTMLElement>();
     const buttons = (c.remedies ?? []).map((rm) => h("button", {
-      class: "btn small primary", type: "button",
-      title: rm.params?.length ? t("지금 값과 적용할 값을 나란히 보고, 값을 고쳐서 적용합니다") : t("무엇이 바뀌는지 보여 준 뒤 확인을 받고 적용합니다"),
+      class: "btn small primary", type: "button", disabled: !allowed,
+      title: !allowed ? t("서버에 sudo 비밀번호가 설정되어 있지 않습니다") : rm.params?.length ? t("지금 값과 적용할 값을 나란히 보고, 값을 고쳐서 적용합니다") : t("무엇이 바뀌는지 여기서 보여 주고, 버튼 한 번으로 적용합니다"),
       onclick: () => {
-        if (!rm.params?.length) return void applyFix(id, c, rm);
         const cur = open.get(rm);
         if (cur) { cur.remove(); open.delete(rm); return; }
         for (const [, el] of open) el.remove();
@@ -443,7 +462,7 @@ export function renderSecurity(container: HTMLElement, ov: Overview, go: (page: 
         panels.append(el);
       },
     }, `🩹 ${tr(rm.label)}`));
-    return h("div", {}, h("div", { class: "sr-remedies" }, ...buttons), panels);
+    return h("div", {}, h("div", { class: "sr-remedies" }, ...buttons, allowed ? null : h("span", { class: "muted", style: "font-size:12px;margin-left:8px" }, t("서버에 sudo 비밀번호가 설정되어 있지 않습니다 (서버 편집 창에서 저장하면 바로 고칠 수 있습니다)"))), panels);
   }
 
   function paintReport(id: string, r: SecurityReport, at: number, ro?: { info: SavedReportInfo; back: () => void }) {
@@ -546,7 +565,7 @@ export function renderSecurity(container: HTMLElement, ov: Overview, go: (page: 
       h("div", { class: "sr-txt" },
         h("div", { class: "sr-t" }, tr(c.title)),
         noteEl,
-        c.detail ? h("div", { class: "sr-d muted" }, tr(c.detail)) : null,
+        c.detail ? foldedDetail(tr(c.detail)) : null,
         c.fix ? h("div", { class: "sr-fix" }, h("span", {}, `→ ${tr(c.fix)} `), c.page && !ro ? h("button", { class: "btn small", type: "button", onclick: () => go(c.page!, id) }, c.page === "firewall" ? t("방화벽 열기") : t("도구 열기")) : null) : null,
         c.remedies?.length && !ro ? remediesBlock(id, c) : null,
         c.evidence ? evidenceBox(c.evidence) : null),
@@ -664,7 +683,7 @@ export function renderSecurity(container: HTMLElement, ov: Overview, go: (page: 
   }
 
   function accountsCard(accts: ServerAccount[], r: SecurityReport, id: string, ro: boolean) {
-    const head = h("tr", {}, ...[t("계정"), t("권한"), t("비밀번호"), t("SSH 키"), t("마지막 로그인"), t("비고")].map((c) => h("th", {}, c)));
+    const head = h("tr", {}, ...[t("계정"), t("권한"), t("비밀번호"), t("SSH 키"), t("마지막 로그인")].map((c) => h("th", {}, c)));
     const colspan = head.children.length;
     const rows = accts.flatMap((a) => {
       const tr0 = acctRow(a);
@@ -673,35 +692,31 @@ export function renderSecurity(container: HTMLElement, ov: Overview, go: (page: 
         const open = !more.isConnected;
         if (open) {
           tr0.after(more);
-          more.firstElementChild!.replaceChildren(accountPanel(id, a.name, () => { openAcct = a.name; void run(id, ""); }));
+          const box = more.firstElementChild!;
+          box.replaceChildren(...[accountNotes(a), r.privileged && !ro ? accountPanel(id, a.name, () => { openAcct = a.name; void run(id, ""); }) : null].filter((x): x is HTMLElement => !!x));
           openAcct = a.name;
         } else { more.remove(); openAcct = null; }
         tr0.classList.toggle("open", open);
       };
-      if (r.privileged && !ro) {
-        tr0.classList.add("clickable");
-        tr0.title = t("눌러서 이 계정의 기록을 보고, 잠그거나 삭제합니다");
-        tr0.addEventListener("click", (ev) => { if (!(ev.target as HTMLElement).closest("button,a,input")) toggle(); });
-        if (openAcct === a.name) queueMicrotask(toggle);
-      }
+      tr0.classList.add("clickable");
+      tr0.title = r.privileged && !ro ? t("눌러서 비고와 이 계정의 기록을 보고, 잠그거나 삭제합니다") : t("눌러서 비고 보기");
+      tr0.addEventListener("click", (ev) => { if (!(ev.target as HTMLElement).closest("button,a,input")) toggle(); });
+      if (openAcct === a.name) queueMicrotask(toggle);
       return [tr0];
     });
     function acctRow(a: ServerAccount) { return h("tr", { class: a.flags.length ? "flag" : "" },
       h("td", {}, h("b", {}, a.name), a.logged_in ? h("span", { class: "pill ok sr-on" }, t("접속 중")) : null,
-        h("div", { class: "muted" }, `UID ${a.uid} · ${a.can_login ? a.shell.split("/").pop() : t("로그인 셸 없음")}`)),
+        h("div", { class: "muted" }, `UID ${a.uid} · ${a.can_login ? a.shell.split("/").pop() : t("로그인 셸 없음")}`), accountMark(a)),
       h("td", {}, roleTags(a.roles) ?? h("span", { class: "muted" }, t("일반"))),
       h("td", { class: a.password === "empty" ? "bad" : a.password === "unknown" ? "muted" : "" }, PW[a.password], a.pw_changed ? h("div", { class: "muted" }, t("변경 {0}", day(a.pw_changed))) : null),
       h("td", {}, a.keys === null ? h("span", { class: "muted" }, t("확인 못 함 (읽기 권한 없음)")) : a.keys.length === 0 ? h("span", { class: "muted" }, t("없음")) :
         h("div", { class: "sr-keys" }, ...a.keys.map((k) => { const m = essKey(k, ov.keys); return h("div", { title: `${k.fingerprint}\n${m.tip}` }, h("span", { class: "mono" }, keyLine(k)), " ", h("span", { class: `sr-tag ${m.cls}` }, m.text)); }))),
-      h("td", { class: a.last_login || a.last_checked ? "" : "muted" }, lastText(a)),
-      h("td", {}, ...a.flags.map((x) => h("div", { class: "bad" }, `⚠ ${tr(x)}`)), ...a.notes.map((x) => h("div", { class: "muted" }, tr(x))),
-        a.home_created ? h("div", { class: "muted" }, t("홈 폴더 생성 {0}", day(a.home_created))) : null,
-        a.expires ? h("div", { class: "muted" }, t("계정 종료일 {0}", day(a.expires))) : null)); }
+      h("td", { class: a.last_login || a.last_checked ? "" : "muted" }, lastText(a))); }
     const flagged = accts.filter((a) => a.flags.length).length;
     return h("div", { class: "sr-card sr-accts" },
       h("div", { class: "sr-card-h" }, h("span", { class: `sr-dot ${flagged ? "warn" : "good"}` }, flagged ? "⚠" : "✓"), h("b", {}, t("👤 계정 현황")), h("span", { class: "muted" }, t(" {0}개 · root, 일반 계정, 로그인 셸이 있는 계정", accts.length))),
       h("div", { class: "sr-acct-wrap" }, h("table", { class: "sr-acct" }, h("thead", {}, head), h("tbody", {}, ...rows))),
-      h("div", { class: "muted sr-base-foot" }, r.privileged && !ro ? t("계정을 누르면 기록(로그인·프로세스·예약 작업·sudo·파일 등)이 펼쳐지고, 직접 판단해 잠그거나 삭제할 수 있습니다. ") : "", t("모르는 계정이 있다면 직접 만든 것인지 꼭 확인하세요. 마지막 로그인은 터미널 접속만 기록됩니다(ESS 의 점검·파일 작업은 남지 않음). 키에 마우스를 올리면 지문(SHA256)이 보입니다.")));
+      h("div", { class: "muted sr-base-foot" }, r.privileged && !ro ? t("계정을 누르면 비고와 기록(로그인·프로세스·예약 작업·sudo·파일 등)이 펼쳐지고, 직접 판단해 잠그거나 삭제할 수 있습니다. ") : t("계정을 누르면 비고가 펼쳐집니다. "), t("모르는 계정이 있다면 직접 만든 것인지 꼭 확인하세요. 마지막 로그인은 터미널 접속만 기록됩니다(ESS 의 점검·파일 작업은 남지 않음). 키에 마우스를 올리면 지문(SHA256)이 보입니다.")));
   }
 }
 

@@ -150,6 +150,8 @@ pub struct WslStatus {
     pub can_name_install: bool,
     /// What `wsl.exe` said, for the details line.
     pub detail: String,
+    /// This is Windows: WSL can be set up from the app (anywhere else the sandbox cannot be used at all).
+    pub windows: bool,
 }
 
 fn parse_version(s: &str) -> Option<Vec<u32>> {
@@ -163,9 +165,9 @@ pub fn wsl_status(r: &dyn Runner) -> WslStatus {
     let t = Duration::from_secs(20);
     let ver = match r.run(&["--version"], None, t) {
         Err(Error::NotFound(_)) => {
-            return WslStatus { state: "missing".into(), version: String::new(), can_name_install: false, detail: "wsl.exe not found".into() };
+            return WslStatus { state: "missing".into(), version: String::new(), can_name_install: false, detail: "wsl.exe not found".into(), windows: cfg!(windows) };
         }
-        Err(e) => return WslStatus { state: "error".into(), version: String::new(), can_name_install: false, detail: e.to_string() },
+        Err(e) => return WslStatus { state: "error".into(), version: String::new(), can_name_install: false, detail: e.to_string(), windows: cfg!(windows) },
         Ok(o) => o,
     };
     if ver.ok() {
@@ -173,13 +175,13 @@ pub fn wsl_status(r: &dyn Runner) -> WslStatus {
         let v = parse_version(&text);
         let can = v.as_ref().is_some_and(|v| (v.first().copied().unwrap_or(0), v.get(1).copied().unwrap_or(0), v.get(2).copied().unwrap_or(0)) >= (2, 4, 4));
         let version = v.map(|v| v.iter().map(|n| n.to_string()).collect::<Vec<_>>().join(".")).unwrap_or_default();
-        return WslStatus { state: "ready".into(), version, can_name_install: can, detail: text.trim().to_string() };
+        return WslStatus { state: "ready".into(), version, can_name_install: can, detail: text.trim().to_string(), windows: cfg!(windows) };
     }
     // An old inbox wsl.exe has no --version; --status tells whether the feature is on at all.
     match r.run(&["--status"], None, t) {
-        Ok(o) if o.ok() => WslStatus { state: "ready".into(), version: String::new(), can_name_install: false, detail: o.wsl_text().trim().to_string() },
-        Ok(o) => WslStatus { state: "error".into(), version: String::new(), can_name_install: false, detail: o.wsl_text().trim().to_string() },
-        Err(e) => WslStatus { state: "error".into(), version: String::new(), can_name_install: false, detail: e.to_string() },
+        Ok(o) if o.ok() => WslStatus { state: "ready".into(), version: String::new(), can_name_install: false, detail: o.wsl_text().trim().to_string(), windows: cfg!(windows) },
+        Ok(o) => WslStatus { state: "error".into(), version: String::new(), can_name_install: false, detail: o.wsl_text().trim().to_string(), windows: cfg!(windows) },
+        Err(e) => WslStatus { state: "error".into(), version: String::new(), can_name_install: false, detail: e.to_string(), windows: cfg!(windows) },
     }
 }
 

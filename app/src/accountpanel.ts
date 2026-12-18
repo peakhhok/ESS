@@ -5,7 +5,7 @@
 // Looking changes nothing. Acting uses the sudo password kept for the server (none is typed here);
 // when that is not enough the reason is shown.
 
-import { api, errText, type AccountInfo, type AccountInfoSection, type AccountReport, type HomeAction } from "./api";
+import { api, errText, type ServerAccount, type AccountInfo, type AccountInfoSection, type AccountReport, type HomeAction } from "./api";
 import { clear, h, modal, toast } from "./util";
 import { t, tr } from "./i18n";
 
@@ -161,4 +161,23 @@ export function accountPanel(serverId: string, name: string, done: () => void): 
 
   void load();
   return root;
+}
+
+/** The notes about an account (warnings, remarks, home folder, expiry): shown when the account is opened, not as a table column. */
+export function accountNotes(a: ServerAccount): HTMLElement | null {
+  const day = (secs: number) => new Date(secs * 1000).toLocaleDateString();
+  const lines: HTMLElement[] = [
+    ...a.flags.map((x) => h("div", { class: "bad" }, `⚠ ${tr(x)}`)),
+    ...a.notes.map((x) => h("div", { class: "muted" }, tr(x))),
+    ...(a.home_created ? [h("div", { class: "muted" }, t("홈 폴더 생성 {0}", day(a.home_created)))] : []),
+    ...(a.expires ? [h("div", { class: "muted" }, t("계정 종료일 {0}", day(a.expires)))] : []),
+  ];
+  return lines.length ? h("div", { class: "acp-notes" }, h("div", { class: "muted small" }, t("비고")), ...lines) : null;
+}
+
+/** A small marker under the account name, so a flagged account is noticed before it is opened. */
+export function accountMark(a: ServerAccount): HTMLElement | null {
+  if (a.flags.length) return h("div", { class: "bad small" }, t("⚠ 주의 {0}", a.flags.length));
+  if (a.notes.length) return h("div", { class: "muted small" }, t("ⓘ 비고 {0}", a.notes.length));
+  return null;
 }

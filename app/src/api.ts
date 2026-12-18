@@ -308,7 +308,8 @@ export interface Sandbox {
   /** The scenarios planted when it was made. */
   scenarios: string[]; note: string;
 }
-export interface WslStatus { state: "ready" | "missing" | "error"; version: string; can_name_install: boolean; detail: string }
+export interface WslStatus { state: "ready" | "missing" | "error"; version: string; can_name_install: boolean; detail: string; windows: boolean }
+export interface WslSetupDone { outcome: "ok" | "declined" | "failed"; code: number; status: WslStatus }
 export interface OnlineDistro { name: string; friendly: string }
 export interface SandboxInstalled { distro: string; running: boolean }
 /** A problem that can be planted; `reason` says why it cannot be picked here. */
@@ -766,6 +767,10 @@ export const api = {
   sandboxOnline: () => invoke<OnlineDistro[]>("sandbox_online"),
   sandboxInstalled: () => invoke<SandboxInstalled[]>("sandbox_installed"),
   sandboxScenarios: (base: string) => invoke<ScenarioInfo[]>("sandbox_scenarios", { base }),
+  sandboxVirtualization: () => invoke<boolean | null>("sandbox_virtualization"),
+  sandboxPickMsi: () => invoke<string | null>("sandbox_pick_msi"),
+  sandboxWslSetup: (kind: "install" | "update" | "msi") => invoke<WslSetupDone>("sandbox_wsl_setup", { kind }),
+  sandboxRestart: () => invoke<void>("sandbox_restart"),
   sandboxPickImage: () => invoke<string | null>("sandbox_pick_image"),
   sandboxCreate: (name: string, source: string, scenarios: string[]) => invoke<SandboxMade>("sandbox_create", { name, source, scenarios }),
   sandboxStart: (id: string) => invoke<void>("sandbox_start", { id }),

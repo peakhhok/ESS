@@ -1473,3 +1473,12 @@ select.org-gold, option.org-gold { color: #e5b400; }
 .sbx-scen-row { display: flex; gap: 8px; align-items: flex-start; }
 .sbx-scen-row.off { opacity: .55; }
 .sbx-why { color: var(--warn, #d29922); font-size: 12px; }
+.sbx-setup .sbx-chk { display:flex; gap:8px; align-items:baseline; margin:4px 0; }
+.sbx-mark { display:inline-block; width:1.2em; font-weight:700; text-align:center; }
+.sbx-mark.ok { color:#3ecf8e; }
+.sbx-mark.no { color:#ff6b6b; }
+.sbx-setup .sbx-note { margin:8px 0; }
+.sbx-setup-actions { display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin:10px 0 4px; }
+.acp-notes { padding: 8px 12px; font-size: 12.5px; }
+.acp-notes > div + div { margin-top: 2px; }
+.sr-d .sr-more { margin-top: 4px; }

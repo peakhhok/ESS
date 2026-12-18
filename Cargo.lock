@@ -1524,6 +1524,7 @@ dependencies = [
 name = "ess-ssh"
 version = "1.7.7"
 dependencies = [
+ "base64 0.22.1",
  "ess-core",
  "russh",
  "russh-sftp",

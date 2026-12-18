@@ -20,6 +20,13 @@ let installed: SandboxInstalled[] = [];
 let building: { name: string; step: string } | null = null;
 /** Sandbox ids with an action running, and which one. */
 const busy = new Map<string, string>();
+/** Hardware virtualization (BIOS), asked only while WSL is not ready; null = unknown. */
+let virt: boolean | null = null;
+/** WSL setup in progress (text), the last setup message and a pending restart. */
+let setupBusy = "";
+let setupNote: { kind: "ok" | "warn"; text: string } | null = null;
+let msiName = "";
+let needRestart = false;
 let paint: () => void = () => {};
 let unlisten: (() => void) | null = null;
 
@@ -40,9 +47,9 @@ const REASONS: Record<string, string> = {
 };
 
 const MENU_KEY = "ess.sandboxMenu";
-/** The 🧪 샌드박스 menu is off until it is switched on in the settings: most people never need it. */
+/** The 🧪 샌드박스 menu is on unless it was switched off in the settings. */
 export function sandboxMenuOn(): boolean {
-  try { return localStorage.getItem(MENU_KEY) === "1"; } catch { return false; }
+  try { return localStorage.getItem(MENU_KEY) !== "0"; } catch { return true; }
 }
 export function setSandboxMenuOn(on: boolean) {
   try { localStorage.setItem(MENU_KEY, on ? "1" : "0"); } catch { /* private mode: stays for this run only */ }
@@ -53,8 +60,10 @@ export function setSandboxMenuOn(on: boolean) {
 export const sandboxRunning = () => installed.filter((i) => i.running).length;
 
 async function refreshState() {
-  try { wsl = await api.sandboxStatus(); } catch { wsl = { state: "error", version: "", can_name_install: false, detail: "" }; }
+  try { wsl = await api.sandboxStatus(); } catch { wsl = { state: "error", version: "", can_name_install: false, detail: "", windows: true }; }
   try { installed = wsl.state === "ready" ? await api.sandboxInstalled() : []; } catch { installed = []; }
+  virt = null;
+  if (wsl.state !== "ready" && wsl.windows) { try { virt = await api.sandboxVirtualization(); } catch { virt = null; } }
 }
 
 export function renderSandbox(container: HTMLElement, overview: Overview, onReload: () => Promise<void>, go: SandboxNav) {
@@ -80,6 +89,7 @@ export function renderSandbox(container: HTMLElement, overview: Overview, onRelo
         h("button", { class: "btn small ghost", title: t("WSL 상태를 다시 확인합니다"), onclick: () => void refreshState().then(paint) }, t("↻ 새로고침"))));
     if (wsl === null) banner.append(h("div", { class: "callout" }, t("WSL 상태를 확인하는 중…")));
     else if (wsl.state !== "ready") banner.append(wslHelp(wsl));
+    else if (oldWslHelp()) banner.append(oldWslHelp()!);
     else if (isAirgap()) banner.append(h("div", { class: "callout" }, t("폐쇄망 모드: 인터넷에서 내려받지 않고, 미리 받아 둔 이미지 파일(.tar)로만 만듭니다.")));
     if (building) {
       listEl.append(h("div", { class: "sbx-card building" }, h("div", { class: "sbx-name" }, `⏳ ${building.name}`), h("div", { class: "muted" }, stepText(building.step))));
@@ -102,27 +112,86 @@ export function renderSandbox(container: HTMLElement, overview: Overview, onRelo
 }
 
 function wslHelp(w: WslStatus): HTMLElement {
-  const box = h("div", { class: "callout warn" });
-  if (w.state === "missing") {
+  const box = h("div", { class: "callout warn sbx-setup" });
+  if (!w.windows) {
     box.append(h("p", {}, h("b", {}, t("이 PC에서는 WSL 을 쓸 수 없습니다"))),
       h("p", {}, t("샌드박스는 WSL(Windows 의 리눅스 기능)이 있는 Windows PC 에서만 쓸 수 있습니다.")));
-  } else {
-    box.append(h("p", {}, h("b", {}, t("WSL 이 문제를 알려 왔습니다"))), w.detail ? h("pre", { class: "mono small" }, w.detail) : h("span", {}));
+    return box;
   }
-  const steps = h("ol", {},
-    h("li", {}, t("관리자 권한 PowerShell 에서 wsl --install 을 실행합니다 (Windows 기능 'Linux용 Windows 하위 시스템'과 '가상 머신 플랫폼'이 켜집니다).")),
-    h("li", {}, t("PC 를 다시 시작합니다. BIOS 에서 가상화(Intel VT-x / AMD-V)가 꺼져 있으면 켭니다.")),
-    h("li", {}, t("여기서 ↻ 새로고침을 누릅니다.")));
-  box.append(h("p", {}, t("준비하는 방법")), steps);
-  const offline = h("details", {}, h("summary", {}, t("인터넷이 안 되는 PC (폐쇄망) 에서 준비하기")),
+  const air = isAirgap();
+  const row = (ok: boolean | null, label: string, note?: string) =>
+    h("div", { class: "sbx-chk" }, h("span", { class: `sbx-mark ${ok === true ? "ok" : ok === false ? "no" : ""}` }, ok === true ? "✔" : ok === false ? "✖" : "?"), h("span", {}, label), note ? h("span", { class: "muted small" }, ` — ${note}`) : null);
+  box.append(h("p", {}, h("b", {}, t("샌드박스를 쓰려면 WSL 을 준비해야 합니다"))),
+    row(false, t("WSL (Windows 의 리눅스 기능)"), t("아직 설치되어 있지 않거나 꺼져 있습니다")),
+    row(virt, t("가상화 (BIOS 의 Intel VT-x / AMD-V)"), virt === false ? t("꺼져 있습니다. PC 를 다시 켜고 BIOS 설정에서 켜야 합니다 (앱이 바꿀 수 없습니다)") : virt === null ? t("확인하지 못했습니다") : undefined));
+  if (setupNote) box.append(h("div", { class: `callout ${setupNote.kind === "warn" ? "warn" : ""} sbx-note` }, setupNote.text));
+  if (setupBusy) {
+    box.append(h("p", { class: "muted" }, `⏳ ${setupBusy}`));
+  } else {
+    box.append(h("div", { class: "sbx-setup-actions" },
+      h("button", { class: "btn primary", disabled: air, title: air ? t("폐쇄망 모드에서는 내려받을 수 없습니다. 아래 'msi 파일로 설치'를 쓰세요") : "", onclick: () => void runSetup("install") }, t("WSL 설치")),
+      h("button", { class: "btn", title: t("인터넷이 안 되는 PC: 미리 받아 둔 wsl.<버전>.x64.msi 파일로 설치합니다"), onclick: () => void pickAndInstallMsi() }, msiName ? `${t("msi 파일로 설치")}: ${msiName}` : t("msi 파일로 설치…")),
+      h("button", { class: "btn ghost", onclick: () => void refreshState().then(paint) }, t("↻ 다시 확인"))));
+    box.append(h("div", { class: "muted small" }, t("‘WSL 설치’를 누르면 Windows 가 관리자 권한을 묻습니다. ‘예’를 한 번 누르면 설치가 진행됩니다. 처음 켤 때는 PC 를 다시 시작해야 합니다.")));
+  }
+  if (needRestart) {
+    box.append(h("div", { class: "sbx-setup-actions" },
+      h("button", { class: "btn primary", onclick: () => void restartNow() }, t("지금 다시 시작")),
+      h("span", { class: "muted small" }, t("30초 뒤에 다시 시작합니다 (취소: 관리자 PowerShell 에서 shutdown /a). 열려 있는 작업을 먼저 저장하세요."))));
+  }
+  if (w.detail) box.append(h("details", {}, h("summary", {}, t("WSL 이 알려 준 내용")), h("pre", { class: "mono small" }, w.detail)));
+  box.append(h("details", {}, h("summary", {}, t("직접 하려면")),
+    h("ol", {},
+      h("li", {}, t("관리자 권한 PowerShell 에서 wsl --install --no-distribution 을 실행합니다.")),
+      h("li", {}, t("PC 를 다시 시작합니다.")),
+      h("li", {}, t("여기서 ↻ 다시 확인을 누릅니다."))),
+    h("p", {}, t("인터넷이 안 되는 PC (폐쇄망) 에서 준비하기")),
     h("ol", {},
       h("li", {}, t("인터넷이 되는 PC 에서 github.com/microsoft/WSL 의 Releases 에서 최신 wsl.<버전>.x64.msi 를 받습니다 (예전 wsl_update_x64.msi 는 쓰지 마세요).")),
       h("li", {}, t("같은 PC 에서 쓸 리눅스 이미지(.tar)도 만들어 둡니다. sshd 와 sudo 가 들어 있어야 합니다.")),
-      h("li", {}, t("폐쇄망 PC 에서 관리자 PowerShell 로 dism.exe /online /enable-feature /featurename:VirtualMachinePlatform /all /norestart 와 dism.exe /online /enable-feature /featurename:Microsoft-Windows-Subsystem-Linux /all /norestart 를 실행하고 재부팅합니다.")),
-      h("li", {}, t("msi 를 설치한 뒤, 여기서 ↻ 새로고침을 누르고 '파일에서 가져오기'로 이미지를 고릅니다."))),
-    h("button", { class: "btn small", onclick: () => void copyText("https://github.com/microsoft/WSL/releases") }, t("릴리스 주소 복사")));
-  box.append(offline);
+      h("li", {}, t("이 화면의 ‘msi 파일로 설치…’로 msi 를 고르면 필요한 Windows 기능(DISM)과 WSL 을 함께 설치합니다. 끝나면 다시 시작합니다.")),
+      h("li", {}, t("다시 시작한 뒤 ↻ 다시 확인을 누르고 ‘파일에서 가져오기’로 이미지를 고릅니다."))),
+    h("button", { class: "btn small", onclick: () => void copyText("https://github.com/microsoft/WSL/releases") }, t("릴리스 주소 복사"))));
   return box;
+}
+
+async function runSetup(kind: "install" | "update" | "msi") {
+  setupBusy = t("관리자 권한 확인 창에서 ‘예’를 눌러 주세요. 설치에는 몇 분 걸릴 수 있습니다…");
+  setupNote = null;
+  paint();
+  try {
+    const r = await api.sandboxWslSetup(kind);
+    wsl = r.status;
+    if (r.outcome === "declined") setupNote = { kind: "warn", text: t("관리자 권한 확인을 거절해서 설치하지 않았습니다. 다시 눌러 ‘예’를 선택하세요.") };
+    else if (r.outcome === "failed") setupNote = { kind: "warn", text: t("설치가 끝나지 못했습니다 (종료 코드 {0}). 인터넷 연결과 가상화(BIOS) 설정을 확인하고 다시 시도하거나, 아래 ‘직접 하려면’을 따라 해 보세요.", r.code) };
+    else if (r.status.state === "ready") { setupNote = { kind: "ok", text: t("WSL 이 준비되었습니다") }; needRestart = false; }
+    else { setupNote = { kind: "ok", text: t("설치를 마쳤습니다. 적용하려면 PC 를 다시 시작해야 합니다. 다시 시작한 뒤 이 화면에서 ↻ 다시 확인을 누르세요.") }; needRestart = true; }
+    await refreshState();
+  } catch (e) { setupNote = { kind: "warn", text: errText(e) }; }
+  setupBusy = "";
+  paint();
+}
+
+async function pickAndInstallMsi() {
+  try {
+    const n = await api.sandboxPickMsi();
+    if (!n) return;
+    msiName = n;
+  } catch (e) { toast(errText(e), "err"); return; }
+  await runSetup("msi");
+}
+
+async function restartNow() {
+  const ok = await modal(t("PC 다시 시작"), h("div", {}, t("30초 뒤에 Windows 를 다시 시작합니다. 저장하지 않은 작업이 있으면 먼저 저장하세요.")), [{ label: t("취소"), kind: "ghost" }, { label: t("다시 시작"), kind: "primary", run: () => true }]);
+  if (!ok) return;
+  try { await api.sandboxRestart(); toast(t("30초 뒤에 다시 시작합니다")); } catch (e) { toast(errText(e), "err"); }
+}
+
+/** WSL is there but too old for the Microsoft list: one button to update it. */
+function oldWslHelp(): HTMLElement | null {
+  if (!wsl || wsl.state !== "ready" || wsl.can_name_install || !wsl.windows || isAirgap()) return null;
+  return h("div", { class: "callout warn" }, h("p", {}, t("WSL 이 오래되어 Microsoft 목록에서 고르는 기능을 쓸 수 없습니다 (2.4.4 이상 필요). 파일에서 가져오기는 그대로 됩니다.")),
+    setupBusy ? h("p", { class: "muted" }, `⏳ ${setupBusy}`) : h("div", { class: "sbx-setup-actions" }, h("button", { class: "btn", onclick: () => void runSetup("update") }, t("WSL 업데이트"))));
 }
 
 function stateOf(s: Sandbox): { text: string; running: boolean; exists: boolean } {

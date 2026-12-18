@@ -5,7 +5,7 @@
 
 import { api, errText, type AccountListReport, type ContainersReport, type OpResult, type Overview, type PkgUpdate, type Server, type ServerAccount, type ServiceUnit, type ServicesReport, type SshdAdmin, type UpdatesReport } from "./api";
 import { adminProblem } from "./sshd";
-import { accountPanel } from "./accountpanel";
+import { accountPanel, accountNotes, accountMark } from "./accountpanel";
 import { paintServerList } from "./serverlist";
 import { reportEls } from "./statdetail";
 import { clear, h, modal, toast } from "./util";
@@ -424,29 +424,26 @@ export function renderAccounts(container: HTMLElement, ov: Overview) {
       if (!r.privileged) bar.push(h("div", { class: "callout warn" }, t("관리자 권한 없이 읽을 수 있는 것만 보입니다(비밀번호 상태·sudo 권한·다른 계정의 키는 '확인 못 함'). 더 나은 결과를 원하시면 서버 편집 창에서 sudo 비밀번호를 입력해 주세요. "),
         btn(t("관리자 권한으로 다시 읽기"), () => void load(true), "primary")));
       if (!r.accounts.length) { f.main.replaceChildren(...bar, h("div", { class: "muted lg-pad" }, t("계정 정보를 읽지 못했습니다."))); return; }
-      const head2 = h("tr", {}, ...[t("계정"), t("권한"), t("비밀번호"), t("SSH 키"), t("마지막 로그인"), t("비고")].map((c) => h("th", {}, c)));
+      const head2 = h("tr", {}, ...[t("계정"), t("권한"), t("비밀번호"), t("SSH 키"), t("마지막 로그인")].map((c) => h("th", {}, c)));
       const rows: HTMLElement[] = [];
       const canAct = r.privileged;
       for (const a of r.accounts) {
         const tr0 = h("tr", { class: a.flags.length ? "flag" : "" },
-          h("td", {}, h("b", {}, a.name), a.logged_in ? h("span", { class: "pill ok sr-on" }, t("접속 중")) : null, h("div", { class: "muted" }, `UID ${a.uid} · ${a.can_login ? a.shell.split("/").pop() : t("로그인 셸 없음")}`)),
+          h("td", {}, h("b", {}, a.name), a.logged_in ? h("span", { class: "pill ok sr-on" }, t("접속 중")) : null, h("div", { class: "muted" }, `UID ${a.uid} · ${a.can_login ? a.shell.split("/").pop() : t("로그인 셸 없음")}`), accountMark(a)),
           h("td", {}, roleTags(a.roles) ?? h("span", { class: "muted" }, t("일반"))),
           h("td", { class: a.password === "empty" ? "bad" : a.password === "unknown" ? "muted" : "" }, PW[a.password]),
           h("td", {}, a.keys === null ? h("span", { class: "muted" }, t("확인 못 함")) : a.keys.length ? h("span", { title: a.keys.map((k) => `${k.kind} ${k.fingerprint} ${k.comment}`).join("\n") }, t("{0}개", a.keys.length)) : h("span", { class: "muted" }, t("없음"))),
-          h("td", { class: a.last_login ? "" : "muted" }, a.last_login ?? (a.last_checked ? t("기록 없음") : t("확인 못 함"))),
-          h("td", {}, ...a.flags.map((x) => h("div", { class: "bad" }, `⚠ ${tr(x)}`)), ...a.notes.map((x) => h("div", { class: "muted" }, tr(x)))));
-        const more = h("tr", { class: "acp-row" }, h("td", { colspan: "6" }));
+          h("td", { class: a.last_login ? "" : "muted" }, a.last_login ?? (a.last_checked ? t("기록 없음") : t("확인 못 함"))));
+        const more = h("tr", { class: "acp-row" }, h("td", { colspan: "5" }));
         const toggle = () => {
           const on = !more.isConnected;
-          if (on) { tr0.after(more); more.firstElementChild!.replaceChildren(accountPanel(s.id, a.name, () => { open = a.name; void load(true); })); open = a.name; } else { more.remove(); open = null; }
+          if (on) { tr0.after(more); more.firstElementChild!.replaceChildren(...[accountNotes(a), canAct ? accountPanel(s.id, a.name, () => { open = a.name; void load(true); }) : null].filter((x): x is HTMLElement => !!x)); open = a.name; } else { more.remove(); open = null; }
           tr0.classList.toggle("open", on);
         };
-        if (canAct) {
-          tr0.classList.add("clickable");
-          tr0.title = t("눌러서 이 계정의 기록을 보고, 잠그거나 삭제합니다");
-          tr0.addEventListener("click", (ev) => { if (!(ev.target as HTMLElement).closest("button,a,input")) toggle(); });
-          if (open === a.name) queueMicrotask(toggle);
-        }
+        tr0.classList.add("clickable");
+        tr0.title = canAct ? t("눌러서 비고와 이 계정의 기록을 보고, 잠그거나 삭제합니다") : t("눌러서 비고 보기");
+        tr0.addEventListener("click", (ev) => { if (!(ev.target as HTMLElement).closest("button,a,input")) toggle(); });
+        if (open === a.name) queueMicrotask(toggle);
         rows.push(tr0);
       }
       f.main.replaceChildren(...bar, h("div", { class: "sr-card sr-accts" }, h("div", { class: "sr-acct-wrap" }, h("table", { class: "sr-acct" }, h("thead", {}, head2), h("tbody", {}, ...rows)))));

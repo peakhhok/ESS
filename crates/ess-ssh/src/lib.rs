@@ -22,6 +22,7 @@ mod orgsessions;
 mod orgsrv;
 mod resume;
 pub mod sandbox;
+pub mod wslsetup;
 mod search;
 mod sshd;
 mod sudoers;

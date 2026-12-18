@@ -206,7 +206,7 @@ export function renderSettings(container: HTMLElement, ov: Overview, version: st
       h("label", { style: "display:flex;gap:8px;align-items:flex-start;margin-bottom:6px" }, sandboxBox,
         h("span", {}, t("🧪 샌드박스 메뉴 표시 (연습용 리눅스)"))),
       h("div", { class: "muted", style: "font-size:12px;margin-left:24px" },
-        t("이 PC 의 WSL 안에 연습용 리눅스를 만들어, 설정을 바꿔 보거나 보안 리포트를 연습합니다. 실제 서버에는 영향이 없습니다. 필요한 사람만 켜면 되도록 기본은 꺼져 있어요."))),
+        t("이 PC 의 WSL 안에 연습용 리눅스를 만들어, 설정을 바꿔 보거나 보안 리포트를 연습합니다. 실제 서버에는 영향이 없습니다. 필요 없으면 꺼 두세요 (기본은 켜져 있어요)."))),
     h("h3", { style: "margin:28px 0 10px" }, "Claude Code"),
     h("div", { style: "max-width:560px" },
       h("label", { style: "display:flex;gap:8px;align-items:flex-start;margin-bottom:6px" }, aiBox,

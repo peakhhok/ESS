@@ -15,6 +15,7 @@ zeroize = "1"
 serde = { version = "1", features = ["derive"] }
 russh-sftp = "4.0.0"
 serde_json = "1"
+base64 = "0.22"
 # Serial (COM port) consoles for switches. No libudev: ports are listed without it (nothing extra to install on Linux).
 serialport = { version = "4.10", default-features = false }
 

@@ -109,6 +109,13 @@ const MORE_OPTIONS: &[(&str, OptionKind)] = &[
 const TMOUT_FILE: &str = "/etc/profile.d/ess-timeout.sh";
 const AT_ALLOW_FILE: &str = "/etc/at.allow";
 const BANNER_FILE: &str = "/etc/issue.net";
+/// The warning written when the banner file is empty (shown in the preview too, so what is read is what is written).
+const BANNER_TEXT: &str = "*** 경고 / WARNING ***\n허가받지 않은 사용자의 접속을 금지합니다. 모든 접속과 작업은 기록되며 감시될 수 있습니다.\nThis system is for authorized use only. Unauthorized access is prohibited, and all activity may be monitored and recorded.";
+
+/// A preview line that starts with `> ` is shown as a monospace example (the screen joins neighbouring ones).
+fn example(text: &str) -> Vec<String> {
+    text.lines().map(|l| format!("> {l}")).collect()
+}
 
 impl Remedy {
     /// Set sshd options (`Key`, `value`) with the safe sshd procedure.
@@ -167,10 +174,9 @@ impl Remedy {
             kind: "at_allow".into(),
             args: Vec::new(),
             label: "at 를 root 만 쓰게 하기".into(),
-            preview: vec![
-                format!("{AT_ALLOW_FILE} 파일을 새로 만들어 root 한 줄만 적습니다 (이미 있으면 건드리지 않습니다)."),
+            preview: [vec![format!("{AT_ALLOW_FILE} 파일을 새로 만들어 아래 한 줄만 적습니다 (이미 있으면 건드리지 않습니다).")], example("root"), vec![
                 "그 뒤로는 목록에 있는 계정만 at 로 예약 작업을 만들 수 있습니다. 필요한 계정은 이 파일에 한 줄씩 추가하면 됩니다.".into(),
-            ],
+            ]].concat(),
             params: Vec::new(),
             file: String::new(),
         }
@@ -182,11 +188,12 @@ impl Remedy {
             kind: "banner".into(),
             args: Vec::new(),
             label: "접속 경고 배너 켜기".into(),
-            preview: vec![
-                format!("{BANNER_FILE} 가 없거나 비어 있으면 '허가받지 않은 접속을 금지합니다' 경고문(한글·영어)을 씁니다. 내용이 있으면 그대로 둡니다."),
-                format!("sshd 설정에 Banner {BANNER_FILE} 를 씁니다. 접속하는 사람에게 로그인 전에 이 글이 보입니다."),
-                "경고문은 파일을 직접 고쳐서 바꿀 수 있습니다.".into(),
-            ],
+            preview: [
+                vec![format!("{BANNER_FILE} 가 없거나 비어 있으면 아래 경고문을 씁니다. 이미 내용이 있으면 그 내용을 그대로 둡니다."), "예시 — 접속하는 사람에게 로그인 전에 이렇게 보입니다:".into()],
+                example(BANNER_TEXT),
+                vec![format!("sshd 설정에 Banner {BANNER_FILE} 를 씁니다."), "문구를 바꾸고 싶으면 적용한 뒤 서버의 파일을 직접 고치면 됩니다.".into()],
+            ]
+            .concat(),
             params: Vec::new(),
             file: String::new(),
         }
@@ -331,9 +338,7 @@ fn banner_script() -> String {
 if [ -s "$f" ] && grep -q '[^[:space:]]' "$f"; then echo ESS_KEEP; exit 0; fi
 umask 022
 cat > "$f" <<'ESS_BN'
-*** 경고 / WARNING ***
-허가받지 않은 사용자의 접속을 금지합니다. 모든 접속과 작업은 기록되며 감시될 수 있습니다.
-This system is for authorized use only. Unauthorized access is prohibited, and all activity may be monitored and recorded.
+{BANNER_TEXT}
 ESS_BN
 chmod 644 "$f"
 echo ESS_WROTE
