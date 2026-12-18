@@ -24,6 +24,8 @@ const info = (k: DiagKind) => KINDS.find((x) => x.kind === k) ?? KINDS[6];
 
 type Sel = { type: "node"; id: string } | { type: "link"; id: string } | null;
 let sel: Sel = null;
+/** several blocks picked together by dragging a box over empty space (more than one, else it is `sel`). */
+let multi: string[] = [];
 let linkMode = false;
 let linkFrom: string | null = null;
 
@@ -50,11 +52,19 @@ function build(page: HTMLElement, nav: NetmapNav) {
   const canvas = h("div", { class: "nm-canvas" }, world);
   const panel = h("div", { class: "nm-panel" });
   const bar = h("div", { class: "nm-bar" });
-  page.append(h("div", { class: "nm-head" }, h("h2", {}, t("🗺 구성도")), h("div", { class: "muted" }, t("우리 기관의 네트워크 장비를 미리 그려 두는 화면입니다. 블록을 끌어다 놓고, 누르면 IP·메모를 적을 수 있습니다. 그림일 뿐 장비에는 아무것도 보내지 않습니다."))), bar, h("div", { class: "nm-main" }, canvas, panel));
+  page.append(h("div", { class: "nm-head" }, h("h2", {}, t("🗺 구성도")), h("div", { class: "muted" }, t("우리 기관의 네트워크 장비를 미리 그려 두는 화면입니다. 블록을 끌어다 놓고, 누르면 IP·메모를 적을 수 있습니다. 빈 곳을 끌면 여러 블록을 한꺼번에 고르고, 블록을 우클릭한 채 다른 블록으로 끌면(또는 두 블록을 차례로 우클릭하면) 선이 이어집니다. 그림일 뿐 장비에는 아무것도 보내지 않습니다."))), bar, h("div", { class: "nm-main" }, canvas, panel));
 
   const nodeById = (id: string) => d.nodes.find((n) => n.id === id);
   const size = (n: DiagNode) => (n.kind === "zone" ? { w: n.w || 300, h: n.h || 180 } : n.kind === "label" ? { w: Math.max(60, (n.name.length || 3) * 14 + 16), h: 30 } : { w: NODE_W, h: NODE_H });
   const centre = (n: DiagNode) => { const s = size(n); return { x: n.x + s.w / 2, y: n.y + s.h / 2 }; };
+
+  const isDevice = (n: DiagNode | undefined) => !!n && n.kind !== "label" && n.kind !== "zone";
+  const connectNodes = (a: string, b: string) => {
+    if (a === b || !isDevice(nodeById(a)) || !isDevice(nodeById(b))) return;
+    const l: DiagLink = { id: newId(), a, b, a_port: "", b_port: "", note: "" };
+    d.links.push(l); sel = { type: "link", id: l.id }; multi = []; changed();
+  };
+  const picked = (id: string) => (sel?.type === "node" && sel.id === id) || multi.includes(id);
 
   // ---------------------------------------------------------------- toolbar
   const addNode = (kind: DiagKind, x: number, y: number) => {
@@ -123,21 +133,60 @@ function build(page: HTMLElement, nav: NetmapNav) {
 
   const nodeEl = (n: DiagNode) => {
     const s = size(n);
-    const picked = sel?.type === "node" && sel.id === n.id;
     const body = n.kind === "label" ? h("div", { class: "nm-label-t" }, n.name)
       : n.kind === "zone" ? h("div", { class: "nm-zone-t" }, n.name)
       : h("div", { class: "nm-n-in" }, h("div", { class: "nm-n-ic" }, info(n.kind).icon), h("div", { class: "nm-n-name" }, n.name || t(info(n.kind).label)), n.ip ? h("div", { class: "nm-n-ip mono" }, n.ip) : null);
-    const el = h("div", { class: `nm-node k-${n.kind}${picked ? " sel" : ""}${linkFrom === n.id ? " from" : ""}`, "data-id": n.id, "data-name": n.name, style: `left:${n.x}px;top:${n.y}px;width:${s.w}px;${n.kind === "label" ? "" : `height:${s.h}px`}` }, body);
+    const el = h("div", { class: `nm-node k-${n.kind}${picked(n.id) ? " sel" : ""}${linkFrom === n.id ? " from" : ""}`, "data-id": n.id, "data-name": n.name, style: `left:${n.x}px;top:${n.y}px;width:${s.w}px;${n.kind === "label" ? "" : `height:${s.h}px`}` }, body);
     if (n.kind === "zone") el.append(h("div", { class: "nm-resize", title: t("끌어서 크기 조절") }));
     el.addEventListener("pointerdown", (ev) => nodePointer(ev as PointerEvent, n, el));
+    el.addEventListener("contextmenu", (ev) => rightClick(ev, n));
     return el;
   };
 
+  // right button: drag from one block to another (a cable), or right-click two blocks one after the other
+  let rightDragged = false;
+  function rightClick(ev: MouseEvent, n: DiagNode) {
+    ev.preventDefault(); ev.stopPropagation();
+    if (rightDragged) { rightDragged = false; return; }
+    if (!isDevice(n)) return;
+    if (!linkFrom) linkFrom = n.id;
+    else if (linkFrom !== n.id) { connectNodes(linkFrom, n.id); linkFrom = null; }
+    else linkFrom = null;
+    paint();
+  }
+  function rightPointer(ev: PointerEvent, n: DiagNode) {
+    rightDragged = false;
+    if (!isDevice(n)) return;
+    ev.stopPropagation();
+    const sx = ev.clientX, sy = ev.clientY, from = centre(n), wr = world.getBoundingClientRect();
+    let tmp: SVGLineElement | null = null;
+    const move = (e: PointerEvent) => {
+      if (!rightDragged && Math.hypot(e.clientX - sx, e.clientY - sy) < 6) return;
+      rightDragged = true;
+      if (!tmp) { tmp = document.createElementNS(svgNS, "line"); tmp.setAttribute("class", "nm-line tmp"); tmp.setAttribute("x1", String(from.x)); tmp.setAttribute("y1", String(from.y)); svg.append(tmp); }
+      tmp.setAttribute("x2", String(e.clientX - wr.left)); tmp.setAttribute("y2", String(e.clientY - wr.top));
+    };
+    const up = (e: PointerEvent) => {
+      window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", up);
+      tmp?.remove();
+      if (!rightDragged) return;
+      const id = (document.elementFromPoint(e.clientX, e.clientY)?.closest(".nm-node") as HTMLElement | null)?.dataset.id;
+      linkFrom = null;
+      if (id && id !== n.id) connectNodes(n.id, id);
+      paint();
+    };
+    window.addEventListener("pointermove", move); window.addEventListener("pointerup", up);
+  }
+
   function nodePointer(ev: PointerEvent, n: DiagNode, el: HTMLElement) {
+    if (ev.button === 2) return rightPointer(ev, n);
     if (ev.button !== 0) return;
     ev.stopPropagation();
     const resizing = (ev.target as HTMLElement).classList.contains("nm-resize");
-    const sx = ev.clientX, sy = ev.clientY, ox = n.x, oy = n.y, ow = n.w, oh = n.h;
+    // a block that is part of the picked group drags the whole group
+    const group = !resizing && multi.length > 1 && multi.includes(n.id) ? multi.map((id) => nodeById(id)).filter((x): x is DiagNode => !!x) : [n];
+    const start = group.map((g) => ({ g, x: g.x, y: g.y }));
+    const sx = ev.clientX, sy = ev.clientY, ow = n.w, oh = n.h;
     let moved = false;
     const move = (e: PointerEvent) => {
       const dx = e.clientX - sx, dy = e.clientY - sy;
@@ -146,14 +195,17 @@ function build(page: HTMLElement, nav: NetmapNav) {
       if (linkMode) return;
       if (resizing) { n.w = Math.max(80, snap(ow + dx)); n.h = Math.max(60, snap(oh + dy)); el.style.width = `${n.w}px`; el.style.height = `${n.h}px`; }
       else {
-        n.x = Math.min(WORLD_W - 40, Math.max(0, snap(ox + dx))); n.y = Math.min(WORLD_H - 20, Math.max(0, snap(oy + dy)));
-        el.style.left = `${n.x}px`; el.style.top = `${n.y}px`;
+        for (const s of start) {
+          s.g.x = Math.min(WORLD_W - 40, Math.max(0, snap(s.x + dx))); s.g.y = Math.min(WORLD_H - 20, Math.max(0, snap(s.y + dy)));
+          const e = s.g === n ? el : (world.querySelector(`.nm-node[data-id="${s.g.id}"]`) as HTMLElement | null);
+          if (e) { e.style.left = `${s.g.x}px`; e.style.top = `${s.g.y}px`; }
+        }
       }
       drawLinks();
     };
     const up = () => {
       window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", up);
-      if (moved && !linkMode) { changed(); return; }
+      if (moved && !linkMode) { changed(); if (group.length === 1 && multi.length && !multi.includes(n.id)) { multi = []; paint(); } return; }
       // a click
       if (linkMode && n.kind !== "label" && n.kind !== "zone") {
         if (!linkFrom) linkFrom = n.id;
@@ -163,15 +215,45 @@ function build(page: HTMLElement, nav: NetmapNav) {
         } else linkFrom = null;
         paint(); return;
       }
-      sel = { type: "node", id: n.id }; paint();
+      sel = { type: "node", id: n.id }; multi = []; paint();
     };
     window.addEventListener("pointermove", move); window.addEventListener("pointerup", up);
   }
 
+  // drag a box over empty space to pick every block it touches
+  canvas.addEventListener("contextmenu", (ev) => { ev.preventDefault(); if (linkFrom) { linkFrom = null; paint(); } });
   canvas.addEventListener("pointerdown", (ev) => {
+    if (ev.button !== 0) return;
     if ((ev.target as HTMLElement).closest(".nm-node")) return;
     if ((ev.target as HTMLElement).closest("line")) return;
-    if (sel || linkFrom) { sel = null; linkFrom = null; paint(); }
+    const r = canvas.getBoundingClientRect();
+    const wx = (e: PointerEvent) => e.clientX - r.left + canvas.scrollLeft, wy = (e: PointerEvent) => e.clientY - r.top + canvas.scrollTop;
+    const x0 = wx(ev), y0 = wy(ev), sx = ev.clientX, sy = ev.clientY;
+    let box: HTMLElement | null = null;
+    const rect = (e: PointerEvent) => ({ l: Math.min(x0, wx(e)), t: Math.min(y0, wy(e)), r: Math.max(x0, wx(e)), b: Math.max(y0, wy(e)) });
+    const move = (e: PointerEvent) => {
+      if (!box && Math.hypot(e.clientX - sx, e.clientY - sy) < 4) return;
+      if (!box) { box = h("div", { class: "nm-marquee" }); world.append(box); }
+      const q = rect(e);
+      box.style.left = `${q.l}px`; box.style.top = `${q.t}px`; box.style.width = `${q.r - q.l}px`; box.style.height = `${q.b - q.t}px`;
+    };
+    const up = (e: PointerEvent) => {
+      window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", up);
+      if (!box) { if (sel || linkFrom || multi.length) { sel = null; multi = []; linkFrom = null; paint(); } return; }
+      box.remove();
+      const q = rect(e);
+      const ids = d.nodes.filter((n) => {
+        const s = size(n);
+        // a big zone is picked only when the box swallows it whole, so a box dragged inside a zone still picks its devices
+        if (n.kind === "zone") return n.x >= q.l && n.y >= q.t && n.x + s.w <= q.r && n.y + s.h <= q.b;
+        return n.x < q.r && n.x + s.w > q.l && n.y < q.b && n.y + s.h > q.t;
+      }).map((n) => n.id);
+      linkFrom = null;
+      if (ids.length === 1) { sel = { type: "node", id: ids[0] }; multi = []; }
+      else { sel = null; multi = ids; }
+      paint();
+    };
+    window.addEventListener("pointermove", move); window.addEventListener("pointerup", up);
   });
 
   const paintWorld = () => {
@@ -195,7 +277,17 @@ function build(page: HTMLElement, nav: NetmapNav) {
 
   const paintPanel = () => {
     clear(panel);
-    if (sel?.type === "node") {
+    if (multi.length > 1) {
+      const picked = multi.map((id) => nodeById(id)).filter((x): x is DiagNode => !!x);
+      const devs = picked.filter((n) => isDevice(n));
+      panel.append(h("div", { class: "nm-p-h" }, h("b", {}, t("{0}개 선택됨", picked.length))),
+        h("div", { class: "muted small" }, t("선택한 블록 중 하나를 끌면 함께 움직입니다.")),
+        h("div", { class: "nm-p-names small" }, picked.map((n) => n.name || t(info(n.kind).label)).join(" · ")));
+      if (devs.length === 2) panel.append(h("button", { class: "btn small", type: "button", "data-act": "link-two", onclick: () => { connectNodes(devs[0].id, devs[1].id); paint(); } }, t("🔗 두 장비 선으로 잇기")));
+      panel.append(h("div", { class: "nm-p-act" },
+        h("button", { class: "btn small ghost", type: "button", onclick: () => { multi = []; paint(); } }, t("선택 해제")),
+        h("button", { class: "btn small danger", type: "button", "data-act": "delete", onclick: () => { const gone = new Set(multi); d.nodes = d.nodes.filter((x) => !gone.has(x.id)); d.links = d.links.filter((l) => !gone.has(l.a) && !gone.has(l.b)); multi = []; changed(); paint(); } }, t("🗑 {0}개 삭제", picked.length))));
+    } else if (sel?.type === "node") {
       const n = nodeById(sel.id);
       if (!n) { sel = null; return paintPanel(); }
       const k = info(n.kind);
@@ -257,8 +349,8 @@ function build(page: HTMLElement, nav: NetmapNav) {
     if (!page.isConnected) { document.removeEventListener("keydown", onKey); void flushDiagram(); return; }
     const tag = (e.target as HTMLElement).tagName;
     if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
-    if (e.key === "Escape") { linkMode = false; linkFrom = null; sel = null; paint(); }
-    else if ((e.key === "Delete" || e.key === "Backspace") && sel) { (panel.querySelector("[data-act=delete]") as HTMLElement | null)?.click(); }
+    if (e.key === "Escape") { linkMode = false; linkFrom = null; sel = null; multi = []; paint(); }
+    else if ((e.key === "Delete" || e.key === "Backspace") && (sel || multi.length > 1)) { (panel.querySelector("[data-act=delete]") as HTMLElement | null)?.click(); }
   }
   paint();
 }

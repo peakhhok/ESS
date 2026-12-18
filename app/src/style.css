@@ -1549,6 +1549,9 @@ pre.folded { max-height: none !important; overflow: hidden !important; }
 .nm-node:active { cursor: grabbing; }
 .nm-node:not(.k-label):not(.k-zone) { border: 1px solid var(--border, #3a3f4b); border-radius: 8px; background: var(--panel, #161b22); text-align: center; padding: 4px; }
 .nm-node.sel { outline: 2px solid var(--accent, #4c8dff); }
+.nm-marquee { position: absolute; z-index: 5; pointer-events: none; border: 1px dashed var(--accent, #4c8dff); background: rgba(76,141,255,.12); }
+.nm-line.tmp { stroke-dasharray: 5 4; pointer-events: none; }
+.nm-p-names { margin: 6px 0 10px; word-break: break-all; }
 .nm-node.from { outline: 2px dashed var(--warn, #d29922); }
 .nm-n-ic { font-size: 20px; line-height: 1.1; }
 .nm-n-name { font-size: 12px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
