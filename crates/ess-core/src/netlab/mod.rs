@@ -9,6 +9,7 @@
 
 pub mod cisco;
 pub mod reach;
+pub mod practice;
 pub mod scenarios;
 
 

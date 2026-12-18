@@ -1039,6 +1039,45 @@ async fn serial_ports() -> R<Vec<ess_ssh::SerialPortEntry>> {
     tauri::async_runtime::spawn_blocking(ess_ssh::list_serial_ports).await.map_err(|e| e.to_string())?.map_err(e)
 }
 
+// ---- network practice (a simplified model of switches/routers, nothing is sent to a real device) ------
+
+#[derive(Default)]
+struct NetLab(std::sync::Mutex<Option<ess_core::netlab::practice::Practice>>);
+
+#[tauri::command]
+fn netlab_list() -> Vec<ess_core::netlab::practice::ExerciseInfo> {
+    ess_core::netlab::practice::list()
+}
+
+#[tauri::command]
+fn netlab_start(lab: State<NetLab>, id: String) -> R<ess_core::netlab::practice::Started> {
+    let p = ess_core::netlab::practice::Practice::start(&id).ok_or("알 수 없는 연습입니다")?;
+    let info = p.info();
+    *lab.0.lock().map_err(|_| "연습 상태를 읽을 수 없습니다")? = Some(p);
+    Ok(info)
+}
+
+#[tauri::command]
+fn netlab_exec(lab: State<NetLab>, device: String, line: String) -> R<ess_core::netlab::practice::Reply> {
+    if line.len() > 500 {
+        return Err("명령이 너무 깁니다".into());
+    }
+    let mut g = lab.0.lock().map_err(|_| "연습 상태를 읽을 수 없습니다")?;
+    g.as_mut().ok_or("연습을 먼저 시작하세요")?.exec(&device, &line).ok_or_else(|| "이 장비에는 콘솔이 없습니다".to_string())
+}
+
+#[tauri::command]
+fn netlab_test(lab: State<NetLab>) -> R<Vec<ess_core::netlab::scenarios::GoalResult>> {
+    let g = lab.0.lock().map_err(|_| "연습 상태를 읽을 수 없습니다")?;
+    Ok(g.as_ref().ok_or("연습을 먼저 시작하세요")?.test())
+}
+
+#[tauri::command]
+fn netlab_solution(lab: State<NetLab>) -> R<Vec<ess_core::netlab::practice::Solution>> {
+    let g = lab.0.lock().map_err(|_| "연습 상태를 읽을 수 없습니다")?;
+    Ok(g.as_ref().ok_or("연습을 먼저 시작하세요")?.solution())
+}
+
 #[tauri::command]
 fn console_save(state: State<AppState>, device: ess_core::Console) -> R<Vec<ess_core::Console>> {
     state.svc.save_console(&device).map_err(e)
@@ -2688,6 +2727,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .manage(PendingUpdate::default())
         .manage(AiCancels::default())
+        .manage(NetLab::default())
         .on_window_event(|window, event| {
             // Closing the window ends the program. While a key rotation is running that can leave servers
             // half-updated, so ask first (the dialog is native: the page may be busy or already gone).
@@ -2868,6 +2908,11 @@ pub fn run() {
             terminal_write,
             serial_ports,
             console_save,
+            netlab_list,
+            netlab_start,
+            netlab_exec,
+            netlab_test,
+            netlab_solution,
             console_delete,
             console_open,
             terminal_break,

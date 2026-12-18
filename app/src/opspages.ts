@@ -8,7 +8,7 @@ import { adminProblem } from "./sshd";
 import { accountPanel, accountNotes, accountMark } from "./accountpanel";
 import { paintServerList } from "./serverlist";
 import { reportEls } from "./statdetail";
-import { clear, h, modal, toast } from "./util";
+import { clear, foldedPre, h, modal, toast } from "./util";
 import { t, tr } from "./i18n";
 import { isAirgap, needsInternet } from "./airgap";
 import { roleTags } from "./roles";
@@ -133,7 +133,7 @@ async function change(f: Frame, s: Server, title: string, body: Node, confirm: s
     if (r.ok) toast(tr(r.detail));
     await modal(r.ok ? t("완료") : t("실패"), h("div", {}, h("div", { class: r.ok ? "" : "bad" }, reason || tr(r.detail)),
       r.reboot_required ? h("div", { class: "callout warn", style: "margin-top:8px" }, t("서버를 다시 시작해야 완전히 적용되는 업데이트가 있습니다. (자동으로 다시 시작하지 않습니다)")) : null,
-      r.output ? h("pre", { class: "mono ops-out" }, r.output) : null), [{ label: t("닫기") }], { wide: true });
+      r.output ? foldedPre(r.output, "mono ops-out") : null), [{ label: t("닫기") }], { wide: true });
   } catch (e) {
     toast(errText(e), "err");
   } finally {
@@ -322,7 +322,7 @@ export function renderUpdates(container: HTMLElement, ov: Overview) {
         const asText = pm === "apt" || pm === "dnf" || pm === "yum";
         body.replaceChildren(
           r.ok ? h("div", { class: "muted", style: "margin-bottom:6px" }, asText ? t("배포판이 이 패키지에 적어 둔 변경 이력입니다. 맨 위가 가장 최근 것입니다.") : t("이 패키지 관리자는 변경 이력 대신 패키지 설명을 보여 줍니다.")) : h("div", { class: "callout warn" }, t("변경 내용을 가져오지 못했습니다. 서버가 인터넷에 접속하지 못하거나, 저장소가 이 패키지의 변경 이력을 제공하지 않는 경우입니다.")),
-          h("pre", { class: "mono ops-out" }, r.text || t("(출력 없음)")));
+          foldedPre(r.text || t("(출력 없음)"), "mono ops-out"));
       } catch (e) {
         body.replaceChildren(h("div", { class: "callout bad" }, t("서버에 연결하지 못했습니다: {0}", errText(e))));
       }

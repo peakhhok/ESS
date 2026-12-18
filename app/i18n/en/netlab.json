@@ -1,0 +1,23 @@
+{
+ "눌러서 이 장비의 콘솔을 엽니다": "Click to open this device's console",
+ "명령 입력": "Type a command",
+ "✔ 모든 목표를 달성했습니다": "✔ All goals are met",
+ "아직 달성하지 못한 목표가 있습니다 ({0}/{1})": "Some goals are not met yet ({0}/{1})",
+ "도착": "Arrived",
+ "도착하지 못함": "Did not arrive",
+ "💡 힌트 보기": "💡 Show hint",
+ "🕹 네트워크 연습": "🕹 Network practice",
+ "스위치·라우터 명령을 입력하고, 설정대로 패킷이 도착하는지 확인합니다. 실제 장비와 같은 동작을 흉내 낸 간단한 연습용 모델이며, 실제 장비에는 아무것도 보내지 않습니다.": "Type switch and router commands and check whether packets arrive the way you configured. This is a simplified practice model that imitates real devices; nothing is sent to any real device.",
+ "연습 선택": "Choose an exercise",
+ "Juniper Junos (준비 중)": "Juniper Junos (coming soon)",
+ "Arista EOS (준비 중)": "Arista EOS (coming soon)",
+ "Aruba (준비 중)": "Aruba (coming soon)",
+ "MikroTik (준비 중)": "MikroTik (coming soon)",
+ "처음부터 다시": "Start over",
+ "연습 시작": "Start the exercise",
+ "목표": "Goals",
+ "▶ 테스트 시작": "▶ Start test",
+ "정답 숨기기": "Hide the answer",
+ "정답 보기": "Show the answer",
+ "경유 서버 {0}대": "{0} servers behind it"
+}

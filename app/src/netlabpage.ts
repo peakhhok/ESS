@@ -1,0 +1,143 @@
+// 🕹 네트워크 연습: type switch/router commands and see whether packets arrive, like Packet Tracer's activities.
+//
+// Not an emulator of a real device: the backend (ess-core `netlab`) keeps a small model of the lab (VLANs, trunks,
+// SVIs, routes…) and the typed commands change that model. "테스트 시작" sends test packets through it and says
+// where and why one stopped. Nothing here talks to a real switch.
+import { api, errText, type NetlabExercise, type NetlabGoalResult, type NetlabStarted } from "./api";
+import { t } from "./i18n";
+import { clear, h, toast } from "./util";
+
+interface Line { prompt: string; cmd: string; out: string }
+
+let exercises: NetlabExercise[] = [];
+let current: NetlabStarted | null = null;
+let logs = new Map<string, Line[]>();
+let prompts = new Map<string, string>();
+let history = new Map<string, string[]>();
+let activeDev = "";
+let results: NetlabGoalResult[] | null = null;
+let solution: { device: string; commands: string[] }[] | null = null;
+let showHints = false;
+let paint: () => void = () => {};
+
+async function start(id: string) {
+  try {
+    const s = await api.netlabStart(id);
+    current = s;
+    logs = new Map(s.devices.filter((d) => d.console).map((d) => [d.name, []]));
+    prompts = new Map(Object.entries(s.prompts));
+    history = new Map();
+    activeDev = s.devices.find((d) => d.console)?.name ?? "";
+    results = null;
+    solution = null;
+    showHints = false;
+    paint();
+  } catch (e) { toast(errText(e), "err"); }
+}
+
+async function run(dev: string, cmd: string) {
+  const prompt = prompts.get(dev) ?? "";
+  try {
+    const r = await api.netlabExec(dev, cmd);
+    logs.get(dev)?.push({ prompt, cmd, out: r.out });
+    prompts.set(dev, r.prompt);
+    if (cmd.trim()) { const hs = history.get(dev) ?? []; hs.push(cmd); history.set(dev, hs.slice(-100)); }
+  } catch (e) { logs.get(dev)?.push({ prompt, cmd, out: errText(e) }); }
+}
+
+async function runTest() {
+  try { results = await api.netlabTest(); showHints = false; paint(); } catch (e) { toast(errText(e), "err"); }
+}
+
+function deviceCard(d: NetlabStarted["devices"][number]) {
+  const icon = d.kind === "switch" ? "🔀" : d.kind === "router" ? "📡" : "🖥";
+  return h("div", { class: `nl-dev ${d.kind}${d.name === activeDev ? " on" : ""}`, "data-dev": d.name, title: d.console ? t("눌러서 이 장비의 콘솔을 엽니다") : "" , onclick: () => { if (d.console) { activeDev = d.name; paint(); } } },
+    h("div", { class: "nl-dev-name" }, `${icon} ${d.name}`),
+    h("div", { class: "muted small" }, d.model),
+    ...d.lines.map((l) => h("div", { class: "nl-line" }, l)));
+}
+
+function consolePane() {
+  const dev = activeDev;
+  const log = logs.get(dev) ?? [];
+  const screen = h("div", { class: "nl-screen" });
+  for (const l of log) {
+    screen.append(h("div", { class: "nl-cmd" }, `${l.prompt} ${l.cmd}`));
+    if (l.out) screen.append(h("pre", { class: "nl-out" }, l.out));
+  }
+  const input = h("input", { class: "nl-input", type: "text", spellcheck: "false", autocomplete: "off", "aria-label": t("명령 입력") }) as HTMLInputElement;
+  let hi = -1;
+  input.addEventListener("keydown", async (ev) => {
+    const hs = history.get(dev) ?? [];
+    if (ev.key === "Enter") {
+      const cmd = input.value;
+      input.value = ""; hi = -1;
+      await run(dev, cmd);
+      paint();
+      queueMicrotask(() => document.querySelector<HTMLInputElement>(".nl-input")?.focus());
+    } else if (ev.key === "ArrowUp" && hs.length) {
+      ev.preventDefault();
+      hi = hi < 0 ? hs.length - 1 : Math.max(0, hi - 1);
+      input.value = hs[hi];
+    } else if (ev.key === "ArrowDown" && hs.length) {
+      ev.preventDefault();
+      hi = hi < 0 ? -1 : hi + 1;
+      input.value = hi >= 0 && hi < hs.length ? hs[hi] : "";
+      if (hi >= hs.length) hi = -1;
+    }
+  });
+  const tabs = h("div", { class: "nl-tabs" }, ...(current?.devices ?? []).filter((d) => d.console).map((d) =>
+    h("button", { class: `btn small${d.name === dev ? " primary" : " ghost"}`, "data-tab": d.name, onclick: () => { activeDev = d.name; paint(); } }, d.name)));
+  const pane = h("div", { class: "nl-console" }, tabs, screen, h("div", { class: "nl-row" }, h("span", { class: "nl-prompt" }, prompts.get(dev) ?? ""), input));
+  queueMicrotask(() => { screen.scrollTop = screen.scrollHeight; input.focus(); });
+  return pane;
+}
+
+function resultsPane() {
+  const box = h("div", { class: "nl-results" });
+  if (!results) return box;
+  const ok = results.every((r) => r.pass);
+  box.append(h("div", { class: `nl-summary ${ok ? "ok" : "no"}` }, ok ? t("✔ 모든 목표를 달성했습니다") : t("아직 달성하지 못한 목표가 있습니다 ({0}/{1})", results.filter((r) => r.pass).length, results.length)));
+  for (const r of results) {
+    box.append(h("div", { class: `nl-goal ${r.pass ? "pass" : "fail"}`, "data-goal": r.label },
+      h("div", { class: "nl-goal-head" }, h("span", { class: "nl-mark" }, r.pass ? "✔" : "✖"), h("span", {}, r.label)),
+      h("div", { class: "nl-goal-detail" }, `${r.reached ? t("도착") : t("도착하지 못함")}: ${r.detail}`),
+      !r.pass && showHints && r.hint ? h("div", { class: "nl-hint" }, `💡 ${r.hint}`) : null));
+  }
+  if (!ok && !showHints) box.append(h("button", { class: "btn small", onclick: () => { showHints = true; paint(); } }, t("💡 힌트 보기")));
+  return box;
+}
+
+export function renderNetlab(container: HTMLElement) {
+  clear(container);
+  const body = h("div", { class: "page nl" });
+  container.append(body);
+  paint = () => {
+    if (!body.isConnected) return;
+    clear(body);
+    body.append(
+      h("h2", {}, t("🕹 네트워크 연습")),
+      h("div", { class: "muted" }, t("스위치·라우터 명령을 입력하고, 설정대로 패킷이 도착하는지 확인합니다. 실제 장비와 같은 동작을 흉내 낸 간단한 연습용 모델이며, 실제 장비에는 아무것도 보내지 않습니다.")));
+    const pick = h("select", { class: "nl-pick", "aria-label": t("연습 선택") }, ...exercises.map((e) => h("option", { value: e.id }, e.title))) as HTMLSelectElement;
+    if (current) pick.value = current.id;
+    const vendor = h("select", { class: "nl-vendor", "aria-label": t("장비 종류") }, h("option", { value: "cisco" }, "Cisco IOS"), h("option", { value: "junos", disabled: true }, t("Juniper Junos (준비 중)")), h("option", { value: "eos", disabled: true }, t("Arista EOS (준비 중)")), h("option", { value: "aruba", disabled: true }, t("Aruba (준비 중)")), h("option", { value: "mikrotik", disabled: true }, t("MikroTik (준비 중)")));
+    body.append(h("div", { class: "nl-bar" }, vendor, pick,
+      h("button", { class: "btn primary", "data-act": "start", onclick: () => void start(pick.value) }, current ? t("처음부터 다시") : t("연습 시작"))));
+    if (!current) {
+      body.append(h("div", { class: "nl-list" }, ...exercises.map((e) => h("div", { class: "nl-card" }, h("b", {}, e.title), h("div", { class: "muted small" }, e.story), h("button", { class: "btn small", onclick: () => void start(e.id) }, t("시작"))))));
+      return;
+    }
+    body.append(
+      h("div", { class: "nl-story" }, current.story),
+      h("div", { class: "nl-goals-list" }, h("b", {}, t("목표")), ...current.goals.map((g) => h("div", { class: "nl-line" }, `· ${g}`))),
+      h("div", { class: "nl-devs" }, ...current.devices.map(deviceCard)),
+      consolePane(),
+      h("div", { class: "nl-actions" },
+        h("button", { class: "btn primary", "data-act": "test", onclick: () => void runTest() }, t("▶ 테스트 시작")),
+        h("button", { class: "btn small ghost", "data-act": "solution", onclick: async () => { try { solution = solution ? null : await api.netlabSolution(); paint(); } catch (e) { toast(errText(e), "err"); } } }, solution ? t("정답 숨기기") : t("정답 보기"))),
+      resultsPane());
+    if (solution) body.append(h("div", { class: "nl-solution" }, ...solution.flatMap((s) => [h("b", {}, s.device), h("pre", {}, s.commands.join("\n"))])));
+  };
+  paint();
+  if (!exercises.length) void api.netlabList().then((l) => { exercises = l; paint(); }).catch((e) => toast(errText(e), "err"));
+}

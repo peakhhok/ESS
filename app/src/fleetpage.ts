@@ -130,13 +130,37 @@ export function renderFleet(container: HTMLElement, ov: Overview, go: (serverId:
 
   const paintControls = () => {
     clear(controls);
-    const boxes = servers.map((s) => {
+    const addr = (s: Server) => (s.port && s.port !== 22 ? `${s.host}:${s.port}` : s.host);
+    const row = (s: Server, nested: boolean) => {
       const cb = h("input", { type: "checkbox" }) as HTMLInputElement;
       cb.checked = picked!.has(s.id);
       cb.disabled = !!batch;
       cb.addEventListener("change", () => { if (cb.checked) picked!.add(s.id); else picked!.delete(s.id); paintControls(); });
-      return h("label", { class: "fl-pick" }, cb, h("span", {}, s.name));
-    });
+      return h("label", { class: `fl-pick${nested ? " nested" : ""}`, "data-server": s.name }, cb, h("span", {}, s.name), h("span", { class: "fl-addr muted" }, addr(s)));
+    };
+    // servers reached through a jump host (bastion) are listed under it; ticking the bastion ticks them all
+    const byVia = new Map<string, Server[]>();
+    for (const s of servers) if (s.via && ov.servers.some((x) => x.id === s.via)) byVia.set(s.via, [...(byVia.get(s.via) ?? []), s]);
+    const groups: HTMLElement[] = [];
+    const bastions = ov.servers.filter((b) => byVia.has(b.id)).sort((a, b) => a.name.localeCompare(b.name));
+    for (const b of bastions) {
+      const kids = byVia.get(b.id)!;
+      const cb = h("input", { type: "checkbox" }) as HTMLInputElement;
+      const own = !b.jump_only; // a bastion that is also a normal server counts itself too
+      const members = own ? [b, ...kids] : kids;
+      const n = members.filter((m) => picked!.has(m.id)).length;
+      cb.checked = n === members.length;
+      cb.indeterminate = n > 0 && n < members.length;
+      cb.disabled = !!batch;
+      cb.addEventListener("change", () => { for (const m of members) { if (cb.checked) picked!.add(m.id); else picked!.delete(m.id); } paintControls(); });
+      groups.push(h("div", { class: "fl-group", "data-bastion": b.name },
+        h("label", { class: "fl-pick fl-bastion" }, cb, h("span", {}, `🛡 ${b.name}`), h("span", { class: "fl-addr muted" }, addr(b)), h("span", { class: "muted small" }, t("경유 서버 {0}대", kids.length))),
+        ...kids.map((k) => row(k, true))));
+    }
+    const grouped = new Set([...byVia.values()].flat().map((s) => s.id));
+    const bastionOwn = new Set(bastions.filter((b) => !b.jump_only).map((b) => b.id));
+    const direct = servers.filter((s) => !grouped.has(s.id) && !bastionOwn.has(s.id));
+    const boxes = [...direct.map((s) => row(s, false)), ...groups];
     const all = h("button", { class: "btn small ghost", type: "button", disabled: !!batch, onclick: () => { picked = picked!.size === servers.length ? new Set() : new Set(servers.map((s) => s.id)); paintControls(); } }, picked!.size === servers.length ? t("모두 해제") : t("모두 선택"));
     const start = h("button", { class: "btn primary", type: "button", disabled: !!batch || !picked!.size, onclick: () => void runBatch(servers.filter((s) => picked!.has(s.id)).map((s) => s.id)) },
       batch ? t("점검 중… {0}/{1}", batch.done, batch.total) : t("선택한 {0}대 점검 시작", picked!.size));

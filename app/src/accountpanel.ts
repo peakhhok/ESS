@@ -6,7 +6,7 @@
 // when that is not enough the reason is shown.
 
 import { api, errText, type ServerAccount, type AccountInfo, type AccountInfoSection, type AccountReport, type HomeAction } from "./api";
-import { clear, h, modal, toast } from "./util";
+import { clear, foldedLines, h, modal, toast } from "./util";
 import { t, tr } from "./i18n";
 
 const size = (kb: number | null) => (kb === null ? "?" : kb < 1024 ? `${kb} KB` : kb < 1024 * 1024 ? `${(kb / 1024).toFixed(1)} MB` : `${(kb / 1024 / 1024).toFixed(1)} GB`);
@@ -62,7 +62,7 @@ export function accountPanel(serverId: string, name: string, done: () => void): 
       h("ul", { class: "acp-signs muted" }, ...i.verdict.signs.map((s) => h("li", {}, tr(s)))),
       h("div", { class: "acp-grid" }, ...i.sections.map((s) => h("div", { class: "acp-sec", "data-sec": s.id },
         h("div", { class: "acp-sec-h" }, tr(s.title)),
-        s.lines.length ? h("div", { class: "acp-lines mono" }, ...s.lines.map((l) => h("div", {}, l))) : h("div", { class: "muted" }, t("없음"))))),
+        s.lines.length ? foldedLines(s.lines, "acp-lines mono") : h("div", { class: "muted" }, t("없음"))))),
       historyBox(),
       actions());
   }
@@ -82,7 +82,7 @@ export function accountPanel(serverId: string, name: string, done: () => void): 
         return;
       }
       box.replaceChildren(...history.map((s) => h("div", { class: "acp-sec" }, h("div", { class: "acp-sec-h" }, tr(s.title)),
-        s.lines.length ? h("div", { class: "acp-lines mono" }, ...s.lines.map((l) => h("div", {}, l))) : h("div", { class: "muted" }, t("기록 없음")))));
+        s.lines.length ? foldedLines(s.lines, "acp-lines mono") : h("div", { class: "muted" }, t("기록 없음")))));
     };
     show();
     return box;

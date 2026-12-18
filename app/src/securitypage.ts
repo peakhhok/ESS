@@ -9,7 +9,7 @@
 import { api, errText, type AccountKey, type SecurityRemedy, type SecurityRemedyParam, type ChangeReport, type Grade, type KeyInfo, type Overview, type ReportNote, type SecurityBaseline, type SavedReportInfo, type SecurityCheck, type SecurityEvidence, type SecurityReport, type ServerAccount } from "./api";
 import { adminProblem } from "./sshd";
 import { attachToAi } from "./aichat";
-import { clear, copyText, h, modal, toast, type ModalAction } from "./util";
+import { clear, copyText, foldedPre, h, modal, toast, type ModalAction } from "./util";
 import { roleTags } from "./roles";
 import { paintServerList } from "./serverlist";
 import { accountPanel, accountNotes, accountMark } from "./accountpanel";
@@ -594,10 +594,10 @@ export function renderSecurity(container: HTMLElement, ov: Overview, go: (page: 
         h("div", { class: "muted sr-ev-h" }, t("이 명령으로 같은 내용을 볼 수 있습니다")),
         h("div", { class: "sr-ev-cmd" }, h("code", { class: "mono" }, e.command), copy),
         h("div", { class: "muted sr-ev-h" }, t("서버가 돌려준 내용")),
-        e.lines.length ? h("pre", { class: "mono sr-ev-out" }, e.lines.join("\n")) : h("div", { class: "muted sr-ev-none" }, t("(출력 없음)")),
+        e.lines.length ? foldedPre(e.lines.join("\n"), "mono sr-ev-out") : h("div", { class: "muted sr-ev-none" }, t("(출력 없음)")),
         e.note ? h("div", { class: "muted sr-ev-note" }, tr(e.note)) : null,
         h("div", { class: "muted sr-ev-h" }, t("설정 파일 위치")),
-        e.files.length ? h("pre", { class: "mono sr-ev-out" }, e.files.map((f) => tr(f)).join("\n")) : h("div", { class: "muted sr-ev-none" }, t("한 파일에 적혀 있지 않습니다. 서버에서 실행 중인 프로그램이 정합니다.")))));
+        e.files.length ? foldedPre(e.files.map((f) => tr(f)).join("\n"), "mono sr-ev-out") : h("div", { class: "muted sr-ev-none" }, t("한 파일에 적혀 있지 않습니다. 서버에서 실행 중인 프로그램이 정합니다.")))));
     }
 
     /** Mark a finding as fixed / false alarm / accepted risk, with a reason. */

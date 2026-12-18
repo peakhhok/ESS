@@ -239,3 +239,35 @@ export function contextMenu(x: number, y: number, entries: MenuEntry[]): void {
 export function closeContextMenu() {
   closeMenu?.();
 }
+
+/** A block of text from a server: the first lines, then "나머지 N줄 보기" that opens the rest (nothing is cut off). */
+export function foldedPre(text: string, cls: string, keep = 5): HTMLElement {
+  const lines = text.split("\n");
+  if (lines.length <= keep + 1) return h("pre", { class: cls }, text);
+  const pre = h("pre", { class: `${cls} folded` }, lines.slice(0, keep).join("\n"));
+  const btn = h("button", { class: "btn small ghost fold-more", type: "button" }, t("나머지 {0}줄 보기", lines.length - keep));
+  let open = false;
+  btn.addEventListener("click", () => {
+    open = !open;
+    pre.textContent = open ? text : lines.slice(0, keep).join("\n");
+    pre.classList.toggle("folded", !open);
+    btn.textContent = open ? t("접기") : t("나머지 {0}줄 보기", lines.length - keep);
+  });
+  return h("div", { class: "fold-wrap" }, pre, btn);
+}
+
+/** Lines of server text as rows; past `keep`+1 rows the rest hides behind "나머지 N줄 보기". */
+export function foldedLines(lines: string[], cls: string, keep = 5): HTMLElement {
+  const rows = lines.map((l) => h("div", {}, l));
+  const box = h("div", { class: cls }, ...rows);
+  if (rows.length <= keep + 1) return box;
+  const hide = (on: boolean) => rows.slice(keep).forEach((r) => { r.hidden = on; });
+  hide(true);
+  const btn = h("button", { class: "btn small ghost fold-more", type: "button" }, t("나머지 {0}줄 보기", rows.length - keep));
+  btn.addEventListener("click", () => {
+    const open = rows[keep].hidden;
+    hide(!open);
+    btn.textContent = open ? t("접기") : t("나머지 {0}줄 보기", rows.length - keep);
+  });
+  return h("div", { class: "fold-wrap" }, box, btn);
+}
