@@ -204,7 +204,7 @@ export function renderSettings(container: HTMLElement, ov: Overview, version: st
         t("명령어의 앞글자를 입력하면 후보와 설명이, 명령어를 다 입력하면 옵션 설명이 나옵니다. mysql·psql·sqlite3 안에서는 SQL 명령을 보여 줘요. 항목을 클릭하면 입력됩니다. 화면에 보이는 글자만 읽으며 어디에도 저장·전송하지 않습니다. 터미널 아래 ✕ 로도 끌 수 있어요."))),
     h("div", { style: "max-width:560px;margin-top:14px" },
       h("label", { style: "display:flex;gap:8px;align-items:flex-start;margin-bottom:6px" }, sandboxBox,
-        h("span", {}, t("🧪 샌드박스 메뉴 표시 (연습용 리눅스)"))),
+        h("span", {}, t("🧪 샌드박스 메뉴 표시 (연습용 리눅스·스위치)"))),
       h("div", { class: "muted", style: "font-size:12px;margin-left:24px" },
         t("이 PC 의 WSL 안에 연습용 리눅스를 만들어, 설정을 바꿔 보거나 보안 리포트를 연습합니다. 실제 서버에는 영향이 없습니다. 필요 없으면 꺼 두세요 (기본은 켜져 있어요)."))),
     h("h3", { style: "margin:28px 0 10px" }, "Claude Code"),

@@ -138,7 +138,7 @@ window.addEventListener("ess-org-tab", (e) => {
 });
 window.addEventListener("ess-org-mode", () => paintNav());
 // the 샌드박스 menu was switched on or off in the settings
-window.addEventListener("ess-menu-changed", () => { if (!sandboxMenuOn() && view === "sandbox") view = "servers"; paintNav(); });
+window.addEventListener("ess-menu-changed", () => { if (!sandboxMenuOn() && (view === "sandbox" || view === "netlab")) view = "servers"; paintNav(); });
 // go to another page of the app (the organization's backup reminder points at the settings)
 window.addEventListener("ess-goto", (e) => {
   const v = (e as CustomEvent<string>).detail as View;
@@ -309,8 +309,8 @@ function paintNav() {
   const items: Record<string, HTMLElement> = {
     dashboard: item("dashboard", t("🏠 대시보드")),
     servers: serverGroup(),
-    ...(!workspace ? { network: pageGroup("network", t("🌐 네트워크"), [["netmap", t("🗺 구성도")], ["switch", t("🔀 스위치")], ["netlab", t("🕹 연습")]]) } : {}),
-    ...(sandboxMenuOn() && !workspace ? { sandbox: item("sandbox", t("🧪 샌드박스")) } : {}),
+    ...(!workspace ? { network: pageGroup("network", t("🌐 네트워크"), [["netmap", t("🗺 구성도")], ["switch", t("🔀 스위치")]]) } : {}),
+    ...(sandboxMenuOn() && !workspace ? { sandbox: pageGroup("sandbox", t("🧪 샌드박스"), [["sandbox", t("🐧 리눅스")], ["netlab", t("🔀 스위치")]]) } : {}),
     security: workspace ? item("security", t("🔍 보안 리포트")) : pageGroup("security", t("🔍 보안 리포트"), [["security", t("리포트 생성")], ["fleet", t("🧭 일괄 점검")], ["saved", t("🗂 저장된 리포트")]]),
     ops: pageGroup("ops", t("🛠 서버 운영"), [["services", t("🧩 서비스")], ["containers", t("🐳 컨테이너")], ["updates", t("⬆ 업데이트")], ["schedules", t("⏰ 예약 작업")], ["accounts", t("👤 계정 목록")]]), tools: item("tools", t("🧰 운용 도구")), esslog: item("esslog", t("📋 ESS 로그")), ...(orgOn ? { org: orgIsHost ? pageGroup("org", t("🏢 조직"), [["org", t("구성원")], ["orgservers", t("서버")], ["orggrants", t("접속 권한")], ["orgsessions", t("세션 기록")], ["orgaudit", t("감사")], ["orgsettings", t("조직 설정")]]) : item("org", t("🏢 조직")) } : {}), settings: item("settings", t("⚙  설정")),
   };
@@ -321,7 +321,7 @@ function paintNav() {
   for (const id of order) {
     const el = items[id];
     if (!el) continue;
-    if (id === "security" || id === "ops" || id === "network" || (id === "org" && orgIsHost)) attachNavDrag(el, id, el.querySelector<HTMLElement>(".nav-head") ?? el);
+    if (id === "security" || id === "ops" || id === "network" || id === "sandbox" || (id === "org" && orgIsHost)) attachNavDrag(el, id, el.querySelector<HTMLElement>(".nav-head") ?? el);
     else if (id !== "servers") attachNavDrag(el, id);
     scroller.append(el);
   }
