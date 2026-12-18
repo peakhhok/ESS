@@ -163,7 +163,7 @@ fn build(data: &VaultData, opts: BackupOptions, org: Option<OrgBlob>, password: 
     }
     // A sandbox exists on this PC only: its server entry and key stay out of a backup (they would point at nothing elsewhere).
     let (sb_servers, sb_keys) = (data.sandbox_server_ids(), data.sandbox_key_ids());
-    let mut part = VaultData { servers: data.servers.iter().filter(|s| !sb_servers.contains(s.id.as_str())).cloned().collect(), settings: data.settings.clone(), commands: data.commands.clone(), consoles: data.consoles.clone(), ..Default::default() };
+    let mut part = VaultData { servers: data.servers.iter().filter(|s| !sb_servers.contains(s.id.as_str())).cloned().collect(), settings: data.settings.clone(), commands: data.commands.clone(), consoles: data.consoles.clone(), diagram: data.diagram.clone(), ..Default::default() };
     if opts.keys {
         // A temporary certificate login lives in memory only and is never part of a backup.
         part.keys = data.keys.iter().filter(|k| k.kind != CredKind::Cert && !sb_keys.contains(k.id.as_str())).cloned().collect();
@@ -381,6 +381,8 @@ pub fn merge(vault: &mut VaultData, backup: Backup, opts: MergeOptions) -> Merge
             r.consoles_added += 1;
         }
     }
+
+    vault.diagram.merge_from(b.diagram);
 
     if opts.settings {
         let keep = vault.settings.clone();

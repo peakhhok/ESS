@@ -10,11 +10,12 @@ import { WebLinksAddon } from "@xterm/addon-web-links";
 import { WebglAddon } from "@xterm/addon-webgl";
 import "@xterm/xterm/css/xterm.css";
 import type { UnlistenFn } from "@tauri-apps/api/event";
-import { api, errText, events, type Console, type Overview, type SerialPortEntry } from "./api";
+import { api, errText, events, type Console, type DiagNode, type Overview, type SerialPortEntry } from "./api";
 import { createCiscoHelper } from "./ciscohelper";
+import { diagram, forgetDiagram, loadDiagram } from "./netdiagram";
 import { helperEnabled, onHelperEnabled } from "./helper";
 import { lookOf } from "./termlook";
-import { b64decode, b64encode, clear, contextMenu, copyText, field, h, modal, toast } from "./util";
+import { b64decode, b64encode, clear, copyText, h, toast } from "./util";
 import { t } from "./i18n";
 
 interface Sess {
@@ -101,7 +102,7 @@ function destroy(s: Sess) {
   s.unlisten = null;
   // xterm still has a redraw queued for the next frame; disposing after it avoids a stray "dimensions" error
   const term = s.term;
-  requestAnimationFrame(() => requestAnimationFrame(() => { try { term.dispose(); } catch { /* already gone */ } }));
+  requestAnimationFrame(() => requestAnimationFrame(() => window.setTimeout(() => { try { term.dispose(); } catch { /* already gone */ } }, 250)));
   s.pane.remove();
   s.tab.remove();
   sessions.delete(s.id);
@@ -124,6 +125,7 @@ async function closeSession(id: string) {
 
 /** Close every console and wipe the screens (the vault is locking). */
 export function disposeSwitchSessions() {
+  forgetDiagram();
   for (const s of [...sessions.values()]) destroy(s);
   activeId = null;
   clear(tabs);
@@ -234,8 +236,7 @@ async function connect(device: Console) {
   });
   activate(id);
   try {
-    if (device.id.startsWith(ADHOC)) await api.consoleOpenNow(id, { ...device, id: "" });
-    else await api.consoleOpen(id, device.id);
+    await api.consoleOpenNow(id, { ...device, id: "" });
     // Many consoles say nothing until a key is pressed: an Enter brings the prompt up (and the helper with it).
     toast(t("{0}: 연결했습니다. 아무것도 안 보이면 Enter 를 눌러 보세요", device.name));
   } catch (e) {
@@ -247,83 +248,13 @@ async function connect(device: Console) {
   }
 }
 
-// ---------------------------------------------------------------- the device dialog
-
-function parityLabel(p: string) { return p === "odd" ? t("홀수") : p === "even" ? t("짝수") : t("없음"); }
-
-/** Add (`existing` undefined) or change a device. */
-async function deviceDialog(existing?: Console) {
-  const name = h("input", { type: "text", maxlength: "80", value: existing?.name ?? "", placeholder: t("비워 두면 포트 이름(예: COM3)으로 표시됩니다"), spellcheck: false }) as HTMLInputElement;
-  const port = h("input", { type: "text", class: "mono", maxlength: "64", value: existing?.port ?? "", placeholder: "COM3", spellcheck: false, autocomplete: "off", list: "ess-serial-ports" }) as HTMLInputElement;
-  const portList = h("datalist", { id: "ess-serial-ports" });
-  const found = h("div", { class: "hint" }, t("컴퓨터의 시리얼 포트를 찾는 중…"));
-  const pickRow = h("div", { class: "serial-ports" });
-  const scan = async () => {
-    found.textContent = t("컴퓨터의 시리얼 포트를 찾는 중…");
-    clear(pickRow); clear(portList);
-    let list: SerialPortEntry[] = [];
-    try { list = await api.serialPorts(); } catch (e) { found.textContent = errText(e); return; }
-    if (list.length === 0) { found.textContent = t("연결된 시리얼 포트가 없습니다. USB-시리얼 케이블을 꽂았는지, 장치관리자의 '포트(COM & LPT)'에 보이는지 확인하세요. 직접 입력해도 됩니다."); return; }
-    found.textContent = t("누르면 입력됩니다 (장치관리자의 '포트(COM & LPT)' 와 같은 목록)");
-    for (const p of list) {
-      portList.append(h("option", { value: p.name }, p.description));
-      pickRow.append(h("button", { class: `btn small${port.value.trim().toUpperCase() === p.name.toUpperCase() ? " primary" : ""}`, type: "button", title: p.description, onclick: () => { port.value = p.name; if (!name.value.trim()) name.value = p.description || p.name; void scan(); } },
-        p.description ? `${p.name} · ${p.description}` : p.name));
-    }
-  };
-  void scan();
-  const rescan = h("button", { class: "btn small ghost", type: "button", onclick: () => void scan() }, t("↻ 다시 찾기"));
-  const baud = h("select", {}, ...BAUDS.map((b) => h("option", { value: String(b) }, String(b)))) as HTMLSelectElement;
-  baud.value = String(existing?.baud ?? 9600);
-  const bits = h("select", {}, ...[8, 7, 6, 5].map((b) => h("option", { value: String(b) }, String(b)))) as HTMLSelectElement;
-  bits.value = String(existing?.data_bits ?? 8);
-  const parity = h("select", {}, ...(["none", "odd", "even"] as const).map((p) => h("option", { value: p }, parityLabel(p)))) as HTMLSelectElement;
-  parity.value = existing?.parity ?? "none";
-  const stop = h("select", {}, h("option", { value: "1" }, "1"), h("option", { value: "2" }, "2")) as HTMLSelectElement;
-  stop.value = String(existing?.stop_bits ?? 1);
-  const flow = h("select", {}, h("option", { value: "none" }, t("없음")), h("option", { value: "hardware" }, t("하드웨어 (RTS/CTS)")), h("option", { value: "software" }, t("소프트웨어 (XON/XOFF)"))) as HTMLSelectElement;
-  flow.value = existing?.flow ?? "none";
-  const vendor = h("select", {}, h("option", { value: "cisco" }, t("Cisco IOS (스위치·라우터) — 명령어 도우미")), h("option", { value: "" }, t("그 외 (도우미 없음)"))) as HTMLSelectElement;
-  vendor.value = existing?.vendor ?? "cisco";
-  const note = h("input", { type: "text", maxlength: "500", value: existing?.note ?? "", placeholder: t("예) 콘솔 케이블은 파란색, 3층 IDF"), spellcheck: false }) as HTMLInputElement;
-  const row = (...els: HTMLElement[]) => h("div", { class: "field-row" }, ...els);
-  const body = h("div", {},
-    field(t("이름 (선택)"), name),
-    field(t("시리얼 포트 (COM)"), port, undefined), portList,
-    h("div", { class: "serial-pick" }, pickRow, found, rescan),
-    row(field(t("속도 (baud)"), baud, t("Cisco 콘솔의 기본값은 9600 입니다")), field(t("장비 종류"), vendor)),
-    h("details", { class: "serial-adv" }, h("summary", {}, t("고급: 데이터 비트·패리티·정지 비트·흐름 제어 (보통 그대로 둡니다. 기본값 8-N-1)")),
-      row(field(t("데이터 비트"), bits), field(t("패리티"), parity)),
-      row(field(t("정지 비트"), stop), field(t("흐름 제어"), flow))),
-    field(t("메모"), note));
-  await modal(existing ? t("스위치 편집") : t("스위치 추가"), body, [
-    { label: t("취소"), kind: "ghost" },
-    { label: t("저장"), kind: "primary", run: async () => {
-      const n = name.value.trim(), p = port.value.trim();
-      if (!p) { toast(t("포트(COM)를 입력하세요"), "err"); return false; }
-      const dev: Console = {
-        id: existing?.id ?? "", name: n || p.replace(/^\\\\\.\\/, ""), port: p, baud: Number(baud.value), data_bits: Number(bits.value),
-        parity: parity.value as Console["parity"], stop_bits: Number(stop.value), flow: flow.value as Console["flow"],
-        vendor: vendor.value as Console["vendor"], note: note.value.trim(),
-      };
-      try { ov.consoles = await api.consoleSave(dev); } catch (e) { toast(errText(e), "err"); return false; }
-      renderList();
-    } },
-  ], { wide: true });
-}
-
-async function removeDevice(d: Console) {
-  const live = liveFor(d.id);
-  const i = await modal(t("스위치 삭제"), h("p", {}, t("“{0}” 을(를) 목록에서 지웁니다.", d.name), live ? t(" 열려 있는 연결도 닫힙니다.") : ""),
-    [{ label: t("취소"), kind: "ghost" }, { label: t("삭제"), kind: "danger" }]);
-  if (i !== 1) return;
-  if (live) await closeSession(live.id);
-  try { ov.consoles = await api.consoleDelete(d.id); } catch (e) { toast(errText(e), "err"); }
-  if (selectedId === d.id) selectedId = null;
-  renderList();
-}
-
 // ---------------------------------------------------------------- quick connect
+
+/** A block of the 구성도 as a console to open (its id is the port, so a port is never opened twice). */
+const deviceOf = (n: DiagNode): Console => ({ id: ADHOC + n.port, name: n.name || n.port.replace(/^\\\\\.\\/, ""), port: n.port, baud: n.baud || 9600, data_bits: 8, parity: "none", stop_bits: 1, flow: "none", vendor: "cisco", note: n.note });
+
+/** Open a block of the 구성도 (its "연결" button): the 스위치 page must be showing. */
+export function connectNode(n: DiagNode) { void connect(deviceOf(n)); }
 
 const LAST = "ess.switch.last";
 const lastUsed = (): { port?: string; baud?: number } => { try { return JSON.parse(localStorage.getItem(LAST) ?? "{}"); } catch { return {}; } };
@@ -365,41 +296,34 @@ export function renderSwitch(container: HTMLElement, overview: Overview, onReloa
   void reload; // kept for symmetry with the other pages: the list lives in the overview that this page updates itself
   clear(container);
   const listEl = h("div", { class: "list" });
-  const head = h("div", { class: "head" },
-    h("b", { class: "slist-title" }, t("🔀 스위치")),
-    h("button", { class: "btn add-menu", title: t("자주 쓰는 연결 설정을 저장해 둡니다"), onclick: () => void deviceDialog() }, "＋"));
+  const head = h("div", { class: "head" }, h("b", { class: "slist-title" }, t("🔀 스위치")));
   const quick = quickConnectBox();
   renderList = () => {
     if (!listEl.isConnected) return;
     clear(listEl);
-    const devices = [...(ov.consoles ?? [])].sort((a, b) => a.name.localeCompare(b.name));
+    // blocks of the 구성도 that have a COM port: one click connects
+    const devices = diagram().nodes.filter((n) => n.port).sort((a, b) => (a.name || a.port).localeCompare(b.name || b.port));
     if (devices.length === 0) return;
-    listEl.append(h("div", { class: "muted small", style: "padding:6px 4px 2px" }, t("저장해 둔 연결")));
-    for (const d of devices) {
-      const live = liveFor(d.id);
-      const menu = (x: number, y: number) => contextMenu(x, y, [
-        { label: live ? t("연결 탭으로 가기") : t("연결"), onClick: () => void connect(d) },
-        ...(live ? [{ label: t("연결 끊기"), onClick: () => void closeSession(live.id) }] : []),
-        { label: t("편집"), onClick: () => void deviceDialog(d) },
-        { label: t("🗑 삭제"), danger: true, onClick: () => void removeDevice(d) },
-      ]);
-      listEl.append(h("div", { class: `server ${selectedId === d.id ? "sel" : ""}`, title: d.note || t("더블클릭: 연결 · 우클릭: 메뉴"),
-        onclick: () => { selectedId = d.id; renderList(); },
-        ondblclick: () => void connect(d),
-        oncontextmenu: (e: MouseEvent) => { e.preventDefault(); selectedId = d.id; renderList(); menu(e.clientX, e.clientY); } },
+    listEl.append(h("div", { class: "muted small", style: "padding:6px 4px 2px" }, t("구성도의 장비")));
+    for (const n of devices) {
+      const dev = deviceOf(n);
+      const live = liveFor(dev.id);
+      listEl.append(h("div", { class: `server ${selectedId === dev.id ? "sel" : ""}`, title: n.note || t("더블클릭: 연결"),
+        onclick: () => { selectedId = dev.id; renderList(); },
+        ondblclick: () => void connect(dev) },
         h("span", { class: `dot ${live ? "live" : ""}` }),
         h("div", { class: "meta" },
-          h("div", { class: "name" }, d.name),
-          h("div", { class: "addr mono" }, `${d.port} · ${d.baud}`),
-          d.note ? h("div", { class: "muted small" }, d.note) : null),
+          h("div", { class: "name" }, dev.name),
+          h("div", { class: "addr mono" }, `${n.port} · ${n.baud || 9600}`),
+          n.ip ? h("div", { class: "muted small mono" }, n.ip) : null),
         h("div", { class: "actions" },
-          h("button", { class: "btn small ghost edit", title: t("편집"), onclick: (e: Event) => { e.stopPropagation(); void deviceDialog(d); } }, "✎"),
           h("button", { class: `btn small conn ${live ? "danger" : "primary"}`, title: live ? t("이 연결을 끊습니다") : t("콘솔 포트로 연결합니다"),
-            onclick: (e: Event) => { e.stopPropagation(); if (live) void closeSession(live.id); else void connect(d); } }, live ? t("연결 끊기") : t("연결")))));
+            onclick: (e: Event) => { e.stopPropagation(); if (live) void closeSession(live.id); else void connect(dev); } }, live ? t("연결 끊기") : t("연결")))));
     }
   };
   container.append(h("div", { class: "work" }, h("div", { class: "slist" }, head, quick, listEl), termArea));
   renderList();
+  void loadDiagram(ov).then(() => renderList()).catch(() => {});
   hint();
   if (activeId) activate(activeId);
   requestAnimationFrame(refitAll);

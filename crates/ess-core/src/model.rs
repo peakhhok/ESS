@@ -345,6 +345,9 @@ pub struct VaultData {
     /// Switches and routers reached through a serial port (콘솔 장비). Never touched by anything that uses SSH.
     #[serde(default)]
     pub consoles: Vec<crate::console::Console>,
+    /// 구성도: the user's own picture of the network (blocks, cables, notes).
+    #[serde(default)]
+    pub diagram: crate::diagram::Diagram,
     /// 샌드박스: throw-away Linux systems on this PC. Each owns a server entry and a key; none of the three is ever part of a backup.
     #[serde(default)]
     pub sandboxes: Vec<crate::sandbox::Sandbox>,

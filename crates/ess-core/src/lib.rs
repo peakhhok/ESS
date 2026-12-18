@@ -4,6 +4,7 @@
 pub mod backup;
 pub mod commands;
 pub mod console;
+pub mod diagram;
 pub mod crypto;
 pub mod csvimport;
 pub mod customlog;
@@ -25,6 +26,7 @@ pub mod vault;
 
 pub use commands::CustomCommand;
 pub use console::Console;
+pub use diagram::Diagram;
 pub use sandbox::Sandbox;
 pub use error::{Error, Result};
 pub use customlog::{custom_log_path_ok, CustomLog};

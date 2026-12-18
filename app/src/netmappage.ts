@@ -1,0 +1,289 @@
+// 🗺 구성도: the user's own picture of the network. Blocks (switch, router, firewall, server…) are dragged onto a free
+// canvas, joined by cables, and each one carries notes (IP, model, place, memo) and, for a switch, the COM settings
+// its "연결" button opens in the 스위치 page. It is only a drawing: nothing here talks to a device.
+import { api, type DiagKind, type DiagLink, type DiagNode, type Overview } from "./api";
+import { t } from "./i18n";
+import { changed, diagram, flushDiagram, loadDiagram, newId } from "./netdiagram";
+import { clear, h } from "./util";
+
+const WORLD_W = 3200, WORLD_H = 2000, GRID = 10;
+const NODE_W = 120, NODE_H = 64;
+
+const KINDS: { kind: DiagKind; icon: string; label: string }[] = [
+  { kind: "switch", icon: "🔀", label: "스위치" },
+  { kind: "router", icon: "📡", label: "라우터" },
+  { kind: "firewall", icon: "🧱", label: "방화벽" },
+  { kind: "server", icon: "🖥", label: "서버" },
+  { kind: "pc", icon: "💻", label: "PC" },
+  { kind: "ap", icon: "📶", label: "무선 AP" },
+  { kind: "other", icon: "📦", label: "기타" },
+  { kind: "label", icon: "🏷", label: "글상자" },
+  { kind: "zone", icon: "⬚", label: "구역" },
+];
+const info = (k: DiagKind) => KINDS.find((x) => x.kind === k) ?? KINDS[6];
+
+type Sel = { type: "node"; id: string } | { type: "link"; id: string } | null;
+let sel: Sel = null;
+let linkMode = false;
+let linkFrom: string | null = null;
+
+export interface NetmapNav { connect: (node: DiagNode) => void }
+
+const snap = (v: number) => Math.round(v / GRID) * GRID;
+
+export function renderNetmap(container: HTMLElement, ov: Overview, nav: NetmapNav) {
+  clear(container);
+  const page = h("div", { class: "page nm" });
+  container.append(page);
+  page.append(h("div", { class: "muted" }, t("로딩 중…")));
+  void loadDiagram(ov).then(() => build(page, nav)).catch((e) => { clear(page); page.append(h("div", { class: "callout bad" }, String(e))); });
+}
+
+function build(page: HTMLElement, nav: NetmapNav) {
+  clear(page);
+  const d = diagram();
+  const world = h("div", { class: "nm-world", style: `width:${WORLD_W}px;height:${WORLD_H}px` });
+  const svgNS = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(svgNS, "svg");
+  svg.setAttribute("class", "nm-links");
+  svg.setAttribute("width", String(WORLD_W)); svg.setAttribute("height", String(WORLD_H));
+  const canvas = h("div", { class: "nm-canvas" }, world);
+  const panel = h("div", { class: "nm-panel" });
+  const bar = h("div", { class: "nm-bar" });
+  page.append(h("div", { class: "nm-head" }, h("h2", {}, t("🗺 구성도")), h("div", { class: "muted" }, t("우리 기관의 네트워크 장비를 미리 그려 두는 화면입니다. 블록을 끌어다 놓고, 누르면 IP·메모를 적을 수 있습니다. 그림일 뿐 장비에는 아무것도 보내지 않습니다."))), bar, h("div", { class: "nm-main" }, canvas, panel));
+
+  const nodeById = (id: string) => d.nodes.find((n) => n.id === id);
+  const size = (n: DiagNode) => (n.kind === "zone" ? { w: n.w || 300, h: n.h || 180 } : n.kind === "label" ? { w: Math.max(60, (n.name.length || 3) * 14 + 16), h: 30 } : { w: NODE_W, h: NODE_H });
+  const centre = (n: DiagNode) => { const s = size(n); return { x: n.x + s.w / 2, y: n.y + s.h / 2 }; };
+
+  // ---------------------------------------------------------------- toolbar
+  const addNode = (kind: DiagKind, x: number, y: number) => {
+    const n: DiagNode = { id: newId(), kind, x: snap(Math.max(0, x)), y: snap(Math.max(0, y)), w: kind === "zone" ? 300 : 0, h: kind === "zone" ? 180 : 0, name: kind === "label" ? t("글상자") : kind === "zone" ? t("구역") : "", ip: "", model: "", location: "", note: "", port: "", baud: 0 };
+    d.nodes.push(n);
+    sel = { type: "node", id: n.id };
+    changed(); paint();
+    return n;
+  };
+  const toolbar = () => {
+    clear(bar);
+    for (const k of KINDS) {
+      const b = h("button", { class: "btn small nm-pal", type: "button", "data-kind": k.kind, title: t("끌어다 놓거나 눌러서 추가합니다") }, `${k.icon} ${t(k.label)}`);
+      b.addEventListener("pointerdown", (ev) => paletteDrag(ev as PointerEvent, k.kind));
+      bar.append(b);
+    }
+    bar.append(
+      h("span", { class: "nm-sep" }),
+      h("button", { class: `btn small${linkMode ? " primary" : ""}`, type: "button", "data-act": "link", title: t("장비 두 개를 차례로 누르면 선으로 잇습니다"), onclick: () => { linkMode = !linkMode; linkFrom = null; paint(); } }, linkMode ? t("🔗 선 잇기 (켜짐)") : t("🔗 선 잇기")),
+      h("button", { class: "btn small ghost", type: "button", "data-act": "arrange", title: t("연결된 순서대로 위에서 아래로 정리합니다"), onclick: () => { autoArrange(d.nodes, d.links); changed(); paint(); } }, t("↕ 자동 정렬")));
+  };
+
+  function paletteDrag(ev: PointerEvent, kind: DiagKind) {
+    if (ev.button !== 0) return;
+    const sx = ev.clientX, sy = ev.clientY;
+    let ghost: HTMLElement | null = null;
+    const move = (e: PointerEvent) => {
+      if (!ghost && Math.hypot(e.clientX - sx, e.clientY - sy) > 6) { ghost = h("div", { class: "nm-ghost" }, `${info(kind).icon} ${t(info(kind).label)}`); document.body.append(ghost); }
+      if (ghost) { ghost.style.left = `${e.clientX + 8}px`; ghost.style.top = `${e.clientY + 8}px`; }
+    };
+    const up = (e: PointerEvent) => {
+      window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", up);
+      const r = canvas.getBoundingClientRect();
+      const inside = e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom;
+      if (ghost) { ghost.remove(); if (inside) addNode(kind, e.clientX - r.left + canvas.scrollLeft - NODE_W / 2, e.clientY - r.top + canvas.scrollTop - NODE_H / 2); }
+      else addNode(kind, canvas.scrollLeft + 80 + (d.nodes.length % 6) * 40, canvas.scrollTop + 60 + (d.nodes.length % 6) * 30); // a plain click
+    };
+    window.addEventListener("pointermove", move); window.addEventListener("pointerup", up);
+  }
+
+  // ---------------------------------------------------------------- canvas
+  const drawLinks = () => {
+    while (svg.firstChild) svg.removeChild(svg.firstChild);
+    for (const l of d.links) {
+      const a = nodeById(l.a), b = nodeById(l.b);
+      if (!a || !b) continue;
+      const pa = centre(a), pb = centre(b);
+      const on = sel?.type === "link" && sel.id === l.id;
+      for (const wide of [true, false]) {
+        const line = document.createElementNS(svgNS, "line");
+        line.setAttribute("x1", String(pa.x)); line.setAttribute("y1", String(pa.y)); line.setAttribute("x2", String(pb.x)); line.setAttribute("y2", String(pb.y));
+        if (wide) { line.setAttribute("class", "nm-hit"); line.setAttribute("data-link", l.id); line.addEventListener("click", () => { sel = { type: "link", id: l.id }; paint(); }); }
+        else line.setAttribute("class", `nm-line${on ? " on" : ""}`);
+        svg.append(line);
+      }
+      for (const [text, p, q] of [[l.a_port, pa, pb], [l.b_port, pb, pa]] as [string, { x: number; y: number }, { x: number; y: number }][]) {
+        if (!text) continue;
+        const len = Math.hypot(q.x - p.x, q.y - p.y) || 1, k = Math.min(56, len / 3) / len;
+        const tx = document.createElementNS(svgNS, "text");
+        tx.setAttribute("x", String(p.x + (q.x - p.x) * k)); tx.setAttribute("y", String(p.y + (q.y - p.y) * k - 4)); tx.setAttribute("class", "nm-port"); tx.setAttribute("text-anchor", "middle");
+        tx.textContent = text;
+        svg.append(tx);
+      }
+    }
+  };
+
+  const nodeEl = (n: DiagNode) => {
+    const s = size(n);
+    const picked = sel?.type === "node" && sel.id === n.id;
+    const body = n.kind === "label" ? h("div", { class: "nm-label-t" }, n.name)
+      : n.kind === "zone" ? h("div", { class: "nm-zone-t" }, n.name)
+      : h("div", { class: "nm-n-in" }, h("div", { class: "nm-n-ic" }, info(n.kind).icon), h("div", { class: "nm-n-name" }, n.name || t(info(n.kind).label)), n.ip ? h("div", { class: "nm-n-ip mono" }, n.ip) : null);
+    const el = h("div", { class: `nm-node k-${n.kind}${picked ? " sel" : ""}${linkFrom === n.id ? " from" : ""}`, "data-id": n.id, "data-name": n.name, style: `left:${n.x}px;top:${n.y}px;width:${s.w}px;${n.kind === "label" ? "" : `height:${s.h}px`}` }, body);
+    if (n.kind === "zone") el.append(h("div", { class: "nm-resize", title: t("끌어서 크기 조절") }));
+    el.addEventListener("pointerdown", (ev) => nodePointer(ev as PointerEvent, n, el));
+    return el;
+  };
+
+  function nodePointer(ev: PointerEvent, n: DiagNode, el: HTMLElement) {
+    if (ev.button !== 0) return;
+    ev.stopPropagation();
+    const resizing = (ev.target as HTMLElement).classList.contains("nm-resize");
+    const sx = ev.clientX, sy = ev.clientY, ox = n.x, oy = n.y, ow = n.w, oh = n.h;
+    let moved = false;
+    const move = (e: PointerEvent) => {
+      const dx = e.clientX - sx, dy = e.clientY - sy;
+      if (!moved && Math.hypot(dx, dy) < 4) return;
+      moved = true;
+      if (linkMode) return;
+      if (resizing) { n.w = Math.max(80, snap(ow + dx)); n.h = Math.max(60, snap(oh + dy)); el.style.width = `${n.w}px`; el.style.height = `${n.h}px`; }
+      else {
+        n.x = Math.min(WORLD_W - 40, Math.max(0, snap(ox + dx))); n.y = Math.min(WORLD_H - 20, Math.max(0, snap(oy + dy)));
+        el.style.left = `${n.x}px`; el.style.top = `${n.y}px`;
+      }
+      drawLinks();
+    };
+    const up = () => {
+      window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", up);
+      if (moved && !linkMode) { changed(); return; }
+      // a click
+      if (linkMode && n.kind !== "label" && n.kind !== "zone") {
+        if (!linkFrom) linkFrom = n.id;
+        else if (linkFrom !== n.id) {
+          const l: DiagLink = { id: newId(), a: linkFrom, b: n.id, a_port: "", b_port: "", note: "" };
+          d.links.push(l); linkFrom = null; sel = { type: "link", id: l.id }; changed();
+        } else linkFrom = null;
+        paint(); return;
+      }
+      sel = { type: "node", id: n.id }; paint();
+    };
+    window.addEventListener("pointermove", move); window.addEventListener("pointerup", up);
+  }
+
+  canvas.addEventListener("pointerdown", (ev) => {
+    if ((ev.target as HTMLElement).closest(".nm-node")) return;
+    if ((ev.target as HTMLElement).closest("line")) return;
+    if (sel || linkFrom) { sel = null; linkFrom = null; paint(); }
+  });
+
+  const paintWorld = () => {
+    clear(world);
+    world.append(svg);
+    // zones first so devices sit on top of them
+    for (const n of [...d.nodes].sort((a, b) => (a.kind === "zone" ? 0 : 1) - (b.kind === "zone" ? 0 : 1))) world.append(nodeEl(n));
+    drawLinks();
+    if (!d.nodes.length) world.append(h("div", { class: "nm-empty" }, h("b", {}, t("아직 그려 둔 장비가 없습니다")), h("div", {}, t("위의 스위치·방화벽 같은 버튼을 끌어다 이곳에 놓으세요. 누르기만 해도 추가됩니다."))));
+  };
+
+  // ---------------------------------------------------------------- detail panel
+  const text = (label: string, value: string, set: (v: string) => void, opts: { area?: boolean; mono?: boolean; ph?: string; max?: number } = {}) => {
+    const input = (opts.area ? h("textarea", { rows: "4", maxlength: String(opts.max ?? 2000) }) : h("input", { type: "text", maxlength: String(opts.max ?? 120), spellcheck: "false" })) as HTMLInputElement | HTMLTextAreaElement;
+    input.value = value;
+    if (opts.ph) input.placeholder = opts.ph;
+    if (opts.mono) input.classList.add("mono");
+    input.addEventListener("input", () => { set(input.value); changed(); paintWorld(); });
+    return h("label", { class: "nm-f" }, h("span", { class: "muted small" }, label), input);
+  };
+
+  const paintPanel = () => {
+    clear(panel);
+    if (sel?.type === "node") {
+      const n = nodeById(sel.id);
+      if (!n) { sel = null; return paintPanel(); }
+      const k = info(n.kind);
+      panel.append(h("div", { class: "nm-p-h" }, h("b", {}, `${k.icon} ${t(k.label)}`)));
+      if (n.kind === "label" || n.kind === "zone") {
+        panel.append(text(n.kind === "zone" ? t("구역 이름") : t("글"), n.name, (v) => { n.name = v; }));
+        if (n.kind === "zone") panel.append(h("div", { class: "muted small" }, t("구역은 오른쪽 아래 모서리를 끌어서 크기를 바꿉니다. 층·전산실 같은 묶음을 표시할 때 씁니다.")));
+      } else {
+        panel.append(
+          text(t("이름"), n.name, (v) => { n.name = v; }, { ph: t("예) 3층 IDF 스위치") }),
+          text(t("IP 주소"), n.ip, (v) => { n.ip = v; }, { mono: true, ph: "10.0.0.2" }),
+          text(t("모델"), n.model, (v) => { n.model = v; }, { ph: "Catalyst 2960" }),
+          text(t("위치"), n.location, (v) => { n.location = v; }, { ph: t("예) 본관 3층 통신실") }),
+          text(t("메모"), n.note, (v) => { n.note = v; }, { area: true }));
+        if (n.kind === "switch" || n.kind === "router" || n.kind === "firewall" || n.kind === "other") panel.append(consoleFields(n));
+        const mine = d.links.filter((l) => l.a === n.id || l.b === n.id);
+        if (mine.length) {
+          panel.append(h("div", { class: "nm-p-sub muted small" }, t("연결된 선")), ...mine.map((l) => {
+            const other = nodeById(l.a === n.id ? l.b : l.a);
+            return h("button", { class: "btn small ghost nm-l-row", type: "button", onclick: () => { sel = { type: "link", id: l.id }; paint(); } }, `↔ ${other?.name || t(info(other?.kind ?? "other").label)}${(l.a === n.id ? l.a_port : l.b_port) ? ` · ${l.a === n.id ? l.a_port : l.b_port}` : ""}`);
+          }));
+        }
+      }
+      panel.append(h("div", { class: "nm-p-act" }, h("button", { class: "btn small danger", type: "button", "data-act": "delete", onclick: () => { d.nodes = d.nodes.filter((x) => x !== n); d.links = d.links.filter((l) => l.a !== n.id && l.b !== n.id); sel = null; changed(); paint(); } }, t("🗑 삭제"))));
+    } else if (sel?.type === "link") {
+      const l = d.links.find((x) => x.id === sel!.id);
+      const a = l && nodeById(l.a), b = l && nodeById(l.b);
+      if (!l || !a || !b) { sel = null; return paintPanel(); }
+      panel.append(h("div", { class: "nm-p-h" }, h("b", {}, t("🔗 선"))), h("div", { class: "muted small" }, `${a.name || t(info(a.kind).label)} ↔ ${b.name || t(info(b.kind).label)}`),
+        text(t("{0} 쪽 포트", a.name || t(info(a.kind).label)), l.a_port, (v) => { l.a_port = v; }, { mono: true, ph: "Gi0/24", max: 40 }),
+        text(t("{0} 쪽 포트", b.name || t(info(b.kind).label)), l.b_port, (v) => { l.b_port = v; }, { mono: true, ph: "Gi0/1", max: 40 }),
+        text(t("메모"), l.note, (v) => { l.note = v; }, { ph: t("예) 광 10G, 이중화 1번") }),
+        h("div", { class: "nm-p-act" }, h("button", { class: "btn small danger", type: "button", "data-act": "delete", onclick: () => { d.links = d.links.filter((x) => x !== l); sel = null; changed(); paint(); } }, t("🗑 선 삭제"))));
+      // the labels beside the line follow what is typed
+      for (const inp of panel.querySelectorAll("input")) inp.addEventListener("input", drawLinks);
+    } else {
+      panel.append(h("div", { class: "muted" }, t("장비를 누르면 여기에 상세(IP·모델·위치·메모)가 나옵니다.")), h("div", { class: "muted small", style: "margin-top:8px" }, t("{0}개 장비 · {1}개 선", d.nodes.filter((n) => n.kind !== "label" && n.kind !== "zone").length, d.links.length)));
+    }
+  };
+
+  /** COM settings of a block: "연결" opens that port in the 스위치 page. */
+  function consoleFields(n: DiagNode) {
+    const wrap = h("div", { class: "nm-console" }, h("div", { class: "nm-p-sub muted small" }, t("콘솔(시리얼) 연결 — 선택")));
+    const port = h("input", { type: "text", class: "mono", maxlength: "64", placeholder: "COM3", value: n.port, spellcheck: "false", list: "nm-ports" }) as HTMLInputElement;
+    const list = h("datalist", { id: "nm-ports" });
+    void api.serialPorts().then((ps) => { for (const p of ps) list.append(h("option", { value: p.name }, p.description)); }).catch(() => {});
+    const baud = h("select", {}, ...[1200, 2400, 4800, 9600, 19200, 38400, 57600, 115200].map((b) => h("option", { value: String(b) }, String(b)))) as HTMLSelectElement;
+    baud.value = String(n.baud || 9600);
+    const go = h("button", { class: "btn small primary", type: "button", "data-act": "connect", disabled: !n.port, onclick: () => { void flushDiagram().then(() => nav.connect(n)); } }, t("연결"));
+    port.addEventListener("input", () => { n.port = port.value.trim(); if (n.port && !n.baud) n.baud = 9600; go.disabled = !n.port; changed(); });
+    baud.addEventListener("change", () => { n.baud = Number(baud.value); changed(); });
+    wrap.append(h("div", { class: "nm-c-row" }, port, baud, go), list);
+    return wrap;
+  }
+
+  function paint() { toolbar(); paintWorld(); paintPanel(); }
+  document.addEventListener("keydown", onKey);
+  function onKey(e: KeyboardEvent) {
+    if (!page.isConnected) { document.removeEventListener("keydown", onKey); void flushDiagram(); return; }
+    const tag = (e.target as HTMLElement).tagName;
+    if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+    if (e.key === "Escape") { linkMode = false; linkFrom = null; sel = null; paint(); }
+    else if ((e.key === "Delete" || e.key === "Backspace") && sel) { (panel.querySelector("[data-act=delete]") as HTMLElement | null)?.click(); }
+  }
+  paint();
+}
+
+/** Top-down layers from the block with the most cables (or the first firewall/router): a rough, tidy starting layout. */
+function autoArrange(nodes: DiagNode[], links: DiagLink[]) {
+  const dev = nodes.filter((n) => n.kind !== "label" && n.kind !== "zone");
+  if (!dev.length) return;
+  const adj = new Map<string, string[]>(dev.map((n) => [n.id, []]));
+  for (const l of links) { adj.get(l.a)?.push(l.b); adj.get(l.b)?.push(l.a); }
+  const rank = (n: DiagNode) => (n.kind === "firewall" ? 2 : n.kind === "router" ? 1 : 0) * 100 + (adj.get(n.id)?.length ?? 0);
+  const layer = new Map<string, number>();
+  for (const root of [...dev].sort((a, b) => rank(b) - rank(a))) {
+    if (layer.has(root.id)) continue;
+    layer.set(root.id, 0);
+    const q = [root.id];
+    while (q.length) {
+      const id = q.shift()!;
+      for (const o of adj.get(id) ?? []) if (!layer.has(o)) { layer.set(o, layer.get(id)! + 1); q.push(o); }
+    }
+  }
+  const rows = new Map<number, DiagNode[]>();
+  for (const n of dev) { const L = layer.get(n.id) ?? 0; rows.set(L, [...(rows.get(L) ?? []), n]); }
+  for (const [L, row] of rows) {
+    const total = row.length * 170;
+    row.forEach((n, i) => { n.x = snap(Math.max(20, WORLD_W / 2 - total / 2 + i * 170)); n.y = snap(60 + L * 130); });
+  }
+}

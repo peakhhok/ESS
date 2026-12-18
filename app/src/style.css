@@ -1531,3 +1531,41 @@ pre.folded { max-height: none !important; overflow: hidden !important; }
 .qc-row { display: flex; gap: 6px; align-items: center; }
 .qc-port { flex: 1; min-width: 0; }
 .qc-baud { flex: 1; }
+
+/* 🗺 구성도 */
+.nm { display: flex; flex-direction: column; height: 100%; min-height: 0; }
+.nm-head h2 { margin: 0 0 4px; }
+.nm-bar { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; margin: 10px 0; }
+.nm-sep { width: 1px; height: 20px; background: var(--border, #3a3f4b); margin: 0 4px; }
+.nm-main { display: flex; gap: 10px; flex: 1; min-height: 0; }
+.nm-canvas { flex: 1; min-width: 0; overflow: auto; border: 1px solid var(--border, #3a3f4b); border-radius: 8px; background: var(--panel-2, #0d1117); position: relative; min-height: 420px; }
+.nm-world { position: relative; background-image: radial-gradient(circle, rgba(139,147,161,.28) 1px, transparent 1px); background-size: 20px 20px; }
+.nm-links { position: absolute; left: 0; top: 0; pointer-events: none; }
+.nm-line { stroke: #6b7686; stroke-width: 2; }
+.nm-line.on { stroke: var(--accent, #4c8dff); stroke-width: 3; }
+.nm-hit { stroke: transparent; stroke-width: 14; pointer-events: stroke; cursor: pointer; }
+.nm-port { fill: #9aa5b5; font-size: 11px; font-family: ui-monospace, Consolas, monospace; pointer-events: none; }
+.nm-node { position: absolute; box-sizing: border-box; cursor: grab; user-select: none; }
+.nm-node:active { cursor: grabbing; }
+.nm-node:not(.k-label):not(.k-zone) { border: 1px solid var(--border, #3a3f4b); border-radius: 8px; background: var(--panel, #161b22); text-align: center; padding: 4px; }
+.nm-node.sel { outline: 2px solid var(--accent, #4c8dff); }
+.nm-node.from { outline: 2px dashed var(--warn, #d29922); }
+.nm-n-ic { font-size: 20px; line-height: 1.1; }
+.nm-n-name { font-size: 12px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.nm-n-ip { font-size: 11px; color: var(--muted, #8b93a1); }
+.nm-node.k-firewall { border-color: #d9534f !important; }
+.nm-node.k-router { border-color: #3fb950 !important; }
+.nm-node.k-switch { border-color: #4c8dff !important; }
+.nm-node.k-zone { border: 2px dashed #5c677a; border-radius: 10px; background: rgba(92,103,122,.08); }
+.nm-zone-t { position: absolute; left: 10px; top: 4px; font-size: 12px; color: var(--muted, #8b93a1); }
+.nm-node.k-label { font-size: 14px; padding: 2px 6px; }
+.nm-resize { position: absolute; right: 0; bottom: 0; width: 14px; height: 14px; cursor: nwse-resize; background: linear-gradient(135deg, transparent 50%, #5c677a 50%); }
+.nm-ghost { position: fixed; z-index: 9999; pointer-events: none; padding: 4px 8px; border: 1px solid var(--accent, #4c8dff); border-radius: 6px; background: var(--panel, #161b22); font-size: 12px; }
+.nm-empty { position: absolute; left: 50%; top: 120px; transform: translateX(-50%); text-align: center; color: var(--muted, #8b93a1); }
+.nm-panel { width: 280px; flex: none; border: 1px solid var(--border, #3a3f4b); border-radius: 8px; padding: 10px 12px; overflow: auto; display: flex; flex-direction: column; gap: 8px; }
+.nm-f { display: flex; flex-direction: column; gap: 2px; }
+.nm-f input, .nm-f textarea { width: 100%; box-sizing: border-box; }
+.nm-c-row { display: flex; gap: 6px; }
+.nm-c-row input { flex: 1; min-width: 0; }
+.nm-p-act { margin-top: auto; display: flex; justify-content: flex-end; }
+.nm-l-row { text-align: left; justify-content: flex-start; }

@@ -1485,6 +1485,22 @@ impl Service {
         })
     }
 
+    // ---- 구성도 (network diagram) --------------------------------------------------------
+
+    pub fn diagram(&self) -> Result<ess_core::Diagram> {
+        self.with_vault(|v| Ok(v.data.diagram.clone()))
+    }
+
+    /// Replace the whole drawing (checked and tidied); returns what was stored.
+    pub fn save_diagram(&self, d: &ess_core::Diagram) -> Result<ess_core::Diagram> {
+        let d = d.checked()?;
+        self.with_vault_mut(|v| {
+            v.data.diagram = d.clone();
+            v.save(&self.path)?;
+            Ok(d)
+        })
+    }
+
     // ---- 샌드박스 --------------------------------------------------------------------------
 
     pub fn sandbox(&self, id: &str) -> Result<ess_core::Sandbox> {

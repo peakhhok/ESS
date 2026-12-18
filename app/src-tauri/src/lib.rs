@@ -1079,6 +1079,16 @@ fn netlab_solution(lab: State<NetLab>) -> R<Vec<ess_core::netlab::practice::Solu
 }
 
 #[tauri::command]
+fn diagram_get(state: State<AppState>) -> R<ess_core::Diagram> {
+    state.svc.diagram().map_err(e)
+}
+
+#[tauri::command]
+fn diagram_save(state: State<AppState>, diagram: ess_core::Diagram) -> R<ess_core::Diagram> {
+    state.svc.save_diagram(&diagram).map_err(e)
+}
+
+#[tauri::command]
 fn console_save(state: State<AppState>, device: ess_core::Console) -> R<Vec<ess_core::Console>> {
     state.svc.save_console(&device).map_err(e)
 }
@@ -2917,6 +2927,8 @@ pub fn run() {
             open_terminal,
             terminal_write,
             serial_ports,
+            diagram_get,
+            diagram_save,
             console_save,
             netlab_list,
             netlab_start,
