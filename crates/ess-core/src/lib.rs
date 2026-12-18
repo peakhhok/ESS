@@ -17,11 +17,14 @@ pub mod pwpolicy;
 pub mod rotate;
 pub mod activity;
 pub mod reportstore;
+pub mod sandbox;
+pub mod scenarios;
 pub mod sesslog;
 pub mod vault;
 
 pub use commands::CustomCommand;
 pub use console::Console;
+pub use sandbox::Sandbox;
 pub use error::{Error, Result};
 pub use customlog::{custom_log_path_ok, CustomLog};
 pub use forward::{Forward, ForwardInput};

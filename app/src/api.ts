@@ -285,6 +285,8 @@ export interface Overview {
   commands: CustomCommand[];
   /** 스위치: devices reached through a serial (COM) port. Never SSH servers. */
   consoles: Console[];
+  /** 샌드박스: throw-away Linux systems on this PC (each also appears in `servers`). */
+  sandboxes: Sandbox[];
   /** Organization-member mode: this is the empty temporary workspace, not the personal vault. */
   workspace: boolean;
 }
@@ -297,6 +299,24 @@ export interface Console {
   vendor: "" | "cisco"; note: string;
 }
 export interface SerialPortEntry { name: string; description: string }
+
+/** A throw-away Linux on this PC (WSL). It owns one ordinary server entry (`server_id`) at 127.0.0.1:`port`. */
+export interface Sandbox {
+  id: string; name: string; engine: "wsl"; distro: string;
+  /** Its name in the Microsoft list, or "file". */
+  base: string; port: number; user: string; server_id: string; key_id: string; created_at: number;
+  /** The scenarios planted when it was made. */
+  scenarios: string[]; note: string;
+}
+export interface WslStatus { state: "ready" | "missing" | "error"; version: string; can_name_install: boolean; detail: string }
+export interface OnlineDistro { name: string; friendly: string }
+export interface SandboxInstalled { distro: string; running: boolean }
+/** A problem that can be planted; `reason` says why it cannot be picked here. */
+export interface ScenarioInfo {
+  id: string; title_ko: string; title_en: string; desc_ko: string; desc_en: string; items_ko: string[]; items_en: string[];
+  available: boolean; reason: "" | "airgap" | "engine" | "family";
+}
+export interface SandboxMade { sandbox: Sandbox; applied: string[]; failed: string[] }
 
 /** A command line the user keeps to put into a terminal with one click. */
 export interface CustomCommand { id: string; name: string; command: string }
@@ -742,6 +762,17 @@ export const api = {
   consoleDelete: (id: string) => invoke<Console[]>("console_delete", { id }),
   consoleOpen: (sessionId: string, consoleId: string) => invoke<void>("console_open", { sessionId, consoleId }),
   terminalBreak: (id: string) => invoke<void>("terminal_break", { id }),
+  sandboxStatus: () => invoke<WslStatus>("sandbox_status"),
+  sandboxOnline: () => invoke<OnlineDistro[]>("sandbox_online"),
+  sandboxInstalled: () => invoke<SandboxInstalled[]>("sandbox_installed"),
+  sandboxScenarios: (base: string) => invoke<ScenarioInfo[]>("sandbox_scenarios", { base }),
+  sandboxPickImage: () => invoke<string | null>("sandbox_pick_image"),
+  sandboxCreate: (name: string, source: string, scenarios: string[]) => invoke<SandboxMade>("sandbox_create", { name, source, scenarios }),
+  sandboxStart: (id: string) => invoke<void>("sandbox_start", { id }),
+  sandboxStop: (id: string) => invoke<void>("sandbox_stop", { id }),
+  sandboxReset: (id: string) => invoke<{ applied: string[]; failed: string[] }>("sandbox_reset", { id }),
+  sandboxDelete: (id: string, force: boolean) => invoke<void>("sandbox_delete", { id, force }),
+  onSandboxProgress: (f: (step: string) => void): Promise<UnlistenFn> => listen<{ step: string }>("sandbox-progress", (e) => f(e.payload.step)),
   dropInfo: (paths: string[]) => invoke<DropInfo>("drop_info", { paths }),
   sftpUpload: (transferId: string, serverId: string, paths: string[], dest: string, replace: boolean) =>
     invoke<UploadReport>("sftp_upload", { transferId, serverId, paths, dest, replace }),

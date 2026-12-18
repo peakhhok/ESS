@@ -96,6 +96,8 @@ pub struct Overview {
     pub commands: Vec<ess_core::CustomCommand>,
     /// 스위치: console devices reached through a serial port (never SSH servers).
     pub consoles: Vec<ess_core::Console>,
+    /// 샌드박스: throw-away Linux systems on this PC (each also appears in `servers`).
+    pub sandboxes: Vec<ess_core::Sandbox>,
     /// Member-only mode: this is the temporary workspace, not the personal vault.
     pub workspace: bool,
 }
@@ -676,7 +678,7 @@ impl Service {
             drop(conns);
             org.sort_by(|a, b| a.name.cmp(&b.name));
             servers.extend(org);
-            Ok(Overview { servers, sudo_servers: v.data.sudo.keys().cloned().collect(), keys, settings: v.data.settings.clone(), commands: v.data.commands.clone(), consoles: v.data.consoles.clone(), workspace: v.is_ephemeral() })
+            Ok(Overview { servers, sudo_servers: v.data.sudo.keys().cloned().collect(), keys, settings: v.data.settings.clone(), commands: v.data.commands.clone(), consoles: v.data.consoles.clone(), sandboxes: v.data.sandboxes.clone(), workspace: v.is_ephemeral() })
         })
     }
 
@@ -1481,6 +1483,62 @@ impl Service {
             v.save(&self.path)?;
             Ok(v.data.consoles.clone())
         })
+    }
+
+    // ---- 샌드박스 --------------------------------------------------------------------------
+
+    pub fn sandbox(&self, id: &str) -> Result<ess_core::Sandbox> {
+        self.with_vault(|v| v.data.sandbox(id).cloned().ok_or_else(|| Error::NotFound("sandbox".into())))
+    }
+
+    /// Where the files of a sandbox live (its distro disk and the saved copy for 초기화): next to the vault file.
+    pub fn sandbox_dir(&self, id: &str) -> Result<PathBuf> {
+        if id.is_empty() || id.len() > 32 || !id.chars().all(|c| c.is_ascii_alphanumeric()) {
+            return Err(Error::Invalid("invalid sandbox id".into()));
+        }
+        Ok(self.activity_root().join("sandboxes").join(id))
+    }
+
+    /// A new id, the lowest free port and a new key for a sandbox that is about to be made (nothing is stored yet).
+    pub fn sandbox_prepare(&self) -> Result<(String, u16, KeyEntry)> {
+        let port = self.with_vault(|v| v.data.free_sandbox_port().ok_or_else(|| Error::Invalid("no free sandbox port".into())))?;
+        let key = ess_core::keys::generate_key("샌드박스", now())?;
+        Ok((ess_core::model::new_id(), port, key))
+    }
+
+    /// Store a finished sandbox with its server entry and key.
+    pub fn sandbox_add(&self, s: &ess_core::Sandbox, key: KeyEntry, host_key: Option<String>) -> Result<ess_core::Sandbox> {
+        let r = self.with_vault_mut(|v| {
+            let added = v.data.add_sandbox(s, key, host_key, now())?;
+            v.save(&self.path)?;
+            Ok(added)
+        });
+        if let Ok(a) = &r {
+            self.activity("sandbox", &format!("샌드박스를 만들었습니다: {}", a.name), None);
+        }
+        r
+    }
+
+    /// The scenarios that are planted in a sandbox now.
+    pub fn sandbox_set_scenarios(&self, id: &str, scenarios: Vec<String>) -> Result<()> {
+        self.with_vault_mut(|v| {
+            let s = v.data.sandboxes.iter_mut().find(|s| s.id == id).ok_or_else(|| Error::NotFound("sandbox".into()))?;
+            s.scenarios = scenarios;
+            v.save(&self.path)
+        })
+    }
+
+    /// Forget a sandbox (its server entry and key too).
+    pub fn sandbox_forget(&self, id: &str) -> Result<()> {
+        let removed = self.with_vault_mut(|v| {
+            let r = v.data.remove_sandbox(id);
+            v.save(&self.path)?;
+            Ok(r)
+        })?;
+        if let Some(s) = removed {
+            self.activity("sandbox", &format!("샌드박스를 지웠습니다: {}", s.name), None);
+        }
+        Ok(())
     }
 
     pub fn order_commands(&self, ids: &[String]) -> Result<Vec<ess_core::CustomCommand>> {

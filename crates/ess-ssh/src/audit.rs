@@ -95,6 +95,11 @@ use extra::*;
 // ---------------------------------------------------------------------------------------------
 
 /// Read-only. Every line it prints that matters starts with `ESS_`.
+/// The script the security report runs on a server (for tests that plant a problem and look for it in the output).
+pub fn facts_script() -> &'static str {
+    SCRIPT
+}
+
 pub(crate) const SCRIPT: &str = r##"LC_ALL=C; export LC_ALL
 PATH="$PATH:/usr/sbin:/sbin:/usr/local/sbin:/usr/local/bin"
 have() { command -v "$1" >/dev/null 2>&1; }

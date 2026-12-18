@@ -345,6 +345,9 @@ pub struct VaultData {
     /// Switches and routers reached through a serial port (콘솔 장비). Never touched by anything that uses SSH.
     #[serde(default)]
     pub consoles: Vec<crate::console::Console>,
+    /// 샌드박스: throw-away Linux systems on this PC. Each owns a server entry and a key; none of the three is ever part of a backup.
+    #[serde(default)]
+    pub sandboxes: Vec<crate::sandbox::Sandbox>,
     /// When the user last made a backup file (unix seconds; 0 = never). Only for the "vault status" reminder.
     #[serde(default)]
     pub last_backup_at: u64,

@@ -20,6 +20,7 @@ use ess_core::model::Settings;
 use ess_core::rotate::RotationReport;
 use serde_json::json;
 use service::{Overview, ServerInput, Service, Status};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -1080,6 +1081,216 @@ async fn console_open(app: AppHandle, state: State<'_, AppState>, session_id: St
 #[tauri::command]
 async fn terminal_break(state: State<'_, AppState>, id: String) -> R<()> {
     state.svc.terminal(&id).await.map_err(e)?.send_break().await.map_err(e)
+}
+
+// ---- 샌드박스 ---------------------------------------------------------------------------
+
+/// The image file the user picked in the dialog for the next sandbox (the page never supplies a local path).
+static SANDBOX_IMAGE: std::sync::Mutex<Option<std::path::PathBuf>> = std::sync::Mutex::new(None);
+/// Only one sandbox is made (or reset) at a time: ports and the WSL install are shared.
+static SANDBOX_BUSY: AtomicBool = AtomicBool::new(false);
+
+struct SandboxBusy;
+impl SandboxBusy {
+    fn take() -> R<SandboxBusy> {
+        if SANDBOX_BUSY.swap(true, Ordering::SeqCst) {
+            return Err("다른 샌드박스 작업이 진행 중입니다 / Another sandbox operation is running.".into());
+        }
+        Ok(SandboxBusy)
+    }
+}
+impl Drop for SandboxBusy {
+    fn drop(&mut self) {
+        SANDBOX_BUSY.store(false, Ordering::SeqCst);
+    }
+}
+
+async fn wsl_blocking<T: Send + 'static>(f: impl FnOnce(&ess_ssh::sandbox::SystemRunner) -> ess_core::Result<T> + Send + 'static) -> R<T> {
+    tauri::async_runtime::spawn_blocking(move || f(&ess_ssh::sandbox::SystemRunner)).await.map_err(|e| e.to_string())?.map_err(e)
+}
+
+/// Can WSL be used on this PC? (No `wsl.exe` = `missing`.)
+#[tauri::command]
+async fn sandbox_status() -> R<ess_ssh::sandbox::WslStatus> {
+    tauri::async_runtime::spawn_blocking(|| ess_ssh::sandbox::wsl_status(&ess_ssh::sandbox::SystemRunner)).await.map_err(|e| e.to_string())
+}
+
+/// The distros Microsoft offers (needs the internet).
+#[tauri::command]
+async fn sandbox_online(state: State<'_, AppState>) -> R<Vec<ess_ssh::sandbox::OnlineDistro>> {
+    require_online(&state)?;
+    wsl_blocking(|r| ess_ssh::sandbox::list_online(r)).await
+}
+
+/// The sandbox distros WSL has right now, and which run.
+#[tauri::command]
+async fn sandbox_installed() -> R<Vec<ess_ssh::sandbox::Installed>> {
+    wsl_blocking(|r| ess_ssh::sandbox::installed(r)).await
+}
+
+/// The scenarios, each marked usable or not for this distro (`base` = its name in the list, or `file`) and this mode.
+#[tauri::command]
+fn sandbox_scenarios(state: State<AppState>, base: String) -> R<Vec<ess_core::scenarios::ScenarioInfo>> {
+    let airgap = state.svc.settings().map_err(e)?.airgap;
+    Ok(ess_core::scenarios::list(ess_core::scenarios::Where { airgap, engine: "wsl", family: ess_core::sandbox::family_for_base(&base) }))
+}
+
+/// Pick the image file (a root file system archive) in a native dialog and remember it for `sandbox_create`.
+#[tauri::command]
+async fn sandbox_pick_image(app: AppHandle) -> R<Option<String>> {
+    let app2 = app.clone();
+    let picked = tauri::async_runtime::spawn_blocking(move || {
+        app2.dialog().file().set_title("리눅스 이미지 선택 (.tar, .tar.gz, .tgz, .tar.xz)").add_filter("Linux root file system", &["tar", "gz", "tgz", "xz"]).blocking_pick_file()
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    let Some(path) = picked.and_then(|p| p.into_path().ok()) else { return Ok(None) };
+    if !ess_ssh::sandbox::archive_ok(&path) {
+        return Err("이미지 파일은 .tar, .tar.gz, .tgz, .tar.xz 이어야 합니다 / The image must be a .tar, .tar.gz, .tgz or .tar.xz file.".into());
+    }
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    *SANDBOX_IMAGE.lock().unwrap_or_else(|e| e.into_inner()) = Some(path);
+    Ok(Some(name))
+}
+
+#[derive(serde::Serialize)]
+struct SandboxMade {
+    sandbox: ess_core::Sandbox,
+    applied: Vec<String>,
+    failed: Vec<String>,
+}
+
+fn sandbox_progress(app: &AppHandle, step: &str) {
+    let _ = app.emit("sandbox-progress", json!({ "step": step }));
+}
+
+/// Make a sandbox: put the image under its own name, set it up (sshd, a key-only login, no Windows access), start it, trust
+/// its host key, add it to the server list and plant the chosen scenarios. Takes minutes; `sandbox-progress` events say where it is.
+#[tauri::command]
+async fn sandbox_create(app: AppHandle, state: State<'_, AppState>, name: String, source: String, scenarios: Vec<String>) -> R<SandboxMade> {
+    let _busy = SandboxBusy::take()?;
+    let airgap = state.svc.settings().map_err(e)?.airgap;
+    let src = if let Some(n) = source.strip_prefix("online:") {
+        require_online(&state)?;
+        ess_ssh::sandbox::Source::Online(n.to_string())
+    } else if source == "file" {
+        let p = SANDBOX_IMAGE.lock().unwrap_or_else(|e| e.into_inner()).take().ok_or("이미지 파일을 먼저 고르세요 / Pick the image file first.")?;
+        ess_ssh::sandbox::Source::File(p)
+    } else {
+        return Err("unknown source".into());
+    };
+    let base = match &src {
+        ess_ssh::sandbox::Source::Online(n) => n.clone(),
+        ess_ssh::sandbox::Source::File(_) => "file".to_string(),
+    };
+    let w = ess_core::scenarios::Where { airgap, engine: "wsl", family: ess_core::sandbox::family_for_base(&base) };
+    ess_core::scenarios::apply_script(&scenarios, w).map_err(e)?; // unknown or unusable scenarios are refused before anything is made
+    let (id, port, key) = state.svc.sandbox_prepare().map_err(e)?;
+    let distro = ess_core::sandbox::distro_for(&id);
+    let dir = state.svc.sandbox_dir(&id).map_err(e)?;
+    let public_key = key.public_openssh.clone();
+
+    let (d, dr, a2) = (distro.clone(), dir.clone(), app.clone());
+    let made = wsl_blocking(move |r| ess_ssh::sandbox::create(r, &d, &dr, &src, port, &public_key, &mut |s| sandbox_progress(&a2, s))).await;
+    made?;
+
+    // From here a half-made sandbox is taken apart again on any failure.
+    let undo = |distro: String, dir: std::path::PathBuf| async move {
+        let _ = wsl_blocking(move |r| ess_ssh::sandbox::delete(r, &distro, &dir)).await;
+    };
+    sandbox_progress(&app, "start");
+    let (d, a) = (distro.clone(), port);
+    if let Err(err) = wsl_blocking(move |r| ess_ssh::sandbox::start(r, &d, a)).await {
+        undo(distro, dir).await;
+        return Err(err);
+    }
+    let host_key = match ess_ssh::scan_host_key(&[], "127.0.0.1", port, Duration::from_secs(10)).await {
+        Ok(k) => k.fingerprint,
+        Err(err) => {
+            undo(distro, dir).await;
+            return Err(e(err));
+        }
+    };
+    let sb = ess_core::Sandbox { id: id.clone(), name, engine: "wsl".into(), distro: distro.clone(), base, port, user: ess_core::sandbox::SANDBOX_USER.into(), server_id: String::new(), key_id: String::new(), created_at: 0, scenarios: vec![], note: String::new() };
+    let added = match state.svc.sandbox_add(&sb, key, Some(host_key)) {
+        Ok(a) => a,
+        Err(err) => {
+            undo(distro, dir).await;
+            return Err(e(err));
+        }
+    };
+    let mut run = ess_ssh::sandbox::ScenarioRun::default();
+    if !scenarios.is_empty() {
+        sandbox_progress(&app, "scenarios");
+        run = match state.svc.terminal_target(&added.server_id) {
+            Ok((server, skey, _)) => ess_ssh::sandbox::apply_scenarios(&server, &skey, &scenarios, w, ess_ssh::Timeouts::default()).await.unwrap_or_else(|_| ess_ssh::sandbox::ScenarioRun { applied: vec![], failed: scenarios.clone() }),
+            Err(_) => ess_ssh::sandbox::ScenarioRun { applied: vec![], failed: scenarios.clone() },
+        };
+        let _ = state.svc.sandbox_set_scenarios(&id, run.applied.clone());
+    }
+    let sandbox = state.svc.sandbox(&id).map_err(e)?;
+    Ok(SandboxMade { sandbox, applied: run.applied, failed: run.failed })
+}
+
+#[tauri::command]
+async fn sandbox_start(state: State<'_, AppState>, id: String) -> R<()> {
+    let _busy = SandboxBusy::take()?;
+    let s = state.svc.sandbox(&id).map_err(e)?;
+    let (d, p) = (s.distro.clone(), s.port);
+    wsl_blocking(move |r| ess_ssh::sandbox::start(r, &d, p)).await
+}
+
+#[tauri::command]
+async fn sandbox_stop(state: State<'_, AppState>, id: String) -> R<()> {
+    let s = state.svc.sandbox(&id).map_err(e)?;
+    wsl_blocking(move |r| ess_ssh::sandbox::stop(r, &s.distro)).await
+}
+
+/// Back to how it was when it was made, then the scenarios chosen for it are planted again.
+#[tauri::command]
+async fn sandbox_reset(state: State<'_, AppState>, id: String) -> R<SandboxMadeAgain> {
+    let _busy = SandboxBusy::take()?;
+    let s = state.svc.sandbox(&id).map_err(e)?;
+    let dir = state.svc.sandbox_dir(&id).map_err(e)?;
+    let (d, p) = (s.distro.clone(), s.port);
+    wsl_blocking(move |r| ess_ssh::sandbox::reset(r, &d, &dir, p)).await?;
+    // the server's host key is new after the import: trust it again
+    if let Ok(k) = ess_ssh::scan_host_key(&[], "127.0.0.1", s.port, Duration::from_secs(10)).await {
+        let _ = state.svc.trust_host_key(&s.server_id, &k.fingerprint);
+    }
+    let airgap = state.svc.settings().map_err(e)?.airgap;
+    let w = ess_core::scenarios::Where { airgap, engine: "wsl", family: ess_core::sandbox::family_for_base(&s.base) };
+    let mut run = ess_ssh::sandbox::ScenarioRun::default();
+    if !s.scenarios.is_empty() {
+        run = match state.svc.terminal_target(&s.server_id) {
+            Ok((server, key, _)) => ess_ssh::sandbox::apply_scenarios(&server, &key, &s.scenarios, w, ess_ssh::Timeouts::default()).await.unwrap_or_else(|_| ess_ssh::sandbox::ScenarioRun { applied: vec![], failed: s.scenarios.clone() }),
+            Err(_) => ess_ssh::sandbox::ScenarioRun { applied: vec![], failed: s.scenarios.clone() },
+        };
+    }
+    state.svc.activity("sandbox", &format!("샌드박스를 처음 상태로 되돌렸습니다: {}", s.name), Some(&s.server_id));
+    Ok(SandboxMadeAgain { applied: run.applied, failed: run.failed })
+}
+
+#[derive(serde::Serialize)]
+struct SandboxMadeAgain {
+    applied: Vec<String>,
+    failed: Vec<String>,
+}
+
+/// Remove the distro and forget the sandbox with its server entry and key. `force` forgets it even when WSL cannot remove
+/// the distro (WSL is gone, or the distro is already gone).
+#[tauri::command]
+async fn sandbox_delete(state: State<'_, AppState>, id: String, force: bool) -> R<()> {
+    let _busy = SandboxBusy::take()?;
+    let s = state.svc.sandbox(&id).map_err(e)?;
+    let dir = state.svc.sandbox_dir(&id).map_err(e)?;
+    let d = s.distro.clone();
+    if let Err(err) = wsl_blocking(move |r| ess_ssh::sandbox::delete(r, &d, &dir)).await {
+        if !force {
+            return Err(err);
+        }
+    }
+    state.svc.sandbox_forget(&id).map_err(e)
 }
 
 #[tauri::command]
@@ -2589,6 +2800,16 @@ pub fn run() {
             console_delete,
             console_open,
             terminal_break,
+            sandbox_status,
+            sandbox_online,
+            sandbox_installed,
+            sandbox_scenarios,
+            sandbox_pick_image,
+            sandbox_create,
+            sandbox_start,
+            sandbox_stop,
+            sandbox_reset,
+            sandbox_delete,
             terminal_resize,
             terminal_close,
             rotate_key,
@@ -2684,6 +2905,8 @@ pub fn run() {
             // Quitting while an AI answer or login is still running: stop that `claude` process too, so it does not
             // outlive the app (killing a child only happens when its task is cancelled, and a quitting process never gets there).
             if let tauri::RunEvent::Exit = event {
+                // sandboxes started by this run stop with the app (WSL would keep them awake otherwise)
+                ess_ssh::sandbox::stop_all(&ess_ssh::sandbox::SystemRunner);
                 if let Some(c) = app.try_state::<AiCancels>() {
                     let running: Vec<_> = c.0.lock().map(|m| m.values().cloned().collect()).unwrap_or_default();
                     for n in &running {

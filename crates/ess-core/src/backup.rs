@@ -161,10 +161,12 @@ fn build(data: &VaultData, opts: BackupOptions, org: Option<OrgBlob>, password: 
     if password.is_empty() {
         return Err(Error::Invalid("backup password is empty".into()));
     }
-    let mut part = VaultData { servers: data.servers.clone(), settings: data.settings.clone(), commands: data.commands.clone(), consoles: data.consoles.clone(), ..Default::default() };
+    // A sandbox exists on this PC only: its server entry and key stay out of a backup (they would point at nothing elsewhere).
+    let (sb_servers, sb_keys) = (data.sandbox_server_ids(), data.sandbox_key_ids());
+    let mut part = VaultData { servers: data.servers.iter().filter(|s| !sb_servers.contains(s.id.as_str())).cloned().collect(), settings: data.settings.clone(), commands: data.commands.clone(), consoles: data.consoles.clone(), ..Default::default() };
     if opts.keys {
         // A temporary certificate login lives in memory only and is never part of a backup.
-        part.keys = data.keys.iter().filter(|k| k.kind != CredKind::Cert).cloned().collect();
+        part.keys = data.keys.iter().filter(|k| k.kind != CredKind::Cert && !sb_keys.contains(k.id.as_str())).cloned().collect();
     }
     if opts.sudo {
         part.sudo = data.sudo.clone();
@@ -413,6 +415,20 @@ mod tests {
             .add_server(NewServer { name: "web".into(), host: "10.0.0.5".into(), port: 22, user: "ops".into(), key_id: kid.clone(), tags: vec!["prod".into()], authorized_options: None })
             .unwrap();
         (d, sid, kid)
+    }
+
+    #[test]
+    fn a_sandbox_stays_out_of_the_backup_but_ordinary_servers_stay_in() {
+        let (mut d, sid, kid) = data_with_server();
+        let sb = crate::Sandbox { id: String::new(), name: "연습".into(), engine: "wsl".into(), distro: String::new(), base: "Ubuntu-24.04".into(), port: 22200, user: "lab".into(), server_id: String::new(), key_id: String::new(), created_at: 0, scenarios: vec![], note: String::new() };
+        let made = d.add_sandbox(&sb, generate_key("샌드박스", 1).unwrap(), None, 1).unwrap();
+        let opts = BackupOptions { keys: true, ..Default::default() };
+        let bytes = create_with_params(&d, opts, "backup-pw", 5, fast()).unwrap();
+        let b = open(&bytes, "backup-pw").unwrap();
+        assert!(b.data.servers.iter().all(|x| x.id != made.server_id), "the sandbox server entry is not in the backup");
+        assert!(b.data.keys.iter().all(|k| k.id != made.key_id), "the sandbox key is not in the backup");
+        assert!(b.data.sandboxes.is_empty());
+        assert!(b.data.servers.iter().any(|x| x.id == sid) && b.data.keys.iter().any(|k| k.id == kid));
     }
 
     #[test]
