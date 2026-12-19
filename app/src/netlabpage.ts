@@ -108,35 +108,38 @@ function consolePane() {
   const pane = h("div", { class: "nl-console" }, tabs, screen, h("div", { class: "nl-row" }, h("span", { class: "nl-prompt" }, prompts.get(dev) ?? ""), input));
   queueMicrotask(() => { screen.scrollTop = screen.scrollHeight; input.focus(); });
   const hint = h("div", { class: "muted small nl-keys" }, t("Tab: 명령 완성 · ?: 다음에 올 수 있는 것 · ↑↓: 이전 명령 · 줄여 써도 됩니다 (예: conf t, sh vlan br)"));
-  const wrap = h("div", { class: "nl-split" }, h("div", { class: "nl-left" }, pane, hint));
+  const wrap = h("div", { class: "nl-wrap" }, pane, hint);
   if (helperOn()) wrap.append(helperPane(dev, input));
   return wrap;
 }
 
-/** 📖 The commands usable at the current prompt, with one-line explanations; a click puts the command in the input. */
+/** 📖 The commands usable at the current prompt, as a strip under the console (like the Linux helper); a click puts the command in the input. */
 function helperPane(dev: string, input: HTMLInputElement) {
-  const box = h("div", { class: "nl-helper", "data-helper": "1" }, h("div", { class: "muted small" }, t("불러오는 중…")));
+  const box = h("div", { class: "helper nl-helper", "data-helper": "1" }, h("div", { class: "muted small" }, t("불러오는 중…")));
   void api.netlabCommands(dev).then((c) => {
     clear(box);
-    const list = h("div", { class: "nl-h-list" });
+    const list = h("div", { class: "hp-list" });
     const fill = () => {
       clear(list);
       const q = helperFilter.trim().toLowerCase();
       const rows = c.items.filter((i) => !q || i.usage.toLowerCase().includes(q) || i.desc.toLowerCase().includes(q));
       if (!rows.length) list.append(h("div", { class: "muted small" }, t("맞는 명령이 없습니다")));
       for (const i of rows) {
-        const usage = h("div", { class: "nl-h-use mono" });
-        for (const part of i.usage.split(/(<[^>]+>)/)) if (part) usage.append(part.startsWith("<") ? h("span", { class: "nl-h-arg" }, part) : part);
-        list.append(h("button", { class: "nl-h-row", type: "button", "data-usage": i.usage, title: t("누르면 입력창에 넣습니다"), onclick: () => {
+        const usage = h("code", { class: "hp-k nl-h-use" });
+        for (const part of i.usage.split(/(<[^>]+>)/)) if (part) usage.append(part.startsWith("<") ? h("span", { class: "hp-ph" }, part) : part);
+        list.append(h("button", { class: "hp-item nl-h-row", type: "button", "data-usage": i.usage, title: `${i.usage} — ${i.desc}\n${t("누르면 입력창에 넣습니다")}`, onclick: () => {
           const cut = i.usage.indexOf("<");
           input.value = cut < 0 ? i.usage : i.usage.slice(0, cut);
           input.focus();
-        } }, usage, h("div", { class: "muted small" }, i.desc)));
+        } }, usage, h("span", { class: "hp-d" }, i.desc)));
       }
     };
     const filter = h("input", { type: "text", class: "nl-h-filter", placeholder: t("명령 찾기"), value: helperFilter, spellcheck: "false" }) as HTMLInputElement;
     filter.addEventListener("input", () => { helperFilter = filter.value; fill(); });
-    box.append(h("div", { class: "nl-h-mode" }, c.mode), h("div", { class: "muted small nl-h-tip" }, c.tip), filter, list);
+    const close = h("button", { class: "hp-x", type: "button", title: t("도우미 숨기기"), onclick: () => { setHelperOn(false); paint(); } }, "✕");
+    box.append(
+      h("div", { class: "hp-top" }, h("div", { class: "hp-head" }, h("b", { class: "nl-h-mode" }, c.mode), ` · ${c.tip}`), filter, close),
+      list);
     fill();
   }).catch(() => { clear(box); });
   return box;
