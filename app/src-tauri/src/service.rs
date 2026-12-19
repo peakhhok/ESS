@@ -96,6 +96,8 @@ pub struct Overview {
     pub commands: Vec<ess_core::CustomCommand>,
     /// 스위치: console devices reached through a serial port (never SSH servers).
     pub consoles: Vec<ess_core::Console>,
+    /// 원격 데스크톱: Windows machines opened with mstsc (the password never leaves the vault).
+    pub rdp: Vec<ess_core::RdpInfo>,
     /// 샌드박스: throw-away Linux systems on this PC (each also appears in `servers`).
     pub sandboxes: Vec<ess_core::Sandbox>,
     /// Member-only mode: this is the temporary workspace, not the personal vault.
@@ -678,7 +680,7 @@ impl Service {
             drop(conns);
             org.sort_by(|a, b| a.name.cmp(&b.name));
             servers.extend(org);
-            Ok(Overview { servers, sudo_servers: v.data.sudo.keys().cloned().collect(), keys, settings: v.data.settings.clone(), commands: v.data.commands.clone(), consoles: v.data.consoles.clone(), sandboxes: v.data.sandboxes.clone(), workspace: v.is_ephemeral() })
+            Ok(Overview { servers, sudo_servers: v.data.sudo.keys().cloned().collect(), keys, settings: v.data.settings.clone(), commands: v.data.commands.clone(), consoles: v.data.consoles.clone(), rdp: v.data.rdp_infos(), sandboxes: v.data.sandboxes.clone(), workspace: v.is_ephemeral() })
         })
     }
 
@@ -1487,6 +1489,30 @@ impl Service {
             v.save(&self.path)?;
             Ok(v.data.consoles.clone())
         })
+    }
+
+    // ---- 원격 데스크톱 (mstsc) -----------------------------------------------------------
+
+    /// Add (empty `id`) or change a host. Returns the whole list (without passwords).
+    pub fn save_rdp(&self, i: &ess_core::RdpInput) -> Result<Vec<ess_core::RdpInfo>> {
+        self.with_vault_mut(|v| {
+            v.data.save_rdp(i)?;
+            v.save(&self.path)?;
+            Ok(v.data.rdp_infos())
+        })
+    }
+
+    pub fn delete_rdp(&self, id: &str) -> Result<Vec<ess_core::RdpInfo>> {
+        self.with_vault_mut(|v| {
+            v.data.delete_rdp(id);
+            v.save(&self.path)?;
+            Ok(v.data.rdp_infos())
+        })
+    }
+
+    /// The host with its password, for handing to mstsc (never returned to the screen).
+    pub fn rdp_host(&self, id: &str) -> Result<ess_core::RdpHost> {
+        self.with_vault(|v| v.data.rdp_host(id).cloned().ok_or_else(|| Error::NotFound("remote desktop host".into())))
     }
 
     // ---- 구성도 (network diagram) --------------------------------------------------------

@@ -4,7 +4,7 @@ import { emit as tauriEmit, listen, type UnlistenFn } from "@tauri-apps/api/even
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 
 /** Commands whose answer is data (logs, files, chats) or is translated where it is drawn (the security report). */
-const AS_IS = new Set(["batch_stage", "batch_unstage", "batch_start", "batch_state", "batch_output", "batch_continue", "batch_stop", "batch_export_csv", "save_export", "batch_open_folder", "vuln_scan", "vuln_latest", "open_window", "window_count", "diagram_get", "diagram_save", "netlab_list", "netlab_start", "netlab_exec", "netlab_complete", "netlab_commands", "netlab_test", "netlab_solution", "security_report", "report_notes", "fetch_logs", "log_sources", "custom_log_list", "custom_log_files", "browser_list", "local_list", "local_roots", "browser_read_text", "browser_search", "chat_get", "chat_list", "ai_ask", "overview", "forward_list", "command_help", "terminal_write", "account_names", "account_history", "session_log_read", "session_log_list", "activity_list", "report_saved_list", "report_saved_latest", "services_list", "service_status", "containers_list", "container_logs", "updates_list", "account_list", "report_saved_read", "command_save", "command_delete", "command_order", "org_call", "serial_ports", "console_save", "console_delete"]);
+const AS_IS = new Set(["batch_stage", "batch_unstage", "batch_start", "batch_state", "batch_output", "batch_continue", "batch_stop", "batch_export_csv", "save_export", "batch_open_folder", "vuln_scan", "vuln_latest", "open_window", "window_count", "diagram_get", "diagram_save", "netlab_list", "netlab_start", "netlab_exec", "netlab_complete", "netlab_commands", "netlab_test", "netlab_solution", "security_report", "report_notes", "fetch_logs", "log_sources", "custom_log_list", "custom_log_files", "browser_list", "local_list", "local_roots", "browser_read_text", "browser_search", "chat_get", "chat_list", "ai_ask", "overview", "forward_list", "command_help", "terminal_write", "account_names", "account_history", "session_log_read", "session_log_list", "activity_list", "report_saved_list", "report_saved_latest", "services_list", "service_status", "containers_list", "container_logs", "updates_list", "account_list", "report_saved_read", "command_save", "command_delete", "command_order", "org_call", "serial_ports", "console_save", "console_delete", "rdp_save", "rdp_delete", "rdp_connect"]);
 
 /** `invoke`, with the sentences the backend wrote (Korean) shown in the language in use. */
 async function invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
@@ -326,6 +326,8 @@ export interface Overview {
   commands: CustomCommand[];
   /** 스위치: devices reached through a serial (COM) port. Never SSH servers. */
   consoles: Console[];
+  /** 원격 데스크톱: Windows machines opened with mstsc (the password stays in the vault). */
+  rdp: RdpHost[];
   /** 샌드박스: throw-away Linux systems on this PC (each also appears in `servers`). */
   sandboxes: Sandbox[];
   /** Organization-member mode: this is the empty temporary workspace, not the personal vault. */
@@ -339,6 +341,10 @@ export interface Console {
   /** Device type, so the helper knows its commands: "cisco", or "" for none. */
   vendor: "" | "cisco"; note: string;
 }
+/** A Windows machine opened with the system's mstsc. */
+export interface RdpHost { id: string; name: string; host: string; port: number; user: string; domain: string; note: string; has_password: boolean }
+/** `password`: null keeps the stored one, "" removes it. */
+export interface RdpInput { id: string; name: string; host: string; port: number; user: string; domain: string; note: string; password: string | null }
 export interface SerialPortEntry { name: string; description: string }
 
 /** A throw-away Linux on this PC (WSL). It owns one ordinary server entry (`server_id`) at 127.0.0.1:`port`. */
@@ -754,10 +760,10 @@ export interface NetlabCmd { usage: string; desc: string }
 export interface NetlabCommands { mode: string; tip: string; items: NetlabCmd[] }
 export interface NetlabGoalResult { label: string; expect: boolean; reached: boolean; pass: boolean; detail: string; hint: string }
 
-export interface BackupSummary { created_at: number; includes: BackupOptions; servers: number; keys: number; passwords: number; sudo: number; history: number; report_notes: number; chats: number; commands: number; consoles: number; org?: boolean }
+export interface BackupSummary { created_at: number; includes: BackupOptions; servers: number; keys: number; passwords: number; sudo: number; history: number; report_notes: number; chats: number; commands: number; consoles: number; rdp?: number; org?: boolean }
 export interface MergeReport {
   servers_added: number; servers_skipped: number; servers_invalid: number; keys_added: number; keys_skipped: number;
-  sudo_added: number; history_added: number; notes_added: number; chats_added: number; commands_added: number; consoles_added: number; settings_applied: boolean; servers_without_key: number; org_restored?: boolean; org_skipped?: boolean;
+  sudo_added: number; history_added: number; notes_added: number; chats_added: number; commands_added: number; consoles_added: number; rdp_added?: number; settings_applied: boolean; servers_without_key: number; org_restored?: boolean; org_skipped?: boolean;
 }
 
 /** The organization feature (beta build): one backend command, dispatched by name. */
@@ -825,6 +831,9 @@ export const api = {
   terminalWrite: (id: string, data: string) => invoke<void>("terminal_write", { id, data }),
   terminalResize: (id: string, cols: number, rows: number) => invoke<void>("terminal_resize", { id, cols, rows }),
   terminalClose: (id: string) => invoke<void>("terminal_close", { id }),
+  rdpSave: (host: RdpInput) => invoke<RdpHost[]>("rdp_save", { host }),
+  rdpDelete: (id: string) => invoke<RdpHost[]>("rdp_delete", { id }),
+  rdpConnect: (id: string) => invoke<void>("rdp_connect", { id }),
   serialPorts: () => invoke<SerialPortEntry[]>("serial_ports"),
   diagramGet: () => invoke<Diagram>("diagram_get"),
   diagramSave: (diagram: Diagram) => invoke<Diagram>("diagram_save", { diagram }),

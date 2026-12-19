@@ -353,6 +353,9 @@ pub struct VaultData {
     /// Switches and routers reached through a serial port (콘솔 장비). Never touched by anything that uses SSH.
     #[serde(default)]
     pub consoles: Vec<crate::console::Console>,
+    /// 원격 데스크톱: Windows machines opened with the system's `mstsc` (the password is kept here, encrypted with the rest). Never touched by anything that uses SSH.
+    #[serde(default)]
+    pub rdp: Vec<crate::rdp::RdpHost>,
     /// 구성도: the user's own picture of the network (blocks, cables, notes).
     #[serde(default)]
     pub diagram: crate::diagram::Diagram,

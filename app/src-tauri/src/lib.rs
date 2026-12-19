@@ -3,6 +3,7 @@
 
 pub mod service;
 mod compare;
+mod rdp;
 mod osv;
 mod batchjob;
 #[cfg(windows)]
@@ -1146,6 +1147,30 @@ fn console_save(state: State<AppState>, device: ess_core::Console) -> R<Vec<ess_
 #[tauri::command]
 fn console_delete(state: State<AppState>, id: String) -> R<Vec<ess_core::Console>> {
     state.svc.delete_console(&id).map_err(e)
+}
+
+#[tauri::command]
+fn rdp_save(state: State<AppState>, host: ess_core::RdpInput) -> R<Vec<ess_core::RdpInfo>> {
+    let list = state.svc.save_rdp(&host).map_err(e)?;
+    state.svc.activity("rdp", &format!("원격 데스크톱 항목을 저장했습니다: {}", host.name.trim().chars().take(80).collect::<String>()), None);
+    Ok(list)
+}
+
+#[tauri::command]
+fn rdp_delete(state: State<AppState>, id: String) -> R<Vec<ess_core::RdpInfo>> {
+    let name = state.svc.rdp_host(&id).map(|h| h.name).unwrap_or_default();
+    let list = state.svc.delete_rdp(&id).map_err(e)?;
+    state.svc.activity("rdp", &format!("원격 데스크톱 항목을 지웠습니다: {name}"), None);
+    Ok(list)
+}
+
+/// Open the host with the system's `mstsc`, the stored account handed over for this one connection.
+#[tauri::command]
+fn rdp_connect(state: State<AppState>, id: String) -> R<()> {
+    let h = state.svc.rdp_host(&id).map_err(e)?;
+    rdp::launch(&h)?;
+    state.svc.activity("rdp", &format!("원격 데스크톱 연결: {} ({})", h.name, h.target()), None);
+    Ok(())
 }
 
 /// Open the serial port of a console device in a terminal. Same event stream (`terminal-<id>`) and same
@@ -3155,6 +3180,9 @@ pub fn run() {
             netlab_test,
             netlab_solution,
             console_delete,
+            rdp_save,
+            rdp_delete,
+            rdp_connect,
             console_open,
             console_open_now,
             terminal_break,

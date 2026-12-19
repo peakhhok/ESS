@@ -94,6 +94,7 @@ async function importFlow(reload: () => Promise<void>) {
       line(t("서버"), sum.servers, true),
       line(t("커스텀 명령어"), sum.commands, true),
       line(t("스위치"), sum.consoles ?? 0, true),
+      line(t("원격 데스크톱"), sum.rdp ?? 0, true),
       line(t("개인키"), sum.keys, inc.keys),
       line(t("저장된 비밀번호"), sum.passwords, inc.keys),
       line(t("sudo 비밀번호"), sum.sudo, inc.sudo),
@@ -113,6 +114,7 @@ async function importFlow(reload: () => Promise<void>) {
         const parts = [t("서버 {0}개 추가", r.servers_added)];
         if (r.commands_added) parts.push(t("커스텀 명령어 {0}개 추가", r.commands_added));
         if (r.consoles_added) parts.push(t("스위치 {0}개 추가", r.consoles_added));
+        if (r.rdp_added) parts.push(t("원격 데스크톱 {0}개 추가", r.rdp_added));
         if (r.keys_added) parts.push(t("키 {0}개 추가", r.keys_added));
         if (r.org_restored) parts.push(t("조직 복원"));
         if (r.org_skipped) parts.push(t("이 PC 에 이미 조직이 있어 백업의 조직은 가져오지 않음"));

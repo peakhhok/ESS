@@ -16,6 +16,7 @@ pub mod localfs;
 pub mod netlab;
 pub mod model;
 pub mod pwpolicy;
+pub mod rdp;
 pub mod rotate;
 pub mod activity;
 pub mod reportstore;
@@ -27,6 +28,7 @@ pub mod vuln;
 
 pub use commands::CustomCommand;
 pub use console::Console;
+pub use rdp::{RdpHost, RdpInfo, RdpInput};
 pub use diagram::Diagram;
 pub use sandbox::Sandbox;
 pub use error::{Error, Result};

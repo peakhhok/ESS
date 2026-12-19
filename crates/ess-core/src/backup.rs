@@ -105,6 +105,7 @@ pub struct BackupSummary {
     pub chats: usize,
     pub commands: usize,
     pub consoles: usize,
+    pub rdp: usize,
     /// The backup carries an organization.
     pub org: bool,
 }
@@ -137,6 +138,7 @@ impl Backup {
             chats: d.chats.len(),
             commands: d.commands.len(),
             consoles: d.consoles.len(),
+            rdp: d.rdp.len(),
             org: self.org.is_some(),
         }
     }
@@ -164,6 +166,8 @@ fn build(data: &VaultData, opts: BackupOptions, org: Option<OrgBlob>, password: 
     // A sandbox exists on this PC only: its server entry and key stay out of a backup (they would point at nothing elsewhere).
     let (sb_servers, sb_keys) = (data.sandbox_server_ids(), data.sandbox_key_ids());
     let mut part = VaultData { servers: data.servers.iter().filter(|s| !sb_servers.contains(s.id.as_str())).cloned().collect(), settings: data.settings.clone(), commands: data.commands.clone(), consoles: data.consoles.clone(), diagram: data.diagram.clone(), ..Default::default() };
+    // Windows hosts (원격 데스크톱) go along; their passwords only with the keys (the same choice as the other passwords).
+    part.rdp = data.rdp.iter().cloned().map(|mut h| { if !opts.keys { h.password = None; } h }).collect();
     if opts.keys {
         // A temporary certificate login lives in memory only and is never part of a backup.
         part.keys = data.keys.iter().filter(|k| k.kind != CredKind::Cert && !sb_keys.contains(k.id.as_str())).cloned().collect();
@@ -229,6 +233,7 @@ pub struct MergeReport {
     pub chats_added: usize,
     pub commands_added: usize,
     pub consoles_added: usize,
+    pub rdp_added: usize,
     pub settings_applied: bool,
     /// Servers now in the vault whose login key is not there (a backup without keys): they need a key
     /// chosen (edit the server) before they can connect.
@@ -379,6 +384,18 @@ pub fn merge(vault: &mut VaultData, backup: Backup, opts: MergeOptions) -> Merge
         if !c.id.is_empty() && port_is_sane(&c.port) && c.checked().is_ok() && known_consoles.insert(c.id.clone()) {
             vault.consoles.push(c);
             r.consoles_added += 1;
+        }
+    }
+
+    let mut known_rdp: HashSet<String> = vault.rdp.iter().map(|c| c.id.clone()).collect();
+    for h in b.rdp.into_iter().take(MAX_ITEMS) {
+        if vault.rdp.len() >= crate::rdp::RDP_MAX {
+            break;
+        }
+        let ok = !h.id.is_empty() && crate::rdp::host_is_sane(&h.host) && h.port != 0 && !h.name.trim().is_empty() && h.name.chars().count() <= crate::rdp::RDP_NAME_MAX;
+        if ok && known_rdp.insert(h.id.clone()) {
+            vault.rdp.push(h);
+            r.rdp_added += 1;
         }
     }
 

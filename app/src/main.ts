@@ -7,6 +7,7 @@ import { renderSudo } from "./sudopage";
 import { chooseSecurityServer, renderSecurity } from "./securitypage";
 import { renderFleet } from "./fleetpage";
 import { renderBatch } from "./batchpage";
+import { renderRdp } from "./rdppage";
 import { renderDashboard } from "./dashboard";
 import { chooseOpsServer, renderAccounts, renderContainers, renderSchedules, renderServices, renderUpdates, renderVulns } from "./opspages";
 import { renderLogs } from "./logpage";
@@ -27,7 +28,7 @@ import { renderNetlab } from "./netlabpage";
 import { renderSandbox, sandboxMenuOn } from "./sandboxpage";
 
 import { t } from "./i18n";
-type View = "dashboard" | "servers" | "switch" | "netmap" | "netlab" | "sandbox" | "commands" | "logs" | "customlogs" | "status" | "security" | "saved" | "fleet" | "services" | "containers" | "updates" | "batch" | "vulns" | "schedules" | "accounts" | "firewall" | "sudo" | "keys" | "tools" | "esslog" | "org" | "orgdash" | "orgservers" | "orggrants" | "orgaudit" | "orgsessions" | "orgsettings" | "settings";
+type View = "dashboard" | "servers" | "switch" | "netmap" | "netlab" | "sandbox" | "commands" | "logs" | "customlogs" | "status" | "security" | "saved" | "fleet" | "services" | "containers" | "updates" | "batch" | "rdp" | "vulns" | "schedules" | "accounts" | "firewall" | "sudo" | "keys" | "tools" | "esslog" | "org" | "orgdash" | "orgservers" | "orggrants" | "orgaudit" | "orgsessions" | "orgsettings" | "settings";
 
 // The browser's own right-click menu (back, reload, save as, print, developer tools) means nothing in this app.
 // Menus the app draws itself call preventDefault first; what is left is plain space. Text fields and a selected
@@ -50,7 +51,7 @@ let workspace = false;
 /** In that mode: is the member signed in to the organization? Until then only the login is shown, no menu. */
 let memberSignedIn = false;
 /** Pages that belong to the personal vault and have no place in the workspace. */
-const WORKSPACE_HIDDEN: View[] = ["switch", "netmap", "netlab", "sandbox", "dashboard", "commands", "keys", "customlogs", "esslog", "saved", "fleet", "sudo", "vulns", "batch"];
+const WORKSPACE_HIDDEN: View[] = ["switch", "netmap", "netlab", "sandbox", "dashboard", "commands", "keys", "customlogs", "esslog", "saved", "fleet", "sudo", "vulns", "batch", "rdp"];
 function applyShellMode() {
   const shell = root.querySelector<HTMLElement>(".shell");
   shell?.classList.toggle("ws-login", workspace && !memberSignedIn);
@@ -125,7 +126,7 @@ window.addEventListener("ess-ai-toggle", () => document.querySelector(".nav .nav
 
 // ---- menu order: press and hold an item, then drag it to a new place (saved on this PC) ----
 // Top level: 서버 (a group holding the pages that only make sense with servers), 보안 리포트, 도구, 설정.
-const NAV_DEFAULT = ["dashboard", "servers", "network", "sandbox", "security", "ops", "tools", "esslog", "settings"];
+const NAV_DEFAULT = ["dashboard", "servers", "network", "rdp", "sandbox", "security", "ops", "tools", "esslog", "settings"];
 /** The beta build (with the organization feature) adds 조직 after 도구. */
 let orgOn = false;
 /** The pages of the organization (host PC), each a page of the left menu. */
@@ -147,7 +148,7 @@ window.addEventListener("ess-goto", (e) => {
 });
 // the servers an organization login may reach were (re)listed: the server list picks them up
 window.addEventListener("ess-org-listed", () => { void load().then(() => { if (view === "servers") paintContent(); }).catch(() => {}); });
-const navDefault = () => (orgOn ? ["dashboard", "servers", "network", "sandbox", "security", "ops", "tools", "org", "esslog", "settings"] : NAV_DEFAULT);
+const navDefault = () => (orgOn ? ["dashboard", "servers", "network", "rdp", "sandbox", "security", "ops", "tools", "org", "esslog", "settings"] : NAV_DEFAULT);
 /** The pages inside the 서버 group, in this order. */
 const SERVER_PAGES: View[] = ["servers", "commands", "keys", "logs", "customlogs", "status", "firewall", "sudo"];
 const inServerGroup = (v: View) => SERVER_PAGES.includes(v);
@@ -311,6 +312,7 @@ function paintNav() {
     dashboard: item("dashboard", t("🏠 대시보드")),
     servers: serverGroup(),
     ...(!workspace ? { network: pageGroup("network", t("🌐 네트워크"), [["netmap", t("🗺 구성도")], ["switch", t("🔀 스위치 연결")]]) } : {}),
+    ...(!workspace ? { rdp: item("rdp", t("🪟 원격 데스크톱")) } : {}),
     ...(sandboxMenuOn() && !workspace ? { sandbox: pageGroup("sandbox", t("🧪 샌드박스"), [["sandbox", t("🐧 리눅스")], ["netlab", t("🔀 스위치")]]) } : {}),
     security: workspace ? item("security", t("🔍 보안 리포트")) : pageGroup("security", t("🔍 보안 리포트"), [["security", t("리포트 생성")], ["fleet", t("🧭 일괄 점검")], ["saved", t("🗂 저장된 리포트")], ["vulns", t("🛡 취약점")]]),
     ops: pageGroup("ops", t("🛠 서버 운영"), [["services", t("🧩 서비스")], ["containers", t("🐳 컨테이너")], ["updates", t("⬆ 업데이트")], ["schedules", t("⏰ 예약 작업")], ["accounts", t("👤 계정 목록")], ["batch", t("📜 일괄 작업")]]), tools: item("tools", t("🧰 운용 도구")), esslog: item("esslog", t("📋 ESS 로그")), ...(orgOn ? { org: orgIsHost ? pageGroup("org", t("🏢 조직"), [["org", t("구성원")], ["orgservers", t("서버")], ["orggrants", t("접속 권한")], ["orgsessions", t("세션 기록")], ["orgaudit", t("감사")], ["orgsettings", t("조직 설정")]]) : item("org", t("🏢 조직")) } : {}), settings: item("settings", t("⚙  설정")),
@@ -397,6 +399,7 @@ function paintContent() {
   else if (view === "containers") renderContainers(content, overview);
   else if (view === "updates") renderUpdates(content, overview);
   else if (view === "batch") renderBatch(content, overview);
+  else if (view === "rdp") renderRdp(content, overview);
   else if (view === "vulns") renderVulns(content, overview, (id) => { chooseOpsServer("updates", id); view = "updates"; paintContent(); paintNav(); });
   else if (view === "schedules") renderSchedules(content, overview);
   else if (view === "accounts") renderAccounts(content, overview);
