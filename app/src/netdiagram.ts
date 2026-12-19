@@ -15,7 +15,7 @@ export async function loadDiagram(ov: Overview): Promise<Diagram> {
   if (!d.migrated) {
     const nodes: DiagNode[] = [...d.nodes];
     (ov.consoles ?? []).forEach((c, i) => {
-      nodes.push({ id: newId(), kind: "switch", x: 60 + (i % 5) * 170, y: 60 + Math.floor(i / 5) * 130, w: 0, h: 0, name: c.name, ip: "", model: "", location: "", note: c.note, port: c.port, baud: c.baud });
+      nodes.push({ id: newId(), kind: "switch", x: 60 + (i % 5) * 170, y: 60 + Math.floor(i / 5) * 130, w: 0, h: 0, name: c.name, ip: "", model: "", location: "", note: c.note, port: c.port, baud: c.baud, sync_location: false });
     });
     d = await api.diagramSave({ ...d, nodes, migrated: true });
   }

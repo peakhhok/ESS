@@ -44,6 +44,9 @@ pub struct DiagNode {
     pub port: String,
     #[serde(default)]
     pub baud: u32,
+    /// Zone only: blocks lying inside it get the zone's name as part of their 위치 (worked out when shown, never copied).
+    #[serde(default)]
+    pub sync_location: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -127,6 +130,7 @@ impl Diagram {
                 },
                 port,
                 baud,
+                sync_location: zone && n.sync_location,
             });
         }
         let mut link_ids = HashSet::new();
@@ -178,7 +182,7 @@ mod tests {
     use super::*;
 
     fn node(id: &str, kind: &str) -> DiagNode {
-        DiagNode { id: id.into(), kind: kind.into(), x: 10.0, y: 20.0, w: 0.0, h: 0.0, name: " SW1 ".into(), ip: "10.0.0.2".into(), model: String::new(), location: String::new(), note: String::new(), port: String::new(), baud: 0 }
+        DiagNode { id: id.into(), kind: kind.into(), x: 10.0, y: 20.0, w: 0.0, h: 0.0, name: " SW1 ".into(), ip: "10.0.0.2".into(), model: String::new(), location: String::new(), note: String::new(), port: String::new(), baud: 0, sync_location: false }
     }
 
     #[test]

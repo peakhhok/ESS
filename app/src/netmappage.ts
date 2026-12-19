@@ -68,7 +68,7 @@ function build(page: HTMLElement, nav: NetmapNav) {
 
   // ---------------------------------------------------------------- toolbar
   const addNode = (kind: DiagKind, x: number, y: number) => {
-    const n: DiagNode = { id: newId(), kind, x: snap(Math.max(0, x)), y: snap(Math.max(0, y)), w: kind === "zone" ? 300 : 0, h: kind === "zone" ? 180 : 0, name: kind === "label" ? t("글상자") : kind === "zone" ? t("구역") : "", ip: "", model: "", location: "", note: "", port: "", baud: 0 };
+    const n: DiagNode = { id: newId(), kind, x: snap(Math.max(0, x)), y: snap(Math.max(0, y)), w: kind === "zone" ? 300 : 0, h: kind === "zone" ? 180 : 0, name: kind === "label" ? t("글상자") : kind === "zone" ? t("구역") : "", ip: "", model: "", location: "", note: "", port: "", baud: 0, sync_location: false };
     d.nodes.push(n);
     sel = { type: "node", id: n.id };
     changed(); paint();
@@ -220,7 +220,7 @@ function build(page: HTMLElement, nav: NetmapNav) {
     };
     const up = () => {
       window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", up);
-      if (moved && !linkMode) { changed(); if (group.length === 1 && multi.length && !multi.includes(n.id)) { multi = []; paint(); } return; }
+      if (moved && !linkMode) { changed(); if (group.length === 1 && multi.length && !multi.includes(n.id)) { multi = []; paint(); } else if (sel && sel.type === "node") paintPanel(); return; }
       // a click
       if (linkMode && n.kind !== "label" && n.kind !== "zone") {
         if (!linkFrom) linkFrom = n.id;
@@ -310,6 +310,22 @@ function build(page: HTMLElement, nav: NetmapNav) {
     return h("label", { class: "nm-f" }, h("span", { class: "muted small" }, label), input);
   };
 
+  // zones that have "구역 동기화" on and hold a block, outermost first ("본관 › 3층"): their names are shown as part of its 위치
+  const zonePath = (n: DiagNode) => {
+    const ns = size(n);
+    return d.nodes
+      .filter((z) => z.kind === "zone" && z.sync_location && z !== n && n.x >= z.x && n.y >= z.y && n.x + ns.w <= z.x + size(z).w && n.y + ns.h <= z.y + size(z).h)
+      .sort((a, b) => size(b).w * size(b).h - size(a).w * size(a).h)
+      .map((z) => z.name.trim())
+      .filter(Boolean)
+      .join(" › ");
+  };
+  const locationField = (n: DiagNode) => {
+    const f = text(t("위치"), n.location, (v) => { n.location = v; }, { ph: t("예) 본관 3층 통신실") });
+    const zp = zonePath(n);
+    if (zp) f.append(h("div", { class: "muted small nm-auto", "data-auto-loc": "" }, t("📍 구역에서 자동: {0}", zp)));
+    return f;
+  };
   // a zone's title sits in the panel head with an edit button (it is typed in place); below it, what lies inside the zone
   const zoneHead = (z: DiagNode) => {
     const row = h("div", { class: "nm-p-h nm-zh" });
@@ -399,13 +415,17 @@ function build(page: HTMLElement, nav: NetmapNav) {
       panel.append(h("button", { class: "btn small ghost nm-back", type: "button", onclick: () => { sel = null; multi = []; paint(); } }, t("← 장비 목록")), n.kind === "zone" ? zoneHead(n) : h("div", { class: "nm-p-h" }, h("b", {}, `${k.icon} ${t(k.label)}`)));
       if (n.kind === "label" || n.kind === "zone") {
         if (n.kind === "label") panel.append(text(t("글"), n.name, (v) => { n.name = v; }));
-        if (n.kind === "zone") panel.append(h("div", { class: "muted small" }, t("구역은 오른쪽 아래 모서리를 끌어서 크기를 바꿉니다. 층·전산실 같은 묶음을 표시할 때 씁니다.")), zoneMembers(n));
+        if (n.kind === "zone") panel.append(h("div", { class: "muted small" }, t("구역은 오른쪽 아래 모서리를 끌어서 크기를 바꿉니다. 층·전산실 같은 묶음을 표시할 때 씁니다.")),
+          h("label", { class: "nm-sync", title: t("켜면 이 구역 안의 장비 위치에 구역 이름이 자동으로 들어갑니다. 장비를 밖으로 옮기면 빠집니다.") },
+            h("input", { type: "checkbox", "data-act": "sync", checked: n.sync_location, onchange: (e: Event) => { n.sync_location = (e.target as HTMLInputElement).checked; changed(); paint(); } }),
+            h("span", {}, t("구역 동기화 — 안의 장비 위치에 이 구역 이름 넣기"))),
+          zoneMembers(n));
       } else {
         panel.append(
           text(t("이름"), n.name, (v) => { n.name = v; }, { ph: t("예) 3층 IDF 스위치") }),
           text(t("IP 주소"), n.ip, (v) => { n.ip = v; }, { mono: true, ph: "10.0.0.2" }),
           text(t("모델"), n.model, (v) => { n.model = v; }, { ph: "Catalyst 2960" }),
-          text(t("위치"), n.location, (v) => { n.location = v; }, { ph: t("예) 본관 3층 통신실") }),
+          locationField(n),
           text(t("메모"), n.note, (v) => { n.note = v; }, { area: true }));
         if (n.kind === "switch" || n.kind === "router" || n.kind === "firewall" || n.kind === "other") panel.append(consoleFields(n));
         const mine = d.links.filter((l) => l.a === n.id || l.b === n.id);

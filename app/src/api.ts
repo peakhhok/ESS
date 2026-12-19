@@ -743,7 +743,7 @@ export interface DiskReport { devices: DiskDev[]; filesystems: DiskFs[]; raid: s
 
 export interface BackupOptions { keys: boolean; sudo: boolean; history: boolean; chats: boolean; org?: boolean }
 export type DiagKind = "switch" | "router" | "firewall" | "server" | "pc" | "ap" | "other" | "label" | "zone";
-export interface DiagNode { id: string; kind: DiagKind; x: number; y: number; w: number; h: number; name: string; ip: string; model: string; location: string; note: string; port: string; baud: number }
+export interface DiagNode { id: string; kind: DiagKind; x: number; y: number; w: number; h: number; name: string; ip: string; model: string; location: string; note: string; port: string; baud: number; sync_location: boolean }
 export interface DiagLink { id: string; a: string; b: string; a_port: string; b_port: string; note: string }
 export interface Diagram { nodes: DiagNode[]; links: DiagLink[]; migrated: boolean }
 
