@@ -300,7 +300,9 @@ fn a_file_with_the_wrong_mode_is_only_a_hint_not_a_broken_configuration() {
     let st = fx.status();
     assert!(st.valid, "not broken: {}", st.problem);
     assert!(st.problem.is_empty());
-    assert!(st.notes.iter().any(|n| n.contains("bad permissions")), "{:?}", st.notes);
+    // the note is whatever `visudo -c` says about it: sudo's own visudo warns, sudo-rs's (Ubuntu 25.10+) does not
+    let says = std::process::Command::new("visudo").arg("-c").output().map(|o| String::from_utf8_lossy(&o.stdout).to_string() + &String::from_utf8_lossy(&o.stderr)).unwrap_or_default().contains("bad permissions");
+    assert_eq!(st.notes.iter().any(|n| n.contains("bad permissions")), says, "{:?}", st.notes);
     let f = st.files.iter().find(|f| f.path == loose).unwrap();
     assert!(f.ignored.is_empty(), "0644 root:root is still read by sudo: {}", f.ignored);
     // and changing still works, and closing again too
