@@ -1701,7 +1701,7 @@ pre.folded { max-height: none !important; overflow: hidden !important; }
 .nm-zh { display: flex; align-items: center; gap: 8px; }
 .nm-zh-n { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .nm-zh-in { flex: 1; min-width: 0; }
-.nm-sync { display: flex; align-items: flex-start; gap: 6px; margin: 8px 0; font-size: 13px; cursor: pointer; }
+.nm-sync { display: flex; align-items: flex-start; gap: 6px; margin: 12px 0 4px; padding-top: 10px; border-top: 1px solid var(--border, #3a3f4b); font-size: 13px; cursor: pointer; }
 .nm-sync input { margin-top: 2px; }
 .nm-auto { margin-top: 2px; }
 .sbx-step { font-size: 13px; }

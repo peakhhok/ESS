@@ -443,10 +443,10 @@ function build(page: HTMLElement, nav: NetmapNav) {
       if (n.kind === "label" || n.kind === "zone") {
         if (n.kind === "label") panel.append(text(t("글"), n.name, (v) => { n.name = v; }));
         if (n.kind === "zone") panel.append(h("div", { class: "muted small" }, t("구역은 오른쪽 아래 모서리를 끌어서 크기를 바꿉니다. 층·전산실 같은 묶음을 표시할 때 씁니다.")),
+          zoneMembers(n),
           h("label", { class: "nm-sync", title: t("켜면 이 구역 안의 장비 위치에 구역 이름이 자동으로 들어갑니다. 장비를 밖으로 옮기면 빠집니다.") },
             h("input", { type: "checkbox", "data-act": "sync", checked: n.sync_location, onchange: (e: Event) => { n.sync_location = (e.target as HTMLInputElement).checked; changed(); paint(); } }),
-            h("span", {}, t("구역 동기화 — 안의 장비 위치에 이 구역 이름 넣기"))),
-          zoneMembers(n));
+            h("span", {}, t("구역 동기화 — 안의 장비 위치에 이 구역 이름 넣기"))));
       } else {
         panel.append(
           text(t("이름"), n.name, (v) => { n.name = v; }, { ph: t("예) 3층 IDF 스위치") }),
