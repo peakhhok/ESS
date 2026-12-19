@@ -238,6 +238,10 @@ pub struct Finding {
     pub summary: String,
     pub published: Option<String>,
     pub url: Option<String>,
+    /// What the distribution itself says about a vulnerability it has not fixed: `open` (acknowledged, fix pending),
+    /// `wait` (not assessed yet) or `skip` (judged not worth fixing). Empty = not recorded (older reports).
+    #[serde(default)]
+    pub verdict: String,
 }
 
 /// CVSS v3.x base score from a vector like `CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H`.
@@ -386,6 +390,39 @@ fn grade_and_score(v: &Value, ecosystem: &str, pkg: &Pkg) -> (Option<f32>, Strin
     (None, "unknown".to_string(), None)
 }
 
+/// The distribution's own word for how it treats an unfixed vulnerability (Debian `urgency`, Ubuntu `priority`…).
+fn vendor_word(v: &Value, ecosystem: &str, pkg: &Pkg) -> Option<String> {
+    let mut words: Vec<String> = Vec::new();
+    for a in v.get("affected").and_then(Value::as_array).into_iter().flatten() {
+        let p = a.get("package");
+        if p.and_then(|p| p.get("name")).and_then(Value::as_str) == Some(pkg.name.as_str()) && p.and_then(|p| p.get("ecosystem")).and_then(Value::as_str) == Some(ecosystem) {
+            for k in ["urgency", "priority"] {
+                if let Some(w) = a.get("ecosystem_specific").and_then(|e| e.get(k)).and_then(Value::as_str) {
+                    words.push(w.to_string());
+                }
+            }
+        }
+    }
+    for s in v.get("severity").and_then(Value::as_array).into_iter().flatten() {
+        let ty = s.get("type").and_then(Value::as_str).unwrap_or("");
+        if !ty.starts_with("CVSS") {
+            if let Some(w) = s.get("score").and_then(Value::as_str) {
+                words.push(w.to_string());
+            }
+        }
+    }
+    words.into_iter().map(|w| w.trim().to_ascii_lowercase()).find(|w| !w.is_empty())
+}
+
+/// One scale for every distribution: `open` / `wait` / `skip` from the distribution's word (see [`Finding::verdict`]).
+fn verdict_of(word: Option<&str>) -> &'static str {
+    match word {
+        Some("unimportant" | "negligible") => "skip",
+        None | Some("not yet assigned" | "untriaged" | "unknown" | "undetermined" | "needs-triage") => "wait",
+        Some(_) => "open",
+    }
+}
+
 fn cut(s: &str, max: usize) -> String {
     let one: String = s.split_whitespace().collect::<Vec<_>>().join(" ");
     if one.chars().count() <= max {
@@ -401,6 +438,7 @@ pub fn findings_from(resp: &Value, ecosystem: &str, pkg: &Pkg) -> Vec<Finding> {
     for v in resp.get("vulns").and_then(Value::as_array).into_iter().flatten() {
         let Some(id) = v.get("id").and_then(Value::as_str) else { continue };
         let (score, grade, vector) = grade_and_score(v, ecosystem, pkg);
+        let verdict = verdict_of(vendor_word(v, ecosystem, pkg).as_deref()).to_string();
         let summary = v.get("summary").and_then(Value::as_str).filter(|s| !s.trim().is_empty()).or_else(|| v.get("details").and_then(Value::as_str)).map(|s| cut(s, 240)).unwrap_or_default();
         let url = v
             .get("references")
@@ -421,6 +459,7 @@ pub fn findings_from(resp: &Value, ecosystem: &str, pkg: &Pkg) -> Vec<Finding> {
             summary,
             published: v.get("published").and_then(Value::as_str).map(|s| s.chars().take(10).collect()),
             url,
+            verdict,
         });
     }
     out
@@ -453,12 +492,13 @@ fn grade_rank(g: &str) -> u8 {
     }
 }
 
-/// Most serious first: by score, then grade, then name.
+/// Patched ones first (they are what the screen lists, and what survives the size cap), then most serious: by grade, score, name.
 pub fn sort_findings(f: &mut [Finding]) {
     f.sort_by(|a, b| {
         let (sa, sb) = (a.score.unwrap_or(-1.0), b.score.unwrap_or(-1.0));
-        grade_rank(&b.grade)
-            .cmp(&grade_rank(&a.grade))
+        b.fixed.is_some().cmp(&a.fixed.is_some())
+            .then(grade_rank(&b.grade)
+            .cmp(&grade_rank(&a.grade)))
             .then(sb.partial_cmp(&sa).unwrap_or(std::cmp::Ordering::Equal))
             .then_with(|| a.package.cmp(&b.package))
             .then_with(|| a.id.cmp(&b.id))
@@ -507,6 +547,9 @@ pub struct VulnItem {
     pub url: Option<String>,
     /// Not in the previous report.
     pub new: bool,
+    /// One scale for every distribution: `fix` (a patched version exists: update), `open` (no patch, the distribution
+    /// acknowledges it), `wait` (the distribution has not assessed it yet) or `skip` (the distribution judges it not worth fixing).
+    pub state: String,
 }
 
 /// One row of the screen: a package with everything known about it.
@@ -518,10 +561,16 @@ pub struct PkgGroup {
     pub fixed: Option<String>,
     /// How many of its vulnerabilities have no fix yet.
     pub unfixed: usize,
+    /// Worst of the items that need attention (`fix` and `open`); `unknown` when there are none.
     pub score: Option<f32>,
     pub grade: String,
     pub count: usize,
     pub new: usize,
+    /// How many items are in each state (see [`VulnItem::state`]).
+    pub fix: usize,
+    pub open: usize,
+    pub wait: usize,
+    pub skip: usize,
     pub items: Vec<VulnItem>,
 }
 
@@ -549,6 +598,32 @@ pub struct VulnPoint {
     pub high: usize,
 }
 
+fn state_of(fixed: &Option<String>, verdict: &str) -> &'static str {
+    if fixed.is_some() {
+        "fix"
+    } else {
+        match verdict {
+            "open" => "open",
+            "skip" => "skip",
+            _ => "wait", // not assessed, or an older report that did not record it
+        }
+    }
+}
+
+fn state_rank(s: &str) -> u8 {
+    match s {
+        "fix" => 3,
+        "open" => 2,
+        "wait" => 1,
+        _ => 0,
+    }
+}
+
+/// Items that need attention: a patch exists, or the distribution acknowledges the problem.
+fn counts(state: &str) -> bool {
+    state == "fix" || state == "open"
+}
+
 /// `(package, installed, item)` for every vulnerability, notices merged per CVE.
 fn items_of(findings: &[Finding]) -> Vec<(String, String, VulnItem)> {
     // the most specific notice (fewest CVEs) speaks first, so a bundle notice does not lend its score to every CVE it lists
@@ -565,6 +640,11 @@ fn items_of(findings: &[Finding]) -> Vec<(String, String, VulnItem)> {
                     }
                     if it.fixed.is_none() {
                         it.fixed = f.fixed.clone();
+                    }
+                    // notices of one CVE may disagree: the most serious reading stands
+                    let st = state_of(&f.fixed, &f.verdict);
+                    if state_rank(st) > state_rank(&it.state) {
+                        it.state = st.to_string();
                     }
                     if it.score.is_none() && f.score.is_some() {
                         it.score = f.score;
@@ -586,7 +666,7 @@ fn items_of(findings: &[Finding]) -> Vec<(String, String, VulnItem)> {
                 None => {
                     out.insert(
                         (f.package.clone(), k.clone()),
-                        (f.installed.clone(), VulnItem { cve: k, ids: vec![f.id.clone()], fixed: f.fixed.clone(), score: f.score, grade: f.grade.clone(), vector: f.vector.clone(), summary: f.summary.clone(), published: f.published.clone(), url: f.url.clone(), new: false }),
+                        (f.installed.clone(), VulnItem { cve: k, ids: vec![f.id.clone()], fixed: f.fixed.clone(), score: f.score, grade: f.grade.clone(), vector: f.vector.clone(), summary: f.summary.clone(), published: f.published.clone(), url: f.url.clone(), new: false, state: state_of(&f.fixed, &f.verdict).to_string() }),
                     );
                 }
             }
@@ -602,7 +682,7 @@ fn item_key(package: &str, it: &VulnItem) -> String {
 fn group(items: Vec<(String, String, VulnItem)>) -> Vec<PkgGroup> {
     let mut by: BTreeMap<String, PkgGroup> = BTreeMap::new();
     for (package, installed, it) in items {
-        let g = by.entry(package.clone()).or_insert_with(|| PkgGroup { package, installed, fixed: None, unfixed: 0, score: None, grade: "unknown".into(), count: 0, new: 0, items: vec![] });
+        let g = by.entry(package.clone()).or_insert_with(|| PkgGroup { package, installed, fixed: None, unfixed: 0, score: None, grade: "unknown".into(), count: 0, new: 0, fix: 0, open: 0, wait: 0, skip: 0, items: vec![] });
         g.count += 1;
         g.new += it.new as usize;
         match &it.fixed {
@@ -610,7 +690,14 @@ fn group(items: Vec<(String, String, VulnItem)>) -> Vec<PkgGroup> {
             Some(f) if g.fixed.as_ref().is_none_or(|c| loose_cmp(f, c) == std::cmp::Ordering::Greater) => g.fixed = Some(f.clone()),
             Some(_) => {}
         }
-        if (grade_rank(&it.grade), (it.score.unwrap_or(-1.0) * 10.0) as i32) > (grade_rank(&g.grade), (g.score.unwrap_or(-1.0) * 10.0) as i32) {
+        match it.state.as_str() {
+            "fix" => g.fix += 1,
+            "open" => g.open += 1,
+            "wait" => g.wait += 1,
+            _ => g.skip += 1,
+        }
+        // the row's grade is about what needs attention, not about entries the distribution has not judged or has dismissed
+        if counts(&it.state) && (grade_rank(&it.grade), (it.score.unwrap_or(-1.0) * 10.0) as i32) > (grade_rank(&g.grade), (g.score.unwrap_or(-1.0) * 10.0) as i32) {
             g.grade = it.grade.clone();
             g.score = it.score;
         }
@@ -619,7 +706,7 @@ fn group(items: Vec<(String, String, VulnItem)>) -> Vec<PkgGroup> {
     let mut v: Vec<PkgGroup> = by.into_values().collect();
     for g in &mut v {
         g.items.sort_by(|a, b| {
-            grade_rank(&b.grade).cmp(&grade_rank(&a.grade)).then((b.score.unwrap_or(-1.0)).partial_cmp(&a.score.unwrap_or(-1.0)).unwrap_or(std::cmp::Ordering::Equal)).then_with(|| a.cve.cmp(&b.cve))
+            state_rank(&b.state).cmp(&state_rank(&a.state)).then(grade_rank(&b.grade).cmp(&grade_rank(&a.grade))).then((b.score.unwrap_or(-1.0)).partial_cmp(&a.score.unwrap_or(-1.0)).unwrap_or(std::cmp::Ordering::Equal)).then_with(|| a.cve.cmp(&b.cve))
         });
     }
     v.sort_by(|a, b| {
@@ -636,7 +723,7 @@ pub fn view_of(mut reports: Vec<VulnReport>) -> VulnView {
         .iter()
         .map(|r| {
             let it = items_of(&r.findings);
-            VulnPoint { at: r.at, total: it.len(), critical: it.iter().filter(|x| x.2.grade == "critical").count(), high: it.iter().filter(|x| x.2.grade == "high").count() }
+            VulnPoint { at: r.at, total: it.len(), critical: it.iter().filter(|x| counts(&x.2.state) && x.2.grade == "critical").count(), high: it.iter().filter(|x| counts(&x.2.state) && x.2.grade == "high").count() }
         })
         .collect();
     let Some(mut last) = reports.pop() else { return VulnView::default() };
@@ -780,7 +867,7 @@ mod tests {
 
     #[test]
     fn the_view_has_one_row_per_package_with_notices_merged_per_cve() {
-        let f = |p: &str, id: &str, cves: &[&str], g: &str, score: Option<f32>, fixed: Option<&str>| Finding { id: id.into(), cves: cves.iter().map(|c| c.to_string()).collect(), package: p.into(), installed: "1.0".into(), fixed: fixed.map(str::to_string), score, grade: g.into(), vector: None, summary: String::new(), published: None, url: None };
+        let f = |p: &str, id: &str, cves: &[&str], g: &str, score: Option<f32>, fixed: Option<&str>| Finding { id: id.into(), cves: cves.iter().map(|c| c.to_string()).collect(), package: p.into(), installed: "1.0".into(), fixed: fixed.map(str::to_string), score, grade: g.into(), vector: None, summary: String::new(), published: None, url: None, verdict: String::new() };
         let r = |at: u64, v: Vec<Finding>| VulnReport { id: at.to_string(), server_id: "s".into(), server_name: "n".into(), at, os: "x".into(), installed: 10, asked: 10, findings: v, cut: false };
         // openssl: two CVEs, each listed by its own record and by the notice that fixed both (which carries a higher score)
         let cur = vec![
@@ -808,8 +895,40 @@ mod tests {
     }
 
     #[test]
+    fn every_distribution_is_read_on_one_scale() {
+        let q = Pkg { name: "curl".into(), version: "8.14.1-2".into() };
+        let sev = json!([{"type": "CVSS_V3", "score": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"}]);
+        let deb = |urgency: &str| json!({"vulns": [{"id": "DEBIAN-CVE-2025-1", "severity": sev, "affected": [{"package": {"name": "curl", "ecosystem": "Debian:13"}, "ecosystem_specific": {"urgency": urgency}, "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "0"}]}]}]}]});
+        let verdict = |urgency: &str| findings_from(&deb(urgency), "Debian:13", &q).remove(0).verdict;
+        assert_eq!(verdict("not yet assigned"), "wait");
+        assert_eq!(verdict("unimportant"), "skip");
+        assert_eq!(verdict("medium"), "open");
+        assert_eq!(verdict("end-of-life"), "open");
+        // Ubuntu words its priority in the severity list
+        let ub = json!({"vulns": [{"id": "UBUNTU-CVE-2025-2", "severity": [{"type": "Ubuntu", "score": "negligible"}], "affected": []}]});
+        assert_eq!(findings_from(&ub, "Ubuntu:22.04:LTS", &q)[0].verdict, "skip");
+        // a record with no word at all is simply not assessed; a fixed one is always "fix"
+        let bare = json!({"vulns": [{"id": "RLSA-2025:1", "affected": []}]});
+        assert_eq!(findings_from(&bare, "Rocky Linux:8", &q)[0].verdict, "wait");
+        assert_eq!(state_of(&Some("1.2".into()), "skip"), "fix");
+        assert_eq!(state_of(&None, ""), "wait", "older reports did not record it");
+    }
+
+    #[test]
+    fn rows_are_graded_by_what_needs_attention_only() {
+        let f = |id: &str, cve: &str, score: f32, fixed: Option<&str>, verdict: &str| Finding { id: id.into(), cves: vec![cve.into()], package: "curl".into(), installed: "1.0".into(), fixed: fixed.map(str::to_string), score: Some(score), grade: grade_of_score(score).into(), vector: None, summary: String::new(), published: None, url: None, verdict: verdict.into() };
+        let r = VulnReport { id: "1".into(), server_id: "s".into(), server_name: "n".into(), at: 1, os: "x".into(), installed: 1, asked: 1, cut: false, findings: vec![f("a", "CVE-2025-1", 9.8, None, "wait"), f("b", "CVE-2025-2", 9.1, None, "skip"), f("c", "CVE-2025-3", 5.0, Some("1.1"), ""), f("d", "CVE-2025-4", 3.0, None, "open")] };
+        let v = view_of(vec![r]);
+        let g = &v.groups[0];
+        assert_eq!((g.fix, g.open, g.wait, g.skip), (1, 1, 1, 1));
+        assert_eq!((g.grade.as_str(), g.score), ("medium", Some(5.0)), "the 9.8 nobody has judged does not make the row critical");
+        assert_eq!(g.items[0].state, "fix", "patched items come first");
+        assert_eq!(v.history[0].critical, 0);
+    }
+
+    #[test]
     fn findings_are_sorted_most_serious_first() {
-        let mk = |id: &str, score: Option<f32>, grade: &str| Finding { id: id.into(), cves: vec![], package: "p".into(), installed: "1".into(), fixed: None, score, grade: grade.into(), vector: None, summary: String::new(), published: None, url: None };
+        let mk = |id: &str, score: Option<f32>, grade: &str| Finding { id: id.into(), cves: vec![], package: "p".into(), installed: "1".into(), fixed: None, score, grade: grade.into(), vector: None, summary: String::new(), published: None, url: None, verdict: String::new() };
         let mut v = vec![mk("a", Some(5.3), "medium"), mk("b", None, "high"), mk("c", Some(9.8), "critical"), mk("d", Some(7.5), "high"), mk("e", None, "unknown")];
         sort_findings(&mut v);
         assert_eq!(v.iter().map(|f| f.id.as_str()).collect::<String>(), "cdbae");
