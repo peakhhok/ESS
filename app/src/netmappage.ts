@@ -52,7 +52,7 @@ function build(page: HTMLElement, nav: NetmapNav) {
   const canvas = h("div", { class: "nm-canvas" }, world);
   const panel = h("div", { class: "nm-panel" });
   const bar = h("div", { class: "nm-bar" });
-  page.append(h("div", { class: "nm-head" }, h("h2", {}, t("🗺 구성도")), h("div", { class: "muted" }, t("우리 기관의 네트워크 장비를 미리 그려 두는 화면입니다. 블록을 끌어다 놓고, 누르면 IP·메모를 적을 수 있습니다. 빈 곳을 끌면 여러 블록을 한꺼번에 고르고, 블록을 우클릭한 채 다른 블록으로 끌면(또는 두 블록을 차례로 우클릭하면) 선이 이어집니다. 그림일 뿐 장비에는 아무것도 보내지 않습니다."))), bar, h("div", { class: "nm-main" }, canvas, panel));
+  page.append(h("div", { class: "nm-head" }, h("h2", {}, t("🗺 구성도")), h("div", { class: "muted" }, t("우리 기관의 네트워크 장비를 미리 그려 두는 화면입니다. 블록을 끌어다 놓고, 누르면 IP·메모를 적을 수 있습니다. 빈 곳을 끌면 여러 블록을 한꺼번에 고르고, 빈 곳을 우클릭한 채 끌면 화면이 움직이며, 블록을 우클릭한 채 다른 블록으로 끌면(또는 두 블록을 차례로 우클릭하면) 선이 이어집니다. 그림일 뿐 장비에는 아무것도 보내지 않습니다."))), bar, h("div", { class: "nm-main" }, canvas, panel));
 
   const nodeById = (id: string) => d.nodes.find((n) => n.id === id);
   const size = (n: DiagNode) => (n.kind === "zone" ? { w: n.w || 300, h: n.h || 180 } : n.kind === "label" ? { w: Math.max(60, (n.name.length || 3) * 14 + 16), h: 30 } : { w: NODE_W, h: NODE_H });
@@ -185,7 +185,19 @@ function build(page: HTMLElement, nav: NetmapNav) {
     const resizing = (ev.target as HTMLElement).classList.contains("nm-resize");
     // a block that is part of the picked group drags the whole group
     const group = !resizing && multi.length > 1 && multi.includes(n.id) ? multi.map((id) => nodeById(id)).filter((x): x is DiagNode => !!x) : [n];
-    const start = group.map((g) => ({ g, x: g.x, y: g.y }));
+    // a zone carries what lies wholly inside it (devices, text boxes, smaller zones) when it is moved
+    const carried: DiagNode[] = [];
+    if (!resizing) {
+      for (const z of group.filter((x) => x.kind === "zone")) {
+        const zs = size(z);
+        for (const o of d.nodes) {
+          if (o === z || group.includes(o) || carried.includes(o)) continue;
+          const os = size(o);
+          if (o.x >= z.x && o.y >= z.y && o.x + os.w <= z.x + zs.w && o.y + os.h <= z.y + zs.h) carried.push(o);
+        }
+      }
+    }
+    const start = [...group, ...carried].map((g) => ({ g, x: g.x, y: g.y }));
     const sx = ev.clientX, sy = ev.clientY, ow = n.w, oh = n.h;
     let moved = false;
     const move = (e: PointerEvent) => {
@@ -195,8 +207,11 @@ function build(page: HTMLElement, nav: NetmapNav) {
       if (linkMode) return;
       if (resizing) { n.w = Math.max(80, snap(ow + dx)); n.h = Math.max(60, snap(oh + dy)); el.style.width = `${n.w}px`; el.style.height = `${n.h}px`; }
       else {
+        // one common step for everything that moves, kept inside the drawing area, so the blocks keep their places toward each other
+        const cx = Math.min(...start.map((s) => WORLD_W - 40 - s.x), Math.max(...start.map((s) => -s.x), snap(dx)));
+        const cy = Math.min(...start.map((s) => WORLD_H - 20 - s.y), Math.max(...start.map((s) => -s.y), snap(dy)));
         for (const s of start) {
-          s.g.x = Math.min(WORLD_W - 40, Math.max(0, snap(s.x + dx))); s.g.y = Math.min(WORLD_H - 20, Math.max(0, snap(s.y + dy)));
+          s.g.x = s.x + cx; s.g.y = s.y + cy;
           const e = s.g === n ? el : (world.querySelector(`.nm-node[data-id="${s.g.id}"]`) as HTMLElement | null);
           if (e) { e.style.left = `${s.g.x}px`; e.style.top = `${s.g.y}px`; }
         }
@@ -222,6 +237,26 @@ function build(page: HTMLElement, nav: NetmapNav) {
 
   // drag a box over empty space to pick every block it touches
   canvas.addEventListener("contextmenu", (ev) => { ev.preventDefault(); if (linkFrom) { linkFrom = null; paint(); } });
+  // hold the right button on empty space and drag: the picture moves (the canvas scrolls)
+  canvas.addEventListener("pointerdown", (ev) => {
+    if (ev.button !== 2) return;
+    const tg = ev.target as HTMLElement;
+    if (tg.closest(".nm-node") || tg.closest("line")) return;
+    const sx = ev.clientX, sy = ev.clientY, l0 = canvas.scrollLeft, t0 = canvas.scrollTop;
+    let moved = false;
+    const move = (e: PointerEvent) => {
+      if (!moved && Math.hypot(e.clientX - sx, e.clientY - sy) < 4) return;
+      moved = true;
+      canvas.classList.add("panning");
+      canvas.scrollLeft = l0 - (e.clientX - sx);
+      canvas.scrollTop = t0 - (e.clientY - sy);
+    };
+    const up = () => {
+      window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", up);
+      canvas.classList.remove("panning");
+    };
+    window.addEventListener("pointermove", move); window.addEventListener("pointerup", up);
+  });
   canvas.addEventListener("pointerdown", (ev) => {
     if (ev.button !== 0) return;
     if ((ev.target as HTMLElement).closest(".nm-node")) return;
@@ -275,6 +310,36 @@ function build(page: HTMLElement, nav: NetmapNav) {
     return h("label", { class: "nm-f" }, h("span", { class: "muted small" }, label), input);
   };
 
+  // the list of everything drawn: click one and the picture moves to it
+  let listFilter = "";
+  const focusNode = (n: DiagNode) => {
+    const sz = size(n);
+    canvas.scrollTo({ left: Math.max(0, n.x + sz.w / 2 - canvas.clientWidth / 2), top: Math.max(0, n.y + sz.h / 2 - canvas.clientHeight / 2), behavior: "smooth" });
+    const el = world.querySelector(`.nm-node[data-id="${n.id}"]`);
+    if (el) { el.classList.remove("flash"); void (el as HTMLElement).offsetWidth; el.classList.add("flash"); setTimeout(() => el.classList.remove("flash"), 1800); }
+  };
+  const deviceList = () => {
+    const all = d.nodes.filter((n) => n.kind !== "label").sort((a, b) => (a.name || t(info(a.kind).label)).localeCompare(b.name || t(info(b.kind).label)));
+    const box = h("div", { class: "nm-list" });
+    const paintRows = () => {
+      for (const r of [...box.querySelectorAll(".nm-li")]) r.remove();
+      const q = listFilter.trim().toLowerCase();
+      const rows = all.filter((n) => !q || `${n.name} ${n.ip} ${t(info(n.kind).label)}`.toLowerCase().includes(q));
+      if (!rows.length) box.append(h("div", { class: "muted small nm-li" }, t("맞는 장비가 없습니다")));
+      for (const n of rows) {
+        box.append(h("button", { class: "nm-li", type: "button", "data-id": n.id, title: t("누르면 그 위치로 이동합니다"), onclick: () => { sel = { type: "node", id: n.id }; multi = []; linkFrom = null; paint(); focusNode(n); } },
+          h("span", { class: "nm-li-ic" }, info(n.kind).icon), h("span", { class: "nm-li-n" }, n.name || t(info(n.kind).label)), n.ip ? h("span", { class: "muted small mono nm-li-ip" }, n.ip) : null));
+      }
+    };
+    box.append(h("div", { class: "nm-p-sub muted small" }, t("장비 목록 ({0})", all.length)));
+    if (all.length > 6) {
+      const f = h("input", { type: "search", class: "nm-li-q", placeholder: t("이름·IP 찾기"), value: listFilter }) as HTMLInputElement;
+      f.addEventListener("input", () => { listFilter = f.value; paintRows(); });
+      box.append(f);
+    }
+    paintRows();
+    return box;
+  };
   const paintPanel = () => {
     clear(panel);
     if (multi.length > 1) {
@@ -291,7 +356,7 @@ function build(page: HTMLElement, nav: NetmapNav) {
       const n = nodeById(sel.id);
       if (!n) { sel = null; return paintPanel(); }
       const k = info(n.kind);
-      panel.append(h("div", { class: "nm-p-h" }, h("b", {}, `${k.icon} ${t(k.label)}`)));
+      panel.append(h("button", { class: "btn small ghost nm-back", type: "button", onclick: () => { sel = null; multi = []; paint(); } }, t("← 장비 목록")), h("div", { class: "nm-p-h" }, h("b", {}, `${k.icon} ${t(k.label)}`)));
       if (n.kind === "label" || n.kind === "zone") {
         panel.append(text(n.kind === "zone" ? t("구역 이름") : t("글"), n.name, (v) => { n.name = v; }));
         if (n.kind === "zone") panel.append(h("div", { class: "muted small" }, t("구역은 오른쪽 아래 모서리를 끌어서 크기를 바꿉니다. 층·전산실 같은 묶음을 표시할 때 씁니다.")));
@@ -324,7 +389,7 @@ function build(page: HTMLElement, nav: NetmapNav) {
       // the labels beside the line follow what is typed
       for (const inp of panel.querySelectorAll("input")) inp.addEventListener("input", drawLinks);
     } else {
-      panel.append(h("div", { class: "muted" }, t("장비를 누르면 여기에 상세(IP·모델·위치·메모)가 나옵니다.")), h("div", { class: "muted small", style: "margin-top:8px" }, t("{0}개 장비 · {1}개 선", d.nodes.filter((n) => n.kind !== "label" && n.kind !== "zone").length, d.links.length)));
+      panel.append(h("div", { class: "muted" }, t("장비를 누르면 여기에 상세(IP·모델·위치·메모)가 나옵니다.")), h("div", { class: "muted small", style: "margin-top:8px" }, t("{0}개 장비 · {1}개 선", d.nodes.filter((n) => n.kind !== "label" && n.kind !== "zone").length, d.links.length)), deviceList());
     }
   };
 

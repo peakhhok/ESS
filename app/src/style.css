@@ -1689,3 +1689,13 @@ pre.folded { max-height: none !important; overflow: hidden !important; }
 .bt-chip.failed, .bt-chip.error { color: var(--danger); }
 .bt-gsum { padding: 8px 12px; border-bottom: 1px solid var(--line); }
 @container (max-width: 640px) { .bt-trow { grid-template-columns: 1fr 78px; } .bt-trow > :nth-child(n+3) { grid-column: 1 / -1; } }
+
+.nm-canvas.panning, .nm-canvas.panning * { cursor: grabbing !important; user-select: none; }
+.nm-list { display: flex; flex-direction: column; gap: 2px; margin-top: 14px; }
+.nm-li { display: flex; align-items: center; gap: 8px; padding: 5px 8px; border: 0; border-radius: 6px; background: transparent; color: inherit; text-align: left; cursor: pointer; font: inherit; font-size: 13px; min-width: 0; }
+.nm-li:hover { background: var(--panel-2); }
+.nm-li-n { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.nm-li-ip { white-space: nowrap; }
+.nm-li-q { width: 100%; box-sizing: border-box; margin: 4px 0; }
+.nm-node.flash { animation: nm-flash 0.6s ease-in-out 3; }
+@keyframes nm-flash { 50% { box-shadow: 0 0 0 4px var(--accent); } }
