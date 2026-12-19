@@ -17,7 +17,8 @@ let nav: SandboxNav = { terminal: () => {}, report: () => {} };
 let wsl: WslStatus | null = null;
 let installed: SandboxInstalled[] = [];
 /** What is being made right now (the page may be repainted meanwhile), or null. */
-let building: { name: string; step: string } | null = null;
+let building: { name: string; step: string; pct: number | null; order: string[]; began: number } | null = null;
+let buildTimer = 0;
 /** Sandbox ids with an action running, and which one. */
 const busy = new Map<string, string>();
 /** Hardware virtualization (BIOS), asked only while WSL is not ready; null = unknown. */
@@ -92,7 +93,19 @@ export function renderSandbox(container: HTMLElement, overview: Overview, onRelo
     else if (oldWslHelp()) banner.append(oldWslHelp()!);
     else if (isAirgap()) banner.append(h("div", { class: "callout" }, t("폐쇄망 모드: 인터넷에서 내려받지 않고, 미리 받아 둔 이미지 파일(.tar)로만 만듭니다.")));
     if (building) {
-      listEl.append(h("div", { class: "sbx-card building" }, h("div", { class: "sbx-name" }, `⏳ ${building.name}`), h("div", { class: "muted" }, stepText(building.step))));
+      const n = building.order.length, i = Math.max(0, building.order.indexOf(building.step));
+      const pct = building.pct, secs = Math.floor((Date.now() - building.began) / 1000);
+      const elapsed = secs >= 60 ? t("{0}분 {1}초", Math.floor(secs / 60), secs % 60) : t("{0}초", secs);
+      const label = building.step === "import" && pct !== null ? t("이미지를 내려받는 중… {0}%", Math.floor(pct)) : stepText(building.step);
+      // finished steps are solid; the running one fills with its real percentage when wsl.exe reports one, otherwise it pulses
+      const bar = h("div", { class: "sbx-bar", role: "progressbar", "aria-valuemin": "0", "aria-valuemax": "100", "aria-valuenow": String(Math.round(((i + (pct ?? 0) / 100) / n) * 100)) },
+        h("i", { class: "done", style: `width:${(i / n) * 100}%` }),
+        h("i", { class: pct === null ? "cur pulse" : "cur", style: `left:${(i / n) * 100}%;width:${(pct === null ? 1 : pct / 100) / n * 100}%` }));
+      listEl.append(h("div", { class: "sbx-card building" },
+        h("div", { class: "sbx-name" }, `⏳ ${building.name}`),
+        h("div", { class: "sbx-step" }, h("b", {}, t("{0}/{1} 단계", i + 1, n)), ` · ${label}`),
+        bar,
+        h("div", { class: "muted small" }, t("경과 {0}", elapsed), pct === null && building.step === "import" ? ` · ${t("이 단계는 진행률을 알 수 없어 경과 시간만 표시합니다")}` : "")));
     }
     const list = [...(ov.sandboxes ?? [])].sort((a, b) => a.created_at - b.created_at);
     if (list.length === 0 && !building) {
@@ -370,11 +383,13 @@ async function createDialog() {
 }
 
 async function build(name: string, source: string, scenarios: string[]) {
-  building = { name, step: "import" };
+  building = { name, step: "import", pct: null, order: ["import", "setup", "snapshot", "start", ...(scenarios.length ? ["scenarios"] : [])], began: Date.now() };
   paint();
   unlisten?.();
   let off = false;
-  void api.onSandboxProgress((s) => { if (building) { building.step = s; paint(); } }).then((u) => { if (off) u(); else unlisten = u; });
+  void api.onSandboxProgress((s, pct) => { if (building) { if (s !== building.step) building.pct = null; building.step = s; if (pct != null) building.pct = pct; paint(); } }).then((u) => { if (off) u(); else unlisten = u; });
+  window.clearInterval(buildTimer);
+  buildTimer = window.setInterval(() => paint(), 1000); // the elapsed time
   try {
     const r = await api.sandboxCreate(name, source, scenarios);
     toast(r.failed.length ? t("만들었습니다. 심지 못한 문제가 {0}개 있습니다", r.failed.length) : t("샌드박스를 만들었습니다"), r.failed.length ? "err" : "ok");
@@ -384,6 +399,7 @@ async function build(name: string, source: string, scenarios: string[]) {
   off = true;
   unlisten?.();
   unlisten = null;
+  window.clearInterval(buildTimer);
   building = null;
   await refreshState();
   await reload();

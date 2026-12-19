@@ -647,16 +647,33 @@ async function persist() {
 
 // ---- running commands for the AI ----------------------------------------------------
 
-/** Servers the AI could be given (jump hosts are for passing through, not for working on). */
+/** The page in front: the practice pages (🧪 샌드박스) must not offer the real servers to the AI. */
+let aiView = "";
+let execShown = "";
+export function setAiView(v: string) {
+  aiView = v;
+  // repaint only when what is offered changed (the page changed, or a sandbox came or went)
+  if (open && execChoices().map((x) => x.id).join(",") + "|" + v !== execShown) paintExec();
+}
+
+/** Servers the AI could be given (jump hosts are for passing through, not for working on).
+ * On the 🧪 샌드박스 pages: only the sandboxes' own servers, and nothing on the simulated-switch page. */
 function execChoices(): { id: string; name: string }[] {
-  return (getOv()?.servers ?? []).filter((x) => !x.jump_only).map((x) => ({ id: x.id, name: x.name }));
+  if (aiView === "netlab") return [];
+  const ov = getOv();
+  const only = aiView === "sandbox" ? new Set((ov?.sandboxes ?? []).map((s) => s.server_id)) : null;
+  return (ov?.servers ?? []).filter((x) => !x.jump_only && (!only || only.has(x.id))).map((x) => ({ id: x.id, name: x.name }));
 }
 
 function paintExec() {
   if (!execEl) return;
   clear(execEl);
   const list = execChoices();
-  if (!list.length) return;
+  execShown = list.map((x) => x.id).join(",") + "|" + aiView;
+  if (!list.length) {
+    if (aiView === "sandbox") execEl.append(h("div", { class: "muted small" }, t("샌드박스를 시작하면 여기서 Claude Code 가 그 샌드박스에서 명령을 실행하게 할 수 있습니다.")));
+    return;
+  }
   if (!list.some((x) => x.id === execTarget)) execTarget = list.find((x) => x.id === activeServerId())?.id ?? list[0].id;
   const on = execServers.includes(execTarget);
   const name = list.find((x) => x.id === execTarget)?.name ?? "";

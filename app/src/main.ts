@@ -1,6 +1,6 @@
 import "./style.css";
 import { api, errText, events, winLabel, type Overview } from "./api";
-import { aiIsOpen, mountAi, resetAi, toggleAi } from "./aichat";
+import { aiIsOpen, mountAi, resetAi, setAiView, toggleAi } from "./aichat";
 import { renderKeys } from "./keys";
 import { chooseFirewallServer, renderFirewall } from "./firewallpage";
 import { renderSudo } from "./sudopage";
@@ -372,6 +372,7 @@ function paintContent() {
   if (!overview) return;
   if (workspace && (WORKSPACE_HIDDEN.includes(view) || !memberSignedIn)) view = memberSignedIn ? "servers" : "org";
   bindWorkspace(overview, reload);
+  setAiView(view);
   if (view === "dashboard") renderDashboard(content, overview, (page, id) => {
     if (id) { if (page === "security" || page === "saved") chooseSecurityServer(id); else if (page === "status") chooseStatusServer(id); }
     view = page; paintContent(); paintNav();

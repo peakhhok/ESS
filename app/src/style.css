@@ -1705,3 +1705,9 @@ pre.folded { max-height: none !important; overflow: hidden !important; }
 .nm-sync { display: flex; align-items: flex-start; gap: 6px; margin: 8px 0; font-size: 13px; cursor: pointer; }
 .nm-sync input { margin-top: 2px; }
 .nm-auto { margin-top: 2px; }
+.sbx-step { font-size: 13px; }
+.sbx-bar { position: relative; height: 8px; border-radius: 4px; background: var(--border, #3a3f4b); overflow: hidden; }
+.sbx-bar i { position: absolute; top: 0; bottom: 0; left: 0; background: var(--ok, #3fb950); transition: width .4s ease; }
+.sbx-bar i.cur { opacity: .85; }
+.sbx-bar i.pulse { animation: sbx-pulse 1.2s ease-in-out infinite; }
+@keyframes sbx-pulse { 0%, 100% { opacity: .25; } 50% { opacity: .9; } }

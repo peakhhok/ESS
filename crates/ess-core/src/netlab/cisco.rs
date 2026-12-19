@@ -464,7 +464,12 @@ impl Session {
         let base = &line[..line.len() - prefix.len()];
         match words.len() {
             0 => Completion { line: line.into(), options: Vec::new() },
-            1 => Completion { line: format!("{base}{} ", words[0]), options: Vec::new() },
+            1 => {
+                let line = format!("{base}{} ", words[0]);
+                // the word was already typed in full (`switchport` + Tab): show what may follow it
+                let options = if partial && words[0].eq_ignore_ascii_case(prefix) { self.next_options(self.mode, &line).0 } else { Vec::new() };
+                Completion { line, options: if options.len() > 1 { options } else { Vec::new() } }
+            }
             _ => {
                 let mut common = words[0].clone();
                 for w in &words[1..] {

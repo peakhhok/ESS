@@ -72,8 +72,38 @@ pub fn decode(b: &[u8]) -> String {
 /// Where `wsl.exe` is called from. The real one starts the program; tests script the answers.
 pub trait Runner: Send + Sync {
     fn run(&self, args: &[&str], stdin: Option<&[u8]>, timeout: Duration) -> Result<WslOut>;
+    /// Like `run`, and `live` gets everything the program has printed so far (stdout, stderr) each time more arrives,
+    /// so a long download can show its percentage. A runner that cannot do that just runs and never calls `live`.
+    fn run_live(&self, args: &[&str], stdin: Option<&[u8]>, timeout: Duration, live: &mut dyn FnMut(&[u8], &[u8])) -> Result<WslOut> {
+        let _ = live;
+        self.run(args, stdin, timeout)
+    }
     /// Start a program that is left running (the process that keeps a distro awake).
     fn spawn(&self, args: &[&str]) -> Result<Child>;
+}
+
+/// The last `NN.N%` in what `wsl.exe` printed (its download bar), if any.
+pub fn last_percent(text: &str) -> Option<f32> {
+    let b: Vec<char> = text.chars().collect();
+    let mut i = b.len();
+    while i > 0 {
+        i -= 1;
+        if b[i] == '%' {
+            let mut j = i;
+            while j > 0 && (b[j - 1].is_ascii_digit() || b[j - 1] == '.') {
+                j -= 1;
+            }
+            if j < i {
+                let n: String = b[j..i].iter().collect();
+                if let Ok(v) = n.parse::<f32>() {
+                    if (0.0..=100.0).contains(&v) {
+                        return Some(v);
+                    }
+                }
+            }
+        }
+    }
+    None
 }
 
 /// Runs the real `wsl.exe`.
@@ -92,6 +122,10 @@ fn command(args: &[&str]) -> Command {
 
 impl Runner for SystemRunner {
     fn run(&self, args: &[&str], stdin: Option<&[u8]>, timeout: Duration) -> Result<WslOut> {
+        self.run_live(args, stdin, timeout, &mut |_, _| {})
+    }
+
+    fn run_live(&self, args: &[&str], stdin: Option<&[u8]>, timeout: Duration, live: &mut dyn FnMut(&[u8], &[u8])) -> Result<WslOut> {
         let mut child = command(args)
             .stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() })
             .stdout(Stdio::piped())
@@ -104,19 +138,32 @@ impl Runner for SystemRunner {
                 let _ = si.write_all(&data);
             });
         }
-        let (mut so, mut se) = (child.stdout.take().unwrap(), child.stderr.take().unwrap());
-        let ho = std::thread::spawn(move || {
-            let mut v = Vec::new();
-            let _ = std::io::Read::read_to_end(&mut so, &mut v);
-            v
-        });
-        let he = std::thread::spawn(move || {
-            let mut v = Vec::new();
-            let _ = std::io::Read::read_to_end(&mut se, &mut v);
-            v
-        });
+        // both pipes are read as they fill (so the program never blocks on a full pipe) and handed over through a channel
+        let (tx, rx) = std::sync::mpsc::channel::<(bool, Vec<u8>)>();
+        let (so, se) = (child.stdout.take().unwrap(), child.stderr.take().unwrap());
+        let pump = |mut r: Box<dyn std::io::Read + Send>, err: bool, tx: std::sync::mpsc::Sender<(bool, Vec<u8>)>| {
+            std::thread::spawn(move || {
+                let mut buf = [0u8; 4096];
+                while let Ok(n) = r.read(&mut buf) {
+                    if n == 0 || tx.send((err, buf[..n].to_vec())).is_err() {
+                        break;
+                    }
+                }
+            })
+        };
+        let h1 = pump(Box::new(so), false, tx.clone());
+        let h2 = pump(Box::new(se), true, tx);
+        let (mut out, mut errb) = (Vec::new(), Vec::new());
         let start = Instant::now();
         let code = loop {
+            let mut got = false;
+            while let Ok((err, d)) = rx.try_recv() {
+                if err { errb.extend_from_slice(&d) } else { out.extend_from_slice(&d) }
+                got = true;
+            }
+            if got {
+                live(&out, &errb);
+            }
             if let Some(st) = child.try_wait().map_err(|e| Error::Invalid(e.to_string()))? {
                 break st.code().unwrap_or(-1);
             }
@@ -127,7 +174,12 @@ impl Runner for SystemRunner {
             }
             std::thread::sleep(Duration::from_millis(40));
         };
-        Ok(WslOut { code, stdout: ho.join().unwrap_or_default(), stderr: he.join().unwrap_or_default() })
+        let _ = h1.join();
+        let _ = h2.join();
+        while let Ok((err, d)) = rx.try_recv() {
+            if err { errb.extend_from_slice(&d) } else { out.extend_from_slice(&d) }
+        }
+        Ok(WslOut { code, stdout: out, stderr: errb })
     }
 
     fn spawn(&self, args: &[&str]) -> Result<Child> {
@@ -370,8 +422,8 @@ pub struct Created {
 }
 
 /// Make the distro: put the image under the sandbox's own name, set it up, and keep a copy of how it is then (for 초기화).
-/// `progress` gets a short step name before each long step. On any failure the half-made distro is removed again.
-pub fn create(r: &dyn Runner, distro: &str, dir: &Path, source: &Source, port: u16, public_key: &str, progress: &mut dyn FnMut(&str)) -> Result<Created> {
+/// `progress` gets a short step name before each long step (and, while an image downloads, its percentage). On any failure the half-made distro is removed again.
+pub fn create(r: &dyn Runner, distro: &str, dir: &Path, source: &Source, port: u16, public_key: &str, progress: &mut dyn FnMut(&str, Option<f32>)) -> Result<Created> {
     if !distro_name_ok(distro) {
         return Err(Error::Invalid("invalid distro name".into()));
     }
@@ -382,13 +434,23 @@ pub fn create(r: &dyn Runner, distro: &str, dir: &Path, source: &Source, port: u
     let long = Duration::from_secs(1800);
     let dirs = install_dir.to_string_lossy().to_string();
     let result: Result<Created> = (|| {
-        progress("import");
+        progress("import", None);
         let o = match source {
             Source::Online(name) => {
                 if !online_name_ok(name) {
                     return Err(Error::Invalid("invalid distro name from the list".into()));
                 }
-                r.run(&["--install", "-d", name, "--name", distro, "--no-launch", "--web-download"], None, long)?
+                // the download bar `wsl.exe` prints is read as it comes, so the screen can show the real percentage
+                let mut last = -1.0f32;
+                r.run_live(&["--install", "-d", name, "--name", distro, "--no-launch", "--web-download"], None, long, &mut |so, se| {
+                    let text = format!("{}\n{}", decode(so), decode(se));
+                    if let Some(p) = last_percent(&text) {
+                        if p != last {
+                            last = p;
+                            progress("import", Some(p));
+                        }
+                    }
+                })?
             }
             Source::File(f) => {
                 if !archive_ok(f) {
@@ -401,7 +463,7 @@ pub fn create(r: &dyn Runner, distro: &str, dir: &Path, source: &Source, port: u
         if !o.ok() {
             return Err(Error::Invalid(explain_wsl_error(&o.wsl_text())));
         }
-        progress("setup");
+        progress("setup", None);
         let o = r.run(&["-d", distro, "-u", "root", "--exec", "sh", "-s"], Some(script.as_bytes()), long)?;
         let text = o.text();
         if !text.lines().any(|l| l.trim() == "ESS_SETUP_OK") {
@@ -409,7 +471,7 @@ pub fn create(r: &dyn Runner, distro: &str, dir: &Path, source: &Source, port: u
         }
         // let wsl.conf take effect, then keep this state: 초기화 imports it again
         let _ = r.run(&["--terminate", distro], None, Duration::from_secs(60));
-        progress("snapshot");
+        progress("snapshot", None);
         let sn = snap.to_string_lossy().to_string();
         let o = r.run(&["--export", distro, &sn], None, long)?;
         if !o.ok() {
@@ -621,9 +683,26 @@ mod tests {
             }
             Ok(WslOut::default())
         }
+        /// An install prints its download bar in pieces: the scripted answer is handed over as two chunks.
+        fn run_live(&self, args: &[&str], stdin: Option<&[u8]>, t: Duration, live: &mut dyn FnMut(&[u8], &[u8])) -> Result<WslOut> {
+            let o = self.run(args, stdin, t)?;
+            let half = (o.stdout.len() / 2) & !1;
+            live(&o.stdout[..half], &[]);
+            live(&o.stdout, &[]);
+            Ok(o)
+        }
         fn spawn(&self, _args: &[&str]) -> Result<Child> {
             Err(Error::Invalid("no spawn in tests".into()))
         }
+    }
+
+    #[test]
+    fn the_download_percentage_is_read_from_what_wsl_prints() {
+        assert_eq!(last_percent("Downloading: Ubuntu  [=====   ] 45.5%"), Some(45.5));
+        assert_eq!(last_percent("Downloading 10%\nDownloading 11.2%\nInstalling"), Some(11.2));
+        assert_eq!(last_percent("Installing: Ubuntu"), None);
+        assert_eq!(last_percent("100% done, then 250%"), Some(100.0));
+        assert_eq!(last_percent("%"), None);
     }
 
     #[test]
@@ -700,7 +779,7 @@ mod tests {
 
         let f = Fake::new(vec![("-d ess-lab-t1 -u root --exec sh -s", 0, ok_setup.clone())]);
         let mut steps = vec![];
-        create(&f, "ess-lab-t1", &dir, &Source::Online("Ubuntu-24.04".into()), 22201, key, &mut |s| steps.push(s.to_string())).unwrap();
+        create(&f, "ess-lab-t1", &dir, &Source::Online("Ubuntu-24.04".into()), 22201, key, &mut |s, _| steps.push(s.to_string())).unwrap();
         let c = f.calls();
         assert_eq!(c[0], "--install -d Ubuntu-24.04 --name ess-lab-t1 --no-launch --web-download");
         assert!(c[1].starts_with("-d ess-lab-t1 -u root --exec sh -s"), "{c:?}");
@@ -709,22 +788,29 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
 
         let f = Fake::new(vec![("-d ess-lab-t2 -u root --exec sh -s", 0, ok_setup.clone())]);
-        create(&f, "ess-lab-t2", &dir, &Source::File(tar.clone()), 22202, key, &mut |_| {}).unwrap();
+        create(&f, "ess-lab-t2", &dir, &Source::File(tar.clone()), 22202, key, &mut |_, _| {}).unwrap();
         assert!(f.calls()[0].starts_with("--import ess-lab-t2 ") && f.calls()[0].ends_with(" --version 2"), "{:?}", f.calls());
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // the download bar of the install reaches the screen as a percentage (the Fake prints it in two pieces)
+        let f = Fake::new(vec![("--install", 0, u16le("Downloading: Ubuntu-24.04  [==    ] 12.0%\rDownloading: Ubuntu-24.04  [=====] 63.5%\r")), ("-d ess-lab-t5 -u root --exec sh -s", 0, ok_setup.clone())]);
+        let mut pcts = vec![];
+        create(&f, "ess-lab-t5", &dir, &Source::Online("Ubuntu-24.04".into()), 22205, key, &mut |s, p| { if let Some(p) = p { pcts.push((s.to_string(), p)); } }).unwrap();
+        assert!(!pcts.is_empty() && pcts.iter().all(|(s, _)| s == "import") && pcts.last().unwrap().1 == 63.5, "{pcts:?}");
         let _ = std::fs::remove_dir_all(&dir);
 
         // no sshd and no internet: the half-made distro is removed and the reason is plain
         let f = Fake::new(vec![("-d ess-lab-t3 -u root --exec sh -s", 1, b"ESS_ERR_NOSSHD\n".to_vec())]);
-        let e = create(&f, "ess-lab-t3", &dir, &Source::File(tar.clone()), 22203, key, &mut |_| {}).unwrap_err().to_string();
+        let e = create(&f, "ess-lab-t3", &dir, &Source::File(tar.clone()), 22203, key, &mut |_, _| {}).unwrap_err().to_string();
         assert!(e.contains("sshd"), "{e}");
         assert!(f.calls().iter().any(|x| x == "--unregister ess-lab-t3"));
         assert!(!dir.exists());
 
         // refuses what is not ours or not an archive
         let f = Fake::new(vec![]);
-        assert!(create(&f, "Ubuntu", &dir, &Source::Online("Ubuntu".into()), 22201, key, &mut |_| {}).is_err());
-        assert!(create(&f, "ess-lab-t4", &dir, &Source::File(PathBuf::from("/etc/passwd")), 22201, key, &mut |_| {}).is_err());
-        assert!(create(&f, "ess-lab-t4", &dir, &Source::Online("-x; calc".into()), 22201, key, &mut |_| {}).is_err());
+        assert!(create(&f, "Ubuntu", &dir, &Source::Online("Ubuntu".into()), 22201, key, &mut |_, _| {}).is_err());
+        assert!(create(&f, "ess-lab-t4", &dir, &Source::File(PathBuf::from("/etc/passwd")), 22201, key, &mut |_, _| {}).is_err());
+        assert!(create(&f, "ess-lab-t4", &dir, &Source::Online("-x; calc".into()), 22201, key, &mut |_, _| {}).is_err());
         assert!(f.calls().iter().all(|c| !c.contains("calc")));
         let _ = std::fs::remove_file(&tar);
         let _ = std::fs::remove_dir_all(&dir);

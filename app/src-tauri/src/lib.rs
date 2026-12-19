@@ -1314,8 +1314,8 @@ struct SandboxMade {
     failed: Vec<String>,
 }
 
-fn sandbox_progress(app: &AppHandle, step: &str) {
-    let _ = app.emit("sandbox-progress", json!({ "step": step }));
+fn sandbox_progress(app: &AppHandle, step: &str, pct: Option<f32>) {
+    let _ = app.emit("sandbox-progress", json!({ "step": step, "pct": pct }));
 }
 
 /// Make a sandbox: put the image under its own name, set it up (sshd, a key-only login, no Windows access), start it, trust
@@ -1345,14 +1345,14 @@ async fn sandbox_create(app: AppHandle, state: State<'_, AppState>, name: String
     let public_key = key.public_openssh.clone();
 
     let (d, dr, a2) = (distro.clone(), dir.clone(), app.clone());
-    let made = wsl_blocking(move |r| ess_ssh::sandbox::create(r, &d, &dr, &src, port, &public_key, &mut |s| sandbox_progress(&a2, s))).await;
+    let made = wsl_blocking(move |r| ess_ssh::sandbox::create(r, &d, &dr, &src, port, &public_key, &mut |s, p| sandbox_progress(&a2, s, p))).await;
     made?;
 
     // From here a half-made sandbox is taken apart again on any failure.
     let undo = |distro: String, dir: std::path::PathBuf| async move {
         let _ = wsl_blocking(move |r| ess_ssh::sandbox::delete(r, &distro, &dir)).await;
     };
-    sandbox_progress(&app, "start");
+    sandbox_progress(&app, "start", None);
     let (d, a) = (distro.clone(), port);
     if let Err(err) = wsl_blocking(move |r| ess_ssh::sandbox::start(r, &d, a)).await {
         undo(distro, dir).await;
@@ -1375,7 +1375,7 @@ async fn sandbox_create(app: AppHandle, state: State<'_, AppState>, name: String
     };
     let mut run = ess_ssh::sandbox::ScenarioRun::default();
     if !scenarios.is_empty() {
-        sandbox_progress(&app, "scenarios");
+        sandbox_progress(&app, "scenarios", None);
         run = match state.svc.terminal_target(&added.server_id) {
             Ok((server, skey, _)) => ess_ssh::sandbox::apply_scenarios(&server, &skey, &scenarios, w, ess_ssh::Timeouts::default()).await.unwrap_or_else(|_| ess_ssh::sandbox::ScenarioRun { applied: vec![], failed: scenarios.clone() }),
             Err(_) => ess_ssh::sandbox::ScenarioRun { applied: vec![], failed: scenarios.clone() },

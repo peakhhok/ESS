@@ -331,6 +331,17 @@ mod tests {
     }
 
     #[test]
+    fn tab_after_a_complete_word_lists_what_follows() {
+        let mut lab = (find("vlan-split").unwrap().build)();
+        let mut s = Session::new("SW1");
+        for c in ["enable", "configure terminal", "interface gi0/1"] { s.exec(&mut lab, c); }
+        let c = s.complete("switchport");
+        assert_eq!(c.line, "switchport ");
+        assert_eq!(c.options, vec!["mode", "access", "trunk"]);
+        assert!(s.complete("switchport m").options.is_empty(), "a word being finished lists nothing");
+    }
+
+    #[test]
     fn tab_finishes_words_and_lists_candidates() {
         let lab = (find("vlan-split").unwrap().build)();
         let mut lab = lab;

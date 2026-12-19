@@ -854,7 +854,7 @@ export const api = {
   sandboxStop: (id: string) => invoke<void>("sandbox_stop", { id }),
   sandboxReset: (id: string) => invoke<{ applied: string[]; failed: string[] }>("sandbox_reset", { id }),
   sandboxDelete: (id: string, force: boolean) => invoke<void>("sandbox_delete", { id, force }),
-  onSandboxProgress: (f: (step: string) => void): Promise<UnlistenFn> => listen<{ step: string }>("sandbox-progress", (e) => f(e.payload.step)),
+  onSandboxProgress: (f: (step: string, pct: number | null) => void): Promise<UnlistenFn> => listen<{ step: string; pct?: number | null }>("sandbox-progress", (e) => f(e.payload.step, e.payload.pct ?? null)),
   dropInfo: (paths: string[]) => invoke<DropInfo>("drop_info", { paths }),
   sftpUpload: (transferId: string, serverId: string, paths: string[], dest: string, replace: boolean) =>
     invoke<UploadReport>("sftp_upload", { transferId, serverId, paths, dest, replace }),
