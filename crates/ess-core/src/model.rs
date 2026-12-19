@@ -265,6 +265,10 @@ pub struct Settings {
     /// packages on a server, the AI helper) is offered, and the security report leaves those items out.
     #[serde(default)]
     pub airgap: bool,
+    /// 🛡 취약점: ask the public vulnerability database (api.osv.dev) about the packages of a server. Off until the
+    /// user turns it on (and confirms what is sent); never works in closed-network mode.
+    #[serde(default)]
+    pub vuln_check: bool,
 }
 
 fn default_font_size() -> u16 {
@@ -299,6 +303,7 @@ impl Default for Settings {
             default_authorized_options: None,
             check_updates: true,
             airgap: false,
+            vuln_check: false,
             auto_cwd_tracking: true,
             auto_fix_vi: true,
             retired_key_days: 0,
@@ -339,6 +344,9 @@ pub struct VaultData {
     /// What the user said about security report findings (fixed, false alarm, risk accepted).
     #[serde(default)]
     pub report_notes: Vec<ReportNote>,
+    /// Results of 🛡 취약점 checks, oldest first (a few per server).
+    #[serde(default)]
+    pub vuln_reports: Vec<crate::vuln::VulnReport>,
     /// The user's own command snippets (커스텀 명령어), in the order shown.
     #[serde(default)]
     pub commands: Vec<crate::commands::CustomCommand>,
@@ -640,6 +648,25 @@ impl VaultData {
         checked
     }
 
+    /// Keep a new vulnerability report: a few per server and a bounded number in all, the oldest go first.
+    pub fn add_vuln_report(&mut self, mut r: crate::vuln::VulnReport) {
+        if r.findings.len() > crate::vuln::FINDINGS_MAX {
+            r.findings.truncate(crate::vuln::FINDINGS_MAX);
+            r.cut = true;
+        }
+        let sid = r.server_id.clone();
+        self.vuln_reports.push(r);
+        let mine = self.vuln_reports.iter().filter(|x| x.server_id == sid).count();
+        for _ in crate::vuln::REPORTS_PER_SERVER..mine {
+            if let Some(i) = self.vuln_reports.iter().position(|x| x.server_id == sid) {
+                self.vuln_reports.remove(i);
+            }
+        }
+        while self.vuln_reports.len() > crate::vuln::REPORTS_MAX {
+            self.vuln_reports.remove(0);
+        }
+    }
+
     pub fn remove_server(&mut self, id: &str) -> Result<()> {
         if let Some(user) = self.servers.iter().find(|s| s.via.as_deref() == Some(id)) {
             return Err(Error::Invalid(format!("{} is the jump host of {}; change that first", self.server(id).map(|s| s.name.as_str()).unwrap_or(id), user.name)));
@@ -651,6 +678,7 @@ impl VaultData {
         }
         self.sudo.remove(id);
         self.report_notes.retain(|n| n.server_id != id);
+        self.vuln_reports.retain(|r| r.server_id != id);
         Ok(())
     }
 
@@ -727,6 +755,22 @@ mod tests {
         }
         let due: Vec<&str> = d.keys_due_for_rotation(10 * 86_400).iter().map(|k| k.id.as_str()).collect();
         assert_eq!(due, [key.as_str()]);
+    }
+
+    #[test]
+    fn vuln_reports_are_capped_per_server_and_go_with_their_server() {
+        use crate::vuln::{VulnReport, REPORTS_PER_SERVER};
+        let mk = |sid: &str, at: u64| VulnReport { id: format!("{sid}{at}"), server_id: sid.into(), server_name: "n".into(), at, os: "Ubuntu 22.04".into(), installed: 1, asked: 1, findings: vec![], cut: false };
+        let mut d = VaultData::default();
+        for at in 0..(REPORTS_PER_SERVER as u64 + 3) {
+            d.add_vuln_report(mk("a", at));
+        }
+        d.add_vuln_report(mk("b", 1));
+        assert_eq!(d.vuln_reports.iter().filter(|r| r.server_id == "a").count(), REPORTS_PER_SERVER);
+        assert_eq!(d.vuln_reports.iter().filter(|r| r.server_id == "a").map(|r| r.at).min(), Some(3), "the oldest went first");
+        assert!(!VaultData::default().settings.vuln_check, "the check is off until the user turns it on");
+        let old: VaultData = serde_json::from_str("{}").unwrap();
+        assert!(old.vuln_reports.is_empty() && !old.settings.vuln_check, "an older vault has none");
     }
 
     #[test]

@@ -1442,6 +1442,8 @@ dependencies = [
  "ess-host",
  "ess-link",
  "ess-ssh",
+ "reqwest",
+ "rustls",
  "serde",
  "serde_json",
  "ssh-key 0.6.7",

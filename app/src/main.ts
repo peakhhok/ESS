@@ -7,7 +7,7 @@ import { renderSudo } from "./sudopage";
 import { chooseSecurityServer, renderSecurity } from "./securitypage";
 import { renderFleet } from "./fleetpage";
 import { renderDashboard } from "./dashboard";
-import { renderAccounts, renderContainers, renderSchedules, renderServices, renderUpdates } from "./opspages";
+import { chooseOpsServer, renderAccounts, renderContainers, renderSchedules, renderServices, renderUpdates, renderVulns } from "./opspages";
 import { renderLogs } from "./logpage";
 import { renderEssLog } from "./esslogpage";
 import { chooseStatusServer, renderStatus } from "./statuspage";
@@ -26,7 +26,7 @@ import { renderNetlab } from "./netlabpage";
 import { renderSandbox, sandboxMenuOn } from "./sandboxpage";
 
 import { t } from "./i18n";
-type View = "dashboard" | "servers" | "switch" | "netmap" | "netlab" | "sandbox" | "commands" | "logs" | "customlogs" | "status" | "security" | "saved" | "fleet" | "services" | "containers" | "updates" | "schedules" | "accounts" | "firewall" | "sudo" | "keys" | "tools" | "esslog" | "org" | "orgdash" | "orgservers" | "orggrants" | "orgaudit" | "orgsessions" | "orgsettings" | "settings";
+type View = "dashboard" | "servers" | "switch" | "netmap" | "netlab" | "sandbox" | "commands" | "logs" | "customlogs" | "status" | "security" | "saved" | "fleet" | "services" | "containers" | "updates" | "vulns" | "schedules" | "accounts" | "firewall" | "sudo" | "keys" | "tools" | "esslog" | "org" | "orgdash" | "orgservers" | "orggrants" | "orgaudit" | "orgsessions" | "orgsettings" | "settings";
 
 // The browser's own right-click menu (back, reload, save as, print, developer tools) means nothing in this app.
 // Menus the app draws itself call preventDefault first; what is left is plain space. Text fields and a selected
@@ -49,7 +49,7 @@ let workspace = false;
 /** In that mode: is the member signed in to the organization? Until then only the login is shown, no menu. */
 let memberSignedIn = false;
 /** Pages that belong to the personal vault and have no place in the workspace. */
-const WORKSPACE_HIDDEN: View[] = ["switch", "netmap", "netlab", "sandbox", "dashboard", "commands", "keys", "customlogs", "esslog", "saved", "fleet", "sudo"];
+const WORKSPACE_HIDDEN: View[] = ["switch", "netmap", "netlab", "sandbox", "dashboard", "commands", "keys", "customlogs", "esslog", "saved", "fleet", "sudo", "vulns"];
 function applyShellMode() {
   const shell = root.querySelector<HTMLElement>(".shell");
   shell?.classList.toggle("ws-login", workspace && !memberSignedIn);
@@ -311,7 +311,7 @@ function paintNav() {
     servers: serverGroup(),
     ...(!workspace ? { network: pageGroup("network", t("🌐 네트워크"), [["netmap", t("🗺 구성도")], ["switch", t("🔀 스위치 연결")]]) } : {}),
     ...(sandboxMenuOn() && !workspace ? { sandbox: pageGroup("sandbox", t("🧪 샌드박스"), [["sandbox", t("🐧 리눅스")], ["netlab", t("🔀 스위치")]]) } : {}),
-    security: workspace ? item("security", t("🔍 보안 리포트")) : pageGroup("security", t("🔍 보안 리포트"), [["security", t("리포트 생성")], ["fleet", t("🧭 일괄 점검")], ["saved", t("🗂 저장된 리포트")]]),
+    security: workspace ? item("security", t("🔍 보안 리포트")) : pageGroup("security", t("🔍 보안 리포트"), [["security", t("리포트 생성")], ["fleet", t("🧭 일괄 점검")], ["saved", t("🗂 저장된 리포트")], ["vulns", t("🛡 취약점")]]),
     ops: pageGroup("ops", t("🛠 서버 운영"), [["services", t("🧩 서비스")], ["containers", t("🐳 컨테이너")], ["updates", t("⬆ 업데이트")], ["schedules", t("⏰ 예약 작업")], ["accounts", t("👤 계정 목록")]]), tools: item("tools", t("🧰 운용 도구")), esslog: item("esslog", t("📋 ESS 로그")), ...(orgOn ? { org: orgIsHost ? pageGroup("org", t("🏢 조직"), [["org", t("구성원")], ["orgservers", t("서버")], ["orggrants", t("접속 권한")], ["orgsessions", t("세션 기록")], ["orgaudit", t("감사")], ["orgsettings", t("조직 설정")]]) : item("org", t("🏢 조직")) } : {}), settings: item("settings", t("⚙  설정")),
   };
   const order = navOrder();
@@ -394,6 +394,7 @@ function paintContent() {
   else if (view === "services") renderServices(content, overview);
   else if (view === "containers") renderContainers(content, overview);
   else if (view === "updates") renderUpdates(content, overview);
+  else if (view === "vulns") renderVulns(content, overview, (id) => { chooseOpsServer("updates", id); view = "updates"; paintContent(); paintNav(); });
   else if (view === "schedules") renderSchedules(content, overview);
   else if (view === "accounts") renderAccounts(content, overview);
   else if (view === "firewall") renderFirewall(content, overview);

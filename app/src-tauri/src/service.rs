@@ -1297,6 +1297,10 @@ impl Service {
             validate_authorized_options(o)?;
         }
         let mut settings = settings;
+        // the vulnerability check calls a public web service: it cannot be turned on in closed-network mode
+        if settings.airgap && settings.vuln_check && !self.settings()?.vuln_check {
+            return Err(Error::Invalid("폐쇄망 모드에서는 취약점 조회를 켤 수 없습니다.".into()));
+        }
         settings.retired_key_days = settings.retired_key_days.min(3650);
         settings.session_log_days = settings.session_log_days.min(3650);
         ess_core::model::clean_term_settings(&mut settings);
@@ -1575,6 +1579,21 @@ impl Service {
             v.data.set_report_note(server_id, section, title, status_reason, now())?;
             v.save(&self.path)
         })
+    }
+
+    /// 🛡 취약점: keep a new report and return the server's view (newest compared with the one before).
+    pub fn vuln_store(&self, server_id: &str, os: &str, installed: usize, asked: usize, findings: Vec<ess_core::vuln::Finding>) -> Result<ess_core::vuln::VulnView> {
+        self.with_vault_mut(|v| {
+            let name = v.data.server(server_id)?.name.clone();
+            let at = now();
+            v.data.add_vuln_report(ess_core::vuln::VulnReport { id: ess_core::model::new_id(), server_id: server_id.to_string(), server_name: name, at, os: os.to_string(), installed, asked, findings, cut: false });
+            v.save(&self.path)?;
+            Ok(ess_core::vuln::view_of(v.data.vuln_reports.iter().filter(|r| r.server_id == server_id).cloned().collect()))
+        })
+    }
+
+    pub fn vuln_view(&self, server_id: &str) -> Result<ess_core::vuln::VulnView> {
+        self.with_vault(|v| Ok(ess_core::vuln::view_of(v.data.vuln_reports.iter().filter(|r| r.server_id == server_id).cloned().collect())))
     }
 
     /// Everything the app holds that must never be sent to an AI: kept sudo passwords and the

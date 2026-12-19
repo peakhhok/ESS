@@ -6,6 +6,7 @@
 // user agrees changes it — remembering the old state, logging in again to prove access still works,
 // undoing everything when it does not — and then checks the server again to see the finding is gone.
 
+import { isAirgap } from "./airgap";
 import { api, errText, type AccountKey, type SecurityRemedy, type SecurityRemedyParam, type ChangeReport, type Grade, type KeyInfo, type Overview, type ReportNote, type SecurityBaseline, type SavedReportInfo, type SecurityCheck, type SecurityEvidence, type SecurityReport, type ServerAccount } from "./api";
 import { adminProblem } from "./sshd";
 import { attachToAi } from "./aichat";
@@ -545,6 +546,7 @@ export function renderSecurity(container: HTMLElement, ov: Overview, go: (page: 
           h("div", { class: "sr-card-h" }, h("span", { class: `sr-dot ${worst}` }, GRADE[worst].icon), h("b", {}, tr(s.title)), h("span", { class: "muted" }, t(" {0}개 항목", s.checks.length))));
         if (!checks.length) card.append(h("div", { class: "muted sr-none" }, t("표시할 문제가 없습니다.")));
         for (const c of checks) card.append(row(c, s.id));
+        if (s.id === "updates" && !ro && !isAirgap()) card.append(h("div", { class: "muted sr-none" }, t("🛡 알려진 취약점(CVE)은 보안 리포트 → 🛡 취약점 메뉴에서 따로 조회합니다. 이 리포트는 인터넷에 접속하지 않습니다.")));
         body.append(card);
         if (s.id === "accounts" && (r.accounts ?? []).length) body.append(accountsCard(r.accounts, r, id, !!ro));
       }

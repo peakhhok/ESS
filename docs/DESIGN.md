@@ -560,3 +560,10 @@ ESS 가 하는 일: **리눅스 서버를 쉽게 쓰고, 보안을 간편하게 
 
 - **WSL 딸깍 준비**(`ess-ssh::wslsetup`): WSL 이 없으면 화면이 체크 목록(WSL · 가상화)과 버튼을 보여 준다. 관리자 권한이 필요한 단계(`wsl --install --no-distribution`, `wsl --update`, msi: DISM 으로 VirtualMachinePlatform·Microsoft-Windows-Subsystem-Linux 켜고 `msiexec /i … /qn /norestart`)는 PowerShell `-EncodedCommand` 를 `Start-Process -Verb RunAs -Wait` 로 띄워 UAC 를 한 번 묻는다(거절 = 종료 코드 1223 → `declined`, 0/3010 = 성공). msi 경로는 앱이 고른 파일만(서버 쪽에 저장, 따옴표·`$`·`;` 같은 글자 거부). 가상화(BIOS)는 읽기만 하고 고치지 않는다. 다시 시작은 `shutdown /r /t 30` 이고 화면이 먼저 확인한다. **실제 Windows 에서의 동작(UAC·wsl 설치·재시작)은 이 컨테이너에서 시험하지 못했고**, 가짜 호스트로 스크립트 생성·결과 해석만 시험했다.
 - **메뉴는 기본 켜짐**: `localStorage ess.sandboxMenu` 가 `"0"` 일 때만 숨긴다.
+
+## 🛡 취약점 (OSV)
+- **순수 로직**(`ess-core::vuln`): `/etc/os-release` → OSV 생태계(`Ubuntu:22.04:LTS`·`Debian:12`·`Rocky Linux:8`·`AlmaLinux:9`·`Alpine:v3.18`; RHEL·CentOS·Oracle·Arch 등은 대상 아님), `dpkg-query`(소스 패키지 이름·버전, 상태 `ii` 만)·`rpm -qa`(`E:V-R`)·`apk list --installed`(원본 이름) 출력 읽기, 같은 패키지의 여러 버전은 가장 새 것만, `querybatch`/`query` 본문 만들기, 응답 → `Finding`, CVSS v3.x 기본 점수를 벡터에서 직접 계산(v4 만 있으면 배포판 등급), 보이는 단위로 합치기(`items_of`/`group`: **패키지 한 줄, CVE 별 항목** — CVE 레코드와 보안 공지가 같은 CVE 를 가리키면 하나로, 가장 구체적인 공지(CVE 가 적은 쪽)의 점수를 우선).
+- **서버**(`ess-ssh::vuln_inventory`): 로그인 계정으로 읽기만 하는 스크립트 한 번(배포판 id·version_id + 패키지 목록).
+- **네트워크**(`app/src-tauri/src/osv.rs`, 앱에서 인터넷으로 나가는 유일한 곳 중 하나): `querybatch`(500개씩, id 만 돌려줌)로 해당 패키지를 고른 뒤 `query`(페이지 토큰 따라, 6개씩 병렬)로 내용을 받고, 점수가 없는 항목은 `/v1/vulns/CVE-…` 로 CVE 의 점수를 보충(최대 150건). 보내는 본문은 이름·버전·생태계뿐(시험이 로컬 가짜 서버로 확인). `reqwest`(rustls, ring 공급자 — 업데이트 플러그인과 같음)·HTTPS 전용·25초 제한.
+- **게이트**(`vuln_gate`, 명령 맨 처음과 연결 직전에 한 번 더): `settings.airgap` 이면 `AIRGAP_MSG` 로 즉시 거절(서버 접속·이름 조회 없음), `settings.vuln_check`(기본 꺼짐)가 아니면 거절. 폐쇄망 모드에서는 설정을 새로 켜는 것도 거절(`update_settings`).
+- **저장**: `VaultData.vuln_reports`(서버당 5건·전체 60건·보고서당 1500건, 서버 삭제 시 함께 삭제). 화면에는 원본 레코드 대신 `VulnView`(합친 패키지 줄·이전 대비 새로/해결·이력)가 간다. 표시(조치 완료·오탐·위험 감수)는 기존 `report_notes` 에 섹션 `취약점`, 제목 `{패키지} {CVE}` 로 저장.

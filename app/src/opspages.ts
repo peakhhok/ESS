@@ -3,17 +3,17 @@
 // updates ask first, need administrator rights (the sudo password kept in the server's edit window, if any) and
 // are written to the ESS 로그. Nothing here is done by itself.
 
-import { api, errText, type AccountListReport, type ContainersReport, type OpResult, type Overview, type PkgUpdate, type Server, type ServerAccount, type ServiceUnit, type ServicesReport, type SshdAdmin, type UpdatesReport } from "./api";
+import { api, errText, events, type VulnGrade, type VulnGroup, type VulnItem, type VulnOutcome, type VulnProgress, type VulnView, type ReportNote, type AccountListReport, type ContainersReport, type OpResult, type Overview, type PkgUpdate, type Server, type ServerAccount, type ServiceUnit, type ServicesReport, type SshdAdmin, type UpdatesReport } from "./api";
 import { adminProblem } from "./sshd";
 import { accountPanel, accountNotes, accountMark } from "./accountpanel";
 import { paintServerList } from "./serverlist";
 import { reportEls } from "./statdetail";
-import { clear, foldedPre, h, modal, toast } from "./util";
+import { clear, fmtDateTime, foldedPre, h, modal, toast } from "./util";
 import { t, tr } from "./i18n";
 import { isAirgap, needsInternet } from "./airgap";
 import { roleTags } from "./roles";
 
-export type OpsPage = "services" | "containers" | "updates" | "schedules" | "accounts";
+export type OpsPage = "services" | "containers" | "updates" | "vulns" | "schedules" | "accounts";
 
 /** The server picked on each page (kept while the app runs). */
 const picked: Partial<Record<OpsPage, string>> = {};
@@ -55,6 +55,7 @@ const DESC: Record<OpsPage, () => string> = {
   services: () => t("서버에서 실행 중인 서비스의 목록입니다."),
   containers: () => t("서버에서 돌아가는 Docker·Podman 컨테이너의 목록입니다."),
   updates: () => t("서버에 설치할 수 있는 업데이트의 목록입니다."),
+  vulns: () => t("서버에 설치된 패키지에 알려진 취약점(CVE)이 있는지 보여 줍니다."),
   schedules: () => t("서버에 예약된 작업(cron·타이머·at)의 목록입니다."),
   accounts: () => t("서버에 등록된 계정의 목록입니다."),
 };
@@ -449,5 +450,180 @@ export function renderAccounts(container: HTMLElement, ov: Overview) {
       f.main.replaceChildren(...bar, h("div", { class: "sr-card sr-accts" }, h("div", { class: "sr-acct-wrap" }, h("table", { class: "sr-acct" }, h("thead", {}, head2), h("tbody", {}, ...rows)))));
     };
     void load(false);
+  });
+}
+
+
+// ---------------------------------------------------------------- 🛡 취약점
+
+const GRADE_LABEL: Record<VulnGrade, () => string> = { critical: () => t("위험"), high: () => t("높음"), medium: () => t("중간"), low: () => t("낮음"), unknown: () => t("미분류") };
+const GRADES: VulnGrade[] = ["critical", "high", "medium", "low", "unknown"];
+const SECTION = "취약점"; // the section name of the report notes kept for this page
+const NOTE_LABEL: Record<string, () => string> = { fixed: () => t("조치 완료"), false_positive: () => t("오탐"), accepted: () => t("위험 감수") };
+
+const gradePill = (g: VulnGrade, score: number | null) =>
+  h("span", { class: `vt-sev ${g}`, title: score === null ? t("점수 없이 배포판이 매긴 등급만 있습니다") : `CVSS ${score.toFixed(1)}` }, GRADE_LABEL[g](), score === null ? "" : ` ${score.toFixed(1)}`);
+
+/** Two lines that never wrap inside themselves: 현재 … / 고침 … */
+const versionCell = (installed: string, fixed: string | null, none: string) =>
+  h("div", { class: "vt-ver mono" },
+    h("div", {}, h("span", { class: "muted" }, t("현재")), " ", installed),
+    h("div", {}, h("span", { class: "muted" }, t("고침")), " ", fixed ?? h("span", { class: "vt-nofix" }, none)));
+
+export function renderVulns(container: HTMLElement, ov: Overview, toUpdates: (serverId: string) => void) {
+  frame(container, ov, "vulns", t("🛡 취약점"), t("왼쪽에서 서버를 고르면 마지막으로 조회한 결과를 보여 줍니다. ‘조회’를 누르면 서버의 패키지 목록을 읽어 공개 취약점 DB에 물어 봅니다."), (f, s) => {
+    const title = t("🛡 취약점");
+    const mine = () => f.server()?.id === s.id;
+    let view: VulnView | null = null;
+    const notes = new Map<string, ReportNote>();
+    const hidden = new Set<VulnGrade>();
+    let onlyFixable = false;
+    let hideMarked = true;
+    const open = new Set<string>();
+    const off = isAirgap();
+    const enabled = ov.settings.vuln_check === true && !off;
+    const nkey = (pkg: string, cve: string) => `${pkg} ${cve}`;
+
+    const loadNotes = async () => {
+      notes.clear();
+      try { for (const n of await api.reportNotes(s.id)) if (n.section === SECTION) notes.set(n.title, n); } catch { /* marks are optional */ }
+    };
+
+    /** Why the lookup cannot start (null = it can). */
+    const why = () => off ? t("폐쇄망 모드가 켜져 있어 조회할 수 없습니다. 이 PC 는 인터넷으로 나가는 경로를 만들지 않습니다. 이전에 조회해 둔 결과는 아래에서 볼 수 있습니다.")
+      : !enabled ? t("취약점 조회가 꺼져 있습니다. 설정 → ‘🛡 취약점 조회’에서 켜면 됩니다. (켜기 전에 무엇을 보내는지 안내가 나옵니다.)") : null;
+
+    const scanBtn = (label: string, reuse = false) => {
+      const b = h("button", { class: "btn small primary", type: "button", onclick: () => void scan(reuse) }, label) as HTMLButtonElement;
+      const w = why();
+      if (w) { b.disabled = true; b.title = w; }
+      return b;
+    };
+
+    /** Progress: the stages are weighted so the bar moves steadily; the numbers say exactly where it is. */
+    const scan = async (reuse: boolean) => {
+      if (!mine()) return;
+      const bar = h("div", { class: "vt-bar" }, h("div", { class: "vt-fill" }));
+      const fill = bar.firstElementChild as HTMLElement;
+      const stageEl = h("div", { class: "vt-stage" }, t("시작하는 중…"));
+      const timeEl = h("div", { class: "muted vt-time" });
+      const t0 = Date.now();
+      const tick = window.setInterval(() => { timeEl.textContent = t("{0}초 지남 · 서버 한 대에 보통 1~2분 걸립니다", Math.round((Date.now() - t0) / 1000)); }, 500);
+      f.main.replaceChildren(head(title, s), h("div", { class: "vt-progress" }, stageEl, bar, timeEl));
+      const weights: Record<string, [number, number]> = { "서버에서 패키지 목록 읽기": [0, 8], "패키지 확인": [8, 30], "취약점 정보 읽기": [30, 94], "심각도 보충": [94, 99] };
+      const un = await events.onVulnProgress((p: VulnProgress) => {
+        if (!mine()) return;
+        const [a, b] = weights[p.stage] ?? [0, 99];
+        const frac = p.total > 0 ? Math.min(1, p.done / p.total) : 0;
+        fill.style.width = `${a + (b - a) * frac}%`;
+        fill.classList.toggle("indet", p.total === 0);
+        stageEl.textContent = p.total > 0 ? t("{0} — {1} / {2}", tr(p.stage), p.done, p.total) : `${tr(p.stage)}…`;
+      });
+      let r: VulnOutcome | null = null;
+      let err: unknown = null;
+      try { r = await api.vulnScan(s.id, reuse); } catch (e) { err = e; }
+      window.clearInterval(tick);
+      un();
+      if (!mine()) return;
+      if (err) { f.main.replaceChildren(head(title, s), failed(err, () => void scan(false))); return; }
+      if (r && r.kind === "ok" && r.view) { view = r.view; await loadNotes(); paint(); return; }
+      if (r && r.kind === "unsupported") { f.main.replaceChildren(head(title, s), h("div", { class: "callout warn lg-pad" }, tr(r.message)), h("div", { class: "muted lg-pad" }, r.os ? t("읽은 배포판: {0}", r.os) : "")); return; }
+      f.main.replaceChildren(head(title, s), h("div", { class: "callout bad lg-pad" }, tr(r?.message ?? "")),
+        h("div", { class: "lg-pad muted" }, t("서버에서 읽은 패키지 {0}개의 목록은 그대로 남아 있습니다. 연결을 확인한 뒤 다시 시도하면 서버에 다시 접속하지 않고 이어서 조회합니다.", r?.installed ?? 0)),
+        h("div", { class: "lg-pad" }, scanBtn(t("다시 시도"), true)));
+    };
+
+    const markDialog = async (g: VulnGroup, it: VulnItem) => {
+      const key = nkey(g.package, it.cve);
+      const cur = notes.get(key);
+      let status: string = cur?.status ?? "accepted";
+      const opts: [string, string][] = [
+        ["fixed", t("서버에서 이미 조치했습니다. 다음 조회에서 사라졌는지 확인합니다.")],
+        ["false_positive", t("이 서버에서는 해당되지 않습니다 (오탐).")],
+        ["accepted", t("알고 있지만 이유가 있어 그대로 둡니다 (위험 감수).")],
+      ];
+      const radios = opts.map(([v, d]) => {
+        const i = h("input", { type: "radio", name: "vt-st", value: v, checked: v === status }) as HTMLInputElement;
+        i.addEventListener("change", () => { status = v; });
+        return h("label", { class: "sr-opt" }, i, h("span", {}, h("b", {}, NOTE_LABEL[v]()), h("div", { class: "muted" }, d)));
+      });
+      const reason = h("textarea", { class: "sr-reason", rows: 3, maxLength: 500, placeholder: t("사유 (예: 외부에 열려 있지 않은 서버 · 다음 점검일에 업데이트 예정)") }) as HTMLTextAreaElement;
+      reason.value = cur?.reason ?? "";
+      const actions: { label: string; kind?: "primary" | "ghost" | "danger"; run?: () => Promise<void> }[] = [{ label: t("저장"), kind: "primary", run: async () => { await api.setReportNote(s.id, SECTION, key, status, reason.value); } }];
+      if (cur) actions.push({ label: t("표시 지우기"), kind: "danger", run: async () => { await api.setReportNote(s.id, SECTION, key, "", ""); } });
+      actions.push({ label: t("취소"), kind: "ghost" });
+      const i = await modal(t("{0} · 항목 표시", `${g.package} ${it.cve}`), h("div", { class: "sr-markbox" }, ...radios, reason, h("div", { class: "muted", style: "font-size:12px" }, t("이 표시는 이 PC 의 볼트에만 저장되며 서버는 바꾸지 않습니다."))), actions);
+      if (i < 0 || i === actions.length - 1) return;
+      await loadNotes();
+      if (mine()) paint();
+    };
+
+    const itemRow = (g: VulnGroup, it: VulnItem) => {
+      const n = notes.get(nkey(g.package, it.cve));
+      const link = it.url ? h("a", { href: it.url, target: "_blank", rel: "noreferrer noopener", class: "mono" }, it.cve) : h("span", { class: "mono" }, it.cve);
+      return h("tr", { class: `vt-item${n ? " marked" : ""}` },
+        h("td", {}, link, it.new ? h("span", { class: "pill warn vt-new" }, t("새로")) : null),
+        h("td", {}, gradePill(it.grade, it.score)),
+        h("td", {}, h("span", { class: "mono" }, it.fixed ?? t("아직 패치 없음"))),
+        h("td", { class: "vt-desc" }, it.summary || h("span", { class: "muted" }, "—"), n ? h("div", { class: "vt-note" }, `[${NOTE_LABEL[n.status]?.() ?? n.status}${n.reason ? `: ${n.reason}` : ""}]`) : null),
+        h("td", {}, h("button", { class: "btn small ghost", type: "button", onclick: () => void markDialog(g, it) }, n ? t("표시 변경") : t("표시"))));
+    };
+
+    const paint = () => {
+      const v = view;
+      const rep = v?.report;
+      const bar: Node[] = [];
+      const w = why();
+      bar.push(head(title, s, rep ? h("span", { class: "pill" }, rep.os) : null, scanBtn(rep ? t("다시 조회") : t("조회"))));
+      if (w) bar.push(h("div", { class: "callout warn" }, w));
+      if (!v || !rep) { f.main.replaceChildren(...bar, h("div", { class: "muted lg-pad" }, t("아직 조회한 결과가 없습니다."))); return; }
+      const marked = (g: VulnGroup, it: VulnItem) => { const n = notes.get(nkey(g.package, it.cve)); return !!n; };
+      const counts: Record<VulnGrade, number> = { critical: 0, high: 0, medium: 0, low: 0, unknown: 0 };
+      let total = 0;
+      for (const g of v.groups) for (const it of g.items) if (!marked(g, it)) { counts[it.grade]++; total++; }
+      const chips = GRADES.map((g) => h("button", { class: `vt-chip ${g}${hidden.has(g) ? " off" : ""}`, type: "button", title: t("누르면 이 등급을 숨기거나 다시 보입니다"), onclick: () => { if (hidden.has(g)) hidden.delete(g); else hidden.add(g); paint(); } }, `${GRADE_LABEL[g]()} ${counts[g]}`));
+      bar.push(h("div", { class: "vt-sum" },
+        h("div", { class: "vt-total" }, total ? t("취약점 {0}건", total) : t("✓ 확인된 취약점이 없습니다"), h("span", { class: "muted" }, t(" · 패키지 {0}개 중 {1}개에 해당", rep.asked, v.groups.length))),
+        h("div", { class: "vt-chips" }, ...chips),
+        h("div", { class: "muted vt-meta" }, t("조회 {0}", fmtDateTime(rep.at)), v.prev_at ? t(" · 이전({0}) 대비 새로 {1}건 · 해결 {2}건", fmtDateTime(v.prev_at), v.new_count, v.resolved) : t(" · 첫 조회라 비교할 이전 결과가 없습니다"))));
+      bar.push(h("div", { class: "vt-filters" },
+        h("label", {}, h("input", { type: "checkbox", checked: onlyFixable, onchange: (e: Event) => { onlyFixable = (e.target as HTMLInputElement).checked; paint(); } }), " ", t("고칠 수 있는 것만")),
+        h("label", {}, h("input", { type: "checkbox", checked: hideMarked, onchange: (e: Event) => { hideMarked = (e.target as HTMLInputElement).checked; paint(); } }), " ", t("표시한 항목 숨기기"))));
+      const rows: Node[] = [];
+      for (const g of v.groups) {
+        const items = g.items.filter((it) => !hidden.has(it.grade) && (!onlyFixable || it.fixed) && !(hideMarked && marked(g, it)));
+        if (!items.length) continue;
+        const isOpen = open.has(g.package);
+        const newN = items.filter((i) => i.new).length;
+        rows.push(h("tr", { class: "vt-pkg", onclick: () => { if (isOpen) open.delete(g.package); else open.add(g.package); paint(); } },
+          h("td", {}, h("span", { class: "vt-caret" }, isOpen ? "▾" : "▸"), " ", h("b", {}, g.package)),
+          h("td", {}, gradePill(g.grade, g.score)),
+          h("td", {}, t("CVE {0}건", items.length), newN ? h("span", { class: "pill warn vt-new" }, t("새로 {0}", newN)) : null, g.unfixed ? h("span", { class: "muted" }, t(" · 패치 없음 {0}", g.unfixed)) : null),
+          h("td", {}, versionCell(g.installed, g.fixed, t("아직 패치 없음"))),
+          h("td", {}, g.fixed ? h("button", { class: "btn small", type: "button", title: t("이 서버의 ⬆ 업데이트 메뉴로 이동합니다"), onclick: (ev: Event) => { ev.stopPropagation(); toUpdates(s.id); toast(t("업데이트 목록에서 {0} 을(를) 찾으세요", g.package)); } }, t("업데이트로 해결")) : h("span", { class: "muted" }, "—"))));
+        if (isOpen) rows.push(h("tr", { class: "vt-sub" }, h("td", { colspan: "5" }, h("div", { class: "vt-scroll" }, h("table", { class: "vt vt-inner" },
+          h("thead", {}, h("tr", {}, ...[t("CVE"), t("심각도"), t("고침 버전"), t("설명"), ""].map((x) => h("th", {}, x)))),
+          h("tbody", {}, ...items.map((it) => itemRow(g, it))))))));
+      }
+      if (rows.length) bar.push(h("div", { class: "vt-scroll" }, h("table", { class: "vt" }, h("thead", {}, h("tr", {}, ...[t("패키지"), t("심각도"), t("취약점"), t("버전"), ""].map((x) => h("th", {}, x)))), h("tbody", {}, ...rows))));
+      else bar.push(h("div", { class: "muted lg-pad" }, t("조건에 맞는 항목이 없습니다.")));
+      bar.push(h("div", { class: "muted vt-limits" },
+        t("확인 대상: 배포판 저장소로 설치한 패키지({0}개 중 {1}개 조회). 직접 빌드한 소프트웨어, 컨테이너 안의 프로그램, pip·npm 패키지는 포함되지 않습니다. 같은 패키지가 여러 버전 설치된 경우(커널 등)는 가장 새 버전만 확인합니다. 심각도는 CVSS 점수이며, 점수 없이 배포판 등급만 있으면 점수 칸이 비어 있습니다.", rep.installed, rep.asked)));
+      if (v.history.length > 1) bar.push(h("details", { class: "vt-hist" }, h("summary", {}, t("이전 조회 기록")), ...[...v.history].reverse().map((p) => h("div", { class: "muted" }, `${fmtDateTime(p.at)} — ${t("취약점 {0}건 (위험 {1} · 높음 {2})", p.total, p.critical, p.high)}`))));
+      f.main.replaceChildren(...bar);
+    };
+
+    // first show what was saved; nothing goes out until the user presses 조회
+    f.main.replaceChildren(head(title, s), waiting(t("저장된 결과를 읽는 중…")));
+    void (async () => {
+      try {
+        view = await api.vulnLatest(s.id);
+        await loadNotes();
+      } catch (e) {
+        if (mine()) f.main.replaceChildren(head(title, s), failed(e, () => void 0));
+        return;
+      }
+      if (mine()) paint();
+    })();
   });
 }

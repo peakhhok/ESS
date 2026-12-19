@@ -23,6 +23,7 @@ pub mod sandbox;
 pub mod scenarios;
 pub mod sesslog;
 pub mod vault;
+pub mod vuln;
 
 pub use commands::CustomCommand;
 pub use console::Console;

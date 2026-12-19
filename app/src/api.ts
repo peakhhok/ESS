@@ -4,7 +4,7 @@ import { emit as tauriEmit, listen, type UnlistenFn } from "@tauri-apps/api/even
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 
 /** Commands whose answer is data (logs, files, chats) or is translated where it is drawn (the security report). */
-const AS_IS = new Set(["open_window", "window_count", "diagram_get", "diagram_save", "netlab_list", "netlab_start", "netlab_exec", "netlab_complete", "netlab_commands", "netlab_test", "netlab_solution", "security_report", "report_notes", "fetch_logs", "log_sources", "custom_log_list", "custom_log_files", "browser_list", "local_list", "local_roots", "browser_read_text", "browser_search", "chat_get", "chat_list", "ai_ask", "overview", "forward_list", "command_help", "terminal_write", "account_names", "account_history", "session_log_read", "session_log_list", "activity_list", "report_saved_list", "report_saved_latest", "services_list", "service_status", "containers_list", "container_logs", "updates_list", "account_list", "report_saved_read", "command_save", "command_delete", "command_order", "org_call", "serial_ports", "console_save", "console_delete"]);
+const AS_IS = new Set(["vuln_scan", "vuln_latest", "open_window", "window_count", "diagram_get", "diagram_save", "netlab_list", "netlab_start", "netlab_exec", "netlab_complete", "netlab_commands", "netlab_test", "netlab_solution", "security_report", "report_notes", "fetch_logs", "log_sources", "custom_log_list", "custom_log_files", "browser_list", "local_list", "local_roots", "browser_read_text", "browser_search", "chat_get", "chat_list", "ai_ask", "overview", "forward_list", "command_help", "terminal_write", "account_names", "account_history", "session_log_read", "session_log_list", "activity_list", "report_saved_list", "report_saved_latest", "services_list", "service_status", "containers_list", "container_logs", "updates_list", "account_list", "report_saved_read", "command_save", "command_delete", "command_order", "org_call", "serial_ports", "console_save", "console_delete"]);
 
 /** `invoke`, with the sentences the backend wrote (Korean) shown in the language in use. */
 async function invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
@@ -150,6 +150,8 @@ export interface Settings {
   check_updates: boolean;
   /** Closed-network mode: features that need the internet are off. */
   airgap: boolean;
+  /** 🛡 취약점: ask the public vulnerability database (api.osv.dev) about a server's packages. Off by default. */
+  vuln_check: boolean;
   auto_cwd_tracking: boolean;
   auto_fix_vi: boolean;
   /** Delete a retired key this many days after retirement; 0 = keep until deleted by hand. */
@@ -634,6 +636,18 @@ export interface AccountReport { ok: boolean; message: string; archive: string |
 /** The user's verdict on one finding (kept in the vault). */
 export interface ReportNote { server_id: string; section: string; title: string; status: "fixed" | "false_positive" | "accepted"; reason: string; at: number }
 
+/** 🛡 취약점 */
+export type VulnGrade = "critical" | "high" | "medium" | "low" | "unknown";
+export interface VulnItem { cve: string; ids: string[]; fixed: string | null; score: number | null; grade: VulnGrade; vector: string | null; summary: string; published: string | null; url: string | null; new: boolean }
+export interface VulnGroup { package: string; installed: string; fixed: string | null; unfixed: number; score: number | null; grade: VulnGrade; count: number; new: number; items: VulnItem[] }
+export interface VulnPoint { at: number; total: number; critical: number; high: number }
+export interface VulnView {
+  report: { id: string; server_id: string; server_name: string; at: number; os: string; installed: number; asked: number; cut: boolean } | null;
+  groups: VulnGroup[]; total: number; prev_at: number; new_count: number; resolved: number; history: VulnPoint[];
+}
+export interface VulnOutcome { kind: "ok" | "unsupported" | "network"; message: string; os: string; installed: number; view: VulnView | null }
+export interface VulnProgress { stage: string; done: number; total: number }
+
 export interface SecurityBaseline {
   label: string;
   state: "ok" | "bad" | "unknown" | "na";
@@ -914,6 +928,8 @@ export const api = {
   commandSave: (id: string | null, name: string, command: string) => invoke<CustomCommand[]>("command_save", { id, name, command }),
   commandDelete: (id: string) => invoke<CustomCommand[]>("command_delete", { id }),
   commandOrder: (ids: string[]) => invoke<CustomCommand[]>("command_order", { ids }),
+  vulnScan: (serverId: string, reuse: boolean) => invoke<VulnOutcome>("vuln_scan", { serverId, reuse }),
+  vulnLatest: (serverId: string) => invoke<VulnView>("vuln_latest", { serverId }),
   reportNotes: (serverId: string) => invoke<ReportNote[]>("report_notes", { serverId }),
   /** `status` empty: remove the mark. */
   setReportNote: (serverId: string, section: string, title: string, status: string, reason: string) =>
@@ -966,6 +982,7 @@ export const winEvents = {
 };
 
 export const events = {
+  onVulnProgress: (f: (p: VulnProgress) => void): Promise<UnlistenFn> => listen<VulnProgress>("vuln-progress", (e) => f(e.payload)),
   onUnlocked: (f: (from: string) => void): Promise<UnlistenFn> => listen<{ from: string }>("unlocked", (e) => f(e.payload?.from ?? "")),
   onLocked: (f: () => void): Promise<UnlistenFn> => listen("locked", f),
   onTransferProgress: (f: (p: { id: string; progress: TransferProgress }) => void): Promise<UnlistenFn> =>

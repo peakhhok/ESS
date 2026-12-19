@@ -3,6 +3,7 @@
 
 pub mod service;
 mod compare;
+mod osv;
 #[cfg(windows)]
 mod winlock;
 #[cfg(feature = "host")]
@@ -2183,6 +2184,83 @@ fn logged_with(svc: &service::Service, server_id: &str, kind: &str, summary: &st
     r.map_err(e)
 }
 
+/// Why the vulnerability check may not run right now. Checked first thing in every command that could reach the
+/// internet: closed-network mode refuses outright (nothing is read, no connection or name lookup is tried), and the
+/// check has to have been turned on in the settings.
+fn vuln_gate(s: &Settings) -> std::result::Result<(), String> {
+    if s.airgap {
+        return Err(AIRGAP_MSG.into());
+    }
+    if !s.vuln_check {
+        return Err("취약점 조회가 꺼져 있습니다. 설정에서 ‘취약점 조회 사용’을 켜세요.".into());
+    }
+    Ok(())
+}
+
+/// What one vulnerability check came to, for the screen.
+#[derive(serde::Serialize)]
+struct VulnOutcome {
+    /// `ok`, `unsupported` (distribution not covered) or `network` (the database could not be reached).
+    kind: &'static str,
+    message: String,
+    os: String,
+    installed: usize,
+    view: Option<ess_core::vuln::VulnView>,
+}
+
+/// Packages read from a server, kept in memory so a retry after a network failure does not read them again.
+static VULN_INVENTORY: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, ess_ssh::VulnInventory>>> = std::sync::OnceLock::new();
+
+/// 🛡 취약점: read the packages of a server and ask the public vulnerability database about them.
+#[tauri::command]
+async fn vuln_scan(app: AppHandle, state: State<'_, AppState>, server_id: String, reuse: bool) -> R<VulnOutcome> {
+    vuln_gate(&state.svc.settings().map_err(e)?)?;
+    let cache = VULN_INVENTORY.get_or_init(Default::default);
+    let cached = if reuse { cache.lock().unwrap_or_else(|x| x.into_inner()).get(&server_id).cloned() } else { None };
+    let inv = match cached {
+        Some(i) => i,
+        None => {
+            let _ = app.emit("vuln-progress", json!({ "stage": "서버에서 패키지 목록 읽기", "done": 0, "total": 0 }));
+            let (server, key, via) = state.svc.terminal_target(&server_id).map_err(e)?;
+            let i = ess_ssh::vuln_inventory(&server, &key, &via, ess_ssh::Timeouts::default()).await.map_err(e)?;
+            cache.lock().unwrap_or_else(|x| x.into_inner()).insert(server_id.clone(), i.clone());
+            i
+        }
+    };
+    let installed = inv.packages.len();
+    let target = match inv.target.clone() {
+        Some(Ok(t)) => t,
+        Some(Err(message)) => return Ok(VulnOutcome { kind: "unsupported", message, os: inv.os, installed, view: None }),
+        None => return Err("서버에서 배포판 정보를 읽지 못했습니다.".into()),
+    };
+    let progress: osv::Progress = {
+        let app = app.clone();
+        Arc::new(move |stage: &str, done: usize, total: usize| {
+            let _ = app.emit("vuln-progress", json!({ "stage": stage, "done": done, "total": total }));
+        })
+    };
+    // the gate is looked at once more right before the connection: closed-network mode may have been switched on meanwhile
+    vuln_gate(&state.svc.settings().map_err(e)?)?;
+    match osv::scan(osv::BASE, &target, &inv.packages, progress).await {
+        Ok(findings) => {
+            let n = findings.len();
+            let view = state.svc.vuln_store(&server_id, &inv.os, installed, installed, findings).map_err(e)?;
+            state.svc.activity("check", &format!("취약점 조회 — 패키지 {installed}개 중 {n}건 발견"), Some(&server_id));
+            Ok(VulnOutcome { kind: "ok", message: String::new(), os: inv.os, installed, view: Some(view) })
+        }
+        Err(message) => {
+            state.svc.activity("check", "취약점 조회 — 취약점 DB에 연결하지 못함", Some(&server_id));
+            Ok(VulnOutcome { kind: "network", message, os: inv.os, installed, view: None })
+        }
+    }
+}
+
+/// The saved vulnerability result of one server (newest compared with the one before). Reads only the vault.
+#[tauri::command]
+fn vuln_latest(state: State<AppState>, server_id: String) -> R<ess_core::vuln::VulnView> {
+    state.svc.vuln_view(&server_id).map_err(e)
+}
+
 /// The change history of one server (firewall and sshd changes made from this app), newest first.
 #[tauri::command]
 fn change_history(state: State<AppState>, server_id: String) -> R<Vec<ess_core::ChangeRecord>> {
@@ -3111,6 +3189,8 @@ pub fn run() {
             chat_delete,
             clear_change_history,
             report_notes,
+            vuln_scan,
+            vuln_latest,
             session_log_list,
             session_log_read,
             session_log_delete,
@@ -3157,6 +3237,17 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+    #[test]
+    fn the_vulnerability_check_is_off_by_default_and_never_runs_in_closed_network_mode() {
+        let mut s = Settings::default();
+        assert!(vuln_gate(&s).unwrap_err().contains("꺼져"), "off until the user turns it on");
+        s.vuln_check = true;
+        assert!(vuln_gate(&s).is_ok());
+        s.airgap = true;
+        assert_eq!(vuln_gate(&s).unwrap_err(), AIRGAP_MSG, "closed-network mode refuses before anything is read or sent");
+    }
+
     use super::{web_link_ok, with_typed_secret};
 
     #[test]

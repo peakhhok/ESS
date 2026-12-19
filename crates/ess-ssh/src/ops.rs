@@ -1031,3 +1031,86 @@ mod tests {
         assert!(parse_schedules("ESS_WHOAMI=a\nESS_END\n", true).findings[0].level == "good");
     }
 }
+
+// ---------------------------------------------------------------- 🛡 취약점: what is installed
+
+/// The distribution and the installed packages of a server, read as the login user (no administrator rights, nothing
+/// is changed, the internet is not used on the server).
+#[derive(Debug, Clone, Serialize, Default)]
+pub struct VulnInventory {
+    /// What to ask the database; `Err` is the sentence to show (unknown or unsupported distribution).
+    #[serde(skip)]
+    pub target: Option<std::result::Result<ess_core::vuln::Target, String>>,
+    #[serde(skip)]
+    pub packages: Vec<ess_core::vuln::Pkg>,
+    /// "Ubuntu 22.04" for the screen, empty when unknown.
+    pub os: String,
+}
+
+const VULN_SCRIPT: &str = r#"export LC_ALL=C
+PATH="$PATH:/usr/sbin:/sbin:/usr/local/sbin:/usr/local/bin"
+OSID=$(grep -m1 '^ID=' /etc/os-release 2>/dev/null | cut -d= -f2- | tr -d '"')
+OSVER=$(grep -m1 '^VERSION_ID=' /etc/os-release 2>/dev/null | cut -d= -f2- | tr -d '"')
+echo "ESS_OS=$OSID|$OSVER"
+echo ESS_PKGS
+case $OSID in
+  ubuntu|debian) dpkg-query -W -f='${Package}\t${Version}\t${Source}\t${db:Status-Abbrev}\n' 2>/dev/null;;
+  rocky|almalinux) rpm -qa --qf '%{NAME}\t%{EPOCHNUM}:%{VERSION}-%{RELEASE}\n' 2>/dev/null;;
+  alpine) apk list --installed 2>/dev/null;;
+esac | cut -c1-400 | head -n 20000
+echo ESS_END
+"#;
+
+pub async fn vuln_inventory(server: &Server, key: &KeyEntry, via: &[Hop], timeouts: Timeouts) -> Result<VulnInventory> {
+    let out = match exec(server, key, via, None, false, VULN_SCRIPT, Duration::from_secs(120).max(timeouts.command), timeouts).await? {
+        Ran::Out(o) => o,
+        Ran::NoAdmin(_) => return Err(Error::Invalid("unexpected admin request".into())),
+    };
+    Ok(parse_vuln_inventory(&out))
+}
+
+pub fn parse_vuln_inventory(out: &str) -> VulnInventory {
+    let mut lines = out.lines();
+    let (mut id, mut ver) = (String::new(), String::new());
+    let mut body = String::new();
+    let mut in_pkgs = false;
+    for l in &mut lines {
+        if in_pkgs {
+            if l == "ESS_END" {
+                break;
+            }
+            body.push_str(l);
+            body.push('\n');
+        } else if let Some(r) = l.strip_prefix("ESS_OS=") {
+            let (a, b) = r.split_once('|').unwrap_or((r, ""));
+            id = a.trim().to_string();
+            ver = b.trim().to_string();
+        } else if l == "ESS_PKGS" {
+            in_pkgs = true;
+        }
+    }
+    match ess_core::vuln::target(&id, &ver) {
+        Ok(t) => {
+            let packages = ess_core::vuln::parse_packages(t.family, &body);
+            VulnInventory { os: t.label.clone(), target: Some(Ok(t)), packages }
+        }
+        Err(m) => VulnInventory { os: if id.is_empty() { String::new() } else { format!("{id} {ver}").trim().to_string() }, target: Some(Err(m)), packages: vec![] },
+    }
+}
+
+#[cfg(test)]
+mod vuln_tests {
+    use super::*;
+
+    #[test]
+    fn the_inventory_script_output_is_read_per_distribution() {
+        let i = parse_vuln_inventory("ESS_OS=ubuntu|22.04\nESS_PKGS\nlibssl3\t3.0.2-0ubuntu1.10\topenssl\tii \nbash\t5.1-6ubuntu1\t\tii \nESS_END\n");
+        assert_eq!(i.os, "Ubuntu 22.04");
+        assert_eq!(i.target.as_ref().unwrap().as_ref().unwrap().ecosystem, "Ubuntu:22.04:LTS");
+        assert_eq!(i.packages.len(), 2);
+        let j = parse_vuln_inventory("ESS_OS=arch|\nESS_PKGS\nESS_END\n");
+        assert!(j.target.unwrap().unwrap_err().contains("조회 대상이 아닙니다"));
+        let k = parse_vuln_inventory("");
+        assert!(k.target.unwrap().is_err() && k.packages.is_empty());
+    }
+}

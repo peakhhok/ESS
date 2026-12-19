@@ -62,6 +62,30 @@ export function renderSettings(container: HTMLElement, ov: Overview, version: st
       toast(errText(e), "err");
     }
   } });
+  // 🛡 취약점 조회: the only feature that sends anything out (package names + versions); off until confirmed once
+  const vulnBox = h("input", { type: "checkbox", checked: s.vuln_check === true, disabled: s.airgap === true, onchange: async () => {
+    const want = vulnBox.checked;
+    if (want) {
+      const i = await modal(t("취약점 조회를 켤까요?"), h("div", {},
+        h("p", { style: "margin-top:0" }, t("서버에 설치된 패키지가 알려진 취약점(CVE)에 해당하는지, 공개 취약점 DB(api.osv.dev)에 물어 봅니다.")),
+        h("ul", { style: "padding-left:18px;line-height:1.7" },
+          h("li", {}, t("보내는 것: 패키지 이름 · 버전 · 배포판 이름 (예: openssl 3.0.2 · Ubuntu 22.04)")),
+          h("li", {}, t("보내지 않는 것: 서버 이름 · 주소 · 계정 · 조직 정보 · 키 · 비밀번호")),
+          h("li", {}, t("이 PC 에서 api.osv.dev 로만, HTTPS 로 나갑니다. 사용자 에이전트는 ‘EasySecureSSH’ 라는 일반 이름입니다.")),
+          h("li", {}, t("폐쇄망 모드에서는 켤 수 없고, 켜 둔 상태에서 폐쇄망 모드를 켜면 즉시 막힙니다."))),
+        h("p", { class: "muted", style: "margin-bottom:0" }, t("서버 자체는 인터넷에 나가지 않습니다. 패키지 목록은 서버에서 읽기만 합니다."))),
+        [{ label: t("취소"), kind: "ghost" }, { label: t("켜기"), kind: "primary" }]);
+      if (i !== 1) { vulnBox.checked = false; return; }
+    }
+    try {
+      await api.updateSettings({ ...s, vuln_check: want });
+      s.vuln_check = want;
+      toast(t("저장했습니다"));
+    } catch (e) {
+      vulnBox.checked = !want;
+      toast(errText(e), "err");
+    }
+  } }) as HTMLInputElement;
   const autoTrack = h("input", { type: "checkbox", checked: s.auto_cwd_tracking, onchange: async () => {
     try {
       await api.updateSettings({ ...s, auto_cwd_tracking: autoTrack.checked });
@@ -218,6 +242,12 @@ export function renderSettings(container: HTMLElement, ov: Overview, version: st
       h("div", { style: "margin:10px 0 4px" }, field(t("모델"), aiModel, t("Claude Code 의 --model 값입니다. 모르면 비워 두세요."))),
       h("div", { style: "display:flex;gap:8px;flex-wrap:wrap;margin-top:8px" }, aiWipe, aiAgain),
       h("div", { class: "muted", style: "font-size:12px;margin-top:6px" }, t("켜기 안내문은 한 번 승인하면 다시 나오지 않습니다(안내문이 바뀌면 다시 나옵니다). 명령 실행은 승인해도 서버별 체크박스가 매번 꺼진 채로 시작합니다."))),
+    h("h3", { style: "margin:28px 0 10px" }, t("🛡 취약점 조회")),
+    h("div", { style: "max-width:560px" },
+      h("label", { style: "display:flex;gap:8px;align-items:flex-start;margin-bottom:6px" }, vulnBox,
+        h("span", {}, t("취약점 조회 사용 (보안 리포트 → 🛡 취약점)"))),
+      h("div", { class: "muted", style: "font-size:12px;margin-left:24px" },
+        s.airgap ? t("폐쇄망 모드가 켜져 있어 사용할 수 없습니다. 인터넷으로 나가는 경로를 아예 막아 둔 상태입니다.") : t("기본은 꺼져 있습니다. 켜면 패키지 이름·버전·배포판만 공개 취약점 DB(api.osv.dev)로 보내 확인합니다."))),
     h("h3", { style: "margin:28px 0 10px" }, t("업데이트")),
     h("div", { style: "max-width:520px" },
       h("p", { class: "muted", style: "margin-top:0" }, t("현재 버전 v{0}", version)),

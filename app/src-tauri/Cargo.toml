@@ -35,8 +35,12 @@ tokio = { version = "1", features = ["time", "sync", "rt"] }
 tauri-plugin-updater = "2"
 tauri-plugin-dialog = "2"
 zeroize = "1"
+# 🛡 취약점: the only thing in this app that talks to a public web service (api.osv.dev, package names + versions only).
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls-no-provider", "system-proxy"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
 
 [dev-dependencies]
+tokio = { version = "1", features = ["net", "io-util", "macros", "rt-multi-thread"] }
 tempfile = "3"
 data-encoding = "2"
 ssh-key = "0.6"
