@@ -6,6 +6,7 @@
 
 ### 바뀐 점
 - **🕹 네트워크 연습 — 실제 장비와 출력 맞추기**: `show vlan`(긴 형식·짧은 형식 구분, 포트가 길면 줄바꿈, 1002~1005 기본 VLAN), `show interfaces status`·`show interfaces trunk`·`show interfaces <포트> switchport`, `show ip route`(범례·Gateway of last resort·서브넷 묶음·`L` 로컬 경로), `show running-config` 머리말, `% Ambiguous command`, 잘못 입력한 곳을 `^` 로 가리키는 `% Invalid input detected at '^' marker.` 를 실제 Cisco IOS 15.x 모양에 가깝게 고쳤습니다. 페이지 제목 옆에 **시뮬레이션** 표시를 달았습니다.
+- **🗺 구성도 확대·축소**: **Ctrl + 마우스 휠**로 마우스가 가리킨 자리를 기준으로 확대·축소합니다(40%~200%). 위쪽 `🔍 100%` 버튼을 누르면 원래 크기로 돌아옵니다. 확대·축소 중에도 블록 끌기·여러 개 고르기·우클릭 이동·선 잇기는 그대로 되고, 저장되는 위치는 달라지지 않습니다.
 
 ## 1.12.0 (🪟 원격 데스크톱·🔐 인증서·보안 리포트 내보내기)
 

@@ -28,6 +28,9 @@ let sel: Sel = null;
 let multi: string[] = [];
 let linkMode = false;
 let linkFrom: string | null = null;
+/** Ctrl + mouse wheel zoom of the drawing (1 = 100%); kept while the page is repainted. */
+let zoom = 1;
+const ZOOM_MIN = 0.4, ZOOM_MAX = 2;
 
 export interface NetmapNav { connect: (node: DiagNode) => void }
 
@@ -49,7 +52,13 @@ function build(page: HTMLElement, nav: NetmapNav) {
   const svg = document.createElementNS(svgNS, "svg");
   svg.setAttribute("class", "nm-links");
   svg.setAttribute("width", String(WORLD_W)); svg.setAttribute("height", String(WORLD_H));
-  const canvas = h("div", { class: "nm-canvas" }, world);
+  const sizer = h("div", { class: "nm-sizer" }, world);
+  const canvas = h("div", { class: "nm-canvas" }, sizer);
+  const applyZoom = () => {
+    world.style.transform = `scale(${zoom})`;
+    sizer.style.width = `${WORLD_W * zoom}px`; sizer.style.height = `${WORLD_H * zoom}px`;
+    const z = bar.querySelector('[data-act="zoom"]'); if (z) z.textContent = `🔍 ${Math.round(zoom * 100)}%`;
+  };
   const panel = h("div", { class: "nm-panel" });
   const bar = h("div", { class: "nm-bar" });
   page.append(h("div", { class: "nm-head" }, h("h2", {}, t("🗺 구성도")), h("div", { class: "muted" }, t("우리 기관의 네트워크 장비를 미리 그려 두는 화면입니다. 블록을 끌어다 놓고, 누르면 IP·메모를 적을 수 있습니다. 빈 곳을 끌면 여러 블록을 한꺼번에 고르고, 빈 곳을 우클릭한 채 끌면 화면이 움직이며, 블록을 우클릭한 채 다른 블록으로 끌면(또는 두 블록을 차례로 우클릭하면) 선이 이어집니다. 그림일 뿐 장비에는 아무것도 보내지 않습니다."))), bar, h("div", { class: "nm-main" }, canvas, panel));
@@ -84,7 +93,8 @@ function build(page: HTMLElement, nav: NetmapNav) {
     bar.append(
       h("span", { class: "nm-sep" }),
       h("button", { class: `btn small${linkMode ? " primary" : ""}`, type: "button", "data-act": "link", title: t("장비 두 개를 차례로 누르면 선으로 잇습니다"), onclick: () => { linkMode = !linkMode; linkFrom = null; paint(); } }, linkMode ? t("🔗 선 잇기 (켜짐)") : t("🔗 선 잇기")),
-      h("button", { class: "btn small ghost", type: "button", "data-act": "arrange", title: t("연결된 순서대로 위에서 아래로 정리합니다"), onclick: () => { autoArrange(d.nodes, d.links); changed(); paint(); } }, t("↕ 자동 정렬")));
+      h("button", { class: "btn small ghost", type: "button", "data-act": "arrange", title: t("연결된 순서대로 위에서 아래로 정리합니다"), onclick: () => { autoArrange(d.nodes, d.links); changed(); paint(); } }, t("↕ 자동 정렬")),
+      h("button", { class: "btn small ghost", type: "button", "data-act": "zoom", title: t("Ctrl + 마우스 휠로 확대·축소합니다. 누르면 100% 로 돌아갑니다"), onclick: () => zoomTo(1) }, `🔍 ${Math.round(zoom * 100)}%`));
   };
 
   function paletteDrag(ev: PointerEvent, kind: DiagKind) {
@@ -99,8 +109,8 @@ function build(page: HTMLElement, nav: NetmapNav) {
       window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", up);
       const r = canvas.getBoundingClientRect();
       const inside = e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom;
-      if (ghost) { ghost.remove(); if (inside) addNode(kind, e.clientX - r.left + canvas.scrollLeft - NODE_W / 2, e.clientY - r.top + canvas.scrollTop - NODE_H / 2); }
-      else addNode(kind, canvas.scrollLeft + 80 + (d.nodes.length % 6) * 40, canvas.scrollTop + 60 + (d.nodes.length % 6) * 30); // a plain click
+      if (ghost) { ghost.remove(); if (inside) addNode(kind, (e.clientX - r.left + canvas.scrollLeft) / zoom - NODE_W / 2, (e.clientY - r.top + canvas.scrollTop) / zoom - NODE_H / 2); }
+      else addNode(kind, canvas.scrollLeft / zoom + 80 + (d.nodes.length % 6) * 40, canvas.scrollTop / zoom + 60 + (d.nodes.length % 6) * 30); // a plain click
     };
     window.addEventListener("pointermove", move); window.addEventListener("pointerup", up);
   }
@@ -164,7 +174,7 @@ function build(page: HTMLElement, nav: NetmapNav) {
       if (!rightDragged && Math.hypot(e.clientX - sx, e.clientY - sy) < 6) return;
       rightDragged = true;
       if (!tmp) { tmp = document.createElementNS(svgNS, "line"); tmp.setAttribute("class", "nm-line tmp"); tmp.setAttribute("x1", String(from.x)); tmp.setAttribute("y1", String(from.y)); svg.append(tmp); }
-      tmp.setAttribute("x2", String(e.clientX - wr.left)); tmp.setAttribute("y2", String(e.clientY - wr.top));
+      tmp.setAttribute("x2", String((e.clientX - wr.left) / zoom)); tmp.setAttribute("y2", String((e.clientY - wr.top) / zoom));
     };
     const up = (e: PointerEvent) => {
       window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", up);
@@ -201,8 +211,8 @@ function build(page: HTMLElement, nav: NetmapNav) {
     const sx = ev.clientX, sy = ev.clientY, ow = n.w, oh = n.h;
     let moved = false;
     const move = (e: PointerEvent) => {
-      const dx = e.clientX - sx, dy = e.clientY - sy;
-      if (!moved && Math.hypot(dx, dy) < 4) return;
+      const dx = (e.clientX - sx) / zoom, dy = (e.clientY - sy) / zoom;
+      if (!moved && Math.hypot(dx * zoom, dy * zoom) < 4) return;
       moved = true;
       if (linkMode) return;
       if (resizing) { n.w = Math.max(80, snap(ow + dx)); n.h = Math.max(60, snap(oh + dy)); el.style.width = `${n.w}px`; el.style.height = `${n.h}px`; }
@@ -262,7 +272,7 @@ function build(page: HTMLElement, nav: NetmapNav) {
     if ((ev.target as HTMLElement).closest(".nm-node")) return;
     if ((ev.target as HTMLElement).closest("line")) return;
     const r = canvas.getBoundingClientRect();
-    const wx = (e: PointerEvent) => e.clientX - r.left + canvas.scrollLeft, wy = (e: PointerEvent) => e.clientY - r.top + canvas.scrollTop;
+    const wx = (e: PointerEvent) => (e.clientX - r.left + canvas.scrollLeft) / zoom, wy = (e: PointerEvent) => (e.clientY - r.top + canvas.scrollTop) / zoom;
     const x0 = wx(ev), y0 = wy(ev), sx = ev.clientX, sy = ev.clientY;
     let box: HTMLElement | null = null;
     const rect = (e: PointerEvent) => ({ l: Math.min(x0, wx(e)), t: Math.min(y0, wy(e)), r: Math.max(x0, wx(e)), b: Math.max(y0, wy(e)) });
@@ -290,6 +300,23 @@ function build(page: HTMLElement, nav: NetmapNav) {
     };
     window.addEventListener("pointermove", move); window.addEventListener("pointerup", up);
   });
+
+  // Ctrl + wheel: zoom around the pointer so the spot under it stays put
+  function zoomTo(next: number, cx?: number, cy?: number) {
+    const z = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, Math.round(next * 100) / 100));
+    if (z === zoom) return;
+    const r = canvas.getBoundingClientRect();
+    const px = cx ?? r.width / 2, py = cy ?? r.height / 2;
+    const wxp = (canvas.scrollLeft + px) / zoom, wyp = (canvas.scrollTop + py) / zoom;
+    zoom = z; applyZoom();
+    canvas.scrollLeft = wxp * zoom - px; canvas.scrollTop = wyp * zoom - py;
+  }
+  canvas.addEventListener("wheel", (ev) => {
+    if (!ev.ctrlKey) return;
+    ev.preventDefault();
+    const r = canvas.getBoundingClientRect();
+    zoomTo(zoom * (ev.deltaY < 0 ? 1.1 : 1 / 1.1), ev.clientX - r.left, ev.clientY - r.top);
+  }, { passive: false });
 
   const paintWorld = () => {
     clear(world);
@@ -370,7 +397,7 @@ function build(page: HTMLElement, nav: NetmapNav) {
   let listFilter = "";
   const focusNode = (n: DiagNode) => {
     const sz = size(n);
-    canvas.scrollTo({ left: Math.max(0, n.x + sz.w / 2 - canvas.clientWidth / 2), top: Math.max(0, n.y + sz.h / 2 - canvas.clientHeight / 2), behavior: "smooth" });
+    canvas.scrollTo({ left: Math.max(0, (n.x + sz.w / 2) * zoom - canvas.clientWidth / 2), top: Math.max(0, (n.y + sz.h / 2) * zoom - canvas.clientHeight / 2), behavior: "smooth" });
     const el = world.querySelector(`.nm-node[data-id="${n.id}"]`);
     if (el) { el.classList.remove("flash"); void (el as HTMLElement).offsetWidth; el.classList.add("flash"); setTimeout(() => el.classList.remove("flash"), 1800); }
   };
@@ -477,6 +504,7 @@ function build(page: HTMLElement, nav: NetmapNav) {
     if (e.key === "Escape") { linkMode = false; linkFrom = null; sel = null; multi = []; paint(); }
     else if ((e.key === "Delete" || e.key === "Backspace") && (sel || multi.length > 1)) { (panel.querySelector("[data-act=delete]") as HTMLElement | null)?.click(); }
   }
+  applyZoom();
   paint();
 }
 

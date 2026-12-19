@@ -1725,3 +1725,5 @@ pre.folded { max-height: none !important; overflow: hidden !important; }
 .cert-end { text-align: right; white-space: nowrap; }
 .ops-sum { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 8px 0; }
 @media (max-width: 760px) { .cert-row { grid-template-columns: 1fr; } .cert-end { text-align: left; } }
+.nm-sizer { position: relative; }
+.nm-world { transform-origin: 0 0; }
