@@ -58,7 +58,7 @@ fn l3_ifs(d: &Device) -> Vec<L3If> {
     v
 }
 
-fn owner<'a>(lab: &'a Lab, ip: u32) -> Option<(&'a Device, L3If)> {
+fn owner(lab: &Lab, ip: u32) -> Option<(&Device, L3If)> {
     lab.devices.iter().find_map(|d| l3_ifs(d).into_iter().find(|i| i.ip == ip).map(|i| (d, i)))
 }
 

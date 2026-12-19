@@ -359,9 +359,8 @@ impl Session {
                 return "% Incomplete command.".into();
             }
         }
-        if line.ends_with('?') {
+        if let Some(before) = line.strip_suffix('?') {
             // `show ?` lists what may follow, `sh?` the words starting with "sh" (as on a real device)
-            let before = &line[..line.len() - 1];
             let (words, holes) = self.next_options(self.mode, before);
             if words.is_empty() && holes.is_empty() {
                 return "% Unrecognized command".into();
@@ -460,11 +459,7 @@ impl Session {
                         holes.push(arg_names(c.id).get(k).copied().unwrap_or("값"));
                     }
                 }
-                Some(lit) if lit.starts_with(&prefix) => {
-                    if !words.iter().any(|w| w == lit) {
-                        words.push((*lit).into());
-                    }
-                }
+                Some(lit) if lit.starts_with(&prefix) && !words.iter().any(|w| w == lit) => words.push((*lit).into()),
                 _ => {}
             }
         }
@@ -530,7 +525,7 @@ impl Session {
     }
 
     fn run(&mut self, lab: &mut Lab, id: &str, a: &[String], neg: bool) -> String {
-        let is_switch = lab.dev(&self.device).map_or(false, |d| d.kind == Kind::Switch);
+        let is_switch = lab.dev(&self.device).is_some_and(|d| d.kind == Kind::Switch);
         if neg && !matches!(id, "vlan" | "interface" | "ip-routing" | "ip-route" | "switchport" | "shutdown" | "ip-address" | "description" | "default-gw" | "sw-access" | "sw-allowed" | "sw-native") {
             return INVALID.into();
         }
@@ -746,8 +741,8 @@ impl Session {
                                     }
                                     let Some(v) = vlan_id(&a[0]) else { return "% Invalid input detected (VLAN 번호는 1-4094).".into() };
                                     p.access_vlan = v;
-                                    if !dev.vlans.contains_key(&v) {
-                                        dev.vlans.insert(v, format!("VLAN{v:04}"));
+                                    if let std::collections::btree_map::Entry::Vacant(e) = dev.vlans.entry(v) {
+                                        e.insert(format!("VLAN{v:04}"));
                                         msgs.push(format!("% Access VLAN does not exist. Creating vlan {v}"));
                                     }
                                 }
@@ -773,7 +768,7 @@ impl Session {
                                                 "remove" => cur.difference(&set).copied().collect(),
                                                 _ => (1..=4094).filter(|v| !set.contains(v)).collect(),
                                             });
-                                            if p.allowed.as_ref().map_or(false, |s| s.len() == 4094) {
+                                            if p.allowed.as_ref().is_some_and(|s| s.len() == 4094) {
                                                 p.allowed = None;
                                             }
                                         }
@@ -806,7 +801,7 @@ fn link_up(lab: &Lab, dev: &Device, p: &Port) -> bool {
         return false;
     }
     match lab.peer(&dev.name, &p.name) {
-        Some((q, qp)) => lab.dev(q).and_then(|d| d.port(qp)).map_or(false, |pp| !pp.shutdown),
+        Some((q, qp)) => lab.dev(q).and_then(|d| d.port(qp)).is_some_and(|pp| !pp.shutdown),
         None => false,
     }
 }

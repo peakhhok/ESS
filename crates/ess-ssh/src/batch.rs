@@ -154,7 +154,7 @@ fn owner_ok(o: &str) -> bool {
     let part = |s: &str| !s.is_empty() && s.len() <= 32 && s.chars().next().is_some_and(|c| c.is_ascii_lowercase() || c == '_') && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'));
     let mut it = o.splitn(2, ':');
     let (u, g) = (it.next().unwrap_or(""), it.next());
-    part(u) && g.is_none_or(part)
+    part(u) && g.map_or(true, part)
 }
 
 /// The interpreter named on the script's first line (`#!/bin/bash`, `#!/usr/bin/env python3`), or `sh`. Only plain

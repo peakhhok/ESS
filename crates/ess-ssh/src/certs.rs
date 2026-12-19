@@ -110,7 +110,7 @@ pub fn parse_enddate(line: &str) -> Option<i64> {
 
 /// The common name of an `openssl` subject line, in either of its spellings (`CN = x`, `/CN=x`, `CN=x,`); otherwise the whole line.
 pub fn common_name(line: &str) -> String {
-    let body = line.trim().splitn(2, '=').nth(1).map(str::trim).unwrap_or(line.trim());
+    let body = line.trim().split_once('=').map(|(_, v)| v.trim()).unwrap_or(line.trim());
     let pos = body.find("CN =").map(|p| p + 4).or_else(|| body.find("CN=").map(|p| p + 3));
     let v = match pos {
         Some(p) => body[p..].split([',', '/']).next().unwrap_or("").trim(),

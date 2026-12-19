@@ -119,7 +119,7 @@ pub async fn scan(base: &str, target: &Target, pkgs: &[Pkg], progress: Progress)
             let mut best: Option<(Option<f32>, String, Option<String>)> = None;
             for cve in &f.cves {
                 if let Some(s) = sev.get(cve) {
-                    if best.as_ref().is_none_or(|b| vuln::worse(b, s)) {
+                    if best.as_ref().map_or(true, |b| vuln::worse(b, s)) {
                         best = Some(s.clone());
                     }
                 }

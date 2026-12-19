@@ -326,6 +326,7 @@ async fn session_log_export(app: AppHandle, state: State<'_, AppState>, id: Stri
 /// Save a text file the page made (a report as HTML or CSV): the place is chosen in a native dialog; the page never names a path.
 /// `log` is a line for the ESS 로그 (what was exported, never its content). Returns the file's name, or `None` when the dialog was closed.
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 async fn save_export(app: AppHandle, state: State<'_, AppState>, title: String, file_name: String, label: String, ext: String, content: String, bom: bool, log: Option<String>, server: Option<String>) -> R<Option<String>> {
     if content.len() > 32 * 1024 * 1024 {
         return Err("파일이 너무 큽니다 / The file is too large.".into());

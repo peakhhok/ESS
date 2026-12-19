@@ -376,9 +376,7 @@ async fn run_one(app: AppHandle, svc: Arc<Service>, batch_id: String, b: Arc<Bat
             };
             r.state = if o.problem.is_some() {
                 "error"
-            } else if o.timed_out || matches!(o.code, Some(c) if c != 0) || o.incomplete {
-                "failed"
-            } else if o.put.iter().any(|p| p.state == "failed") {
+            } else if o.timed_out || matches!(o.code, Some(c) if c != 0) || o.incomplete || o.put.iter().any(|p| p.state == "failed") {
                 "failed"
             } else {
                 "ok"

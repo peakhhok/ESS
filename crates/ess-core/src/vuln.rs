@@ -357,7 +357,7 @@ fn grade_and_score(v: &Value, ecosystem: &str, pkg: &Pkg) -> (Option<f32>, Strin
         let (ty, score) = (s.get("type").and_then(Value::as_str).unwrap_or(""), s.get("score").and_then(Value::as_str).unwrap_or(""));
         if ty == "CVSS_V3" {
             if let Some(sc) = cvss3_score(score) {
-                if best.as_ref().is_none_or(|(b, _)| sc > *b) {
+                if best.as_ref().map_or(true, |(b, _)| sc > *b) {
                     best = Some((sc, score.to_string()));
                 }
             }
@@ -608,7 +608,7 @@ fn group(items: Vec<(String, String, VulnItem)>) -> Vec<PkgGroup> {
         g.new += it.new as usize;
         match &it.fixed {
             None => g.unfixed += 1,
-            Some(f) if g.fixed.as_ref().is_none_or(|c| loose_cmp(f, c) == std::cmp::Ordering::Greater) => g.fixed = Some(f.clone()),
+            Some(f) if g.fixed.as_ref().map_or(true, |c| loose_cmp(f, c) == std::cmp::Ordering::Greater) => g.fixed = Some(f.clone()),
             Some(_) => {}
         }
         if (grade_rank(&it.grade), (it.score.unwrap_or(-1.0) * 10.0) as i32) > (grade_rank(&g.grade), (g.score.unwrap_or(-1.0) * 10.0) as i32) {

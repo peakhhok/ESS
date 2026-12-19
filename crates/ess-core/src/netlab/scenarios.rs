@@ -266,7 +266,7 @@ mod tests {
             for (dev, cmds) in def.solution {
                 let out = run(&mut lab, dev, cmds);
                 for (c, o) in cmds.iter().zip(&out) {
-                    assert!(!refused(&o) || o.starts_with("% Access VLAN"), "{}: `{c}` on {dev} was refused: {o}", def.id);
+                    assert!(!refused(o) || o.starts_with("% Access VLAN"), "{}: `{c}` on {dev} was refused: {o}", def.id);
                 }
             }
             for g in evaluate(&lab, def) {
