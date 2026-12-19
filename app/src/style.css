@@ -1710,3 +1710,8 @@ pre.folded { max-height: none !important; overflow: hidden !important; }
 .sbx-bar i.cur { opacity: .85; }
 .sbx-bar i.pulse { animation: sbx-pulse 1.2s ease-in-out infinite; }
 @keyframes sbx-pulse { 0%, 100% { opacity: .25; } 50% { opacity: .9; } }
+.chip.sc-fixed { color: var(--ok, #3fb950); border-color: var(--ok, #3fb950); }
+.chip.sc-present { color: var(--danger, #f85149); border-color: var(--danger, #f85149); }
+.sbx-check { font-size: 13px; }
+.sbx-check.ok { color: var(--ok, #3fb950); font-weight: 600; }
+.sbx-check.no { color: var(--warn, #d29922); }

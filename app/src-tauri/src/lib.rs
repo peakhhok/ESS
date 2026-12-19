@@ -1425,6 +1425,19 @@ async fn sandbox_reset(state: State<'_, AppState>, id: String) -> R<SandboxMadeA
     Ok(SandboxMadeAgain { applied: run.applied, failed: run.failed })
 }
 
+/// Ask a running sandbox which of its planted problems are fixed by now (read only).
+#[tauri::command]
+async fn sandbox_check(state: State<'_, AppState>, id: String) -> R<ess_ssh::sandbox::ScenarioCheck> {
+    let s = state.svc.sandbox(&id).map_err(e)?;
+    if s.scenarios.is_empty() {
+        return Ok(ess_ssh::sandbox::ScenarioCheck::default());
+    }
+    let (server, key, _) = state.svc.terminal_target(&s.server_id).map_err(e)?;
+    let r = ess_ssh::sandbox::check_scenarios(&server, &key, &s.scenarios, ess_ssh::Timeouts::default()).await.map_err(e)?;
+    state.svc.activity("sandbox", &format!("샌드박스 문제 해결 확인: {} (남음 {}개, 해결 {}개)", s.name, r.present.len(), r.fixed.len()), Some(&s.server_id));
+    Ok(r)
+}
+
 #[derive(serde::Serialize)]
 struct SandboxMadeAgain {
     applied: Vec<String>,
@@ -3130,6 +3143,7 @@ pub fn run() {
             sandbox_start,
             sandbox_stop,
             sandbox_reset,
+            sandbox_check,
             sandbox_delete,
             terminal_resize,
             terminal_close,

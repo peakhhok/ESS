@@ -353,11 +353,35 @@ pub fn apply_script(ids: &[String], w: Where) -> crate::error::Result<String> {
     Ok(out)
 }
 
+/// The script that asks, for each scenario, whether its problem is still there (the scenario's own `verify`, which looks at the
+/// live system, so it does not matter how the problem was fixed). Prints `ESS_LAB_PRESENT <id>` or `ESS_LAB_FIXED <id>`.
+pub fn verify_script(ids: &[String]) -> crate::error::Result<String> {
+    let mut out = String::from(PRELUDE);
+    for id in ids {
+        let s = get(id).ok_or_else(|| crate::error::Error::Invalid(format!("unknown scenario {id}")))?;
+        out.push_str(&format!("if ( {}\n) >/dev/null 2>&1; then echo \"ESS_LAB_PRESENT {}\"; else echo \"ESS_LAB_FIXED {}\"; fi\n", s.verify, s.id, s.id));
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     const HERE: Where = Where { airgap: false, engine: "wsl", family: Some("apt") };
+
+    #[cfg(unix)]
+    #[test]
+    fn the_check_script_for_every_scenario_is_valid_sh() {
+        let ids: Vec<String> = CATALOG.iter().map(|s| s.id.to_string()).collect();
+        let script = verify_script(&ids).unwrap();
+        for id in &ids {
+            assert!(script.contains(&format!("ESS_LAB_PRESENT {id}")) && script.contains(&format!("ESS_LAB_FIXED {id}")));
+        }
+        if let Ok(st) = std::process::Command::new("sh").arg("-n").arg("-c").arg(&script).status() {
+            assert!(st.success(), "check script is not valid sh");
+        }
+    }
 
     #[test]
     fn every_scenario_is_complete_and_ids_are_unique() {

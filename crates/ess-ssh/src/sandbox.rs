@@ -648,10 +648,54 @@ pub async fn apply_scenarios(server: &Server, key: &KeyEntry, ids: &[String], w:
     }
 }
 
+/// Which planted problems are still there and which are gone.
+#[derive(Debug, Clone, Serialize, Default, PartialEq, Eq)]
+pub struct ScenarioCheck {
+    pub present: Vec<String>,
+    pub fixed: Vec<String>,
+}
+
+pub fn parse_scenario_check(out: &str) -> ScenarioCheck {
+    let mut r = ScenarioCheck::default();
+    for l in out.lines() {
+        if let Some(id) = l.trim().strip_prefix("ESS_LAB_PRESENT ") {
+            r.present.push(id.trim().to_string());
+        } else if let Some(id) = l.trim().strip_prefix("ESS_LAB_FIXED ") {
+            r.fixed.push(id.trim().to_string());
+        }
+    }
+    r
+}
+
+/// Ask a running sandbox whether the problems planted in it are fixed (read only: nothing is changed there).
+pub async fn check_scenarios(server: &Server, key: &KeyEntry, ids: &[String], timeouts: Timeouts) -> Result<ScenarioCheck> {
+    if ids.is_empty() {
+        return Ok(ScenarioCheck::default());
+    }
+    let script = ess_core::scenarios::verify_script(ids)?;
+    let h = connect(server, key, &[], timeouts.connect, false).await?;
+    let res = run_root(&h, &script, None, Duration::from_secs(60).max(timeouts.command)).await;
+    let _ = h.disconnect(russh::Disconnect::ByApplication, "", "en").await;
+    match res? {
+        RootRun::Output(out) => Ok(parse_scenario_check(&out)),
+        RootRun::NoAdmin(_) => Err(Error::Invalid("the sandbox login could not become root".into())),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::sync::Mutex as M;
+
+    #[test]
+    fn the_check_output_is_read_per_scenario() {
+        let r = parse_scenario_check("x\nESS_LAB_PRESENT weak-umask\nESS_LAB_FIXED ssh-root-login\nESS_RC=0\n");
+        assert_eq!(r.present, ["weak-umask"]);
+        assert_eq!(r.fixed, ["ssh-root-login"]);
+        let s = ess_core::scenarios::verify_script(&["ssh-root-login".into()]).unwrap();
+        assert!(s.contains("ESS_LAB_PRESENT ssh-root-login") && s.contains("permitrootlogin yes"));
+        assert!(ess_core::scenarios::verify_script(&["nope".into()]).is_err());
+    }
 
     /// Answers scripted by the first word(s) of the call; remembers every call.
     struct Fake {

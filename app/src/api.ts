@@ -852,6 +852,7 @@ export const api = {
   sandboxCreate: (name: string, source: string, scenarios: string[]) => invoke<SandboxMade>("sandbox_create", { name, source, scenarios }),
   sandboxStart: (id: string) => invoke<void>("sandbox_start", { id }),
   sandboxStop: (id: string) => invoke<void>("sandbox_stop", { id }),
+  sandboxCheck: (id: string) => invoke<{ present: string[]; fixed: string[] }>("sandbox_check", { id }),
   sandboxReset: (id: string) => invoke<{ applied: string[]; failed: string[] }>("sandbox_reset", { id }),
   sandboxDelete: (id: string, force: boolean) => invoke<void>("sandbox_delete", { id, force }),
   onSandboxProgress: (f: (step: string, pct: number | null) => void): Promise<UnlistenFn> => listen<{ step: string; pct?: number | null }>("sandbox-progress", (e) => f(e.payload.step, e.payload.pct ?? null)),

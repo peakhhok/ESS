@@ -19,6 +19,8 @@ let installed: SandboxInstalled[] = [];
 /** What is being made right now (the page may be repainted meanwhile), or null. */
 let building: { name: string; step: string; pct: number | null; order: string[]; began: number } | null = null;
 let buildTimer = 0;
+/** The last 해결 확인 of each sandbox: which planted problems were still there and which were gone. */
+const checks = new Map<string, { present: string[]; fixed: string[]; at: number }>();
 /** Sandbox ids with an action running, and which one. */
 const busy = new Map<string, string>();
 /** Hardware virtualization (BIOS), asked only while WSL is not ready; null = unknown. */
@@ -225,15 +227,41 @@ function card(s: Sandbox): HTMLElement {
       h("b", { class: "sbx-name" }, s.name),
       h("span", { class: "muted small" }, `${s.base === "file" ? t("가져온 이미지") : s.base} · 127.0.0.1:${s.port}`),
       h("span", { class: "chip" }, doing ?? st.text)),
-    scen.length ? h("div", { class: "sbx-scen" }, h("span", { class: "muted small" }, t("심어 둔 문제")), ...scen.map((x) => h("span", { class: "chip" }, x.title))) : h("div", { class: "muted small" }, t("처음 상태 그대로 (심어 둔 문제 없음)")),
+    scen.length ? h("div", { class: "sbx-scen" }, h("span", { class: "muted small" }, t("심어 둔 문제")), ...scen.map((x) => {
+      const ck = checks.get(s.id);
+      const st = ck?.fixed.includes(x.id) ? "fixed" : ck?.present.includes(x.id) ? "present" : "";
+      return h("span", { class: `chip ${st ? `sc-${st}` : ""}`, "data-scen": x.id, title: st === "fixed" ? t("해결됨") : st === "present" ? t("아직 남아 있음") : "" }, st === "fixed" ? `✔ ${x.title}` : st === "present" ? `✖ ${x.title}` : x.title);
+    })) : h("div", { class: "muted small" }, t("처음 상태 그대로 (심어 둔 문제 없음)")),
+    checkLine(s),
     h("div", { class: "sbx-actions" },
       st.running
         ? h("button", { class: "btn small", disabled: dis, onclick: () => void act(s, t("중지하는 중…"), () => api.sandboxStop(s.id)) }, t("중지"))
         : h("button", { class: "btn small primary", disabled: dis || !st.exists || wsl?.state !== "ready", onclick: () => void act(s, t("시작하는 중…"), () => api.sandboxStart(s.id)) }, t("시작")),
       h("button", { class: "btn small", disabled: dis || !st.running, title: st.running ? t("서버 목록의 이 샌드박스로 터미널을 엽니다") : t("먼저 시작하세요"), onclick: () => nav.terminal(s.server_id) }, t("터미널")),
       h("button", { class: "btn small", disabled: dis || !st.running, title: st.running ? "" : t("먼저 시작하세요"), onclick: () => nav.report(s.server_id) }, t("보안 리포트")),
+      scen.length ? h("button", { class: "btn small primary", "data-act": "check", disabled: dis || !st.running, title: st.running ? t("심어 둔 문제가 서버에서 아직 남아 있는지 확인합니다 (읽기만 하고 아무것도 바꾸지 않습니다)") : t("먼저 시작하세요"), onclick: () => void checkIt(s) }, t("✅ 해결 확인")) : null,
       h("button", { class: "btn small", disabled: dis || !st.exists, title: t("처음 만들었을 때의 상태로 되돌리고 시나리오를 다시 심습니다"), onclick: () => void resetIt(s) }, t("처음 상태로")),
       h("button", { class: "btn small danger", disabled: dis, onclick: () => void removeIt(s, st.exists) }, t("🗑 삭제"))));
+}
+
+function checkLine(s: Sandbox): HTMLElement | null {
+  const ck = checks.get(s.id);
+  if (!ck) return null;
+  const left = ck.present.length;
+  const when = new Date(ck.at).toLocaleTimeString();
+  return h("div", { class: `sbx-check ${left ? "no" : "ok"}`, "data-check": left ? "left" : "done" },
+    left ? t("아직 {0}개가 남아 있습니다 (해결 {1}개) · {2}", left, ck.fixed.length, when) : t("✔ 심어 둔 문제를 모두 해결했습니다 · {0}", when));
+}
+
+async function checkIt(s: Sandbox) {
+  busy.set(s.id, t("확인하는 중…"));
+  paint();
+  try {
+    const r = await api.sandboxCheck(s.id);
+    checks.set(s.id, { ...r, at: Date.now() });
+  } catch (e) { toast(errText(e), "err"); }
+  busy.delete(s.id);
+  paint();
 }
 
 function scenarioTitle(id: string): string {
@@ -261,6 +289,7 @@ async function resetIt(s: Sandbox) {
   busy.set(s.id, t("처음 상태로 되돌리는 중…"));
   paint();
   try {
+    checks.delete(s.id);
     const r = await api.sandboxReset(s.id);
     toast(r.failed.length ? t("되돌렸습니다. 심지 못한 문제가 {0}개 있습니다", r.failed.length) : t("처음 상태로 되돌렸습니다"), r.failed.length ? "err" : "ok");
   } catch (e) { toast(errText(e), "err"); }
