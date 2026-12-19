@@ -132,6 +132,8 @@ pub async fn scan(base: &str, target: &Target, pkgs: &[Pkg], progress: Progress)
             }
         }
     }
+    // only vulnerabilities with a patch are kept: nothing else is shown, counted or compared
+    all.retain(|f| f.fixed.is_some());
     vuln::sort_findings(&mut all);
     Ok(all)
 }
