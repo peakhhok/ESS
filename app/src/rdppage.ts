@@ -99,7 +99,7 @@ async function edit(x: RdpHost | undefined) {
 export function renderRdp(container: HTMLElement, overview: Overview) {
   ov = overview;
   clear(container);
-  box = h("div", { class: "rdp-page" });
+  box = h("div", { class: "page rdp-page" });
   container.append(box);
   paint();
 }
