@@ -26,7 +26,7 @@ mod resume;
 pub mod sandbox;
 pub mod wslsetup;
 mod search;
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod testsh;
 mod sshd;
 mod sudoers;

@@ -890,6 +890,7 @@ mod tests {
     use super::*;
 
     /// No `ss`, no GNU `ps`: the listening ports, the state counts and the children still come out.
+    #[cfg(unix)]
     #[test]
     fn network_and_children_are_read_with_busybox_tools() {
         let Some(tools) = crate::testsh::busybox_tools("detail") else {

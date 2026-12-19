@@ -429,6 +429,7 @@ mod tests {
     use super::*;
 
     /// Alpine-style busybox tools: the process list (`ps`) must still carry user and command line.
+    #[cfg(unix)]
     #[test]
     fn the_script_gives_users_and_commands_with_busybox_tools() {
         let Some(tools) = crate::testsh::busybox_tools("stats") else {

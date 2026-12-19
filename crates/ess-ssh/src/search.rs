@@ -230,6 +230,7 @@ mod tests {
     }
 
     /// Run the search script with `tools` only on `PATH` and parse what it prints.
+    #[cfg(unix)]
     fn run_search(tools: &std::path::Path, root: &std::path::Path, q: &str, kind: SearchKind) -> Vec<Hit> {
         let out = crate::testsh::run_script(tools, &script(root.to_str().unwrap(), q, kind));
         match kind {
@@ -239,6 +240,7 @@ mod tests {
     }
 
     /// The same files, found with busybox's tools (no `find -printf`, no `grep -Z`) as with GNU's.
+    #[cfg(unix)]
     #[test]
     fn search_works_with_busybox_tools_as_with_gnu_ones() {
         let Some(tools) = crate::testsh::busybox_tools("search") else {
