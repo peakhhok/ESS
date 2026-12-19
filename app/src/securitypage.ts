@@ -451,18 +451,21 @@ export function renderSecurity(container: HTMLElement, ov: Overview, go: (page: 
     const allowed = fixAllowed(id);
     const open = new Map<SecurityRemedy, HTMLElement>();
     const buttons = (c.remedies ?? []).map((rm) => h("button", {
-      class: "btn small primary", type: "button", disabled: !allowed,
+      class: "btn small primary", type: "button", disabled: !allowed, "aria-pressed": "false", "data-rm": String(rm.label),
       title: !allowed ? t("서버에 sudo 비밀번호가 설정되어 있지 않습니다") : rm.params?.length ? t("지금 값과 적용할 값을 나란히 보고, 값을 고쳐서 적용합니다") : t("무엇이 바뀌는지 여기서 보여 주고, 버튼 한 번으로 적용합니다"),
       onclick: () => {
         const cur = open.get(rm);
-        if (cur) { cur.remove(); open.delete(rm); return; }
+        const mark = (on: boolean) => { for (const b of buttons) { const mine = b.dataset.rm === String(rm.label) && on; b.classList.toggle("pressed", mine); b.setAttribute("aria-pressed", String(mine)); } };
+        if (cur) { cur.remove(); open.delete(rm); mark(false); return; }
         for (const [, el] of open) el.remove();
         open.clear();
+        for (const b of buttons) { b.classList.remove("pressed"); b.setAttribute("aria-pressed", "false"); }
         const el = inlineFix(id, c, rm);
         open.set(rm, el);
         panels.append(el);
+        mark(true);
       },
-    }, `🩹 ${tr(rm.label)}`));
+    }, `🩹 ${tr(rm.label)}`) as HTMLButtonElement);
     return h("div", {}, h("div", { class: "sr-remedies" }, ...buttons, allowed ? null : h("span", { class: "muted", style: "font-size:12px;margin-left:8px" }, t("서버에 sudo 비밀번호가 설정되어 있지 않습니다 (서버 편집 창에서 저장하면 바로 고칠 수 있습니다)"))), panels);
   }
 
