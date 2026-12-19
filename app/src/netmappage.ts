@@ -6,7 +6,9 @@ import { t } from "./i18n";
 import { changed, diagram, flushDiagram, loadDiagram, newId } from "./netdiagram";
 import { clear, h } from "./util";
 
-const WORLD_W = 3200, WORLD_H = 2000, GRID = 10;
+const GRID = 10;
+/** The drawing has no fixed size: it always reaches this far past the right-most / lowest block, and at least fills the window. */
+const MARGIN = 600;
 const NODE_W = 120, NODE_H = 64;
 
 const KINDS: { kind: DiagKind; icon: string; label: string }[] = [
@@ -47,16 +49,25 @@ export function renderNetmap(container: HTMLElement, ov: Overview, nav: NetmapNa
 function build(page: HTMLElement, nav: NetmapNav) {
   clear(page);
   const d = diagram();
-  const world = h("div", { class: "nm-world", style: `width:${WORLD_W}px;height:${WORLD_H}px` });
+  const world = h("div", { class: "nm-world" });
   const svgNS = "http://www.w3.org/2000/svg";
   const svg = document.createElementNS(svgNS, "svg");
   svg.setAttribute("class", "nm-links");
-  svg.setAttribute("width", String(WORLD_W)); svg.setAttribute("height", String(WORLD_H));
   const sizer = h("div", { class: "nm-sizer" }, world);
   const canvas = h("div", { class: "nm-canvas" }, sizer);
+  // the drawing grows with the blocks (no scroll bars; right-drag and the wheel move the picture)
+  const fit = () => {
+    let r = 0, b = 0;
+    for (const n of d.nodes) { const sz = size(n); r = Math.max(r, n.x + sz.w); b = Math.max(b, n.y + sz.h); }
+    const mw = Math.max(MARGIN, canvas.clientWidth / zoom), mh = Math.max(MARGIN, canvas.clientHeight / zoom); // room enough to put any block in the middle of the window
+    const w = Math.max(Math.ceil(canvas.clientWidth / zoom), Math.ceil(r + mw)), hh = Math.max(Math.ceil(canvas.clientHeight / zoom), Math.ceil(b + mh));
+    world.style.width = `${w}px`; world.style.height = `${hh}px`;
+    svg.setAttribute("width", String(w)); svg.setAttribute("height", String(hh));
+    sizer.style.width = `${w * zoom}px`; sizer.style.height = `${hh * zoom}px`;
+  };
   const applyZoom = () => {
     world.style.transform = `scale(${zoom})`;
-    sizer.style.width = `${WORLD_W * zoom}px`; sizer.style.height = `${WORLD_H * zoom}px`;
+    fit();
     const z = bar.querySelector('[data-act="zoom"]'); if (z) z.textContent = `🔍 ${Math.round(zoom * 100)}%`;
   };
   const panel = h("div", { class: "nm-panel" });
@@ -76,24 +87,48 @@ function build(page: HTMLElement, nav: NetmapNav) {
   const picked = (id: string) => (sel?.type === "node" && sel.id === id) || multi.includes(id);
 
   // ---------------------------------------------------------------- toolbar
-  const addNode = (kind: DiagKind, x: number, y: number) => {
-    const n: DiagNode = { id: newId(), kind, x: snap(Math.max(0, x)), y: snap(Math.max(0, y)), w: kind === "zone" ? 300 : 0, h: kind === "zone" ? 180 : 0, name: kind === "label" ? t("글상자") : kind === "zone" ? t("구역") : "", ip: "", model: "", location: "", note: "", port: "", baud: 0, sync_location: false };
+  const addNode = (kind: DiagKind, x: number, y: number, zw = 300, zh = 180) => {
+    const n: DiagNode = { id: newId(), kind, x: snap(Math.max(0, x)), y: snap(Math.max(0, y)), w: kind === "zone" ? zw : 0, h: kind === "zone" ? zh : 0, name: kind === "label" ? t("글상자") : kind === "zone" ? t("구역") : "", ip: "", model: "", location: "", note: "", port: "", baud: 0, sync_location: false };
     d.nodes.push(n);
     sel = { type: "node", id: n.id };
     changed(); paint();
     return n;
   };
+  // A block added with a click goes to an empty spot, never on top of what is already drawn (a new zone laid over existing
+  // blocks would swallow them: they would move with it and take its name). With a zone picked, it goes INSIDE that zone
+  // (a zone added then is a zone within the zone); otherwise into the free part of the visible area, outside every zone.
+  const freeSpot = (kind: DiagKind) => {
+    const picked = sel?.type === "node" ? nodeById(sel.id) : undefined;
+    const inside = picked && picked.kind === "zone" ? picked : undefined;
+    let bw = kind === "zone" ? 300 : kind === "label" ? 80 : NODE_W, bh = kind === "zone" ? 180 : kind === "label" ? 30 : NODE_H;
+    const rects = d.nodes.map((n) => ({ n, s: size(n) }));
+    const clear = (x: number, y: number, inZone: boolean) => rects.every(({ n, s: sz }) =>
+      x + bw + 10 <= n.x || n.x + sz.w + 10 <= x || y + bh + 10 <= n.y || n.y + sz.h + 10 <= y
+      || (inZone && n.kind === "zone" && n.x <= x && n.y <= y && n.x + sz.w >= x + bw && n.y + sz.h >= y + bh));
+    if (inside) {
+      const zs = size(inside);
+      if (kind === "zone") { bw = Math.max(120, Math.min(bw, zs.w - 30)); bh = Math.max(80, Math.min(bh, zs.h - 50)); }
+      for (let y = inside.y + 30; y + bh <= inside.y + zs.h - 10; y += 10) for (let x = inside.x + 10; x + bw <= inside.x + zs.w - 10; x += 10) if (clear(x, y, true)) return { x, y, w: bw, h: bh };
+    }
+    const x0 = Math.max(0, Math.floor(canvas.scrollLeft / zoom)), y0 = Math.max(0, Math.floor(canvas.scrollTop / zoom));
+    const vw = Math.max(bw + 40, Math.floor(canvas.clientWidth / zoom)), vh = Math.max(bh + 40, Math.floor(canvas.clientHeight / zoom));
+    for (const inZone of [false, true]) {
+      for (let y = y0 + 40; y + bh <= y0 + vh; y += 20) for (let x = x0 + 40; x + bw <= x0 + vw; x += 20) if (clear(x, y, inZone)) return { x, y, w: bw, h: bh };
+    }
+    // the visible area is full: put it to the right of everything drawn
+    const right = rects.reduce((m, { n, s: sz }) => Math.max(m, n.x + sz.w), 0);
+    return { x: right + 40, y: y0 + 40, w: bw, h: bh };
+  };
   const toolbar = () => {
     clear(bar);
     for (const k of KINDS) {
-      const b = h("button", { class: "btn small nm-pal", type: "button", "data-kind": k.kind, title: t("끌어다 놓거나 눌러서 추가합니다") }, `${k.icon} ${t(k.label)}`);
+      const b = h("button", { class: "btn small nm-pal", type: "button", "data-kind": k.kind, title: t("끌어다 놓거나 눌러서 추가합니다. 구역을 고른 채 누르면 그 구역 안에 들어갑니다") }, `${k.icon} ${t(k.label)}`);
       b.addEventListener("pointerdown", (ev) => paletteDrag(ev as PointerEvent, k.kind));
       bar.append(b);
     }
     bar.append(
       h("span", { class: "nm-sep" }),
       h("button", { class: `btn small${linkMode ? " primary" : ""}`, type: "button", "data-act": "link", title: t("장비 두 개를 차례로 누르면 선으로 잇습니다"), onclick: () => { linkMode = !linkMode; linkFrom = null; paint(); } }, linkMode ? t("🔗 선 잇기 (켜짐)") : t("🔗 선 잇기")),
-      h("button", { class: "btn small ghost", type: "button", "data-act": "arrange", title: t("연결된 순서대로 위에서 아래로 정리합니다"), onclick: () => { autoArrange(d.nodes, d.links); changed(); paint(); } }, t("↕ 자동 정렬")),
       h("button", { class: "btn small ghost", type: "button", "data-act": "zoom", title: t("Ctrl + 마우스 휠로 확대·축소합니다. 누르면 100% 로 돌아갑니다"), onclick: () => zoomTo(1) }, `🔍 ${Math.round(zoom * 100)}%`));
   };
 
@@ -110,7 +145,7 @@ function build(page: HTMLElement, nav: NetmapNav) {
       const r = canvas.getBoundingClientRect();
       const inside = e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom;
       if (ghost) { ghost.remove(); if (inside) addNode(kind, (e.clientX - r.left + canvas.scrollLeft) / zoom - NODE_W / 2, (e.clientY - r.top + canvas.scrollTop) / zoom - NODE_H / 2); }
-      else addNode(kind, canvas.scrollLeft / zoom + 80 + (d.nodes.length % 6) * 40, canvas.scrollTop / zoom + 60 + (d.nodes.length % 6) * 30); // a plain click
+      else { const fs = freeSpot(kind); addNode(kind, fs.x, fs.y, fs.w, fs.h); }; // a plain click
     };
     window.addEventListener("pointermove", move); window.addEventListener("pointerup", up);
   }
@@ -218,15 +253,15 @@ function build(page: HTMLElement, nav: NetmapNav) {
       if (resizing) { n.w = Math.max(80, snap(ow + dx)); n.h = Math.max(60, snap(oh + dy)); el.style.width = `${n.w}px`; el.style.height = `${n.h}px`; }
       else {
         // one common step for everything that moves, kept inside the drawing area, so the blocks keep their places toward each other
-        const cx = Math.min(...start.map((s) => WORLD_W - 40 - s.x), Math.max(...start.map((s) => -s.x), snap(dx)));
-        const cy = Math.min(...start.map((s) => WORLD_H - 20 - s.y), Math.max(...start.map((s) => -s.y), snap(dy)));
+        const cx = Math.max(...start.map((s) => -s.x), snap(dx));
+        const cy = Math.max(...start.map((s) => -s.y), snap(dy));
         for (const s of start) {
           s.g.x = s.x + cx; s.g.y = s.y + cy;
           const e = s.g === n ? el : (world.querySelector(`.nm-node[data-id="${s.g.id}"]`) as HTMLElement | null);
           if (e) { e.style.left = `${s.g.x}px`; e.style.top = `${s.g.y}px`; }
         }
       }
-      drawLinks();
+      fit(); drawLinks();
     };
     const up = () => {
       window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", up);
@@ -322,8 +357,10 @@ function build(page: HTMLElement, nav: NetmapNav) {
     clear(world);
     world.append(svg);
     // zones first so devices sit on top of them
-    for (const n of [...d.nodes].sort((a, b) => (a.kind === "zone" ? 0 : 1) - (b.kind === "zone" ? 0 : 1))) world.append(nodeEl(n));
-    drawLinks();
+    // (a zone inside a bigger zone must sit above it, or the bigger one would take the clicks: bigger zones are laid first)
+    const area = (n: DiagNode) => { const z = size(n); return z.w * z.h; };
+    for (const n of [...d.nodes].sort((a, b) => ((a.kind === "zone" ? 0 : 1) - (b.kind === "zone" ? 0 : 1)) || (a.kind === "zone" && b.kind === "zone" ? area(b) - area(a) : 0))) world.append(nodeEl(n));
+    fit(); drawLinks();
     if (!d.nodes.length) world.append(h("div", { class: "nm-empty" }, h("b", {}, t("아직 그려 둔 장비가 없습니다")), h("div", {}, t("위의 스위치·방화벽 같은 버튼을 끌어다 이곳에 놓으세요. 누르기만 해도 추가됩니다."))));
   };
 
@@ -505,30 +542,20 @@ function build(page: HTMLElement, nav: NetmapNav) {
     else if ((e.key === "Delete" || e.key === "Backspace") && (sel || multi.length > 1)) { (panel.querySelector("[data-act=delete]") as HTMLElement | null)?.click(); }
   }
   applyZoom();
+  // On opening, the drawing sits in the middle of the window: blocks too near the top-left corner to be centred are
+  // moved together (same step for all, so their places toward each other stay) and the view is scrolled to their middle.
+  const centreOnOpen = () => {
+    const cw = canvas.clientWidth, ch = canvas.clientHeight;
+    if (!d.nodes.length || cw < 50 || ch < 50) return;
+    let l = Infinity, tp = Infinity, r = 0, b = 0;
+    for (const n of d.nodes) { const sz = size(n); l = Math.min(l, n.x); tp = Math.min(tp, n.y); r = Math.max(r, n.x + sz.w); b = Math.max(b, n.y + sz.h); }
+    let cx = (l + r) / 2, cy = (tp + b) / 2;
+    const dx = Math.max(0, snap(cw / 2 / zoom - cx)), dy = Math.max(0, snap(ch / 2 / zoom - cy));
+    if (dx || dy) { for (const n of d.nodes) { n.x += dx; n.y += dy; } cx += dx; cy += dy; changed(); }
+    paint();
+    canvas.scrollLeft = Math.max(0, cx * zoom - cw / 2); canvas.scrollTop = Math.max(0, cy * zoom - ch / 2);
+  };
   paint();
-}
-
-/** Top-down layers from the block with the most cables (or the first firewall/router): a rough, tidy starting layout. */
-function autoArrange(nodes: DiagNode[], links: DiagLink[]) {
-  const dev = nodes.filter((n) => n.kind !== "label" && n.kind !== "zone");
-  if (!dev.length) return;
-  const adj = new Map<string, string[]>(dev.map((n) => [n.id, []]));
-  for (const l of links) { adj.get(l.a)?.push(l.b); adj.get(l.b)?.push(l.a); }
-  const rank = (n: DiagNode) => (n.kind === "firewall" ? 2 : n.kind === "router" ? 1 : 0) * 100 + (adj.get(n.id)?.length ?? 0);
-  const layer = new Map<string, number>();
-  for (const root of [...dev].sort((a, b) => rank(b) - rank(a))) {
-    if (layer.has(root.id)) continue;
-    layer.set(root.id, 0);
-    const q = [root.id];
-    while (q.length) {
-      const id = q.shift()!;
-      for (const o of adj.get(id) ?? []) if (!layer.has(o)) { layer.set(o, layer.get(id)! + 1); q.push(o); }
-    }
-  }
-  const rows = new Map<number, DiagNode[]>();
-  for (const n of dev) { const L = layer.get(n.id) ?? 0; rows.set(L, [...(rows.get(L) ?? []), n]); }
-  for (const [L, row] of rows) {
-    const total = row.length * 170;
-    row.forEach((n, i) => { n.x = snap(Math.max(20, WORLD_W / 2 - total / 2 + i * 170)); n.y = snap(60 + L * 130); });
-  }
+  centreOnOpen();
+  new ResizeObserver(() => { if (page.isConnected) fit(); }).observe(canvas);
 }

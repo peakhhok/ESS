@@ -1576,7 +1576,7 @@ pre.folded { max-height: none !important; overflow: hidden !important; }
 .nm-node.k-label { font-size: 14px; padding: 2px 6px; }
 .nm-resize { position: absolute; right: 0; bottom: 0; width: 14px; height: 14px; cursor: nwse-resize; background: linear-gradient(135deg, transparent 50%, #5c677a 50%); }
 .nm-ghost { position: fixed; z-index: 9999; pointer-events: none; padding: 4px 8px; border: 1px solid var(--accent, #4c8dff); border-radius: 6px; background: var(--panel, #161b22); font-size: 12px; }
-.nm-empty { position: absolute; left: 50%; top: 120px; transform: translateX(-50%); text-align: center; color: var(--muted, #8b93a1); }
+.nm-empty { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); text-align: center; color: var(--muted, #8b93a1); pointer-events: none; }
 .nm-panel { width: 280px; flex: none; border: 1px solid var(--border, #3a3f4b); border-radius: 8px; padding: 10px 12px; overflow: auto; display: flex; flex-direction: column; gap: 8px; }
 .nm-f { display: flex; flex-direction: column; gap: 2px; }
 .nm-f input, .nm-f textarea { width: 100%; box-sizing: border-box; }
@@ -1727,3 +1727,13 @@ pre.folded { max-height: none !important; overflow: hidden !important; }
 @media (max-width: 760px) { .cert-row { grid-template-columns: 1fr; } .cert-end { text-align: left; } }
 .nm-sizer { position: relative; }
 .nm-world { transform-origin: 0 0; }
+.kind-tabs { display: flex; gap: 6px; padding: 8px 12px 0; }
+.kind-tabs.hidden { display: none; }
+.kind-tab { flex: 1; display: flex; align-items: center; justify-content: center; gap: 6px; padding: 5px 8px; border: 1px solid var(--line); border-radius: 8px; background: transparent; color: var(--muted); font-weight: 600; cursor: pointer; }
+.kind-tab:hover { background: var(--panel-2); }
+.kind-tab.on { border-color: var(--accent); background: var(--panel-2); color: var(--text); }
+.kind-n { font-size: 11px; font-weight: 500; opacity: .7; }
+.server.rdp .addr { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* the 구성도 has no scroll bars: it grows with the blocks; right-drag, Ctrl+wheel and the plain wheel move and zoom it */
+.nm-canvas { scrollbar-width: none; }
+.nm-canvas::-webkit-scrollbar { display: none; }

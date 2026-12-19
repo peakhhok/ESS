@@ -9,7 +9,7 @@ import { WebLinksAddon } from "@xterm/addon-web-links";
 import { WebglAddon } from "@xterm/addon-webgl";
 import "@xterm/xterm/css/xterm.css";
 import type { UnlistenFn } from "@tauri-apps/api/event";
-import { api, errText, events, winEvents, winLabel, type Overview, type Server, type ServerInput } from "./api";
+import { api, errText, events, winEvents, winLabel, type Overview, type RdpHost, type Server, type ServerInput } from "./api";
 import { handleDrop, initTransfers, resetTransfers, shQuote, showCwd, showTip, statusBar, type UploadTarget } from "./transfers";
 import * as files from "./files";
 import { createHelper, helperEnabled, onHelperEnabled } from "./helper";
@@ -21,6 +21,7 @@ import { clampRatio, MIN_PANE_PX, SNAP_EDGE, snapPlan, snapZoneAt, SplitLayout, 
 import { commandPane } from "./commands";
 import { colorLabel, lookOf, serverColor, SERVER_COLORS } from "./termlook";
 import { serverWizard } from "./wizard";
+import { rdpConnect, rdpEdit, rdpRemove } from "./rdp";
 import { deleteImported, importServersCsv, retryImport } from "./csvimport";
 import { edition } from "./edition";
 import { hasProd, pickTargets, type BcastTarget } from "./broadcast";
@@ -293,6 +294,9 @@ async function loadOrgLogins(): Promise<boolean> {
 }
 let reload: () => Promise<void> = async () => {};
 let query = "";
+/** Which list the left side shows: the SSH servers, or the Windows PCs opened with mstsc (RDP). Remembered on this PC. */
+let listKind: "ssh" | "rdp" = (() => { try { return localStorage.getItem("ess.listKind") === "rdp" ? "rdp" : "ssh"; } catch { return "ssh"; } })();
+let rdpSel: string | null = null;
 let tagFilter: string | null = null;
 let selectedId: string | null = null;
 
@@ -1384,10 +1388,63 @@ async function initDragDrop() {
 
 const listEl = h("div", { class: "items" });
 const tagEl = h("div", { class: "tag-filter" });
+const kindEl = h("div", { class: "kind-tabs" });
+
+const rdpDone = (list: RdpHost[]) => { ov.rdp = list; renderList(); };
+
+/** The SSH | RDP switch under the search box (not shown for the member-only workspace, which has no personal servers). */
+function paintKinds() {
+  clear(kindEl);
+  kindEl.classList.toggle("hidden", !!ov.workspace);
+  if (ov.workspace) return;
+  const tab = (kind: "ssh" | "rdp", label: string, n: number) => h("button", {
+    class: `kind-tab ${listKind === kind ? "on" : ""}`, type: "button", "data-kind": kind,
+    title: kind === "ssh" ? t("SSH 로 접속하는 서버") : t("원격 데스크톱(mstsc)으로 접속하는 Windows PC"),
+    onclick: () => { listKind = kind; try { localStorage.setItem("ess.listKind", kind); } catch { /* ignore */ } renderList(); },
+  }, label, h("span", { class: "kind-n" }, String(n)));
+  kindEl.append(tab("ssh", "SSH", ov.servers.length), tab("rdp", "RDP", (ov.rdp ?? []).length));
+}
+
+/** The Windows PCs: double-click (or 연결) hands the saved address and account to mstsc. */
+function renderRdpList() {
+  const q = query.trim().toLowerCase();
+  const all = ov.rdp ?? [];
+  const list = all.filter((x) => !q || `${x.name} ${x.host} ${x.user} ${x.domain} ${x.note}`.toLowerCase().includes(q)).sort((a, b) => a.name.localeCompare(b.name));
+  if (!all.length) {
+    listEl.append(h("div", { class: "empty" }, h("div", {}, h("p", {}, h("b", {}, t("저장된 Windows PC 가 없습니다"))), h("p", {}, t("＋ 로 주소와 계정을 넣어 두면 버튼 한 번으로 접속합니다. 화면은 Windows 의 원격 데스크톱(mstsc)이 그립니다.")))));
+    return;
+  }
+  if (!list.length) { listEl.append(h("div", { class: "empty" }, h("div", {}, t("검색 결과가 없습니다")))); return; }
+  for (const x of list) {
+    const who = x.user ? (x.domain ? `${x.domain}\\${x.user}` : x.user) : t("계정 없음");
+    listEl.append(h("div", { class: `server rdp ${rdpSel === x.id ? "sel" : ""}`, "data-id": x.id, title: t("더블클릭: 연결 (mstsc)"),
+      onclick: () => { rdpSel = x.id; renderList(); },
+      ondblclick: () => void rdpConnect(x),
+      oncontextmenu: (e: MouseEvent) => {
+        e.preventDefault(); rdpSel = x.id; renderList();
+        contextMenu(e.clientX, e.clientY, [
+          { label: t("연결"), onClick: () => void rdpConnect(x) },
+          { label: t("편집…"), onClick: () => void rdpEdit(x, rdpDone) },
+          "sep",
+          { label: t("삭제…"), danger: true, onClick: () => void rdpRemove(x, rdpDone) },
+        ]);
+      } },
+      h("span", { class: "dot" }),
+      h("div", { class: "meta" },
+        h("div", { class: "name" }, `🪟 ${x.name}`, x.has_password ? h("span", { class: "rdp-lock", title: t("비밀번호가 금고에 저장되어 있어 연결할 때 자동으로 넘깁니다") }, " 🔒") : null),
+        h("div", { class: "addr mono" }, `${x.host}${x.port === 3389 ? "" : `:${x.port}`} · ${who}`),
+        x.note ? h("div", { class: "muted small" }, x.note) : null),
+      h("div", { class: "actions" },
+        h("button", { class: "btn small ghost edit", title: t("편집"), onclick: (e: Event) => { e.stopPropagation(); void rdpEdit(x, rdpDone); } }, "✎"),
+        h("button", { class: "btn small conn primary", title: t("이 PC 에 연결합니다 (mstsc)"), onclick: (e: Event) => { e.stopPropagation(); void rdpConnect(x); } }, t("연결")))));
+  }
+}
 
 function renderList() {
   clear(listEl);
   clear(tagEl);
+  paintKinds();
+  if (listKind === "rdp" && !ov.workspace) { tagEl.classList.add("hidden"); renderRdpList(); return; }
   const tags = [...new Set(ov.servers.flatMap((s) => s.tags))].sort();
   tagEl.classList.toggle("hidden", tags.length === 0);
   for (const t of tags) {
@@ -1732,6 +1789,7 @@ export function renderWorkspace(container: HTMLElement, overview: Overview, onRe
   const search = h("input", { type: "text", placeholder: t("검색 (이름, 주소, 태그)"), value: query, oninput: (e: Event) => { query = (e.target as HTMLInputElement).value; renderList(); } });
   // the member-only workspace has no personal servers: what the organization allows is listed, nothing is added by hand
   const head = h("div", { class: "head" }, search, overview.workspace ? null : h("button", { class: "btn primary add-menu", title: t("서버 추가"), onclick: (e: MouseEvent) => {
+    if (listKind === "rdp") { void rdpEdit(undefined, rdpDone); return; }
     const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
     contextMenu(r.left, r.bottom + 4, [
       { label: t("🚪 Bastion 서버 추가"), onClick: () => void serverDialog(undefined, { jumpOnly: true }) },
@@ -1749,7 +1807,7 @@ export function renderWorkspace(container: HTMLElement, overview: Overview, onRe
       });
       return h("div", { class: "slist" }, p.head, p.items);
     })()
-    : h("div", { class: "slist" }, head, tagEl, listEl);
+    : h("div", { class: "slist" }, head, kindEl, tagEl, listEl);
   container.append(h("div", { class: "work" }, left, termArea));
   if (mode === "servers") { renderList(); void loadOrgLogins().then((changed) => { if (changed && container.isConnected) renderList(); }); }
   void initDragDrop();
