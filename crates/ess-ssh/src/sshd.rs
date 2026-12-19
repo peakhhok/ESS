@@ -122,14 +122,15 @@ fn tagged<'a>(text: &'a str, tag: &str) -> Option<&'a str> {
 
 pub(crate) fn classify_sudo_error(msg: &str, gave_password: bool) -> Admin {
     let m = msg.to_lowercase();
-    if m.contains("incorrect password") || m.contains("sorry, try again") {
+    // sudo-rs (the default sudo of Ubuntu 25.10 and later) words it differently: "Authentication failed, try again."
+    if m.contains("incorrect password") || m.contains("sorry, try again") || m.contains("authentication failed") {
         Admin::WrongPassword
     } else if ["not in the sudoers", "may not run sudo", "not allowed to execute", "sudo: not found", "command not found", "sudo: command"]
         .iter()
         .any(|p| m.contains(p))
     {
         Admin::NoSudo
-    } else if m.contains("a password is required") || m.contains("no password was provided") || m.contains("a terminal is required") {
+    } else if ["a password is required", "no password was provided", "a terminal is required", "authentication required but not attempted", "interactive authentication is required"].iter().any(|p| m.contains(p)) {
         if gave_password { Admin::WrongPassword } else { Admin::NeedPassword }
     } else {
         Admin::Failed(msg.trim().chars().take(300).collect())
@@ -1388,6 +1389,10 @@ mod tests {
         assert_eq!(case("sudo: no password was provided\nsudo: 1 incorrect password attempt", true), Admin::WrongPassword);
         assert_eq!(case("Sorry, try again.", true), Admin::WrongPassword);
         assert_eq!(case("sudo: no password was provided", true), Admin::WrongPassword);
+        // sudo-rs
+        assert_eq!(case("sudo: Authentication failed, try again.\n\nsudo: Authentication required but not attempted", true), Admin::WrongPassword);
+        assert_eq!(case("sudo: Authentication required but not attempted", false), Admin::NeedPassword);
+        assert_eq!(case("sudo: interactive authentication is required", false), Admin::NeedPassword);
         assert_eq!(case("hhok is not in the sudoers file.", true), Admin::NoSudo);
         assert_eq!(case("sh: 5: sudo: not found", false), Admin::NoSudo);
         assert!(matches!(case("something odd", false), Admin::Failed(_)));

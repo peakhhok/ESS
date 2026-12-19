@@ -799,6 +799,29 @@ fn jump(bastion_opts: impl Fn(u16) -> Option<String>, bastion_conf: &str) -> Opt
     Some(Jump { bastion, target, data, bid, tid })
 }
 
+/// Newer distributions (Ubuntu 26.04) make the shell print terminal-integration marks (`ESC ] 3008 ; … ESC \`) around every
+/// prompt and command: a terminal program hides them, a test that reads raw bytes has to drop them.
+fn without_osc(s: &str) -> String {
+    let mut out = String::new();
+    let mut it = s.chars().peekable();
+    while let Some(c) = it.next() {
+        if c == '\u{1b}' && it.peek() == Some(&']') {
+            // up to BEL or ESC \
+            while let Some(d) = it.next() {
+                if d == '\u{7}' || (d == '\u{1b}' && it.peek() == Some(&'\\')) {
+                    if d == '\u{1b}' {
+                        it.next();
+                    }
+                    break;
+                }
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
 fn whoami_via(j: &Jump, id: &str) -> Result<String, Error> {
     let server = j.data.server(id).unwrap().clone();
     let key = j.data.key(&server.key_id).unwrap().clone();
@@ -815,7 +838,7 @@ fn whoami_via(j: &Jump, id: &str) -> Result<String, Error> {
                     out.push_str(&String::from_utf8_lossy(&d));
                     // The terminal echoes the command (`ME=$(whoami)`) and then prints the answer (`ME=user`)
                     // after a bare CR, so split on both line ends and skip the echo.
-                    if let Some(l) = out.split(['\r', '\n']).find(|l| l.starts_with("ME=") && !l.contains('$') && l.len() > 3) {
+                    if let Some(l) = without_osc(&out).split(['\r', '\n']).find(|l| l.starts_with("ME=") && !l.contains('$') && l.len() > 3) {
                         return Ok(l.trim_start_matches("ME=").trim().to_string());
                     }
                 }

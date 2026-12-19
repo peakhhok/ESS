@@ -69,7 +69,7 @@ fn parse(out: &str) -> ExecResult {
         text.push('\n');
     }
     let timed_out = code == Some(124) || code == Some(137);
-    ExecResult { ran: true, code, output: text.trim_end().to_string(), truncated, timed_out }
+    ExecResult { ran: true, code, output: text.trim_start_matches('\n').trim_end().to_string(), truncated, timed_out }
 }
 
 /// What to run.
@@ -122,6 +122,8 @@ mod tests {
     fn output_and_exit_code_are_read_back() {
         let r = parse("hello\nworld\nESS_CMD_RC=3\n");
         assert_eq!((r.code, r.output.as_str(), r.truncated, r.timed_out), (Some(3), "hello\nworld", false, false));
+        // sudo-rs prints a blank line after taking the password from stdin: it is not part of the command's output
+        assert_eq!(parse("\n0\nESS_RC=0\n").output, "0");
         let r = parse(&format!("first\n{CUT_MARK}\nlast\nESS_CMD_RC=0\n"));
         assert!(r.truncated && r.output == "first\n[… 가운데 생략 …]\nlast" && r.code == Some(0));
         assert!(parse("x\nESS_CMD_RC=124\n").timed_out, "timeout(1) exits with 124");
