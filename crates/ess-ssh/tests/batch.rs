@@ -1,0 +1,203 @@
+#![cfg(unix)]
+//! 📜 일괄 작업 on a real `sshd`: files are sent, a script runs (also as root through sudo), files come back.
+//! Needs `/usr/sbin/sshd`, `ssh-keygen` and root; without them every test skips itself.
+
+mod common;
+use ess_core::keys::generate_key;
+use ess_core::model::{KeyEntry, NewServer, Server, VaultData};
+use ess_ssh::{batch_run, scan_host_key, BatchSend, BatchSpec, IfExists, Timeouts};
+use std::net::TcpListener;
+use std::path::Path;
+use std::process::{Child, Command, Stdio};
+use std::time::Duration;
+
+const SUDO_PW: &str = "Sudo-pass-1";
+
+#[allow(dead_code)] // `dir` only keeps the sshd test folder alive
+struct Fx {
+    child: Child,
+    admin: String,
+    port: u16,
+    dir: tempfile::TempDir,
+    server: Server,
+    key: KeyEntry,
+    extra_users: std::sync::Mutex<Vec<String>>,
+}
+
+impl Drop for Fx {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        for u in self.extra_users.lock().unwrap().iter().chain(std::iter::once(&self.admin)) {
+            let _ = Command::new("pkill").args(["-KILL", "-u", u]).output();
+            let _ = Command::new("userdel").args(["-f", "-r", u]).output();
+        }
+        let _ = std::fs::remove_file(format!("/etc/sudoers.d/ess-test-{}", self.admin));
+    }
+}
+
+fn sh(cmd: &str) {
+    let st = Command::new("sh").arg("-c").arg(cmd).status().unwrap();
+    assert!(st.success(), "failed: {cmd}");
+}
+
+fn rt() -> tokio::runtime::Runtime {
+    tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap()
+}
+
+fn start() -> Option<Fx> {
+    let have = Path::new("/usr/sbin/sshd").exists()
+        && Command::new("ssh-keygen").arg("-?").output().is_ok()
+        && Command::new("id").arg("-u").output().ok()?.stdout == b"0\n";
+    if !have {
+        if std::env::var_os("ESS_REQUIRE_REAL").is_some() {
+            panic!("ESS_REQUIRE_REAL is set, but sshd, ssh-keygen or root not available");
+        }
+        eprintln!("SKIP: sshd, ssh-keygen or root not available");
+        return None;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = N.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let admin = format!("essad{}x{n}", std::process::id() % 100000);
+    let key = generate_key("it", 1_700_000_000).unwrap();
+    sh(&format!("useradd -m -s /bin/bash {admin} && usermod -p '*' {admin}"));
+    sh(&format!("echo '{admin}:{SUDO_PW}' | chpasswd"));
+    std::fs::write(format!("/etc/sudoers.d/ess-test-{admin}"), format!("{admin} ALL=(ALL) ALL\n")).unwrap();
+    sh(&format!("chmod 440 /etc/sudoers.d/ess-test-{admin}"));
+    let home = format!("/home/{admin}");
+    sh(&format!(
+        "mkdir -p {home}/.ssh && chmod 700 {home}/.ssh && cat > {home}/.ssh/authorized_keys <<'EOF'\n{}\nEOF\nchmod 600 {home}/.ssh/authorized_keys && chown -R {admin}: {home}/.ssh",
+        key.public_openssh
+    ));
+    let d = dir.path().display().to_string();
+    sh(&format!("ssh-keygen -q -t ed25519 -N '' -f {d}/host_key && ssh-keygen -q -t ed25519 -N '' -f {d}/ca"));
+    sh("mkdir -p /run/sshd");
+    std::fs::create_dir_all(format!("{d}/sshd_config.d")).unwrap();
+
+    static STARTUP: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = STARTUP.lock().unwrap_or_else(|e| e.into_inner());
+    for attempt in 1..=5 {
+        let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let pen = common::loopback_exemption();
+        std::fs::write(
+            format!("{d}/sshd_config"),
+            format!(
+                "Include {d}/sshd_config.d/*.conf\nPort {port}\n{pen}ListenAddress 127.0.0.1\nHostKey {d}/host_key\nPidFile {d}/sshd.pid\n\
+                 PasswordAuthentication no\nPubkeyAuthentication yes\nUsePAM no\nStrictModes yes\nLogLevel ERROR\n\
+                 Subsystem sftp /usr/lib/openssh/sftp-server\n"
+            ),
+        )
+        .unwrap();
+        let mut child = Command::new("/usr/sbin/sshd")
+            .args(["-D", "-E", &format!("{d}/sshd.log"), "-f", &format!("{d}/sshd_config")])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        for _ in 0..100 {
+            if let Ok(Some(status)) = child.try_wait() {
+                eprintln!("sshd exited early ({status}) on port {port}, attempt {attempt}: retrying");
+                break;
+            }
+            if std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() && matches!(child.try_wait(), Ok(None)) {
+                let host_key = match rt().block_on(scan_host_key(&[], "127.0.0.1", port, Duration::from_secs(5))) {
+                    Ok(k) => k,
+                    Err(_) => {
+                        std::thread::sleep(Duration::from_millis(200));
+                        continue;
+                    }
+                };
+                let mut data = VaultData::default();
+                let kid = data.add_key(key.clone());
+                let sid = data
+                    .add_server(NewServer { name: "t".into(), host: "127.0.0.1".into(), port, user: admin.clone(), key_id: kid, tags: vec![], authorized_options: None })
+                    .unwrap();
+                data.server_mut(&sid).unwrap().host_key_fingerprint = Some(host_key.fingerprint);
+                let server = data.server(&sid).unwrap().clone();
+                return Some(Fx { child, admin, port, dir, server, key, extra_users: Default::default() });
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    panic!("sshd did not start after 5 attempts");
+}
+
+
+
+
+/// The tests share /tmp on this machine (the server is this machine), so one runs at a time: one of them counts the run folders.
+static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn run(fx: &Fx, sudo: bool, spec: &BatchSpec) -> ess_ssh::BatchOutcome {
+    let pw = if sudo { Some(SUDO_PW) } else { None };
+    rt().block_on(batch_run(&fx.server, &fx.key, &[], pw, spec, "ab01cd02", Timeouts::default())).unwrap()
+}
+
+#[test]
+fn send_run_and_fetch_over_a_real_login() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(fx) = start() else { return };
+    let dest = format!("/home/{}/chk", fx.admin);
+    let spec = BatchSpec {
+        send: Some(BatchSend { dest: dest.clone(), if_exists: Some(IfExists::Backup), mode: Some("755".into()), owner: None, files: vec![("check.sh".into(), b"#!/bin/sh\nhostname > host.txt\necho \"files: $(ls | tr '\\n' ' ')\"\nexit 3\n".to_vec())] }),
+        ..Default::default()
+    };
+    let o = run(&fx, false, &spec);
+    assert!(o.problem.is_none() && !o.incomplete, "{o:?}");
+    assert_eq!(o.put.len(), 1);
+    assert_eq!(o.put[0].state, "ok");
+    assert_eq!(o.code, None, "sending alone runs nothing");
+    // run it from the folder it was sent to; bring back what it made there
+    let spec = BatchSpec {
+        script: Some(("run.sh".into(), b"./check.sh\n".to_vec())),
+        cwd: Some(dest.clone()),
+        collect_paths: vec![format!("{dest}/host.txt")],
+        timeout_secs: 20,
+        ..Default::default()
+    };
+    let o = run(&fx, false, &spec);
+    assert!(o.problem.is_none() && !o.incomplete, "{o:?}");
+    assert_eq!(o.code, Some(3));
+    assert!(o.output.contains("check.sh"), "{}", o.output);
+    assert_eq!(o.files.len(), 1, "{o:?}");
+    assert!(!o.files[0].data.is_empty());
+    // the private folder is not left on the server
+    let left = Command::new("sh").arg("-c").arg("ls -d /tmp/ess-run.* 2>/dev/null | wc -l").output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&left.stdout).trim(), "0");
+}
+
+#[test]
+fn a_script_in_its_own_folder_and_run_as_root() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(fx) = start() else { return };
+    let spec = BatchSpec {
+        script: Some(("who.sh".into(), b"id -u > who.txt\necho done\n".to_vec())),
+        collect_dir: true,
+        admin: true,
+        timeout_secs: 20,
+        ..Default::default()
+    };
+    let o = run(&fx, true, &spec);
+    assert!(o.problem.is_none() && !o.incomplete, "{o:?}");
+    assert_eq!(o.code, Some(0), "{o:?}");
+    assert!(o.output.contains("done"));
+    let who = o.files.iter().find(|f| f.name == "who.txt").expect("who.txt comes back");
+    assert_eq!(String::from_utf8_lossy(&who.data).trim(), "0", "it ran as root");
+    // without the password the run is refused cleanly (nothing runs)
+    let refused = rt().block_on(batch_run(&fx.server, &fx.key, &[], Some("wrong-password"), &spec, "ab01cd03", Timeouts::default())).unwrap();
+    assert!(refused.problem.is_some() || refused.code != Some(0), "{refused:?}");
+}
+
+#[test]
+fn a_slow_script_is_stopped_at_the_time_limit() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(fx) = start() else { return };
+    let spec = BatchSpec { script: Some(("slow.sh".into(), b"sleep 30\n".to_vec())), timeout_secs: 2, ..Default::default() };
+    let t = std::time::Instant::now();
+    let o = run(&fx, false, &spec);
+    assert!(t.elapsed() < Duration::from_secs(25), "stopped by the limit, not by waiting it out");
+    assert!(o.timed_out || o.code == Some(124) || o.code == Some(137), "{o:?}");
+}

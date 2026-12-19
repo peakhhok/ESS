@@ -1,0 +1,477 @@
+// 📜 일괄 작업: send files to, run a command or script on, and bring files back from many servers at once.
+// Left: the servers (tick the ones to work on). Right: three independent steps — 파일 보내기, 명령 실행, 파일 가져오기 —
+// any of them may be used alone; used together they run in this order. While it runs, one row per server shows its
+// state; afterwards the table can be grouped by identical output. Fetched files are saved on this PC under
+// `일괄실행/날짜-시간/서버이름/…` (the folder is chosen in a native dialog); nothing is kept in the page.
+
+import { api, errText, events, type BatchJob, type BatchServerResult, type BatchStaged, type Overview, type Server } from "./api";
+import { clear, h, modal, toast } from "./util";
+import { t } from "./i18n";
+
+interface Form {
+  send: { on: boolean; files: BatchStaged[]; dest: string; ifExists: "skip" | "backup" | "overwrite"; mode: string; owner: string };
+  run: { on: boolean; kind: "text" | "file"; command: string; script: BatchStaged | null; helpers: BatchStaged[]; cwd: string; admin: boolean; sudoPw: string; minutes: number };
+  get: { on: boolean; paths: string; dir: boolean };
+  canary: boolean;
+  stopOnFail: boolean;
+}
+
+const form: Form = {
+  send: { on: false, files: [], dest: "", ifExists: "skip", mode: "", owner: "" },
+  run: { on: true, kind: "text", command: "", script: null, helpers: [], cwd: "", admin: false, sudoPw: "", minutes: 5 },
+  get: { on: false, paths: "", dir: true },
+  canary: true,
+  stopOnFail: false,
+};
+
+interface Run {
+  id: string;
+  rows: Map<string, BatchServerResult>;
+  order: string[];
+  finished: boolean;
+  stopped: boolean;
+  /** The first server is done and the page waits for "continue" (its outcome). */
+  canary: { ok: boolean } | null;
+  folder: string | null;
+  summary: string;
+  startedAt: number;
+  group: boolean;
+  open: Set<string>;
+  outputs: Map<string, string>;
+}
+
+let run: Run | null = null;
+let picked: Set<string> | null = null;
+let filter = "";
+let repaintRight: (() => void) | null = null;
+let listening = false;
+
+const DONE = new Set(["ok", "failed", "error", "skipped", "stopped"]);
+const STATE_TEXT: Record<string, string> = { waiting: "대기", running: "진행 중", ok: "성공", failed: "실패", error: "실행 못 함", skipped: "건너뜀", stopped: "중지됨" };
+
+const sizeText = (n: number) => (n < 1024 ? `${n} B` : n < 1024 * 1024 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 1024 / 1024).toFixed(1)} MB`);
+const stampNow = () => {
+  const d = new Date();
+  const p = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`;
+};
+
+function listen() {
+  if (listening) return;
+  listening = true;
+  void events.onBatchProgress((p) => {
+    if (!run || run.id !== p.batch_id) return;
+    run.rows.set(p.result.server_id, p.result);
+    repaintRight?.();
+  });
+  void events.onBatchCanary((p) => {
+    if (!run || run.id !== p.batch_id) return;
+    run.canary = { ok: p.ok };
+    repaintRight?.();
+  });
+  void events.onBatchFinished((p) => {
+    if (!run || run.id !== p.batch_id) return;
+    run.finished = true;
+    run.stopped = p.stopped;
+    run.canary = null;
+    void api.batchState(p.batch_id).then((s) => {
+      if (!run || run.id !== p.batch_id) return;
+      run.folder = s.folder;
+      for (const r of s.results) run.rows.set(r.server_id, r);
+      repaintRight?.();
+    }).catch(() => repaintRight?.());
+  });
+}
+
+/** What the job would do, in words (for the confirmation). */
+function whatLines(): string[] {
+  const out: string[] = [];
+  if (form.send.on) out.push(t("📤 파일 {0}개를 {1} 에 보냅니다", form.send.files.length, form.send.dest.trim()));
+  if (form.run.on) out.push(form.run.admin ? t("▶ 명령을 관리자(sudo)로 실행합니다") : t("▶ 명령을 실행합니다"));
+  if (form.get.on) out.push(t("📥 파일을 가져옵니다"));
+  return out;
+}
+
+function validate(): string | null {
+  if (!form.send.on && !form.run.on && !form.get.on) return t("하나 이상 켜세요: 파일 보내기, 명령 실행, 파일 가져오기.");
+  if (form.send.on) {
+    if (!form.send.files.length) return t("보낼 파일을 고르세요.");
+    if (!form.send.dest.trim().startsWith("/")) return t("받는 폴더는 서버의 절대 경로(/로 시작)로 적으세요. 예: /opt/chk");
+  }
+  if (form.run.on) {
+    if (form.run.kind === "text" && !form.run.command.trim()) return t("실행할 명령을 적으세요.");
+    if (form.run.kind === "file" && !form.run.script) return t("실행할 스크립트 파일을 고르세요.");
+    if (form.run.cwd.trim() && !form.run.cwd.trim().startsWith("/")) return t("실행 위치는 서버의 절대 경로(/로 시작)로 적으세요.");
+  }
+  if (form.get.on && !form.get.dir && !form.get.paths.trim()) return t("가져올 파일 경로를 적으세요.");
+  if (form.get.on && form.get.dir && !(form.run.on && !form.run.cwd.trim()) && !form.get.paths.trim()) return t("가져올 파일 경로를 적으세요.");
+  return null;
+}
+
+function buildJob(servers: string[]): BatchJob {
+  const r = form.run;
+  const useRun = r.on;
+  const cwd = useRun ? r.cwd.trim() : "";
+  const fromRunFolder = form.get.on && form.get.dir && useRun && !cwd;
+  return {
+    servers,
+    command: useRun && r.kind === "text" ? r.command : null,
+    script_id: useRun && r.kind === "file" ? r.script?.id ?? null : null,
+    helper_ids: useRun && r.kind === "file" ? r.helpers.map((x) => x.id) : [],
+    cwd: cwd || null,
+    timeout_secs: Math.max(1, Math.round(r.minutes * 60)),
+    admin: useRun && r.admin,
+    sudo_password: useRun && r.admin && r.sudoPw ? r.sudoPw : null,
+    collect_dir: fromRunFolder,
+    collect_paths: form.get.on ? form.get.paths.split("\n").map((l) => l.trim()).filter(Boolean) : [],
+    send: form.send.on ? { dest: form.send.dest.trim(), if_exists: form.send.ifExists, mode: form.send.mode.trim() || null, owner: form.send.owner.trim() || null, file_ids: form.send.files.map((x) => x.id) } : null,
+    canary: form.canary,
+    stop_on_fail: form.stopOnFail,
+    stamp: stampNow(),
+  };
+}
+
+async function start(ids: string[]) {
+  const bad = validate();
+  if (bad) { toast(bad, "err"); return; }
+  const lines = whatLines();
+  const body = h("div", {},
+    h("div", {}, t("서버 {0}대에서 아래 일을 합니다.", ids.length)),
+    h("ul", { class: "bt-confirm" }, ...lines.map((l) => h("li", {}, l))),
+    form.run.on && form.run.kind === "text" ? h("pre", { class: "bt-cmd" }, form.run.command.trim().split("\n").slice(0, 8).join("\n")) : null,
+    form.run.on && form.run.kind === "file" && form.run.script ? h("div", { class: "muted" }, t("스크립트 {0} (SHA-256 {1}…)", form.run.script.name, form.run.script.sha256.slice(0, 12))) : null,
+    form.canary && ids.length > 1 ? h("div", { class: "muted" }, t("먼저 1대만 실행하고, 결과를 보여 드린 뒤 계속할지 묻습니다.")) : null,
+    h("div", { class: "muted bt-note" }, t("실행한 내용은 ESS 로그에 파일 이름·크기·스크립트 해시만 남습니다. 명령 내용과 파일 내용은 남기지 않습니다.")));
+  const i = await modal(t("일괄 작업 시작"), body, [{ label: t("취소"), kind: "ghost" }, { label: t("시작"), kind: form.run.admin ? "danger" : "primary" }]);
+  if (i !== 1) return;
+  try {
+    const id = await api.batchStart(buildJob(ids), false);
+    if (!id) return;
+    form.run.sudoPw = ""; // a typed password is not kept on the page
+    run = { id, rows: new Map(), order: ids, finished: false, stopped: false, canary: null, folder: null, summary: lines.join(" · "), startedAt: Date.now(), group: false, open: new Set(), outputs: new Map() };
+    const snap = await api.batchState(id).catch(() => null);
+    if (snap && run) for (const r of snap.results) if (!run.rows.has(r.server_id)) run.rows.set(r.server_id, r);
+    repaintRight?.();
+  } catch (e) {
+    toast(errText(e), "err");
+  }
+}
+
+// ---- the form ---------------------------------------------------------------------------------------------------
+
+function field(label: string, input: Node, hint?: string) {
+  return h("label", { class: "bt-field" }, h("span", { class: "bt-l" }, label), input, hint ? h("span", { class: "muted bt-hint" }, hint) : null);
+}
+
+function textInput(get: () => string, set: (v: string) => void, placeholder: string, extra: Record<string, unknown> = {}) {
+  const el = h("input", { type: "text", value: get(), placeholder, spellcheck: false, autocomplete: "off", ...extra }) as HTMLInputElement;
+  el.addEventListener("input", () => set(el.value));
+  return el;
+}
+
+function fileList(files: BatchStaged[], remove: (f: BatchStaged) => void) {
+  return h("div", { class: "bt-files" }, ...files.map((f) => h("div", { class: "bt-file" },
+    h("span", { class: "bt-fn" }, f.name), h("span", { class: "muted" }, sizeText(f.size)),
+    h("button", { class: "btn small ghost", type: "button", title: t("목록에서 뺍니다"), onclick: () => remove(f) }, "✕"))));
+}
+
+function card(icon: string, title: string, desc: string, on: boolean, toggle: (v: boolean) => void, body: () => Node) {
+  const cb = h("input", { type: "checkbox", checked: on, "data-card": title }) as HTMLInputElement;
+  const box = h("div", { class: `bt-card${on ? "" : " off"}` });
+  cb.addEventListener("change", () => toggle(cb.checked));
+  box.append(h("label", { class: "bt-card-h" }, cb, h("span", { class: "bt-card-t" }, `${icon} ${title}`), h("span", { class: "muted" }, desc)));
+  if (on) box.append(h("div", { class: "bt-card-b" }, body()));
+  return box;
+}
+
+function paintForm(main: HTMLElement, servers: Server[], repaint: () => void) {
+  const selected = servers.filter((s) => picked!.has(s.id));
+  const fix = () => paintForm(main, servers, repaint);
+
+  const sendCard = card("📤", t("1. 파일 보내기"), t("PC의 파일을 서버로 올립니다 (스크립트, 설정 파일 등)"), form.send.on, (v) => { form.send.on = v; fix(); }, () => {
+    const s = form.send;
+    return h("div", {},
+      h("div", { class: "bt-row" },
+        h("button", { class: "btn small", type: "button", onclick: async () => {
+          try {
+            const got = await api.batchStage(true, t("서버로 보낼 파일 선택"));
+            s.files = [...s.files, ...got.filter((g) => !s.files.some((x) => x.name === g.name))];
+            fix();
+          } catch (e) { toast(errText(e), "err"); }
+        } }, t("파일 고르기…")),
+        s.files.length ? h("span", { class: "muted" }, t("{0}개 · 합계 {1}", s.files.length, sizeText(s.files.reduce((a, f) => a + f.size, 0)))) : h("span", { class: "muted" }, t("한 파일 최대 4 MB, 전체 6 MB까지"))),
+      fileList(s.files, (f) => { s.files = s.files.filter((x) => x !== f); void api.batchUnstage([f.id]); fix(); }),
+      field(t("받는 폴더 (서버)"), textInput(() => s.dest, (v) => (s.dest = v), "/opt/chk"), t("없으면 만듭니다")),
+      h("div", { class: "bt-cols" },
+        field(t("같은 이름이 이미 있으면"), (() => {
+          const sel = h("select", {}, h("option", { value: "skip" }, t("건너뛰기")), h("option", { value: "backup" }, t("복사본을 남기고 덮어쓰기")), h("option", { value: "overwrite" }, t("그냥 덮어쓰기"))) as HTMLSelectElement;
+          sel.value = s.ifExists;
+          sel.addEventListener("change", () => (s.ifExists = sel.value as Form["send"]["ifExists"]));
+          return sel;
+        })()),
+        field(t("권한"), textInput(() => s.mode, (v) => (s.mode = v), "644", { size: 6 }), t("스크립트면 755")),
+        field(t("소유자"), textInput(() => s.owner, (v) => (s.owner = v), t("(그대로)")), t("관리자 권한이 필요합니다"))));
+  });
+
+  const runCard = card("▶", t("2. 명령 실행"), t("명령을 적거나 스크립트 파일을 골라 서버에서 실행합니다"), form.run.on, (v) => { form.run.on = v; fix(); }, () => {
+    const r = form.run;
+    const kind = (k: "text" | "file", label: string) => {
+      const rb = h("input", { type: "radio", name: "bt-kind", checked: r.kind === k }) as HTMLInputElement;
+      rb.addEventListener("change", () => { r.kind = k; fix(); });
+      return h("label", { class: "bt-radio" }, rb, label);
+    };
+    const input = r.kind === "text"
+      ? (() => {
+        const ta = h("textarea", { class: "bt-ta", rows: 4, placeholder: "cd /opt/chk && ./run.sh", spellcheck: false }) as HTMLTextAreaElement;
+        ta.value = r.command;
+        ta.addEventListener("input", () => (r.command = ta.value));
+        return ta;
+      })()
+      : h("div", {},
+        h("div", { class: "bt-row" },
+          h("button", { class: "btn small", type: "button", onclick: async () => {
+            try {
+              const got = await api.batchStage(false, t("실행할 스크립트 선택"));
+              if (got[0]) { if (r.script) void api.batchUnstage([r.script.id]); r.script = got[0]; fix(); }
+            } catch (e) { toast(errText(e), "err"); }
+          } }, t("스크립트 고르기…")),
+          r.script ? h("span", {}, `${r.script.name} `, h("span", { class: "muted" }, `${sizeText(r.script.size)} · SHA-256 ${r.script.sha256.slice(0, 12)}…`)) : h("span", { class: "muted" }, t("고른 파일이 없습니다"))),
+        h("div", { class: "bt-row" },
+          h("button", { class: "btn small ghost", type: "button", onclick: async () => {
+            try {
+              const got = await api.batchStage(true, t("스크립트와 같이 올릴 파일 선택"));
+              r.helpers = [...r.helpers, ...got.filter((g) => !r.helpers.some((x) => x.name === g.name))];
+              fix();
+            } catch (e) { toast(errText(e), "err"); }
+          } }, t("같이 쓸 파일 추가…")), h("span", { class: "muted" }, t("스크립트가 쓰는 설정·목록 파일 (선택)"))),
+        fileList(r.helpers, (f) => { r.helpers = r.helpers.filter((x) => x !== f); void api.batchUnstage([f.id]); fix(); }));
+    return h("div", {},
+      h("div", { class: "bt-row" }, kind("text", t("명령 입력")), kind("file", t("스크립트 파일"))),
+      input,
+      field(t("실행 위치 (서버의 폴더)"), textInput(() => r.cwd, (v) => (r.cwd = v), t("비워 두면 서버의 임시 폴더에서 실행하고 끝나면 지웁니다")), t("예: /opt/chk — 1단계에서 보낸 폴더")),
+      h("div", { class: "bt-cols" },
+        field(t("제한 시간 (분)"), (() => {
+          const n = h("input", { type: "number", min: 1, max: 360, value: r.minutes, class: "bt-num" }) as HTMLInputElement;
+          n.addEventListener("input", () => (r.minutes = Math.max(1, Number(n.value) || 1)));
+          return n;
+        })(), t("넘으면 중단합니다")),
+        h("div", { class: "bt-admin" },
+          (() => {
+            const cb = h("input", { type: "checkbox", checked: r.admin, "data-admin": "1" }) as HTMLInputElement;
+            cb.addEventListener("change", () => { r.admin = cb.checked; fix(); });
+            return h("label", { class: "bt-radio" }, cb, t("관리자(sudo)로 실행"));
+          })(),
+          r.admin ? field(t("sudo 비밀번호"), (() => {
+            const p = h("input", { type: "password", placeholder: t("비우면 서버마다 저장해 둔 값 사용"), autocomplete: "new-password" }) as HTMLInputElement;
+            p.addEventListener("input", () => (r.sudoPw = p.value));
+            p.value = r.sudoPw;
+            return p;
+          })()) : null)));
+  });
+
+  const getCard = card("📥", t("3. 파일 가져오기"), t("서버에 생긴 파일을 이 PC로 가져옵니다 (서버마다 폴더가 따로 만들어집니다)"), form.get.on, (v) => { form.get.on = v; fix(); }, () => {
+    const g = form.get;
+    const fromRunFolder = form.run.on && !form.run.cwd.trim();
+    const ta = h("textarea", { class: "bt-ta", rows: 3, placeholder: "/opt/chk/*.txt\n/var/log/audit/summary.log", spellcheck: false }) as HTMLTextAreaElement;
+    ta.value = g.paths;
+    ta.addEventListener("input", () => (g.paths = ta.value));
+    const dirCb = h("input", { type: "checkbox", checked: g.dir, "data-dir": "1" }) as HTMLInputElement;
+    dirCb.addEventListener("change", () => { g.dir = dirCb.checked; fix(); });
+    return h("div", {},
+      fromRunFolder ? h("label", { class: "bt-radio" }, dirCb, t("실행하는 동안 임시 폴더에 생긴 파일을 모두 가져오기")) : null,
+      field(t("가져올 파일 (한 줄에 하나, * ? 사용 가능)"), ta, t("절대 경로만. 한 파일 4 MB, 전체 8 MB, 200개까지 가져옵니다")),
+      h("div", { class: "muted bt-hint" }, t("시작할 때 이 PC의 저장 폴더를 고릅니다. 그 안에 일괄실행/날짜-시간/서버이름/ 으로 저장됩니다.")));
+  });
+
+  const note = h("div", { class: "muted bt-order" }, form.send.on || form.get.on ? t("켜 둔 순서대로 합니다: 보내기 → 실행 → 가져오기. 하나만 켜서 따로 쓸 수도 있습니다.") : t("1·3번을 켜면 파일을 보내거나 가져올 수 있습니다. 각각 따로 쓸 수 있습니다."));
+
+  const safe = h("div", { class: "bt-safe" },
+    (() => {
+      const cb = h("input", { type: "checkbox", checked: form.canary, "data-canary": "1" }) as HTMLInputElement;
+      cb.addEventListener("change", () => (form.canary = cb.checked));
+      return h("label", { class: "bt-radio" }, cb, t("먼저 1대로 시험하고, 결과를 본 뒤 계속할지 묻기"));
+    })(),
+    (() => {
+      const cb = h("input", { type: "checkbox", checked: form.stopOnFail, "data-stop": "1" }) as HTMLInputElement;
+      cb.addEventListener("change", () => (form.stopOnFail = cb.checked));
+      return h("label", { class: "bt-radio" }, cb, t("한 대라도 실패하면 아직 시작하지 않은 서버는 건너뛰기"));
+    })());
+
+  const go = h("button", { class: "btn primary", type: "button", id: "bt-start", disabled: !selected.length },
+    selected.length ? t("선택한 {0}대에서 시작…", selected.length) : t("왼쪽에서 서버를 고르세요"));
+  go.onclick = () => void start(servers.filter((s) => picked!.has(s.id)).map((s) => s.id));
+
+  clear(main);
+  main.append(h("div", { class: "page bt-page" }, h("h1", {}, t("📜 일괄 작업")),
+    h("div", { class: "sub" }, t("서버 여러 대에 파일을 보내고, 명령이나 스크립트를 실행하고, 결과 파일을 가져옵니다.")),
+    sendCard, runCard, getCard, note, safe, h("div", { class: "bt-go" }, go)));
+  void repaint;
+}
+
+// ---- running and the result --------------------------------------------------------------------------------------
+
+const pill = (state: string) => h("span", { class: `bt-pill ${state}` }, t(STATE_TEXT[state] ?? state));
+
+async function loadOutput(r: Run, serverId: string, into: HTMLElement) {
+  let text = r.outputs.get(serverId);
+  if (text === undefined) {
+    try { text = await api.batchOutput(r.id, serverId); } catch (e) { text = errText(e); }
+    r.outputs.set(serverId, text);
+  }
+  clear(into);
+  into.append(h("pre", { class: "bt-out" }, text || t("(출력 없음)")));
+}
+
+function rowOf(r: Run, x: BatchServerResult) {
+  const open = r.open.has(x.server_id);
+  const detail = h("div", { class: "bt-detail" });
+  if (open) {
+    const bits: Node[] = [];
+    if (x.message) bits.push(h("div", { class: "bad" }, x.message));
+    for (const p of x.put) bits.push(h("div", { class: "muted" }, `📤 ${p.path} — ${p.state === "ok" ? t("보냈습니다") : p.state === "skipped" ? t("이미 있어 건너뜀") : t("실패")}`));
+    if (x.fetched.length) bits.push(h("div", { class: "muted" }, `📥 ${x.fetched.map((f) => `${f.name} (${sizeText(f.size)})`).join(", ")}`));
+    for (const l of x.left_out) bits.push(h("div", { class: "muted" }, `⚠ ${l.name} — ${l.why === "too_big" ? t("너무 커서 가져오지 않음") : l.why === "limit" ? t("개수·용량 한도로 가져오지 않음") : t("읽을 수 없음")}`));
+    detail.append(...bits, h("div", { class: "bt-out-slot" }));
+    void loadOutput(r, x.server_id, detail.querySelector(".bt-out-slot") as HTMLElement);
+  }
+  const first = x.output_head.split("\n").find((l) => l.trim()) ?? "";
+  return h("div", { class: `bt-rowwrap ${x.state}` },
+    h("div", { class: "bt-trow", "data-server": x.name, onclick: () => { if (r.open.has(x.server_id)) r.open.delete(x.server_id); else r.open.add(x.server_id); repaintRight?.(); } },
+      h("span", { class: "bt-name" }, x.name), pill(x.state),
+      h("span", { class: "muted bt-code" }, x.code === null ? "" : t("종료 {0}", x.code)),
+      h("span", { class: "muted bt-n" }, x.fetched.length ? t("📥 {0}개", x.fetched.length) : ""),
+      h("span", { class: "bt-first" }, first || x.message),
+      h("span", { class: "muted bt-secs" }, DONE.has(x.state) && x.secs ? `${x.secs}s` : "")),
+    detail);
+}
+
+function paintRun(main: HTMLElement, servers: Server[]) {
+  const r = run!;
+  const rows = r.order.map((id) => r.rows.get(id)).filter((x): x is BatchServerResult => !!x);
+  const done = rows.filter((x) => DONE.has(x.state)).length;
+  const total = r.order.length;
+  const ok = rows.filter((x) => x.state === "ok").length;
+  const bad = rows.filter((x) => x.state === "failed" || x.state === "error").length;
+  const pct = total ? Math.round((done / total) * 100) : 0;
+
+  const head = h("div", { class: "bt-run-h" },
+    h("div", { class: "bt-run-t" }, r.finished ? (r.stopped ? t("중지했습니다") : t("끝났습니다")) : t("진행 중… {0}/{1}", done, total)),
+    h("span", { class: "muted" }, r.summary),
+    h("span", { class: "spacer" }),
+    !r.finished ? h("button", { class: "btn small", type: "button", id: "bt-stop", onclick: async () => { try { await api.batchStop(r.id); } catch (e) { toast(errText(e), "err"); } } }, t("중지")) : null);
+  const bar = h("div", { class: "fl-bar", title: `${done}/${total}` }, h("div", { class: "fl-bar-in", style: `width:${pct}%` }));
+
+  const canary = r.canary && !r.finished
+    ? h("div", { class: `callout ${r.canary.ok ? "good" : "bad"} bt-canary` },
+      h("div", {}, r.canary.ok ? t("첫 번째 서버에서 성공했습니다. 아래 결과를 확인하고 나머지 {0}대로 계속할까요?", total - 1) : t("첫 번째 서버에서 문제가 있었습니다. 나머지 {0}대로 계속할까요?", total - 1)),
+      h("div", { class: "bt-row" },
+        h("button", { class: "btn primary small", type: "button", id: "bt-go-on", onclick: async () => { try { await api.batchContinue(r.id, true); r.canary = null; repaintRight?.(); } catch (e) { toast(errText(e), "err"); } } }, t("계속하기")),
+        h("button", { class: "btn small ghost", type: "button", id: "bt-halt", onclick: async () => { try { await api.batchContinue(r.id, false); r.canary = null; repaintRight?.(); } catch (e) { toast(errText(e), "err"); } } }, t("여기서 멈추기"))))
+    : null;
+
+  const summary = r.finished
+    ? h("div", { class: "bt-sum" },
+      h("span", { class: "bt-pill ok" }, t("성공 {0}", ok)), h("span", { class: `bt-pill ${bad ? "failed" : "waiting"}` }, t("실패 {0}", bad)),
+      rows.length - ok - bad ? h("span", { class: "bt-pill stopped" }, t("그 밖 {0}", rows.length - ok - bad)) : null,
+      h("span", { class: "spacer" }),
+      r.folder ? h("button", { class: "btn small", type: "button", onclick: () => void api.batchOpenFolder(r.id).catch((e) => toast(errText(e), "err")) }, t("📂 저장 폴더 열기")) : null,
+      h("button", { class: "btn small", type: "button", onclick: async () => { try { if (await api.batchExportCsv(r.id)) toast(t("저장했습니다")); } catch (e) { toast(errText(e), "err"); } } }, t("CSV로 저장")),
+      bad ? h("button", { class: "btn small", type: "button", id: "bt-retry", onclick: () => { picked = new Set(rows.filter((x) => x.state === "failed" || x.state === "error" || x.state === "stopped" || x.state === "skipped").map((x) => x.server_id)); run = null; repaintLeft?.(); repaintRight?.(); } }, t("실패한 서버만 다시")) : null,
+      h("button", { class: "btn small ghost", type: "button", id: "bt-new", onclick: () => { run = null; repaintRight?.(); } }, t("새 작업")))
+    : null;
+
+  // the same output on many servers is shown once
+  const groupToggle = r.finished && rows.some((x) => x.output_hash)
+    ? (() => {
+      const cb = h("input", { type: "checkbox", checked: r.group, id: "bt-group" }) as HTMLInputElement;
+      cb.addEventListener("change", () => { r.group = cb.checked; repaintRight?.(); });
+      return h("label", { class: "bt-radio" }, cb, t("같은 출력끼리 묶기"));
+    })()
+    : null;
+
+  let table: Node;
+  if (r.group) {
+    const groups = new Map<string, BatchServerResult[]>();
+    for (const x of rows) groups.set(x.output_hash || "—", [...(groups.get(x.output_hash || "—") ?? []), x]);
+    const ordered = [...groups.entries()].sort((a, b) => b[1].length - a[1].length);
+    const first = ordered[0]?.[1].length ?? 0;
+    table = h("div", { class: "bt-table" },
+      h("div", { class: "muted bt-gsum" }, ordered.length === 1 ? t("모든 서버의 출력이 같습니다") : t("{0}대 동일 · 다른 출력 {1}종류", first, ordered.length - 1)),
+      ...ordered.map(([hash, xs]) => {
+        const key = `g:${hash}`;
+        const open = r.open.has(key);
+        const rep = xs[0];
+        const slot = h("div", { class: "bt-detail" });
+        if (open && hash !== "—") { slot.append(h("div", { class: "bt-out-slot" })); void loadOutput(r, rep.server_id, slot.querySelector(".bt-out-slot") as HTMLElement); }
+        return h("div", { class: "bt-rowwrap" },
+          h("div", { class: "bt-trow bt-grp", "data-group": String(xs.length), onclick: () => { if (open) r.open.delete(key); else r.open.add(key); repaintRight?.(); } },
+            h("span", { class: "bt-name" }, t("{0}대", xs.length)),
+            h("span", { class: "bt-first" }, hash === "—" ? t("(출력 없음)") : (rep.output_head.split("\n").find((l) => l.trim()) ?? "")),
+            h("span", { class: "muted" }, `${rep.output_lines}${t("줄")}`)),
+          h("div", { class: "bt-members" }, ...xs.map((x) => h("span", { class: `bt-chip ${x.state}` }, x.name))),
+          slot);
+      }));
+  } else {
+    table = h("div", { class: "bt-table" }, ...rows.map((x) => rowOf(r, x)));
+  }
+
+  clear(main);
+  main.append(h("div", { class: "page bt-page" }, h("h1", {}, t("📜 일괄 작업")), head, bar, ...(canary ? [canary] : []), ...(summary ? [summary] : []), ...(groupToggle ? [groupToggle] : []), table));
+  void servers;
+}
+
+let repaintLeft: (() => void) | null = null;
+
+/** The start button follows the selection (the rest of the form stays as it is). */
+function refreshStart() {
+  const b = document.querySelector<HTMLButtonElement>("#bt-start");
+  if (!b || !picked) return;
+  b.disabled = !picked.size;
+  b.textContent = picked.size ? t("선택한 {0}대에서 시작…", picked.size) : t("왼쪽에서 서버를 고르세요");
+}
+
+export function renderBatch(container: HTMLElement, ov: Overview) {
+  listen();
+  clear(container);
+  const servers = ov.servers.filter((s) => !s.jump_only).sort((a, b) => a.name.localeCompare(b.name));
+  if (!servers.length) {
+    container.append(h("div", { class: "page" }, h("h1", {}, t("📜 일괄 작업")), h("div", { class: "sub" }, t("서버를 먼저 추가하세요."))));
+    return;
+  }
+  if (!picked) picked = new Set();
+  for (const id of [...picked]) if (!servers.some((s) => s.id === id)) picked.delete(id);
+
+  const listEl = h("div", { class: "bt-list" });
+  const main = h("div", { class: "lg-main sr-main ops-main" });
+  container.append(h("div", { class: "lg" }, h("div", { class: "lg-side" }, h("div", { class: "lg-title" }, t("📜 일괄 작업")), listEl), main));
+
+  const paintLeft = () => {
+    clear(listEl);
+    const locked = !!run && !run.finished;
+    const shown = servers.filter((s) => !filter || s.name.toLowerCase().includes(filter.toLowerCase()) || s.host.toLowerCase().includes(filter.toLowerCase()) || s.tags.some((x) => x.toLowerCase().includes(filter.toLowerCase())));
+    const all = h("input", { type: "checkbox", id: "bt-all", disabled: locked }) as HTMLInputElement;
+    const n = shown.filter((s) => picked!.has(s.id)).length;
+    all.checked = shown.length > 0 && n === shown.length;
+    all.indeterminate = n > 0 && n < shown.length;
+    all.addEventListener("change", () => { for (const s of shown) { if (all.checked) picked!.add(s.id); else picked!.delete(s.id); } paintLeft(); if (!run) refreshStart(); });
+    const search = h("input", { type: "search", class: "bt-search", placeholder: t("서버 찾기"), value: filter, disabled: locked }) as HTMLInputElement;
+    search.addEventListener("input", () => { filter = search.value; const pos = search.selectionStart; paintLeft(); const s2 = listEl.querySelector<HTMLInputElement>(".bt-search"); s2?.focus(); if (pos !== null) s2?.setSelectionRange(pos, pos); });
+    listEl.append(search, h("label", { class: "bt-pickrow bt-all" }, all, h("span", {}, t("전체 선택")), h("span", { class: "muted" }, `${picked!.size}/${servers.length}`)));
+    for (const s of shown) {
+      const cb = h("input", { type: "checkbox", disabled: locked, "data-server": s.name }) as HTMLInputElement;
+      cb.checked = picked!.has(s.id);
+      cb.addEventListener("change", () => { if (cb.checked) picked!.add(s.id); else picked!.delete(s.id); paintLeft(); if (!run) refreshStart(); });
+      listEl.append(h("label", { class: "bt-pickrow" }, cb, h("span", { class: "bt-sname" }, s.name), h("span", { class: "muted bt-addr" }, s.port && s.port !== 22 ? `${s.host}:${s.port}` : s.host)));
+    }
+  };
+  repaintLeft = paintLeft;
+  const paintRight = () => {
+    if (run) paintRun(main, servers);
+    else paintForm(main, servers, paintRight);
+    if (run) paintLeft();
+    // the start button follows the selection without repainting the whole form
+  };
+  repaintRight = paintRight;
+  paintLeft();
+  paintRight();
+}

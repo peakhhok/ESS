@@ -5,6 +5,7 @@
 mod account;
 mod aiexec;
 mod audit;
+mod batch;
 mod browse;
 mod conn;
 mod cwd;
@@ -39,6 +40,7 @@ mod vi;
 pub use account::{account_act, account_history, account_info, name_ok as account_name_ok, AccountAction, AccountInfo, AccountReport, HomeAction, InfoSection, Verdict};
 pub use aiexec::{run_command, ExecResult, RunRequest};
 pub use audit::{account_list, facts_script, leave_out_internet_items, security_report, AccountList, Check, Grade, SecurityReport, Section};
+pub use batch::{batch_run, local_rel, MAX_FILE as BATCH_MAX_FILE, MAX_FILES as BATCH_MAX_FILES, BatchOutcome, BatchSpec, Fetched, IfExists, Put, Send as BatchSend, Skipped};
 pub use browse::{download, Access, safe_local_component, Browser, DownloadReport, DownloadRequest, Entry, Listing};
 pub use cwd::{cwd_tracking_installed, install_cwd_tracking, remove_cwd_tracking, snippet as cwd_tracking_snippet, Tracking};
 pub use executor::SshExecutor;

@@ -4,7 +4,7 @@ import { emit as tauriEmit, listen, type UnlistenFn } from "@tauri-apps/api/even
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 
 /** Commands whose answer is data (logs, files, chats) or is translated where it is drawn (the security report). */
-const AS_IS = new Set(["vuln_scan", "vuln_latest", "open_window", "window_count", "diagram_get", "diagram_save", "netlab_list", "netlab_start", "netlab_exec", "netlab_complete", "netlab_commands", "netlab_test", "netlab_solution", "security_report", "report_notes", "fetch_logs", "log_sources", "custom_log_list", "custom_log_files", "browser_list", "local_list", "local_roots", "browser_read_text", "browser_search", "chat_get", "chat_list", "ai_ask", "overview", "forward_list", "command_help", "terminal_write", "account_names", "account_history", "session_log_read", "session_log_list", "activity_list", "report_saved_list", "report_saved_latest", "services_list", "service_status", "containers_list", "container_logs", "updates_list", "account_list", "report_saved_read", "command_save", "command_delete", "command_order", "org_call", "serial_ports", "console_save", "console_delete"]);
+const AS_IS = new Set(["batch_stage", "batch_unstage", "batch_start", "batch_state", "batch_output", "batch_continue", "batch_stop", "batch_export_csv", "batch_open_folder", "vuln_scan", "vuln_latest", "open_window", "window_count", "diagram_get", "diagram_save", "netlab_list", "netlab_start", "netlab_exec", "netlab_complete", "netlab_commands", "netlab_test", "netlab_solution", "security_report", "report_notes", "fetch_logs", "log_sources", "custom_log_list", "custom_log_files", "browser_list", "local_list", "local_roots", "browser_read_text", "browser_search", "chat_get", "chat_list", "ai_ask", "overview", "forward_list", "command_help", "terminal_write", "account_names", "account_history", "session_log_read", "session_log_list", "activity_list", "report_saved_list", "report_saved_latest", "services_list", "service_status", "containers_list", "container_logs", "updates_list", "account_list", "report_saved_read", "command_save", "command_delete", "command_order", "org_call", "serial_ports", "console_save", "console_delete"]);
 
 /** `invoke`, with the sentences the backend wrote (Korean) shown in the language in use. */
 async function invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
@@ -12,6 +12,44 @@ async function invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T
   const r = await tauriInvoke<T>(cmd, args);
   return AS_IS.has(cmd) ? r : trDeep(r);
 }
+
+// 📜 일괄 작업
+export interface BatchStaged { id: string; name: string; size: number; sha256: string }
+export interface BatchJob {
+  servers: string[];
+  command: string | null;
+  script_id: string | null;
+  helper_ids: string[];
+  cwd: string | null;
+  timeout_secs: number;
+  admin: boolean;
+  sudo_password: string | null;
+  collect_dir: boolean;
+  collect_paths: string[];
+  send: { dest: string; if_exists: "skip" | "backup" | "overwrite"; mode: string | null; owner: string | null; file_ids: string[] } | null;
+  canary: boolean;
+  stop_on_fail: boolean;
+  stamp: string;
+}
+export type BatchState = "waiting" | "running" | "ok" | "failed" | "error" | "skipped" | "stopped";
+export interface BatchServerResult {
+  server_id: string;
+  name: string;
+  state: BatchState;
+  code: number | null;
+  timed_out: boolean;
+  output_head: string;
+  output_lines: number;
+  output_cut: boolean;
+  output_hash: string;
+  fetched: { name: string; size: number; saved: boolean }[];
+  left_out: { name: string; size: number; why: string }[];
+  put: { path: string; state: string }[];
+  incomplete: boolean;
+  message: string;
+  secs: number;
+}
+export interface BatchSnapshot { results: BatchServerResult[]; finished: boolean; folder: string | null; summary: string }
 
 export interface Server {
   id: string;
@@ -928,6 +966,16 @@ export const api = {
   commandSave: (id: string | null, name: string, command: string) => invoke<CustomCommand[]>("command_save", { id, name, command }),
   commandDelete: (id: string) => invoke<CustomCommand[]>("command_delete", { id }),
   commandOrder: (ids: string[]) => invoke<CustomCommand[]>("command_order", { ids }),
+  batchStage: (multiple: boolean, title: string) => invoke<BatchStaged[]>("batch_stage", { multiple, title }),
+  batchUnstage: (ids: string[]) => invoke<void>("batch_unstage", { ids }),
+  /** `null`: a folder had to be chosen for the fetched files and the dialog was closed. */
+  batchStart: (job: BatchJob, reuseDir: boolean) => invoke<string | null>("batch_start", { job, reuseDir }),
+  batchState: (batchId: string) => invoke<BatchSnapshot>("batch_state", { batchId }),
+  batchOutput: (batchId: string, serverId: string) => invoke<string>("batch_output", { batchId, serverId }),
+  batchContinue: (batchId: string, go: boolean) => invoke<void>("batch_continue", { batchId, go }),
+  batchStop: (batchId: string) => invoke<void>("batch_stop", { batchId }),
+  batchExportCsv: (batchId: string) => invoke<boolean>("batch_export_csv", { batchId }),
+  batchOpenFolder: (batchId: string) => invoke<void>("batch_open_folder", { batchId }),
   vulnScan: (serverId: string, reuse: boolean) => invoke<VulnOutcome>("vuln_scan", { serverId, reuse }),
   vulnLatest: (serverId: string) => invoke<VulnView>("vuln_latest", { serverId }),
   reportNotes: (serverId: string) => invoke<ReportNote[]>("report_notes", { serverId }),
@@ -982,6 +1030,9 @@ export const winEvents = {
 };
 
 export const events = {
+  onBatchProgress: (f: (p: { batch_id: string; result: BatchServerResult }) => void): Promise<UnlistenFn> => listen<{ batch_id: string; result: BatchServerResult }>("batch-progress", (e) => f(e.payload)),
+  onBatchCanary: (f: (p: { batch_id: string; ok: boolean }) => void): Promise<UnlistenFn> => listen<{ batch_id: string; ok: boolean }>("batch-canary", (e) => f(e.payload)),
+  onBatchFinished: (f: (p: { batch_id: string; stopped: boolean }) => void): Promise<UnlistenFn> => listen<{ batch_id: string; stopped: boolean }>("batch-finished", (e) => f(e.payload)),
   onVulnProgress: (f: (p: VulnProgress) => void): Promise<UnlistenFn> => listen<VulnProgress>("vuln-progress", (e) => f(e.payload)),
   onUnlocked: (f: (from: string) => void): Promise<UnlistenFn> => listen<{ from: string }>("unlocked", (e) => f(e.payload?.from ?? "")),
   onLocked: (f: () => void): Promise<UnlistenFn> => listen("locked", f),

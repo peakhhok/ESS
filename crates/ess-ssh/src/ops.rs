@@ -43,13 +43,13 @@ fn block<'a>(out: &'a str, name: &str) -> Vec<&'a str> {
 }
 
 /// Run a script as the login user (`admin` false) or as administrator.
-enum Ran {
+pub(crate) enum Ran {
     Out(String),
     NoAdmin(Admin),
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn exec(server: &Server, key: &KeyEntry, via: &[Hop], sudo: Option<&str>, admin: bool, script: &str, timeout: Duration, timeouts: Timeouts) -> Result<Ran> {
+pub(crate) async fn exec(server: &Server, key: &KeyEntry, via: &[Hop], sudo: Option<&str>, admin: bool, script: &str, timeout: Duration, timeouts: Timeouts) -> Result<Ran> {
     let h = connect(server, key, via, timeouts.connect, false).await?;
     let r: Result<Ran> = async {
         if admin {

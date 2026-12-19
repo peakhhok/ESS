@@ -4,6 +4,7 @@
 pub mod service;
 mod compare;
 mod osv;
+mod batchjob;
 #[cfg(windows)]
 mod winlock;
 #[cfg(feature = "host")]
@@ -3191,6 +3192,15 @@ pub fn run() {
             report_notes,
             vuln_scan,
             vuln_latest,
+            batchjob::batch_stage,
+            batchjob::batch_unstage,
+            batchjob::batch_start,
+            batchjob::batch_state,
+            batchjob::batch_output,
+            batchjob::batch_continue,
+            batchjob::batch_stop,
+            batchjob::batch_export_csv,
+            batchjob::batch_open_folder,
             session_log_list,
             session_log_read,
             session_log_delete,

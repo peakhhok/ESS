@@ -1,0 +1,711 @@
+//! 📜 일괄 작업: send files to, run a command or script on, and bring files back from many servers at once.
+//!
+//! The three steps are independent (a job may contain any of them). The local files to send are chosen by the user in a
+//! native dialog opened from here (the page never names a local path); the folder that receives fetched files is chosen
+//! the same way. Each server gets one SSH exec of one generated script (see `ess_ssh::batch`), a few servers at a time.
+//! The ESS 로그 gets names, sizes and the SHA-256 of the script, never the script's text or the contents of any file.
+
+use crate::service::Service;
+use crate::{e, pick_sudo, AppState, R};
+use ess_ssh::{BatchOutcome, BatchSpec, IfExists};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use tauri::{AppHandle, Emitter, State};
+use tauri_plugin_dialog::DialogExt;
+
+/// How many servers run at the same time.
+const PARALLEL: usize = 4;
+/// What one result event carries of a program's output (the full text is fetched on demand).
+const HEAD_CHARS: usize = 600;
+const MAX_SERVERS: usize = 500;
+/// How much of one server's output is kept (and shown / saved).
+const KEEP_OUTPUT: usize = 256 * 1024;
+
+fn hex(b: &[u8]) -> String {
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+fn sha(b: &[u8]) -> String {
+    hex(&Sha256::digest(b))
+}
+
+// ---- local files chosen for sending ------------------------------------------------------------------------------
+
+struct Staged {
+    name: String,
+    data: Vec<u8>,
+}
+
+static STAGED: OnceLock<Mutex<HashMap<String, Staged>>> = OnceLock::new();
+
+fn staged() -> std::sync::MutexGuard<'static, HashMap<String, Staged>> {
+    STAGED.get_or_init(Default::default).lock().unwrap_or_else(|x| x.into_inner())
+}
+
+#[derive(Serialize)]
+pub struct StagedInfo {
+    id: String,
+    name: String,
+    size: usize,
+    sha256: String,
+}
+
+fn new_id(prefix: &str) -> String {
+    let mut b = [0u8; 8];
+    getrandom_fill(&mut b);
+    format!("{prefix}{}", hex(&b))
+}
+
+fn getrandom_fill(b: &mut [u8]) {
+    // a unique id is all that is needed here (not a secret): the clock plus a counter
+    static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(0);
+    let v = t ^ N.fetch_add(0x9E37_79B9_7F4A_7C15, Ordering::Relaxed).rotate_left(17);
+    b.copy_from_slice(&v.to_le_bytes()[..b.len()]);
+}
+
+/// Let the user choose local files (`multiple`: several). They are read now and kept in memory until the job starts or
+/// `batch_unstage` is called. An empty list means that the dialog was closed.
+#[tauri::command]
+pub async fn batch_stage(app: AppHandle, multiple: bool, title: String) -> R<Vec<StagedInfo>> {
+    let app2 = app.clone();
+    let picked: Vec<PathBuf> = tauri::async_runtime::spawn_blocking(move || {
+        let d = app2.dialog().file().set_title(title);
+        if multiple {
+            d.blocking_pick_files().unwrap_or_default().into_iter().filter_map(|p| p.into_path().ok()).collect()
+        } else {
+            d.blocking_pick_file().and_then(|p| p.into_path().ok()).into_iter().collect()
+        }
+    })
+    .await
+    .map_err(|x| x.to_string())?;
+    let mut out = Vec::new();
+    for p in picked.into_iter().take(ess_ssh::BATCH_MAX_FILES) {
+        let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let meta = std::fs::metadata(&p).map_err(|x| format!("{name}: {x}"))?;
+        if !meta.is_file() {
+            return Err(format!("{name}: 폴더는 보낼 수 없습니다. 파일을 고르세요."));
+        }
+        if meta.len() as usize > ess_ssh::BATCH_MAX_FILE {
+            return Err(format!("{name}: 파일이 너무 큽니다 (한 파일 최대 {} MB).", ess_ssh::BATCH_MAX_FILE / 1024 / 1024));
+        }
+        let data = std::fs::read(&p).map_err(|x| format!("{name}: {x}"))?;
+        let id = new_id("f");
+        out.push(StagedInfo { id: id.clone(), name: name.clone(), size: data.len(), sha256: sha(&data) });
+        staged().insert(id, Staged { name, data });
+    }
+    Ok(out)
+}
+
+#[tauri::command]
+pub fn batch_unstage(ids: Vec<String>) {
+    let mut s = staged();
+    for i in ids {
+        s.remove(&i);
+    }
+}
+
+// ---- the job -----------------------------------------------------------------------------------------------------
+
+#[derive(Deserialize)]
+pub struct SendIn {
+    dest: String,
+    if_exists: String,
+    mode: Option<String>,
+    owner: Option<String>,
+    file_ids: Vec<String>,
+}
+
+#[derive(Deserialize)]
+pub struct JobIn {
+    servers: Vec<String>,
+    /// A command typed in the page.
+    command: Option<String>,
+    /// Or a local script chosen with `batch_stage`.
+    script_id: Option<String>,
+    helper_ids: Vec<String>,
+    /// Where to run (an absolute folder on the server); empty: a private temporary folder.
+    cwd: Option<String>,
+    timeout_secs: u64,
+    admin: bool,
+    /// One sudo password for all servers (empty: what is saved for each server).
+    sudo_password: Option<String>,
+    collect_dir: bool,
+    collect_paths: Vec<String>,
+    send: Option<SendIn>,
+    /// Run the first server alone and ask before going on.
+    canary: bool,
+    stop_on_fail: bool,
+    /// `YYYYMMDD-HHMMSS` from the page's clock, for the folder name.
+    stamp: String,
+}
+
+#[derive(Serialize, Clone, Default)]
+pub struct FileRow {
+    name: String,
+    size: usize,
+    saved: bool,
+}
+
+#[derive(Serialize, Clone, Default)]
+pub struct ServerResult {
+    server_id: String,
+    name: String,
+    /// `waiting`, `running`, `ok`, `failed` (the program ended with an error), `error` (could not run), `skipped`, `stopped`.
+    state: String,
+    code: Option<i32>,
+    timed_out: bool,
+    output_head: String,
+    output_lines: usize,
+    output_cut: bool,
+    /// Same value = same output.
+    output_hash: String,
+    fetched: Vec<FileRow>,
+    left_out: Vec<ess_ssh::Skipped>,
+    put: Vec<ess_ssh::Put>,
+    incomplete: bool,
+    message: String,
+    secs: u64,
+}
+
+struct Batch {
+    job_servers: Vec<(String, String)>, // (id, name)
+    results: Mutex<Vec<ServerResult>>,
+    outputs: Mutex<HashMap<String, String>>,
+    stop: AtomicBool,
+    /// 0 = waiting, 1 = go on, 2 = stop
+    decision: AtomicU8,
+    wake: tokio::sync::Notify,
+    dir: Option<PathBuf>,
+    summary: String,
+    finished: AtomicBool,
+}
+
+static BATCHES: OnceLock<Mutex<HashMap<String, Arc<Batch>>>> = OnceLock::new();
+
+fn batches() -> std::sync::MutexGuard<'static, HashMap<String, Arc<Batch>>> {
+    BATCHES.get_or_init(Default::default).lock().unwrap_or_else(|x| x.into_inner())
+}
+
+fn get(id: &str) -> R<Arc<Batch>> {
+    batches().get(id).cloned().ok_or_else(|| "이 일괄 작업의 기록이 없습니다.".to_string())
+}
+
+fn stamp_ok(s: &str) -> bool {
+    s.len() == 15 && s.bytes().enumerate().all(|(i, c)| if i == 8 { c == b'-' } else { c.is_ascii_digit() })
+}
+
+/// Names of the folders (one per server) inside the results folder: plain, and different from each other.
+fn folder_names(servers: &[(String, String)]) -> HashMap<String, String> {
+    let mut used = HashSet::new();
+    let mut out = HashMap::new();
+    for (id, name) in servers {
+        let base = ess_ssh::local_rel(name).join("_");
+        let mut n = base.clone();
+        let mut i = 2;
+        while !used.insert(n.to_lowercase()) {
+            n = format!("{base}-{i}");
+            i += 1;
+        }
+        out.insert(id.clone(), n);
+    }
+    out
+}
+
+fn lf(b: &[u8]) -> Vec<u8> {
+    // a script written on Windows ends its lines with CR LF, which `sh` does not understand
+    let s = String::from_utf8_lossy(b);
+    s.replace("\r\n", "\n").into_bytes()
+}
+
+fn build_spec(job: &JobIn) -> R<(BatchSpec, String)> {
+    let mut spec = BatchSpec { timeout_secs: job.timeout_secs.clamp(1, 6 * 3600), admin: job.admin, ..Default::default() };
+    let mut hashes = Vec::new();
+    {
+        let st = staged();
+        let command = job.command.as_deref().map(str::trim).filter(|c| !c.is_empty());
+        if let Some(c) = command {
+            let mut body = lf(c.as_bytes());
+            body.push(b'\n');
+            hashes.push(sha(&body));
+            spec.script = Some(("command.sh".into(), body));
+        } else if let Some(id) = job.script_id.as_deref().filter(|i| !i.is_empty()) {
+            let s = st.get(id).ok_or("고른 스크립트 파일을 찾을 수 없습니다. 다시 고르세요.")?;
+            let name = if s.name.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c)) && !s.name.starts_with('-') && !s.name.starts_with('.') { s.name.clone() } else { "script.sh".to_string() };
+            let body = lf(&s.data);
+            hashes.push(sha(&body));
+            spec.script = Some((name, body));
+        }
+        for id in &job.helper_ids {
+            let s = st.get(id).ok_or("고른 파일을 찾을 수 없습니다. 다시 고르세요.")?;
+            hashes.push(sha(&s.data));
+            spec.helpers.push((s.name.clone(), s.data.clone()));
+        }
+        if let Some(sd) = &job.send {
+            let policy = match sd.if_exists.as_str() {
+                "overwrite" => IfExists::Overwrite,
+                "backup" => IfExists::Backup,
+                _ => IfExists::Skip,
+            };
+            let mut files = Vec::new();
+            for id in &sd.file_ids {
+                let s = st.get(id).ok_or("고른 파일을 찾을 수 없습니다. 다시 고르세요.")?;
+                hashes.push(sha(&s.data));
+                files.push((s.name.clone(), s.data.clone()));
+            }
+            if !files.is_empty() {
+                spec.send = Some(ess_ssh::BatchSend {
+                    dest: sd.dest.trim().to_string(),
+                    if_exists: Some(policy),
+                    mode: sd.mode.clone().filter(|m| !m.trim().is_empty()),
+                    owner: sd.owner.clone().filter(|m| !m.trim().is_empty()),
+                    files,
+                });
+            }
+        }
+    }
+    spec.cwd = job.cwd.clone().map(|c| c.trim().to_string()).filter(|c| !c.is_empty());
+    spec.collect_dir = job.collect_dir;
+    spec.collect_paths = job.collect_paths.iter().map(|p| p.trim().to_string()).filter(|p| !p.is_empty()).collect();
+    if spec.script.is_none() && spec.send.is_none() && spec.collect_paths.is_empty() {
+        return Err("할 일이 없습니다. 보낼 파일, 실행할 명령, 가져올 파일 중 하나는 있어야 합니다.".into());
+    }
+    let combined = sha(hashes.join(",").as_bytes());
+    Ok((spec, combined[..12].to_string()))
+}
+
+fn what_it_does(spec: &BatchSpec) -> String {
+    let mut p = Vec::new();
+    if let Some(s) = &spec.send {
+        p.push(format!("파일 {}개 보내기", s.files.len()));
+    }
+    if spec.script.is_some() {
+        p.push("명령 실행".to_string());
+    }
+    if spec.collect_dir || !spec.collect_paths.is_empty() {
+        p.push("파일 가져오기".to_string());
+    }
+    p.join(" · ")
+}
+
+fn emit_result(app: &AppHandle, id: &str, r: &ServerResult) {
+    let _ = app.emit("batch-progress", serde_json::json!({ "batch_id": id, "result": r }));
+}
+
+fn set_result(app: &AppHandle, b: &Batch, id: &str, r: ServerResult) {
+    {
+        let mut g = b.results.lock().unwrap_or_else(|x| x.into_inner());
+        if let Some(slot) = g.iter_mut().find(|x| x.server_id == r.server_id) {
+            *slot = r.clone();
+        }
+    }
+    emit_result(app, id, &r);
+}
+
+/// Save what came back under `<dir>/<server folder>/…`; returns the file rows.
+fn save_files(dir: &Path, folder: &str, out: &BatchOutcome) -> Vec<FileRow> {
+    let base = dir.join(folder);
+    let mut used = HashSet::new();
+    let mut rows = Vec::new();
+    for f in &out.files {
+        let mut parts = ess_ssh::local_rel(&f.name);
+        let mut path = base.clone();
+        let last = parts.pop().unwrap_or_else(|| "_file".into());
+        for p in &parts {
+            path.push(p);
+        }
+        let mut file = path.join(&last);
+        let mut i = 2;
+        while !used.insert(file.to_string_lossy().to_lowercase()) {
+            file = path.join(format!("{i}-{last}"));
+            i += 1;
+        }
+        let ok = std::fs::create_dir_all(&path).is_ok() && std::fs::write(&file, &f.data).is_ok();
+        rows.push(FileRow { name: f.name.clone(), size: f.size, saved: ok });
+    }
+    rows
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_one(app: AppHandle, svc: Arc<Service>, batch_id: String, b: Arc<Batch>, server_id: String, spec: BatchSpec, typed: Option<String>, run_id: String, folder: String, script_hash: String) {
+    let started = std::time::Instant::now();
+    let name = b.job_servers.iter().find(|s| s.0 == server_id).map(|s| s.1.clone()).unwrap_or_default();
+    let mut r = ServerResult { server_id: server_id.clone(), name: name.clone(), state: "running".into(), ..Default::default() };
+    set_result(&app, &b, &batch_id, r.clone());
+    let target = svc.terminal_target(&server_id);
+    let out = match target {
+        Err(x) => Err(x.to_string()),
+        Ok((server, key, via)) => {
+            let sudo = if spec.admin { pick_sudo(&svc, &server_id, &key, typed, true) } else { zeroize::Zeroizing::new(None) };
+            ess_ssh::batch_run(&server, &key, &via, sudo.as_deref(), &spec, &run_id, ess_ssh::Timeouts::default()).await.map_err(|x| x.to_string())
+        }
+    };
+    r.secs = started.elapsed().as_secs();
+    match out {
+        Err(m) => {
+            r.state = "error".into();
+            r.message = m;
+        }
+        Ok(mut o) => {
+            // what is kept in memory per server is capped (the whole text of 500 servers would be a lot)
+            if o.output.len() > KEEP_OUTPUT {
+                let mut cut = KEEP_OUTPUT;
+                while !o.output.is_char_boundary(cut) {
+                    cut -= 1;
+                }
+                o.output.truncate(cut);
+                o.output_cut = true;
+            }
+            r.code = o.code;
+            r.timed_out = o.timed_out;
+            r.incomplete = o.incomplete;
+            r.output_cut = o.output_cut;
+            r.output_lines = o.output.lines().count();
+            r.output_head = o.output.chars().take(HEAD_CHARS).collect();
+            r.output_hash = if o.output.is_empty() { String::new() } else { sha(o.output.as_bytes())[..16].to_string() };
+            r.left_out = o.skipped.clone();
+            r.put = o.put.clone();
+            r.message = o.problem.clone().unwrap_or_default();
+            r.fetched = match &b.dir {
+                Some(d) if !o.files.is_empty() => save_files(d, &folder, &o),
+                _ => o.fetched.iter().map(|f| FileRow { name: f.name.clone(), size: f.size, saved: false }).collect(),
+            };
+            r.state = if o.problem.is_some() {
+                "error"
+            } else if o.timed_out || matches!(o.code, Some(c) if c != 0) || o.incomplete {
+                "failed"
+            } else if o.put.iter().any(|p| p.state == "failed") {
+                "failed"
+            } else {
+                "ok"
+            }
+            .into();
+            if let Some(d) = &b.dir {
+                if !o.output.is_empty() {
+                    let _ = std::fs::create_dir_all(d.join(&folder));
+                    let _ = std::fs::write(d.join(&folder).join("출력.txt"), o.output.as_bytes());
+                }
+            }
+            b.outputs.lock().unwrap_or_else(|x| x.into_inner()).insert(server_id.clone(), o.output);
+        }
+    }
+    let line = format!(
+        "일괄 작업 — {} · {} (스크립트 SHA-256 {}…, 가져온 파일 {}개 {} 바이트)",
+        what_it_does(&spec),
+        match r.state.as_str() { "ok" => "성공", "failed" => "실패", _ => "실행하지 못함" },
+        script_hash,
+        r.fetched.len(),
+        r.fetched.iter().map(|f| f.size).sum::<usize>()
+    );
+    svc.activity("check", &line, Some(&server_id));
+    set_result(&app, &b, &batch_id, r);
+}
+
+/// Start a job. Returns `None` when a folder had to be chosen for the fetched files and the dialog was closed.
+#[tauri::command]
+pub async fn batch_start(app: AppHandle, state: State<'_, AppState>, job: JobIn, reuse_dir: bool) -> R<Option<String>> {
+    if job.servers.is_empty() {
+        return Err("서버를 하나 이상 고르세요.".into());
+    }
+    if job.servers.len() > MAX_SERVERS {
+        return Err(format!("한 번에 {MAX_SERVERS}대까지 할 수 있습니다."));
+    }
+    if !stamp_ok(&job.stamp) {
+        return Err("시각 표기가 올바르지 않습니다.".into());
+    }
+    let (spec, script_hash) = build_spec(&job)?;
+    // every server must exist before anything starts
+    let mut servers = Vec::new();
+    let mut seen = HashSet::new();
+    for id in &job.servers {
+        if !seen.insert(id.clone()) {
+            continue;
+        }
+        // an organization's session recording must not be bypassed by a bulk command: org connections are not allowed here
+        if id.starts_with(crate::service::ORG_CONN_PREFIX) {
+            return Err("조직 접속으로 연 서버에는 일괄 작업을 쓸 수 없습니다. (조직의 세션 기록을 거치지 않는 접속이 되기 때문입니다.)".into());
+        }
+        let (s, _, _) = state.svc.terminal_target(id).map_err(e)?;
+        servers.push((id.clone(), s.name));
+    }
+    // files to bring back need a place on this PC
+    let wants_files = spec.collect_dir || !spec.collect_paths.is_empty();
+    let dir = if wants_files {
+        let base = match state.svc.download_dir().filter(|_| reuse_dir) {
+            Some(d) => d,
+            None => {
+                let app2 = app.clone();
+                let picked = tauri::async_runtime::spawn_blocking(move || app2.dialog().file().set_title("가져온 파일을 저장할 폴더").blocking_pick_folder())
+                    .await
+                    .map_err(|x| x.to_string())?;
+                match picked.and_then(|p| p.into_path().ok()) {
+                    Some(p) => p,
+                    None => return Ok(None),
+                }
+            }
+        };
+        state.svc.set_download_dir(base.clone());
+        let d = base.join("일괄실행").join(&job.stamp);
+        std::fs::create_dir_all(&d).map_err(|x| format!("저장 폴더를 만들지 못했습니다: {x}"))?;
+        Some(d)
+    } else {
+        None
+    };
+    let id = new_id("b");
+    let summary = what_it_does(&spec);
+    let batch = Arc::new(Batch {
+        results: Mutex::new(servers.iter().map(|(i, n)| ServerResult { server_id: i.clone(), name: n.clone(), state: "waiting".into(), ..Default::default() }).collect()),
+        job_servers: servers.clone(),
+        outputs: Mutex::new(HashMap::new()),
+        stop: AtomicBool::new(false),
+        decision: AtomicU8::new(0),
+        wake: tokio::sync::Notify::new(),
+        dir: dir.clone(),
+        summary: summary.clone(),
+        finished: AtomicBool::new(false),
+    });
+    batches().insert(id.clone(), batch.clone());
+    // the files that were chosen are in the job now
+    {
+        let mut st = staged();
+        let all: Vec<String> = job.script_id.iter().chain(job.helper_ids.iter()).chain(job.send.iter().flat_map(|s| s.file_ids.iter())).cloned().collect();
+        for i in all {
+            st.remove(&i);
+        }
+    }
+    state.svc.activity("check", &format!("일괄 작업 시작 — {summary} · 서버 {}대 (스크립트 SHA-256 {script_hash}…)", servers.len()), None);
+
+    let folders = folder_names(&servers);
+    let st = state.svc.clone();
+    let app2 = app.clone();
+    let bid = id.clone();
+    let typed = job.sudo_password.clone().filter(|p| !p.is_empty());
+    let canary = job.canary && servers.len() > 1;
+    let stop_on_fail = job.stop_on_fail;
+    tauri::async_runtime::spawn(async move {
+        let run_id = format!("{:08x}", u32::from_le_bytes({ let mut x = [0u8; 4]; getrandom_fill(&mut x); x }));
+        let order: Vec<String> = servers.iter().map(|s| s.0.clone()).collect();
+        let failed = Arc::new(AtomicBool::new(false));
+        let mut rest: &[String] = &order;
+        if canary {
+            let first = order[0].clone();
+            run_one(app2.clone(), st.clone(), bid.clone(), batch.clone(), first.clone(), spec.clone(), typed.clone(), run_id.clone(), folders[&first].clone(), script_hash.clone()).await;
+            rest = &order[1..];
+            let ok = batch.results.lock().unwrap_or_else(|x| x.into_inner()).iter().find(|r| r.server_id == first).map(|r| r.state == "ok").unwrap_or(false);
+            let _ = app2.emit("batch-canary", serde_json::json!({ "batch_id": bid, "ok": ok }));
+            while batch.decision.load(Ordering::SeqCst) == 0 && !batch.stop.load(Ordering::SeqCst) {
+                batch.wake.notified().await;
+            }
+            if batch.decision.load(Ordering::SeqCst) == 2 {
+                batch.stop.store(true, Ordering::SeqCst);
+            }
+        }
+        let sem = Arc::new(tokio::sync::Semaphore::new(PARALLEL));
+        let mut joins = Vec::new();
+        for sid in rest {
+            if batch.stop.load(Ordering::SeqCst) {
+                break;
+            }
+            let (app3, st3, b3, bid3, spec3, typed3, run3, sem3, failed3, hash3) = (app2.clone(), st.clone(), batch.clone(), bid.clone(), spec.clone(), typed.clone(), run_id.clone(), sem.clone(), failed.clone(), script_hash.clone());
+            let (sid3, folder3) = (sid.clone(), folders[sid].clone());
+            let h = tauri::async_runtime::spawn(async move {
+                let Ok(_permit) = sem3.acquire_owned().await else { return };
+                if b3.stop.load(Ordering::SeqCst) {
+                    return;
+                }
+                if stop_on_fail && failed3.load(Ordering::SeqCst) {
+                    let name = b3.job_servers.iter().find(|s| s.0 == sid3).map(|s| s.1.clone()).unwrap_or_default();
+                    set_result(&app3, &b3, &bid3, ServerResult { server_id: sid3, name, state: "skipped".into(), message: "앞선 서버에서 실패해 건너뛰었습니다.".into(), ..Default::default() });
+                    return;
+                }
+                run_one(app3.clone(), st3, bid3, b3.clone(), sid3.clone(), spec3, typed3, run3, folder3, hash3).await;
+                let bad = b3.results.lock().unwrap_or_else(|x| x.into_inner()).iter().find(|r| r.server_id == sid3).map(|r| r.state != "ok").unwrap_or(false);
+                if bad {
+                    failed3.store(true, Ordering::SeqCst);
+                }
+            });
+            joins.push(h);
+        }
+        // "stop" aborts the servers that are still running (a handle can only be awaited once, so the abort handles are
+        // taken first and a small watcher uses them)
+        let aborts: Vec<_> = joins.iter().filter_map(|h| match h { tauri::async_runtime::JoinHandle::Tokio(t) => Some(t.abort_handle()), #[allow(unreachable_patterns)] _ => None }).collect();
+        let stopper = batch.clone();
+        let stop_watch = tauri::async_runtime::spawn(async move {
+            while !stopper.stop.load(Ordering::SeqCst) && !stopper.finished.load(Ordering::SeqCst) {
+                tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            }
+            if stopper.stop.load(Ordering::SeqCst) {
+                for a in aborts {
+                    a.abort();
+                }
+            }
+        });
+        for h in joins {
+            let _ = h.await;
+        }
+        // whatever did not finish was stopped
+        let stopped = batch.stop.load(Ordering::SeqCst);
+        let leftovers: Vec<ServerResult> = {
+            let g = batch.results.lock().unwrap_or_else(|x| x.into_inner());
+            g.iter().filter(|r| r.state == "waiting" || r.state == "running").cloned().collect()
+        };
+        for mut r in leftovers {
+            r.state = "stopped".into();
+            r.message = if stopped { "중지했습니다. (이미 서버에서 시작된 작업은 계속될 수 있습니다.)".into() } else { "끝나지 않았습니다.".into() };
+            set_result(&app2, &batch, &bid, r);
+        }
+        batch.finished.store(true, Ordering::SeqCst);
+        stop_watch.abort();
+        if let Some(d) = &batch.dir {
+            let _ = std::fs::write(d.join("일괄실행-요약.csv"), csv_of(&batch));
+        }
+        let (ok, total) = {
+            let g = batch.results.lock().unwrap_or_else(|x| x.into_inner());
+            (g.iter().filter(|r| r.state == "ok").count(), g.len())
+        };
+        st.activity("check", &format!("일괄 작업 끝 — {} · 성공 {ok}/{total}대{}", batch.summary, if stopped { " (중지됨)" } else { "" }), None);
+        let _ = app2.emit("batch-finished", serde_json::json!({ "batch_id": bid, "stopped": stopped }));
+    });
+    Ok(Some(id))
+}
+
+fn q(s: &str) -> String {
+    // a cell that a spreadsheet would run as a formula is made plain text
+    let mut t = s.replace('"', "\"\"");
+    if t.starts_with(['=', '+', '-', '@', '\t', '\r']) {
+        t.insert(0, '\'');
+    }
+    format!("\"{t}\"")
+}
+
+fn csv_of(b: &Batch) -> String {
+    let mut out = String::from("\u{feff}서버,상태,종료코드,걸린 시간(초),가져온 파일,출력 첫 줄,메시지\r\n");
+    let outs = b.outputs.lock().unwrap_or_else(|x| x.into_inner());
+    for r in b.results.lock().unwrap_or_else(|x| x.into_inner()).iter() {
+        let state = match r.state.as_str() {
+            "ok" => "성공",
+            "failed" => "실패",
+            "error" => "실행하지 못함",
+            "skipped" => "건너뜀",
+            "stopped" => "중지됨",
+            _ => "대기",
+        };
+        let first = outs.get(&r.server_id).and_then(|o| o.lines().find(|l| !l.trim().is_empty())).unwrap_or("");
+        let first: String = first.chars().take(200).collect();
+        out.push_str(&format!("{},{},{},{},{},{},{}\r\n", q(&r.name), state, r.code.map(|c| c.to_string()).unwrap_or_default(), r.secs, r.fetched.len(), q(&first), q(&r.message)));
+    }
+    out
+}
+
+#[derive(Serialize)]
+pub struct Snapshot {
+    results: Vec<ServerResult>,
+    finished: bool,
+    folder: Option<String>,
+    summary: String,
+}
+
+/// Where a job stands (for a page that was closed and opened again).
+#[tauri::command]
+pub fn batch_state(batch_id: String) -> R<Snapshot> {
+    let b = get(&batch_id)?;
+    let results = b.results.lock().unwrap_or_else(|x| x.into_inner()).clone();
+    Ok(Snapshot { results, finished: b.finished.load(Ordering::SeqCst), folder: b.dir.as_ref().map(|d| d.display().to_string()), summary: b.summary.clone() })
+}
+
+/// The whole output of one server.
+#[tauri::command]
+pub fn batch_output(batch_id: String, server_id: String) -> R<String> {
+    let b = get(&batch_id)?;
+    let g = b.outputs.lock().unwrap_or_else(|x| x.into_inner());
+    Ok(g.get(&server_id).cloned().unwrap_or_default())
+}
+
+/// After the first server: go on with the others (`go`) or stop.
+#[tauri::command]
+pub fn batch_continue(batch_id: String, go: bool) -> R<()> {
+    let b = get(&batch_id)?;
+    b.decision.store(if go { 1 } else { 2 }, Ordering::SeqCst);
+    b.wake.notify_waiters();
+    b.wake.notify_one();
+    Ok(())
+}
+
+#[tauri::command]
+pub fn batch_stop(batch_id: String) -> R<()> {
+    let b = get(&batch_id)?;
+    b.stop.store(true, Ordering::SeqCst);
+    b.wake.notify_waiters();
+    b.wake.notify_one();
+    Ok(())
+}
+
+/// Save the result table as CSV (the user chooses where). Returns whether a file was written.
+#[tauri::command]
+pub async fn batch_export_csv(app: AppHandle, batch_id: String) -> R<bool> {
+    let b = get(&batch_id)?;
+    let csv = csv_of(&b);
+    let app2 = app.clone();
+    let picked = tauri::async_runtime::spawn_blocking(move || app2.dialog().file().set_title("결과 저장").set_file_name("일괄작업-결과.csv").add_filter("CSV", &["csv"]).blocking_save_file())
+        .await
+        .map_err(|x| x.to_string())?;
+    let Some(p) = picked.and_then(|p| p.into_path().ok()) else { return Ok(false) };
+    std::fs::write(p, csv).map_err(|x| x.to_string())?;
+    Ok(true)
+}
+
+/// Open the folder that holds the fetched files.
+#[tauri::command]
+pub fn batch_open_folder(batch_id: String) -> R<()> {
+    let b = get(&batch_id)?;
+    let d = b.dir.clone().ok_or("가져온 파일이 없습니다.")?;
+    #[cfg(windows)]
+    let mut cmd = {
+        let mut c = std::process::Command::new("explorer");
+        c.arg(&d);
+        std::os::windows::process::CommandExt::creation_flags(&mut c, 0x0800_0000);
+        c
+    };
+    #[cfg(target_os = "macos")]
+    let mut cmd = { let mut c = std::process::Command::new("open"); c.arg(&d); c };
+    #[cfg(all(not(windows), not(target_os = "macos")))]
+    let mut cmd = { let mut c = std::process::Command::new("xdg-open"); c.arg(&d); c };
+    cmd.spawn().map(|_| ()).map_err(|x| x.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn folder_names_are_plain_and_never_repeat() {
+        let s = vec![("1".to_string(), "web 01".to_string()), ("2".to_string(), "Web 01".to_string()), ("3".to_string(), "../../etc".to_string()), ("4".to_string(), "".to_string())];
+        let m = folder_names(&s);
+        let mut v: Vec<_> = m.values().map(|x| x.to_lowercase()).collect();
+        v.sort();
+        v.dedup();
+        assert_eq!(v.len(), 4, "{m:?}");
+        assert!(m.values().all(|n| !n.contains("..") && !n.contains('/')), "{m:?}");
+    }
+
+    #[test]
+    fn spreadsheet_formulas_in_a_cell_are_made_plain_text() {
+        assert_eq!(q("=1+1"), "\"'=1+1\"");
+        assert_eq!(q("a\"b"), "\"a\"\"b\"");
+    }
+
+    #[test]
+    fn stamps_are_checked() {
+        assert!(stamp_ok("20261219-041500"));
+        assert!(!stamp_ok("../../x") && !stamp_ok("20261219041500x") && !stamp_ok(""));
+    }
+
+    #[test]
+    fn a_windows_script_is_made_ready_for_sh() {
+        assert_eq!(lf(b"a\r\nb\r\n"), b"a\nb\n");
+    }
+}
