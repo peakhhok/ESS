@@ -42,7 +42,7 @@ const CMDS: &[Cmd] = &[
     Cmd { modes: "CIV", pat: "end", id: "end" },
     Cmd { modes: "UP", pat: "show running-config", id: "sh-run" },
     Cmd { modes: "UP", pat: "show vlan brief", id: "sh-vlan" },
-    Cmd { modes: "UP", pat: "show vlan", id: "sh-vlan" },
+    Cmd { modes: "UP", pat: "show vlan", id: "sh-vlan-full" },
     Cmd { modes: "UP", pat: "show interfaces status", id: "sh-status" },
     Cmd { modes: "UP", pat: "show interfaces trunk", id: "sh-trunk" },
     Cmd { modes: "UP", pat: "show interfaces <n> switchport", id: "sh-swport" },
@@ -382,7 +382,7 @@ impl Session {
         let hit = match m {
             Matched::Hit(c, a) => Some((c, a)),
             Matched::Incomplete => return "% Incomplete command.".into(),
-            Matched::Ambiguous => return "% Ambiguous command.".into(),
+            Matched::Ambiguous => return format!("% Ambiguous command:  \"{line}\""),
             Matched::Invalid => None,
         };
         let Some((cmd, args)) = hit else {
@@ -391,9 +391,25 @@ impl Session {
             if matches!(self.mode, Mode::Config | Mode::If | Mode::Vlan) && NO_EFFECT.iter().any(|p| full.starts_with(p) || joined.starts_with(p)) {
                 return "(연습 모델은 이 명령을 받아들이지만 패킷 흐름에는 반영하지 않습니다)".into();
             }
-            return INVALID.into();
+            return self.invalid_at(lab, line, &toks, run_mode, line.split_whitespace().count() - toks.len());
         };
         self.run(lab, cmd.id, &args, neg)
+    }
+
+    /// `% Invalid input detected at '^' marker.` with the caret under the first word that cannot be part of any command,
+    /// as a real device prints it (the caret line is aligned with the prompt and the line typed after it).
+    fn invalid_at(&self, lab: &Lab, line: &str, toks: &[&str], mode: Mode, skipped: usize) -> String {
+        let bad = (1..=toks.len()).find(|k| matches!(match_cmd(mode, &toks[..*k]), Matched::Invalid)).map_or(toks.len().saturating_sub(1), |k| k - 1);
+        let mut starts = Vec::new();
+        let mut prev_space = true;
+        for (i, ch) in line.char_indices() {
+            if !ch.is_whitespace() && prev_space {
+                starts.push(line[..i].chars().count());
+            }
+            prev_space = ch.is_whitespace();
+        }
+        let col = self.prompt(lab).chars().count() + starts.get(skipped + bad).copied().unwrap_or(0);
+        format!("{}^\n% Invalid input detected at '^' marker.", " ".repeat(col))
     }
 
     /// The words that may come next in `before` (everything typed so far; a last word without a trailing blank is the
@@ -547,11 +563,12 @@ impl Session {
             }
             "save" => "Building configuration...\n[OK]".into(),
             "sh-run" => show_running(lab, &self.device),
-            "sh-vlan" => show_vlan(lab, &self.device),
+            "sh-vlan" => show_vlan(lab, &self.device, false),
+            "sh-vlan-full" => show_vlan(lab, &self.device, true),
             "sh-status" => show_status(lab, &self.device),
             "sh-trunk" => show_trunk(lab, &self.device),
             "sh-swport" => match canon_port(&a[0]).and_then(|p| lab.dev(&self.device).and_then(|d| d.port(&p).cloned())) {
-                Some(p) => show_swport(&p),
+                Some(p) => show_swport(lab, &self.device, &p),
                 None => "% Invalid interface.".into(),
             },
             "sh-ipbr" => show_ipbr(lab, &self.device),
@@ -794,12 +811,45 @@ fn link_up(lab: &Lab, dev: &Device, p: &Port) -> bool {
     }
 }
 
-fn show_vlan(lab: &Lab, dev: &str) -> String {
+/// The port list of `show vlan`: whole names, wrapped so that a line holds at most 31 characters, the next lines indented under the column.
+fn port_lines(ports: &[String]) -> Vec<String> {
+    let mut lines: Vec<String> = Vec::new();
+    for p in ports {
+        match lines.last_mut() {
+            Some(l) if l.len() + 2 + p.len() <= 31 => {
+                l.push_str(", ");
+                l.push_str(p);
+            }
+            _ => lines.push(p.clone()),
+        }
+    }
+    lines
+}
+
+fn show_vlan(lab: &Lab, dev: &str, full: bool) -> String {
     let Some(d) = lab.dev(dev) else { return String::new() };
     let mut out = String::from("VLAN Name                             Status    Ports\n---- -------------------------------- --------- -------------------------------\n");
     for (id, name) in &d.vlans {
         let ports: Vec<String> = d.ports.iter().filter(|p| !p.routed && !p.trunk && p.access_vlan == *id).map(|p| short_port(&p.name)).collect();
-        out += &format!("{:<4} {:<32} {:<9} {}\n", id, name, "active", ports.join(", "));
+        let lines = port_lines(&ports);
+        out += &format!("{:<4} {:<32} {:<9} {}\n", id, name, "active", lines.first().cloned().unwrap_or_default());
+        for l in lines.iter().skip(1) {
+            out += &format!("{:<48}{}\n", "", l);
+        }
+    }
+    // the four VLANs every switch keeps for other media types
+    for (id, name) in [(1002, "fddi-default"), (1003, "token-ring-default"), (1004, "fddinet-default"), (1005, "trnet-default")] {
+        if !d.vlans.contains_key(&id) {
+            out += &format!("{:<4} {:<32} {:<9} \n", id, name, "act/unsup");
+        }
+    }
+    if full {
+        out += "\nVLAN Type  SAID       MTU   Parent RingNo BridgeNo Stp  BrdgMode Trans1 Trans2\n---- ----- ---------- ----- ------ ------ -------- ---- -------- ------ ------\n";
+        for id in d.vlans.keys().filter(|id| !(1002..=1005).contains(*id)) {
+            out += &format!("{:<4} {:<5} {:<10} {:<5} -      -      -        -    -        0      0   \n", id, "enet", 100000 + *id as u32, 1500);
+        }
+        out += "1002 fddi  101002     1500  -      -      -        -    -        0      0   \n1003 trcrf 101003     4472  1005   3276   -        -    srb      0      0   \n1004 fdnet 101004     1500  -      -      -        ieee -        0      0   \n1005 trbrf 101005     4472  -      -      15       ibm  -        0      0   \n";
+        out += "\nRemote SPAN VLANs\n------------------------------------------------------------------------------\n\n\nPrimary Secondary Type              Ports\n------- --------- ----------------- ------------------------------------------";
     }
     out.trim_end().into()
 }
@@ -810,7 +860,8 @@ fn show_status(lab: &Lab, dev: &str) -> String {
     for p in &d.ports {
         let status = if p.shutdown { "disabled" } else if link_up(lab, d, p) { "connected" } else { "notconnect" };
         let vlan = if p.routed { "routed".to_string() } else if p.trunk { "trunk".to_string() } else { p.access_vlan.to_string() };
-        out += &format!("{:<9} {:<18} {:<12} {:<10} auto    auto  10/100/1000BaseTX\n", short_port(&p.name), p.description.chars().take(18).collect::<String>(), status, vlan);
+        let (duplex, speed) = if status == "connected" { ("a-full", "a-1000") } else { ("auto", "auto") };
+        out += &format!("{:<9} {:<18} {:<12} {:<10} {:<7} {:<6} 10/100/1000BaseTX\n", short_port(&p.name), p.description.chars().take(18).collect::<String>(), status, vlan, duplex, speed);
     }
     out.trim_end().into()
 }
@@ -834,18 +885,31 @@ fn show_trunk(lab: &Lab, dev: &str) -> String {
         let active: BTreeSet<u16> = d.vlans.keys().copied().filter(|v| p.allows(*v)).collect();
         out += &format!("{:<11} {}\n", short_port(&p.name), if active.is_empty() { "none".into() } else { range_text(&active) });
     }
+    out += "\nPort        Vlans in spanning tree forwarding state and not pruned\n";
+    for p in &trunks {
+        let active: BTreeSet<u16> = d.vlans.keys().copied().filter(|v| p.allows(*v)).collect();
+        let fwd = link_up(lab, d, p) && !active.is_empty();
+        out += &format!("{:<11} {}\n", short_port(&p.name), if fwd { range_text(&active) } else { "none".into() });
+    }
     out.trim_end().into()
 }
 
-fn show_swport(p: &Port) -> String {
+fn show_swport(lab: &Lab, dev: &str, p: &Port) -> String {
+    let Some(d) = lab.dev(dev) else { return String::new() };
+    let head = format!("Name: {}\nSwitchport: {}", short_port(&p.name), if p.routed { "Disabled" } else { "Enabled" });
+    if p.routed {
+        return head;
+    }
+    let vname = |v: u16| d.vlans.get(&v).cloned().unwrap_or_else(|| format!("VLAN{v:04}"));
+    let up = link_up(lab, d, p);
+    let admin = if p.trunk { "trunk" } else { "static access" };
     format!(
-        "Name: {}\nSwitchport: {}\nAdministrative Mode: {}\nOperational Mode: {}\nAccess Mode VLAN: {}\nTrunking Native Mode VLAN: {}\nTrunking VLANs Enabled: {}",
-        short_port(&p.name),
-        if p.routed { "Disabled" } else { "Enabled" },
-        if p.trunk { "trunk" } else { "static access" },
-        if p.routed { "down" } else if p.trunk { "trunk" } else { "static access" },
+        "{head}\nAdministrative Mode: {admin}\nOperational Mode: {}\nAdministrative Trunking Encapsulation: dot1q\nNegotiation of Trunking: Off\nAccess Mode VLAN: {} ({})\nTrunking Native Mode VLAN: {} ({})\nVoice VLAN: none\nTrunking VLANs Enabled: {}",
+        if up { admin } else { "down" },
         p.access_vlan,
+        vname(p.access_vlan),
         p.native,
+        vname(p.native),
         p.allowed.as_ref().map_or("ALL".to_string(), |s| if s.is_empty() { "NONE".into() } else { range_text(s) })
     )
 }
@@ -866,36 +930,66 @@ fn show_ipbr(lab: &Lab, dev: &str) -> String {
 
 fn show_route(lab: &Lab, dev: &str) -> String {
     let Some(d) = lab.dev(dev) else { return String::new() };
-    let mut out = String::from("Codes: C - connected, S - static\n\n");
     if d.kind == Kind::Switch && !d.ip_routing {
         return "% IP routing not enabled".into();
     }
-    let mut any = false;
+    // (network, length, text after the code, code)
+    let mut rows: Vec<(u32, u8, String, &str)> = Vec::new();
+    let local = |ip: u32, l: u8, via: String, rows: &mut Vec<(u32, u8, String, &str)>| {
+        rows.push((ip & mask_bits_pub(l), l, format!("is directly connected, {via}"), "C"));
+        rows.push((ip, 32, format!("is directly connected, {via}"), "L"));
+    };
     for p in d.ports.iter().filter(|p| p.routed && !p.shutdown) {
         if let Some((ip, l)) = p.ip {
-            out += &format!("C        {}/{} is directly connected, {}\n", fmt_ip(ip & mask_bits_pub(l)), l, p.name);
-            any = true;
+            local(ip, l, p.name.clone(), &mut rows);
         }
     }
     for (id, s) in &d.svis {
         if let (Some((ip, l)), false) = (s.ip, s.shutdown) {
-            out += &format!("C        {}/{} is directly connected, Vlan{}\n", fmt_ip(ip & mask_bits_pub(l)), l, id);
-            any = true;
+            local(ip, l, format!("Vlan{id}"), &mut rows);
         }
     }
+    let mut default_via: Option<u32> = None;
     for r in &d.routes {
-        out += &format!("S        {}/{} [1/0] via {}\n", fmt_ip(r.net), r.len, fmt_ip(r.next_hop));
-        any = true;
+        if r.len == 0 {
+            default_via = Some(r.next_hop);
+        } else {
+            rows.push((r.net, r.len, format!("[1/0] via {}", fmt_ip(r.next_hop)), "S"));
+        }
     }
-    if !any {
-        out += "(경로 없음)";
+    rows.sort_by_key(|r| (r.0, r.1));
+    let mut out = String::from("Codes: L - local, C - connected, S - static, R - RIP, M - mobile, B - BGP\n       D - EIGRP, EX - EIGRP external, O - OSPF, IA - OSPF inter area \n       N1 - OSPF NSSA external type 1, N2 - OSPF NSSA external type 2\n       E1 - OSPF external type 1, E2 - OSPF external type 2\n       i - IS-IS, su - IS-IS summary, L1 - IS-IS level-1, L2 - IS-IS level-2\n       ia - IS-IS inter area, * - candidate default, U - per-user static route\n       o - ODR, P - periodic downloaded static route\n\n");
+    match default_via {
+        Some(g) => out += &format!("Gateway of last resort is {} to network 0.0.0.0\n\n", fmt_ip(g)),
+        None => out += "Gateway of last resort is not set\n\n",
+    }
+    // routes are grouped under their classful network, like `10.0.0.0/8 is variably subnetted, 2 subnets, 2 masks`
+    let classful = |ip: u32| -> u8 { if ip >> 31 == 0 { 8 } else if ip >> 30 == 0b10 { 16 } else { 24 } };
+    let mut i = 0;
+    while i < rows.len() {
+        let cl = classful(rows[i].0);
+        let cnet = rows[i].0 & mask_bits_pub(cl);
+        let group: Vec<&(u32, u8, String, &str)> = rows[i..].iter().take_while(|r| r.0 & mask_bits_pub(classful(r.0)) == cnet).collect();
+        let lens: BTreeSet<u8> = group.iter().map(|r| r.1).collect();
+        if lens.len() > 1 {
+            out += &format!("      {}/{} is variably subnetted, {} subnets, {} masks\n", fmt_ip(cnet), cl, group.len(), lens.len());
+        } else {
+            out += &format!("      {}/{} is subnetted, {} subnets\n", fmt_ip(cnet), lens.iter().next().copied().unwrap_or(cl), group.len());
+        }
+        for r in &group {
+            out += &format!("{}        {}/{} {}\n", r.3, fmt_ip(r.0), r.1, r.2);
+        }
+        i += group.len();
+    }
+    if let Some(g) = default_via {
+        out += &format!("S*    0.0.0.0/0 [1/0] via {}\n", fmt_ip(g));
     }
     out.trim_end().into()
 }
 
 fn show_running(lab: &Lab, dev: &str) -> String {
     let Some(d) = lab.dev(dev) else { return String::new() };
-    let mut o = format!("Building configuration...\n\nhostname {}\n!\n", d.hostname);
+    let mut o = format!("hostname {}\n!\n", d.hostname);
     if d.kind == Kind::Switch {
         if d.ip_routing {
             o += "ip routing\n!\n";
@@ -955,5 +1049,5 @@ fn show_running(lab: &Lab, dev: &str) -> String {
         o += &format!("ip default-gateway {}\n", fmt_ip(g));
     }
     o += "end";
-    o
+    format!("Building configuration...\n\nCurrent configuration : {} bytes\n!\nversion 15.2\n!\n{o}", o.len())
 }

@@ -244,6 +244,11 @@ pub fn find(id: &str) -> Option<&'static Def> {
 
 #[cfg(test)]
 mod tests {
+    /// A refusal: the `%` line (a real device prints a caret line above it).
+    fn refused(out: &str) -> bool {
+        out.lines().any(|l| l.starts_with('%'))
+    }
+
     use super::*;
     use crate::netlab::cisco::Session;
 
@@ -261,7 +266,7 @@ mod tests {
             for (dev, cmds) in def.solution {
                 let out = run(&mut lab, dev, cmds);
                 for (c, o) in cmds.iter().zip(&out) {
-                    assert!(!o.starts_with('%') || o.starts_with("% Access VLAN"), "{}: `{c}` on {dev} was refused: {o}", def.id);
+                    assert!(!refused(&o) || o.starts_with("% Access VLAN"), "{}: `{c}` on {dev} was refused: {o}", def.id);
                 }
             }
             for g in evaluate(&lab, def) {
@@ -296,15 +301,19 @@ mod tests {
         let mut s = Session::new("SW1");
         for c in ["en", "conf t", "vlan 10", "name SALES", "exit", "int ra gi0/1 - 2", "sw mo ac", "sw ac vl 10", "do sh vlan br"] {
             let out = s.exec(&mut lab, c);
-            assert!(!out.starts_with('%') || out.starts_with("% Access VLAN"), "`{c}`: {out}");
+            assert!(!refused(&out) || out.starts_with("% Access VLAN"), "`{c}`: {out}");
             if c.starts_with("do sh") {
                 assert!(out.contains("SALES") && out.contains("Gi0/1, Gi0/2"), "{out}");
             }
         }
         assert_eq!(s.prompt(&lab), "SW1(config-if-range)#");
-        assert!(s.exec(&mut lab, "sho vlan").starts_with("% Invalid"), "show needs `do` in config mode");
+        let bad = s.exec(&mut lab, "sho vlan");
+        assert!(bad.contains("% Invalid input detected at '^' marker."), "show needs `do` in config mode");
+        // the caret sits under the first word that is not a command: prompt "SW1(config-if-range)#" (21 chars) + "sho vlan"
+        assert_eq!(bad.lines().next().unwrap(), format!("{}^", " ".repeat(21)));
         assert!(s.exec(&mut lab, "do sh").starts_with("% Incomplete"));
-        assert!(s.exec(&mut lab, "bogus").starts_with("% Invalid"));
+        assert!(s.exec(&mut lab, "bogus").contains("% Invalid input detected at '^' marker."));
+        assert!(s.exec(&mut lab, "do sh vlna").lines().next().unwrap().ends_with(&format!("{}^", " ".repeat(3 + 5))) , "caret under the misspelt word");
         assert!(s.exec(&mut lab, "spanning-tree portfast").contains("패킷 흐름에는 반영하지"));
         s.exec(&mut lab, "no sw ac vl");
         assert_eq!(lab.dev("SW1").unwrap().port("GigabitEthernet0/1").unwrap().access_vlan, 1);
@@ -394,5 +403,26 @@ mod tests {
         assert!(c.items.iter().all(|i| !i.desc.is_empty()), "every command has a description");
         s.exec(&mut lab, "interface gi0/1");
         assert!(s.commands().items.iter().any(|i| i.usage == "switchport access vlan <VLAN번호>"));
+    }
+    #[test]
+    fn show_output_has_the_shape_of_ios_15() {
+        let mut lab = (find("vlan-split").unwrap().build)();
+        let mut s = Session::new("SW1");
+        s.exec(&mut lab, "enable");
+        let v = s.exec(&mut lab, "show vlan brief");
+        assert!(v.contains("1002 fddi-default") && v.contains("1005 trnet-default"), "default VLANs: {v}");
+        let f = s.exec(&mut lab, "show vlan");
+        assert!(f.contains("Remote SPAN VLANs") && f.contains("SAID"), "long form: {f}");
+        assert!(s.exec(&mut lab, "show running-config").starts_with("Building configuration..."));
+        assert!(s.exec(&mut lab, "show interfaces gi0/1 switchport").contains("Administrative Mode:"));
+        let mut tl = (find("trunk").unwrap().build)();
+        let mut t = Session::new("SW1");
+        for c in ["enable", "conf t", "int gi0/24", "sw mode trunk", "end"] {
+            t.exec(&mut tl, c);
+        }
+        assert!(t.exec(&mut tl, "show interfaces trunk").contains("not pruned"));
+        assert!(s.exec(&mut lab, "show ip route").contains("IP routing not enabled"));
+        let amb = s.exec(&mut lab, "co");
+        assert!(amb.contains("% Ambiguous command") || amb.contains("% Incomplete"), "co: {amb}");
     }
 }

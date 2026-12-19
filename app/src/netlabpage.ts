@@ -168,7 +168,7 @@ export function renderNetlab(container: HTMLElement) {
     if (!body.isConnected) return;
     clear(body);
     body.append(
-      h("h2", {}, t("🕹 네트워크 연습")),
+      h("h2", {}, t("🕹 네트워크 연습"), " ", h("span", { class: "pill nl-sim", title: t("실제 장비가 아니라 동작을 흉내 낸 모델입니다") }, t("시뮬레이션"))),
       h("div", { class: "muted" }, t("스위치·라우터 명령을 입력하고, 설정대로 패킷이 도착하는지 확인합니다. 실제 장비와 같은 동작을 흉내 낸 간단한 연습용 모델이며, 실제 장비에는 아무것도 보내지 않습니다.")));
     const pick = h("select", { class: "nl-pick", "aria-label": t("연습 선택") }, ...exercises.map((e) => h("option", { value: e.id }, e.title))) as HTMLSelectElement;
     if (current) pick.value = current.id;

@@ -2,6 +2,11 @@
 
 버전 번호는 0.1.0 부터 다시 시작했습니다. 앱의 업데이트 창에 보이는 글은 각 릴리즈의 노트이고, 이 파일은 그것을 모아 둔 것입니다. 쓰는 형식은 [docs/RELEASING.md](docs/RELEASING.md) 를 따릅니다.
 
+## 다음 버전
+
+### 바뀐 점
+- **🕹 네트워크 연습 — 실제 장비와 출력 맞추기**: `show vlan`(긴 형식·짧은 형식 구분, 포트가 길면 줄바꿈, 1002~1005 기본 VLAN), `show interfaces status`·`show interfaces trunk`·`show interfaces <포트> switchport`, `show ip route`(범례·Gateway of last resort·서브넷 묶음·`L` 로컬 경로), `show running-config` 머리말, `% Ambiguous command`, 잘못 입력한 곳을 `^` 로 가리키는 `% Invalid input detected at '^' marker.` 를 실제 Cisco IOS 15.x 모양에 가깝게 고쳤습니다. 페이지 제목 옆에 **시뮬레이션** 표시를 달았습니다.
+
 ## 1.12.0 (🪟 원격 데스크톱·🔐 인증서·보안 리포트 내보내기)
 
 ### 바뀐 점
