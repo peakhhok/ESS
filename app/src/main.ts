@@ -9,7 +9,7 @@ import { renderFleet } from "./fleetpage";
 import { renderBatch } from "./batchpage";
 import { renderRdp } from "./rdppage";
 import { renderDashboard } from "./dashboard";
-import { chooseOpsServer, renderAccounts, renderContainers, renderSchedules, renderServices, renderUpdates, renderVulns } from "./opspages";
+import { chooseOpsServer, renderAccounts, renderCerts, renderContainers, renderSchedules, renderServices, renderUpdates, renderVulns } from "./opspages";
 import { renderLogs } from "./logpage";
 import { renderEssLog } from "./esslogpage";
 import { chooseStatusServer, renderStatus } from "./statuspage";
@@ -28,7 +28,7 @@ import { renderNetlab } from "./netlabpage";
 import { renderSandbox, sandboxMenuOn } from "./sandboxpage";
 
 import { t } from "./i18n";
-type View = "dashboard" | "servers" | "switch" | "netmap" | "netlab" | "sandbox" | "commands" | "logs" | "customlogs" | "status" | "security" | "saved" | "fleet" | "services" | "containers" | "updates" | "batch" | "rdp" | "vulns" | "schedules" | "accounts" | "firewall" | "sudo" | "keys" | "tools" | "esslog" | "org" | "orgdash" | "orgservers" | "orggrants" | "orgaudit" | "orgsessions" | "orgsettings" | "settings";
+type View = "dashboard" | "servers" | "switch" | "netmap" | "netlab" | "sandbox" | "commands" | "logs" | "customlogs" | "status" | "security" | "saved" | "fleet" | "services" | "containers" | "updates" | "batch" | "certs" | "rdp" | "vulns" | "schedules" | "accounts" | "firewall" | "sudo" | "keys" | "tools" | "esslog" | "org" | "orgdash" | "orgservers" | "orggrants" | "orgaudit" | "orgsessions" | "orgsettings" | "settings";
 
 // The browser's own right-click menu (back, reload, save as, print, developer tools) means nothing in this app.
 // Menus the app draws itself call preventDefault first; what is left is plain space. Text fields and a selected
@@ -315,7 +315,7 @@ function paintNav() {
     ...(!workspace ? { rdp: item("rdp", t("🪟 원격 데스크톱")) } : {}),
     ...(sandboxMenuOn() && !workspace ? { sandbox: pageGroup("sandbox", t("🧪 샌드박스"), [["sandbox", t("🐧 리눅스")], ["netlab", t("🔀 스위치")]]) } : {}),
     security: workspace ? item("security", t("🔍 보안 리포트")) : pageGroup("security", t("🔍 보안 리포트"), [["security", t("리포트 생성")], ["fleet", t("🧭 일괄 점검")], ["saved", t("🗂 저장된 리포트")], ["vulns", t("🛡 취약점")]]),
-    ops: pageGroup("ops", t("🛠 서버 운영"), [["services", t("🧩 서비스")], ["containers", t("🐳 컨테이너")], ["updates", t("⬆ 업데이트")], ["schedules", t("⏰ 예약 작업")], ["accounts", t("👤 계정 목록")], ["batch", t("📜 일괄 작업")]]), tools: item("tools", t("🧰 운용 도구")), esslog: item("esslog", t("📋 ESS 로그")), ...(orgOn ? { org: orgIsHost ? pageGroup("org", t("🏢 조직"), [["org", t("구성원")], ["orgservers", t("서버")], ["orggrants", t("접속 권한")], ["orgsessions", t("세션 기록")], ["orgaudit", t("감사")], ["orgsettings", t("조직 설정")]]) : item("org", t("🏢 조직")) } : {}), settings: item("settings", t("⚙  설정")),
+    ops: pageGroup("ops", t("🛠 서버 운영"), [["services", t("🧩 서비스")], ["containers", t("🐳 컨테이너")], ["updates", t("⬆ 업데이트")], ["schedules", t("⏰ 예약 작업")], ["accounts", t("👤 계정 목록")], ["certs", t("🔐 인증서")], ["batch", t("📜 일괄 작업")]]), tools: item("tools", t("🧰 운용 도구")), esslog: item("esslog", t("📋 ESS 로그")), ...(orgOn ? { org: orgIsHost ? pageGroup("org", t("🏢 조직"), [["org", t("구성원")], ["orgservers", t("서버")], ["orggrants", t("접속 권한")], ["orgsessions", t("세션 기록")], ["orgaudit", t("감사")], ["orgsettings", t("조직 설정")]]) : item("org", t("🏢 조직")) } : {}), settings: item("settings", t("⚙  설정")),
   };
   const order = navOrder();
   // the menu scrolls by itself when everything is open; the Claude Code and version buttons below stay in place
@@ -399,6 +399,7 @@ function paintContent() {
   else if (view === "containers") renderContainers(content, overview);
   else if (view === "updates") renderUpdates(content, overview);
   else if (view === "batch") renderBatch(content, overview);
+  else if (view === "certs") renderCerts(content, overview);
   else if (view === "rdp") renderRdp(content, overview);
   else if (view === "vulns") renderVulns(content, overview, (id) => { chooseOpsServer("updates", id); view = "updates"; paintContent(); paintNav(); });
   else if (view === "schedules") renderSchedules(content, overview);

@@ -2558,6 +2558,14 @@ async fn schedules_list(state: State<'_, AppState>, server_id: String, as_admin:
     Ok(Schedules { report, admin })
 }
 
+/// The TLS certificates a server keeps in files or serves on its own ports, with their expiry (read-only; `as_admin` also opens the root-only folders).
+#[tauri::command]
+async fn certs_list(state: State<'_, AppState>, server_id: String, as_admin: bool, sudo_password: Option<String>, use_login_password: bool) -> R<ess_ssh::CertsOutcome> {
+    let (server, key, via) = state.svc.terminal_target(&server_id).map_err(e)?;
+    let pw = pick_sudo(&state.svc, &server_id, &key, sudo_password, use_login_password);
+    ess_ssh::certs_list(&server, &key, &via, pw.as_deref(), as_admin, ess_ssh::Timeouts::default()).await.map_err(e)
+}
+
 /// The accounts of a server (read-only; with a sudo password the password state, roles and keys are read too).
 #[tauri::command]
 async fn account_list(state: State<'_, AppState>, server_id: String, sudo_password: Option<String>) -> R<ess_ssh::AccountList> {
@@ -3156,6 +3164,7 @@ pub fn run() {
             updates_changelog,
             updates_apply,
             schedules_list,
+            certs_list,
             account_list,
             report_saved_latest,
             report_saved_read,

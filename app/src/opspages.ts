@@ -3,7 +3,7 @@
 // updates ask first, need administrator rights (the sudo password kept in the server's edit window, if any) and
 // are written to the ESS 로그. Nothing here is done by itself.
 
-import { api, errText, events, type VulnGrade, type VulnGroup, type VulnItem, type VulnOutcome, type VulnProgress, type VulnView, type ReportNote, type AccountListReport, type ContainersReport, type OpResult, type Overview, type PkgUpdate, type Server, type ServerAccount, type ServiceUnit, type ServicesReport, type SshdAdmin, type UpdatesReport } from "./api";
+import { api, errText, events, type VulnGrade, type VulnGroup, type VulnItem, type VulnOutcome, type VulnProgress, type VulnView, type ReportNote, type AccountListReport, type CertsReport, type ContainersReport, type OpResult, type Overview, type PkgUpdate, type Server, type ServerAccount, type ServiceUnit, type ServicesReport, type SshdAdmin, type UpdatesReport } from "./api";
 import { adminProblem } from "./sshd";
 import { accountPanel, accountNotes, accountMark } from "./accountpanel";
 import { paintServerList } from "./serverlist";
@@ -12,8 +12,9 @@ import { clear, fmtDateTime, foldedPre, h, modal, toast } from "./util";
 import { t, tr } from "./i18n";
 import { isAirgap, needsInternet } from "./airgap";
 import { roleTags } from "./roles";
+import { csvField } from "./reportexport";
 
-export type OpsPage = "services" | "containers" | "updates" | "vulns" | "schedules" | "accounts";
+export type OpsPage = "services" | "containers" | "updates" | "vulns" | "schedules" | "accounts" | "certs";
 
 /** The server picked on each page (kept while the app runs). */
 const picked: Partial<Record<OpsPage, string>> = {};
@@ -58,6 +59,7 @@ const DESC: Record<OpsPage, () => string> = {
   vulns: () => t("서버에 설치된 패키지에 알려진 취약점(CVE)이 있는지 보여 줍니다."),
   schedules: () => t("서버에 예약된 작업(cron·타이머·at)의 목록입니다."),
   accounts: () => t("서버에 등록된 계정의 목록입니다."),
+  certs: () => t("서버가 가진 TLS 인증서와 만료일입니다."),
 };
 
 function sudoBar(ov: Overview, page: OpsPage): SudoBar {
@@ -396,6 +398,84 @@ export function renderSchedules(container: HTMLElement, ov: Overview) {
         if (f.server()?.id !== s.id) return;
         f.main.replaceChildren(head(t("⏰ 예약 작업"), s), failed(e, () => void load()));
       }
+    };
+    void load();
+  });
+}
+
+// ---- 인증서 ---------------------------------------------------------------------------------------------------------
+
+/** How urgent a certificate is, from the days it has left. */
+export function certLevel(days: number | null): "bad" | "warn" | "ok" | "unknown" {
+  if (days === null) return "unknown";
+  return days < 0 || days <= 14 ? "bad" : days <= 30 ? "warn" : "ok";
+}
+const certWhen = (days: number | null) => (days === null ? t("날짜를 읽지 못함") : days < 0 ? t("{0}일 전에 만료됨", -days) : days === 0 ? t("오늘 만료") : t("{0}일 남음", days));
+
+export function renderCerts(container: HTMLElement, ov: Overview) {
+  let soonOnly = false;
+  frame(container, ov, "certs", t("🔐 인증서"), t("왼쪽에서 서버를 고르면 그 서버의 TLS 인증서(웹 서버·메일·Let's Encrypt 등)와 만료일을 읽어 옵니다. (읽기만 하며, 개인키는 열지 않습니다)"), (f, s) => {
+    const wide = !f.sudo.needed(s);
+    const load = async () => {
+      if (f.server()?.id !== s.id) return;
+      f.main.replaceChildren(head(t("🔐 인증서"), s, btn(t("새로 고침"), () => void load())), waiting(t("서버에 연결해 읽는 중… (몇십 초 걸릴 수 있습니다)")));
+      try {
+        const o = await api.certsList(s.id, wide, null);
+        if (f.server()?.id !== s.id) return;
+        if (wide) noteAdmin(f, s, o.admin);
+        paint(o.report, o.admin);
+      } catch (e) {
+        if (f.server()?.id !== s.id) return;
+        f.main.replaceChildren(head(t("🔐 인증서"), s), failed(e, () => void load()));
+      }
+    };
+    const csv = async (r: CertsReport) => {
+      const rows = [[t("서버"), t("위치"), t("이름"), t("발급자"), t("만료일"), t("남은 일"), t("상태")].map(csvField).join(",")];
+      for (const c of r.certs) rows.push([s.name, tr(c.source), c.names.join(" "), c.issuer, c.expires ? new Date(c.expires * 1000).toISOString().slice(0, 10) : "", c.days_left === null ? "" : String(c.days_left), certWhen(c.days_left)].map(csvField).join(","));
+      const d = new Date();
+      const p2 = (n: number) => String(n).padStart(2, "0");
+      const name = `인증서-${s.name.replace(/[^\p{L}\p{N}_-]+/gu, "_").slice(0, 40)}-${d.getFullYear()}${p2(d.getMonth() + 1)}${p2(d.getDate())}.csv`;
+      try {
+        const saved = await api.saveExport(t("인증서 목록 저장"), name, "CSV", "csv", rows.join("\r\n") + "\r\n", true, t("인증서 만료 목록을 CSV 로 내보냈습니다 ({0})", s.name), s.id);
+        if (saved) toast(t("저장했습니다: {0}", saved));
+      } catch (e) { toast(errText(e), "err"); }
+    };
+    const paint = (r: CertsReport, admin: SshdAdmin | null) => {
+      const worked = admin === "sudo" || admin === "root";
+      const near = r.certs.filter((c) => certLevel(c.days_left) !== "ok").length;
+      const bar = head(t("🔐 인증서"), s, r.certs.length ? btn(t("CSV 로 저장"), () => void csv(r)) : null, btn(t("새로 고침"), () => void load()));
+      const out: Node[] = [bar, h("div", { class: "muted ops-desc" }, DESC.certs())];
+      if (!wide) out.push(h("div", { class: "muted lg-info" }, t("저장된 sudo 비밀번호가 없어 이 계정이 직접 읽을 수 있는 폴더만 봤습니다. Let's Encrypt 같은 관리자 전용 폴더까지 보려면 서버 편집 창에서 sudo 비밀번호를 저장해 주세요.")));
+      else if (!worked) out.push(h("div", { class: "muted lg-info" }, t("관리자 권한을 쓰지 못해 이 계정이 볼 수 있는 것만 보여 줍니다.")));
+      if (r.note) out.push(h("div", { class: "callout warn" }, tr(r.note)));
+      if (r.openssl && !r.certs.length) {
+        out.push(h("div", { class: "muted lg-pad" }, t("찾은 인증서가 없습니다. (살펴본 곳: /etc/letsencrypt, /etc/nginx, /etc/apache2, /etc/httpd, /etc/ssl, /etc/pki, /etc/haproxy, /etc/postfix, /etc/dovecot, /opt 와 443·8443·993·995·465 포트)")));
+      } else if (r.certs.length) {
+        const only = h("input", { type: "checkbox", checked: soonOnly, onchange: () => { soonOnly = only.checked; paint(r, admin); } }) as HTMLInputElement;
+        out.push(h("div", { class: "ops-sum" },
+          near ? h("span", { class: "pill bad" }, t("30일 안에 만료되거나 이미 만료 {0}", near)) : h("span", { class: "pill ok" }, t("30일 안에 만료되는 인증서 없음")),
+          h("span", { class: "muted" }, t(" 전체 {0}개", r.certs.length)),
+          h("label", { class: "muted", style: "margin-left:auto" }, only, t(" 임박·만료만 보기"))));
+        const rows = r.certs.filter((c) => !soonOnly || certLevel(c.days_left) !== "ok");
+        const table = h("div", { class: "ops-table cert-table" });
+        for (const c of rows) {
+          const lv = certLevel(c.days_left);
+          table.append(h("div", { class: `cert-row ${lv}`, "data-level": lv },
+            h("span", { class: `pill cert-when ${lv === "ok" ? "ok" : lv === "unknown" ? "" : lv}` }, certWhen(c.days_left)),
+            h("div", { class: "ops-name" },
+              h("b", {}, c.names[0] ?? (c.subject || t("(이름 없음)"))),
+              c.kind === "port" ? h("span", { class: "pill ok", style: "margin-left:6px", title: t("서버가 실제로 내놓고 있는 인증서입니다") }, t("서비스 중")) : null,
+              c.self_signed ? h("span", { class: "pill", style: "margin-left:6px", title: t("발급자와 이름이 같습니다. 스스로 서명한 인증서입니다") }, t("자체 서명")) : null,
+              h("div", { class: "muted mono small", style: "overflow-wrap:anywhere" }, tr(c.source)),
+              c.names.length > 1 ? h("div", { class: "muted small" }, c.names.slice(1).join(", ")) : null),
+            h("div", { class: "muted small cert-end" },
+              c.expires ? new Date(c.expires * 1000).toLocaleDateString() : "—",
+              h("div", {}, c.issuer ? t("발급: {0}", c.issuer) : ""))));
+        }
+        out.push(table);
+        out.push(h("div", { class: "muted small", style: "margin-top:8px" }, t("남은 일수는 서버의 시계를 기준으로 계산했습니다. 파일로 있는 인증서가 실제로 쓰이는지는 '서비스 중' 표시(열린 포트가 내놓는 인증서)로 확인하세요. 자동 갱신(certbot 등)이 있다면 만료 전에 알아서 바뀔 수 있습니다.")));
+      }
+      f.main.replaceChildren(...out);
     };
     void load();
   });

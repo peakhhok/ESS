@@ -1715,3 +1715,13 @@ pre.folded { max-height: none !important; overflow: hidden !important; }
 .sbx-check { font-size: 13px; }
 .sbx-check.ok { color: var(--ok, #3fb950); font-weight: 600; }
 .sbx-check.no { color: var(--warn, #d29922); }
+
+/* 인증서 */
+.cert-row { display: grid; grid-template-columns: 118px minmax(0, 1fr) auto; gap: 12px; align-items: center; padding: 9px 12px; border-bottom: 1px solid var(--line); font-size: 13px; }
+.cert-row:last-child { border-bottom: 0; }
+.cert-row:hover { background: var(--panel-2); }
+.cert-row.bad { background: rgba(220, 38, 38, 0.06); }
+.cert-when { display: block; text-align: center; white-space: nowrap; }
+.cert-end { text-align: right; white-space: nowrap; }
+.ops-sum { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 8px 0; }
+@media (max-width: 760px) { .cert-row { grid-template-columns: 1fr; } .cert-end { text-align: left; } }

@@ -4,7 +4,7 @@ import { emit as tauriEmit, listen, type UnlistenFn } from "@tauri-apps/api/even
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 
 /** Commands whose answer is data (logs, files, chats) or is translated where it is drawn (the security report). */
-const AS_IS = new Set(["batch_stage", "batch_unstage", "batch_start", "batch_state", "batch_output", "batch_continue", "batch_stop", "batch_export_csv", "save_export", "batch_open_folder", "vuln_scan", "vuln_latest", "open_window", "window_count", "diagram_get", "diagram_save", "netlab_list", "netlab_start", "netlab_exec", "netlab_complete", "netlab_commands", "netlab_test", "netlab_solution", "security_report", "report_notes", "fetch_logs", "log_sources", "custom_log_list", "custom_log_files", "browser_list", "local_list", "local_roots", "browser_read_text", "browser_search", "chat_get", "chat_list", "ai_ask", "overview", "forward_list", "command_help", "terminal_write", "account_names", "account_history", "session_log_read", "session_log_list", "activity_list", "report_saved_list", "report_saved_latest", "services_list", "service_status", "containers_list", "container_logs", "updates_list", "account_list", "report_saved_read", "command_save", "command_delete", "command_order", "org_call", "serial_ports", "console_save", "console_delete", "rdp_save", "rdp_delete", "rdp_connect"]);
+const AS_IS = new Set(["batch_stage", "batch_unstage", "batch_start", "batch_state", "batch_output", "batch_continue", "batch_stop", "batch_export_csv", "save_export", "batch_open_folder", "vuln_scan", "vuln_latest", "open_window", "window_count", "diagram_get", "diagram_save", "netlab_list", "netlab_start", "netlab_exec", "netlab_complete", "netlab_commands", "netlab_test", "netlab_solution", "security_report", "certs_list", "report_notes", "fetch_logs", "log_sources", "custom_log_list", "custom_log_files", "browser_list", "local_list", "local_roots", "browser_read_text", "browser_search", "chat_get", "chat_list", "ai_ask", "overview", "forward_list", "command_help", "terminal_write", "account_names", "account_history", "session_log_read", "session_log_list", "activity_list", "report_saved_list", "report_saved_latest", "services_list", "service_status", "containers_list", "container_logs", "updates_list", "account_list", "report_saved_read", "command_save", "command_delete", "command_order", "org_call", "serial_ports", "console_save", "console_delete", "rdp_save", "rdp_delete", "rdp_connect"]);
 
 /** `invoke`, with the sentences the backend wrote (Korean) shown in the language in use. */
 async function invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
@@ -618,6 +618,9 @@ export interface ChangelogReport { ok: boolean; text: string }
 export interface UpdatesReport { pm: string | null; packages: PkgUpdate[]; reboot_required: boolean; note: string | null; admin: SshdAdmin | null; refreshed: boolean }
 export interface OpResult { ok: boolean; admin: SshdAdmin; output: string; detail: string; reboot_required: boolean }
 export interface SchedulesReport { report: DetailReport; admin: SshdAdmin | null }
+export interface CertInfo { source: string; kind: "file" | "port"; subject: string; issuer: string; names: string[]; expires: number | null; days_left: number | null; self_signed: boolean }
+export interface CertsReport { certs: CertInfo[]; privileged: boolean; openssl: boolean; server_now: number; note: string | null }
+export interface CertsOutcome { report: CertsReport; admin: SshdAdmin | null }
 export interface AccountListReport { accounts: ServerAccount[]; privileged: boolean; admin: SshdAdmin; os: string | null }
 
 /** One line of the ESS 로그: something the user did in the app. */
@@ -960,6 +963,7 @@ export const api = {
   updatesList: (serverId: string, refresh: boolean, sudoPassword: string | null) => invoke<UpdatesReport>("updates_list", { serverId, refresh, sudoPassword, useLoginPassword: false }),
   updatesApply: (serverId: string, pm: string, packages: string[], sudoPassword: string | null) => invoke<OpResult>("updates_apply", { serverId, pm, packages, sudoPassword, useLoginPassword: false }),
   schedulesList: (serverId: string, asAdmin: boolean, sudoPassword: string | null) => invoke<SchedulesReport>("schedules_list", { serverId, asAdmin, sudoPassword, useLoginPassword: false }),
+  certsList: (serverId: string, asAdmin: boolean, sudoPassword: string | null) => invoke<CertsOutcome>("certs_list", { serverId, asAdmin, sudoPassword, useLoginPassword: false }),
   accountList: (serverId: string, sudoPassword: string | null) => invoke<AccountListReport>("account_list", { serverId, sudoPassword }),
   reportSavedList: (serverId: string | null) => invoke<SavedReportInfo[]>("report_saved_list", { serverId }),
   reportSavedLatest: () => invoke<SavedReportInfo[]>("report_saved_latest"),
