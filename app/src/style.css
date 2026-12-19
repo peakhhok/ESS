@@ -1699,3 +1699,6 @@ pre.folded { max-height: none !important; overflow: hidden !important; }
 .nm-li-q { width: 100%; box-sizing: border-box; margin: 4px 0; }
 .nm-node.flash { animation: nm-flash 0.6s ease-in-out 3; }
 @keyframes nm-flash { 50% { box-shadow: 0 0 0 4px var(--accent); } }
+.nm-zh { display: flex; align-items: center; gap: 8px; }
+.nm-zh-n { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.nm-zh-in { flex: 1; min-width: 0; }

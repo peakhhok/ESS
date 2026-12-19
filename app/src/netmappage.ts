@@ -310,6 +310,46 @@ function build(page: HTMLElement, nav: NetmapNav) {
     return h("label", { class: "nm-f" }, h("span", { class: "muted small" }, label), input);
   };
 
+  // a zone's title sits in the panel head with an edit button (it is typed in place); below it, what lies inside the zone
+  const zoneHead = (z: DiagNode) => {
+    const row = h("div", { class: "nm-p-h nm-zh" });
+    const show = () => {
+      clear(row);
+      row.append(h("b", { class: "nm-zh-n" }, `${info("zone").icon} ${z.name || t("구역")}`),
+        h("button", { class: "btn small ghost", type: "button", "data-act": "rename", title: t("구역 이름을 바꿉니다"), onclick: edit }, t("✎ 수정")));
+    };
+    const edit = () => {
+      clear(row);
+      const inp = h("input", { type: "text", maxlength: "120", spellcheck: "false", class: "nm-zh-in", value: z.name }) as HTMLInputElement;
+      let done = false;
+      const finish = (save: boolean) => {
+        if (done) return; done = true;
+        if (save && inp.value !== z.name) { z.name = inp.value; changed(); paint(); } else show();
+      };
+      inp.addEventListener("keydown", (e) => { if (e.key === "Enter") finish(true); else if (e.key === "Escape") finish(false); });
+      inp.addEventListener("blur", () => finish(true));
+      row.append(inp);
+      inp.focus(); inp.select();
+    };
+    show();
+    return row;
+  };
+  const zoneMembers = (z: DiagNode) => {
+    const zs = size(z);
+    const inside = d.nodes.filter((o) => {
+      if (o === z) return false;
+      const os = size(o);
+      return o.x >= z.x && o.y >= z.y && o.x + os.w <= z.x + zs.w && o.y + os.h <= z.y + zs.h;
+    }).sort((a, b) => (a.name || "").localeCompare(b.name || ""));
+    const box = h("div", { class: "nm-list" }, h("div", { class: "nm-p-sub muted small" }, t("이 구역 안의 장비 ({0})", inside.length)));
+    if (!inside.length) box.append(h("div", { class: "muted small nm-li" }, t("아직 없습니다. 장비를 구역 안으로 끌어다 놓으세요.")));
+    for (const n of inside) {
+      box.append(h("button", { class: "nm-li", type: "button", "data-id": n.id, title: t("누르면 그 위치로 이동합니다"), onclick: () => { sel = { type: "node", id: n.id }; multi = []; linkFrom = null; paint(); focusNode(n); } },
+        h("span", { class: "nm-li-ic" }, info(n.kind).icon), h("span", { class: "nm-li-n" }, n.name || t(info(n.kind).label)), n.ip ? h("span", { class: "muted small mono nm-li-ip" }, n.ip) : null));
+    }
+    return box;
+  };
+
   // the list of everything drawn: click one and the picture moves to it
   let listFilter = "";
   const focusNode = (n: DiagNode) => {
@@ -356,10 +396,10 @@ function build(page: HTMLElement, nav: NetmapNav) {
       const n = nodeById(sel.id);
       if (!n) { sel = null; return paintPanel(); }
       const k = info(n.kind);
-      panel.append(h("button", { class: "btn small ghost nm-back", type: "button", onclick: () => { sel = null; multi = []; paint(); } }, t("← 장비 목록")), h("div", { class: "nm-p-h" }, h("b", {}, `${k.icon} ${t(k.label)}`)));
+      panel.append(h("button", { class: "btn small ghost nm-back", type: "button", onclick: () => { sel = null; multi = []; paint(); } }, t("← 장비 목록")), n.kind === "zone" ? zoneHead(n) : h("div", { class: "nm-p-h" }, h("b", {}, `${k.icon} ${t(k.label)}`)));
       if (n.kind === "label" || n.kind === "zone") {
-        panel.append(text(n.kind === "zone" ? t("구역 이름") : t("글"), n.name, (v) => { n.name = v; }));
-        if (n.kind === "zone") panel.append(h("div", { class: "muted small" }, t("구역은 오른쪽 아래 모서리를 끌어서 크기를 바꿉니다. 층·전산실 같은 묶음을 표시할 때 씁니다.")));
+        if (n.kind === "label") panel.append(text(t("글"), n.name, (v) => { n.name = v; }));
+        if (n.kind === "zone") panel.append(h("div", { class: "muted small" }, t("구역은 오른쪽 아래 모서리를 끌어서 크기를 바꿉니다. 층·전산실 같은 묶음을 표시할 때 씁니다.")), zoneMembers(n));
       } else {
         panel.append(
           text(t("이름"), n.name, (v) => { n.name = v; }, { ph: t("예) 3층 IDF 스위치") }),
