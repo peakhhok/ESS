@@ -742,6 +742,8 @@ pub fn view_of(mut reports: Vec<VulnReport>) -> VulnView {
         }
     }
     let total = items.iter().filter(|x| counts(&x.2.state)).count();
+    // `wait` (the distribution has not assessed it): public but left alone, so it is neither listed nor counted
+    items.retain(|x| x.2.state != "wait");
     let unpatched = items.len() - total;
     last.findings = Vec::new(); // the screen gets the grouped form
     VulnView { report: Some(last), groups: group(items), total, unpatched, prev_at, new_count, resolved, history }
@@ -870,7 +872,7 @@ mod tests {
 
     #[test]
     fn the_view_has_one_row_per_package_with_notices_merged_per_cve() {
-        let f = |p: &str, id: &str, cves: &[&str], g: &str, score: Option<f32>, fixed: Option<&str>| Finding { id: id.into(), cves: cves.iter().map(|c| c.to_string()).collect(), package: p.into(), installed: "1.0".into(), fixed: fixed.map(str::to_string), score, grade: g.into(), vector: None, summary: String::new(), published: None, url: None, verdict: String::new() };
+        let f = |p: &str, id: &str, cves: &[&str], g: &str, score: Option<f32>, fixed: Option<&str>| Finding { id: id.into(), cves: cves.iter().map(|c| c.to_string()).collect(), package: p.into(), installed: "1.0".into(), fixed: fixed.map(str::to_string), score, grade: g.into(), vector: None, summary: String::new(), published: None, url: None, verdict: "open".into() };
         let r = |at: u64, v: Vec<Finding>| VulnReport { id: at.to_string(), server_id: "s".into(), server_name: "n".into(), at, os: "x".into(), installed: 10, asked: 10, findings: v, cut: false };
         // openssl: two CVEs, each listed by its own record and by the notice that fixed both (which carries a higher score)
         let cur = vec![
@@ -934,13 +936,14 @@ mod tests {
         assert_eq!(findings.len(), 4);
         let r = VulnReport { id: "1".into(), server_id: "s".into(), server_name: "n".into(), at: 1, os: "Debian 13".into(), installed: 1, asked: 1, cut: false, findings };
         let v = view_of(vec![r]);
-        assert_eq!((v.total, v.unpatched), (1, 3), "one thing to do, three left apart");
+        assert_eq!((v.total, v.unpatched), (1, 2), "one thing to do, two left apart; the one the distribution has not assessed is not listed");
         let g = &v.groups[0];
-        assert_eq!((g.fix, g.open, g.wait, g.skip), (1, 1, 1, 1));
+        assert_eq!((g.fix, g.open, g.wait, g.skip), (1, 1, 0, 1));
         assert_eq!((g.grade.as_str(), g.score), ("medium", Some(5.3)), "the 9.8s with no patch do not set the row's grade");
         assert_eq!(g.fixed.as_deref(), Some("8.14.1-2+deb13u2"));
-        let state = |cve: &str| g.items.iter().find(|i| i.cve == cve).unwrap().state.clone();
-        assert_eq!((state("CVE-2025-1001").as_str(), state("CVE-2025-1002").as_str(), state("CVE-2025-1003").as_str(), state("CVE-2025-9999").as_str()), ("wait", "skip", "open", "fix"));
+        let state = |cve: &str| g.items.iter().find(|i| i.cve == cve).map(|i| i.state.clone());
+        assert_eq!(state("CVE-2025-1001"), None, "'not yet assigned' is left out");
+        assert_eq!((state("CVE-2025-1002").as_deref(), state("CVE-2025-1003").as_deref(), state("CVE-2025-9999").as_deref()), (Some("skip"), Some("open"), Some("fix")));
     }
 
     #[test]
@@ -969,7 +972,7 @@ mod tests {
         let r = VulnReport { id: "1".into(), server_id: "s".into(), server_name: "n".into(), at: 1, os: "x".into(), installed: 1, asked: 1, cut: false, findings: vec![f("a", "CVE-2025-1", 9.8, None, "wait"), f("b", "CVE-2025-2", 9.1, None, "skip"), f("c", "CVE-2025-3", 5.0, Some("1.1"), ""), f("d", "CVE-2025-4", 3.0, None, "open")] };
         let v = view_of(vec![r]);
         let g = &v.groups[0];
-        assert_eq!((g.fix, g.open, g.wait, g.skip), (1, 1, 1, 1));
+        assert_eq!((g.fix, g.open, g.wait, g.skip), (1, 1, 0, 1), "the unassessed one is not part of the view");
         assert_eq!((g.grade.as_str(), g.score), ("medium", Some(5.0)), "the 9.8 nobody has judged does not make the row critical");
         assert_eq!(g.items[0].state, "fix", "patched items come first");
         assert_eq!(v.history[0].critical, 0);

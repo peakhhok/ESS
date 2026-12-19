@@ -676,7 +676,7 @@ export function renderVulns(container: HTMLElement, ov: Overview, toUpdates: (se
         const key = `u:${g.package}`;
         const isOpen = open.has(key);
         const by = (st: string) => items.filter((i) => i.state === st).length;
-        const parts = [by("open") ? t("배포판 인정 {0}", by("open")) : "", by("wait") ? t("판단 대기 {0}", by("wait")) : "", by("skip") ? t("영향 낮음 {0}", by("skip")) : ""].filter(Boolean);
+        const parts = [by("open") ? t("배포판 인정 {0}", by("open")) : "", by("skip") ? t("영향 낮음 {0}", by("skip")) : ""].filter(Boolean);
         rows.push(h("tr", { class: "vt-pkg", onclick: () => { if (isOpen) open.delete(key); else open.add(key); paint(); } },
           h("td", {}, h("span", { class: "vt-caret" }, isOpen ? "▾" : "▸"), " ", h("b", {}, g.package)),
           h("td", {}, t("CVE {0}건", items.length), h("span", { class: "muted" }, ` · ${parts.join(" · ")}`)),
