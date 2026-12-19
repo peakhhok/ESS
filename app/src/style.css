@@ -1611,6 +1611,15 @@ pre.folded { max-height: none !important; overflow: hidden !important; }
 .vt-sev.medium, .vt-chip.medium:not(.off) { color: var(--warn); background: rgba(251, 191, 36, .12); border-color: #6b5313; }
 .vt-sev.low, .vt-chip.low:not(.off) { color: #93c5fd; background: rgba(59, 130, 246, .12); border-color: #1e3a8a; }
 .vt-sev.unknown, .vt-chip.unknown:not(.off) { color: var(--muted); }
+.vt-report { margin-top: 10px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); }
+.vt-rtitle { font-size: 13px; font-weight: 600; letter-spacing: .02em; color: var(--muted); margin-bottom: 8px; }
+.vt-facts { display: grid; grid-template-columns: max-content 1fr; gap: 4px 16px; margin: 0; font-size: 13px; }
+.vt-facts dt { color: var(--muted); }
+.vt-facts dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.vt-unpatched { margin-top: 18px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); }
+.vt-unpatched > summary { cursor: pointer; padding: 10px 14px; font-weight: 600; font-size: 14px; }
+.vt-unpatched > summary .muted { font-weight: 400; font-size: 12px; }
+.vt-ubody { padding: 0 14px 12px; }
 .vt-sum { margin-top: 10px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); }
 .vt-total { font-size: 16px; font-weight: 600; }
 .vt-total .muted { font-size: 13px; font-weight: 400; }

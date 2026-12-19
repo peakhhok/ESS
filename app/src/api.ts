@@ -685,12 +685,12 @@ export interface ReportNote { server_id: string; section: string; title: string;
 
 /** 🛡 취약점 */
 export type VulnGrade = "critical" | "high" | "medium" | "low" | "unknown";
-export interface VulnItem { cve: string; ids: string[]; fixed: string | null; score: number | null; grade: VulnGrade; vector: string | null; summary: string; published: string | null; url: string | null; new: boolean }
-export interface VulnGroup { package: string; installed: string; fixed: string | null; unfixed: number; score: number | null; grade: VulnGrade; count: number; new: number; items: VulnItem[] }
+export interface VulnItem { cve: string; ids: string[]; fixed: string | null; score: number | null; grade: VulnGrade; vector: string | null; summary: string; published: string | null; url: string | null; new: boolean; state: "fix" | "open" | "wait" | "skip" }
+export interface VulnGroup { package: string; installed: string; fixed: string | null; unfixed: number; score: number | null; grade: VulnGrade; count: number; new: number; fix: number; open: number; wait: number; skip: number; items: VulnItem[] }
 export interface VulnPoint { at: number; total: number; critical: number; high: number }
 export interface VulnView {
   report: { id: string; server_id: string; server_name: string; at: number; os: string; installed: number; asked: number; cut: boolean } | null;
-  groups: VulnGroup[]; total: number; prev_at: number; new_count: number; resolved: number; history: VulnPoint[];
+  groups: VulnGroup[]; total: number; unpatched: number; prev_at: number; new_count: number; resolved: number; history: VulnPoint[];
 }
 export interface VulnOutcome { kind: "ok" | "unsupported" | "network"; message: string; os: string; installed: number; view: VulnView | null }
 export interface VulnProgress { stage: string; done: number; total: number }

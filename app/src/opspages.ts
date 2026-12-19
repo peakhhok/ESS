@@ -648,6 +648,48 @@ export function renderVulns(container: HTMLElement, ov: Overview, toUpdates: (se
         h("td", {}, h("button", { class: "btn small ghost", type: "button", onclick: () => void markDialog(g, it) }, n ? t("표시 변경") : t("표시"))));
     };
 
+    /** What the distribution says about a vulnerability it has no patch for. */
+    const VERDICT: Record<string, [() => string, string]> = {
+      open: [() => t("배포판 인정 · 패치 대기"), "warn"],
+      wait: [() => t("판단 대기"), ""],
+      skip: [() => t("영향 낮음"), ""],
+    };
+
+    const unpatchedRow = (g: VulnGroup, it: VulnItem) => {
+      const n = notes.get(nkey(g.package, it.cve));
+      const link = it.url ? h("a", { href: it.url, target: "_blank", rel: "noreferrer noopener", class: "mono" }, it.cve) : h("span", { class: "mono" }, it.cve);
+      const [label, tone] = VERDICT[it.state] ?? VERDICT.wait;
+      return h("tr", { class: `vt-item${n ? " marked" : ""}` },
+        h("td", {}, link),
+        h("td", {}, h("span", { class: `pill ${tone}`.trim() }, label())),
+        h("td", {}, gradePill(it.grade, it.score)),
+        h("td", { class: "vt-desc" }, it.summary || h("span", { class: "muted" }, "—"), n ? h("div", { class: "vt-note" }, `[${NOTE_LABEL[n.status]?.() ?? n.status}${n.reason ? `: ${n.reason}` : ""}]`) : null),
+        h("td", {}, h("button", { class: "btn small ghost", type: "button", onclick: () => void markDialog(g, it) }, n ? t("표시 변경") : t("표시"))));
+    };
+
+    /** The part under the list: everything without a patch yet. It is built only when opened (there can be hundreds). */
+    const unpatchedBody = (v: VulnView) => {
+      const rows: Node[] = [];
+      for (const g of v.groups) {
+        const items = g.items.filter((it) => it.state !== "fix" && !(hideMarked && notes.has(nkey(g.package, it.cve))));
+        if (!items.length) continue;
+        const key = `u:${g.package}`;
+        const isOpen = open.has(key);
+        const by = (st: string) => items.filter((i) => i.state === st).length;
+        const parts = [by("open") ? t("배포판 인정 {0}", by("open")) : "", by("wait") ? t("판단 대기 {0}", by("wait")) : "", by("skip") ? t("영향 낮음 {0}", by("skip")) : ""].filter(Boolean);
+        rows.push(h("tr", { class: "vt-pkg", onclick: () => { if (isOpen) open.delete(key); else open.add(key); paint(); } },
+          h("td", {}, h("span", { class: "vt-caret" }, isOpen ? "▾" : "▸"), " ", h("b", {}, g.package)),
+          h("td", {}, t("CVE {0}건", items.length), h("span", { class: "muted" }, ` · ${parts.join(" · ")}`)),
+          h("td", {}, h("span", { class: "mono" }, g.installed))));
+        if (isOpen) rows.push(h("tr", { class: "vt-sub" }, h("td", { colspan: "3" }, h("div", { class: "vt-scroll" }, h("table", { class: "vt vt-inner" },
+          h("thead", {}, h("tr", {}, ...[t("CVE"), t("배포판 판단"), t("심각도(참고)"), t("설명"), ""].map((x) => h("th", {}, x)))),
+          h("tbody", {}, ...items.map((it) => unpatchedRow(g, it))))))));
+      }
+      return rows.length ? h("div", { class: "vt-scroll" }, h("table", { class: "vt" }, h("thead", {}, h("tr", {}, ...[t("패키지"), t("취약점"), t("설치된 버전")].map((x) => h("th", {}, x)))), h("tbody", {}, ...rows))) : h("div", { class: "muted lg-pad" }, t("표시할 항목이 없습니다."));
+    };
+
+    let unpatchedOpen = false;
+
     const paint = () => {
       const v = view;
       const rep = v?.report;
@@ -659,17 +701,28 @@ export function renderVulns(container: HTMLElement, ov: Overview, toUpdates: (se
       const marked = (g: VulnGroup, it: VulnItem) => { const n = notes.get(nkey(g.package, it.cve)); return !!n; };
       const counts: Record<VulnGrade, number> = { critical: 0, high: 0, medium: 0, low: 0, unknown: 0 };
       let total = 0;
-      for (const g of v.groups) for (const it of g.items) if (!marked(g, it)) { counts[it.grade]++; total++; }
+      for (const g of v.groups) for (const it of g.items) if (it.state === "fix" && !marked(g, it)) { counts[it.grade]++; total++; }
+      // the report's header: which server, where, what was read and when
+      const fact = (k: string, val: Node | string) => [h("dt", {}, k), h("dd", {}, val)];
+      bar.push(h("div", { class: "vt-report" },
+        h("div", { class: "vt-rtitle" }, t("취약점 점검 보고서")),
+        h("dl", { class: "vt-facts" },
+          ...fact(t("서버"), h("b", {}, s.name)),
+          ...fact(t("주소"), h("span", { class: "mono" }, `${s.user}@${s.host}${s.port && s.port !== 22 ? `:${s.port}` : ""}`)),
+          ...fact(t("배포판"), rep.os || "—"),
+          ...fact(t("조회 일시"), fmtDateTime(rep.at)),
+          ...fact(t("점검 범위"), t("설치된 패키지 {0}개 중 {1}개 조회", rep.installed, rep.asked)),
+          ...fact(t("이전 조회와 비교"), v.prev_at ? t("{0} 대비 새로 {1}건 · 해결 {2}건", fmtDateTime(v.prev_at), v.new_count, v.resolved) : t("첫 조회라 비교할 이전 결과가 없습니다")))));
       const chips = GRADES.map((g) => h("button", { class: `vt-chip ${g}${hidden.has(g) ? " off" : ""}`, type: "button", title: t("누르면 이 등급을 숨기거나 다시 보입니다"), onclick: () => { if (hidden.has(g)) hidden.delete(g); else hidden.add(g); paint(); } }, `${GRADE_LABEL[g]()} ${counts[g]}`));
       bar.push(h("div", { class: "vt-sum" },
-        h("div", { class: "vt-total" }, total ? t("패치가 나온 취약점 {0}건", total) : t("✓ 패치할 수 있는 취약점이 없습니다"), h("span", { class: "muted" }, t(" · 패키지 {0}개 중 {1}개에 해당", rep.asked, v.groups.length))),
+        h("div", { class: "vt-total" }, total ? t("패치가 나온 취약점 {0}건", total) : t("✓ 지금 패치할 수 있는 취약점이 없습니다"), h("span", { class: "muted" }, t(" · 패키지 {0}개에 해당", v.groups.filter((g) => g.fix > 0).length))),
         h("div", { class: "vt-chips" }, ...chips),
-        h("div", { class: "muted vt-meta" }, t("조회 {0}", fmtDateTime(rep.at)), v.prev_at ? t(" · 이전({0}) 대비 새로 {1}건 · 해결 {2}건", fmtDateTime(v.prev_at), v.new_count, v.resolved) : t(" · 첫 조회라 비교할 이전 결과가 없습니다"))));
+        v.unpatched ? h("div", { class: "muted vt-meta" }, t("패치가 아직 없거나 영향이 낮다고 판단된 {0}건은 아래 ‘패치 없음’ 에 따로 모았습니다.", v.unpatched)) : null));
       bar.push(h("div", { class: "vt-filters" },
         h("label", {}, h("input", { type: "checkbox", checked: hideMarked, onchange: (e: Event) => { hideMarked = (e.target as HTMLInputElement).checked; paint(); } }), " ", t("표시한 항목 숨기기"))));
       const rows: Node[] = [];
       for (const g of v.groups) {
-        const items = g.items.filter((it) => !hidden.has(it.grade) && !(hideMarked && marked(g, it)));
+        const items = g.items.filter((it) => it.state === "fix" && !hidden.has(it.grade) && !(hideMarked && marked(g, it)));
         if (!items.length) continue;
         const isOpen = open.has(g.package);
         const newN = items.filter((i) => i.new).length;
@@ -678,16 +731,24 @@ export function renderVulns(container: HTMLElement, ov: Overview, toUpdates: (se
           h("td", {}, gradePill(g.grade, g.score)),
           h("td", {}, t("CVE {0}건", items.length), newN ? h("span", { class: "pill warn vt-new" }, t("새로 {0}", newN)) : null),
           h("td", {}, versionCell(g.installed, g.fixed, t("아직 패치 없음"))),
-          h("td", {}, g.fixed ? h("button", { class: "btn small", type: "button", title: t("이 서버의 ⬆ 업데이트 메뉴로 이동합니다"), onclick: (ev: Event) => { ev.stopPropagation(); toUpdates(s.id); toast(t("업데이트 목록에서 {0} 을(를) 찾으세요", g.package)); } }, t("업데이트로 해결")) : h("span", { class: "muted" }, "—"))));
+          h("td", {}, h("button", { class: "btn small", type: "button", title: t("이 서버의 ⬆ 업데이트 메뉴로 이동합니다"), onclick: (ev: Event) => { ev.stopPropagation(); toUpdates(s.id); toast(t("업데이트 목록에서 {0} 을(를) 찾으세요", g.package)); } }, t("업데이트로 해결")))));
         if (isOpen) rows.push(h("tr", { class: "vt-sub" }, h("td", { colspan: "5" }, h("div", { class: "vt-scroll" }, h("table", { class: "vt vt-inner" },
           h("thead", {}, h("tr", {}, ...[t("CVE"), t("심각도"), t("고침 버전"), t("설명"), ""].map((x) => h("th", {}, x)))),
           h("tbody", {}, ...items.map((it) => itemRow(g, it))))))));
       }
       if (rows.length) bar.push(h("div", { class: "vt-scroll" }, h("table", { class: "vt" }, h("thead", {}, h("tr", {}, ...[t("패키지"), t("심각도"), t("취약점"), t("버전"), ""].map((x) => h("th", {}, x)))), h("tbody", {}, ...rows))));
-      else bar.push(h("div", { class: "muted lg-pad" }, t("조건에 맞는 항목이 없습니다.")));
+      else if (total) bar.push(h("div", { class: "muted lg-pad" }, t("조건에 맞는 항목이 없습니다.")));
+      if (v.unpatched) {
+        const det = h("details", { class: "vt-unpatched" }, h("summary", {}, t("패치 없음 · 영향 낮음 — {0}건", v.unpatched), h("span", { class: "muted" }, t(" (패치가 아직 없거나 배포판이 급하지 않다고 본 항목)")))) as HTMLDetailsElement;
+        const fill = () => { det.querySelector(".vt-ubody")?.remove(); if (det.open) det.append(h("div", { class: "vt-ubody" }, h("div", { class: "muted vt-limits" }, t("지금 할 수 있는 조치가 없는 항목입니다. 배포판이 패치를 내면 다음 조회부터 위 목록에 나타납니다. 심각도는 참고용입니다.")), unpatchedBody(v))); };
+        det.open = unpatchedOpen;
+        det.addEventListener("toggle", () => { if (unpatchedOpen !== det.open) { unpatchedOpen = det.open; fill(); } });
+        fill();
+        bar.push(det);
+      }
       bar.push(h("div", { class: "muted vt-limits" },
-        t("확인 대상: 배포판 저장소로 설치한 패키지({0}개 중 {1}개 조회). 직접 빌드한 소프트웨어, 컨테이너 안의 프로그램, pip·npm 패키지는 포함되지 않습니다. 같은 패키지가 여러 버전 설치된 경우(커널 등)는 가장 새 버전만 확인합니다. 패치가 나온 취약점만 보여 줍니다. 심각도는 CVSS 점수이며, 점수 없이 배포판 등급만 있으면 점수 칸이 비어 있습니다.", rep.installed, rep.asked)));
-      if (v.history.length > 1) bar.push(h("details", { class: "vt-hist" }, h("summary", {}, t("이전 조회 기록")), ...[...v.history].reverse().map((p) => h("div", { class: "muted" }, `${fmtDateTime(p.at)} — ${t("취약점 {0}건 (위험 {1} · 높음 {2})", p.total, p.critical, p.high)}`))));
+        t("확인 대상: 배포판 저장소로 설치한 패키지({0}개 중 {1}개 조회). 직접 빌드한 소프트웨어, 컨테이너 안의 프로그램, pip·npm 패키지는 포함되지 않습니다. 같은 패키지가 여러 버전 설치된 경우(커널 등)는 가장 새 버전만 확인합니다. 심각도는 CVSS 점수이며, 점수 없이 배포판 등급만 있으면 점수 칸이 비어 있습니다.", rep.installed, rep.asked)));
+      if (v.history.length > 1) bar.push(h("details", { class: "vt-hist" }, h("summary", {}, t("이전 조회 기록")), ...[...v.history].reverse().map((p) => h("div", { class: "muted" }, `${fmtDateTime(p.at)} — ${t("패치가 나온 취약점 {0}건 (위험 {1} · 높음 {2})", p.total, p.critical, p.high)}`))));
       f.main.replaceChildren(...bar);
     };
 
