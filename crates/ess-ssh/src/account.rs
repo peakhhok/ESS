@@ -179,7 +179,7 @@ if [ -d "$home" ]; then
   echo "ESS_AI_HOMEKB=$(T du -sk "$home" 2>/dev/null | cut -f1)"
   echo "ESS_AI_HOMEFILES=$(T find "$home" -xdev -type f 2>/dev/null | head -100000 | wc -l | tr -d ' ')"
   # the newest file the account really touched: files still identical to the skeleton it was created from do not count
-  nw=$(T find "$home" -xdev -type f -printf '%T@ %p\n' 2>/dev/null | sort -rn | head -40 | while read -r t f; do rel=${f#"$home"/}; if [ -f "/etc/skel/$rel" ] && cmp -s "$f" "/etc/skel/$rel"; then continue; fi; echo "${t%%.*}"; break; done)
+  nw=$(T find "$home" -xdev -type f -exec stat -c '%Y %n' {} + 2>/dev/null | sort -rn | head -40 | while read -r t f; do rel=${f#"$home"/}; if [ -f "/etc/skel/$rel" ] && cmp -s "$f" "/etc/skel/$rel"; then continue; fi; echo "${t%%.*}"; break; done)
   [ -n "$nw" ] && echo "ESS_AI_NEWEST=$nw"
   other=$(awk -F: -v h="$home" -v a="$A" '$6==h && $1!=a {print $1}' /etc/passwd | tr '\n' ' ')
   [ -n "$other" ] && echo "이 홈 폴더를 쓰는 다른 계정이 있습니다: $other"

@@ -547,9 +547,16 @@ done
 echo ESS_ADDR; ip -o addr 2>/dev/null
 echo ESS_ROUTE; ip route show default 2>/dev/null; ip -6 route show default 2>/dev/null
 echo ESS_DNS; grep -E '^(nameserver|search)' /etc/resolv.conf 2>/dev/null
+if command -v ss >/dev/null 2>&1; then
 echo ESS_LISTEN; ss -tulnp 2>/dev/null | tail -n +2
 echo ESS_STATES; ss -tan 2>/dev/null | awk 'NR>1{c[$1]++} END{for(k in c) print k, c[k]}'
 echo ESS_PEERS; ss -tn state established 2>/dev/null | awk 'NR>1{print $4}' | sed 's/:[0-9]*$//' | sort | uniq -c | sort -rn | head -n 10
+else
+# no `ss` (Alpine without iproute2): netstat, written out the way ss would (names as `users:(("sshd",pid=1,fd=0))`)
+echo ESS_LISTEN; { netstat -tulnp 2>/dev/null || netstat -tuln 2>/dev/null; } | awk '$1 ~ /^(tcp|udp)/ {p=$1; sub(/6$/,"",p); l=$4; if ($1 ~ /6$/) {i=match(l,/:[^:]*$/); l="[" substr(l,1,i-1) "]" substr(l,i)} st=(p=="tcp") ? "LISTEN" : "UNCONN"; u=""; n=split($NF,a,"/"); if (n>=2 && a[1] ~ /^[0-9]+$/) u=" users:((\"" a[2] "\",pid=" a[1] ",fd=0))"; print p, st, $2, $3, l, $5 u}'
+echo ESS_STATES; netstat -tan 2>/dev/null | awk '$1 ~ /^tcp/ {s=$6; if (s=="ESTABLISHED") s="ESTAB"; gsub(/_/,"-",s); if (s ~ /WAIT[12]$/) s=substr(s,1,length(s)-1) "-" substr(s,length(s)); c[s]++} END{for(k in c) print k, c[k]}'
+echo ESS_PEERS; netstat -tn 2>/dev/null | awk '$1 ~ /^tcp/ && $6=="ESTABLISHED"{print $5}' | sed 's/:[0-9]*$//' | sort | uniq -c | sort -rn | head -n 10
+fi
 echo ESS_END
 "#;
 
@@ -716,8 +723,8 @@ echo ESS_FDS; ls -l $d/fd 2>/dev/null | awk 'NR>1{{print $NF}}' | head -n 25
 echo ESS_PARENTS
 pp=$(awk '/^PPid:/{{print $2}}' $d/status 2>/dev/null); n=0
 while [ -n "$pp" ] && [ "$pp" -gt 0 ] && [ $n -lt 8 ]; do echo "$pp $(cat /proc/$pp/comm 2>/dev/null)"; pp=$(awk '/^PPid:/{{print $2}}' /proc/$pp/status 2>/dev/null); n=$((n+1)); done
-echo ESS_CHILDREN; ps -eo pid=,comm= --ppid $P 2>/dev/null | head -n 20 || true
-echo ESS_NET; ss -tunap 2>/dev/null | grep "pid=$P," | head -n 30
+echo ESS_CHILDREN; {{ ps -eo pid=,ppid=,comm= 2>/dev/null || ps -o pid=,ppid=,comm= 2>/dev/null; }} | awk -v P=$P '$2==P {{print $1, $3}}' | head -n 20
+echo ESS_NET; if command -v ss >/dev/null 2>&1; then ss -tunap 2>/dev/null | grep "pid=$P," | head -n 30; else {{ netstat -tunap 2>/dev/null || true; }} | awk -v P=$P '$NF ~ ("^" P "/") {{p=$1; sub(/6$/,"",p); st=($1 ~ /^tcp/) ? $6 : "UNCONN"; print p, st, $2, $3, $4, $5}}' | head -n 30; fi
 echo ESS_END
 "#
     )
@@ -881,6 +888,38 @@ pub async fn process_detail(server: &Server, key: &KeyEntry, via: &[Hop], pid: u
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// No `ss`, no GNU `ps`: the listening ports, the state counts and the children still come out.
+    #[test]
+    fn network_and_children_are_read_with_busybox_tools() {
+        let Some(tools) = crate::testsh::busybox_tools("detail") else {
+            eprintln!("busybox not installed: skipped");
+            return;
+        };
+        let _ = std::fs::remove_file(tools.join("ss"));
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let _client = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let (_server_side, _) = listener.accept().unwrap();
+
+        let out = crate::testsh::run_script(&tools, NET_SCRIPT);
+        let listen = crate::testsh::section(&out, "ESS_LISTEN");
+        assert!(listen.iter().any(|l| l.starts_with("tcp LISTEN") && l.contains(&format!("127.0.0.1:{port} "))), "{out}");
+        let states = crate::testsh::section(&out, "ESS_STATES");
+        assert!(states.iter().any(|l| l.starts_with("ESTAB ")), "{states:?}");
+        let peers = crate::testsh::section(&out, "ESS_PEERS");
+        assert!(peers.iter().any(|l| l.contains("127.0.0.1")), "{peers:?}");
+        let rep = parse_net(&out);
+        assert!(rep.sections.iter().any(|s| s.title.starts_with("열려 있는 포트")));
+
+        let mut child = std::process::Command::new("sleep").arg("30").spawn().unwrap();
+        let out = crate::testsh::run_script(&tools, &process_script(std::process::id()));
+        let kids = crate::testsh::section(&out, "ESS_CHILDREN");
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(kids.iter().any(|l| l.split_whitespace().next() == Some(&child.id().to_string())), "{kids:?}");
+        let _ = std::fs::remove_dir_all(tools.parent().unwrap());
+    }
 
     fn sec<'a>(r: &'a DetailReport, title: &str) -> &'a DetailSection {
         r.sections.iter().find(|s| s.title == title).unwrap_or_else(|| panic!("no section {title}: {:?}", r.sections.iter().map(|s| &s.title).collect::<Vec<_>>()))

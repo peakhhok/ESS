@@ -65,10 +65,13 @@ fn line_ok(s: &str) -> bool {
 fn script(dir: &str, needle: &str, kind: SearchKind) -> String {
     let body = match kind {
         SearchKind::Name => {
-            r#"$T sh -c 'find -P "$ESS_DIR" -xdev -iname "$ESS_Q" -printf "%y %p\0" 2>/dev/null | head -c 400000' </dev/null"#
+            // No `-printf` (busybox's find has none): a small loop prints the type letter instead.
+            r#"$T sh -c 'find -P "$ESS_DIR" -xdev -iname "$ESS_Q" -exec sh -c '"'"'for f; do if [ -L "$f" ]; then t=l; elif [ -d "$f" ]; then t=d; else t=f; fi; printf "%s %s\0" "$t" "$f"; done'"'"' sh {} + 2>/dev/null | head -c 400000' </dev/null"#
         }
         SearchKind::Content => {
-            r#"$T sh -c 'find -P "$ESS_DIR" -xdev -type f -size -3000k -print0 2>/dev/null | xargs -0 -r grep -HInZ -m1 -F -i -e "$ESS_Q" 2>/dev/null | cut -c1-1500 | head -c 400000' </dev/null"#
+            // GNU grep can end the file name with a NUL (`-Z`); busybox's cannot, so there the plain
+            // `path:line:text` is printed and `parse_content` splits it at the first `:<digits>:`.
+            r#"$T sh -c 'if echo x | grep -Z x >/dev/null 2>&1; then Z=-Z; else Z=; fi; find -P "$ESS_DIR" -xdev -type f -size -3000k -print0 2>/dev/null | xargs -0 -r grep -HIn $Z -m1 -F -i -e "$ESS_Q" 2>/dev/null | { if [ -n "$Z" ]; then cat; else tr -d "\000"; fi; } | cut -c1-1500 | head -c 400000' </dev/null"#
         }
     };
     format!(
@@ -101,13 +104,29 @@ fn parse_name(out: &[u8], root: &str) -> Vec<Hit> {
         .collect()
 }
 
-/// `grep -HInZ` prints `path<NUL>line:text`.
+/// Where the file name ends in a `path:line:text` record (busybox's grep has no `-Z`): the first
+/// `:<digits>:`. A folder literally named like `x:12:y` would be cut early; that is the price.
+fn split_plain(ln: &[u8]) -> Option<(usize, usize)> {
+    (0..ln.len()).find_map(|i| {
+        if ln[i] != b':' {
+            return None;
+        }
+        let digits = ln[i + 1..].iter().take_while(|b| b.is_ascii_digit()).count();
+        (digits > 0 && ln.get(i + 1 + digits) == Some(&b':')).then_some((i, i + 1))
+    })
+}
+
+/// GNU `grep -HInZ` prints `path<NUL>line:text`; where `-Z` is missing the script prints
+/// `path:line:text` (NUL bytes dropped), which [`split_plain`] cuts.
 fn parse_content(out: &[u8]) -> Vec<Hit> {
     out.split(|b| *b == b'\n')
         .filter_map(|ln| {
-            let nul = ln.iter().position(|b| *b == 0)?;
-            let path = String::from_utf8_lossy(&ln[..nul]).into_owned();
-            let rest = String::from_utf8_lossy(&ln[nul + 1..]).into_owned();
+            let (end, start) = match ln.iter().position(|b| *b == 0) {
+                Some(nul) => (nul, nul + 1),
+                None => split_plain(ln)?,
+            };
+            let path = String::from_utf8_lossy(&ln[..end]).into_owned();
+            let rest = String::from_utf8_lossy(&ln[start..]).into_owned();
             let (num, text) = rest.split_once(':')?;
             let line = num.parse::<u32>().ok()?;
             let mut snippet: String = text.trim().chars().take(160).collect();
@@ -199,5 +218,52 @@ mod tests {
         assert_eq!(hits.len(), 2);
         assert_eq!(hits[0].line, Some(12));
         assert_eq!(hits[0].snippet.as_deref(), Some("listen 80;"));
+    }
+
+    #[test]
+    fn plain_grep_output_without_nul_is_parsed_too() {
+        let hits = parse_content(b"/srv/x.conf:12:  listen 80;\n/srv/dir with space/y:3:a:b:c\nno numbers here\n");
+        assert_eq!(hits.len(), 2);
+        assert_eq!((hits[0].path.as_str(), hits[0].line), ("/srv/x.conf", Some(12)));
+        assert_eq!(hits[1].path, "/srv/dir with space/y");
+        assert_eq!(hits[1].snippet.as_deref(), Some("a:b:c"));
+    }
+
+    /// Run the search script with `tools` only on `PATH` and parse what it prints.
+    fn run_search(tools: &std::path::Path, root: &std::path::Path, q: &str, kind: SearchKind) -> Vec<Hit> {
+        let out = crate::testsh::run_script(tools, &script(root.to_str().unwrap(), q, kind));
+        match kind {
+            SearchKind::Name => parse_name(out.as_bytes(), root.to_str().unwrap()),
+            SearchKind::Content => parse_content(out.as_bytes()),
+        }
+    }
+
+    /// The same files, found with busybox's tools (no `find -printf`, no `grep -Z`) as with GNU's.
+    #[test]
+    fn search_works_with_busybox_tools_as_with_gnu_ones() {
+        let Some(tools) = crate::testsh::busybox_tools("search") else {
+            eprintln!("busybox not installed: skipped");
+            return;
+        };
+        let tmp = tools.parent().unwrap().to_path_buf();
+        let root = tmp.join("root");
+        std::fs::create_dir_all(root.join("sub dir")).unwrap();
+        std::fs::write(root.join("Alpha.conf"), "listen 80;\nserver NAME;\n").unwrap();
+        std::fs::write(root.join("sub dir").join("beta.txt"), "x\nhello Name\n").unwrap();
+        std::fs::write(root.join("other.txt"), "nothing\n").unwrap();
+        std::os::unix::fs::symlink(root.join("other.txt"), root.join("alpha-link")).unwrap();
+
+        let names = run_search(&tools, &root, "alpha*", SearchKind::Name);
+        let mut got: Vec<_> = names.iter().map(|h| h.path.rsplit('/').next().unwrap().to_string()).collect();
+        got.sort();
+        assert_eq!(got, ["Alpha.conf", "alpha-link"], "{names:?}");
+        let dirs = run_search(&tools, &root, "sub*", SearchKind::Name);
+        assert!(dirs.len() == 1 && dirs[0].is_dir, "{dirs:?}");
+
+        let found = run_search(&tools, &root, "name", SearchKind::Content);
+        let mut got: Vec<_> = found.iter().map(|h| (h.path.rsplit('/').next().unwrap().to_string(), h.line)).collect();
+        got.sort();
+        assert_eq!(got, [("Alpha.conf".to_string(), Some(2)), ("beta.txt".to_string(), Some(2))], "{found:?}");
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

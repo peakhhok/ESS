@@ -50,7 +50,7 @@ for hw in /sys/class/hwmon/hwmon*; do
   done
 done
 df -PT -B1 2>/dev/null | tail -n +2 | sed 's/^/D /'
-ps -eo pid=,user:24=,args= 2>/dev/null | cut -c1-200 | sed 's/^ *//; s/^/A /'
+{ ps -eo pid=,user:24=,args= 2>/dev/null || ps -o pid=,user=,args= 2>/dev/null; } | cut -c1-200 | sed 's/^ *//; s/^/A /'
 echo ESS_END
 "#;
 
@@ -427,6 +427,22 @@ pub async fn server_stats(server: &Server, key: &KeyEntry, via: &[Hop], timeouts
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Alpine-style busybox tools: the process list (`ps`) must still carry user and command line.
+    #[test]
+    fn the_script_gives_users_and_commands_with_busybox_tools() {
+        let Some(tools) = crate::testsh::busybox_tools("stats") else {
+            eprintln!("busybox not installed: skipped");
+            return;
+        };
+        let out = crate::testsh::run_script(&tools, SCRIPT);
+        let a: Vec<&str> = out.lines().filter(|l| l.starts_with("A ")).collect();
+        assert!(!a.is_empty(), "no process lines:\n{out}");
+        assert!(a.iter().any(|l| l.split_whitespace().count() >= 4), "{a:?}");
+        let s = parse(&out).expect("parsed");
+        assert!(s.cores >= 1);
+        let _ = std::fs::remove_dir_all(tools.parent().unwrap());
+    }
 
     const OUT: &str = "ESS_S1\nC cpu  100 0 100 800 0 0 0 0 0 0\nC cpu0 50 0 50 400 0 0 0 0 0 0\nC cpu1 50 0 50 400 0 0 0 0 0 0\nN eth0 1000 10 0 0 0 0 0 0 5000 10 0 0 0 0 0 0\nN lo 5 1 0 0 0 0 0 0 5 1 0 0 0 0 0 0\nP 10 10 (my app (x)) S 1 10 10 0 -1 4194560 100 0 0 0 100 50 0 0 20 0 3 0 100 1000 250 18446744073709551615\nP 11 11 (idle) S 1 1 1 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 100 1000 10 0\nESS_S2\nC cpu  150 0 150 900 0 0 0 0 0 0\nC cpu0 100 0 100 400 0 0 0 0 0 0\nC cpu1 50 0 50 500 0 0 0 0 0 0\nN eth0 3000 20 0 0 0 0 0 0 9000 20 0 0 0 0 0 0\nN lo 9 1 0 0 0 0 0 0 9 1 0 0 0 0 0 0\nP 10 10 (my app (x)) S 1 10 10 0 -1 4194560 100 0 0 0 150 100 0 0 20 0 3 0 100 1000 250 18446744073709551615\nP 11 11 (idle) S 1 1 1 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 100 1000 10 0\nESS_ONCE\nH mini\nK 6.12.0\nO Debian GNU/Linux 13 (trixie)\nU 90061.5\nL 0.52 0.40 0.30\nG 4096\nM Intel(R) N100\nI MemTotal:        8000000 kB\nI MemFree:          500000 kB\nI MemAvailable:    6000000 kB\nI Buffers:          100000 kB\nI Cached:          2000000 kB\nI SwapTotal:       1000000 kB\nI SwapFree:         900000 kB\nT\tx86_pkg_temp\t\t51000\nT\tnvme\tComposite\t38850\nT\tacpitz\t\t0\nD /dev/sda2 ext4 100000000000 40000000000 55000000000 42% /\nD tmpfs tmpfs 100 1 99 1% /dev/shm\nD /dev/sdb1 ext4 2000 1000 1000 50% /mnt/my disk\nA 10 hhok /usr/bin/my app --serve\nA 11 root /sbin/init\nESS_END\n";
 
