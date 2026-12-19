@@ -1471,9 +1471,16 @@ async fn open_window(app: AppHandle) -> R<String> {
     }
     let n = WINDOW_SEQ.fetch_add(1, Ordering::SeqCst);
     let label = format!("ess-{n}");
-    let base = app.get_webview_window("main").and_then(|w| w.title().ok()).unwrap_or_else(|| "EasySecureSSH".into());
+    // "ESS_멀티_01", "ESS_멀티_02" …: the smallest number no open window uses (a closed window's number is reused)
+    let taken: std::collections::HashSet<u32> = app
+        .webview_windows()
+        .values()
+        .filter_map(|w| w.title().ok())
+        .filter_map(|t| t.strip_prefix("ESS_멀티_").and_then(|x| x.parse().ok()))
+        .collect();
+    let k = (1u32..).find(|k| !taken.contains(k)).unwrap_or(n);
     tauri::WebviewWindowBuilder::new(&app, &label, tauri::WebviewUrl::App("index.html".into()))
-        .title(format!("{base} ({n})"))
+        .title(format!("ESS_멀티_{k:02}"))
         .inner_size(1180.0, 740.0)
         .min_inner_size(860.0, 540.0)
         .build()
