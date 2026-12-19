@@ -898,6 +898,52 @@ mod tests {
     }
 
     #[test]
+    fn rocky_and_alpine_records_are_read_like_the_others() {
+        // Rocky: the notice lists a fix for each stream; the one above the installed version is meant. The word in the summary grades it.
+        let p = Pkg { name: "openssl".into(), version: "1:1.1.1k-9.el8".into() };
+        let rocky = json!({"vulns": [{"id": "RLSA-2024:1234", "summary": "Important: openssl security update", "upstream": ["CVE-2024-0001", "CVE-2024-0002"], "references": [],
+            "affected": [{"package": {"name": "openssl", "ecosystem": "Rocky Linux:8"}, "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": "1:1.1.1k-8.el8_9"}, {"fixed": "1:1.1.1k-12.el8_9"}, {"fixed": "1:1.1.1k-14.el8_9"}]}]}]}]});
+        let f = findings_from(&rocky, "Rocky Linux:8", &p);
+        assert_eq!(f.len(), 1);
+        assert_eq!((f[0].grade.as_str(), f[0].score), ("high", None));
+        assert_eq!(f[0].cves, vec!["CVE-2024-0001", "CVE-2024-0002"]);
+        assert_eq!(f[0].fixed.as_deref(), Some("1:1.1.1k-12.el8_9"), "the lowest fix above what is installed");
+        assert_eq!(state_of(&f[0].fixed, &f[0].verdict), "fix");
+
+        // Alpine: the record is the CVE itself, with a vector; versions end in -rN
+        let q = Pkg { name: "curl".into(), version: "8.4.0-r0".into() };
+        let alpine = json!({"vulns": [{"id": "CVE-2024-2398", "summary": "curl: HTTP/2 push headers memory leak", "aliases": [], "references": [],
+            "severity": [{"type": "CVSS_V3", "score": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H"}],
+            "affected": [{"package": {"name": "curl", "ecosystem": "Alpine:v3.18"}, "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": "8.7.1-r0"}]}]}]}]});
+        let f = findings_from(&alpine, "Alpine:v3.18", &q);
+        assert_eq!(f[0].cves, vec!["CVE-2024-2398"]);
+        assert_eq!((f[0].score, f[0].grade.as_str()), (Some(7.5), "high"));
+        assert_eq!(f[0].fixed.as_deref(), Some("8.7.1-r0"));
+    }
+
+    #[test]
+    fn debian_13_with_mostly_unpatched_entries_shows_only_the_patched_ones_as_work() {
+        // what a freshly installed Debian 13 looks like: many entries with no fix, a few security notices with one
+        let q = Pkg { name: "curl".into(), version: "8.14.1-2+deb13u1".into() };
+        let sev = json!([{"type": "CVSS_V3", "score": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"}]);
+        let unfixed = |id: &str, urgency: &str| json!({"id": format!("DEBIAN-{id}"), "upstream": [id], "severity": sev, "affected": [{"package": {"name": "curl", "ecosystem": "Debian:13"}, "ecosystem_specific": {"urgency": urgency}, "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "0"}]}]}]});
+        let fixed = json!({"id": "DSA-9999-1", "upstream": ["CVE-2025-9999"], "severity": [{"type": "CVSS_V3", "score": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:N/A:N"}],
+            "affected": [{"package": {"name": "curl", "ecosystem": "Debian:13"}, "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": "8.14.1-2+deb13u2"}]}]}]});
+        let resp = json!({"vulns": [unfixed("CVE-2025-1001", "not yet assigned"), unfixed("CVE-2025-1002", "unimportant"), unfixed("CVE-2025-1003", "medium"), fixed]});
+        let findings = findings_from(&resp, "Debian:13", &q);
+        assert_eq!(findings.len(), 4);
+        let r = VulnReport { id: "1".into(), server_id: "s".into(), server_name: "n".into(), at: 1, os: "Debian 13".into(), installed: 1, asked: 1, cut: false, findings };
+        let v = view_of(vec![r]);
+        assert_eq!((v.total, v.unpatched), (1, 3), "one thing to do, three left apart");
+        let g = &v.groups[0];
+        assert_eq!((g.fix, g.open, g.wait, g.skip), (1, 1, 1, 1));
+        assert_eq!((g.grade.as_str(), g.score), ("medium", Some(5.3)), "the 9.8s with no patch do not set the row's grade");
+        assert_eq!(g.fixed.as_deref(), Some("8.14.1-2+deb13u2"));
+        let state = |cve: &str| g.items.iter().find(|i| i.cve == cve).unwrap().state.clone();
+        assert_eq!((state("CVE-2025-1001").as_str(), state("CVE-2025-1002").as_str(), state("CVE-2025-1003").as_str(), state("CVE-2025-9999").as_str()), ("wait", "skip", "open", "fix"));
+    }
+
+    #[test]
     fn every_distribution_is_read_on_one_scale() {
         let q = Pkg { name: "curl".into(), version: "8.14.1-2".into() };
         let sev = json!([{"type": "CVSS_V3", "score": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"}]);
