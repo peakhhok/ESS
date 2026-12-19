@@ -322,6 +322,34 @@ async fn session_log_export(app: AppHandle, state: State<'_, AppState>, id: Stri
     Ok(Some(path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()))
 }
 
+/// Save a text file the page made (a report as HTML or CSV): the place is chosen in a native dialog; the page never names a path.
+/// `log` is a line for the ESS 로그 (what was exported, never its content). Returns the file's name, or `None` when the dialog was closed.
+#[tauri::command]
+async fn save_export(app: AppHandle, state: State<'_, AppState>, title: String, file_name: String, label: String, ext: String, content: String, bom: bool, log: Option<String>, server: Option<String>) -> R<Option<String>> {
+    if content.len() > 32 * 1024 * 1024 {
+        return Err("파일이 너무 큽니다 / The file is too large.".into());
+    }
+    if !ext.chars().all(|c| c.is_ascii_alphanumeric()) || ext.is_empty() || ext.len() > 8 {
+        return Err("invalid extension".into());
+    }
+    let safe: String = file_name.chars().map(|c| if c.is_control() || "\\/:*?\"<>|".contains(c) { '_' } else { c }).take(120).collect();
+    let app2 = app.clone();
+    let picked = tauri::async_runtime::spawn_blocking(move || app2.dialog().file().set_title(title).set_file_name(safe).add_filter(label, &[ext.as_str()]).blocking_save_file())
+        .await
+        .map_err(|e| e.to_string())?;
+    let Some(path) = picked.and_then(|p| p.into_path().ok()) else { return Ok(None) };
+    let mut bytes = Vec::with_capacity(content.len() + 3);
+    if bom {
+        bytes.extend_from_slice(&[0xEF, 0xBB, 0xBF]);
+    }
+    bytes.extend_from_slice(content.as_bytes());
+    std::fs::write(&path, bytes).map_err(|e| e.to_string())?;
+    if let Some(l) = log {
+        state.svc.activity("export", &l.chars().take(200).collect::<String>(), server.as_deref());
+    }
+    Ok(Some(path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()))
+}
+
 /// Pick a backup file in a native dialog and keep it in memory. Returns its file name, or `None` when the
 /// dialog was closed.
 #[tauri::command]
@@ -3144,6 +3172,7 @@ pub fn run() {
             sandbox_stop,
             sandbox_reset,
             sandbox_check,
+            save_export,
             sandbox_delete,
             terminal_resize,
             terminal_close,

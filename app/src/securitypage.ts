@@ -10,7 +10,8 @@ import { isAirgap } from "./airgap";
 import { api, errText, type AccountKey, type SecurityRemedy, type SecurityRemedyParam, type ChangeReport, type Grade, type KeyInfo, type Overview, type ReportNote, type SecurityBaseline, type SavedReportInfo, type SecurityCheck, type SecurityEvidence, type SecurityReport, type ServerAccount } from "./api";
 import { adminProblem } from "./sshd";
 import { attachToAi } from "./aichat";
-import { clear, copyText, foldedPre, h, modal, toast, type ModalAction } from "./util";
+import { clear, contextMenu, copyText, foldedPre, h, modal, toast, type ModalAction } from "./util";
+import { exportReport } from "./reportexport";
 import { roleTags } from "./roles";
 import { paintServerList } from "./serverlist";
 import { accountPanel, accountNotes, accountMark } from "./accountpanel";
@@ -491,6 +492,17 @@ export function renderSecurity(container: HTMLElement, ov: Overview, go: (page: 
       ? h("button", { class: "btn small", type: "button", onclick: () => ro.back() }, t("← 목록"))
       : h("button", { class: "btn small primary", type: "button", onclick: () => void run(id, "") }, t("다시 점검"));
     const copy = h("button", { class: "btn small", type: "button", onclick: () => void copyText(reportText(server.name, r, at, ov.keys, notes), t("리포트를 복사했습니다")) }, t("리포트 복사"));
+    const exportBtn = h("button", {
+      class: "btn small", type: "button", "data-act": "export", title: t("점검 결과를 파일로 저장합니다 (제출·보관용)"),
+      onclick: () => {
+        const r0 = exportBtn.getBoundingClientRect();
+        const input = () => ({ serverId: id, name: server.name, host: server.host, report: r, at, waived: adjusted(r, notes).waived, score: adjusted(r, notes).score, noteOf: (sec: string, title: string) => notes.get(nkey(sec, title)) });
+        contextMenu(r0.left, r0.bottom + 4, [
+          { label: t("HTML 문서 (인쇄·PDF 저장용)"), onClick: () => void exportReport(input(), "html") },
+          { label: t("CSV (엑셀용)"), onClick: () => void exportReport(input(), "csv") },
+        ]);
+      },
+    }, t("내보내기"));
     const ask = h("button", { class: "btn small", type: "button", title: t("이 리포트를 Claude Code 창에 붙입니다"), onclick: () => attachToAi(t("보안 리포트 ({0})", server.name), reportText(server.name, r, at, ov.keys, notes)) }, t("Claude Code 에게 묻기"));
     const only = h("input", { type: "checkbox", checked: onlyProblems, onchange: () => { onlyProblems = only.checked; paintBody(); } }) as HTMLInputElement;
     const adj = adjusted(r, notes);
@@ -500,7 +512,7 @@ export function renderSecurity(container: HTMLElement, ov: Overview, go: (page: 
     mainEl.append(
       h("div", { class: "fw-head" },
         h("div", { class: "fw-title" }, t("{0} 의 보안 리포트", server.name), r.os ? h("span", { class: "muted" }, ` · ${r.os}`) : null),
-        h("span", { class: "spacer" }), h("span", { class: "muted", style: "font-size:12px" }, ro ? t("{0} 에 점검", new Date(at).toLocaleString()) : t("{0} 점검", ago(at))), ask, copy, rerun),
+        h("span", { class: "spacer" }), h("span", { class: "muted", style: "font-size:12px" }, ro ? t("{0} 에 점검", new Date(at).toLocaleString()) : t("{0} 점검", ago(at))), ask, copy, exportBtn, rerun),
       h("div", { class: "sr-score" },
         h("div", { class: `sr-num ${scoreClass(adj.score)}` }, h("b", {}, String(adj.score)), h("span", {}, `/100 ${scoreLabel(adj.score)}`)),
         h("div", { class: "sr-counts" },
