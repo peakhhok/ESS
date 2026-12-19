@@ -392,13 +392,16 @@ pub fn local_rel(name: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use std::process::{Command, Stdio};
 
+    #[cfg(unix)]
     fn run_local(script: &str) -> String {
         let t = tempfile::tempdir().unwrap();
         run_local_in(script, t.path())
     }
 
+    #[cfg(unix)]
     fn run_local_in(script: &str, tmpdir: &std::path::Path) -> String {
         let mut c = Command::new("sh").arg("-s").env("TMPDIR", tmpdir).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
         use std::io::Write;
@@ -418,6 +421,7 @@ mod tests {
         assert_eq!(interpreter(b"echo hi"), "sh");
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_script_runs_in_its_own_folder_and_what_it_creates_there_comes_back() {
         let spec = BatchSpec {
@@ -441,6 +445,7 @@ mod tests {
         assert_eq!(o.output.matches("forged").count(), 1);
     }
 
+    #[cfg(unix)]
     #[test]
     fn the_run_folder_is_gone_afterwards_and_patterns_fetch_by_path() {
         let tmp = tempfile::tempdir().unwrap();
@@ -461,6 +466,7 @@ mod tests {
         assert_eq!(left, 0, "no run folder is left behind");
     }
 
+    #[cfg(unix)]
     #[test]
     fn sending_files_backs_up_skips_or_overwrites() {
         let tmp = tempfile::tempdir().unwrap();
@@ -486,6 +492,7 @@ mod tests {
         assert!(std::fs::read_dir(&dest).unwrap().filter_map(|e| e.ok()).all(|e| !e.file_name().to_string_lossy().contains(".ess-tmp.")), "no temporary file is left");
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_script_can_run_from_a_chosen_folder_and_its_files_are_fetched_by_path() {
         let tmp = tempfile::tempdir().unwrap();
@@ -501,6 +508,7 @@ mod tests {
         assert!(build_script(&BatchSpec { cwd: Some("rel".into()), ..Default::default() }, "bb13").is_err());
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_hung_script_is_stopped_at_the_time_limit() {
         let spec = BatchSpec { script: Some(("slow.sh".into(), b"sleep 30\n".to_vec())), timeout_secs: 1, ..Default::default() };
