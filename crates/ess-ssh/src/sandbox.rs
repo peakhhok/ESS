@@ -345,7 +345,7 @@ arch_prep() {{
   grep -qs '^Server' /etc/pacman.d/mirrorlist || sed -i 's/^#Server/Server/' /etc/pacman.d/mirrorlist
   grep -qs '^Server' /etc/pacman.d/mirrorlist || echo 'Server = https://geo.mirror.pkgbuild.com/$repo/os/$arch' >> /etc/pacman.d/mirrorlist
 }}
-need() {{
+need_once() {{
   case "$(pm)" in
     apt) DEBIAN_FRONTEND=noninteractive apt-get update -qq >>"$LOG" 2>&1; DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "$@" >>"$LOG" 2>&1 ;;
     dnf) dnf install -y -q "$@" >>"$LOG" 2>&1 ;;
@@ -355,6 +355,17 @@ need() {{
     pacman) arch_prep >>"$LOG" 2>&1; pacman -Sy --noconfirm --needed "$@" >>"$LOG" 2>&1 ;;
     *) return 1 ;;
   esac
+}}
+# A mirror that is slow or has just moved on ("Cannot download …rpm: All mirrors were tried") often works a moment later with fresh metadata: try three times
+need() {{
+  n=1
+  while [ "$n" -le 3 ]; do
+    need_once "$@" && return 0
+    echo "(try $n of 3 failed)" >>"$LOG"
+    case "$(pm)" in dnf) dnf clean all >>"$LOG" 2>&1 ;; yum) yum clean all >>"$LOG" 2>&1 ;; esac
+    n=$((n+1)); sleep 3
+  done
+  return 1
 }}
 SSHD=$(command -v sshd 2>/dev/null || ls /usr/sbin/sshd 2>/dev/null)
 if [ -z "$SSHD" ]; then
@@ -822,6 +833,26 @@ mod tests {
         assert_eq!(l, vec![Installed { distro: "ess-lab-a1".into(), running: false }, Installed { distro: "ess-lab-b2".into(), running: true }]);
         let none = Fake::new(vec![("--list --quiet", 1, u16le("Windows Subsystem for Linux has no installed distributions."))]);
         assert!(installed(&none).unwrap().is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_package_install_that_fails_on_the_mirror_is_tried_again_with_fresh_metadata() {
+        let s = setup_script(22201, "ssh-ed25519 AAAAC3Nza lab@x").unwrap();
+        let from = s.find("need_once() {").expect("need_once");
+        let to = s.find("SSHD=$(command -v sshd").expect("SSHD");
+        // dnf fails twice ("All mirrors were tried"), the third time it works; `dnf clean all` must have run in between
+        let script = format!(
+            "LOG=/dev/null; pm() {{ echo dnf; }}; sleep() {{ :; }}; C=0; CLEAN=0\n\
+             dnf() {{ if [ \"$1\" = clean ]; then CLEAN=$((CLEAN+1)); return 0; fi; C=$((C+1)); [ \"$C\" -ge 3 ]; }}\n{}\n\
+             need openssh-server && echo \"ok C=$C CLEAN=$CLEAN\"\n\
+             C=-9; need openssh-server || echo \"gave-up\"\n",
+            &s[from..to]
+        );
+        let o = std::process::Command::new("sh").arg("-c").arg(&script).output().unwrap();
+        let out = String::from_utf8_lossy(&o.stdout);
+        assert!(out.contains("ok C=3 CLEAN=2"), "{out} {}", String::from_utf8_lossy(&o.stderr));
+        assert!(out.contains("gave-up"), "after three failures it must give up: {out}");
     }
 
     #[test]
