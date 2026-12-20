@@ -112,6 +112,12 @@ echo "ESS_UID=$(id -u)"
 echo ESS_BEGIN
 if [ -r /etc/os-release ]; then ( . /etc/os-release 2>/dev/null; echo "ESS_OS=${PRETTY_NAME:-$NAME}"; echo "ESS_OSID=$ID"; echo "ESS_OSVER=$VERSION_ID" ); fi
 echo "ESS_KERNEL=$(uname -r 2>/dev/null)"
+# a machine whose kernel, clock and disks belong to something else (WSL, a container): some checks do not apply there
+ENVK=
+if grep -qi microsoft /proc/sys/kernel/osrelease 2>/dev/null; then ENVK=wsl
+elif [ -f /.dockerenv ] || [ -f /run/.containerenv ]; then ENVK=container
+elif have systemd-detect-virt && systemd-detect-virt -cq 2>/dev/null; then ENVK=container; fi
+[ -n "$ENVK" ] && echo "ESS_ENV=$ENVK"
 echo "ESS_NOW=$(date +%s 2>/dev/null)"
 
 # --- accounts ---
@@ -410,7 +416,10 @@ done
 if have getenforce; then echo "ESS_SELINUX=$(getenforce 2>/dev/null)"; fi
 if have aa-status; then aa-status --enabled >/dev/null 2>&1 && echo ESS_APPARMOR=1; elif [ -d /sys/kernel/security/apparmor ]; then echo ESS_APPARMOR=1; fi
 if have timedatectl; then echo "ESS_NTP=$(timedatectl show -p NTPSynchronized --value 2>/dev/null)"; fi
-df -P 2>/dev/null | awk 'NR>1 && $5+0>=85 && $1 !~ /^(tmpfs|devtmpfs|overlay|squashfs|none)/ {print "ESS_DISK=" $6 " " $5}' | head -5
+df -P 2>/dev/null | awk 'NR>1 && $5+0>=85 && $1 !~ /^(tmpfs|devtmpfs|overlay|squashfs|none)/ {print $6 " " $5}' | head -5 | while read -r m p; do
+  o=$(awk -v m="$m" '$2==m {o=$4} END {print o}' /proc/mounts 2>/dev/null)
+  case ",$o," in *,ro,*) echo "ESS_DISK=$m $p ro";; *) echo "ESS_DISK=$m $p";; esac
+done
 echo ESS_STAGE=system
 # a last line that did not end in a newline must not swallow the end marker
 printf '\nESS_END\n'
@@ -462,6 +471,8 @@ pub(crate) struct Facts {
     /// The parts of the script that ran to their end (`ESS_STAGE=<name>`), in order.
     pub stages: Vec<String>,
     pub root: bool,
+    /// `wsl` or `container` when the script found one of those (some checks do not apply there).
+    pub env: Option<String>,
     pub os: Option<String>,
     pub kernel: Option<String>,
     pub now: Option<u64>,
@@ -512,6 +523,8 @@ pub(crate) struct Facts {
     pub apparmor: bool,
     pub ntp: Option<bool>,
     pub disks: Vec<(String, u32)>,
+    /// Disks that are mounted read-only (an install image, a snap, WSL's kernel headers): full is normal there.
+    pub disks_ro: Vec<(String, u32)>,
     /// Database servers found on the machine (see `audit_db.rs`).
     pub db: db::DbFacts,
     /// /etc/passwd: (name, uid, gid, home, shell)
@@ -636,6 +649,15 @@ fn process_of(text: &str) -> Option<String> {
 }
 
 impl Facts {
+    /// The environment name for "does not apply here" notes (`WSL`, `컨테이너`), when it is one of those.
+    pub(crate) fn env_label(&self) -> Option<&'static str> {
+        match self.env.as_deref() {
+            Some("wsl") => Some("WSL"),
+            Some("container") => Some("컨테이너"),
+            _ => None,
+        }
+    }
+
     /// Is everything a part of the report reads here? A finished check has it all; a cut-off one only what ran to its end.
     pub(crate) fn reached(&self, stage: &str) -> bool {
         self.complete || self.stages.iter().any(|s| s == stage)
@@ -671,6 +693,7 @@ pub(crate) fn parse_facts(out: &str) -> Facts {
             "ESS_UID" => f.root = v == "0",
             "ESS_OS" => f.os = Some(v).filter(|s| !s.is_empty()),
             "ESS_KERNEL" => f.kernel = Some(v).filter(|s| !s.is_empty()),
+            "ESS_ENV" => f.env = Some(v).filter(|s| s == "wsl" || s == "container"),
             "ESS_NOW" => f.now = num(&v),
             "ESS_UID0" => f.uid0.push(v),
             "ESS_SHADOW" => f.shadow = true,
@@ -960,9 +983,17 @@ pub(crate) fn parse_facts(out: &str) -> Facts {
             },
             k if k.starts_with("ESS_DB_") => db::parse_line(&mut f.db, k, &v),
             "ESS_DISK" => {
+                let (v, ro) = match v.strip_suffix(" ro") {
+                    Some(rest) => (rest.to_string(), true),
+                    None => (v.clone(), false),
+                };
                 if let Some((m, p)) = v.rsplit_once(' ') {
                     if let Some(p) = num::<u32>(p.trim_end_matches('%')) {
-                        f.disks.push((m.to_string(), p));
+                        if ro {
+                            f.disks_ro.push((m.to_string(), p));
+                        } else {
+                            f.disks.push((m.to_string(), p));
+                        }
                     }
                 }
             }
@@ -1583,7 +1614,7 @@ fn updates_section(f: &Facts) -> Section {
     let mut c = Vec::new();
     match f.pm.as_deref() {
         Some("apt") => {
-            if f.reboot {
+            if f.reboot && f.env_label().is_none() {
                 c.push(check(Grade::Warn, "재시작해야 적용되는 업데이트가 있습니다", "커널 등이 바뀌었지만 아직 옛 버전으로 돌고 있습니다.").fix("서비스에 영향이 없는 시간에 sudo reboot"));
             }
             let stale = match (f.now, f.apt_stamp) {
@@ -1886,7 +1917,9 @@ fn system_section(f: &Facts) -> Section {
     if f.sysctl.get("net.ipv4.ip_forward").map(String::as_str) == Some("1") {
         c.push(check(Grade::Info, "패킷 전달(ip_forward)이 켜져 있습니다", "Docker·VPN·라우터 용도라면 정상입니다. 아니라면 끄는 것이 좋습니다."));
     }
+    let na = f.env_label();
     match f.selinux.as_deref() {
+        _ if na.is_some() => c.push(check(Grade::Info, format!("SELinux·AppArmor 는 이 환경({})에서는 해당 없음", na.unwrap_or("")), "커널이 이 서버의 것이 아니라 여기서 켜거나 끌 수 없습니다. 점수에는 넣지 않았습니다.")),
         Some("Enforcing") => c.push(check(Grade::Good, "SELinux 가 강제(Enforcing) 모드입니다", "")),
         Some("Permissive") => c.push(check(Grade::Warn, "SELinux 가 허용(Permissive) 모드입니다", "위반을 기록만 하고 막지는 않습니다.").fix("sudo setenforce 1 (영구: /etc/selinux/config 의 SELINUX=enforcing)")),
         Some(v) => c.push(check(Grade::Warn, format!("SELinux 가 꺼져 있습니다 ({v})"), "").fix("/etc/selinux/config 의 SELINUX=enforcing 후 재부팅")),
@@ -1899,6 +1932,7 @@ fn system_section(f: &Facts) -> Section {
         }
     }
     match f.ntp {
+        _ if na.is_some() => c.push(check(Grade::Info, format!("시간 동기화는 이 환경({})에서는 해당 없음", na.unwrap_or("")), "시계는 이 서버를 돌리는 쪽(호스트)이 맞춥니다. 점수에는 넣지 않았습니다.")),
         Some(true) => c.push(check(Grade::Good, "시간이 자동으로 맞춰지고 있습니다", "")),
         Some(false) => c.push(check(Grade::Warn, "시간 동기화가 되고 있지 않습니다", "시간이 틀어지면 로그를 맞춰 보기 어렵고 인증서·2단계 인증이 실패할 수 있습니다.").fix("도구 메뉴에서 chrony 를 설치하거나 sudo timedatectl set-ntp true").page("tools")),
         None => {}
@@ -1909,6 +1943,13 @@ fn system_section(f: &Facts) -> Section {
         } else if *pct >= 90 {
             c.push(check(Grade::Warn, format!("디스크 {mount} 가 {pct}% 찼습니다"), "곧 가득 찰 수 있습니다.").fix("도구 메뉴의 ncdu 로 큰 폴더를 찾아 정리하세요.").page("tools"));
         }
+    }
+    for (mount, pct) in f.disks_ro.iter().filter(|(_, p)| *p >= 90) {
+        c.push(check(
+            Grade::Info,
+            format!("읽기 전용 디스크 {mount} 가 {pct}% 찼습니다"),
+            "읽기 전용으로 붙은 디스크(설치 이미지·snap·WSL 이 붙여 둔 커널 파일 등)는 가득 차 있어도 정상입니다. 평소에는 쓰기가 되던 디스크라면 오류로 읽기 전용이 된 것일 수 있으니 dmesg 를 확인하세요.",
+        ));
     }
     extra::eol_check(f, &mut c);
     extra::repo_sig_check(f, &mut c);
@@ -1978,6 +2019,9 @@ pub(crate) fn build_report(
     }
     if facts.reached("db") {
         sections.extend(db::db_section(facts));
+    }
+    if let Some(e) = facts.env_label() {
+        notes.push(format!("이 서버는 {e} 입니다. 이 환경에서 해당하지 않는 항목(접근 제한 장치, 시간 동기화, 읽기 전용 디스크 용량 등)은 \"해당 없음\"으로 두고 점수에서 뺐습니다."));
     }
     if !facts.complete {
         let missing: Vec<&str> = [("permissions", "계정"), ("login", "로그인 보호"), ("password", "비밀번호 정책"), ("updates", "업데이트"), ("ports", "열린 포트"), ("db", "데이터베이스"), ("system", "시스템")]
@@ -2424,6 +2468,30 @@ ESS_SYSCTL=kernel.randomize_va_space 2\nESS_NTP=yes\nESS_APPARMOR=1\nESS_END\n";
         assert!(["permissions", "login", "password", "updates", "ports", "db", "system", "inventory"].iter().all(|s| done.reached(s)));
         // the end mark is found even when the last line before it had no newline
         assert!(parse_facts("ESS_UID=0\nESS_BEGIN\nESS_DISK=/ 90%\nESS_END\n").complete);
+    }
+
+    #[test]
+    fn checks_that_do_not_apply_in_wsl_or_a_container_are_left_out_of_the_score() {
+        let base = "ESS_UID=0\nESS_BEGIN\nESS_OS=Rocky Linux 10.2\nESS_SYSCTL=kernel.randomize_va_space 2\nESS_SELINUX=Disabled\nESS_NTP=no\nESS_DISK=/usr/src/linux-headers-6.18-WSL2 100% ro\nESS_DISK=/var 99%\nESS_END\n";
+        let on_server = build_report(&parse_facts(base), None, None, Admin::Root, true, "root", vec![]);
+        let wsl = build_report(&parse_facts(&base.replace("ESS_BEGIN\n", "ESS_BEGIN\nESS_ENV=wsl\n")), None, None, Admin::Root, true, "root", vec![]);
+        let find = |r: &SecurityReport, t: &str| r.sections.iter().flat_map(|s| &s.checks).find(|c| c.title.contains(t)).map(|c| c.grade);
+        // on a real server both are warnings, and a full read-only disk is only a note
+        assert_eq!(find(&on_server, "SELinux"), Some(Grade::Warn));
+        assert_eq!(find(&on_server, "시간 동기화"), Some(Grade::Warn));
+        assert_eq!(find(&on_server, "읽기 전용 디스크"), Some(Grade::Info));
+        // a full disk that can be written to is still a problem, everywhere
+        assert_eq!(find(&on_server, "디스크 /var"), Some(Grade::Bad));
+        assert_eq!(find(&wsl, "디스크 /var"), Some(Grade::Bad));
+        // in WSL the two that cannot be changed there are "not applicable": listed, but not scored
+        assert_eq!(find(&wsl, "SELinux"), Some(Grade::Info));
+        assert_eq!(find(&wsl, "시간 동기화"), Some(Grade::Info));
+        assert!(wsl.notes.iter().any(|n| n.contains("WSL")) && !on_server.notes.iter().any(|n| n.contains("WSL")));
+        assert!(wsl.score > on_server.score, "{} vs {}", wsl.score, on_server.score);
+        let ct = build_report(&parse_facts(&base.replace("ESS_BEGIN\n", "ESS_BEGIN\nESS_ENV=container\n")), None, None, Admin::Root, true, "root", vec![]);
+        assert!(ct.notes.iter().any(|n| n.contains("컨테이너")) && find(&ct, "SELinux") == Some(Grade::Info));
+        // an unknown environment name is not trusted
+        assert!(parse_facts("ESS_ENV=whatever\n").env.is_none());
     }
 
     #[cfg(unix)]
