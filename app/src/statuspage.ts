@@ -7,6 +7,7 @@ import { api, errText, type DetailKind, type Overview, type ServerStats, type St
 import { clear, h } from "./util";
 import { paintServerList } from "./serverlist";
 import { renderDiskDetail } from "./diskdetail";
+import { renderRecHistory } from "./rechistory";
 import { renderStatDetail, showProcess } from "./statdetail";
 import { fmtBytes } from "./transfers";
 import { bar, fmtPct, fmtRate, fmtUptime, grade, histOf, push, spark, tempGrade } from "./statlib";
@@ -19,7 +20,7 @@ export function chooseStatusServer(id: string) { chosen = id; }
 let timer: number | null = null;
 let intervalSecs = 3;
 let paused = false;
-let detail: "disk" | DetailKind | null = null;
+let detail: "disk" | "history" | DetailKind | null = null;
 
 // Which cards to show, and where they sit (edit button): stored on this PC only.
 // Grid sizes of the cards: a cell is CELL_H px high with GAP between cells.
@@ -66,6 +67,10 @@ export function renderStatus(container: HTMLElement, ov: Overview) {
   function open(id: string) {
     if (timer !== null) { window.clearInterval(timer); timer = null; }
     const server = servers.find((s) => s.id === id)!;
+    if (detail === "history") {
+      renderRecHistory(mainEl, server, ov, () => { detail = null; open(id); });
+      return;
+    }
     if (detail === "disk") {
       renderDiskDetail(mainEl, server, ov, () => { detail = null; open(id); });
       return;
@@ -86,6 +91,7 @@ export function renderStatus(container: HTMLElement, ov: Overview) {
     let editing = false;
     const editEl = h("div", { class: "st-edit" });
     const editBtn = h("button", { class: "btn small", type: "button", title: t("보고 싶은 카드를 고르고 배치를 초기화합니다 (카드는 편집을 켜지 않아도 끌어서 옮기고 테두리로 크기를 바꿀 수 있습니다)"), onclick: () => { editing = !editing; paintEdit(); } }, t("✎ 편집"));
+    const histBtn = h("button", { class: "btn small", type: "button", title: t("서버가 1분마다 적어 둔 기록으로 지난 며칠의 그래프와 요약을 봅니다 (서버에 기록기를 켜야 합니다)"), onclick: () => { detail = "history"; open(id); } }, t("📈 기록"));
     const errEl = h("div", {});
     const cpuEl = h("div", {});
     const memEl = h("div", {});
@@ -219,7 +225,7 @@ export function renderStatus(container: HTMLElement, ov: Overview) {
     mainEl.replaceChildren(head, editEl, errEl, dash);
     applyShown(); paintEdit();
     head.append(h("b", {}, server.name), h("span", { class: "muted" }, `  ${server.user}@${server.host}`), h("span", { class: "spacer" }),
-      h("span", { class: "muted" }, t("갱신 간격")), intervalSel, pauseBtn, editBtn);
+      h("span", { class: "muted" }, t("갱신 간격")), intervalSel, pauseBtn, histBtn, editBtn);
     cpuEl.append(h("div", { class: "muted st-wait" }, t("서버에 연결해 읽는 중…")));
 
     function paintProcs() {
@@ -247,7 +253,7 @@ export function renderStatus(container: HTMLElement, ov: Overview) {
       const memPct = s.mem.total ? (s.mem.used / s.mem.total) * 100 : 0;
       clear(head);
       head.append(h("b", {}, server.name), h("span", { class: "muted" }, t("  {0} · {1} · 커널 {2}", s.host || server.host, s.os || t("리눅스"), s.kernel)), h("span", { class: "spacer" }),
-        h("span", { class: "muted" }, t("가동 {0} · 부하 {1}", fmtUptime(s.uptime_secs), s.load.map((x) => x.toFixed(2)).join(" "))), intervalSel, pauseBtn, editBtn);
+        h("span", { class: "muted" }, t("가동 {0} · 부하 {1}", fmtUptime(s.uptime_secs), s.load.map((x) => x.toFixed(2)).join(" "))), intervalSel, pauseBtn, histBtn, editBtn);
 
       // CPU
       const cores = s.cpu.per_core;

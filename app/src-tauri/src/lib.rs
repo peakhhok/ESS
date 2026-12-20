@@ -2180,6 +2180,44 @@ async fn server_stats(state: State<'_, AppState>, server_id: String) -> R<ess_ss
     ess_ssh::server_stats(&server, &key, &via, ess_ssh::Timeouts::default()).await.map_err(e)
 }
 
+/// Whether the optional recorder is on for a server (read-only, as the login user).
+#[tauri::command]
+async fn rec_status(state: State<'_, AppState>, server_id: String) -> R<ess_ssh::RecStatus> {
+    let (server, key, via) = state.svc.terminal_target(&server_id).map_err(e)?;
+    ess_ssh::rec_status(&server, &key, &via, ess_ssh::Timeouts::default()).await.map_err(e)
+}
+
+/// The recorded history of the last `hours` hours (read-only, as the login user).
+#[tauri::command]
+async fn rec_history(state: State<'_, AppState>, server_id: String, hours: u64) -> R<(ess_ssh::RecStatus, ess_ssh::RecHistory)> {
+    let (server, key, via) = state.svc.terminal_target(&server_id).map_err(e)?;
+    ess_ssh::rec_history(&server, &key, &via, hours, ess_ssh::Timeouts::default()).await.map_err(e)
+}
+
+/// Turn the recorder on (needs administrator rights on the server).
+#[tauri::command]
+async fn rec_install(state: State<'_, AppState>, server_id: String, sudo_password: Option<String>, use_login_password: bool) -> R<ess_ssh::RecChange> {
+    let (server, key, via) = state.svc.terminal_target(&server_id).map_err(e)?;
+    let pw = pick_sudo(&state.svc, &server_id, &key, sudo_password, use_login_password);
+    let rep = ess_ssh::rec_install(&server, &key, &via, pw.as_deref(), ess_ssh::Timeouts::default()).await.map_err(e)?;
+    if rep.ok {
+        state.svc.activity("change", "서버 상태 기록을 켰습니다", Some(&server_id));
+    }
+    Ok(rep)
+}
+
+/// Turn the recorder off (and delete what it recorded unless `keep_data`).
+#[tauri::command]
+async fn rec_remove(state: State<'_, AppState>, server_id: String, keep_data: bool, sudo_password: Option<String>, use_login_password: bool) -> R<ess_ssh::RecChange> {
+    let (server, key, via) = state.svc.terminal_target(&server_id).map_err(e)?;
+    let pw = pick_sudo(&state.svc, &server_id, &key, sudo_password, use_login_password);
+    let rep = ess_ssh::rec_remove(&server, &key, &via, pw.as_deref(), keep_data, ess_ssh::Timeouts::default()).await.map_err(e)?;
+    if rep.ok {
+        state.svc.activity("change", "서버 상태 기록을 껐습니다", Some(&server_id));
+    }
+    Ok(rep)
+}
+
 /// The storage layout and state of one server (the disk detail of 서버 상태). Read-only; SMART is
 /// read too when a sudo password is kept/typed (or the login is root).
 #[tauri::command]
@@ -3236,6 +3274,10 @@ pub fn run() {
             custom_log_delete,
             custom_log_files,
             server_stats,
+            rec_status,
+            rec_history,
+            rec_install,
+            rec_remove,
             server_disks,
             server_detail,
             process_detail,

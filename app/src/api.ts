@@ -739,6 +739,14 @@ export interface StatTemp { name: string; celsius: number; cpu: boolean }
 export interface StatDisk { mount: string; device: string; fstype: string; total: number; used: number }
 export interface StatNet { rx_bps: number; tx_bps: number; ifaces: { name: string; rx_bps: number; tx_bps: number }[] }
 export interface StatProc { pid: number; user: string; name: string; cmd: string; cpu: number; mem: number; rss: number; threads: number; state: string }
+export interface RecStatus { installed: boolean; sched: string; can: string; user: boolean; now: number | null; files: number; bytes: number; last_age: number | null }
+export interface RecChange { ok: boolean; admin: SshdAdmin; sched: string; first: boolean; detail: string }
+export interface RecPoint {
+  t: number; cpu: number | null; cpu_max: number | null; mem: number | null; swap: number | null; load: number;
+  rx: number | null; tx: number | null; temp: number | null; disks: [string, number][]; top_cpu: [string, number][]; top_mem: [string, number][];
+}
+export interface RecFinding { kind: string; level: "bad" | "warn" | "info" | "good"; count: number; t: number; value: number; name: string }
+export interface RecHistory { has_data: boolean; from: number; to: number; step: number; samples: number; points: RecPoint[]; findings: RecFinding[] }
 export interface ServerStats {
   host: string; os: string; kernel: string; cpu_model: string; cores: number; uptime_secs: number; load: [number, number, number];
   cpu: CpuStats; mem: MemStats; temps: StatTemp[]; disks: StatDisk[]; net: StatNet; procs: StatProc[]; proc_total: number;
@@ -952,6 +960,10 @@ export const api = {
   processDetail: (serverId: string, pid: number) => invoke<DetailReport>("process_detail", { serverId, pid }),
   serverDisks: (serverId: string, sudoPassword: string | null) => invoke<DiskReport>("server_disks", { serverId, sudoPassword }),
   serverStats: (serverId: string) => invoke<ServerStats>("server_stats", { serverId }),
+  recStatus: (serverId: string) => invoke<RecStatus>("rec_status", { serverId }),
+  recHistory: (serverId: string, hours: number) => invoke<[RecStatus, RecHistory]>("rec_history", { serverId, hours }),
+  recInstall: (serverId: string, sudoPassword: string | null) => invoke<RecChange>("rec_install", { serverId, sudoPassword, useLoginPassword: false }),
+  recRemove: (serverId: string, keepData: boolean, sudoPassword: string | null) => invoke<RecChange>("rec_remove", { serverId, keepData, sudoPassword, useLoginPassword: false }),
   securityReport: (serverId: string, sudoPassword: string | null) => invoke<SecurityReport>("security_report", { serverId, sudoPassword }),
   servicesList: (serverId: string) => invoke<ServicesReport>("services_list", { serverId }),
   serviceStatus: (serverId: string, name: string) => invoke<string>("service_status", { serverId, name }),

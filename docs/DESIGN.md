@@ -578,3 +578,12 @@ ESS 가 하는 일: **리눅스 서버를 쉽게 쓰고, 보안을 간편하게 
 - **진행**: `app/src-tauri/src/batchjob.rs`. 서버당 한 작업(4개 동시), 진행은 `batch-progress`/`batch-canary`/`batch-finished` 이벤트. 시험 1대(canary)는 먼저 혼자 실행하고 `batch_continue` 를 기다립니다. 중지하면 아직 시작하지 않은 서버는 건너뛰고 실행 중인 연결은 끊습니다(서버에서 이미 시작된 프로그램은 제한 시간까지 계속될 수 있음).
 - **기록·비밀**: ESS 로그에는 이름·크기·스크립트 SHA-256 만. 입력한 sudo 비밀번호는 시작 직후 화면에서 지우고, 서버에 저장된 값은 서버별로 따로 씁니다. 조직 접속(`org:`)으로 연 서버는 조직 세션 기록을 우회하게 되므로 거절합니다.
 - **한계**: 한 서버의 실행은 한 연결에서 끝까지 이어지므로 중간 단계(올리는 중·실행 중)는 구분해 보여 주지 않고 "진행 중" 으로만 표시합니다. 출력은 서버당 256 KB, 가져오기는 한 파일 4 MB·전체 8 MB·200개까지입니다.
+
+## 서버 상태 기록기 (다음 버전)
+- **목적**: 서버 상태는 “지금”만 보여 주므로, 서버가 스스로 1분마다 수치를 적어 두고 ESS 가 나중에 읽는다. 에이전트(상주·포트·송신)가 아니라 타이머가 부르는 읽기 전용 셸 스크립트다. 선택 사항, 서버별로 켜고 끈다.
+- **서버 쪽**(`crates/ess-ssh/src/rec.sh`, `rec.rs`): `/usr/local/bin/ess-rec` 가 `/proc`·`/sys`·`df` 에서 한 줄(`R1 epoch uptime load cpu_total cpu_busy mem… rx tx temp disks top_cpu top_mem`, 탭 구분)을 `/var/lib/ess-rec/YYYYMMDD.tsv` 에 덧붙인다. 누적 카운터는 그대로 적고 속도는 읽는 쪽이 계산한다. 프로세스는 이름만(명령줄 없음), 프로세스별 CPU 는 `.state` 의 직전 틱과의 차이. 14일이 지난 파일은 시간당 한 번 지우고, 여유 공간이 50MB 미만이면 쓰지 않는다. 시험용으로 `ESS_REC_PROC/SYS/DIR/NOW/DAY/KEEP_DAYS` 로 경로·시각을 바꿀 수 있다.
+- **돌리는 곳**: systemd 타이머(`ess-rec.timer`/`.service`, `User=ess-rec`·`NoNewPrivileges`·`PrivateTmp`·`ProtectSystem=strict`·`ReadWritePaths=/var/lib/ess-rec`·`Nice=19`·idle IO) → 없으면 `/etc/cron.d/ess-rec`(사용자 칸 포함) → 없으면 busybox `crond` 의 `/etc/crontabs/ess-rec`(**root 소유여야** busybox 가 읽는다. 파일 이름이 실행 사용자). 아무것도 없으면 `can = none` 으로 켜기를 막는다.
+- **설치·제거**: `install.rs` 와 같은 `run_root`(root 면 그대로, 아니면 sudo 비밀번호를 한 번만 표준입력으로) + `ESS_*` 표식 줄. 전용 계정은 `useradd`(없으면 busybox `adduser -S`). 제거는 모두 지우기/기록 파일 남기기 두 가지. 설치·제거는 되풀이해도 같은 결과(멱등).
+- **읽는 쪽**(`rechist.rs`): 로그인 사용자 권한으로 파일을 읽어(sudo 불필요) 줄을 파싱하고, 속도·사용률을 계산해 최대 600점으로 묶는다(구간별 평균, CPU 는 최댓값도). 요약은 구조화된 값(종류·횟수·시각·값·이름)으로만 돌려주고 한국어 문장과 시간대는 화면(`rechistory.ts`)이 만든다. 디스크 가득 참 예측은 6시간·30표본 이상에서 최소제곱법.
+- **화면**: 서버 상태 머리줄의 `📈 기록` → `rechistory.ts`(꺼짐 설명+켜기 창 / 첫 기록 대기 / 그래프). 그래프는 SVG 선(데이터가 끊기면 이어 그리지 않음)과 마우스 위치의 값·바쁜 프로그램 표시.
+- **검증하지 못한 것**: 시험 환경에 systemd 가 없어 타이머가 실제로 도는 것과 SELinux 서버는 실서버 확인이 필요하다(유닛 문법·페이로드 `sh -n` 만 확인). cron·busybox crond 는 실제로 1분마다 쓰는 것까지 확인했다.
