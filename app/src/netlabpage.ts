@@ -241,7 +241,8 @@ function renderSim(container: HTMLElement) {
     if (current) pick.value = current.id;
     const vendor = h("select", { class: "nl-vendor", "aria-label": t("장비 종류") }, h("option", { value: "cisco" }, "Cisco IOS"), h("option", { value: "junos", disabled: true }, t("Juniper Junos (준비 중)")), h("option", { value: "eos", disabled: true }, t("Arista EOS (준비 중)")), h("option", { value: "aruba", disabled: true }, t("Aruba (준비 중)")), h("option", { value: "mikrotik", disabled: true }, t("MikroTik (준비 중)")));
     body.append(h("div", { class: "nl-bar" }, vendor, pick,
-      h("button", { class: "btn primary", "data-act": "start", onclick: () => void start(pick.value) }, current ? t("처음부터 다시") : t("연습 시작"))));
+      h("button", { class: "btn primary", "data-act": "start", onclick: () => void start(pick.value) }, current ? t("처음부터 다시") : t("연습 시작")),
+      current ? h("button", { class: "btn", "data-act": "end", title: t("이 연습을 끝내고 연습 목록으로 돌아갑니다"), onclick: () => { current = null; results = null; solution = null; pingRes = null; pingText = ""; paint(); } }, t("✕ 연습 끝내기")) : null));
     if (!current) {
       body.append(h("div", { class: "nl-list" }, ...exercises.map((e) => h("div", { class: "nl-card" }, h("b", {}, e.title), h("div", { class: "muted small" }, e.story), h("button", { class: "btn small", onclick: () => void start(e.id) }, t("시작"))))));
       return;

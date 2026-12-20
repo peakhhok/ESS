@@ -201,7 +201,8 @@ function resultsPane() {
 function labView(tpl: LabTemplate) {
   const states = new Map((status?.nodes ?? []).map((n) => [n.name, n]));
   const wrap = h("div", { class: "lab-run" },
-    h("h3", {}, tpl.title),
+    h("div", { class: "nl-head" }, h("h3", {}, tpl.title),
+      h("button", { class: "btn small", "data-act": "destroy", disabled: !!busy, onclick: () => { results = null; showSolution = false; logs = new Map(); packet = null; packetText = ""; void work(t("지우는 중…"), () => api.labDestroy(sandboxId), t("랩을 지웠습니다")); } }, t("✕ 연습 끝내기"))),
     h("div", { class: "nl-story" }, tpl.story),
     h("div", { class: "nl-goals-list" }, h("b", {}, t("목표")), ...tpl.goals.map((g) => h("div", { class: "nl-line" }, `· ${g}`))),
     mapPane(tpl, states),
@@ -213,8 +214,7 @@ function labView(tpl: LabTemplate) {
         try { results = await api.labCheck(sandboxId, tpl.id); } catch (e) { toast(errText(e), "err"); } finally { busy = ""; paint(); }
       } }, t("▶ 점검")),
       tpl.solution.length ? h("button", { class: "btn small ghost", "data-act": "solution", onclick: () => { showSolution = !showSolution; paint(); } }, showSolution ? t("정답 숨기기") : t("정답 보기")) : null,
-      h("button", { class: "btn small ghost", "data-act": "reset", disabled: !!busy, onclick: () => void work(t("처음 상태로 다시 만드는 중…"), () => api.labApply(sandboxId, tpl.id), t("처음 상태로 되돌렸습니다")) }, t("처음부터 다시")),
-      h("button", { class: "btn small ghost", "data-act": "destroy", disabled: !!busy, onclick: () => { results = null; showSolution = false; logs = new Map(); packet = null; packetText = ""; void work(t("지우는 중…"), () => api.labDestroy(sandboxId), t("랩을 지웠습니다")); } }, t("랩 지우기"))),
+      h("button", { class: "btn small ghost", "data-act": "reset", disabled: !!busy, onclick: () => void work(t("처음 상태로 다시 만드는 중…"), () => api.labApply(sandboxId, tpl.id), t("처음 상태로 되돌렸습니다")) }, t("처음부터 다시"))),
     resultsPane());
   if (showSolution) {
     wrap.append(h("div", { class: "nl-solution" },

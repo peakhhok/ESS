@@ -1826,3 +1826,6 @@ pre.folded { max-height: none !important; overflow: hidden !important; }
 .lab-link.down { stroke: var(--danger); stroke-dasharray: 4 5; }
 .lab-off { fill: var(--danger); }
 .lab-node.plain { cursor: default; }
+
+.nl-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.nl-head h3 { margin: 0; }
