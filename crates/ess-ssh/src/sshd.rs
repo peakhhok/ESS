@@ -973,6 +973,9 @@ fn rollback_payload(paths: &Paths, user: &str) -> String {
 /// The remote command that runs `payload` as root (directly, or through `sudo -S` reading the
 /// password from stdin) and prints `ESS_RC=<exit code>` at the end.
 fn as_root(payload: &str) -> String {
+    // The scripts that are compiled in with `include_str!` keep the line ends of the checkout. On a Windows checkout
+    // that is `\r\n`, and a shell on the server then fails on every line ("$'\r': command not found", "syntax error near `do\r`").
+    let payload = &crate::cwd::lf(payload);
     assert!(!payload.contains("ESS_PAYLOAD\n"), "payload must not contain the heredoc terminator");
     sh_c(&format!(
         r#"t=$(mktemp) || exit 1
@@ -1291,6 +1294,39 @@ mod tests {
         assert!(text.contains(&"AuthorizedKeysFile /etc/ssh/ess-emergency/%u".to_string()), "{text:?}");
     }
     use super::*;
+
+    #[test]
+    fn a_script_with_windows_line_ends_reaches_the_server_with_plain_ones() {
+        let cmd = as_root("echo a\r\nfor x in 1 2; do\r\n  echo $x\r\ndone\r\n");
+        assert!(!cmd.contains('\r'), "no carriage return may reach the server's shell: {cmd:?}");
+        assert!(cmd.contains("for x in 1 2; do\n"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_security_check_runs_to_its_end_as_root_even_with_windows_line_ends() {
+        // the command ESS sends for "run as root": with `\r\n` in the script it died in its database part ("syntax error near `do\r`")
+        let uid = std::process::Command::new("id").arg("-u").output().unwrap();
+        if String::from_utf8_lossy(&uid.stdout).trim() != "0" {
+            eprintln!("not root here: only the command text was checked");
+            return;
+        }
+        let crlf = crate::audit::facts_script().replace('\n', "\r\n");
+        let cmd = as_root(&crlf);
+        let o = std::process::Command::new("/bin/sh").arg("-c").arg(&cmd).output().unwrap();
+        let out = String::from_utf8_lossy(&o.stdout);
+        let f = crate::audit::parse_facts(&out);
+        assert!(f.complete, "the check must reach its end: {out}");
+        assert!(!f.raw.contains_key("DBFAIL"), "{:?}", f.raw.get("DBFAIL"));
+    }
+
+    #[test]
+    fn the_scripts_that_are_compiled_in_have_plain_line_ends() {
+        // a Windows checkout without the .gitattributes rule would put \r\n here (the build for the app is made on Windows)
+        for (name, text) in [("audit_db.sh", include_str!("audit_db.sh")), ("rec.sh", include_str!("rec.sh"))] {
+            assert!(!text.contains('\r'), "{name} has carriage returns");
+        }
+    }
 
     fn eff(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
         pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()

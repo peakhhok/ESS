@@ -1,0 +1,2 @@
+# Shell scripts that are sent to servers are compiled in (include_str!) and must keep plain \n line ends, also on a Windows checkout.
+*.sh text eol=lf
