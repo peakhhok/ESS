@@ -278,7 +278,8 @@ pub fn list_online(r: &dyn Runner) -> Result<Vec<OnlineDistro>> {
     if !o.ok() {
         return Err(Error::Invalid(o.wsl_text().trim().to_string()));
     }
-    Ok(parse_online(&o.wsl_text()))
+    // Oracle Linux comes as a "legacy" package: WSL cannot install it under a name of our own (`--name`), so it is not offered
+    Ok(parse_online(&o.wsl_text()).into_iter().filter(|d| !d.name.starts_with("OracleLinux_")).collect())
 }
 
 /// The names `wsl --list --quiet` prints (one per line).
@@ -336,7 +337,7 @@ pub fn setup_script(port: u16, public_key: &str) -> Result<String> {
     Ok(format!(
         r##"LC_ALL=C; export LC_ALL
 PORT={port}; U={SANDBOX_USER}; KEY='{public_key}'
-pm() {{ if command -v apt-get >/dev/null 2>&1; then echo apt; elif command -v dnf >/dev/null 2>&1; then echo dnf; elif command -v apk >/dev/null 2>&1; then echo apk; elif command -v zypper >/dev/null 2>&1; then echo zypper; elif command -v pacman >/dev/null 2>&1; then echo pacman; else echo none; fi; }}
+pm() {{ if command -v apt-get >/dev/null 2>&1; then echo apt; elif command -v dnf >/dev/null 2>&1; then echo dnf; elif command -v yum >/dev/null 2>&1; then echo yum; elif command -v apk >/dev/null 2>&1; then echo apk; elif command -v zypper >/dev/null 2>&1; then echo zypper; elif command -v pacman >/dev/null 2>&1; then echo pacman; else echo none; fi; }}
 LOG=/tmp/ess-setup.log; : > "$LOG" 2>/dev/null
 # Arch images come with an empty package keyring and no usable mirror: without these two steps pacman refuses everything
 arch_prep() {{
@@ -348,6 +349,7 @@ need() {{
   case "$(pm)" in
     apt) DEBIAN_FRONTEND=noninteractive apt-get update -qq >>"$LOG" 2>&1; DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "$@" >>"$LOG" 2>&1 ;;
     dnf) dnf install -y -q "$@" >>"$LOG" 2>&1 ;;
+    yum) yum install -y -q "$@" >>"$LOG" 2>&1 ;;
     apk) apk add -q "$@" >>"$LOG" 2>&1 ;;
     zypper) zypper -n -q install "$@" >>"$LOG" 2>&1 ;;
     pacman) arch_prep >>"$LOG" 2>&1; pacman -Sy --noconfirm --needed "$@" >>"$LOG" 2>&1 ;;
@@ -356,7 +358,7 @@ need() {{
 }}
 SSHD=$(command -v sshd 2>/dev/null || ls /usr/sbin/sshd 2>/dev/null)
 if [ -z "$SSHD" ]; then
-  case "$(pm)" in apk) need openssh ;; *) need openssh-server ;; esac
+  case "$(pm)" in apk|pacman) need openssh ;; *) need openssh-server ;; esac
   SSHD=$(command -v sshd 2>/dev/null || ls /usr/sbin/sshd 2>/dev/null)
 fi
 [ -n "$SSHD" ] || {{ echo ESS_ERR_NOSSHD; echo "ESS_DETAIL=$(grep -v '^[[:space:]]*$' "$LOG" 2>/dev/null | tail -n 1 | cut -c1-200)"; exit 1; }}
@@ -364,7 +366,8 @@ command -v sudo >/dev/null 2>&1 || need sudo
 command -v sudo >/dev/null 2>&1 || {{ echo ESS_ERR_NOSUDO; exit 1; }}
 id "$U" >/dev/null 2>&1 || useradd -m -s /bin/bash "$U" >/dev/null 2>&1 || adduser -D -s /bin/sh "$U" >/dev/null 2>&1 || adduser --disabled-password --gecos '' "$U" >/dev/null 2>&1
 id "$U" >/dev/null 2>&1 || {{ echo ESS_ERR_NOUSER; exit 1; }}
-passwd -l "$U" >/dev/null 2>&1 || true
+# No password can ever match "*", and unlike a locked account ("!") sshd without PAM (openSUSE, Alpine, Arch…) still lets a key in
+usermod -p '*' "$U" >/dev/null 2>&1 || sed -i "s/^$U:[^:]*:/$U:*:/" /etc/shadow 2>/dev/null || passwd -l "$U" >/dev/null 2>&1 || true
 H=$(getent passwd "$U" | cut -d: -f6); [ -n "$H" ] || H=/home/$U
 mkdir -p "$H/.ssh" && printf '%s\n' "$KEY" > "$H/.ssh/authorized_keys" && chmod 700 "$H/.ssh" && chmod 600 "$H/.ssh/authorized_keys" && chown -R "$U" "$H/.ssh" 2>/dev/null
 mkdir -p /etc/sudoers.d && printf '%s ALL=(ALL) NOPASSWD: ALL\n' "$U" > /etc/sudoers.d/90-ess-lab && chmod 440 /etc/sudoers.d/90-ess-lab
@@ -419,6 +422,8 @@ pub fn explain_wsl_error(text: &str) -> String {
         "같은 이름의 배포판이 이미 있습니다.".into()
     } else if has("disk") && has("space") || has("0x80070070") {
         "디스크 공간이 부족합니다.".into()
+    } else if has("legacy") || text.contains("레거시") {
+        "이 배포판은 이름을 붙여 설치할 수 없는 오래된 방식(레거시)이라 샌드박스로 쓸 수 없습니다. 목록에서 다른 배포판을 골라 주세요. (예: Ubuntu-24.04, Debian, AlmaLinux, Arch)".into()
     } else if has("name") && has("unrecognized") || has("unknown option") || has("invalid command line") {
         "이 WSL 버전은 이름을 지정한 설치를 지원하지 않습니다. 'wsl --update' 로 WSL 을 업데이트하세요(WSL 2.4.4 이상).".into()
     } else {
@@ -753,6 +758,14 @@ mod tests {
     }
 
     #[test]
+    fn distros_wsl_cannot_install_under_a_name_are_not_offered() {
+        let table = "다음은 설치할 수 있는 유효한 배포 목록입니다.\r\n\r\nNAME                   FRIENDLY NAME\r\nUbuntu-24.04           Ubuntu 24.04 LTS\r\nOracleLinux_7_9        Oracle Linux 7.9\r\nOracleLinux_9_1        Oracle Linux 9.1\r\narchlinux              Arch Linux\r\n";
+        let r = Fake::new(vec![("--list --online", 0, u16le(table))]);
+        let names: Vec<String> = list_online(&r).unwrap().into_iter().map(|d| d.name).collect();
+        assert_eq!(names, ["Ubuntu-24.04", "archlinux"]);
+    }
+
+    #[test]
     fn the_download_percentage_is_read_from_what_wsl_prints() {
         assert_eq!(last_percent("Downloading: Ubuntu  [=====   ] 45.5%"), Some(45.5));
         assert_eq!(last_percent("Downloading 10%\nDownloading 11.2%\nInstalling"), Some(11.2));
@@ -815,6 +828,8 @@ mod tests {
     fn the_setup_script_is_valid_shell_and_a_failed_install_names_its_last_message() {
         let s = setup_script(22201, "ssh-ed25519 AAAAC3Nza lab@x").unwrap();
         assert!(s.contains("pacman-key --init") && s.contains("pacman-key --populate archlinux"), "Arch needs its keyring set up first");
+        assert!(s.contains("apk|pacman) need openssh ;;"), "Arch calls its SSH server package openssh, not openssh-server");
+        assert!(s.contains("usermod -p '*'") && !s.contains("\npasswd -l \"$U\""), "a locked account (!) is refused by sshd without PAM: openSUSE, Alpine, Arch");
         let dir = std::env::temp_dir().join(format!("ess-setup-sh-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let f = dir.join("setup.sh");
@@ -895,6 +910,8 @@ mod tests {
         assert!(explain_wsl_error("WSL2 is not supported with your current machine configuration. Please enable the \"Virtual Machine Platform\" optional component and ensure virtualization is enabled in the BIOS.").contains("가상"));
         assert!(explain_wsl_error("Error: 0x80370102 The virtual machine could not be started because a required feature is not installed.").contains("BIOS"));
         assert!(explain_wsl_error("Invalid command line option: --name").contains("업데이트"));
+        assert!(explain_wsl_error("WSL 오류: 레거시 배포를 설치할 때는 '--name'가 지원되지 않습니다.").contains("레거시"));
+        assert!(explain_wsl_error("Legacy distributions do not support --name").contains("레거시"));
         assert!(explain_wsl_error("Something odd happened.\nLast line").contains("Last line"));
         assert!(explain_wsl_error("").contains("WSL"));
     }

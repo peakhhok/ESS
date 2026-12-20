@@ -3,7 +3,8 @@
 // Not an emulator of a real device: the backend (ess-core `netlab`) keeps a small model of the lab (VLANs, trunks,
 // SVIs, routes…) and the typed commands change that model. "테스트 시작" sends test packets through it and says
 // where and why one stopped. Nothing here talks to a real switch.
-import { api, errText, type NetlabExercise, type NetlabGoalResult, type NetlabStarted } from "./api";
+import { api, errText, type NetlabExercise, type NetlabGoalResult, type NetlabStarted, type Overview } from "./api";
+import { renderLinuxLab } from "./labpage";
 import { t } from "./i18n";
 import { clear, h, toast } from "./util";
 
@@ -160,7 +161,27 @@ function resultsPane() {
   return box;
 }
 
-export function renderNetlab(container: HTMLElement) {
+const modeOf = () => { try { return localStorage.getItem("ess.netlab.mode") === "linux" ? "linux" : "sim"; } catch { return "sim"; } };
+
+/** 🔀 스위치: two kinds of practice side by side. "IOS 시뮬레이션" is the built-in model; "리눅스 랩" is real containers in a sandbox. */
+export function renderNetlab(container: HTMLElement, ov: Overview, goSandbox: () => void) {
+  clear(container);
+  const inner = h("div", { class: "nl-mode-body" });
+  const tabs = h("div", { class: "nl-modes", role: "tablist" });
+  const draw = () => {
+    const m = modeOf();
+    clear(tabs);
+    for (const [id, label, tip] of [["sim", t("IOS 시뮬레이션"), t("Cisco 스위치·라우터 명령을 입력하는 연습용 모델 (인터넷·도커 필요 없음)")], ["linux", t("리눅스 랩 (도커)"), t("샌드박스 안에 진짜 컨테이너와 라우터(FRRouting)로 만드는 실제 네트워크")]] as const) {
+      tabs.append(h("button", { class: `btn small${m === id ? " primary" : " ghost"}`, role: "tab", "data-mode": id, title: tip, onclick: () => { try { localStorage.setItem("ess.netlab.mode", id); } catch { /* the choice is just not remembered */ } draw(); } }, label));
+    }
+    if (m === "linux") { clear(inner); const box = h("div", { class: "page nl" }, h("h2", {}, t("🕹 네트워크 연습"), " ", h("span", { class: "pill nl-real", title: t("흉내가 아니라 진짜 리눅스 컨테이너입니다") }, t("실제 컨테이너")))); inner.append(box); const lab = h("div", {}); box.append(lab); renderLinuxLab(lab, ov, goSandbox); }
+    else renderSim(inner);
+  };
+  container.append(h("div", { class: "page nl-top" }, tabs), inner);
+  draw();
+}
+
+function renderSim(container: HTMLElement) {
   clear(container);
   const body = h("div", { class: "page nl" });
   container.append(body);

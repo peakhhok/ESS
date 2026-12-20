@@ -231,7 +231,7 @@ function card(s: Sandbox): HTMLElement {
       const ck = checks.get(s.id);
       const st = ck?.fixed.includes(x.id) ? "fixed" : ck?.present.includes(x.id) ? "present" : "";
       return h("span", { class: `chip ${st ? `sc-${st}` : ""}`, "data-scen": x.id, title: st === "fixed" ? t("해결됨") : st === "present" ? t("아직 남아 있음") : "" }, st === "fixed" ? `✔ ${x.title}` : st === "present" ? `✖ ${x.title}` : x.title);
-    })) : h("div", { class: "muted small" }, t("처음 상태 그대로 (심어 둔 문제 없음)")),
+    })) : null,
     checkLine(s),
     h("div", { class: "sbx-actions" },
       st.running

@@ -4,7 +4,7 @@ import { emit as tauriEmit, listen, type UnlistenFn } from "@tauri-apps/api/even
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 
 /** Commands whose answer is data (logs, files, chats) or is translated where it is drawn (the security report). */
-const AS_IS = new Set(["batch_stage", "batch_unstage", "batch_start", "batch_state", "batch_output", "batch_continue", "batch_stop", "batch_export_csv", "save_export", "batch_open_folder", "vuln_scan", "vuln_latest", "open_window", "window_count", "diagram_get", "diagram_save", "netlab_list", "netlab_start", "netlab_exec", "netlab_complete", "netlab_commands", "netlab_test", "netlab_solution", "security_report", "certs_list", "report_notes", "fetch_logs", "log_sources", "custom_log_list", "custom_log_files", "browser_list", "local_list", "local_roots", "browser_read_text", "browser_search", "chat_get", "chat_list", "ai_ask", "overview", "forward_list", "command_help", "terminal_write", "account_names", "account_history", "session_log_read", "session_log_list", "activity_list", "report_saved_list", "report_saved_latest", "services_list", "service_status", "containers_list", "container_logs", "updates_list", "account_list", "report_saved_read", "command_save", "command_delete", "command_order", "org_call", "serial_ports", "console_save", "console_delete", "rdp_save", "rdp_delete", "rdp_connect"]);
+const AS_IS = new Set(["batch_stage", "batch_unstage", "batch_start", "batch_state", "batch_output", "batch_continue", "batch_stop", "batch_export_csv", "save_export", "batch_open_folder", "vuln_scan", "vuln_latest", "open_window", "window_count", "diagram_get", "diagram_save", "lab_templates", "lab_status", "lab_exec", "lab_check", "netlab_list", "netlab_start", "netlab_exec", "netlab_complete", "netlab_commands", "netlab_test", "netlab_solution", "security_report", "certs_list", "report_notes", "fetch_logs", "log_sources", "custom_log_list", "custom_log_files", "browser_list", "local_list", "local_roots", "browser_read_text", "browser_search", "chat_get", "chat_list", "ai_ask", "overview", "forward_list", "command_help", "terminal_write", "account_names", "account_history", "session_log_read", "session_log_list", "activity_list", "report_saved_list", "report_saved_latest", "services_list", "service_status", "containers_list", "container_logs", "updates_list", "account_list", "report_saved_read", "command_save", "command_delete", "command_order", "org_call", "serial_ports", "console_save", "console_delete", "rdp_save", "rdp_delete", "rdp_connect"]);
 
 /** `invoke`, with the sentences the backend wrote (Korean) shown in the language in use. */
 async function invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
@@ -771,6 +771,19 @@ export interface DiagNode { id: string; kind: DiagKind; x: number; y: number; w:
 export interface DiagLink { id: string; a: string; b: string; a_port: string; b_port: string; note: string }
 export interface Diagram { nodes: DiagNode[]; links: DiagLink[]; migrated: boolean }
 
+/** 🔀 스위치 → 리눅스 랩 (Docker containers inside a sandbox). */
+export interface LabNet { name: string; subnet: string }
+export interface LabAttach { net: string; ip: string }
+export interface LabNode { name: string; kind: "host" | "router"; image: string; nets: LabAttach[]; gw: string | null; note: string }
+export interface LabCheckDef { label: string; node: string; wait: number }
+export interface LabSolve { node: string; lines: string[] }
+export interface LabTemplate { id: string; title: string; story: string; goals: string[]; nets: LabNet[]; nodes: LabNode[]; checks: LabCheckDef[]; solution: LabSolve[]; tips: string[] }
+export interface LabNodeState { name: string; image: string; state: string; nets: [string, string][] }
+export interface LabStatus { admin: unknown; detail: string; docker: boolean; daemon: boolean; version: string; pm: string; lab: string | null; nodes: LabNodeState[] }
+export interface LabChange { ok: boolean; admin: unknown; detail: string }
+export interface LabExec { ok: boolean; out: string; detail: string }
+export interface LabCheckResult { label: string; pass: boolean; hint: string; detail: string }
+
 export interface NetlabExercise { id: string; title: string; story: string }
 export interface NetlabDevice { name: string; kind: "switch" | "router" | "host"; model: string; lines: string[]; console: boolean }
 export interface NetlabStarted { id: string; title: string; story: string; devices: NetlabDevice[]; goals: string[]; prompts: Record<string, string> }
@@ -855,6 +868,14 @@ export const api = {
   serialPorts: () => invoke<SerialPortEntry[]>("serial_ports"),
   diagramGet: () => invoke<Diagram>("diagram_get"),
   diagramSave: (diagram: Diagram) => invoke<Diagram>("diagram_save", { diagram }),
+  labTemplates: () => invoke<LabTemplate[]>("lab_templates"),
+  labStatus: (sandboxId: string) => invoke<LabStatus>("lab_status", { sandboxId }),
+  labInstallDocker: (sandboxId: string) => invoke<LabChange>("lab_install_docker", { sandboxId }),
+  labApply: (sandboxId: string, template: string) => invoke<LabChange>("lab_apply", { sandboxId, template }),
+  labDestroy: (sandboxId: string) => invoke<LabChange>("lab_destroy", { sandboxId }),
+  labExec: (sandboxId: string, node: string, line: string, vtysh: boolean) => invoke<LabExec>("lab_exec", { sandboxId, node, line, vtysh }),
+  labCheck: (sandboxId: string, template: string) => invoke<LabCheckResult[]>("lab_check", { sandboxId, template }),
+  labSolve: (sandboxId: string, template: string) => invoke<LabChange>("lab_solve", { sandboxId, template }),
   netlabList: () => invoke<NetlabExercise[]>("netlab_list"),
   netlabStart: (id: string) => invoke<NetlabStarted>("netlab_start", { id }),
   netlabExec: (device: string, line: string) => invoke<{ out: string; prompt: string }>("netlab_exec", { device, line }),

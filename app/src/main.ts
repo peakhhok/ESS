@@ -405,7 +405,7 @@ function paintContent() {
   else if (view === "servers" || view === "commands") renderWorkspace(content, overview, reload, view);
   else if (view === "switch") renderSwitch(content, overview, reload);
   else if (view === "netmap") renderNetmap(content, overview, { connect: (n) => { view = "switch"; paintContent(); paintNav(); connectNode(n); } });
-  else if (view === "netlab") renderNetlab(content);
+  else if (view === "netlab") renderNetlab(content, overview, () => { view = "sandbox"; paintContent(); paintNav(); });
   else if (view === "sandbox") renderSandbox(content, overview, reload, {
     terminal: (id) => { view = "servers"; paintContent(); paintNav(); openServerNow(id); },
     report: (id) => { chooseSecurityServer(id); view = "security"; paintContent(); paintNav(); },

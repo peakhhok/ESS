@@ -12,6 +12,7 @@ pub mod error;
 pub mod forward;
 pub mod hashcmp;
 pub mod keys;
+pub mod lab;
 pub mod localfs;
 pub mod netlab;
 pub mod model;

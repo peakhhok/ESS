@@ -1778,3 +1778,45 @@ pre.folded { max-height: none !important; overflow: hidden !important; }
 @media (max-width: 900px) { .rh-charts { grid-template-columns: 1fr; } }
 .badge.bad { background: var(--danger); color: #fff; }
 .al-kind[data-kind="error"] { background: var(--danger); color: #fff; }
+
+/* 🔀 스위치: 시뮬레이션 / 리눅스 랩 */
+.nl-top { padding-bottom: 0; }
+.nl-modes { display: flex; gap: 8px; flex-wrap: wrap; }
+.nl-real { background: rgba(63, 185, 80, .18); color: var(--ok, #3fb950); }
+.lab-busy { margin: 10px 0; padding: 8px 12px; border-radius: 8px; border: 1px solid var(--border, #3a3f4b); }
+.lab-setup { max-width: 560px; }
+.lab-tabrow { display: flex; gap: 8px; align-items: center; justify-content: space-between; flex-wrap: wrap; }
+.lab-up { background: rgba(63, 185, 80, .18); color: var(--ok, #3fb950); }
+.lab-down { background: rgba(248, 81, 73, .18); color: var(--err, #f85149); }
+.lab-fail { color: #ff9b94; }
+.lab-tips { margin-top: 12px; display: flex; flex-direction: column; gap: 4px; }
+.lab-ver { margin: 6px 0; }
+.lab .sbx-banner.err { color: var(--err, #f85149); }
+
+/* 리눅스 랩 구성도 */
+.lab-mapbox { border: 1px solid var(--line); border-radius: 10px; background: var(--panel); padding: 8px 10px; margin: 10px 0; }
+.lab-map { display: block; overflow: visible; }
+.lab-link { stroke: var(--muted); stroke-width: 2; }
+.lab-ip { fill: var(--text); font: 11px Consolas, "Cascadia Mono", ui-monospace, monospace; }
+.lab-sub { fill: var(--muted); font-size: 11px; }
+.lab-net rect { fill: var(--panel-2); stroke: var(--muted); }
+.lab-net text { fill: var(--text); font-size: 13px; }
+.lab-node { cursor: pointer; outline: none; }
+.lab-node rect { fill: var(--panel-2); stroke: var(--line); stroke-width: 2; }
+.lab-node.router rect { stroke: #60a5fa; }
+.lab-node.up rect { stroke: var(--accent); }
+.lab-node.router.up rect { stroke: #60a5fa; }
+.lab-node.down rect { stroke-dasharray: 5 4; opacity: .6; }
+.lab-node.on rect, .lab-node:focus-visible rect { stroke-width: 3.5; filter: drop-shadow(0 0 4px var(--accent)); }
+.lab-node-name { fill: var(--text); font-weight: 600; font-size: 13px; }
+.lab-packet { fill: var(--warn); }
+.lab-path { fill: none; stroke-width: 4; stroke-dasharray: 8 6; }
+.lab-path.ok { stroke: var(--accent); }
+.lab-path.bad { stroke: var(--danger); }
+.lab-result { font-size: 26px; font-weight: 700; }
+.lab-result.ok { fill: var(--accent); }
+.lab-result.bad { fill: var(--danger); }
+.lab-ping { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 6px; }
+.lab-ping select { width: auto; background: var(--panel-2); border: 1px solid var(--line); border-radius: 6px; padding: 3px 6px; }
+.lab-pingtext.ok { color: var(--accent); }
+.lab-pingtext.bad { color: var(--danger); }

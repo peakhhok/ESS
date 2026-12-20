@@ -106,6 +106,8 @@ pub(crate) const SCRIPT: &str = concat!(
 r##"LC_ALL=C; export LC_ALL
 PATH="$PATH:/usr/sbin:/sbin:/usr/local/sbin:/usr/local/bin"
 have() { command -v "$1" >/dev/null 2>&1; }
+# a command that hangs (a slow journal, a stuck mount, systemd still starting) must not stop the whole check
+if have timeout; then T="timeout 20"; else T=; fi
 echo "ESS_UID=$(id -u)"
 echo ESS_BEGIN
 if [ -r /etc/os-release ]; then ( . /etc/os-release 2>/dev/null; echo "ESS_OS=${PRETTY_NAME:-$NAME}"; echo "ESS_OSID=$ID"; echo "ESS_OSVER=$VERSION_ID" ); fi
@@ -164,10 +166,10 @@ fi
 if [ -r "$SUDF" ]; then
   cat "$SUDF" "$SUDD"/* 2>/dev/null | grep -vE '^[[:space:]]*(#|$|Defaults|[A-Z_]+_Alias|@include)' | head -40 | sed 's/^[[:space:]]*//;s/^/ESS_SUDORULE=/'
 fi
-have last && last -n 1 >/dev/null 2>&1 && echo ESS_LASTCMD=1
+have last && $T last -n 1 >/dev/null 2>&1 && echo ESS_LASTCMD=1
 awk -F: '($3>=1000 && $3<60000) || $3==0 || $7 ~ /\/(bash|sh|zsh|fish|ksh|csh|tcsh|dash|ash|rbash|mksh)$/ {print $1 ":" $6}' /etc/passwd 2>/dev/null | while IFS=: read u h; do
-  l=$(last -w -n 1 "$u" 2>/dev/null | head -1)
-  [ -n "$l" ] || l=$(last -n 1 "$u" 2>/dev/null | head -1)
+  l=$($T last -w -n 1 "$u" 2>/dev/null | head -1)
+  [ -n "$l" ] || l=$($T last -n 1 "$u" 2>/dev/null | head -1)
   case "$l" in "$u "*) echo "ESS_LAST=$u|$l";; esac
   if [ -n "$h" ] && [ -d "$h" ]; then
     b=$(stat -c %W "$h" 2>/dev/null)
@@ -184,7 +186,7 @@ awk -F: '($3>=1000 && $3<60000) || $3==0 || $7 ~ /\/(bash|sh|zsh|fish|ksh|csh|tc
   done
 done
 if have journalctl; then
-  journalctl _COMM=sudo --since "-7 days" --no-pager -o short-iso 2>/dev/null | grep 'COMMAND=' | tail -n 300 | sed 's/^/ESS_SUDOLOG=/'
+  $T journalctl _COMM=sudo --since "-7 days" --no-pager -o short-iso 2>/dev/null | grep 'COMMAND=' | tail -n 300 | sed 's/^/ESS_SUDOLOG=/'
 else
   for lf in /var/log/auth.log /var/log/secure; do
     [ -r "$lf" ] && grep 'sudo:.*COMMAND=' "$lf" 2>/dev/null | tail -n 300 | sed 's/^/ESS_SUDOLOG=/' && break
@@ -209,7 +211,7 @@ fi
 for f in /etc/passwd /etc/shadow /etc/gshadow /etc/group /etc/sudoers /etc/ssh/sshd_config /etc/hosts /etc/services /etc/rsyslog.conf; do
   if [ -e "$f" ]; then stat -c "ESS_PERM=%n %a %U:%G" "$f" 2>/dev/null; fi
 done
-find /etc -xdev -type f -perm -0002 2>/dev/null | head -5 | sed 's/^/ESS_WW=/'
+$T find /etc -xdev -type f -perm -0002 2>/dev/null | head -5 | sed 's/^/ESS_WW=/'
 { echo "root:/root"; awk -F: '$3>=1000 && $3<60000 && $7!~/(nologin|false)$/ {print $1 ":" $6}' /etc/passwd 2>/dev/null; } | while IFS=: read u h; do
   [ -n "$h" ] && [ -d "$h/.ssh" ] || continue
   d=$(stat -c %a "$h/.ssh" 2>/dev/null)
@@ -258,7 +260,7 @@ grep -lE '^[[:space:]]*[^#[:space:]].*(pam_faillock|pam_tally2|pam_tally\.so)' /
 grep -hE '^[[:space:]]*[^#[:space:]].*pam_faillock' /etc/pam.d/* 2>/dev/null | grep -oE '(deny|unlock_time|fail_interval)=[0-9]+' | sort -u | sed 's/^/ESS_FAILLOCK_OPT=/'
 if have fail2ban-client; then
   echo ESS_F2B_BIN=1
-  if have systemctl; then echo "ESS_F2B_ACTIVE=$(systemctl is-active fail2ban 2>/dev/null)"; fi
+  if have systemctl; then echo "ESS_F2B_ACTIVE=$($T systemctl is-active fail2ban 2>/dev/null)"; fi
   fail2ban-client status 2>/dev/null | sed -n 's/.*Jail list:[[:space:]]*/ESS_F2B_JAILS=/p'
   fail2ban-client status sshd 2>/dev/null | sed -n 's/.*Currently banned:[[:space:]]*/ESS_F2B_BANNED=/p;s/.*Total banned:[[:space:]]*/ESS_F2B_TOTAL=/p'
 fi
@@ -266,7 +268,7 @@ src=""
 t=$(mktemp 2>/dev/null || echo /tmp/ess_fl.$$)
 : > "$t"
 if have journalctl; then
-  journalctl -u ssh -u sshd --since "-1 day" --no-pager -o cat > "$t" 2>/dev/null
+  $T journalctl -u ssh -u sshd --since "-1 day" --no-pager -o cat > "$t" 2>/dev/null
   if [ -s "$t" ]; then src=journal; fi
 fi
 if [ -z "$src" ]; then
@@ -283,7 +285,7 @@ if [ -n "$src" ]; then
   grep -E 'Failed password|Invalid user' "$t" | grep -oE '(Invalid user|Failed password for( invalid user)?) [^ ]+' | awk '{print $NF}' | sort | uniq -c | sort -rn | head -5 | awk '{print "ESS_FAILED_USER=" $2 " " $1}'
 fi
 rm -f "$t"
-who 2>/dev/null | head -10 | awk '{print "ESS_WHO=" $1 " " $NF}'
+$T who 2>/dev/null | head -10 | awk '{print "ESS_WHO=" $1 " " $NF}'
 
 # --- updates ---
 if have apt-get; then
@@ -301,8 +303,8 @@ elif have dnf; then
   if rpm -q dnf-automatic >/dev/null 2>&1; then
     echo ESS_UNATT_BIN=1
     # the install timer applies updates itself; the plain one only does so when automatic.conf says apply_updates = yes
-    if systemctl is-enabled dnf-automatic-install.timer >/dev/null 2>&1; then echo ESS_UNATT_ON=install-timer
-    elif systemctl is-enabled dnf-automatic.timer >/dev/null 2>&1 && grep -qiE '^[[:space:]]*apply_updates[[:space:]]*=[[:space:]]*(yes|true|1)' /etc/dnf/automatic.conf 2>/dev/null; then echo ESS_UNATT_ON=timer; fi
+    if $T systemctl is-enabled dnf-automatic-install.timer >/dev/null 2>&1; then echo ESS_UNATT_ON=install-timer
+    elif $T systemctl is-enabled dnf-automatic.timer >/dev/null 2>&1 && grep -qiE '^[[:space:]]*apply_updates[[:space:]]*=[[:space:]]*(yes|true|1)' /etc/dnf/automatic.conf 2>/dev/null; then echo ESS_UNATT_ON=timer; fi
   fi
 elif have yum; then
   echo ESS_PM=yum
@@ -321,7 +323,7 @@ fi
 } | head -5 | sed 's/^[[:space:]]*//;s/^/ESS_REPOSIG=/'
 # the kernel audit system (who ran what): installed / running
 if command -v auditctl >/dev/null 2>&1 || [ -x /sbin/auditd ] || [ -x /usr/sbin/auditd ]; then
-  if (systemctl is-active auditd >/dev/null 2>&1) || pgrep -x auditd >/dev/null 2>&1; then echo ESS_AUDITD=running; else echo ESS_AUDITD=stopped; fi
+  if ($T systemctl is-active auditd >/dev/null 2>&1) || pgrep -x auditd >/dev/null 2>&1; then echo ESS_AUDITD=running; else echo ESS_AUDITD=stopped; fi
 else
   echo ESS_AUDITD=missing
 fi
@@ -336,7 +338,7 @@ for f in /etc/issue /etc/issue.net /etc/motd; do
   [ -e "$f" ] && echo "ESS_ISSUE=$f $(grep -c '[^[:space:]]' "$f" 2>/dev/null)"
 done
 if command -v at >/dev/null 2>&1 || [ -x /usr/bin/at ]; then
-  if (systemctl is-active atd >/dev/null 2>&1) || pgrep -x atd >/dev/null 2>&1; then echo ESS_AT=running; else echo ESS_AT=stopped; fi
+  if ($T systemctl is-active atd >/dev/null 2>&1) || pgrep -x atd >/dev/null 2>&1; then echo ESS_AT=running; else echo ESS_AT=stopped; fi
 else
   echo ESS_AT=missing
 fi
@@ -366,10 +368,10 @@ stat -c "ESS_ROOTHOME=%a %U:%G" /root 2>/dev/null
     fi
   done
 done | head -8
-find /dev -xdev -type f 2>/dev/null | head -5 | sed 's/^/ESS_DEVFILE=/'
-find /var/log -xdev -type f -perm -0002 2>/dev/null | head -5 | sed 's/^/ESS_LOGWW=/'
+$T find /dev -xdev -type f 2>/dev/null | head -5 | sed 's/^/ESS_DEVFILE=/'
+$T find /var/log -xdev -type f -perm -0002 2>/dev/null | head -5 | sed 's/^/ESS_LOGWW=/'
 stat -c "ESS_LOGDIR=%a %U:%G" /var/log 2>/dev/null
-if (systemctl is-active rsyslog >/dev/null 2>&1) || pgrep -x rsyslogd >/dev/null 2>&1 || pgrep -x syslog-ng >/dev/null 2>&1; then echo ESS_LOGGING=syslog
+if ($T systemctl is-active rsyslog >/dev/null 2>&1) || pgrep -x rsyslogd >/dev/null 2>&1 || pgrep -x syslog-ng >/dev/null 2>&1; then echo ESS_LOGGING=syslog
 elif [ -d /var/log/journal ]; then echo ESS_LOGGING=journal
 elif [ -d /run/systemd/system ]; then echo ESS_LOGGING=volatile
 fi
@@ -377,9 +379,9 @@ grep -rlE '^[[:space:]]*gpgcheck[[:space:]]*=[[:space:]]*(0|no|false)[[:space:]]
 
 # --- listening ports ---
 if have ss; then
-  ss -tulnp 2>/dev/null | grep -v '^Netid' | head -150 | sed 's/^/ESS_LISTEN=/'
+  $T ss -tulnp 2>/dev/null | grep -v '^Netid' | head -150 | sed 's/^/ESS_LISTEN=/'
 elif have netstat; then
-  netstat -tulnp 2>/dev/null | grep -E '^(tcp|udp)' | head -150 | sed 's/^/ESS_NETSTAT=/'
+  $T netstat -tulnp 2>/dev/null | grep -E '^(tcp|udp)' | head -150 | sed 's/^/ESS_NETSTAT=/'
 else
   for p in tcp tcp6 udp udp6; do
     [ -r /proc/net/$p ] && awk -v proto=$p 'function h2d(s,  i,n){n=0;for(i=1;i<=length(s);i++)n=n*16+index("0123456789ABCDEF",substr(s,i,1))-1;return n}
@@ -444,6 +446,8 @@ pub(crate) struct Facts {
     /// Every `ESS_<KEY>=value` line the script printed, by key (without `ESS_`), for the "근거".
     pub raw: BTreeMap<String, Vec<String>>,
     pub complete: bool,
+    /// The last `ESS_<KEY>` the script printed: where it stopped when it did not finish.
+    pub last_key: String,
     pub root: bool,
     pub os: Option<String>,
     pub kernel: Option<String>,
@@ -631,6 +635,7 @@ pub(crate) fn parse_facts(out: &str) -> Facts {
             continue;
         }
         let v = clip(v);
+        f.last_key = k["ESS_".len()..].to_string();
         f.raw.entry(k["ESS_".len()..].to_string()).or_default().push(v.clone());
         match k {
             "ESS_UID" => f.root = v == "0",
@@ -1935,6 +1940,9 @@ pub(crate) fn build_report(
         sections.extend(db::db_section(facts));
     } else {
         notes.push("서버가 점검 내용을 끝까지 돌려주지 않아 계정·로그인·업데이트·포트 항목은 건너뛰었습니다.".into());
+        if !facts.last_key.is_empty() {
+            notes.push(format!("(점검이 멈춘 곳: ESS_{} 다음. 다시 점검해 보고, 같으면 이 문구를 알려 주세요.)", facts.last_key));
+        }
     }
     let accounts = if facts.complete { accounts_of(facts) } else { Vec::new() };
     if facts.complete {

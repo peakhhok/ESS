@@ -1379,9 +1379,14 @@ struct SandboxMade {
 /// error, so the reason can still be read after the message on the screen is gone (and the ESS 로그 menu shows a mark).
 fn logged_error<T>(state: &AppState, what: &str, r: R<T>) -> R<T> {
     if let Err(err) = &r {
-        state.svc.activity("error", &format!("{what} 실패: {err}"), None);
+        state.svc.activity("error", &format!("{what} — 실패: {err}"), None);
     }
     r
+}
+
+/// "name (distro)" of a sandbox for the log, or just its id when it is already gone.
+fn sandbox_label(state: &AppState, id: &str) -> String {
+    state.svc.sandbox(id).map(|s| format!("{} ({})", s.name, if s.base.is_empty() { "?" } else { &s.base })).unwrap_or_else(|_| id.to_string())
 }
 
 fn sandbox_progress(app: &AppHandle, step: &str, pct: Option<f32>) {
@@ -1392,7 +1397,8 @@ fn sandbox_progress(app: &AppHandle, step: &str, pct: Option<f32>) {
 /// its host key, add it to the server list and plant the chosen scenarios. Takes minutes; `sandbox-progress` events say where it is.
 #[tauri::command]
 async fn sandbox_create(app: AppHandle, state: State<'_, AppState>, name: String, source: String, scenarios: Vec<String>) -> R<SandboxMade> {
-    let what = format!("샌드박스 만들기 ({name})");
+    let base = source.strip_prefix("online:").unwrap_or("이미지 파일");
+    let what = format!("샌드박스 만들기: {name} ({base})");
     let r = sandbox_create_run(app, &state, name, source, scenarios).await;
     logged_error(&state, &what, r)
 }
@@ -1471,7 +1477,7 @@ async fn sandbox_start(state: State<'_, AppState>, id: String) -> R<()> {
         wsl_blocking(move |r| ess_ssh::sandbox::start(r, &d, p)).await
     }
     .await;
-    logged_error(&state, "샌드박스 시작", r)
+    { let what = format!("샌드박스 시작: {}", sandbox_label(&state, &id)); logged_error(&state, &what, r) }
 }
 
 #[tauri::command]
@@ -1506,7 +1512,7 @@ async fn sandbox_reset(state: State<'_, AppState>, id: String) -> R<SandboxMadeA
         Ok(SandboxMadeAgain { applied: run.applied, failed: run.failed })
     }
     .await;
-    logged_error(&state, "샌드박스 초기화", r)
+    { let what = format!("샌드박스 초기화: {}", sandbox_label(&state, &id)); logged_error(&state, &what, r) }
 }
 
 /// Ask a running sandbox which of its planted problems are fixed by now (read only).
@@ -1545,7 +1551,7 @@ async fn sandbox_delete(state: State<'_, AppState>, id: String, force: bool) -> 
         state.svc.sandbox_forget(&id).map_err(e)
     }
     .await;
-    logged_error(&state, "샌드박스 삭제", r)
+    { let what = format!("샌드박스 삭제: {}", sandbox_label(&state, &id)); logged_error(&state, &what, r) }
 }
 
 /// Remember which window a terminal belongs to: it is closed with that window.
@@ -2237,7 +2243,7 @@ async fn rec_install(state: State<'_, AppState>, server_id: String, sudo_passwor
     if rep.ok {
         state.svc.activity("change", "서버 상태 기록을 켰습니다", Some(&server_id));
     } else if !matches!(rep.admin, ess_ssh::Admin::NeedPassword | ess_ssh::Admin::WrongPassword) {
-        state.svc.activity("error", &format!("서버 상태 기록 켜기 실패: {}", rep.detail), Some(&server_id));
+        state.svc.activity("error", &format!("서버 상태 기록 켜기 — 실패: {}", rep.detail), Some(&server_id));
     }
     Ok(rep)
 }
@@ -2251,9 +2257,91 @@ async fn rec_remove(state: State<'_, AppState>, server_id: String, keep_data: bo
     if rep.ok {
         state.svc.activity("change", "서버 상태 기록을 껐습니다", Some(&server_id));
     } else if !matches!(rep.admin, ess_ssh::Admin::NeedPassword | ess_ssh::Admin::WrongPassword) {
-        state.svc.activity("error", &format!("서버 상태 기록 끄기 실패: {}", rep.detail), Some(&server_id));
+        state.svc.activity("error", &format!("서버 상태 기록 끄기 — 실패: {}", rep.detail), Some(&server_id));
     }
     Ok(rep)
+}
+
+/// 🔀 스위치 → 리눅스 랩: the practices on offer (static data).
+#[tauri::command]
+fn lab_templates() -> Vec<ess_core::lab::LabTemplate> {
+    ess_core::lab::templates()
+}
+
+/// The login target of a sandbox. The lab only ever runs on a sandbox (it has `sudo` without a password), never on a real server.
+fn lab_target(state: &AppState, sandbox_id: &str) -> R<(ess_core::model::Server, ess_core::model::KeyEntry, Vec<ess_core::model::Hop>, String)> {
+    let sb = state.svc.sandbox(sandbox_id).map_err(e)?;
+    let (server, key, via) = state.svc.terminal_target(&sb.server_id).map_err(e)?;
+    Ok((server, key, via, sb.name))
+}
+
+#[tauri::command]
+async fn lab_status(state: State<'_, AppState>, sandbox_id: String) -> R<ess_ssh::LabStatus> {
+    let (server, key, via, _) = lab_target(&state, &sandbox_id)?;
+    ess_ssh::lab_status(&server, &key, &via, None, ess_ssh::Timeouts::default()).await.map_err(e)
+}
+
+#[tauri::command]
+async fn lab_install_docker(state: State<'_, AppState>, sandbox_id: String) -> R<ess_ssh::LabChange> {
+    let (server, key, via, name) = lab_target(&state, &sandbox_id)?;
+    let what = format!("리눅스 랩 도커 설치: {name}");
+    let r = logged_error(&state, &what, ess_ssh::lab_install_docker(&server, &key, &via, None, ess_ssh::Timeouts::default()).await.map_err(e))?;
+    if r.ok {
+        state.svc.activity("sandbox", &format!("{what} — 성공"), Some(&sandbox_server(&state, &sandbox_id)));
+    } else {
+        state.svc.activity("error", &format!("{what} — 실패: {}", r.detail), None);
+    }
+    Ok(r)
+}
+
+fn sandbox_server(state: &AppState, sandbox_id: &str) -> String {
+    state.svc.sandbox(sandbox_id).map(|s| s.server_id).unwrap_or_default()
+}
+
+#[tauri::command]
+async fn lab_apply(state: State<'_, AppState>, sandbox_id: String, template: String) -> R<ess_ssh::LabChange> {
+    let t = ess_core::lab::template(&template).ok_or("알 수 없는 실습입니다")?;
+    let (server, key, via, name) = lab_target(&state, &sandbox_id)?;
+    let what = format!("리눅스 랩 켜기: {} ({name})", t.title);
+    let r = logged_error(&state, &what, ess_ssh::lab_apply(&server, &key, &via, &t, None, ess_ssh::Timeouts::default()).await.map_err(e))?;
+    if r.ok {
+        state.svc.activity("sandbox", &format!("{what} — 성공"), Some(&sandbox_server(&state, &sandbox_id)));
+    } else {
+        state.svc.activity("error", &format!("{what} — 실패: {}", r.detail), None);
+    }
+    Ok(r)
+}
+
+#[tauri::command]
+async fn lab_destroy(state: State<'_, AppState>, sandbox_id: String) -> R<ess_ssh::LabChange> {
+    let (server, key, via, name) = lab_target(&state, &sandbox_id)?;
+    let what = format!("리눅스 랩 지우기: {name}");
+    let r = logged_error(&state, &what, ess_ssh::lab_destroy(&server, &key, &via, None, ess_ssh::Timeouts::default()).await.map_err(e))?;
+    if r.ok {
+        state.svc.activity("sandbox", &format!("{what} — 성공"), Some(&sandbox_server(&state, &sandbox_id)));
+    }
+    Ok(r)
+}
+
+#[tauri::command]
+async fn lab_exec(state: State<'_, AppState>, sandbox_id: String, node: String, line: String, vtysh: bool) -> R<ess_ssh::LabExec> {
+    let (server, key, via, _) = lab_target(&state, &sandbox_id)?;
+    ess_ssh::lab_exec(&server, &key, &via, &node, &line, vtysh, None, ess_ssh::Timeouts::default()).await.map_err(e)
+}
+
+#[tauri::command]
+async fn lab_check(state: State<'_, AppState>, sandbox_id: String, template: String) -> R<Vec<ess_ssh::LabCheckResult>> {
+    let t = ess_core::lab::template(&template).ok_or("알 수 없는 실습입니다")?;
+    let (server, key, via, _) = lab_target(&state, &sandbox_id)?;
+    let (_, r) = ess_ssh::lab_check(&server, &key, &via, &t, None, ess_ssh::Timeouts::default()).await.map_err(e)?;
+    Ok(r)
+}
+
+#[tauri::command]
+async fn lab_solve(state: State<'_, AppState>, sandbox_id: String, template: String) -> R<ess_ssh::LabChange> {
+    let t = ess_core::lab::template(&template).ok_or("알 수 없는 실습입니다")?;
+    let (server, key, via, _) = lab_target(&state, &sandbox_id)?;
+    ess_ssh::lab_solve(&server, &key, &via, &t, None, ess_ssh::Timeouts::default()).await.map_err(e)
 }
 
 /// The storage layout and state of one server (the disk detail of 서버 상태). Read-only; SMART is
@@ -3317,6 +3405,14 @@ pub fn run() {
             rec_history,
             rec_install,
             rec_remove,
+            lab_templates,
+            lab_status,
+            lab_install_docker,
+            lab_apply,
+            lab_destroy,
+            lab_exec,
+            lab_check,
+            lab_solve,
             server_disks,
             server_detail,
             process_detail,
