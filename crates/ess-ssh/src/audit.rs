@@ -85,6 +85,8 @@ pub struct SecurityReport {
 #[path = "audit_evidence.rs"]
 mod evidence;
 pub use evidence::Evidence;
+#[path = "audit_db.rs"]
+mod db;
 #[path = "audit_extra.rs"]
 mod extra;
 pub use extra::{Account, AccountKey, Baseline};
@@ -100,7 +102,8 @@ pub fn facts_script() -> &'static str {
     SCRIPT
 }
 
-pub(crate) const SCRIPT: &str = r##"LC_ALL=C; export LC_ALL
+pub(crate) const SCRIPT: &str = concat!(
+r##"LC_ALL=C; export LC_ALL
 PATH="$PATH:/usr/sbin:/sbin:/usr/local/sbin:/usr/local/bin"
 have() { command -v "$1" >/dev/null 2>&1; }
 echo "ESS_UID=$(id -u)"
@@ -388,6 +391,9 @@ else
   done
 fi
 
+"##,
+include_str!("audit_db.sh"),
+r##"
 # --- system ---
 for k in kernel.randomize_va_space net.ipv4.tcp_syncookies net.ipv4.ip_forward net.ipv6.conf.all.disable_ipv6; do
   v=$(sysctl -n $k 2>/dev/null) && echo "ESS_SYSCTL=$k $v"
@@ -397,7 +403,8 @@ if have aa-status; then aa-status --enabled >/dev/null 2>&1 && echo ESS_APPARMOR
 if have timedatectl; then echo "ESS_NTP=$(timedatectl show -p NTPSynchronized --value 2>/dev/null)"; fi
 df -P 2>/dev/null | awk 'NR>1 && $5+0>=85 && $1 !~ /^(tmpfs|devtmpfs|overlay|squashfs|none)/ {print "ESS_DISK=" $6 " " $5}' | head -5
 echo ESS_END
-"##;
+"##
+);
 
 // ---------------------------------------------------------------------------------------------
 // Facts
@@ -488,6 +495,8 @@ pub(crate) struct Facts {
     pub apparmor: bool,
     pub ntp: Option<bool>,
     pub disks: Vec<(String, u32)>,
+    /// Database servers found on the machine (see `audit_db.rs`).
+    pub db: db::DbFacts,
     /// /etc/passwd: (name, uid, gid, home, shell)
     pub accts: Vec<(String, u32, u32, String, String)>,
     /// (group, gid, members)
@@ -914,6 +923,7 @@ pub(crate) fn parse_facts(out: &str) -> Facts {
                 "no" => Some(false),
                 _ => None,
             },
+            k if k.starts_with("ESS_DB_") => db::parse_line(&mut f.db, k, &v),
             "ESS_DISK" => {
                 if let Some((m, p)) = v.rsplit_once(' ') {
                     if let Some(p) = num::<u32>(p.trim_end_matches('%')) {
@@ -1922,6 +1932,7 @@ pub(crate) fn build_report(
         sections.push(updates_section(facts));
         sections.push(ports_section(facts, fw));
         sections.push(system_section(facts));
+        sections.extend(db::db_section(facts));
     } else {
         notes.push("서버가 점검 내용을 끝까지 돌려주지 않아 계정·로그인·업데이트·포트 항목은 건너뛰었습니다.".into());
     }
@@ -2339,7 +2350,8 @@ ESS_SYSCTL=kernel.randomize_va_space 2\nESS_NTP=yes\nESS_APPARMOR=1\nESS_END\n";
         assert!(f.kernel.is_some() && f.now.is_some());
         assert!(f.perms.iter().any(|(p, _, _)| p == "/etc/passwd"));
         let r = build_report(&f, None, None, Admin::Root, f.root, "root", vec![]);
-        assert!(r.sections.len() == 8 && r.score <= 100, "{}", r.sections.len());
+        // (a database section is added when the machine running the test has one)
+        assert!((8..=9).contains(&r.sections.len()) && r.score <= 100, "{}", r.sections.len());
     }
 
     #[test]

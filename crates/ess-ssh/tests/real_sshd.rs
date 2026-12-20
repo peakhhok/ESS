@@ -2122,7 +2122,12 @@ fn the_security_report_reads_a_real_server_and_says_what_it_could_not_check() {
     // With the sudo password everything is read.
     let r = report(Some(SUDO_PW));
     assert!(r.privileged && r.admin == Admin::Sudo, "{:?} {:?}", r.admin, r.notes);
-    assert_eq!(r.sections.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["ssh", "firewall", "accounts", "login", "password", "updates", "ports", "system"]);
+    // (the database section appears only on a machine that has a database, which this one may)
+    assert_eq!(r.sections.iter().map(|s| s.id.as_str()).filter(|id| *id != "db").collect::<Vec<_>>(), ["ssh", "firewall", "accounts", "login", "password", "updates", "ports", "system"]);
+    if let Some(db) = r.sections.iter().find(|s| s.id == "db") {
+        eprintln!("db section on this machine: {:?}", db.checks.iter().map(|c| (c.grade, c.title.as_str())).collect::<Vec<_>>());
+        assert!(db.checks.iter().all(|c| c.evidence.is_some()), "{db:#?}");
+    }
     assert!(r.os.is_some() && r.kernel.is_some());
     assert_eq!(grade(&r, "accounts", "정해진 명령만 sudo"), Some(Grade::Info), "a NOPASSWD rule for one harmless command is only noted: {:#?}", r.sections[2]);
     assert!(r.sections[2].checks.iter().any(|c| c.detail.contains("ess-report-test")));
@@ -2143,13 +2148,13 @@ fn the_security_report_reads_a_real_server_and_says_what_it_could_not_check() {
     assert_eq!(grade(&r, "accounts", "sudo 설정"), Some(Grade::Unknown), "{:#?}", r.sections[2]);
     assert_eq!(grade(&r, "firewall", "방화벽을 확인하지"), Some(Grade::Unknown));
     assert!(r.notes.iter().any(|n| n.contains("sudo 비밀번호")), "{:?}", r.notes);
-    assert!(r.sections.len() == 8, "the readable half is still reported");
+    assert!((8..=9).contains(&r.sections.len()), "the readable half is still reported");
 
     // A wrong password is explained, and the readable half is still reported.
     let r = report(Some("not-the-password"));
     assert!(!r.privileged && r.admin == Admin::WrongPassword, "{:?}", r.admin);
     assert!(r.notes.iter().any(|n| n.contains("맞지 않습니다")), "{:?}", r.notes);
-    assert!(r.sections.len() == 8);
+    assert!((8..=9).contains(&r.sections.len()));
 
     let _ = std::fs::remove_file(&nopw);
 }

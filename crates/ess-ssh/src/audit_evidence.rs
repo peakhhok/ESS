@@ -565,6 +565,10 @@ pub(crate) fn attach(sections: &mut [Section], f: &Facts, ssh: Option<&SshdStatu
     for s in sections.iter_mut() {
         let id = s.id.clone();
         for c in s.checks.iter_mut() {
+            // the database section builds its own evidence (it knows which file each line came from)
+            if id == "db" {
+                continue;
+            }
             let ev = match id.as_str() {
                 "ssh" => ssh_evidence(f, c, ssh),
                 "firewall" => Some(firewall_evidence(f, fw)),
