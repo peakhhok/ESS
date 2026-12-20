@@ -105,9 +105,8 @@ export function renderSandbox(container: HTMLElement, overview: Overview, onRelo
         h("i", { class: pct === null ? "cur pulse" : "cur", style: `left:${(i / n) * 100}%;width:${(pct === null ? 1 : pct / 100) / n * 100}%` }));
       listEl.append(h("div", { class: "sbx-card building" },
         h("div", { class: "sbx-name" }, `⏳ ${building.name}`),
-        h("div", { class: "sbx-step" }, h("b", {}, t("{0}/{1} 단계", i + 1, n)), ` · ${label}`),
-        bar,
-        h("div", { class: "muted small" }, t("경과 {0}", elapsed), pct === null && building.step === "import" ? ` · ${t("이 단계는 진행률을 알 수 없어 경과 시간만 표시합니다")}` : "")));
+        h("div", { class: "sbx-step" }, h("b", {}, t("{0}/{1} 단계", i + 1, n)), ` | ${elapsed} | ${label}`),
+        bar));
     }
     const list = [...(ov.sandboxes ?? [])].sort((a, b) => a.created_at - b.created_at);
     if (list.length === 0 && !building) {
