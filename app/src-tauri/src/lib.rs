@@ -1132,6 +1132,18 @@ fn netlab_test(lab: State<NetLab>) -> R<Vec<ess_core::netlab::scenarios::GoalRes
 }
 
 #[tauri::command]
+fn netlab_graph(lab: State<NetLab>) -> R<ess_core::netlab::practice::Graph> {
+    let g = lab.0.lock().map_err(|_| "연습 상태를 읽을 수 없습니다")?;
+    Ok(g.as_ref().ok_or("연습을 먼저 시작하세요")?.graph())
+}
+
+#[tauri::command]
+fn netlab_ping(lab: State<NetLab>, from: String, to: String) -> R<ess_core::netlab::reach::PingResult> {
+    let g = lab.0.lock().map_err(|_| "연습 상태를 읽을 수 없습니다")?;
+    g.as_ref().ok_or("연습을 먼저 시작하세요")?.ping(&from, &to)
+}
+
+#[tauri::command]
 fn netlab_solution(lab: State<NetLab>) -> R<Vec<ess_core::netlab::practice::Solution>> {
     let g = lab.0.lock().map_err(|_| "연습 상태를 읽을 수 없습니다")?;
     Ok(g.as_ref().ok_or("연습을 먼저 시작하세요")?.solution())
@@ -3354,6 +3366,8 @@ pub fn run() {
             netlab_commands,
             netlab_test,
             netlab_solution,
+            netlab_graph,
+            netlab_ping,
             console_delete,
             rdp_save,
             rdp_delete,

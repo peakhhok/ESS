@@ -53,7 +53,7 @@ pub fn evaluate(lab: &Lab, def: &Def) -> Vec<GoalResult> {
                 }
                 (path, if pass { String::new() } else { "이 통신은 막혀야 합니다: 두 장비가 같은 VLAN/같은 경로에 있지 않도록 설정하세요".to_string() })
             } else {
-                let d: Drop = r.failure().cloned().unwrap_or(Drop { at: String::new(), why: "알 수 없음".into(), hint: String::new() });
+                let d: Drop = r.failure().cloned().unwrap_or(Drop { at: String::new(), why: "알 수 없음".into(), hint: String::new(), path: Vec::new() });
                 (d.why, if pass { String::new() } else { d.hint })
             };
             GoalResult { label: g.label.into(), expect: g.expect, reached: r.ok, pass, detail, hint }

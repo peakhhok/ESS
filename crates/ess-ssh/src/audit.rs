@@ -448,6 +448,8 @@ pub(crate) struct Facts {
     pub complete: bool,
     /// The last `ESS_<KEY>` the script printed: where it stopped when it did not finish.
     pub last_key: String,
+    /// The exit code of the script as the wrapper reported it (when the check did not reach `ESS_END`, it says how it ended).
+    pub rc: Option<i32>,
     pub root: bool,
     pub os: Option<String>,
     pub kernel: Option<String>,
@@ -635,6 +637,11 @@ pub(crate) fn parse_facts(out: &str) -> Facts {
             continue;
         }
         let v = clip(v);
+        // the exit code the wrapper adds at the very end is not a place the check stopped at
+        if k == "ESS_RC" {
+            f.rc = v.trim().parse().ok();
+            continue;
+        }
         f.last_key = k["ESS_".len()..].to_string();
         f.raw.entry(k["ESS_".len()..].to_string()).or_default().push(v.clone());
         match k {
@@ -1940,8 +1947,11 @@ pub(crate) fn build_report(
         sections.extend(db::db_section(facts));
     } else {
         notes.push("서버가 점검 내용을 끝까지 돌려주지 않아 계정·로그인·업데이트·포트 항목은 건너뛰었습니다.".into());
-        if !facts.last_key.is_empty() {
-            notes.push(format!("(점검이 멈춘 곳: ESS_{} 다음. 다시 점검해 보고, 같으면 이 문구를 알려 주세요.)", facts.last_key));
+        let rc = facts.rc.map(|c| format!(", 종료 코드 {c}")).unwrap_or_default();
+        if facts.last_key.is_empty() {
+            notes.push(format!("(점검 내용이 하나도 오지 않았습니다{rc}. 다시 점검해 보고, 같으면 이 문구를 알려 주세요.)"));
+        } else {
+            notes.push(format!("(점검이 멈춘 곳: ESS_{} 다음{rc}. 다시 점검해 보고, 같으면 이 문구를 알려 주세요.)", facts.last_key));
         }
     }
     let accounts = if facts.complete { accounts_of(facts) } else { Vec::new() };
@@ -2134,6 +2144,11 @@ ESS_SYSCTL=kernel.randomize_va_space 1\nESS_SYSCTL=net.ipv4.ip_forward 1\nESS_NT
         assert_eq!(f.listens[3].scope, Scope::Loopback);
         assert_eq!(f.disks, vec![("/var".to_string(), 93)]);
         assert!(!parse_facts("ESS_BEGIN\nESS_OS=x\n").complete, "no ESS_END: the script did not finish");
+        // the exit code the wrapper adds is not "where it stopped": the last real marker is kept, and the code is told separately
+        let cut = parse_facts("ESS_UID=0\nESS_BEGIN\nESS_OS=x\nESS_F2B_BIN=0\nESS_RC=0\n");
+        assert!(!cut.complete);
+        assert_eq!((cut.last_key.as_str(), cut.rc), ("F2B_BIN", Some(0)));
+        assert_eq!(parse_facts("ESS_RC=7\n").last_key, "", "nothing but the exit code came back");
     }
 
     #[test]

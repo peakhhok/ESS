@@ -12,12 +12,15 @@ pub struct Drop {
     pub at: String,
     pub why: String,
     pub hint: String,
+    /// The devices the packet had passed when it stopped (the map draws this much of the way).
+    #[serde(default)]
+    pub path: Vec<String>,
 }
 
 type R<T> = Result<T, Drop>;
 
 fn stop<T>(at: &str, why: impl Into<String>, hint: impl Into<String>) -> R<T> {
-    Err(Drop { at: at.into(), why: why.into(), hint: hint.into() })
+    Err(Drop { at: at.into(), why: why.into(), hint: hint.into(), path: Vec::new() })
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -246,12 +249,19 @@ pub struct Sent {
 /// A packet from `from` (a host, router or switch) to `dst`.
 pub fn send(lab: &Lab, from: &str, dst: u32) -> R<Sent> {
     let mut hops = vec![from.to_string()];
+    send_via(lab, from, dst, &mut hops).map_err(|mut d| {
+        d.path = hops;
+        d
+    })
+}
+
+fn send_via(lab: &Lab, from: &str, dst: u32, hops: &mut Vec<String>) -> R<Sent> {
     let mut cur = from.to_string();
     let mut src_ip: Option<u32> = None;
     for step in 0..16 {
         let d = lab.dev(&cur).expect("device");
         if l3_ifs(d).iter().any(|i| i.ip == dst) {
-            return Ok(Sent { hops, src_ip: src_ip.unwrap_or(dst) });
+            return Ok(Sent { hops: hops.clone(), src_ip: src_ip.unwrap_or(dst) });
         }
         let transit = step > 0;
         if transit {
@@ -270,10 +280,10 @@ pub fn send(lab: &Lab, from: &str, dst: u32) -> R<Sent> {
         if !oif.up {
             return stop(&od.name, format!("{} {} 인터페이스가 꺼져 있어 ARP 에 응답하지 못함", od.name, oif.label()), "`no shutdown` / VLAN 생성 확인");
         }
-        l2_deliver(lab, &cur, &iface.name, &od.name, &oif.name, &mut hops)?;
+        l2_deliver(lab, &cur, &iface.name, &od.name, &oif.name, hops)?;
         hops.push(od.name.clone());
         if next == dst {
-            return Ok(Sent { hops, src_ip: src_ip.unwrap_or(0) });
+            return Ok(Sent { hops: hops.clone(), src_ip: src_ip.unwrap_or(0) });
         }
         cur = od.name.clone();
     }
@@ -304,7 +314,7 @@ impl PingResult {
 pub fn ping(lab: &Lab, from: &str, dst: u32) -> PingResult {
     let sent = match send(lab, from, dst) {
         Ok(s) => s,
-        Err(d) => return PingResult { ok: false, forward: Trace { hops: vec![], drop: Some(d) }, back: None },
+        Err(d) => return PingResult { ok: false, forward: Trace { hops: d.path.clone(), drop: Some(d) }, back: None },
     };
     let forward = Trace { hops: sent.hops, drop: None };
     let target = owner(lab, dst).map(|(d, _)| d.name.clone()).unwrap_or_default();
@@ -315,7 +325,12 @@ pub fn ping(lab: &Lab, from: &str, dst: u32) -> PingResult {
         Ok(b) => PingResult { ok: true, forward, back: Some(Trace { hops: b.hops, drop: None }) },
         Err(mut d) => {
             d.why = format!("돌아오는 길에서 막힘: {}", d.why);
-            PingResult { ok: false, forward, back: Some(Trace { hops: vec![], drop: Some(d) }) }
+            PingResult { ok: false, forward, back: Some(Trace { hops: d.path.clone(), drop: Some(d) }) }
         }
     }
+}
+
+/// Any address of `dev` that a ping can be sent to (first interface with an address).
+pub fn any_ip(lab: &Lab, dev: &str) -> Option<u32> {
+    lab.dev(dev).and_then(|d| l3_ifs(d).first().map(|i| i.ip))
 }
