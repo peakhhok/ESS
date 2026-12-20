@@ -521,6 +521,13 @@ fn activity_list(state: State<AppState>, limit: Option<usize>) -> R<Vec<ess_core
     state.svc.activity_list(limit.unwrap_or(2000).min(20_000)).map_err(e)
 }
 
+/// How many errors were written to the ESS 로그 after `since` (unix seconds): the red mark of the ESS 로그 menu.
+#[tauri::command]
+fn activity_error_count(state: State<AppState>, since: u64) -> R<u32> {
+    let list = state.svc.activity_list(2000).map_err(e)?;
+    Ok(list.iter().filter(|x| x.kind == "error" && x.at > since).count() as u32)
+}
+
 #[tauri::command]
 fn activity_clear(state: State<AppState>) -> R<()> {
     state.svc.activity_clear().map_err(e)
@@ -1368,6 +1375,15 @@ struct SandboxMade {
     failed: Vec<String>,
 }
 
+/// A command that fails after a long job (making a sandbox, turning the recorder on …) is written to the ESS 로그 as an
+/// error, so the reason can still be read after the message on the screen is gone (and the ESS 로그 menu shows a mark).
+fn logged_error<T>(state: &AppState, what: &str, r: R<T>) -> R<T> {
+    if let Err(err) = &r {
+        state.svc.activity("error", &format!("{what} 실패: {err}"), None);
+    }
+    r
+}
+
 fn sandbox_progress(app: &AppHandle, step: &str, pct: Option<f32>) {
     let _ = app.emit("sandbox-progress", json!({ "step": step, "pct": pct }));
 }
@@ -1376,10 +1392,16 @@ fn sandbox_progress(app: &AppHandle, step: &str, pct: Option<f32>) {
 /// its host key, add it to the server list and plant the chosen scenarios. Takes minutes; `sandbox-progress` events say where it is.
 #[tauri::command]
 async fn sandbox_create(app: AppHandle, state: State<'_, AppState>, name: String, source: String, scenarios: Vec<String>) -> R<SandboxMade> {
+    let what = format!("샌드박스 만들기 ({name})");
+    let r = sandbox_create_run(app, &state, name, source, scenarios).await;
+    logged_error(&state, &what, r)
+}
+
+async fn sandbox_create_run(app: AppHandle, state: &AppState, name: String, source: String, scenarios: Vec<String>) -> R<SandboxMade> {
     let _busy = SandboxBusy::take()?;
     let airgap = state.svc.settings().map_err(e)?.airgap;
     let src = if let Some(n) = source.strip_prefix("online:") {
-        require_online(&state)?;
+        require_online(state)?;
         ess_ssh::sandbox::Source::Online(n.to_string())
     } else if source == "file" {
         let p = SANDBOX_IMAGE.lock().unwrap_or_else(|e| e.into_inner()).take().ok_or("이미지 파일을 먼저 고르세요 / Pick the image file first.")?;
@@ -1442,10 +1464,14 @@ async fn sandbox_create(app: AppHandle, state: State<'_, AppState>, name: String
 
 #[tauri::command]
 async fn sandbox_start(state: State<'_, AppState>, id: String) -> R<()> {
-    let _busy = SandboxBusy::take()?;
-    let s = state.svc.sandbox(&id).map_err(e)?;
-    let (d, p) = (s.distro.clone(), s.port);
-    wsl_blocking(move |r| ess_ssh::sandbox::start(r, &d, p)).await
+    let r: R<_> = async {
+        let _busy = SandboxBusy::take()?;
+        let s = state.svc.sandbox(&id).map_err(e)?;
+        let (d, p) = (s.distro.clone(), s.port);
+        wsl_blocking(move |r| ess_ssh::sandbox::start(r, &d, p)).await
+    }
+    .await;
+    logged_error(&state, "샌드박스 시작", r)
 }
 
 #[tauri::command]
@@ -1457,26 +1483,30 @@ async fn sandbox_stop(state: State<'_, AppState>, id: String) -> R<()> {
 /// Back to how it was when it was made, then the scenarios chosen for it are planted again.
 #[tauri::command]
 async fn sandbox_reset(state: State<'_, AppState>, id: String) -> R<SandboxMadeAgain> {
-    let _busy = SandboxBusy::take()?;
-    let s = state.svc.sandbox(&id).map_err(e)?;
-    let dir = state.svc.sandbox_dir(&id).map_err(e)?;
-    let (d, p) = (s.distro.clone(), s.port);
-    wsl_blocking(move |r| ess_ssh::sandbox::reset(r, &d, &dir, p)).await?;
-    // the server's host key is new after the import: trust it again
-    if let Ok(k) = ess_ssh::scan_host_key(&[], "127.0.0.1", s.port, Duration::from_secs(10)).await {
-        let _ = state.svc.trust_host_key(&s.server_id, &k.fingerprint);
+    let r: R<_> = async {
+        let _busy = SandboxBusy::take()?;
+        let s = state.svc.sandbox(&id).map_err(e)?;
+        let dir = state.svc.sandbox_dir(&id).map_err(e)?;
+        let (d, p) = (s.distro.clone(), s.port);
+        wsl_blocking(move |r| ess_ssh::sandbox::reset(r, &d, &dir, p)).await?;
+        // the server's host key is new after the import: trust it again
+        if let Ok(k) = ess_ssh::scan_host_key(&[], "127.0.0.1", s.port, Duration::from_secs(10)).await {
+            let _ = state.svc.trust_host_key(&s.server_id, &k.fingerprint);
+        }
+        let airgap = state.svc.settings().map_err(e)?.airgap;
+        let w = ess_core::scenarios::Where { airgap, engine: "wsl", family: ess_core::sandbox::family_for_base(&s.base) };
+        let mut run = ess_ssh::sandbox::ScenarioRun::default();
+        if !s.scenarios.is_empty() {
+            run = match state.svc.terminal_target(&s.server_id) {
+                Ok((server, key, _)) => ess_ssh::sandbox::apply_scenarios(&server, &key, &s.scenarios, w, ess_ssh::Timeouts::default()).await.unwrap_or_else(|_| ess_ssh::sandbox::ScenarioRun { applied: vec![], failed: s.scenarios.clone() }),
+                Err(_) => ess_ssh::sandbox::ScenarioRun { applied: vec![], failed: s.scenarios.clone() },
+            };
+        }
+        state.svc.activity("sandbox", &format!("샌드박스를 처음 상태로 되돌렸습니다: {}", s.name), Some(&s.server_id));
+        Ok(SandboxMadeAgain { applied: run.applied, failed: run.failed })
     }
-    let airgap = state.svc.settings().map_err(e)?.airgap;
-    let w = ess_core::scenarios::Where { airgap, engine: "wsl", family: ess_core::sandbox::family_for_base(&s.base) };
-    let mut run = ess_ssh::sandbox::ScenarioRun::default();
-    if !s.scenarios.is_empty() {
-        run = match state.svc.terminal_target(&s.server_id) {
-            Ok((server, key, _)) => ess_ssh::sandbox::apply_scenarios(&server, &key, &s.scenarios, w, ess_ssh::Timeouts::default()).await.unwrap_or_else(|_| ess_ssh::sandbox::ScenarioRun { applied: vec![], failed: s.scenarios.clone() }),
-            Err(_) => ess_ssh::sandbox::ScenarioRun { applied: vec![], failed: s.scenarios.clone() },
-        };
-    }
-    state.svc.activity("sandbox", &format!("샌드박스를 처음 상태로 되돌렸습니다: {}", s.name), Some(&s.server_id));
-    Ok(SandboxMadeAgain { applied: run.applied, failed: run.failed })
+    .await;
+    logged_error(&state, "샌드박스 초기화", r)
 }
 
 /// Ask a running sandbox which of its planted problems are fixed by now (read only).
@@ -1502,16 +1532,20 @@ struct SandboxMadeAgain {
 /// the distro (WSL is gone, or the distro is already gone).
 #[tauri::command]
 async fn sandbox_delete(state: State<'_, AppState>, id: String, force: bool) -> R<()> {
-    let _busy = SandboxBusy::take()?;
-    let s = state.svc.sandbox(&id).map_err(e)?;
-    let dir = state.svc.sandbox_dir(&id).map_err(e)?;
-    let d = s.distro.clone();
-    if let Err(err) = wsl_blocking(move |r| ess_ssh::sandbox::delete(r, &d, &dir)).await {
-        if !force {
-            return Err(err);
+    let r: R<_> = async {
+        let _busy = SandboxBusy::take()?;
+        let s = state.svc.sandbox(&id).map_err(e)?;
+        let dir = state.svc.sandbox_dir(&id).map_err(e)?;
+        let d = s.distro.clone();
+        if let Err(err) = wsl_blocking(move |r| ess_ssh::sandbox::delete(r, &d, &dir)).await {
+            if !force {
+                return Err(err);
+            }
         }
+        state.svc.sandbox_forget(&id).map_err(e)
     }
-    state.svc.sandbox_forget(&id).map_err(e)
+    .await;
+    logged_error(&state, "샌드박스 삭제", r)
 }
 
 /// Remember which window a terminal belongs to: it is closed with that window.
@@ -2199,9 +2233,11 @@ async fn rec_history(state: State<'_, AppState>, server_id: String, hours: u64) 
 async fn rec_install(state: State<'_, AppState>, server_id: String, sudo_password: Option<String>, use_login_password: bool) -> R<ess_ssh::RecChange> {
     let (server, key, via) = state.svc.terminal_target(&server_id).map_err(e)?;
     let pw = pick_sudo(&state.svc, &server_id, &key, sudo_password, use_login_password);
-    let rep = ess_ssh::rec_install(&server, &key, &via, pw.as_deref(), ess_ssh::Timeouts::default()).await.map_err(e)?;
+    let rep = logged_error(&state, "서버 상태 기록 켜기", ess_ssh::rec_install(&server, &key, &via, pw.as_deref(), ess_ssh::Timeouts::default()).await.map_err(e))?;
     if rep.ok {
         state.svc.activity("change", "서버 상태 기록을 켰습니다", Some(&server_id));
+    } else if !matches!(rep.admin, ess_ssh::Admin::NeedPassword | ess_ssh::Admin::WrongPassword) {
+        state.svc.activity("error", &format!("서버 상태 기록 켜기 실패: {}", rep.detail), Some(&server_id));
     }
     Ok(rep)
 }
@@ -2211,9 +2247,11 @@ async fn rec_install(state: State<'_, AppState>, server_id: String, sudo_passwor
 async fn rec_remove(state: State<'_, AppState>, server_id: String, keep_data: bool, sudo_password: Option<String>, use_login_password: bool) -> R<ess_ssh::RecChange> {
     let (server, key, via) = state.svc.terminal_target(&server_id).map_err(e)?;
     let pw = pick_sudo(&state.svc, &server_id, &key, sudo_password, use_login_password);
-    let rep = ess_ssh::rec_remove(&server, &key, &via, pw.as_deref(), keep_data, ess_ssh::Timeouts::default()).await.map_err(e)?;
+    let rep = logged_error(&state, "서버 상태 기록 끄기", ess_ssh::rec_remove(&server, &key, &via, pw.as_deref(), keep_data, ess_ssh::Timeouts::default()).await.map_err(e))?;
     if rep.ok {
         state.svc.activity("change", "서버 상태 기록을 껐습니다", Some(&server_id));
+    } else if !matches!(rep.admin, ess_ssh::Admin::NeedPassword | ess_ssh::Admin::WrongPassword) {
+        state.svc.activity("error", &format!("서버 상태 기록 끄기 실패: {}", rep.detail), Some(&server_id));
     }
     Ok(rep)
 }
@@ -3210,6 +3248,7 @@ pub fn run() {
             report_saved_delete,
             report_saved_delete_server,
             activity_clear,
+            activity_error_count,
             remove_server,
             update_settings,
             scan_server_host_key,

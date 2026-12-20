@@ -60,6 +60,7 @@ async function load(): Promise<Overview> {
   overview = await api.overview();
   workspace = overview.workspace === true;
   setAirgap(overview.settings.airgap === true);
+  window.setTimeout(() => void refreshErrBadge(), 0);
   return overview;
 }
 
@@ -249,6 +250,30 @@ function attachNavDrag(el: HTMLElement, id: string, handle: HTMLElement = el, sc
   });
 }
 
+// The red "!" on the ESS 로그 menu: errors written to the log since the log page was last opened (kept on this PC).
+let errUnseen = 0;
+const ERR_SEEN_KEY = "ess.errSeen";
+function errSeenAt(): number {
+  try { return Number(localStorage.getItem(ERR_SEEN_KEY) ?? "0") || 0; } catch { return 0; }
+}
+function markErrSeen() {
+  try { localStorage.setItem(ERR_SEEN_KEY, String(Math.floor(Date.now() / 1000))); } catch { /* the mark just stays */ }
+  if (errUnseen !== 0) { errUnseen = 0; paintNav(); }
+}
+let errBusy = false;
+async function refreshErrBadge() {
+  if (errBusy || !overview) return;
+  errBusy = true;
+  try {
+    if (view === "esslog") { markErrSeen(); return; }
+    const n = await api.activityErrorCount(errSeenAt());
+    if (n !== errUnseen) { errUnseen = n; paintNav(); }
+  } catch { /* locked or offline: no mark */ } finally { errBusy = false; }
+}
+let errSoon: number | undefined;
+window.addEventListener("ess-cmd-failed", () => { window.clearTimeout(errSoon); errSoon = window.setTimeout(() => void refreshErrBadge(), 700); });
+window.setInterval(() => void refreshErrBadge(), 30_000);
+
 function paintNav() {
   if (!overview) return;
   const keepScroll = nav.querySelector<HTMLElement>(".nav-scroll")?.scrollTop ?? 0; // a repaint must not jump the menu back to the top
@@ -313,7 +338,7 @@ function paintNav() {
     ...(!workspace ? { network: pageGroup("network", t("🌐 네트워크"), [["netmap", t("🗺 구성도")], ["switch", t("🔀 스위치 연결")]]) } : {}),
     ...(sandboxMenuOn() && !workspace ? { sandbox: pageGroup("sandbox", t("🧪 샌드박스"), [["sandbox", t("🐧 리눅스")], ["netlab", t("🔀 스위치")]]) } : {}),
     security: workspace ? item("security", t("🔍 보안 리포트")) : pageGroup("security", t("🔍 보안 리포트"), [["security", "📝 " + t("리포트 생성")], ["fleet", t("🧭 일괄 점검")], ["saved", t("🗂 저장된 리포트")], ["vulns", t("🛡 취약점")]]),
-    ops: pageGroup("ops", t("🛠 서버 운영"), [["services", t("🧩 서비스")], ["containers", t("🐳 컨테이너")], ["updates", t("⬆ 업데이트")], ["schedules", t("⏰ 예약 작업")], ["accounts", t("👤 계정 목록")], ["certs", t("🔐 인증서")], ["batch", t("📜 일괄 작업")]]), tools: item("tools", t("🧰 운용 도구")), esslog: item("esslog", t("📋 ESS 로그")), ...(orgOn ? { org: orgIsHost ? pageGroup("org", t("🏢 조직"), [["org", "👥 " + t("구성원")], ["orgservers", "🖥 " + t("서버")], ["orggrants", "🎫 " + t("접속 권한")], ["orgsessions", "🎬 " + t("세션 기록")], ["orgaudit", "📒 " + t("감사")], ["orgsettings", "⚙ " + t("조직 설정")]]) : item("org", t("🏢 조직")) } : {}), settings: item("settings", t("⚙  설정")),
+    ops: pageGroup("ops", t("🛠 서버 운영"), [["services", t("🧩 서비스")], ["containers", t("🐳 컨테이너")], ["updates", t("⬆ 업데이트")], ["schedules", t("⏰ 예약 작업")], ["accounts", t("👤 계정 목록")], ["certs", t("🔐 인증서")], ["batch", t("📜 일괄 작업")]]), tools: item("tools", t("🧰 운용 도구")), esslog: (() => { const b = item("esslog", t("📋 ESS 로그")); if (errUnseen > 0 && view !== "esslog") b.append(h("span", { class: "badge bad", title: t("새 오류가 {0}건 있습니다. 눌러서 확인하세요", errUnseen) }, "!")); return b; })(), ...(orgOn ? { org: orgIsHost ? pageGroup("org", t("🏢 조직"), [["org", "👥 " + t("구성원")], ["orgservers", "🖥 " + t("서버")], ["orggrants", "🎫 " + t("접속 권한")], ["orgsessions", "🎬 " + t("세션 기록")], ["orgaudit", "📒 " + t("감사")], ["orgsettings", "⚙ " + t("조직 설정")]]) : item("org", t("🏢 조직")) } : {}), settings: item("settings", t("⚙  설정")),
   };
   const order = navOrder();
   // the menu scrolls by itself when everything is open; the Claude Code and version buttons below stay in place
@@ -405,7 +430,7 @@ function paintContent() {
   else if (view === "sudo") renderSudo(content, overview);
   else if (view === "keys") renderKeys(content, overview, reload);
   else if (view === "tools") renderTools(content, overview);
-  else if (view === "esslog") renderEssLog(content);
+  else if (view === "esslog") { renderEssLog(content); markErrSeen(); }
   else if (isOrgView(view)) { setOrgTab(ORG_TABS[view]); void renderOrg(content, overview, async (id) => {
     await load();
     view = "servers";

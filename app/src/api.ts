@@ -9,7 +9,14 @@ const AS_IS = new Set(["batch_stage", "batch_unstage", "batch_start", "batch_sta
 /** `invoke`, with the sentences the backend wrote (Korean) shown in the language in use. */
 async function invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
   // Errors are passed on as they are (the screens show them through `errText`, which translates).
-  const r = await tauriInvoke<T>(cmd, args);
+  let r: T;
+  try {
+    r = await tauriInvoke<T>(cmd, args);
+  } catch (err) {
+    // a command that failed may have written an error to the ESS 로그: let the menu look again
+    if (cmd !== "activity_error_count") window.dispatchEvent(new Event("ess-cmd-failed"));
+    throw err;
+  }
   return AS_IS.has(cmd) ? r : trDeep(r);
 }
 
@@ -984,6 +991,7 @@ export const api = {
   reportSavedDeleteServer: (serverId: string) => invoke<number>("report_saved_delete_server", { serverId }),
   activityList: (limit?: number) => invoke<ActivityEntry[]>("activity_list", { limit: limit ?? null }),
   activityClear: () => invoke<void>("activity_clear"),
+  activityErrorCount: (since: number) => invoke<number>("activity_error_count", { since }),
   setSessionLog: (serverId: string, on: boolean) => invoke<void>("set_session_log", { serverId, on }),
   sessionLogList: (serverId: string | null) => invoke<SessionLogInfo[]>("session_log_list", { serverId }),
   sessionLogRead: (id: string) => invoke<SessionLogText>("session_log_read", { id }),

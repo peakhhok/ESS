@@ -337,13 +337,20 @@ pub fn setup_script(port: u16, public_key: &str) -> Result<String> {
         r##"LC_ALL=C; export LC_ALL
 PORT={port}; U={SANDBOX_USER}; KEY='{public_key}'
 pm() {{ if command -v apt-get >/dev/null 2>&1; then echo apt; elif command -v dnf >/dev/null 2>&1; then echo dnf; elif command -v apk >/dev/null 2>&1; then echo apk; elif command -v zypper >/dev/null 2>&1; then echo zypper; elif command -v pacman >/dev/null 2>&1; then echo pacman; else echo none; fi; }}
+LOG=/tmp/ess-setup.log; : > "$LOG" 2>/dev/null
+# Arch images come with an empty package keyring and no usable mirror: without these two steps pacman refuses everything
+arch_prep() {{
+  [ -d /etc/pacman.d/gnupg ] && [ -s /etc/pacman.d/gnupg/pubring.gpg ] || {{ pacman-key --init; pacman-key --populate archlinux; }}
+  grep -qs '^Server' /etc/pacman.d/mirrorlist || sed -i 's/^#Server/Server/' /etc/pacman.d/mirrorlist
+  grep -qs '^Server' /etc/pacman.d/mirrorlist || echo 'Server = https://geo.mirror.pkgbuild.com/$repo/os/$arch' >> /etc/pacman.d/mirrorlist
+}}
 need() {{
   case "$(pm)" in
-    apt) DEBIAN_FRONTEND=noninteractive apt-get update -qq >/dev/null 2>&1; DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "$@" >/dev/null 2>&1 ;;
-    dnf) dnf install -y -q "$@" >/dev/null 2>&1 ;;
-    apk) apk add -q "$@" >/dev/null 2>&1 ;;
-    zypper) zypper -n -q install "$@" >/dev/null 2>&1 ;;
-    pacman) pacman -Sy --noconfirm "$@" >/dev/null 2>&1 ;;
+    apt) DEBIAN_FRONTEND=noninteractive apt-get update -qq >>"$LOG" 2>&1; DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "$@" >>"$LOG" 2>&1 ;;
+    dnf) dnf install -y -q "$@" >>"$LOG" 2>&1 ;;
+    apk) apk add -q "$@" >>"$LOG" 2>&1 ;;
+    zypper) zypper -n -q install "$@" >>"$LOG" 2>&1 ;;
+    pacman) arch_prep >>"$LOG" 2>&1; pacman -Sy --noconfirm --needed "$@" >>"$LOG" 2>&1 ;;
     *) return 1 ;;
   esac
 }}
@@ -352,7 +359,7 @@ if [ -z "$SSHD" ]; then
   case "$(pm)" in apk) need openssh ;; *) need openssh-server ;; esac
   SSHD=$(command -v sshd 2>/dev/null || ls /usr/sbin/sshd 2>/dev/null)
 fi
-[ -n "$SSHD" ] || {{ echo ESS_ERR_NOSSHD; exit 1; }}
+[ -n "$SSHD" ] || {{ echo ESS_ERR_NOSSHD; echo "ESS_DETAIL=$(grep -v '^[[:space:]]*$' "$LOG" 2>/dev/null | tail -n 1 | cut -c1-200)"; exit 1; }}
 command -v sudo >/dev/null 2>&1 || need sudo
 command -v sudo >/dev/null 2>&1 || {{ echo ESS_ERR_NOSUDO; exit 1; }}
 id "$U" >/dev/null 2>&1 || useradd -m -s /bin/bash "$U" >/dev/null 2>&1 || adduser -D -s /bin/sh "$U" >/dev/null 2>&1 || adduser --disabled-password --gecos '' "$U" >/dev/null 2>&1
@@ -389,7 +396,12 @@ pub fn setup_failure(out: &str) -> String {
         ("ESS_ERR_SSHDCONF", "sshd 설정이 올바르지 않습니다."),
     ] {
         if out.lines().any(|l| l.trim() == m) {
-            return t.into();
+            // what the package manager last said, when the script passed it on
+            let d = out.lines().find_map(|l| l.trim().strip_prefix("ESS_DETAIL=")).map(str::trim).filter(|d| !d.is_empty());
+            return match d {
+                Some(d) => format!("{t} (설치 중 마지막 메시지: {d})"),
+                None => t.into(),
+            };
         }
     }
     "샌드박스 설정에 실패했습니다.".into()
@@ -797,6 +809,24 @@ mod tests {
         assert_eq!(l, vec![Installed { distro: "ess-lab-a1".into(), running: false }, Installed { distro: "ess-lab-b2".into(), running: true }]);
         let none = Fake::new(vec![("--list --quiet", 1, u16le("Windows Subsystem for Linux has no installed distributions."))]);
         assert!(installed(&none).unwrap().is_empty());
+    }
+
+    #[test]
+    fn the_setup_script_is_valid_shell_and_a_failed_install_names_its_last_message() {
+        let s = setup_script(22201, "ssh-ed25519 AAAAC3Nza lab@x").unwrap();
+        assert!(s.contains("pacman-key --init") && s.contains("pacman-key --populate archlinux"), "Arch needs its keyring set up first");
+        let dir = std::env::temp_dir().join(format!("ess-setup-sh-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("setup.sh");
+        std::fs::write(&f, &s).unwrap();
+        let ok = std::process::Command::new("sh").arg("-n").arg(&f).status();
+        let _ = std::fs::remove_dir_all(&dir);
+        if let Ok(st) = ok {
+            assert!(st.success(), "the setup script must parse");
+        }
+        let m = setup_failure("ESS_ERR_NOSSHD\nESS_DETAIL=error: failed retrieving file 'openssh.pkg.tar.zst'\n");
+        assert!(m.contains("sshd") && m.contains("failed retrieving file"), "{m}");
+        assert!(!setup_failure("ESS_ERR_NOSSHD\nESS_DETAIL=\n").contains("마지막 메시지"));
     }
 
     #[test]

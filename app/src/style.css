@@ -1776,3 +1776,5 @@ pre.folded { max-height: none !important; overflow: hidden !important; }
 .rh-tip .rh-top { color: var(--muted); }
 .rh-x { display: flex; justify-content: space-between; font-size: 10px; color: var(--muted); margin-top: 2px; }
 @media (max-width: 900px) { .rh-charts { grid-template-columns: 1fr; } }
+.badge.bad { background: var(--danger); color: #fff; }
+.al-kind[data-kind="error"] { background: var(--danger); color: #fff; }

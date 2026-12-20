@@ -18,6 +18,7 @@ const KINDS: [string, string][] = [
   ["check", "점검"],
   ["settings", "설정"],
   ["backup", "백업"],
+  ["error", "오류"],
 ];
 const kindLabel = (k: string) => t(KINDS.find(([id]) => id === k)?.[1] ?? "기타");
 
