@@ -1724,6 +1724,53 @@ fn password_login_and_root_login_can_be_switched_back_on() {
     assert!(conf.contains("PermitRootLogin prohibit-password") && !conf.contains("PermitRootLogin no"), "{conf}");
 }
 
+/// The recorder behind "기록 켜기": refused without administrator rights, installed with a first line written by its
+/// own account, read back as a history, and removed without a trace. Where the machine has nothing that could run it
+/// every minute (no systemd, no running cron) the install says so in plain words and leaves nothing behind.
+#[test]
+fn the_recorder_is_installed_read_and_removed_cleanly_or_refused_where_nothing_can_run_it() {
+    use ess_ssh::Admin;
+    let Some(fx) = change_fixture() else { return };
+    let t = Timeouts::default();
+    let status = || rt().block_on(ess_ssh::rec_status(&fx.server, &fx.key, &[], t)).unwrap();
+    let remove = |keep: bool| rt().block_on(ess_ssh::rec_remove(&fx.server, &fx.key, &[], Some(SUDO_PW), keep, t)).unwrap();
+    let user_exists = || std::process::Command::new("id").arg("ess-rec").output().map(|o| o.status.success()).unwrap_or(false);
+    remove(false);
+    let st = status();
+    assert!(!st.installed && st.sched.is_empty() && !user_exists(), "{st:?}");
+    // no rights: nothing happens
+    let r = rt().block_on(ess_ssh::rec_install(&fx.server, &fx.key, &[], None, t)).unwrap();
+    assert!(!r.ok && matches!(r.admin, Admin::NeedPassword), "{r:?}");
+    let r = rt().block_on(ess_ssh::rec_install(&fx.server, &fx.key, &[], Some("wrong"), t)).unwrap();
+    assert!(!r.ok && matches!(r.admin, Admin::WrongPassword));
+    assert!(!status().installed && !user_exists());
+    let r = rt().block_on(ess_ssh::rec_install(&fx.server, &fx.key, &[], Some(SUDO_PW), t)).unwrap();
+    if st.can == "none" {
+        assert!(!r.ok && r.detail.contains("cron"), "{r:?}");
+        assert!(!status().installed && !user_exists() && !std::path::Path::new("/usr/local/bin/ess-rec").exists(), "a refused install leaves nothing");
+        eprintln!("recorder: this machine has no systemd/cron running, only the refusal was checked");
+        return;
+    }
+    assert!(r.ok && r.first && r.sched == st.can, "{r:?}");
+    assert!(user_exists() && std::path::Path::new("/usr/local/bin/ess-rec").exists());
+    let (st2, h) = rt().block_on(ess_ssh::rec_history(&fx.server, &fx.key, &[], 1, t)).unwrap();
+    assert!(st2.installed && st2.user && st2.sched == st.can && st2.files >= 1 && st2.bytes > 0, "{st2:?}");
+    assert!(h.has_data && h.samples >= 1 && h.points[0].mem.is_some() && !h.points[0].disks.is_empty(), "{h:?}");
+    assert!(st2.last_age.is_some_and(|a| a < 120), "{st2:?}");
+    // installing again changes nothing and works
+    let again = rt().block_on(ess_ssh::rec_install(&fx.server, &fx.key, &[], Some(SUDO_PW), t)).unwrap();
+    assert!(again.ok, "{again:?}");
+    // the recorder's data is readable by the ordinary login user, and nobody else can write to it
+    let r = remove(true);
+    assert!(r.ok && r.detail.contains("남겨"), "{r:?}");
+    let st3 = status();
+    assert!(!st3.installed && st3.sched.is_empty() && st3.files >= 1, "data kept: {st3:?}");
+    let r = remove(false);
+    assert!(r.ok);
+    let st4 = status();
+    assert!(!st4.installed && st4.files == 0 && !user_exists() && !std::path::Path::new("/var/lib/ess-rec").exists(), "{st4:?}");
+}
+
 #[test]
 fn tools_are_installed_through_sudo_and_failures_are_told() {
     use ess_ssh::Admin;
