@@ -1820,3 +1820,6 @@ pre.folded { max-height: none !important; overflow: hidden !important; }
 .lab-ping select { width: auto; background: var(--panel-2); border: 1px solid var(--line); border-radius: 6px; padding: 3px 6px; }
 .lab-pingtext.ok { color: var(--accent); }
 .lab-pingtext.bad { color: var(--danger); }
+.lab-link.down { stroke: var(--danger); stroke-dasharray: 4 5; }
+.lab-off { fill: var(--danger); }
+.lab-node.plain { cursor: default; }

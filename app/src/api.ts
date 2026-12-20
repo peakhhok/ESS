@@ -4,7 +4,7 @@ import { emit as tauriEmit, listen, type UnlistenFn } from "@tauri-apps/api/even
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 
 /** Commands whose answer is data (logs, files, chats) or is translated where it is drawn (the security report). */
-const AS_IS = new Set(["batch_stage", "batch_unstage", "batch_start", "batch_state", "batch_output", "batch_continue", "batch_stop", "batch_export_csv", "save_export", "batch_open_folder", "vuln_scan", "vuln_latest", "open_window", "window_count", "diagram_get", "diagram_save", "lab_templates", "lab_status", "lab_exec", "lab_check", "netlab_list", "netlab_start", "netlab_exec", "netlab_complete", "netlab_commands", "netlab_test", "netlab_solution", "security_report", "certs_list", "report_notes", "fetch_logs", "log_sources", "custom_log_list", "custom_log_files", "browser_list", "local_list", "local_roots", "browser_read_text", "browser_search", "chat_get", "chat_list", "ai_ask", "overview", "forward_list", "command_help", "terminal_write", "account_names", "account_history", "session_log_read", "session_log_list", "activity_list", "report_saved_list", "report_saved_latest", "services_list", "service_status", "containers_list", "container_logs", "updates_list", "account_list", "report_saved_read", "command_save", "command_delete", "command_order", "org_call", "serial_ports", "console_save", "console_delete", "rdp_save", "rdp_delete", "rdp_connect"]);
+const AS_IS = new Set(["batch_stage", "batch_unstage", "batch_start", "batch_state", "batch_output", "batch_continue", "batch_stop", "batch_export_csv", "save_export", "batch_open_folder", "vuln_scan", "vuln_latest", "open_window", "window_count", "diagram_get", "diagram_save", "lab_templates", "lab_status", "lab_exec", "lab_check", "netlab_list", "netlab_start", "netlab_exec", "netlab_complete", "netlab_commands", "netlab_test", "netlab_solution", "netlab_graph", "netlab_ping", "security_report", "certs_list", "report_notes", "fetch_logs", "log_sources", "custom_log_list", "custom_log_files", "browser_list", "local_list", "local_roots", "browser_read_text", "browser_search", "chat_get", "chat_list", "ai_ask", "overview", "forward_list", "command_help", "terminal_write", "account_names", "account_history", "session_log_read", "session_log_list", "activity_list", "report_saved_list", "report_saved_latest", "services_list", "service_status", "containers_list", "container_logs", "updates_list", "account_list", "report_saved_read", "command_save", "command_delete", "command_order", "org_call", "serial_ports", "console_save", "console_delete", "rdp_save", "rdp_delete", "rdp_connect"]);
 
 /** `invoke`, with the sentences the backend wrote (Korean) shown in the language in use. */
 async function invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
@@ -789,6 +789,11 @@ export interface NetlabDevice { name: string; kind: "switch" | "router" | "host"
 export interface NetlabStarted { id: string; title: string; story: string; devices: NetlabDevice[]; goals: string[]; prompts: Record<string, string> }
 export interface NetlabCmd { usage: string; desc: string }
 export interface NetlabCommands { mode: string; tip: string; items: NetlabCmd[] }
+export interface NetlabLinkView { a: string; ap: string; a_note: string; b: string; bp: string; b_note: string; down: boolean }
+export interface NetlabGraph { links: NetlabLinkView[] }
+export interface NetlabDrop { at: string; why: string; hint: string; path: string[] }
+export interface NetlabTrace { hops: string[]; drop: NetlabDrop | null }
+export interface NetlabPing { ok: boolean; forward: NetlabTrace; back: NetlabTrace | null }
 export interface NetlabGoalResult { label: string; expect: boolean; reached: boolean; pass: boolean; detail: string; hint: string }
 
 export interface BackupSummary { created_at: number; includes: BackupOptions; servers: number; keys: number; passwords: number; sudo: number; history: number; report_notes: number; chats: number; commands: number; consoles: number; rdp?: number; org?: boolean }
@@ -882,6 +887,8 @@ export const api = {
   netlabComplete: (device: string, line: string) => invoke<{ line: string; options: string[] }>("netlab_complete", { device, line }),
   netlabCommands: (device: string) => invoke<NetlabCommands>("netlab_commands", { device }),
   netlabTest: () => invoke<NetlabGoalResult[]>("netlab_test"),
+  netlabGraph: () => invoke<NetlabGraph>("netlab_graph"),
+  netlabPing: (from: string, to: string) => invoke<NetlabPing>("netlab_ping", { from, to }),
   netlabSolution: () => invoke<{ device: string; commands: string[] }[]>("netlab_solution"),
   consoleSave: (device: Console) => invoke<Console[]>("console_save", { device }),
   consoleDelete: (id: string) => invoke<Console[]>("console_delete", { id }),

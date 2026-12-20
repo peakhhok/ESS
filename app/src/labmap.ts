@@ -1,6 +1,6 @@
 // 리눅스 랩의 구성도: 연습의 노드·네트워크를 판 위에 그려 "지금 어떻게 이어져 있는지"를 한눈에 보여 주고,
 // 보낸 패킷(ping)이 가는 길을 움직여 보여 준다. 그림은 연습 카탈로그(템플릿)에서 자동으로 배치한다.
-import type { LabNodeState, LabTemplate } from "./api";
+import type { LabNodeState, LabTemplate, NetlabGraph, NetlabPing, NetlabStarted } from "./api";
 import { t } from "./i18n";
 
 const NS = "http://www.w3.org/2000/svg";
@@ -163,4 +163,102 @@ function animate(dot: SVGElement, pts: Pos[]) {
     requestAnimationFrame(step);
   };
   requestAnimationFrame(step);
+}
+
+// ---------------------------------------------------------------------------------------------
+// IOS 시뮬레이션의 구성도: 장비끼리 케이블로 이어진 그림. 명령을 칠 때마다 케이블 끝의 설정(주소·VLAN·꺼짐)이 바뀌어 보이고,
+// 보낸 ping 은 실제로 지나간 길을 따라 그려지며 막히면 막힌 장비에 ✖ 가 붙는다.
+// ---------------------------------------------------------------------------------------------
+export interface SimOpts { active: string; ping: { from: string; to: string; r: NetlabPing } | null; onPick: (dev: string) => void }
+
+const SIM_COL = 340, SIM_ROW = 140;
+
+export function simLayout(devices: NetlabStarted["devices"], graph: NetlabGraph): { pos: Map<string, Pos>; width: number; height: number } {
+  const adj = new Map<string, string[]>();
+  for (const d of devices) adj.set(d.name, []);
+  for (const l of graph.links) { adj.get(l.a)?.push(l.b); adj.get(l.b)?.push(l.a); }
+  const depth = new Map<string, number>();
+  const roots = [...devices.filter((d) => d.kind === "router"), ...devices.filter((d) => d.kind === "switch"), ...devices];
+  for (const r of roots) {
+    if (depth.has(r.name)) continue;
+    const base = depth.size ? Math.max(...depth.values()) + 1 : 0;
+    depth.set(r.name, base);
+    const q = [r.name];
+    while (q.length) {
+      const c = q.shift()!;
+      for (const n of adj.get(c) ?? []) if (!depth.has(n)) { depth.set(n, depth.get(c)! + 1); q.push(n); }
+    }
+  }
+  const rows = new Map<number, number>();
+  const pos = new Map<string, Pos>();
+  for (const d of devices) {
+    const col = depth.get(d.name) ?? 0;
+    const r = rows.get(col) ?? 0;
+    rows.set(col, r + 1);
+    pos.set(d.name, { x: 80 + col * SIM_COL, y: 50 + r * SIM_ROW });
+  }
+  // a column with a single device sits in the middle of the tallest column
+  const tallest = Math.max(1, ...rows.values());
+  for (const d of devices) {
+    const col = depth.get(d.name) ?? 0;
+    const n = rows.get(col) ?? 1;
+    const p = pos.get(d.name)!;
+    p.y += ((tallest - n) * SIM_ROW) / 2;
+  }
+  const xs = [...pos.values()].map((p) => p.x), ys = [...pos.values()].map((p) => p.y);
+  return { pos, width: Math.max(...xs, 80) + 80, height: Math.max(...ys, 50) + 60 };
+}
+
+export function simMap(devices: NetlabStarted["devices"], graph: NetlabGraph, o: SimOpts): SVGElement {
+  const lay = simLayout(devices, graph);
+  const svg = s("svg", { class: "lab-map sim-map", viewBox: `0 0 ${lay.width} ${lay.height}`, role: "img", "aria-label": t("연습 구성도"), style: `width:${lay.width}px;max-width:100%;height:auto;margin:0 auto` });
+  for (const l of graph.links) {
+    const a = lay.pos.get(l.a), b = lay.pos.get(l.b);
+    if (!a || !b) continue;
+    svg.append(s("line", { x1: a.x, y1: a.y, x2: b.x, y2: b.y, class: `lab-link${l.down ? " down" : ""}`, "data-link": `${l.a}-${l.b}` }));
+    const end = (p: Pos, q: Pos, port: string, note: string) => {
+      const dx = q.x - p.x, dy = q.y - p.y, len = Math.hypot(dx, dy) || 1;
+      // just outside the device's box along the cable
+      const ux = dx / len, uy = dy / len;
+      const edge = Math.min(ux ? 50 / Math.abs(ux) : Infinity, uy ? 24 / Math.abs(uy) : Infinity);
+      const x = p.x + ux * (edge + 56), y = p.y + uy * (edge + 56);
+      svg.append(s("text", { x, y: y - 3, class: "lab-ip", "text-anchor": "middle" }, port));
+      if (note) svg.append(s("text", { x, y: y + 10, class: `lab-sub${note === "꺼짐" ? " lab-off" : ""}`, "text-anchor": "middle" }, note));
+    };
+    end(a, b, l.ap, l.a_note);
+    end(b, a, l.bp, l.b_note);
+  }
+  for (const d of devices) {
+    const p = lay.pos.get(d.name)!;
+    const icon = d.kind === "switch" ? "🔀" : d.kind === "router" ? "📡" : "🖥";
+    const g = s("g", { class: `lab-node ${d.kind} up${o.active === d.name ? " on" : ""}${d.console ? "" : " plain"}`, "data-map-node": d.name, tabindex: 0, role: "button", "aria-label": d.name });
+    g.append(
+      s("rect", { x: p.x - 50, y: p.y - 24, width: 100, height: 48, rx: 10 }),
+      s("text", { x: p.x, y: p.y - 3, "text-anchor": "middle", class: "lab-node-name" }, `${icon} ${d.name}`),
+      s("text", { x: p.x, y: p.y + 14, "text-anchor": "middle", class: "lab-sub" }, d.model));
+    g.append(s("title", {}, d.lines.join("\n")));
+    g.addEventListener("click", () => o.onPick(d.name));
+    g.addEventListener("keydown", (e) => { if ((e as KeyboardEvent).key === "Enter" || (e as KeyboardEvent).key === " ") { e.preventDefault(); o.onPick(d.name); } });
+    svg.append(g);
+  }
+  if (o.ping) {
+    const { r } = o.ping;
+    const back = !r.forward.drop && r.back?.drop ? r.back : null; // the request arrived but the reply did not come back
+    const trace = back ?? r.forward;
+    const pts = trace.hops.map((n) => lay.pos.get(n)).filter((x): x is Pos => !!x);
+    const stop = trace.drop ? lay.pos.get(trace.drop.at) ?? pts[pts.length - 1] : null;
+    if (pts.length > 1) {
+      svg.append(s("polyline", { points: pts.map((q) => `${q.x},${q.y}`).join(" "), class: `lab-path ${r.ok ? "ok" : "bad"}`, "data-path": r.ok ? "ok" : "fail" }));
+      const dot = s("circle", { r: 7, class: "lab-packet" });
+      svg.append(dot);
+      animate(dot, pts);
+    }
+    if (r.ok) {
+      const end = lay.pos.get(o.ping.to);
+      if (end) svg.append(s("text", { x: end.x + 58, y: end.y - 22, class: "lab-result ok", "data-packet": "ok" }, "✔"));
+    } else if (stop) {
+      svg.append(s("text", { x: stop.x + 58, y: stop.y - 22, class: "lab-result bad", "data-packet": "fail", "data-stop": trace.drop?.at ?? "" }, "✖"));
+    }
+  }
+  return svg;
 }

@@ -3,7 +3,8 @@
 // Not an emulator of a real device: the backend (ess-core `netlab`) keeps a small model of the lab (VLANs, trunks,
 // SVIs, routes…) and the typed commands change that model. "테스트 시작" sends test packets through it and says
 // where and why one stopped. Nothing here talks to a real switch.
-import { api, errText, type NetlabExercise, type NetlabGoalResult, type NetlabStarted, type Overview } from "./api";
+import { api, errText, type NetlabExercise, type NetlabGoalResult, type NetlabGraph, type NetlabPing, type NetlabStarted, type Overview } from "./api";
+import { simMap } from "./labmap";
 import { renderLinuxLab } from "./labpage";
 import { t } from "./i18n";
 import { clear, h, toast } from "./util";
@@ -22,7 +23,16 @@ let showHints = false;
 let helperFilter = "";
 const helperOn = () => { try { return localStorage.getItem("ess.netlab.helper") !== "0"; } catch { return true; } };
 const setHelperOn = (v: boolean) => { try { localStorage.setItem("ess.netlab.helper", v ? "1" : "0"); } catch { /* keep going without it */ } };
+let graph: NetlabGraph = { links: [] };
+let pingFrom = "";
+let pingTo = "";
+let pingRes: { from: string; to: string; r: NetlabPing } | null = null;
+let pingText = "";
 let paint: () => void = () => {};
+
+async function refreshGraph() {
+  try { graph = await api.netlabGraph(); } catch { /* the picture keeps what it had */ }
+}
 
 async function start(id: string) {
   try {
@@ -35,6 +45,8 @@ async function start(id: string) {
     results = null;
     solution = null;
     showHints = false;
+    pingRes = null; pingText = ""; pingFrom = ""; pingTo = "";
+    await refreshGraph();
     paint();
   } catch (e) { toast(errText(e), "err"); }
 }
@@ -45,6 +57,8 @@ async function run(dev: string, cmd: string) {
     const r = await api.netlabExec(dev, cmd);
     logs.get(dev)?.push({ prompt, cmd, out: r.out });
     prompts.set(dev, r.prompt);
+    await refreshGraph();
+    pingRes = null; pingText = "";
     if (cmd.trim()) { const hs = history.get(dev) ?? []; hs.push(cmd); history.set(dev, hs.slice(-100)); }
   } catch (e) { logs.get(dev)?.push({ prompt, cmd, out: errText(e) }); }
 }
@@ -59,6 +73,38 @@ function deviceCard(d: NetlabStarted["devices"][number]) {
     h("div", { class: "nl-dev-name" }, `${icon} ${d.name}`),
     h("div", { class: "muted small" }, d.model),
     ...d.lines.map((l) => h("div", { class: "nl-line" }, l)));
+}
+
+async function sendPing() {
+  try {
+    const r = await api.netlabPing(pingFrom, pingTo);
+    pingRes = { from: pingFrom, to: pingTo, r };
+    const d = r.forward.drop ?? (r.back?.drop ?? null);
+    pingText = r.ok ? t("{0} → {1} 도착했고 답이 돌아왔습니다", pingFrom, pingTo) : t("{0} → {1} 에서 막혔습니다 ({2}): {3}", pingFrom, pingTo, d?.at ?? "", d?.why ?? "");
+  } catch (e) { pingRes = null; pingText = errText(e); }
+  paint();
+}
+
+function mapPane() {
+  const devs = current?.devices ?? [];
+  if (!devs.length) return h("div", {});
+  if (!pingFrom || !devs.some((d) => d.name === pingFrom)) pingFrom = (devs.find((d) => d.kind === "host") ?? devs[0]).name;
+  if (!pingTo || !devs.some((d) => d.name === pingTo) || pingTo === pingFrom) pingTo = devs.find((d) => d.name !== pingFrom && d.kind === "host")?.name ?? devs.find((d) => d.name !== pingFrom)?.name ?? pingFrom;
+  const pick = (value: string, attr: string, on: (v: string) => void) => {
+    const sel = h("select", { "data-ping": attr, "aria-label": attr === "from" ? t("보내는 쪽") : t("받는 쪽") }, ...devs.map((d) => h("option", { value: d.name }, d.name))) as HTMLSelectElement;
+    sel.value = value;
+    sel.addEventListener("change", () => { on(sel.value); pingRes = null; pingText = ""; paint(); });
+    return sel;
+  };
+  return h("div", { class: "lab-mapbox", "data-simmap": "1" },
+    simMap(devs, graph, { active: activeDev, ping: pingRes, onPick: (n) => { const d = devs.find((x) => x.name === n); if (d?.console) { activeDev = n; paint(); } } }) as unknown as HTMLElement,
+    h("div", { class: "lab-ping" },
+      h("span", { class: "muted small" }, t("패킷 보내 보기")),
+      pick(pingFrom, "from", (v) => { pingFrom = v; }),
+      h("span", {}, "→"),
+      pick(pingTo, "to", (v) => { pingTo = v; }),
+      h("button", { class: "btn small primary", "data-act": "ping", disabled: pingFrom === pingTo, onclick: () => void sendPing() }, t("▶ 보내기")),
+      pingText ? h("span", { class: `lab-pingtext ${pingRes?.r.ok ? "ok" : pingRes ? "bad" : ""}`, "data-ping-result": "1" }, pingText) : null));
 }
 
 function consolePane() {
@@ -203,6 +249,7 @@ function renderSim(container: HTMLElement) {
     body.append(
       h("div", { class: "nl-story" }, current.story),
       h("div", { class: "nl-goals-list" }, h("b", {}, t("목표")), ...current.goals.map((g) => h("div", { class: "nl-line" }, `· ${g}`))),
+      mapPane(),
       h("div", { class: "nl-devs" }, ...current.devices.map(deviceCard)),
       consolePane(),
       h("div", { class: "nl-actions" },
