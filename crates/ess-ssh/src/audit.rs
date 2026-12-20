@@ -405,9 +405,16 @@ else
 fi
 echo ESS_STAGE=ports
 
+# the database part runs as a program of its own: whatever goes wrong inside it (and what it said) must not stop the rest of the check
+ESS_DBF=$(mktemp 2>/dev/null) || ESS_DBF=/tmp/ess-db.$$
+cat > "$ESS_DBF" <<'ESS_DBSCRIPT'
 "##,
 include_str!("audit_db.sh"),
 r##"
+ESS_DBSCRIPT
+sh "$ESS_DBF" </dev/null 2>"$ESS_DBF.err"; ESS_DBRC=$?
+if [ "$ESS_DBRC" != 0 ]; then echo "ESS_DBFAIL=$ESS_DBRC $(head -c 300 "$ESS_DBF.err" 2>/dev/null | tr '\n\r' '  ')"; fi
+rm -f "$ESS_DBF" "$ESS_DBF.err"
 echo ESS_STAGE=db
 # --- system ---
 for k in kernel.randomize_va_space net.ipv4.tcp_syncookies net.ipv4.ip_forward net.ipv6.conf.all.disable_ipv6; do
@@ -470,6 +477,8 @@ pub(crate) struct Facts {
     pub rc: Option<i32>,
     /// The parts of the script that ran to their end (`ESS_STAGE=<name>`), in order.
     pub stages: Vec<String>,
+    /// The last lines the server printed that are not ours (error messages of the shell, `sudo` ...): what it said when it stopped.
+    pub noise: Vec<String>,
     pub root: bool,
     /// `wsl` or `container` when the script found one of those (some checks do not apply there).
     pub env: Option<String>,
@@ -668,6 +677,15 @@ pub(crate) fn parse_facts(out: &str) -> Facts {
     let mut f = Facts::default();
     for l in out.replace('\r', "").lines() {
         let l = l.trim_end();
+        if !l.starts_with("ESS_") {
+            if !l.trim().is_empty() {
+                f.noise.push(clip(l.trim()));
+                if f.noise.len() > 3 {
+                    f.noise.remove(0);
+                }
+            }
+            continue;
+        }
         if l == "ESS_END" {
             f.complete = true;
             continue;
@@ -2017,8 +2035,12 @@ pub(crate) fn build_report(
     if facts.reached("system") {
         sections.push(system_section(facts));
     }
-    if facts.reached("db") {
+    let db_failed = facts.raw.get("DBFAIL").and_then(|v| v.first()).cloned();
+    if facts.reached("db") && db_failed.is_none() {
         sections.extend(db::db_section(facts));
+    }
+    if let Some(why) = db_failed {
+        notes.push(format!("데이터베이스 점검이 중간에 멈춰 그 부분만 건너뛰었습니다 (종료 코드 {}). 다시 점검해 보고, 같으면 이 문구를 알려 주세요.", why.trim()));
     }
     if let Some(e) = facts.env_label() {
         notes.push(format!("이 서버는 {e} 입니다. 이 환경에서 해당하지 않는 항목(접근 제한 장치, 시간 동기화, 읽기 전용 디스크 용량 등)은 \"해당 없음\"으로 두고 점수에서 뺐습니다."));
@@ -2035,6 +2057,9 @@ pub(crate) fn build_report(
             notes.push(format!("서버가 점검 내용을 끝까지 돌려주지 않았습니다. 받은 부분까지만 보여 드리며, 빠진 항목: {}.", missing.join(", ")));
         }
         let rc = facts.rc.map(|c| format!(", 종료 코드 {c}")).unwrap_or_default();
+        if !facts.noise.is_empty() {
+            notes.push(format!("(서버가 마지막에 남긴 메시지: {})", facts.noise.join(" / ")));
+        }
         if facts.last_key.is_empty() {
             notes.push(format!("(점검 내용이 하나도 오지 않았습니다{rc}. 다시 점검해 보고, 같으면 이 문구를 알려 주세요.)"));
         } else {
@@ -2492,6 +2517,33 @@ ESS_SYSCTL=kernel.randomize_va_space 2\nESS_NTP=yes\nESS_APPARMOR=1\nESS_END\n";
         assert!(ct.notes.iter().any(|n| n.contains("컨테이너")) && find(&ct, "SELinux") == Some(Grade::Info));
         // an unknown environment name is not trusted
         assert!(parse_facts("ESS_ENV=whatever\n").env.is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_database_part_that_dies_does_not_stop_the_rest_of_the_check() {
+        // replace the database part by something that dies the way a shell does on a syntax error
+        let (a, rest) = SCRIPT.split_once("<<'ESS_DBSCRIPT'\n").expect("the database part is a program of its own");
+        let (_, z) = rest.split_once("\nESS_DBSCRIPT\n").unwrap();
+        let script = format!("{a}<<'ESS_DBSCRIPT'\necho 'sh: line 7: syntax error near unexpected token' >&2\nexit 2\nESS_DBSCRIPT\n{z}");
+        let o = std::process::Command::new("/bin/sh").arg("-c").arg(&script).output().unwrap();
+        let out = String::from_utf8_lossy(&o.stdout);
+        let f = parse_facts(&out);
+        assert!(f.complete && f.reached("system"), "the rest still ran: {out}");
+        assert!(f.raw.get("DBFAIL").is_some_and(|v| v[0].starts_with("2 ") && v[0].contains("syntax error")), "{:?}", f.raw.get("DBFAIL"));
+        let r = build_report(&f, None, None, Admin::Root, true, "root", vec![]);
+        assert!(r.notes.iter().any(|n| n.contains("데이터베이스 점검이 중간에 멈춰") && n.contains("종료 코드 2")), "{:?}", r.notes);
+        assert!(r.sections.iter().any(|s| s.id == "system") && !r.sections.iter().any(|s| s.id == "db"));
+    }
+
+    #[test]
+    fn what_the_server_said_when_it_stopped_is_shown() {
+        let f = parse_facts("ESS_UID=0\nESS_BEGIN\nESS_OS=x\nsh: line 412: syntax error near unexpected token `)'\nESS_RC=2\n");
+        assert_eq!((f.last_key.as_str(), f.rc), ("OS", Some(2)));
+        assert_eq!(f.noise, ["sh: line 412: syntax error near unexpected token `)'"]);
+        let r = build_report(&f, None, None, Admin::Root, true, "root", vec![]);
+        assert!(r.notes.iter().any(|n| n.contains("마지막에 남긴 메시지") && n.contains("syntax error")), "{:?}", r.notes);
+        assert!(parse_facts("ESS_UID=0\nESS_BEGIN\nESS_END\n").noise.is_empty());
     }
 
     #[cfg(unix)]
