@@ -1780,7 +1780,10 @@ pre.folded { max-height: none !important; overflow: hidden !important; }
 .al-kind[data-kind="error"] { background: var(--danger); color: #fff; }
 
 /* 🔀 스위치: 시뮬레이션 / 리눅스 랩 */
-.nl-top { padding-bottom: 0; }
+.nl-top { padding-bottom: 0; height: auto; flex: none; overflow: visible; }
+/* the mode tabs sit above the practice: the practice page gets what is left of the window and scrolls inside it (before, the page was as tall as its content and nothing could scroll) */
+.nl-mode-body { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.nl-mode-body > .page { flex: 1; min-height: 0; height: auto; }
 .nl-modes { display: flex; gap: 8px; flex-wrap: wrap; }
 .nl-real { background: rgba(63, 185, 80, .18); color: var(--ok, #3fb950); }
 .lab-busy { margin: 10px 0; padding: 8px 12px; border-radius: 8px; border: 1px solid var(--border, #3a3f4b); }
