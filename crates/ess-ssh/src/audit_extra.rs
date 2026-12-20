@@ -493,7 +493,7 @@ fn item(label: &str, state: &str, note: impl Into<String>) -> Baseline {
 pub(crate) fn baseline(f: &Facts, ssh: Option<&SshdStatus>, fw: Option<&FirewallStatus>, accts: &[Account]) -> Vec<Baseline> {
     let mut b = Vec::new();
     let pw = password_login(ssh);
-    let f2b_ssh = f.complete && f.f2b_bin && f.f2b_active.as_deref() == Some("active") && f.f2b_jails.as_deref().map_or(true, |j| j.contains("sshd"));
+    let f2b_ssh = f.reached("login") && f.f2b_bin && f.f2b_active.as_deref() == Some("active") && f.f2b_jails.as_deref().map_or(true, |j| j.contains("sshd"));
     b.push(match pw {
         Some(false) => item("SSH 비밀번호 대입 공격에 대비됨", "ok", "SSH 는 키로만 로그인합니다"),
         Some(true) if f2b_ssh => item("SSH 비밀번호 대입 공격에 대비됨", "ok", "비밀번호 로그인이 켜져 있지만 fail2ban 이 반복 시도를 막습니다"),

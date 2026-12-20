@@ -194,6 +194,7 @@ else
 fi
 if [ -r /etc/default/ufw ]; then sed -n 's/^IPV6=\(.*\)/ESS_UFW_IPV6=\1/p' /etc/default/ufw | tr -d '"'; fi
 
+echo ESS_STAGE=inventory
 # --- password policy ---
 if [ -r /etc/login.defs ]; then
   grep -E '^[[:space:]]*(PASS_MAX_DAYS|PASS_MIN_DAYS|PASS_WARN_AGE|ENCRYPT_METHOD)[[:space:]]' /etc/login.defs 2>/dev/null | awk '{print "ESS_LOGINDEFS=" $1 "=" $2}'
@@ -207,6 +208,7 @@ if [ -r /etc/shadow ]; then
   awk -F: 'NR==FNR { if (($3>=1000 && $3<60000 && $7!~/(nologin|false)$/) || $1=="root") ok[$1]=1; next } ($1 in ok) && $2!="" && $2!~/^[!*]/ { h=(substr($2,1,1)=="$") ? substr($2,1,3) : "des"; print "ESS_PWACCT=" $1 " " $3 " " ($5==""?"-":$5) " " h }' /etc/passwd /etc/shadow 2>/dev/null
 fi
 
+echo ESS_STAGE=password
 # --- file permissions ---
 for f in /etc/passwd /etc/shadow /etc/gshadow /etc/group /etc/sudoers /etc/ssh/sshd_config /etc/hosts /etc/services /etc/rsyslog.conf; do
   if [ -e "$f" ]; then stat -c "ESS_PERM=%n %a %U:%G" "$f" 2>/dev/null; fi
@@ -253,6 +255,7 @@ done | head -10
 if have timeout; then T="timeout 20"; else T=; fi
 $T find / -xdev -type f -perm -4000 2>/dev/null | grep -vE '^/(usr/)?(s?bin|lib(exec|64)?)/|^/usr/lib' | head -10 | sed 's/^/ESS_SUID_ODD=/'
 
+echo ESS_STAGE=permissions
 # --- login protection ---
 if have faillock; then echo ESS_FAILLOCK_BIN=1; fi
 if [ -r /etc/security/faillock.conf ]; then grep -E '^[[:space:]]*(deny|unlock_time|fail_interval|even_deny_root)' /etc/security/faillock.conf 2>/dev/null | sed 's/^[[:space:]]*//;s/[[:space:]]//g;s/^/ESS_FAILLOCK_CONF=/'; fi
@@ -287,6 +290,7 @@ fi
 rm -f "$t"
 $T who 2>/dev/null | head -10 | awk '{print "ESS_WHO=" $1 " " $NF}'
 
+echo ESS_STAGE=login
 # --- updates ---
 if have apt-get; then
   echo ESS_PM=apt
@@ -377,6 +381,7 @@ elif [ -d /run/systemd/system ]; then echo ESS_LOGGING=volatile
 fi
 grep -rlE '^[[:space:]]*gpgcheck[[:space:]]*=[[:space:]]*(0|no|false)[[:space:]]*$' /etc/yum.repos.d /etc/dnf/dnf.conf /etc/yum.conf /etc/zypp/repos.d 2>/dev/null | head -5 | sed 's/^/ESS_REPOSIG=gpgcheck=0 in /'
 
+echo ESS_STAGE=updates
 # --- listening ports ---
 if have ss; then
   $T ss -tulnp 2>/dev/null | grep -v '^Netid' | head -150 | sed 's/^/ESS_LISTEN=/'
@@ -392,10 +397,12 @@ else
         print "ESS_PROCNET=" proto " " scope " " h2d(a[2]) }' /proc/net/$p 2>/dev/null
   done
 fi
+echo ESS_STAGE=ports
 
 "##,
 include_str!("audit_db.sh"),
 r##"
+echo ESS_STAGE=db
 # --- system ---
 for k in kernel.randomize_va_space net.ipv4.tcp_syncookies net.ipv4.ip_forward net.ipv6.conf.all.disable_ipv6; do
   v=$(sysctl -n $k 2>/dev/null) && echo "ESS_SYSCTL=$k $v"
@@ -404,7 +411,9 @@ if have getenforce; then echo "ESS_SELINUX=$(getenforce 2>/dev/null)"; fi
 if have aa-status; then aa-status --enabled >/dev/null 2>&1 && echo ESS_APPARMOR=1; elif [ -d /sys/kernel/security/apparmor ]; then echo ESS_APPARMOR=1; fi
 if have timedatectl; then echo "ESS_NTP=$(timedatectl show -p NTPSynchronized --value 2>/dev/null)"; fi
 df -P 2>/dev/null | awk 'NR>1 && $5+0>=85 && $1 !~ /^(tmpfs|devtmpfs|overlay|squashfs|none)/ {print "ESS_DISK=" $6 " " $5}' | head -5
-echo ESS_END
+echo ESS_STAGE=system
+# a last line that did not end in a newline must not swallow the end marker
+printf '\nESS_END\n'
 "##
 );
 
@@ -450,6 +459,8 @@ pub(crate) struct Facts {
     pub last_key: String,
     /// The exit code of the script as the wrapper reported it (when the check did not reach `ESS_END`, it says how it ended).
     pub rc: Option<i32>,
+    /// The parts of the script that ran to their end (`ESS_STAGE=<name>`), in order.
+    pub stages: Vec<String>,
     pub root: bool,
     pub os: Option<String>,
     pub kernel: Option<String>,
@@ -624,6 +635,13 @@ fn process_of(text: &str) -> Option<String> {
     (!p.is_empty()).then(|| p.to_string())
 }
 
+impl Facts {
+    /// Is everything a part of the report reads here? A finished check has it all; a cut-off one only what ran to its end.
+    pub(crate) fn reached(&self, stage: &str) -> bool {
+        self.complete || self.stages.iter().any(|s| s == stage)
+    }
+}
+
 pub(crate) fn parse_facts(out: &str) -> Facts {
     let mut f = Facts::default();
     for l in out.replace('\r', "").lines() {
@@ -640,6 +658,11 @@ pub(crate) fn parse_facts(out: &str) -> Facts {
         // the exit code the wrapper adds at the very end is not a place the check stopped at
         if k == "ESS_RC" {
             f.rc = v.trim().parse().ok();
+            continue;
+        }
+        // "this part of the script is done": a check that was cut off still has every part that came before
+        if k == "ESS_STAGE" {
+            f.stages.push(v.trim().to_string());
             continue;
         }
         f.last_key = k["ESS_".len()..].to_string();
@@ -1934,19 +1957,39 @@ pub(crate) fn build_report(
 ) -> SecurityReport {
     let pw = password_login(ssh);
     let mut sections = vec![ssh_section(ssh, privileged), firewall_section(fw)];
-    if facts.complete {
+    if facts.reached("permissions") {
         sections.push(accounts_section(facts, login_user));
+    }
+    if facts.reached("login") {
         sections.push(login_section(facts, pw));
-        // a server that only takes keys has no passwords worth grading; leave the section out
-        if pw != Some(false) {
-            sections.push(password_section(facts, pw));
-        }
+    }
+    // a server that only takes keys has no passwords worth grading; leave the section out
+    if facts.reached("password") && pw != Some(false) {
+        sections.push(password_section(facts, pw));
+    }
+    if facts.reached("updates") {
         sections.push(updates_section(facts));
+    }
+    if facts.reached("ports") {
         sections.push(ports_section(facts, fw));
+    }
+    if facts.reached("system") {
         sections.push(system_section(facts));
+    }
+    if facts.reached("db") {
         sections.extend(db::db_section(facts));
-    } else {
-        notes.push("서버가 점검 내용을 끝까지 돌려주지 않아 계정·로그인·업데이트·포트 항목은 건너뛰었습니다.".into());
+    }
+    if !facts.complete {
+        let missing: Vec<&str> = [("permissions", "계정"), ("login", "로그인 보호"), ("password", "비밀번호 정책"), ("updates", "업데이트"), ("ports", "열린 포트"), ("db", "데이터베이스"), ("system", "시스템")]
+            .iter()
+            .filter(|(s, _)| !facts.reached(s))
+            .map(|(_, n)| *n)
+            .collect();
+        if missing.len() == 7 {
+            notes.push("서버가 점검 내용을 끝까지 돌려주지 않아 계정·로그인·업데이트·포트 항목은 건너뛰었습니다.".into());
+        } else {
+            notes.push(format!("서버가 점검 내용을 끝까지 돌려주지 않았습니다. 받은 부분까지만 보여 드리며, 빠진 항목: {}.", missing.join(", ")));
+        }
         let rc = facts.rc.map(|c| format!(", 종료 코드 {c}")).unwrap_or_default();
         if facts.last_key.is_empty() {
             notes.push(format!("(점검 내용이 하나도 오지 않았습니다{rc}. 다시 점검해 보고, 같으면 이 문구를 알려 주세요.)"));
@@ -1954,8 +1997,8 @@ pub(crate) fn build_report(
             notes.push(format!("(점검이 멈춘 곳: ESS_{} 다음{rc}. 다시 점검해 보고, 같으면 이 문구를 알려 주세요.)", facts.last_key));
         }
     }
-    let accounts = if facts.complete { accounts_of(facts) } else { Vec::new() };
-    if facts.complete {
+    let accounts = if facts.reached("inventory") { accounts_of(facts) } else { Vec::new() };
+    if facts.reached("permissions") {
         if let Some(sec) = sections.iter_mut().find(|s| s.id == "accounts") {
             account_checks(&accounts, &mut sec.checks);
         }
@@ -2363,6 +2406,26 @@ ESS_SYSCTL=kernel.randomize_va_space 2\nESS_NTP=yes\nESS_APPARMOR=1\nESS_END\n";
         assert!(r.notes.iter().any(|n| n.contains("끝까지")));
     }
 
+    #[test]
+    fn a_cut_off_check_still_shows_the_parts_that_ran_to_their_end() {
+        // accounts, password policy and login protection were done; the check stopped inside the updates part
+        let out = "ESS_UID=0\nESS_BEGIN\nESS_OS=x\nESS_NOW=1700000000\nESS_SHADOW=1\nESS_STAGE=inventory\nESS_STAGE=password\nESS_PERM=/etc/passwd 644 root:root\nESS_STAGE=permissions\nESS_F2B_BIN=0\nESS_STAGE=login\nESS_PM=apt\nESS_RC=137\n";
+        let f = parse_facts(out);
+        assert!(!f.complete && f.reached("login") && !f.reached("updates") && !f.reached("ports"));
+        assert_eq!((f.last_key.as_str(), f.rc), ("PM", Some(137)), "stage marks are not 'where it stopped'");
+        let r = build_report(&f, None, None, Admin::Root, true, "root", vec![]);
+        let ids: Vec<&str> = r.sections.iter().map(|s| s.id.as_str()).collect();
+        assert!(ids.contains(&"accounts") && ids.contains(&"login") && ids.contains(&"password"), "{ids:?}");
+        assert!(!ids.contains(&"updates") && !ids.contains(&"ports") && !ids.contains(&"system"), "{ids:?}");
+        assert!(r.notes.iter().any(|n| n.contains("빠진 항목") && n.contains("업데이트") && n.contains("열린 포트") && !n.contains("계정,")), "{:?}", r.notes);
+        assert!(r.notes.iter().any(|n| n.contains("종료 코드 137")));
+        // a finished check has every part, with or without stage marks
+        let done = parse_facts("ESS_UID=0\nESS_BEGIN\nESS_END\n");
+        assert!(["permissions", "login", "password", "updates", "ports", "db", "system", "inventory"].iter().all(|s| done.reached(s)));
+        // the end mark is found even when the last line before it had no newline
+        assert!(parse_facts("ESS_UID=0\nESS_BEGIN\nESS_DISK=/ 90%\nESS_END\n").complete);
+    }
+
     #[cfg(unix)]
     #[test]
     fn the_script_really_runs_here() {
@@ -2370,6 +2433,7 @@ ESS_SYSCTL=kernel.randomize_va_space 2\nESS_NTP=yes\nESS_APPARMOR=1\nESS_END\n";
         let out = String::from_utf8_lossy(&o.stdout);
         let f = parse_facts(&out);
         assert!(f.complete, "the script must reach its end: {out}");
+        assert_eq!(f.stages, ["inventory", "password", "permissions", "login", "updates", "ports", "db", "system"], "every part says when it is done, in order");
         assert!(f.kernel.is_some() && f.now.is_some());
         assert!(f.perms.iter().any(|(p, _, _)| p == "/etc/passwd"));
         let r = build_report(&f, None, None, Admin::Root, f.root, "root", vec![]);
