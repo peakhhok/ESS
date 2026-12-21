@@ -21,7 +21,7 @@ export interface WizardDeps {
   connect: (s: Server) => Promise<unknown>;
 }
 
-type Mode = "auto" | "manual" | "existing";
+type Mode = "auto" | "manual" | "existing" | "nologin";
 
 class Cancelled extends Error {}
 
@@ -62,7 +62,8 @@ export async function serverWizard(deps: WizardDeps, preset: { via?: string } = 
         field(t("sudo 비밀번호 (선택)"), existingSudo, t("도구 설치·SSH 설정 변경처럼 관리자 권한이 필요한 일에 씁니다. 입력하면 암호화된 볼트에 이 서버용으로만 보관됩니다. root 로 접속하거나 sudo 가 비밀번호를 요구하지 않으면 필요 없습니다."))));
   // Each section opens and closes smoothly (grid row 0fr ↔ 1fr).
   const fold = (box: HTMLElement) => h("div", { class: "wiz-fold" }, h("div", { class: "wiz-fold-in" }, box));
-  const folds: Record<Mode, HTMLElement> = { auto: fold(autoBox), manual: fold(manualBox), existing: fold(existingBox) };
+  const nologinBox = h("div", { class: "wiz-sec callout" }, t("계정이나 키를 저장하지 않습니다. 연결할 때마다 계정과 비밀번호를 입력하고, 터미널만 쓸 수 있습니다(보안 리포트·방화벽 같은 자동 기능은 쓸 수 없습니다)."));
+  const folds: Record<Mode, HTMLElement> = { auto: fold(autoBox), manual: fold(manualBox), existing: fold(existingBox), nologin: fold(nologinBox) };
 
   const paintModes = () => {
     // The radios are built once, so the open / close animation is not interrupted by a rebuild.
@@ -70,6 +71,7 @@ export async function serverWizard(deps: WizardDeps, preset: { via?: string } = 
       ["auto", t("🔑 비밀번호로 접속해 키를 자동으로 설정"), t("권장")],
       ["manual", t("📋 키만 만들고 서버에는 직접 붙여 넣기"), ""],
       ["existing", t("🗂 이미 가진 키·비밀번호 항목 사용"), ""],
+      ["nologin", t("🔓 계정 없이 연결 (접속할 때 입력)"), ""],
     ] as [Mode, string, string][]).map(([m, label, badge]) =>
       h("label", { class: `wiz-mode ${mode === m ? "on" : ""}` },
         h("input", { type: "radio", name: "wizmode", checked: mode === m, onchange: () => { mode = m; paintModes(); } }),
@@ -111,12 +113,27 @@ export async function serverWizard(deps: WizardDeps, preset: { via?: string } = 
     } catch (e) { lock(false); throw e; }
   };
   const runChecked = async (): Promise<boolean | void> => {
-    if (!name.value.trim() || !host.value.trim() || !user.value.trim()) { say(t("이름, 호스트, 사용자를 입력하세요"), true); return false; }
+    if (!name.value.trim() || !host.value.trim() || (mode !== "nologin" && !user.value.trim())) { say(mode === "nologin" ? t("이름과 호스트를 입력하세요") : t("이름, 호스트, 사용자를 입력하세요"), true); return false; }
     if (!(Number(port.value) >= 1 && Number(port.value) <= 65535)) { say(t("포트는 1~65535 입니다"), true); return false; }
+    if (mode === "nologin") return runNoLogin();
     if (mode === "existing") return runExisting();
     if (mode === "manual") return runManual();
     if (!password.value) { say(t("서버 로그인 비밀번호를 입력하세요"), true); return false; }
     return runAuto();
+  };
+
+  const runNoLogin = async (): Promise<boolean | void> => {
+    try {
+      say(t("서버를 등록하는 중…"));
+      const id = await api.addServer({ ...input(""), user: "", ask_login: true });
+      await deps.reload();
+      const server = (await api.overview()).servers.find((x) => x.id === id);
+      if (!server) throw new Error("server was not created");
+      done = { server, summary: [h("div", { class: "callout" }, h("b", {}, t("✓ 서버를 추가했습니다.")), h("div", {}, t("연결할 때 계정과 비밀번호를 입력합니다.")))] };
+    } catch (e) {
+      say(t("서버를 추가하지 못했습니다: {0}", errText(e)), true);
+      return false;
+    }
   };
 
   const runAuto = async (): Promise<boolean | void> => {

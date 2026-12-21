@@ -430,7 +430,7 @@ pub fn merge(vault: &mut VaultData, backup: Backup, opts: MergeOptions) -> Merge
         r.settings_applied = true;
     }
 
-    r.servers_without_key = vault.servers.iter().filter(|s| !vault.keys.iter().any(|k| k.id == s.key_id)).count();
+    r.servers_without_key = vault.servers.iter().filter(|s| !s.ask_login && !vault.keys.iter().any(|k| k.id == s.key_id)).count();
     r
 }
 

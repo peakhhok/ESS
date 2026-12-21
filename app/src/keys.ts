@@ -5,16 +5,17 @@ import { t } from "./i18n";
 let ov: Overview;
 let reload: () => Promise<void>;
 
-export function renderKeys(container: HTMLElement, overview: Overview, onReload: () => Promise<void>) {
+export function renderKeys(container: HTMLElement, overview: Overview, onReload: () => Promise<void>, back?: () => void) {
   ov = overview;
   reload = onReload;
   clear(container);
   const active = ov.keys.filter((k) => k.retired_at === null);
   const retired = ov.keys.filter((k) => k.retired_at !== null);
   const page = h("div", { class: "page" },
-    h("h1", {}, t("키 · 비밀번호")),
+    h("h1", {}, t("🗝 키 보관함")),
     h("div", { class: "sub" }, t("키는 마스터 비밀번호로 암호화되어 이 PC에만 저장됩니다. 회전하면 새 키를 고른 서버에 배포·검증한 뒤에야 옛 키를 지웁니다.")),
     h("div", { class: "toolbar" },
+      back ? h("button", { class: "btn", onclick: back }, t("← 계정 관리")) : null,
       h("button", { class: "btn primary", onclick: () => void generateDialog() }, t("＋ 새 키 생성")),
       h("button", { class: "btn", onclick: () => void importDialog() }, t("기존 키 가져오기")),
       h("button", { class: "btn", onclick: () => void passwordDialog() }, t("＋ 비밀번호 등록")),

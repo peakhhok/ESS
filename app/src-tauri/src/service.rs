@@ -168,6 +168,9 @@ pub struct ServerInput {
     /// "" = automatic, "none", or a colour name (see `ess_core::model::SERVER_COLORS`).
     #[serde(default)]
     pub color: String,
+    /// "계정 없이 연결": no account or key is stored (the login is typed each time a terminal opens).
+    #[serde(default)]
+    pub ask_login: bool,
 }
 
 /// A switched-on port forward. Memory only: it ends with the vault lock and with the app.
@@ -1271,15 +1274,19 @@ impl Service {
         let r = self.with_vault_mut(|v| {
             // Work on a copy so a rejected jump host leaves no half-added server behind.
             let mut data = v.data.clone();
-            let id = data.add_server(NewServer {
-                name: input.name,
-                host: input.host.trim().to_string(),
-                port: input.port,
-                user: input.user.trim().to_string(),
-                key_id: input.key_id,
-                tags: input.tags,
-                authorized_options: Self::clean_options(input.authorized_options)?,
-            })?;
+            let id = if input.ask_login {
+                data.add_ask_login_server(&input.name, input.host.trim(), input.port, input.tags)?
+            } else {
+                data.add_server(NewServer {
+                    name: input.name,
+                    host: input.host.trim().to_string(),
+                    port: input.port,
+                    user: input.user.trim().to_string(),
+                    key_id: input.key_id,
+                    tags: input.tags,
+                    authorized_options: Self::clean_options(input.authorized_options)?,
+                })?
+            };
             data.server_mut(&id)?.note = input.note;
             data.server_mut(&id)?.jump_only = input.jump_only;
             data.server_mut(&id)?.session_log = input.session_log && !input.jump_only;
@@ -1308,6 +1315,24 @@ impl Service {
 
     fn update_server_inner(&self, id: &str, input: ServerInput) -> Result<()> {
         self.with_vault_mut(|v| {
+            // A server without a stored account only has a name, a place, tags, a note and a colour.
+            if v.data.server(id)?.ask_login {
+                let mut scratch = v.data.clone();
+                scratch.servers.retain(|s| s.id != id);
+                let probe = scratch.add_ask_login_server(&input.name, input.host.trim(), input.port, input.tags.clone())?;
+                let validated = scratch.server(&probe)?.clone();
+                let s = v.data.server_mut(id)?;
+                if s.host != validated.host || s.port != validated.port {
+                    s.host_key_fingerprint = None;
+                }
+                s.name = validated.name;
+                s.host = validated.host;
+                s.port = validated.port;
+                s.tags = validated.tags;
+                s.note = input.note;
+                s.color = ess_core::model::clean_color(&input.color);
+                return v.save(&self.path);
+            }
             // Validate through the same path as creation, on a scratch copy.
             let mut scratch = v.data.clone();
             scratch.server(id)?;
@@ -1608,10 +1633,34 @@ impl Service {
         }
         self.with_vault(|v| {
             let s = v.data.server(server_id)?.clone();
+            if s.ask_login {
+                return Err(Error::Invalid("이 서버는 계정 없이 연결하도록 등록되어 있어, 접속할 때 계정과 비밀번호를 입력해야 하는 기능만 쓸 수 있습니다.".into()));
+            }
             let k = v.data.key(&s.key_id)?.clone();
             let via = v.data.route_for(server_id)?;
             Ok((s, k, via))
         })
+    }
+
+    /// A server added as "계정 없이 연결": the account and password typed now, used for this connection only (nothing is saved).
+    pub fn terminal_target_typed(&self, server_id: &str, user: &str, password: &str) -> Result<(Server, KeyEntry, Vec<Hop>)> {
+        let user = user.trim();
+        if !ess_ssh::valid_login_name(user) {
+            return Err(Error::Invalid("계정 이름은 영문자·숫자와 . _ - 만 쓸 수 있습니다.".into()));
+        }
+        if password.is_empty() {
+            return Err(Error::Invalid("비밀번호를 입력하세요.".into()));
+        }
+        let mut s = self.with_vault(|v| {
+            let s = v.data.server(server_id)?.clone();
+            if !s.ask_login {
+                return Err(Error::Invalid("이 서버에는 저장된 계정이 있습니다.".into()));
+            }
+            Ok(s)
+        })?;
+        s.user = user.to_string();
+        let k = ess_core::keys::new_password_entry("typed", password, now())?;
+        Ok((s, k, Vec::new()))
     }
 
     /// First half of "password server -> key": checks the server logs in with a stored password and
@@ -2339,6 +2388,7 @@ mod tests {
             jump_only: false,
             session_log: false,
             color: String::new(),
+            ask_login: false,
         }
     }
 
@@ -2882,7 +2932,7 @@ mod tests {
         let (s, _d) = svc();
         s.create("a-long-password").unwrap();
         let key = ess_core::keys::EphemeralKey::generate(now()).unwrap().with_certificate("ssh-ed25519-cert-v01@openssh.com AAAAIHNzaC1lZDI1NTE5LWNlcnQ alice#1").unwrap();
-        let mk = |id: &str, key_id: &str| Server { id: id.into(), name: "web (조직)".into(), host: "10.0.0.1".into(), port: 22, user: "park".into(), key_id: key_id.into(), tags: vec!["org".into()], host_key_fingerprint: None, authorized_options: None, stale_key_ids: vec![], note: String::new(), auto_tracking_off: true, vi_hint_off: true, via: None, jump_only: false, forwards: vec![], session_log: false, color: String::new(), custom_logs: vec![], import_error: String::new() };
+        let mk = |id: &str, key_id: &str| Server { id: id.into(), name: "web (조직)".into(), host: "10.0.0.1".into(), port: 22, user: "park".into(), key_id: key_id.into(), tags: vec!["org".into()], host_key_fingerprint: None, authorized_options: None, stale_key_ids: vec![], note: String::new(), auto_tracking_off: true, vi_hint_off: true, via: None, jump_only: false, forwards: vec![], session_log: false, color: String::new(), custom_logs: vec![], import_error: String::new(), ask_login: false };
         assert!(s.org_conn_put(mk("plain-id", &key.id), key.clone()).is_err(), "only org: ids");
         s.org_conn_put(mk("org:web", &key.id), key.clone()).unwrap();
         assert!(s.overview().unwrap().servers.iter().any(|x| x.id == "org:web"));
@@ -3170,6 +3220,33 @@ mod tests {
         assert_eq!(s.overview().unwrap().servers[0].import_error, "again");
         s.set_import_error(&web, "").unwrap();
         assert!(s.overview().unwrap().servers[0].import_error.is_empty());
+    }
+
+    #[test]
+    fn a_server_without_an_account_keeps_nothing_and_takes_the_login_per_connection() {
+        let (s, _d) = svc();
+        s.create("a-long-password").unwrap();
+        let mut i = input("");
+        i.user = String::new();
+        i.ask_login = true;
+        let sid = s.add_server(i).unwrap();
+        let sv = s.overview().unwrap().servers[0].clone();
+        assert!(sv.ask_login && sv.user.is_empty() && sv.key_id.is_empty());
+        // the saved-login paths refuse it
+        assert!(s.terminal_target_plain(&sid).is_err());
+        // a typed login is checked, then used only in memory
+        assert!(s.terminal_target_typed(&sid, "bad name", "pw").is_err());
+        assert!(s.terminal_target_typed(&sid, "guest", "").is_err());
+        let (srv, key, via) = s.terminal_target_typed(&sid, "guest", "typed-pw-1").unwrap();
+        assert_eq!(srv.user, "guest");
+        assert!(key.is_password() && via.is_empty());
+        let saved = serde_json::to_string(&s.overview().unwrap()).unwrap();
+        assert!(!saved.contains("typed-pw-1") && !saved.contains("guest"));
+        // a server with a stored account cannot be opened with a typed one
+        s.generate_key("k").unwrap();
+        let kid = first_key(&s);
+        let other = s.add_server(input(&kid)).unwrap();
+        assert!(s.terminal_target_typed(&other, "guest", "pw").is_err());
     }
 
     #[test]

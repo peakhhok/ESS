@@ -414,7 +414,7 @@ function shortPath(p: string): string {
 // What each server has installed (for the helper): asked once per server and refreshed now and then.
 const toolsCache = new Map<string, { at: number; info: ToolsInfo | null; loading: boolean }>();
 function loadTools(serverId: string) {
-  if (!helperEnabled()) return;
+  if (!helperEnabled() || ov?.servers.find((x) => x.id === serverId)?.ask_login) return;
   const c = toolsCache.get(serverId);
   if (c && (c.loading || Date.now() - c.at < 10 * 60_000)) return;
   void fetchTools(serverId).catch(() => {});
@@ -1057,9 +1057,26 @@ interface OpenOptions {
   split?: { anchor: string; dir: SplitDir; newFirst?: boolean };
 }
 
+/** Ask for the account and password of a server that was added without an account. Nothing is saved. */
+async function askTypedLogin(server: Server): Promise<{ user: string; password: string } | null> {
+  const user = h("input", { type: "text", autocomplete: "off", spellcheck: "false" }) as HTMLInputElement;
+  const pw = h("input", { type: "password", autocomplete: "off" }) as HTMLInputElement;
+  let out: { user: string; password: string } | null = null;
+  await modal(t("{0} 접속", server.name), h("div", {}, field(t("계정"), user), field(t("비밀번호"), pw)),
+    [{ label: t("취소"), kind: "ghost" }, { label: t("접속"), kind: "primary", run: async () => {
+      if (!user.value.trim() || !pw.value) { toast(t("계정과 비밀번호를 입력하세요"), "err"); return false; }
+      out = { user: user.value.trim(), password: pw.value };
+      pw.value = "";
+    } }]);
+  return out;
+}
+
 async function openSession(server: Server, opts: OpenOptions = {}): Promise<string> {
   // Always use the freshest copy (host key may have just been pinned).
   const fresh = ov.servers.find((s) => s.id === server.id) ?? server;
+  // "계정 없이 연결": the account and password are typed now, used for this connection and not kept
+  const typed = fresh.ask_login ? await askTypedLogin(fresh) : null;
+  if (fresh.ask_login && !typed) throw new Error(t("접속을 취소했습니다"));
   const id = crypto.randomUUID();
 
   const pane = h("div", { class: "pane" });
@@ -1186,7 +1203,7 @@ async function openSession(server: Server, opts: OpenOptions = {}): Promise<stri
   activate(id);
   try {
     s.sent = { cols: term.cols, rows: term.rows };
-    const info = await api.openTerminal(id, fresh.id, s.sent.cols, s.sent.rows);
+    const info = await api.openTerminal(id, fresh.id, s.sent.cols, s.sent.rows, typed?.user ?? null, typed?.password ?? null);
     s.ready = true;
     if (info.fell_back) toast(t("{0}: 조직 관리 계정으로 접속하지 못해 원래 계정 {1} 으로 접속했습니다", fresh.name, info.login_user), "err");
     refit(s); // the layout may have changed while connecting
@@ -1275,7 +1292,8 @@ function serverMenu(x: number, y: number, server: Server, sshOpen = false) {
   // A server reached through an organization login is the organization's: nothing about it is edited, deleted or
   // reconfigured from here (it is not even in the vault).
   if (org) return contextMenu(x, y, entries);
-  entries.push("sep", sshEntry(server, () => serverMenu(x, y, server, true), sshOpen), forwardsEntry(server));
+  // No stored account: nothing that logs in by itself (SSH settings, port forwards) is offered
+  if (!server.ask_login) entries.push("sep", sshEntry(server, () => serverMenu(x, y, server, true), sshOpen), forwardsEntry(server));
   entries.push("sep");
   if (server.jump_only) entries.push({ label: t("＋ 이 경유 서버 안에 서버 추가…"), onClick: () => void addServerWizard({ via: server.id }) });
   entries.push({ label: t("✎ 서버 편집…"), onClick: () => void serverDialog(server) },
@@ -1316,7 +1334,7 @@ function tabMenu(x: number, y: number, s: Session, sshOpen = false) {
     }
   }
   if (layout.state) entries.push({ label: t("▢ 분할 해제"), onClick: unsplit });
-  if (!isOrgServer(s.server)) entries.push("sep", sshEntry(s.server, () => tabMenu(x, y, s, true), sshOpen), forwardsEntry(s.server));
+  if (!isOrgServer(s.server) && !s.server.ask_login) entries.push("sep", sshEntry(s.server, () => tabMenu(x, y, s, true), sshOpen), forwardsEntry(s.server));
   contextMenu(x, y, entries);
 }
 
@@ -1723,26 +1741,26 @@ export async function serverDialog(existing?: Server, preset: { jumpOnly?: boole
   const viaName = fixedVia ? ov.servers.find((x) => x.id === fixedVia)?.name ?? "" : "";
 
   const body = h("div", {},
-    h("div", { class: "row" }, field(t("이름"), name), field(t("사용자"), user)),
+    h("div", { class: "row" }, field(t("이름"), name), existing?.ask_login ? null : field(t("사용자"), user)),
     h("div", { class: "row" }, field(t("호스트"), host), h("div", { class: "narrow" }, field(t("포트"), port))),
     fixedVia ? h("div", { class: "callout", style: "margin-bottom:10px" }, t("🚪 {0} 안에 추가합니다. 이 서버에는 {0}에 먼저 접속한 뒤 거기서 이어집니다(ssh -J와 같음). 위의 호스트·포트는 {0}에서 본 주소입니다(예: {0} 자신이면 127.0.0.1). 경유 서버의 키는 이 서버로 전달되지 않습니다.", viaName)) : null,
     existing && !isJump ? field(t("들어 있는 경유 서버"), via, t("경유 서버 안에 넣어 둔 서버만 고를 수 있습니다. 고르면 그 서버에 먼저 접속한 뒤 거기서 이 서버로 이어집니다(ssh -J와 같음). 이때 위의 호스트·포트는 경유 서버에서 본 주소입니다(예: 경유 서버 자신이면 127.0.0.1). 경유 서버의 키는 이 서버로 전달되지 않습니다. '없음'을 고르면 단독 서버가 됩니다.")) : null,
-    field(t("접속에 쓸 키 / 비밀번호"), key),
-    field(t("sudo 비밀번호 (선택)"), sudo, t("도구 설치·SSH 설정 변경처럼 관리자 권한이 필요한 일에 씁니다. 입력하면 암호화된 볼트에 이 서버용으로만 보관되고 터미널에는 입력되지 않습니다. root 로 접속하거나 sudo 가 비밀번호를 요구하지 않으면 필요 없습니다.")),
-    hasSudo ? sudoDelete : null,
+    existing?.ask_login ? null : field(t("접속에 쓸 키 / 비밀번호"), key),
+    existing?.ask_login ? null : field(t("sudo 비밀번호 (선택)"), sudo, t("도구 설치·SSH 설정 변경처럼 관리자 권한이 필요한 일에 씁니다. 입력하면 암호화된 볼트에 이 서버용으로만 보관되고 터미널에는 입력되지 않습니다. root 로 접속하거나 sudo 가 비밀번호를 요구하지 않으면 필요 없습니다.")),
+    hasSudo && !existing?.ask_login ? sudoDelete : null,
     field(t("태그"), tags),
-    field(t("서버 측 제한 (authorized_keys 옵션)"), opts, t('키를 회전할 때 서버에 함께 심어집니다. 예: from="10.0.0.0/16" → 허용 IP 밖에서는 키가 유출돼도 쓸 수 없음')),
+    existing?.ask_login ? null : field(t("서버 측 제한 (authorized_keys 옵션)"), opts, t('키를 회전할 때 서버에 함께 심어집니다. 예: from="10.0.0.0/16" → 허용 IP 밖에서는 키가 유출돼도 쓸 수 없음')),
     field(t("메모"), note),
     isJump ? null : field(t("색 표시"), color, t("이 서버의 탭과 터미널 위쪽에 띠로 표시됩니다. 운영 서버를 다른 서버와 헷갈리지 않게 합니다.")),
-    isJump ? null : h("label", { class: "check", style: "display:flex;gap:8px;align-items:flex-start;margin:8px 0" }, sessLog,
+    isJump || existing?.ask_login ? null : h("label", { class: "check", style: "display:flex;gap:8px;align-items:flex-start;margin:8px 0" }, sessLog,
       h("span", {}, h("b", {}, t("세션 기록 저장")), h("span", { class: "muted", style: "display:block;font-size:12px" },
         t("이 서버에 접속한 터미널의 화면 내용을 암호화해 이 PC 에 남깁니다(로그 메뉴 → 세션 기록에서 봄). 서버가 화면에 보여 준 것은 비밀 값도 그대로 기록됩니다. 입력해도 화면에 안 나오는 비밀번호는 기록되지 않고, vim 같은 전체 화면 프로그램 동안은 기록하지 않습니다.")))),
     // Folder tracking and the vi fix are automatic (on by default, see 설정), so only a button for
     // checking or undoing them on this one server is shown (not in the right-click menu: rarely needed).
-    existing ? h("div", { style: "margin-top:10px" }, h("button", { class: "btn small ghost", type: "button", onclick: () => void autoSetupDialog(existing) }, t("⚙ 자동 설정 관리…"))) : null,
+    existing && !existing.ask_login ? h("div", { style: "margin-top:10px" }, h("button", { class: "btn small ghost", type: "button", onclick: () => void autoSetupDialog(existing) }, t("⚙ 자동 설정 관리…"))) : null,
   );
   const collect = (): ServerInput => ({
-    name: name.value, host: host.value, port: Number(port.value), user: user.value, key_id: key.value,
+    name: name.value, host: host.value, port: Number(port.value), user: user.value, key_id: key.value, ask_login: existing?.ask_login ?? false,
     tags: tags.value.split(",").map((t) => t.trim()).filter(Boolean),
     authorized_options: opts.value.trim() || null, note: note.value,
     via: isJump ? (existing?.via ?? null) : existing ? (via.value || null) : fixedVia, jump_only: isJump,
@@ -1757,7 +1775,7 @@ export async function serverDialog(existing?: Server, preset: { jumpOnly?: boole
         if (existing) await api.updateServer(id, collect());
         // After the server is saved (the keep needs its id); a failure here must not hide that the server was saved.
         try {
-          if (sudo.value) await api.setSudo(id, sudo.value);
+          if (sudo.value && !existing?.ask_login) await api.setSudo(id, sudo.value);
         } catch (e) { toast(t("서버는 저장했지만 sudo 비밀번호는 저장하지 못했습니다: {0}", errText(e)), "err"); }
         await reload();
       } catch (e) { toast(errText(e), "err"); return false; }

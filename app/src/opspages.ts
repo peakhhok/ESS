@@ -75,16 +75,16 @@ function sudoBar(ov: Overview, page: OpsPage): SudoBar {
 }
 
 /** Left: the servers; right: the page. `load` runs when a server is picked. */
-function frame(container: HTMLElement, ov: Overview, page: OpsPage, title: string, sub: string, load: (f: Frame, s: Server) => void): void {
+function frame(container: HTMLElement, ov: Overview, page: OpsPage, title: string, sub: string, load: (f: Frame, s: Server) => void, sideAction?: Node): void {
   clear(container);
   const servers = [...ov.servers].sort((a, b) => Number(a.jump_only) - Number(b.jump_only) || a.name.localeCompare(b.name));
   if (!servers.length) {
-    container.append(h("div", { class: "page" }, h("h1", {}, title), h("div", { class: "sub" }, t("서버를 먼저 추가하세요."))));
+    container.append(h("div", { class: "page" }, h("h1", {}, title), h("div", { class: "sub" }, t("서버를 먼저 추가하세요.")), sideAction ?? null));
     return;
   }
   const listEl = h("div", { class: "lg-servers" });
   const main = h("div", { class: "lg-main sr-main ops-main" });
-  container.append(h("div", { class: "lg" }, h("div", { class: "lg-side" }, h("div", { class: "lg-title" }, title), listEl), main));
+  container.append(h("div", { class: "lg" }, h("div", { class: "lg-side" }, h("div", { class: "lg-title" }, title), sideAction ? h("div", { style: "padding:0 10px 8px" }, sideAction) : null, listEl), main));
   const sudo = sudoBar(ov, page);
   const server = () => servers.find((s) => s.id === picked[page]) ?? null;
   const paintList = () => {
@@ -488,7 +488,7 @@ export function renderCerts(container: HTMLElement, ov: Overview) {
 
 const PW: Record<ServerAccount["password"], string> = { set: t("있음"), locked: t("잠김"), empty: t("비어 있음!"), none: t("없음"), unknown: t("확인 못 함") };
 
-export function renderAccounts(container: HTMLElement, ov: Overview, onReload: () => Promise<void> = async () => {}) {
+export function renderAccounts(container: HTMLElement, ov: Overview, onReload: () => Promise<void> = async () => {}, openKeys?: () => void) {
   frame(container, ov, "accounts", t("👤 계정 관리"), t("왼쪽에서 서버를 고르면 계정 목록을 읽어 옵니다. 계정을 누르면 기록을 보고 잠그거나 삭제할 수 있습니다(관리자 권한으로 읽었을 때)."), (f, s) => {
     let open: string | null = null;
     // the accounts registered in ESS (local to this PC: shown at once, whatever the server says)
@@ -536,7 +536,7 @@ export function renderAccounts(container: HTMLElement, ov: Overview, onReload: (
       f.main.replaceChildren(...bar, h("div", { class: "sr-card sr-accts" }, h("div", { class: "sr-acct-wrap" }, h("table", { class: "sr-acct" }, h("thead", {}, head2), h("tbody", {}, ...rows)))));
     };
     void load(false);
-  });
+  }, openKeys ? h("button", { class: "btn small", type: "button", title: t("모든 키를 한 곳에서 보고, 새 키 만들기·가져오기·일괄 회전을 합니다"), onclick: openKeys }, t("🗝 키 보관함")) : undefined);
 }
 
 

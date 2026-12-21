@@ -662,7 +662,7 @@ function execChoices(): { id: string; name: string }[] {
   if (aiView === "netlab") return [];
   const ov = getOv();
   const only = aiView === "sandbox" ? new Set((ov?.sandboxes ?? []).map((s) => s.server_id)) : null;
-  return (ov?.servers ?? []).filter((x) => !x.jump_only && (!only || only.has(x.id))).map((x) => ({ id: x.id, name: x.name }));
+  return (ov?.servers ?? []).filter((x) => !x.jump_only && !x.ask_login && (!only || only.has(x.id))).map((x) => ({ id: x.id, name: x.name }));
 }
 
 function paintExec() {

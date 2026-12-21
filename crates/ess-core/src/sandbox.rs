@@ -182,6 +182,7 @@ impl VaultData {
             color: "green".into(),
             custom_logs: vec![],
             import_error: String::new(),
+            ask_login: false,
         });
         self.keys.push(key);
         self.sandboxes.push(s.clone());

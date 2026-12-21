@@ -944,6 +944,7 @@ struct OpenInfo {
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)] // each one is a separate field of the command's JSON arguments
 async fn open_terminal(
     app: AppHandle,
     window: tauri::Window,
@@ -952,6 +953,8 @@ async fn open_terminal(
     server_id: String,
     cols: u16,
     rows: u16,
+    typed_user: Option<String>,
+    typed_password: Option<String>,
 ) -> R<OpenInfo> {
     // The UI picks the id and subscribes to `terminal-<id>` *before* calling us, so the
     // first output (banner/prompt) cannot be lost. Restrict it to the event-name charset.
@@ -962,7 +965,15 @@ async fn open_terminal(
         return Err("invalid session id".into());
     }
     own_terminal(&app, &window, &session_id);
-    let (mut server, key, via, second) = state.svc.terminal_target_session(&server_id).map_err(e)?;
+    // A server added as "계정 없이 연결": the account and password come with this call and are not kept.
+    let typed = match (typed_user, typed_password) {
+        (Some(u), Some(p)) => Some(state.svc.terminal_target_typed(&server_id, &u, &p).map_err(e)?),
+        _ => None,
+    };
+    let (mut server, key, via, second) = match typed {
+        Some((s, k, v)) => (s, k, v, None),
+        None => state.svc.terminal_target_session(&server_id).map_err(e)?,
+    };
     // Install folder tracking on first connect unless the user switched it off (globally, or by
     // removing it from this server). It is idempotent, so a server that has it is left untouched.
     let options = ess_ssh::OpenOptions {

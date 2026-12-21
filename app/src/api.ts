@@ -74,6 +74,8 @@ export interface Server {
   via: string | null;
   /** Marked as a jump host (bastion): listed apart from the servers one logs into. */
   jump_only: boolean;
+  /** "계정 없이 연결": no account or key is stored; the login is typed each time a terminal opens. */
+  ask_login?: boolean;
   /** Saved local port forwards (ssh -L) of this server. */
   forwards: Forward[];
   /** Record this server's terminal sessions, encrypted (세션 기록). */
@@ -404,6 +406,8 @@ export interface ServerInput {
   jump_only: boolean;
   session_log?: boolean;
   color?: string;
+  /** "계정 없이 연결": nothing but the name and place is stored. */
+  ask_login?: boolean;
 }
 
 /** One usable line of the server CSV (the passwords are only in this window's memory while the import runs). */
@@ -888,8 +892,8 @@ export const api = {
   scanHostKey: (serverId: string) => invoke<HostKeyScan>("scan_server_host_key", { serverId }),
   trustHostKey: (serverId: string, fingerprint: string) =>
     invoke<void>("trust_host_key", { serverId, fingerprint }),
-  openTerminal: (sessionId: string, serverId: string, cols: number, rows: number) =>
-    invoke<OpenInfo>("open_terminal", { sessionId, serverId, cols, rows }),
+  openTerminal: (sessionId: string, serverId: string, cols: number, rows: number, typedUser: string | null = null, typedPassword: string | null = null) =>
+    invoke<OpenInfo>("open_terminal", { sessionId, serverId, cols, rows, typedUser, typedPassword }),
   terminalWrite: (id: string, data: string) => invoke<void>("terminal_write", { id, data }),
   terminalResize: (id: string, cols: number, rows: number) => invoke<void>("terminal_resize", { id, cols, rows }),
   terminalClose: (id: string) => invoke<void>("terminal_close", { id }),

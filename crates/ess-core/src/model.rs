@@ -189,6 +189,11 @@ pub struct Server {
     /// mark until it is retried or deleted. Empty = nothing wrong.
     #[serde(default)]
     pub import_error: String,
+    /// "계정 없이 연결": ESS stores no account or key for this server (`user` and `key_id` are empty). The account and
+    /// password are typed each time a terminal is opened and never saved; nothing that works on its own with a stored
+    /// login (security report, firewall, logs, ...) is available for it.
+    #[serde(default)]
+    pub ask_login: bool,
 }
 
 /// The colours a server can be marked with.
@@ -643,6 +648,45 @@ impl VaultData {
             color: String::new(),
             custom_logs: vec![],
             import_error: String::new(),
+            ask_login: false,
+        });
+        Ok(id)
+    }
+
+    /// A server without a stored account ("계정 없이 연결"): only a name and where it is.
+    pub fn add_ask_login_server(&mut self, name: &str, host: &str, port: u16, tags: Vec<String>) -> Result<String> {
+        if name.trim().is_empty() {
+            return Err(Error::Invalid("server name is empty".into()));
+        }
+        if !valid_host(host) {
+            return Err(Error::Invalid(format!("invalid host: {host}")));
+        }
+        if port == 0 {
+            return Err(Error::Invalid("port must be 1-65535".into()));
+        }
+        let id = new_id();
+        self.servers.push(Server {
+            id: id.clone(),
+            name: name.trim().to_string(),
+            host: host.to_string(),
+            port,
+            user: String::new(),
+            key_id: String::new(),
+            tags,
+            host_key_fingerprint: None,
+            authorized_options: None,
+            stale_key_ids: vec![],
+            note: String::new(),
+            auto_tracking_off: true,
+            vi_hint_off: true,
+            via: None,
+            jump_only: false,
+            forwards: vec![],
+            session_log: false,
+            color: String::new(),
+            custom_logs: vec![],
+            import_error: String::new(),
+            ask_login: true,
         });
         Ok(id)
     }
