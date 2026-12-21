@@ -1,6 +1,6 @@
 // 📜 일괄 작업: send files to, run a command or script on, and bring files back from many servers at once.
-// Left: the servers (tick the ones to work on). Right: three independent steps — 파일 보내기, 명령 실행, 파일 가져오기 —
-// any of them may be used alone; used together they run in this order. While it runs, one row per server shows its
+// Left: the servers (tick the ones to work on). Right: first pick ONE kind of work — 파일 보내기, 명령 실행 or 파일 가져오기 —
+// then fill in that one form (명령 실행 may also bring back the files it made). While it runs, one row per server shows its
 // state; afterwards the table can be grouped by identical output. Fetched files are saved on this PC under
 // `일괄실행/날짜-시간/서버이름/…` (the folder is chosen in a native dialog); nothing is kept in the page.
 
@@ -9,7 +9,11 @@ import { api, errText, events, type BatchJob, type BatchServerResult, type Batch
 import { clear, h, modal, toast } from "./util";
 import { t } from "./i18n";
 
+type Task = "send" | "run" | "get";
+
 interface Form {
+  /** The kind of work picked on the first screen (`null` = still choosing). */
+  task: Task | null;
   send: { on: boolean; files: BatchStaged[]; dest: string; ifExists: "skip" | "backup" | "overwrite"; mode: string; owner: string };
   run: { on: boolean; kind: "text" | "file"; command: string; script: BatchStaged | null; helpers: BatchStaged[]; cwd: string; admin: boolean; sudoPw: string; minutes: number };
   get: { on: boolean; paths: string; dir: boolean };
@@ -18,6 +22,7 @@ interface Form {
 }
 
 const form: Form = {
+  task: null,
   send: { on: false, files: [], dest: "", ifExists: "skip", mode: "", owner: "" },
   run: { on: true, kind: "text", command: "", script: null, helpers: [], cwd: "", admin: false, sudoPw: "", minutes: 5 },
   get: { on: false, paths: "", dir: true },
@@ -96,7 +101,7 @@ function whatLines(): string[] {
 }
 
 function validate(): string | null {
-  if (!form.send.on && !form.run.on && !form.get.on) return t("하나 이상 켜세요: 파일 보내기, 명령 실행, 파일 가져오기.");
+  if (!form.send.on && !form.run.on && !form.get.on) return t("먼저 할 일을 고르세요.");
   if (form.send.on) {
     if (!form.send.files.length) return t("보낼 파일을 고르세요.");
     if (!form.send.dest.trim().startsWith("/")) return t("받는 폴더는 서버의 절대 경로(/로 시작)로 적으세요. 예: /opt/chk");
@@ -179,20 +184,20 @@ function fileList(files: BatchStaged[], remove: (f: BatchStaged) => void) {
     h("button", { class: "btn small ghost", type: "button", title: t("목록에서 뺍니다"), onclick: () => remove(f) }, "✕"))));
 }
 
-function card(icon: string, title: string, desc: string, on: boolean, toggle: (v: boolean) => void, body: () => Node) {
-  const cb = h("input", { type: "checkbox", checked: on, "data-card": title }) as HTMLInputElement;
-  const box = h("div", { class: `bt-card${on ? "" : " off"}` });
-  cb.addEventListener("change", () => toggle(cb.checked));
-  box.append(h("label", { class: "bt-card-h" }, cb, h("span", { class: "bt-card-t" }, `${icon} ${title}`), h("span", { class: "muted" }, desc)));
-  if (on) box.append(h("div", { class: "bt-card-b" }, body()));
-  return box;
+/** Picks the one kind of work; the others are switched off. */
+function chooseTask(task: Task) {
+  form.task = task;
+  form.send.on = task === "send";
+  form.run.on = task === "run";
+  form.get.on = task === "get";
+  if (task === "get") form.get.dir = false;
 }
 
 function paintForm(main: HTMLElement, servers: Server[], repaint: () => void) {
   const selected = servers.filter((s) => picked!.has(s.id));
   const fix = () => paintForm(main, servers, repaint);
 
-  const sendCard = card("📤", t("1. 파일 보내기"), t("PC의 파일을 서버로 올립니다 (스크립트, 설정 파일 등)"), form.send.on, (v) => { form.send.on = v; fix(); }, () => {
+  const sendBody = () => {
     const s = form.send;
     return h("div", {},
       h("div", { class: "bt-row" },
@@ -215,9 +220,9 @@ function paintForm(main: HTMLElement, servers: Server[], repaint: () => void) {
         })()),
         field(t("권한"), textInput(() => s.mode, (v) => (s.mode = v), "644", { size: 6 }), t("스크립트면 755")),
         field(t("소유자"), textInput(() => s.owner, (v) => (s.owner = v), t("(그대로)")), t("관리자 권한이 필요합니다"))));
-  });
+  };
 
-  const runCard = card("▶", t("2. 명령 실행"), t("명령을 적거나 스크립트 파일을 골라 서버에서 실행합니다"), form.run.on, (v) => { form.run.on = v; fix(); }, () => {
+  const runBody = () => {
     const r = form.run;
     const kind = (k: "text" | "file", label: string) => {
       const rb = h("input", { type: "radio", name: "bt-kind", checked: r.kind === k }) as HTMLInputElement;
@@ -252,7 +257,7 @@ function paintForm(main: HTMLElement, servers: Server[], repaint: () => void) {
     return h("div", {},
       h("div", { class: "bt-row" }, kind("text", t("명령 입력")), kind("file", t("스크립트 파일"))),
       input,
-      field(t("실행 위치 (서버의 폴더)"), textInput(() => r.cwd, (v) => (r.cwd = v), t("비워 두면 서버의 임시 폴더에서 실행하고 끝나면 지웁니다")), t("예: /opt/chk — 1단계에서 보낸 폴더")),
+      field(t("실행 위치 (서버의 폴더)"), textInput(() => r.cwd, (v) => (r.cwd = v), t("비워 두면 서버의 임시 폴더에서 실행하고 끝나면 지웁니다")), t("예: /opt/chk")),
       h("div", { class: "bt-cols" },
         field(t("제한 시간 (분)"), (() => {
           const n = h("input", { type: "number", min: 1, max: 360, value: r.minutes, class: "bt-num" }) as HTMLInputElement;
@@ -270,10 +275,15 @@ function paintForm(main: HTMLElement, servers: Server[], repaint: () => void) {
             p.addEventListener("input", () => (r.sudoPw = p.value));
             p.value = r.sudoPw;
             return p;
-          })()) : null)));
-  });
+          })()) : null)),
+      (() => {
+        const cb = h("input", { type: "checkbox", checked: form.get.on, "data-card": "get" }) as HTMLInputElement;
+        cb.addEventListener("change", () => { form.get.on = cb.checked; fix(); });
+        return h("div", { class: "bt-addon" }, h("label", { class: "bt-radio" }, cb, t("끝난 뒤 서버에 생긴 파일을 이 PC로 가져오기")), form.get.on ? getBody() : null);
+      })());
+  };
 
-  const getCard = card("📥", t("3. 파일 가져오기"), t("서버에 생긴 파일을 이 PC로 가져옵니다 (서버마다 폴더가 따로 만들어집니다)"), form.get.on, (v) => { form.get.on = v; fix(); }, () => {
+  const getBody = () => {
     const g = form.get;
     const fromRunFolder = form.run.on && !form.run.cwd.trim();
     const ta = h("textarea", { class: "bt-ta", rows: 3, placeholder: "/opt/chk/*.txt\n/var/log/audit/summary.log", spellcheck: false }) as HTMLTextAreaElement;
@@ -285,9 +295,28 @@ function paintForm(main: HTMLElement, servers: Server[], repaint: () => void) {
       fromRunFolder ? h("label", { class: "bt-radio" }, dirCb, t("실행하는 동안 임시 폴더에 생긴 파일을 모두 가져오기")) : null,
       field(t("가져올 파일 (한 줄에 하나, * ? 사용 가능)"), ta, t("절대 경로만. 한 파일 4 MB, 전체 8 MB, 200개까지 가져옵니다")),
       h("div", { class: "muted bt-hint" }, t("시작할 때 이 PC의 저장 폴더를 고릅니다. 그 안에 일괄실행/날짜-시간/서버이름/ 으로 저장됩니다.")));
-  });
+  };
 
-  const note = h("div", { class: "muted bt-order" }, form.send.on || form.get.on ? t("켜 둔 순서대로 합니다: 보내기 → 실행 → 가져오기. 하나만 켜서 따로 쓸 수도 있습니다.") : t("1·3번을 켜면 파일을 보내거나 가져올 수 있습니다. 각각 따로 쓸 수 있습니다."));
+  if (form.task === null) {
+    const tile = (task: Task, icon: string, title: string, desc: string) =>
+      h("button", { class: "bt-tile", type: "button", "data-task": task, onclick: () => { chooseTask(task); fix(); } },
+        h("span", { class: "bt-tile-i" }, icon), h("span", { class: "bt-tile-t" }, title), h("span", { class: "muted bt-tile-d" }, desc));
+    clear(main);
+    main.append(h("div", { class: "page bt-page" }, h("h1", {}, t("📜 일괄 작업")),
+      h("div", { class: "sub" }, t("서버 여러 대에 할 일을 고르세요. 서버는 왼쪽에서 고릅니다.")),
+      h("div", { class: "bt-tiles" },
+        tile("send", "📤", t("파일 보내기"), t("PC의 파일을 서버로 올립니다 (스크립트, 설정 파일 등)")),
+        tile("run", "▶", t("명령 실행"), t("명령을 적거나 스크립트 파일을 골라 서버에서 실행합니다")),
+        tile("get", "📥", t("파일 가져오기"), t("서버에 있는 파일을 이 PC로 가져옵니다 (서버마다 폴더가 따로 만들어집니다)")))));
+    void repaint;
+    return;
+  }
+  const taskInfo: Record<Task, [string, string]> = { send: ["📤", t("파일 보내기")], run: ["▶", t("명령 실행")], get: ["📥", t("파일 가져오기")] };
+  const body = form.task === "send" ? sendBody() : form.task === "run" ? runBody() : getBody();
+  const head = h("div", { class: "bt-task-h" },
+    h("button", { class: "btn small ghost", type: "button", id: "bt-back", onclick: () => { form.task = null; fix(); } }, t("← 작업 고르기")),
+    h("span", { class: "bt-card-t" }, `${taskInfo[form.task][0]} ${taskInfo[form.task][1]}`));
+  const taskBox = h("div", { class: "bt-card bt-task" }, h("div", { class: "bt-card-b" }, body));
 
   const safe = h("div", { class: "bt-safe" },
     (() => {
@@ -307,8 +336,8 @@ function paintForm(main: HTMLElement, servers: Server[], repaint: () => void) {
 
   clear(main);
   main.append(h("div", { class: "page bt-page" }, h("h1", {}, t("📜 일괄 작업")),
-    h("div", { class: "sub" }, t("서버 여러 대에 파일을 보내고, 명령이나 스크립트를 실행하고, 결과 파일을 가져옵니다.")),
-    sendCard, runCard, getCard, note, safe, h("div", { class: "bt-go" }, go)));
+    h("div", { class: "sub" }, t("서버 여러 대에 할 일을 고르세요. 서버는 왼쪽에서 고릅니다.")),
+    head, taskBox, safe, h("div", { class: "bt-go" }, go)));
   void repaint;
 }
 
@@ -381,7 +410,7 @@ function paintRun(main: HTMLElement, servers: Server[]) {
       r.folder ? h("button", { class: "btn small", type: "button", onclick: () => void api.batchOpenFolder(r.id).catch((e) => toast(errText(e), "err")) }, t("📂 저장 폴더 열기")) : null,
       h("button", { class: "btn small", type: "button", onclick: async () => { try { if (await api.batchExportCsv(r.id)) toast(t("저장했습니다")); } catch (e) { toast(errText(e), "err"); } } }, t("CSV로 저장")),
       bad ? h("button", { class: "btn small", type: "button", id: "bt-retry", onclick: () => { picked = new Set(rows.filter((x) => x.state === "failed" || x.state === "error" || x.state === "stopped" || x.state === "skipped").map((x) => x.server_id)); run = null; repaintLeft?.(); repaintRight?.(); } }, t("실패한 서버만 다시")) : null,
-      h("button", { class: "btn small ghost", type: "button", id: "bt-new", onclick: () => { run = null; repaintRight?.(); } }, t("새 작업")))
+      h("button", { class: "btn small ghost", type: "button", id: "bt-new", onclick: () => { run = null; form.task = null; repaintRight?.(); } }, t("새 작업")))
     : null;
 
   // the same output on many servers is shown once
