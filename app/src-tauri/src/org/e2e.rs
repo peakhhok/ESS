@@ -90,7 +90,7 @@ impl Sshd {
             let port = StdListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
             std::fs::write(
                 format!("{d}/sshd_config"),
-                format!("Include {d}/sshd_config.d/*.conf\nPort {port}\nListenAddress 127.0.0.1\nHostKey {d}/host_key\nPidFile {d}/sshd.pid\nPasswordAuthentication no\nPubkeyAuthentication yes\nUsePAM no\nStrictModes yes\nLogLevel INFO\nSubsystem sftp /usr/lib/openssh/sftp-server\n"),
+                format!("Include {d}/sshd_config.d/*.conf\nPort {port}\nListenAddress 127.0.0.1\nHostKey {d}/host_key\nPidFile {d}/sshd.pid\nPasswordAuthentication no\nPubkeyAuthentication yes\nUsePAM no\nStrictModes yes\nLogLevel INFO\nSubsystem sftp /usr/lib/openssh/sftp-server\n{}", loopback_exemption()),
             )
             .unwrap();
             let mut child = Command::new("/usr/sbin/sshd").args(["-D", "-E", &format!("{d}/sshd.log"), "-f", &format!("{d}/sshd_config")]).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
@@ -209,6 +209,16 @@ async fn tap(upstream: String) -> (String, Arc<Mutex<Vec<u8>>>) {
 
 pub(super) fn contains(hay: &[u8], needle: &str) -> bool {
     !needle.is_empty() && hay.windows(needle.len()).any(|w| w == needle.as_bytes())
+}
+
+/// OpenSSH 9.8+ refuses a source address for a while after a few failed logins (PerSourcePenalties). This test fails
+/// logins on purpose and reconnects from 127.0.0.1 at once, so that address is exempt where the option exists
+/// (older versions would reject the unknown option).
+fn loopback_exemption() -> &'static str {
+    let out = Command::new("ssh").arg("-V").output().map(|o| format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr))).unwrap_or_default();
+    let Some(v) = out.split("OpenSSH_").nth(1) else { return "" };
+    let mut it = v.split(|c: char| !c.is_ascii_digit()).filter(|x| !x.is_empty()).map(|x| x.parse::<u32>().unwrap_or(0));
+    if (it.next().unwrap_or(0), it.next().unwrap_or(0)) >= (9, 8) { "PerSourcePenaltyExemptList 127.0.0.0/8,::1\n" } else { "" }
 }
 
 /// What the host does when the administrator presses "서버와 맞추기" (same steps as `org_cmds::sync`).
