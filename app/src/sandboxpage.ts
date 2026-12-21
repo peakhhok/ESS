@@ -396,7 +396,7 @@ async function createDialog() {
       h("label", { class: "sbx-src" }, online, h("span", {}, t("Microsoft 목록에서 고르기")), distroSel), onlineNote,
       h("label", { class: "sbx-src" }, fromFile, h("span", {}, t("파일에서 가져오기")), fileBtn, fileName),
       h("div", { class: "hint" }, t("이미지에는 sshd 와 sudo 가 들어 있어야 합니다. 목록에서 고르면 WSL 이 내려받습니다."))),
-    h("div", { class: "field" }, h("span", { class: "label" }, t("고급")), scenBtn, scenBox),
+    h("div", { class: "field" }, h("span", { class: "label" }, t("연습용 취약 설정")), scenBtn, scenBox),
     h("div", { class: "hint" }, t("만들어진 샌드박스는 이 PC 에서만 접속되며(127.0.0.1), Windows 드라이브와 프로그램에는 접근하지 못합니다. 접속은 키로만 합니다.")));
 
   await modal(t("새 샌드박스"), body, [

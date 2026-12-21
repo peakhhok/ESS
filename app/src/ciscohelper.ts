@@ -3,6 +3,7 @@
 // Like helper.ts it reads the terminal screen, not the keystrokes: the cursor line is cut at the cursor, the prompt
 // (`Switch#`, `Switch(config-if)#` …) tells the mode, and the rest is what is being typed. Clicking an entry types
 // text into the terminal; Enter is never pressed for the person.
+import { addHelperGrip } from "./helpersize";
 import { analyze, holeHint, insertText, MODE_NAME, parsePrompt, recipeList, specialNote, startList, tagsFor, TAGS, type Mode, type Recipe } from "./cisco-help";
 import { helperEnabled, setHelperEnabled } from "./helper";
 import { h } from "./util";
@@ -58,6 +59,7 @@ export function createCiscoHelper(insert: (text: string) => void): CiscoHelperUi
   const moreEl = h("span", { class: "hp-more muted" });
   const close = h("button", { class: "hp-x", title: t("도우미 끄기 (설정에서 다시 켤 수 있어요)"), onclick: () => setHelperEnabled(false) }, "✕");
   const el = h("div", { class: "helper cisco-helper" }, h("div", { class: "hp-top" }, head, moreEl, close), note, tagsEl, list);
+  addHelperGrip(el);
   tagsEl.addEventListener("wheel", (e) => { tagsEl.scrollLeft += e.deltaY; e.preventDefault(); }, { passive: false });
 
   let term: TermLike | null = null;

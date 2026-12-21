@@ -20,8 +20,10 @@ pub const PORT_FIRST: u16 = 22_200;
 pub const PORT_LAST: u16 = 22_299;
 /// What the engine names a distro: only ones that start like this are ever touched by the app.
 pub const DISTRO_PREFIX: &str = "ess-lab-";
-/// The login the sandbox gets (key only, full `sudo`).
-pub const SANDBOX_USER: &str = "lab";
+/// The login a new sandbox gets (key only, full `sudo`).
+pub const SANDBOX_USER: &str = "sandbox";
+/// What sandboxes made before 1.17.5 are called inside: their distro already has this login, so it stays valid.
+pub const LEGACY_SANDBOX_USER: &str = "lab";
 /// The tag its server entry carries.
 pub const SANDBOX_TAG: &str = "sandbox";
 
@@ -63,7 +65,8 @@ fn d_engine() -> String {
     "wsl".into()
 }
 fn d_user() -> String {
-    SANDBOX_USER.into()
+    // an entry saved without a user is from the time the login was always `lab`
+    LEGACY_SANDBOX_USER.into()
 }
 
 /// A distro name the app may create and delete: `ess-lab-` and then lowercase letters, digits and `-` only.
@@ -113,7 +116,7 @@ impl Sandbox {
         if !(PORT_FIRST..=PORT_LAST).contains(&self.port) {
             return Err(bad("port is outside the sandbox range"));
         }
-        if self.user != SANDBOX_USER {
+        if self.user != SANDBOX_USER && self.user != LEGACY_SANDBOX_USER {
             return Err(bad("invalid user"));
         }
         if self.base.chars().count() > 80 || self.base.chars().any(|c| c.is_control()) {
@@ -214,6 +217,21 @@ mod tests {
     }
 
     #[test]
+    fn a_sandbox_made_before_the_login_was_renamed_keeps_working() {
+        // old entries are saved with (or, older still, without) the user `lab`; their distro has that login
+        let mut old = one();
+        old.distro = "ess-lab-a1".into();
+        old.user = LEGACY_SANDBOX_USER.into();
+        assert_eq!(old.checked().unwrap().user, "lab");
+        let no_user: Sandbox = serde_json::from_str(r#"{"id":"a1","name":"x","distro":"ess-lab-a1","port":22200}"#).unwrap();
+        assert_eq!(no_user.user, "lab");
+        let mut other = one();
+        other.distro = "ess-lab-a1".into();
+        other.user = "root".into();
+        assert!(other.checked().is_err());
+    }
+
+    #[test]
     fn only_app_made_distro_names_pass() {
         for ok in ["ess-lab-a1", "ess-lab-0123456789abcdef"] {
             assert!(distro_name_ok(ok), "{ok}");
@@ -236,10 +254,10 @@ mod tests {
         let mut d = VaultData::default();
         let k = generate_key("sandbox", 1).unwrap();
         let s = d.add_sandbox(&one(), k.clone(), Some("SHA256:x".into()), 5).unwrap();
-        assert_eq!((s.name.as_str(), s.user.as_str(), s.created_at), ("연습", "lab", 5));
+        assert_eq!((s.name.as_str(), s.user.as_str(), s.created_at), ("연습", "sandbox", 5));
         assert!(distro_name_ok(&s.distro));
         let srv = d.servers.iter().find(|x| x.id == s.server_id).unwrap();
-        assert_eq!((srv.host.as_str(), srv.port, srv.user.as_str(), srv.key_id.as_str()), ("127.0.0.1", PORT_FIRST, "lab", k.id.as_str()));
+        assert_eq!((srv.host.as_str(), srv.port, srv.user.as_str(), srv.key_id.as_str()), ("127.0.0.1", PORT_FIRST, "sandbox", k.id.as_str()));
         assert_eq!(srv.tags, vec![SANDBOX_TAG.to_string()]);
         assert!(d.keys.iter().any(|x| x.id == k.id));
         assert_eq!(d.free_sandbox_port(), Some(PORT_FIRST + 1));
@@ -270,7 +288,7 @@ mod tests {
         // whatever user is asked for, the sandbox's login is always the unprivileged key-only one
         let mut s = one();
         s.user = "root".into();
-        assert_eq!(d.add_sandbox(&s, generate_key("x", 1).unwrap(), None, 1).unwrap().user, "lab");
+        assert_eq!(d.add_sandbox(&s, generate_key("x", 1).unwrap(), None, 1).unwrap().user, "sandbox");
     }
 
     #[test]

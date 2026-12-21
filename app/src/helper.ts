@@ -3,6 +3,7 @@
 // It never tracks keystrokes. It reads what is on the terminal screen: the line the cursor is on, cut at
 // the cursor, minus the prompt (text up to the first "$ ", "# ", "% " …). That way history, Tab completion
 // and editing all just work, and a password prompt (which echoes nothing) shows nothing.
+import { addHelperGrip } from "./helpersize";
 import { installCommand, notFoundCommand, type ToolsInfo } from "./install-help";
 import { commandWord, detectProgram, programFor, type Program, type ProgramId } from "./screen-help";
 import { completion, matchEntries, pathWord, type Lookup, type PathItem } from "./pathhint";
@@ -343,6 +344,7 @@ export function createHelper(insert: (text: string) => void, lookupPath: PathLoo
   const close = h("button", { class: "hp-x", title: t("도우미 끄기 (설정에서 다시 켤 수 있어요)"), onclick: () => setHelperEnabled(false) }, "✕");
   const moreEl = h("span", { class: "hp-more muted" });
   const el = h("div", { class: "helper" }, h("div", { class: "hp-top" }, head, moreEl, close), note, tagsEl, list);
+  addHelperGrip(el);
   // a mouse wheel over the (single line of) tags scrolls them sideways
   tagsEl.addEventListener("wheel", (e) => { tagsEl.scrollLeft += e.deltaY; e.preventDefault(); }, { passive: false });
   // … and dragging with the mouse slides them (a click that did not move still picks the tag)

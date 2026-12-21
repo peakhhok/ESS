@@ -15,7 +15,7 @@ use crate::cwd::lf;
 use crate::executor::run;
 use crate::firewall::{firewall_status, FirewallStatus};
 use crate::remedy::{chmod_remedy, Remedy};
-use crate::sshd::{admin_text, run_root, sshd_status, Admin, Level, RootRun, SshdStatus};
+use crate::sshd::{admin_text, has, run_root, sshd_status, Admin, Level, RootRun, SshdStatus};
 use crate::Timeouts;
 use ess_core::model::{Hop, KeyEntry, Server};
 use ess_core::Result;
@@ -2126,7 +2126,11 @@ pub async fn security_report(
         let h = connect(server, key, via, timeouts.connect, false).await?;
         let long = Duration::from_secs(90).max(timeouts.command);
         let result: Result<(String, bool, Admin)> = async {
-            if want_root {
+            // No password given: an account whose sudo needs none (a sandbox, a lab box) is checked in full anyway.
+            // `sudo -n` only asks "may I?" and never reaches the password step, so it cannot count as a failed login
+            // (pam_faillock would, on some distributions).
+            let passwordless = !want_root && run(&h, "sudo -n true >/dev/null 2>&1 && echo ESS_SUDO_NOPASSWD", &[], timeouts.command).await.is_ok_and(|o| has(&o.stdout, "ESS_SUDO_NOPASSWD"));
+            if want_root || passwordless {
                 match run_root(&h, SCRIPT, pw, long).await? {
                     RootRun::Output(out) => return Ok((out, true, if server.user == "root" { Admin::Root } else { Admin::Sudo })),
                     RootRun::NoAdmin(a) => {
