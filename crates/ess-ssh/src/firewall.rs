@@ -1012,6 +1012,7 @@ mod tests {
         assert!(st.backend.is_none() && st.note.as_deref().unwrap().contains("nftables") && st.raw.is_none());
         let none = parse_status("", Admin::Sudo);
         assert!(none.note.as_deref().unwrap().contains("ufw 를 설치"));
+    }
 
     #[test]
     fn nftables_and_iptables_are_shown_as_the_server_prints_them() {
@@ -1024,7 +1025,6 @@ mod tests {
         assert_eq!(st.default_in.as_deref(), Some("accept"), "iptables is read first");
         let empty = parse_status("ESS_TOOL=iptables\nESS_IPT_BEGIN\n-P INPUT ACCEPT\n-P FORWARD ACCEPT\n-P OUTPUT ACCEPT\nESS_IPT_END\n", Admin::Sudo);
         assert!(!empty.active && empty.default_in.as_deref() == Some("accept"));
-    }
     }
 
     #[test]
