@@ -401,7 +401,7 @@ function paintContent() {
   bindWorkspace(overview, reload);
   setAiView(view);
   if (view === "dashboard") renderDashboard(content, overview, (page, id) => {
-    if (id) { if (page === "security" || page === "saved") chooseSecurityServer(id); else if (page === "status") chooseStatusServer(id); }
+    if (id) { if (page === "security" || page === "saved") chooseSecurityServer(id); else if (page === "status") chooseStatusServer(id); else if (page === "vulns") chooseOpsServer("vulns", id); }
     view = page; paintContent(); paintNav();
   });
   else if (view === "servers" || view === "commands") renderWorkspace(content, overview, reload, view);

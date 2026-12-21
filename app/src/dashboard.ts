@@ -2,14 +2,16 @@
 // whether it answers (checked only when asked: one read-only SSH connection per server), keys that are
 // due for rotation, how old the last backup is and what was done in ESS lately. Nothing here changes a server.
 
-import { api, errText, type ActivityEntry, type Overview, type OrgView, type SavedReportInfo, type Server, type VaultInfo } from "./api";
+import { api, errText, type ActivityEntry, type Overview, type OrgView, type SavedReportInfo, type Server, type VaultInfo, type VulnView } from "./api";
+import * as lay from "./dashlayout";
+import { band, distChart, trendChart } from "./dashcharts";
 import { edition } from "./edition";
 import { loadOrgForDashboard, orgDoorCard, orgGoTab, orgIsHost, orgIssuedCard, orgTodoItems } from "./orgpage";
 import { clear, fmtDate, h } from "./util";
 import { fmtUptime } from "./statlib";
 import { t, tr } from "./i18n";
 
-export type DashGo = (page: "security" | "saved" | "keys" | "esslog" | "settings" | "status" | "servers", serverId?: string) => void;
+export type DashGo = (page: "security" | "saved" | "keys" | "esslog" | "settings" | "status" | "servers" | "vulns", serverId?: string) => void;
 
 /** What the last connection check of a server found (kept while the app runs). */
 interface Conn { at: number; ok: boolean; text: string }
@@ -56,14 +58,14 @@ export function renderDashboard(container: HTMLElement, ov: Overview, go: DashGo
 
   const orgTiles = h("div", { class: "db-tiles" });
   const todoBox = h("div", { class: "db-card db-todo-card" });
-  const tiles = h("div", { class: "db-tiles" });
+  const tiles = h("div", { class: "db-tiles" }); // the four tiles are painted here and then handed to their own cards
   const table = h("div", { class: "db-card" });
   const side = h("div", { class: "db-side" });
 
   const tile = (label: string, value: string, note: string, cls = "", onclick?: () => void) =>
     h(onclick ? "button" : "div", { class: `db-tile ${cls}${onclick ? " go" : ""}`, type: onclick ? "button" : undefined, onclick }, h("div", { class: "db-t-l muted" }, label), h("div", { class: "db-t-v" }, value), h("div", { class: "db-t-n muted" }, note));
 
-  const paintTiles = () => {
+  const paintTilesRaw = () => {
     clear(tiles);
     const scored = servers.map((s) => latest.get(s.id)).filter((x): x is SavedReportInfo => !!x);
     const unchecked = servers.length - scored.length;
@@ -82,6 +84,12 @@ export function renderDashboard(container: HTMLElement, ov: Overview, go: DashGo
         const old = at === 0 || Date.now() / 1000 - at > OLD_BACKUP_DAYS * DAY;
         return tile(t("마지막 백업"), at ? ago(at) : t("백업 없음"), at ? fmtDate(at) : t("설정 › 백업에서 백업 파일을 만들어 두세요"), old ? "warn" : "good", () => go("settings"));
       })());
+  };
+
+  const paintTiles = () => {
+    paintTilesRaw();
+    const k = [...tiles.children];
+    tileEls.forEach((el, i) => el.replaceChildren(...(k[i] ? [k[i]] : [])));
   };
 
   const paintOrgTiles = () => {
@@ -119,7 +127,7 @@ export function renderDashboard(container: HTMLElement, ov: Overview, go: DashGo
   /** The organization changed (a server was brought in line): read it again and redraw what depends on it. */
   async function loadOrg() {
     org = edition === "host" && orgIsHost ? await loadOrgForDashboard() : null;
-    if (!tiles.isConnected) return;
+    if (!board.isConnected) return;
     paintOrgTiles(); paintTodo(); paintTable(); paintSide();
   }
 
@@ -173,11 +181,13 @@ export function renderDashboard(container: HTMLElement, ov: Overview, go: DashGo
     }
     if (org) {
       doorCard ??= orgDoorCard("db-card db-inner");
-      side.append(doorCard);
+      doorEl.replaceChildren(doorCard);
       const iss = orgIssuedCard(org, "db-card db-inner");
-      if (iss) side.append(iss);
+      issuedEl.replaceChildren(...(iss ? [iss] : []));
     }
-    side.append(keyCard, logCard);
+    if (!org) { doorEl.replaceChildren(); issuedEl.replaceChildren(); }
+    keysEl.replaceChildren(keyCard);
+    logEl.replaceChildren(logCard);
   };
 
   /** One read-only SSH connection per server (three at a time): does it answer, and how long has it been up. */
@@ -195,12 +205,12 @@ export function renderDashboard(container: HTMLElement, ov: Overview, go: DashGo
         } catch (e) {
           conn.set(s.id, { at: Date.now(), ok: false, text: errText(e).split("\n")[0].slice(0, 90) });
         }
-        if (tiles.isConnected) paintTable();
+        if (board.isConnected) paintTable();
       }
     };
     await Promise.all([worker(), worker(), worker()]);
     checking = false;
-    if (tiles.isConnected) paintTable();
+    if (board.isConnected) paintTable();
   }
 
   // The dashboard refreshes itself every 10 minutes (data and connection checks); the count-down shows when, and the
@@ -211,13 +221,17 @@ export function renderDashboard(container: HTMLElement, ov: Overview, go: DashGo
   const mmss = (n: number) => `${String(Math.floor(n / 60)).padStart(2, "0")}:${String(n % 60).padStart(2, "0")}`;
   const paintClock = () => { clock.textContent = busy ? t("갱신 중…") : t("{0} 후 대시보드가 갱신됩니다.", mmss(left)); };
   const reload = async () => {
-    const [l, v, a] = await Promise.allSettled([api.reportSavedLatest(), api.vaultInfo(), api.activityList(8)]);
-    if (!tiles.isConnected) return;
+    const [l, v, a, hs] = await Promise.allSettled([api.reportSavedLatest(), api.vaultInfo(), api.activityList(8), api.reportSavedList(null)]);
+    const vv = await Promise.allSettled(servers.map((x) => api.vulnLatest(x.id)));
+    if (!board.isConnected) return;
     if (l.status === "fulfilled") latest = new Map(l.value.map((x) => [x.server_id, x]));
     if (v.status === "fulfilled") vault = v.value;
     if (a.status === "fulfilled") recent = a.value;
-    if (edition === "host" && orgIsHost) { const o = await loadOrgForDashboard(); if (tiles.isConnected) org = o; } else org = null;
-    paintOrgTiles(); paintTodo(); paintTiles(); paintTable(); paintSide();
+    if (hs.status === "fulfilled") history = hs.value;
+    vulnViews = new Map();
+    vv.forEach((r, i) => { if (r.status === "fulfilled" && r.value.report) vulnViews.set(servers[i].id, r.value); });
+    if (edition === "host" && orgIsHost) { const o = await loadOrgForDashboard(); if (board.isConnected) org = o; } else org = null;
+    paintOrgTiles(); paintTodo(); paintTiles(); paintTable(); paintSide(); paintExtra();
   };
   const refreshBtn = h("button", { class: "btn small", type: "button", title: t("지금 바로 새로고침"), onclick: () => void refresh() }, t("↻ 새로고침"));
   async function refresh() {
@@ -226,16 +240,206 @@ export function renderDashboard(container: HTMLElement, ov: Overview, go: DashGo
     try { await reload(); await checkAll(); } finally { busy = false; refreshBtn.disabled = false; left = EVERY; paintClock(); }
   }
   dashTimer = window.setInterval(() => {
-    if (!tiles.isConnected) { window.clearInterval(dashTimer); return; }
+    if (!board.isConnected) { window.clearInterval(dashTimer); return; }
     if (busy) return;
     left -= 1;
     if (left <= 0) void refresh(); else paintClock();
   }, 1000);
   paintClock();
 
+  // ---- the extra cards: charts and lists made from the saved checks (nothing here connects to a server)
+  let history: SavedReportInfo[] = [];
+  let vulnViews = new Map<string, VulnView>();
+  const filler = () => h("div", { class: "dbw-fill" });
+  const tileEls = [filler(), filler(), filler(), filler()];
+  const doorEl = filler(), issuedEl = filler(), keysEl = filler(), logEl = filler();
+  const trendEl = filler(), distEl = filler(), barsEl = filler(), staleEl = filler(), vulnEl = filler(), memoEl = filler();
+  const card = (title: string, body: Node[], open?: () => void) =>
+    h("div", { class: "db-card" }, h("div", { class: "db-card-h" }, h("b", {}, title), h("span", { class: "spacer" }),
+      open ? h("button", { class: "btn small ghost", type: "button", onclick: open }, t("열기")) : null), ...body);
+  const empty = (text: string) => h("div", { class: "muted db-pad" }, text);
+
+  const paintExtra = () => {
+    const names = new Map(servers.map((x) => [x.id, x.name]));
+    const lat = servers.map((x) => latest.get(x.id)).filter((x): x is SavedReportInfo => !!x);
+    // 보안 점수 추이
+    const tc = trendChart(history, names);
+    trendEl.replaceChildren(card(t("보안 점수 추이"), tc
+      ? [h("div", { class: "dbc-wrap", innerHTML: tc.html }), h("div", { class: "dbc-legend" }, ...tc.legend.map((l) => h("span", {}, h("i", { style: `background:${l.color}` }), `${l.name} ${l.last}`)))]
+      : [empty(t("같은 서버를 두 번 이상 점검하면 점수가 어떻게 변했는지 선 그래프로 보입니다."))], () => go("saved")));
+    // 점수 분포
+    const dc = distChart(lat, servers.length - lat.length);
+    distEl.replaceChildren(card(t("점수 분포"), servers.length
+      ? [h("div", { class: "dbc-dist" }, h("div", { class: "dbc-wrap dbc-donut", innerHTML: dc.html }),
+        h("div", { class: "dbc-parts" }, ...dc.parts.map((x) => h("div", {}, h("i", { style: `background:${x.color}` }), `${x.label} `, h("b", {}, String(x.n))))))]
+      : [empty(t("아직 서버가 없습니다."))], () => go("security")));
+    // 서버별 점수
+    const scored = [...lat].sort((x, y) => x.score - y.score);
+    barsEl.replaceChildren(card(t("서버별 점수"), scored.length
+      ? scored.map((r) => h("button", { class: "dbc-bar", type: "button", title: t("누르면 이 서버의 보안 리포트로 갑니다"), onclick: () => go("security", r.server_id) },
+        h("span", { class: "dbc-bn" }, names.get(r.server_id) ?? r.server_name),
+        h("span", { class: "dbc-track" }, h("span", { class: `dbc-fill ${band(r.score)}`, style: `width:${Math.max(2, r.score)}%` })),
+        h("b", {}, String(r.score))))
+      : [empty(t("아직 점검한 서버가 없습니다."))], () => go("security")));
+    // 오래된 점검
+    const limit = Date.now() / 1000 - STALE_CHECK_DAYS * DAY;
+    const stale = servers.map((x) => ({ x, r: latest.get(x.id) })).filter((e) => !e.r || e.r.at < limit).sort((p, q) => (p.r?.at ?? 0) - (q.r?.at ?? 0));
+    staleEl.replaceChildren(card(t("점검이 필요한 서버"), stale.length
+      ? stale.map(({ x, r }) => h("div", { class: "db-li dbc-li" }, h("b", {}, x.name), h("span", { class: "muted" }, r ? t("{0} 점검", ago(r.at)) : t("점검한 적 없음")),
+        h("span", { class: "spacer" }), h("button", { class: "btn small", type: "button", onclick: () => go("security", x.id) }, t("점검"))))
+      : [empty(servers.length ? t("모든 서버를 {0}일 안에 점검했습니다.", STALE_CHECK_DAYS) : t("아직 서버가 없습니다."))]));
+    // 취약점 요약 (the saved results of 🛡 취약점; read from this PC)
+    const rows = servers.map((x) => ({ x, v: vulnViews.get(x.id) }));
+    vulnEl.replaceChildren(card(t("취약점 요약"), servers.length
+      ? rows.map(({ x, v }) => {
+        const p = v && v.history.length ? v.history[v.history.length - 1] : null;
+        return h("button", { class: "db-li dbc-li dbc-vul", type: "button", onclick: () => go("vulns", x.id) }, h("b", {}, x.name),
+          v?.report ? h("span", { class: "dbc-chips" },
+            h("span", { class: `pill ${p && p.critical ? "bad" : "good"}` }, t("위험 {0}", p?.critical ?? 0)), h("span", { class: `pill ${p && p.high ? "warn" : "good"}` }, t("높음 {0}", p?.high ?? 0)),
+            h("span", { class: "muted" }, t("전체 {0}건 · {1}", v.total, ago(v.report.at))))
+            : h("span", { class: "muted" }, t("조회한 적 없음")));
+      })
+      : [empty(t("아직 서버가 없습니다."))], () => go("vulns")));
+  };
+  // 메모: kept on this PC
+  const MEMO = "ess.dashMemo";
+  const memo = h("textarea", { class: "dbw-memo", spellcheck: false, placeholder: t("할 일이나 기억해 둘 것을 적어 두세요. 이 PC에만 저장됩니다.") }) as HTMLTextAreaElement;
+  try { memo.value = localStorage.getItem(MEMO) ?? ""; } catch { /* no saved memo */ }
+  memo.addEventListener("input", () => { try { localStorage.setItem(MEMO, memo.value); } catch { /* ignore */ } });
+  memoEl.append(h("div", { class: "db-card dbw-memo-card" }, h("div", { class: "db-card-h" }, h("b", {}, t("메모"))), memo));
+
+  // ---- the board: every block is a card that can be moved, resized, hidden and brought back
+  interface W { spec: lay.Spec; title: string; el: HTMLElement; org: boolean }
+  const W = (id: string, title: string, el: HTMLElement, min: [number, number], def: [number, number, number, number], org = false): W =>
+    ({ spec: { id, min: { w: min[0], h: min[1] }, def: { x: def[0], y: def[1], w: def[2], h: def[3] } }, title, el, org });
+  const widgets: W[] = [
+    W("o-tiles", t("조직 현황"), orgTiles, [4, 3], [0, 0, 12, 4], true),
+    W("todo", t("확인할 일"), todoBox, [4, 3], [0, 4, 12, 5], true),
+    W("t-servers", t("서버 수"), tileEls[0], [2, 3], [0, 9, 3, 4]),
+    W("t-score", t("보안 점검 평균"), tileEls[1], [2, 3], [3, 9, 3, 4]),
+    W("t-keys", t("교체 권장 키 (개수)"), tileEls[2], [2, 3], [6, 9, 3, 4]),
+    W("t-backup", t("마지막 백업"), tileEls[3], [2, 3], [9, 9, 3, 4]),
+    W("servers", t("서버 목록"), table, [5, 5], [0, 13, 8, 14]),
+    W("keys", t("교체 권장 키"), keysEl, [3, 4], [8, 13, 4, 6]),
+    W("log", t("최근 ESS 로그"), logEl, [3, 4], [8, 19, 4, 8]),
+    W("door", t("구성원 접속 창"), doorEl, [3, 4], [8, 27, 4, 8], true),
+    W("issued", t("최근 발급"), issuedEl, [3, 4], [8, 37, 4, 8], true),
+    W("trend", t("보안 점수 추이"), trendEl, [4, 6], [0, 27, 8, 10]),
+    W("dist", t("점수 분포"), distEl, [3, 6], [8, 45, 4, 10]),
+    W("bars", t("서버별 점수"), barsEl, [3, 4], [0, 55, 6, 9]),
+    W("stale", t("점검이 필요한 서버"), staleEl, [3, 4], [6, 55, 6, 9]),
+    W("vulns", t("취약점 요약"), vulnEl, [4, 4], [0, 64, 8, 9]),
+    W("memo", t("메모"), memoEl, [3, 4], [8, 64, 4, 9]),
+  ];
+  const specs = new Map(widgets.map((w) => [w.spec.id, w.spec]));
+  const SHOWN = ["o-tiles", "todo", "t-servers", "t-score", "t-keys", "t-backup", "servers", "keys", "log", "door", "issued", "trend", "dist"];
+  let saved = lay.load(widgets.map((w) => w.spec), SHOWN);
+  let editing = false;
+  const avail = (id: string) => { const w = widgets.find((x) => x.spec.id === id)!; return !w.org || (edition === "host" && orgIsHost); };
+  const visible = () => saved.shown.filter(avail);
+  const CELL_H = 24, GAP = 12, STACK_BELOW = 860;
+
+  const board = h("div", { class: "dbboard" });
+  const ghost = h("div", { class: "dbw-ghost", hidden: true });
+  const slots = new Map<string, HTMLElement>();
+  for (const w of widgets) {
+    const id = w.spec.id;
+    slots.set(id, h("div", { class: "dbw", "data-w": id },
+      h("div", { class: "dbw-body" }, w.el),
+      h("div", { class: "dbw-edit" }, h("span", { class: "dbw-name" }, w.title), h("button", { class: "dbw-x", type: "button", title: t("이 카드 숨기기"), onclick: (e: Event) => { e.stopPropagation(); hide(id); } }, "✕")),
+      h("div", { class: "dbw-rz r", title: t("끌어서 크기 조절") }), h("div", { class: "dbw-rz b", title: t("끌어서 크기 조절") }), h("div", { class: "dbw-rz c", title: t("끌어서 크기 조절") })));
+  }
+  board.append(...widgets.map((w) => slots.get(w.spec.id)!), ghost);
+  const stacked = () => board.clientWidth < STACK_BELOW;
+  const pitch = () => { const col = (board.clientWidth - GAP * (lay.COLS - 1)) / lay.COLS; return { col, px: col + GAP, py: CELL_H + GAP }; };
+  const place = (el: HTMLElement, b: lay.Box) => {
+    const m = pitch();
+    el.style.left = `${b.x * m.px}px`; el.style.top = `${b.y * m.py}px`;
+    el.style.width = `${b.w * m.col + (b.w - 1) * GAP}px`; el.style.height = `${b.h * CELL_H + (b.h - 1) * GAP}px`;
+  };
+  function applyLayout(boxes: Record<string, lay.Box>, skip?: string) {
+    const ids = visible();
+    for (const w of widgets) slots.get(w.spec.id)!.hidden = !ids.includes(w.spec.id);
+    board.classList.toggle("stack", stacked());
+    if (stacked()) {
+      for (const sl of slots.values()) { const st = sl.style; st.left = st.top = st.width = st.height = ""; }
+      board.style.height = "";
+      [...ids].sort((a, b) => boxes[a].y - boxes[b].y || boxes[a].x - boxes[b].x).forEach((id) => board.append(slots.get(id)!));
+      board.append(ghost);
+      return;
+    }
+    for (const id of ids) if (id !== skip) place(slots.get(id)!, boxes[id]);
+    board.style.height = `${Math.max(1, lay.rows(boxes, ids)) * (CELL_H + GAP) - GAP}px`;
+  }
+  const relayout = () => { saved.boxes = lay.settle(specs, saved.boxes, visible()); applyLayout(saved.boxes); };
+  const hide = (id: string) => { saved.shown = saved.shown.filter((x) => x !== id); lay.save(saved); relayout(); paintTools(); };
+  const show = (id: string) => {
+    if (!saved.shown.includes(id)) saved.shown.push(id);
+    // a card that comes back goes to the bottom, where it does not push the others about
+    saved.boxes[id] = { ...saved.boxes[id], y: lay.rows(saved.boxes, visible().filter((x) => x !== id)), x: 0 };
+    lay.save(saved); relayout(); paintTools();
+    slots.get(id)?.scrollIntoView({ block: "nearest" });
+  };
+
+  function startDrag(id: string, mode: "move" | "resize", ev: PointerEvent, axis: "xy" | "x" | "y" = "xy") {
+    if (!editing || stacked() || ev.button !== 0) return;
+    ev.preventDefault();
+    const el = slots.get(id)!, spec = specs.get(id)!, m = pitch(), from = { ...saved.boxes[id] };
+    const sx = ev.clientX, sy = ev.clientY;
+    let trial = saved.boxes;
+    el.setPointerCapture(ev.pointerId); el.classList.add("dragging"); board.classList.add("busy");
+    const move = (e: PointerEvent) => {
+      const dx = e.clientX - sx, dy = e.clientY - sy;
+      let want: lay.Box;
+      if (mode === "move") {
+        el.style.left = `${from.x * m.px + dx}px`; el.style.top = `${Math.max(0, from.y * m.py + dy)}px`;
+        want = { ...from, x: from.x + dx / m.px, y: from.y + dy / m.py };
+      } else {
+        const rx = axis === "y" ? 0 : dx, ry = axis === "x" ? 0 : dy;
+        el.style.width = `${Math.max(spec.min.w * m.col, from.w * m.col + (from.w - 1) * GAP + rx)}px`;
+        el.style.height = `${Math.max(spec.min.h * CELL_H, from.h * CELL_H + (from.h - 1) * GAP + ry)}px`;
+        want = { ...from, w: from.w + rx / m.px, h: from.h + ry / m.py };
+      }
+      trial = lay.settle(specs, { ...saved.boxes, [id]: lay.fit(spec, want) }, visible(), id);
+      applyLayout(trial, id);
+      place(ghost, trial[id]); ghost.hidden = false;
+    };
+    const end = () => {
+      window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", end); window.removeEventListener("pointercancel", end);
+      el.classList.remove("dragging"); board.classList.remove("busy"); ghost.hidden = true;
+      saved.boxes = lay.settle(specs, trial, visible());
+      lay.save(saved); applyLayout(saved.boxes);
+    };
+    window.addEventListener("pointermove", move); window.addEventListener("pointerup", end); window.addEventListener("pointercancel", end);
+  }
+  for (const w of widgets) {
+    const id = w.spec.id, sl = slots.get(id)!;
+    sl.addEventListener("pointerdown", (e) => { if (!(e.target as HTMLElement).closest(".dbw-rz, .dbw-x")) startDrag(id, "move", e); });
+    sl.querySelector(".dbw-rz.r")!.addEventListener("pointerdown", (e) => startDrag(id, "resize", e as PointerEvent, "x"));
+    sl.querySelector(".dbw-rz.b")!.addEventListener("pointerdown", (e) => startDrag(id, "resize", e as PointerEvent, "y"));
+    sl.querySelector(".dbw-rz.c")!.addEventListener("pointerdown", (e) => startDrag(id, "resize", e as PointerEvent, "xy"));
+  }
+  new ResizeObserver(() => { if (board.isConnected) applyLayout(saved.boxes); }).observe(board);
+
+  // the tool strip next to the title: edit / add a card / back to the standard arrangement
+  const tools = h("span", { class: "db-tools" });
+  const paintTools = () => {
+    clear(tools);
+    board.classList.toggle("editing", editing);
+    if (!editing) { tools.append(h("button", { class: "btn small", type: "button", "data-act": "edit", title: t("카드를 옮기고, 크기를 바꾸고, 숨기거나 더 꺼낼 수 있습니다"), onclick: () => { editing = true; paintTools(); } }, t("✎ 카드 편집"))); return; }
+    const hidden = widgets.filter((w) => avail(w.spec.id) && !saved.shown.includes(w.spec.id));
+    const add = h("select", { class: "db-add", "aria-label": t("카드 추가"), disabled: !hidden.length, onchange: () => { if (add.value) show(add.value); } },
+      h("option", { value: "" }, hidden.length ? t("＋ 카드 추가…") : t("숨긴 카드 없음")), ...hidden.map((w) => h("option", { value: w.spec.id }, w.title))) as HTMLSelectElement;
+    tools.append(add,
+      h("button", { class: "btn small ghost", type: "button", "data-act": "reset", onclick: () => { lay.reset(); saved = lay.load(widgets.map((w) => w.spec), SHOWN); relayout(); paintTools(); } }, t("기본 배치로")),
+      h("button", { class: "btn small primary", type: "button", "data-act": "done", onclick: () => { editing = false; paintTools(); } }, t("완료")));
+  };
+
   container.append(h("div", { class: "page db" },
-    h("div", { class: "db-titlebar" }, h("h1", {}, t("🏠 대시보드")), clock, refreshBtn),
-    orgTiles, tiles, todoBox, h("div", { class: "db-grid" }, table, side)));
-  paintOrgTiles(); paintTodo(); paintTiles(); paintTable(); paintSide();
+    h("div", { class: "db-titlebar" }, h("h1", {}, t("🏠 대시보드")), clock, refreshBtn, h("span", { class: "spacer" }), tools),
+    board));
+  paintTools();
+  relayout();
+  paintOrgTiles(); paintTodo(); paintTiles(); paintTable(); paintSide(); paintExtra();
   void reload();
 }
