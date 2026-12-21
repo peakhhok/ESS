@@ -1578,7 +1578,13 @@ pre.folded { max-height: none !important; overflow: hidden !important; }
 .nm-node.k-zone { border: 2px dashed #5c677a; border-radius: 10px; background: rgba(92,103,122,.08); }
 .nm-zone-t { position: absolute; left: 10px; top: 4px; font-size: 12px; color: var(--muted, #8b93a1); }
 .nm-node.k-label { font-size: 14px; padding: 2px 6px; }
-.nm-resize { position: absolute; right: 0; bottom: 0; width: 14px; height: 14px; cursor: nwse-resize; background: linear-gradient(135deg, transparent 50%, #5c677a 50%); }
+.nm-resize { position: absolute; right: 0; bottom: 0; width: 20px; height: 20px; cursor: nwse-resize; background: linear-gradient(135deg, transparent 50%, #5c677a 50%); }
+/* the grip reaches well past the corner, so it is easy to hit and never falls through to a bigger zone underneath */
+.nm-resize::before { content: ""; position: absolute; left: -8px; top: -8px; right: -12px; bottom: -12px; }
+/* the right and bottom edges resize too (width only / height only) */
+.nm-resize.nm-resize-r { right: -6px; top: 20px; bottom: 20px; width: 12px; height: auto; background: none; cursor: ew-resize; }
+.nm-resize.nm-resize-b { bottom: -6px; left: 20px; right: 20px; height: 12px; width: auto; background: none; cursor: ns-resize; }
+.nm-resize-r::before, .nm-resize-b::before { display: none; }
 .nm-ghost { position: fixed; z-index: 9999; pointer-events: none; padding: 4px 8px; border: 1px solid var(--accent, #4c8dff); border-radius: 6px; background: var(--panel, #161b22); font-size: 12px; }
 .nm-empty { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); text-align: center; color: var(--muted, #8b93a1); pointer-events: none; }
 .nm-panel { width: 280px; flex: none; border: 1px solid var(--border, #3a3f4b); border-radius: 8px; padding: 10px 12px; overflow: auto; display: flex; flex-direction: column; gap: 8px; }

@@ -3,7 +3,7 @@
 // its "연결" button opens in the 스위치 page. It is only a drawing: nothing here talks to a device.
 import { api, type DiagKind, type DiagLink, type DiagNode, type Overview } from "./api";
 import { t } from "./i18n";
-import { changed, diagram, flushDiagram, loadDiagram, newId } from "./netdiagram";
+import { changed as saveSoon, diagram, flushDiagram, loadDiagram, newId } from "./netdiagram";
 import { clear, h } from "./util";
 
 const GRID = 10;
@@ -30,6 +30,9 @@ let sel: Sel = null;
 let multi: string[] = [];
 let linkMode = false;
 let linkFrom: string | null = null;
+/** what Ctrl+C / Ctrl+X took (kept while the page is repainted or reopened). */
+let clip: { nodes: DiagNode[]; links: DiagLink[] } | null = null;
+let pasteN = 0;
 /** Ctrl + mouse wheel zoom of the drawing (1 = 100%); kept while the page is repainted. */
 let zoom = 1;
 const ZOOM_MIN = 0.4, ZOOM_MAX = 2;
@@ -73,6 +76,29 @@ function build(page: HTMLElement, nav: NetmapNav) {
   const panel = h("div", { class: "nm-panel" });
   const bar = h("div", { class: "nm-bar" });
   page.append(h("div", { class: "nm-head" }, h("h2", {}, t("🗺 구성도")), h("div", { class: "muted" }, t("우리 기관의 네트워크 장비를 미리 그려 두는 화면입니다. 블록을 끌어다 놓고, 누르면 IP·메모를 적을 수 있습니다. 빈 곳을 끌면 여러 블록을 한꺼번에 고르고, 빈 곳을 우클릭한 채 끌면 화면이 움직이며, 블록을 우클릭한 채 다른 블록으로 끌면(또는 두 블록을 차례로 우클릭하면) 선이 이어집니다. 그림일 뿐 장비에는 아무것도 보내지 않습니다."))), bar, h("div", { class: "nm-main" }, canvas, panel));
+
+  // undo / redo: every change takes a snapshot of the drawing; quick successive changes (typing, nudging) share one step
+  const snapState = () => JSON.stringify({ nodes: d.nodes, links: d.links });
+  let hist: string[] = [snapState()], hi = 0, lastPush = 0;
+  const changed = () => {
+    const s = snapState();
+    if (s !== hist[hi]) {
+      const now = Date.now();
+      if (now - lastPush < 350 && hi > 0) hist[hi] = s;
+      else { hist.length = hi + 1; hist.push(s); hi++; if (hist.length > 100) { hist.shift(); hi--; } }
+      lastPush = now;
+    }
+    saveSoon();
+  };
+  const goHist = (i: number) => {
+    if (i < 0 || i >= hist.length) return;
+    const o = JSON.parse(hist[i]) as { nodes: DiagNode[]; links: DiagLink[] };
+    hi = i; lastPush = 0;
+    d.nodes = o.nodes; d.links = o.links;
+    if (sel && !(sel.type === "node" ? o.nodes.some((n) => n.id === sel!.id) : o.links.some((l) => l.id === sel!.id))) sel = null;
+    multi = multi.filter((id) => o.nodes.some((n) => n.id === id));
+    saveSoon(); paint();
+  };
 
   const nodeById = (id: string) => d.nodes.find((n) => n.id === id);
   const size = (n: DiagNode) => (n.kind === "zone" ? { w: n.w || 300, h: n.h || 180 } : n.kind === "label" ? { w: Math.max(60, (n.name.length || 3) * 14 + 16), h: 30 } : { w: NODE_W, h: NODE_H });
@@ -182,7 +208,7 @@ function build(page: HTMLElement, nav: NetmapNav) {
       : n.kind === "zone" ? h("div", { class: "nm-zone-t" }, n.name)
       : h("div", { class: "nm-n-in" }, h("div", { class: "nm-n-ic" }, info(n.kind).icon), h("div", { class: "nm-n-name" }, n.name || t(info(n.kind).label)), n.ip ? h("div", { class: "nm-n-ip mono" }, n.ip) : null);
     const el = h("div", { class: `nm-node k-${n.kind}${picked(n.id) ? " sel" : ""}${linkFrom === n.id ? " from" : ""}`, "data-id": n.id, "data-name": n.name, style: `left:${n.x}px;top:${n.y}px;width:${s.w}px;${n.kind === "label" ? "" : `height:${s.h}px`}` }, body);
-    if (n.kind === "zone") el.append(h("div", { class: "nm-resize", title: t("끌어서 크기 조절") }));
+    if (n.kind === "zone") el.append(h("div", { class: "nm-resize nm-resize-r" }), h("div", { class: "nm-resize nm-resize-b" }), h("div", { class: "nm-resize", title: t("끌어서 크기 조절") }));
     el.addEventListener("pointerdown", (ev) => nodePointer(ev as PointerEvent, n, el));
     el.addEventListener("contextmenu", (ev) => rightClick(ev, n));
     return el;
@@ -227,7 +253,9 @@ function build(page: HTMLElement, nav: NetmapNav) {
     if (ev.button === 2) return rightPointer(ev, n);
     if (ev.button !== 0) return;
     ev.stopPropagation();
-    const resizing = (ev.target as HTMLElement).classList.contains("nm-resize");
+    const grip = (ev.target as HTMLElement).closest(".nm-resize");
+    const resizing = !!grip;
+    const rzW = !grip || !grip.classList.contains("nm-resize-b"), rzH = !grip || !grip.classList.contains("nm-resize-r"); // right edge: width only, bottom edge: height only
     // a block that is part of the picked group drags the whole group
     const group = !resizing && multi.length > 1 && multi.includes(n.id) ? multi.map((id) => nodeById(id)).filter((x): x is DiagNode => !!x) : [n];
     // a zone carries what lies wholly inside it (devices, text boxes, smaller zones) when it is moved
@@ -243,14 +271,14 @@ function build(page: HTMLElement, nav: NetmapNav) {
       }
     }
     const start = [...group, ...carried].map((g) => ({ g, x: g.x, y: g.y }));
-    const sx = ev.clientX, sy = ev.clientY, ow = n.w, oh = n.h;
+    const sx = ev.clientX, sy = ev.clientY, ow = size(n).w, oh = size(n).h;
     let moved = false;
     const move = (e: PointerEvent) => {
       const dx = (e.clientX - sx) / zoom, dy = (e.clientY - sy) / zoom;
       if (!moved && Math.hypot(dx * zoom, dy * zoom) < 4) return;
       moved = true;
       if (linkMode) return;
-      if (resizing) { n.w = Math.max(80, snap(ow + dx)); n.h = Math.max(60, snap(oh + dy)); el.style.width = `${n.w}px`; el.style.height = `${n.h}px`; }
+      if (resizing) { n.w = rzW ? Math.max(80, snap(ow + dx)) : ow; n.h = rzH ? Math.max(60, snap(oh + dy)) : oh; el.style.width = `${n.w}px`; el.style.height = `${n.h}px`; }
       else {
         // one common step for everything that moves, kept inside the drawing area, so the blocks keep their places toward each other
         const cx = Math.max(...start.map((s) => -s.x), snap(dx));
@@ -533,11 +561,47 @@ function build(page: HTMLElement, nav: NetmapNav) {
   }
 
   function paint() { toolbar(); paintWorld(); paintPanel(); }
+
+  // copy / cut / paste of the picked blocks (a zone takes what lies wholly inside it; cables between taken blocks come along)
+  const pickedNodes = (): DiagNode[] => multi.length > 1 ? multi.map((id) => nodeById(id)).filter((x): x is DiagNode => !!x) : sel?.type === "node" ? [nodeById(sel.id)].filter((x): x is DiagNode => !!x) : [];
+  const copyPicked = () => {
+    const base = pickedNodes();
+    if (!base.length) return false;
+    const set = new Set<DiagNode>(base);
+    for (const z of base.filter((x) => x.kind === "zone")) {
+      const zs = size(z);
+      for (const o of d.nodes) { const os = size(o); if (!set.has(o) && o.x >= z.x && o.y >= z.y && o.x + os.w <= z.x + zs.w && o.y + os.h <= z.y + zs.h) set.add(o); }
+    }
+    const ids = new Set([...set].map((x) => x.id));
+    clip = { nodes: JSON.parse(JSON.stringify([...set])), links: JSON.parse(JSON.stringify(d.links.filter((l) => ids.has(l.a) && ids.has(l.b)))) };
+    pasteN = 0;
+    return true;
+  };
+  const pasteClip = () => {
+    if (!clip) return;
+    pasteN++;
+    const off = GRID * 4 * pasteN, map = new Map<string, string>();
+    const made = clip.nodes.map((n) => { const c: DiagNode = { ...n, id: newId(), x: n.x + off, y: n.y + off }; map.set(n.id, c.id); return c; });
+    const links = clip.links.map((l) => ({ ...l, id: newId(), a: map.get(l.a) as string, b: map.get(l.b) as string }));
+    d.nodes.push(...made); d.links.push(...links);
+    if (made.length === 1) { sel = { type: "node", id: made[0].id }; multi = []; } else { sel = null; multi = made.map((n) => n.id); }
+    changed(); paint();
+  };
   document.addEventListener("keydown", onKey);
   function onKey(e: KeyboardEvent) {
     if (!page.isConnected) { document.removeEventListener("keydown", onKey); void flushDiagram(); return; }
     const tag = (e.target as HTMLElement).tagName;
     if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+    if ((e.ctrlKey || e.metaKey) && !e.altKey) {
+      const k = e.code.startsWith("Key") ? e.code.slice(3).toLowerCase() : e.key.toLowerCase(); // by key position, so it also works with the Korean layout
+      if (k === "z") { e.preventDefault(); goHist(e.shiftKey ? hi + 1 : hi - 1); }
+      else if (k === "y") { e.preventDefault(); goHist(hi + 1); }
+      else if (k === "c") { if (copyPicked()) e.preventDefault(); }
+      else if (k === "x") { if (copyPicked()) { e.preventDefault(); (panel.querySelector("[data-act=delete]") as HTMLElement | null)?.click(); } }
+      else if (k === "v") { if (clip) { e.preventDefault(); pasteClip(); } }
+      else if (k === "a") { e.preventDefault(); sel = null; multi = d.nodes.map((n) => n.id); paint(); }
+      return;
+    }
     if (e.key === "Escape") { linkMode = false; linkFrom = null; sel = null; multi = []; paint(); }
     else if ((e.key === "Delete" || e.key === "Backspace") && (sel || multi.length > 1)) { (panel.querySelector("[data-act=delete]") as HTMLElement | null)?.click(); }
   }
@@ -557,5 +621,6 @@ function build(page: HTMLElement, nav: NetmapNav) {
   };
   paint();
   centreOnOpen();
+  hist = [snapState()]; hi = 0; lastPush = 0; // moving the drawing to the middle on opening is not a step to undo
   new ResizeObserver(() => { if (page.isConnected) fit(); }).observe(canvas);
 }
