@@ -28,6 +28,7 @@ import { hasProd, pickTargets, type BcastTarget } from "./broadcast";
 import { b64decode, b64encode, clear, contextMenu, copyText, field, h, modal, toast, type MenuEntry } from "./util";
 
 import { t } from "./i18n";
+import { attachServerDrag, byManual, moveServer } from "./serverorder";
 interface Session {
   id: string;
   server: Server;
@@ -1190,9 +1191,8 @@ async function openSession(server: Server, opts: OpenOptions = {}): Promise<stri
     if (info.fell_back) toast(t("{0}: 조직 관리 계정으로 접속하지 못해 원래 계정 {1} 으로 접속했습니다", fresh.name, info.login_user), "err");
     refit(s); // the layout may have changed while connecting
     const tr = info.tracking;
-    if (tr.state === "installed") {
-      toast(t("{0}: 폴더 추적을 설치했습니다 (서버 편집 → 자동 설정 관리에서 제거할 수 있어요)", fresh.name));
-    } else if (tr.state === "failed") {
+    // (installed quietly: it is part of how the terminal works, and "자동 설정 관리" shows it)
+    if (tr.state === "failed") {
       s.trackingError = tr.detail.split("\n")[0].slice(0, 80) || t("알 수 없는 오류");
       if (activeId === id) showCwd({ cwd: s.cwd, trackingError: s.trackingError });
     }
@@ -1200,8 +1200,6 @@ async function openSession(server: Server, opts: OpenOptions = {}): Promise<stri
       // Could not be repaired automatically (switched off, or the server refused): explain instead.
       s.viCompat = true;
       if (activeId === id) showTip(viTip(s));
-    } else if (info.vi === "fixed") {
-      toast(t("{0}: vi 입력 문제를 고쳤습니다 (~/.vimrc 생성, 서버 편집 → 자동 설정 관리에서 되돌릴 수 있어요)", fresh.name));
     }
   } catch (e) {
     destroy(s);
@@ -1457,7 +1455,7 @@ function renderList() {
   const isGroup = (s: Server) => s.jump_only;
   // A server sits inside the 경유 서버 (bastion) it goes through; the rest stand alone.
   const parentOf = (s: Server) => { const p = s.via ? ov.servers.find((x) => x.id === s.via) : undefined; return p && p.jump_only && p.id !== s.id ? p : null; };
-  const byName = (a: Server, b: Server) => a.name.localeCompare(b.name);
+  const byName = byManual; // by name until the person has moved servers (press and hold, then drag)
   const childrenOf = (g: Server) => ov.servers.filter((x) => x.id !== g.id && parentOf(x)?.id === g.id).sort(byName);
   // Groups are shown when they or something inside matches; a matching group shows everything inside it.
   const seen = new Set<string>();
@@ -1476,6 +1474,11 @@ function renderList() {
     return;
   }
   const rowOf = (s: Server, nested: boolean): HTMLElement => {
+    const rowEl = rowOfInner(s, nested);
+    attachServerDrag(rowEl, s.id, () => rowEl.closest(".bkids") ?? listEl, (id, before, sib) => { moveServer(ov.servers, sib, id, before); renderList(); });
+    return rowEl;
+  };
+  const rowOfInner = (s: Server, nested: boolean): HTMLElement => {
     const group = isGroup(s);
     const isLive = live.has(s.id);
     const isBusy = connecting.has(s.id);
@@ -1617,7 +1620,7 @@ function trackingSection(server: Server): HTMLElement {
   return h("div", { class: "callout", style: "margin-top:14px" },
     h("div", { style: "font-weight:600;margin-bottom:4px" }, t("📁 폴더 추적 (업로드 위치 자동 인식)")),
     h("details", { style: "margin-bottom:8px" }, h("summary", { class: "muted", style: "cursor:pointer" }, t("설명 보기")), h("div", { class: "muted", style: "font-size:12px;margin-top:4px" },
-      t("서버 셸이 '지금 어느 폴더에 있는지'를 터미널에 알려 주도록 ~/.bashrc 에 표시된 블록을 추가합니다. 평소에는 이 서버에 접속할 때 자동으로 설치되고(설정에서 끌 수 있음), 이미 있으면 건드리지 않습니다. 여기서 '제거'하면 이 서버에는 다시 자동 설치하지 않으며, '서버에 설치'를 누르면 자동 설치가 다시 켜집니다."))),
+      t("서버 셸이 '지금 어느 폴더에 있는지'를 터미널에 알려 주도록 ~/.bashrc 에 표시된 블록을 추가합니다. 평소에는 이 서버에 접속할 때 자동으로 설치되고, 이미 있으면 건드리지 않습니다. 여기서 '제거'하면 이 서버에는 다시 자동 설치하지 않으며, '서버에 설치'를 누르면 자동 설치가 다시 켜집니다."))),
     h("details", { style: "margin-bottom:8px" }, h("summary", { class: "muted", style: "cursor:pointer" }, t("추가될 내용 보기")), snippetBox),
     h("div", { style: "display:flex;gap:8px;align-items:center;flex-wrap:wrap" },
       h("button", { class: "btn small", type: "button", onclick: () => void check() }, t("상태 확인")),
@@ -1660,7 +1663,7 @@ function viSection(server: Server): HTMLElement {
   return h("div", { class: "callout", style: "margin-top:14px" },
     h("div", { style: "font-weight:600;margin-bottom:4px" }, t("⌨ vi 입력 문제 (Debian 기본 vi)")),
     h("details", { style: "margin-bottom:8px" }, h("summary", { class: "muted", style: "cursor:pointer" }, t("설명 보기")), h("div", { class: "muted", style: "font-size:12px;margin-top:4px" },
-      t("설정 파일(~/.vimrc)이 없는 서버의 vi는 옛 Vi 호환 모드로 동작해서, 입력 중에 Insert·방향키가 늦게 반응하거나 A/B/C/D 같은 글자가 찍힐 수 있습니다. 접속할 때 이 상태를 감지하면 셸이 시작되기 전에 ~/.vimrc 를 자동으로 만들어 고칩니다(설정 파일이 이미 있으면 건드리지 않음, 설정에서 끌 수 있음). 여기서 '되돌리기'를 하면 이 서버는 다시 자동으로 고치지 않습니다."))),
+      t("설정 파일(~/.vimrc)이 없는 서버의 vi는 옛 Vi 호환 모드로 동작해서, 입력 중에 Insert·방향키가 늦게 반응하거나 A/B/C/D 같은 글자가 찍힐 수 있습니다. 접속할 때 이 상태를 감지하면 셸이 시작되기 전에 ~/.vimrc 를 자동으로 만들어 고칩니다(설정 파일이 이미 있으면 건드리지 않음). 여기서 '되돌리기'를 하면 이 서버는 다시 자동으로 고치지 않습니다."))),
     h("details", { style: "margin-bottom:8px" }, h("summary", { class: "muted", style: "cursor:pointer" }, t("만들어질 ~/.vimrc 내용 보기")), text),
     h("div", { style: "display:flex;gap:8px;align-items:center;flex-wrap:wrap" },
       h("button", { class: "btn small", type: "button", onclick: () => void check() }, t("상태 확인")),
@@ -1673,7 +1676,7 @@ function viSection(server: Server): HTMLElement {
 /** Check or undo the two automatic server setups (they are installed on their own when connecting). */
 async function autoSetupDialog(server: Server) {
   await modal(t("자동 설정 관리 · {0}", server.name), h("div", {},
-    h("div", { class: "muted", style: "font-size:12px" }, t("아래 두 가지는 접속할 때 알아서 설치·수정됩니다(설정에서 끌 수 있음). 이 서버에서만 확인하거나 되돌리고 싶을 때 쓰세요.")),
+    h("div", { class: "muted", style: "font-size:12px" }, t("아래 두 가지는 접속할 때 알아서 설치·수정됩니다. 이 서버는 건드리지 않게 하고 싶을 때 '제거'·'되돌리기'를 누르면 다시 자동으로 하지 않습니다.")),
     trackingSection(server), viSection(server)), [{ label: t("닫기"), kind: "primary" }]);
 }
 

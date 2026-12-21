@@ -1927,3 +1927,9 @@ button.dbc-vul:hover { background: var(--panel-2); }
 /* the tool the security report pointed at */
 .tl-row.tl-focus { outline: 2px solid var(--accent, #4c8dff); outline-offset: 2px; border-radius: 8px; animation: tl-focus-flash 1.2s ease-in-out 2; }
 @keyframes tl-focus-flash { 0%, 100% { background: transparent; } 50% { background: rgba(76, 141, 255, .16); } }
+
+/* moving a server in the list: press and hold, then drag */
+body.srv-sorting { cursor: grabbing; user-select: none; }
+.server.srv-lift { position: relative; z-index: 6; background: var(--panel-2); box-shadow: 0 6px 18px rgba(0,0,0,.4); opacity: .95; pointer-events: none; }
+.server.srv-drop-before { box-shadow: 0 -2px 0 var(--accent); }
+.server.srv-drop-after { box-shadow: 0 2px 0 var(--accent); }

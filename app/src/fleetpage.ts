@@ -109,7 +109,7 @@ function columns(rs: Result[]): { id: string; title: string }[] {
   return [...seen].map(([id, title]) => ({ id, title }));
 }
 
-export function renderFleet(container: HTMLElement, ov: Overview, go: (serverId: string) => void) {
+export function renderFleet(container: HTMLElement, ov: Overview, go: (serverId: string, focus?: { section: string; title?: string }) => void) {
   clear(container);
   const servers = ov.servers.filter((s) => !s.jump_only).sort((a, b) => a.name.localeCompare(b.name));
   const page = h("div", { class: "page fl-page" }, h("h1", {}, t("🧭 일괄 점검")),
@@ -217,7 +217,7 @@ export function renderFleet(container: HTMLElement, ov: Overview, go: (serverId:
         const n = bad + warn + unk;
         const cls = bad ? "bad" : warn ? "warn" : unk ? "unknown" : worst === "info" ? "info" : "good";
         const tip = live.filter((x) => problem(x.grade)).map((x) => `${GRADE_ICON[x.grade]} ${tr(x.title)}`).join("\n");
-        return h("td", { class: `fl-c ${cls}`, title: tip || t("문제 없음"), onclick: () => go(s.id) }, n ? String(n) : "✓");
+        return h("td", { class: `fl-c ${cls}`, title: tip || t("문제 없음"), onclick: () => go(s.id, { section: sec.id }) }, n ? String(n) : "✓");
       });
       const limited = !r.report.privileged;
       return h("tr", { class: `fl-row${busy ? " busy" : ""}` }, name,
@@ -229,7 +229,7 @@ export function renderFleet(container: HTMLElement, ov: Overview, go: (serverId:
 
   const paintCommon = () => {
     clear(common);
-    interface Group { title: string; grade: Grade; section: string; servers: { s: Server; detail: string }[] }
+    interface Group { title: string; grade: Grade; section: string; sectionId: string; servers: { s: Server; detail: string; title: string }[] }
     const groups = new Map<string, Group>();
     for (const s of servers) {
       const r = results.get(s.id);
@@ -238,9 +238,9 @@ export function renderFleet(container: HTMLElement, ov: Overview, go: (serverId:
         if (!problem(c.grade) || !counts(r, sec.id, c.title, c.grade)) continue;
         // numbers in a title ("12번 있었습니다") differ per server: group by the sentence without them
         const key = `${sec.id}\u0000${c.title.replace(/\d+/g, "#")}`;
-        const g = groups.get(key) ?? { title: c.title, grade: c.grade, section: sec.title, servers: [] };
+        const g = groups.get(key) ?? { title: c.title, grade: c.grade, section: sec.title, sectionId: sec.id, servers: [] };
         if (GRADE_RANK[c.grade] < GRADE_RANK[g.grade]) g.grade = c.grade;
-        g.servers.push({ s, detail: c.detail });
+        g.servers.push({ s, detail: c.detail, title: c.title });
         groups.set(key, g);
       }
     }
@@ -262,7 +262,7 @@ export function renderFleet(container: HTMLElement, ov: Overview, go: (serverId:
         body.append(h("div", { class: `fl-issue ${g.grade}` },
           h("div", { class: "fl-i-h" }, h("span", { class: `fl-i-ic ${g.grade}` }, GRADE_ICON[g.grade]), h("span", { class: "fl-i-t" }, tr(g.title)), h("span", { class: "pill", title: g.section }, tr(g.section)),
             h("span", { class: `pill ${g.grade === "bad" ? "bad" : g.grade === "warn" ? "warn" : ""}` }, t("{0}대", g.servers.length))),
-          h("div", { class: "fl-i-s" }, ...g.servers.map((x) => h("button", { class: "btn small ghost fl-chip", type: "button", title: tr(x.detail), onclick: () => go(x.s.id) }, x.s.name)))));
+          h("div", { class: "fl-i-s" }, ...g.servers.map((x) => h("button", { class: "btn small ghost fl-chip", type: "button", title: tr(x.detail), onclick: () => go(x.s.id, { section: g.sectionId, title: x.title }) }, x.s.name)))));
       }
       if (list.length > 15 && !showAll) body.append(h("button", { class: "btn small ghost", type: "button", onclick: () => { showAll = true; paintList(); } }, t("나머지 {0}개 더 보기", list.length - 15)));
     };

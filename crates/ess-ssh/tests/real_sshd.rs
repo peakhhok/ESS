@@ -1806,6 +1806,26 @@ fn tools_are_installed_through_sudo_and_failures_are_told() {
 }
 
 #[test]
+fn a_server_whose_sudo_needs_no_password_is_read_as_administrator_without_asking() {
+    use ess_ssh::{LogQuery, LogSince, LogSource};
+    let Some(fx) = change_fixture() else { return };
+    let t = Timeouts::default();
+    let secret = format!("/var/log/ess-logtest-nopw-{}.log", std::process::id());
+    std::fs::write(&secret, "secret line 1\n").unwrap();
+    sh(&format!("chmod 600 {secret}; chown root:root {secret}"));
+    let q = LogQuery { source: LogSource::File(secret.clone()), lines: 5, priority: None, since: LogSince::All };
+    // the sandbox and cloud images: sudo without a password for this account
+    let rule = format!("/etc/sudoers.d/ess-test-nopw-{}", fx.sshd.user);
+    std::fs::write(&rule, format!("{} ALL=(ALL) NOPASSWD: ALL\n", fx.sshd.user)).unwrap();
+    sh(&format!("chmod 440 {rule}"));
+    let r = rt().block_on(ess_ssh::fetch_logs(&fx.server, &fx.key, &[], None, &q, t));
+    std::fs::remove_file(&rule).ok();
+    std::fs::remove_file(&secret).ok();
+    let r = r.unwrap();
+    assert!(r.privileged && r.lines == vec!["secret line 1"], "read as administrator with no password given: {r:?}");
+}
+
+#[test]
 fn logs_are_listed_and_read_with_and_without_administrator_rights() {
     use ess_ssh::{LogQuery, LogSince, LogSource};
     let Some(fx) = change_fixture() else { return };

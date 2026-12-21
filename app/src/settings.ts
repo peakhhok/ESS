@@ -86,26 +86,6 @@ export function renderSettings(container: HTMLElement, ov: Overview, version: st
       toast(errText(e), "err");
     }
   } }) as HTMLInputElement;
-  const autoTrack = h("input", { type: "checkbox", checked: s.auto_cwd_tracking, onchange: async () => {
-    try {
-      await api.updateSettings({ ...s, auto_cwd_tracking: autoTrack.checked });
-      s.auto_cwd_tracking = autoTrack.checked;
-      toast(t("저장했습니다"));
-    } catch (e) {
-      autoTrack.checked = !autoTrack.checked;
-      toast(errText(e), "err");
-    }
-  } });
-  const autoVi = h("input", { type: "checkbox", checked: s.auto_fix_vi, onchange: async () => {
-    try {
-      await api.updateSettings({ ...s, auto_fix_vi: autoVi.checked });
-      s.auto_fix_vi = autoVi.checked;
-      toast(t("저장했습니다"));
-    } catch (e) {
-      autoVi.checked = !autoVi.checked;
-      toast(errText(e), "err");
-    }
-  } });
   const aiBox = h("input", { type: "checkbox", checked: s.ai_enabled, onchange: async () => { aiBox.checked = await setAiEnabled(aiBox.checked); } }) as HTMLInputElement;
   const aiHist = h("input", { type: "checkbox", checked: s.ai_save_history, onchange: async () => {
     try {
@@ -211,16 +191,7 @@ export function renderSettings(container: HTMLElement, ov: Overview, version: st
       field(t("서버 측 제한 기본값 (authorized_keys 옵션)"), opts, t('서버별 설정이 없을 때 회전 시 심는 옵션입니다. 예: from="10.0.0.0/16",no-port-forwarding')),
       save),
     h("h3", { style: "margin:28px 0 10px" }, t("터미널 / 파일 업로드")),
-    h("div", { style: "max-width:560px" },
-      h("label", { style: "display:flex;gap:8px;align-items:flex-start;margin-bottom:6px" }, autoTrack,
-        h("span", {}, t("서버에 접속할 때 '폴더 추적'을 자동으로 설치"))),
-      h("div", { class: "muted", style: "font-size:12px;margin-left:24px" },
-        t("서버의 ~/.bashrc 에 표시된 블록을 한 번 추가해, 파일을 끌어다 놓으면 터미널의 현재 폴더로 올라가게 합니다. 이미 있으면 건드리지 않고, 서버 편집 → 자동 설정 관리에서 '제거'한 서버에는 다시 설치하지 않습니다."))),
-    h("div", { style: "max-width:560px;margin-top:14px" },
-      h("label", { style: "display:flex;gap:8px;align-items:flex-start;margin-bottom:6px" }, autoVi,
-        h("span", {}, t("서버의 vi가 Vi 호환 모드이면 접속할 때 자동으로 고침"))),
-      h("div", { class: "muted", style: "font-size:12px;margin-left:24px" },
-        t("Debian 계열 서버의 기본 vi는 ~/.vimrc 가 없으면 입력 중 Insert·방향키가 이상하게 동작합니다. 감지하면 셸이 시작되기 전에 ~/.vimrc (set nocompatible, set showmode)를 만듭니다. 설정 파일이 이미 있으면 건드리지 않고, 서버 편집 → 자동 설정 관리에서 되돌릴 수 있습니다. 끄면 안내만 표시합니다."))),
+    h("div", { class: "muted", style: "font-size:12px;max-width:560px;margin-bottom:10px" }, t("접속할 때 서버의 '폴더 추적'(파일을 끌어다 놓으면 터미널의 현재 폴더로 올라감)과 vi 입력 문제 고침(~/.vimrc)은 알아서 처리됩니다. 서버를 건드리고 싶지 않다면 서버 편집 → 자동 설정 관리에서 그 서버만 '제거'하세요.")),
     h("div", { style: "max-width:560px;margin-top:14px" },
       h("label", { style: "display:flex;gap:8px;align-items:flex-start;margin-bottom:6px" }, helperBox,
         h("span", {}, t("리눅스 도우미 (터미널 아래에 명령어·옵션 설명 보기)"))),

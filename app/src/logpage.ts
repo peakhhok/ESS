@@ -243,7 +243,7 @@ export function renderLogs(container: HTMLElement, ov: Overview, mode: "server" 
 
     const paintSudo = () => {
       sudoBox.replaceChildren();
-      if (src.root || stored || typedSudo) return;
+      if (src.root || stored || typedSudo || last?.privileged) return; // (a server whose sudo needs no password was already read as administrator)
       const pw = h("input", { type: "password", autocomplete: "off", placeholder: t("sudo 비밀번호 (이번 조회에만 사용)"), onkeydown: (e: KeyboardEvent) => { if (e.key === "Enter") { typedSudo = pw.value; paintSudo(); void load(true); } } });
       sudoBox.append(h("div", { class: "callout lg-sudo" },
         h("span", {}, t("관리자 권한이 없으면 일부 로그(다른 사용자·시스템 로그)가 보이지 않습니다. ")),

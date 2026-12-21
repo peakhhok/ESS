@@ -41,6 +41,35 @@ function saveShown(set: Set<CardId>) {
 }
 
 /** A card that opens a detail view when clicked. */
+/** The programs that hold the most memory right now: fills the lower part of the memory card, which is tall. */
+function topMem(procs: StatProc[]): HTMLElement | null {
+  const rows = [...procs].sort((a, b) => b.rss - a.rss).filter((p) => p.rss > 0).slice(0, 8);
+  if (!rows.length) return null;
+  const rowEls = rows.map((p) => h("div", { class: "st-row", title: `${p.cmd}\n${p.user} · PID ${p.pid}` }, h("span", { class: "mono" }, p.name), bar(Math.min(100, p.mem)), h("span", { class: "mono" }, fmtBytes(p.rss))));
+  const head = h("div", { class: "muted st-sub", style: "margin:6px 0 4px" }, t("메모리를 많이 쓰는 프로그램"));
+  const box = h("div", { class: "st-memtop" }, head, ...rowEls);
+  // only as many rows as the card has room for (the card's height is the person's layout): no cut-off row, no scrolling
+  const fit = () => {
+    const card = box.parentElement;
+    if (!card) return;
+    for (const r of rowEls) r.hidden = false;
+    head.hidden = false;
+    const room = card.getBoundingClientRect().bottom - 12;
+    let shown = 0;
+    for (const r of rowEls) { if (r.getBoundingClientRect().bottom > room) r.hidden = true; else shown++; }
+    head.hidden = shown === 0;
+  };
+  requestAnimationFrame(() => {
+    fit();
+    const card = box.parentElement;
+    if (card && typeof ResizeObserver !== "undefined") {
+      const ro = new ResizeObserver(() => { if (!box.isConnected) { ro.disconnect(); return; } fit(); });
+      ro.observe(card);
+    }
+  });
+  return box;
+}
+
 function linkCard(title: string, onOpen: () => void, ...kids: (Node | null)[]): HTMLElement {
   const c = h("div", { class: "st-card st-link", role: "button", tabindex: "0", title: t("눌러서 자세히 보기"), onclick: onOpen, onkeydown: (e: KeyboardEvent) => { if (e.key === "Enter") onOpen(); } },
     h("div", { class: "st-ct" }, title, h("span", { class: "spacer" }), h("span", { class: "st-more" }, t("자세히 ›"))), ...kids);
@@ -272,7 +301,7 @@ export function renderStatus(container: HTMLElement, ov: Overview) {
           h("div", { class: `used ${grade(memPct)}`, style: `width:${usedP.toFixed(1)}%` }), h("div", { class: "cache", style: `width:${cacheP.toFixed(1)}%` })),
         h("div", { class: "muted st-sub" }, t("■ 프로그램 {0}  ■ 캐시 {1} (필요하면 비워짐)", fmtBytes(m.used), fmtBytes(m.cached + m.buffers))),
         spark(hs.mem, 100, grade(memPct)),
-        m.swap_total ? h("div", { class: "st-row" }, h("span", {}, t("스왑")), bar((m.swap_used / m.swap_total) * 100, m.swap_used / m.swap_total > 0.5 ? "warn" : "good"), h("span", { class: "mono" }, `${fmtBytes(m.swap_used)} / ${fmtBytes(m.swap_total)}`)) : h("div", { class: "muted st-sub" }, t("스왑 없음"))));
+        m.swap_total ? h("div", { class: "st-row" }, h("span", {}, t("스왑")), bar((m.swap_used / m.swap_total) * 100, m.swap_used / m.swap_total > 0.5 ? "warn" : "good"), h("span", { class: "mono" }, `${fmtBytes(m.swap_used)} / ${fmtBytes(m.swap_total)}`)) : h("div", { class: "muted st-sub" }, t("스왑 없음")), topMem(s.procs)));
 
       // temperatures
       tempEl.replaceChildren(linkCard(t("온도"), () => { detail = "temp"; open(id); }, ...(s.temps.length

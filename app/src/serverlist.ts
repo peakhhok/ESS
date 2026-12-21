@@ -2,6 +2,7 @@
 // the same shape as the 서버 screen. A 경유 서버 (bastion) is a group with the servers that go through
 // it nested below; the other servers stand alone.
 
+import { byManual } from "./serverorder";
 import type { Server } from "./api";
 import { h } from "./util";
 import { t } from "./i18n";
@@ -23,7 +24,7 @@ export function groupOf(s: Server, all: Server[]): Server | null {
  * name line of a button (the security report's score).
  */
 export function paintServerList(into: HTMLElement, all: Server[], chosen: string | null, pick: (s: Server) => void, repaint: () => void, extra?: (s: Server) => Node | null, warn?: (s: Server) => string | null): void {
-  const byName = (a: Server, b: Server) => a.name.localeCompare(b.name);
+  const byName = byManual;
   const kids = (g: Server) => all.filter((x) => x.id !== g.id && groupOf(x, all)?.id === g.id).sort(byName);
   /** True when the picked server sits anywhere below the group `g` (a group inside a group counts). */
   const holds = (g: Server, visited: Set<string>): boolean => {
@@ -62,7 +63,7 @@ export function paintServerList(into: HTMLElement, all: Server[], chosen: string
 /** The same grouping for a drop-down: one `<optgroup>` per 경유 서버 (it and the servers behind it), then the standalone servers. */
 export function serverOptions(all: Server[], chosen: string | null): HTMLElement[] {
   const opt = (s: Server) => h("option", { value: s.id, selected: s.id === chosen }, `${s.jump_only ? "🚪 " : ""}${s.name}  (${s.user}@${s.host})`);
-  const byName = (a: Server, b: Server) => a.name.localeCompare(b.name);
+  const byName = byManual;
   const out: HTMLElement[] = [];
   const placed = new Set<string>();
   for (const g of all.filter((s) => s.jump_only && !groupOf(s, all)).sort(byName)) {

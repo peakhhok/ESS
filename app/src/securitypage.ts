@@ -77,7 +77,9 @@ const noteText = (n: ReportNote) => t("[{0}로 표시{1}]", NOTE[n.status]?.labe
 
 let chosen: string | null = null;
 /** Open the security pages with this server already picked. */
-export function chooseSecurityServer(id: string) { chosen = id; }
+export function chooseSecurityServer(id: string, focus?: { section: string; title?: string }) { chosen = id; pendingFocus = focus ? { id, ...focus } : null; }
+/** Where the report should scroll to once it is painted (set by the overview check: a problem was clicked there). Used once. */
+let pendingFocus: { id: string; section: string; title?: string } | null = null;
 /** A report just read by the overview check: opening that server's report page shows it at once instead of checking again. */
 export function primeSecurityReport(id: string, report: SecurityReport, notes: NoteMap) {
   cache.set(id, { at: Date.now(), report });
@@ -702,6 +704,21 @@ export function renderSecurity(container: HTMLElement, ov: Overview, go: (page: 
       mainEl.scrollTop = y;
     }
     paintBody();
+    const want = pendingFocus;
+    if (want && want.id === id) {
+      pendingFocus = null;
+      requestAnimationFrame(() => {
+        const card = mainEl.querySelector<HTMLElement>(`.sr-card[data-sec="${want.section}"]`);
+        const rows = card ? [...card.querySelectorAll<HTMLElement>(".sr-row")] : [];
+        const target = (want.title ? rows.find((x) => x.dataset.title === want.title) : rows.find((x) => !x.classList.contains("good") && !x.classList.contains("info"))) ?? card;
+        if (!target) return;
+        target.scrollIntoView({ behavior: "smooth", block: "center" });
+        target.classList.remove("sr-flash");
+        void target.offsetWidth;
+        target.classList.add("sr-flash");
+        setTimeout(() => target.classList.remove("sr-flash"), 1800);
+      });
+    }
   }
 
   function baselineCard(bl: SecurityReport["baseline"], r: SecurityReport, notes: NoteMap) {

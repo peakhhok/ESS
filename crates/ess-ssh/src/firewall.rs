@@ -170,6 +170,7 @@ impl FwPaths {
             .replace("@BACKUP@", &self.backup_dir)
             .replace("@UFWDIR@", &self.ufw_dir)
             .replace("@ETC@", &self.etc_dir)
+            .replace("@SSHPORTSFN@", SSH_PORTS_FN)
             .replace("@NFTTARGET@", NFT_TARGET_FN)
             .replace("@DELAY@", &self.restore_after_secs.to_string())
             .replace("@SSHPORTS@", &self.ssh_ports)
@@ -259,16 +260,34 @@ const NFT_TARGET_FN: &str = r#"nft_target() {
     }' | sort | head -n 1 | cut -d' ' -f2-
 }"#;
 
+/// The ports sshd listens on, one per line. `sshd -T` is the exact answer, but it fails on servers where sshd has no host
+/// keys yet or `/run/sshd` does not exist (a sandbox or container where sshd was started by hand, an sshd that only runs
+/// on demand), so the listening sockets and then the config files are asked too. Turning the firewall on without knowing
+/// the port could lock the person out, so "no answer" stays a refusal.
+const SSH_PORTS_FN: &str = r#"ssh_ports() {
+  if [ -n "$SSHPORTS" ]; then echo $SSHPORTS; return; fi
+  _p=""
+  command -v sshd >/dev/null 2>&1 && _p=$(sshd -T 2>/dev/null | awk '$1=="port"{print $2}')
+  [ -n "$_p" ] || _p=$(ss -tlnp 2>/dev/null | awk 'NR>1 && /"sshd"/ {n=split($4,a,":"); print a[n]}' | sort -u)
+  [ -n "$_p" ] || _p=$(netstat -tlnp 2>/dev/null | awk '/sshd/ && $1 ~ /^tcp/ {n=split($4,a,":"); print a[n]}' | sort -u)
+  if [ -z "$_p" ] && command -v sshd >/dev/null 2>&1 && [ -f /etc/ssh/sshd_config ]; then
+    _p=$(cat /etc/ssh/sshd_config /etc/ssh/sshd_config.d/*.conf 2>/dev/null | awk 'tolower($1)=="port" && $2 ~ /^[0-9]+$/ {print $2}' | sort -u)
+    [ -n "$_p" ] || _p=22
+  fi
+  echo $_p
+}"#;
+
 // ---- reading --------------------------------------------------------------------------------------
 
 fn status_script(paths: &FwPaths) -> String {
     paths.fill(
         r#"LC_ALL=C; export LC_ALL
 PATH="@BIN@$PATH:/usr/sbin:/sbin:/usr/local/sbin"; export PATH
+SSHPORTS='@SSHPORTS@'
+@SSHPORTSFN@
 @NFTTARGET@
 for t in ufw firewall-cmd nft iptables; do command -v $t >/dev/null 2>&1 && echo "ESS_TOOL=$t"; done
-if [ -n '@SSHPORTS@' ]; then for p in @SSHPORTS@; do echo "ESS_SSHPORT=$p"; done
-elif command -v sshd >/dev/null 2>&1; then sshd -T 2>/dev/null | awk '$1=="port"{print "ESS_SSHPORT=" $2}'; fi
+for p in $(ssh_ports); do echo "ESS_SSHPORT=$p"; done
 if command -v ufw >/dev/null 2>&1; then
   echo ESS_UFW_BEGIN; ufw status numbered 2>&1; echo ESS_UFW_END
   echo ESS_UFWV_BEGIN; ufw status verbose 2>&1; echo ESS_UFWV_END
@@ -751,7 +770,7 @@ fi
 const PRELUDE: &str = r#"LC_ALL=C; export LC_ALL
 PATH="@BIN@$PATH:/usr/sbin:/sbin:/usr/local/sbin"; export PATH
 B='@BACKUP@'; UFWDIR='@UFWDIR@'; DELAY='@DELAY@'; SSHPORTS='@SSHPORTS@'
-ssh_ports() { if [ -n "$SSHPORTS" ]; then echo $SSHPORTS; elif command -v sshd >/dev/null 2>&1; then sshd -T 2>/dev/null | awk '$1=="port"{print $2}'; fi; }
+@SSHPORTSFN@
 "#;
 
 /// Shell lines for one action, plus whether it needs the SSH ports to exist.
@@ -1256,7 +1275,13 @@ fn refusal(out: &str) -> Option<String> {
         return Some("그 사이 서버의 규칙이 바뀌었습니다. 아무것도 바꾸지 않았습니다. 새로고침한 뒤 다시 시도하세요.".into());
     }
     if has(out, "ESS_ERR_CMD") {
-        return Some(format!("서버가 명령을 받아들이지 않아 원래대로 되돌렸습니다: {}", after(out, "ESS_ERR_CMD")));
+        let why = after(out, "ESS_ERR_CMD");
+        let hint = if why.contains("problem running") || why.contains("iptables-restore") || why.contains("Operation not supported") || why.contains("Protocol not supported") {
+            "\n(이 서버의 커널이나 컨테이너가 방화벽 기능(netfilter)을 쓰지 못하게 막고 있을 수 있습니다. WSL·컨테이너 안의 샌드박스에서 흔합니다. 실제 서버라면 `ufw status verbose` 를 서버에서 직접 실행해 보세요.)"
+        } else {
+            ""
+        };
+        return Some(format!("서버가 명령을 받아들이지 않아 원래대로 되돌렸습니다: {why}{hint}"));
     }
     if !has(out, "ESS_APPLIED") {
         return Some("서버의 답을 이해하지 못했습니다. 아무것도 확정하지 않았습니다.".into());
@@ -1685,6 +1710,31 @@ mod tests {
     fn sh(script: &str) -> String {
         let o = std::process::Command::new("sh").arg("-c").arg(script).output().unwrap();
         String::from_utf8_lossy(&o.stdout).to_string() + &String::from_utf8_lossy(&o.stderr)
+    }
+
+    #[test]
+    fn the_ssh_port_is_found_from_the_listening_sockets_when_sshd_t_fails() {
+        // a sandbox or container where `sshd -T` cannot run (no host keys yet, no /run/sshd) used to leave the port unknown,
+        // and the firewall then refused to turn on
+        let b = boxed(90);
+        let bin = b.paths.bin_dir.clone();
+        std::fs::write(format!("{bin}/sshd"), "#!/bin/sh\nexit 1\n").unwrap();
+        std::fs::write(format!("{bin}/ss"), "#!/bin/sh\necho 'State Recv-Q Send-Q Local Address:Port Peer Address:Port Process'\necho 'LISTEN 0 128 0.0.0.0:2222 0.0.0.0:* users:((\"sshd\",pid=7,fd=3))'\necho 'LISTEN 0 128 127.0.0.1:5432 0.0.0.0:* users:((\"postgres\",pid=8,fd=4))'\n").unwrap();
+        for f in ["sshd", "ss"] {
+            std::process::Command::new("chmod").args(["+x", &format!("{bin}/{f}")]).status().unwrap();
+        }
+        let paths = FwPaths { ssh_ports: String::new(), ..b.paths.clone() };
+        let out = sh(&format!("{}\nssh_ports", paths.fill(PRELUDE)));
+        assert_eq!(out.trim(), "2222", "{out}");
+        let st = sh(&status_script(&paths));
+        assert!(st.lines().any(|l| l == "ESS_SSHPORT=2222"), "{st}");
+    }
+
+    #[test]
+    fn a_ufw_that_cannot_reach_netfilter_is_explained() {
+        let r = refusal("ESS_ERR_CMD\nERROR: problem running\n").unwrap();
+        assert!(r.contains("problem running") && r.contains("netfilter"), "{r}");
+        assert!(!refusal("ESS_ERR_CMD\nERROR: Bad port\n").unwrap().contains("netfilter"));
     }
 
     fn status(b: &Sandbox) -> FirewallStatus {

@@ -442,7 +442,7 @@ function paintContent() {
     if (page === "firewall") chooseFirewallServer(id); else { chooseToolsServer(id); if (tool) focusTool(tool); }
     view = page; paintContent(); paintNav();
   }, view === "saved" ? "saved" : "check");
-  else if (view === "fleet") renderFleet(content, overview, (id) => { chooseSecurityServer(id); view = "security"; paintContent(); paintNav(); });
+  else if (view === "fleet") renderFleet(content, overview, (id, focus) => { chooseSecurityServer(id, focus); view = "security"; paintContent(); paintNav(); });
   else if (view === "services") renderServices(content, overview);
   else if (view === "containers") renderContainers(content, overview);
   else if (view === "updates") renderUpdates(content, overview);

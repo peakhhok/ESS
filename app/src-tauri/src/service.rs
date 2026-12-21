@@ -507,8 +507,28 @@ impl Service {
         no_personal_vault()?;
         let vault = Vault::load(&self.path, password)?;
         self.install(vault);
+        self.retire_auto_switches();
         self.activity("vault", "볼트를 열었습니다", None);
         Ok(())
+    }
+
+    /// Folder tracking and the `vi` repair are no longer switched globally: they are part of how a terminal works,
+    /// and a server that must stay untouched is excluded in its own "자동 설정 관리". Somebody who had switched one off
+    /// in the old settings keeps that choice: it moves to every server they have now.
+    fn retire_auto_switches(&self) {
+        let _ = self.with_vault_mut(|v| {
+            let (no_track, no_vi) = (!v.data.settings.auto_cwd_tracking, !v.data.settings.auto_fix_vi);
+            if !no_track && !no_vi {
+                return Ok(());
+            }
+            v.data.settings.auto_cwd_tracking = true;
+            v.data.settings.auto_fix_vi = true;
+            for sv in v.data.servers.iter_mut() {
+                sv.auto_tracking_off |= no_track;
+                sv.vi_hint_off |= no_vi;
+            }
+            v.save(&self.path)
+        });
     }
 
     /// Forgotten password: open with the recovery key, set a new password and issue a new recovery key.
@@ -1685,7 +1705,7 @@ impl Service {
     }
 
     /// Should connecting to this server install folder tracking if it is missing?
-    /// Yes when the setting is on and the user did not remove it from this server on purpose.
+    /// Yes unless the user removed it from this server on purpose (there is no global switch any more).
     pub fn should_auto_track(&self, server_id: &str) -> Result<bool> {
         if server_id.starts_with(ORG_CONN_PREFIX) {
             // an organization login leaves nothing behind on the server: no tracking hook, no ~/.vimrc
@@ -1694,7 +1714,7 @@ impl Service {
         self.with_vault(|v| {
             // Look the server up first so an unknown id is an error whatever the setting says.
             let opted_out = v.data.server(server_id)?.auto_tracking_off;
-            Ok(v.data.settings.auto_cwd_tracking && !opted_out)
+            Ok(!opted_out)
         })
     }
 
@@ -1706,16 +1726,13 @@ impl Service {
         self.with_vault(|v| Ok(!v.data.server(server_id)?.vi_hint_off))
     }
 
-    /// Should connecting repair a Vi-compatible `vi` by creating `~/.vimrc`? Yes when the setting is on
-    /// and the user did not switch it off for this server (by undoing the fix or silencing the hint).
+    /// Should connecting repair a Vi-compatible `vi` by creating `~/.vimrc`? Yes unless the user switched it off
+    /// for this server (by undoing the fix or silencing the hint).
     pub fn should_auto_fix_vi(&self, server_id: &str) -> Result<bool> {
         if server_id.starts_with(ORG_CONN_PREFIX) {
             return self.with_vault(|_| Ok(false));
         }
-        self.with_vault(|v| {
-            let off = v.data.server(server_id)?.vi_hint_off;
-            Ok(v.data.settings.auto_fix_vi && !off)
-        })
+        self.with_vault(|v| Ok(!v.data.server(server_id)?.vi_hint_off))
     }
 
     /// "Don't show the vi hint again" for this server.
@@ -2425,10 +2442,17 @@ mod tests {
         s.set_auto_tracking_off(&sid, false).unwrap();
         assert!(s.should_auto_track(&sid).unwrap(), "installing again clears the opt-out");
 
+        // somebody who had the old global switch off keeps it off: the choice moves to the servers they have
         let mut st = s.overview().unwrap().settings;
         st.auto_cwd_tracking = false;
         s.update_settings(st).unwrap();
-        assert!(!s.should_auto_track(&sid).unwrap() && !s.should_auto_track(&other).unwrap(), "global switch off");
+        s.lock().unwrap();
+        s.unlock("a-long-password").unwrap();
+        assert!(!s.should_auto_track(&sid).unwrap() && !s.should_auto_track(&other).unwrap(), "old global switch off carried over");
+        assert!(s.overview().unwrap().settings.auto_cwd_tracking, "the global flag is retired");
+        let later = s.add_server(ServerInput { name: "later".into(), host: "10.0.0.7".into(), ..input(&kid) }).unwrap();
+        assert!(s.should_auto_track(&later).unwrap(), "a server added later gets it");
+        s.set_auto_tracking_off(&sid, false).unwrap();
 
         // the choice survives a restart
         s.set_auto_tracking_off(&other, true).unwrap();
@@ -2473,17 +2497,18 @@ mod tests {
         assert!(!s.should_auto_fix_vi(&a).unwrap());
         assert!(s.should_auto_fix_vi(&b).unwrap());
 
-        // global switch
+        // the old global switch, if it was off, becomes "off on every server that exists" when the vault is opened
         let mut st = s.overview().unwrap().settings;
         st.auto_fix_vi = false;
         s.update_settings(st).unwrap();
-        assert!(!s.should_auto_fix_vi(&b).unwrap());
+        s.lock().unwrap();
+        s.unlock("a-long-password").unwrap();
+        assert!(!s.should_auto_fix_vi(&b).unwrap() && !s.should_auto_fix_vi(&a).unwrap(), "old global off carried over");
         s.set_vi_hint_off(&a, false).unwrap();
-        assert!(!s.should_auto_fix_vi(&a).unwrap(), "global off wins");
+        assert!(s.should_auto_fix_vi(&a).unwrap(), "and can be switched on again per server");
         // unknown servers are an error whatever the setting says
         assert!(s.should_auto_fix_vi("nope").is_err());
-        // the hint still works independently of the repair switch
-        assert!(s.should_probe_vi(&a).unwrap());
+        // (the hint is silenced with the same per-server flag)
     }
 
     #[test]
