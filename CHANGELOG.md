@@ -2,6 +2,11 @@
 
 버전 번호는 0.1.0 부터 다시 시작했습니다. 앱의 업데이트 창에 보이는 글은 각 릴리즈의 노트이고, 이 파일은 그것을 모아 둔 것입니다. 쓰는 형식은 [docs/RELEASING.md](docs/RELEASING.md) 를 따릅니다.
 
+## 다음 버전
+
+### 바뀐 점
+- **터미널 글꼴 목록에는 이 PC에 설치된 글꼴만 나옵니다**: 이전에는 설치되지 않은 글꼴도 ‘(이 PC에 없음)’ 으로 줄에 나왔습니다. 이제 설치된 것만 보이고, 후보를 Cascadia Code·Fira Code·Source Code Pro·IBM Plex Mono·Roboto Mono·Hack·Inconsolata·Ubuntu Mono·Noto Sans Mono·나눔고딕코딩 등으로 늘렸습니다. 예전에 골라 둔 글꼴이 지금 PC에 없으면 그 글꼴만 ‘(이 PC에 없음)’ 으로 남아 선택이 그대로 보입니다.
+
 ## 1.17.5 (🏠 대시보드 꾸미기·아이콘 통일)
 
 ### 바뀐 점

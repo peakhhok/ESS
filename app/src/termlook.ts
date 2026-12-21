@@ -8,8 +8,12 @@ import { t } from "./i18n";
 
 export const FONT_DEFAULT = 'Consolas, "Cascadia Mono", ui-monospace, monospace';
 
-/** The few fonts offered (the first, empty, is "automatic"). They must be installed on this PC to show. */
-export const FONT_CHOICES = ["", "Consolas", "Cascadia Mono", "D2Coding", "JetBrains Mono", "Courier New"];
+/** Monospace fonts worth offering (the first, empty, is "automatic"). Only the ones installed on this PC are listed. */
+export const FONT_CHOICES = [
+  "", "Consolas", "Cascadia Mono", "Cascadia Code", "D2Coding", "NanumGothicCoding", "JetBrains Mono", "Fira Code", "Source Code Pro",
+  "IBM Plex Mono", "Roboto Mono", "Hack", "Inconsolata", "Ubuntu Mono", "Noto Sans Mono", "DejaVu Sans Mono", "Liberation Mono",
+  "Lucida Console", "Courier New", "Menlo", "Monaco", "SF Mono",
+];
 
 /** Is a font of this name installed? (Drawn text is wider or narrower than the fallback's when it is.) */
 export function fontInstalled(name: string): boolean {

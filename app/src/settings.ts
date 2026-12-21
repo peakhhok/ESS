@@ -25,12 +25,12 @@ export function renderSettings(container: HTMLElement, ov: Overview, version: st
   const logDays = h("input", { type: "number", min: "0", max: "3650", value: String(s.session_log_days ?? 90) });
   // 터미널 모양: shown in a small sample so the choice can be judged before saving
   const fontSize = h("input", { type: "number", min: "8", max: "32", value: String(s.term_font_size ?? 14) });
-  // a handful of fonts to choose from; one chosen earlier by typing a name stays selectable
-  const fontFam = h("select", {}, ...FONT_CHOICES.map((f) => {
-    const missing = f !== "" && !fontInstalled(f);
-    return h("option", { value: f, selected: f === (s.term_font ?? "").trim() }, f === "" ? t("자동 (Consolas · Cascadia Mono)") : missing ? t("{0} (이 PC에 없음)", f) : f);
-  })) as HTMLSelectElement;
+  // the installed ones among a longer list; the font saved earlier stays selectable even when it is gone
   const savedFont = (s.term_font ?? "").trim();
+  const fontFam = h("select", {}, ...FONT_CHOICES.filter((f) => f === "" || f === savedFont || fontInstalled(f)).map((f) => {
+    const missing = f !== "" && !fontInstalled(f);
+    return h("option", { value: f, selected: f === savedFont }, f === "" ? t("자동 (Consolas · Cascadia Mono)") : missing ? t("{0} (이 PC에 없음)", f) : f);
+  })) as HTMLSelectElement;
   if (savedFont && !FONT_CHOICES.includes(savedFont)) fontFam.append(h("option", { value: savedFont, selected: true }, t("{0} (직접 입력했던 글꼴)", savedFont)));
   const themeSel = h("select", {}, ...Object.keys(THEMES).map((id) => h("option", { value: id, selected: id === (s.term_theme ?? "dark") }, themeLabel(id)))) as HTMLSelectElement;
   const cursorSel = h("select", {}, ...CURSORS.map(([id, label]) => h("option", { value: id, selected: id === (s.term_cursor ?? "block") }, label()))) as HTMLSelectElement;
