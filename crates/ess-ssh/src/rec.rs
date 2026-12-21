@@ -183,7 +183,8 @@ else
   printf '* * * * * {BIN}\n' > /etc/crontabs/ess-rec; chmod 600 /etc/crontabs/ess-rec
 fi
 # the first line right now, as the recorder's own account, so that "it works" is not just hoped for
-su -s /bin/sh -c {BIN} ess-rec >/dev/null 2>&1 || {{ sh {BIN}; chown -R ess-rec {DATA}; }} >/dev/null 2>&1
+if command -v runuser >/dev/null 2>&1; then runuser -u ess-rec -- {BIN} >/dev/null 2>&1 || {{ sh {BIN}; chown -R ess-rec {DATA}; }} >/dev/null 2>&1
+else su -s /bin/sh -c {BIN} ess-rec >/dev/null 2>&1 || {{ sh {BIN}; chown -R ess-rec {DATA}; }} >/dev/null 2>&1; fi
 if ls {DATA}/2*.tsv >/dev/null 2>&1 && [ -s "$(ls -1 {DATA}/2*.tsv | tail -n 1)" ]; then echo ESS_REC_FIRST=1; fi
 echo "ESS_REC_DONE=$SCHED"
 "##
@@ -209,7 +210,18 @@ echo ESS_REC_REMOVED=1
         data = if keep_data {
             "echo ESS_REC_KEPT=1".to_string()
         } else {
-            format!("rm -rf {DATA}\nif id ess-rec >/dev/null 2>&1; then userdel ess-rec >/dev/null 2>&1 || deluser ess-rec >/dev/null 2>&1; fi")
+            // `userdel` refuses while anything still runs as that account (the last sample, or the user manager systemd keeps for a
+            // few seconds after a `su`): end those, and try again for a little while before giving up
+            format!(
+                "rm -rf {DATA}\nif id ess-rec >/dev/null 2>&1; then\n  \
+                 command -v loginctl >/dev/null 2>&1 && loginctl terminate-user ess-rec >/dev/null 2>&1\n  \
+                 command -v pkill >/dev/null 2>&1 && pkill -KILL -u ess-rec >/dev/null 2>&1\n  \
+                 n=0; while id ess-rec >/dev/null 2>&1 && [ \"$n\" -lt 15 ]; do\n    \
+                 userdel ess-rec >/dev/null 2>&1 || deluser ess-rec >/dev/null 2>&1\n    \
+                 id ess-rec >/dev/null 2>&1 || break\n    \
+                 n=$((n+1)); sleep 1; command -v pkill >/dev/null 2>&1 && pkill -KILL -u ess-rec >/dev/null 2>&1\n  \
+                 done\nfi"
+            )
         }
     )
 }

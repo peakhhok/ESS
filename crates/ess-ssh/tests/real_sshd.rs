@@ -1768,7 +1768,11 @@ fn the_recorder_is_installed_read_and_removed_cleanly_or_refused_where_nothing_c
     let r = remove(false);
     assert!(r.ok);
     let st4 = status();
-    assert!(!st4.installed && st4.files == 0 && !user_exists() && !std::path::Path::new("/var/lib/ess-rec").exists(), "{st4:?}");
+    let left = || {
+        let sh = |c: &str| std::process::Command::new("sh").arg("-c").arg(c).output().map(|o| String::from_utf8_lossy(&[o.stdout, o.stderr].concat()).into_owned()).unwrap_or_default();
+        format!("id: {} | processes: {} | dir: {}", sh("id ess-rec 2>&1"), sh("ps -u ess-rec -o pid,args 2>&1"), sh("ls -la /var/lib/ess-rec 2>&1"))
+    };
+    assert!(!st4.installed && st4.files == 0 && !user_exists() && !std::path::Path::new("/var/lib/ess-rec").exists(), "{st4:?} {}", left());
 }
 
 #[test]
