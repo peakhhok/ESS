@@ -1,3 +1,4 @@
+import { bgActive, bgSummary } from "./bgtasks";
 import "./style.css";
 import { api, errText, events, winLabel, type Overview } from "./api";
 import { aiIsOpen, mountAi, resetAi, setAiView, toggleAi } from "./aichat";
@@ -275,6 +276,27 @@ let errSoon: number | undefined;
 window.addEventListener("ess-cmd-failed", () => { window.clearTimeout(errSoon); errSoon = window.setTimeout(() => void refreshErrBadge(), 700); });
 window.setInterval(() => void refreshErrBadge(), 30_000);
 
+/** Thin progress bars under the pages whose long jobs are still running (see bgtasks.ts): drawn in place, no repaint of the menu. */
+function paintBg() {
+  nav.querySelectorAll(".nav-prog").forEach((e) => e.remove());
+  const mark = (btn: Element, list: ReturnType<typeof bgActive>) => {
+    const sum = bgSummary(list);
+    const bar = h("span", { class: `nav-prog${sum.pct === null ? " indet" : ""}`, title: sum.label }, h("i", { style: sum.pct === null ? "" : `width:${sum.pct}%` }));
+    btn.append(bar);
+  };
+  const byView = new Map<string, ReturnType<typeof bgActive>>();
+  for (const x of bgActive()) byView.set(x.view, [...(byView.get(x.view) ?? []), x]);
+  // a folded group has no button for its pages: its header carries the bar instead
+  const heads = [...nav.querySelectorAll<HTMLElement>("button.nav-head[data-members]")];
+  for (const [v, list] of byView) {
+    const own = nav.querySelector(`button.item.sub[data-view="${v}"], button.item.nav-unit[data-view="${v}"]`);
+    if (own) { mark(own, list); continue; }
+    const head = heads.find((x) => (x.dataset.members ?? "").split(",").includes(v));
+    if (head) mark(head, list);
+  }
+}
+window.addEventListener("ess-bg", () => paintBg());
+
 function paintNav() {
   if (!overview) return;
   const keepScroll = nav.querySelector<HTMLElement>(".nav-scroll")?.scrollTop ?? 0; // a repaint must not jump the menu back to the top
@@ -288,7 +310,7 @@ function paintNav() {
   const serverGroup = () => {
     const open = !serverFolded;
     const onPage = inServerGroup(view);
-    const head = h("button", { class: `item nav-head ${onPage && !open ? "active" : ""}`, "data-view": "servers", onclick: (e: MouseEvent) => {
+    const head = h("button", { class: `item nav-head ${onPage && !open ? "active" : ""}`, "data-view": "servers", "data-members": subOrder().join(","), onclick: (e: MouseEvent) => {
       if (navDragged) return;
       void e;
       // the whole header folds and unfolds the group; unfolding from another page also shows the server list
@@ -319,7 +341,7 @@ function paintNav() {
     const ordered = savedOrder(key, subs.map(([v]) => v)) as View[];
     const labels = new Map(subs);
     const onPage = ordered.includes(view);
-    const head = h("button", { class: `item nav-head ${onPage && !open ? "active" : ""}`, "data-view": id, onclick: () => {
+    const head = h("button", { class: `item nav-head ${onPage && !open ? "active" : ""}`, "data-view": id, "data-members": ordered.join(","), onclick: () => {
       if (navDragged) return;
       // an open group folds at once (even from another page, without opening anything); a folded one unfolds,
       // and from another page it also opens its first page. The other groups are left as they are.
@@ -353,6 +375,7 @@ function paintNav() {
     scroller.append(el);
   }
   scroller.scrollTop = keepScroll;
+  paintBg();
   const upd = isAirgap() ? null : getAvailableUpdate();
   if (upd) {
     nav.append(h("button", { class: "btn primary", style: "margin-bottom:8px", title: t("새 버전이 있습니다"), onclick: () => void updateDialog(upd) }, t("⬆ 새 버전 v{0}", upd.version)));

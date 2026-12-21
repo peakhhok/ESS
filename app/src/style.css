@@ -1904,3 +1904,11 @@ button.dbc-vul:hover { background: var(--panel-2); }
 .fw-rawbox { margin-top: 12px; }
 .fw-rawbox > summary { cursor: pointer; color: var(--muted); font-size: 12.5px; }
 .fw-rawbox .fw-raw-h { margin-top: 6px; }
+
+/* left menu: progress of a long job that goes on while another page is open */
+.nav button.item { position: relative; }
+.nav-prog { position: absolute; left: 10px; right: 10px; bottom: 2px; height: 3px; border-radius: 2px; background: color-mix(in srgb, var(--line) 80%, transparent); overflow: hidden; pointer-events: none; }
+.nav-prog > i { display: block; height: 100%; width: 40%; background: var(--accent); border-radius: 2px; transition: width .3s ease; }
+.nav-prog.indet > i { width: 35%; animation: nav-prog-slide 1.3s ease-in-out infinite; }
+@keyframes nav-prog-slide { 0% { transform: translateX(-100%); } 100% { transform: translateX(290%); } }
+@media (prefers-reduced-motion: reduce) { .nav-prog.indet > i { animation: none; width: 100%; opacity: .6; } }

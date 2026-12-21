@@ -1,5 +1,6 @@
 // 🧪 샌드박스: a throw-away Linux on this PC (WSL) to practice on, or to try a change on before it goes to a real server.
 // Each sandbox also shows up in the server list, so the terminal, the security report, the firewall page… work on it as on any server.
+import { bgEnd, bgSet, bgStart } from "./bgtasks";
 import { api, errText, type Overview, type Sandbox, type SandboxInstalled, type ScenarioInfo, type WslStatus } from "./api";
 import { isAirgap } from "./airgap";
 import { LAB_BOX } from "./labbox";
@@ -424,9 +425,12 @@ async function createDialog() {
 async function build(name: string, source: string, scenarios: string[]) {
   building = { name, step: "import", pct: null, order: ["import", "setup", "snapshot", "start", ...(scenarios.length ? ["scenarios"] : [])], began: Date.now() };
   paint();
+  // the left menu follows the build from any page: the steps share the bar equally, the download fills its step
+  const overall = () => { if (!building) return null; const n = building.order.length, i = Math.max(0, building.order.indexOf(building.step)); return ((i + (building.pct ?? 0) / 100) / n) * 100; };
+  bgStart("sandbox:build", "sandbox", t("샌드박스 만드는 중 — {0}", name), 0);
   unlisten?.();
   let off = false;
-  void api.onSandboxProgress((s, pct) => { if (building) { if (s !== building.step) building.pct = null; building.step = s; if (pct != null) building.pct = pct; paint(); } }).then((u) => { if (off) u(); else unlisten = u; });
+  void api.onSandboxProgress((s, pct) => { if (building) { if (s !== building.step) building.pct = null; building.step = s; if (pct != null) building.pct = pct; bgSet("sandbox:build", overall()); paint(); } }).then((u) => { if (off) u(); else unlisten = u; });
   window.clearInterval(buildTimer);
   buildTimer = window.setInterval(() => paint(), 1000); // the elapsed time
   try {
@@ -440,6 +444,7 @@ async function build(name: string, source: string, scenarios: string[]) {
   unlisten = null;
   window.clearInterval(buildTimer);
   building = null;
+  bgEnd("sandbox:build");
   await refreshState();
   await reload();
   const next = queued.shift();

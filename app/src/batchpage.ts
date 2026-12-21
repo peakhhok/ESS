@@ -4,6 +4,7 @@
 // state; afterwards the table can be grouped by identical output. Fetched files are saved on this PC under
 // `일괄실행/날짜-시간/서버이름/…` (the folder is chosen in a native dialog); nothing is kept in the page.
 
+import { bgEnd, bgSet, bgStart } from "./bgtasks";
 import { api, errText, events, type BatchJob, type BatchServerResult, type BatchStaged, type Overview, type Server } from "./api";
 import { clear, h, modal, toast } from "./util";
 import { t } from "./i18n";
@@ -62,6 +63,7 @@ function listen() {
   void events.onBatchProgress((p) => {
     if (!run || run.id !== p.batch_id) return;
     run.rows.set(p.result.server_id, p.result);
+    bgSet(`batch:${run.id}`, (run.rows.size / Math.max(1, run.order.length)) * 100);
     repaintRight?.();
   });
   void events.onBatchCanary((p) => {
@@ -72,6 +74,7 @@ function listen() {
   void events.onBatchFinished((p) => {
     if (!run || run.id !== p.batch_id) return;
     run.finished = true;
+    bgEnd(`batch:${run.id}`);
     run.stopped = p.stopped;
     run.canary = null;
     void api.batchState(p.batch_id).then((s) => {
@@ -149,6 +152,7 @@ async function start(ids: string[]) {
     if (!id) return;
     form.run.sudoPw = ""; // a typed password is not kept on the page
     run = { id, rows: new Map(), order: ids, finished: false, stopped: false, canary: null, folder: null, summary: lines.join(" · "), startedAt: Date.now(), group: false, open: new Set(), outputs: new Map() };
+    bgStart(`batch:${id}`, "batch", t("일괄 작업 — 서버 {0}대", ids.length), 0);
     const snap = await api.batchState(id).catch(() => null);
     if (snap && run) for (const r of snap.results) if (!run.rows.has(r.server_id)) run.rows.set(r.server_id, r);
     repaintRight?.();

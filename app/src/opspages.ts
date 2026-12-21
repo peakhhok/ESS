@@ -3,6 +3,7 @@
 // updates ask first, need administrator rights (the sudo password kept in the server's edit window, if any) and
 // are written to the ESS 로그. Nothing here is done by itself.
 
+import { bgEnd, bgRun, bgSet, bgStart } from "./bgtasks";
 import { api, errText, events, type VulnGrade, type VulnGroup, type VulnItem, type VulnOutcome, type VulnProgress, type VulnView, type ReportNote, type AccountListReport, type CertsReport, type ContainersReport, type OpResult, type Overview, type PkgUpdate, type Server, type ServerAccount, type ServiceUnit, type ServicesReport, type SshdAdmin, type UpdatesReport } from "./api";
 import { adminProblem } from "./sshd";
 import { accountPanel, accountNotes, accountMark } from "./accountpanel";
@@ -20,7 +21,7 @@ export type OpsPage = "services" | "containers" | "updates" | "vulns" | "schedul
 const picked: Partial<Record<OpsPage, string>> = {};
 export function chooseOpsServer(page: OpsPage, id: string) { picked[page] = id; }
 
-interface Frame { main: HTMLElement; server: () => Server | null; sudo: SudoBar; repaint: () => void }
+interface Frame { page: OpsPage; main: HTMLElement; server: () => Server | null; sudo: SudoBar; repaint: () => void }
 
 /** What a server answered the last time it was asked for administrator rights (kept while the app runs). */
 const adminIssue = new Map<string, "wrong_password" | "no_sudo" | "need_password">();
@@ -89,7 +90,7 @@ function frame(container: HTMLElement, ov: Overview, page: OpsPage, title: strin
     clear(listEl);
     paintServerList(listEl, servers, picked[page] ?? null, (s) => { picked[page] = s.id; paintList(); start(s); }, paintList, undefined, (s) => sudoWhy(ov, s));
   };
-  const f: Frame = { main, server, sudo, repaint: paintList };
+  const f: Frame = { page, main, server, sudo, repaint: paintList };
   const start = (s: Server) => {
     clear(main);
     sudo.paint(s);
@@ -130,7 +131,7 @@ async function change(f: Frame, s: Server, title: string, body: Node, confirm: s
   changing = true;
   toast(t("실행 중…"));
   try {
-    const r = await run(f.sudo.value());
+    const r = await bgRun(`ops:${f.page}:${s.id}`, f.page, `${title} — ${s.name}`, run(f.sudo.value()));
     noteAdmin(f, s, r.admin);
     const reason = !r.ok && typeof r.admin === "string" && r.admin !== "sudo" && r.admin !== "root" ? adminText(r.admin) : "";
     if (r.ok) toast(tr(r.detail));
@@ -297,7 +298,8 @@ export function renderUpdates(container: HTMLElement, ov: Overview) {
       if (f.server()?.id !== s.id) return; // another server was picked: this one's screen is no longer wanted
       f.main.replaceChildren(head(t("⬆ 업데이트"), s), f.sudo.el, waiting(refresh ? t("새 업데이트를 확인하는 중… (몇십 초 걸릴 수 있습니다)") : t("서버에 연결해 읽는 중…")));
       try {
-        const r = await api.updatesList(s.id, refresh, refresh ? f.sudo.value() : null);
+        const listing = api.updatesList(s.id, refresh, refresh ? f.sudo.value() : null);
+        const r = await (refresh ? bgRun(`ops:updates-check:${s.id}`, "updates", t("새 업데이트 확인 — {0}", s.name), listing) : listing);
         if (f.server()?.id !== s.id) return;
         if (refresh) noteAdmin(f, s, r.admin);
         if (refresh && typeof r.admin === "string" && r.admin !== "sudo" && r.admin !== "root") toast(adminText(r.admin), "err");
@@ -552,6 +554,8 @@ const versionCell = (installed: string, fixed: string | null, none: string) =>
 
 /** Lookups in progress, by server: a second one for the same server joins the first. */
 const vulnRuns = new Map<string, Promise<VulnOutcome>>();
+/** Where each stage of the lookup sits on the 0–100 bar (the stages are not equally long). */
+const weights: Record<string, [number, number]> = { "서버에서 패키지 목록 읽기": [0, 8], "패키지 확인": [8, 30], "취약점 정보 읽기": [30, 94], "심각도 보충": [94, 99] };
 
 /** "5분 전", "3시간 전", "2일 전" — how long ago a unix time was. */
 const ago = (unix: number): string => {
@@ -601,7 +605,6 @@ export function renderVulns(container: HTMLElement, ov: Overview, toUpdates: (se
       const t0 = Date.now();
       const tick = window.setInterval(() => { timeEl.textContent = t("{0}초 지남 · 서버 한 대에 보통 1~2분 걸립니다", Math.round((Date.now() - t0) / 1000)); }, 500);
       f.main.replaceChildren(head(title, s), h("div", { class: "vt-progress" }, stageEl, bar, timeEl));
-      const weights: Record<string, [number, number]> = { "서버에서 패키지 목록 읽기": [0, 8], "패키지 확인": [8, 30], "취약점 정보 읽기": [30, 94], "심각도 보충": [94, 99] };
       const un = await events.onVulnProgress((p: VulnProgress) => {
         if (!mine()) return;
         const [a, b] = weights[p.stage] ?? [0, 99];
@@ -614,7 +617,19 @@ export function renderVulns(container: HTMLElement, ov: Overview, toUpdates: (se
       let err: unknown = null;
       // choosing the same server again while it is being read joins that lookup instead of starting a second one
       let run = vulnRuns.get(s.id);
-      if (!run) { run = api.vulnScan(s.id, reuse); vulnRuns.set(s.id, run); const done = () => { if (vulnRuns.get(s.id) === run) vulnRuns.delete(s.id); }; run.then(done, done); }
+      if (!run) {
+        // the left menu shows this lookup's progress even after another page is opened (the page's own bar above goes away with the page)
+        const bgId = `vuln:${s.id}`;
+        bgStart(bgId, "vulns", t("취약점 조회 — {0}", s.name));
+        const unBg = await events.onVulnProgress((p: VulnProgress) => {
+          const [a, b] = weights[p.stage] ?? [0, 99];
+          bgSet(bgId, p.total > 0 ? a + (b - a) * Math.min(1, p.done / p.total) : null);
+        });
+        run = api.vulnScan(s.id, reuse);
+        vulnRuns.set(s.id, run);
+        const done = () => { unBg(); bgEnd(bgId); if (vulnRuns.get(s.id) === run) vulnRuns.delete(s.id); };
+        run.then(done, done);
+      }
       try { r = await run; } catch (e) { err = e; }
       window.clearInterval(tick);
       un();

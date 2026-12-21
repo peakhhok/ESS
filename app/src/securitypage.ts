@@ -6,6 +6,7 @@
 // user agrees changes it — remembering the old state, logging in again to prove access still works,
 // undoing everything when it does not — and then checks the server again to see the finding is gone.
 
+import { bgRun } from "./bgtasks";
 import { isAirgap } from "./airgap";
 import { api, errText, type AccountKey, type SecurityRemedy, type SecurityRemedyParam, type ChangeReport, type Grade, type KeyInfo, type Overview, type ReportNote, type SecurityBaseline, type SavedReportInfo, type SecurityCheck, type SecurityEvidence, type SecurityReport, type ServerAccount } from "./api";
 import { adminProblem } from "./sshd";
@@ -290,7 +291,7 @@ export function renderSecurity(container: HTMLElement, ov: Overview, go: (page: 
     let report: SecurityReport;
     const pw = typedSudo || sessionSudo.get(id) || "";
     try {
-      report = await api.securityReport(id, pw || null);
+      report = await bgRun(`sec:${id}`, "security", t("보안 점검 — {0}", ov.servers.find((x) => x.id === id)?.name ?? ""), api.securityReport(id, pw || null));
     } catch (e) {
       if (chosen !== id) return;
       mainEl.replaceChildren(h("div", { class: "callout bad lg-pad" }, t("서버에 연결하지 못했습니다: {0}", errText(e))),
