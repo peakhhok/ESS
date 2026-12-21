@@ -171,6 +171,20 @@ export interface KeyInfo {
   rotation_pending?: boolean;
 }
 
+/** An account the user registered on a server (the password itself never comes here). */
+export interface VaultAccount {
+  id: string;
+  user: string;
+  note: string;
+  created_at: number;
+  changed_at: number | null;
+  policy: PasswordPolicy | null;
+  /** Older than its policy's reminder. */
+  due: boolean;
+  /** A new password of an interrupted rotation is waiting in the vault. */
+  pending: boolean;
+}
+
 export interface PasswordPolicy {
   min_len: number;
   upper: boolean;
@@ -799,7 +813,7 @@ export interface NetlabTrace { hops: string[]; drop: NetlabDrop | null }
 export interface NetlabPing { ok: boolean; forward: NetlabTrace; back: NetlabTrace | null }
 export interface NetlabGoalResult { label: string; expect: boolean; reached: boolean; pass: boolean; detail: string; hint: string }
 
-export interface BackupSummary { created_at: number; includes: BackupOptions; servers: number; keys: number; passwords: number; sudo: number; history: number; report_notes: number; chats: number; commands: number; consoles: number; rdp?: number; org?: boolean }
+export interface BackupSummary { created_at: number; includes: BackupOptions; servers: number; keys: number; passwords: number; sudo: number; accounts?: number; history: number; report_notes: number; chats: number; commands: number; consoles: number; rdp?: number; org?: boolean }
 export interface MergeReport {
   servers_added: number; servers_skipped: number; servers_invalid: number; keys_added: number; keys_skipped: number;
   sudo_added: number; history_added: number; notes_added: number; chats_added: number; commands_added: number; consoles_added: number; rdp_added?: number; settings_applied: boolean; servers_without_key: number; org_restored?: boolean; org_skipped?: boolean;
@@ -847,6 +861,15 @@ export const api = {
   setPassword: (id: string, password: string) => invoke<void>("set_password", { id, password }),
   passwordRotate: (keyId: string, policy: PasswordPolicy, sudoPassword: string | null) => invoke<PasswordRotationReport>("password_rotate", { keyId, policy, sudoPassword }),
   passwordPolicySet: (keyId: string, policy: PasswordPolicy | null) => invoke<void>("password_policy_set", { keyId, policy }),
+  vaultAcctList: (serverId: string) => invoke<VaultAccount[]>("vaultacct_list", { serverId }),
+  vaultAcctAdd: (serverId: string, user: string, password: string, note: string, policy: PasswordPolicy | null) => invoke<VaultAccount>("vaultacct_add", { serverId, user, password, note, policy }),
+  vaultAcctUpdate: (serverId: string, accountId: string, note: string, policy: PasswordPolicy | null) => invoke<void>("vaultacct_update", { serverId, accountId, note, policy }),
+  vaultAcctSetPassword: (serverId: string, accountId: string, password: string) => invoke<void>("vaultacct_set_password", { serverId, accountId, password }),
+  vaultAcctRemove: (serverId: string, accountId: string) => invoke<void>("vaultacct_remove", { serverId, accountId }),
+  vaultAcctReveal: (serverId: string, accountId: string, masterPassword: string) => invoke<{ current: string; pending: string | null }>("vaultacct_reveal", { serverId, accountId, masterPassword }),
+  vaultAcctRotate: (serverId: string, accountId: string, policy: PasswordPolicy | null, sudoPassword: string | null) => invoke<{ outcome: string; detail: string; pending: boolean }>("vaultacct_rotate", { serverId, accountId, policy, sudoPassword }),
+  vaultAcctCheck: (serverId: string, accountId: string) => invoke<{ ok: boolean; detail: string }>("vaultacct_check", { serverId, accountId }),
+  sudoReveal: (serverId: string, masterPassword: string) => invoke<string>("sudo_reveal", { serverId, masterPassword }),
   passwordReveal: (keyId: string, masterPassword: string) => invoke<{ current: string; pending: string | null }>("password_reveal", { keyId, masterPassword }),
   backupExport: (masterPassword: string, backupPassword: string, options: BackupOptions) => invoke<string | null>("backup_export", { masterPassword, backupPassword, options }),
   vaultInfo: () => invoke<VaultInfo>("vault_info"),

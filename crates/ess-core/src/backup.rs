@@ -100,6 +100,8 @@ pub struct BackupSummary {
     pub keys: usize,
     pub passwords: usize,
     pub sudo: usize,
+    /// Accounts registered on servers (with their passwords).
+    pub accounts: usize,
     pub history: usize,
     pub report_notes: usize,
     pub chats: usize,
@@ -133,6 +135,7 @@ impl Backup {
             keys: d.keys.iter().filter(|k| k.is_key()).count(),
             passwords: d.keys.iter().filter(|k| k.is_password()).count(),
             sudo: d.sudo.len(),
+            accounts: d.accounts.values().map(Vec::len).sum(),
             history: d.history.len(),
             report_notes: d.report_notes.len(),
             chats: d.chats.len(),
@@ -174,6 +177,8 @@ fn build(data: &VaultData, opts: BackupOptions, org: Option<OrgBlob>, password: 
     }
     if opts.sudo {
         part.sudo = data.sudo.clone();
+        // the passwords of accounts registered on servers go with the stored `sudo` passwords (the same "saved passwords" choice)
+        part.accounts = data.accounts.clone();
     }
     if opts.history {
         part.history = data.history.clone();
@@ -228,6 +233,7 @@ pub struct MergeReport {
     pub keys_added: usize,
     pub keys_skipped: usize,
     pub sudo_added: usize,
+    pub accounts_added: usize,
     pub history_added: usize,
     pub notes_added: usize,
     pub chats_added: usize,
@@ -319,6 +325,19 @@ pub fn merge(vault: &mut VaultData, backup: Backup, opts: MergeOptions) -> Merge
         if known_servers.contains(&id) && !vault.sudo.contains_key(&id) {
             vault.sudo.insert(id, pw);
             r.sudo_added += 1;
+        }
+    }
+
+    for (sid, list) in b.accounts {
+        if !known_servers.contains(&sid) {
+            continue;
+        }
+        let mine = vault.accounts.entry(sid).or_default();
+        for a in list {
+            if !mine.iter().any(|x| x.user == a.user) {
+                mine.push(a);
+                r.accounts_added += 1;
+            }
         }
     }
 
@@ -476,6 +495,25 @@ mod tests {
         assert_eq!((s.servers, s.keys, s.sudo, s.history), (1, 1, 1, 1));
         let s = open(&create_with_params(&d, BackupOptions { keys: true, ..Default::default() }, "pw", 1, fast()).unwrap(), "pw").unwrap().summary();
         assert_eq!((s.keys, s.sudo, s.history), (1, 0, 0));
+    }
+
+    #[test]
+    fn registered_accounts_travel_with_the_saved_passwords_choice_and_merge_without_duplicates() {
+        let (mut d, sid, _kid) = data_with_server();
+        let acct = |user: &str, pw: &str| crate::model::ManagedAccount { id: crate::model::new_id(), user: user.into(), note: String::new(), created_at: 1, changed_at: None, policy: None, password: Secret::new(pw), next_password: None };
+        d.accounts.insert(sid.clone(), vec![acct("svc", "pw-svc"), acct("root", "pw-root")]);
+        let without = open(&create_with_params(&d, BackupOptions { keys: true, ..Default::default() }, "pw", 1, fast()).unwrap(), "pw").unwrap();
+        assert_eq!(without.summary().accounts, 0);
+        let with = open(&create_with_params(&d, BackupOptions { keys: true, sudo: true, ..Default::default() }, "pw", 1, fast()).unwrap(), "pw").unwrap();
+        assert_eq!(with.summary().accounts, 2);
+        // into a vault that has the server and already one of the accounts: only the missing one is added
+        let mut mine = d.clone();
+        mine.accounts.insert(sid.clone(), vec![acct("svc", "mine")]);
+        let rep = merge(&mut mine, with, MergeOptions { settings: false });
+        assert_eq!(rep.accounts_added, 1);
+        let list = &mine.accounts[&sid];
+        assert_eq!(list.len(), 2);
+        assert_eq!(list.iter().find(|a| a.user == "svc").unwrap().password.expose(), "mine", "an existing entry is never replaced");
     }
 
     #[test]

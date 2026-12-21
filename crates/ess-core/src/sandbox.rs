@@ -195,6 +195,7 @@ impl VaultData {
         self.servers.retain(|x| x.id != s.server_id);
         self.keys.retain(|k| k.id != s.key_id);
         self.sudo.remove(&s.server_id);
+        self.accounts.remove(&s.server_id);
         Some(s)
     }
 

@@ -1811,6 +1811,129 @@ async fn password_reveal(state: State<'_, AppState>, key_id: String, master_pass
     .await
 }
 
+// ---- accounts the user registered on a server (passwords kept in the vault) ----------
+
+#[tauri::command]
+async fn vaultacct_list(state: State<'_, AppState>, server_id: String) -> R<Vec<service::AccountInfo>> {
+    let svc = state.svc.clone();
+    blocking(move || svc.accounts_list(&server_id)).await
+}
+
+#[tauri::command]
+async fn vaultacct_add(state: State<'_, AppState>, server_id: String, user: String, password: String, note: String, policy: Option<ess_core::pwpolicy::PasswordPolicy>) -> R<service::AccountInfo> {
+    let svc = state.svc.clone();
+    let password = zeroize::Zeroizing::new(password);
+    blocking(move || svc.account_add(&server_id, &user, &password, &note, policy)).await
+}
+
+#[tauri::command]
+async fn vaultacct_update(state: State<'_, AppState>, server_id: String, account_id: String, note: String, policy: Option<ess_core::pwpolicy::PasswordPolicy>) -> R<()> {
+    let svc = state.svc.clone();
+    blocking(move || svc.account_update(&server_id, &account_id, &note, policy)).await
+}
+
+/// The password was changed outside ESS: keep what the user types (nothing is sent to the server).
+#[tauri::command]
+async fn vaultacct_set_password(state: State<'_, AppState>, server_id: String, account_id: String, password: String) -> R<()> {
+    let svc = state.svc.clone();
+    let password = zeroize::Zeroizing::new(password);
+    blocking(move || svc.account_set_password(&server_id, &account_id, &password)).await
+}
+
+#[tauri::command]
+async fn vaultacct_remove(state: State<'_, AppState>, server_id: String, account_id: String) -> R<()> {
+    let svc = state.svc.clone();
+    blocking(move || svc.account_remove(&server_id, &account_id)).await
+}
+
+#[tauri::command]
+async fn vaultacct_reveal(state: State<'_, AppState>, server_id: String, account_id: String, master_password: String) -> R<PasswordReveal> {
+    let svc = state.svc.clone();
+    let master = zeroize::Zeroizing::new(master_password);
+    blocking(move || {
+        let (cur, next) = svc.account_reveal(&server_id, &account_id, &master)?;
+        Ok(PasswordReveal { current: cur.to_string(), pending: next.map(|p| p.to_string()) })
+    })
+    .await
+}
+
+/// The kept `sudo` password of a server, after the vault password is typed again.
+#[tauri::command]
+async fn sudo_reveal(state: State<'_, AppState>, server_id: String, master_password: String) -> R<String> {
+    let svc = state.svc.clone();
+    let master = zeroize::Zeroizing::new(master_password);
+    blocking(move || Ok(svc.sudo_reveal(&server_id, &master)?.to_string())).await
+}
+
+#[derive(serde::Serialize)]
+struct AccountRotationReport {
+    /// `applied`, `not_applied` or `error`.
+    outcome: String,
+    detail: String,
+    /// A new password is still waiting in the vault (an interrupted rotation that could not be finished).
+    pending: bool,
+}
+
+/// Set a new password on the registered account, prove it, and only then keep it in the vault.
+#[tauri::command]
+async fn vaultacct_rotate(
+    state: State<'_, AppState>,
+    server_id: String,
+    account_id: String,
+    policy: Option<ess_core::pwpolicy::PasswordPolicy>,
+    sudo_password: Option<String>,
+) -> R<AccountRotationReport> {
+    let svc = state.svc.clone();
+    let plan = {
+        let (s, sid, aid) = (svc.clone(), server_id.clone(), account_id.clone());
+        blocking(move || s.account_rotation_start(&sid, &aid, policy)).await?
+    };
+    let label = format!("비밀번호 회전: {} 계정", plan.user);
+    let sudo = rotation_sudo(&svc, &server_id, sudo_password.as_deref(), "");
+    let r = match svc.terminal_target(&server_id) {
+        Ok((server, key, via)) => ess_ssh::change_account_password(&server, &key, &via, &plan.user, &plan.new, Some(&sudo), ess_ssh::Timeouts::default()).await,
+        Err(err) => Err(err),
+    };
+    let (outcome, detail, applied) = match &r {
+        Ok(rep) if rep.outcome == ess_ssh::ChangeOutcome::Applied => ("applied", rep.detail.clone(), true),
+        Ok(rep) => (outcome_key(rep.outcome), rep.detail.clone(), false),
+        Err(err) => ("error", err.to_string(), false),
+    };
+    svc.record_change(&server_id, "password", &label, outcome, &detail);
+    // A resumed rotation may already have changed the server in the earlier run, so its new password stays until the
+    // user decides (another try, or typing the real one); a fresh one that failed leaves nothing behind.
+    let drop_pending = !applied && !plan.resumed;
+    let keep = applied || drop_pending;
+    if keep {
+        let (s, sid, aid) = (svc.clone(), server_id.clone(), account_id.clone());
+        blocking(move || s.account_rotation_finish(&sid, &aid, applied)).await?;
+    }
+    Ok(AccountRotationReport { outcome: outcome.into(), detail, pending: !keep })
+}
+
+#[derive(serde::Serialize)]
+struct AccountCheck {
+    /// The server accepted the stored password.
+    ok: bool,
+    detail: String,
+}
+
+/// Does the server accept the password kept for this account? (A password login is tried; nothing is changed.)
+#[tauri::command]
+async fn vaultacct_check(state: State<'_, AppState>, server_id: String, account_id: String) -> R<AccountCheck> {
+    let svc = state.svc.clone();
+    let (server, key, via) = {
+        let (s, sid, aid) = (svc.clone(), server_id.clone(), account_id.clone());
+        blocking(move || s.account_login_target(&sid, &aid)).await?
+    };
+    let r = ess_ssh::check_account_login(&server, &key, &via, &server.user, key.private_openssh.expose(), ess_ssh::Timeouts::default()).await.map_err(e)?;
+    Ok(if r {
+        AccountCheck { ok: true, detail: format!("{} 계정이 보관된 비밀번호로 로그인됩니다.", server.user) }
+    } else {
+        AccountCheck { ok: false, detail: format!("{} 계정이 보관된 비밀번호로 로그인되지 않았습니다. 비밀번호가 서버와 다르거나, 서버가 이 계정의 비밀번호 로그인을 막고 있을 수 있습니다.", server.user) }
+    })
+}
+
 // ---- file upload (SFTP) -------------------------------------------------------------
 
 #[derive(serde::Serialize)]
@@ -3442,6 +3565,15 @@ pub fn run() {
             password_rotate,
             password_policy_set,
             password_reveal,
+            vaultacct_list,
+            vaultacct_add,
+            vaultacct_update,
+            vaultacct_set_password,
+            vaultacct_remove,
+            vaultacct_reveal,
+            vaultacct_rotate,
+            vaultacct_check,
+            sudo_reveal,
             report_fix,
             sudo_status,
             sudo_rule_preview,

@@ -1425,8 +1425,12 @@ const SUDO_PW: &str = "Sudo-pass-1";
 /// A sshd that still allows password login, a user who may `sudo` (with a password), the user's key
 /// in the vault and `SshdPaths` pointing at the throw-away sshd's own config.
 fn change_fixture() -> Option<ChangeFx> {
+    change_fixture_with("PasswordAuthentication yes")
+}
+
+fn change_fixture_with(extra: &str) -> Option<ChangeFx> {
     let key = generate_key("it", 1_700_000_000).unwrap();
-    let sshd = start_sshd_conf(&key.public_openssh, "PasswordAuthentication yes")?;
+    let sshd = start_sshd_conf(&key.public_openssh, extra)?;
     sh(&format!("echo '{}:{SUDO_PW}' | chpasswd", sshd.user));
     std::fs::write(format!("/etc/sudoers.d/ess-test-{}", sshd.user), format!("{} ALL=(ALL) ALL\n", sshd.user)).unwrap();
     sh(&format!("chmod 440 /etc/sudoers.d/ess-test-{}", sshd.user));
@@ -3371,4 +3375,37 @@ fn closing_terminals_and_folder_panels_releases_everything() {
     assert!(fds1 <= fds0 + 2, "sockets/files leaked: {fds0} -> {fds1}");
     assert!(thr1 <= thr0 + 2, "threads leaked: {thr0} -> {thr1}");
     assert!(rss1 < rss0 + 8 * 1024, "memory grew by {} KB over {ROUNDS} rounds", rss1.saturating_sub(rss0));
+}
+
+#[test]
+fn another_accounts_password_is_changed_proven_and_can_be_checked() {
+    // `essregacct` may log in with a password; `essregblock` exists but sshd does not let it in
+    let Some(fx) = change_fixture_with("PasswordAuthentication yes\nAllowUsers essregacct") else { return };
+    let acct = "essregacct";
+    sh(&format!("id {acct} >/dev/null 2>&1 || useradd -m -s /bin/sh {acct}"));
+    sh(&format!("echo '{acct}:Old-pass-1' | chpasswd"));
+    let t = Timeouts::default();
+    let check = |pw: &str| rt().block_on(ess_ssh::check_account_login(&fx.server, &fx.key, &[], acct, pw, t)).unwrap();
+    assert!(check("Old-pass-1"), "the registered password matches the server");
+    assert!(!check("Wrong-pass-9"), "a wrong password does not");
+    // no sudo password: nothing happens
+    let r = rt().block_on(ess_ssh::change_account_password(&fx.server, &fx.key, &[], acct, "New-pass-2", Some("not-the-sudo-password"), t)).unwrap();
+    assert_eq!(r.outcome, ess_ssh::ChangeOutcome::NotApplied, "{}", r.detail);
+    assert!(check("Old-pass-1"), "the old password still works");
+    // with the right sudo password it is changed, proven and logs in
+    let r = rt().block_on(ess_ssh::change_account_password(&fx.server, &fx.key, &[], acct, "New-pass-2", Some(SUDO_PW), t)).unwrap();
+    assert_eq!(r.outcome, ess_ssh::ChangeOutcome::Applied, "{}", r.detail);
+    assert!(r.detail.contains("로그인되는 것까지"), "{}", r.detail);
+    assert!(check("New-pass-2") && !check("Old-pass-1"));
+    // an account that does not exist is refused, not invented
+    let r = rt().block_on(ess_ssh::change_account_password(&fx.server, &fx.key, &[], "no-such-acct", "New-pass-2", Some(SUDO_PW), t)).unwrap();
+    assert_eq!(r.outcome, ess_ssh::ChangeOutcome::NotApplied, "{}", r.detail);
+    // an account sshd keeps out: the change is still proven, by the server's own password record
+    sh("id essregblock >/dev/null 2>&1 || useradd -m -s /bin/sh essregblock");
+    sh("echo 'essregblock:Old-pass-1' | chpasswd");
+    assert!(!rt().block_on(ess_ssh::check_account_login(&fx.server, &fx.key, &[], "essregblock", "Old-pass-1", t)).unwrap());
+    let r = rt().block_on(ess_ssh::change_account_password(&fx.server, &fx.key, &[], "essregblock", "New-pass-2", Some(SUDO_PW), t)).unwrap();
+    assert_eq!(r.outcome, ess_ssh::ChangeOutcome::Applied, "{}", r.detail);
+    assert!(r.detail.contains("기록이 달라진"), "{}", r.detail);
+    sh(&format!("userdel -r {acct} 2>/dev/null; userdel -r essregblock 2>/dev/null; true"));
 }

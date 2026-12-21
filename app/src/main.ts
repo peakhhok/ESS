@@ -450,7 +450,7 @@ function paintContent() {
   else if (view === "certs") renderCerts(content, overview);
   else if (view === "vulns") renderVulns(content, overview, (id) => { chooseOpsServer("updates", id); view = "updates"; paintContent(); paintNav(); });
   else if (view === "schedules") renderSchedules(content, overview);
-  else if (view === "accounts") renderAccounts(content, overview);
+  else if (view === "accounts") renderAccounts(content, overview, reload);
   else if (view === "firewall") renderFirewall(content, overview);
   else if (view === "sudo") renderSudo(content, overview);
   else if (view === "keys") renderKeys(content, overview, reload);

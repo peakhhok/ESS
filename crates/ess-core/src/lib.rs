@@ -35,5 +35,5 @@ pub use sandbox::Sandbox;
 pub use error::{Error, Result};
 pub use customlog::{custom_log_path_ok, CustomLog};
 pub use forward::{Forward, ForwardInput};
-pub use model::{Chat, ChatMessage, ChangeRecord, Hop, KeyEntry, NewServer, ReportNote, Server, Settings, VaultData, MAX_HOPS};
+pub use model::{Chat, ChatMessage, ChangeRecord, Hop, KeyEntry, ManagedAccount, NewServer, ReportNote, Server, Settings, VaultData, MAX_HOPS};
 pub use vault::Vault;

@@ -85,6 +85,45 @@ pub struct PasswordPlan {
     pub resumed: bool,
 }
 
+/// What rotating a registered account's password is about to do (see [`Service::account_rotation_start`]).
+pub struct AccountPlan {
+    pub user: String,
+    pub old: zeroize::Zeroizing<String>,
+    pub new: zeroize::Zeroizing<String>,
+    pub resumed: bool,
+}
+
+/// A registered account as the screen sees it: never the password.
+#[derive(Debug, Serialize)]
+pub struct AccountInfo {
+    pub id: String,
+    pub user: String,
+    pub note: String,
+    pub created_at: u64,
+    pub changed_at: Option<u64>,
+    pub policy: Option<ess_core::pwpolicy::PasswordPolicy>,
+    pub due: bool,
+    /// A new password from an interrupted rotation is waiting in the vault.
+    pub pending: bool,
+}
+
+impl AccountInfo {
+    fn of(a: &ess_core::ManagedAccount, now: u64) -> Self {
+        Self { id: a.id.clone(), user: a.user.clone(), note: a.note.clone(), created_at: a.created_at, changed_at: a.changed_at, policy: a.policy, due: a.due(now), pending: a.next_password.is_some() }
+    }
+}
+
+fn account_password_ok(p: &str) -> Result<()> {
+    if p.is_empty() || p.len() > 256 || p.contains(['\n', '\r', '\0']) {
+        return Err(Error::Invalid("비밀번호가 비어 있거나, 너무 길거나, 줄바꿈이 들어 있습니다.".into()));
+    }
+    Ok(())
+}
+
+fn account_mut<'a>(d: &'a mut ess_core::VaultData, server_id: &str, account_id: &str) -> Result<&'a mut ess_core::ManagedAccount> {
+    d.accounts.get_mut(server_id).and_then(|l| l.iter_mut().find(|a| a.id == account_id)).ok_or_else(|| Error::NotFound("account".into()))
+}
+
 #[derive(Debug, Serialize)]
 pub struct Overview {
     pub servers: Vec<Server>,
@@ -857,6 +896,183 @@ impl Service {
         })?;
         self.activity("key", &format!("저장된 비밀번호를 열어 보았습니다: {label}"), None);
         Ok((cur, next))
+    }
+
+    // ---- accounts the user registered on a server (their passwords live in the vault) ----------------
+
+    /// The accounts registered on one server, without any password.
+    pub fn accounts_list(&self, server_id: &str) -> Result<Vec<AccountInfo>> {
+        self.with_vault(|v| {
+            v.data.server(server_id)?;
+            let t = now();
+            Ok(v.data.accounts.get(server_id).map(|l| l.iter().map(|a| AccountInfo::of(a, t)).collect()).unwrap_or_default())
+        })
+    }
+
+    /// Register an account (nothing is changed on the server: the user types the password the account has now).
+    pub fn account_add(&self, server_id: &str, user: &str, password: &str, note: &str, policy: Option<ess_core::pwpolicy::PasswordPolicy>) -> Result<AccountInfo> {
+        no_personal_vault()?;
+        let user = user.trim();
+        if !ess_ssh::valid_login_name(user) {
+            return Err(Error::Invalid("계정 이름은 영문자·숫자와 . _ - 만 쓸 수 있습니다.".into()));
+        }
+        account_password_ok(password)?;
+        if let Some(p) = &policy {
+            p.validate()?;
+        }
+        let r = self.with_vault_mut(|v| {
+            let login = v.data.server(server_id)?.user.clone();
+            if login == user {
+                return Err(Error::Invalid("ESS가 접속에 쓰는 계정은 목록 맨 위에서 관리합니다.".into()));
+            }
+            let list = v.data.accounts.entry(server_id.to_string()).or_default();
+            if list.iter().any(|a| a.user == user) {
+                return Err(Error::Invalid(format!("'{user}' 계정은 이미 등록되어 있습니다.")));
+            }
+            if list.len() >= 50 {
+                return Err(Error::Invalid("서버 하나에 등록할 수 있는 계정은 50개까지입니다.".into()));
+            }
+            let a = ess_core::ManagedAccount {
+                id: ess_core::model::new_id(),
+                user: user.to_string(),
+                note: note.trim().chars().take(200).collect(),
+                created_at: now(),
+                changed_at: None,
+                policy,
+                password: ess_core::model::Secret::new(password),
+                next_password: None,
+            };
+            let info = AccountInfo::of(&a, now());
+            list.push(a);
+            v.save(&self.path)?;
+            Ok(info)
+        });
+        self.logged(r, "server", &format!("계정을 등록했습니다: {user}"), Some(server_id))
+    }
+
+    /// Change the note and the rules of a registered account.
+    pub fn account_update(&self, server_id: &str, account_id: &str, note: &str, policy: Option<ess_core::pwpolicy::PasswordPolicy>) -> Result<()> {
+        if let Some(p) = &policy {
+            p.validate()?;
+        }
+        self.with_vault_mut(|v| {
+            let a = account_mut(&mut v.data, server_id, account_id)?;
+            a.note = note.trim().chars().take(200).collect();
+            a.policy = policy;
+            v.save(&self.path)
+        })
+    }
+
+    /// The user says the account's password is now something else (it was changed outside ESS): keep that. Nothing is
+    /// sent to the server.
+    pub fn account_set_password(&self, server_id: &str, account_id: &str, password: &str) -> Result<()> {
+        no_personal_vault()?;
+        account_password_ok(password)?;
+        let user = self.with_vault_mut(|v| {
+            let a = account_mut(&mut v.data, server_id, account_id)?;
+            a.password = ess_core::model::Secret::new(password);
+            a.next_password = None;
+            let user = a.user.clone();
+            v.save(&self.path)?;
+            Ok(user)
+        })?;
+        self.activity("server", &format!("등록한 계정의 비밀번호 기록을 바꿨습니다: {user}"), Some(server_id));
+        Ok(())
+    }
+
+    pub fn account_remove(&self, server_id: &str, account_id: &str) -> Result<()> {
+        let user = self.with_vault_mut(|v| {
+            v.data.server(server_id)?;
+            let list = v.data.accounts.get_mut(server_id).ok_or_else(|| Error::NotFound("account".into()))?;
+            let i = list.iter().position(|a| a.id == account_id).ok_or_else(|| Error::NotFound("account".into()))?;
+            let a = list.remove(i);
+            if list.is_empty() {
+                v.data.accounts.remove(server_id);
+            }
+            v.save(&self.path)?;
+            Ok(a.user.clone())
+        })?;
+        self.activity("server", &format!("등록한 계정을 목록에서 뺐습니다: {user} (서버의 계정은 그대로입니다)"), Some(server_id));
+        Ok(())
+    }
+
+    /// Show a registered account's password after the vault password is typed again.
+    pub fn account_reveal(&self, server_id: &str, account_id: &str, master_password: &str) -> Result<(zeroize::Zeroizing<String>, Option<zeroize::Zeroizing<String>>)> {
+        no_personal_vault()?;
+        drop(Vault::load(&self.path, master_password)?);
+        let (user, cur, next) = self.with_vault(|v| {
+            let a = v.data.accounts.get(server_id).and_then(|l| l.iter().find(|a| a.id == account_id)).ok_or_else(|| Error::NotFound("account".into()))?;
+            Ok((a.user.clone(), zeroize::Zeroizing::new(a.password.expose().to_string()), a.next_password.as_ref().map(|p| zeroize::Zeroizing::new(p.expose().to_string()))))
+        })?;
+        self.activity("server", &format!("등록한 계정의 비밀번호를 열어 보았습니다: {user}"), Some(server_id));
+        Ok((cur, next))
+    }
+
+    /// Show the kept `sudo` password of a server after the vault password is typed again.
+    pub fn sudo_reveal(&self, server_id: &str, master_password: &str) -> Result<zeroize::Zeroizing<String>> {
+        no_personal_vault()?;
+        drop(Vault::load(&self.path, master_password)?);
+        let pw = self.sudo_password(server_id)?.ok_or_else(|| Error::NotFound("sudo password".into()))?;
+        self.activity("server", "저장해 둔 sudo 비밀번호를 열어 보았습니다", Some(server_id));
+        Ok(pw)
+    }
+
+    /// Start rotating a registered account's password: choose the new one (or take the one an interrupted rotation left)
+    /// and keep it in the vault before the server is touched.
+    pub fn account_rotation_start(&self, server_id: &str, account_id: &str, policy: Option<ess_core::pwpolicy::PasswordPolicy>) -> Result<AccountPlan> {
+        no_personal_vault()?;
+        self.with_vault_mut(|v| {
+            let a = account_mut(&mut v.data, server_id, account_id)?;
+            let resumed = a.next_password.is_some();
+            if !resumed {
+                let p = policy.or(a.policy).unwrap_or_default();
+                p.validate()?;
+                a.policy = Some(p);
+                a.next_password = Some(ess_core::model::Secret::new(p.generate()?));
+            }
+            let plan = AccountPlan {
+                user: a.user.clone(),
+                old: zeroize::Zeroizing::new(a.password.expose().to_string()),
+                new: zeroize::Zeroizing::new(a.next_password.as_ref().map(|p| p.expose().to_string()).unwrap_or_default()),
+                resumed,
+            };
+            v.save(&self.path)?;
+            Ok(plan)
+        })
+    }
+
+    /// End a rotation: `applied` = the server has the new password (it becomes the account's password); otherwise the
+    /// unused new password is dropped.
+    pub fn account_rotation_finish(&self, server_id: &str, account_id: &str, applied: bool) -> Result<()> {
+        let user = self.with_vault_mut(|v| {
+            let a = account_mut(&mut v.data, server_id, account_id)?;
+            if applied {
+                let Some(new) = a.next_password.take() else { return Err(Error::Invalid("no rotation is pending".into())) };
+                a.password = new;
+                a.changed_at = Some(now());
+            } else {
+                a.next_password = None;
+            }
+            let user = a.user.clone();
+            v.save(&self.path)?;
+            Ok(user)
+        })?;
+        self.activity("server", &if applied { format!("등록한 계정의 비밀번호를 회전했습니다: {user}") } else { format!("등록한 계정의 비밀번호 회전을 취소했습니다: {user}") }, Some(server_id));
+        Ok(())
+    }
+
+    /// What ESS needs to try logging in as a registered account with its password.
+    pub fn account_login_target(&self, server_id: &str, account_id: &str) -> Result<(Server, KeyEntry, Vec<ess_core::model::Hop>)> {
+        let (mut server, key, via) = self.terminal_target(server_id)?;
+        let (user, pw) = self.with_vault(|v| {
+            let a = v.data.accounts.get(server_id).and_then(|l| l.iter().find(|a| a.id == account_id)).ok_or_else(|| Error::NotFound("account".into()))?;
+            Ok((a.user.clone(), a.password.expose().to_string()))
+        })?;
+        server.user = user.clone();
+        let mut k = key;
+        k.kind = ess_core::model::CredKind::Password;
+        k.private_openssh = ess_core::model::Secret::new(pw);
+        Ok((server, k, via))
     }
 
     pub fn rename_key(&self, id: &str, label: &str) -> Result<()> {
@@ -2951,6 +3167,68 @@ mod tests {
         assert_eq!(s.overview().unwrap().servers[0].import_error, "again");
         s.set_import_error(&web, "").unwrap();
         assert!(s.overview().unwrap().servers[0].import_error.is_empty());
+    }
+
+    #[test]
+    fn registered_accounts_keep_their_passwords_in_the_vault_and_show_only_after_the_master_password() {
+        let (s, _d) = svc();
+        s.create("a-long-password").unwrap();
+        s.generate_key("k").unwrap();
+        let kid = s.overview().unwrap().keys[0].id.clone();
+        let sid = s.add_server(input(&kid)).unwrap();
+        let login = s.overview().unwrap().servers[0].user.clone();
+        assert!(s.accounts_list(&sid).unwrap().is_empty());
+        // checks
+        assert!(s.account_add(&sid, "bad name", "pw", "", None).is_err());
+        assert!(s.account_add(&sid, "svc", "", "", None).is_err());
+        assert!(s.account_add(&sid, "svc", "a\nb", "", None).is_err());
+        assert!(s.account_add(&sid, &login, "pw", "", None).is_err(), "the login account is managed at the top");
+        assert!(s.account_add("nope", "svc", "pw", "", None).is_err());
+        let a = s.account_add(&sid, "svc", "svc-secret-1", "deploy", None).unwrap();
+        assert!(s.account_add(&sid, "svc", "other", "", None).is_err(), "no duplicates");
+        let list = s.accounts_list(&sid).unwrap();
+        assert_eq!((list.len(), list[0].user.as_str(), list[0].note.as_str()), (1, "svc", "deploy"));
+        assert!(!serde_json::to_string(&list).unwrap().contains("svc-secret-1"), "the list never carries the password");
+        // reveal needs the vault password
+        assert!(s.account_reveal(&sid, &a.id, "wrong-password").is_err());
+        let (cur, next) = s.account_reveal(&sid, &a.id, "a-long-password").unwrap();
+        assert_eq!((cur.as_str(), next.is_none()), ("svc-secret-1", true));
+        // survives lock/unlock
+        s.lock().unwrap();
+        s.unlock("a-long-password").unwrap();
+        assert_eq!(s.accounts_list(&sid).unwrap().len(), 1);
+        // a rotation keeps the new password before the server is touched, and an interrupted one is resumed
+        let plan = s.account_rotation_start(&sid, &a.id, None).unwrap();
+        assert!(!plan.resumed && plan.new.len() >= 8 && plan.new.as_str() != "svc-secret-1" && plan.old.as_str() == "svc-secret-1");
+        assert!(s.accounts_list(&sid).unwrap()[0].pending);
+        let again = s.account_rotation_start(&sid, &a.id, None).unwrap();
+        assert!(again.resumed && again.new.as_str() == plan.new.as_str());
+        let (cur, next) = s.account_reveal(&sid, &a.id, "a-long-password").unwrap();
+        assert_eq!((cur.as_str(), next.as_deref().map(String::as_str)), ("svc-secret-1", Some(plan.new.as_str())));
+        // the server refused: the new password is dropped, the old one stays
+        s.account_rotation_finish(&sid, &a.id, false).unwrap();
+        assert_eq!(s.account_reveal(&sid, &a.id, "a-long-password").unwrap().0.as_str(), "svc-secret-1");
+        // the server accepted: the new one becomes the password and the date is set
+        let plan = s.account_rotation_start(&sid, &a.id, None).unwrap();
+        s.account_rotation_finish(&sid, &a.id, true).unwrap();
+        assert_eq!(s.account_reveal(&sid, &a.id, "a-long-password").unwrap().0.as_str(), plan.new.as_str());
+        let info = &s.accounts_list(&sid).unwrap()[0];
+        assert!(info.changed_at.is_some() && !info.pending && !info.due);
+        assert!(s.account_rotation_finish(&sid, &a.id, true).is_err(), "nothing pending");
+        // a typed correction replaces it without a rotation
+        s.account_set_password(&sid, &a.id, "typed-1").unwrap();
+        assert_eq!(s.account_reveal(&sid, &a.id, "a-long-password").unwrap().0.as_str(), "typed-1");
+        // sudo password reveal
+        assert!(s.sudo_reveal(&sid, "a-long-password").is_err(), "none kept");
+        s.set_sudo_password(&sid, Some("sudo-x")).unwrap();
+        assert!(s.sudo_reveal(&sid, "bad").is_err());
+        assert_eq!(s.sudo_reveal(&sid, "a-long-password").unwrap().as_str(), "sudo-x");
+        // removing the entry leaves the server alone; deleting the server drops everything
+        s.account_remove(&sid, &a.id).unwrap();
+        assert!(s.accounts_list(&sid).unwrap().is_empty());
+        s.account_add(&sid, "svc2", "x1", "", None).unwrap();
+        s.remove_server(&sid).unwrap();
+        assert!(s.with_vault(|v| Ok(v.data.accounts.is_empty())).unwrap());
     }
 
     #[test]

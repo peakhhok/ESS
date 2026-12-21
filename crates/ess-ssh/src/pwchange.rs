@@ -133,3 +133,112 @@ pub async fn change_login_password(
     let _ = a.disconnect(russh::Disconnect::ByApplication, "", "en").await;
     r
 }
+
+// ---- an account the user registered (not the one ESS logs in with) ---------------------------------
+
+/// stdin: line 1 = sudo password (may be empty), line 2 = user name. Prints the account's shadow hash (nothing when it
+/// cannot be read) so a change can be proven by the hash changing.
+const HASH_SCRIPT: &str = r#"IFS= read -r p; IFS= read -r u
+if [ "$(id -u)" = 0 ]; then getent shadow "$u" 2>/dev/null
+elif sudo -n true 2>/dev/null; then sudo -n getent shadow "$u" 2>/dev/null
+else printf '%s\n' "$p" | sudo -S -k -p "" getent shadow "$u" 2>/dev/null
+fi | head -n 1 | cut -d: -f2
+echo "ESS_END""#;
+
+async fn hash_of<H: russh::client::Handler>(handle: &russh::client::Handle<H>, user: &str, sudo_password: Option<&str>, timeout: Duration) -> Result<Option<String>> {
+    let mut stdin = Zeroizing::new(Vec::<u8>::new());
+    stdin.extend_from_slice(sudo_password.unwrap_or("").as_bytes());
+    stdin.push(b'\n');
+    stdin.extend_from_slice(format!("{user}\n").as_bytes());
+    let out = run(handle, &crate::sshd::sh_c(HASH_SCRIPT), &stdin, timeout).await?;
+    let h = out.stdout.lines().find(|l| !l.is_empty() && *l != "ESS_END").map(|l| l.trim().to_string());
+    Ok(h)
+}
+
+/// Set a new password for `target` (an account other than the one `login_key` belongs to) with `chpasswd` as root,
+/// and prove it took: the account's shadow hash must have changed (when the hash can be read), and, as a bonus, a
+/// brand-new login as that account with the new password is tried (a server may well forbid password logins for it,
+/// so that alone never fails the change).
+///
+/// `server` is the server as ESS logs in to it (its `user` is the login account).
+pub async fn change_account_password(
+    server: &Server,
+    login_key: &KeyEntry,
+    via: &[Hop],
+    target: &str,
+    new_password: &str,
+    sudo_password: Option<&str>,
+    timeouts: Timeouts,
+) -> Result<ChangeReport> {
+    if !valid_login_name(target) {
+        return Err(Error::Invalid("unusual user name".into()));
+    }
+    if !password_ok(new_password) {
+        return Err(Error::Invalid("the new password is empty or contains a line break".into()));
+    }
+    let a = connect(server, login_key, via, timeouts.connect, false).await?;
+    let limit = timeouts.command.max(Duration::from_secs(30));
+    let r = async {
+        let before = hash_of(&a, target, sudo_password, limit).await?;
+        match set_on(&a, target, new_password, sudo_password, limit).await? {
+            Step::Refused(why) => return Ok(report(ChangeOutcome::NotApplied, why)),
+            Step::Done => {}
+        }
+        let after = hash_of(&a, target, sudo_password, limit).await?;
+        let proven = match (&before, &after) {
+            (Some(b), Some(n)) if b == n => return Ok(report(ChangeOutcome::NotApplied, format!("{target} 계정의 비밀번호가 바뀌지 않았습니다(서버의 비밀번호 기록이 그대로입니다)."))),
+            (Some(_), Some(_)) => true,
+            _ => false,
+        };
+        // a bonus check: a brand-new login as the account
+        let mut as_target = server.clone();
+        as_target.user = target.to_string();
+        let mut k = login_key.clone();
+        k.kind = ess_core::model::CredKind::Password;
+        k.private_openssh = Secret::new(new_password);
+        let login_ok = match connect(&as_target, &k, via, timeouts.connect, false).await {
+            Ok(b) => {
+                let _ = b.disconnect(russh::Disconnect::ByApplication, "", "en").await;
+                true
+            }
+            Err(_) => false,
+        };
+        let detail = match (proven, login_ok) {
+            (_, true) => format!("{target} 계정의 비밀번호를 바꾸고, 새 비밀번호로 로그인되는 것까지 확인했습니다."),
+            (true, false) => format!("{target} 계정의 비밀번호를 바꿨고 서버의 비밀번호 기록이 달라진 것을 확인했습니다. (이 계정은 비밀번호로 로그인할 수 없게 막혀 있어 로그인 시험은 하지 않았습니다.)"),
+            (false, false) => format!("{target} 계정의 비밀번호 변경 명령이 성공했습니다. 다만 서버의 비밀번호 기록을 읽지 못하고 로그인도 시험할 수 없어, 바뀐 것을 직접 확인하지는 못했습니다."),
+        };
+        Ok(report(ChangeOutcome::Applied, detail))
+    }
+    .await;
+    let _ = a.disconnect(russh::Disconnect::ByApplication, "", "en").await;
+    r
+}
+
+/// Does the server accept `password` for `user`? `Ok(true)` = a login worked, `Ok(false)` = it did not (wrong password,
+/// or the server forbids password logins for this account), `Err` = the server could not be reached at all.
+pub async fn check_account_login(server: &Server, key_for_hops: &KeyEntry, via: &[Hop], user: &str, password: &str, timeouts: Timeouts) -> Result<bool> {
+    if !valid_login_name(user) || !password_ok(password) {
+        return Err(Error::Invalid("unusual user name or password".into()));
+    }
+    let mut s = server.clone();
+    s.user = user.to_string();
+    let mut k = key_for_hops.clone();
+    k.kind = ess_core::model::CredKind::Password;
+    k.private_openssh = Secret::new(password);
+    match connect(&s, &k, via, timeouts.connect, false).await {
+        Ok(b) => {
+            let _ = b.disconnect(russh::Disconnect::ByApplication, "", "en").await;
+            Ok(true)
+        }
+        Err(e) => {
+            // Tell "the server said no" from "could not reach the server".
+            let m = e.to_string().to_lowercase();
+            if m.contains("authentication") || m.contains("password") || m.contains("denied") || m.contains("permission") {
+                Ok(false)
+            } else {
+                Err(e)
+            }
+        }
+    }
+}

@@ -1164,7 +1164,7 @@ fn apply_refusal(out: &str) -> Option<String> {
     None
 }
 
-pub(crate) fn valid_login_name(u: &str) -> bool {
+pub fn valid_login_name(u: &str) -> bool {
     !u.is_empty() && u.len() <= 64 && u.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-')) && !u.starts_with('-')
 }
 

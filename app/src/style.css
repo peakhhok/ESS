@@ -1933,3 +1933,11 @@ body.srv-sorting { cursor: grabbing; user-select: none; }
 .server.srv-lift { position: relative; z-index: 6; background: var(--panel-2); box-shadow: 0 6px 18px rgba(0,0,0,.4); opacity: .95; pointer-events: none; }
 .server.srv-drop-before { box-shadow: 0 -2px 0 var(--accent); }
 .server.srv-drop-after { box-shadow: 0 2px 0 var(--accent); }
+
+/* 계정 목록 맨 위: ESS 에 등록한 계정 */
+.va-card { margin-bottom: 14px; }
+.va-card .sr-card-h { display: flex; align-items: center; gap: 8px; }
+.va-sub { font-size: 12px; margin: 2px 0 8px; }
+.va-table td { vertical-align: middle; }
+.va-table .va-act { white-space: nowrap; text-align: right; }
+.va-table td.mono { letter-spacing: 1px; }

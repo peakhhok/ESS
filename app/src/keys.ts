@@ -31,6 +31,11 @@ export function renderKeys(container: HTMLElement, overview: Overview, onReload:
   container.append(page);
 }
 
+/** The reveal / rotate dialogs of a password entry, for the screens that show it next to a server (계정 목록). */
+export function passwordEntryActions(k: KeyInfo, overview: Overview, onReload: () => Promise<void>) {
+  return { reveal: () => { ov = overview; reload = onReload; return revealDialog(k); }, rotate: () => { ov = overview; reload = onReload; return rotatePasswordDialog(k); } };
+}
+
 /** A filter box, shown once the list is long enough to need one (per-server keys add up). */
 function keySearch(): HTMLElement | null {
   if (ov.keys.length < 8) return null;

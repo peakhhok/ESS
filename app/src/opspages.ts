@@ -14,6 +14,7 @@ import { t, tr } from "./i18n";
 import { isAirgap, needsInternet } from "./airgap";
 import { roleTags } from "./roles";
 import { csvField } from "./reportexport";
+import { vaultAccountsCard } from "./vaultaccts";
 
 export type OpsPage = "services" | "containers" | "updates" | "vulns" | "schedules" | "accounts" | "certs";
 
@@ -487,23 +488,26 @@ export function renderCerts(container: HTMLElement, ov: Overview) {
 
 const PW: Record<ServerAccount["password"], string> = { set: t("있음"), locked: t("잠김"), empty: t("비어 있음!"), none: t("없음"), unknown: t("확인 못 함") };
 
-export function renderAccounts(container: HTMLElement, ov: Overview) {
+export function renderAccounts(container: HTMLElement, ov: Overview, onReload: () => Promise<void> = async () => {}) {
   frame(container, ov, "accounts", t("👤 계정 목록"), t("왼쪽에서 서버를 고르면 계정 목록을 읽어 옵니다. 계정을 누르면 기록을 보고 잠그거나 삭제할 수 있습니다(관리자 권한으로 읽었을 때)."), (f, s) => {
     let open: string | null = null;
+    // the accounts registered in ESS (local to this PC: shown at once, whatever the server says)
+    const va = ov.workspace ? null : vaultAccountsCard(ov, s, onReload);
+    const top = (...more: (Node | null)[]) => [head(t("👤 계정 목록"), s, ...more), ...(va ? [va] : [])];
     const load = async (withSudo: boolean) => {
       if (f.server()?.id !== s.id) return; // another server was picked: this one's screen is no longer wanted
-      f.main.replaceChildren(head(t("👤 계정 목록"), s), f.sudo.el, waiting(t("서버에 연결해 읽는 중…")));
+      f.main.replaceChildren(...top(), f.sudo.el, waiting(t("서버에 연결해 읽는 중…")));
       try {
         const r: AccountListReport = await api.accountList(s.id, withSudo ? f.sudo.value() : null);
         if (f.server()?.id !== s.id) return;
         paint(r);
       } catch (e) {
         if (f.server()?.id !== s.id) return;
-        f.main.replaceChildren(head(t("👤 계정 목록"), s), failed(e, () => void load(withSudo)));
+        f.main.replaceChildren(...top(), failed(e, () => void load(withSudo)));
       }
     };
     const paint = (r: AccountListReport) => {
-      const bar: Node[] = [head(t("👤 계정 목록"), s, r.os ? h("span", { class: "muted" }, r.os) : null, btn(t("새로 고침"), () => void load(r.privileged))), f.sudo.el];
+      const bar: Node[] = [...top(r.os ? h("span", { class: "muted" }, r.os) : null, btn(t("새로 고침"), () => void load(r.privileged))), f.sudo.el];
       if (!r.privileged) bar.push(h("div", { class: "callout warn" }, t("관리자 권한 없이 읽을 수 있는 것만 보입니다(비밀번호 상태·sudo 권한·다른 계정의 키는 '확인 못 함'). 더 나은 결과를 원하시면 서버 편집 창에서 sudo 비밀번호를 입력해 주세요. "),
         btn(t("관리자 권한으로 다시 읽기"), () => void load(true), "primary")));
       if (!r.accounts.length) { f.main.replaceChildren(...bar, h("div", { class: "muted lg-pad" }, t("계정 정보를 읽지 못했습니다."))); return; }

@@ -43,7 +43,7 @@ async function exportDialog() {
   let orgOn = false;
   try { orgOn = (await api.org<{ exists: boolean }>("status")).exists; } catch { orgOn = false; }
   const keys = checkbox(t("키와 비밀번호 포함"), t("개인키와 저장해 둔 비밀번호가 파일에 들어갑니다. 켜면 새 PC 에서 바로 접속할 수 있지만, 이 파일과 백업 비밀번호가 새면 서버에 들어올 수 있습니다. 끄면 서버 목록만 옮기고 키는 새 PC 에서 다시 등록합니다."));
-  const sudo = checkbox(t("sudo 비밀번호 포함"), t("서버마다 보관해 둔 sudo 비밀번호입니다."));
+  const sudo = checkbox(t("sudo 비밀번호 포함"), t("서버마다 보관해 둔 sudo 비밀번호와, 계정 목록에 등록해 둔 계정의 비밀번호입니다."));
   const hist = checkbox(t("변경 기록과 보안 리포트 메모 포함"), t("이 앱에서 바꾼 방화벽·SSH 설정 기록과 조치 완료·오탐 표시입니다."), true);
   const chats = checkbox(t("Claude Code 대화 기록 포함"), t("저장해 둔 대화입니다."));
   const org = checkbox(t("조직 포함"), t("이 PC 의 조직(CA 키·구성원·서버·접속 권한)입니다. 조직을 쓰는 PC 에서는 켜 두세요. CA 키를 잃으면 모든 서버를 다시 설정해야 합니다. 새 PC 에 조직이 아직 없을 때만 복원됩니다."), orgOn);
@@ -98,6 +98,7 @@ async function importFlow(reload: () => Promise<void>) {
       line(t("개인키"), sum.keys, inc.keys),
       line(t("저장된 비밀번호"), sum.passwords, inc.keys),
       line(t("sudo 비밀번호"), sum.sudo, inc.sudo),
+      line(t("등록한 계정 비밀번호"), sum.accounts ?? 0, inc.sudo),
       line(t("변경 기록"), sum.history, inc.history),
       line(t("대화 기록"), sum.chats, inc.chats),
       ...(sum.org ? [h("li", {}, t("조직: 들어 있음 (이 PC 에 조직이 없을 때만 복원)"))] : [])),

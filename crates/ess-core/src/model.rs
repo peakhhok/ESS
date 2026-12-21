@@ -26,6 +26,37 @@ impl fmt::Debug for Secret {
     }
 }
 
+/// An account the user registered on a server besides the one ESS logs in with (a service account, a colleague's,
+/// root …), whose password the vault keeps so it can be looked up and rotated. Registering one changes nothing on
+/// the server: it only records what the user already knows.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ManagedAccount {
+    pub id: String,
+    pub user: String,
+    #[serde(default)]
+    pub note: String,
+    pub created_at: u64,
+    /// When ESS last set this password on the server (rotation); `None` = never, `created_at` counts then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changed_at: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub policy: Option<crate::pwpolicy::PasswordPolicy>,
+    pub password: Secret,
+    /// The new password of a rotation that is under way (written to the vault before the server is touched).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_password: Option<Secret>,
+}
+
+impl ManagedAccount {
+    /// Older than its policy's reminder (`max_age_days`, 0 = none).
+    pub fn due(&self, now: u64) -> bool {
+        match &self.policy {
+            Some(p) if p.max_age_days > 0 => now.saturating_sub(self.changed_at.unwrap_or(self.created_at)) > p.max_age_days as u64 * 86_400,
+            _ => false,
+        }
+    }
+}
+
 pub fn new_id() -> String {
     data_encoding::HEXLOWER.encode(&crypto::random_bytes::<8>())
 }
@@ -334,6 +365,10 @@ pub struct VaultData {
     /// never sent to the UI).
     #[serde(default)]
     pub sudo: std::collections::HashMap<String, Secret>,
+    /// Accounts the user registered per server (id → accounts), with their passwords. Encrypted with the vault,
+    /// never sent to the UI as a value.
+    #[serde(default)]
+    pub accounts: std::collections::HashMap<String, Vec<ManagedAccount>>,
     /// What the app changed on servers (firewall, sshd settings), newest last. Kept in the vault so
     /// it is encrypted and stays on this PC. Capped at [`HISTORY_MAX`] entries.
     #[serde(default)]
@@ -680,6 +715,7 @@ impl VaultData {
             return Err(Error::NotFound(format!("server {id}")));
         }
         self.sudo.remove(id);
+        self.accounts.remove(id);
         self.report_notes.retain(|n| n.server_id != id);
         self.vuln_reports.retain(|r| r.server_id != id);
         Ok(())
