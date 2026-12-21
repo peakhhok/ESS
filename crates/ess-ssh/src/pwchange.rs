@@ -215,6 +215,32 @@ pub async fn change_account_password(
     r
 }
 
+/// Why a login did not work, in a few plain words (shown next to a red mark).
+pub fn login_failure_reason(e: &Error) -> String {
+    let m = e.to_string().to_lowercase();
+    match e {
+        Error::HostKey(_) if m.contains("changed") => "서버 지문이 바뀌었습니다(중간자 공격 가능성)".into(),
+        Error::HostKey(_) => "서버 지문을 아직 신뢰하지 않았습니다".into(),
+        _ if m.contains("authentication rejected") || m.contains("permission denied") => "계정·키·비밀번호가 거부되었습니다".into(),
+        _ if m.contains("timed out") => "응답이 없습니다(시간 초과)".into(),
+        _ if m.contains("refused") => "접속이 거부되었습니다(포트가 닫혀 있음)".into(),
+        _ if m.contains("no route") || m.contains("unreachable") || m.contains("resolve") || m.contains("lookup") || m.contains("name or service") => "서버 주소에 닿을 수 없습니다".into(),
+        _ => "접속하지 못했습니다".into(),
+    }
+}
+
+/// Can ESS log in to `server` with `key` (through `via`)? Connects, authenticates and disconnects; nothing is run.
+/// `Err` carries the reason in plain Korean.
+pub async fn check_login(server: &Server, key: &KeyEntry, via: &[Hop], timeouts: Timeouts) -> std::result::Result<(), String> {
+    match connect(server, key, via, timeouts.connect, false).await {
+        Ok(b) => {
+            let _ = b.disconnect(russh::Disconnect::ByApplication, "", "en").await;
+            Ok(())
+        }
+        Err(e) => Err(login_failure_reason(&e)),
+    }
+}
+
 /// Does the server accept `password` for `user`? `Ok(true)` = a login worked, `Ok(false)` = it did not (wrong password,
 /// or the server forbids password logins for this account), `Err` = the server could not be reached at all.
 pub async fn check_account_login(server: &Server, key_for_hops: &KeyEntry, via: &[Hop], user: &str, password: &str, timeouts: Timeouts) -> Result<bool> {
@@ -240,5 +266,21 @@ pub async fn check_account_login(server: &Server, key_for_hops: &KeyEntry, via: 
                 Err(e)
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod login_check_tests {
+    use super::*;
+
+    #[test]
+    fn a_failed_login_is_explained_in_plain_words() {
+        let r = |e: Error| login_failure_reason(&e);
+        assert!(r(Error::Remote("authentication rejected by web (permission denied)".into())).contains("거부"));
+        assert!(r(Error::Remote("connection to web timed out".into())).contains("시간 초과"));
+        assert!(r(Error::HostKey("host key of web CHANGED (pinned a, got b)".into())).contains("바뀌었"));
+        assert!(r(Error::HostKey("host key of web is not trusted yet".into())).contains("신뢰"));
+        assert!(r(Error::Remote("Connection refused (os error 111)".into())).contains("포트"));
+        assert_eq!(r(Error::Remote("???".into())), "접속하지 못했습니다");
     }
 }

@@ -3618,6 +3618,7 @@ pub fn run() {
             vuln_latest,
             batchjob::batch_stage,
             batchjob::batch_unstage,
+            batchjob::batch_precheck,
             batchjob::batch_start,
             batchjob::batch_state,
             batchjob::batch_output,

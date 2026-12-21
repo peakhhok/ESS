@@ -56,6 +56,8 @@ export interface BatchServerResult {
   message: string;
   secs: number;
 }
+/** One server's answer to "can ESS log in?" (before a batch starts). */
+export interface LoginCheckRow { server_id: string; name: string; user: string; ok: boolean; reason: string }
 export interface BatchSnapshot { results: BatchServerResult[]; finished: boolean; folder: string | null; summary: string }
 
 export interface Server {
@@ -1062,6 +1064,7 @@ export const api = {
   batchStage: (multiple: boolean, title: string) => invoke<BatchStaged[]>("batch_stage", { multiple, title }),
   batchUnstage: (ids: string[]) => invoke<void>("batch_unstage", { ids }),
   /** `null`: a folder had to be chosen for the fetched files and the dialog was closed. */
+  batchPrecheck: (servers: string[]) => invoke<LoginCheckRow[]>("batch_precheck", { servers }),
   batchStart: (job: BatchJob, reuseDir: boolean) => invoke<string | null>("batch_start", { job, reuseDir }),
   batchState: (batchId: string) => invoke<BatchSnapshot>("batch_state", { batchId }),
   batchOutput: (batchId: string, serverId: string) => invoke<string>("batch_output", { batchId, serverId }),

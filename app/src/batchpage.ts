@@ -5,7 +5,7 @@
 // `일괄실행/날짜-시간/서버이름/…` (the folder is chosen in a native dialog); nothing is kept in the page.
 
 import { bgEnd, bgSet, bgStart } from "./bgtasks";
-import { api, errText, events, type BatchJob, type BatchServerResult, type BatchStaged, type Overview, type Server } from "./api";
+import { api, errText, events, type BatchJob, type BatchServerResult, type LoginCheckRow, type BatchStaged, type Overview, type Server } from "./api";
 import { clear, h, modal, toast } from "./util";
 import { t } from "./i18n";
 
@@ -47,6 +47,9 @@ interface Run {
 }
 
 let run: Run | null = null;
+/** Servers that could not be logged in to in the last check (shown with a red mark; cleared when unticked). */
+let failures = new Map<string, LoginCheckRow>();
+let checking = false;
 let picked: Set<string> | null = null;
 let filter = "";
 let repaintRight: (() => void) | null = null;
@@ -152,6 +155,28 @@ async function start(ids: string[]) {
     h("div", { class: "muted bt-note" }, t("실행한 내용은 ESS 로그에 파일 이름·크기·스크립트 해시만 남습니다. 명령 내용과 파일 내용은 남기지 않습니다.")));
   const i = await modal(t("일괄 작업 시작"), body, [{ label: t("취소"), kind: "ghost" }, { label: t("시작"), kind: form.run.admin ? "danger" : "primary" }]);
   if (i !== 1) return;
+  // every chosen server is tried once; if even one cannot be logged in to, nothing is started
+  failures = new Map();
+  checking = true;
+  repaintLeft?.();
+  repaintRight?.();
+  let rows: LoginCheckRow[] = [];
+  try {
+    rows = await api.batchPrecheck(ids);
+  } catch (e) {
+    checking = false;
+    repaintRight?.();
+    toast(errText(e), "err");
+    return;
+  }
+  checking = false;
+  for (const r of rows) if (!r.ok) failures.set(r.server_id, r);
+  if (failures.size) {
+    repaintLeft?.();
+    repaintRight?.();
+    return;
+  }
+  repaintRight?.();
   try {
     const id = await api.batchStart(buildJob(ids), false);
     if (!id) return;
@@ -330,14 +355,19 @@ function paintForm(main: HTMLElement, servers: Server[], repaint: () => void) {
       return h("label", { class: "bt-radio" }, cb, t("한 대라도 실패하면 아직 시작하지 않은 서버는 건너뛰기"));
     })());
 
-  const go = h("button", { class: "btn primary", type: "button", id: "bt-start", disabled: !selected.length },
-    selected.length ? t("선택한 {0}대에서 시작…", selected.length) : t("왼쪽에서 서버를 고르세요"));
+  const go = h("button", { class: "btn primary", type: "button", id: "bt-start", disabled: !selected.length || checking },
+    checking ? t("접속 확인 중…") : selected.length ? t("선택한 {0}대에서 시작…", selected.length) : t("왼쪽에서 서버를 고르세요"));
   go.onclick = () => void start(servers.filter((s) => picked!.has(s.id)).map((s) => s.id));
 
   clear(main);
+  const failBox = failures.size
+    ? h("div", { class: "callout bad bt-fail" },
+      h("div", {}, t("접속이 안 되는 서버가 {0}대 있어 아무것도 시작하지 않았습니다. 왼쪽에서 ! 표시된 서버의 체크를 풀고 다시 시작하세요.", failures.size)),
+      h("ul", { class: "bt-confirm" }, ...[...failures.values()].map((f) => h("li", {}, `${f.name || f.server_id}${f.user ? ` (${f.user})` : ""} — ${f.reason}`))))
+    : null;
   main.append(h("div", { class: "page bt-page" }, h("h1", {}, t("📜 일괄 작업")),
     h("div", { class: "sub" }, t("서버 여러 대에 할 일을 고르세요. 서버는 왼쪽에서 고릅니다.")),
-    head, taskBox, safe, h("div", { class: "bt-go" }, go)));
+    ...(failBox ? [failBox] : []), head, taskBox, safe, h("div", { class: "bt-go" }, go)));
   void repaint;
 }
 
@@ -459,8 +489,8 @@ let repaintLeft: (() => void) | null = null;
 function refreshStart() {
   const b = document.querySelector<HTMLButtonElement>("#bt-start");
   if (!b || !picked) return;
-  b.disabled = !picked.size;
-  b.textContent = picked.size ? t("선택한 {0}대에서 시작…", picked.size) : t("왼쪽에서 서버를 고르세요");
+  b.disabled = !picked.size || checking;
+  b.textContent = checking ? t("접속 확인 중…") : picked.size ? t("선택한 {0}대에서 시작…", picked.size) : t("왼쪽에서 서버를 고르세요");
 }
 
 export function renderBatch(container: HTMLElement, ov: Overview) {
@@ -493,8 +523,13 @@ export function renderBatch(container: HTMLElement, ov: Overview) {
     for (const s of shown) {
       const cb = h("input", { type: "checkbox", disabled: locked, "data-server": s.name }) as HTMLInputElement;
       cb.checked = picked!.has(s.id);
-      cb.addEventListener("change", () => { if (cb.checked) picked!.add(s.id); else picked!.delete(s.id); paintLeft(); if (!run) refreshStart(); });
-      listEl.append(h("label", { class: "bt-pickrow" }, cb, h("span", { class: "bt-sname" }, s.name), h("span", { class: "muted bt-addr" }, s.port && s.port !== 22 ? `${s.host}:${s.port}` : s.host)));
+      cb.addEventListener("change", () => {
+        if (cb.checked) picked!.add(s.id); else { picked!.delete(s.id); if (failures.delete(s.id)) repaintRight?.(); }
+        paintLeft(); if (!run) refreshStart();
+      });
+      const bad = failures.get(s.id);
+      listEl.append(h("label", { class: "bt-pickrow" }, cb, h("span", { class: "bt-sname" }, s.name),
+        bad ? h("span", { class: "bt-bang", title: `${bad.user ? `${bad.user} — ` : ""}${bad.reason}`, "data-bang": s.name }, "!") : null, h("span", { class: "muted bt-addr" }, s.port && s.port !== 22 ? `${s.host}:${s.port}` : s.host)));
     }
   };
   repaintLeft = paintLeft;

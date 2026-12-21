@@ -1954,3 +1954,5 @@ body.srv-sorting { cursor: grabbing; user-select: none; }
 .va-table td { vertical-align: middle; }
 .va-table .va-act { white-space: nowrap; text-align: right; }
 .va-table td.mono { letter-spacing: 1px; }
+.bt-bang { display: inline-flex; align-items: center; justify-content: center; width: 16px; height: 16px; border-radius: 50%; background: var(--bad, #e5484d); color: #fff; font-size: 11px; font-weight: 800; flex: none; cursor: help; }
+.bt-fail ul { margin: 6px 0 0 18px; }

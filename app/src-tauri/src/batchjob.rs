@@ -403,6 +403,59 @@ async fn run_one(app: AppHandle, svc: Arc<Service>, batch_id: String, b: Arc<Bat
     set_result(&app, &b, &batch_id, r);
 }
 
+/// One server's answer to "can ESS log in?".
+#[derive(Serialize)]
+pub struct LoginCheckRow {
+    server_id: String,
+    name: String,
+    /// The account ESS logs in with.
+    user: String,
+    ok: bool,
+    /// Why not, in plain words (empty when it worked).
+    reason: String,
+}
+
+/// Before a job starts: try to log in to every chosen server once (a few at a time). Every server is tried even when
+/// an earlier one fails; the page decides what to do with the answers (it starts nothing when one failed).
+#[tauri::command]
+pub async fn batch_precheck(state: State<'_, AppState>, servers: Vec<String>) -> R<Vec<LoginCheckRow>> {
+    if servers.is_empty() {
+        return Err("서버를 하나 이상 고르세요.".into());
+    }
+    if servers.len() > MAX_SERVERS {
+        return Err(format!("한 번에 {MAX_SERVERS}대까지 할 수 있습니다."));
+    }
+    let sem = Arc::new(tokio::sync::Semaphore::new(PARALLEL));
+    let mut seen = HashSet::new();
+    let mut joins = Vec::new();
+    for id in servers {
+        if !seen.insert(id.clone()) {
+            continue;
+        }
+        let svc = state.svc.clone();
+        let sem = sem.clone();
+        joins.push(tauri::async_runtime::spawn(async move {
+            let _permit = sem.acquire_owned().await;
+            match svc.terminal_target(&id) {
+                Err(x) => LoginCheckRow { server_id: id, name: String::new(), user: String::new(), ok: false, reason: x.to_string() },
+                Ok((server, key, via)) => {
+                    let r = ess_ssh::check_login(&server, &key, &via, ess_ssh::Timeouts::default()).await;
+                    LoginCheckRow { server_id: id, name: server.name.clone(), user: server.user.clone(), ok: r.is_ok(), reason: r.err().unwrap_or_default() }
+                }
+            }
+        }));
+    }
+    let mut rows = Vec::new();
+    for j in joins {
+        if let Ok(r) = j.await {
+            rows.push(r);
+        }
+    }
+    let bad = rows.iter().filter(|r| !r.ok).count();
+    state.svc.activity("check", &format!("일괄 작업 — 접속 확인 {}대 중 {}대 실패", rows.len(), bad), None);
+    Ok(rows)
+}
+
 /// Start a job. Returns `None` when a folder had to be chosen for the fetched files and the dialog was closed.
 #[tauri::command]
 pub async fn batch_start(app: AppHandle, state: State<'_, AppState>, job: JobIn, reuse_dir: bool) -> R<Option<String>> {
