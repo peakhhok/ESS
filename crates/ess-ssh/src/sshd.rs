@@ -70,6 +70,9 @@ pub struct SshdStatus {
     pub findings: Vec<Finding>,
     /// The free-form lines (`Match User …`) kept at the end of ESS's own drop-in file.
     pub advanced: String,
+    /// ESS keeps its settings in marked blocks inside the main `sshd_config` itself (a server that does not read
+    /// the `sshd_config.d` folder: OpenSSH older than 8.2).
+    pub ess_inline: bool,
 }
 
 /// Everything is read-only. No single quote may appear (the script is passed as `sh -c '...'`).
@@ -88,10 +91,10 @@ adm "$S" -T -C "user=$(id -un),host=localhost,addr=127.0.0.1" 2>&1
 echo "ESS_T_RC=$?"
 echo ESS_T_END
 echo ESS_F_BEGIN
-grep -rnHiE "^[[:space:]]*(#[[:space:]]*ESS-(ORG|LOCK)-(BEGIN|END)|include|match|permitrootlogin|passwordauthentication|kbdinteractiveauthentication|challengeresponseauthentication|pubkeyauthentication|usepam|authenticationmethods|permitemptypasswords|allowusers|allowgroups|denyusers|denygroups|port|allowtcpforwarding|allowagentforwarding|gatewayports|x11forwarding|maxauthtries|permituserenvironment|ciphers|macs|kexalgorithms|hostkey)[[:space:]=]" /etc/ssh/sshd_config /etc/ssh/sshd_config.d 2>/dev/null
+grep -rnHiE "^[[:space:]]*(#[[:space:]]*ESS-(ORG|LOCK|INLINE|INLINE-TAIL)-(BEGIN|END)|include|match|permitrootlogin|passwordauthentication|kbdinteractiveauthentication|challengeresponseauthentication|pubkeyauthentication|usepam|authenticationmethods|permitemptypasswords|allowusers|allowgroups|denyusers|denygroups|port|allowtcpforwarding|allowagentforwarding|gatewayports|x11forwarding|maxauthtries|permituserenvironment|ciphers|macs|kexalgorithms|hostkey)[[:space:]=]" /etc/ssh/sshd_config /etc/ssh/sshd_config.d 2>/dev/null
 echo ESS_F_END
 echo ESS_A_BEGIN
-sed -n "/^# ESS-ADVANCED-BEGIN/,/^# ESS-ADVANCED-END/p" /etc/ssh/sshd_config.d/00-ess.conf 2>/dev/null
+sed -n "/^# ESS-ADVANCED-BEGIN/,/^# ESS-ADVANCED-END/p" /etc/ssh/sshd_config.d/00-ess.conf /etc/ssh/sshd_config 2>/dev/null
 echo ESS_A_END
 "#;
 
@@ -148,6 +151,7 @@ pub(crate) fn parse_status(stdout: &str, gave_password: bool) -> SshdStatus {
         has_match: false,
         findings: vec![],
         advanced: String::new(),
+        ess_inline: false,
     };
     if stdout.lines().any(|l| l.trim() == "ESS_NO_SSHD") {
         st.admin = Admin::NoSshd;
@@ -165,6 +169,10 @@ pub(crate) fn parse_status(stdout: &str, gave_password: bool) -> SshdStatus {
         if let (Some(file), Some(n), Some(text)) = (it.next(), it.next(), it.next()) {
             if let Ok(line) = n.parse::<u32>() {
                 let text = text.trim().to_string();
+                if text.starts_with('#') && text.contains("ESS-INLINE") {
+                    st.ess_inline = true;
+                    continue;
+                }
                 if text.starts_with('#') && (text.contains("ESS-ORG-BEGIN") || text.contains("ESS-LOCK-BEGIN")) {
                     in_org = Some(file.to_string());
                     continue;
@@ -820,8 +828,9 @@ fn rollback_body() -> String {
         r#"{RELOAD_FN}F="$D/00-ess.conf"
 PATH="$PATH:/usr/sbin:/sbin:/usr/local/sbin"
 if [ "${{1:-}}" = delayed ]; then sleep "$DELAY"; [ -f "$B/pending" ] || exit 0; fi
-if [ -f "$B/00-ess.conf.orig" ]; then cp -p "$B/00-ess.conf.orig" "$F"; else rm -f "$F"; fi
 for m in "$B"/lists/*.path; do [ -f "$m" ] || continue; n=$(basename "$m" .path); cat "$B/lists/$n" > "$(cat "$m")"; done
+if [ -f "$B/inline" ]; then cat "$B/sshd_config.orig" > "$CONF"
+elif [ -f "$B/00-ess.conf.orig" ]; then cp -p "$B/00-ess.conf.orig" "$F"; else rm -f "$F"; fi
 if "$S" -t $SARGS >/dev/null 2>&1; then reload_sshd; fi
 rm -f "$B/pending"
 echo ESS_ROLLED_BACK
@@ -904,7 +913,7 @@ rm -f "$F.adv"
         format!(
             r#"touch "$F.new"
 if [ -f "$F" ]; then cp "$F" "$F.new"; fi
-grep -qi 'EasySecureSSH' "$F.new" || {{ printf '%s\n' '# Managed by EasySecureSSH. Delete this file to undo.' | cat - "$F.new" > "$F.tmp"; mv "$F.tmp" "$F.new"; }}
+grep -qi 'EasySecureSSH' "$F.new" || {{ printf '%s\n' "$HDR" | cat - "$F.new" > "$F.tmp"; mv "$F.tmp" "$F.new"; }}
 set_dir() {{ grep -iv "^[[:space:]]*$1[[:space:]=]" "$F.new" > "$F.tmp"; printf '%s %s\n' "$1" "$2" >> "$F.tmp"; mv "$F.tmp" "$F.new"; }}
 clear_dir() {{ grep -iv "^[[:space:]]*$1[[:space:]=]" "$F.new" > "$F.tmp"; mv "$F.tmp" "$F.new"; }}
 adv_split() {{ sed -e '/^# ESS-ADVANCED-BEGIN/,/^# ESS-ADVANCED-END/d' "$F.new" > "$F.tmp"; sed -n '/^# ESS-ADVANCED-BEGIN/,/^# ESS-ADVANCED-END/p' "$F.new" | sed -e '1d;$d' > "$F.adv"; mv "$F.tmp" "$F.new"; }}
@@ -916,12 +925,36 @@ mv "$F.new" "$F"
         )
     };
     // ESS writes its settings into a drop-in file, which only counts when the main file reads that folder
-    // (`Include`, OpenSSH 8.2+). Without it the change would silently do nothing (and, on OpenSSH 7.x, be refused).
-    let include_check = if change.revert {
-        ""
-    } else {
-        "grep -iE '^[[:space:]]*Include[[:space:]]' \"$CONF\" | grep -qF \"$(basename \"$D\")\" || { echo ESS_ERR_NOINCLUDE; exit 0; }\n"
-    };
+    // (`Include`, OpenSSH 8.2+). A server that does not (CentOS 7, Amazon Linux 2, Ubuntu 18.04, Debian 10 …) gets the
+    // same content inside the main file instead, between marker lines: the plain settings at the top (they are read
+    // first, so they win), the `Match` blocks at the end (so they can not swallow the server's own lines).
+    let mode_check = r#"INLINE=0
+HDR='# Managed by EasySecureSSH. Delete this file to undo.'
+grep -iE '^[[:space:]]*Include[[:space:]]' "$CONF" | grep -qF "$(basename "$D")" || INLINE=1
+grep -q '^# ESS-INLINE-\(TAIL-\)\{0,1\}BEGIN$' "$CONF" && INLINE=1
+"#;
+    let inline_prep = r#"rm -f "$B/inline"
+if [ "$INLINE" = 1 ]; then
+  touch "$B/inline"
+  HDR='# Managed by EasySecureSSH (inside sshd_config). Undo it from the app.'
+  F="$B/inline.conf"; rm -f "$F" "$F.x"
+  { sed -n '/^# ESS-INLINE-BEGIN$/,/^# ESS-INLINE-END$/p' "$CONF" | sed -e '1d;$d'; sed -n '/^# ESS-INLINE-TAIL-BEGIN$/,/^# ESS-INLINE-TAIL-END$/p' "$CONF" | sed -e '1d;$d'; } > "$F.x"
+  if [ -s "$F.x" ]; then mv "$F.x" "$F"; else rm -f "$F.x"; fi
+  sed -e '/^# ESS-INLINE-BEGIN$/,/^# ESS-INLINE-END$/d' -e '/^# ESS-INLINE-TAIL-BEGIN$/,/^# ESS-INLINE-TAIL-END$/d' "$CONF" > "$B/conf.tmp" && cat "$B/conf.tmp" > "$CONF"
+  rm -f "$B/conf.tmp"
+fi
+"#;
+    let inline_publish = r#"if [ "$INLINE" = 1 ]; then
+  : > "$B/in.top"; : > "$B/in.tail"
+  if [ -f "$F" ]; then awk -v T="$B/in.top" -v L="$B/in.tail" '/^# ESS-(ORG|ADVANCED)-BEGIN$/ { t = 1 } { if (t) print > L; else print > T }' "$F"; fi
+  {
+    if [ -s "$B/in.top" ]; then echo '# ESS-INLINE-BEGIN'; cat "$B/in.top"; echo '# ESS-INLINE-END'; fi
+    cat "$CONF"; if [ -n "$(tail -c 1 "$CONF")" ]; then echo; fi
+    if [ -s "$B/in.tail" ]; then echo '# ESS-INLINE-TAIL-BEGIN'; cat "$B/in.tail"; echo '# ESS-INLINE-TAIL-END'; fi
+  } > "$B/conf.new" && cat "$B/conf.new" > "$CONF"
+  rm -f "$B/conf.new" "$B/in.top" "$B/in.tail"
+fi
+"#;
     let body = format!(
         r#"{PRELUDE}{RELOAD_FN}[ -f "$CONF" ] || {{ echo ESS_ERR_NOCONF; exit 0; }}
 if [ -f "$B/pending" ]; then
@@ -931,17 +964,17 @@ if [ -f "$B/pending" ]; then
   if [ -f "$B/pending" ]; then echo ESS_ERR_PENDING; exit 0; fi
 fi
 if ! o=$("$S" -t $SARGS 2>&1); then echo ESS_ERR_BROKEN; echo "$o"; exit 0; fi
-{include_check}mkdir -p "$B" "$D"; chmod 700 "$B"
+{mode_check}mkdir -p "$B" "$D"; chmod 700 "$B"
 rm -rf "$B/lists"
 cp -p "$CONF" "$B/sshd_config.orig"
 if [ -f "$F" ]; then cp -p "$F" "$B/00-ess.conf.orig"; else rm -f "$B/00-ess.conf.orig"; fi
-{{
+{inline_prep}{{
   printf "S='%s'\nCONF='%s'\nD='%s'\nB='%s'\nSARGS='%s'\nPIDFILE='%s'\nDELAY='%s'\n" "$S" "$CONF" "$D" "$B" "$SARGS" "$PIDFILE" "$DELAY"
   cat <<'ESS_RB'
 {rollback}ESS_RB
 }} > "$B/rollback.sh"
 chmod 700 "$B/rollback.sh"
-{write_change}if ! o=$("$S" -t $SARGS 2>&1); then sh "$B/rollback.sh" >/dev/null 2>&1; echo ESS_ERR_INVALID; echo "$o"; exit 0; fi
+{write_change}{inline_publish}if ! o=$("$S" -t $SARGS 2>&1); then sh "$B/rollback.sh" >/dev/null 2>&1; echo ESS_ERR_INVALID; echo "$o"; exit 0; fi
 eff=$("$S" -T $SARGS -C "user=$USERNAME,host=localhost,addr=127.0.0.1" 2>&1)
 {checks}touch "$B/pending"
 if command -v setsid >/dev/null 2>&1; then SS=setsid; else SS=; fi
@@ -1051,9 +1084,6 @@ fn adminish(a: &Admin) -> Option<String> {
 fn apply_refusal(out: &str) -> Option<String> {
     if has(out, "ESS_NO_SSHD") {
         return Some("이 서버에서 sshd 를 찾지 못했습니다.".into());
-    }
-    if has(out, "ESS_ERR_NOINCLUDE") {
-        return Some("이 서버의 sshd 설정 파일이 설정 조각 폴더(sshd_config.d)를 읽지 않아(OpenSSH 8.2 미만이거나 Include 줄이 없습니다) ESS 가 안전하게 바꿀 수 없습니다. 아무것도 바꾸지 않았습니다. OpenSSH 8.2 이상이라면 /etc/ssh/sshd_config 맨 위에 'Include /etc/ssh/sshd_config.d/*.conf' 한 줄을 넣은 뒤 다시 시도하세요. 7.x(CentOS 7·Amazon Linux 2·Ubuntu 18.04 등)는 sshd_config 를 직접 고쳐야 합니다.".into());
     }
     if has(out, "ESS_ERR_NOCONF") {
         return Some("sshd 설정 파일(/etc/ssh/sshd_config)이 없습니다.".into());
@@ -1312,32 +1342,71 @@ mod tests {
         assert!(cmd.contains("for x in 1 2; do\n"));
     }
 
+    /// A server whose main file does not read the drop-in folder (OpenSSH < 8.2): ESS writes marked blocks into the
+    /// main file itself, they really take effect, the server's own `Match` blocks stay intact, and undo restores the file.
     #[cfg(unix)]
     #[test]
-    fn a_main_file_that_does_not_read_the_dropin_folder_is_left_alone_with_a_clear_reason() {
-        let d = tempfile::tempdir().unwrap();
-        let p = d.path().display().to_string();
-        std::fs::create_dir_all(format!("{p}/sshd_config.d")).unwrap();
-        let conf = format!("{p}/sshd_config");
-        let paths = Paths { conf: conf.clone(), dropin_dir: format!("{p}/sshd_config.d"), backup_dir: format!("{p}/bk"), sshd_args: format!("-f {conf}"), reload_pidfile: String::new(), restore_after_secs: 30 };
-        let run = |plan: Plan| {
-            let sh = std::process::Command::new("sh").arg("-c").arg(apply_payload(&paths, "someone", &plan)).output().unwrap();
-            String::from_utf8_lossy(&sh.stdout).to_string()
-        };
-        if std::process::Command::new("sh").args(["-c", "command -v sshd >/dev/null 2>&1"]).status().map(|s| !s.success()).unwrap_or(true) {
+    fn a_server_that_does_not_read_the_dropin_folder_gets_marked_blocks_in_the_main_file() {
+        if std::process::Command::new("sh").args(["-c", "command -v sshd >/dev/null 2>&1 && command -v ssh-keygen >/dev/null 2>&1"]).status().map(|s| !s.success()).unwrap_or(true) {
             eprintln!("skipped: no sshd here");
             return;
         }
-        // sshd -t needs a host key to accept a file: give it one, and no Include line
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().display().to_string();
+        std::fs::create_dir_all(format!("{p}/sshd_config.d")).unwrap();
         std::process::Command::new("ssh-keygen").args(["-q", "-t", "ed25519", "-N", "", "-f", &format!("{p}/hk")]).status().unwrap();
-        std::fs::write(&conf, format!("Port 2222\nHostKey {p}/hk\nPidFile {p}/pid\n")).unwrap();
-        let out = run(SshdChange::PasswordLoginOff.into());
-        assert!(out.contains("ESS_ERR_NOINCLUDE"), "{out}");
-        assert!(!std::path::Path::new(&format!("{p}/sshd_config.d/00-ess.conf")).exists(), "nothing was written");
-        assert!(apply_refusal(&out).unwrap().contains("Include"));
-        // reverting is always allowed (it only removes ESS's file)
-        let out = run(SshdChange::Revert.into());
-        assert!(!out.contains("ESS_ERR_NOINCLUDE"), "{out}");
+        let conf = format!("{p}/sshd_config");
+        let original = format!("Port 2222\nHostKey {p}/hk\nPidFile {p}/pid\nPasswordAuthentication yes\nPermitRootLogin yes\nMatch User sftp\n    ForceCommand internal-sftp\n    X11Forwarding no");
+        std::fs::write(&conf, &original).unwrap(); // no Include, and no newline at the end
+        let sleeper = std::process::Command::new("sleep").arg("120").spawn();
+        let mut sleeper = sleeper.unwrap();
+        std::fs::write(format!("{p}/sshd.pid"), sleeper.id().to_string()).unwrap();
+        let paths = Paths { conf: conf.clone(), dropin_dir: format!("{p}/sshd_config.d"), backup_dir: format!("{p}/bk"), sshd_args: format!("-f {conf}"), reload_pidfile: format!("{p}/sshd.pid"), restore_after_secs: 600 };
+        let sh = |script: String| String::from_utf8_lossy(&std::process::Command::new("sh").arg("-c").arg(script).output().unwrap().stdout).to_string();
+        let eff = |user: &str| sh(format!("sshd -T -f {conf} -C user={user},host=localhost,addr=127.0.0.1 2>&1"));
+        let apply = |plan: Plan| sh(apply_payload(&paths, "someone", &plan));
+        let confirm = || sh(confirm_payload(&paths, "someone"));
+
+        let plan = Plan::for_settings(&[
+            ("PasswordAuthentication".to_string(), "no".to_string()),
+            (ADVANCED_KEY.to_string(), "Match User bob\n    PermitRootLogin no".to_string()),
+        ])
+        .unwrap();
+        let out = apply(plan);
+        assert!(out.contains("ESS_APPLIED"), "{out}");
+        assert!(!std::path::Path::new(&format!("{p}/sshd_config.d/00-ess.conf")).exists(), "nothing goes into the folder the server ignores");
+        let text = std::fs::read_to_string(&conf).unwrap();
+        let (top, tail) = (text.find("# ESS-INLINE-BEGIN").unwrap(), text.find("# ESS-INLINE-TAIL-BEGIN").unwrap());
+        assert!(top < text.find("Port 2222").unwrap() && text.find("Match User sftp").unwrap() < tail, "plain settings first, Match blocks last: {text}");
+        // really in force, for everybody; the server's own Match block still works and is not swallowed
+        assert!(eff("alice").contains("passwordauthentication no"), "{}", eff("alice"));
+        let sftp = eff("sftp");
+        assert!(sftp.contains("passwordauthentication no") && sftp.contains("forcecommand internal-sftp"), "{sftp}");
+        assert!(eff("bob").contains("permitrootlogin no") && eff("alice").contains("permitrootlogin yes"));
+        assert!(confirm().contains("ESS_CONFIRMED"));
+
+        // change it again: the blocks are replaced, not doubled
+        let out = apply(Plan::for_settings(&[("PermitRootLogin".to_string(), "prohibit-password".to_string())]).unwrap());
+        assert!(out.contains("ESS_APPLIED"), "{out}");
+        let text = std::fs::read_to_string(&conf).unwrap();
+        assert_eq!(text.matches("# ESS-INLINE-BEGIN").count(), 1, "{text}");
+        assert_eq!(text.matches("# ESS-INLINE-TAIL-BEGIN").count(), 1, "{text}");
+        assert!(eff("alice").contains("passwordauthentication no") && (eff("alice").contains("permitrootlogin prohibit-password") || eff("alice").contains("permitrootlogin without-password")), "{text}\n{}", eff("alice"));
+        // the server's own lines were not touched
+        assert!(text.contains("Match User sftp\n    ForceCommand internal-sftp\n    X11Forwarding no"));
+        // not confirmed: the delayed/manual rollback puts the file back exactly as it was before this change
+        let before = std::fs::read_to_string(format!("{p}/bk/sshd_config.orig")).unwrap();
+        let rb = sh(format!("sh {p}/bk/rollback.sh"));
+        assert!(rb.contains("ESS_ROLLED_BACK"), "{rb}");
+        assert_eq!(std::fs::read_to_string(&conf).unwrap(), before);
+        assert!(eff("alice").contains("passwordauthentication no"), "the confirmed first change is still there");
+
+        // undo everything ESS wrote
+        let out = apply(SshdChange::Revert.into());
+        assert!(out.contains("ESS_APPLIED"), "{out}");
+        assert_eq!(std::fs::read_to_string(&conf).unwrap(), format!("{original}\n"), "the file is as it was (a missing last newline is added)");
+        let _ = sleeper.kill();
+        let _ = sleeper.wait();
     }
 
     #[cfg(unix)]

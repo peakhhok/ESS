@@ -142,7 +142,7 @@ export function sshSettingsEntry(server: Server, loginIsPassword: boolean, onDet
         const rootVal = val(st, "permitrootlogin") ?? "";
         const pwOn = passwordsAllowed(st);
         const rootOn = rootVal !== "no";
-        const hasEss = st.lines.some((l) => l.file.endsWith("/00-ess.conf"));
+        const hasEss = !!st.ess_inline || st.lines.some((l) => l.file.endsWith("/00-ess.conf"));
         body.append(
           h("div", { class: "ssh-sec" }, t("체크로 켜고 끄기")),
           check(t("비밀번호로 로그인 허용"), pwOn, pwOn ? t("끄면 키로만 접속") : t("꺼짐 — 키로만 접속"),

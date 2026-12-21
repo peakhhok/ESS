@@ -39,8 +39,8 @@ ESS 의 각 기능이 어떤 리눅스에서 되고, 어떤 리눅스에서는 �
 | 보안 리포트(읽기) | ○ (A·B) | ○ (B·D) | ○ (B·D) | ○ (C·D) | ○ (B·D) | △ 읽지 못한 항목은 "확인 못함" |
 | 보안 리포트 '자동 업데이트' 항목 | ○ unattended-upgrades | ○ dnf-automatic, **yum-cron(이번에 추가)** | — 확인하지 않음 | — | — | — |
 | SSH 설정 보기 | ○ | ○ | ○ | ○ | ○ | △ OpenSSH 가 아니면(Dropbear 등) ✕ |
-| SSH 설정 바꾸기·롤백 | ○ 20.04+·Debian 11+ (A) / △ 18.04·Debian 10 은 안내만 | ○ RHEL 8+ 계열·AL2023 (E) / △ CentOS 7·Amazon Linux 2 는 안내만 | ○ 최신 (E) / △ 구버전 | ○ (E) | ○ (E) | △ |
-| 보안 리포트에서 바로 고치기 | ○ (A, sshd 항목은 위와 같은 조건) | ○ (E) | ○ (E) | ○ (E) | ○ (E) | △ |
+| SSH 설정 바꾸기·롤백 | ○ (A) · 18.04·Debian 10 은 본 파일 표식 블록 방식 (A 로직, E) | ○ (E) · CentOS 7·Amazon Linux 2 는 본 파일 표식 블록 방식 (A 로직, E) | ○ (E) | ○ (E) | ○ (E) | △ |
+| 보안 리포트에서 바로 고치기 | ○ (A) | ○ (E) | ○ (E) | ○ (E) | ○ (E) | △ |
 | sudo 규칙 | ○ (A) | ○ (A 기준 로직, E) | ○ `/usr/etc/sudoers` 처리 (B) | ○ (E) | △ 기본 이미지에 sudo 가 없음 → 설치 안내. doas 는 지원 안 함 | △ |
 | 방화벽: ufw | ○ (A·D) | — | — | — | — | — |
 | 방화벽: firewalld | — | ○ (D) | ○ (D) | — | — | — |
@@ -97,8 +97,8 @@ systemd(`/run/systemd/system` 이 있을 때)와 OpenRC(`rc-status`·`rc-service
 ### SSH 설정 / 보안 리포트에서 바로 고치기
 `sshd -T`(실제 적용값)를 읽고, 바꿀 때는 `sshd_config.d/00-ess.conf` 조각 파일에 쓴 다음 `sshd -t` 로 문법을 검사하고, `sshd -T` 로 실제로 적용됐는지 확인하고, 새 로그인이 되는지 확인한 뒤에만 유지합니다(실패하면 되돌림, 90초 안에 확인이 없어도 서버가 스스로 되돌림).
 reload 는 `systemctl reload ssh|sshd` → `service ssh|sshd reload` → pid 파일 SIGHUP 순서입니다(Alpine·OpenRC 는 마지막 방법, E).
-- **한계 — 조각 폴더를 읽지 않는 서버**: ESS 는 본 설정 파일(`sshd_config`)을 직접 고치지 않고 조각 파일만 씁니다. 그래서 본 파일에 `Include …sshd_config.d/*.conf` 줄이 없는 서버(= OpenSSH 8.2 미만: **CentOS 7·Amazon Linux 2·Ubuntu 18.04·Debian 10**, 또는 Include 줄을 지운 서버)에서는 조각 파일이 무시돼 바뀌지 않습니다. 이번에 이것을 *미리 알아채서* 아무것도 바꾸지 않고 이유를 알려 주도록 고쳤습니다(그전에는 "다른 설정이 우선 적용되어 바뀌지 않았다"는 엉뚱한 안내가 나왔음). 이런 서버에서 실제로 바꿀 수 있게 하려면 본 파일을 직접 고치는 방식이 따로 필요합니다(아래 '알려진 한계' 1번).
-- 조직 기능의 sshd 설정(인증서 신뢰·서버 잠금)도 같은 조각 파일을 쓰므로 같은 한계가 있습니다(E).
+- **조각 폴더를 읽지 않는 서버(OpenSSH 8.2 미만: CentOS 7·Amazon Linux 2·Ubuntu 18.04·Debian 10, 또는 `Include` 줄이 없는 서버)**: 조각 파일이 무시되므로, 같은 내용을 **본 `sshd_config` 안의 표식 블록**으로 씁니다. 일반 설정은 파일 맨 위(`# ESS-INLINE-BEGIN … END`, 먼저 읽히므로 이김), `Match` 블록(고급·조직)은 맨 끝(`# ESS-INLINE-TAIL-…`, 서버의 다른 줄을 삼키지 않도록)에 둡니다. 적용 전 원본을 저장해 두었다가 실패·미확인·되돌리기 때 그대로 복원합니다. 실제 sshd 로 "설정이 실제로 적용되는지·서버 자신의 `Match` 가 멀쩡한지·되돌리면 원본과 같은지"를 시험했지만(A), 구버전 OpenSSH 서버에서 직접 돌려 본 것은 아닙니다(E).
+- 조직 기능의 sshd 설정(인증서 신뢰·서버 잠금)도 같은 경로를 씁니다(E).
 
 ### sudo 규칙
 `/etc/sudoers.d/essrule-*` 조각만 만들고 `visudo -cf` 로 검사한 뒤 적용합니다. `visudo`·`sudo` 가 없으면(Alpine 기본) 아무것도 바꾸지 않고 설치 안내를 보여 줍니다. `doas` 는 지원하지 않습니다.
@@ -124,13 +124,12 @@ OSV 에서 패키지 목록으로 조회합니다. OSV 가 다루는 배포판�
 1. **Alpine 의 예약 작업이 비어 보이던 문제** — `/etc/crontabs`, `/etc/periodic` 를 읽도록 수정(예약 작업 화면, 계정 상세).
 2. **yum 서버(CentOS 7·Amazon Linux 2)에서 yum-cron 을 인식하지 못하던 문제** — 보안 리포트 '자동 업데이트' 항목이 사실과 다르게 나오던 것을 수정.
 3. **꺼진 ufw 가 nftables·iptables 의 실제 규칙을 가리던 문제** — 실제로 적용 중인 쪽을 보여 주도록 수정.
-4. **조각 폴더를 읽지 않는 sshd(OpenSSH 8.2 미만)에서 SSH 설정 변경이 엉뚱한 이유로 실패하던 문제** — 미리 알아채고 정확한 이유를 안내(변경 자체는 아직 못 함, 아래 한계 1번).
+4. **조각 폴더를 읽지 않는 sshd(OpenSSH 8.2 미만)에서 SSH 설정 변경이 안 되던 문제** — 본 `sshd_config` 의 표식 블록으로 쓰는 방식을 추가(위 'SSH 설정').
 
 ## 아직 안 되는 것 / 알려진 한계 (우선순위 순)
-1. **OpenSSH 8.2 미만 서버(CentOS 7·Amazon Linux 2·Ubuntu 18.04·Debian 10)에서 SSH 설정 변경·조직 sshd 설정이 안 됨** — 안내만 나옵니다. 고치려면 본 `sshd_config` 맨 위의 표식 블록을 직접 고치는 방식(백업·롤백 포함)을 추가해야 하고, 이 구버전들에서 실제로 시험할 서버가 필요합니다.
-2. 변경 동작을 Ubuntu 밖에서 실제로 시험한 적이 없음 — Rocky·Alma·Amazon Linux·Debian·Alpine 에서 *변경* 까지 도는 CI 잡이 없습니다(가장 큰 빈틈).
-3. Amazon Linux·CentOS 7 이하의 CVE 조회 불가(공개 데이터가 없음). 대안은 서버의 `yum`/`dnf` 보안 공지(`updateinfo`)를 읽어 보여 주는 것.
-4. SysV·runit·s6 서비스 목록 없음, 불변 배포판(rpm-ostree)·Gentoo·NixOS·Void 의 업데이트·도구 설치 없음.
-5. Dropbear 서버의 SSH 설정 화면 없음.
-6. SUSE·Arch·Alpine 의 '자동 업데이트' 점검 없음.
-7. doas(Alpine 의 sudo 대안) 미지원.
+1. 변경 동작을 Ubuntu 밖에서 실제로 시험한 적이 없음(구버전 OpenSSH 서버 포함) — Rocky·Alma·Amazon Linux·Debian·Alpine 에서 *변경* 까지 도는 CI 잡이 없습니다(가장 큰 빈틈).
+2. Amazon Linux·CentOS 7 이하의 CVE 조회 불가(공개 데이터가 없음). 대안은 서버의 `yum`/`dnf` 보안 공지(`updateinfo`)를 읽어 보여 주는 것.
+3. SysV·runit·s6 서비스 목록 없음, 불변 배포판(rpm-ostree)·Gentoo·NixOS·Void 의 업데이트·도구 설치 없음.
+4. Dropbear 서버의 SSH 설정 화면 없음.
+5. SUSE·Arch·Alpine 의 '자동 업데이트' 점검 없음.
+6. doas(Alpine 의 sudo 대안) 미지원.

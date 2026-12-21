@@ -128,6 +128,7 @@ export interface SshdStatus {
   findings: SshdFinding[];
   /** The free-form lines (Match …) kept at the end of ESS's own sshd drop-in file. */
   advanced: string;
+  ess_inline?: boolean;
 }
 
 export type SshdChangeKind = "password_login_off" | "password_login_on" | "root_login_off" | "root_login_key_only" | "revert";

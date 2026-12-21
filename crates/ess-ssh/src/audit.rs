@@ -2460,7 +2460,7 @@ ESS_F2B_BIN=1\nESS_F2B_ACTIVE=active\nESS_F2B_JAILS=sshd\nESS_F2B_BANNED=2\nESS_
 ESS_PM=apt\nESS_UPG_N=0\nESS_UPG_SEC=0\nESS_NOW=100\nESS_APT_STAMP=90\nESS_UNATT_BIN=1\nESS_UNATT_ON=Unattended-Upgrade \"1\";\n\
 ESS_LISTEN=tcp LISTEN 0 128 0.0.0.0:22 0.0.0.0:* users:((\"sshd\",pid=1,fd=3))\nESS_LISTEN=tcp LISTEN 0 128 0.0.0.0:3306 0.0.0.0:* users:((\"mysqld\",pid=2,fd=3))\n\
 ESS_SYSCTL=kernel.randomize_va_space 2\nESS_NTP=yes\nESS_APPARMOR=1\nESS_END\n";
-        let ssh = SshdStatus { admin: Admin::Sudo, sshd_path: Some("/usr/sbin/sshd".into()), version: None, effective: Some(vec![("passwordauthentication".into(), "no".into())]), lines: vec![], has_match: false, advanced: String::new(), findings: vec![crate::sshd::Finding { level: Level::Good, title: "비밀번호 로그인이 꺼져 있습니다".into(), detail: String::new() }] };
+        let ssh = SshdStatus { admin: Admin::Sudo, sshd_path: Some("/usr/sbin/sshd".into()), version: None, effective: Some(vec![("passwordauthentication".into(), "no".into())]), lines: vec![], has_match: false, advanced: String::new(), ess_inline: false, findings: vec![crate::sshd::Finding { level: Level::Good, title: "비밀번호 로그인이 꺼져 있습니다".into(), detail: String::new() }] };
         let firewall = fw(true, "deny", vec![rule("22/tcp", "ALLOW IN", "Anywhere")]);
         let r = build_report(&parse_facts(good), Some(&ssh), Some(&firewall), Admin::Sudo, true, "hhok", vec![]);
         assert_eq!((r.bad, r.warn), (0, 0), "{:#?}", r.sections.iter().flat_map(|s| s.checks.iter().filter(|c| matches!(c.grade, Grade::Warn | Grade::Bad)).map(|c| &c.title)).collect::<Vec<_>>());
@@ -2829,7 +2829,7 @@ ESS_WHO=hhok (192.168.0.10)\nESS_END\n";
         .iter()
         .map(|(k, v)| (k.to_string(), v.to_string()))
         .collect();
-        let ssh = SshdStatus { admin: Admin::Sudo, sshd_path: Some("/usr/sbin/sshd".into()), version: None, effective: Some(eff.clone()), lines: vec![crate::sshd::ConfigLine { file: "/etc/ssh/sshd_config.d/50-x.conf".into(), line: 3, text: "AllowAgentForwarding yes".into() }], has_match: true, advanced: String::new(), findings: crate::sshd::assess(&eff) };
+        let ssh = SshdStatus { admin: Admin::Sudo, sshd_path: Some("/usr/sbin/sshd".into()), version: None, effective: Some(eff.clone()), lines: vec![crate::sshd::ConfigLine { file: "/etc/ssh/sshd_config.d/50-x.conf".into(), line: 3, text: "AllowAgentForwarding yes".into() }], has_match: true, advanced: String::new(), ess_inline: false, findings: crate::sshd::assess(&eff) };
         let extra = "ESS_ACCT=hhok:1000:1000:/home/hhok:/bin/bash\nESS_ACCT=games2:998:998:/var/games:/bin/sh\nESS_SH=hhok:set:20000:\nESS_PWACCT=hhok 100 99999 $1$\nESS_PWQ=minlen=6\nESS_PWQ_PAM=/etc/pam.d/common-password\n\
 ESS_LOGINDEFS=PASS_MAX_DAYS=99999\nESS_FAILLOCK_PAM=/etc/pam.d/common-auth\nESS_FAILLOCK_CONF=deny=5\nESS_NOPASSWD=claude ALL=(ALL) NOPASSWD: ALL\nESS_SUDOLOG=2026-12-01T10:00:00 h sudo[1]:     hhok : TTY=pts/0 ; COMMAND=/usr/bin/ls\n\
 ESS_UNATT_BIN=1\nESS_SELINUX=Permissive\nESS_SYSCTL=net.ipv4.tcp_syncookies 0\nESS_UFW_IPV6=no\nESS_LISTEN=tcp   LISTEN 0 128 [::]:2375 [::]:*\n\
@@ -2880,7 +2880,7 @@ ESS_REPOSIG=deb [trusted=yes] http://x.example/repo ./\nESS_AUDITD=missing\nESS_
 
     fn ssh_with(pairs: &[(&str, &str)]) -> SshdStatus {
         let eff: Vec<(String, String)> = pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
-        SshdStatus { admin: Admin::Sudo, sshd_path: Some("/usr/sbin/sshd".into()), version: None, effective: Some(eff.clone()), lines: vec![], has_match: false, advanced: String::new(), findings: crate::sshd::assess(&eff) }
+        SshdStatus { admin: Admin::Sudo, sshd_path: Some("/usr/sbin/sshd".into()), version: None, effective: Some(eff.clone()), lines: vec![], has_match: false, advanced: String::new(), ess_inline: false, findings: crate::sshd::assess(&eff) }
     }
 
     #[test]
