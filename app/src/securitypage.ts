@@ -176,7 +176,7 @@ export function reportText(name: string, r: SecurityReport, at: number, keys: Ke
 }
 
 /** `check`: run a check and show it. `saved`: the list of reports kept from earlier checks (opened read-only). */
-export function renderSecurity(container: HTMLElement, ov: Overview, go: (page: Target, serverId: string) => void, mode: "check" | "saved" = "check") {
+export function renderSecurity(container: HTMLElement, ov: Overview, go: (page: Target, serverId: string, tool?: string) => void, mode: "check" | "saved" = "check") {
   clear(container);
   const savedMode = mode === "saved";
   const title = savedMode ? t("🗂 저장된 리포트") : t("🔍 보안 리포트");
@@ -332,6 +332,7 @@ export function renderSecurity(container: HTMLElement, ov: Overview, go: (page: 
         const i = p.options.findIndex((o) => o.toLowerCase() === v.toLowerCase()), r = p.options.indexOf(p.recommended);
         return { bad: i < 0 ? t("{0} 중 하나만 쓸 수 있습니다", p.options.join(" / ")) : "", weak: i >= 0 && i < r };
       }
+      if (p.kind === "list") return { bad: /^[A-Za-z0-9@.+_-]+(,[A-Za-z0-9@.+_-]+)*$/.test(v) ? "" : t("쉼표(,)로 구분한 이름만 쓸 수 있습니다 (공백 없이)"), weak: false };
       const n = Number(v);
       if (v.trim() === "" || !/^\d+$/.test(v.trim()) || n < p.min || n > p.max) return { bad: t("{0} ~ {1}{2} 사이의 정수만 쓸 수 있습니다", p.min, p.max, p.unit), weak: false };
       const r = Number(p.recommended);
@@ -366,7 +367,7 @@ export function renderSecurity(container: HTMLElement, ov: Overview, go: (page: 
           const j = judge(p, v);
           if (j.bad) fail(`${p.name}: ${j.bad}`);
           else {
-            values.set(p.name, p.kind === "choice" ? p.options.find((o) => o.toLowerCase() === v.toLowerCase())! : String(Number(v)));
+            values.set(p.name, p.kind === "choice" ? p.options.find((o) => o.toLowerCase() === v.toLowerCase())! : p.kind === "list" ? v : String(Number(v)));
             if (j.weak) report.append(h("div", { class: "callout warn", style: "padding:4px 8px;margin-top:4px" }, t("{0}: 추천값({1})보다 약한 설정입니다. 알고 쓰는 경우가 아니면 추천값을 권합니다.", p.name, p.recommended + (p.unit ?? ""))));
           }
         }
@@ -590,7 +591,7 @@ export function renderSecurity(container: HTMLElement, ov: Overview, go: (page: 
         h("div", { class: "sr-t" }, tr(c.title)),
         noteEl,
         c.detail ? foldedDetail(tr(c.detail)) : null,
-        c.fix ? h("div", { class: "sr-fix" }, h("span", {}, `→ ${tr(c.fix)} `), c.page && !ro ? h("button", { class: "btn small", type: "button", onclick: () => go(c.page!, id) }, c.page === "firewall" ? t("방화벽 열기") : t("도구 열기")) : null) : null,
+        c.fix ? h("div", { class: "sr-fix" }, h("span", {}, `→ ${tr(c.fix)} `), c.page && !ro ? h("button", { class: "btn small", type: "button", onclick: () => go(c.page!, id, c.tool ?? undefined) }, c.page === "firewall" ? t("방화벽 열기") : t("도구 열기")) : null) : null,
         c.remedies?.length && !ro ? remediesBlock(id, c) : null,
         c.evidence ? evidenceBox(c.evidence) : null),
       c.evidence ? h("span", { class: "sr-chev", "aria-hidden": "true" }, "▾") : null);

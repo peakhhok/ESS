@@ -17,7 +17,7 @@ import { rememberCheckUpdates, showLock } from "./lock";
 import { renderSettings } from "./settings";
 import { orgIsHost, refreshOrgHost, renderOrg, setOrgTab } from "./orgpage";
 import { edition, loadEdition } from "./edition";
-import { chooseToolsServer, renderTools } from "./toolspage";
+import { chooseToolsServer, focusTool, renderTools } from "./toolspage";
 import { checkManually, checkSilently, clearAvailableUpdate, getAvailableUpdate, onUpdateChange, updateDialog } from "./updates";
 import { isAirgap, needsInternet, setAirgap } from "./airgap";
 import { clear, h, toast } from "./util";
@@ -438,8 +438,8 @@ function paintContent() {
   else if (view === "logs") renderLogs(content, overview, "server");
   else if (view === "customlogs") renderLogs(content, overview, "custom");
   else if (view === "status") renderStatus(content, overview);
-  else if (view === "security" || view === "saved") renderSecurity(content, overview, (page, id) => {
-    if (page === "firewall") chooseFirewallServer(id); else chooseToolsServer(id);
+  else if (view === "security" || view === "saved") renderSecurity(content, overview, (page, id, tool) => {
+    if (page === "firewall") chooseFirewallServer(id); else { chooseToolsServer(id); if (tool) focusTool(tool); }
     view = page; paintContent(); paintNav();
   }, view === "saved" ? "saved" : "check");
   else if (view === "fleet") renderFleet(content, overview, (id) => { chooseSecurityServer(id); view = "security"; paintContent(); paintNav(); });

@@ -1918,3 +1918,6 @@ button.dbc-vul:hover { background: var(--panel-2); }
 .nav-prog.indet > i { width: 35%; animation: nav-prog-slide 1.3s ease-in-out infinite; }
 @keyframes nav-prog-slide { 0% { transform: translateX(-100%); } 100% { transform: translateX(290%); } }
 @media (prefers-reduced-motion: reduce) { .nav-prog.indet > i { animation: none; width: 100%; opacity: .6; } }
+/* the tool the security report pointed at */
+.tl-row.tl-focus { outline: 2px solid var(--accent, #4c8dff); outline-offset: 2px; border-radius: 8px; animation: tl-focus-flash 1.2s ease-in-out 2; }
+@keyframes tl-focus-flash { 0%, 100% { background: transparent; } 50% { background: rgba(76, 141, 255, .16); } }

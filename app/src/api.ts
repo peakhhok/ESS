@@ -644,7 +644,7 @@ export interface SecurityEvidence { command: string; lines: string[]; note: stri
 export interface SecurityRemedyParam {
   name: string;
   label: string;
-  kind: "number" | "choice";
+  kind: "number" | "choice" | "list";
   min: number;
   max: number;
   unit: string;
@@ -656,7 +656,7 @@ export interface SecurityRemedyParam {
   sep: string;
 }
 export interface SecurityRemedy { kind: string; args: string[]; label: string; preview: string[]; params?: SecurityRemedyParam[]; file?: string }
-export interface SecurityCheck { grade: Grade; title: string; detail: string; fix: string | null; page: "firewall" | "tools" | null; remedies?: SecurityRemedy[]; evidence?: SecurityEvidence }
+export interface SecurityCheck { grade: Grade; title: string; detail: string; fix: string | null; page: "firewall" | "tools" | null; tool?: string | null; remedies?: SecurityRemedy[]; evidence?: SecurityEvidence }
 export interface SecuritySection { id: string; title: string; checks: SecurityCheck[] }
 export interface SecurityReport {
   admin: SshdAdmin;

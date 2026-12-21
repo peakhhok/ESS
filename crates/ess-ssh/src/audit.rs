@@ -14,7 +14,7 @@ use crate::conn::connect;
 use crate::cwd::lf;
 use crate::executor::run;
 use crate::firewall::{firewall_status, FirewallStatus};
-use crate::remedy::{chmod_remedy, Remedy};
+use crate::remedy::{chmod_remedy, Param, Remedy};
 use crate::sshd::{admin_text, has, run_root, sshd_status, Admin, Level, RootRun, SshdStatus};
 use crate::Timeouts;
 use ess_core::model::{Hop, KeyEntry, Server};
@@ -43,6 +43,9 @@ pub struct Check {
     pub fix: Option<String>,
     /// Where in the app the fix can be done: `firewall` or `tools`.
     pub page: Option<String>,
+    /// With `page` = `tools`: the command of the tool the "도구 열기" button should bring up (the page shows that row).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool: Option<String>,
     /// Fixes the app can apply from this report (button, preview, safe procedure).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub remedies: Vec<crate::remedy::Remedy>,
@@ -1160,7 +1163,7 @@ pub(crate) fn cover(fw: Option<&FirewallStatus>, port: u16, proto: &str) -> Cove
 // ---------------------------------------------------------------------------------------------
 
 fn check(grade: Grade, title: impl Into<String>, detail: impl Into<String>) -> Check {
-    Check { grade, title: title.into(), detail: detail.into(), fix: None, page: None, remedies: Vec::new(), evidence: None }
+    Check { grade, title: title.into(), detail: detail.into(), fix: None, page: None, tool: None, remedies: Vec::new(), evidence: None }
 }
 
 impl Check {
@@ -1178,6 +1181,12 @@ impl Check {
             None => self,
         }
     }
+    fn tool(mut self, cmd: &str) -> Self {
+        self.page = Some("tools".to_string());
+        self.tool = Some(cmd.to_string());
+        self
+    }
+
     fn page(mut self, page: &str) -> Self {
         self.page = Some(page.to_string());
         self
@@ -1230,9 +1239,24 @@ fn ssh_section(ssh: Option<&SshdStatus>, privileged: bool) -> Section {
                     "빈 비밀번호 허용" => c.remedy(Remedy::sshd("빈 비밀번호 막기", &[("PermitEmptyPasswords", "no")], &["sshd 설정에 PermitEmptyPasswords no 를 씁니다.", "비밀번호가 비어 있는 계정으로는 더 이상 들어올 수 없습니다.", "새로 접속이 되는지 확인하고, 안 되면 서버가 스스로 원래대로 되돌립니다."])),
                     "root로 바로 로그인 가능" => c.remedy(Remedy::sshd("root 로그인 막기", &[("PermitRootLogin", "no")], &["sshd 설정에 PermitRootLogin no 를 씁니다.", "root 로는 직접 들어올 수 없게 되고, 일반 계정으로 들어와 sudo 를 써야 합니다. 이 앱이 지금 root 로 접속 중이면 막히므로 먼저 일반 계정으로 바꾸세요.", "새로 접속이 되는지 확인하고, 안 되면 서버가 스스로 원래대로 되돌립니다."])),
                     "사용자가 접속 환경 변수를 바꿀 수 있음" => c.remedy(Remedy::sshd("환경 변수 변경 막기", &[("PermitUserEnvironment", "no")], &["sshd 설정에 PermitUserEnvironment no 를 씁니다.", "새로 접속이 되는지 확인하고, 안 되면 서버가 스스로 원래대로 되돌립니다."])),
+                    "약한 암호 방식이 허용되어 있음" => match s.effective.as_deref().map(crate::sshd::weak_algo_fix).filter(|v| !v.is_empty()) {
+                        Some(fix) => {
+                            let settings: Vec<(&str, &str)> = fix.iter().map(|(k, _, rec)| (*k, rec.as_str())).collect();
+                            let params = fix.iter().map(|(k, now, rec)| Param::list(k, k, rec, Some(now))).collect();
+                            c.remedy(
+                                Remedy::sshd(
+                                    "약한 방식 빼기",
+                                    &settings,
+                                    &["sshd 설정에 Ciphers · MACs · KexAlgorithms 줄을 씁니다(약한 방식이 남아 있는 것만).", "추천값은 지금 허용 중인 목록에서 약한 방식만 뺀 것입니다. 이 서버가 지원하는 안전한 방식은 그대로 남습니다.", "아주 오래된 SSH 프로그램·장비는 이 서버에 접속하지 못할 수 있습니다(새 방식을 지원하지 않는 경우). 새로 접속이 되는지 확인하고, 안 되면 서버가 스스로 원래대로 되돌립니다."],
+                                )
+                                .with_params("/etc/ssh/sshd_config.d/00-ess.conf", params),
+                            )
+                        }
+                        None => c,
+                    },
                     _ => c,
                 };
-                if matches!(grade, Grade::Warn | Grade::Bad) {
+                if matches!(grade, Grade::Warn | Grade::Bad) && c.remedies.is_empty() {
                     c = c.fix("서버 목록에서 이 서버를 우클릭 → 'SSH 설정'에서 값을 골라 바꿀 수 있습니다(바꾸기 전 백업, 실패하면 자동 복구).");
                 }
                 checks.push(c);
@@ -1594,9 +1618,9 @@ fn login_section(f: &Facts, pw_login: Option<bool>) -> Section {
             c.push(check(Grade::Warn, "fail2ban 이 설치되어 있지만 꺼져 있습니다", "접속 실패를 반복하는 주소를 자동으로 차단하는 서비스가 멈춰 있습니다.").fix("sudo systemctl enable --now fail2ban"));
         }
     } else if pw_on {
-        c.push(check(Grade::Warn, "fail2ban 이 없습니다", "접속 실패를 반복하는 주소를 자동으로 막아 주는 도구입니다. 비밀번호 로그인이 켜져 있다면 특히 유용합니다.").fix("도구 메뉴에서 fail2ban 을 설치할 수 있습니다.").page("tools"));
+        c.push(check(Grade::Warn, "fail2ban 이 없습니다", "접속 실패를 반복하는 주소를 자동으로 막아 주는 도구입니다. 비밀번호 로그인이 켜져 있다면 특히 유용합니다.").fix("도구 메뉴에서 fail2ban 을 설치할 수 있습니다.").tool("fail2ban-client"));
     } else {
-        c.push(check(Grade::Info, "fail2ban 이 없습니다", "SSH 가 키 전용이라 필수는 아니지만, 로그가 시도로 채워지는 것을 줄이려면 쓸 만합니다.").page("tools"));
+        c.push(check(Grade::Info, "fail2ban 이 없습니다", "SSH 가 키 전용이라 필수는 아니지만, 로그가 시도로 채워지는 것을 줄이려면 쓸 만합니다.").tool("fail2ban-client"));
     }
     // failed logins
     match f.failed_src.as_deref() {
@@ -1665,7 +1689,7 @@ fn updates_section(f: &Facts) -> Section {
             } else if f.unatt_bin {
                 c.push(check(Grade::Warn, "unattended-upgrades 가 설치되어 있지만 자동 실행이 꺼져 있습니다", "").fix("sudo dpkg-reconfigure -plow unattended-upgrades"));
             } else {
-                c.push(check(Grade::Warn, "보안 업데이트가 자동으로 설치되지 않습니다", "직접 업데이트하는 것을 잊으면 취약점이 오래 남습니다. unattended-upgrades 를 설치하면 보안 업데이트만 자동으로 적용합니다.").fix("도구 메뉴에서 unattended-upgrades 를 설치하세요.").page("tools"));
+                c.push(check(Grade::Warn, "보안 업데이트가 자동으로 설치되지 않습니다", "직접 업데이트하는 것을 잊으면 취약점이 오래 남습니다. unattended-upgrades 를 설치하면 보안 업데이트만 자동으로 적용합니다.").fix("도구 메뉴에서 unattended-upgrades 를 설치하세요.").tool("unattended-upgrade"));
             }
         }
         Some(pm) => {
@@ -1964,14 +1988,14 @@ fn system_section(f: &Facts) -> Section {
     match f.ntp {
         _ if na.is_some() => c.push(check(Grade::Info, format!("시간 동기화는 이 환경({})에서는 해당 없음", na.unwrap_or("")), "시계는 이 서버를 돌리는 쪽(호스트)이 맞춥니다. 점수에는 넣지 않았습니다.")),
         Some(true) => c.push(check(Grade::Good, "시간이 자동으로 맞춰지고 있습니다", "")),
-        Some(false) => c.push(check(Grade::Warn, "시간 동기화가 되고 있지 않습니다", "시간이 틀어지면 로그를 맞춰 보기 어렵고 인증서·2단계 인증이 실패할 수 있습니다.").fix("도구 메뉴에서 chrony 를 설치하거나 sudo timedatectl set-ntp true").page("tools")),
+        Some(false) => c.push(check(Grade::Warn, "시간 동기화가 되고 있지 않습니다", "시간이 틀어지면 로그를 맞춰 보기 어렵고 인증서·2단계 인증이 실패할 수 있습니다.").fix("도구 메뉴에서 chrony 를 설치하거나 sudo timedatectl set-ntp true").tool("chronyc")),
         None => {}
     }
     for (mount, pct) in &f.disks {
         if *pct >= 97 {
-            c.push(check(Grade::Bad, format!("디스크 {mount} 가 {pct}% 찼습니다"), "가득 차면 로그 기록·서비스·로그인이 실패할 수 있습니다.").fix("도구 메뉴의 ncdu 로 큰 폴더를 찾아 정리하세요.").page("tools"));
+            c.push(check(Grade::Bad, format!("디스크 {mount} 가 {pct}% 찼습니다"), "가득 차면 로그 기록·서비스·로그인이 실패할 수 있습니다.").fix("도구 메뉴의 ncdu 로 큰 폴더를 찾아 정리하세요.").tool("ncdu"));
         } else if *pct >= 90 {
-            c.push(check(Grade::Warn, format!("디스크 {mount} 가 {pct}% 찼습니다"), "곧 가득 찰 수 있습니다.").fix("도구 메뉴의 ncdu 로 큰 폴더를 찾아 정리하세요.").page("tools"));
+            c.push(check(Grade::Warn, format!("디스크 {mount} 가 {pct}% 찼습니다"), "곧 가득 찰 수 있습니다.").fix("도구 메뉴의 ncdu 로 큰 폴더를 찾아 정리하세요.").tool("ncdu"));
         }
     }
     for (mount, pct) in f.disks_ro.iter().filter(|(_, p)| *p >= 90) {
@@ -2881,6 +2905,21 @@ ESS_REPOSIG=deb [trusted=yes] http://x.example/repo ./\nESS_AUDITD=missing\nESS_
     fn ssh_with(pairs: &[(&str, &str)]) -> SshdStatus {
         let eff: Vec<(String, String)> = pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
         SshdStatus { admin: Admin::Sudo, sshd_path: Some("/usr/sbin/sshd".into()), version: None, effective: Some(eff.clone()), lines: vec![], has_match: false, advanced: String::new(), ess_inline: false, findings: crate::sshd::assess(&eff) }
+    }
+
+    #[test]
+    fn the_weak_algorithm_finding_offers_a_fix_with_the_recommended_lists_to_edit() {
+        let ssh = ssh_with(&[("ciphers", "chacha20-poly1305@openssh.com,aes256-ctr,3des-cbc"), ("macs", "hmac-sha2-256-etm@openssh.com,umac-64@openssh.com"), ("kexalgorithms", "curve25519-sha256")]);
+        let sec = ssh_section(Some(&ssh), true);
+        let c = sec.checks.iter().find(|c| c.title.contains("약한 암호")).expect("finding");
+        assert_eq!(c.remedies.len(), 1);
+        let rm = &c.remedies[0];
+        assert_eq!(rm.kind, "sshd");
+        assert_eq!(rm.params.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["Ciphers", "MACs"]);
+        assert!(rm.params.iter().all(|p| p.kind == "list" && p.current.is_some()));
+        assert_eq!(rm.params[0].recommended, "chacha20-poly1305@openssh.com,aes256-ctr");
+        assert_eq!(rm.args, ["Ciphers=chacha20-poly1305@openssh.com,aes256-ctr", "MACs=hmac-sha2-256-etm@openssh.com"]);
+        assert!(c.fix.is_none(), "the button is the way to fix it; the generic pointer to the SSH menu would be wrong here");
     }
 
     #[test]

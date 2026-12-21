@@ -45,7 +45,7 @@ pub struct Remedy {
 pub struct Param {
     pub name: String,
     pub label: String,
-    /// `number` or `choice`.
+    /// `number`, `choice` or `list`.
     pub kind: &'static str,
     pub min: u32,
     pub max: u32,
@@ -66,6 +66,11 @@ impl Param {
     pub fn number(name: &str, label: &str, unit: &str, recommended: u32, current: Option<u32>) -> Param {
         let (min, max) = fix_range(name).unwrap_or((0, 0));
         Param { name: name.into(), label: label.into(), kind: "number", min, max, unit: unit.into(), options: Vec::new(), recommended: recommended.to_string(), current: current.map(|c| c.to_string()), lower_is_stricter: true, sep: " " }
+    }
+
+    /// A comma-separated list the user may edit as text (algorithm names).
+    pub fn list(name: &str, label: &str, recommended: &str, current: Option<&str>) -> Param {
+        Param { name: name.into(), label: label.into(), kind: "list", min: 0, max: 0, unit: String::new(), options: Vec::new(), recommended: recommended.into(), current: current.map(str::to_string), lower_is_stricter: false, sep: " " }
     }
 
     pub fn choice(name: &str, label: &str, options: &[&str], recommended: &str, current: Option<&str>) -> Param {
@@ -104,6 +109,9 @@ const MORE_OPTIONS: &[(&str, OptionKind)] = &[
     ("PermitUserEnvironment", OptionKind::Choice(&["yes", "no"])),
     ("LogLevel", OptionKind::Choice(&["info", "verbose"])),
     ("Banner", OptionKind::Choice(&["/etc/issue.net"])),
+    ("Ciphers", OptionKind::Algos),
+    ("MACs", OptionKind::Algos),
+    ("KexAlgorithms", OptionKind::Algos),
 ];
 
 const TMOUT_FILE: &str = "/etc/profile.d/ess-timeout.sh";

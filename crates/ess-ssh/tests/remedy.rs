@@ -181,6 +181,9 @@ fn only_checked_arguments_reach_the_server() {
         ("chmod", vec![]),
         ("sshd", vec!["UsePAM=no".to_string()]),
         ("sshd", vec!["StrictModes=yes; touch /tmp/x".to_string()]),
+        ("sshd", vec![format!("Ciphers=aes256-ctr; touch {marker}")]),
+        ("sshd", vec!["Ciphers=".to_string()]),
+        ("sshd", vec!["MACs=hmac-sha2-256,$(id)".to_string()]),
         ("rm-rf", vec![]),
     ] {
         let a: Vec<String> = args.clone();

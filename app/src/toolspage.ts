@@ -15,6 +15,9 @@ let chosen: string | null = null;
 
 /** Open the page on this server (used by the security report's shortcuts). */
 export function chooseToolsServer(id: string) { chosen = id; }
+/** Open the page with this tool brought up: the list shows it, scrolled into view, marked, and (if the server lacks it) ticked ready to install. */
+let focusCmd: string | null = null;
+export function focusTool(cmd: string) { focusCmd = cmd; filter = ""; onlyMissing = false; }
 let filter = "";
 let onlyMissing = false;
 
@@ -66,6 +69,13 @@ export function renderTools(container: HTMLElement, ov: Overview) {
       return;
     }
     paint();
+    if (focusCmd) {
+      const cmd = focusCmd; focusCmd = null;
+      if (info?.missing.has(cmd)) { selected.add(cmd); paint(); }
+      const row = list.querySelector<HTMLElement>(`.tl-row[data-cmd="${cmd}"]`);
+      row?.classList.add("tl-focus");
+      row?.scrollIntoView({ block: "center", behavior: "smooth" });
+    }
   }
 
   /** Shown on the install buttons while no sudo password is saved or typed for a normal (non-root) account. */

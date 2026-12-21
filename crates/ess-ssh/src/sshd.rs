@@ -318,6 +318,21 @@ fn weak_in(eff: &[(String, String)], key: &str, weak: &[&str]) -> Vec<String> {
     names_of(eff, key).iter().flat_map(|v| v.split(',')).filter(|a| weak.iter().any(|w| a == w || (w.ends_with('-') && a.starts_with(w)))).map(str::to_string).collect()
 }
 
+/// For the report's one-click fix of the weak algorithms: for each of Ciphers / MACs / KexAlgorithms that still lists
+/// a weak name, (the option as written in `sshd_config`, the list the server allows now, that list without the weak
+/// names). Only what the server itself already supports is kept, so the result works on its OpenSSH version.
+pub(crate) fn weak_algo_fix(eff: &[(String, String)]) -> Vec<(&'static str, String, String)> {
+    [("Ciphers", "ciphers", WEAK_CIPHERS), ("MACs", "macs", WEAK_MACS), ("KexAlgorithms", "kexalgorithms", WEAK_KEX)]
+        .iter()
+        .filter_map(|(canon, key, weak)| {
+            let now: Vec<String> = all(eff, key).iter().flat_map(|v| v.split(',')).map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect();
+            let is_weak = |a: &String| weak.iter().any(|w| a == w || (w.ends_with('-') && a.starts_with(w)));
+            let kept: Vec<String> = now.iter().filter(|a| !is_weak(a)).cloned().collect();
+            (now.iter().any(is_weak) && !kept.is_empty()).then(|| (*canon, now.join(","), kept.join(",")))
+        })
+        .collect()
+}
+
 /// The less common settings, each said in plain words.
 fn extra_findings(eff: &[(String, String)], out: &mut Vec<Finding>) {
     let yes = |k: &str| first(eff, k) == Some("yes");
@@ -344,7 +359,7 @@ fn extra_findings(eff: &[(String, String)], out: &mut Vec<Finding>) {
         .flat_map(|(k, w, label)| weak_in(eff, k, w).into_iter().map(move |a| format!("{label}: {a}")))
         .collect();
     if !weak.is_empty() {
-        out.push(f(Level::Warn, "약한 암호 방식이 허용되어 있음", &format!("{}\n오래되어 깨졌거나 약한 방식입니다. sshd_config 의 Ciphers·MACs·KexAlgorithms 줄을 지우면 안전한 기본값으로 돌아갑니다.", weak.join("\n"))));
+        out.push(f(Level::Warn, "약한 암호 방식이 허용되어 있음", &format!("{}\n오래되어 깨졌거나 약한 방식을 서버가 아직 받아 주고 있습니다. (암호 = 통신 내용을 가리는 방식, 무결성 검사(MAC) = 내용이 중간에 바뀌지 않았는지 확인하는 방식, 키 교환 = 처음에 비밀 열쇠를 나누는 방식) 요즘 프로그램은 안전한 방식을 먼저 쓰므로, 약한 것만 빼도 대부분 영향이 없습니다. 아래 '약한 방식 빼기'를 누르면 약한 것만 뺀 목록(추천값)을 지금 값과 나란히 보여 주고, 그 자리에서 고쳐서 적용할 수 있습니다.", weak.join("\n"))));
     }
     let dsa: Vec<&str> = all(eff, "hostkey").into_iter().filter(|p| p.contains("_dsa_")).collect();
     if !dsa.is_empty() {
@@ -599,6 +614,13 @@ pub enum OptionKind {
     Int(u32, u32),
     /// A list of names, written as one option (`AllowUsers a b`); empty = no restriction.
     List,
+    /// Comma-separated algorithm names (`Ciphers a,b,c`); never empty.
+    Algos,
+}
+
+/// One algorithm name as `Ciphers` / `MACs` / `KexAlgorithms` accept it.
+fn valid_algo(a: &str) -> bool {
+    !a.is_empty() && a.len() <= 96 && a.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '@' | '_' | '+'))
 }
 
 /// The settings that may be edited one by one. Fixed on purpose: every value is checked against
@@ -679,6 +701,7 @@ impl Plan {
             let ok = match kind {
                 OptionKind::Choice(list) => list.contains(&value.as_str()),
                 OptionKind::List => false,
+                OptionKind::Algos => !value.is_empty() && value.len() <= 1500 && value.split(',').all(valid_algo),
                 OptionKind::Int(lo, hi) => !value.is_empty() && value.len() <= 5 && value.bytes().all(|b| b.is_ascii_digit()) && value.parse::<u32>().is_ok_and(|n| (*lo..=*hi).contains(&n)),
             };
             if !ok {
@@ -694,6 +717,10 @@ impl Plan {
                 "PermitRootLogin" if value == "prohibit-password" => {
                     directives.push((canon.to_string(), value));
                     expected.push("permitrootlogin (prohibit-password|without-password)".to_string());
+                }
+                _ if matches!(kind, OptionKind::Algos) => {
+                    directives.push((canon.to_string(), value.clone()));
+                    expected.push(format!("{lower} {}", ere_escape(&value)));
                 }
                 _ => {
                     directives.push((canon.to_string(), value.clone()));
@@ -1340,6 +1367,81 @@ mod tests {
         let cmd = as_root("echo a\r\nfor x in 1 2; do\r\n  echo $x\r\ndone\r\n");
         assert!(!cmd.contains('\r'), "no carriage return may reach the server's shell: {cmd:?}");
         assert!(cmd.contains("for x in 1 2; do\n"));
+    }
+
+    fn eff_of(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
+        pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+    }
+
+    #[test]
+    fn the_weak_algorithm_fix_keeps_what_the_server_supports_and_drops_only_the_weak_ones() {
+        let eff = eff_of(&[
+            ("ciphers", "chacha20-poly1305@openssh.com,aes128-ctr,aes256-cbc,3des-cbc"),
+            ("macs", "umac-64-etm@openssh.com,hmac-sha2-256-etm@openssh.com,umac-64@openssh.com,hmac-md5"),
+            ("kexalgorithms", "curve25519-sha256,diffie-hellman-group14-sha256"),
+        ]);
+        let fix = weak_algo_fix(&eff);
+        assert_eq!(fix.len(), 2, "key exchange has nothing weak: {fix:?}");
+        assert_eq!(fix[0].0, "Ciphers");
+        assert_eq!(fix[0].2, "chacha20-poly1305@openssh.com,aes128-ctr", "order kept, weak ones gone");
+        assert_eq!(fix[1].0, "MACs");
+        assert_eq!(fix[1].2, "umac-64-etm@openssh.com,hmac-sha2-256-etm@openssh.com");
+        assert!(fix[0].1.contains("3des-cbc"), "the current list is shown as it is");
+        // nothing left after removing the weak ones: no fix offered rather than an empty list
+        assert!(weak_algo_fix(&eff_of(&[("ciphers", "3des-cbc,arcfour")])).is_empty());
+        assert!(weak_algo_fix(&eff_of(&[("ciphers", "aes256-gcm@openssh.com")])).is_empty());
+    }
+
+    #[test]
+    fn algorithm_lists_are_checked_before_they_go_anywhere_near_a_shell() {
+        let more: &[(&'static str, OptionKind)] = &[("Ciphers", OptionKind::Algos), ("MACs", OptionKind::Algos)];
+        let ok = Plan::for_settings_in(&[("Ciphers".into(), "chacha20-poly1305@openssh.com,aes256-ctr".into())], more).unwrap();
+        assert_eq!(ok.directives, [("Ciphers".to_string(), "chacha20-poly1305@openssh.com,aes256-ctr".to_string())]);
+        assert!(ok.expected[0].starts_with("ciphers chacha20-poly1305@openssh\\.com"), "{}", ok.expected[0]);
+        for bad in ["", "a;b", "$(id)", "a b", "a,,b", ",a", "a'b", "a\nb"] {
+            assert!(Plan::for_settings_in(&[("Ciphers".into(), bad.into())], more).is_err(), "{bad:?}");
+        }
+        // not offered by the hand-editing page
+        assert!(Plan::for_settings(&[("Ciphers".into(), "aes256-ctr".into())]).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn algorithm_lists_really_apply_on_a_real_sshd() {
+        if std::process::Command::new("sh").args(["-c", "command -v sshd >/dev/null 2>&1 && command -v ssh-keygen >/dev/null 2>&1"]).status().map(|s| !s.success()).unwrap_or(true) {
+            eprintln!("skipped: no sshd here");
+            return;
+        }
+        let _ = std::fs::create_dir_all("/run/sshd");
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().display().to_string();
+        std::fs::create_dir_all(format!("{p}/sshd_config.d")).unwrap();
+        std::process::Command::new("ssh-keygen").args(["-q", "-t", "ed25519", "-N", "", "-f", &format!("{p}/hk")]).status().unwrap();
+        let conf = format!("{p}/sshd_config");
+        std::fs::write(&conf, format!("Include {p}/sshd_config.d/*.conf\nPort 2222\nHostKey {p}/hk\nPidFile {p}/pid\n")).unwrap();
+        let sleeper = std::process::Command::new("sleep").arg("120").spawn();
+        let mut sleeper = sleeper.unwrap();
+        std::fs::write(format!("{p}/sshd.pid"), sleeper.id().to_string()).unwrap();
+        let paths = Paths { conf: conf.clone(), dropin_dir: format!("{p}/sshd_config.d"), backup_dir: format!("{p}/bk"), sshd_args: format!("-f {conf}"), reload_pidfile: format!("{p}/sshd.pid"), restore_after_secs: 600 };
+        let sh = |script: String| String::from_utf8_lossy(&std::process::Command::new("sh").arg("-c").arg(script).output().unwrap().stdout).to_string();
+        let more: &[(&'static str, OptionKind)] = &[("Ciphers", OptionKind::Algos), ("MACs", OptionKind::Algos), ("KexAlgorithms", OptionKind::Algos)];
+        let plan = Plan::for_settings_in(
+            &[
+                ("Ciphers".into(), "chacha20-poly1305@openssh.com,aes256-gcm@openssh.com,aes256-ctr".into()),
+                ("MACs".into(), "hmac-sha2-256-etm@openssh.com,hmac-sha2-512-etm@openssh.com".into()),
+                ("KexAlgorithms".into(), "curve25519-sha256,curve25519-sha256@libssh.org".into()),
+            ],
+            more,
+        )
+        .unwrap();
+        let out = sh(apply_payload(&paths, "someone", &plan));
+        assert!(out.contains("ESS_APPLIED"), "{out}");
+        let eff = sh(format!("sshd -T -f {conf} 2>&1 | grep -iE '^(ciphers|macs|kexalgorithms) '"));
+        assert!(eff.contains("ciphers chacha20-poly1305@openssh.com,aes256-gcm@openssh.com,aes256-ctr"), "{eff}");
+        assert!(eff.contains("macs hmac-sha2-256-etm@openssh.com,hmac-sha2-512-etm@openssh.com"), "{eff}");
+        assert!(eff.contains("kexalgorithms curve25519-sha256,curve25519-sha256@libssh.org"), "{eff}");
+        let _ = sleeper.kill();
+        let _ = sleeper.wait();
     }
 
     /// A server whose main file does not read the drop-in folder (OpenSSH < 8.2): ESS writes marked blocks into the
