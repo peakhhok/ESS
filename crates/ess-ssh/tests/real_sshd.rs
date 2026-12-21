@@ -1962,7 +1962,7 @@ fn fw_fixture(scripts: &[(&str, &str)]) -> Option<FwFx> {
     for (name, text) in scripts {
         write_exe(&format!("{bin}/{name}"), text, &state);
     }
-    let paths = ess_ssh::FwPaths { backup_dir: format!("{d}/fw-backup"), ufw_dir: state.clone(), bin_dir: bin, ssh_ports: "22 2222".into(), restore_after_secs: 8 };
+    let paths = ess_ssh::FwPaths { backup_dir: format!("{d}/fw-backup"), ufw_dir: state.clone(), bin_dir: bin, ssh_ports: "22 2222".into(), restore_after_secs: 8, ..Default::default() };
     Some(FwFx { fx, paths, state })
 }
 

@@ -13,10 +13,10 @@ import { needsInternet } from "./airgap";
 const SAFE = t("바꾸기 전에 현재 상태를 백업하고, 바꾼 뒤 새로 접속해 보아 성공해야만 확정합니다. 실패하면 자동으로 되돌리고, 연결이 끊겨도 서버가 약 90초 뒤 스스로 되돌립니다.");
 
 /** The confirmation sentence for adding a rule, written whole for each case so it reads naturally in either language. */
-function ruleText(allow: boolean, port: string, src: string | null): string {
+function ruleText(allow: boolean, port: string, src: string | null, onTop = false): string {
   if (allow) return src ? t("포트 {0} 로 {1} 에서 오는 연결만 허용하는 규칙을 추가합니다.", port, src) : t("포트 {0} 로 오는 모든 연결을 허용하는 규칙을 추가합니다.", port);
   return (src ? t("포트 {0} 로 {1} 에서 오는 연결을 차단하는 규칙을 추가합니다.", port, src) : t("포트 {0} 로 오는 모든 연결을 차단하는 규칙을 추가합니다.", port))
-    + (src ? "" : t("\n\n⚠ 차단 규칙은 이미 허용한 규칙보다 뒤에 놓일 수 있어 효과가 없을 수 있습니다."));
+    + (src || onTop ? "" : t("\n\n⚠ 차단 규칙은 이미 허용한 규칙보다 뒤에 놓일 수 있어 효과가 없을 수 있습니다."));
 }
 
 const PRESETS: [string, string, "tcp" | "udp"][] = [
@@ -36,6 +36,8 @@ const HIST_OUTCOME: Record<string, [string, string]> = {
 const actionText = (a: string) => (/^allow/i.test(a) ? t("허용") : /^deny|^drop/i.test(a) ? t("차단") : /^reject/i.test(a) ? t("거부") : a);
 const actionClass = (a: string) => (/^allow/i.test(a) ? "ok" : /^deny|^drop|^reject/i.test(a) ? "bad" : "");
 const fromText = (f: string) => (f === "Anywhere" ? t("모든 곳") : f);
+/** The "to" column: a rule with no port (a block of one source, for instance) applies to every port. */
+const toText = (to: string) => (to === "Anywhere" ? t("모든 포트") : to);
 
 /** One line of the ufw list as the user thinks of it: a rule, with its IPv4 and IPv6 copies together. */
 interface RuleGroup { key: string; v4: FwRule | null; v6: FwRule | null }
@@ -165,17 +167,25 @@ export function renderFirewall(container: HTMLElement, ov: Overview) {
       }
     };
 
-    const backendName = st.backend === "ufw" ? "ufw" : st.backend === "firewalld" ? "firewalld" : "";
+    const backendName = st.backend ?? "";
+    // nftables / iptables have no on/off switch: "on" = incoming traffic nothing allows is blocked (policy drop), rules apply either way.
+    const rawBased = st.backend === "nftables" || st.backend === "iptables";
+    const blocksByDefault = (d: string | null) => d === "deny" || d === "reject" || d === "drop";
     const sshNote = st.ssh_ports.length ? t("이 서버의 SSH 포트: {0}", st.ssh_ports.join(", ")) : "";
     const head = h("div", { class: "fw-head" },
       h("div", { class: "fw-title" }, t("{0} 의 방화벽", server.name), backendName ? h("span", { class: "muted" }, ` · ${backendName}`) : null),
       st.backend ? h("span", { class: `pill ${st.active ? "ok" : "warn"}` }, st.active ? t("켜짐") : t("꺼짐")) : null,
-      st.backend && st.default_in ? h("span", { class: "muted" }, t("들어오는 연결 기본: {0}", st.default_in === "deny" || st.default_in === "reject" ? t("차단 (허용한 것만 통과)") : st.default_in === "allow" ? t("허용 (차단한 것만 막힘)") : st.default_in)) : null,
+      st.backend && st.default_in ? h("span", { class: "muted" }, t("들어오는 연결 기본: {0}", blocksByDefault(st.default_in) ? t("차단 (허용한 것만 통과)") : st.default_in === "allow" || st.default_in === "accept" ? t("허용 (차단한 것만 막힘)") : st.default_in)) : null,
       h("span", { class: "spacer" }),
       st.backend ? h("button", { class: `btn small ${st.active ? "" : "primary"}`, type: "button", onclick: () => void apply(st.active ? { kind: "disable" } : { kind: "enable" },
-        st.active ? t("{0} 방화벽을 끕니다. 모든 포트가 열린 상태가 됩니다.", backendName) : t("{0} 방화벽을 켭니다. 켜기 전에 이 서버의 SSH 포트({1})를 먼저 허용하고, 허용하지 않은 들어오는 연결은 막힙니다.", backendName, st.ssh_ports.join(", ") || "?")) }, st.active ? t("끄기") : t("켜기")) : null);
+        st.active ? (rawBased ? t("{0} 의 들어오는 연결 기본을 '허용'으로 바꿉니다. 규칙은 그대로 두며, 막는 규칙이 있다면 그것만 적용됩니다.", backendName) : t("{0} 방화벽을 끕니다. 모든 포트가 열린 상태가 됩니다.", backendName)) : t("{0} 방화벽을 켭니다. 켜기 전에 이 서버의 SSH 포트({1})를 먼저 허용하고, 허용하지 않은 들어오는 연결은 막힙니다.", backendName, st.ssh_ports.join(", ") || "?")) }, st.active ? t("끄기") : t("켜기")) : null);
     statusEl.append(head);
     if (sshNote) statusEl.append(h("div", { class: "muted", style: "font-size:12px" }, `${sshNote}${st.active ? t(" — 이 포트의 허용 규칙을 지우면 접속이 막힐 수 있습니다.") : t(" — 켤 때 자동으로 허용됩니다.")}`));
+    if (rawBased) {
+      statusEl.append(h("div", { class: "muted", style: "font-size:12px" }, st.active
+        ? t("이 서버는 {0} 를 직접 쓰고 있습니다. 새 규칙은 목록 맨 위에 놓여 먼저 적용됩니다(나중에 만든 규칙이 우선).", backendName)
+        : t("이 서버는 {0} 를 직접 쓰고 있으며 들어오는 연결 기본이 '허용'입니다. 지금은 아래에 '차단' 규칙이 있을 때 그것만 적용됩니다. '켜기'를 누르면 SSH 포트와 기본 통신(이미 맺은 연결·loopback·ping·DHCP)을 먼저 허용한 뒤 기본을 '차단'으로 바꿉니다. 새 규칙은 목록 맨 위에 놓여 먼저 적용됩니다.", backendName)));
+    }
     statusEl.append(result);
 
     if (!st.backend) {
@@ -197,12 +207,12 @@ export function renderFirewall(container: HTMLElement, ov: Overview) {
     const table = h("div", { class: "fw-rules" });
     const remove = (r: FwRule) => {
       // ufw lists every rule twice (IPv4 and IPv6): delete the twin together with it.
-      const twins = st.backend === "ufw" ? rows.filter((x) => x.to === r.to && x.action === r.action && x.from === r.from) : [r];
+      const twins = st.backend === "ufw" || st.backend === "iptables" ? rows.filter((x) => x.to === r.to && x.action === r.action && x.from === r.from) : [r];
       const items = twins.map((x) => ({ id: x.id, expect: x.text }));
       const isSsh = /^allow/i.test(r.action) && st.ssh_ports.some((p) => r.to === `${p}` || r.to.startsWith(`${p}/`));
       void apply({ kind: "delete", items }, t("규칙 '{0} {1} {2}'을(를) 지웁니다.{3}{4}", r.to, actionText(r.action), fromText(r.from), twins.length > 1 ? t(" (IPv4·IPv6 항목을 함께)") : "", isSsh ? t("\n\n⚠ 이 서버의 SSH 포트 허용 규칙입니다. 지우면 접속이 막힐 수 있습니다(바꾼 뒤 확인에 실패하면 자동으로 되돌립니다).") : ""));
     };
-    if (!st.active) table.append(h("div", { class: "muted fw-empty" }, st.backend === "ufw" ? t("방화벽이 꺼져 있어서 지금은 규칙이 적용되지 않습니다. 켜면 허용한 포트만 열립니다.") : t("방화벽이 꺼져 있습니다. 먼저 켜세요.")));
+    if (!st.active && !rawBased) table.append(h("div", { class: "muted fw-empty" }, st.backend === "ufw" ? t("방화벽이 꺼져 있어서 지금은 규칙이 적용되지 않습니다. 켜면 허용한 포트만 열립니다.") : t("방화벽이 꺼져 있습니다. 먼저 켜세요.")));
     else if (!rows.length) table.append(h("div", { class: "muted fw-empty" }, t("규칙이 없습니다.")));
     else if (st.backend === "ufw") {
       // ufw checks the rules from the top and the first one that matches wins: the order is the priority.
@@ -291,7 +301,7 @@ export function renderFirewall(container: HTMLElement, ov: Overview) {
       table.append(h("div", { class: "fw-row fw-th" }, h("span", {}, t("대상 (포트)")), h("span", {}, t("동작")), h("span", {}, t("출발지")), h("span", {})));
       for (const r of rows) {
         table.append(h("div", { class: "fw-row" },
-          h("span", { class: "mono" }, r.to, r.v6 ? h("span", { class: "pill", style: "margin-left:6px" }, "IPv6") : null),
+          h("span", { class: "mono" }, toText(r.to), r.v6 ? h("span", { class: "pill", style: "margin-left:6px" }, "IPv6") : null),
           h("span", { class: `fw-act ${actionClass(r.action)}` }, actionText(r.action)),
           h("span", { class: "mono" }, fromText(r.from)),
           h("button", { class: "btn small ghost danger", type: "button", title: t("이 규칙 지우기"), onclick: () => void remove(r) }, "🗑")));
@@ -300,7 +310,7 @@ export function renderFirewall(container: HTMLElement, ov: Overview) {
     if (!(st.backend === "ufw" && st.active && rows.length)) statusEl.append(table);
 
     // ---- add a rule ----
-    if (st.backend === "ufw" || st.active) {
+    if (st.backend === "ufw" || rawBased || st.active) {
       const verb = h("select", {}, h("option", { value: "allow" }, t("허용")), h("option", { value: "deny" }, t("차단"))) as HTMLSelectElement;
       const port = h("input", { type: "text", placeholder: t("포트 (80 또는 6000-6007)"), spellcheck: false, style: "width:200px" }) as HTMLInputElement;
       const proto = h("select", {}, h("option", { value: "any" }, t("TCP·UDP 모두")), h("option", { value: "tcp" }, "TCP"), h("option", { value: "udp" }, "UDP")) as HTMLSelectElement;
@@ -311,7 +321,7 @@ export function renderFirewall(container: HTMLElement, ov: Overview) {
         if (/[-:]/.test(p) && proto.value === "any") { toast(t("포트 범위는 TCP 또는 UDP 를 골라야 합니다"), "err"); return; }
         const src = from.value.trim() || null;
         void apply({ kind: verb.value as "allow" | "deny", port: p, proto: proto.value as "tcp" | "udp" | "any", from: src },
-          ruleText(verb.value === "allow", p + (proto.value === "any" ? "" : "/" + proto.value), src));
+          ruleText(verb.value === "allow", p + (proto.value === "any" ? "" : "/" + proto.value), src, rawBased));
       };
       for (const el of [port, from]) el.addEventListener("keydown", (e) => { if ((e as KeyboardEvent).key === "Enter") go(); });
       statusEl.append(h("div", { class: "fw-add" },
@@ -320,6 +330,13 @@ export function renderFirewall(container: HTMLElement, ov: Overview) {
         h("div", { class: "lg-chips" }, h("span", { class: "muted" }, t("자주 쓰는 포트:")),
           ...PRESETS.map(([label, p, pr]) => h("button", { class: "pill lg-chip", type: "button", onclick: () => { port.value = p; proto.value = pr; port.focus(); } }, label))),
         h("div", { class: "muted", style: "font-size:12px" }, t("출발지를 적으면 그 주소(또는 네트워크)에서 오는 연결에만 적용됩니다. 예) 내부망만 DB 포트를 열 때: 3306 · TCP · 192.168.0.0/24"))));
+    }
+    if (rawBased && st.raw) {
+      const raw = st.raw;
+      statusEl.append(h("details", { class: "fw-rawbox" },
+        h("summary", {}, t("서버가 출력한 원본 보기 (nft list ruleset / iptables -S)")),
+        h("div", { class: "fw-raw-h" }, h("span", { class: "spacer" }), h("button", { class: "btn small", type: "button", onclick: () => { void copyText(raw); toast(t("복사했습니다")); } }, t("복사"))),
+        h("pre", { class: "fw-raw" }, raw)));
     }
     statusEl.append(h("div", { class: "muted", style: "font-size:12px;margin-top:6px" }, t("안전 장치: {0}", SAFE)));
   }

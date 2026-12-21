@@ -22,13 +22,17 @@ use std::time::Duration;
 pub enum FwBackend {
     Ufw,
     Firewalld,
+    /// A native nftables `input` chain (`nft`), managed by hand on servers without ufw/firewalld.
+    Nftables,
+    /// The classic `iptables` / `ip6tables` `INPUT` chain.
+    Iptables,
 }
 
 /// One rule as the user reads it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct FwRule {
     /// What to give back to delete it (ufw: the rule number; firewalld: `port:80/tcp`, `service:ssh`
-    /// or `rich:<text>`).
+    /// or `rich:<text>`; nftables: `nft:<handle>`; iptables: `v4:<number>` / `v6:<number>`).
     pub id: String,
     /// What it applies to, e.g. `22/tcp`, `80`, `ssh`.
     pub to: String,
@@ -38,8 +42,8 @@ pub struct FwRule {
     pub from: String,
     /// IPv6 twin of a ufw rule (the same rule is listed once for each family).
     pub v6: bool,
-    /// ufw: the rule's text as listed (spaces squeezed): give it back to delete, so a rule whose
-    /// number changed in the meantime is never deleted by mistake. firewalld: empty.
+    /// ufw / nftables / iptables: the rule's text as listed (spaces squeezed): give it back to delete, so a rule
+    /// whose number changed in the meantime is never deleted by mistake. firewalld: empty.
     pub text: String,
 }
 
@@ -56,7 +60,7 @@ pub struct FirewallStatus {
     pub admin: Admin,
     /// Firewall programs found on the server (`ufw`, `firewall-cmd`, `nft`, `iptables`).
     pub tools: Vec<String>,
-    /// The one we can manage (`None`: none of the two is installed).
+    /// The one we can manage (`None`: no firewall program is installed).
     pub backend: Option<FwBackend>,
     pub active: bool,
     /// What happens to incoming traffic nothing allows (`deny`, `allow`, `drop`, …).
@@ -65,7 +69,7 @@ pub struct FirewallStatus {
     pub ssh_ports: Vec<u16>,
     pub rules: Vec<FwRule>,
     pub note: Option<String>,
-    /// nftables / iptables as the server prints them: shown read-only when neither ufw nor firewalld is there.
+    /// nftables / iptables as the server prints them (the original, next to ESS's own list of the rules).
     pub raw: Option<String>,
 }
 
@@ -141,18 +145,20 @@ pub struct FwPaths {
     pub ssh_ports: String,
     /// Seconds the server waits for our confirmation before it undoes the change itself.
     pub restore_after_secs: u32,
+    /// `/etc` of the server: where the rules of nftables / iptables are kept for the next boot.
+    pub etc_dir: String,
 }
 
 impl Default for FwPaths {
     fn default() -> Self {
-        Self { backup_dir: "/var/lib/ess-fw".into(), ufw_dir: "/etc/ufw".into(), bin_dir: String::new(), ssh_ports: String::new(), restore_after_secs: 90 }
+        Self { backup_dir: "/var/lib/ess-fw".into(), ufw_dir: "/etc/ufw".into(), bin_dir: String::new(), ssh_ports: String::new(), restore_after_secs: 90, etc_dir: "/etc".into() }
     }
 }
 
 impl FwPaths {
     fn check(&self) -> Result<()> {
         let bad = |s: &str| s.chars().any(|c| matches!(c, '\'' | '\n' | '\r' | '\0' | '`' | '$' | '\\' | '"' | ';' | '&' | '|'));
-        if [&self.backup_dir, &self.ufw_dir, &self.bin_dir].into_iter().any(|s| bad(s)) || self.ssh_ports.chars().any(|c| !(c.is_ascii_digit() || c == ' ')) {
+        if [&self.backup_dir, &self.ufw_dir, &self.bin_dir, &self.etc_dir].into_iter().any(|s| bad(s)) || self.ssh_ports.chars().any(|c| !(c.is_ascii_digit() || c == ' ')) {
             return Err(Error::Invalid("unsafe character in a path".into()));
         }
         Ok(())
@@ -163,6 +169,8 @@ impl FwPaths {
         text.replace("@BIN@", &bin)
             .replace("@BACKUP@", &self.backup_dir)
             .replace("@UFWDIR@", &self.ufw_dir)
+            .replace("@ETC@", &self.etc_dir)
+            .replace("@NFTTARGET@", NFT_TARGET_FN)
             .replace("@DELAY@", &self.restore_after_secs.to_string())
             .replace("@SSHPORTS@", &self.ssh_ports)
     }
@@ -227,9 +235,29 @@ fn safe_text(t: &str, extra: &str) -> bool {
     !t.is_empty() && t.len() <= 300 && t.chars().all(|c| c.is_ascii_alphanumeric() || " ./:_-#,()".contains(c) || extra.contains(c))
 }
 
+/// Text copied from a listing that goes inside single quotes: anything but a quote or a control character.
+fn quote_ok(t: &str) -> bool {
+    !t.is_empty() && t.len() <= 600 && !t.chars().any(|c| c == '\'' || c.is_control())
+}
+
 fn squeeze(t: &str) -> String {
     t.split_whitespace().collect::<Vec<_>>().join(" ")
 }
+
+/// Shell function: prints `family table chain` of the nftables `input` chain ESS manages (nothing when there is none).
+/// The chains that iptables-nft makes (`INPUT`, upper case) and those of other tools (fail2ban, docker, …) are skipped;
+/// the table called `filter` comes first, ESS's own table (`ess_fw`) last. The status and the change use the same
+/// function so both talk about the same chain.
+const NFT_TARGET_FN: &str = r#"nft_target() {
+  nft list ruleset 2>/dev/null | awk '
+    $1=="table"{fam=$2; tab=$3}
+    $1=="chain"{ch=$2}
+    /type filter hook input/ && ch!="INPUT" {
+      if (tab ~ /^(f2b|crowdsec|cs-|sshguard|fail2ban|firewalld|docker|kube|cali|cilium|nixos-fw)/) next
+      rank = (tab=="filter") ? 1 : (tab=="ess_fw" ? 8 : 2)
+      print rank, fam, tab, ch
+    }' | sort | head -n 1 | cut -d' ' -f2-
+}"#;
 
 // ---- reading --------------------------------------------------------------------------------------
 
@@ -237,6 +265,7 @@ fn status_script(paths: &FwPaths) -> String {
     paths.fill(
         r#"LC_ALL=C; export LC_ALL
 PATH="@BIN@$PATH:/usr/sbin:/sbin:/usr/local/sbin"; export PATH
+@NFTTARGET@
 for t in ufw firewall-cmd nft iptables; do command -v $t >/dev/null 2>&1 && echo "ESS_TOOL=$t"; done
 if [ -n '@SSHPORTS@' ]; then for p in @SSHPORTS@; do echo "ESS_SSHPORT=$p"; done
 elif command -v sshd >/dev/null 2>&1; then sshd -T 2>/dev/null | awk '$1=="port"{print "ESS_SSHPORT=" $2}'; fi
@@ -244,11 +273,17 @@ if command -v ufw >/dev/null 2>&1; then
   echo ESS_UFW_BEGIN; ufw status numbered 2>&1; echo ESS_UFW_END
   echo ESS_UFWV_BEGIN; ufw status verbose 2>&1; echo ESS_UFWV_END
 fi
-if command -v nft >/dev/null 2>&1; then echo ESS_NFT_BEGIN; nft list ruleset 2>&1 | head -n 400; echo ESS_NFT_END; fi
+if command -v nft >/dev/null 2>&1; then
+  echo ESS_NFT_BEGIN; nft list ruleset 2>&1 | head -n 400; echo ESS_NFT_END
+  set -- $(nft_target)
+  if [ -n "$3" ]; then echo "ESS_NFT_TARGET=$1 $2 $3"; echo ESS_NFTC_BEGIN; nft -a list chain "$1" "$2" "$3" 2>&1 | head -n 400; echo ESS_NFTC_END; fi
+fi
 if command -v iptables >/dev/null 2>&1; then
   echo ESS_IPT_BEGIN; iptables -S 2>&1 | head -n 300
   if command -v ip6tables >/dev/null 2>&1; then echo '# ip6tables'; ip6tables -S 2>&1 | head -n 200; fi
   echo ESS_IPT_END
+  echo ESS_IPT4_BEGIN; iptables -S INPUT 2>&1 | head -n 400; echo ESS_IPT4_END
+  if command -v ip6tables >/dev/null 2>&1; then echo ESS_IPT6_BEGIN; ip6tables -S INPUT 2>&1 | head -n 400; echo ESS_IPT6_END; fi
 fi
 if command -v firewall-cmd >/dev/null 2>&1; then
   echo "ESS_FWD_STATE=$(firewall-cmd --state 2>&1 | head -n 1)"
@@ -273,6 +308,257 @@ fn between<'a>(text: &'a str, begin: &str, end: &str) -> Vec<&'a str> {
         } else if inside {
             out.push(l);
         }
+    }
+    out
+}
+
+/// A table / chain name as nft prints it (no quoting needed, nothing a shell would treat specially).
+fn name_ok(w: &str) -> bool {
+    !w.is_empty() && w.len() <= 64 && w.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+}
+
+/// What the server printed for nftables and iptables, kept next to the parsed rules (and used alone when neither is managed).
+fn raw_listing(out: &str) -> Option<String> {
+    let nft = between(out, "ESS_NFT_BEGIN", "ESS_NFT_END");
+    let ipt = between(out, "ESS_IPT_BEGIN", "ESS_IPT_END");
+    let mut raw = String::new();
+    if !nft.is_empty() {
+        raw.push_str("# nftables (nft list ruleset)\n");
+        raw.push_str(&nft.join("\n"));
+        raw.push('\n');
+    }
+    if !ipt.is_empty() {
+        if !raw.is_empty() {
+            raw.push('\n');
+        }
+        raw.push_str("# iptables (iptables -S)\n");
+        raw.push_str(&ipt.join("\n"));
+        raw.push('\n');
+    }
+    (!raw.is_empty()).then_some(raw)
+}
+
+/// `counter packets 12 bytes 800` changes all the time: it is written as plain `counter` so a rule keeps reading the same.
+fn strip_counters(text: &str) -> String {
+    let t: Vec<&str> = text.split_whitespace().collect();
+    let mut out: Vec<&str> = Vec::new();
+    let mut i = 0;
+    while i < t.len() {
+        if t[i] == "counter" && t.get(i + 1) == Some(&"packets") && t.get(i + 3) == Some(&"bytes") {
+            out.push("counter");
+            i += 5;
+        } else {
+            out.push(t[i]);
+            i += 1;
+        }
+    }
+    out.join(" ")
+}
+
+/// The value after a keyword in a token list: one word, or the words of `{ a, b }` joined with commas.
+fn take_value(t: &[&str], i: &mut usize) -> String {
+    if t.get(*i) == Some(&"{") {
+        let mut parts = Vec::new();
+        *i += 1;
+        while *i < t.len() && t[*i] != "}" {
+            let w = t[*i].trim_matches(',');
+            if !w.is_empty() {
+                parts.push(w.to_string());
+            }
+            *i += 1;
+        }
+        *i += 1;
+        parts.join(",")
+    } else {
+        let v = t.get(*i).map(|w| w.trim_matches(',').to_string()).unwrap_or_default();
+        *i += 1;
+        v
+    }
+}
+
+/// How a rule reads for the user, from the words of the rule: (to, action, from).
+struct Reading {
+    proto: Option<String>,
+    port: Option<String>,
+    from: Option<String>,
+    /// Anything the form cannot express (an interface, a connection state, …).
+    other: Vec<String>,
+    /// ACCEPT / DROP / REJECT or the target of a jump.
+    verdict: String,
+}
+
+/// Words that do nothing to who or what the rule applies to.
+fn is_basic(text: &str) -> bool {
+    let t = text.to_ascii_lowercase();
+    let t = t.as_str();
+    t.contains("ct state")
+        || t.contains("ctstate")
+        || t.contains("--state")
+        || t.contains("icmp")
+        || t.contains("iif \"lo\"")
+        || t.contains("iifname \"lo\"")
+        || t.contains("-i lo")
+        || t.contains("iif lo")
+}
+
+fn describe(r: &Reading, text: &str) -> (String, String, String) {
+    let verdict = r.verdict.to_ascii_lowercase();
+    let allow = matches!(verdict.as_str(), "accept");
+    let deny = matches!(verdict.as_str(), "drop");
+    let reject = matches!(verdict.as_str(), "reject");
+    let from = r.from.clone().or_else(|| if r.other.is_empty() { None } else { Some(r.other.join(" ")) }).unwrap_or_else(|| "Anywhere".into());
+    // A rule about a port reads as one; one about a source only reads "from there to anywhere".
+    let plain = r.port.is_some() || (r.proto.is_none() && r.other.is_empty());
+    let to = match (&r.port, &r.proto) {
+        (Some(p), Some(pr)) => format!("{p}/{pr}"),
+        (Some(p), None) => p.clone(),
+        _ if plain => "Anywhere".into(),
+        _ => squeeze(text),
+    };
+    let kind = if allow { "ALLOW" } else if deny { "DENY" } else if reject { "REJECT" } else { "" };
+    let action = if kind.is_empty() {
+        format!("→ {}", r.verdict)
+    } else if plain || r.port.is_some() {
+        kind.to_string()
+    } else if is_basic(text) {
+        // Housekeeping (answers to our own connections, loopback, ping): not a statement about a port.
+        format!("{}(기본)", match kind { "ALLOW" => "허용", "DENY" => "차단", _ => "거부" })
+    } else {
+        kind.to_string()
+    };
+    (to, action, from)
+}
+
+/// One line of `nft -a list chain …` → a rule (header, policy and `}` lines are not rules).
+fn parse_nft_rule(line: &str) -> Option<FwRule> {
+    let t = line.trim();
+    let (body, handle) = t.rsplit_once(" # handle ")?;
+    let handle: u64 = handle.trim().parse().ok()?;
+    let body = strip_counters(body);
+    let first = body.split_whitespace().next()?;
+    if matches!(first, "chain" | "type" | "table" | "set" | "map" | "}" | "{") {
+        return None;
+    }
+    let toks: Vec<&str> = body.split_whitespace().collect();
+    let mut r = Reading { proto: None, port: None, from: None, other: vec![], verdict: String::new() };
+    let mut i = 0;
+    while i < toks.len() {
+        match toks[i] {
+            "accept" | "drop" | "reject" if r.verdict.is_empty() => {
+                r.verdict = toks[i].to_string();
+                break;
+            }
+            "jump" | "goto" if r.verdict.is_empty() => {
+                r.verdict = toks.get(i + 1).copied().unwrap_or("?").to_string();
+                break;
+            }
+            "ip" | "ip6" if toks.get(i + 1) == Some(&"saddr") => {
+                i += 2;
+                r.from = Some(take_value(&toks, &mut i));
+            }
+            "tcp" | "udp" | "sctp" | "th" if toks.get(i + 1) == Some(&"dport") => {
+                if toks[i] != "th" {
+                    r.proto = Some(toks[i].to_string());
+                }
+                i += 2;
+                r.port = Some(take_value(&toks, &mut i));
+            }
+            "meta" if toks.get(i + 1) == Some(&"l4proto") => {
+                i += 2;
+                let v = take_value(&toks, &mut i);
+                if v.contains("icmp") {
+                    r.other.push(format!("l4proto {v}"));
+                } else if !v.contains(',') {
+                    r.proto = Some(v);
+                }
+            }
+            "counter" | "log" => i += 1,
+            "comment" => {
+                // The comment's text (quoted) is not a condition.
+                i += 1;
+                if toks.get(i).is_some_and(|w| w.starts_with('"') && !(w.len() > 1 && w.ends_with('"'))) {
+                    while i < toks.len() && !toks[i].ends_with('"') {
+                        i += 1;
+                    }
+                }
+                i += 1;
+            }
+            w => {
+                r.other.push(w.to_string());
+                i += 1;
+            }
+        }
+    }
+    if r.verdict.is_empty() {
+        return None;
+    }
+    let (to, action, from) = describe(&r, &body);
+    Some(FwRule { id: format!("nft:{handle}"), to, action, from, v6: false, text: body })
+}
+
+/// `iptables -S INPUT` output → rules (`id` = `v4:<number>` / `v6:<number>`, the number counted among the `-A INPUT` lines).
+fn parse_iptables_rules(lines: &[&str], v6: bool) -> Vec<FwRule> {
+    let mut out = Vec::new();
+    let mut n = 0u32;
+    for l in lines {
+        let Some(spec) = l.trim().strip_prefix("-A INPUT ") else { continue };
+        n += 1;
+        let text = squeeze(spec);
+        let toks: Vec<&str> = text.split_whitespace().collect();
+        let mut r = Reading { proto: None, port: None, from: None, other: vec![], verdict: String::new() };
+        let mut i = 0;
+        while i < toks.len() {
+            match toks[i] {
+                "-j" | "-g" => {
+                    r.verdict = toks.get(i + 1).copied().unwrap_or("?").to_string();
+                    break;
+                }
+                "-s" | "--source" => {
+                    r.from = toks.get(i + 1).map(|s| s.to_string());
+                    i += 2;
+                }
+                "-p" | "--protocol" => {
+                    let p = toks.get(i + 1).copied().unwrap_or("").to_string();
+                    if p.contains("icmp") {
+                        r.other.push(format!("-p {p}"));
+                    } else {
+                        r.proto = Some(p);
+                    }
+                    i += 2;
+                }
+                "--dport" | "--dports" | "--destination-port" | "--destination-ports" => {
+                    r.port = toks.get(i + 1).map(|s| s.to_string());
+                    i += 2;
+                }
+                "-m" | "--match" => {
+                    // tcp / udp / multiport / comment are not conditions of their own.
+                    match toks.get(i + 1).copied().unwrap_or("") {
+                        "tcp" | "udp" | "multiport" | "comment" | "limit" | "hashlimit" | "recent" => {}
+                        m => r.other.push(format!("-m {m}")),
+                    }
+                    i += 2;
+                }
+                "--comment" => {
+                    i += 1;
+                    if toks.get(i).is_some_and(|w| w.starts_with('"') && !(w.len() > 1 && w.ends_with('"'))) {
+                        while i < toks.len() && !toks[i].ends_with('"') {
+                            i += 1;
+                        }
+                    }
+                    i += 1;
+                }
+                w => {
+                    r.other.push(w.to_string());
+                    i += 1;
+                }
+            }
+        }
+        if r.verdict.is_empty() {
+            continue;
+        }
+        // `-m conntrack --ctstate RELATED,ESTABLISHED` etc.: the words after a module are its settings.
+        let (to, action, from) = describe(&r, &text);
+        out.push(FwRule { id: format!("{}:{n}", if v6 { "v6" } else { "v4" }), to, action, from, v6, text });
     }
     out
 }
@@ -330,10 +616,20 @@ pub(crate) fn parse_status(out: &str, admin: Admin) -> FirewallStatus {
     let fwd_state = out.lines().find_map(|l| l.strip_prefix("ESS_FWD_STATE=")).map(str::trim).unwrap_or("");
     let fwd_running = fwd_state == "running";
     // ufw wins unless it is off while firewalld is the one running.
+    let nft_target = out.lines().find_map(|l| l.strip_prefix("ESS_NFT_TARGET=")).map(|t| t.split_whitespace().map(str::to_string).collect::<Vec<_>>()).filter(|t| t.len() == 3 && t.iter().all(|w| name_ok(w)));
+    let ipt4 = between(out, "ESS_IPT4_BEGIN", "ESS_IPT4_END");
+    let ipt_readable = ipt4.iter().any(|l| l.trim().starts_with("-P INPUT "));
     st.backend = if has("ufw") && (ufw_active || !fwd_running) {
         Some(FwBackend::Ufw)
     } else if has("firewall-cmd") {
         Some(FwBackend::Firewalld)
+    } else if nft_target.is_some() {
+        // A real nftables `input` chain: that is where the rules are. (iptables-nft only fills `INPUT` chains.)
+        Some(FwBackend::Nftables)
+    } else if has("iptables") && ipt_readable {
+        Some(FwBackend::Iptables)
+    } else if has("nft") {
+        Some(FwBackend::Nftables)
     } else {
         None
     };
@@ -377,39 +673,31 @@ pub(crate) fn parse_status(out: &str, admin: Admin) -> FirewallStatus {
                 st.default_in = Some(FIREWALLD_DEFAULT_IN.into());
             }
         }
+        Some(FwBackend::Nftables) => {
+            let lines = between(out, "ESS_NFTC_BEGIN", "ESS_NFTC_END");
+            // `policy drop;` on the chain's own line is "the firewall is on".
+            let policy = lines.iter().find(|l| l.contains("hook input")).and_then(|l| l.split("policy ").nth(1)).map(|p| p.trim().trim_end_matches(';').trim().to_ascii_lowercase());
+            st.active = policy.as_deref().is_some_and(|p| matches!(p, "drop" | "reject"));
+            st.default_in = Some(policy.unwrap_or_else(|| "accept".into()));
+            st.rules = lines.iter().filter_map(|l| parse_nft_rule(l)).collect();
+        }
+        Some(FwBackend::Iptables) => {
+            let ipt6 = between(out, "ESS_IPT6_BEGIN", "ESS_IPT6_END");
+            let policy = ipt4.iter().find_map(|l| l.trim().strip_prefix("-P INPUT ")).map(|p| p.trim().to_ascii_lowercase());
+            st.active = policy.as_deref().is_some_and(|p| matches!(p, "drop" | "reject"));
+            st.default_in = Some(policy.unwrap_or_else(|| "accept".into()));
+            st.rules = parse_iptables_rules(&ipt4, false);
+            st.rules.extend(parse_iptables_rules(&ipt6, true));
+        }
         None => {}
     }
+    if matches!(st.backend, Some(FwBackend::Nftables | FwBackend::Iptables)) {
+        st.raw = raw_listing(out);
+    }
     if st.backend.is_none() {
-        let nft = between(out, "ESS_NFT_BEGIN", "ESS_NFT_END");
-        let ipt = between(out, "ESS_IPT_BEGIN", "ESS_IPT_END");
-        let mut raw = String::new();
-        if !nft.is_empty() {
-            raw.push_str("# nftables (nft list ruleset)\n");
-            raw.push_str(&nft.join("\n"));
-            raw.push('\n');
-        }
-        if !ipt.is_empty() {
-            if !raw.is_empty() {
-                raw.push('\n');
-            }
-            raw.push_str("# iptables (iptables -S)\n");
-            raw.push_str(&ipt.join("\n"));
-            raw.push('\n');
-        }
-        if !raw.is_empty() {
-            // What incoming traffic meets when no rule matches, read from the same text.
-            let policy = ipt.iter().find_map(|l| l.trim().strip_prefix("-P INPUT ")).map(|p| p.trim().to_ascii_lowercase()).or_else(|| {
-                nft.iter().find(|l| l.contains("hook input")).and_then(|l| l.split("policy ").nth(1)).map(|p| p.trim_end_matches(';').trim().to_ascii_lowercase())
-            });
-            st.active = policy.as_deref().is_some_and(|p| matches!(p, "drop" | "reject")) || ipt.iter().any(|l| l.trim_start().starts_with("-A ")) || nft.iter().any(|l| {
-                let l = l.trim();
-                l.ends_with(" accept") || l.ends_with(" drop") || l.ends_with(" reject")
-            });
-            st.default_in = policy;
-            st.raw = Some(raw);
-        }
-        st.note = Some(if has("nft") || has("iptables") {
-            "이 서버에는 ufw·firewalld 가 없고 nftables/iptables 만 있습니다. 규칙은 아래에 서버가 출력한 그대로 읽기 전용으로 보여 줍니다(아직 여기서 바꾸지는 못합니다). 간편하게 쓰려면 ufw 를 설치하세요.".into()
+        st.raw = raw_listing(out);
+        st.note = Some(if has("iptables") && !ipt_readable {
+            "iptables 가 있지만 규칙을 읽지 못했습니다(커널 모듈이 없거나 권한 문제일 수 있습니다). 서버에서 sudo iptables -S 를 직접 실행해 보세요.".into()
         } else {
             "이 서버에서 방화벽 프로그램을 찾지 못했습니다. ufw 를 설치하면 여기서 설정할 수 있습니다.".into()
         });
@@ -478,6 +766,40 @@ fn commands(backend: FwBackend, action: &FwAction) -> Result<Vec<String>> {
                         (Some((s, _)), "any") => format!("ufw {verb} from {s} to any port {range}"),
                         (Some((s, _)), p) => format!("ufw {verb} proto {p} from {s} to any port {range}"),
                     }));
+                }
+                FwBackend::Nftables => {
+                    let range = match hi { Some(h) => format!("{lo}-{h}"), None => lo.to_string() };
+                    let protos: Vec<&str> = if proto == "any" { vec!["tcp", "udp"] } else { vec![proto] };
+                    let verdict = if allow { "accept" } else { "drop" };
+                    let saddr = match &src { Some((s, true)) => format!("ip6 saddr {s} "), Some((s, false)) => format!("ip saddr {s} "), None => String::new() };
+                    for p in protos {
+                        let rule = format!("{saddr}{p} dport {range} {verdict}");
+                        // A rule that is already there is not added a second time.
+                        v.push(format!("nft_has '{rule}' || {}", run(format!("nft insert rule $F $T $C {rule}"))));
+                    }
+                }
+                FwBackend::Iptables => {
+                    let range = match hi { Some(h) => format!("{lo}:{h}"), None => lo.to_string() };
+                    let protos: Vec<&str> = if proto == "any" { vec!["tcp", "udp"] } else { vec![proto] };
+                    let target = if allow { "ACCEPT" } else { "DROP" };
+                    let (v4, v6) = match &src { Some((_, true)) => (false, true), Some(_) => (true, false), None => (true, true) };
+                    let s = src.as_ref().map(|(s, _)| format!("-s {s} ")).unwrap_or_default();
+                    for p in protos {
+                        let args = format!("{s}-p {p} --dport {range} -j {target}");
+                        if v4 {
+                            v.push(run(format!("{{ i4 -C INPUT {args} >/dev/null 2>&1 || i4 -I INPUT 1 {args}; }}")));
+                        }
+                        if v6 {
+                            let add = run(format!("{{ i6 -C INPUT {args} >/dev/null 2>&1 || i6 -I INPUT 1 {args}; }}"));
+                            if v4 {
+                                // No source: both families; a server without IPv6 gets the IPv4 rule only.
+                                v.push(format!("if [ \"$HAS6\" = 1 ]; then {add}; fi"));
+                            } else {
+                                v.push("[ \"$HAS6\" = 1 ] || fail ESS_ERR_CMD \"이 서버에서는 ip6tables 를 쓸 수 없습니다\"".into());
+                                v.push(add);
+                            }
+                        }
+                    }
                 }
                 FwBackend::Firewalld => {
                     let range = match hi { Some(h) => format!("{lo}-{h}"), None => lo.to_string() };
@@ -627,14 +949,95 @@ fn commands(backend: FwBackend, action: &FwAction) -> Result<Vec<String>> {
                 }
             }
         }
+        (FwBackend::Nftables, FwAction::Delete { items }) => {
+            if items.is_empty() {
+                return Err(Error::Invalid("nothing to delete".into()));
+            }
+            for it in items {
+                let handle: u64 = it.id.strip_prefix("nft:").and_then(|h| h.parse().ok()).ok_or_else(|| Error::Invalid("bad rule id".into()))?;
+                let expect = squeeze(&it.expect);
+                if !quote_ok(&expect) {
+                    return Err(Error::Invalid("unusual characters in the rule text".into()));
+                }
+                // The rule with that handle must still read the way it was shown.
+                v.push(format!(
+                    "cur=$(nft -a list chain $F $T $C 2>&1 | grep -E ' # handle {handle}$' | grep -v '^[[:space:]]*chain ' | head -n 1 | sed -E 's/ # handle [0-9]+$//; s/counter packets [0-9]+ bytes [0-9]+/counter/' | tr -s '[:space:]' ' ' | sed -E 's/^ //; s/ $//')\n[ \"$cur\" = '{expect}' ] || fail ESS_ERR_CHANGED"
+                ));
+                v.push(run(format!("nft delete rule $F $T $C handle {handle}")));
+            }
+        }
+        (FwBackend::Iptables, FwAction::Delete { items }) => {
+            // (family, number, text); highest number first, since deleting one renumbers the ones after it.
+            let mut rows: Vec<(bool, u32, String)> = Vec::new();
+            for it in items {
+                let (fam, n) = it.id.split_once(':').ok_or_else(|| Error::Invalid("bad rule id".into()))?;
+                let v6 = match fam {
+                    "v4" => false,
+                    "v6" => true,
+                    _ => return Err(Error::Invalid("bad rule id".into())),
+                };
+                let n: u32 = n.parse().ok().filter(|n| *n >= 1 && *n < 10_000).ok_or_else(|| Error::Invalid("bad rule number".into()))?;
+                let expect = squeeze(&it.expect);
+                if !quote_ok(&expect) {
+                    return Err(Error::Invalid("unusual characters in the rule text".into()));
+                }
+                rows.push((v6, n, expect));
+            }
+            if rows.is_empty() {
+                return Err(Error::Invalid("nothing to delete".into()));
+            }
+            rows.sort_by_key(|b| (b.0, std::cmp::Reverse(b.1)));
+            rows.dedup_by_key(|x| (x.0, x.1));
+            for (v6, n, expect) in rows {
+                let f = if v6 { "i6" } else { "i4" };
+                v.push(format!(
+                    "cur=$({f} -S INPUT 2>&1 | grep '^-A INPUT ' | sed -n '{n}p' | sed 's/^-A INPUT //' | tr -s '[:space:]' ' ' | sed -E 's/^ //; s/ $//')\n[ \"$cur\" = '{expect}' ] || fail ESS_ERR_CHANGED"
+                ));
+                v.push(run(format!("{f} -D INPUT {n}")));
+            }
+        }
+        (FwBackend::Nftables, FwAction::Enable) => {
+            v.push("ports=$(ssh_ports); [ -n \"$ports\" ] || fail ESS_ERR_NOSSHPORT".into());
+            // Answers to our own connections, loopback, ping and the address the server gets from DHCP must keep working.
+            for base in ["ct state established,related accept", "iif lo accept|iif \"lo\" accept", "meta l4proto icmp accept", "udp dport { 68, 546 } accept"] {
+                let (cmd, shown) = base.split_once('|').unwrap_or((base, base));
+                v.push(format!("nft_has '{shown}' || {}", run(format!("nft insert rule $F $T $C {cmd}"))));
+            }
+            v.push(format!("case $F in inet|ip6) nft_has 'meta l4proto ipv6-icmp accept' || {};; esac", run("nft insert rule $F $T $C meta l4proto ipv6-icmp accept".into())));
+            v.push(format!("for p in $ports; do nft_has \"tcp dport $p accept\" || {}; done", run("nft insert rule $F $T $C tcp dport \"$p\" accept".into())));
+            v.push(run("nft chain $F $T $C '{ policy drop; }'".into()));
+        }
+        (FwBackend::Nftables, FwAction::Disable) => v.push(run("nft chain $F $T $C '{ policy accept; }'".into())),
+        (FwBackend::Iptables, FwAction::Enable) => {
+            v.push("ports=$(ssh_ports); [ -n \"$ports\" ] || fail ESS_ERR_NOSSHPORT".into());
+            let add = |fam: &str, args: &str| format!("{{ {fam} -C INPUT {args} >/dev/null 2>&1 || {fam} -I INPUT 1 {args}; }}");
+            let both = |args: &str, v: &mut Vec<String>| {
+                v.push(run(add("i4", args)));
+                v.push(format!("if [ \"$HAS6\" = 1 ]; then {}; fi", run(add("i6", args))));
+            };
+            // Answers to our own connections, loopback, ping and the address the server gets from DHCP must keep working.
+            v.push(run("{ i4 -C INPUT -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT >/dev/null 2>&1 || i4 -I INPUT 1 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT 2>/dev/null || i4 -I INPUT 1 -m state --state RELATED,ESTABLISHED -j ACCEPT; }".into()));
+            v.push(format!("if [ \"$HAS6\" = 1 ]; then {}; fi", run("{ i6 -C INPUT -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT >/dev/null 2>&1 || i6 -I INPUT 1 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT 2>/dev/null || i6 -I INPUT 1 -m state --state RELATED,ESTABLISHED -j ACCEPT; }".into())));
+            both("-i lo -j ACCEPT", &mut v);
+            v.push(run(add("i4", "-p icmp -j ACCEPT")));
+            v.push(run(add("i4", "-p udp --sport 67 --dport 68 -j ACCEPT")));
+            v.push(format!("if [ \"$HAS6\" = 1 ]; then {}; {}; fi", run(add("i6", "-p ipv6-icmp -j ACCEPT")), run(add("i6", "-p udp -d fe80::/64 --dport 546 -j ACCEPT"))));
+            v.push(format!("for p in $ports; do {}; if [ \"$HAS6\" = 1 ]; then {}; fi; done", run(add("i4", "-p tcp --dport \"$p\" -j ACCEPT")), run(add("i6", "-p tcp --dport \"$p\" -j ACCEPT"))));
+            v.push(run("i4 -P INPUT DROP".into()));
+            v.push(format!("if [ \"$HAS6\" = 1 ]; then {}; fi", run("i6 -P INPUT DROP".into())));
+        }
+        (FwBackend::Iptables, FwAction::Disable) => {
+            v.push(run("i4 -P INPUT ACCEPT".into()));
+            v.push(format!("if [ \"$HAS6\" = 1 ]; then {}; fi", run("i6 -P INPUT ACCEPT".into())));
+        }
         (FwBackend::Ufw, FwAction::Enable) => {
             v.push("ports=$(ssh_ports); [ -n \"$ports\" ] || fail ESS_ERR_NOSSHPORT".into());
             v.push(format!("for p in $ports; do {}; done", run("ufw allow \"$p/tcp\"".into())));
             v.push(run("ufw --force enable".into()));
         }
         (FwBackend::Ufw, FwAction::Disable) => v.push(run("ufw --force disable".into())),
-        (FwBackend::Firewalld, FwAction::Reorder { .. }) => {
-            return Err(Error::Invalid("firewalld rules have no order".into()));
+        (_, FwAction::Reorder { .. }) => {
+            return Err(Error::Invalid("only ufw rules can be reordered here".into()));
         }
         (FwBackend::Firewalld, FwAction::Enable) => {
             v.push("ports=$(ssh_ports); [ -n \"$ports\" ] || fail ESS_ERR_NOSSHPORT".into());
@@ -652,6 +1055,22 @@ fn rollback_body(backend: FwBackend) -> &'static str {
             r#"if [ "${1:-}" = delayed ]; then sleep "$DELAY"; [ -f "$B/pending" ] || exit 0; fi
 if [ -d "$B/ufw" ]; then cp -a "$B/ufw/." "$UFWDIR/"; fi
 if [ "$(cat "$B/was" 2>/dev/null)" = active ]; then ufw --force reload >/dev/null 2>&1; else ufw --force disable >/dev/null 2>&1; fi
+rm -f "$B/pending"
+echo ESS_ROLLED_BACK
+"#
+        }
+        FwBackend::Nftables => {
+            r#"if [ "${1:-}" = delayed ]; then sleep "$DELAY"; [ -f "$B/pending" ] || exit 0; fi
+read F T C mode < "$B/nft.meta" 2>/dev/null
+if [ "$mode" = new ]; then nft delete table "$F" "$T" >/dev/null 2>&1; else nft -f "$B/nft.rules" >/dev/null 2>&1; fi
+rm -f "$B/pending"
+echo ESS_ROLLED_BACK
+"#
+        }
+        FwBackend::Iptables => {
+            r#"if [ "${1:-}" = delayed ]; then sleep "$DELAY"; [ -f "$B/pending" ] || exit 0; fi
+if [ -s "$B/ipt4.rules" ]; then iptables-restore < "$B/ipt4.rules" >/dev/null 2>&1; fi
+if [ -s "$B/ipt6.rules" ]; then ip6tables-restore < "$B/ipt6.rules" >/dev/null 2>&1; fi
 rm -f "$B/pending"
 echo ESS_ROLLED_BACK
 "#
@@ -687,6 +1106,32 @@ was=stopped; [ "$(firewall-cmd --state 2>/dev/null)" = running ] && was=running
 echo "$was" > "$B/was"
 "#
         }
+        FwBackend::Nftables => {
+            r#"command -v nft >/dev/null 2>&1 || { echo ESS_ERR_NOTOOL; exit 0; }
+@NFTTARGET@
+nft_has() { nft list chain $F $T $C 2>/dev/null | sed -E 's/^[[:space:]]+//; s/ counter packets [0-9]+ bytes [0-9]+//' | grep -qxF -- "$1"; }
+set -- $(nft_target); F=$1; T=$2; C=$3
+if [ -n "$C" ]; then
+  { echo "add table $F $T"; echo "delete table $F $T"; nft list table "$F" "$T"; } > "$B/nft.rules" 2>/dev/null || { echo ESS_ERR_CMD "could not read the nftables rules"; exit 0; }
+  echo "$F $T $C keep" > "$B/nft.meta"
+else
+  F=inet; T=ess_fw; C=input
+  echo "$F $T $C new" > "$B/nft.meta"
+  o=$(nft add table "$F" "$T" 2>&1 && nft add chain "$F" "$T" "$C" '{ type filter hook input priority 0; policy accept; }' 2>&1) || { nft delete table "$F" "$T" >/dev/null 2>&1; echo ESS_ERR_CMD "$o"; exit 0; }
+fi
+"#
+        }
+        FwBackend::Iptables => {
+            r#"command -v iptables >/dev/null 2>&1 && command -v iptables-save >/dev/null 2>&1 && command -v iptables-restore >/dev/null 2>&1 || { echo ESS_ERR_NOTOOL; exit 0; }
+W=; iptables -w -S INPUT >/dev/null 2>&1 && W=-w
+i4() { iptables $W "$@"; }
+i6() { ip6tables $W "$@"; }
+HAS6=0; if command -v ip6tables >/dev/null 2>&1 && command -v ip6tables-save >/dev/null 2>&1 && ip6tables $W -S INPUT >/dev/null 2>&1; then HAS6=1; fi
+iptables-save -t filter > "$B/ipt4.rules" 2>/dev/null || { echo ESS_ERR_CMD "could not read the iptables rules"; exit 0; }
+: > "$B/ipt6.rules"
+if [ "$HAS6" = 1 ]; then ip6tables-save -t filter > "$B/ipt6.rules" 2>/dev/null || { echo ESS_ERR_CMD "could not read the ip6tables rules"; exit 0; }; fi
+"#
+        }
     };
     let body = format!(
         r#"{PRELUDE}{STALE_PENDING}mkdir -p "$B"; chmod 700 "$B"
@@ -709,11 +1154,55 @@ echo ESS_APPLIED
     Ok(paths.fill(&body))
 }
 
+/// Keeps what was just confirmed for the next boot, the way the server itself keeps its rules. Says
+/// `ESS_PERSISTED` (and which file), or `ESS_NOT_PERSISTED` when the server has no way to keep them.
+const PERSIST_NFT: &str = r#"ETC='@ETC@'
+conf=
+for f in "$ETC/nftables.conf" "$ETC/sysconfig/nftables.conf" "$ETC/nftables.nft"; do [ -f "$f" ] && { conf=$f; break; }; done
+on=0
+if command -v systemctl >/dev/null 2>&1; then systemctl is-enabled nftables >/dev/null 2>&1 && on=1
+elif command -v rc-update >/dev/null 2>&1; then rc-update show 2>/dev/null | grep -q nftables && on=1
+else on=1; fi
+saved=0
+if [ -n "$conf" ] && [ "$on" = 1 ]; then
+  { echo '#!/usr/sbin/nft -f'; echo; echo 'flush ruleset'; echo; nft list ruleset; } > "$B/nft.persist" 2>/dev/null
+  if nft -c -f "$B/nft.persist" >/dev/null 2>&1; then
+    [ -f "$conf.ess-bak" ] || cp -p "$conf" "$conf.ess-bak" 2>/dev/null
+    if cat "$B/nft.persist" > "$conf" 2>/dev/null; then saved=1; echo "ESS_PERSISTED $conf"; fi
+  fi
+fi
+[ "$saved" = 1 ] || echo ESS_NOT_PERSISTED
+"#;
+
+const PERSIST_IPT: &str = r#"ETC='@ETC@'
+saved=0
+save4() { iptables-save > "$1" 2>/dev/null; }
+save6() { command -v ip6tables-save >/dev/null 2>&1 && ip6tables-save > "$1" 2>/dev/null; }
+if command -v netfilter-persistent >/dev/null 2>&1 && netfilter-persistent save >/dev/null 2>&1; then saved=1; echo "ESS_PERSISTED netfilter-persistent"
+elif [ -f "$ETC/sysconfig/iptables" ]; then
+  save4 "$ETC/sysconfig/iptables" && saved=1
+  [ -f "$ETC/sysconfig/ip6tables" ] && save6 "$ETC/sysconfig/ip6tables"
+  [ "$saved" = 1 ] && echo "ESS_PERSISTED $ETC/sysconfig/iptables"
+elif [ -f "$ETC/iptables/rules.v4" ]; then
+  save4 "$ETC/iptables/rules.v4" && saved=1
+  [ -f "$ETC/iptables/rules.v6" ] && save6 "$ETC/iptables/rules.v6"
+  [ "$saved" = 1 ] && echo "ESS_PERSISTED $ETC/iptables/rules.v4"
+elif [ -f "$ETC/iptables/iptables.rules" ]; then
+  save4 "$ETC/iptables/iptables.rules" && saved=1
+  [ -f "$ETC/iptables/ip6tables.rules" ] && save6 "$ETC/iptables/ip6tables.rules"
+  [ "$saved" = 1 ] && echo "ESS_PERSISTED $ETC/iptables/iptables.rules"
+elif command -v rc-service >/dev/null 2>&1 && [ -f "$ETC/conf.d/iptables" ] && rc-service iptables save >/dev/null 2>&1; then saved=1; echo "ESS_PERSISTED rc-service iptables"
+fi
+[ "$saved" = 1 ] || echo ESS_NOT_PERSISTED
+"#;
+
 fn confirm_payload(paths: &FwPaths, backend: FwBackend, action: &FwAction) -> String {
     // firewalld changes were made to the running state only: keep them for good now.
     let keep = match (backend, action) {
         (FwBackend::Firewalld, FwAction::Disable) => "",
         (FwBackend::Firewalld, _) => "firewall-cmd --runtime-to-permanent >/dev/null 2>&1\n",
+        (FwBackend::Nftables, _) => PERSIST_NFT,
+        (FwBackend::Iptables, _) => PERSIST_IPT,
         _ => "",
     };
     paths.fill(&format!(
@@ -837,7 +1326,15 @@ pub async fn firewall_change_with(
             let confirm = run_root(&b, &confirm_payload(paths, backend, action), sudo_password, limit).await;
             let _ = b.disconnect(russh::Disconnect::ByApplication, "", "en").await;
             match confirm {
-                Ok(RootRun::Output(o)) if has(&o, "ESS_CONFIRMED") => report(ChangeOutcome::Applied, "새로 접속해서 확인했고, 변경을 확정했습니다."),
+                Ok(RootRun::Output(o)) if has(&o, "ESS_CONFIRMED") => {
+                    let mut text = String::from("새로 접속해서 확인했고, 변경을 확정했습니다.");
+                    if let Some(file) = o.lines().find_map(|l| l.trim().strip_prefix("ESS_PERSISTED ")) {
+                        text.push_str(&format!(" 재부팅 뒤에도 유지되도록 저장했습니다({}).", file.trim()));
+                    } else if has(&o, "ESS_NOT_PERSISTED") {
+                        text.push_str(" 다만 이 서버에는 규칙을 부팅 때 다시 불러오는 설정(iptables-persistent·iptables-services·nftables 서비스 등)이 없어 재부팅하면 이 변경은 사라집니다.");
+                    }
+                    report(ChangeOutcome::Applied, text)
+                }
                 Ok(RootRun::Output(o)) if has(&o, "ESS_ERR_ROLLED_BACK") => report(ChangeOutcome::RolledBack, "확인이 너무 오래 걸려 서버가 스스로 원래 설정으로 되돌렸습니다. 다시 시도하세요."),
                 _ => report(
                     ChangeOutcome::AutoRestorePending,
@@ -1007,24 +1504,325 @@ mod tests {
     }
 
     #[test]
-    fn without_ufw_or_firewalld_there_is_only_a_note() {
-        let st = parse_status("ESS_TOOL=iptables\nESS_TOOL=nft\n", Admin::Sudo);
-        assert!(st.backend.is_none() && st.note.as_deref().unwrap().contains("nftables") && st.raw.is_none());
+    fn without_any_firewall_program_there_is_only_a_note() {
         let none = parse_status("", Admin::Sudo);
-        assert!(none.note.as_deref().unwrap().contains("ufw 를 설치"));
+        assert!(none.backend.is_none() && none.note.as_deref().unwrap().contains("ufw 를 설치"));
+        let unreadable = parse_status("ESS_TOOL=iptables\nESS_IPT4_BEGIN\niptables v1.8: can't initialize iptables table `filter': Permission denied\nESS_IPT4_END\n", Admin::Sudo);
+        assert!(unreadable.backend.is_none() && unreadable.note.as_deref().unwrap().contains("읽지 못했습니다"));
+    }
+
+    const NFT_OUT: &str = "ESS_TOOL=nft\nESS_TOOL=iptables\nESS_NFT_TARGET=inet filter input\nESS_NFTC_BEGIN\ntable inet filter {\n\tchain input { # handle 1\n\t\ttype filter hook input priority filter; policy drop;\n\t\tct state established,related accept # handle 2\n\t\tiif \"lo\" accept # handle 3\n\t\ttcp dport 22 accept # handle 6\n\t\ttcp dport { 80, 443 } counter packets 7 bytes 900 accept # handle 8\n\t\tip saddr 10.0.0.0/8 tcp dport 6000-6007 drop # handle 9\n\t\tip6 saddr 2001:db8::/32 udp dport 53 reject with icmpv6 port-unreachable # handle 10\n\t\tmeta l4proto { tcp, udp } th dport 8080 accept # handle 12\n\t\tiifname \"eth0\" tcp dport 25 accept comment \"hi there\" # handle 15\n\t\tip saddr 192.0.2.7 drop # handle 16\n\t\tiifname \"eth1\" accept # handle 17\n\t}\n}\nESS_NFTC_END\n";
+
+    #[test]
+    fn a_native_nftables_input_chain_is_read_as_rules() {
+        let st = parse_status(NFT_OUT, Admin::Sudo);
+        assert_eq!(st.backend, Some(FwBackend::Nftables));
+        assert!(st.active, "policy drop = on");
+        assert_eq!(st.default_in.as_deref(), Some("drop"));
+        let r = |id: &str| st.rules.iter().find(|r| r.id == id).unwrap_or_else(|| panic!("{id}"));
+        assert_eq!((r("nft:6").to.as_str(), r("nft:6").action.as_str(), r("nft:6").from.as_str()), ("22/tcp", "ALLOW", "Anywhere"));
+        assert_eq!(r("nft:8").to, "80,443/tcp");
+        assert_eq!(r("nft:8").text, "tcp dport { 80, 443 } counter accept", "counters are not part of the text");
+        assert_eq!((r("nft:9").to.as_str(), r("nft:9").action.as_str(), r("nft:9").from.as_str()), ("6000-6007/tcp", "DENY", "10.0.0.0/8"));
+        assert_eq!((r("nft:10").to.as_str(), r("nft:10").action.as_str(), r("nft:10").from.as_str()), ("53/udp", "REJECT", "2001:db8::/32"));
+        assert_eq!(r("nft:12").to, "8080");
+        // housekeeping is not a statement about a port; a source-only block is one about every port
+        assert!(r("nft:2").action.contains("기본") && r("nft:3").action.contains("기본"));
+        assert_eq!((r("nft:16").to.as_str(), r("nft:16").action.as_str(), r("nft:16").from.as_str()), ("Anywhere", "DENY", "192.0.2.7"));
+        // a port rule limited to an interface is shown as limited; an interface-only accept is not hidden as "basic"
+        assert_eq!(r("nft:15").to, "25/tcp");
+        assert_eq!(r("nft:15").from, "iifname \"eth0\"");
+        assert_eq!(r("nft:17").action, "ALLOW");
+        assert!(r("nft:17").to.contains("eth1"));
+        assert!(!st.rules.iter().any(|r| r.text.contains("type filter")), "the chain's own lines are not rules");
     }
 
     #[test]
-    fn nftables_and_iptables_are_shown_as_the_server_prints_them() {
-        let out = "ESS_TOOL=nft\nESS_TOOL=iptables\nESS_NFT_BEGIN\ntable inet filter {\n\tchain input {\n\t\ttype filter hook input priority filter; policy drop;\n\t\ttcp dport 22 accept\n\t}\n}\nESS_NFT_END\nESS_IPT_BEGIN\n-P INPUT ACCEPT\n-A INPUT -p tcp --dport 80 -j ACCEPT\n# ip6tables\n-P INPUT ACCEPT\nESS_IPT_END\n";
+    fn an_iptables_input_chain_is_read_as_rules_for_both_families() {
+        let out = "ESS_TOOL=iptables\nESS_IPT4_BEGIN\n-P INPUT DROP\n-A INPUT -p tcp -m tcp --dport 22 -j ACCEPT\n-A INPUT -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT\n-A INPUT -s 10.0.0.0/8 -p tcp -m multiport --dports 80,443 -m comment --comment \"web ok\" -j ACCEPT\n-A INPUT -i lo -j ACCEPT\n-A INPUT -p icmp -j ACCEPT\n-A INPUT -s 203.0.113.9/32 -j DROP\n-A INPUT -j DOCKER-USER\n-A INPUT -j REJECT --reject-with icmp-host-prohibited\nESS_IPT4_END\nESS_IPT6_BEGIN\n-P INPUT ACCEPT\n-A INPUT -p tcp -m tcp --dport 22 -j ACCEPT\nESS_IPT6_END\n";
         let st = parse_status(out, Admin::Sudo);
-        assert!(st.backend.is_none());
-        let raw = st.raw.as_deref().unwrap();
-        assert!(raw.contains("# nftables") && raw.contains("tcp dport 22 accept") && raw.contains("# iptables") && raw.contains("--dport 80"));
-        assert!(st.active, "a dropping policy and rules mean it is in use");
-        assert_eq!(st.default_in.as_deref(), Some("accept"), "iptables is read first");
-        let empty = parse_status("ESS_TOOL=iptables\nESS_IPT_BEGIN\n-P INPUT ACCEPT\n-P FORWARD ACCEPT\n-P OUTPUT ACCEPT\nESS_IPT_END\n", Admin::Sudo);
-        assert!(!empty.active && empty.default_in.as_deref() == Some("accept"));
+        assert_eq!(st.backend, Some(FwBackend::Iptables));
+        assert!(st.active && st.default_in.as_deref() == Some("drop"), "the IPv4 policy decides");
+        let ids: Vec<&str> = st.rules.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(ids, ["v4:1", "v4:2", "v4:3", "v4:4", "v4:5", "v4:6", "v4:7", "v4:8", "v6:1"]);
+        let r = |id: &str| st.rules.iter().find(|r| r.id == id).unwrap();
+        assert_eq!((r("v4:1").to.as_str(), r("v4:1").action.as_str()), ("22/tcp", "ALLOW"));
+        assert_eq!((r("v4:3").to.as_str(), r("v4:3").from.as_str()), ("80,443/tcp", "10.0.0.0/8"));
+        assert_eq!(r("v4:3").text, "-s 10.0.0.0/8 -p tcp -m multiport --dports 80,443 -m comment --comment \"web ok\" -j ACCEPT");
+        assert!(r("v4:2").action.contains("기본") && r("v4:4").action.contains("기본") && r("v4:5").action.contains("기본"));
+        assert_eq!((r("v4:6").to.as_str(), r("v4:6").action.as_str(), r("v4:6").from.as_str()), ("Anywhere", "DENY", "203.0.113.9/32"));
+        assert!(r("v4:7").action.starts_with('→') && r("v4:7").action.contains("DOCKER-USER"));
+        assert!(r("v6:1").v6 && !r("v4:1").v6);
+    }
+
+    #[test]
+    fn which_backend_is_used_without_ufw_or_firewalld() {
+        // a native input chain wins over iptables (iptables-nft only fills upper-case INPUT chains, which are skipped by the script)
+        let both = "ESS_TOOL=nft\nESS_TOOL=iptables\nESS_NFT_TARGET=inet filter input\nESS_NFTC_BEGIN\nESS_NFTC_END\nESS_IPT4_BEGIN\n-P INPUT ACCEPT\nESS_IPT4_END\n";
+        assert_eq!(parse_status(both, Admin::Sudo).backend, Some(FwBackend::Nftables));
+        let ipt = "ESS_TOOL=nft\nESS_TOOL=iptables\nESS_IPT4_BEGIN\n-P INPUT ACCEPT\nESS_IPT4_END\n";
+        assert_eq!(parse_status(ipt, Admin::Sudo).backend, Some(FwBackend::Iptables));
+        // only nft, no ruleset yet: ESS makes its own table when the first rule is added
+        let st = parse_status("ESS_TOOL=nft\nESS_NFT_BEGIN\nESS_NFT_END\n", Admin::Sudo);
+        assert_eq!(st.backend, Some(FwBackend::Nftables));
+        assert!(!st.active && st.rules.is_empty() && st.default_in.as_deref() == Some("accept"));
+        // a table name that could not be quoted safely is not trusted
+        let odd = parse_status("ESS_TOOL=nft\nESS_NFT_TARGET=inet a;b input\n", Admin::Sudo);
+        assert_eq!(odd.backend, Some(FwBackend::Nftables));
+        assert!(odd.rules.is_empty());
+        // the original listing is kept for the "show as the server prints it" view
+        let with_raw = parse_status("ESS_TOOL=iptables\nESS_IPT_BEGIN\n-P INPUT ACCEPT\nESS_IPT_END\nESS_IPT4_BEGIN\n-P INPUT ACCEPT\nESS_IPT4_END\n", Admin::Sudo);
+        assert!(with_raw.raw.as_deref().unwrap().contains("# iptables"));
+    }
+
+    #[test]
+    fn nftables_and_iptables_commands_are_built_from_checked_parts() {
+        let c = |b, a: &FwAction| commands(b, a).unwrap().join("\n");
+        let n = c(FwBackend::Nftables, &allow("80", "tcp", Some("10.0.0.0/8")));
+        assert!(n.contains("nft insert rule $F $T $C ip saddr 10.0.0.0/8 tcp dport 80 accept"), "{n}");
+        let n = c(FwBackend::Nftables, &allow("53", "any", None));
+        assert!(n.contains("tcp dport 53 accept") && n.contains("udp dport 53 accept"));
+        let n = c(FwBackend::Nftables, &FwAction::Deny { port: "6000-6007".into(), proto: "udp".into(), from: Some("2001:db8::/32".into()) });
+        assert!(n.contains("ip6 saddr 2001:db8::/32 udp dport 6000-6007 drop"));
+        let i = c(FwBackend::Iptables, &allow("80", "tcp", None));
+        assert!(i.contains("i4 -I INPUT 1 -p tcp --dport 80 -j ACCEPT") && i.contains("i6 -I INPUT 1 -p tcp --dport 80 -j ACCEPT") && i.contains("-C INPUT"), "{i}");
+        let i = c(FwBackend::Iptables, &FwAction::Deny { port: "6000-6007".into(), proto: "udp".into(), from: Some("10.0.0.0/8".into()) });
+        assert!(i.contains("i4 -I INPUT 1 -s 10.0.0.0/8 -p udp --dport 6000:6007 -j DROP") && !i.contains("i6 -I"));
+        let i = c(FwBackend::Iptables, &allow("22", "tcp", Some("2001:db8::1")));
+        assert!(i.contains("i6 -I INPUT 1 -s 2001:db8::1 -p tcp --dport 22 -j ACCEPT") && !i.contains("i4 -I"));
+        for b in [FwBackend::Nftables, FwBackend::Iptables] {
+            assert!(commands(b, &allow("80;id", "tcp", None)).is_err());
+            assert!(commands(b, &allow("80", "tcp", Some("1.2.3.4; reboot"))).is_err());
+            assert!(commands(b, &allow("80-90", "any", None)).is_err());
+            assert!(commands(b, &FwAction::Reorder { v4: vec![], v6: vec![] }).is_err());
+            assert!(commands(b, &FwAction::Delete { items: vec![] }).is_err());
+            let bad = |id: &str, expect: &str| commands(b, &FwAction::Delete { items: vec![FwDeleteItem { id: id.into(), expect: expect.into() }] });
+            assert!(bad("x:1", "a").is_err() && bad("nft:1;id", "a").is_err() && bad("v4:0", "a").is_err() && bad("v5:1", "a").is_err());
+            assert!(bad("nft:1", "it's").is_err() && bad("v4:1", "it's").is_err(), "a quote would end the quoted text");
+        }
+        let d = c(FwBackend::Nftables, &FwAction::Delete { items: vec![FwDeleteItem { id: "nft:8".into(), expect: "tcp dport 80 accept".into() }] });
+        assert!(d.contains("grep -E ' # handle 8$'") && d.contains("handle 8") && d.contains("= 'tcp dport 80 accept'"));
+        // highest number first, per family
+        let d = c(FwBackend::Iptables, &FwAction::Delete { items: vec![
+            FwDeleteItem { id: "v4:2".into(), expect: "a".into() }, FwDeleteItem { id: "v4:5".into(), expect: "b".into() }, FwDeleteItem { id: "v6:1".into(), expect: "c".into() } ] });
+        let (p5, p2, p6) = (d.find("i4 -D INPUT 5").unwrap(), d.find("i4 -D INPUT 2").unwrap(), d.find("i6 -D INPUT 1").unwrap());
+        assert!(p5 < p2 && p2 < p6);
+        assert!(c(FwBackend::Nftables, &FwAction::Enable).contains("policy drop") && c(FwBackend::Iptables, &FwAction::Enable).contains("-P INPUT DROP"));
+        assert!(c(FwBackend::Nftables, &FwAction::Disable).contains("policy accept") && c(FwBackend::Iptables, &FwAction::Disable).contains("-P INPUT ACCEPT"));
+        assert!(c(FwBackend::Iptables, &FwAction::Enable).contains("ESS_ERR_NOSSHPORT"));
+    }
+
+    // ---- the payloads for real, in a throw-away network namespace of this machine ----------------------------
+
+    extern "C" {
+        fn unshare(flags: i32) -> i32;
+    }
+
+    /// Puts this test's thread into a new, empty network namespace (so `nft` and `iptables` work on nothing
+    /// real). `None` when that is not possible here (not root, no such tools).
+    fn netns() -> Option<()> {
+        let have = |c: &str| std::process::Command::new("sh").args(["-c", &format!("command -v {c} >/dev/null 2>&1")]).status().map(|s| s.success()).unwrap_or(false);
+        if !["nft", "iptables", "ip6tables", "iptables-save", "iptables-restore"].iter().all(|c| have(c)) {
+            return None;
+        }
+        // CLONE_NEWNET
+        (unsafe { unshare(0x4000_0000) } == 0).then_some(())
+    }
+
+    struct Sandbox {
+        paths: FwPaths,
+        dir: tempfile::TempDir,
+    }
+
+    fn boxed(restore_after_secs: u32) -> Sandbox {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path().display().to_string();
+        std::fs::create_dir_all(format!("{d}/etc/sysconfig")).unwrap();
+        std::fs::create_dir_all(format!("{d}/bin")).unwrap();
+        // a `systemctl` that says "enabled", so the nftables service counts as present
+        std::fs::write(format!("{d}/bin/systemctl"), "#!/bin/sh\nexit 0\n").unwrap();
+        std::process::Command::new("chmod").args(["+x", &format!("{d}/bin/systemctl")]).status().unwrap();
+        Sandbox { paths: FwPaths { backup_dir: format!("{d}/b"), etc_dir: format!("{d}/etc"), bin_dir: format!("{d}/bin"), ssh_ports: "22".into(), restore_after_secs, ..Default::default() }, dir }
+    }
+
+    fn sh(script: &str) -> String {
+        let o = std::process::Command::new("sh").arg("-c").arg(script).output().unwrap();
+        String::from_utf8_lossy(&o.stdout).to_string() + &String::from_utf8_lossy(&o.stderr)
+    }
+
+    fn status(b: &Sandbox) -> FirewallStatus {
+        parse_status(&sh(&status_script(&b.paths)), Admin::Root)
+    }
+
+    /// Apply, then confirm (what `firewall_change` does when the new login works). Returns (apply output, confirm output).
+    fn change(b: &Sandbox, backend: FwBackend, a: &FwAction) -> (String, String) {
+        let applied = sh(&apply_payload(&b.paths, backend, a).unwrap());
+        if !has(&applied, "ESS_APPLIED") {
+            return (applied, String::new());
+        }
+        (applied, sh(&confirm_payload(&b.paths, backend, a)))
+    }
+
+    fn rule_with<'a>(st: &'a FirewallStatus, to: &str, action: &str) -> Option<&'a FwRule> {
+        st.rules.iter().find(|r| r.to == to && r.action == action)
+    }
+
+    #[test]
+    fn nftables_is_read_and_changed_for_real_with_the_safety_net() {
+        if netns().is_none() {
+            eprintln!("skipped: needs root, unshare(2) and nft/iptables");
+            return;
+        }
+        let b = boxed(3);
+        let etc = format!("{}/etc/nftables.conf", b.dir.path().display());
+        std::fs::write(&etc, "#!/usr/sbin/nft -f\nflush ruleset\n").unwrap();
+        sh("nft add table inet filter; nft 'add chain inet filter input { type filter hook input priority 0; policy accept; }'; nft add rule inet filter input tcp dport 22 accept");
+        let st = status(&b);
+        assert_eq!(st.backend, Some(FwBackend::Nftables), "{st:?}");
+        assert!(!st.active && rule_with(&st, "22/tcp", "ALLOW").is_some());
+        let allow = |p: &str, pr: &str, f: Option<&str>| FwAction::Allow { port: p.into(), proto: pr.into(), from: f.map(String::from) };
+
+        // add rules: shown, kept for the next boot, not added twice
+        for _ in 0..2 {
+            let (a, c) = change(&b, FwBackend::Nftables, &allow("80", "tcp", None));
+            assert!(has(&a, "ESS_APPLIED") && has(&c, "ESS_CONFIRMED"), "{a}{c}");
+            assert!(c.contains("ESS_PERSISTED"), "{c}");
+        }
+        let (_, c) = change(&b, FwBackend::Nftables, &FwAction::Deny { port: "25".into(), proto: "tcp".into(), from: Some("203.0.113.9".into()) });
+        assert!(has(&c, "ESS_CONFIRMED"), "{c}");
+        let st = status(&b);
+        assert_eq!(st.rules.iter().filter(|r| r.to == "80/tcp").count(), 1, "no duplicate");
+        let deny = rule_with(&st, "25/tcp", "DENY").unwrap();
+        assert_eq!(deny.from, "203.0.113.9");
+        let saved = std::fs::read_to_string(&etc).unwrap();
+        assert!(saved.contains("tcp dport 80 accept") && saved.contains("flush ruleset"), "{saved}");
+        assert!(std::path::Path::new(&format!("{etc}.ess-bak")).exists(), "the original file is kept");
+
+        // a stale delete is refused, a right one removes the rule
+        let wrong = FwAction::Delete { items: vec![FwDeleteItem { id: deny.id.clone(), expect: "tcp dport 9999 accept".into() }] };
+        let (a, _) = change(&b, FwBackend::Nftables, &wrong);
+        assert!(has(&a, "ESS_ERR_CHANGED"), "{a}");
+        // (undoing a refused change puts the table back, which numbers the rules anew: read again)
+        let deny = rule_with(&status(&b), "25/tcp", "DENY").unwrap().clone();
+        let right = FwAction::Delete { items: vec![FwDeleteItem { id: deny.id.clone(), expect: deny.text.clone() }] };
+        let (a, c) = change(&b, FwBackend::Nftables, &right);
+        assert!(has(&c, "ESS_CONFIRMED"), "{a}{c}");
+        assert!(rule_with(&status(&b), "25/tcp", "DENY").is_none());
+
+        // turn on: ssh and the basics first, then the policy
+        let (_, c) = change(&b, FwBackend::Nftables, &FwAction::Enable);
+        assert!(has(&c, "ESS_CONFIRMED"), "{c}");
+        let st = status(&b);
+        assert!(st.active && st.default_in.as_deref() == Some("drop"));
+        assert!(st.rules.iter().any(|r| r.text.contains("ct state established")) && rule_with(&st, "22/tcp", "ALLOW").is_some());
+        let n = st.rules.len();
+        change(&b, FwBackend::Nftables, &FwAction::Enable);
+        assert_eq!(status(&b).rules.len(), n, "turning it on twice adds nothing");
+        let (_, c) = change(&b, FwBackend::Nftables, &FwAction::Disable);
+        assert!(has(&c, "ESS_CONFIRMED"));
+        assert!(!status(&b).active);
+
+        // a command the server refuses undoes everything (an IPv6 source in an IPv4-only table)
+        sh("nft flush ruleset; nft add table ip filter; nft 'add chain ip filter input { type filter hook input priority 0; policy accept; }'; nft add rule ip filter input tcp dport 22 accept");
+        let before = sh("nft list ruleset");
+        let (a, _) = change(&b, FwBackend::Nftables, &allow("3306", "tcp", Some("2001:db8::/32")));
+        assert!(has(&a, "ESS_ERR_CMD") && !has(&a, "ESS_APPLIED"), "{a}");
+        assert_eq!(sh("nft list ruleset"), before);
+
+        // not confirmed: the server undoes it by itself, and a second change meanwhile is refused
+        let a = sh(&apply_payload(&b.paths, FwBackend::Nftables, &allow("8080", "tcp", None)).unwrap());
+        assert!(has(&a, "ESS_APPLIED"));
+        assert!(sh("nft list ruleset").contains("8080"));
+        let second = sh(&apply_payload(&b.paths, FwBackend::Nftables, &allow("9090", "tcp", None)).unwrap());
+        assert!(has(&second, "ESS_ERR_PENDING"), "{second}");
+        std::thread::sleep(std::time::Duration::from_secs(5));
+        assert_eq!(sh("nft list ruleset"), before, "undone by the server's own timer");
+
+        // the first rule on a server with no nftables rules at all makes ESS's own table, and undoing removes it again
+        sh("nft flush ruleset; nft delete table ip filter");
+        std::fs::remove_dir_all(format!("{}/b", b.dir.path().display())).ok();
+        let a = sh(&apply_payload(&b.paths, FwBackend::Nftables, &allow("80", "tcp", None)).unwrap());
+        assert!(has(&a, "ESS_APPLIED") && sh("nft list ruleset").contains("table inet ess_fw"), "{a}");
+        let st = status(&b);
+        assert_eq!(st.backend, Some(FwBackend::Nftables));
+        assert!(rule_with(&st, "80/tcp", "ALLOW").is_some());
+        std::thread::sleep(std::time::Duration::from_secs(5));
+        assert!(!sh("nft list ruleset").contains("ess_fw"));
+    }
+
+    #[test]
+    fn iptables_is_read_and_changed_for_real_with_the_safety_net() {
+        if netns().is_none() {
+            eprintln!("skipped: needs root, unshare(2) and nft/iptables");
+            return;
+        }
+        let b = boxed(3);
+        let saved_file = format!("{}/etc/sysconfig/iptables", b.dir.path().display());
+        std::fs::write(&saved_file, "").unwrap();
+        sh("iptables -A INPUT -p tcp --dport 22 -j ACCEPT");
+        let st = status(&b);
+        assert_eq!(st.backend, Some(FwBackend::Iptables), "{st:?}");
+        assert!(!st.active);
+        let allow = |p: &str, pr: &str, f: Option<&str>| FwAction::Allow { port: p.into(), proto: pr.into(), from: f.map(String::from) };
+
+        for _ in 0..2 {
+            let (a, c) = change(&b, FwBackend::Iptables, &allow("80", "tcp", None));
+            assert!(has(&a, "ESS_APPLIED") && has(&c, "ESS_CONFIRMED") && c.contains("ESS_PERSISTED"), "{a}{c}");
+        }
+        let (_, c) = change(&b, FwBackend::Iptables, &FwAction::Deny { port: "25".into(), proto: "tcp".into(), from: Some("203.0.113.9".into()) });
+        assert!(has(&c, "ESS_CONFIRMED"), "{c}");
+        let st = status(&b);
+        assert_eq!(st.rules.iter().filter(|r| r.to == "80/tcp" && !r.v6).count(), 1, "no duplicate");
+        assert_eq!(st.rules.iter().filter(|r| r.to == "80/tcp" && r.v6).count(), 1, "a rule without a source is for both families");
+        let deny = rule_with(&st, "25/tcp", "DENY").unwrap().clone();
+        assert!(!st.rules.iter().any(|r| r.to == "25/tcp" && r.v6), "a source of one family stays in that family");
+        assert!(std::fs::read_to_string(&saved_file).unwrap().contains("--dport 80"), "saved for the next boot");
+
+        let wrong = FwAction::Delete { items: vec![FwDeleteItem { id: deny.id.clone(), expect: "-p tcp -j DROP".into() }] };
+        assert!(has(&change(&b, FwBackend::Iptables, &wrong).0, "ESS_ERR_CHANGED"));
+        let (_, c) = change(&b, FwBackend::Iptables, &FwAction::Delete { items: vec![FwDeleteItem { id: deny.id.clone(), expect: deny.text.clone() }] });
+        assert!(has(&c, "ESS_CONFIRMED"), "{c}");
+        assert!(rule_with(&status(&b), "25/tcp", "DENY").is_none());
+        // both copies of a rule go in one change, highest number first
+        let st = status(&b);
+        let twins: Vec<FwDeleteItem> = st.rules.iter().filter(|r| r.to == "80/tcp").map(|r| FwDeleteItem { id: r.id.clone(), expect: r.text.clone() }).collect();
+        assert_eq!(twins.len(), 2);
+        assert!(has(&change(&b, FwBackend::Iptables, &FwAction::Delete { items: twins }).1, "ESS_CONFIRMED"));
+        assert!(rule_with(&status(&b), "80/tcp", "ALLOW").is_none() && rule_with(&status(&b), "22/tcp", "ALLOW").is_some());
+
+        let (_, c) = change(&b, FwBackend::Iptables, &FwAction::Enable);
+        assert!(has(&c, "ESS_CONFIRMED"), "{c}");
+        let st = status(&b);
+        assert!(st.active && st.default_in.as_deref() == Some("drop"));
+        assert!(sh("ip6tables -S INPUT").contains("-P INPUT DROP"));
+        assert!(st.rules.iter().any(|r| r.text.contains("RELATED,ESTABLISHED")) && st.rules.iter().any(|r| r.text.contains("-i lo")));
+        let n = st.rules.len();
+        change(&b, FwBackend::Iptables, &FwAction::Enable);
+        assert_eq!(status(&b).rules.len(), n, "turning it on twice adds nothing");
+        assert!(has(&change(&b, FwBackend::Iptables, &FwAction::Disable).1, "ESS_CONFIRMED"));
+        assert!(!status(&b).active);
+
+        // not confirmed: undone by the server's own timer, and the rest of the table is untouched
+        let before = sh("iptables -S INPUT");
+        let a = sh(&apply_payload(&b.paths, FwBackend::Iptables, &allow("8080", "tcp", None)).unwrap());
+        assert!(has(&a, "ESS_APPLIED") && sh("iptables -S INPUT").contains("8080"));
+        assert!(has(&sh(&apply_payload(&b.paths, FwBackend::Iptables, &allow("9090", "tcp", None)).unwrap()), "ESS_ERR_PENDING"));
+        std::thread::sleep(std::time::Duration::from_secs(5));
+        assert_eq!(sh("iptables -S INPUT"), before);
+        assert!(!sh("ip6tables -S INPUT").contains("8080"));
+    }
+
+    #[test]
+    fn rules_are_not_kept_for_the_next_boot_when_the_server_has_no_way_to() {
+        if netns().is_none() {
+            eprintln!("skipped: needs root, unshare(2) and nft/iptables");
+            return;
+        }
+        let b = boxed(3);
+        let (_, c) = change(&b, FwBackend::Iptables, &FwAction::Allow { port: "80".into(), proto: "tcp".into(), from: None });
+        assert!(has(&c, "ESS_CONFIRMED") && has(&c, "ESS_NOT_PERSISTED"), "{c}");
+        let (_, c) = change(&b, FwBackend::Nftables, &FwAction::Allow { port: "81".into(), proto: "tcp".into(), from: None });
+        assert!(has(&c, "ESS_CONFIRMED") && has(&c, "ESS_NOT_PERSISTED"), "{c}");
     }
 
     #[test]

@@ -2582,6 +2582,8 @@ async fn firewall_change(
     let name = match backend {
         ess_ssh::FwBackend::Ufw => "ufw",
         ess_ssh::FwBackend::Firewalld => "firewalld",
+        ess_ssh::FwBackend::Nftables => "nftables",
+        ess_ssh::FwBackend::Iptables => "iptables",
     };
     logged(&state.svc, &server_id, "firewall", &format!("[{name}] {}", action.summary()), r)
 }

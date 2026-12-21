@@ -580,7 +580,7 @@ export interface DetailSection { title: string; note: string | null; pairs: [str
 export interface DetailReport { kind: string; findings: DiskFinding[]; sections: DetailSection[] }
 export type DetailKind = "cpu" | "mem" | "temp" | "net";
 
-export type FwBackend = "ufw" | "firewalld";
+export type FwBackend = "ufw" | "firewalld" | "nftables" | "iptables";
 export interface FwRule { id: string; to: string; action: string; from: string; v6: boolean; text: string }
 export interface FirewallStatus {
   admin: SshdAdmin;

@@ -1105,7 +1105,10 @@ pub(crate) fn cover(fw: Option<&FirewallStatus>, port: u16, proto: &str) -> Cove
     if raw_firewall(fw) {
         return Cover::Unknown;
     }
-    if fw.backend.is_none() || !fw.active {
+    // ufw / firewalld off = nothing is blocked. nftables / iptables have no off switch: with the default "accept"
+    // they still block what a rule says (that is why their rules are read either way).
+    let rule_based = matches!(fw.backend, Some(crate::firewall::FwBackend::Nftables | crate::firewall::FwBackend::Iptables));
+    if fw.backend.is_none() || (!fw.active && !rule_based) {
         return Cover::Open;
     }
     let mut open = false;
@@ -1253,8 +1256,8 @@ fn firewall_section(fw: Option<&FirewallStatus>) -> Section {
             let tools: Vec<&str> = f.tools.iter().map(String::as_str).filter(|t| matches!(*t, "nft" | "iptables")).collect();
             checks.push(check(
                 Grade::Info,
-                "방화벽을 nftables/iptables 로 직접 관리하는 서버로 보입니다",
-                format!("ufw·firewalld 는 없고 {} 가 있습니다. 이 규칙은 ESS 가 읽을 수 없어 방화벽이 켜져 있는지, 어떤 포트를 막는지 확인하지 못했습니다. 서버에서 직접 확인하세요(sudo nft list ruleset 또는 sudo iptables -S).", tools.join("·")),
+                "nftables/iptables 규칙을 읽지 못했습니다",
+                format!("ufw·firewalld 는 없고 {} 가 있지만 규칙을 읽지 못했습니다(커널 모듈이나 권한 문제일 수 있습니다). 방화벽이 켜져 있는지, 어떤 포트를 막는지 확인하지 못했습니다. 서버에서 직접 확인하세요(sudo nft list ruleset 또는 sudo iptables -S).", tools.join("·")),
             ));
         }
         Some(f) if f.backend.is_none() => {
@@ -1305,6 +1308,8 @@ fn rules_check(f: &FirewallStatus) -> Option<Check> {
     }
     let tool = match f.backend {
         Some(crate::firewall::FwBackend::Firewalld) => "firewalld",
+        Some(crate::firewall::FwBackend::Nftables) => "nft",
+        Some(crate::firewall::FwBackend::Iptables) => "iptables",
         _ => "ufw",
     };
     let short = |to: &str| match to.split_once('/') {
@@ -2304,6 +2309,36 @@ ESS_SYSCTL=kernel.randomize_va_space 1\nESS_SYSCTL=net.ipv4.ip_forward 1\nESS_NT
         let profile = fw(true, "deny", vec![rule("Nginx Full", "ALLOW IN", "Anywhere")]);
         assert_eq!(cover(Some(&profile), 3306, "tcp"), Cover::Unknown);
         assert_eq!(cover(None, 22, "tcp"), Cover::Unknown);
+    }
+
+    #[test]
+    fn a_server_with_nftables_gets_a_real_firewall_verdict_not_a_cannot_read_note() {
+        let mut nft = fw(true, "drop", vec![rule("22/tcp", "ALLOW", "Anywhere")]);
+        nft.backend = Some(FwBackend::Nftables);
+        nft.tools = vec!["nft".into()];
+        let sec = firewall_section(Some(&nft));
+        assert!(sec.checks.iter().any(|c| c.title.contains("기본이 '차단'")), "{:?}", sec.checks.iter().map(|c| &c.title).collect::<Vec<_>>());
+        assert!(!sec.checks.iter().any(|c| c.title.contains("읽지 못했습니다")));
+        nft.active = false;
+        nft.default_in = Some("accept".into());
+        assert!(firewall_section(Some(&nft)).checks.iter().any(|c| c.title.contains("꺼져 있습니다")));
+    }
+
+    #[test]
+    fn nftables_and_iptables_block_what_a_rule_says_even_with_the_default_accept() {
+        let mut nft = fw(false, "accept", vec![rule("3306/tcp", "DENY", "Anywhere"), rule("Anywhere", "허용(기본)", "Anywhere")]);
+        nft.backend = Some(FwBackend::Nftables);
+        assert_eq!(cover(Some(&nft), 3306, "tcp"), Cover::Closed, "no off switch: a drop rule works with policy accept");
+        assert_eq!(cover(Some(&nft), 80, "tcp"), Cover::Open);
+        // housekeeping rules (answers, loopback) are not read as "something is open" or "unreadable"
+        nft.active = true;
+        nft.default_in = Some("drop".into());
+        nft.rules = vec![rule("22/tcp", "ALLOW", "Anywhere"), rule("ct state established,related accept", "허용(기본)", "Anywhere")];
+        assert_eq!(cover(Some(&nft), 22, "tcp"), Cover::Open);
+        assert_eq!(cover(Some(&nft), 3306, "tcp"), Cover::Closed);
+        // an allow the form cannot express (an interface) makes the answer unsure instead of "closed"
+        nft.rules.push(rule("iifname \"eth1\"", "ALLOW", "Anywhere"));
+        assert_eq!(cover(Some(&nft), 3306, "tcp"), Cover::Unknown);
     }
 
     #[test]
