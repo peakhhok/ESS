@@ -489,11 +489,11 @@ export function renderCerts(container: HTMLElement, ov: Overview) {
 const PW: Record<ServerAccount["password"], string> = { set: t("있음"), locked: t("잠김"), empty: t("비어 있음!"), none: t("없음"), unknown: t("확인 못 함") };
 
 export function renderAccounts(container: HTMLElement, ov: Overview, onReload: () => Promise<void> = async () => {}) {
-  frame(container, ov, "accounts", t("👤 계정 목록"), t("왼쪽에서 서버를 고르면 계정 목록을 읽어 옵니다. 계정을 누르면 기록을 보고 잠그거나 삭제할 수 있습니다(관리자 권한으로 읽었을 때)."), (f, s) => {
+  frame(container, ov, "accounts", t("👤 계정 관리"), t("왼쪽에서 서버를 고르면 계정 목록을 읽어 옵니다. 계정을 누르면 기록을 보고 잠그거나 삭제할 수 있습니다(관리자 권한으로 읽었을 때)."), (f, s) => {
     let open: string | null = null;
     // the accounts registered in ESS (local to this PC: shown at once, whatever the server says)
     const va = ov.workspace ? null : vaultAccountsCard(ov, s, onReload);
-    const top = (...more: (Node | null)[]) => [head(t("👤 계정 목록"), s, ...more), ...(va ? [va] : [])];
+    const top = (...more: (Node | null)[]) => [head(t("👤 계정 관리"), s, ...more), ...(va ? [va] : [])];
     const load = async (withSudo: boolean) => {
       if (f.server()?.id !== s.id) return; // another server was picked: this one's screen is no longer wanted
       f.main.replaceChildren(...top(), f.sudo.el, waiting(t("서버에 연결해 읽는 중…")));

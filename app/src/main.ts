@@ -152,7 +152,7 @@ window.addEventListener("ess-goto", (e) => {
 window.addEventListener("ess-org-listed", () => { void load().then(() => { if (view === "servers") paintContent(); }).catch(() => {}); });
 const navDefault = () => (orgOn ? ["dashboard", "servers", "network", "sandbox", "security", "ops", "tools", "org", "esslog", "settings"] : NAV_DEFAULT);
 /** The pages inside the 서버 group, in this order. */
-const SERVER_PAGES: View[] = ["servers", "commands", "keys", "logs", "customlogs", "status", "firewall", "sudo"];
+const SERVER_PAGES: View[] = ["servers", "commands", "keys", "accounts", "logs", "customlogs", "status", "firewall", "sudo"];
 const inServerGroup = (v: View) => SERVER_PAGES.includes(v);
 // Every group starts folded each time the app is opened: what was open when it was closed is not remembered.
 let serverFolded = true;
@@ -322,7 +322,7 @@ function paintNav() {
       h("span", { class: "nav-right" }, !open && due ? h("span", { class: "badge", title: t("회전 권장 키 {0}개", due) }, String(due)) : null,
         h("span", { class: "fold", title: open ? t("접기") : t("펼치기") }, open ? "▾" : "▸")));
     const subItems: Record<string, HTMLElement> = {
-      servers: item("servers", t("🖥 서버 목록"), 0, true), commands: item("commands", t("⚡ 커스텀 명령어"), 0, true), keys: item("keys", t("🔑 키"), due, true),
+      servers: item("servers", t("🖥 서버 목록"), 0, true), commands: item("commands", t("⚡ 커스텀 명령어"), 0, true), keys: item("keys", t("🔑 키"), due, true), accounts: item("accounts", t("👤 계정 관리"), 0, true),
       logs: item("logs", t("📜 서버 로그"), 0, true), customlogs: item("customlogs", t("🗂 커스텀 로그"), 0, true), status: item("status", t("📊 서버 상태"), 0, true), firewall: item("firewall", t("🛡 방화벽"), 0, true), sudo: item("sudo", t("🔑 sudo 권한"), 0, true),
     };
     // press and hold a page to move it within the group (the list is built before it is attached, so the scope finds it)
@@ -361,7 +361,7 @@ function paintNav() {
     ...(!workspace ? { network: pageGroup("network", t("🌐 네트워크"), [["netmap", t("🗺 구성도")], ["switch", t("🔀 스위치 연결")]]) } : {}),
     ...(sandboxMenuOn() && !workspace ? { sandbox: pageGroup("sandbox", t("🧪 샌드박스"), [["sandbox", t("🐧 리눅스")], ["netlab", t("🔀 스위치")]]) } : {}),
     security: workspace ? item("security", t("🔍 보안 리포트")) : pageGroup("security", t("🔍 보안 리포트"), [["security", "📝 " + t("리포트 생성")], ["fleet", t("🧭 일괄 점검")], ["saved", t("🗂 저장된 리포트")], ["vulns", t("🛡 취약점")]]),
-    ops: pageGroup("ops", t("🛠 서버 운영"), [["services", t("🧩 서비스")], ["containers", t("🐳 컨테이너")], ["updates", t("⬆ 업데이트")], ["schedules", t("⏰ 예약 작업")], ["accounts", t("👤 계정 목록")], ["certs", t("🔐 인증서")], ["batch", t("📜 일괄 작업")]]), tools: item("tools", t("🧰 운용 도구")), esslog: (() => { const b = item("esslog", t("📋 ESS 로그")); if (errUnseen > 0 && view !== "esslog") b.append(h("span", { class: "badge bad", title: t("새 오류가 {0}건 있습니다. 눌러서 확인하세요", errUnseen) }, "!")); return b; })(), ...(orgOn ? { org: orgIsHost ? pageGroup("org", t("🏢 조직"), [["org", "👥 " + t("구성원")], ["orgservers", "🖥 " + t("서버")], ["orggrants", "🎫 " + t("접속 권한")], ["orgsessions", "🎬 " + t("세션 기록")], ["orgaudit", "📒 " + t("감사")], ["orgsettings", "⚙ " + t("조직 설정")]]) : item("org", t("🏢 조직")) } : {}), settings: item("settings", t("⚙  설정")),
+    ops: pageGroup("ops", t("🛠 서버 운영"), [["services", t("🧩 서비스")], ["containers", t("🐳 컨테이너")], ["updates", t("⬆ 업데이트")], ["schedules", t("⏰ 예약 작업")], ["certs", t("🔐 인증서")], ["batch", t("📜 일괄 작업")]]), tools: item("tools", t("🧰 운용 도구")), esslog: (() => { const b = item("esslog", t("📋 ESS 로그")); if (errUnseen > 0 && view !== "esslog") b.append(h("span", { class: "badge bad", title: t("새 오류가 {0}건 있습니다. 눌러서 확인하세요", errUnseen) }, "!")); return b; })(), ...(orgOn ? { org: orgIsHost ? pageGroup("org", t("🏢 조직"), [["org", "👥 " + t("구성원")], ["orgservers", "🖥 " + t("서버")], ["orggrants", "🎫 " + t("접속 권한")], ["orgsessions", "🎬 " + t("세션 기록")], ["orgaudit", "📒 " + t("감사")], ["orgsettings", "⚙ " + t("조직 설정")]]) : item("org", t("🏢 조직")) } : {}), settings: item("settings", t("⚙  설정")),
   };
   const order = navOrder();
   // the menu scrolls by itself when everything is open; the Claude Code and version buttons below stay in place

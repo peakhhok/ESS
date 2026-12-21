@@ -1936,7 +1936,11 @@ body.srv-sorting { cursor: grabbing; user-select: none; }
 
 /* 계정 목록 맨 위: ESS 에 등록한 계정 */
 .va-card { margin-bottom: 14px; }
-.va-card .sr-card-h { display: flex; align-items: center; gap: 8px; }
+.va-card .sr-card-h .spacer { flex: 1; }
+.va-table { table-layout: fixed; }
+.va-table th:nth-child(1) { width: 30%; }
+.va-table th:nth-child(3) { width: 150px; }
+.va-table th:nth-child(4) { width: 230px; }
 .va-sub { font-size: 12px; margin: 2px 0 8px; }
 .va-table td { vertical-align: middle; }
 .va-table .va-act { white-space: nowrap; text-align: right; }

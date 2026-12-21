@@ -921,9 +921,12 @@ impl Service {
             p.validate()?;
         }
         let r = self.with_vault_mut(|v| {
-            let login = v.data.server(server_id)?.user.clone();
-            if login == user {
-                return Err(Error::Invalid("ESS가 접속에 쓰는 계정은 목록 맨 위에서 관리합니다.".into()));
+            let srv = v.data.server(server_id)?;
+            let (login, key_id) = (srv.user.clone(), srv.key_id.clone());
+            // When ESS logs in with a password, that password is the credential itself (managed on the keys page);
+            // with a key, the account's own password is just another one the user wants to keep.
+            if login == user && v.data.key(&key_id).map(|k| k.is_password()).unwrap_or(false) {
+                return Err(Error::Invalid("ESS가 비밀번호로 접속하는 계정은 접속 비밀번호 항목에서 관리합니다.".into()));
             }
             let list = v.data.accounts.entry(server_id.to_string()).or_default();
             if list.iter().any(|a| a.user == user) {
@@ -3182,7 +3185,10 @@ mod tests {
         assert!(s.account_add(&sid, "bad name", "pw", "", None).is_err());
         assert!(s.account_add(&sid, "svc", "", "", None).is_err());
         assert!(s.account_add(&sid, "svc", "a\nb", "", None).is_err());
-        assert!(s.account_add(&sid, &login, "pw", "", None).is_err(), "the login account is managed at the top");
+        // the server is entered with a key, so its login account may keep its own password like any other
+        let own = s.account_add(&sid, &login, "own-pw-1", "", None).unwrap();
+        assert!(s.account_add(&sid, &login, "again", "", None).is_err(), "no duplicates");
+        s.account_remove(&sid, &own.id).unwrap();
         assert!(s.account_add("nope", "svc", "pw", "", None).is_err());
         let a = s.account_add(&sid, "svc", "svc-secret-1", "deploy", None).unwrap();
         assert!(s.account_add(&sid, "svc", "other", "", None).is_err(), "no duplicates");

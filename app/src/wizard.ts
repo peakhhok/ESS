@@ -40,7 +40,8 @@ export async function serverWizard(deps: WizardDeps, preset: { via?: string } = 
   const status = h("div", { class: "wiz-status muted" });
   // 이미 가진 항목: the key / password entry to use, picked right here (no second window).
   let activeKeys: Awaited<ReturnType<typeof api.overview>>["keys"] = [];
-  try { activeKeys = (await api.overview()).keys.filter((k) => k.retired_at === null); }
+  // a key or password entry belongs to one server's account: the ones another server already uses are not offered
+  try { const o = await api.overview(); activeKeys = o.keys.filter((k) => k.retired_at === null && !o.servers.some((s) => s.key_id === k.id)); }
   catch (e) { toast(errText(e), "err"); return; } // e.g. the vault just locked: say so instead of showing nothing
   const existingKey = h("select", {}, ...activeKeys.map((k) => h("option", { value: k.id }, k.kind === "password" ? t("{0} (비밀번호)", k.label) : k.label))) as HTMLSelectElement;
   const existingSudo = h("input", { type: "password", autocomplete: "off", placeholder: t("비워 두면 필요할 때 묻습니다") });
@@ -55,7 +56,7 @@ export async function serverWizard(deps: WizardDeps, preset: { via?: string } = 
   const manualBox = h("div", { class: "wiz-sec callout" }, t("ESS 가 이 서버 전용 키를 만들고, 서버에 넣을 한 줄 명령을 보여 줍니다. 직접 서버에 붙여 넣은 뒤 서버 목록에서 연결하세요. (콘솔·클라우드 키 등록 화면만 쓸 수 있는 서버용)"));
   const existingBox = h("div", { class: "wiz-sec" },
     activeKeys.length === 0
-      ? h("div", { class: "callout warn" }, t("볼트에 쓸 수 있는 키나 비밀번호 항목이 없습니다. 위의 다른 방법을 고르거나, 먼저 '키' 탭에서 만들어 주세요."))
+      ? h("div", { class: "callout warn" }, t("쓸 수 있는 키나 비밀번호 항목이 없습니다(다른 서버가 쓰는 것은 고를 수 없습니다). 위의 다른 방법을 고르세요."))
       : h("div", {},
         field(t("접속에 쓸 키 / 비밀번호"), existingKey),
         field(t("sudo 비밀번호 (선택)"), existingSudo, t("도구 설치·SSH 설정 변경처럼 관리자 권한이 필요한 일에 씁니다. 입력하면 암호화된 볼트에 이 서버용으로만 보관됩니다. root 로 접속하거나 sudo 가 비밀번호를 요구하지 않으면 필요 없습니다."))));

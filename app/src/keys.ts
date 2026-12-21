@@ -243,7 +243,7 @@ async function deleteDialog(k: KeyInfo) {
 
 // ---- rotation -------------------------------------------------------------------------
 
-function describe(o: Outcome): { text: string; kind: "ok" | "warn" | "bad" } {
+export function describe(o: Outcome): { text: string; kind: "ok" | "warn" | "bad" } {
   if (o === "Rotated") return { text: t("완료"), kind: "ok" };
   if (o === "Skipped") return { text: t("건너뜀"), kind: "warn" };
   if ("RotatedOldKeyStillAuthorized" in o) return { text: t("새 키 적용됨, 옛 키 제거 실패: {0}", o.RotatedOldKeyStillAuthorized.error), kind: "warn" };
