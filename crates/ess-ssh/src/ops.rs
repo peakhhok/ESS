@@ -652,7 +652,10 @@ crontab -l 2>/dev/null | san
 echo ESS_SYSCRON
 for f in /etc/crontab /etc/cron.d/*; do [ -f "$f" ] && sed -e "s|^|$f	|" "$f" 2>/dev/null; done | san
 echo ESS_PERIODIC
-for d in hourly daily weekly monthly; do if [ -d /etc/cron.$d ]; then echo "$d	$(ls /etc/cron.$d 2>/dev/null | grep -v '^\.' | tr '\n' ' ')"; fi; done
+for d in hourly daily weekly monthly; do
+  if [ -d /etc/cron.$d ]; then echo "$d	$(ls /etc/cron.$d 2>/dev/null | grep -v '^\.' | tr '\n' ' ')"
+  elif [ -d /etc/periodic/$d ]; then echo "periodic/$d	$(ls /etc/periodic/$d 2>/dev/null | grep -v '^\.' | tr '\n' ' ')"; fi
+done
 echo ESS_TIMERS
 systemctl list-timers --all --no-legend --no-pager --plain 2>/dev/null | san
 echo ESS_AT
@@ -660,7 +663,7 @@ atq 2>/dev/null | san
 echo ESS_ACCOUNTS
 awk -F: '($3==0 || $3>=1000) && $3!=65534 && $7 !~ /(nologin|false)$/ {print $1}' /etc/passwd 2>/dev/null | san
 echo ESS_USERS
-for d in /var/spool/cron/crontabs /var/spool/cron/tabs /var/spool/cron; do
+for d in /var/spool/cron/crontabs /var/spool/cron/tabs /var/spool/cron /etc/crontabs; do
   if [ -d "$d" ]; then for f in "$d"/*; do [ -f "$f" ] && sed -e "s|^|$(basename "$f")	|" "$f" 2>/dev/null; done; fi
 done | san
 echo ESS_END
@@ -792,7 +795,7 @@ pub(crate) fn parse_schedules(out: &str, all_accounts: bool) -> DetailReport {
 
     let periodic: Vec<(String, String)> = block(out, "ESS_PERIODIC")
         .into_iter()
-        .filter_map(|l| l.split_once('\t').map(|(a, b)| (format!("/etc/cron.{a}"), b.trim().to_string())))
+        .filter_map(|l| l.split_once('\t').map(|(a, b)| (a.strip_prefix("periodic/").map(|d| format!("/etc/periodic/{d}")).unwrap_or_else(|| format!("/etc/cron.{a}")), b.trim().to_string())))
         .collect();
     if !periodic.is_empty() {
         sections.push(DetailSection { title: "주기 실행 폴더".into(), pairs: periodic.into_iter().map(|(a, b)| (a, if b.is_empty() { "(비어 있음)".into() } else { b })).collect(), ..Default::default() });
@@ -995,6 +998,17 @@ mod tests {
         let r = parse_schedules(&sc, true);
         // per-account crontabs, system crontab, systemd timers and at are always shown; the periodic folders only where they exist
         assert!(r.sections.len() >= 4 && !r.findings.is_empty(), "{r:#?}");
+    }
+
+    #[test]
+    fn alpine_periodic_folders_and_crontabs_are_read() {
+        // busybox crond: /etc/periodic/<when> and per-account files in /etc/crontabs
+        let out = "ESS_WHOAMI=root\nESS_MYCRON\nESS_SYSCRON\nESS_PERIODIC\nperiodic/daily\tlogrotate \nperiodic/weekly\t\nESS_TIMERS\nESS_AT\nESS_ACCOUNTS\nroot\nESS_USERS\nroot\t*/5 * * * * /opt/job.sh\nESS_END\n";
+        let r = parse_schedules(out, true);
+        let per = r.sections.iter().find(|s| s.title == "계정별 crontab").unwrap();
+        assert!(per.rows.iter().any(|row| row[0] == "root" && row[2] == "/opt/job.sh"));
+        let p = r.sections.iter().find(|s| s.title.starts_with("주기 실행")).unwrap();
+        assert!(p.pairs.iter().any(|x| x.0 == "/etc/periodic/daily" && x.1.contains("logrotate")), "{:?}", p.pairs);
     }
 
     #[test]

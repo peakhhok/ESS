@@ -162,7 +162,7 @@ echo "ESS_AI_PROCS=$(for d in /proc/[0-9]*; do awk -v u="$(id -u "$A" 2>/dev/nul
 end
 sec sched
 crontab -l -u "$A" 2>/dev/null | grep -vE '^[[:space:]]*(#|$)' | head -10
-for f in /var/spool/cron/crontabs/"$A" /var/spool/cron/tabs/"$A" /var/spool/cron/"$A"; do [ -e "$f" ] && echo "예약 파일: $f"; done
+for f in /var/spool/cron/crontabs/"$A" /var/spool/cron/tabs/"$A" /var/spool/cron/"$A" /etc/crontabs/"$A"; do [ -e "$f" ] && echo "예약 파일: $f"; done
 grep -lsw "$A" /etc/cron.d/* 2>/dev/null | sed 's/^/이 계정이 적힌 파일: /'
 end
 sec sudo

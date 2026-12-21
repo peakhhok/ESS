@@ -318,6 +318,11 @@ elif have dnf; then
   fi
 elif have yum; then
   echo ESS_PM=yum
+  if rpm -q yum-cron >/dev/null 2>&1; then
+    echo ESS_UNATT_BIN=1
+    # yum-cron only installs what it downloads when yum-cron.conf says apply_updates = yes (the service must be on, too)
+    if $T systemctl is-enabled yum-cron >/dev/null 2>&1 && grep -qiE '^[[:space:]]*apply_updates[[:space:]]*=[[:space:]]*(yes|true|1)' /etc/yum/yum-cron.conf 2>/dev/null; then echo ESS_UNATT_ON=yum-cron; fi
+  fi
 elif have zypper; then
   echo ESS_PM=zypper
 elif have pacman; then
@@ -1676,6 +1681,8 @@ fn updates_section(f: &Facts) -> Section {
             if let Some(auto) = auto {
                 if f.unatt_bin && f.unatt_on {
                     c.push(check(Grade::Good, format!("자동 업데이트({auto})가 켜져 있습니다"), ""));
+                } else if f.unatt_bin && pm == "yum" {
+                    c.push(check(Grade::Warn, format!("자동 업데이트({auto})가 설치되어 있지만 업데이트를 적용하지 않습니다"), "yum-cron 은 /etc/yum/yum-cron.conf 의 apply_updates = yes 이고 yum-cron 서비스가 켜져 있어야 내려받은 업데이트를 설치합니다."));
                 } else if f.unatt_bin && pm == "dnf" {
                     c.push(check(Grade::Warn, format!("자동 업데이트({auto})가 설치되어 있지만 켜져 있지 않습니다"), "dnf-automatic-install.timer 를 켜야 업데이트가 자동으로 적용됩니다.").fix("sudo systemctl enable --now dnf-automatic-install.timer"));
                 } else if f.unatt_bin {
@@ -2462,6 +2469,17 @@ ESS_SYSCTL=kernel.randomize_va_space 2\nESS_NTP=yes\nESS_APPARMOR=1\nESS_END\n";
         assert!(find(&r, "login", "faillock").unwrap().grade == Grade::Info, "key-only SSH: faillock matters little");
         assert!(!r.sections.iter().any(|s| s.id == "password"), "key-only SSH: no password policy section");
         assert!(find(&r, "login", "fail2ban 이 동작").unwrap().detail.contains("sshd"));
+    }
+
+    #[test]
+    fn yum_cron_is_recognised_on_yum_servers() {
+        let find = |extra: &str| {
+            let f = parse_facts(&format!("ESS_UID=1000\nESS_BEGIN\nESS_PM=yum\n{extra}ESS_END\n"));
+            updates_section(&f).checks.iter().map(|c| (c.grade, c.title.clone())).collect::<Vec<_>>()
+        };
+        assert!(find("").iter().any(|(g, t)| *g == Grade::Info && t.contains("자동 업데이트가 설치되어 있지 않습니다")));
+        assert!(find("ESS_UNATT_BIN=1\n").iter().any(|(g, t)| *g == Grade::Warn && t.contains("yum-cron") && t.contains("적용하지 않습니다")));
+        assert!(find("ESS_UNATT_BIN=1\nESS_UNATT_ON=yum-cron\n").iter().any(|(g, t)| *g == Grade::Good && t.contains("yum-cron")));
     }
 
     #[test]

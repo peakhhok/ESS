@@ -915,6 +915,13 @@ mv "$F.new" "$F"
 "#
         )
     };
+    // ESS writes its settings into a drop-in file, which only counts when the main file reads that folder
+    // (`Include`, OpenSSH 8.2+). Without it the change would silently do nothing (and, on OpenSSH 7.x, be refused).
+    let include_check = if change.revert {
+        ""
+    } else {
+        "grep -iE '^[[:space:]]*Include[[:space:]]' \"$CONF\" | grep -qF \"$(basename \"$D\")\" || { echo ESS_ERR_NOINCLUDE; exit 0; }\n"
+    };
     let body = format!(
         r#"{PRELUDE}{RELOAD_FN}[ -f "$CONF" ] || {{ echo ESS_ERR_NOCONF; exit 0; }}
 if [ -f "$B/pending" ]; then
@@ -924,7 +931,7 @@ if [ -f "$B/pending" ]; then
   if [ -f "$B/pending" ]; then echo ESS_ERR_PENDING; exit 0; fi
 fi
 if ! o=$("$S" -t $SARGS 2>&1); then echo ESS_ERR_BROKEN; echo "$o"; exit 0; fi
-mkdir -p "$B" "$D"; chmod 700 "$B"
+{include_check}mkdir -p "$B" "$D"; chmod 700 "$B"
 rm -rf "$B/lists"
 cp -p "$CONF" "$B/sshd_config.orig"
 if [ -f "$F" ]; then cp -p "$F" "$B/00-ess.conf.orig"; else rm -f "$B/00-ess.conf.orig"; fi
@@ -1044,6 +1051,9 @@ fn adminish(a: &Admin) -> Option<String> {
 fn apply_refusal(out: &str) -> Option<String> {
     if has(out, "ESS_NO_SSHD") {
         return Some("이 서버에서 sshd 를 찾지 못했습니다.".into());
+    }
+    if has(out, "ESS_ERR_NOINCLUDE") {
+        return Some("이 서버의 sshd 설정 파일이 설정 조각 폴더(sshd_config.d)를 읽지 않아(OpenSSH 8.2 미만이거나 Include 줄이 없습니다) ESS 가 안전하게 바꿀 수 없습니다. 아무것도 바꾸지 않았습니다. OpenSSH 8.2 이상이라면 /etc/ssh/sshd_config 맨 위에 'Include /etc/ssh/sshd_config.d/*.conf' 한 줄을 넣은 뒤 다시 시도하세요. 7.x(CentOS 7·Amazon Linux 2·Ubuntu 18.04 등)는 sshd_config 를 직접 고쳐야 합니다.".into());
     }
     if has(out, "ESS_ERR_NOCONF") {
         return Some("sshd 설정 파일(/etc/ssh/sshd_config)이 없습니다.".into());
@@ -1300,6 +1310,34 @@ mod tests {
         let cmd = as_root("echo a\r\nfor x in 1 2; do\r\n  echo $x\r\ndone\r\n");
         assert!(!cmd.contains('\r'), "no carriage return may reach the server's shell: {cmd:?}");
         assert!(cmd.contains("for x in 1 2; do\n"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_main_file_that_does_not_read_the_dropin_folder_is_left_alone_with_a_clear_reason() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().display().to_string();
+        std::fs::create_dir_all(format!("{p}/sshd_config.d")).unwrap();
+        let conf = format!("{p}/sshd_config");
+        let paths = Paths { conf: conf.clone(), dropin_dir: format!("{p}/sshd_config.d"), backup_dir: format!("{p}/bk"), sshd_args: format!("-f {conf}"), reload_pidfile: String::new(), restore_after_secs: 30 };
+        let run = |plan: Plan| {
+            let sh = std::process::Command::new("sh").arg("-c").arg(apply_payload(&paths, "someone", &plan)).output().unwrap();
+            String::from_utf8_lossy(&sh.stdout).to_string()
+        };
+        if std::process::Command::new("sh").args(["-c", "command -v sshd >/dev/null 2>&1"]).status().map(|s| !s.success()).unwrap_or(true) {
+            eprintln!("skipped: no sshd here");
+            return;
+        }
+        // sshd -t needs a host key to accept a file: give it one, and no Include line
+        std::process::Command::new("ssh-keygen").args(["-q", "-t", "ed25519", "-N", "", "-f", &format!("{p}/hk")]).status().unwrap();
+        std::fs::write(&conf, format!("Port 2222\nHostKey {p}/hk\nPidFile {p}/pid\n")).unwrap();
+        let out = run(SshdChange::PasswordLoginOff.into());
+        assert!(out.contains("ESS_ERR_NOINCLUDE"), "{out}");
+        assert!(!std::path::Path::new(&format!("{p}/sshd_config.d/00-ess.conf")).exists(), "nothing was written");
+        assert!(apply_refusal(&out).unwrap().contains("Include"));
+        // reverting is always allowed (it only removes ESS's file)
+        let out = run(SshdChange::Revert.into());
+        assert!(!out.contains("ESS_ERR_NOINCLUDE"), "{out}");
     }
 
     #[cfg(unix)]
