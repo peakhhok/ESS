@@ -1715,19 +1715,6 @@ export async function serverDialog(existing?: Server, preset: { jumpOnly?: boole
     h("option", { value: "", selected: !existing?.color }, t("자동 (prod 태그면 빨강)")),
     h("option", { value: "none", selected: existing?.color === "none" }, t("표시 안 함")),
     ...Object.keys(SERVER_COLORS).map((c) => h("option", { value: c, selected: existing?.color === c }, colorLabel(c)))) as HTMLSelectElement;
-  const hasSudo = !!existing && ov.sudo_servers.includes(existing.id);
-  const sudo = h("input", { type: "password", autocomplete: "off", placeholder: hasSudo ? t("저장되어 있음 — 바꾸려면 새로 입력") : t("비워 두면 필요할 때 묻습니다") });
-  // Only exists while a password is kept; it deletes right away (no pending checkbox to forget about).
-  const sudoDelete = h("button", { class: "btn small danger", type: "button", style: "margin:-6px 0 10px", onclick: async () => {
-    if (!existing || !confirm(t("'{0}' 서버에 저장된 sudo 비밀번호를 삭제할까요?\n(다음에 필요할 때 다시 물어봅니다)", existing.name))) return;
-    try {
-      await api.setSudo(existing.id, null);
-      ov.sudo_servers = ov.sudo_servers.filter((x) => x !== existing.id);
-      sudo.placeholder = t("비워 두면 필요할 때 묻습니다");
-      sudoDelete.remove();
-      toast(t("저장된 sudo 비밀번호를 삭제했습니다"));
-    } catch (e) { toast(errText(e), "err"); }
-  } }, t("저장된 sudo 비밀번호 삭제"));
   // Only 경유 서버 (groups) can be gone through (an existing link to another server stays selectable, so editing never silently drops it).
   const via = h("select", {},
     h("option", { value: "" }, t("없음 (직접 연결)")),
@@ -1746,8 +1733,6 @@ export async function serverDialog(existing?: Server, preset: { jumpOnly?: boole
     fixedVia ? h("div", { class: "callout", style: "margin-bottom:10px" }, t("🚪 {0} 안에 추가합니다. 이 서버에는 {0}에 먼저 접속한 뒤 거기서 이어집니다(ssh -J와 같음). 위의 호스트·포트는 {0}에서 본 주소입니다(예: {0} 자신이면 127.0.0.1). 경유 서버의 키는 이 서버로 전달되지 않습니다.", viaName)) : null,
     existing && !isJump ? field(t("들어 있는 경유 서버"), via, t("경유 서버 안에 넣어 둔 서버만 고를 수 있습니다. 고르면 그 서버에 먼저 접속한 뒤 거기서 이 서버로 이어집니다(ssh -J와 같음). 이때 위의 호스트·포트는 경유 서버에서 본 주소입니다(예: 경유 서버 자신이면 127.0.0.1). 경유 서버의 키는 이 서버로 전달되지 않습니다. '없음'을 고르면 단독 서버가 됩니다.")) : null,
     existing?.ask_login ? null : field(t("접속에 쓸 키 / 비밀번호"), key),
-    existing?.ask_login ? null : field(t("sudo 비밀번호 (선택)"), sudo, t("도구 설치·SSH 설정 변경처럼 관리자 권한이 필요한 일에 씁니다. 입력하면 암호화된 볼트에 이 서버용으로만 보관되고 터미널에는 입력되지 않습니다. root 로 접속하거나 sudo 가 비밀번호를 요구하지 않으면 필요 없습니다.")),
-    hasSudo && !existing?.ask_login ? sudoDelete : null,
     field(t("태그"), tags),
     existing?.ask_login ? null : field(t("서버 측 제한 (authorized_keys 옵션)"), opts, t('키를 회전할 때 서버에 함께 심어집니다. 예: from="10.0.0.0/16" → 허용 IP 밖에서는 키가 유출돼도 쓸 수 없음')),
     field(t("메모"), note),
@@ -1773,10 +1758,6 @@ export async function serverDialog(existing?: Server, preset: { jumpOnly?: boole
       try {
         const id = existing ? existing.id : await api.addServer(collect());
         if (existing) await api.updateServer(id, collect());
-        // After the server is saved (the keep needs its id); a failure here must not hide that the server was saved.
-        try {
-          if (sudo.value && !existing?.ask_login) await api.setSudo(id, sudo.value);
-        } catch (e) { toast(t("서버는 저장했지만 sudo 비밀번호는 저장하지 못했습니다: {0}", errText(e)), "err"); }
         await reload();
       } catch (e) { toast(errText(e), "err"); return false; }
     } },

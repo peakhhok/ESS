@@ -149,6 +149,8 @@ export interface SudoFile { path: string; name: string; kind: "main" | "rule" | 
 export interface SudoStatus { admin: SshdAdmin; message: string; valid: boolean; problem: string; notes: string[]; include_ok: boolean; visudo: boolean; login_user: string; files: SudoFile[]; users: string[]; groups: string[] }
 export interface SudoPreview { line: string; file: string; warnings: string[] }
 export interface SudoReport { outcome: ChangeReport["outcome"]; detail: string; warnings: string[]; effective: string }
+/** What an account may do with sudo: nothing, with its password, or without asking. */
+export type SudoMode = "none" | "ask" | "nopasswd";
 
 export interface ConvertReport {
   key_label: string;
@@ -187,7 +189,27 @@ export interface VaultAccount {
   due: boolean;
   /** A new password of an interrupted rotation is waiting in the vault. */
   pending: boolean;
+  /** The key this account logs in with (an entry of `Overview.keys`), if it has one of its own. */
+  key_id: string | null;
 }
+
+/** One thing 일괄 회전 can rotate. */
+export interface RotateItem {
+  key: string;
+  server_id: string;
+  server_name: string;
+  kind: "key" | "password";
+  account: string;
+  account_id: string | null;
+  label: string;
+  changed_at: number;
+  due: boolean;
+  eligible: boolean;
+  why: string;
+}
+
+export interface PasswordCheck { user: string; state: "ok" | "mismatch" | "locked" | "unknown" }
+export interface AccountCreateReport { created: boolean; steps: { what: string; ok: boolean; detail: string }[] }
 
 export interface PasswordPolicy {
   min_len: number;
@@ -874,7 +896,13 @@ export const api = {
   vaultAcctRemove: (serverId: string, accountId: string) => invoke<void>("vaultacct_remove", { serverId, accountId }),
   vaultAcctReveal: (serverId: string, accountId: string, masterPassword: string) => invoke<{ current: string; pending: string | null }>("vaultacct_reveal", { serverId, accountId, masterPassword }),
   vaultAcctRotate: (serverId: string, accountId: string, policy: PasswordPolicy | null, sudoPassword: string | null) => invoke<{ outcome: string; detail: string; pending: boolean }>("vaultacct_rotate", { serverId, accountId, policy, sudoPassword }),
-  vaultAcctCheck: (serverId: string, accountId: string) => invoke<{ ok: boolean; detail: string }>("vaultacct_check", { serverId, accountId }),
+  /** null: cannot be checked here (no administrator rights, or no tool to hash with). */
+  vaultAcctVerify: (serverId: string) => invoke<PasswordCheck[] | null>("vaultacct_verify", { serverId }),
+  vaultAcctKeySet: (serverId: string, accountId: string, sudoPassword: string | null) => invoke<{ outcome: string; detail: string }>("vaultacct_key_set", { serverId, accountId, sudoPassword }),
+  vaultAcctSudoPreview: (user: string, mode: SudoMode) => invoke<SudoPreview | null>("vaultacct_sudo_preview", { user, mode }),
+  vaultAcctSudoSet: (serverId: string, user: string, mode: SudoMode, sudoPassword: string | null) => invoke<SudoReport>("vaultacct_sudo_set", { serverId, user, mode, sudoPassword }),
+  vaultAcctCreate: (serverId: string, name: string, password: string | null, policy: PasswordPolicy | null, sudoMode: SudoMode, withKey: boolean, sudoPassword: string | null) =>
+    invoke<AccountCreateReport>("vaultacct_create", { serverId, name, password, policy, sudoMode, withKey, sudoPassword }),
   sudoReveal: (serverId: string, masterPassword: string) => invoke<string>("sudo_reveal", { serverId, masterPassword }),
   passwordReveal: (keyId: string, masterPassword: string) => invoke<{ current: string; pending: string | null }>("password_reveal", { keyId, masterPassword }),
   backupExport: (masterPassword: string, backupPassword: string, options: BackupOptions) => invoke<string | null>("backup_export", { masterPassword, backupPassword, options }),
@@ -1064,6 +1092,8 @@ export const api = {
   batchStage: (multiple: boolean, title: string) => invoke<BatchStaged[]>("batch_stage", { multiple, title }),
   batchUnstage: (ids: string[]) => invoke<void>("batch_unstage", { ids }),
   /** `null`: a folder had to be chosen for the fetched files and the dialog was closed. */
+  rotateItems: (servers: string[]) => invoke<RotateItem[]>("rotate_items", { servers }),
+  rotateBatchStart: (servers: string[], keys: string[], sudoPassword: string | null, canary: boolean, stopOnFail: boolean) => invoke<string>("rotate_batch_start", { servers, keys, sudoPassword, canary, stopOnFail }),
   batchPrecheck: (servers: string[]) => invoke<LoginCheckRow[]>("batch_precheck", { servers }),
   batchStart: (job: BatchJob, reuseDir: boolean) => invoke<string | null>("batch_start", { job, reuseDir }),
   batchState: (batchId: string) => invoke<BatchSnapshot>("batch_state", { batchId }),

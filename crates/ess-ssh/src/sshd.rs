@@ -1125,7 +1125,7 @@ pub(crate) fn admin_text(a: &Admin) -> String {
 fn adminish(a: &Admin) -> Option<String> {
     Some(match a {
         Admin::NeedPassword => "이 계정은 sudo에 비밀번호가 필요합니다. sudo 비밀번호를 입력하세요.".to_string(),
-        Admin::WrongPassword => "sudo 비밀번호가 맞지 않습니다. (openSUSE·SLES 는 기본 설정이 root 의 비밀번호를 요구합니다.)".to_string(),
+        Admin::WrongPassword => "sudo 비밀번호가 서버와 맞지 않습니다. 저장해 둔 비밀번호라면 계정 관리에서 갱신하세요. (openSUSE·SLES 는 기본 설정이 root 의 비밀번호를 요구합니다.)".to_string(),
         Admin::NoSudo => "이 계정은 sudo(관리자 권한)를 쓸 수 없습니다. sudo 가 설치되어 있지 않은 서버(예: Alpine)는 서버에 sudo 를 설치하면 모든 기능을 쓸 수 있습니다.".to_string(),
         Admin::NoSshd => "이 서버에서 sshd 를 찾지 못했습니다.".to_string(),
         Admin::Failed(m) => format!("관리자 권한 실행에 실패했습니다: {m}"),

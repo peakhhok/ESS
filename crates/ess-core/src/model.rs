@@ -45,6 +45,9 @@ pub struct ManagedAccount {
     /// The new password of a rotation that is under way (written to the vault before the server is touched).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_password: Option<Secret>,
+    /// The key this account logs in with (a vault key of its own; the account's own key, never shared). `None` = no key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_id: Option<String>,
 }
 
 impl ManagedAccount {
@@ -776,6 +779,7 @@ impl VaultData {
             .iter()
             .filter(|k| matches!(k.retired_at, Some(at) if now.saturating_sub(at) >= days * 86_400))
             .filter(|k| !self.servers.iter().any(|s| s.key_id == k.id || s.stale_key_ids.contains(&k.id)))
+            .filter(|k| !self.account_uses_key(&k.id))
             .map(|k| k.id.clone())
             .collect()
     }
@@ -789,8 +793,13 @@ impl VaultData {
         self.keys
             .iter()
             .filter(|k| k.is_active() && k.is_key() && now.saturating_sub(k.created_at) > days * 86_400)
-            .filter(|k| self.servers.iter().any(|s| s.key_id == k.id))
+            .filter(|k| self.servers.iter().any(|s| s.key_id == k.id) || self.account_uses_key(&k.id))
             .collect()
+    }
+
+    /// Does a registered account log in with this key?
+    pub fn account_uses_key(&self, key_id: &str) -> bool {
+        self.accounts.values().flatten().any(|a| a.key_id.as_deref() == Some(key_id))
     }
 }
 

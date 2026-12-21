@@ -83,6 +83,25 @@ async function retiredDialog() {
   } }]);
 }
 
+/** 설정 › 키: what the removed 키 보관함 page still offered besides the per-account key buttons. */
+export async function importKeyDialog(overview: Overview, onReload: () => Promise<void>) {
+  ov = overview;
+  reload = onReload;
+  await importDialog();
+}
+
+/** The retired keys (kept after a replacement) and how long they are kept. */
+export async function retiredKeysDialog(overview: Overview, onReload: () => Promise<void>) {
+  ov = overview;
+  reload = onReload;
+  const retired = ov.keys.filter((k) => k.retired_at !== null);
+  const body = h("div", {},
+    h("div", { class: "sub" }, retentionText()),
+    h("div", { style: "margin:8px 0" }, h("button", { class: "btn small", type: "button", onclick: () => void retiredDialog() }, t("🗄 퇴역 키 보관 설정"))),
+    retired.length ? h("div", {}, ...retired.map(card)) : h("div", { class: "muted" }, t("퇴역한 키가 없습니다.")));
+  await modal(t("퇴역한 키"), body, [{ label: t("닫기"), kind: "ghost" }], { wide: true });
+}
+
 function card(k: KeyInfo): HTMLElement {
   const days = ageDays(k.created_at);
   const pw = k.kind === "password";

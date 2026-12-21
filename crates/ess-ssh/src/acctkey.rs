@@ -1,0 +1,255 @@
+//! A key of its own for an account on a server, and new accounts.
+//!
+//! ESS only ever logs in as the server's login account; the other accounts of a server are used by people. Giving such
+//! an account a key of its own means putting the public key into that account's `authorized_keys` (as root, through
+//! `sudo`) — and, when a key is replaced, taking the old one out in the same step. Nothing but the public key travels,
+//! and it is passed as an argument of a script that reads the sudo password from stdin (never from a command line).
+
+use crate::conn::connect;
+use crate::executor::run;
+use crate::sshd::{admin_text, classify_sudo_error, report, valid_login_name, Admin, ChangeOutcome, ChangeReport};
+use crate::Timeouts;
+use ess_core::model::{Hop, KeyEntry, Server};
+use ess_core::{Error, Result};
+use std::time::Duration;
+use zeroize::Zeroizing;
+
+/// stdin: line 1 = sudo password (may be empty), then the account, the new public key line, the old one (may be empty).
+const KEY_SCRIPT: &str = r#"IFS= read -r p; IFS= read -r u; IFS= read -r n; IFS= read -r o
+INNER='u="$1"; n="$2"; o="$3"
+home=$(getent passwd "$u" | cut -d: -f6)
+if [ -z "$home" ] || [ ! -d "$home" ]; then echo ESS_ERR_NOHOME; exit 3; fi
+d="$home/.ssh"; f="$d/authorized_keys"
+if [ ! -d "$d" ]; then mkdir -p "$d" && chown "$u": "$d" && chmod 700 "$d" || { echo ESS_ERR_DIR; exit 4; }; fi
+if [ ! -e "$f" ]; then : > "$f" && chown "$u": "$f" && chmod 600 "$f" || { echo ESS_ERR_FILE; exit 5; }; fi
+if [ -n "$o" ]; then grep -vxF -- "$o" "$f" > "$f.ess-new" || true; cat "$f.ess-new" > "$f"; rm -f "$f.ess-new"; fi
+grep -qxF -- "$n" "$f" || printf "%s\n" "$n" >> "$f"
+if command -v restorecon >/dev/null 2>&1; then restorecon -R "$d" >/dev/null 2>&1 || true; fi
+if grep -qxF -- "$n" "$f"; then echo ESS_KEY_OK; else echo ESS_ERR_WRITE; exit 6; fi'
+if [ "$(id -u)" = 0 ]; then sh -c "$INNER" sh "$u" "$n" "$o" 2>&1
+elif sudo -n true 2>/dev/null; then sudo -n sh -c "$INNER" sh "$u" "$n" "$o" 2>&1
+else printf '%s\n' "$p" | sudo -S -k -p "" sh -c "$INNER" sh "$u" "$n" "$o" 2>&1
+fi
+echo "ESS_RC=$?""#;
+
+/// A public key line that can travel as one script argument: `ssh-ed25519 AAAA… [comment]`, one line, no quotes.
+fn pub_line_ok(l: &str) -> bool {
+    let t = l.trim();
+    !t.is_empty() && t.len() < 1024 && t.starts_with("ssh-") && !t.contains(['\n', '\r', '\0', '"', '\'', '\\', '`', '$']) && t.split_whitespace().count() >= 2
+}
+
+/// Put `new_key`'s public key into `target`'s `authorized_keys` (and take `old_public` out of it, when given), then try
+/// a brand-new login as `target` with the new key. The login is only a bonus check (an account may well be forbidden to
+/// log in over SSH); the key being in the file is what counts.
+#[allow(clippy::too_many_arguments)]
+pub async fn account_key_set(server: &Server, login_key: &KeyEntry, via: &[Hop], target: &str, new_key: &KeyEntry, old_public: Option<&str>, sudo_password: Option<&str>, timeouts: Timeouts) -> Result<ChangeReport> {
+    if !valid_login_name(target) {
+        return Err(Error::Invalid("unusual user name".into()));
+    }
+    let new_pub = new_key.public_openssh.trim().to_string();
+    if !pub_line_ok(&new_pub) || old_public.is_some_and(|o| !o.trim().is_empty() && !pub_line_ok(o)) {
+        return Err(Error::Invalid("the public key line is not usable".into()));
+    }
+    let a = connect(server, login_key, via, timeouts.connect, false).await?;
+    let limit = timeouts.command.max(Duration::from_secs(30));
+    let r = async {
+        let mut stdin = Zeroizing::new(Vec::<u8>::new());
+        stdin.extend_from_slice(sudo_password.unwrap_or("").as_bytes());
+        stdin.push(b'\n');
+        stdin.extend_from_slice(format!("{target}\n{new_pub}\n{}\n", old_public.map(str::trim).unwrap_or("")).as_bytes());
+        let out = run(&a, &crate::sshd::sh_c(KEY_SCRIPT), &stdin, limit).await?;
+        let rc = out.stdout.lines().rev().find_map(|l| l.strip_prefix("ESS_RC=")).and_then(|v| v.trim().parse::<i32>().ok());
+        if rc != Some(0) || !out.stdout.contains("ESS_KEY_OK") {
+            let text = out.stdout.lines().filter(|l| !l.starts_with("ESS_RC=")).collect::<Vec<_>>().join("\n");
+            let why = if text.contains("ESS_ERR_NOHOME") {
+                format!("{target} 계정의 홈 폴더를 찾지 못했습니다.")
+            } else if text.contains("ESS_ERR_") {
+                format!("{target} 계정의 authorized_keys 를 쓰지 못했습니다.")
+            } else {
+                let given = sudo_password.is_some_and(|p| !p.is_empty());
+                match classify_sudo_error(&text, given) {
+                    Admin::Failed(m) => format!("서버가 키 등록을 받아들이지 않았습니다: {m}"),
+                    other => admin_text(&other),
+                }
+            };
+            return Ok(report(ChangeOutcome::NotApplied, why));
+        }
+        let mut as_target = server.clone();
+        as_target.user = target.to_string();
+        let login_ok = match connect(&as_target, new_key, via, timeouts.connect, false).await {
+            Ok(b) => {
+                let _ = b.disconnect(russh::Disconnect::ByApplication, "", "en").await;
+                true
+            }
+            Err(_) => false,
+        };
+        let detail = if login_ok {
+            format!("{target} 계정에 새 키를 넣고, 그 키로 로그인되는 것까지 확인했습니다.")
+        } else {
+            format!("{target} 계정의 authorized_keys 에 새 키를 넣은 것을 확인했습니다. (이 계정은 SSH 로그인이 막혀 있거나 서버 설정이 달라 로그인 시험은 통과하지 못했습니다.)")
+        };
+        Ok(report(ChangeOutcome::Applied, detail))
+    }
+    .await;
+    let _ = a.disconnect(russh::Disconnect::ByApplication, "", "en").await;
+    r
+}
+
+/// stdin: line 1 = sudo password (may be empty), line 2 = the new account.
+const CREATE_SCRIPT: &str = r#"IFS= read -r p; IFS= read -r u
+INNER='if id "$1" >/dev/null 2>&1; then echo ESS_EXISTS; exit 2; fi
+if command -v useradd >/dev/null 2>&1; then useradd -m -s /bin/bash -- "$1" || exit 3
+elif command -v adduser >/dev/null 2>&1; then adduser -D -s /bin/sh "$1" || exit 3
+else echo ESS_NOTOOL; exit 4; fi
+id "$1" >/dev/null 2>&1 && echo ESS_CREATED || exit 5'
+if [ "$(id -u)" = 0 ]; then sh -c "$INNER" sh "$u" 2>&1
+elif sudo -n true 2>/dev/null; then sudo -n sh -c "$INNER" sh "$u" 2>&1
+else printf '%s\n' "$p" | sudo -S -k -p "" sh -c "$INNER" sh "$u" 2>&1
+fi
+echo "ESS_RC=$?""#;
+
+/// Make a new account on the server (a home folder and a login shell; no password yet — the caller sets one next).
+pub async fn account_create(server: &Server, login_key: &KeyEntry, via: &[Hop], name: &str, sudo_password: Option<&str>, timeouts: Timeouts) -> Result<ChangeReport> {
+    if !valid_login_name(name) {
+        return Err(Error::Invalid("unusual user name".into()));
+    }
+    let a = connect(server, login_key, via, timeouts.connect, false).await?;
+    let limit = timeouts.command.max(Duration::from_secs(30));
+    let r = async {
+        let mut stdin = Zeroizing::new(Vec::<u8>::new());
+        stdin.extend_from_slice(sudo_password.unwrap_or("").as_bytes());
+        stdin.push(b'\n');
+        stdin.extend_from_slice(format!("{name}\n").as_bytes());
+        let out = run(&a, &crate::sshd::sh_c(CREATE_SCRIPT), &stdin, limit).await?;
+        if out.stdout.contains("ESS_EXISTS") {
+            return Ok(report(ChangeOutcome::NotApplied, format!("{name} 계정이 서버에 이미 있습니다.")));
+        }
+        if out.stdout.contains("ESS_NOTOOL") {
+            return Ok(report(ChangeOutcome::NotApplied, "이 서버에는 계정을 만드는 도구(useradd·adduser)가 없습니다."));
+        }
+        if out.stdout.contains("ESS_CREATED") {
+            return Ok(report(ChangeOutcome::Applied, format!("{name} 계정을 만들었습니다.")));
+        }
+        let text = out.stdout.lines().filter(|l| !l.starts_with("ESS_RC=")).collect::<Vec<_>>().join("\n");
+        let given = sudo_password.is_some_and(|p| !p.is_empty());
+        Ok(report(
+            ChangeOutcome::NotApplied,
+            match classify_sudo_error(&text, given) {
+                Admin::Failed(m) => format!("서버가 계정 만들기를 받아들이지 않았습니다: {m}"),
+                other => admin_text(&other),
+            },
+        ))
+    }
+    .await;
+    let _ = a.disconnect(russh::Disconnect::ByApplication, "", "en").await;
+    r
+}
+
+/// stdin: line 1 = sudo password (may be empty), then one `account:password` line per account to check. The accounts'
+/// password hashes are read once as root; each stored password is hashed the same way (`crypt` of the system, through
+/// perl or python) and compared. Passwords and hashes only travel through pipes and shell variables.
+const VERIFY_SCRIPT: &str = r#"IFS= read -r p
+if [ "$(id -u)" = 0 ]; then SH=$(getent shadow 2>/dev/null)
+elif sudo -n true 2>/dev/null; then SH=$(sudo -n getent shadow 2>/dev/null)
+else SH=$(printf '%s\n' "$p" | sudo -S -k -p "" getent shadow 2>/dev/null)
+fi
+if [ -z "$SH" ]; then echo ESS_NOROOT; exit 0; fi
+if command -v perl >/dev/null 2>&1; then T=perl
+elif command -v python3 >/dev/null 2>&1 && python3 -c 'import crypt' >/dev/null 2>&1; then T=py
+else echo ESS_NOTOOL; exit 0; fi
+while IFS= read -r l; do
+  [ -n "$l" ] || continue
+  u=${l%%:*}; pw=${l#*:}
+  h=$(printf '%s\n' "$SH" | awk -F: -v u="$u" '$1==u{print $2; exit}')
+  case "$h" in
+    "") echo "ESS_V $u NOHASH"; continue;;
+    '!'*|'*'*) echo "ESS_V $u LOCKED"; continue;;
+  esac
+  if [ "$T" = perl ]; then
+    r=$(printf '%s\n%s\n' "$h" "$pw" | perl -e '$h=<STDIN>;$p=<STDIN>;chomp($h,$p);print((crypt($p,$h) eq $h)?"OK":"NO")' 2>/dev/null)
+  else
+    r=$(printf '%s\n%s\n' "$h" "$pw" | python3 -c 'import sys,crypt;h=sys.stdin.readline().rstrip("\n");p=sys.stdin.readline().rstrip("\n");print("OK" if crypt.crypt(p,h)==h else "NO")' 2>/dev/null)
+  fi
+  echo "ESS_V $u ${r:-ERR}"
+done
+echo ESS_DONE"#;
+
+/// What the server says about one stored password.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct PasswordCheck {
+    pub user: String,
+    /// `ok` (the server has this password), `mismatch`, `locked` (no password login is possible, nothing to compare),
+    /// `unknown` (could not be checked).
+    pub state: String,
+}
+
+/// Compare stored passwords with the server's records. Needs administrator rights (the shadow file is read as root).
+/// `Ok(None)` when that is not available or the server lacks a way to hash (the caller shows "could not check").
+pub async fn verify_account_passwords(server: &Server, login_key: &KeyEntry, via: &[Hop], items: &[(String, String)], sudo_password: Option<&str>, timeouts: Timeouts) -> Result<Option<Vec<PasswordCheck>>> {
+    if items.iter().any(|(u, p)| !valid_login_name(u) || p.is_empty() || p.contains(['\n', '\r', '\0'])) {
+        return Err(Error::Invalid("unusual account name or password".into()));
+    }
+    let a = connect(server, login_key, via, timeouts.connect, false).await?;
+    let limit = timeouts.command.max(Duration::from_secs(45));
+    let r = async {
+        let mut stdin = Zeroizing::new(Vec::<u8>::new());
+        stdin.extend_from_slice(sudo_password.unwrap_or("").as_bytes());
+        stdin.push(b'\n');
+        for (u, p) in items {
+            stdin.extend_from_slice(format!("{u}:{p}\n").as_bytes());
+        }
+        let out = run(&a, &crate::sshd::sh_c(VERIFY_SCRIPT), &stdin, limit).await?;
+        Ok(parse_verify(&out.stdout, items))
+    }
+    .await;
+    let _ = a.disconnect(russh::Disconnect::ByApplication, "", "en").await;
+    r
+}
+
+fn parse_verify(out: &str, items: &[(String, String)]) -> Option<Vec<PasswordCheck>> {
+    if out.contains("ESS_NOROOT") || out.contains("ESS_NOTOOL") || !out.contains("ESS_DONE") {
+        return None;
+    }
+    Some(
+        items
+            .iter()
+            .map(|(u, _)| {
+                let word = out.lines().find_map(|l| l.strip_prefix("ESS_V ").and_then(|r| r.strip_prefix(u.as_str())).and_then(|r| r.strip_prefix(' '))).unwrap_or("");
+                let state = match word.trim() {
+                    "OK" => "ok",
+                    "NO" => "mismatch",
+                    "LOCKED" => "locked",
+                    _ => "unknown",
+                };
+                PasswordCheck { user: u.clone(), state: state.into() }
+            })
+            .collect(),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_plain_public_key_lines_travel_as_arguments() {
+        assert!(pub_line_ok("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIabc ess-key"));
+        assert!(!pub_line_ok(""));
+        assert!(!pub_line_ok("ssh-ed25519"));
+        assert!(!pub_line_ok("ssh-ed25519 AAAA x\nssh-ed25519 BBBB y"));
+        assert!(!pub_line_ok("ssh-ed25519 AAAA $(reboot)"));
+        assert!(!pub_line_ok("ssh-ed25519 AAAA 'x'"));
+        assert!(!pub_line_ok("not-a-key AAAA x"));
+    }
+
+    #[test]
+    fn the_verdict_lines_are_read_per_account() {
+        let items = vec![("alice".to_string(), "x".to_string()), ("bob".to_string(), "y".to_string()), ("al".to_string(), "z".to_string()), ("carol".to_string(), "w".to_string())];
+        let out = "ESS_V alice OK\nESS_V bob NO\nESS_V al LOCKED\nESS_DONE\n";
+        let r = parse_verify(out, &items).unwrap();
+        let states: Vec<&str> = r.iter().map(|c| c.state.as_str()).collect();
+        assert_eq!(states, ["ok", "mismatch", "locked", "unknown"]);
+        assert!(parse_verify("ESS_NOROOT\n", &items).is_none());
+        assert!(parse_verify("ESS_V alice OK\n", &items).is_none(), "a cut-off answer is not trusted");
+    }
+}

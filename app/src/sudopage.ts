@@ -87,7 +87,7 @@ export function renderSudo(container: HTMLElement, ov: Overview) {
         h("div", { class: "fw-title" }, t("{0} 의 sudo 권한", server.name)),
         h("div", { class: "callout warn" }, t("sudo 규칙은 관리자 권한이 있어야 읽고 바꿀 수 있습니다. {0}", problem)),
         h("div", { class: "callout lg-sudo" }, pw, h("button", { class: "btn small primary", type: "button", onclick: go }, t("조회")),
-          h("span", { class: "muted" }, t(" 서버 편집에서 sudo 비밀번호를 저장해 두면 다음부터 묻지 않습니다."))));
+          h("span", { class: "muted" }, t(" 계정 관리에서 접속 계정의 비밀번호를 등록해 두면 다음부터 묻지 않습니다."))));
       return;
     }
 

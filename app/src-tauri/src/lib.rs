@@ -1886,22 +1886,14 @@ struct AccountRotationReport {
 }
 
 /// Set a new password on the registered account, prove it, and only then keep it in the vault.
-#[tauri::command]
-async fn vaultacct_rotate(
-    state: State<'_, AppState>,
-    server_id: String,
-    account_id: String,
-    policy: Option<ess_core::pwpolicy::PasswordPolicy>,
-    sudo_password: Option<String>,
-) -> R<AccountRotationReport> {
-    let svc = state.svc.clone();
+pub(crate) async fn account_password_flow(svc: &std::sync::Arc<service::Service>, server_id: &str, account_id: &str, policy: Option<ess_core::pwpolicy::PasswordPolicy>, sudo_password: Option<&str>) -> R<AccountRotationReport> {
     let plan = {
-        let (s, sid, aid) = (svc.clone(), server_id.clone(), account_id.clone());
+        let (s, sid, aid) = (svc.clone(), server_id.to_string(), account_id.to_string());
         blocking(move || s.account_rotation_start(&sid, &aid, policy)).await?
     };
     let label = format!("비밀번호 회전: {} 계정", plan.user);
-    let sudo = rotation_sudo(&svc, &server_id, sudo_password.as_deref(), "");
-    let r = match svc.terminal_target(&server_id) {
+    let sudo = rotation_sudo(svc, server_id, sudo_password, "");
+    let r = match svc.terminal_target(server_id) {
         Ok((server, key, via)) => ess_ssh::change_account_password(&server, &key, &via, &plan.user, &plan.new, Some(&sudo), ess_ssh::Timeouts::default()).await,
         Err(err) => Err(err),
     };
@@ -1910,39 +1902,215 @@ async fn vaultacct_rotate(
         Ok(rep) => (outcome_key(rep.outcome), rep.detail.clone(), false),
         Err(err) => ("error", err.to_string(), false),
     };
-    svc.record_change(&server_id, "password", &label, outcome, &detail);
+    svc.record_change(server_id, "password", &label, outcome, &detail);
     // A resumed rotation may already have changed the server in the earlier run, so its new password stays until the
     // user decides (another try, or typing the real one); a fresh one that failed leaves nothing behind.
     let drop_pending = !applied && !plan.resumed;
     let keep = applied || drop_pending;
     if keep {
-        let (s, sid, aid) = (svc.clone(), server_id.clone(), account_id.clone());
+        let (s, sid, aid) = (svc.clone(), server_id.to_string(), account_id.to_string());
         blocking(move || s.account_rotation_finish(&sid, &aid, applied)).await?;
     }
     Ok(AccountRotationReport { outcome: outcome.into(), detail, pending: !keep })
 }
 
+#[tauri::command]
+async fn vaultacct_rotate(
+    state: State<'_, AppState>,
+    server_id: String,
+    account_id: String,
+    policy: Option<ess_core::pwpolicy::PasswordPolicy>,
+    sudo_password: Option<String>,
+) -> R<AccountRotationReport> {
+    account_password_flow(&state.svc, &server_id, &account_id, policy, sudo_password.as_deref()).await
+}
+
+/// Compare the registered passwords of a server with what the server has (its password records, read as root through the
+/// login account). `None`: it cannot be checked here (no administrator rights, or no tool to hash with) — the screen then
+/// shows nothing instead of a mark.
+#[tauri::command]
+async fn vaultacct_verify(state: State<'_, AppState>, server_id: String) -> R<Option<Vec<ess_ssh::PasswordCheck>>> {
+    let svc = state.svc.clone();
+    let (items, sudo) = {
+        let (s, sid) = (svc.clone(), server_id.clone());
+        blocking(move || s.accounts_with_passwords(&sid)).await?
+    };
+    if items.is_empty() {
+        return Ok(Some(vec![]));
+    }
+    let (server, key, via) = svc.terminal_target(&server_id).map_err(e)?;
+    ess_ssh::verify_account_passwords(&server, &key, &via, &items, sudo.as_deref().map(|s| s.as_str()), ess_ssh::Timeouts::default()).await.map_err(e)
+}
+
 #[derive(serde::Serialize)]
-struct AccountCheck {
-    /// The server accepted the stored password.
+struct AccountActionReport {
+    /// `applied`, `not_applied` or `error`.
+    outcome: String,
+    detail: String,
+}
+
+/// Give a registered account a key of its own (or a new one): the key is made and kept first, installed in the account's
+/// `authorized_keys`, and only then recorded as the account's key.
+pub(crate) async fn account_key_flow(svc: &std::sync::Arc<service::Service>, server_id: &str, account_id: &str, sudo_password: Option<&str>) -> R<(bool, String)> {
+    let plan = {
+        let (s, sid, aid) = (svc.clone(), server_id.to_string(), account_id.to_string());
+        blocking(move || s.account_key_begin(&sid, &aid)).await?
+    };
+    let sudo = rotation_sudo(svc, server_id, sudo_password, "");
+    let new_id = plan.new.id.clone();
+    let r = match svc.terminal_target(server_id) {
+        Ok((server, key, via)) => ess_ssh::account_key_set(&server, &key, &via, &plan.user, &plan.new, plan.old_public.as_deref(), Some(&sudo), ess_ssh::Timeouts::default()).await,
+        Err(err) => Err(err),
+    };
+    let label = format!("계정 키 {}: {}", if plan.old_public.is_some() { "교체" } else { "만들기" }, plan.user);
+    let (outcome, detail, applied) = match &r {
+        Ok(rep) if rep.outcome == ess_ssh::ChangeOutcome::Applied => ("applied", rep.detail.clone(), true),
+        Ok(rep) => (outcome_key(rep.outcome), rep.detail.clone(), false),
+        Err(err) => ("error", err.to_string(), false),
+    };
+    svc.record_change(server_id, "key", &label, outcome, &detail);
+    {
+        let (s, sid, aid, kid) = (svc.clone(), server_id.to_string(), account_id.to_string(), new_id);
+        blocking(move || s.account_key_finish(&sid, &aid, &kid, applied)).await?;
+    }
+    Ok((applied, detail))
+}
+
+#[tauri::command]
+async fn vaultacct_key_set(state: State<'_, AppState>, server_id: String, account_id: String, sudo_password: Option<String>) -> R<AccountActionReport> {
+    let (applied, detail) = account_key_flow(&state.svc, &server_id, &account_id, sudo_password.as_deref()).await?;
+    Ok(AccountActionReport { outcome: if applied { "applied" } else { "not_applied" }.into(), detail })
+}
+
+/// The rule name of an account's sudo permission: `acct-<name>` (lowercase letters, digits, `_` and `-`).
+fn acct_rule_id(user: &str) -> String {
+    let body: String = user.to_ascii_lowercase().chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' }).collect();
+    format!("acct-{body}")
+}
+
+fn acct_rule(user: &str, nopasswd: bool) -> ess_ssh::SudoRule {
+    ess_ssh::SudoRule { id: acct_rule_id(user), who: user.to_string(), run_as: "ALL".into(), nopasswd, noexec: false, commands: vec!["ALL".into()], note: format!("ESS 계정 관리: {user}") }
+}
+
+/// What a sudo choice for an account would write on the server (nothing is sent).
+#[tauri::command]
+fn vaultacct_sudo_preview(user: String, mode: String) -> R<Option<ess_ssh::SudoPreview>> {
+    match mode.as_str() {
+        "ask" | "nopasswd" => ess_ssh::sudo_rule_preview(&acct_rule(&user, mode == "nopasswd")).map(Some).map_err(e),
+        _ => Ok(None),
+    }
+}
+
+/// Set what an account may do with sudo: `none` (the rule this app wrote is removed), `ask` (asks for the account's
+/// password) or `nopasswd`. Written with the same safe procedure as every sudo rule (checked with visudo, rolled back).
+async fn account_sudo_flow(svc: &std::sync::Arc<service::Service>, server_id: &str, user: &str, mode: &str, sudo_password: Option<&str>) -> R<ess_ssh::SudoReport> {
+    let (server, key, via) = svc.terminal_target(server_id).map_err(e)?;
+    let pw = pick_sudo(svc, server_id, &key, sudo_password.map(str::to_string), false);
+    let id = acct_rule_id(user);
+    match mode {
+        "none" => {
+            let r = ess_ssh::sudo_rule_delete(&server, &key, &via, pw.as_deref(), &id, ess_ssh::Timeouts::default()).await;
+            logged_sudo(svc, server_id, &format!("{user} 계정의 sudo 권한 규칙 삭제"), r)
+        }
+        "ask" | "nopasswd" => {
+            let rule = acct_rule(user, mode == "nopasswd");
+            let r = ess_ssh::sudo_rule_save(&server, &key, &via, pw.as_deref(), &rule, ess_ssh::Timeouts::default()).await;
+            logged_sudo(svc, server_id, &format!("{user} 계정에 sudo 권한 주기 ({})", if mode == "nopasswd" { "비밀번호 묻지 않음" } else { "비밀번호 물음" }), r)
+        }
+        _ => Err("unknown sudo mode".into()),
+    }
+}
+
+#[tauri::command]
+async fn vaultacct_sudo_set(state: State<'_, AppState>, server_id: String, user: String, mode: String, sudo_password: Option<String>) -> R<ess_ssh::SudoReport> {
+    account_sudo_flow(&state.svc, &server_id, &user, &mode, sudo_password.as_deref()).await
+}
+
+#[derive(serde::Serialize)]
+struct AccountCreateStep {
+    what: String,
     ok: bool,
     detail: String,
 }
 
-/// Does the server accept the password kept for this account? (A password login is tried; nothing is changed.)
+#[derive(serde::Serialize)]
+struct AccountCreateReport {
+    /// The account exists on the server now.
+    created: bool,
+    steps: Vec<AccountCreateStep>,
+}
+
+/// Make a new account on the server for real: the account, its password (kept in the vault), optionally sudo and a key.
 #[tauri::command]
-async fn vaultacct_check(state: State<'_, AppState>, server_id: String, account_id: String) -> R<AccountCheck> {
+#[allow(clippy::too_many_arguments)]
+async fn vaultacct_create(
+    state: State<'_, AppState>,
+    server_id: String,
+    name: String,
+    password: Option<String>,
+    policy: Option<ess_core::pwpolicy::PasswordPolicy>,
+    sudo_mode: String,
+    with_key: bool,
+    sudo_password: Option<String>,
+) -> R<AccountCreateReport> {
     let svc = state.svc.clone();
-    let (server, key, via) = {
-        let (s, sid, aid) = (svc.clone(), server_id.clone(), account_id.clone());
-        blocking(move || s.account_login_target(&sid, &aid)).await?
+    let name = name.trim().to_string();
+    let mut steps: Vec<AccountCreateStep> = Vec::new();
+    let mut step = |what: &str, ok: bool, detail: String| steps.push(AccountCreateStep { what: what.into(), ok, detail });
+    if !ess_ssh::valid_login_name(&name) {
+        return Err("계정 이름은 영문자·숫자와 . _ - 만 쓸 수 있습니다.".into());
+    }
+    if !matches!(sudo_mode.as_str(), "none" | "ask" | "nopasswd") {
+        return Err("unknown sudo mode".into());
+    }
+    let pw = match password.filter(|p| !p.is_empty()) {
+        Some(p) => p,
+        None => policy.unwrap_or_default().generate().map_err(e)?,
     };
-    let r = ess_ssh::check_account_login(&server, &key, &via, &server.user, key.private_openssh.expose(), ess_ssh::Timeouts::default()).await.map_err(e)?;
-    Ok(if r {
-        AccountCheck { ok: true, detail: format!("{} 계정이 보관된 비밀번호로 로그인됩니다.", server.user) }
-    } else {
-        AccountCheck { ok: false, detail: format!("{} 계정이 보관된 비밀번호로 로그인되지 않았습니다. 비밀번호가 서버와 다르거나, 서버가 이 계정의 비밀번호 로그인을 막고 있을 수 있습니다.", server.user) }
-    })
+    let sudo = rotation_sudo(&svc, &server_id, sudo_password.as_deref(), "");
+    let (server, key, via) = svc.terminal_target(&server_id).map_err(e)?;
+    let made = ess_ssh::account_create(&server, &key, &via, &name, Some(&sudo), ess_ssh::Timeouts::default()).await;
+    let (ok, detail) = match &made {
+        Ok(r) => (r.outcome == ess_ssh::ChangeOutcome::Applied, r.detail.clone()),
+        Err(err) => (false, err.to_string()),
+    };
+    svc.record_change(&server_id, "account", &format!("계정 만들기: {name}"), if ok { "applied" } else { "not_applied" }, &detail);
+    step("계정 만들기", ok, detail);
+    if !ok {
+        return Ok(AccountCreateReport { created: false, steps });
+    }
+    // keep the password in the vault first, then set it on the server
+    let info = {
+        let (s, sid, n, p) = (svc.clone(), server_id.clone(), name.clone(), pw.clone());
+        blocking(move || s.account_add(&sid, &n, &p, "", policy)).await
+    };
+    let account_id = match info {
+        Ok(i) => i.id,
+        Err(err) => {
+            step("ESS에 등록", false, err);
+            return Ok(AccountCreateReport { created: true, steps });
+        }
+    };
+    let set = ess_ssh::change_account_password(&server, &key, &via, &name, &pw, Some(&sudo), ess_ssh::Timeouts::default()).await;
+    let (ok, detail) = match &set {
+        Ok(r) => (r.outcome == ess_ssh::ChangeOutcome::Applied, r.detail.clone()),
+        Err(err) => (false, err.to_string()),
+    };
+    svc.record_change(&server_id, "password", &format!("새 계정의 비밀번호 설정: {name}"), if ok { "applied" } else { "not_applied" }, &detail);
+    step("비밀번호 설정", ok, if ok { detail } else { format!("{detail} 계정 목록의 ⟳ 로 다시 설정할 수 있습니다.") });
+    if sudo_mode != "none" {
+        match account_sudo_flow(&svc, &server_id, &name, &sudo_mode, sudo_password.as_deref()).await {
+            Ok(r) => step("sudo 권한", r.outcome == ess_ssh::ChangeOutcome::Applied, r.detail),
+            Err(err) => step("sudo 권한", false, err),
+        }
+    }
+    if with_key {
+        match account_key_flow(&svc, &server_id, &account_id, sudo_password.as_deref()).await {
+            Ok((ok, d)) => step("키 만들기", ok, d),
+            Err(err) => step("키 만들기", false, err),
+        }
+    }
+    Ok(AccountCreateReport { created: true, steps })
 }
 
 // ---- file upload (SFTP) -------------------------------------------------------------
@@ -3583,7 +3751,11 @@ pub fn run() {
             vaultacct_remove,
             vaultacct_reveal,
             vaultacct_rotate,
-            vaultacct_check,
+            vaultacct_verify,
+            vaultacct_key_set,
+            vaultacct_sudo_preview,
+            vaultacct_sudo_set,
+            vaultacct_create,
             sudo_reveal,
             report_fix,
             sudo_status,
@@ -3620,6 +3792,8 @@ pub fn run() {
             batchjob::batch_unstage,
             batchjob::batch_precheck,
             batchjob::batch_start,
+            batchjob::rotate_items,
+            batchjob::rotate_batch_start,
             batchjob::batch_state,
             batchjob::batch_output,
             batchjob::batch_continue,

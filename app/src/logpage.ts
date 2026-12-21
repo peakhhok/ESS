@@ -248,7 +248,7 @@ export function renderLogs(container: HTMLElement, ov: Overview, mode: "server" 
       sudoBox.append(h("div", { class: "callout lg-sudo" },
         h("span", {}, t("관리자 권한이 없으면 일부 로그(다른 사용자·시스템 로그)가 보이지 않습니다. ")),
         pw, h("button", { class: "btn small", type: "button", onclick: () => { typedSudo = pw.value; if (typedSudo) { paintSudo(); void load(true); } } }, t("적용")),
-        h("span", { class: "muted" }, t(" 서버 편집에서 sudo 비밀번호를 저장하면 다음부터 묻지 않습니다."))));
+        h("span", { class: "muted" }, t(" 계정 관리에서 접속 계정의 비밀번호를 등록하면 다음부터 묻지 않습니다."))));
     };
 
     const paintLines = (scroll: boolean) => {

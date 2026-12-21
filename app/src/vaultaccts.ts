@@ -1,114 +1,144 @@
-// 서버별 계정 목록 맨 위: ESS 에 등록한 계정과 비밀번호 (접속 계정·sudo 비밀번호 포함).
-import { api, errText, type KeyInfo, type Overview, type PasswordPolicy, type Server, type VaultAccount } from "./api";
+// 계정 관리: 서버의 계정을 한 줄씩 — ESS 에 등록한 계정은 비밀번호·키를, 아직 등록하지 않은 계정은 [ESS에 등록] 을 보여 준다.
+//
+//   👑(ESS 접속 계정)  이름  [sudo]  [KEY]     ↻ ●●●●●●●● 👁 ✔    변경일    [키 관리] [편집]
+//
+// sudo 표시는 색으로만 구분한다(녹색 = 비밀번호를 묻는다, 주황 = 묻지 않는다).
+import { api, errText, type AccountCreateReport, type KeyInfo, type Overview, type PasswordCheck, type PasswordPolicy, type Server, type ServerAccount, type SudoMode, type VaultAccount } from "./api";
+import { accountMark } from "./accountpanel";
 import { describe, passwordEntryActions } from "./keys";
 import { t } from "./i18n";
+import { roleTags, sudoBadge, sudoModeOfRoles } from "./roles";
 import { clear, copyText, field, fmtDate, h, modal, toast } from "./util";
 
 const MASK = "••••••••";
 const DEFAULT_POLICY: PasswordPolicy = { min_len: 16, upper: true, lower: true, digit: true, symbol: true, no_ambiguous: true, max_age_days: 90 };
+const SHOWN_MS = 10_000;
 
-/** Ask for the vault password again, then show the value for 30 seconds. */
-async function revealWith(title: string, fetch: (master: string) => Promise<{ current: string; pending?: string | null }>) {
+const PW_STATE: Record<ServerAccount["password"], () => string> = { set: () => t("있음"), locked: () => t("잠김"), empty: () => t("비어 있음!"), none: () => t("없음"), unknown: () => "" };
+
+export interface AcctRow { tr: HTMLElement; srv: ServerAccount | null; name: string }
+
+/** Ask for the vault password again (null = cancelled). */
+async function askMaster(title: string): Promise<string | null> {
   const master = h("input", { type: "password", autocomplete: "off", placeholder: t("마스터 비밀번호") }) as HTMLInputElement;
-  const shown = h("div", { style: "display:none" });
-  let timer: number | undefined;
-  const hide = () => { shown.style.display = "none"; clear(shown); };
-  const line = (label: string, value: string) => h("div", { style: "display:flex;gap:8px;align-items:center;margin:6px 0" },
-    h("span", { class: "hint", style: "min-width:90px" }, label),
-    h("code", { class: "mono", style: "user-select:all;word-break:break-all;flex:1" }, value),
-    h("button", { class: "btn small", type: "button", onclick: () => void copyText(value, t("복사했습니다 (클립보드는 잠시 뒤 비워 주세요)")) }, t("복사")));
-  await modal(title, h("div", {},
-    field(t("마스터 비밀번호"), master, t("볼트를 연 비밀번호를 한 번 더 입력해야 보여 줍니다. 값은 30초 뒤에 다시 가려집니다.")), shown),
-    [{ label: t("닫기"), kind: "ghost" }, { label: t("보기"), kind: "primary", run: async () => {
-      try {
-        const r = await fetch(master.value);
-        master.value = "";
-        clear(shown);
-        shown.append(line(t("현재 비밀번호"), r.current));
-        if (r.pending) shown.append(line(t("회전 중인 새 비밀번호"), r.pending), h("div", { class: "hint" }, t("중단된 회전이 남아 있습니다. 서버에는 이 새 비밀번호가 이미 적용되어 있을 수 있습니다.")));
-        shown.style.display = "";
-        window.clearTimeout(timer);
-        timer = window.setTimeout(hide, 30_000);
-      } catch (e) { toast(errText(e), "err"); }
-      return false;
+  let out: string | null = null;
+  await modal(title, field(t("마스터 비밀번호"), master, t("볼트를 연 비밀번호를 한 번 더 입력해야 보여 줍니다.")),
+    [{ label: t("취소"), kind: "ghost" }, { label: t("보기"), kind: "primary", run: () => {
+      if (!master.value) { toast(t("마스터 비밀번호를 입력하세요"), "err"); return false; }
+      out = master.value;
+      master.value = "";
     } }]);
-  window.clearTimeout(timer);
-  hide();
+  return out;
 }
 
-/** The card shown at the top of the account list of `server`. */
-export function vaultAccountsCard(ov: Overview, server: Server, onReload: () => Promise<void>): HTMLElement {
-  const card = h("div", { class: "sr-card va-card" });
+const iconBtn = (label: string, tip: string, on: () => void, cls = "btn small ghost") => h("button", { class: cls, type: "button", title: tip, onclick: on }, label);
+const glyph = (g: string, tip: string, on: () => void) => h("button", { class: "va-icon", type: "button", title: tip, "aria-label": tip, onclick: on }, g);
+
+function policyForm(p0: PasswordPolicy) {
+  const len = h("input", { type: "number", min: "8", max: "64", value: String(p0.min_len), style: "width:80px" }) as HTMLInputElement;
+  const box = (label: string, on: boolean) => { const c = h("input", { type: "checkbox", checked: on }) as HTMLInputElement; return { c, el: h("label", { style: "display:inline-flex;gap:6px;margin-right:14px" }, c, label) }; };
+  const up = box(t("대문자"), p0.upper), lo = box(t("소문자"), p0.lower), di = box(t("숫자"), p0.digit), sy = box(t("기호"), p0.symbol), am = box(t("헷갈리는 글자(0 O 1 l I |) 빼기"), p0.no_ambiguous);
+  const age = h("input", { type: "number", min: "0", max: "3650", value: String(p0.max_age_days), style: "width:80px" }) as HTMLInputElement;
+  const get = (): PasswordPolicy => ({ min_len: Math.floor(Number(len.value) || 16), upper: up.c.checked, lower: lo.c.checked, digit: di.c.checked, symbol: sy.c.checked, no_ambiguous: am.c.checked, max_age_days: Math.max(0, Math.floor(Number(age.value) || 0)) });
+  return { get, len: field(t("길이"), len), kinds: field(t("들어갈 글자"), h("div", {}, up.el, lo.el, di.el, sy.el, am.el)), age: field(t("교체 알림 주기(일)"), age, t("0 = 알리지 않음. 이 기간이 지나면 '교체 권장'이 표시됩니다.")) };
+}
+
+/** Radio buttons: what the account may do with sudo. */
+function sudoPicker(current: SudoMode | null, canChange: boolean) {
+  const name = `sudo-${Math.random().toString(36).slice(2)}`;
+  const opts: [SudoMode, string, string][] = [
+    ["none", t("없음"), t("sudo 를 쓸 수 없습니다.")],
+    ["ask", t("비밀번호 묻기"), t("sudo 를 쓸 때 이 계정의 비밀번호를 묻습니다.")],
+    ["nopasswd", t("묻지 않기 (NOPASSWD)"), t("비밀번호 없이 sudo 를 쓸 수 있습니다. 계정이 뚫리면 서버 전체가 뚫리니 꼭 필요한 계정에만 주세요.")],
+  ];
+  const inputs = opts.map(([v]) => h("input", { type: "radio", name, value: v, ...(v === (current ?? "none") ? { checked: "" } : {}), ...(canChange ? {} : { disabled: "" }) }) as HTMLInputElement);
+  const el = h("div", { class: "va-sudo-pick" }, ...opts.map(([, label, tip], i) => h("label", {}, inputs[i], h("span", {}, h("b", {}, label), h("div", { class: "hint" }, tip)))));
+  return { el, value: (): SudoMode => (inputs.find((i) => i.checked)?.value as SudoMode) ?? "none" };
+}
+
+/**
+ * The accounts of one server as they are drawn on the 계정 관리 page.
+ * `again` re-reads the server and redraws everything; `repaint` redraws from what is known.
+ */
+export function accountsCtl(ov: Overview, server: Server, onReload: () => Promise<void>, again: () => void, repaint: () => void) {
   let list: VaultAccount[] = [];
   let failed: string | null = null;
-
-  const refresh = async () => {
-    try { list = await api.vaultAcctList(server.id); failed = null; } catch (e) { failed = errText(e); }
-    paint();
-  };
-
+  let marks = new Map<string, PasswordCheck["state"]>();
+  let verify: "pending" | "done" | "none" = "none";
+  const timers: number[] = [];
   const loginKey = (): KeyInfo | undefined => ov.keys.find((k) => k.id === server.key_id);
+  const pwLogin = () => loginKey()?.kind === "password";
+
+  const load = async () => {
+    try { list = await api.vaultAcctList(server.id); failed = null; } catch (e) { list = []; failed = errText(e); }
+    marks = new Map();
+    verify = list.length && !server.ask_login && !pwLogin() ? "pending" : "none";
+    if (verify === "pending") {
+      api.vaultAcctVerify(server.id).then((r) => {
+        if (r) { for (const c of r) marks.set(c.user, c.state); verify = "done"; } else verify = "none";
+        repaint();
+      }).catch(() => { verify = "none"; repaint(); });
+    }
+  };
 
   const when = (a: { changed_at: number | null; created_at: number }) => h("span", { class: "muted", title: a.changed_at ? t("ESS 가 마지막으로 바꾼 날") : t("등록한 날 (ESS 가 바꾼 적은 없습니다)") }, fmtDate(a.changed_at ?? a.created_at));
-  const iconBtn = (label: string, tip: string, on: () => void) => h("button", { class: "btn small ghost", type: "button", title: tip, onclick: on }, label);
 
-  const policyForm = (p0: PasswordPolicy) => {
-    const len = h("input", { type: "number", min: "8", max: "64", value: String(p0.min_len), style: "width:80px" }) as HTMLInputElement;
-    const box = (label: string, on: boolean) => { const c = h("input", { type: "checkbox", checked: on }) as HTMLInputElement; return { c, el: h("label", { style: "display:inline-flex;gap:6px;margin-right:14px" }, c, label) }; };
-    const up = box(t("대문자"), p0.upper), lo = box(t("소문자"), p0.lower), di = box(t("숫자"), p0.digit), sy = box(t("기호"), p0.symbol), am = box(t("헷갈리는 글자(0 O 1 l I |) 빼기"), p0.no_ambiguous);
-    const age = h("input", { type: "number", min: "0", max: "3650", value: String(p0.max_age_days), style: "width:80px" }) as HTMLInputElement;
-    const get = (): PasswordPolicy => ({ min_len: Math.floor(Number(len.value) || 16), upper: up.c.checked, lower: lo.c.checked, digit: di.c.checked, symbol: sy.c.checked, no_ambiguous: am.c.checked, max_age_days: Math.max(0, Math.floor(Number(age.value) || 0)) });
-    return { get, len: field(t("길이"), len), kinds: field(t("들어갈 글자"), h("div", {}, up.el, lo.el, di.el, sy.el, am.el)), age: field(t("교체 알림 주기(일)"), age, t("0 = 알리지 않음. 이 기간이 지나면 '교체 권장'이 표시됩니다.")) };
-  };
+  // ---- dialogs ------------------------------------------------------------------------------
 
-  const addDialog = async (preset?: string) => {
-    const user = h("input", { type: "text", autocomplete: "off", placeholder: t("예: deploy"), ...(preset ? { value: preset, readonly: "" } : {}) }) as HTMLInputElement;
+  /** [ESS에 등록]: the account is on the server already; only its password and the reminder period are asked. */
+  const registerDialog = async (name: string) => {
     const pw = h("input", { type: "password", autocomplete: "off" }) as HTMLInputElement;
-    const note = h("input", { type: "text", autocomplete: "off", placeholder: t("예: 배포용 · 홍길동") }) as HTMLInputElement;
     const pf = policyForm(DEFAULT_POLICY);
-    await modal(t("계정 등록 — {0}", server.name), h("div", {},
+    await modal(t("'{0}' 계정을 ESS 에 등록", name), h("div", {},
       h("div", { class: "callout" }, t("서버에는 아무것도 하지 않고, 이 계정이 지금 쓰고 있는 비밀번호를 볼트에 기록만 합니다. 나중에 여기서 보거나, ESS 가 서버의 비밀번호를 새로 바꿀 수 있습니다.")),
-      field(t("계정 이름"), user), field(t("현재 비밀번호"), pw), field(t("메모 (선택)"), note), pf.age),
+      field(t("계정 이름"), h("input", { type: "text", value: name, readonly: "" })), field(t("현재 비밀번호"), pw), pf.age),
       [{ label: t("취소"), kind: "ghost" }, { label: t("등록"), kind: "primary", run: async () => {
-        if (!user.value.trim() || !pw.value) { toast(t("계정 이름과 비밀번호를 입력하세요"), "err"); return false; }
-        try { await api.vaultAcctAdd(server.id, user.value, pw.value, note.value, pf.get()); } catch (e) { toast(errText(e), "err"); return false; }
+        if (!pw.value) { toast(t("비밀번호를 입력하세요"), "err"); return false; }
+        try { await api.vaultAcctAdd(server.id, name, pw.value, "", pf.get()); } catch (e) { toast(errText(e), "err"); return false; }
         pw.value = "";
-        await refresh();
+        again();
       } }]);
   };
 
-  const editDialog = async (a: VaultAccount) => {
-    const note = h("input", { type: "text", autocomplete: "off", value: a.note }) as HTMLInputElement;
-    const pf = policyForm(a.policy ?? DEFAULT_POLICY);
-    const pw = h("input", { type: "password", autocomplete: "off", placeholder: t("바꾸지 않으려면 비워 두세요") }) as HTMLInputElement;
-    await modal(t("'{0}' 계정 편집", a.user), h("div", {},
-      field(t("메모"), note), pf.age,
-      field(t("보관한 비밀번호 바로잡기"), pw, t("서버에서 직접 비밀번호를 바꿨다면 여기에 새 값을 적어 두세요. 서버는 바꾸지 않고 볼트의 기록만 바꿉니다.")),
-      h("div", { style: "margin-top:10px" }, h("button", { class: "btn small danger", type: "button", onclick: async (ev: Event) => {
-        if (!confirm(t("'{0}' 계정을 ESS 의 목록에서 뺄까요? 서버의 계정은 그대로 두고, 볼트에 보관한 비밀번호만 지웁니다.", a.user))) return;
-        try { await api.vaultAcctRemove(server.id, a.id); (ev.target as HTMLElement).closest(".modal")?.querySelector<HTMLElement>(".modal-actions .btn.ghost")?.click(); await refresh(); } catch (e) { toast(errText(e), "err"); }
-      } }, t("목록에서 빼기")))),
-      [{ label: t("취소"), kind: "ghost" }, { label: t("저장"), kind: "primary", run: async () => {
+  /** ＋ 계정 만들기: the account is really made on the server. */
+  const createDialog = async () => {
+    const name = h("input", { type: "text", autocomplete: "off", placeholder: t("예: deploy") }) as HTMLInputElement;
+    const pw = h("input", { type: "password", autocomplete: "off", placeholder: t("비워 두면 ESS 가 규칙에 맞게 만듭니다") }) as HTMLInputElement;
+    const pf = policyForm(DEFAULT_POLICY);
+    const sudo = sudoPicker("none", true);
+    const withKey = h("input", { type: "checkbox" }) as HTMLInputElement;
+    const result = h("div", { style: "margin-top:10px" });
+    await modal(t("＋ 계정 만들기 — {0}", server.name), h("div", {},
+      h("div", { class: "callout warn" }, t("서버에 새 계정을 실제로 만듭니다. ESS 가 접속 계정({0})으로 들어가 관리자 권한으로 만들고, 비밀번호는 볼트에 보관합니다. 이미 있는 계정을 ESS 에 올리려면 목록에서 [ESS에 등록] 을 쓰세요.", server.user)),
+      field(t("계정 이름"), name), field(t("비밀번호"), pw), pf.len, pf.kinds, pf.age,
+      field(t("sudo 권한"), sudo.el),
+      h("label", { style: "display:flex;gap:8px;margin:8px 0" }, withKey, h("span", {}, t("이 계정의 키도 함께 만들어 넣기"), h("div", { class: "hint" }, t("계정 전용 키를 새로 만들어 서버에 넣고, 개인키는 볼트에 보관합니다.")))),
+      result),
+      [{ label: t("닫기"), kind: "ghost" }, { label: t("계정 만들기"), kind: "primary", run: async () => {
+        if (!name.value.trim()) { toast(t("계정 이름을 입력하세요"), "err"); return false; }
+        clear(result);
+        result.append(h("div", { class: "muted" }, t("서버에 적용하는 중입니다… (창을 닫지 마세요)")));
         try {
-          const prev = a.policy ?? DEFAULT_POLICY;
-          await api.vaultAcctUpdate(server.id, a.id, note.value, { ...prev, max_age_days: pf.get().max_age_days });
-          if (pw.value) await api.vaultAcctSetPassword(server.id, a.id, pw.value);
-        } catch (e) { toast(errText(e), "err"); return false; }
-        pw.value = "";
-        await refresh();
-      } }]);
+          const r: AccountCreateReport = await api.vaultAcctCreate(server.id, name.value.trim(), pw.value || null, pf.get(), sudo.value(), withKey.checked, null);
+          pw.value = "";
+          clear(result);
+          result.append(h("div", { class: `callout ${r.steps.every((s) => s.ok) ? "" : "warn"}` }, ...r.steps.map((s) => h("div", {}, `${s.ok ? "✔" : "✕"} ${s.what}: ${s.detail}`))));
+          if (r.created) again();
+        } catch (e) { clear(result); toast(errText(e), "err"); }
+        return false;
+      } }], { wide: true });
   };
 
   const rotateDialog = async (a: VaultAccount) => {
     const pf = policyForm(a.policy ?? DEFAULT_POLICY);
-    const sudo = h("input", { type: "password", autocomplete: "off", placeholder: t("비워 두면 서버에 저장해 둔 sudo 비밀번호를 씁니다") }) as HTMLInputElement;
+    const sudo = h("input", { type: "password", autocomplete: "off", placeholder: t("비워 두면 접속 계정에 등록된 비밀번호를 씁니다") }) as HTMLInputElement;
     const result = h("div", { style: "margin-top:10px" });
     const root = server.user === "root";
     await modal(t("'{0}' 비밀번호 회전", a.user), h("div", {},
       a.pending ? h("div", { class: "callout warn" }, t("이전 회전이 중간에 멈춰 있습니다. 같은 새 비밀번호로 이어서 진행하며, 아래 규칙은 이번에는 쓰이지 않습니다.")) : null,
       h("div", { class: "callout" }, t("새 비밀번호를 만들어 서버의 '{0}' 계정에 실제로 적용합니다. ESS 가 접속 계정({1})으로 들어가 관리자 권한으로 바꾸고, 서버에 반영된 것을 확인한 뒤에야 볼트의 비밀번호를 바꿉니다. 실패하면 아무것도 바꾸지 않습니다.", a.user, server.user)),
       pf.len, pf.kinds, pf.age,
-      root ? null : field(t("sudo 비밀번호 (선택)"), sudo, t("접속 계정이 root 가 아니면 sudo 로 바꿉니다. 비밀번호 없이 sudo 가 되는 서버는 비워 두세요.")), result),
+      root ? null : field(t("sudo 비밀번호 (선택)"), sudo, t("비밀번호 없이 sudo 가 되는 서버는 비워 두세요.")), result),
       [{ label: t("닫기"), kind: "ghost" }, { label: t("회전 실행"), kind: "primary", run: async () => {
         clear(result);
         result.append(h("div", { class: "muted" }, t("서버에 적용하고 확인하는 중입니다…")));
@@ -119,22 +149,23 @@ export function vaultAccountsCard(ov: Overview, server: Server, onReload: () => 
           result.append(h("div", { class: `callout ${r.outcome === "applied" ? "" : "warn"}` }, r.outcome === "applied" ? `✔ ${r.detail}` : `✕ ${r.detail}`,
             r.pending ? h("div", { class: "hint" }, t("새 비밀번호가 볼트에 남아 있습니다. 다시 회전하면 이어서 진행합니다.")) : null,
             r.outcome === "applied" ? null : h("div", { class: "hint" }, t("서버와 볼트의 비밀번호는 바뀌지 않았습니다."))));
-          await refresh();
+          again();
         } catch (e) { clear(result); toast(errText(e), "err"); }
         return false;
       } }], { wide: true });
   };
 
-  /** Replace the key this account logs in with (a new key for this server only; an old key other servers still use stays). */
-  const keyDialog = async (k: KeyInfo) => {
+  /** 키 관리 of the account ESS logs in with: its key is the server's key. */
+  const loginKeyDialog = async (k: KeyInfo) => {
     const shared = k.servers_using > 1;
     const result = h("div", { style: "margin-top:10px" });
-    await modal(shared ? t("이 서버 전용 키로 바꾸기") : t("접속 키 교체"), h("div", {},
-      h("div", { class: "callout" }, shared
+    await modal(t("'{0}' 키 관리", server.user), h("div", {},
+      keyFacts(k.label, k.algorithm, k.fingerprint, k.created_at, k.public_openssh),
+      h("div", { class: "callout", style: "margin-top:10px" }, shared
         ? t("지금 키 '{0}' 는 다른 서버 {1}대도 씁니다. 이 서버에만 새 키를 만들어 등록하고, 새 키로 로그인되는 것을 확인한 뒤에 이 서버의 키를 바꿉니다. 다른 서버는 그대로입니다.", k.label, k.servers_using - 1)
         : t("새 키를 만들어 '{0}' 서버에 등록하고, 새 키로 로그인되는 것을 확인한 뒤에 옛 키를 지웁니다. 중간에 실패하면 옛 키가 그대로 남아 접속이 끊기지 않습니다.", server.name)),
       result),
-      [{ label: t("닫기"), kind: "ghost" }, { label: t("실행"), kind: "primary", run: async () => {
+      [{ label: t("닫기"), kind: "ghost" }, { label: shared ? t("이 서버 전용 키로 바꾸기") : t("새 키로 교체"), kind: "primary", run: async () => {
         clear(result);
         result.append(h("div", { class: "muted" }, t("서버에 적용하고 확인하는 중입니다… (창을 닫지 마세요)")));
         try {
@@ -148,72 +179,198 @@ export function vaultAccountsCard(ov: Overview, server: Server, onReload: () => 
       } }], { wide: true });
   };
 
-  const check = async (a: VaultAccount, btn: HTMLElement) => {
-    btn.setAttribute("disabled", "");
-    try {
-      const r = await api.vaultAcctCheck(server.id, a.id);
-      toast(r.detail, r.ok ? "ok" : "err");
-    } catch (e) { toast(errText(e), "err"); }
-    btn.removeAttribute("disabled");
+  const keyFacts = (label: string, algorithm: string, fingerprint: string, created: number, pub: string) => h("div", {},
+    h("div", {}, h("b", {}, label)),
+    h("div", { class: "muted mono small" }, `${algorithm.replace("ssh-", "")} · ${fingerprint}`),
+    h("div", { class: "muted small" }, t("만든 날 {0}", fmtDate(created))),
+    h("div", { style: "margin-top:6px" }, iconBtn(t("공개키 복사"), t("서버의 authorized_keys 에 들어 있는 공개키입니다"), () => void copyText(pub, t("공개키를 복사했습니다")))));
+
+  /** 키 관리 of any other registered account: its own key (made here, kept in the vault, put in its authorized_keys). */
+  const accountKeyDialog = async (a: VaultAccount, srv: ServerAccount | null) => {
+    const k = a.key_id ? ov.keys.find((x) => x.id === a.key_id) : undefined;
+    const result = h("div", { style: "margin-top:10px" });
+    const others = srv?.keys?.length ?? 0;
+    await modal(t("'{0}' 키 관리", a.user), h("div", {},
+      k ? keyFacts(k.label, k.algorithm, k.fingerprint, k.created_at, k.public_openssh)
+        : h("div", { class: "muted" }, t("이 계정에는 ESS 가 만든 키가 없습니다."), others ? ` ${t("(서버에는 이 계정에 등록된 다른 키 {0}개가 있습니다 — ESS 는 그 키를 건드리지 않습니다.)", others)}` : ""),
+      h("div", { class: "callout", style: "margin-top:10px" }, k
+        ? t("새 키를 만들어 이 계정의 authorized_keys 에 넣고, 옛 키는 그 파일에서 뺍니다. 키는 이 계정 전용이고 다른 계정·서버와 나누지 않습니다. 개인키는 볼트에만 보관됩니다.")
+        : t("이 계정 전용 키를 새로 만들어 서버의 authorized_keys 에 넣습니다. 개인키는 볼트에만 보관됩니다. 비밀번호로 쓰던 계정을 키로 바꾸는 첫 단계로도 쓸 수 있습니다.")),
+      result),
+      [{ label: t("닫기"), kind: "ghost" }, { label: k ? t("새 키로 교체") : t("키 만들기"), kind: "primary", run: async () => {
+        clear(result);
+        result.append(h("div", { class: "muted" }, t("서버에 적용하는 중입니다… (창을 닫지 마세요)")));
+        try {
+          const r = await api.vaultAcctKeySet(server.id, a.id, null);
+          clear(result);
+          result.append(h("div", { class: `callout ${r.outcome === "applied" ? "" : "warn"}` }, r.outcome === "applied" ? `✔ ${r.detail}` : `✕ ${r.detail}`));
+          await onReload();
+          again();
+        } catch (e) { clear(result); toast(errText(e), "err"); }
+        return false;
+      } }], { wide: true });
   };
 
-  const status = (a: VaultAccount) => h("span", {}, when(a),
-    a.due ? h("span", { class: "pill warn", style: "margin-left:6px", title: t("정한 교체 주기가 지났습니다") }, t("교체 권장")) : null,
-    a.pending ? h("span", { class: "pill bad", style: "margin-left:6px", title: t("중단된 회전의 새 비밀번호가 볼트에 남아 있습니다") }, t("회전 중단됨")) : null);
+  const editDialog = async (a: VaultAccount, srv: ServerAccount | null, privileged: boolean) => {
+    const isLogin = a.user === server.user;
+    const note = h("input", { type: "text", autocomplete: "off", value: a.note }) as HTMLInputElement;
+    const pf = policyForm(a.policy ?? DEFAULT_POLICY);
+    const pw = h("input", { type: "password", autocomplete: "off", placeholder: t("바꾸지 않으려면 비워 두세요") }) as HTMLInputElement;
+    const known = !!srv && privileged;
+    const current: SudoMode | null = known ? sudoModeOfRoles(srv!.roles) : null;
+    const viaGroup = !!srv && srv.roles.some((r) => /^관리자\((sudo|wheel|admin) 그룹\)$/.test(r));
+    const sudo = sudoPicker(current, known);
+    await modal(t("'{0}' 계정 편집", a.user), h("div", {},
+      field(t("메모"), note), pf.age,
+      field(t("sudo 권한"), sudo.el, known ? (viaGroup ? t("이 계정은 서버의 관리자 그룹(sudo·wheel)에도 들어 있습니다. '없음'으로 해도 그 그룹의 권한은 ESS 가 바꾸지 않습니다.") : t("서버에 규칙 파일(/etc/sudoers.d)로 적용합니다. 저장하면 적용할 내용을 먼저 보여 드립니다.")) : t("현재 상태를 읽지 못해 바꿀 수 없습니다. 관리자 권한으로 읽은 뒤에 바꿀 수 있습니다.")),
+      field(t("보관한 비밀번호 바로잡기"), pw, t("서버에서 직접 비밀번호를 바꿨다면 여기에 새 값을 적어 두세요. 서버는 바꾸지 않고 볼트의 기록만 바꿉니다.")),
+      h("div", { style: "margin-top:10px" }, h("button", { class: "btn small danger", type: "button", onclick: async (ev: Event) => {
+        if (!confirm(t("'{0}' 계정을 ESS 의 목록에서 뺄까요? 서버의 계정은 그대로 두고, 볼트에 보관한 비밀번호와 ESS 가 만든 키만 지웁니다.", a.user))) return;
+        try { await api.vaultAcctRemove(server.id, a.id); (ev.target as HTMLElement).closest(".modal")?.querySelector<HTMLElement>(".modal-actions .btn.ghost")?.click(); await onReload(); again(); } catch (e) { toast(errText(e), "err"); }
+      } }, t("목록에서 빼기")))),
+      [{ label: t("취소"), kind: "ghost" }, { label: t("저장"), kind: "primary", run: async () => {
+        try {
+          const prev = a.policy ?? DEFAULT_POLICY;
+          await api.vaultAcctUpdate(server.id, a.id, note.value, { ...prev, max_age_days: pf.get().max_age_days });
+          if (pw.value) await api.vaultAcctSetPassword(server.id, a.id, pw.value);
+        } catch (e) { toast(errText(e), "err"); return false; }
+        pw.value = "";
+        const mode = sudo.value();
+        if (known && mode !== current) {
+          const ok = await confirmSudo(a.user, mode, isLogin);
+          if (ok) {
+            try {
+              const r = await api.vaultAcctSudoSet(server.id, a.user, mode, null);
+              toast(r.detail, r.outcome === "applied" ? "ok" : "err");
+            } catch (e) { toast(errText(e), "err"); }
+          }
+        }
+        again();
+      } }], { wide: true });
+  };
 
-  const paint = () => {
-    clear(card);
+  /** Show what a sudo choice writes on the server and ask once more. */
+  const confirmSudo = async (user: string, mode: SudoMode, isLogin: boolean): Promise<boolean> => {
+    let pv: Awaited<ReturnType<typeof api.vaultAcctSudoPreview>> = null;
+    try { pv = await api.vaultAcctSudoPreview(user, mode); } catch (e) { toast(errText(e), "err"); return false; }
+    const body = h("div", {},
+      mode === "none"
+        ? h("div", { class: "callout" }, t("'{0}' 계정에 ESS 가 준 sudo 규칙 파일(essrule-acct-…)을 서버에서 지웁니다.", user))
+        : h("div", { class: "callout" }, t("서버의 {0} 에 다음 한 줄을 씁니다. visudo 로 검사하고, 문제가 있으면 되돌립니다.", pv?.file ?? "/etc/sudoers.d"), h("pre", { class: "mono", style: "margin:6px 0 0;white-space:pre-wrap" }, pv?.line ?? "")),
+      ...(pv?.warnings ?? []).map((w) => h("div", { class: "callout warn" }, w)),
+      isLogin && mode === "none" ? h("div", { class: "callout warn" }, t("이 계정은 ESS 가 서버에 접속할 때 쓰는 계정입니다. sudo 를 없애면 ESS 는 서버를 바꾸는 작업을 할 수 없게 됩니다.")) : null,
+      isLogin && mode === "nopasswd" ? h("div", { class: "callout warn" }, t("ESS 접속 계정에 비밀번호 없는 sudo 를 주면, 이 PC 의 키가 유출되었을 때 서버 전체가 넘어갑니다.")) : null);
+    const i = await modal(t("sudo 권한 적용 — {0}", user), body, [{ label: t("취소"), kind: "ghost" }, { label: t("서버에 적용"), kind: "primary" }]);
+    return i === 1;
+  };
+
+  // ---- rows ----------------------------------------------------------------------------------
+
+  const row = (srv: ServerAccount | null, reg: VaultAccount | null, privileged: boolean): HTMLElement => {
+    const name = srv?.name ?? reg!.user;
+    const isLogin = name === server.user;
     const lk = loginKey();
-    const pwLogin = lk && lk.kind === "password";
-    const sudoKept = ov.sudo_servers.includes(server.id);
-    const rows: HTMLElement[] = [];
-    // 1. the account ESS logs in with
-    const act = lk && pwLogin ? passwordEntryActions(lk, ov, onReload) : null;
-    const acctRow = (a: VaultAccount, isLogin: boolean) => h("tr", {},
-      h("td", {}, h("b", {}, a.user), isLogin ? h("span", { class: "pill sr-on", style: "margin-left:6px" }, t("ESS 접속 계정")) : null, a.note ? h("div", { class: "muted" }, a.note) : null),
-      h("td", { class: "mono" }, MASK),
-      h("td", {}, status(a)),
-      h("td", { class: "va-act" },
-        iconBtn(t("보기"), t("마스터 비밀번호를 한 번 더 입력하면 보여 줍니다"), () => void revealWith(t("'{0}' 비밀번호 보기", a.user), (m) => api.vaultAcctReveal(server.id, a.id, m))),
-        iconBtn(t("회전"), t("서버의 비밀번호를 새로 바꿉니다"), () => void rotateDialog(a)),
-        (() => { const b = iconBtn(t("확인"), t("보관한 비밀번호로 서버에 로그인되는지 시험합니다 (아무것도 바꾸지 않습니다)"), () => void check(a, b)); return b; })(),
-        iconBtn(t("편집"), t("메모·알림 주기 바꾸기, 목록에서 빼기"), () => void editDialog(a))));
-    const mine = pwLogin ? undefined : list.find((a) => a.user === server.user);
-    if (mine) rows.push(acctRow(mine, true));
-    else rows.push(h("tr", {},
-      h("td", {}, h("b", {}, server.user), h("span", { class: "pill sr-on", style: "margin-left:6px" }, t("ESS 접속 계정"))),
-      h("td", { class: pwLogin ? "mono" : "muted" }, pwLogin ? MASK : t("키로 접속 중")),
-      h("td", {}, pwLogin && lk ? status({ changed_at: lk.changed_at ?? null, created_at: lk.created_at, due: lk.due_for_rotation, pending: !!lk.rotation_pending } as VaultAccount) : ""),
-      h("td", { class: "va-act" }, act
-        ? h("span", {}, iconBtn(t("보기"), t("마스터 비밀번호를 한 번 더 입력하면 보여 줍니다"), () => void act.reveal()), iconBtn(t("회전"), t("서버의 비밀번호도 바꿉니다"), () => void act.rotate()))
-        : iconBtn(t("비밀번호 등록"), t("이 계정의 비밀번호를 볼트에 보관합니다 (접속은 계속 키로 합니다)"), () => void addDialog(server.user)))));
-    // the key the account logs in with (one key per account; a key other servers also use is flagged)
-    if (lk && lk.kind === "key") {
-      rows.push(h("tr", {},
-        h("td", {}, h("b", {}, t("접속 키"))),
-        h("td", {}, h("span", { class: "mono", title: lk.fingerprint }, lk.label), h("div", { class: "muted" }, `${lk.algorithm.replace("ssh-", "")} · ${lk.fingerprint.slice(0, 22)}…`)),
-        h("td", {}, h("span", { class: "muted", title: t("키를 만든 날") }, fmtDate(lk.created_at)),
-          lk.due_for_rotation ? h("span", { class: "pill warn", style: "margin-left:6px", title: t("정한 교체 주기가 지났습니다") }, t("교체 권장")) : null,
-          lk.servers_using > 1 ? h("span", { class: "pill warn", style: "margin-left:6px", title: t("키는 서버마다 따로 쓰는 것이 안전합니다") }, t("다른 서버 {0}대와 공유 중", lk.servers_using - 1)) : null),
-        h("td", { class: "va-act" },
-          iconBtn(t("공개키 복사"), t("서버의 authorized_keys 에 들어 있는 공개키입니다"), () => void copyText(lk.public_openssh, t("공개키를 복사했습니다"))),
-          iconBtn(lk.servers_using > 1 ? t("전용 키로 바꾸기") : t("교체"), lk.servers_using > 1 ? t("이 서버만 새 키로 옮깁니다") : t("새 키를 만들어 이 서버에 적용합니다"), () => void keyDialog(lk)))));
+    const loginPw = isLogin && pwLogin() && lk ? lk : null; // ESS logs in with a password: the credential is the key entry
+    const roles = srv?.roles ?? [];
+    const keyed = (isLogin && lk?.kind === "key") || !!reg?.key_id || (srv?.keys?.length ?? 0) > 0;
+    const keyTip = [reg?.key_id ? t("ESS 가 만든 키: {0}", ov.keys.find((k) => k.id === reg.key_id)?.label ?? "") : "", isLogin && lk?.kind === "key" ? t("ESS 접속 키: {0}", lk.label) : "", srv?.keys?.length ? t("서버의 authorized_keys: {0}개", srv.keys.length) : ""].filter(Boolean).join("\n");
+
+    const nameCell = h("td", {},
+      h("div", { class: "va-name" },
+        isLogin ? h("span", { class: "va-crown", title: t("ESS가 이 서버에 접속할 때 쓰는 계정") }, "👑") : null,
+        h("b", {}, name),
+        privileged && srv ? sudoBadge(roles) : null,
+        keyed ? h("span", { class: "va-key", title: keyTip }, "KEY") : null,
+        srv?.logged_in ? h("span", { class: "pill ok sr-on" }, t("접속 중")) : null),
+      h("div", { class: "muted small" }, srv ? `UID ${srv.uid} · ${srv.can_login ? srv.shell.split("/").pop() : t("로그인 셸 없음")}` : t("서버의 계정 목록에서 찾지 못했습니다"), reg?.note ? ` · ${reg.note}` : ""),
+      srv ? roleTags(roles, { sudo: false }) : null,
+      srv ? accountMark(srv) : null);
+
+    // password
+    let pwCell: HTMLElement;
+    const state = marks.get(name);
+    const mark = reg && state === "ok" ? h("span", { class: "va-mark ok", title: t("서버에 기록된 비밀번호와 일치합니다") }, "✔")
+      : reg && state === "mismatch" ? h("span", { class: "va-mark bad", title: t("보관한 비밀번호가 서버와 다릅니다. ↻ 로 새로 바꾸거나, 편집에서 보관한 값을 바로잡으세요.") }, "⚠") : null;
+    if (reg || loginPw) {
+      const act = loginPw ? passwordEntryActions(loginPw, ov, onReload) : null;
+      const mask = h("span", { class: "mono" }, MASK);
+      const holder = h("div", { class: "va-pw" });
+      const idle = () => {
+        clear(holder);
+        holder.append(
+          glyph("↻", t("서버의 비밀번호를 새 값으로 바꿉니다"), () => (act ? void act.rotate() : void rotateDialog(reg!))),
+          mask,
+          glyph("👁", t("마스터 비밀번호를 입력하면 잠시 보여 줍니다"), () => (act ? void act.reveal() : void reveal(reg!, holder, idle))),
+          ...(mark ? [mark] : []));
+      };
+      idle();
+      pwCell = h("td", {}, holder);
+    } else {
+      pwCell = h("td", {}, h("div", { class: "va-pw" },
+        iconBtn(t("ESS에 등록"), t("이 계정의 비밀번호를 볼트에 보관합니다 (서버는 바꾸지 않습니다)"), () => void registerDialog(name), "btn small"),
+        srv && privileged && PW_STATE[srv.password]() ? h("span", { class: srv.password === "empty" ? "bad small" : "muted small", title: t("서버에 기록된 비밀번호 상태") }, PW_STATE[srv.password]()) : null));
     }
-    // 2. the sudo password kept for this server
-    rows.push(h("tr", {},
-      h("td", {}, h("b", {}, t("sudo 비밀번호")), h("div", { class: "muted" }, t("관리자 권한이 필요할 때 쓰는 비밀번호"))),
-      h("td", { class: sudoKept ? "mono" : "muted" }, sudoKept ? MASK : t("저장 안 함")),
-      h("td", {}, ""),
-      h("td", { class: "va-act" }, sudoKept ? iconBtn(t("보기"), t("마스터 비밀번호를 한 번 더 입력하면 보여 줍니다"), () => void revealWith(t("'{0}' sudo 비밀번호 보기", server.name), async (m) => ({ current: await api.sudoReveal(server.id, m) }))) : h("span", { class: "muted" }, t("서버 편집에서 저장")))));
-    // 3. accounts the user registered (the login account's own password is shown in the first row when kept)
-    for (const a of list) if (a.user !== server.user || pwLogin) rows.push(acctRow(a, false));
-    card.append(
-      h("div", { class: "sr-card-h" }, h("b", {}, t("🔑 ESS 에 등록한 계정")), h("span", { class: "spacer" }), h("button", { class: "btn small", type: "button", onclick: () => void addDialog() }, t("＋ 계정 등록"))),
-      ...(failed ? [h("div", { class: "callout bad" }, failed)] : []),
-      h("div", { class: "sr-acct-wrap" }, h("table", { class: "sr-acct va-table" }, h("thead", {}, h("tr", {}, ...[t("계정"), t("비밀번호"), t("변경일"), ""].map((c) => h("th", {}, c)))), h("tbody", {}, ...rows))));
+
+    // date
+    const dateKids: (Node | string | null)[] = [];
+    if (reg) {
+      dateKids.push(when(reg));
+      if (reg.due) dateKids.push(h("span", { class: "pill warn", style: "margin-left:6px", title: t("정한 교체 주기가 지났습니다") }, t("교체 권장")));
+      if (reg.pending) dateKids.push(h("span", { class: "pill bad", style: "margin-left:6px", title: t("중단된 회전의 새 비밀번호가 볼트에 남아 있습니다") }, t("회전 중단됨")));
+    } else if (loginPw) {
+      dateKids.push(h("span", { class: "muted" }, fmtDate(loginPw.changed_at ?? loginPw.created_at)));
+      if (loginPw.due_for_rotation) dateKids.push(h("span", { class: "pill warn", style: "margin-left:6px" }, t("교체 권장")));
+    } else if (srv?.pw_changed) dateKids.push(h("span", { class: "muted", title: t("서버에 기록된 비밀번호 변경일") }, fmtDate(srv.pw_changed)));
+    const dateCell = h("td", {}, ...dateKids);
+
+    // buttons
+    const acts: HTMLElement[] = [];
+    if (isLogin && lk?.kind === "key") acts.push(iconBtn(t("키 관리"), t("이 서버에 접속하는 키를 보고 바꿉니다"), () => void loginKeyDialog(lk)));
+    else if (reg) acts.push(iconBtn(t("키 관리"), t("이 계정 전용 키를 보고, 만들고, 바꿉니다"), () => void accountKeyDialog(reg, srv)));
+    if (reg) acts.push(iconBtn(t("편집"), t("메모·알림 주기·sudo 권한 바꾸기, 목록에서 빼기"), () => void editDialog(reg, srv, privileged)));
+    const actCell = h("td", { class: "va-act" }, ...acts);
+
+    return h("tr", { class: srv?.flags.length ? "flag" : "" }, nameCell, pwCell, dateCell, actCell);
   };
 
-  paint();
-  void refresh();
-  return card;
+  /** Show a stored password in place for a few seconds. */
+  const reveal = async (a: VaultAccount, holder: HTMLElement, idle: () => void) => {
+    const master = await askMaster(t("'{0}' 비밀번호 보기", a.user));
+    if (!master) return;
+    try {
+      const r = await api.vaultAcctReveal(server.id, a.id, master);
+      const value = r.pending ?? r.current;
+      clear(holder);
+      let timer = 0;
+      const hide = () => { window.clearTimeout(timer); if (holder.isConnected) idle(); };
+      holder.append(
+        h("code", { class: "mono", style: "user-select:all;letter-spacing:0" }, value),
+        glyph("⧉", t("복사"), () => void copyText(value, t("복사했습니다 (클립보드는 잠시 뒤 비워 주세요)"))),
+        glyph("✕", t("가리기"), hide),
+        ...(r.pending ? [h("span", { class: "pill warn", title: t("중단된 회전이 남아 있습니다. 서버에는 이 새 비밀번호가 이미 적용되어 있을 수 있습니다.") }, t("회전 중"))] : []));
+      timer = window.setTimeout(hide, SHOWN_MS);
+      timers.push(timer);
+    } catch (e) { toast(errText(e), "err"); }
+  };
+
+  /** One row per account of the server, then the registered accounts the server does not list. */
+  const rows = (accounts: ServerAccount[], privileged: boolean): AcctRow[] => {
+    timers.splice(0).forEach((x) => window.clearTimeout(x));
+    const byName = new Map(list.map((a) => [a.user, a]));
+    const out: AcctRow[] = accounts.map((a) => ({ srv: a, name: a.name, tr: row(a, byName.get(a.name) ?? null, privileged) }));
+    const seen = new Set(accounts.map((a) => a.name));
+    for (const reg of list) if (!seen.has(reg.user)) out.push({ srv: null, name: reg.user, tr: row(null, reg, privileged) });
+    return out;
+  };
+
+  const head = () => h("tr", {}, ...[t("계정"), t("비밀번호"), t("변경일"), ""].map((c) => h("th", {}, c)));
+  const createButton = () => h("button", { class: "btn small", type: "button", title: t("서버에 새 계정을 실제로 만듭니다"), onclick: () => void createDialog() }, t("＋ 계정 만들기"));
+  const hint = (): HTMLElement | null => {
+    if (failed) return h("div", { class: "callout bad" }, failed);
+    if (verify === "pending") return h("div", { class: "muted small", style: "margin:4px 2px" }, t("보관한 비밀번호가 서버와 맞는지 확인하는 중…"));
+    if (list.length && verify === "none" && !server.ask_login && !pwLogin()) return h("div", { class: "muted small", style: "margin:4px 2px" }, t("보관한 비밀번호가 서버와 맞는지는 확인하지 못했습니다 (관리자 권한을 쓸 수 없거나 서버에 확인 도구(perl·python)가 없습니다)."));
+    return null;
+  };
+
+  return { load, rows, head, createButton, hint, list: () => list };
 }

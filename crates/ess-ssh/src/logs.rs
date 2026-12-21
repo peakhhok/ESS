@@ -178,7 +178,7 @@ pub(crate) fn parse(out: &str, privileged: bool, admin: Admin) -> LogReport {
         } else if l == "ESS_NOT_FILE" {
             note = Some("일반 파일이 아니라서 읽지 않았습니다.".to_string());
         } else if l == "ESS_NO_READ" {
-            note = Some("이 파일을 읽을 권한이 없습니다. 서버 편집에서 sudo 비밀번호를 저장하거나 아래에 입력하면 관리자 권한으로 읽습니다.".to_string());
+            note = Some("이 파일을 읽을 권한이 없습니다. 계정 관리에서 접속 계정의 비밀번호를 등록하거나 아래에 입력하면 관리자 권한으로 읽습니다.".to_string());
         } else if inside && !l.starts_with("ESS_RC=") {
             lines.push(l.to_string());
         }
@@ -187,7 +187,7 @@ pub(crate) fn parse(out: &str, privileged: bool, admin: Admin) -> LogReport {
         note = Some("조건에 맞는 로그가 없습니다.".into());
     }
     if note.is_none() && !privileged && lines.iter().any(|l| l.contains("not seeing messages from other users") || l.contains("Permission denied")) {
-        note = Some("관리자 권한이 없어 일부 로그가 보이지 않습니다. 서버 편집에서 sudo 비밀번호를 저장하면 전체를 볼 수 있습니다.".into());
+        note = Some("관리자 권한이 없어 일부 로그가 보이지 않습니다. 계정 관리에서 접속 계정의 비밀번호를 등록하면 전체를 볼 수 있습니다.".into());
     }
     LogReport { admin, privileged, lines, note }
 }

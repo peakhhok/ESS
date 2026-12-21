@@ -523,7 +523,7 @@ export function renderSecurity(container: HTMLElement, ov: Overview, go: (page: 
         mark(true);
       },
     }, `🩹 ${tr(rm.label)}`) as HTMLButtonElement);
-    return h("div", {}, h("div", { class: "sr-remedies" }, ...buttons, allowed ? null : h("span", { class: "muted", style: "font-size:12px;margin-left:8px" }, t("서버에 sudo 비밀번호가 설정되어 있지 않습니다 (서버 편집 창에서 저장하면 바로 고칠 수 있습니다)"))), panels);
+    return h("div", {}, h("div", { class: "sr-remedies" }, ...buttons, allowed ? null : h("span", { class: "muted", style: "font-size:12px;margin-left:8px" }, t("서버에 sudo 비밀번호가 설정되어 있지 않습니다 (계정 관리에서 접속 계정의 비밀번호를 등록하면 바로 고칠 수 있습니다)"))), panels);
   }
 
   function paintReport(id: string, r: SecurityReport, at: number, ro?: { info: SavedReportInfo; back: () => void }) {
@@ -600,7 +600,7 @@ export function renderSecurity(container: HTMLElement, ov: Overview, go: (page: 
       pw.addEventListener("keydown", (e) => { if (e.key === "Enter") go2(); });
       mainEl.append(h("div", { class: "callout warn" }, t("관리자 권한 없이 읽을 수 있는 것만 점검했습니다.{0}", problem && r.admin !== "need_password" ? " " + problem : "")),
         h("div", { class: "callout lg-sudo" }, pw, h("button", { class: "btn small primary", type: "button", onclick: go2 }, t("전체 점검")),
-          h("span", { class: "muted" }, t(" 서버 편집에서 sudo 비밀번호를 저장해 두면 다음부터 자동으로 전체 점검합니다."))));
+          h("span", { class: "muted" }, t(" 계정 관리에서 접속 계정의 비밀번호를 등록해 두면 다음부터 자동으로 전체 점검합니다."))));
     }
     for (const n of r.notes) if (ro || r.privileged || !n.includes("관리자 권한")) mainEl.append(h("div", { class: "callout warn" }, tr(n)));
     mainEl.append(body);

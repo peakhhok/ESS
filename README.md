@@ -48,7 +48,7 @@ Debian·Ubuntu, RHEL 계열(Rocky·Alma·CentOS·Oracle·Amazon Linux), SUSE, Ar
 
 1. [Releases](https://github.com/peakhhok/ESS/releases) 에서 `…-setup.exe` 를 받아 설치합니다(사용자 단위, 관리자 권한 불필요).
 2. 처음 실행하면 마스터 비밀번호를 정하고 **복구 키**를 안전한 곳에 보관합니다(한 번만 표시).
-3. *서버 › 계정 관리 › 🗝 키 보관함*에서 Ed25519 키를 만들거나 가져오고, 공개키를 서버의 `authorized_keys` 에 넣습니다.
+3. 서버를 추가할 때 Ed25519 키를 만들고(가져오기는 *설정 › 키*), 공개키를 서버의 `authorized_keys` 에 넣습니다. 이후 계정·키·비밀번호는 *서버 › 계정 관리*에서 한 줄씩 봅니다.
 4. **서버** 탭에서 서버를 추가하고 연결합니다. 처음에는 호스트 키 지문을 확인하세요.
 
 설치할 때 SmartScreen 경고가 뜨면 **추가 정보 → 실행**. 받은 파일이 이 저장소가 빌드한 것인지는 아래로 확인할 수 있습니다.

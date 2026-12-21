@@ -333,7 +333,14 @@ pub fn merge(vault: &mut VaultData, backup: Backup, opts: MergeOptions) -> Merge
             continue;
         }
         let mine = vault.accounts.entry(sid).or_default();
-        for a in list {
+        for mut a in list {
+            // the account's own key: follow the id it got here, and let go of it when the backup carried no such key
+            if let Some(k) = a.key_id.take() {
+                let k = key_remap.get(&k).cloned().unwrap_or(k);
+                if vault.keys.iter().any(|x| x.id == k) {
+                    a.key_id = Some(k);
+                }
+            }
             if !mine.iter().any(|x| x.user == a.user) {
                 mine.push(a);
                 r.accounts_added += 1;
@@ -500,7 +507,7 @@ mod tests {
     #[test]
     fn registered_accounts_travel_with_the_saved_passwords_choice_and_merge_without_duplicates() {
         let (mut d, sid, _kid) = data_with_server();
-        let acct = |user: &str, pw: &str| crate::model::ManagedAccount { id: crate::model::new_id(), user: user.into(), note: String::new(), created_at: 1, changed_at: None, policy: None, password: Secret::new(pw), next_password: None };
+        let acct = |user: &str, pw: &str| crate::model::ManagedAccount { id: crate::model::new_id(), user: user.into(), note: String::new(), created_at: 1, changed_at: None, policy: None, password: Secret::new(pw), next_password: None, key_id: None };
         d.accounts.insert(sid.clone(), vec![acct("svc", "pw-svc"), acct("root", "pw-root")]);
         let without = open(&create_with_params(&d, BackupOptions { keys: true, ..Default::default() }, "pw", 1, fast()).unwrap(), "pw").unwrap();
         assert_eq!(without.summary().accounts, 0);

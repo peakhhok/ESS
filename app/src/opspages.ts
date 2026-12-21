@@ -14,7 +14,7 @@ import { t, tr } from "./i18n";
 import { isAirgap, needsInternet } from "./airgap";
 import { roleTags } from "./roles";
 import { csvField } from "./reportexport";
-import { vaultAccountsCard } from "./vaultaccts";
+import { accountsCtl } from "./vaultaccts";
 
 export type OpsPage = "services" | "containers" | "updates" | "vulns" | "schedules" | "accounts" | "certs";
 
@@ -44,9 +44,9 @@ function noteAdmin(f: Frame, s: Server, a: SshdAdmin | undefined | null) {
 function sudoWhy(ov: Overview, s: Server): string | null {
   if (s.jump_only || s.user === "root") return null;
   const bad = adminIssue.get(s.id);
-  if (bad === "wrong_password") return t("저장된 sudo 비밀번호가 맞지 않습니다. 서버 편집 창에서 다시 입력해 주세요.");
+  if (bad === "wrong_password") return t("저장된 sudo 비밀번호가 맞지 않습니다. 계정 관리에서 접속 계정의 비밀번호를 갱신해 주세요.");
   if (bad === "no_sudo") return t("이 계정은 sudo 권한이 없습니다. 관리자 권한이 필요한 항목은 '확인 못 함'으로 나오고, 서버를 바꾸는 작업은 할 수 없습니다. sudo 가 설치되어 있지 않은 서버(예: Alpine)는 서버에 sudo 를 설치하면 모든 기능을 쓸 수 있습니다.");
-  if (bad === "need_password" || (!ov.sudo_servers.includes(s.id) && !adminOk.has(s.id))) return t("sudo 권한이 확인되지 않았습니다. 더 나은 결과를 원하시면 서버 편집 창에서 sudo 비밀번호를 입력해 주세요.");
+  if (bad === "need_password" || (!ov.sudo_servers.includes(s.id) && !adminOk.has(s.id))) return t("sudo 권한이 확인되지 않았습니다. 더 나은 결과를 원하시면 계정 관리에서 접속 계정의 비밀번호를 등록해 주세요.");
   return null;
 }
 
@@ -60,7 +60,7 @@ const DESC: Record<OpsPage, () => string> = {
   updates: () => t("서버에 설치할 수 있는 업데이트의 목록입니다."),
   vulns: () => t("서버에 설치된 패키지에 알려진 취약점(CVE)이 있는지 보여 줍니다."),
   schedules: () => t("서버에 예약된 작업(cron·타이머·at)의 목록입니다."),
-  accounts: () => t("서버에 등록된 계정의 목록입니다."),
+  accounts: () => t("서버의 계정 목록입니다. ESS 에 등록한 계정은 비밀번호·키를 여기서 보고 바꿉니다."),
   certs: () => t("서버가 가진 TLS 인증서와 만료일입니다."),
 };
 
@@ -116,8 +116,8 @@ const btn = (label: string, onclick: () => void, cls = "") => h("button", { clas
 
 /** A message for a change that could not even start for lack of administrator rights. */
 function adminText(a: SshdAdmin): string {
-  if (a === "need_password") return t("이 계정은 sudo에 비밀번호가 필요한데 저장된 비밀번호가 없습니다. 서버 편집 창에서 sudo 비밀번호를 입력해 주세요.");
-  if (a === "wrong_password") return t("저장된 sudo 비밀번호가 맞지 않습니다. 서버 편집 창에서 다시 입력해 주세요.");
+  if (a === "need_password") return t("이 계정은 sudo에 비밀번호가 필요한데 저장된 비밀번호가 없습니다. 계정 관리에서 접속 계정의 비밀번호를 등록해 주세요.");
+  if (a === "wrong_password") return t("저장된 sudo 비밀번호가 맞지 않습니다. 계정 관리에서 접속 계정의 비밀번호를 갱신해 주세요.");
   return adminProblem(a) ?? "";
 }
 
@@ -394,7 +394,7 @@ export function renderSchedules(container: HTMLElement, ov: Overview) {
         const worked = typeof r.admin === "string" && (r.admin === "sudo" || r.admin === "root");
         f.main.replaceChildren(head(t("⏰ 예약 작업"), s, btn(t("새로 고침"), () => void load())),
           h("div", { class: "muted ops-desc" }, DESC.schedules()),
-          ...(!wide ? [h("div", { class: "muted lg-info" }, t("저장된 sudo 비밀번호가 없어 이 계정이 직접 볼 수 있는 예약 작업만 보여 줍니다. 더 나은 결과를 원하시면 서버 편집 창에서 sudo 비밀번호를 입력해 주세요."))] : []),
+          ...(!wide ? [h("div", { class: "muted lg-info" }, t("저장된 sudo 비밀번호가 없어 이 계정이 직접 볼 수 있는 예약 작업만 보여 줍니다. 더 나은 결과를 원하시면 계정 관리에서 접속 계정의 비밀번호를 등록해 주세요."))] : []),
           ...(wide && r.admin && !worked ? [h("div", { class: "muted lg-info" }, t("저장된 sudo 비밀번호를 쓰지 못해 이 계정이 볼 수 있는 것만 보여 줍니다."))] : []),
           ...reportEls(r.report));
       } catch (e) {
@@ -448,7 +448,7 @@ export function renderCerts(container: HTMLElement, ov: Overview) {
       const near = r.certs.filter((c) => certLevel(c.days_left) !== "ok").length;
       const bar = head(t("🔐 인증서"), s, r.certs.length ? btn(t("CSV 로 저장"), () => void csv(r)) : null, btn(t("새로 고침"), () => void load()));
       const out: Node[] = [bar, h("div", { class: "muted ops-desc" }, DESC.certs())];
-      if (!wide) out.push(h("div", { class: "muted lg-info" }, t("저장된 sudo 비밀번호가 없어 이 계정이 직접 읽을 수 있는 폴더만 봤습니다. Let's Encrypt 같은 관리자 전용 폴더까지 보려면 서버 편집 창에서 sudo 비밀번호를 저장해 주세요.")));
+      if (!wide) out.push(h("div", { class: "muted lg-info" }, t("저장된 sudo 비밀번호가 없어 이 계정이 직접 읽을 수 있는 폴더만 봤습니다. Let's Encrypt 같은 관리자 전용 폴더까지 보려면 계정 관리에서 접속 계정의 비밀번호를 등록해 주세요.")));
       else if (!worked) out.push(h("div", { class: "muted lg-info" }, t("관리자 권한을 쓰지 못해 이 계정이 볼 수 있는 것만 보여 줍니다.")));
       if (r.note) out.push(h("div", { class: "callout warn" }, tr(r.note)));
       if (r.openssl && !r.certs.length) {
@@ -488,40 +488,43 @@ export function renderCerts(container: HTMLElement, ov: Overview) {
 
 const PW: Record<ServerAccount["password"], string> = { set: t("있음"), locked: t("잠김"), empty: t("비어 있음!"), none: t("없음"), unknown: t("확인 못 함") };
 
-export function renderAccounts(container: HTMLElement, ov: Overview, onReload: () => Promise<void> = async () => {}, openKeys?: () => void) {
-  frame(container, ov, "accounts", t("👤 계정 관리"), t("왼쪽에서 서버를 고르면 계정 목록을 읽어 옵니다. 계정을 누르면 기록을 보고 잠그거나 삭제할 수 있습니다(관리자 권한으로 읽었을 때)."), (f, s) => {
+export function renderAccounts(container: HTMLElement, ov: Overview, onReload: () => Promise<void> = async () => {}) {
+  frame(container, ov, "accounts", t("👤 계정 관리"), t("왼쪽에서 서버를 고르면 계정 목록을 읽어 옵니다. 계정 한 줄에서 비밀번호·키·sudo 권한을 보고 바꿀 수 있고, 줄을 누르면 기록을 보고 잠그거나 삭제할 수 있습니다(관리자 권한으로 읽었을 때)."), (f, s) => {
     let open: string | null = null;
+    let last: AccountListReport | null = null;
     // the accounts registered in ESS (local to this PC: shown at once, whatever the server says)
-    const va = ov.workspace ? null : vaultAccountsCard(ov, s, onReload);
-    const top = (...more: (Node | null)[]) => [head(t("👤 계정 관리"), s, ...more), ...(va ? [va] : [])];
+    const ctl = ov.workspace || s.ask_login ? null : accountsCtl(ov, s, onReload, () => void load(last?.privileged ?? false), () => { if (last && f.server()?.id === s.id) paint(last); });
+    const top = (...more: (Node | null)[]) => [head(t("👤 계정 관리"), s, ...more, ctl ? ctl.createButton() : null)];
     const load = async (withSudo: boolean) => {
       if (f.server()?.id !== s.id) return; // another server was picked: this one's screen is no longer wanted
       f.main.replaceChildren(...top(), f.sudo.el, waiting(t("서버에 연결해 읽는 중…")));
+      if (ctl) await ctl.load();
       try {
         const r: AccountListReport = await api.accountList(s.id, withSudo ? f.sudo.value() : null);
         if (f.server()?.id !== s.id) return;
+        last = r;
         paint(r);
       } catch (e) {
         if (f.server()?.id !== s.id) return;
-        f.main.replaceChildren(...top(), failed(e, () => void load(withSudo)));
+        last = null;
+        const mine = ctl ? ctl.rows([], false) : [];
+        f.main.replaceChildren(...top(), f.sudo.el, failed(e, () => void load(withSudo)),
+          ...(mine.length && ctl ? [h("div", { class: "sr-card sr-accts va-card" }, h("div", { class: "sr-acct-wrap" }, h("table", { class: "sr-acct va-table" }, h("thead", {}, ctl.head()), h("tbody", {}, ...mine.map((x) => x.tr)))))] : []));
       }
     };
     const paint = (r: AccountListReport) => {
       const bar: Node[] = [...top(r.os ? h("span", { class: "muted" }, r.os) : null, btn(t("새로 고침"), () => void load(r.privileged))), f.sudo.el];
-      if (!r.privileged) bar.push(h("div", { class: "callout warn" }, t("관리자 권한 없이 읽을 수 있는 것만 보입니다(비밀번호 상태·sudo 권한·다른 계정의 키는 '확인 못 함'). 더 나은 결과를 원하시면 서버 편집 창에서 sudo 비밀번호를 입력해 주세요. "),
+      if (!r.privileged) bar.push(h("div", { class: "callout warn" }, t("관리자 권한 없이 읽을 수 있는 것만 보입니다(비밀번호 상태·sudo 권한·다른 계정의 키는 '확인 못 함'). 접속 계정의 비밀번호를 이 목록에서 [ESS에 등록] 하면 관리자 권한으로 읽을 수 있습니다. "),
         btn(t("관리자 권한으로 다시 읽기"), () => void load(true), "primary")));
-      if (!r.accounts.length) { f.main.replaceChildren(...bar, h("div", { class: "muted lg-pad" }, t("계정 정보를 읽지 못했습니다."))); return; }
-      const head2 = h("tr", {}, ...[t("계정"), t("권한"), t("비밀번호"), t("SSH 키"), t("마지막 로그인")].map((c) => h("th", {}, c)));
-      const rows: HTMLElement[] = [];
+      const hint = ctl?.hint();
+      if (hint) bar.push(hint);
+      if (!r.accounts.length && !(ctl && ctl.list().length)) { f.main.replaceChildren(...bar, h("div", { class: "muted lg-pad" }, t("계정 정보를 읽지 못했습니다."))); return; }
       const canAct = r.privileged;
-      for (const a of r.accounts) {
-        const tr0 = h("tr", { class: a.flags.length ? "flag" : "" },
-          h("td", {}, h("b", {}, a.name), a.logged_in ? h("span", { class: "pill ok sr-on" }, t("접속 중")) : null, h("div", { class: "muted" }, `UID ${a.uid} · ${a.can_login ? a.shell.split("/").pop() : t("로그인 셸 없음")}`), accountMark(a)),
-          h("td", {}, roleTags(a.roles) ?? h("span", { class: "muted" }, t("일반"))),
-          h("td", { class: a.password === "empty" ? "bad" : a.password === "unknown" ? "muted" : "" }, PW[a.password]),
-          h("td", {}, a.keys === null ? h("span", { class: "muted" }, t("확인 못 함")) : a.keys.length ? h("span", { title: a.keys.map((k) => `${k.kind} ${k.fingerprint} ${k.comment}`).join("\n") }, t("{0}개", a.keys.length)) : h("span", { class: "muted" }, t("없음"))),
-          h("td", { class: a.last_login ? "" : "muted" }, a.last_login ?? (a.last_checked ? t("기록 없음") : t("확인 못 함"))));
-        const more = h("tr", { class: "acp-row" }, h("td", { colspan: "5" }));
+      const rows: HTMLElement[] = [];
+      const items = ctl ? ctl.rows(r.accounts, r.privileged) : r.accounts.map((a) => ({ srv: a, name: a.name, tr: legacyRow(a) }));
+      for (const { srv: a, tr: tr0 } of items) {
+        if (!a) { rows.push(tr0); continue; }
+        const more = h("tr", { class: "acp-row" }, h("td", { colspan: ctl ? "4" : "5" }));
         const toggle = () => {
           const on = !more.isConnected;
           if (on) { tr0.after(more); more.firstElementChild!.replaceChildren(...[accountNotes(a), canAct ? accountPanel(s.id, a.name, () => { open = a.name; void load(true); }) : null].filter((x): x is HTMLElement => !!x)); open = a.name; } else { more.remove(); open = null; }
@@ -529,14 +532,22 @@ export function renderAccounts(container: HTMLElement, ov: Overview, onReload: (
         };
         tr0.classList.add("clickable");
         tr0.title = canAct ? t("눌러서 비고와 이 계정의 기록을 보고, 잠그거나 삭제합니다") : t("눌러서 비고 보기");
-        tr0.addEventListener("click", (ev) => { if (!(ev.target as HTMLElement).closest("button,a,input")) toggle(); });
+        tr0.addEventListener("click", (ev) => { if (!(ev.target as HTMLElement).closest("button,a,input,.va-icon,code")) toggle(); });
         if (open === a.name) queueMicrotask(toggle);
         rows.push(tr0);
       }
-      f.main.replaceChildren(...bar, h("div", { class: "sr-card sr-accts" }, h("div", { class: "sr-acct-wrap" }, h("table", { class: "sr-acct" }, h("thead", {}, head2), h("tbody", {}, ...rows)))));
+      const thead = ctl ? ctl.head() : h("tr", {}, ...[t("계정"), t("권한"), t("비밀번호"), t("SSH 키"), t("마지막 로그인")].map((c) => h("th", {}, c)));
+      f.main.replaceChildren(...bar, h("div", { class: "sr-card sr-accts" }, h("div", { class: "sr-acct-wrap" }, h("table", { class: ctl ? "sr-acct va-table" : "sr-acct" }, h("thead", {}, thead), h("tbody", {}, ...rows)))));
     };
+    /** The plain row (no registered accounts: the temporary workspace of an organization login). */
+    const legacyRow = (a: ServerAccount) => h("tr", { class: a.flags.length ? "flag" : "" },
+      h("td", {}, h("b", {}, a.name), a.logged_in ? h("span", { class: "pill ok sr-on" }, t("접속 중")) : null, h("div", { class: "muted" }, `UID ${a.uid} · ${a.can_login ? a.shell.split("/").pop() : t("로그인 셸 없음")}`), accountMark(a)),
+      h("td", {}, roleTags(a.roles) ?? h("span", { class: "muted" }, t("일반"))),
+      h("td", { class: a.password === "empty" ? "bad" : a.password === "unknown" ? "muted" : "" }, PW[a.password]),
+      h("td", {}, a.keys === null ? h("span", { class: "muted" }, t("확인 못 함")) : a.keys.length ? h("span", { title: a.keys.map((k) => `${k.kind} ${k.fingerprint} ${k.comment}`).join("\n") }, t("{0}개", a.keys.length)) : h("span", { class: "muted" }, t("없음"))),
+      h("td", { class: a.last_login ? "" : "muted" }, a.last_login ?? (a.last_checked ? t("기록 없음") : t("확인 못 함"))));
     void load(false);
-  }, openKeys ? h("button", { class: "btn small", type: "button", title: t("모든 키를 한 곳에서 보고, 새 키 만들기·가져오기·일괄 회전을 합니다"), onclick: openKeys }, t("🗝 키 보관함")) : undefined);
+  });
 }
 
 

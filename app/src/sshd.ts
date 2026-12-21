@@ -7,7 +7,7 @@ import { ADVANCED, currentOf, previousOf, valuesPanel } from "./sshvalues";
 /** Plain-language reason when we could not read the effective settings. */
 export function adminProblem(a: SshdAdmin): string | null {
   if (a === "root" || a === "sudo") return null;
-  if (a === "need_password") return t("이 계정은 sudo에 비밀번호가 필요합니다. 서버 편집 창에서 저장해 두거나, 이 창에서 입력하고 다시 조회하세요.");
+  if (a === "need_password") return t("이 계정은 sudo에 비밀번호가 필요합니다. 계정 관리에서 접속 계정의 비밀번호를 등록해 두거나, 이 창에서 입력하고 다시 조회하세요.");
   if (a === "wrong_password") return t("sudo 비밀번호가 맞지 않습니다. (openSUSE·SLES 는 기본 설정이 root 의 비밀번호를 요구합니다.)");
   if (a === "no_sudo") return t("이 계정은 sudo(관리자 권한)를 쓸 수 없어서 서버의 실제 설정을 읽을 수 없습니다. sudo 가 설치되어 있지 않은 서버(예: Alpine)는 서버에 sudo 를 설치하면 모든 기능을 쓸 수 있습니다.");
   if (a === "no_sshd") return t("이 서버에서 sshd(SSH 서버 프로그램)를 찾지 못했습니다. 접속만 받는 쪽이 아닐 수 있습니다.");
@@ -230,7 +230,7 @@ export async function sshdDialog(server: Server, loginIsPassword: boolean, store
   };
 
   renderActions(null);
-  const sudoField = field(t("sudo 비밀번호 (선택)"), sudoPw, t("서버의 실제 설정을 읽고 바꾸려면 관리자 권한이 필요합니다. 비워 두면 sudo 비밀번호 없이 시도합니다. 여기에 입력한 값은 저장되지 않고 이 창을 닫으면 사라집니다. (서버 편집 창에서 저장해 두면 다음부터 묻지 않습니다)"));
+  const sudoField = field(t("sudo 비밀번호 (선택)"), sudoPw, t("서버의 실제 설정을 읽고 바꾸려면 관리자 권한이 필요합니다. 비워 두면 sudo 비밀번호 없이 시도합니다. 여기에 입력한 값은 저장되지 않고 이 창을 닫으면 사라집니다. (계정 관리에서 접속 계정의 비밀번호를 등록해 두면 다음부터 묻지 않습니다)"));
   // With a kept password there is nothing to ask: say so, and only offer a different one on request.
   const keptNote = h("div", { class: "callout" }, t("✓ 저장된 sudo 비밀번호를 사용합니다. "),
     h("button", { class: "btn small ghost", type: "button", onclick: () => { keptNote.classList.add("hidden"); sudoField.classList.remove("hidden"); sudoPw.focus(); } }, t("다른 비밀번호 입력")));

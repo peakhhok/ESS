@@ -5,11 +5,11 @@
 // `일괄실행/날짜-시간/서버이름/…` (the folder is chosen in a native dialog); nothing is kept in the page.
 
 import { bgEnd, bgSet, bgStart } from "./bgtasks";
-import { api, errText, events, type BatchJob, type BatchServerResult, type LoginCheckRow, type BatchStaged, type Overview, type Server } from "./api";
-import { clear, h, modal, toast } from "./util";
+import { api, errText, events, type BatchJob, type BatchServerResult, type LoginCheckRow, type BatchStaged, type Overview, type RotateItem, type Server } from "./api";
+import { clear, fmtDate, h, modal, toast } from "./util";
 import { t } from "./i18n";
 
-type Task = "send" | "run" | "get";
+type Task = "send" | "run" | "get" | "rotate";
 
 interface Form {
   /** The kind of work picked on the first screen (`null` = still choosing). */
@@ -17,6 +17,8 @@ interface Form {
   send: { on: boolean; files: BatchStaged[]; dest: string; ifExists: "skip" | "backup" | "overwrite"; mode: string; owner: string };
   run: { on: boolean; kind: "text" | "file"; command: string; script: BatchStaged | null; helpers: BatchStaged[]; cwd: string; admin: boolean; sudoPw: string; minutes: number };
   get: { on: boolean; paths: string; dir: boolean };
+  /** 일괄 회전: which kinds are listed, what was ticked, and what the servers have (cached per server). */
+  rotate: { keys: boolean; passwords: boolean; sel: Set<string>; cache: Map<string, RotateItem[]>; loading: boolean; error: string; dueFirst: boolean };
   canary: boolean;
   stopOnFail: boolean;
 }
@@ -26,6 +28,7 @@ const form: Form = {
   send: { on: false, files: [], dest: "", ifExists: "skip", mode: "", owner: "" },
   run: { on: true, kind: "text", command: "", script: null, helpers: [], cwd: "", admin: false, sudoPw: "", minutes: 5 },
   get: { on: false, paths: "", dir: true },
+  rotate: { keys: true, passwords: true, sel: new Set(), cache: new Map(), loading: false, error: "", dueFirst: false },
   canary: true,
   stopOnFail: false,
 };
@@ -97,6 +100,10 @@ function listen() {
 /** What the job would do, in words (for the confirmation). */
 function whatLines(): string[] {
   const out: string[] = [];
+  if (form.task === "rotate") {
+    const its = rotateTicked();
+    return [t("🔄 키 {0}개 · 비밀번호 {1}개를 새 값으로 바꿉니다", its.filter((i) => i.kind === "key").length, its.filter((i) => i.kind === "password").length)];
+  }
   if (form.send.on) out.push(t("📤 파일 {0}개를 {1} 에 보냅니다", form.send.files.length, form.send.dest.trim()));
   if (form.run.on) out.push(form.run.admin ? t("▶ 명령을 관리자(sudo)로 실행합니다") : t("▶ 명령을 실행합니다"));
   if (form.get.on) out.push(t("📥 파일을 가져옵니다"));
@@ -104,6 +111,7 @@ function whatLines(): string[] {
 }
 
 function validate(): string | null {
+  if (form.task === "rotate") return rotateTicked().length ? null : t("회전할 항목을 하나 이상 고르세요.");
   if (!form.send.on && !form.run.on && !form.get.on) return t("먼저 할 일을 고르세요.");
   if (form.send.on) {
     if (!form.send.files.length) return t("보낼 파일을 고르세요.");
@@ -142,7 +150,20 @@ function buildJob(servers: string[]): BatchJob {
   };
 }
 
-async function start(ids: string[]) {
+/** The listed items that are shown (kind boxes) and ticked. */
+function rotateTicked(): RotateItem[] {
+  return rotateShown().filter((i) => i.eligible && form.rotate.sel.has(i.key));
+}
+
+function rotateShown(): RotateItem[] {
+  const r = form.rotate;
+  const ids = [...(picked ?? [])];
+  return ids.flatMap((id) => r.cache.get(id) ?? []).filter((i) => (i.kind === "key" ? r.keys : r.passwords));
+}
+
+async function start(idsIn: string[]) {
+  const rot = form.task === "rotate";
+  const ids = rot ? [...new Set(rotateTicked().map((i) => i.server_id))] : idsIn;
   const bad = validate();
   if (bad) { toast(bad, "err"); return; }
   const lines = whatLines();
@@ -151,6 +172,7 @@ async function start(ids: string[]) {
     h("ul", { class: "bt-confirm" }, ...lines.map((l) => h("li", {}, l))),
     form.run.on && form.run.kind === "text" ? h("pre", { class: "bt-cmd" }, form.run.command.trim().split("\n").slice(0, 8).join("\n")) : null,
     form.run.on && form.run.kind === "file" && form.run.script ? h("div", { class: "muted" }, t("스크립트 {0} (SHA-256 {1}…)", form.run.script.name, form.run.script.sha256.slice(0, 12))) : null,
+    rot ? h("div", { class: "callout" }, t("키는 서버마다 새 키를 따로 만들어 넣고, 새 키로 로그인되는 것을 확인한 뒤에 옛 키를 지웁니다. 비밀번호는 새 값을 서버에 적용해 확인한 뒤에야 볼트에 기록합니다. 실패하면 옛 값이 그대로 남습니다.")) : null,
     form.canary && ids.length > 1 ? h("div", { class: "muted" }, t("먼저 1대만 실행하고, 결과를 보여 드린 뒤 계속할지 묻습니다.")) : null,
     h("div", { class: "muted bt-note" }, t("실행한 내용은 ESS 로그에 파일 이름·크기·스크립트 해시만 남습니다. 명령 내용과 파일 내용은 남기지 않습니다.")));
   const i = await modal(t("일괄 작업 시작"), body, [{ label: t("취소"), kind: "ghost" }, { label: t("시작"), kind: form.run.admin ? "danger" : "primary" }]);
@@ -178,13 +200,17 @@ async function start(ids: string[]) {
   }
   repaintRight?.();
   try {
-    const id = await api.batchStart(buildJob(ids), false);
+    const id = rot ? await api.rotateBatchStart(ids, rotateTicked().map((i) => i.key), null, form.canary, form.stopOnFail) : await api.batchStart(buildJob(ids), false);
     if (!id) return;
     form.run.sudoPw = ""; // a typed password is not kept on the page
     run = { id, rows: new Map(), order: ids, finished: false, stopped: false, canary: null, folder: null, summary: lines.join(" · "), startedAt: Date.now(), group: false, open: new Set(), outputs: new Map() };
     bgStart(`batch:${id}`, "batch", t("일괄 작업 — 서버 {0}대", ids.length), 0);
     const snap = await api.batchState(id).catch(() => null);
-    if (snap && run) for (const r of snap.results) if (!run.rows.has(r.server_id)) run.rows.set(r.server_id, r);
+    if (snap && run) {
+      if (rot) run.order = snap.results.map((r) => r.server_id); // one row per rotated item
+      for (const r of snap.results) if (!run.rows.has(r.server_id)) run.rows.set(r.server_id, r);
+    }
+    if (rot) form.rotate.cache.clear();
     repaintRight?.();
   } catch (e) {
     toast(errText(e), "err");
@@ -212,6 +238,7 @@ function fileList(files: BatchStaged[], remove: (f: BatchStaged) => void) {
 /** Picks the one kind of work; the others are switched off. */
 function chooseTask(task: Task) {
   form.task = task;
+  form.rotate.dueFirst = false;
   form.send.on = task === "send";
   form.run.on = task === "run";
   form.get.on = task === "get";
@@ -322,6 +349,53 @@ function paintForm(main: HTMLElement, servers: Server[], repaint: () => void) {
       h("div", { class: "muted bt-hint" }, t("시작할 때 이 PC의 저장 폴더를 고릅니다. 그 안에 일괄실행/날짜-시간/서버이름/ 으로 저장됩니다.")));
   };
 
+  /** 일괄 회전: the keys and passwords ESS manages on the chosen servers, with who uses them and when they were changed. */
+  const rotateBody = () => {
+    const r = form.rotate;
+    const need = [...picked!].filter((id) => !r.cache.has(id));
+    if (need.length && !r.loading) {
+      r.loading = true;
+      r.error = "";
+      void api.rotateItems(need).then((rows) => {
+        for (const id of need) r.cache.set(id, rows.filter((x) => x.server_id === id));
+        if (r.dueFirst) {
+          r.dueFirst = false;
+          r.sel = new Set(rows.filter((x) => x.eligible && x.due).map((x) => x.key));
+          picked = new Set([...picked!].filter((id) => rows.some((x) => x.server_id === id && x.eligible && x.due)));
+          repaintLeft?.();
+        }
+      }).catch((e) => { r.error = errText(e); }).finally(() => { r.loading = false; fix(); });
+    }
+    const tick = (label: string, on: boolean, set: (v: boolean) => void, id: string) => {
+      const cb = h("input", { type: "checkbox", checked: on, id }) as HTMLInputElement;
+      cb.addEventListener("change", () => { set(cb.checked); fix(); });
+      return h("label", { class: "bt-radio" }, cb, label);
+    };
+    const items = rotateShown();
+    const sorted = [...items].sort((a, b) => a.server_name.localeCompare(b.server_name) || Number(a.kind === "key") - Number(b.kind === "key") || a.account.localeCompare(b.account));
+    const rowEl = (i: RotateItem) => {
+      const cb = h("input", { type: "checkbox", checked: r.sel.has(i.key), disabled: !i.eligible, "data-item": i.key }) as HTMLInputElement;
+      cb.addEventListener("change", () => { if (cb.checked) r.sel.add(i.key); else r.sel.delete(i.key); refreshStart(); });
+      return h("tr", { class: i.eligible ? "" : "muted", title: i.eligible ? "" : i.why },
+        h("td", {}, cb), h("td", {}, i.server_name), h("td", {}, h("b", {}, i.account)),
+        h("td", {}, i.kind === "key" ? t("🗝 키") : t("🔑 비밀번호"), i.label ? h("div", { class: "muted small" }, i.label) : null),
+        h("td", {}, i.changed_at ? fmtDate(i.changed_at) : "—", i.due ? h("span", { class: "pill warn", style: "margin-left:6px" }, t("교체 권장")) : null,
+          i.eligible ? null : h("div", { class: "muted small" }, i.why)));
+    };
+    const loadedAll = need.length === 0;
+    return h("div", {},
+      h("div", { class: "bt-row" }, tick(t("비밀번호"), r.passwords, (v) => (r.passwords = v), "bt-r-pw"), tick(t("키"), r.keys, (v) => (r.keys = v), "bt-r-key"),
+        h("span", { class: "spacer" }),
+        h("button", { class: "btn small ghost", type: "button", id: "bt-r-due", onclick: () => { r.sel = new Set(items.filter((i) => i.eligible && i.due).map((i) => i.key)); fix(); } }, t("교체 권장만 고르기")),
+        h("button", { class: "btn small ghost", type: "button", id: "bt-r-all", onclick: () => { const all = items.filter((i) => i.eligible); const every = all.every((i) => r.sel.has(i.key)); for (const i of all) { if (every) r.sel.delete(i.key); else r.sel.add(i.key); } fix(); } }, t("전체 선택/해제"))),
+      r.error ? h("div", { class: "callout bad" }, r.error) : null,
+      !picked!.size ? h("div", { class: "muted lg-pad" }, t("왼쪽에서 서버를 고르면 ESS 가 관리하는 키와 비밀번호가 나옵니다."))
+        : !loadedAll ? h("div", { class: "muted lg-pad" }, t("목록을 읽는 중…"))
+        : !items.length ? h("div", { class: "muted lg-pad" }, t("선택한 서버에서 회전할 항목이 없습니다. (비밀번호 항목은 [계정 관리]에서 ESS 에 등록한 계정만 나옵니다.)"))
+        : h("div", { class: "sr-acct-wrap" }, h("table", { class: "sr-acct bt-rtable" }, h("thead", {}, h("tr", {}, ...["", t("서버"), t("계정"), t("종류"), t("마지막 변경")].map((c) => h("th", {}, c)))), h("tbody", {}, ...sorted.map(rowEl)))),
+      h("div", { class: "muted bt-hint", style: "margin-top:8px" }, t("키는 서버마다 새 키를 따로 만듭니다(키 하나를 여러 서버가 나눠 쓰지 않습니다). 비밀번호는 계정의 교체 규칙대로 새로 만들어 서버에 적용합니다.")));
+  };
+
   if (form.task === null) {
     const tile = (task: Task, icon: string, title: string, desc: string) =>
       h("button", { class: "bt-tile", type: "button", "data-task": task, onclick: () => { chooseTask(task); fix(); } },
@@ -332,12 +406,13 @@ function paintForm(main: HTMLElement, servers: Server[], repaint: () => void) {
       h("div", { class: "bt-tiles" },
         tile("send", "📤", t("파일 보내기"), t("PC의 파일을 서버로 올립니다 (스크립트, 설정 파일 등)")),
         tile("run", "▶", t("명령 실행"), t("명령을 적거나 스크립트 파일을 골라 서버에서 실행합니다")),
-        tile("get", "📥", t("파일 가져오기"), t("서버에 있는 파일을 이 PC로 가져옵니다 (서버마다 폴더가 따로 만들어집니다)")))));
+        tile("get", "📥", t("파일 가져오기"), t("서버에 있는 파일을 이 PC로 가져옵니다 (서버마다 폴더가 따로 만들어집니다)")),
+        tile("rotate", "🔄", t("일괄 회전"), t("선택한 서버의 키와 비밀번호를 새 값으로 바꿉니다 (바꾼 날짜가 오래된 것부터 고를 수 있습니다)")))));
     void repaint;
     return;
   }
-  const taskInfo: Record<Task, [string, string]> = { send: ["📤", t("파일 보내기")], run: ["▶", t("명령 실행")], get: ["📥", t("파일 가져오기")] };
-  const body = form.task === "send" ? sendBody() : form.task === "run" ? runBody() : getBody();
+  const taskInfo: Record<Task, [string, string]> = { send: ["📤", t("파일 보내기")], run: ["▶", t("명령 실행")], get: ["📥", t("파일 가져오기")], rotate: ["🔄", t("일괄 회전")] };
+  const body = form.task === "send" ? sendBody() : form.task === "run" ? runBody() : form.task === "rotate" ? rotateBody() : getBody();
   const head = h("div", { class: "bt-task-h" },
     h("button", { class: "btn small ghost", type: "button", id: "bt-back", onclick: () => { form.task = null; fix(); } }, t("← 작업 고르기")),
     h("span", { class: "bt-card-t" }, `${taskInfo[form.task][0]} ${taskInfo[form.task][1]}`));
@@ -358,6 +433,7 @@ function paintForm(main: HTMLElement, servers: Server[], repaint: () => void) {
   const go = h("button", { class: "btn primary", type: "button", id: "bt-start", disabled: !selected.length || checking },
     checking ? t("접속 확인 중…") : selected.length ? t("선택한 {0}대에서 시작…", selected.length) : t("왼쪽에서 서버를 고르세요"));
   go.onclick = () => void start(servers.filter((s) => picked!.has(s.id)).map((s) => s.id));
+  if (form.task === "rotate") { const n = rotateTicked().length; go.disabled = !n || checking; go.textContent = checking ? t("접속 확인 중…") : n ? t("선택한 {0}개 회전…", n) : t("회전할 항목을 고르세요"); }
 
   clear(main);
   const failBox = failures.size
@@ -440,7 +516,7 @@ function paintRun(main: HTMLElement, servers: Server[]) {
       r.folder ? h("button", { class: "btn small", type: "button", onclick: () => void api.batchOpenFolder(r.id).catch((e) => toast(errText(e), "err")) }, t("📂 저장 폴더 열기")) : null,
       h("button", { class: "btn small", type: "button", onclick: async () => { try { if (await api.batchExportCsv(r.id)) toast(t("저장했습니다")); } catch (e) { toast(errText(e), "err"); } } }, t("CSV로 저장")),
       bad ? h("button", { class: "btn small", type: "button", id: "bt-retry", onclick: () => { picked = new Set(rows.filter((x) => x.state === "failed" || x.state === "error" || x.state === "stopped" || x.state === "skipped").map((x) => x.server_id)); run = null; repaintLeft?.(); repaintRight?.(); } }, t("실패한 서버만 다시")) : null,
-      h("button", { class: "btn small ghost", type: "button", id: "bt-new", onclick: () => { run = null; form.task = null; repaintRight?.(); } }, t("새 작업")))
+      h("button", { class: "btn small ghost", type: "button", id: "bt-new", onclick: () => { run = null; form.task = null; form.rotate.cache.clear(); form.rotate.sel.clear(); repaintRight?.(); } }, t("새 작업")))
     : null;
 
   // the same output on many servers is shown once
@@ -489,9 +565,29 @@ let repaintLeft: (() => void) | null = null;
 function refreshStart() {
   const b = document.querySelector<HTMLButtonElement>("#bt-start");
   if (!b || !picked) return;
+  if (form.task === "rotate") {
+    const n = rotateTicked().length;
+    b.disabled = !n || checking;
+    b.textContent = checking ? t("접속 확인 중…") : n ? t("선택한 {0}개 회전…", n) : t("회전할 항목을 고르세요");
+    return;
+  }
   b.disabled = !picked.size || checking;
   b.textContent = checking ? t("접속 확인 중…") : picked.size ? t("선택한 {0}대에서 시작…", picked.size) : t("왼쪽에서 서버를 고르세요");
 }
+
+/** Open 일괄 작업 on 일괄 회전 with everything that is due ticked (from the dashboard and the menu badge). */
+export function presetRotateDue() {
+  run = null;
+  chooseTask("rotate");
+  form.rotate.cache.clear();
+  form.rotate.sel.clear();
+  form.rotate.keys = true;
+  form.rotate.passwords = true;
+  form.rotate.dueFirst = true;
+  picked = null; // renderBatch picks every server, then narrows to the ones that have something due
+  presetAll = true;
+}
+let presetAll = false;
 
 export function renderBatch(container: HTMLElement, ov: Overview) {
   listen();
@@ -501,7 +597,8 @@ export function renderBatch(container: HTMLElement, ov: Overview) {
     container.append(h("div", { class: "page" }, h("h1", {}, t("📜 일괄 작업")), h("div", { class: "sub" }, t("서버를 먼저 추가하세요."))));
     return;
   }
-  if (!picked) picked = new Set();
+  if (!picked) picked = presetAll ? new Set(servers.filter((s) => !s.ask_login).map((s) => s.id)) : new Set();
+  presetAll = false;
   for (const id of [...picked]) if (!servers.some((s) => s.id === id)) picked.delete(id);
 
   const listEl = h("div", { class: "bt-list" });
@@ -516,7 +613,7 @@ export function renderBatch(container: HTMLElement, ov: Overview) {
     const n = shown.filter((s) => picked!.has(s.id)).length;
     all.checked = shown.length > 0 && n === shown.length;
     all.indeterminate = n > 0 && n < shown.length;
-    all.addEventListener("change", () => { for (const s of shown) { if (all.checked) picked!.add(s.id); else picked!.delete(s.id); } paintLeft(); if (!run) refreshStart(); });
+    all.addEventListener("change", () => { for (const s of shown) { if (all.checked) picked!.add(s.id); else picked!.delete(s.id); } paintLeft(); if (!run) { if (form.task === "rotate") repaintRight?.(); else refreshStart(); } });
     const search = h("input", { type: "search", class: "bt-search", placeholder: t("서버 찾기"), value: filter, disabled: locked }) as HTMLInputElement;
     search.addEventListener("input", () => { filter = search.value; const pos = search.selectionStart; paintLeft(); const s2 = listEl.querySelector<HTMLInputElement>(".bt-search"); s2?.focus(); if (pos !== null) s2?.setSelectionRange(pos, pos); });
     listEl.append(search, h("label", { class: "bt-pickrow bt-all" }, all, h("span", {}, t("전체 선택")), h("span", { class: "muted" }, `${picked!.size}/${servers.length}`)));
@@ -525,7 +622,7 @@ export function renderBatch(container: HTMLElement, ov: Overview) {
       cb.checked = picked!.has(s.id);
       cb.addEventListener("change", () => {
         if (cb.checked) picked!.add(s.id); else { picked!.delete(s.id); if (failures.delete(s.id)) repaintRight?.(); }
-        paintLeft(); if (!run) refreshStart();
+        paintLeft(); if (!run) { if (form.task === "rotate") repaintRight?.(); else refreshStart(); }
       });
       const bad = failures.get(s.id);
       listEl.append(h("label", { class: "bt-pickrow" }, cb, h("span", { class: "bt-sname" }, s.name),

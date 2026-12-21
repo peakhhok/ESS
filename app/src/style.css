@@ -1273,6 +1273,19 @@ button.sr-base-i:hover { background: var(--panel-2); }
 .sr-roles { display: flex; flex-wrap: wrap; gap: 4px; }
 .sr-role { font-size: 11px; padding: 1px 7px; border-radius: 4px; border: 1px solid var(--line); white-space: nowrap; }
 .sr-role.warn { color: var(--warn); border-color: #6b5313; }
+.sr-role.va-sudo.ask { color: #4ade80; border-color: #1f6b3a; }
+.sr-role.va-sudo.nopw { color: #fb923c; border-color: #8a4a12; }
+.va-key { font-size: 11px; padding: 1px 7px; border-radius: 4px; border: 1px solid #1d4f91; color: #60a5fa; white-space: nowrap; }
+.va-crown { color: #e0b030; display: inline-flex; vertical-align: -3px; margin-right: 4px; }
+.va-name { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.va-pw { display: flex; align-items: center; gap: 6px; white-space: nowrap; }
+.va-pw .mono { letter-spacing: 1px; }
+.va-icon { background: none; border: 0; color: var(--muted); cursor: pointer; padding: 2px 4px; border-radius: 4px; display: inline-flex; }
+.va-icon:hover { color: var(--text); background: rgba(128,128,128,.18); }
+.va-mark.ok { color: #4ade80; }
+.va-mark.bad { color: #f87171; }
+.va-mark { display: inline-flex; }
+.va-sudo-pick label { display: flex; gap: 8px; align-items: flex-start; margin: 6px 0; }
 .sr-acct td:nth-child(2) { min-width: 170px; }
 .sr-acct td:nth-child(3), .sr-acct td:nth-child(4) { white-space: nowrap; }
 /* detail tables: header cells line up with their columns (the numeric right-alignment is only for the process table) */
@@ -1946,10 +1959,9 @@ body.srv-sorting { cursor: grabbing; user-select: none; }
 /* 계정 목록 맨 위: ESS 에 등록한 계정 */
 .va-card { margin-bottom: 14px; }
 .va-card .sr-card-h .spacer { flex: 1; }
-.va-table { table-layout: fixed; }
-.va-table th:nth-child(1) { width: 30%; }
-.va-table th:nth-child(3) { width: 150px; }
-.va-table th:nth-child(4) { width: 230px; }
+.va-table { table-layout: auto; width: 100%; }
+.va-table th:nth-child(3) { width: 130px; }
+.va-table th:nth-child(4) { width: 170px; }
 .va-sub { font-size: 12px; margin: 2px 0 8px; }
 .va-table td { vertical-align: middle; }
 .va-table .va-act { white-space: nowrap; text-align: right; }

@@ -3,6 +3,7 @@
 //! authentication is done in memory, so no ssh-agent or temp key files are needed.
 
 mod account;
+mod acctkey;
 mod aiexec;
 mod audit;
 mod batch;
@@ -57,6 +58,7 @@ pub use firewall::{firewall_change, firewall_change_with, firewall_status, firew
 pub use logs::{custom_log_files, fetch_logs, log_sources, CustomLogFile, CustomLogFiles, LogQuery, LogReport, LogSince, LogSource, LogSources};
 pub use orgsessions::{org_sessions, OrgSession};
 pub use orgsrv::{clean_org_label, org_access, org_check_login, org_emergency_install, org_enroll, org_leftovers, org_lock, org_purge, org_scan, org_unenroll, org_unlock, AccessOp, AccessResult, OrgPaths, OrgRole, OrgScan, ADMIN_GROUP, CA_FILE_MARK, ORG_LABEL_FILE, ROOT_GROUP, EMERGENCY_FILE_MARK};
+pub use acctkey::{account_create, account_key_set, verify_account_passwords, PasswordCheck};
 pub use pwchange::{change_account_password, change_login_password, check_account_login, check_login, login_failure_reason};
 pub use sshd::valid_login_name;
 pub use remedy::{fix_apply, Remedy};

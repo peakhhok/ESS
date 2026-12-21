@@ -3409,3 +3409,72 @@ fn another_accounts_password_is_changed_proven_and_can_be_checked() {
     assert!(r.detail.contains("기록이 달라진"), "{}", r.detail);
     sh(&format!("userdel -r {acct} 2>/dev/null; userdel -r essregblock 2>/dev/null; true"));
 }
+
+#[test]
+fn a_new_account_can_be_made_and_given_a_key_of_its_own_that_can_be_replaced() {
+    // `essnewacct` is allowed to log in (keys only is fine); it does not exist yet
+    let Some(fx) = change_fixture_with("PubkeyAuthentication yes\nAllowUsers essnewacct") else { return };
+    let acct = "essnewacct";
+    sh(&format!("userdel -r {acct} 2>/dev/null; true"));
+    let t = Timeouts::default();
+    // making it: refused without the sudo password, done with it, refused a second time
+    let r = rt().block_on(ess_ssh::account_create(&fx.server, &fx.key, &[], acct, Some("not-the-sudo-password"), t)).unwrap();
+    assert_eq!(r.outcome, ess_ssh::ChangeOutcome::NotApplied, "{}", r.detail);
+    let r = rt().block_on(ess_ssh::account_create(&fx.server, &fx.key, &[], acct, Some(SUDO_PW), t)).unwrap();
+    assert_eq!(r.outcome, ess_ssh::ChangeOutcome::Applied, "{}", r.detail);
+    let r = rt().block_on(ess_ssh::account_create(&fx.server, &fx.key, &[], acct, Some(SUDO_PW), t)).unwrap();
+    assert_eq!(r.outcome, ess_ssh::ChangeOutcome::NotApplied, "{}", r.detail);
+    assert!(r.detail.contains("이미"), "{}", r.detail);
+    // (a new account has no password yet, which sshd treats as locked: the password is set right after, as the app does)
+    let r = rt().block_on(ess_ssh::change_account_password(&fx.server, &fx.key, &[], acct, "New-pass-2", Some(SUDO_PW), t)).unwrap();
+    assert_eq!(r.outcome, ess_ssh::ChangeOutcome::Applied, "{}", r.detail);
+    // its own key: installed, and the new key logs in
+    let k1 = generate_key("acct-1", 1_700_000_000).unwrap();
+    let r = rt().block_on(ess_ssh::account_key_set(&fx.server, &fx.key, &[], acct, &k1, None, Some(SUDO_PW), t)).unwrap();
+    assert_eq!(r.outcome, ess_ssh::ChangeOutcome::Applied, "{}", r.detail);
+    assert!(r.detail.contains("로그인되는 것까지"), "{}", r.detail);
+    let file = std::fs::read_to_string(format!("/home/{acct}/.ssh/authorized_keys")).unwrap();
+    assert!(file.contains(k1.public_openssh.trim()));
+    // replaced: the new key is there, the old one is gone, and only the new one logs in
+    let k2 = generate_key("acct-2", 1_700_000_001).unwrap();
+    let r = rt().block_on(ess_ssh::account_key_set(&fx.server, &fx.key, &[], acct, &k2, Some(k1.public_openssh.trim()), Some(SUDO_PW), t)).unwrap();
+    assert_eq!(r.outcome, ess_ssh::ChangeOutcome::Applied, "{}", r.detail);
+    let file = std::fs::read_to_string(format!("/home/{acct}/.ssh/authorized_keys")).unwrap();
+    assert!(file.contains(k2.public_openssh.trim()) && !file.contains(k1.public_openssh.trim()), "{file}");
+    let mut as_acct = fx.server.clone();
+    as_acct.user = acct.to_string();
+    assert!(rt().block_on(ess_ssh::check_login(&as_acct, &k2, &[], t)).is_ok());
+    assert!(rt().block_on(ess_ssh::check_login(&as_acct, &k1, &[], t)).is_err(), "the old key no longer logs in");
+    // the file belongs to the account and nobody else can read it
+    let meta = std::fs::metadata(format!("/home/{acct}/.ssh/authorized_keys")).unwrap();
+    use std::os::unix::fs::MetadataExt;
+    assert_eq!(meta.mode() & 0o777, 0o600);
+    sh(&format!("userdel -r {acct} 2>/dev/null; true"));
+}
+
+#[test]
+fn stored_passwords_are_compared_with_the_servers_records() {
+    let Some(fx) = change_fixture_with("PubkeyAuthentication yes\nAllowUsers essverify essverify2") else { return };
+    let (a, b) = ("essverify", "essverify2");
+    sh(&format!("userdel -r {a} 2>/dev/null; userdel -r {b} 2>/dev/null; true"));
+    let t = Timeouts::default();
+    for u in [a, b] {
+        let r = rt().block_on(ess_ssh::account_create(&fx.server, &fx.key, &[], u, Some(SUDO_PW), t)).unwrap();
+        assert_eq!(r.outcome, ess_ssh::ChangeOutcome::Applied, "{}", r.detail);
+    }
+    let r = rt().block_on(ess_ssh::change_account_password(&fx.server, &fx.key, &[], a, "Verify-pass-1!", Some(SUDO_PW), t)).unwrap();
+    assert_eq!(r.outcome, ess_ssh::ChangeOutcome::Applied, "{}", r.detail);
+    // `b` keeps no password: it stays locked
+    let items = vec![(a.to_string(), "Verify-pass-1!".to_string()), (b.to_string(), "whatever-1".to_string()), ("essnosuchuser".to_string(), "x-1".to_string())];
+    let got = rt().block_on(ess_ssh::verify_account_passwords(&fx.server, &fx.key, &[], &items, Some(SUDO_PW), t)).unwrap().expect("root is available, so the check runs");
+    let state = |u: &str| got.iter().find(|c| c.user == u).map(|c| c.state.clone());
+    assert_eq!(state(a).as_deref(), Some("ok"), "{got:?}");
+    assert_eq!(state(b).as_deref(), Some("locked"), "{got:?}");
+    // a different stored value is a mismatch, a wrong sudo password cannot read the records at all
+    let wrong = vec![(a.to_string(), "Not-the-password-2".to_string())];
+    let got = rt().block_on(ess_ssh::verify_account_passwords(&fx.server, &fx.key, &[], &wrong, Some(SUDO_PW), t)).unwrap().unwrap();
+    assert_eq!(got[0].state, "mismatch", "{got:?}");
+    let denied = rt().block_on(ess_ssh::verify_account_passwords(&fx.server, &fx.key, &[], &wrong, Some("not-the-sudo-password"), t));
+    assert!(matches!(denied, Ok(None)) || denied.is_err(), "{denied:?}");
+    sh(&format!("userdel -r {a} 2>/dev/null; userdel -r {b} 2>/dev/null; true"));
+}

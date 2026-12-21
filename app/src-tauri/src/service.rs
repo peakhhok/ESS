@@ -105,12 +105,44 @@ pub struct AccountInfo {
     pub due: bool,
     /// A new password from an interrupted rotation is waiting in the vault.
     pub pending: bool,
+    /// The key this account logs in with (an entry of the vault's keys), if it has one of its own.
+    pub key_id: Option<String>,
 }
 
 impl AccountInfo {
     fn of(a: &ess_core::ManagedAccount, now: u64) -> Self {
-        Self { id: a.id.clone(), user: a.user.clone(), note: a.note.clone(), created_at: a.created_at, changed_at: a.changed_at, policy: a.policy, due: a.due(now), pending: a.next_password.is_some() }
+        Self { id: a.id.clone(), user: a.user.clone(), note: a.note.clone(), created_at: a.created_at, changed_at: a.changed_at, policy: a.policy, due: a.due(now), pending: a.next_password.is_some(), key_id: a.key_id.clone() }
     }
+}
+
+/// One thing 일괄 회전 can rotate: a server's login key, a registered account's password, or an account's own key.
+#[derive(Debug, Serialize, Clone)]
+pub struct RotateItem {
+    /// Stable id of the item (`server|kind|account`).
+    pub key: String,
+    pub server_id: String,
+    pub server_name: String,
+    /// `key` or `password`.
+    pub kind: String,
+    pub account: String,
+    pub account_id: Option<String>,
+    /// The name of the key (kind `key`).
+    pub label: String,
+    /// When it was last changed (unix seconds).
+    pub changed_at: u64,
+    /// Older than the reminder period.
+    pub due: bool,
+    pub eligible: bool,
+    /// Why it cannot be rotated (when not eligible).
+    pub why: String,
+}
+
+/// A new key for an account, made and kept in the vault before the server learns about it.
+pub struct AccountKeyPlan {
+    pub user: String,
+    pub new: KeyEntry,
+    /// The public key line the account has now (to be taken out of its `authorized_keys`), if it has a key of its own.
+    pub old_public: Option<String>,
 }
 
 fn account_password_ok(p: &str) -> Result<()> {
@@ -122,6 +154,32 @@ fn account_password_ok(p: &str) -> Result<()> {
 
 fn account_mut<'a>(d: &'a mut ess_core::VaultData, server_id: &str, account_id: &str) -> Result<&'a mut ess_core::ManagedAccount> {
     d.accounts.get_mut(server_id).and_then(|l| l.iter_mut().find(|a| a.id == account_id)).ok_or_else(|| Error::NotFound("account".into()))
+}
+
+/// Servers where ESS can answer a `sudo` password prompt: a separate kept password, or the login account is registered.
+fn servers_with_sudo_password(d: &ess_core::VaultData) -> Vec<String> {
+    let mut out: Vec<String> = d.sudo.keys().cloned().collect();
+    for s in &d.servers {
+        if !out.contains(&s.id) && d.accounts.get(&s.id).is_some_and(|l| l.iter().any(|a| a.user == s.user)) {
+            out.push(s.id.clone());
+        }
+    }
+    out
+}
+
+/// A separate per-server `sudo` password is dropped once the login account's own password changes (it would be stale).
+fn forget_separate_sudo(d: &mut ess_core::VaultData, server_id: &str, user: &str) {
+    if d.server(server_id).map(|s| s.user == user).unwrap_or(false) {
+        d.sudo.remove(server_id);
+    }
+}
+
+/// Delete a vault key nothing uses any more (no server, no account, not kept as a stale authorization).
+fn drop_key_if_unused(d: &mut ess_core::VaultData, key_id: &str) {
+    let used = d.servers.iter().any(|s| s.key_id == key_id || s.stale_key_ids.iter().any(|x| x == key_id)) || d.account_uses_key(key_id);
+    if !used {
+        d.keys.retain(|k| k.id != key_id);
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -742,7 +800,7 @@ impl Service {
             drop(conns);
             org.sort_by(|a, b| a.name.cmp(&b.name));
             servers.extend(org);
-            Ok(Overview { servers, sudo_servers: v.data.sudo.keys().cloned().collect(), keys, settings: v.data.settings.clone(), commands: v.data.commands.clone(), consoles: v.data.consoles.clone(), rdp: v.data.rdp_infos(), sandboxes: v.data.sandboxes.clone(), workspace: v.is_ephemeral() })
+            Ok(Overview { servers, sudo_servers: servers_with_sudo_password(&v.data), keys, settings: v.data.settings.clone(), commands: v.data.commands.clone(), consoles: v.data.consoles.clone(), rdp: v.data.rdp_infos(), sandboxes: v.data.sandboxes.clone(), workspace: v.is_ephemeral() })
         })
     }
 
@@ -905,10 +963,49 @@ impl Service {
 
     /// The accounts registered on one server, without any password.
     pub fn accounts_list(&self, server_id: &str) -> Result<Vec<AccountInfo>> {
+        if !server_id.starts_with(ORG_CONN_PREFIX) {
+            // best effort: a failure to save must not hide the list
+            let _ = self.migrate_sudo_password(server_id);
+        }
         self.with_vault(|v| {
             v.data.server(server_id)?;
             let t = now();
             Ok(v.data.accounts.get(server_id).map(|l| l.iter().map(|a| AccountInfo::of(a, t)).collect()).unwrap_or_default())
+        })
+    }
+
+    /// Older versions kept a separate `sudo` password per server. That is the login account's own password: move it
+    /// into the registered login account (made now when there is none). When the login account is registered with a
+    /// different password, the separate one keeps working as it did (it goes first when sudo needs a password).
+    fn migrate_sudo_password(&self, server_id: &str) -> Result<()> {
+        let needs = self.with_vault(|v| {
+            let Some(pw) = v.data.sudo.get(server_id) else { return Ok(false) };
+            let srv = v.data.server(server_id)?;
+            if srv.ask_login || v.data.key(&srv.key_id).map(|k| k.is_password()).unwrap_or(true) {
+                return Ok(false);
+            }
+            let _ = pw;
+            Ok(!v.data.accounts.get(server_id).is_some_and(|l| l.iter().any(|a| a.user == srv.user)))
+        })?;
+        if !needs {
+            return Ok(());
+        }
+        self.with_vault_mut(|v| {
+            let Some(pw) = v.data.sudo.get(server_id).map(|p| p.expose().to_string()) else { return Ok(()) };
+            let user = v.data.server(server_id)?.user.clone();
+            v.data.accounts.entry(server_id.to_string()).or_default().push(ess_core::ManagedAccount {
+                id: ess_core::model::new_id(),
+                user,
+                note: String::new(),
+                created_at: now(),
+                changed_at: None,
+                policy: None,
+                password: ess_core::model::Secret::new(pw),
+                next_password: None,
+                key_id: None,
+            });
+            v.data.sudo.remove(server_id);
+            v.save(&self.path)
         })
     }
 
@@ -947,6 +1044,7 @@ impl Service {
                 policy,
                 password: ess_core::model::Secret::new(password),
                 next_password: None,
+                key_id: None,
             };
             let info = AccountInfo::of(&a, now());
             list.push(a);
@@ -979,6 +1077,7 @@ impl Service {
             a.password = ess_core::model::Secret::new(password);
             a.next_password = None;
             let user = a.user.clone();
+            forget_separate_sudo(&mut v.data, server_id, &user);
             v.save(&self.path)?;
             Ok(user)
         })?;
@@ -994,6 +1093,9 @@ impl Service {
             let a = list.remove(i);
             if list.is_empty() {
                 v.data.accounts.remove(server_id);
+            }
+            if let Some(k) = &a.key_id {
+                drop_key_if_unused(&mut v.data, k);
             }
             v.save(&self.path)?;
             Ok(a.user.clone())
@@ -1060,10 +1162,139 @@ impl Service {
                 a.next_password = None;
             }
             let user = a.user.clone();
+            if applied {
+                forget_separate_sudo(&mut v.data, server_id, &user);
+            }
             v.save(&self.path)?;
             Ok(user)
         })?;
         self.activity("server", &if applied { format!("등록한 계정의 비밀번호를 회전했습니다: {user}") } else { format!("등록한 계정의 비밀번호 회전을 취소했습니다: {user}") }, Some(server_id));
+        Ok(())
+    }
+
+    /// The id of the key ESS logs in with on a server.
+    pub fn with_server_key(&self, server_id: &str) -> Option<String> {
+        self.with_vault(|v| Ok(v.data.server(server_id).ok().map(|s| s.key_id.clone()))).ok().flatten()
+    }
+
+    /// Everything on these servers that 일괄 회전 can rotate, with the day it was last changed.
+    pub fn rotation_items(&self, server_ids: &[String]) -> Result<Vec<RotateItem>> {
+        self.with_vault(|v| {
+            let t = now();
+            let due_keys: Vec<&str> = v.data.keys_due_for_rotation(t).iter().map(|k| k.id.as_str()).collect();
+            let mut out = Vec::new();
+            for id in server_ids {
+                let s = v.data.server(id)?;
+                let mk = |kind: &str, account: &str, account_id: Option<&str>| RotateItem {
+                    key: format!("{}|{kind}|{}", s.id, account_id.unwrap_or(account)),
+                    server_id: s.id.clone(),
+                    server_name: s.name.clone(),
+                    kind: kind.into(),
+                    account: account.into(),
+                    account_id: account_id.map(str::to_string),
+                    label: String::new(),
+                    changed_at: 0,
+                    due: false,
+                    eligible: true,
+                    why: String::new(),
+                };
+                // the account ESS logs in with: its key (or, with a password login, its password)
+                if s.ask_login {
+                    let mut it = mk("key", &s.user, None);
+                    it.eligible = false;
+                    it.why = "‘계정 없이 연결’ 서버라 ESS 가 접속 정보를 가지고 있지 않습니다.".into();
+                    out.push(it);
+                } else if let Ok(k) = v.data.key(&s.key_id) {
+                    if k.is_password() {
+                        let mut it = mk("password", &s.user, None);
+                        it.changed_at = k.changed_at.unwrap_or(k.created_at);
+                        it.due = k.password_due(t);
+                        it.eligible = false;
+                        it.why = "비밀번호로 접속하는 서버입니다. 먼저 키 방식으로 바꾼 뒤에 쓸 수 있습니다.".into();
+                        out.push(it);
+                    } else if k.is_key() {
+                        let mut it = mk("key", &s.user, None);
+                        it.label = k.label.clone();
+                        it.changed_at = k.created_at;
+                        it.due = due_keys.contains(&k.id.as_str());
+                        if !k.is_active() {
+                            it.eligible = false;
+                            it.why = "이 키는 이미 퇴역했습니다.".into();
+                        }
+                        out.push(it);
+                    }
+                }
+                for a in v.data.accounts.get(&s.id).map(|l| l.as_slice()).unwrap_or(&[]) {
+                    let mut p = mk("password", &a.user, Some(&a.id));
+                    p.changed_at = a.changed_at.unwrap_or(a.created_at);
+                    p.due = a.due(t);
+                    if s.ask_login {
+                        p.eligible = false;
+                        p.why = "‘계정 없이 연결’ 서버입니다.".into();
+                    }
+                    out.push(p);
+                    if let Some(k) = a.key_id.as_deref().and_then(|k| v.data.key(k).ok()) {
+                        let mut it = mk("key", &a.user, Some(&a.id));
+                        it.label = k.label.clone();
+                        it.changed_at = k.created_at;
+                        it.due = due_keys.contains(&k.id.as_str());
+                        out.push(it);
+                    }
+                }
+            }
+            Ok(out)
+        })
+    }
+
+    /// The registered accounts of a server with their passwords (to compare with the server), and the password `sudo`
+    /// needs. Accounts in the middle of a rotation are left out: their server-side state is not settled.
+    #[allow(clippy::type_complexity)]
+    pub fn accounts_with_passwords(&self, server_id: &str) -> Result<(Vec<(String, String)>, Option<zeroize::Zeroizing<String>>)> {
+        let items = self.with_vault(|v| {
+            v.data.server(server_id)?;
+            Ok(v.data.accounts.get(server_id).map(|l| l.iter().filter(|a| a.next_password.is_none()).map(|a| (a.user.clone(), a.password.expose().to_string())).collect()).unwrap_or_default())
+        })?;
+        Ok((items, self.sudo_password(server_id)?))
+    }
+
+    /// Start giving a registered account a key of its own (or a new one): make the key and keep it in the vault BEFORE the
+    /// server learns its public half.
+    pub fn account_key_begin(&self, server_id: &str, account_id: &str) -> Result<AccountKeyPlan> {
+        no_personal_vault()?;
+        self.with_vault_mut(|v| {
+            let srv = v.data.server(server_id)?;
+            let server_name = srv.name.clone();
+            let a = v.data.accounts.get(server_id).and_then(|l| l.iter().find(|a| a.id == account_id)).ok_or_else(|| Error::NotFound("account".into()))?;
+            let (user, old) = (a.user.clone(), a.key_id.clone());
+            let old_public = old.as_ref().and_then(|k| v.data.key(k).ok()).map(|k| k.public_openssh.clone()).filter(|p| !p.trim().is_empty());
+            let t = now();
+            let (y, m, d) = ess_core::keys::ymd(t);
+            let new = ess_core::keys::generate_key(&format!("{server_name} · {user} ({y:04}-{m:02}-{d:02})"), t)?;
+            v.data.add_key(new.clone());
+            v.save(&self.path)?;
+            Ok(AccountKeyPlan { user, new, old_public })
+        })
+    }
+
+    /// End it: `applied` = the server has the new key (the account now uses it and the old one is dropped from the
+    /// vault); otherwise the unused new key is dropped.
+    pub fn account_key_finish(&self, server_id: &str, account_id: &str, new_key_id: &str, applied: bool) -> Result<()> {
+        let user = self.with_vault_mut(|v| {
+            let a = account_mut(&mut v.data, server_id, account_id)?;
+            let user = a.user.clone();
+            let old = a.key_id.clone();
+            if applied {
+                a.key_id = Some(new_key_id.to_string());
+                if let Some(o) = old.filter(|o| o != new_key_id) {
+                    drop_key_if_unused(&mut v.data, &o);
+                }
+            } else {
+                drop_key_if_unused(&mut v.data, new_key_id);
+            }
+            v.save(&self.path)?;
+            Ok(user)
+        })?;
+        self.activity("server", &if applied { format!("계정의 키를 새로 만들어 바꿨습니다: {user}") } else { format!("계정의 키 만들기를 취소했습니다: {user}") }, Some(server_id));
         Ok(())
     }
 
@@ -1698,8 +1929,17 @@ impl Service {
     }
 
     /// The stored `sudo` password of a server, if the user keeps one.
+    ///
+    /// The password `sudo` asks for is the login account's own: the registered password of that account. (A separate
+    /// one an older version kept is used first while it exists — it is what worked then.)
     pub fn sudo_password(&self, server_id: &str) -> Result<Option<zeroize::Zeroizing<String>>> {
-        self.with_vault(|v| Ok(v.data.sudo.get(server_id).map(|p| zeroize::Zeroizing::new(p.expose().to_string()))))
+        self.with_vault(|v| {
+            if let Some(p) = v.data.sudo.get(server_id) {
+                return Ok(Some(zeroize::Zeroizing::new(p.expose().to_string())));
+            }
+            let Ok(srv) = v.data.server(server_id) else { return Ok(None) };
+            Ok(v.data.accounts.get(server_id).and_then(|l| l.iter().find(|a| a.user == srv.user)).map(|a| zeroize::Zeroizing::new(a.password.expose().to_string())))
+        })
     }
 
     /// Keep (`Some`) or forget (`None`) a server's `sudo` password.
@@ -1916,6 +2156,12 @@ impl Service {
         self.with_vault(|v| {
             let mut out: Vec<String> = v.data.sudo.values().map(|p| p.expose().to_string()).collect();
             out.extend(v.data.keys.iter().filter(|k| k.is_password()).map(|k| k.private_openssh.expose().to_string()));
+            // registered accounts' passwords (the sudo password is the login account's own) and the ones waiting to be applied
+            for a in v.data.accounts.values().flatten() {
+                out.push(a.password.expose().to_string());
+                out.extend(a.next_password.as_ref().map(|p| p.expose().to_string()));
+            }
+            out.retain(|p| !p.is_empty());
             Ok(zeroize::Zeroizing::new(out)) // every string is wiped when the list is dropped
         })
     }
@@ -1959,8 +2205,34 @@ impl Service {
 
     fn set_sudo_password_inner(&self, server_id: &str, password: Option<&str>) -> Result<()> {
         self.with_vault_mut(|v| {
-            v.data.server(server_id)?;
+            let srv = v.data.server(server_id)?;
+            let (user, via_key) = (srv.user.clone(), v.data.key(&srv.key_id).map(|k| !k.is_password()).unwrap_or(false));
             match password.filter(|p| !p.is_empty()) {
+                // the login account is logged in with a key: its own password is the sudo password, kept as the
+                // registered account's password (made now when it is not registered yet)
+                Some(p) if via_key && ess_ssh::valid_login_name(&user) => {
+                    let list = v.data.accounts.entry(server_id.to_string()).or_default();
+                    match list.iter_mut().find(|a| a.user == user) {
+                        Some(a) => {
+                            if a.password.expose() != p {
+                                a.password = ess_core::model::Secret::new(p);
+                                a.next_password = None;
+                            }
+                        }
+                        None => list.push(ess_core::ManagedAccount {
+                            id: ess_core::model::new_id(),
+                            user: user.clone(),
+                            note: String::new(),
+                            created_at: now(),
+                            changed_at: None,
+                            policy: None,
+                            password: ess_core::model::Secret::new(p),
+                            next_password: None,
+                            key_id: None,
+                        }),
+                    }
+                    v.data.sudo.remove(server_id);
+                }
                 Some(p) => {
                     v.data.sudo.insert(server_id.to_string(), ess_core::model::Secret::new(p));
                 }
@@ -3308,10 +3580,98 @@ mod tests {
         assert_eq!(s.sudo_reveal(&sid, "a-long-password").unwrap().as_str(), "sudo-x");
         // removing the entry leaves the server alone; deleting the server drops everything
         s.account_remove(&sid, &a.id).unwrap();
+        // (keeping the sudo password above registered the login account too)
+        let rest = s.accounts_list(&sid).unwrap();
+        assert_eq!(rest.len(), 1);
+        s.account_remove(&sid, &rest[0].id).unwrap();
         assert!(s.accounts_list(&sid).unwrap().is_empty());
         s.account_add(&sid, "svc2", "x1", "", None).unwrap();
         s.remove_server(&sid).unwrap();
         assert!(s.with_vault(|v| Ok(v.data.accounts.is_empty())).unwrap());
+    }
+
+    #[test]
+    fn the_sudo_password_is_the_login_accounts_own_registered_password() {
+        let (s, _d) = svc();
+        s.create("a-long-password").unwrap();
+        s.generate_key("k").unwrap();
+        let kid = s.overview().unwrap().keys[0].id.clone();
+        let sid = s.add_server(ServerInput { user: "ops".into(), ..input(&kid) }).unwrap();
+        // keeping a sudo password registers the login account with it (the one list shows it, rotation renews it)
+        s.set_sudo_password(&sid, Some("pw-1")).unwrap();
+        let list = s.accounts_list(&sid).unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].user, "ops");
+        assert!(s.with_vault(|v| Ok(v.data.sudo.is_empty())).unwrap(), "no separate sudo password any more");
+        assert_eq!(s.sudo_password(&sid).unwrap().as_deref().map(String::as_str), Some("pw-1"));
+        assert!(s.overview().unwrap().sudo_servers.contains(&sid));
+        // an older vault kept the password apart: it moves into the login account when the list is opened
+        let sid2 = s.add_server(ServerInput { name: "old".into(), host: "10.0.0.9".into(), user: "ops".into(), ..input(&kid) }).unwrap();
+        s.with_vault_mut(|v| { v.data.sudo.insert(sid2.clone(), ess_core::model::Secret::new("old-pw")); v.save(&s.path) }).unwrap();
+        assert_eq!(s.sudo_password(&sid2).unwrap().as_deref().map(String::as_str), Some("old-pw"));
+        let l2 = s.accounts_list(&sid2).unwrap();
+        assert_eq!(l2.len(), 1);
+        assert!(s.with_vault(|v| Ok(!v.data.sudo.contains_key(&sid2))).unwrap());
+        assert_eq!(s.sudo_password(&sid2).unwrap().as_deref().map(String::as_str), Some("old-pw"));
+        // a different registered password for the login account: the separate one keeps working until the account's own changes
+        s.account_remove(&sid2, &l2[0].id).unwrap();
+        let a = s.account_add(&sid2, "ops", "other", "", None).unwrap();
+        s.with_vault_mut(|v| { v.data.sudo.insert(sid2.clone(), ess_core::model::Secret::new("old-pw")); v.save(&s.path) }).unwrap();
+        s.accounts_list(&sid2).unwrap();
+        assert_eq!(s.sudo_password(&sid2).unwrap().as_deref().map(String::as_str), Some("old-pw"));
+        s.account_set_password(&sid2, &a.id, "fresh").unwrap();
+        assert_eq!(s.sudo_password(&sid2).unwrap().as_deref().map(String::as_str), Some("fresh"), "the stale separate one is dropped");
+    }
+
+    #[test]
+    fn an_accounts_own_key_is_kept_before_the_server_hears_of_it_and_cleaned_up_after() {
+        let (s, _d) = svc();
+        s.create("a-long-password").unwrap();
+        s.generate_key("k").unwrap();
+        let kid = s.overview().unwrap().keys[0].id.clone();
+        let sid = s.add_server(ServerInput { user: "ops".into(), ..input(&kid) }).unwrap();
+        let a = s.account_add(&sid, "deploy", "pw-d", "", None).unwrap();
+        let keys0 = s.overview().unwrap().keys.len();
+        // a failed install leaves nothing behind
+        let plan = s.account_key_begin(&sid, &a.id).unwrap();
+        assert!(plan.old_public.is_none());
+        assert_eq!(s.overview().unwrap().keys.len(), keys0 + 1, "stored first");
+        s.account_key_finish(&sid, &a.id, &plan.new.id, false).unwrap();
+        assert_eq!(s.overview().unwrap().keys.len(), keys0);
+        assert!(s.accounts_list(&sid).unwrap()[0].key_id.is_none());
+        // a good one is recorded; replacing it drops the old one from the vault
+        let p1 = s.account_key_begin(&sid, &a.id).unwrap();
+        s.account_key_finish(&sid, &a.id, &p1.new.id, true).unwrap();
+        assert_eq!(s.accounts_list(&sid).unwrap()[0].key_id.as_deref(), Some(p1.new.id.as_str()));
+        let p2 = s.account_key_begin(&sid, &a.id).unwrap();
+        assert_eq!(p2.old_public.as_deref(), Some(p1.new.public_openssh.as_str()), "the old public key is what gets taken out of authorized_keys");
+        s.account_key_finish(&sid, &a.id, &p2.new.id, true).unwrap();
+        let ov = s.overview().unwrap();
+        assert!(ov.keys.iter().any(|k| k.id == p2.new.id) && !ov.keys.iter().any(|k| k.id == p1.new.id));
+        // the key counts as "in use" for the reminder, and goes when the account is taken off the list
+        assert!(s.with_vault(|v| Ok(v.data.account_uses_key(&p2.new.id))).unwrap());
+        s.account_remove(&sid, &a.id).unwrap();
+        assert!(!s.overview().unwrap().keys.iter().any(|k| k.id == p2.new.id));
+        assert!(s.overview().unwrap().keys.iter().any(|k| k.id == kid), "the login key is untouched");
+    }
+
+    #[test]
+    fn rotation_items_list_keys_and_passwords_with_the_reason_when_one_cannot_be_rotated() {
+        let (s, _d) = svc();
+        s.create("a-long-password").unwrap();
+        s.generate_key("k").unwrap();
+        let kid = s.overview().unwrap().keys[0].id.clone();
+        let sid = s.add_server(ServerInput { user: "ops".into(), ..input(&kid) }).unwrap();
+        let a = s.account_add(&sid, "deploy", "pw-d", "", None).unwrap();
+        let p = s.account_key_begin(&sid, &a.id).unwrap();
+        s.account_key_finish(&sid, &a.id, &p.new.id, true).unwrap();
+        let items = s.rotation_items(std::slice::from_ref(&sid)).unwrap();
+        let kinds: Vec<(&str, &str, bool)> = items.iter().map(|i| (i.kind.as_str(), i.account.as_str(), i.eligible)).collect();
+        assert_eq!(kinds, vec![("key", "ops", true), ("password", "deploy", true), ("key", "deploy", true)]);
+        assert!(items.iter().all(|i| i.key.starts_with(&sid)), "ids name the server");
+        let keys: std::collections::HashSet<_> = items.iter().map(|i| i.key.clone()).collect();
+        assert_eq!(keys.len(), items.len(), "every item has its own id");
+        assert!(s.rotation_items(&["nope".into()]).is_err());
     }
 
     #[test]
@@ -3335,7 +3695,11 @@ mod tests {
         s.unlock("a-long-password").unwrap();
         assert!(s.sudo_password(&a).unwrap().is_some());
         // forgetting, and deleting the server, both drop it
+        // the kept password is the login account's registered one: it goes when that account is taken off the list
         s.set_sudo_password(&a, None).unwrap();
+        let reg = s.accounts_list(&a).unwrap();
+        assert_eq!(reg.len(), 1, "the login account was registered by keeping the password");
+        s.account_remove(&a, &reg[0].id).unwrap();
         assert!(s.sudo_password(&a).unwrap().is_none());
         s.set_sudo_password(&b, Some("pw2")).unwrap();
         s.remove_server(&b).unwrap();

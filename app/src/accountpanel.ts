@@ -40,7 +40,7 @@ export function accountPanel(serverId: string, name: string, done: () => void): 
     const msg = errText(e);
     const noPassword = /sudo/.test(msg) && /비밀번호가 필요|needs a password|password for sudo/.test(msg);
     clear(messageEl);
-    messageEl.append(h("div", { class: "callout bad" }, noPassword ? t("사유: sudo 권한이 없습니다 (sudo 에 비밀번호가 필요한데 저장된 것이 없습니다. 서버 편집에서 sudo 비밀번호를 저장해 두세요)") : t("사유: {0}", msg)));
+    messageEl.append(h("div", { class: "callout bad" }, noPassword ? t("사유: sudo 권한이 없습니다 (sudo 에 비밀번호가 필요한데 저장된 것이 없습니다. 계정 관리에서 접속 계정의 비밀번호를 등록해 두세요)") : t("사유: {0}", msg)));
   };
 
   async function load() {

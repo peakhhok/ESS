@@ -5,6 +5,7 @@ import { helperEnabled, setHelperEnabled } from "./helper";
 import { checkManually } from "./updates";
 import { needsInternet } from "./airgap";
 import { backupSection } from "./backup";
+import { importKeyDialog, retiredKeysDialog } from "./keys";
 import { clear, field, h, modal, strengthHint, toast } from "./util";
 import { CURSORS, FONT_CHOICES, fontInstalled, lookOf, THEMES, themeLabel } from "./termlook";
 
@@ -231,6 +232,11 @@ export function renderSettings(container: HTMLElement, ov: Overview, version: st
     h("div", { style: "max-width:620px" },
       h("p", { class: "muted", style: "margin-top:0" }, t("다른 PC로 옮길 때: 위 ‘백업 파일 만들기’에서 ‘키와 비밀번호 포함’을 켜서 암호화된 파일을 만들고, 새 PC의 ESS에서 불러옵니다. 키는 평문 파일로 나가지 않습니다.")),
       h("button", { class: "btn", onclick: () => void api.openIssuePage().catch((e) => toast(errText(e), "err")) }, t("문제 신고 (GitHub)"))),
+    h("h3", { style: "margin:28px 0 10px" }, t("키")),
+    h("div", { class: "toolbar" },
+      h("button", { class: "btn", title: t("다른 곳에서 쓰던 Ed25519 개인키를 볼트에 넣습니다"), onclick: () => void importKeyDialog(ov, reload) }, t("기존 키 가져오기")),
+      h("button", { class: "btn", title: t("키를 바꾼 뒤 남은 옛 키 보기·삭제, 자동 삭제 기간"), onclick: () => void retiredKeysDialog(ov, reload) }, t("퇴역한 키 / 보관 설정"))),
+    h("div", { class: "muted small", style: "max-width:620px" }, t("키는 계정 관리의 [키 관리]에서 계정마다 만들고 바꿉니다.")),
     h("h3", { style: "margin:28px 0 10px" }, t("마스터 비밀번호 / 복구 키")),
     h("div", { class: "toolbar" },
       h("button", { class: "btn", onclick: () => void changePasswordDialog() }, t("마스터 비밀번호 변경")),

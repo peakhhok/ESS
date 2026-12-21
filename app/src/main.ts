@@ -2,12 +2,11 @@ import { bgActive, bgSummary } from "./bgtasks";
 import "./style.css";
 import { api, errText, events, winLabel, type Overview } from "./api";
 import { aiIsOpen, mountAi, resetAi, setAiView, toggleAi } from "./aichat";
-import { renderKeys } from "./keys";
 import { chooseFirewallServer, renderFirewall } from "./firewallpage";
 import { renderSudo } from "./sudopage";
 import { chooseSecurityServer, forgetSecuritySudo, renderSecurity } from "./securitypage";
 import { renderFleet } from "./fleetpage";
-import { renderBatch } from "./batchpage";
+import { presetRotateDue, renderBatch } from "./batchpage";
 import { renderDashboard } from "./dashboard";
 import { chooseOpsServer, renderAccounts, renderCerts, renderContainers, renderSchedules, renderServices, renderUpdates, renderVulns } from "./opspages";
 import { renderLogs } from "./logpage";
@@ -29,7 +28,7 @@ import { renderSandbox, sandboxMenuOn } from "./sandboxpage";
 
 import { t } from "./i18n";
 import { startIcons } from "./iconize";
-type View = "dashboard" | "servers" | "switch" | "netmap" | "netlab" | "sandbox" | "commands" | "logs" | "customlogs" | "status" | "security" | "saved" | "fleet" | "services" | "containers" | "updates" | "batch" | "certs" | "vulns" | "schedules" | "accounts" | "firewall" | "sudo" | "keys" | "tools" | "esslog" | "org" | "orgdash" | "orgservers" | "orggrants" | "orgaudit" | "orgsessions" | "orgsettings" | "settings";
+type View = "dashboard" | "servers" | "switch" | "netmap" | "netlab" | "sandbox" | "commands" | "logs" | "customlogs" | "status" | "security" | "saved" | "fleet" | "services" | "containers" | "updates" | "batch" | "certs" | "vulns" | "schedules" | "accounts" | "firewall" | "sudo" | "tools" | "esslog" | "org" | "orgdash" | "orgservers" | "orggrants" | "orgaudit" | "orgsessions" | "orgsettings" | "settings";
 
 // The browser's own right-click menu (back, reload, save as, print, developer tools) means nothing in this app.
 // Menus the app draws itself call preventDefault first; what is left is plain space. Text fields and a selected
@@ -52,7 +51,7 @@ let workspace = false;
 /** In that mode: is the member signed in to the organization? Until then only the login is shown, no menu. */
 let memberSignedIn = false;
 /** Pages that belong to the personal vault and have no place in the workspace. */
-const WORKSPACE_HIDDEN: View[] = ["switch", "netmap", "netlab", "sandbox", "dashboard", "commands", "keys", "customlogs", "esslog", "saved", "fleet", "sudo", "vulns", "batch"];
+const WORKSPACE_HIDDEN: View[] = ["switch", "netmap", "netlab", "sandbox", "dashboard", "commands", "customlogs", "esslog", "saved", "fleet", "sudo", "vulns", "batch"];
 function applyShellMode() {
   const shell = root.querySelector<HTMLElement>(".shell");
   shell?.classList.toggle("ws-login", workspace && !memberSignedIn);
@@ -153,7 +152,7 @@ window.addEventListener("ess-org-listed", () => { void load().then(() => { if (v
 const navDefault = () => (orgOn ? ["dashboard", "servers", "network", "sandbox", "security", "ops", "tools", "org", "esslog", "settings"] : NAV_DEFAULT);
 /** The pages inside the 서버 group, in this order. */
 const SERVER_PAGES: View[] = ["servers", "commands", "accounts", "logs", "customlogs", "status", "firewall", "sudo"];
-const inServerGroup = (v: View) => SERVER_PAGES.includes(v) || v === "keys"; // the 키 보관함 opens from 계정 관리
+const inServerGroup = (v: View) => SERVER_PAGES.includes(v);
 // Every group starts folded each time the app is opened: what was open when it was closed is not remembered.
 let serverFolded = true;
 function setServerFolded(v: boolean) {
@@ -305,7 +304,7 @@ function paintNav() {
   nav.append(h("div", { class: "logo-row" }, h("div", { class: "logo" }, "Easy", h("b", {}, "Secure"), "SSH"), airgapSwitch()));
   const go = (v: View) => { if (navDragged) return; view = v; paintContent(); paintNav(); };
   const item = (v: View, label: string, badge = 0, sub = false) =>
-    h("button", { class: `item ${sub ? "sub" : "nav-unit"} ${view === v || (v === "accounts" && view === "keys") ? "active" : ""}`, "data-view": v, onclick: () => go(v) }, h("span", {}, label), badge ? h("span", { class: "badge", title: t("회전 권장 키 {0}개", badge) }, String(badge)) : null);
+    h("button", { class: `item ${sub ? "sub" : "nav-unit"} ${view === v ? "active" : ""}`, "data-view": v, onclick: () => go(v) }, h("span", {}, label), badge ? h("span", { class: "badge", title: t("회전 권장 키 {0}개 — 눌러서 일괄 회전에서 확인", badge), onclick: (ev: Event) => { ev.stopPropagation(); if (navDragged) return; presetRotateDue(); view = "batch"; paintContent(); paintNav(); } }, String(badge)) : null);
   // 서버: clicking the header folds / unfolds the pages below it (unfolding from another page also opens the server list).
   const serverGroup = () => {
     const open = !serverFolded;
@@ -319,10 +318,10 @@ function paintNav() {
       if (!onPage) view = "servers";
       paintContent(); paintNav();
     } }, h("span", {}, t("🖥  서버")),
-      h("span", { class: "nav-right" }, !open && due ? h("span", { class: "badge", title: t("회전 권장 키 {0}개", due) }, String(due)) : null,
+      h("span", { class: "nav-right" },
         h("span", { class: "fold", title: open ? t("접기") : t("펼치기") }, open ? "▾" : "▸")));
     const subItems: Record<string, HTMLElement> = {
-      servers: item("servers", t("🖥 서버 목록"), 0, true), commands: item("commands", t("⚡ 커스텀 명령어"), 0, true), accounts: item("accounts", t("👤 계정 관리"), due, true),
+      servers: item("servers", t("🖥 서버 목록"), 0, true), commands: item("commands", t("⚡ 커스텀 명령어"), 0, true), accounts: item("accounts", t("👤 계정 관리"), 0, true),
       logs: item("logs", t("📜 서버 로그"), 0, true), customlogs: item("customlogs", t("🗂 커스텀 로그"), 0, true), status: item("status", t("📊 서버 상태"), 0, true), firewall: item("firewall", t("🛡 방화벽"), 0, true), sudo: item("sudo", t("🔑 sudo 권한"), 0, true),
     };
     // press and hold a page to move it within the group (the list is built before it is attached, so the scope finds it)
@@ -349,8 +348,8 @@ function paintNav() {
       setGroupFolded(id, false);
       if (!onPage) view = ordered[0];
       paintContent(); paintNav();
-    } }, h("span", {}, label), h("span", { class: "nav-right" }, h("span", { class: "fold", title: open ? t("접기") : t("펼치기") }, open ? "▾" : "▸")));
-    const buttons = ordered.map((v) => item(v, labels.get(v) ?? "", 0, true));
+    } }, h("span", {}, label), h("span", { class: "nav-right" }, !open && due && id === "ops" ? h("span", { class: "badge", title: t("회전 권장 키 {0}개", due) }, String(due)) : null, h("span", { class: "fold", title: open ? t("접기") : t("펼치기") }, open ? "▾" : "▸")));
+    const buttons = ordered.map((v) => item(v, labels.get(v) ?? "", v === "batch" ? due : 0, true));
     const list = h("div", { class: "nav-sub" }, ...buttons);
     ordered.forEach((v, i) => attachNavDrag(buttons[i], v, buttons[i], { parent: () => list, sel: "button.item.sub", key }));
     return h("div", { class: "nav-unit nav-group", "data-view": id }, head, open ? list : null);
@@ -427,6 +426,7 @@ function paintContent() {
   const autoOv: Overview = { ...overview, servers: overview.servers.filter((s) => !s.ask_login) };
   if (view === "dashboard") renderDashboard(content, autoOv, (page, id) => {
     if (id) { if (page === "security" || page === "saved") chooseSecurityServer(id); else if (page === "status") chooseStatusServer(id); else if (page === "vulns") chooseOpsServer("vulns", id); }
+    if (page === "keys") { presetRotateDue(); view = "batch"; paintContent(); paintNav(); return; } // 교체 권장 키: 일괄 작업의 일괄 회전
     view = page; paintContent(); paintNav();
   });
   else if (view === "servers" || view === "commands") renderWorkspace(content, overview, reload, view);
@@ -452,10 +452,9 @@ function paintContent() {
   else if (view === "certs") renderCerts(content, autoOv);
   else if (view === "vulns") renderVulns(content, autoOv, (id) => { chooseOpsServer("updates", id); view = "updates"; paintContent(); paintNav(); });
   else if (view === "schedules") renderSchedules(content, autoOv);
-  else if (view === "accounts") renderAccounts(content, autoOv, reload, () => { view = "keys"; paintContent(); paintNav(); });
+  else if (view === "accounts") renderAccounts(content, autoOv, reload);
   else if (view === "firewall") renderFirewall(content, autoOv);
   else if (view === "sudo") renderSudo(content, autoOv);
-  else if (view === "keys") renderKeys(content, overview, reload, () => { view = "accounts"; paintContent(); paintNav(); });
   else if (view === "tools") renderTools(content, overview);
   else if (view === "esslog") { renderEssLog(content); markErrSeen(); }
   else if (isOrgView(view)) { setOrgTab(ORG_TABS[view]); void renderOrg(content, overview, async (id) => {

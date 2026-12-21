@@ -38,7 +38,7 @@ export function renderDiskDetail(container: HTMLElement, server: Server, ov: Ove
     sudoBox.append(h("div", { class: "callout lg-sudo" },
       h("span", {}, t("디스크 건강 상태(SMART)는 관리자 권한이 있어야 읽을 수 있습니다. ")), pw,
       h("button", { class: "btn small", type: "button", onclick: apply }, t("적용")),
-      h("span", { class: "muted" }, t(" 서버 편집에서 sudo 비밀번호를 저장해 두면 다음부터 자동으로 읽습니다."))));
+      h("span", { class: "muted" }, t(" 계정 관리에서 접속 계정의 비밀번호를 등록해 두면 다음부터 자동으로 읽습니다."))));
   };
 
   const paint = (r: DiskReport) => {

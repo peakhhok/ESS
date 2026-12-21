@@ -403,6 +403,190 @@ async fn run_one(app: AppHandle, svc: Arc<Service>, batch_id: String, b: Arc<Bat
     set_result(&app, &b, &batch_id, r);
 }
 
+// ---- 일괄 회전 -----------------------------------------------------------------------------------------------------
+
+/// What can be rotated on these servers (passwords of registered accounts, keys), with the day each was last changed.
+#[tauri::command]
+pub async fn rotate_items(state: State<'_, AppState>, servers: Vec<String>) -> R<Vec<crate::service::RotateItem>> {
+    let svc = state.svc.clone();
+    crate::blocking(move || svc.rotation_items(&servers)).await
+}
+
+/// Only one login-key rotation at a time (the vault is locked while one runs).
+static KEY_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+fn rotate_summary(items: &[crate::service::RotateItem]) -> String {
+    let (k, p) = (items.iter().filter(|i| i.kind == "key").count(), items.iter().filter(|i| i.kind == "password").count());
+    let servers: HashSet<&str> = items.iter().map(|i| i.server_id.as_str()).collect();
+    format!("일괄 회전 — 키 {k}개 · 비밀번호 {p}개 · 서버 {}대", servers.len())
+}
+
+/// Rotate one item; returns (ok, detail).
+async fn rotate_one_item(svc: &Arc<Service>, it: &crate::service::RotateItem, sudo: Option<&str>) -> (bool, String) {
+    match (it.kind.as_str(), it.account_id.as_deref()) {
+        ("password", Some(aid)) => match crate::account_password_flow(svc, &it.server_id, aid, None, sudo).await {
+            Ok(r) => (r.outcome == "applied", r.detail),
+            Err(m) => (false, m),
+        },
+        ("key", Some(aid)) => match crate::account_key_flow(svc, &it.server_id, aid, sudo).await {
+            Ok((ok, d)) => (ok, d),
+            Err(m) => (false, m),
+        },
+        ("key", None) => {
+            // the key ESS logs in with: a brand-new key for this server only
+            let Some(old) = svc.with_server_key(&it.server_id) else { return (false, "이 서버의 접속 키를 찾지 못했습니다.".into()) };
+            let _g = KEY_LOCK.lock().await;
+            let (s2, sid) = (svc.clone(), it.server_id.clone());
+            let r = crate::blocking(move || s2.rotate(&old, None, Some(vec![sid]), 1, ess_ssh::Timeouts::default(), |_, _| {})).await;
+            match r {
+                Ok(rep) => match rep.servers.first().map(|x| &x.outcome) {
+                    Some(ess_core::rotate::Outcome::Rotated) => (true, "새 키를 만들어 서버에 넣고, 새 키로 로그인되는 것을 확인한 뒤 옛 키를 지웠습니다.".into()),
+                    Some(ess_core::rotate::Outcome::RotatedOldKeyStillAuthorized { error }) => (true, format!("새 키로 바뀌었습니다. 다만 옛 키를 서버에서 지우지 못했습니다: {error}")),
+                    Some(ess_core::rotate::Outcome::Failed { error, cleaned_up, .. }) => (false, format!("{error} (옛 키는 그대로입니다{})", if *cleaned_up { "" } else { " — 서버에 새 키가 남았을 수 있습니다" })),
+                    _ => (false, "건너뛰었습니다.".into()),
+                },
+                Err(m) => (false, m),
+            }
+        }
+        _ => (false, "이 항목은 회전할 수 없습니다.".into()),
+    }
+}
+
+/// Start rotating the chosen items (ids from `rotate_items`). Items of one server run one after the other (the login key
+/// last); servers run a few at a time. With `canary` the first server goes alone and the page asks before the rest.
+#[tauri::command]
+pub async fn rotate_batch_start(app: AppHandle, state: State<'_, AppState>, servers: Vec<String>, keys: Vec<String>, sudo_password: Option<String>, canary: bool, stop_on_fail: bool) -> R<String> {
+    if keys.is_empty() {
+        return Err("회전할 항목을 하나 이상 고르세요.".into());
+    }
+    if servers.len() > MAX_SERVERS {
+        return Err(format!("한 번에 {MAX_SERVERS}대까지 할 수 있습니다."));
+    }
+    if servers.iter().any(|id| id.starts_with(crate::service::ORG_CONN_PREFIX)) {
+        return Err("조직 접속으로 연 서버에는 쓸 수 없습니다.".into());
+    }
+    let svc = state.svc.clone();
+    let all = { let (s, v) = (svc.clone(), servers.clone()); crate::blocking(move || s.rotation_items(&v)).await? };
+    let want: HashSet<&String> = keys.iter().collect();
+    let mut items: Vec<crate::service::RotateItem> = all.into_iter().filter(|i| want.contains(&i.key)).collect();
+    if let Some(bad) = items.iter().find(|i| !i.eligible) {
+        return Err(format!("{} · {}: {}", bad.server_name, bad.account, bad.why));
+    }
+    if items.is_empty() {
+        return Err("고른 항목을 찾지 못했습니다. 목록을 다시 불러오세요.".into());
+    }
+    // login key last on each server
+    items.sort_by_key(|i| (i.server_name.clone(), i.kind == "key" && i.account_id.is_none(), i.account.clone()));
+    let name_of = |i: &crate::service::RotateItem| format!("{} · {} ({})", i.server_name, i.account, if i.kind == "key" { "키" } else { "비밀번호" });
+    let rows: Vec<(String, String)> = items.iter().map(|i| (i.key.clone(), name_of(i))).collect();
+    let id = new_id("r");
+    let summary = rotate_summary(&items);
+    let batch = Arc::new(Batch {
+        results: Mutex::new(rows.iter().map(|(i, n)| ServerResult { server_id: i.clone(), name: n.clone(), state: "waiting".into(), ..Default::default() }).collect()),
+        job_servers: rows.clone(),
+        outputs: Mutex::new(HashMap::new()),
+        stop: AtomicBool::new(false),
+        decision: AtomicU8::new(0),
+        wake: tokio::sync::Notify::new(),
+        dir: None,
+        summary: summary.clone(),
+        finished: AtomicBool::new(false),
+    });
+    batches().insert(id.clone(), batch.clone());
+    svc.activity("key", &format!("일괄 작업 시작 — {summary}"), None);
+
+    // group by server, in order
+    let mut groups: Vec<(String, Vec<crate::service::RotateItem>)> = Vec::new();
+    for it in items {
+        match groups.iter_mut().find(|g| g.0 == it.server_id) {
+            Some(g) => g.1.push(it),
+            None => groups.push((it.server_id.clone(), vec![it])),
+        }
+    }
+    let typed = sudo_password.filter(|p| !p.is_empty());
+    let canary = canary && groups.len() > 1;
+    let (app2, bid) = (app.clone(), id.clone());
+    tauri::async_runtime::spawn(async move {
+        let failed = Arc::new(AtomicBool::new(false));
+        let run_group = {
+            let (app, svc, batch, bid, typed, failed) = (app2.clone(), svc.clone(), batch.clone(), bid.clone(), typed.clone(), failed.clone());
+            move |group: Vec<crate::service::RotateItem>| {
+                let (app, svc, batch, bid, typed, failed) = (app.clone(), svc.clone(), batch.clone(), bid.clone(), typed.clone(), failed.clone());
+                async move {
+                    let mut stop_here = false;
+                    for it in group {
+                        let name = batch.job_servers.iter().find(|s| s.0 == it.key).map(|s| s.1.clone()).unwrap_or_default();
+                        if batch.stop.load(Ordering::SeqCst) {
+                            return;
+                        }
+                        if stop_here || (stop_on_fail && failed.load(Ordering::SeqCst)) {
+                            set_result(&app, &batch, &bid, ServerResult { server_id: it.key.clone(), name, state: "skipped".into(), message: "앞선 항목에서 실패해 건너뛰었습니다.".into(), ..Default::default() });
+                            continue;
+                        }
+                        set_result(&app, &batch, &bid, ServerResult { server_id: it.key.clone(), name: name.clone(), state: "running".into(), ..Default::default() });
+                        let t0 = std::time::Instant::now();
+                        let (ok, detail) = rotate_one_item(&svc, &it, typed.as_deref()).await;
+                        batch.outputs.lock().unwrap_or_else(|x| x.into_inner()).insert(it.key.clone(), detail.clone());
+                        svc.activity("key", &format!("일괄 회전 — {} · {} ({}) · {}", it.server_name, it.account, if it.kind == "key" { "키" } else { "비밀번호" }, if ok { "성공" } else { "실패" }), Some(&it.server_id));
+                        set_result(&app, &batch, &bid, ServerResult { server_id: it.key.clone(), name, state: if ok { "ok" } else { "failed" }.into(), message: detail.chars().take(400).collect(), output_head: detail.chars().take(HEAD_CHARS).collect(), secs: t0.elapsed().as_secs(), ..Default::default() });
+                        if !ok {
+                            failed.store(true, Ordering::SeqCst);
+                            stop_here = true;
+                        }
+                    }
+                }
+            }
+        };
+        let mut rest: &[(String, Vec<crate::service::RotateItem>)] = &groups;
+        if canary {
+            run_group(groups[0].1.clone()).await;
+            rest = &groups[1..];
+            let ok = groups[0].1.iter().all(|i| batch.results.lock().unwrap_or_else(|x| x.into_inner()).iter().any(|r| r.server_id == i.key && r.state == "ok"));
+            let _ = app2.emit("batch-canary", serde_json::json!({ "batch_id": bid, "ok": ok }));
+            while batch.decision.load(Ordering::SeqCst) == 0 && !batch.stop.load(Ordering::SeqCst) {
+                batch.wake.notified().await;
+            }
+            if batch.decision.load(Ordering::SeqCst) == 2 {
+                batch.stop.store(true, Ordering::SeqCst);
+            }
+        }
+        let sem = Arc::new(tokio::sync::Semaphore::new(PARALLEL));
+        let mut joins = Vec::new();
+        for (_, group) in rest {
+            if batch.stop.load(Ordering::SeqCst) {
+                break;
+            }
+            let (sem3, run) = (sem.clone(), run_group.clone());
+            let g = group.clone();
+            joins.push(tauri::async_runtime::spawn(async move {
+                let Ok(_p) = sem3.acquire_owned().await else { return };
+                run(g).await;
+            }));
+        }
+        for h in joins {
+            let _ = h.await;
+        }
+        let stopped = batch.stop.load(Ordering::SeqCst);
+        let leftovers: Vec<ServerResult> = {
+            let g = batch.results.lock().unwrap_or_else(|x| x.into_inner());
+            g.iter().filter(|r| r.state == "waiting" || r.state == "running").cloned().collect()
+        };
+        for mut r in leftovers {
+            r.state = "stopped".into();
+            r.message = if stopped { "중지했습니다. (이미 서버에서 시작된 작업은 끝까지 진행됩니다.)".into() } else { "끝나지 않았습니다.".into() };
+            set_result(&app2, &batch, &bid, r);
+        }
+        batch.finished.store(true, Ordering::SeqCst);
+        let (ok, total) = {
+            let g = batch.results.lock().unwrap_or_else(|x| x.into_inner());
+            (g.iter().filter(|r| r.state == "ok").count(), g.len())
+        };
+        svc.activity("key", &format!("일괄 작업 끝 — {} · 성공 {ok}/{total}{}", batch.summary, if stopped { " (중지됨)" } else { "" }), None);
+        let _ = app2.emit("batch-finished", serde_json::json!({ "batch_id": bid, "stopped": stopped }));
+    });
+    Ok(id)
+}
+
 /// One server's answer to "can ESS log in?".
 #[derive(Serialize)]
 pub struct LoginCheckRow {
