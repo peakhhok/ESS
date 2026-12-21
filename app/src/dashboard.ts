@@ -177,7 +177,9 @@ export function renderDashboard(container: HTMLElement, ov: Overview, go: DashGo
       h("button", { class: "btn small ghost", type: "button", onclick: () => go("esslog") }, t("전체 보기"))));
     if (!recent.length) logCard.append(h("div", { class: "muted db-pad" }, t("아직 기록이 없습니다")));
     for (const e of recent) {
-      logCard.append(h("div", { class: "db-li db-log" }, h("span", { class: "muted mono" }, `${fmtDate(e.at)} ${hhmm(e.at)}`), h("span", { class: "db-log-t" }, tr(e.text)), e.server ? h("span", { class: "muted" }, e.server) : null));
+      logCard.append(h("div", { class: "db-li db-log" },
+        h("div", { class: "db-log-h" }, h("span", { class: "muted mono" }, `${fmtDate(e.at)} ${hhmm(e.at)}`), e.server ? h("span", { class: "db-log-s muted", title: e.server }, e.server) : null),
+        h("span", { class: "db-log-t" }, tr(e.text))));
     }
     if (org) {
       doorCard ??= orgDoorCard("db-card db-inner");

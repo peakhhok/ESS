@@ -1890,3 +1890,5 @@ pre.folded { max-height: none !important; overflow: hidden !important; }
 button.dbc-vul { border: 0; border-bottom: 1px solid var(--line); background: transparent; text-align: left; cursor: pointer; }
 button.dbc-vul:hover { background: var(--panel-2); }
 .dbc-chips { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.db-log-h { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; min-width: 0; }
+.db-log-s { font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 60%; }
