@@ -10,6 +10,9 @@ import { paintServerList } from "./serverlist";
 import { logTab, logTabs, renderSessionLogs } from "./sessionlogs";
 
 import { t } from "./i18n";
+import { fetchTools } from "./workspace";
+import { packageFor } from "./install-help";
+import { needsInternet } from "./airgap";
 type SourceKind = "system" | "ssh" | "kernel" | "unit" | "file" | "audit" | "custom";
 
 interface View {
@@ -222,6 +225,22 @@ export function renderLogs(container: HTMLElement, ov: Overview, mode: "server" 
       } catch (e) { toast(errText(e)); }
     }
 
+    /** "auditd is not installed": a button next to the notice that installs it with the server's package manager. */
+    const installAudit = (sid: string): HTMLElement => needsInternet(h("button", { class: "btn small primary lg-inst", type: "button", onclick: async (ev: Event) => {
+      const btn = ev.currentTarget as HTMLButtonElement;
+      btn.disabled = true;
+      try {
+        const info = await fetchTools(sid);
+        if (!info.pm) { toast(t("이 서버의 패키지 관리자를 알 수 없어 여기서 설치할 수 없습니다. 직접 설치하세요."), "err"); return; }
+        const pkg = packageFor("auditctl", info.pm).name;
+        if (!confirm(t("'{0}' 으로 {1} 를 설치합니다. (관리자 권한 필요)\n\n계속할까요?", info.pm, pkg))) return;
+        btn.textContent = t("설치하는 중… (최대 몇 분)");
+        const r = await api.installTools(sid, info.pm, [pkg], ["auditctl"], typedSudo || null, false);
+        if (r.ok) { toast(t("✓ {0} 를 설치했습니다.", pkg)); void load(true); return; }
+        toast(t("설치하지 못했습니다: {0}", r.detail), "err");
+      } catch (e) { toast(errText(e), "err"); } finally { btn.disabled = false; btn.textContent = t("auditd 설치"); }
+    } }, t("auditd 설치")));
+
     const paintSudo = () => {
       sudoBox.replaceChildren();
       if (src.root || stored || typedSudo) return;
@@ -280,7 +299,8 @@ export function renderLogs(container: HTMLElement, ov: Overview, mode: "server" 
         last = r;
         const bad = r.admin === "wrong_password" || r.admin === "need_password" || r.admin === "no_sudo" || typeof r.admin === "object";
         if (bad && r.admin === "wrong_password") typedSudo = "";
-        noteEl.replaceChildren(...(r.note ? [h("div", { class: `callout ${bad ? "bad" : "warn"} lg-note` }, r.note)] : []));
+        const noAudit = !!r.note && r.note.startsWith("이 서버에는 감사(auditd)가 설치되어 있지 않습니다");
+        noteEl.replaceChildren(...(r.note ? [h("div", { class: `callout ${bad ? "bad" : "warn"} lg-note` }, r.note, noAudit ? installAudit(id) : null)] : []));
         paintSudo();
         paintLines(scroll);
       } catch (e) {

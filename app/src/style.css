@@ -1897,3 +1897,5 @@ button.dbc-vul:hover { background: var(--panel-2); }
 .db-log-h { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
 .db-log-s { font-size: 12px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; flex: 0 1 auto; }
 .db-log-d { flex: none; }
+
+.lg-inst { margin-left: 12px; vertical-align: middle; }
