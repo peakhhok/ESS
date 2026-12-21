@@ -5,7 +5,7 @@
 import { api, errText, type ChangeRecord, type FirewallStatus, type FwAction, type FwRule, type Overview } from "./api";
 import { adminProblem } from "./sshd";
 import { fetchTools } from "./workspace";
-import { clear, fmtDateTime, h, toast } from "./util";
+import { clear, copyText, fmtDateTime, h, toast } from "./util";
 import { paintServerList } from "./serverlist";
 
 import { t } from "./i18n";
@@ -179,7 +179,16 @@ export function renderFirewall(container: HTMLElement, ov: Overview) {
     statusEl.append(result);
 
     if (!st.backend) {
-      statusEl.append(h("div", { class: "callout" }, st.note ?? t("방화벽 프로그램을 찾지 못했습니다.")), installBox(id, typedSudo, (m) => void openServer(id, typedSudo, m)));
+      statusEl.append(h("div", { class: "callout" }, st.note ?? t("방화벽 프로그램을 찾지 못했습니다.")));
+      if (st.raw) {
+        statusEl.append(h("div", { class: "fw-raw-h" },
+          h("b", {}, t("서버의 규칙 (읽기 전용)")),
+          st.default_in ? h("span", { class: "muted" }, t("들어오는 연결 기본: {0}", st.default_in)) : null,
+          h("span", { class: "spacer" }),
+          h("button", { class: "btn small", type: "button", onclick: () => { void copyText(st.raw ?? ""); toast(t("복사했습니다")); } }, t("복사"))),
+          h("pre", { class: "fw-raw" }, st.raw));
+      }
+      statusEl.append(installBox(id, typedSudo, (m) => void openServer(id, typedSudo, m)));
       return;
     }
 

@@ -65,6 +65,8 @@ pub struct FirewallStatus {
     pub ssh_ports: Vec<u16>,
     pub rules: Vec<FwRule>,
     pub note: Option<String>,
+    /// nftables / iptables as the server prints them: shown read-only when neither ufw nor firewalld is there.
+    pub raw: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -242,6 +244,12 @@ if command -v ufw >/dev/null 2>&1; then
   echo ESS_UFW_BEGIN; ufw status numbered 2>&1; echo ESS_UFW_END
   echo ESS_UFWV_BEGIN; ufw status verbose 2>&1; echo ESS_UFWV_END
 fi
+if command -v nft >/dev/null 2>&1; then echo ESS_NFT_BEGIN; nft list ruleset 2>&1 | head -n 400; echo ESS_NFT_END; fi
+if command -v iptables >/dev/null 2>&1; then
+  echo ESS_IPT_BEGIN; iptables -S 2>&1 | head -n 300
+  if command -v ip6tables >/dev/null 2>&1; then echo '# ip6tables'; ip6tables -S 2>&1 | head -n 200; fi
+  echo ESS_IPT_END
+fi
 if command -v firewall-cmd >/dev/null 2>&1; then
   echo "ESS_FWD_STATE=$(firewall-cmd --state 2>&1 | head -n 1)"
   echo ESS_FWD_SERVICES; firewall-cmd --list-services 2>&1
@@ -306,7 +314,7 @@ fn rich_fields(text: &str) -> (String, String, String) {
 }
 
 pub(crate) fn parse_status(out: &str, admin: Admin) -> FirewallStatus {
-    let mut st = FirewallStatus { admin, tools: vec![], backend: None, active: false, default_in: None, ssh_ports: vec![], rules: vec![], note: None };
+    let mut st = FirewallStatus { admin, tools: vec![], backend: None, active: false, default_in: None, ssh_ports: vec![], rules: vec![], note: None, raw: None };
     for l in out.lines() {
         if let Some(t) = l.strip_prefix("ESS_TOOL=") {
             st.tools.push(t.trim().to_string());
@@ -372,8 +380,36 @@ pub(crate) fn parse_status(out: &str, admin: Admin) -> FirewallStatus {
         None => {}
     }
     if st.backend.is_none() {
+        let nft = between(out, "ESS_NFT_BEGIN", "ESS_NFT_END");
+        let ipt = between(out, "ESS_IPT_BEGIN", "ESS_IPT_END");
+        let mut raw = String::new();
+        if !nft.is_empty() {
+            raw.push_str("# nftables (nft list ruleset)\n");
+            raw.push_str(&nft.join("\n"));
+            raw.push('\n');
+        }
+        if !ipt.is_empty() {
+            if !raw.is_empty() {
+                raw.push('\n');
+            }
+            raw.push_str("# iptables (iptables -S)\n");
+            raw.push_str(&ipt.join("\n"));
+            raw.push('\n');
+        }
+        if !raw.is_empty() {
+            // What incoming traffic meets when no rule matches, read from the same text.
+            let policy = ipt.iter().find_map(|l| l.trim().strip_prefix("-P INPUT ")).map(|p| p.trim().to_ascii_lowercase()).or_else(|| {
+                nft.iter().find(|l| l.contains("hook input")).and_then(|l| l.split("policy ").nth(1)).map(|p| p.trim_end_matches(';').trim().to_ascii_lowercase())
+            });
+            st.active = policy.as_deref().is_some_and(|p| matches!(p, "drop" | "reject")) || ipt.iter().any(|l| l.trim_start().starts_with("-A ")) || nft.iter().any(|l| {
+                let l = l.trim();
+                l.ends_with(" accept") || l.ends_with(" drop") || l.ends_with(" reject")
+            });
+            st.default_in = policy;
+            st.raw = Some(raw);
+        }
         st.note = Some(if has("nft") || has("iptables") {
-            "이 서버에는 ufw·firewalld 가 없고 nftables/iptables 만 있습니다. 그 규칙은 여기서 바꾸지 않습니다. 간편하게 쓰려면 ufw 를 설치하세요.".into()
+            "이 서버에는 ufw·firewalld 가 없고 nftables/iptables 만 있습니다. 규칙은 아래에 서버가 출력한 그대로 읽기 전용으로 보여 줍니다(아직 여기서 바꾸지는 못합니다). 간편하게 쓰려면 ufw 를 설치하세요.".into()
         } else {
             "이 서버에서 방화벽 프로그램을 찾지 못했습니다. ufw 를 설치하면 여기서 설정할 수 있습니다.".into()
         });
@@ -396,7 +432,7 @@ pub async fn firewall_status_with(paths: &FwPaths, server: &Server, key: &KeyEnt
         RootRun::Output(o) => parse_status(&o, if server.user == "root" { Admin::Root } else { Admin::Sudo }),
         RootRun::NoAdmin(a) => {
             let note = Some(admin_text(&a));
-            FirewallStatus { admin: a, tools: vec![], backend: None, active: false, default_in: None, ssh_ports: vec![], rules: vec![], note }
+            FirewallStatus { admin: a, tools: vec![], backend: None, active: false, default_in: None, ssh_ports: vec![], rules: vec![], note, raw: None }
         }
     })
 }
@@ -973,9 +1009,22 @@ mod tests {
     #[test]
     fn without_ufw_or_firewalld_there_is_only_a_note() {
         let st = parse_status("ESS_TOOL=iptables\nESS_TOOL=nft\n", Admin::Sudo);
-        assert!(st.backend.is_none() && st.note.as_deref().unwrap().contains("nftables"));
+        assert!(st.backend.is_none() && st.note.as_deref().unwrap().contains("nftables") && st.raw.is_none());
         let none = parse_status("", Admin::Sudo);
         assert!(none.note.as_deref().unwrap().contains("ufw 를 설치"));
+
+    #[test]
+    fn nftables_and_iptables_are_shown_as_the_server_prints_them() {
+        let out = "ESS_TOOL=nft\nESS_TOOL=iptables\nESS_NFT_BEGIN\ntable inet filter {\n\tchain input {\n\t\ttype filter hook input priority filter; policy drop;\n\t\ttcp dport 22 accept\n\t}\n}\nESS_NFT_END\nESS_IPT_BEGIN\n-P INPUT ACCEPT\n-A INPUT -p tcp --dport 80 -j ACCEPT\n# ip6tables\n-P INPUT ACCEPT\nESS_IPT_END\n";
+        let st = parse_status(out, Admin::Sudo);
+        assert!(st.backend.is_none());
+        let raw = st.raw.as_deref().unwrap();
+        assert!(raw.contains("# nftables") && raw.contains("tcp dport 22 accept") && raw.contains("# iptables") && raw.contains("--dport 80"));
+        assert!(st.active, "a dropping policy and rules mean it is in use");
+        assert_eq!(st.default_in.as_deref(), Some("accept"), "iptables is read first");
+        let empty = parse_status("ESS_TOOL=iptables\nESS_IPT_BEGIN\n-P INPUT ACCEPT\n-P FORWARD ACCEPT\n-P OUTPUT ACCEPT\nESS_IPT_END\n", Admin::Sudo);
+        assert!(!empty.active && empty.default_in.as_deref() == Some("accept"));
+    }
     }
 
     #[test]

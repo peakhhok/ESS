@@ -1899,3 +1899,5 @@ button.dbc-vul:hover { background: var(--panel-2); }
 .db-log-d { flex: none; }
 
 .lg-inst { margin-left: 12px; vertical-align: middle; }
+.fw-raw-h { display: flex; align-items: center; gap: 10px; margin: 12px 0 6px; }
+.fw-raw { margin: 0 0 12px; padding: 10px 12px; max-height: 360px; overflow: auto; border: 1px solid var(--line); border-radius: 8px; background: var(--panel-2); font: 12px/1.5 Consolas, "Cascadia Mono", ui-monospace, monospace; white-space: pre; user-select: text; }

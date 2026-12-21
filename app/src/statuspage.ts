@@ -91,7 +91,7 @@ export function renderStatus(container: HTMLElement, ov: Overview) {
     let editing = false;
     const editEl = h("div", { class: "st-edit" });
     const editBtn = h("button", { class: "btn small", type: "button", title: t("보고 싶은 카드를 고르고 배치를 초기화합니다 (카드는 편집을 켜지 않아도 끌어서 옮기고 테두리로 크기를 바꿀 수 있습니다)"), onclick: () => { editing = !editing; paintEdit(); } }, t("✎ 편집"));
-    const histBtn = h("button", { class: "btn small", type: "button", title: t("서버가 1분마다 적어 둔 기록으로 지난 며칠의 그래프와 요약을 봅니다 (서버에 기록기를 켜야 합니다)"), onclick: () => { detail = "history"; open(id); } }, t("📈 기록"));
+    const histBtn = h("button", { class: "btn small", type: "button", title: t("서버가 1분마다 적어 둔 로그로 지난 며칠의 그래프와 요약을 봅니다 (서버에 로그 수집기를 켜야 합니다)"), onclick: () => { detail = "history"; open(id); } }, t("📈 로그"));
     const errEl = h("div", {});
     const cpuEl = h("div", {});
     const memEl = h("div", {});

@@ -591,6 +591,8 @@ export interface FirewallStatus {
   ssh_ports: number[];
   rules: FwRule[];
   note: string | null;
+  /** nftables / iptables as the server prints them (only when neither ufw nor firewalld is there). */
+  raw: string | null;
 }
 export type FwAction =
   | { kind: "allow" | "deny"; port: string; proto: "tcp" | "udp" | "any"; from: string | null }

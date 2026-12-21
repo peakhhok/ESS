@@ -2219,7 +2219,7 @@ mod tests {
     }
 
     fn fw(active: bool, default_in: &str, rules: Vec<FwRule>) -> FirewallStatus {
-        FirewallStatus { admin: Admin::Sudo, tools: vec!["ufw".into()], backend: Some(FwBackend::Ufw), active, default_in: Some(default_in.into()), ssh_ports: vec![22], rules, note: None }
+        FirewallStatus { admin: Admin::Sudo, tools: vec!["ufw".into()], backend: Some(FwBackend::Ufw), active, default_in: Some(default_in.into()), ssh_ports: vec![22], rules, note: None, raw: None }
     }
 
     const SAMPLE: &str = "ESS_UID=0\nESS_BEGIN\nESS_OS=Debian GNU/Linux 13 (trixie)\nESS_KERNEL=6.12.0\nESS_NOW=2000000\n\
@@ -2443,7 +2443,7 @@ ESS_SYSCTL=kernel.randomize_va_space 2\nESS_NTP=yes\nESS_APPARMOR=1\nESS_END\n";
     #[test]
     fn without_administrator_rights_unreadable_things_are_unknown_not_guessed() {
         let f = parse_facts("ESS_UID=1000\nESS_BEGIN\nESS_PERM=/etc/passwd 644 root:root\nESS_PM=apt\nESS_UPG_N=0\nESS_UPG_SEC=0\nESS_PROCNET=tcp wild 22\nESS_END\n");
-        let denied = FirewallStatus { admin: Admin::NeedPassword, tools: vec![], backend: None, active: false, default_in: None, ssh_ports: vec![], rules: vec![], note: None };
+        let denied = FirewallStatus { admin: Admin::NeedPassword, tools: vec![], backend: None, active: false, default_in: None, ssh_ports: vec![], rules: vec![], note: None, raw: None };
         let r = build_report(&f, None, Some(&denied), Admin::NeedPassword, false, "hhok", vec![]);
         for (sec, needle) in [("ssh", "SSH 설정을 확인하지"), ("firewall", "방화벽을 확인하지"), ("accounts", "비어 있는 계정을 확인하지"), ("accounts", "sudo 설정"), ("login", "로그인 실패 기록을 확인하지")] {
             assert_eq!(find(&r, sec, needle).map(|c| c.grade), Some(Grade::Unknown), "{sec}/{needle}");
