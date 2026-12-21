@@ -32,7 +32,7 @@ pub struct Target {
     pub label: String,
 }
 
-pub const SUPPORTED: &str = "Debian, Ubuntu, Rocky Linux, AlmaLinux, Alpine";
+pub const SUPPORTED: &str = "Debian, Ubuntu, Rocky Linux, AlmaLinux, Alpine, RHEL·CentOS·Oracle Linux(참고용), eLxr, Pop!_OS";
 
 /// `/etc/os-release` values → what to ask for. `Err` is a sentence for the screen.
 pub fn target(id: &str, version_id: &str) -> Result<Target, String> {
@@ -65,7 +65,30 @@ pub fn target(id: &str, version_id: &str) -> Result<Target, String> {
             need(mm.len() >= 2 && mm[0].chars().all(|c| c.is_ascii_digit()) && mm[1].chars().all(|c| c.is_ascii_digit()))?;
             Ok(Target { ecosystem: format!("Alpine:v{}.{}", mm[0], mm[1]), family: Family::Apk, label: format!("Alpine {}.{}", mm[0], mm[1]) })
         }
-        "rhel" | "centos" | "ol" | "fedora" | "amzn" => Err(format!("{id} 계열은 아직 조회하지 않습니다. (지원: {SUPPORTED})")),
+        // Debian and Ubuntu spin-offs whose version number is the parent's own: asked about as the parent
+        "elxr" | "raspbian" => {
+            need(!major.is_empty() && major.chars().all(|c| c.is_ascii_digit()))?;
+            let name = if id == "elxr" { "eLxr" } else { "Raspbian" };
+            Ok(Target { ecosystem: format!("Debian:{major}"), family: Family::Deb, label: format!("{name} {major} (Debian {major} 공지 기준)") })
+        }
+        "pop" => {
+            need(ver.split('.').count() == 2 && ver.split('.').all(|p| p.chars().all(|c| c.is_ascii_digit()) && !p.is_empty()))?;
+            let (yy, mm) = ver.split_once('.').unwrap_or(("", ""));
+            let lts = mm == "04" && yy.parse::<u32>().is_ok_and(|y| y % 2 == 0);
+            Ok(Target { ecosystem: if lts { format!("Ubuntu:{ver}:LTS") } else { format!("Ubuntu:{ver}") }, family: Family::Deb, label: format!("Pop!_OS {ver} (Ubuntu {ver} 공지 기준)") })
+        }
+        // RHEL and its relatives take their fixes from Red Hat's: AlmaLinux republishes those notices per major version,
+        // so they are the closest public list. Version 7 and older have none, and an empty answer must not look like "clean".
+        "rhel" | "centos" | "ol" => {
+            need(!major.is_empty() && major.chars().all(|c| c.is_ascii_digit()))?;
+            if major.parse::<u32>().unwrap_or(0) < 8 {
+                return Err(format!("{id} {major} 은(는) 공개된 보안 공지 목록이 없어 조회하지 못했습니다. (지원이 끝난 버전입니다. 서버에서 `yum updateinfo list security` 로 직접 확인하세요.)"));
+            }
+            let name = match id.as_str() { "rhel" => "RHEL", "centos" => "CentOS", _ => "Oracle Linux" };
+            Ok(Target { ecosystem: format!("AlmaLinux:{major}"), family: Family::Rpm, label: format!("{name} {ver} (AlmaLinux {major} 공지 기준 · 참고용)") })
+        }
+        "amzn" => Err("Amazon Linux 는 조회에 쓰는 공개 데이터(OSV)에 올라와 있지 않아 이 화면에서는 조회하지 못합니다. 서버에서 `dnf updateinfo list security`(AL2023) 또는 `yum updateinfo list security`(AL2) 로 확인하세요.".to_string()),
+        "fedora" => Err(format!("fedora 는 아직 조회하지 않습니다. (지원: {SUPPORTED})")),
         "" => Err(format!("서버의 배포판을 알 수 없어 조회하지 못했습니다. (지원: {SUPPORTED})")),
         other => Err(format!("{other} 은(는) 조회 대상이 아닙니다. (지원: {SUPPORTED})")),
     }
@@ -763,7 +786,15 @@ mod tests {
         assert_eq!(target("rocky", "8.9").unwrap().ecosystem, "Rocky Linux:8");
         assert_eq!(target("almalinux", "9.3").unwrap().ecosystem, "AlmaLinux:9");
         assert_eq!(target("alpine", "3.18.4").unwrap().ecosystem, "Alpine:v3.18");
-        assert!(target("rhel", "8.9").unwrap_err().contains("조회하지 않습니다"));
+        let r = target("rhel", "8.9").unwrap();
+        assert_eq!((r.ecosystem.as_str(), r.family), ("AlmaLinux:8", Family::Rpm));
+        assert_eq!(target("centos", "9").unwrap().ecosystem, "AlmaLinux:9", "CentOS Stream says only its major version");
+        assert_eq!(target("ol", "9.2").unwrap().ecosystem, "AlmaLinux:9");
+        assert!(target("centos", "7").unwrap_err().contains("조회하지 못했습니다"), "no list for 7: an empty answer would look clean");
+        assert_eq!(target("elxr", "12").unwrap().ecosystem, "Debian:12");
+        assert_eq!(target("pop", "22.04").unwrap().ecosystem, "Ubuntu:22.04:LTS");
+        assert!(target("amzn", "2023").unwrap_err().contains("Amazon Linux"));
+        assert!(target("fedora", "40").unwrap_err().contains("조회하지 않습니다"));
         assert!(target("arch", "").unwrap_err().contains("조회 대상이 아닙니다"));
         assert!(target("debian", "").is_err(), "no version (testing/sid) is not guessed");
     }
