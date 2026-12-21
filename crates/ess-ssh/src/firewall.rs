@@ -1712,6 +1712,8 @@ mod tests {
         String::from_utf8_lossy(&o.stdout).to_string() + &String::from_utf8_lossy(&o.stderr)
     }
 
+    // the script runs on Linux servers only; a Windows git-bash cannot take a drive path (`D:\...`) in PATH, so stub commands are not found there
+    #[cfg(unix)]
     #[test]
     fn the_ssh_port_is_found_from_the_listening_sockets_when_sshd_t_fails() {
         // a sandbox or container where `sshd -T` cannot run (no host keys yet, no /run/sshd) used to leave the port unknown,
