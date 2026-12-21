@@ -1243,12 +1243,20 @@ fn ssh_section(ssh: Option<&SshdStatus>, privileged: bool) -> Section {
                         Some(fix) => {
                             let settings: Vec<(&str, &str)> = fix.iter().map(|(k, _, rec)| (*k, rec.as_str())).collect();
                             let params = fix.iter().map(|(k, now, rec)| Param::list(k, k, rec, Some(now))).collect();
+                            let mut preview: Vec<String> = vec![
+                                "sshd 설정에 Ciphers · MACs · KexAlgorithms 줄을 씁니다(약한 방식이 남아 있는 것만).".into(),
+                                "추천값은 지금 허용 중인 목록에서 아래의 약한 방식만 뺀 것입니다. 이 서버가 지원하는 안전한 방식은 그대로 남습니다.".into(),
+                            ];
+                            for (k, now, rec) in &fix {
+                                let keep: std::collections::HashSet<&str> = rec.split(',').collect();
+                                for a in now.split(',').filter(|a| !keep.contains(a)) {
+                                    preview.push(format!("빼는 것 · {k} {a} — {}", crate::sshd::weak_reason(a)));
+                                }
+                            }
+                            preview.push("아주 오래된 SSH 프로그램·장비는 이 서버에 접속하지 못할 수 있습니다(새 방식을 지원하지 않는 경우). 새로 접속이 되는지 확인하고, 안 되면 서버가 스스로 원래대로 되돌립니다.".into());
+                            let preview: Vec<&str> = preview.iter().map(String::as_str).collect();
                             c.remedy(
-                                Remedy::sshd(
-                                    "약한 방식 빼기",
-                                    &settings,
-                                    &["sshd 설정에 Ciphers · MACs · KexAlgorithms 줄을 씁니다(약한 방식이 남아 있는 것만).", "추천값은 지금 허용 중인 목록에서 약한 방식만 뺀 것입니다. 이 서버가 지원하는 안전한 방식은 그대로 남습니다.", "아주 오래된 SSH 프로그램·장비는 이 서버에 접속하지 못할 수 있습니다(새 방식을 지원하지 않는 경우). 새로 접속이 되는지 확인하고, 안 되면 서버가 스스로 원래대로 되돌립니다."],
-                                )
+                                Remedy::sshd("약한 방식 빼기", &settings, &preview)
                                 .with_params("/etc/ssh/sshd_config.d/00-ess.conf", params),
                             )
                         }
@@ -2919,6 +2927,9 @@ ESS_REPOSIG=deb [trusted=yes] http://x.example/repo ./\nESS_AUDITD=missing\nESS_
         assert!(rm.params.iter().all(|p| p.kind == "list" && p.current.is_some()));
         assert_eq!(rm.params[0].recommended, "chacha20-poly1305@openssh.com,aes256-ctr");
         assert_eq!(rm.args, ["Ciphers=chacha20-poly1305@openssh.com,aes256-ctr", "MACs=hmac-sha2-256-etm@openssh.com"]);
+        assert!(rm.preview.iter().any(|l| l.starts_with("빼는 것 · Ciphers 3des-cbc — ") && l.contains("SWEET32")), "{:?}", rm.preview);
+        assert!(rm.preview.iter().any(|l| l.starts_with("빼는 것 · MACs umac-64@openssh.com — ")));
+        assert!(c.detail.contains("3des-cbc\n   → "), "each weak name is explained in the finding too: {}", c.detail);
         assert!(c.fix.is_none(), "the button is the way to fix it; the generic pointer to the SSH menu would be wrong here");
     }
 

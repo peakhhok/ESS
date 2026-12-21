@@ -314,6 +314,32 @@ const WEAK_CIPHERS: &[&str] = &["3des-cbc", "aes128-cbc", "aes192-cbc", "aes256-
 const WEAK_MACS: &[&str] = &["hmac-md5", "hmac-md5-96", "hmac-md5-etm@openssh.com", "hmac-md5-96-etm@openssh.com", "hmac-sha1-96", "hmac-sha1-96-etm@openssh.com", "umac-64@openssh.com", "hmac-ripemd160", "hmac-ripemd160@openssh.com"];
 const WEAK_KEX: &[&str] = &["diffie-hellman-group1-sha1", "diffie-hellman-group14-sha1", "diffie-hellman-group-exchange-sha1", "gss-group1-sha1-", "gss-gex-sha1-"];
 
+/// Why a weak algorithm is on the list, in plain words (shown with the finding and before the fix is applied).
+pub(crate) fn weak_reason(name: &str) -> &'static str {
+    let n = name;
+    if n == "3des-cbc" {
+        "블록이 작은(64비트) 구식 암호라, 데이터를 많이 주고받으면 내용 일부가 새어 나올 수 있는 공격(SWEET32)이 알려져 있습니다."
+    } else if n.ends_with("-cbc") || n.contains("-cbc@") {
+        "CBC 방식은 SSH 에서 암호문을 중간에 건드려 내용을 알아내는 공격이 보고된 적이 있어, 요즘은 GCM·CTR·ChaCha20 으로 대체됐습니다."
+    } else if n.starts_with("arcfour") {
+        "RC4 암호입니다. 결과에 치우침이 있어 해독될 수 있다고 밝혀져 사용이 금지됐습니다."
+    } else if n.contains("md5") {
+        "MD5 는 같은 값을 만드는 다른 데이터를 찾는 공격(충돌)이 실제로 가능해 더 이상 믿을 수 없습니다."
+    } else if n.starts_with("hmac-sha1-96") {
+        "SHA-1 의 앞부분 96비트만 쓰는 검사값이라, 위조를 막는 여유가 작고 SHA-1 자체도 퇴출되는 중입니다."
+    } else if n.starts_with("umac-64") {
+        "검사값이 64비트로 짧아, 값을 끼워 맞춰 위조하려는 시도에 상대적으로 약합니다(umac-128·hmac-sha2 가 안전)."
+    } else if n.contains("ripemd") {
+        "거의 쓰이지 않는 구식 방식이라 검증이 부족하고 지원도 사라지는 중입니다."
+    } else if n.contains("group1-sha1") {
+        "1024비트 키 교환(DH group1)과 SHA-1 의 조합으로, 충분한 자원을 가진 공격자가 깰 수 있다고 평가된 방식입니다(Logjam)."
+    } else if n.contains("sha1") {
+        "SHA-1 을 쓰는 키 교환으로, SHA-1 은 충돌 공격이 가능해 퇴출 중이며 최신 OpenSSH 는 기본으로 끕니다."
+    } else {
+        "오래되어 더 이상 권장되지 않는 방식입니다."
+    }
+}
+
 fn weak_in(eff: &[(String, String)], key: &str, weak: &[&str]) -> Vec<String> {
     names_of(eff, key).iter().flat_map(|v| v.split(',')).filter(|a| weak.iter().any(|w| a == w || (w.ends_with('-') && a.starts_with(w)))).map(str::to_string).collect()
 }
@@ -356,7 +382,7 @@ fn extra_findings(eff: &[(String, String)], out: &mut Vec<Finding>) {
     }
     let weak: Vec<String> = [("ciphers", WEAK_CIPHERS, "암호"), ("macs", WEAK_MACS, "무결성 검사(MAC)"), ("kexalgorithms", WEAK_KEX, "키 교환")]
         .iter()
-        .flat_map(|(k, w, label)| weak_in(eff, k, w).into_iter().map(move |a| format!("{label}: {a}")))
+        .flat_map(|(k, w, label)| weak_in(eff, k, w).into_iter().map(move |a| format!("{label}: {a}\n   → {}", weak_reason(&a))))
         .collect();
     if !weak.is_empty() {
         out.push(f(Level::Warn, "약한 암호 방식이 허용되어 있음", &format!("{}\n오래되어 깨졌거나 약한 방식을 서버가 아직 받아 주고 있습니다. (암호 = 통신 내용을 가리는 방식, 무결성 검사(MAC) = 내용이 중간에 바뀌지 않았는지 확인하는 방식, 키 교환 = 처음에 비밀 열쇠를 나누는 방식) 요즘 프로그램은 안전한 방식을 먼저 쓰므로, 약한 것만 빼도 대부분 영향이 없습니다. 아래 '약한 방식 빼기'를 누르면 약한 것만 뺀 목록(추천값)을 지금 값과 나란히 보여 주고, 그 자리에서 고쳐서 적용할 수 있습니다.", weak.join("\n"))));
@@ -1390,6 +1416,16 @@ mod tests {
         // nothing left after removing the weak ones: no fix offered rather than an empty list
         assert!(weak_algo_fix(&eff_of(&[("ciphers", "3des-cbc,arcfour")])).is_empty());
         assert!(weak_algo_fix(&eff_of(&[("ciphers", "aes256-gcm@openssh.com")])).is_empty());
+    }
+
+    #[test]
+    fn every_weak_name_has_a_specific_reason() {
+        for n in WEAK_CIPHERS.iter().chain(WEAK_MACS).chain(WEAK_KEX) {
+            assert!(!weak_reason(n).starts_with("오래되어 더 이상"), "{n} falls through to the generic reason");
+        }
+        assert!(weak_reason("gss-group1-sha1-").contains("Logjam"));
+        assert!(weak_reason("diffie-hellman-group14-sha1").contains("SHA-1"));
+        assert!(weak_reason("hmac-md5-96-etm@openssh.com").contains("MD5"));
     }
 
     #[test]
