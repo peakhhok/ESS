@@ -84,6 +84,10 @@ export function primeSecurityReport(id: string, report: SecurityReport, notes: N
 }
 let onlyProblems = false;
 const cache = new Map<string, { at: number; report: SecurityReport }>();
+/** The sudo password typed in this window, kept in memory only while the person stays in the security report (and the vault stays unlocked):
+ *  fixes made right here and the re-check after them use it instead of asking again. */
+const sessionSudo = new Map<string, string>();
+export function forgetSecuritySudo() { sessionSudo.clear(); }
 
 const ago = (at: number) => {
   const s = Math.max(0, Math.round((Date.now() - at) / 1000));
@@ -284,8 +288,9 @@ export function renderSecurity(container: HTMLElement, ov: Overview, go: (page: 
     clear(mainEl);
     mainEl.append(h("div", { class: "muted lg-pad" }, t("서버에 연결해 점검하는 중… (10~30초 걸릴 수 있습니다)")));
     let report: SecurityReport;
+    const pw = typedSudo || sessionSudo.get(id) || "";
     try {
-      report = await api.securityReport(id, typedSudo || null);
+      report = await api.securityReport(id, pw || null);
     } catch (e) {
       if (chosen !== id) return;
       mainEl.replaceChildren(h("div", { class: "callout bad lg-pad" }, t("서버에 연결하지 못했습니다: {0}", errText(e))),
@@ -293,6 +298,7 @@ export function renderSecurity(container: HTMLElement, ov: Overview, go: (page: 
       return;
     }
     const at = Date.now();
+    if (pw) { if (report.privileged) sessionSudo.set(id, pw); else sessionSudo.delete(id); }
     cache.set(id, { at, report });
     await loadNotes(id);
     if (chosen !== id) return;
@@ -391,7 +397,7 @@ export function renderSecurity(container: HTMLElement, ov: Overview, go: (page: 
     paintPreview();
     // the arguments with the chosen values put back (`NAME=value` entries)
     const chosenArgs = () => rm.args.map((a) => { const k = a.split("=")[0]; return values.has(k) && a.includes("=") ? `${k}=${values.get(k)}` : a; });
-    const typed = () => "";
+    const typed = () => sessionSudo.get(id) ?? "";
     const submit = async (): Promise<ChangeReport | null> => {
       clear(err);
       const why = apply();
@@ -425,7 +431,7 @@ export function renderSecurity(container: HTMLElement, ov: Overview, go: (page: 
   /** A fix needs administrator rights: root login, sudo without a password, or the sudo password kept for the server. */
   function fixAllowed(id: string): boolean {
     const admin = cache.get(id)?.report.admin;
-    return ov.sudo_servers.includes(id) || admin === "root" || admin === "sudo";
+    return ov.sudo_servers.includes(id) || admin === "root" || admin === "sudo" || sessionSudo.has(id);
   }
 
   /** The same form inside the finding itself (for fixes with values to adjust): two panes, then an apply button. */
@@ -539,7 +545,7 @@ export function renderSecurity(container: HTMLElement, ov: Overview, go: (page: 
     // Without administrator rights half of the facts are hidden: offer the password right here.
     if (!r.privileged && !ro) {
       const problem = adminProblem(r.admin);
-      const pw = h("input", { type: "password", autocomplete: "off", placeholder: t("sudo 비밀번호 (이번 점검에만 사용)") }) as HTMLInputElement;
+      const pw = h("input", { type: "password", autocomplete: "off", placeholder: t("sudo 비밀번호 (이 화면을 벗어나기 전까지 기억)") }) as HTMLInputElement;
       const go2 = () => { if (pw.value) void run(id, pw.value); };
       pw.addEventListener("keydown", (e) => { if (e.key === "Enter") go2(); });
       mainEl.append(h("div", { class: "callout warn" }, t("관리자 권한 없이 읽을 수 있는 것만 점검했습니다.{0}", problem && r.admin !== "need_password" ? " " + problem : "")),
