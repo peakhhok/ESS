@@ -66,14 +66,17 @@ const CSS = `
 :root{color-scheme:light}
 *{box-sizing:border-box}
 body{font:14px/1.55 "Malgun Gothic","Apple SD Gothic Neo",system-ui,sans-serif;color:#1b2430;margin:0;background:#f4f6f9}
-.page{max-width:900px;margin:0 auto;padding:28px 32px;background:#fff}
+.page{max-width:1040px;margin:0 auto;padding:28px 32px;background:#fff}
 h1{font-size:22px;margin:0 0 4px} h2{font-size:16px;margin:26px 0 8px;border-bottom:2px solid #1b2430;padding-bottom:4px}
 .meta{display:grid;grid-template-columns:120px 1fr;gap:2px 12px;margin:12px 0;font-size:13px} .meta dt{color:#5b6677} .meta dd{margin:0}
 .score{display:flex;gap:16px;align-items:center;margin:10px 0} .score b{font-size:34px}
 .pill{display:inline-block;padding:1px 8px;border-radius:10px;font-size:12px;font-weight:600;border:1px solid}
 .g-bad{color:#b42318;border-color:#b42318;background:#fef3f2}.g-warn{color:#b54708;border-color:#b54708;background:#fffaeb}
 .g-unknown{color:#5b6677;border-color:#98a2b3;background:#f2f4f7}.g-info{color:#175cd3;border-color:#175cd3;background:#eff8ff}.g-good{color:#067647;border-color:#067647;background:#ecfdf3}
-table{border-collapse:collapse;width:100%;font-size:13px} th,td{border:1px solid #d0d5dd;padding:5px 8px;text-align:left;vertical-align:top} th{background:#f2f4f7}
+table{border-collapse:collapse;width:100%;table-layout:fixed;font-size:13px} th,td{border:1px solid #d0d5dd;padding:5px 8px;text-align:left;vertical-align:top;overflow-wrap:anywhere} th{background:#f2f4f7}
+.nw{white-space:nowrap;overflow-wrap:normal}
+td.cmd{word-break:break-all}
+.tw{overflow-x:auto}
 .item{border:1px solid #d0d5dd;border-radius:6px;margin:8px 0;padding:8px 12px;break-inside:avoid}
 .item h3{font-size:14px;margin:0 0 4px;display:flex;gap:8px;align-items:center}
 .det{white-space:pre-wrap;margin:4px 0} .fix{color:#175cd3;margin:4px 0} .judg{background:#fffaeb;border-left:3px solid #b54708;padding:4px 8px;margin:6px 0}
@@ -98,9 +101,9 @@ export function reportHtml(i: ExportInput): string {
 
   const bl = r.baseline ?? [];
   if (bl.length) {
-    o.push(`<h2>${esc(t("기본 점검"))}</h2><table><tr><th style="width:70px">${esc(t("결과"))}</th><th>${esc(t("항목"))}</th><th>${esc(t("비고"))}</th></tr>`);
+    o.push(`<h2>${esc(t("기본 점검"))}</h2><table><colgroup><col style="width:92px"><col style="width:42%"><col></colgroup><tr><th>${esc(t("결과"))}</th><th>${esc(t("항목"))}</th><th>${esc(t("비고"))}</th></tr>`);
     const S: Record<string, string> = { ok: t("양호"), bad: t("문제"), unknown: t("확인 못 함"), na: t("해당 없음") };
-    for (const b of bl) o.push(`<tr><td>${esc(S[b.state] ?? b.state)}</td><td>${esc(tr(b.label))}</td><td>${esc(tr(b.note || ""))}</td></tr>`);
+    for (const b of bl) o.push(`<tr><td class="nw">${esc(S[b.state] ?? b.state)}</td><td>${esc(tr(b.label))}</td><td>${esc(tr(b.note || ""))}</td></tr>`);
     o.push("</table>");
   }
 
@@ -122,13 +125,13 @@ export function reportHtml(i: ExportInput): string {
   for (const x of bad) o.push(item(x, true));
 
   const good = all.filter((x) => x.c.grade === "good" || x.c.grade === "info");
-  o.push(`<h2>${esc(t("양호·참고 항목 ({0})", good.length))}</h2><table><tr><th style="width:70px">${esc(t("등급"))}</th><th>${esc(t("구역"))}</th><th>${esc(t("항목"))}</th><th>${esc(t("확인 명령"))}</th></tr>`);
-  for (const x of good) o.push(`<tr><td>${esc(G[x.c.grade])}</td><td>${esc(x.section)}</td><td>${esc(tr(x.c.title))}</td><td class="cmd">${esc(x.c.evidence?.command ?? "")}</td></tr>`);
+  o.push(`<h2>${esc(t("양호·참고 항목 ({0})", good.length))}</h2><table><colgroup><col style="width:70px"><col style="width:112px"><col style="width:34%"><col></colgroup><tr><th>${esc(t("등급"))}</th><th>${esc(t("구역"))}</th><th>${esc(t("항목"))}</th><th>${esc(t("확인 명령"))}</th></tr>`);
+  for (const x of good) o.push(`<tr><td class="nw"><span class="pill g-${x.c.grade}">${esc(G[x.c.grade])}</span></td><td class="nw">${esc(x.section)}</td><td>${esc(tr(x.c.title))}</td><td class="cmd">${esc(x.c.evidence?.command ?? "")}</td></tr>`);
   o.push("</table>");
 
   const accts = r.accounts ?? [];
   if (accts.length) {
-    o.push(`<h2>${esc(t("계정 현황 ({0})", accts.length))}</h2><table><tr><th>${esc(t("계정"))}</th><th>UID</th><th>${esc(t("로그인"))}</th><th>${esc(t("권한"))}</th><th>${esc(t("비밀번호"))}</th><th>${esc(t("SSH 키"))}</th><th>${esc(t("마지막 로그인"))}</th></tr>`);
+    o.push(`<h2>${esc(t("계정 현황 ({0})", accts.length))}</h2><table><colgroup><col style="width:16%"><col style="width:60px"><col style="width:20%"><col><col style="width:92px"><col style="width:84px"><col style="width:150px"></colgroup><tr><th>${esc(t("계정"))}</th><th>UID</th><th>${esc(t("로그인"))}</th><th>${esc(t("권한"))}</th><th>${esc(t("비밀번호"))}</th><th>${esc(t("SSH 키"))}</th><th>${esc(t("마지막 로그인"))}</th></tr>`);
     for (const a of accts) o.push(`<tr><td>${esc(a.name)}</td><td>${a.uid}</td><td>${esc(a.can_login ? a.shell : t("셸 없음"))}</td><td>${esc(a.roles.length ? a.roles.join(", ") : t("일반"))}</td><td>${esc(P[a.password] ?? a.password)}</td><td>${a.keys === null ? esc(t("확인 못 함")) : a.keys.length}</td><td>${esc(a.last_login ?? "")}</td></tr>`);
     o.push("</table>");
   }
