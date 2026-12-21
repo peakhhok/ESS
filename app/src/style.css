@@ -637,6 +637,12 @@ ol.steps { margin: 8px 0 8px 18px; padding: 0; font-size: 13px; line-height: 1.6
 .sr-txt { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
 .sr-t { font-weight: 600; }
 .sr-d { font-size: 12px; white-space: pre-wrap; word-break: break-word; }
+.sr-diff { margin: 0; padding: 8px; border: 1px solid var(--line); border-radius: 6px; font-size: 12.5px; line-height: 1.6; overflow-wrap: anywhere; min-height: 3em; }
+.sr-diff .sr-dname { font-weight: 600; margin-top: 2px; }
+.sr-diff .sr-ditem { padding-left: 4px; }
+.sr-diff .sr-dmark { display: inline-block; width: 14px; }
+.sr-diff .sr-del { color: var(--danger); background: rgba(248, 113, 113, .12); border-radius: 3px; }
+.sr-diff .sr-add { color: var(--accent); background: rgba(52, 211, 153, .12); border-radius: 3px; }
 .sr-remedies { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 6px; }
 .sr-fixed { margin: 8px 0; }
 .sr-fixed .sr-fixed-d { white-space: pre-wrap; font-size: 12px; margin: 4px 0 6px; }

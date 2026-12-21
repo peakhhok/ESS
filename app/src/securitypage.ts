@@ -308,7 +308,7 @@ export function renderSecurity(container: HTMLElement, ov: Overview, go: (page: 
   }
 
   /** The form of one fix: what changes (with the editable lines for adjustable values), the sudo password, and a `submit` that applies it with the safe procedure. */
-  function fixForm(id: string, c: SecurityCheck, rm: SecurityRemedy, inline = false, actions?: HTMLElement): { el: HTMLElement; submit: () => Promise<ChangeReport | null>; typed: () => string } {
+  function fixForm(id: string, c: SecurityCheck, rm: SecurityRemedy, inline = false): { el: HTMLElement; submit: () => Promise<ChangeReport | null>; typed: () => string; actions: HTMLElement; setEditing: (on: boolean) => void } {
     const err = h("div", {});
     const params = rm.params ?? [];
     // the values as chosen now (the recommended ones to begin with)
@@ -339,14 +339,38 @@ export function renderSecurity(container: HTMLElement, ov: Overview, go: (page: 
       return { bad: "", weak: p.lower_is_stricter ? n > r : n < r };
     };
     const lineOf = (p: SecurityRemedyParam, v: string) => `${p.name}${p.sep}${v}`;
-    /** Two panes like a diff: the lines on the server now (read only) and the lines that will be written (editable). */
+    /** Two panes like a diff: what the server has now (the parts that go, in red) and what it will have (the changed parts in green).
+     *  Looking is the default; the right side turns into a text box only when the person asks to edit. */
     let editor: HTMLElement | null = null;
     let apply: () => string = () => ""; // "" = fine, else the reason the text cannot be applied
+    let setEditing: (on: boolean) => void = () => {};
+    const actionsEl = h("div", { style: "display:flex;justify-content:flex-end;align-items:center;gap:8px;margin-top:8px" });
     if (params.length) {
-      const current = params.map((p) => (p.current !== null ? lineOf(p, p.current) : `# ${p.name} ${t("(설정 없음)")}`)).join("\n");
       const area = h("textarea", { class: "mono", rows: String(params.length + 1), spellcheck: false, style: "width:100%;box-sizing:border-box;resize:vertical" }) as HTMLTextAreaElement;
-      area.value = params.map((p) => lineOf(p, p.recommended)).join("\n");
+      const recommended = () => params.map((p) => lineOf(p, p.recommended)).join("\n");
+      area.value = recommended();
       const report = h("div", { style: "font-size:12px;margin-top:6px" });
+      const nowBox = h("div", { class: "mono sr-diff" });
+      const nextBox = h("div", { class: "mono sr-diff" });
+      /** One side of the comparison. A list is shown one name to a line so that the ones that go can be seen at a glance. */
+      const paintSide = (box: HTMLElement, side: "now" | "next") => {
+        clear(box);
+        for (const p of params) {
+          const next = values.get(p.name) ?? p.recommended;
+          const mine = side === "now" ? p.current : next, other = side === "now" ? next : p.current;
+          if (mine === null) { box.append(h("div", { class: "muted" }, `# ${p.name} ${t("(설정 없음)")}`)); continue; }
+          const cls = side === "now" ? "sr-del" : "sr-add";
+          if (p.kind === "list") {
+            const o = new Set(other === null ? [] : other.split(","));
+            box.append(h("div", { class: "sr-dname" }, p.name));
+            for (const it of mine.split(",")) { const differs = !o.has(it); box.append(h("div", { class: "sr-ditem" + (differs ? " " + cls : "") }, h("span", { class: "sr-dmark" }, differs ? (side === "now" ? "−" : "+") : ""), it)); }
+          } else {
+            const differs = other === null || mine !== other;
+            box.append(h("div", {}, `${p.name}${p.sep}`, h("span", { class: differs ? cls : "" }, mine)));
+          }
+        }
+      };
+      const paintDiff = () => { paintSide(nowBox, "now"); paintSide(nextBox, "next"); };
       const check = (): string => {
         clear(report);
         const seen = new Map<string, string>();
@@ -371,23 +395,34 @@ export function renderSecurity(container: HTMLElement, ov: Overview, go: (page: 
             if (j.weak) report.append(h("div", { class: "callout warn", style: "padding:4px 8px;margin-top:4px" }, t("{0}: 추천값({1})보다 약한 설정입니다. 알고 쓰는 경우가 아니면 추천값을 권합니다.", p.name, p.recommended + (p.unit ?? ""))));
           }
         }
+        paintDiff();
         paintPreview();
         return first;
       };
       area.addEventListener("input", () => { clear(err); check(); });
       apply = check;
-      const pane = (title: string, body: HTMLElement) => h("div", { style: "flex:1;min-width:0" }, h("div", { class: "muted", style: "font-size:12px;margin-bottom:4px" }, title), body);
+      const pane = (title: HTMLElement | string, body: HTMLElement) => h("div", { style: "flex:1;min-width:0" }, h("div", { class: "muted", style: "font-size:12px;margin-bottom:4px" }, title), body);
+      const nextTitle = h("span", {}, t("바뀐 뒤"));
+      const editBox = h("div", { style: "display:none" }, area,
+        h("div", { style: "margin-top:4px" }, h("button", { class: "btn small ghost", type: "button", onclick: () => { area.value = recommended(); clear(err); check(); } }, t("추천값으로 되돌리기")), h("span", { class: "muted", style: "font-size:12px;margin-left:8px" }, t("# 로 시작하는 줄과 빈 줄은 무시합니다."))),
+        report);
+      setEditing = (on: boolean) => {
+        nextBox.style.display = on ? "none" : "";
+        editBox.style.display = on ? "" : "none";
+        nextTitle.textContent = on ? t("적용할 내용 (직접 고칠 수 있습니다)") : t("바뀐 뒤");
+        if (on) area.focus(); else { area.value = recommended(); clear(err); check(); }
+      };
+      paintDiff();
       editor = h("div", { class: "sr-params", style: "margin:6px 0 10px" },
         h("div", { style: "display:flex;gap:12px;align-items:stretch" },
-          pane(rm.file ? t("지금 · {0}", rm.file) : t("지금"), h("pre", { class: "mono", style: "margin:0;padding:8px;border:1px solid var(--border,#333);border-radius:6px;white-space:pre-wrap;min-height:" + (params.length * 1.5 + 1) + "em;opacity:.85" }, current)),
+          pane(rm.file ? t("지금 · {0}", rm.file) : t("지금"), nowBox),
           h("div", { style: "align-self:center;opacity:.6" }, "→"),
-          pane(t("적용할 내용 (직접 고칠 수 있습니다)"), h("div", {}, area, ...(actions ? [h("div", { style: "display:flex;justify-content:flex-end;margin-top:8px" }, actions)] : [])))),
-        h("div", { style: "margin-top:4px" }, h("button", { class: "btn small ghost", type: "button", onclick: () => { area.value = params.map((p) => lineOf(p, p.recommended)).join("\n"); clear(err); check(); } }, t("추천값으로 되돌리기")), h("span", { class: "muted", style: "font-size:12px;margin-left:8px" }, t("# 로 시작하는 줄과 빈 줄은 무시합니다."))),
-        report);
+          pane(nextTitle, h("div", {}, nextBox, editBox))));
     }
     const content = h("div", { class: "sr-fixdlg" },
       ...(inline ? [] : [h("p", { style: "margin:0 0 6px" }, h("b", {}, tr(c.title)))]),
       editor,
+      ...(editor ? [actionsEl] : []),
       h("div", { class: "muted", style: "margin-bottom:4px" }, t("이렇게 바뀝니다")),
       previewEl,
       h("div", { class: "muted", style: "font-size:12px" }, t("순서: 지금 상태를 기억 → 변경 → 새로 접속해서 로그인 확인 → 안 되면 원래대로 되돌림 → 끝나면 다시 점검해 정말 해결됐는지 확인합니다. 변경 내용은 서버의 '변경 기록'에 남습니다.")),
@@ -395,7 +430,7 @@ export function renderSecurity(container: HTMLElement, ov: Overview, go: (page: 
         h("div", {}, h("b", {}, t("확인하는 것: ")), t("설정 문법, 새로 접속했을 때의 로그인, 적용 뒤 이 항목이 정말 사라졌는지.")),
         h("div", {}, h("b", {}, t("확인하지 못하는 것: ")), t("이 서버의 다른 서비스·자동화 스크립트·다른 사용자에게 미치는 영향. 서버의 용도를 아는 사람이 값을 정해 주세요."))),
       err,
-      ...(!editor && actions ? [h("div", { style: "display:flex;justify-content:flex-end;margin-top:8px" }, actions)] : []));
+      ...(editor ? [] : [actionsEl]));
     paintPreview();
     // the arguments with the chosen values put back (`NAME=value` entries)
     const chosenArgs = () => rm.args.map((a) => { const k = a.split("=")[0]; return values.has(k) && a.includes("=") ? `${k}=${values.get(k)}` : a; });
@@ -414,7 +449,7 @@ export function renderSecurity(container: HTMLElement, ov: Overview, go: (page: 
         return null;
       }
     };
-    return { el: content, submit, typed };
+    return { el: content, submit, typed, actions: actionsEl, setEditing: (on) => setEditing(on) };
   }
 
   /** What happens after a fix ran: re-check when it worked, say so when it did not. */
@@ -438,19 +473,30 @@ export function renderSecurity(container: HTMLElement, ov: Overview, go: (page: 
 
   /** The same form inside the finding itself (for fixes with values to adjust): two panes, then an apply button. */
   function inlineFix(id: string, c: SecurityCheck, rm: SecurityRemedy): HTMLElement {
-    const go = h("button", { class: "btn small primary", type: "button", title: rm.label ? tr(rm.label) : "" }, t("변경하기")) as HTMLButtonElement;
-    const note = h("span", { class: "muted", style: "font-size:12px;margin-right:8px" }, "");
-    const form = fixForm(id, c, rm, true, h("div", { style: "display:flex;align-items:center" }, note, go));
+    const form = fixForm(id, c, rm, true);
     const allowed = fixAllowed(id);
-    if (!allowed) { go.disabled = true; go.title = t("서버에 sudo 비밀번호가 설정되어 있지 않습니다"); }
+    const note = h("span", { class: "muted", style: "font-size:12px" }, "");
+    const start = h("button", { class: "btn small primary", type: "button", title: !allowed ? t("서버에 sudo 비밀번호가 설정되어 있지 않습니다") : "" }, t("수정하기")) as HTMLButtonElement;
+    const go = h("button", { class: "btn small primary", type: "button", title: rm.label ? tr(rm.label) : "" }, t("수정")) as HTMLButtonElement;
+    const cancel = h("button", { class: "btn small ghost", type: "button" }, t("취소")) as HTMLButtonElement;
+    if (!allowed) { start.disabled = true; go.disabled = true; go.title = t("서버에 sudo 비밀번호가 설정되어 있지 않습니다"); }
+    // looking first; "수정하기" opens the editing view, where "수정" really applies it (after the checks) and "취소" leaves everything as it was
+    const show = (editing: boolean) => {
+      form.setEditing(editing);
+      note.textContent = "";
+      form.actions.replaceChildren(...(editing ? [note, cancel, go] : [start]));
+    };
+    start.addEventListener("click", () => show(true));
+    cancel.addEventListener("click", () => show(false));
     go.addEventListener("click", async () => {
-      go.disabled = true;
+      go.disabled = true; cancel.disabled = true;
       note.textContent = t("적용하고 새 로그인으로 확인하는 중입니다…");
       const r = await form.submit();
       note.textContent = "";
-      go.disabled = false;
+      go.disabled = !allowed; cancel.disabled = false;
       if (r) await afterFix(id, c, rm, r, form.typed());
     });
+    show(false);
     return h("div", { class: "sr-inline", style: "margin-top:8px;padding:10px;border:1px solid var(--border,#333);border-radius:8px" }, form.el);
   }
 
