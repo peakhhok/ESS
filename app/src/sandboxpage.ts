@@ -17,6 +17,8 @@ let nav: SandboxNav = { terminal: () => {}, report: () => {} };
 let wsl: WslStatus | null = null;
 let installed: SandboxInstalled[] = [];
 /** What is being made right now (the page may be repainted meanwhile), or null. */
+// sandboxes asked for while another one is being made: they are made one after the other (the engine does one at a time)
+let queued: { name: string; source: string; scenarios: string[] }[] = [];
 let building: { name: string; step: string; pct: number | null; order: string[]; began: number } | null = null;
 let buildTimer = 0;
 /** The last 해결 확인 of each sandbox: which planted problems were still there and which were gone. */
@@ -87,7 +89,7 @@ export function renderSandbox(container: HTMLElement, overview: Overview, onRelo
       h("h2", {}, t("🧪 샌드박스")),
       h("div", { class: "muted" }, t("이 PC 안에 연습용 리눅스를 만들어 두고 마음껏 설정하고 부숴 볼 수 있습니다. 실제 서버에는 영향이 없습니다.")),
       h("div", { class: "sbx-actions" },
-        h("button", { class: "btn primary", disabled: !ready || !!building, title: ready ? "" : t("먼저 WSL 이 준비되어야 합니다"), onclick: () => void createDialog() }, t("＋ 새 샌드박스")),
+        h("button", { class: "btn primary", disabled: !ready, title: ready ? (building ? t("지금 만드는 것이 끝나면 이어서 만듭니다 (대기열)") : "") : t("먼저 WSL 이 준비되어야 합니다"), onclick: () => void createDialog() }, t("＋ 새 샌드박스")),
         wsl?.state === "ready" ? h("span", { class: "chip", title: wsl.detail }, wsl.version ? `WSL ${wsl.version}` : "WSL") : null,
         h("button", { class: "btn small ghost", title: t("WSL 상태를 다시 확인합니다"), onclick: () => void refreshState().then(paint) }, t("↻ 새로고침"))));
     if (wsl === null) banner.append(h("div", { class: "callout" }, t("WSL 상태를 확인하는 중…")));
@@ -108,6 +110,10 @@ export function renderSandbox(container: HTMLElement, overview: Overview, onRelo
         h("div", { class: "sbx-step" }, h("b", {}, t("{0}/{1} 단계", i + 1, n)), ` | ${elapsed} | ${label}`),
         bar));
     }
+    queued.forEach((q, qi) => listEl.append(h("div", { class: "sbx-card queued", "data-queued": q.name },
+      h("div", { class: "sbx-name" }, `🕒 ${q.name}`),
+      h("div", { class: "sbx-step" }, t("대기 중 — {0}번째 (앞의 것이 끝나면 이어서 만듭니다)", qi + 1)),
+      h("button", { class: "btn small ghost", "data-act": "unqueue", onclick: () => { queued = queued.filter((x) => x !== q); paint(); } }, t("대기 취소")))));
     const list = [...(ov.sandboxes ?? [])].sort((a, b) => a.created_at - b.created_at);
     if (list.length === 0 && !building) {
       listEl.append(h("div", { class: "empty" }, h("div", {}, h("p", {}, h("b", {}, t("아직 샌드박스가 없습니다"))), h("p", {}, t("＋ 새 샌드박스로 연습용 리눅스를 만드세요. 처음에는 깨끗한 상태로 시작하고, 원하면 만들 때 연습 문제를 심을 수도 있습니다.")))));
@@ -326,7 +332,7 @@ async function removeIt(s: Sandbox, exists: boolean) {
 async function createDialog() {
   if (!wsl || wsl.state !== "ready") return;
   const airgap = isAirgap();
-  const name = h("input", { type: "text", maxlength: "60", value: t("연습 {0}", (ov.sandboxes?.length ?? 0) + 1), spellcheck: false }) as HTMLInputElement;
+  const name = h("input", { type: "text", maxlength: "60", value: t("연습 {0}", (ov.sandboxes?.length ?? 0) + queued.length + (building ? 1 : 0) + 1), spellcheck: false }) as HTMLInputElement;
 
   // where the image comes from
   const canOnline = !airgap && wsl.can_name_install;
@@ -405,7 +411,11 @@ async function createDialog() {
         if (!distroSel.value) { toast(t("리눅스 배포판을 고르세요"), "err"); return false; }
         source = `online:${distroSel.value}`;
       }
-      void build(n, source, [...chosen]);
+      if (building) {
+        queued.push({ name: n, source, scenarios: [...chosen] });
+        toast(t("대기열에 넣었습니다 — 앞의 것이 끝나면 이어서 만듭니다 ({0}번째 대기)", queued.length));
+        paint();
+      } else void build(n, source, [...chosen]);
     } },
   ], { wide: true });
 }
@@ -431,4 +441,6 @@ async function build(name: string, source: string, scenarios: string[]) {
   building = null;
   await refreshState();
   await reload();
+  const next = queued.shift();
+  if (next) void build(next.name, next.source, next.scenarios);
 }

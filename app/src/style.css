@@ -1829,3 +1829,4 @@ pre.folded { max-height: none !important; overflow: hidden !important; }
 
 .nl-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
 .nl-head h3 { margin: 0; }
+.sbx-card.queued { opacity: .75; border-style: dashed; align-items: flex-start; }
