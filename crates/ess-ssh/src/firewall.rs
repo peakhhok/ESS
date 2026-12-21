@@ -619,7 +619,19 @@ pub(crate) fn parse_status(out: &str, admin: Admin) -> FirewallStatus {
     let nft_target = out.lines().find_map(|l| l.strip_prefix("ESS_NFT_TARGET=")).map(|t| t.split_whitespace().map(str::to_string).collect::<Vec<_>>()).filter(|t| t.len() == 3 && t.iter().all(|w| name_ok(w)));
     let ipt4 = between(out, "ESS_IPT4_BEGIN", "ESS_IPT4_END");
     let ipt_readable = ipt4.iter().any(|l| l.trim().starts_with("-P INPUT "));
-    st.backend = if has("ufw") && (ufw_active || !fwd_running) {
+    // ufw installed but switched off, while nftables/iptables hold the rules that really apply (a policy that
+    // drops, or rules of their own): those are the firewall to show, not an empty ufw.
+    let nft_lines = between(out, "ESS_NFTC_BEGIN", "ESS_NFTC_END");
+    let nft_in_use = nft_target.is_some()
+        && (nft_lines.iter().any(|l| l.contains("hook input") && (l.contains("policy drop") || l.contains("policy reject"))) || nft_lines.iter().any(|l| parse_nft_rule(l).is_some()));
+    let ipt_in_use = has("iptables")
+        && ipt_readable
+        && (ipt4.iter().any(|l| {
+            let l = l.trim();
+            l == "-P INPUT DROP" || l == "-P INPUT REJECT" || l.starts_with("-A INPUT ")
+        }));
+    let native_in_use = nft_in_use || ipt_in_use;
+    st.backend = if has("ufw") && (ufw_active || (!fwd_running && !native_in_use)) {
         Some(FwBackend::Ufw)
     } else if has("firewall-cmd") {
         Some(FwBackend::Firewalld)
@@ -1556,6 +1568,23 @@ mod tests {
     }
 
     #[test]
+    fn an_idle_ufw_does_not_hide_rules_that_nftables_or_iptables_really_apply() {
+        let idle = "ESS_TOOL=ufw\nESS_UFW_BEGIN\nStatus: inactive\nESS_UFW_END\n";
+        // nothing else in use: ufw stays the one (it can be switched on from here)
+        let empty = parse_status(&format!("ESS_TOOL=nft\nESS_TOOL=iptables\n{idle}ESS_IPT4_BEGIN\n-P INPUT ACCEPT\nESS_IPT4_END\n"), Admin::Root);
+        assert_eq!(empty.backend, Some(FwBackend::Ufw));
+        // iptables with its own rules: those are shown
+        let ipt = parse_status(&format!("ESS_TOOL=iptables\n{idle}ESS_IPT4_BEGIN\n-P INPUT ACCEPT\n-A INPUT -p tcp -m tcp --dport 22 -j ACCEPT\nESS_IPT4_END\n"), Admin::Root);
+        assert_eq!(ipt.backend, Some(FwBackend::Iptables));
+        // nftables chain that drops by default
+        let nft = parse_status(&format!("ESS_TOOL=nft\n{idle}ESS_NFT_TARGET=inet filter input\nESS_NFTC_BEGIN\ntable inet filter {{\n\tchain input {{ # handle 1\n\t\ttype filter hook input priority filter; policy drop;\n\t}}\n}}\nESS_NFTC_END\n"), Admin::Root);
+        assert_eq!(nft.backend, Some(FwBackend::Nftables));
+        // ufw that is on keeps winning
+        let on = parse_status("ESS_TOOL=ufw\nESS_TOOL=iptables\nESS_UFW_BEGIN\nStatus: active\nESS_UFW_END\nESS_IPT4_BEGIN\n-P INPUT DROP\n-A INPUT -j ufw-before-input\nESS_IPT4_END\n", Admin::Root);
+        assert_eq!(on.backend, Some(FwBackend::Ufw));
+    }
+
+    #[test]
     fn which_backend_is_used_without_ufw_or_firewalld() {
         // a native input chain wins over iptables (iptables-nft only fills upper-case INPUT chains, which are skipped by the script)
         let both = "ESS_TOOL=nft\nESS_TOOL=iptables\nESS_NFT_TARGET=inet filter input\nESS_NFTC_BEGIN\nESS_NFTC_END\nESS_IPT4_BEGIN\n-P INPUT ACCEPT\nESS_IPT4_END\n";
@@ -1614,6 +1643,7 @@ mod tests {
 
     // ---- the payloads for real, in a throw-away network namespace of this machine ----------------------------
 
+    #[cfg(target_os = "linux")]
     extern "C" {
         fn unshare(flags: i32) -> i32;
     }
@@ -1626,7 +1656,14 @@ mod tests {
             return None;
         }
         // CLONE_NEWNET
-        (unsafe { unshare(0x4000_0000) } == 0).then_some(())
+        #[cfg(target_os = "linux")]
+        {
+            (unsafe { unshare(0x4000_0000) } == 0).then_some(())
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            None
+        }
     }
 
     struct Sandbox {
