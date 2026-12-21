@@ -946,7 +946,16 @@ esac
             let d = tempfile::tempdir().unwrap();
             let cli = fake(d.path());
             let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-            let st = rt.block_on(status(Some(&cli)));
+            // A freshly written script can answer "text file busy" while another test thread forks;
+            // that is the test's own race, not the product's, so ask again a few times.
+            let mut st = rt.block_on(status(Some(&cli)));
+            for _ in 0..5 {
+                if st.available && st.logged_in == Some(true) {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(200));
+                st = rt.block_on(status(Some(&cli)));
+            }
             assert!(st.available && st.logged_in == Some(true) && st.auth_method.as_deref() == Some("oauth_token"));
             assert_eq!(st.version.as_deref(), Some("9.9.9 (Claude Code)"));
             assert!(!serde_json::to_string(&st).unwrap().contains("secret@example.com"), "no e-mail address");

@@ -176,9 +176,11 @@ export function renderDashboard(container: HTMLElement, ov: Overview, go: DashGo
     const logCard = h("div", { class: "db-card" }, h("div", { class: "db-card-h" }, h("b", {}, t("📋 최근 ESS 로그")), h("span", { class: "spacer" }),
       h("button", { class: "btn small ghost", type: "button", onclick: () => go("esslog") }, t("전체 보기"))));
     if (!recent.length) logCard.append(h("div", { class: "muted db-pad" }, t("아직 기록이 없습니다")));
+    // "이름 - 주소" so two servers with the same name stay apart.
+    const who = (name: string) => { const host = ov.servers.find((x) => x.name === name)?.host; return host ? `${name} - ${host}` : name; };
     for (const e of recent) {
       logCard.append(h("div", { class: "db-li db-log" },
-        h("div", { class: "db-log-h" }, h("span", { class: "muted mono" }, `${fmtDate(e.at)} ${hhmm(e.at)}`), e.server ? h("span", { class: "db-log-s muted", title: e.server }, e.server) : null),
+        h("div", { class: "db-log-h" }, e.server ? h("span", { class: "db-log-s", title: who(e.server) }, who(e.server)) : null, h("span", { class: "muted mono db-log-d" }, `${fmtDate(e.at)} ${hhmm(e.at)}`)),
         h("span", { class: "db-log-t" }, tr(e.text))));
     }
     if (org) {
