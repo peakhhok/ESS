@@ -27,6 +27,7 @@ import { renderNetlab } from "./netlabpage";
 import { renderSandbox, sandboxMenuOn } from "./sandboxpage";
 
 import { t } from "./i18n";
+import { startIcons } from "./iconize";
 type View = "dashboard" | "servers" | "switch" | "netmap" | "netlab" | "sandbox" | "commands" | "logs" | "customlogs" | "status" | "security" | "saved" | "fleet" | "services" | "containers" | "updates" | "batch" | "certs" | "vulns" | "schedules" | "accounts" | "firewall" | "sudo" | "keys" | "tools" | "esslog" | "org" | "orgdash" | "orgservers" | "orggrants" | "orgaudit" | "orgsessions" | "orgsettings" | "settings";
 
 // The browser's own right-click menu (back, reload, save as, print, developer tools) means nothing in this app.
@@ -501,6 +502,7 @@ async function enterWorkspace(notice?: string): Promise<boolean> {
 }
 
 async function boot() {
+  startIcons();
   onUpdateChange(() => { if (overview) paintNav(); });
   appVersion = await api.appVersion().catch(() => "?");
   await loadEdition();
