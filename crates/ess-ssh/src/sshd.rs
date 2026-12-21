@@ -1351,6 +1351,7 @@ mod tests {
             eprintln!("skipped: no sshd here");
             return;
         }
+        let _ = std::fs::create_dir_all("/run/sshd"); // privilege-separation folder, which `sshd -t` insists on
         let d = tempfile::tempdir().unwrap();
         let p = d.path().display().to_string();
         std::fs::create_dir_all(format!("{p}/sshd_config.d")).unwrap();
