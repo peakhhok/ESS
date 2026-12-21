@@ -2,6 +2,7 @@
 // Each sandbox also shows up in the server list, so the terminal, the security report, the firewall page… work on it as on any server.
 import { api, errText, type Overview, type Sandbox, type SandboxInstalled, type ScenarioInfo, type WslStatus } from "./api";
 import { isAirgap } from "./airgap";
+import { LAB_BOX } from "./labbox";
 import { lang, t } from "./i18n";
 import { clear, copyText, field, h, modal, toast } from "./util";
 
@@ -114,7 +115,7 @@ export function renderSandbox(container: HTMLElement, overview: Overview, onRelo
       h("div", { class: "sbx-name" }, `🕒 ${q.name}`),
       h("div", { class: "sbx-step" }, t("대기 중 — {0}번째 (앞의 것이 끝나면 이어서 만듭니다)", qi + 1)),
       h("button", { class: "btn small ghost", "data-act": "unqueue", onclick: () => { queued = queued.filter((x) => x !== q); paint(); } }, t("대기 취소")))));
-    const list = [...(ov.sandboxes ?? [])].sort((a, b) => a.created_at - b.created_at);
+    const list = [...(ov.sandboxes ?? [])].filter((x) => x.name !== LAB_BOX).sort((a, b) => a.created_at - b.created_at);
     if (list.length === 0 && !building) {
       listEl.append(h("div", { class: "empty" }, h("div", {}, h("p", {}, h("b", {}, t("아직 샌드박스가 없습니다"))), h("p", {}, t("＋ 새 샌드박스로 연습용 리눅스를 만드세요. 처음에는 깨끗한 상태로 시작하고, 원하면 만들 때 연습 문제를 심을 수도 있습니다.")))));
     }
@@ -332,7 +333,7 @@ async function removeIt(s: Sandbox, exists: boolean) {
 async function createDialog() {
   if (!wsl || wsl.state !== "ready") return;
   const airgap = isAirgap();
-  const name = h("input", { type: "text", maxlength: "60", value: t("연습 {0}", (ov.sandboxes?.length ?? 0) + queued.length + (building ? 1 : 0) + 1), spellcheck: false }) as HTMLInputElement;
+  const name = h("input", { type: "text", maxlength: "60", value: t("샌드박스 {0}", (ov.sandboxes ?? []).filter((x) => x.name !== LAB_BOX).length + queued.length + (building ? 1 : 0) + 1), spellcheck: false }) as HTMLInputElement;
 
   // where the image comes from
   const canOnline = !airgap && wsl.can_name_install;

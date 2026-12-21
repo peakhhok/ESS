@@ -3,7 +3,9 @@
 // The routers are FRRouting (a real routing suite with an IOS-like `vtysh`), the hosts are small Alpine containers.
 // Nothing here is simulated: a ping that arrives, arrived through a real kernel. The backend (`ess-ssh` lab) builds and
 // checks the lab over SSH; this page only drives it.
-import { api, errText, type LabCheckResult, type LabNodeState, type LabStatus, type LabTemplate, type Overview } from "./api";
+import { api, errText, type LabCheckResult, type LabNodeState, type LabStatus, type LabTemplate, type Overview, type Sandbox } from "./api";
+import { isAirgap } from "./airgap";
+import { LAB_BOX, pickLabDistro } from "./labbox";
 import { labMap, route, type Packet } from "./labmap";
 import { t } from "./i18n";
 import { clear, h, toast } from "./util";
@@ -26,6 +28,12 @@ let packetText = "";
 let pingFrom = "";
 let pingTo = "";
 let goSandbox: () => void = () => {};
+/** The lab Linux made or deleted on this page, until the overview is read again. */
+let madeBox: Sandbox | null = null;
+let goneBox = new Set<string>();
+let canAuto: boolean | null = null; // can ESS make the lab Linux itself? (null = not known yet)
+let autoDistro = "";
+let autoTried = "";
 let paint: () => void = () => {};
 
 const lastSandbox = () => { try { return localStorage.getItem("ess.lab.sandbox") ?? ""; } catch { return ""; } };
@@ -240,20 +248,46 @@ export function renderLinuxLab(container: HTMLElement, ov: Overview, go: () => v
   clear(container);
   const body = h("div", { class: "lab" });
   container.append(body);
-  const boxes = ov.sandboxes;
-  if (!boxes.some((s) => s.id === sandboxId)) sandboxId = boxes.find((s) => s.id === lastSandbox())?.id ?? boxes[0]?.id ?? "";
+  const all = () => [...ov.sandboxes, ...(madeBox && !ov.sandboxes.some((x) => x.id === madeBox!.id) ? [madeBox] : [])].filter((x) => !goneBox.has(x.id));
+  const own = () => all().find((x) => x.name === LAB_BOX) ?? null;
+  const others = () => all().filter((x) => x.name !== LAB_BOX);
+  const syncPick = () => {
+    const o = own();
+    if (o) { sandboxId = o.id; return; }
+    const b = others();
+    if (!b.some((x) => x.id === sandboxId)) sandboxId = b.find((x) => x.id === lastSandbox())?.id ?? b[0]?.id ?? "";
+  };
+  syncPick();
   paint = () => {
     if (!body.isConnected) return;
     clear(body);
+    const boxes = others();
+    const mine = own();
     body.append(h("div", { class: "muted" }, t("샌드박스 리눅스 안에 도커 컨테이너로 진짜 네트워크를 만들어 연습합니다. 라우터는 실제 라우팅 프로그램(FRRouting)이고, 흉내 낸 것이 아닙니다. 인터넷이 되는 곳에서만 쓸 수 있습니다.")));
-    if (!boxes.length) {
-      body.append(h("div", { class: "empty" }, h("p", {}, h("b", {}, t("먼저 샌드박스가 필요합니다"))), h("p", {}, t("랩은 샌드박스(연습용 리눅스) 안에서 돌아갑니다. 🐧 리눅스에서 샌드박스를 하나 만든 뒤 오세요.")), h("button", { class: "btn primary", "data-act": "go-sandbox", onclick: () => goSandbox() }, t("🐧 리눅스로 가기"))));
+    if (!mine && canAuto) {
+      // nothing to choose: ESS makes its own light Linux for the lab, once
+      body.append(h("div", { class: "nl-card lab-setup", "data-lab": "prepare" },
+        h("b", {}, t("연습용 리눅스를 준비합니다")),
+        h("div", { class: "muted small" }, t("스위치 연습에 쓸 가벼운 리눅스({0})를 ESS가 알아서 만들고, 그 안에 도커를 설치합니다. 처음 한 번만 하면 되고, 인터넷이 필요하며 몇 분 걸립니다. 🐧 리눅스 목록에는 나오지 않습니다.", autoDistro)),
+        h("button", { class: "btn primary", "data-act": "prepare", disabled: !!busy, onclick: () => void prepare() }, t("준비하기"))));
+      if (busy) body.append(h("div", { class: "lab-busy", "data-busy": "1" }, `⏳ ${busy}`));
       return;
     }
-    const pick = h("select", { class: "lab-pick", "aria-label": t("랩을 돌릴 샌드박스") }, ...boxes.map((s) => h("option", { value: s.id }, `${s.name} (${s.base === "file" ? t("가져온 이미지") : s.base})`))) as HTMLSelectElement;
-    pick.value = sandboxId;
-    pick.addEventListener("change", () => { sandboxId = pick.value; saveSandbox(sandboxId); status = null; results = null; logs = new Map(); packet = null; packetText = ""; void refresh(); paint(); });
-    body.append(h("div", { class: "nl-bar" }, h("span", { class: "muted small" }, t("돌릴 샌드박스")), pick, h("button", { class: "btn small ghost", "data-act": "refresh", disabled: !!busy, onclick: () => void refresh() }, t("↻ 새로고침"))));
+    if (!mine && canAuto === null) { body.append(h("div", { class: "muted" }, t("연습용 리눅스를 만들 수 있는지 확인하는 중…"))); return; }
+    if (mine) {
+      body.append(h("div", { class: "nl-bar" }, h("span", { class: "muted small" }, t("연습용 리눅스")), h("b", {}, `${mine.name} (${mine.base})`),
+        h("button", { class: "btn small ghost", "data-act": "refresh", disabled: !!busy, onclick: () => void refresh() }, t("↻ 새로고침")),
+        h("button", { class: "btn small ghost", "data-act": "drop-box", disabled: !!busy, title: t("이 연습용 리눅스를 통째로 지웁니다. 다시 준비할 수 있습니다."), onclick: () => void dropBox(mine) }, t("연습용 리눅스 지우기"))));
+    } else {
+      if (!boxes.length) {
+        body.append(h("div", { class: "empty" }, h("p", {}, h("b", {}, t("먼저 샌드박스가 필요합니다"))), h("p", {}, t("랩은 샌드박스(연습용 리눅스) 안에서 돌아갑니다. 🐧 리눅스에서 샌드박스를 하나 만든 뒤 오세요.")), h("button", { class: "btn primary", "data-act": "go-sandbox", onclick: () => goSandbox() }, t("🐧 리눅스로 가기"))));
+        return;
+      }
+      const pick = h("select", { class: "lab-pick", "aria-label": t("랩을 돌릴 샌드박스") }, ...boxes.map((s) => h("option", { value: s.id }, `${s.name} (${s.base === "file" ? t("가져온 이미지") : s.base})`))) as HTMLSelectElement;
+      pick.value = sandboxId;
+      pick.addEventListener("change", () => { sandboxId = pick.value; saveSandbox(sandboxId); status = null; results = null; logs = new Map(); packet = null; packetText = ""; void refresh(); paint(); });
+      body.append(h("div", { class: "nl-bar" }, h("span", { class: "muted small" }, t("돌릴 샌드박스")), pick, h("button", { class: "btn small ghost", "data-act": "refresh", disabled: !!busy, onclick: () => void refresh() }, t("↻ 새로고침"))));
+    }
     if (busy) body.append(h("div", { class: "lab-busy", "data-busy": "1" }, `⏳ ${busy}`));
     if (statusErr) {
       body.append(h("div", { class: "sbx-banner err" }, `${statusErr} — ${t("샌드박스가 켜져 있는지 확인하세요 (🐧 리눅스에서 시작)")}`));
@@ -279,10 +313,76 @@ export function renderLinuxLab(container: HTMLElement, ov: Overview, go: () => v
     body.append(h("div", { class: "muted small lab-ver" }, status.version));
     body.append(tpl ? labView(tpl) : chooser());
   };
+  const STEP: Record<string, string> = { import: t("리눅스 이미지를 가져오는 중"), setup: t("기본 프로그램을 설치하는 중"), snapshot: t("상태를 저장하는 중"), start: t("시작하는 중") };
+  /** Make the lab Linux (a small online distribution) and put Docker into it. */
+  const prepare = async () => {
+    if (busy || !autoDistro) return;
+    busy = t("연습용 리눅스를 만드는 중… (몇 분 걸립니다)");
+    paint();
+    const t0 = Date.now();
+    let step = "";
+    const tick = window.setInterval(() => { busy = `${t("연습용 리눅스를 만드는 중")} | ${Math.floor((Date.now() - t0) / 1000)}${t("초")}${step ? ` | ${STEP[step] ?? step}` : ""}`; paint(); }, 1000);
+    const un = await api.onSandboxProgress((st) => { step = st; });
+    try {
+      const r = await api.sandboxCreate(LAB_BOX, `online:${autoDistro}`, []);
+      madeBox = r.sandbox;
+      sandboxId = r.sandbox.id;
+    } catch (e) {
+      toast(errText(e), "err");
+      window.clearInterval(tick); un(); busy = ""; paint();
+      return;
+    }
+    window.clearInterval(tick); un();
+    busy = "";
+    status = null; results = null; logs = new Map(); packet = null; packetText = "";
+    paint();
+    await work(t("도커를 설치하는 중… (몇 분 걸립니다)"), () => api.labInstallDocker(sandboxId), t("스위치 연습용 리눅스가 준비됐습니다"));
+  };
+  const dropBox = async (b: Sandbox) => {
+    if (busy) return;
+    busy = t("연습용 리눅스를 지우는 중…");
+    paint();
+    try {
+      await api.sandboxDelete(b.id, true);
+      goneBox.add(b.id);
+      if (madeBox?.id === b.id) madeBox = null;
+      sandboxId = ""; status = null; results = null; logs = new Map(); packet = null; packetText = "";
+      toast(t("연습용 리눅스를 지웠습니다"));
+    } catch (e) {
+      toast(errText(e), "err");
+    }
+    busy = "";
+    paint();
+  };
+  /** Can ESS make the lab Linux itself: only with the Microsoft list reachable (not offline mode) and a WSL that can install by name. */
+  const detect = async () => {
+    if (own()) return;
+    canAuto = false;
+    if (!isAirgap()) {
+      try {
+        const st = await api.sandboxStatus();
+        if (st.state === "ready" && st.can_name_install) {
+          autoDistro = pickLabDistro(await api.sandboxOnline());
+          canAuto = !!autoDistro;
+        }
+      } catch { /* then the sandbox has to be chosen by hand, as before */ }
+    }
+    syncPick();
+    paint();
+  };
+  if (!own()) canAuto = null;
   paint();
   const start = async () => {
     if (!templates.length) {
       try { templates = await api.labTemplates(); } catch (e) { toast(errText(e), "err"); }
+    }
+    await detect();
+    // the lab Linux may be switched off: start it once by itself
+    if (own() && sandboxId && autoTried !== sandboxId) {
+      autoTried = sandboxId;
+      await refresh();
+      if (statusErr) { try { await api.sandboxStart(sandboxId); } catch { /* the message below says what to do */ } await refresh(); }
+      return;
     }
     await refresh();
   };
