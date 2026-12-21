@@ -1830,3 +1830,4 @@ pre.folded { max-height: none !important; overflow: hidden !important; }
 .nl-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
 .nl-head h3 { margin: 0; }
 .sbx-card.queued { opacity: .75; border-style: dashed; align-items: flex-start; }
+.vt-fresh{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:8px 12px;margin:0 0 10px;border:1px solid var(--line,#2a2f3a);border-radius:8px;background:rgba(127,127,127,.08);font-size:13px}

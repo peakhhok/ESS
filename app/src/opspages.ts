@@ -550,8 +550,20 @@ const versionCell = (installed: string, fixed: string | null, none: string) =>
     h("div", {}, h("span", { class: "muted" }, t("현재")), " ", installed),
     h("div", {}, h("span", { class: "muted" }, t("고침")), " ", fixed ?? h("span", { class: "vt-nofix" }, none)));
 
+/** Lookups in progress, by server: a second one for the same server joins the first. */
+const vulnRuns = new Map<string, Promise<VulnOutcome>>();
+
+/** "5분 전", "3시간 전", "2일 전" — how long ago a unix time was. */
+const ago = (unix: number): string => {
+  const m = Math.max(0, Math.floor((Date.now() / 1000 - unix) / 60));
+  if (m < 1) return t("방금");
+  if (m < 60) return t("{0}분 전", m);
+  if (m < 60 * 24) return t("{0}시간 전", Math.floor(m / 60));
+  return t("{0}일 전", Math.floor(m / 1440));
+};
+
 export function renderVulns(container: HTMLElement, ov: Overview, toUpdates: (serverId: string) => void) {
-  frame(container, ov, "vulns", t("🛡 취약점"), t("왼쪽에서 서버를 고르면 마지막으로 조회한 결과를 보여 줍니다. ‘조회’를 누르면 서버의 패키지 목록을 읽어 공개 취약점 DB에 물어 봅니다."), (f, s) => {
+  frame(container, ov, "vulns", t("🛡 취약점"), t("왼쪽에서 서버를 고르면 마지막으로 조회한 결과를 보여 줍니다. 조회한 적이 없으면 서버의 패키지 목록을 읽어 공개 취약점 DB에 물어 봅니다. 새로 조회하려면 ‘다시 조회’를 누르세요."), (f, s) => {
     const title = t("🛡 취약점");
     const mine = () => f.server()?.id === s.id;
     let view: VulnView | null = null;
@@ -600,7 +612,10 @@ export function renderVulns(container: HTMLElement, ov: Overview, toUpdates: (se
       });
       let r: VulnOutcome | null = null;
       let err: unknown = null;
-      try { r = await api.vulnScan(s.id, reuse); } catch (e) { err = e; }
+      // choosing the same server again while it is being read joins that lookup instead of starting a second one
+      let run = vulnRuns.get(s.id);
+      if (!run) { run = api.vulnScan(s.id, reuse); vulnRuns.set(s.id, run); const done = () => { if (vulnRuns.get(s.id) === run) vulnRuns.delete(s.id); }; run.then(done, done); }
+      try { r = await run; } catch (e) { err = e; }
       window.clearInterval(tick);
       un();
       if (!mine()) return;
@@ -695,9 +710,13 @@ export function renderVulns(container: HTMLElement, ov: Overview, toUpdates: (se
       const rep = v?.report;
       const bar: Node[] = [];
       const w = why();
-      bar.push(head(title, s, rep ? h("span", { class: "pill" }, rep.os) : null, scanBtn(rep ? t("다시 조회") : t("조회"))));
+      bar.push(head(title, s, rep ? h("span", { class: "pill" }, rep.os) : null));
       if (w) bar.push(h("div", { class: "callout warn" }, w));
-      if (!v || !rep) { f.main.replaceChildren(...bar, h("div", { class: "muted lg-pad" }, t("아직 조회한 결과가 없습니다."))); return; }
+      if (!v || !rep) { f.main.replaceChildren(...bar, h("div", { class: "muted lg-pad" }, t("아직 조회한 결과가 없습니다.")), h("div", { class: "lg-pad" }, scanBtn(t("지금 조회")))); return; }
+      // right under the title: how old this result is, and the button that makes a new one
+      bar.push(h("div", { class: "vt-fresh" },
+        h("span", {}, t("🕒 {0} 조회한 결과입니다 — 다시 조회하기 전까지는 이 결과를 그대로 보여 줍니다.", ago(rep.at))),
+        scanBtn(t("다시 조회"))));
       const marked = (g: VulnGroup, it: VulnItem) => { const n = notes.get(nkey(g.package, it.cve)); return !!n; };
       const counts: Record<VulnGrade, number> = { critical: 0, high: 0, medium: 0, low: 0, unknown: 0 };
       let total = 0;
@@ -752,7 +771,7 @@ export function renderVulns(container: HTMLElement, ov: Overview, toUpdates: (se
       f.main.replaceChildren(...bar);
     };
 
-    // first show what was saved; nothing goes out until the user presses 조회
+    // show what was saved; with nothing saved yet the lookup starts by itself (when it is switched on)
     f.main.replaceChildren(head(title, s), waiting(t("저장된 결과를 읽는 중…")));
     void (async () => {
       try {
@@ -762,7 +781,9 @@ export function renderVulns(container: HTMLElement, ov: Overview, toUpdates: (se
         if (mine()) f.main.replaceChildren(head(title, s), failed(e, () => void 0));
         return;
       }
-      if (mine()) paint();
+      if (!mine()) return;
+      if (!view?.report && !why()) { void scan(false); return; }
+      paint();
     })();
   });
 }
