@@ -1942,6 +1942,19 @@ async fn vaultacct_verify(state: State<'_, AppState>, server_id: String) -> R<Op
     ess_ssh::verify_account_passwords(&server, &key, &via, &items, sudo.as_deref().map(|s| s.as_str()), ess_ssh::Timeouts::default()).await.map_err(e)
 }
 
+/// How sshd treats each account (password / key / root login, allow and deny lists), read with administrator rights.
+/// `None` when it cannot be read; the page then shows no login-method column.
+#[tauri::command]
+async fn account_login_rules(state: State<'_, AppState>, server_id: String, users: Vec<String>) -> R<Option<Vec<ess_ssh::LoginRules>>> {
+    let svc = state.svc.clone();
+    let sudo = {
+        let (s, sid) = (svc.clone(), server_id.clone());
+        blocking(move || s.sudo_password(&sid)).await?
+    };
+    let (server, key, via) = svc.terminal_target(&server_id).map_err(e)?;
+    ess_ssh::account_login_rules(&server, &key, &via, &users, sudo.as_deref().map(|s| s.as_str()), ess_ssh::Timeouts::default()).await.map_err(e)
+}
+
 #[derive(serde::Serialize)]
 struct AccountActionReport {
     /// `applied`, `not_applied` or `error`.
@@ -3752,6 +3765,7 @@ pub fn run() {
             vaultacct_reveal,
             vaultacct_rotate,
             vaultacct_verify,
+            account_login_rules,
             vaultacct_key_set,
             vaultacct_sudo_preview,
             vaultacct_sudo_set,

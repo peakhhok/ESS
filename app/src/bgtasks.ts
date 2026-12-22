@@ -5,14 +5,14 @@
 
 import { t } from "./i18n";
 
-export interface BgTask { id: string; view: string; label: string; pct: number | null }
+export interface BgTask { id: string; view: string; label: string; pct: number | null; /** also write the label under the bar (a job the user is waiting for) */ show?: boolean }
 
 const tasks = new Map<string, BgTask>();
 
 function changed() { window.dispatchEvent(new CustomEvent("ess-bg")); }
 
-export function bgStart(id: string, view: string, label: string, pct: number | null = null) {
-  tasks.set(id, { id, view, label, pct });
+export function bgStart(id: string, view: string, label: string, pct: number | null = null, show = false) {
+  tasks.set(id, { id, view, label, pct, show });
   changed();
 }
 

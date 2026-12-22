@@ -1280,6 +1280,8 @@ button.sr-base-i:hover { background: var(--panel-2); }
 .va-name { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
 .va-pw { display: flex; align-items: center; gap: 6px; white-space: nowrap; }
 .va-pw .mono { letter-spacing: 1px; }
+.va-pw > .btn { margin-left: 4px; }
+.va-pw > .muted, .va-pw > .bad { margin-left: 4px; }
 .va-icon { background: none; border: 0; color: var(--muted); cursor: pointer; padding: 2px 4px; border-radius: 4px; display: inline-flex; }
 .va-icon:hover { color: var(--text); background: rgba(128,128,128,.18); }
 .va-mark.ok { color: #4ade80; }
@@ -1942,6 +1944,9 @@ button.dbc-vul:hover { background: var(--panel-2); }
 /* left menu: progress of a long job that goes on while another page is open */
 .nav button.item { position: relative; }
 .nav-prog { position: absolute; left: 10px; right: 10px; bottom: 2px; height: 3px; border-radius: 2px; background: color-mix(in srgb, var(--line) 80%, transparent); overflow: hidden; pointer-events: none; }
+.nav button.item.has-prog-t { flex-wrap: wrap; padding-bottom: 11px; }
+.nav-prog.nav-prog-t { position: static; flex: 0 0 100%; height: auto; margin-top: 2px; background: none; overflow: hidden; font-size: 10.5px; line-height: 1.3; color: var(--accent); text-align: left; white-space: nowrap; text-overflow: ellipsis; }
+.has-prog-t > .nav-prog:not(.nav-prog-t) { bottom: 3px; height: 4px; }
 .nav-prog > i { display: block; height: 100%; width: 40%; background: var(--accent); border-radius: 2px; transition: width .3s ease; }
 .nav-prog.indet > i { width: 35%; animation: nav-prog-slide 1.3s ease-in-out infinite; }
 @keyframes nav-prog-slide { 0% { transform: translateX(-100%); } 100% { transform: translateX(290%); } }
@@ -1968,3 +1973,12 @@ body.srv-sorting { cursor: grabbing; user-select: none; }
 .va-table td.mono { letter-spacing: 1px; }
 .bt-bang { display: inline-flex; align-items: center; justify-content: center; width: 16px; height: 16px; border-radius: 50%; background: var(--bad, #e5484d); color: #fff; font-size: 11px; font-weight: 800; flex: none; cursor: help; }
 .bt-fail ul { margin: 6px 0 0 18px; }
+
+/* 계정 관리 › 로그인 방식 */
+.va-lms { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+.va-lm { display: inline-block; padding: 1px 8px; border-radius: 10px; font-size: 11.5px; border: 1px solid var(--line); white-space: nowrap; }
+.va-lm.key { color: #4ade80; border-color: color-mix(in srgb, #4ade80 45%, var(--line)); }
+.va-lm.pw { color: #fb923c; border-color: color-mix(in srgb, #fb923c 45%, var(--line)); }
+.va-lm.both { color: #60a5fa; border-color: color-mix(in srgb, #60a5fa 45%, var(--line)); }
+.va-lm.off, .va-lm.unk { color: var(--muted); }
+.va-lm-note { color: var(--muted); cursor: help; font-size: 12px; }

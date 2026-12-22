@@ -208,6 +208,8 @@ export interface RotateItem {
   why: string;
 }
 
+export type { LoginRules } from "./loginmethods";
+import type { LoginRules } from "./loginmethods";
 export interface PasswordCheck { user: string; state: "ok" | "mismatch" | "locked" | "unknown" }
 export interface AccountCreateReport { created: boolean; steps: { what: string; ok: boolean; detail: string }[] }
 
@@ -897,6 +899,7 @@ export const api = {
   vaultAcctReveal: (serverId: string, accountId: string, masterPassword: string) => invoke<{ current: string; pending: string | null }>("vaultacct_reveal", { serverId, accountId, masterPassword }),
   vaultAcctRotate: (serverId: string, accountId: string, policy: PasswordPolicy | null, sudoPassword: string | null) => invoke<{ outcome: string; detail: string; pending: boolean }>("vaultacct_rotate", { serverId, accountId, policy, sudoPassword }),
   /** null: cannot be checked here (no administrator rights, or no tool to hash with). */
+  accountLoginRules: (serverId: string, users: string[]) => invoke<LoginRules[] | null>("account_login_rules", { serverId, users }),
   vaultAcctVerify: (serverId: string) => invoke<PasswordCheck[] | null>("vaultacct_verify", { serverId }),
   vaultAcctKeySet: (serverId: string, accountId: string, sudoPassword: string | null) => invoke<{ outcome: string; detail: string }>("vaultacct_key_set", { serverId, accountId, sudoPassword }),
   vaultAcctSudoPreview: (user: string, mode: SudoMode) => invoke<SudoPreview | null>("vaultacct_sudo_preview", { user, mode }),

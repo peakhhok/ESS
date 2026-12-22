@@ -227,9 +227,95 @@ fn parse_verify(out: &str, items: &[(String, String)]) -> Option<Vec<PasswordChe
     )
 }
 
+/// What sshd decides for one account: the settings that matter for logging in, as `sshd -T -C user=…` prints them
+/// (so `Match` blocks for that user are applied). Repeated options (`allowusers a`, `allowusers b`) come as repeated pairs.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct LoginRules {
+    pub user: String,
+    pub values: Vec<(String, String)>,
+}
+
+/// Read, with administrator rights, how sshd treats each of `users` (password / key / root login, allow and deny lists).
+/// `Ok(None)` when it cannot be read (no administrator rights, no `sshd`, or `sshd -T` refuses to run there).
+/// Servers whose sshd does not know `-C` give one global answer, which is then used for every user.
+pub async fn account_login_rules(server: &Server, login_key: &KeyEntry, via: &[Hop], users: &[String], sudo_password: Option<&str>, timeouts: Timeouts) -> Result<Option<Vec<LoginRules>>> {
+    if users.iter().any(|u| !valid_login_name(u)) {
+        return Err(Error::Invalid("unusual account name".into()));
+    }
+    let a = connect(server, login_key, via, timeouts.connect, false).await?;
+    let limit = timeouts.command.max(Duration::from_secs(45));
+    let r = async {
+        let mut stdin = Zeroizing::new(Vec::<u8>::new());
+        stdin.extend_from_slice(sudo_password.unwrap_or("").as_bytes());
+        stdin.push(b'\n');
+        for u in users {
+            stdin.extend_from_slice(format!("{u}\n").as_bytes());
+        }
+        let out = run(&a, &crate::sshd::sh_c(RULES_SCRIPT), &stdin, limit).await?;
+        Ok(parse_rules(&out.stdout))
+    }
+    .await;
+    let _ = a.disconnect(russh::Disconnect::ByApplication, "", "en").await;
+    r
+}
+
+const RULES_SCRIPT: &str = r#"IFS= read -r p
+S=
+for d in /usr/sbin /usr/local/sbin /sbin /usr/bin; do [ -x "$d/sshd" ] && { S="$d/sshd"; break; }; done
+[ -z "$S" ] && S=$(command -v sshd 2>/dev/null)
+if [ -z "$S" ]; then echo ESS_NOSSHD; exit 0; fi
+R() {
+  if [ "$(id -u)" = 0 ]; then "$@"
+  elif sudo -n true 2>/dev/null; then sudo -n "$@"
+  else printf '%s\n' "$p" | sudo -S -k -p "" "$@"
+  fi
+}
+KEYS='^(passwordauthentication|pubkeyauthentication|kbdinteractiveauthentication|challengeresponseauthentication|usepam|authenticationmethods|permitrootlogin|permitemptypasswords|allowusers|denyusers|allowgroups|denygroups|authorizedkeysfile) '
+G=
+while IFS= read -r u; do
+  [ -n "$u" ] || continue
+  o=$(R "$S" -T -C "user=$u,host=localhost,addr=127.0.0.1" 2>/dev/null | grep -iE "$KEYS")
+  if [ -z "$o" ]; then
+    if [ -z "$G" ]; then G=$(R "$S" -T 2>/dev/null | grep -iE "$KEYS"); fi
+    o=$G
+    if [ -z "$o" ]; then echo ESS_NOROOT; exit 0; fi
+  fi
+  echo "ESS_U $u"
+  printf '%s\n' "$o"
+done
+echo ESS_DONE"#;
+
+fn parse_rules(out: &str) -> Option<Vec<LoginRules>> {
+    if out.contains("ESS_NOSSHD") || out.contains("ESS_NOROOT") || !out.contains("ESS_DONE") {
+        return None;
+    }
+    let mut all: Vec<LoginRules> = Vec::new();
+    for l in out.lines() {
+        if let Some(u) = l.strip_prefix("ESS_U ") {
+            all.push(LoginRules { user: u.trim().to_string(), values: Vec::new() });
+        } else if l.starts_with("ESS_") {
+            continue;
+        } else if let (Some(cur), Some((k, v))) = (all.last_mut(), l.trim().split_once(' ')) {
+            cur.values.push((k.to_ascii_lowercase(), v.trim().to_string()));
+        }
+    }
+    Some(all)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_sshd_says_per_account_is_read_from_the_marked_blocks() {
+        let out = "ESS_U root\npermitrootlogin without-password\npasswordauthentication yes\nallowusers a\nallowusers b\nESS_U ops\npasswordauthentication no\nESS_DONE\n";
+        let r = parse_rules(out).unwrap();
+        assert_eq!(r.len(), 2);
+        assert_eq!(r[0].user, "root");
+        assert_eq!(r[0].values.iter().filter(|(k, _)| k == "allowusers").count(), 2);
+        assert_eq!(r[1].values, vec![("passwordauthentication".to_string(), "no".to_string())]);
+        assert!(parse_rules("ESS_NOROOT\n").is_none() && parse_rules("ESS_NOSSHD\n").is_none() && parse_rules("ESS_U x\n").is_none());
+    }
 
     #[test]
     fn only_plain_public_key_lines_travel_as_arguments() {

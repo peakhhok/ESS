@@ -7,6 +7,7 @@ import { api, errText, type AccountCreateReport, type KeyInfo, type Overview, ty
 import { accountMark } from "./accountpanel";
 import { describe, passwordEntryActions } from "./keys";
 import { t } from "./i18n";
+import { loginMethodsOf, type LoginRules } from "./loginmethods";
 import { roleTags, sudoBadge, sudoModeOfRoles } from "./roles";
 import { clear, copyText, field, fmtDate, h, modal, toast } from "./util";
 
@@ -14,7 +15,6 @@ const MASK = "••••••••";
 const DEFAULT_POLICY: PasswordPolicy = { min_len: 16, upper: true, lower: true, digit: true, symbol: true, no_ambiguous: true, max_age_days: 90 };
 const SHOWN_MS = 10_000;
 
-const PW_STATE: Record<ServerAccount["password"], () => string> = { set: () => t("있음"), locked: () => t("잠김"), empty: () => t("비어 있음!"), none: () => t("없음"), unknown: () => "" };
 
 export interface AcctRow { tr: HTMLElement; srv: ServerAccount | null; name: string }
 
@@ -65,6 +65,8 @@ export function accountsCtl(ov: Overview, server: Server, onReload: () => Promis
   let failed: string | null = null;
   let marks = new Map<string, PasswordCheck["state"]>();
   let verify: "pending" | "done" | "none" = "none";
+  /** How sshd treats each account: undefined = not read yet, null = could not be read. */
+  let rules: Map<string, LoginRules> | null | undefined;
   const timers: number[] = [];
   const loginKey = (): KeyInfo | undefined => ov.keys.find((k) => k.id === server.key_id);
   const pwLogin = () => loginKey()?.kind === "password";
@@ -72,6 +74,7 @@ export function accountsCtl(ov: Overview, server: Server, onReload: () => Promis
   const load = async () => {
     try { list = await api.vaultAcctList(server.id); failed = null; } catch (e) { list = []; failed = errText(e); }
     marks = new Map();
+    rules = undefined;
     verify = list.length && !server.ask_login && !pwLogin() ? "pending" : "none";
     if (verify === "pending") {
       api.vaultAcctVerify(server.id).then((r) => {
@@ -79,6 +82,15 @@ export function accountsCtl(ov: Overview, server: Server, onReload: () => Promis
         repaint();
       }).catch(() => { verify = "none"; repaint(); });
     }
+  };
+
+  /** Read, as administrator, how sshd treats the accounts (afterwards the rows are redrawn with the 로그인 방식 column). */
+  const loadRules = (accounts: ServerAccount[], privileged: boolean) => {
+    if (!privileged) { rules = null; return; }
+    const users = accounts.filter((a) => a.can_login).map((a) => a.name);
+    if (!users.length) { rules = null; return; }
+    rules = undefined;
+    api.accountLoginRules(server.id, users).then((r) => { rules = r ? new Map(r.map((x) => [x.user, x])) : null; repaint(); }).catch(() => { rules = null; repaint(); });
   };
 
   const when = (a: { changed_at: number | null; created_at: number }) => h("span", { class: "muted", title: a.changed_at ? t("ESS 가 마지막으로 바꾼 날") : t("등록한 날 (ESS 가 바꾼 적은 없습니다)") }, fmtDate(a.changed_at ?? a.created_at));
@@ -306,10 +318,33 @@ export function accountsCtl(ov: Overview, server: Server, onReload: () => Promis
       idle();
       pwCell = h("td", {}, holder);
     } else {
+      // not registered: one button under the 비밀번호 heading. A locked or empty account has nothing to register (it cannot log in
+      // with a password, or has none), so only its state is shown.
+      const st = srv && privileged ? srv.password : "unknown";
       pwCell = h("td", {}, h("div", { class: "va-pw" },
-        iconBtn(t("ESS에 등록"), t("이 계정의 비밀번호를 볼트에 보관합니다 (서버는 바꾸지 않습니다)"), () => void registerDialog(name), "btn small"),
-        srv && privileged && PW_STATE[srv.password]() ? h("span", { class: srv.password === "empty" ? "bad small" : "muted small", title: t("서버에 기록된 비밀번호 상태") }, PW_STATE[srv.password]()) : null));
+        st === "locked" ? h("span", { class: "muted", title: t("비밀번호로는 로그인할 수 없는 계정입니다 (키로만 접속하거나 서비스용 계정). 등록할 비밀번호가 없습니다.") }, t("잠김"))
+          : st === "empty" ? h("span", { class: "bad", title: t("비밀번호가 비어 있어 누구나 로그인할 수 있는 상태입니다. 서버에서 비밀번호를 정하거나 계정을 잠그세요.") }, t("비어 있음!"))
+          : iconBtn(t("등록"), t("이 계정이 지금 쓰는 비밀번호를 볼트에 보관합니다 (서버는 바꾸지 않습니다)"), () => void registerDialog(name), "btn small")));
     }
+
+    // 로그인 방식
+    const lm = loginMethodsOf(srv ?? ({ name, can_login: true, keys: null, password: "unknown" } as unknown as ServerAccount), (rules ?? undefined)?.get(name));
+    const chip = (text: string, cls: string, tip: string) => h("span", { class: `va-lm ${cls}`, title: tip }, text);
+    const lmKids: Node[] = [];
+    if (!srv || !privileged) lmKids.push(h("span", { class: "muted", title: t("관리자 권한으로 읽으면 보입니다") }, "—"));
+    else if (rules === undefined && lm === null) lmKids.push(h("span", { class: "muted" }, "…"));
+    else if (!lm) lmKids.push(h("span", { class: "muted", title: t("서버의 sshd 설정을 읽지 못했습니다 (sshd 를 찾지 못했거나 읽을 권한이 없습니다)") }, "—"));
+    else if (lm.none) lmKids.push(chip(t("불가"), "off", lm.none));
+    else if (lm.both) lmKids.push(chip(t("키 + 비밀번호"), "both", t("두 가지를 차례로 모두 통과해야 로그인됩니다 (서버 설정 AuthenticationMethods).")));
+    else {
+      if (lm.key === "yes") lmKids.push(chip(t("키"), "key", t("키로 로그인할 수 있습니다")));
+      if (lm.password === "yes") lmKids.push(chip(t("비밀번호"), "pw", t("비밀번호로 로그인할 수 있습니다")));
+      if (lm.key === "unknown" || lm.password === "unknown") lmKids.push(chip("?", "unk", [lm.key === "unknown" ? t("키 로그인 여부를 확인하지 못했습니다") : "", lm.password === "unknown" ? t("비밀번호 로그인 여부를 확인하지 못했습니다") : ""].filter(Boolean).join("\n")));
+      if (!lmKids.length) lmKids.push(chip(t("불가"), "off", [lm.keyWhy, lm.passwordWhy].filter(Boolean).join("\n")));
+    }
+    if (lm && !lm.none && lm.caveats.length) lmKids.push(h("span", { class: "va-lm-note", title: lm.caveats.join("\n") }, "ⓘ"));
+    const offTip = lm && !lm.none ? [lm.key === "no" ? `${t("키")}: ${lm.keyWhy}` : "", lm.password === "no" ? `${t("비밀번호")}: ${lm.passwordWhy}` : ""].filter(Boolean).join("\n") : "";
+    const lmCell = h("td", { title: offTip }, h("div", { class: "va-lms" }, ...lmKids));
 
     // date
     const dateKids: (Node | string | null)[] = [];
@@ -330,7 +365,7 @@ export function accountsCtl(ov: Overview, server: Server, onReload: () => Promis
     if (reg) acts.push(iconBtn(t("편집"), t("메모·알림 주기·sudo 권한 바꾸기, 목록에서 빼기"), () => void editDialog(reg, srv, privileged)));
     const actCell = h("td", { class: "va-act" }, ...acts);
 
-    return h("tr", { class: srv?.flags.length ? "flag" : "" }, nameCell, pwCell, dateCell, actCell);
+    return h("tr", { class: srv?.flags.length ? "flag" : "" }, nameCell, pwCell, lmCell, dateCell, actCell);
   };
 
   /** Show a stored password in place for a few seconds. */
@@ -363,7 +398,7 @@ export function accountsCtl(ov: Overview, server: Server, onReload: () => Promis
     return out;
   };
 
-  const head = () => h("tr", {}, ...[t("계정"), t("비밀번호"), t("변경일"), ""].map((c) => h("th", {}, c)));
+  const head = () => h("tr", {}, ...[t("계정"), t("비밀번호"), t("로그인 방식"), t("변경일"), ""].map((c) => h("th", {}, c)));
   const createButton = () => h("button", { class: "btn small", type: "button", title: t("서버에 새 계정을 실제로 만듭니다"), onclick: () => void createDialog() }, t("＋ 계정 만들기"));
   const hint = (): HTMLElement | null => {
     if (failed) return h("div", { class: "callout bad" }, failed);
@@ -372,5 +407,5 @@ export function accountsCtl(ov: Overview, server: Server, onReload: () => Promis
     return null;
   };
 
-  return { load, rows, head, createButton, hint, list: () => list };
+  return { load, loadRules, rows, head, createButton, hint, list: () => list };
 }

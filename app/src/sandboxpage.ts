@@ -243,7 +243,7 @@ function card(s: Sandbox): HTMLElement {
     h("div", { class: "sbx-actions" },
       st.running
         ? h("button", { class: "btn small", disabled: dis, onclick: () => void act(s, t("중지하는 중…"), () => api.sandboxStop(s.id)) }, t("중지"))
-        : h("button", { class: "btn small primary", disabled: dis || !st.exists || wsl?.state !== "ready", onclick: () => void act(s, t("시작하는 중…"), () => api.sandboxStart(s.id)) }, t("시작")),
+        : h("button", { class: "btn small primary", disabled: dis || !st.exists || wsl?.state !== "ready", onclick: () => void act(s, t("시작하는 중…"), () => api.sandboxStart(s.id), true) }, t("시작")),
       h("button", { class: "btn small", disabled: dis || !st.running, title: st.running ? t("서버 목록의 이 샌드박스로 터미널을 엽니다") : t("먼저 시작하세요"), onclick: () => nav.terminal(s.server_id) }, t("터미널")),
       h("button", { class: "btn small", disabled: dis || !st.running, title: st.running ? "" : t("먼저 시작하세요"), onclick: () => nav.report(s.server_id) }, t("보안 리포트")),
       scen.length ? h("button", { class: "btn small primary", "data-act": "check", disabled: dis || !st.running, title: st.running ? t("심어 둔 문제가 서버에서 아직 남아 있는지 확인합니다 (읽기만 하고 아무것도 바꾸지 않습니다)") : t("먼저 시작하세요"), onclick: () => void checkIt(s) }, t("✅ 해결 확인")) : null,
@@ -278,10 +278,24 @@ function scenarioTitle(id: string): string {
 /** Scenario titles seen so far, to name the chips of a sandbox card. */
 const known = new Map<string, ScenarioInfo>();
 
-async function act(s: Sandbox, label: string, f: () => Promise<unknown>) {
+/** `gauge`: a green bar with "<name> 실행 중" under 샌드박스 in the left menu while it starts, filled up when it is on. */
+async function act(s: Sandbox, label: string, f: () => Promise<unknown>, gauge = false) {
   busy.set(s.id, label);
   paint();
-  try { await f(); } catch (e) { toast(errText(e), "err"); }
+  const bg = `sandbox:run:${s.id}`;
+  let ramp = 0;
+  if (gauge) {
+    let pct = 6;
+    bgStart(bg, "sandbox", t("{0} 실행 중", s.name), pct, true);
+    // the length of a start is not known: creep towards 90 % and let the end fill the rest
+    ramp = window.setInterval(() => { pct += (90 - pct) * 0.07; bgSet(bg, pct); }, 500);
+  }
+  let ok = true;
+  try { await f(); } catch (e) { ok = false; toast(errText(e), "err"); }
+  if (gauge) {
+    window.clearInterval(ramp);
+    if (ok) { bgSet(bg, 100, t("{0} 켜졌습니다", s.name)); window.setTimeout(() => bgEnd(bg), 2500); } else bgEnd(bg);
+  }
   busy.delete(s.id);
   await refreshState();
   paint();

@@ -3478,3 +3478,23 @@ fn stored_passwords_are_compared_with_the_servers_records() {
     assert!(matches!(denied, Ok(None)) || denied.is_err(), "{denied:?}");
     sh(&format!("userdel -r {a} 2>/dev/null; userdel -r {b} 2>/dev/null; true"));
 }
+
+#[test]
+fn how_sshd_treats_each_account_is_read_from_the_servers_own_sshd() {
+    // the script asks the machine's own sshd (`sshd -T -C user=…`, default config), not the test sshd: all that can be
+    // checked is that every asked-for account gets its own block with the login settings in it
+    let Some(fx) = change_fixture_with("PubkeyAuthentication yes") else { return };
+    let t = Timeouts::default();
+    let users = vec!["root".to_string(), "nobody".to_string()];
+    let Some(got) = rt().block_on(ess_ssh::account_login_rules(&fx.server, &fx.key, &[], &users, Some(SUDO_PW), t)).unwrap() else {
+        eprintln!("skipped: this machine's sshd cannot print its settings here (no host keys or no default config)");
+        return;
+    };
+    assert_eq!(got.iter().map(|r| r.user.as_str()).collect::<Vec<_>>(), vec!["root", "nobody"], "{got:?}");
+    for r in &got {
+        assert!(r.values.iter().any(|(k, _)| k == "pubkeyauthentication"), "{r:?}");
+        assert!(r.values.iter().any(|(k, _)| k == "passwordauthentication"), "{r:?}");
+    }
+    // an odd name is refused before anything runs
+    assert!(rt().block_on(ess_ssh::account_login_rules(&fx.server, &fx.key, &[], &["a b".to_string()], Some(SUDO_PW), t)).is_err());
+}

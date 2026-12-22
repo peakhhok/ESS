@@ -278,10 +278,13 @@ window.setInterval(() => void refreshErrBadge(), 30_000);
 /** Thin progress bars under the pages whose long jobs are still running (see bgtasks.ts): drawn in place, no repaint of the menu. */
 function paintBg() {
   nav.querySelectorAll(".nav-prog").forEach((e) => e.remove());
+  nav.querySelectorAll(".has-prog-t").forEach((e) => e.classList.remove("has-prog-t"));
   const mark = (btn: Element, list: ReturnType<typeof bgActive>) => {
     const sum = bgSummary(list);
     const bar = h("span", { class: `nav-prog${sum.pct === null ? " indet" : ""}`, title: sum.label }, h("i", { style: sum.pct === null ? "" : `width:${sum.pct}%` }));
     btn.append(bar);
+    const shown = list.filter((x) => x.show);
+    if (shown.length) { btn.classList.add("has-prog-t"); btn.append(h("span", { class: "nav-prog nav-prog-t" }, shown.map((x) => x.label).join(" · "))); }
   };
   const byView = new Map<string, ReturnType<typeof bgActive>>();
   for (const x of bgActive()) byView.set(x.view, [...(byView.get(x.view) ?? []), x]);
