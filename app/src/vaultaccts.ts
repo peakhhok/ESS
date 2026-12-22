@@ -296,7 +296,7 @@ export function accountsCtl(ov: Overview, server: Server, onReload: () => Promis
     const roleCell = h("td", {}, h("div", { class: "va-roles" }, privileged && srv ? sudoBadge(roles) : null, srv ? roleTags(roles, { sudo: false }) : null));
     // like a line of /etc/passwd: UID, home folder, shell — each in its own place
     const idCell = h("td", {}, srv
-      ? h("div", { class: "va-pw-id muted small" }, h("span", { class: "va-uid" }, String(srv.uid)), h("span", { class: "va-home", title: srv.home }, srv.home || "—"), h("span", { class: "va-sh", title: srv.shell }, srv.shell || "—"))
+      ? h("div", { class: "va-pw-id muted small" }, h("span", { class: "va-uid" }, String(srv.uid)), h("span", { class: "va-hs", title: `${srv.home}\n${srv.shell}` }, `${srv.home || "—"} · ${srv.shell || "—"}`))
       : h("span", { class: "muted small" }, "—"));
 
     // password
