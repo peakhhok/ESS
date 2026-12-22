@@ -3,6 +3,7 @@ import "./style.css";
 import { api, errText, events, winLabel, type Overview } from "./api";
 import { aiIsOpen, mountAi, resetAi, setAiView, toggleAi } from "./aichat";
 import { chooseFirewallServer, renderFirewall } from "./firewallpage";
+import { renderDisks, renderGroups } from "./groupdisk";
 import { renderSudo } from "./sudopage";
 import { chooseSecurityServer, forgetSecuritySudo, renderSecurity } from "./securitypage";
 import { renderFleet } from "./fleetpage";
@@ -28,7 +29,7 @@ import { renderSandbox, sandboxMenuOn } from "./sandboxpage";
 
 import { t } from "./i18n";
 import { startIcons } from "./iconize";
-type View = "dashboard" | "servers" | "switch" | "netmap" | "netlab" | "sandbox" | "commands" | "logs" | "customlogs" | "status" | "security" | "saved" | "fleet" | "services" | "containers" | "updates" | "batch" | "certs" | "vulns" | "schedules" | "accounts" | "firewall" | "sudo" | "tools" | "esslog" | "org" | "orgdash" | "orgservers" | "orggrants" | "orgaudit" | "orgsessions" | "orgsettings" | "settings";
+type View = "dashboard" | "servers" | "switch" | "netmap" | "netlab" | "sandbox" | "commands" | "logs" | "customlogs" | "status" | "security" | "saved" | "fleet" | "services" | "containers" | "updates" | "batch" | "certs" | "vulns" | "schedules" | "accounts" | "groups" | "disks" | "firewall" | "sudo" | "tools" | "esslog" | "org" | "orgdash" | "orgservers" | "orggrants" | "orgaudit" | "orgsessions" | "orgsettings" | "settings";
 
 // The browser's own right-click menu (back, reload, save as, print, developer tools) means nothing in this app.
 // Menus the app draws itself call preventDefault first; what is left is plain space. Text fields and a selected
@@ -151,7 +152,7 @@ window.addEventListener("ess-goto", (e) => {
 window.addEventListener("ess-org-listed", () => { void load().then(() => { if (view === "servers") paintContent(); }).catch(() => {}); });
 const navDefault = () => (orgOn ? ["dashboard", "servers", "network", "sandbox", "security", "ops", "tools", "org", "esslog", "settings"] : NAV_DEFAULT);
 /** The pages inside the 서버 group, in this order. */
-const SERVER_PAGES: View[] = ["servers", "commands", "accounts", "logs", "customlogs", "status", "firewall", "sudo"];
+const SERVER_PAGES: View[] = ["servers", "commands", "accounts", "groups", "logs", "customlogs", "status", "disks", "firewall", "sudo"];
 const inServerGroup = (v: View) => SERVER_PAGES.includes(v);
 // Every group starts folded each time the app is opened: what was open when it was closed is not remembered.
 let serverFolded = true;
@@ -324,7 +325,7 @@ function paintNav() {
       h("span", { class: "nav-right" },
         h("span", { class: "fold", title: open ? t("접기") : t("펼치기") }, open ? "▾" : "▸")));
     const subItems: Record<string, HTMLElement> = {
-      servers: item("servers", t("🖥 서버 목록"), 0, true), commands: item("commands", t("⚡ 커스텀 명령어"), 0, true), accounts: item("accounts", t("👤 계정 관리"), 0, true),
+      servers: item("servers", t("🖥 서버 목록"), 0, true), commands: item("commands", t("⚡ 커스텀 명령어"), 0, true), accounts: item("accounts", t("👤 계정 관리"), 0, true), groups: item("groups", t("👥 그룹 관리"), 0, true), disks: item("disks", t("💽 디스크 관리"), 0, true),
       logs: item("logs", t("📜 서버 로그"), 0, true), customlogs: item("customlogs", t("🗂 커스텀 로그"), 0, true), status: item("status", t("📊 서버 상태"), 0, true), firewall: item("firewall", t("🛡 방화벽"), 0, true), sudo: item("sudo", t("🔑 sudo 권한"), 0, true),
     };
     // press and hold a page to move it within the group (the list is built before it is attached, so the scope finds it)
@@ -456,6 +457,8 @@ function paintContent() {
   else if (view === "vulns") renderVulns(content, autoOv, (id) => { chooseOpsServer("updates", id); view = "updates"; paintContent(); paintNav(); });
   else if (view === "schedules") renderSchedules(content, autoOv);
   else if (view === "accounts") renderAccounts(content, autoOv, reload);
+  else if (view === "groups") renderGroups(content, autoOv);
+  else if (view === "disks") renderDisks(content, autoOv);
   else if (view === "firewall") renderFirewall(content, autoOv);
   else if (view === "sudo") renderSudo(content, autoOv);
   else if (view === "tools") renderTools(content, overview);

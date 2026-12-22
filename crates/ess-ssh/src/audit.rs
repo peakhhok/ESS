@@ -158,6 +158,7 @@ fi
 while IFS=: read -r _n _p _u _g _c _h _s; do
   case "$_u" in ''|*[!0-9]*) continue;; esac
   echo "ESS_ACCT=$_n:$_u:$_g:$_h:$_s"
+  echo "ESS_GECOS=$_n:$_c"
 done </etc/passwd 2>/dev/null
 getent group sudo wheel admin adm docker lxd libvirt disk ess-root ess-admins 2>/dev/null | sed 's/^/ESS_GRP=/'
 if [ -r /etc/shadow ]; then
@@ -601,6 +602,8 @@ pub(crate) struct Facts {
     pub db: db::DbFacts,
     /// /etc/passwd: (name, uid, gid, home, shell)
     pub accts: Vec<(String, u32, u32, String, String)>,
+    /// The comment (GECOS) field of /etc/passwd by account name.
+    pub gecos: std::collections::HashMap<String, String>,
     /// (group, gid, members)
     pub groups: Vec<(String, u32, Vec<String>)>,
     /// /etc/shadow, without hashes: name -> (set|locked|empty, last change day, account end day)
@@ -852,6 +855,11 @@ pub(crate) fn parse_facts(out: &str) -> Facts {
                     if let (Ok(uid), Ok(gid)) = (uid.parse(), gid.parse()) {
                         f.accts.push((name.to_string(), uid, gid, home.to_string(), shell.to_string()));
                     }
+                }
+            }
+            "ESS_GECOS" => {
+                if let Some((n, c)) = v.split_once(':') {
+                    f.gecos.insert(n.to_string(), c.chars().take(120).collect());
                 }
             }
             "ESS_GRP" => {

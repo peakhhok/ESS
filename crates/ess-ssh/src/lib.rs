@@ -3,6 +3,7 @@
 //! authentication is done in memory, so no ssh-agent or temp key files are needed.
 
 mod account;
+mod groups;
 mod acctkey;
 mod aiexec;
 mod audit;
@@ -44,6 +45,7 @@ mod serial;
 mod terminal;
 mod vi;
 
+pub use groups::{dir_sizes, fs_usage, group_act, groups_list, DirSize, DirSizes, FsMount, GroupAction, GroupInfo, GroupsReport, UserBrief};
 pub use account::{account_act, account_history, account_info, name_ok as account_name_ok, AccountAction, AccountInfo, AccountReport, HomeAction, InfoSection, Verdict};
 pub use aiexec::{run_command, ExecResult, RunRequest};
 pub use audit::{account_list, facts_script, leave_out_internet_items, security_report, AccountList, Check, Grade, SecurityReport, Section};

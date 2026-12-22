@@ -34,6 +34,9 @@ pub struct AccountKey {
 pub struct Account {
     pub name: String,
     pub uid: u32,
+    /// The primary group number and the comment field of /etc/passwd (shown as `name:x:uid:gid:comment:home:shell`).
+    pub gid: u32,
+    pub comment: String,
     pub shell: String,
     pub home: String,
     /// Has a login shell (not nologin/false).
@@ -475,6 +478,8 @@ pub(crate) fn accounts_of(f: &Facts) -> Vec<Account> {
         out.push(Account {
             name: name.clone(),
             uid: *uid,
+            gid: *gid,
+            comment: f.gecos.get(name).cloned().unwrap_or_default(),
             shell: shell.clone(),
             home: home.clone(),
             can_login,

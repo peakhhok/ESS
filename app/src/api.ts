@@ -4,7 +4,7 @@ import { emit as tauriEmit, listen, type UnlistenFn } from "@tauri-apps/api/even
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 
 /** Commands whose answer is data (logs, files, chats) or is translated where it is drawn (the security report). */
-const AS_IS = new Set(["batch_stage", "batch_unstage", "batch_start", "batch_state", "batch_output", "batch_continue", "batch_stop", "batch_export_csv", "save_export", "batch_open_folder", "vuln_scan", "vuln_latest", "open_window", "window_count", "diagram_get", "diagram_save", "lab_templates", "lab_status", "lab_exec", "lab_check", "netlab_list", "netlab_start", "netlab_exec", "netlab_complete", "netlab_commands", "netlab_test", "netlab_solution", "netlab_graph", "netlab_ping", "security_report", "certs_list", "report_notes", "fetch_logs", "log_sources", "custom_log_list", "custom_log_files", "browser_list", "local_list", "local_roots", "browser_read_text", "browser_search", "chat_get", "chat_list", "ai_ask", "overview", "forward_list", "command_help", "terminal_write", "account_names", "account_history", "session_log_read", "session_log_list", "activity_list", "report_saved_list", "report_saved_latest", "services_list", "service_status", "containers_list", "container_logs", "updates_list", "account_list", "report_saved_read", "command_save", "command_delete", "command_order", "org_call", "serial_ports", "console_save", "console_delete", "rdp_save", "rdp_delete", "rdp_connect"]);
+const AS_IS = new Set(["batch_stage", "batch_unstage", "batch_start", "batch_state", "batch_output", "batch_continue", "batch_stop", "batch_export_csv", "save_export", "batch_open_folder", "vuln_scan", "vuln_latest", "open_window", "window_count", "diagram_get", "diagram_save", "lab_templates", "lab_status", "lab_exec", "lab_check", "netlab_list", "netlab_start", "netlab_exec", "netlab_complete", "netlab_commands", "netlab_test", "netlab_solution", "netlab_graph", "netlab_ping", "security_report", "certs_list", "report_notes", "fetch_logs", "log_sources", "custom_log_list", "custom_log_files", "browser_list", "local_list", "local_roots", "browser_read_text", "browser_search", "chat_get", "chat_list", "ai_ask", "overview", "forward_list", "command_help", "terminal_write", "account_names", "account_history", "session_log_read", "session_log_list", "activity_list", "report_saved_list", "report_saved_latest", "services_list", "service_status", "groups_list", "fs_usage", "dir_sizes", "containers_list", "container_logs", "updates_list", "account_list", "report_saved_read", "command_save", "command_delete", "command_order", "org_call", "serial_ports", "console_save", "console_delete", "rdp_save", "rdp_delete", "rdp_connect"]);
 
 /** `invoke`, with the sentences the backend wrote (Korean) shown in the language in use. */
 async function invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
@@ -677,6 +677,12 @@ export interface CertsReport { certs: CertInfo[]; privileged: boolean; openssl: 
 export interface CertsOutcome { report: CertsReport; admin: SshdAdmin | null }
 /** An account for a program, not a person (no login): listed apart so that "are they all locked?" can be seen at a glance. */
 export interface ServiceAccount { name: string; uid: number; shell: string; home: string; password: string; keys: number | null; flags: string[] }
+export interface GroupInfo { name: string; gid: number; members: string[]; primary: string[]; system: boolean; admin: boolean }
+export interface UserBrief { name: string; uid: number; gid: number; login: boolean }
+export interface GroupsReport { groups: GroupInfo[]; users: UserBrief[]; first_normal: number }
+export type GroupAction = { kind: "add_member"; group: string; user: string } | { kind: "remove_member"; group: string; user: string } | { kind: "create"; group: string } | { kind: "delete"; group: string };
+export interface FsMount { device: string; mount: string; size_kb: number; used_kb: number; avail_kb: number; percent: number }
+export interface DirSizes { sizes: { name: string; kb: number }[]; partial: string[]; timed_out: boolean; error: string | null }
 export interface AccountListReport { accounts: ServerAccount[]; services: ServiceAccount[]; privileged: boolean; admin: SshdAdmin; os: string | null }
 
 /** One line of the ESS 로그: something the user did in the app. */
@@ -763,6 +769,8 @@ export interface AccountKey { bits: number; kind: string; fingerprint: string; c
 export interface ServerAccount {
   name: string;
   uid: number;
+  gid: number;
+  comment: string;
   shell: string;
   home: string;
   can_login: boolean;
@@ -1067,6 +1075,10 @@ export const api = {
   recInstall: (serverId: string, sudoPassword: string | null) => invoke<RecChange>("rec_install", { serverId, sudoPassword, useLoginPassword: false }),
   recRemove: (serverId: string, keepData: boolean, sudoPassword: string | null) => invoke<RecChange>("rec_remove", { serverId, keepData, sudoPassword, useLoginPassword: false }),
   securityReport: (serverId: string, sudoPassword: string | null) => invoke<SecurityReport>("security_report", { serverId, sudoPassword }),
+  groupsList: (serverId: string) => invoke<GroupsReport>("groups_list", { serverId }),
+  groupAct: (serverId: string, action: GroupAction, sudoPassword: string | null) => invoke<OpResult>("group_act", { serverId, action, sudoPassword, useLoginPassword: false }),
+  fsUsage: (serverId: string) => invoke<FsMount[]>("fs_usage", { serverId }),
+  dirSizes: (serverId: string, dir: string, asAdmin: boolean, sudoPassword: string | null) => invoke<DirSizes>("dir_sizes", { serverId, dir, asAdmin, sudoPassword, useLoginPassword: false }),
   servicesList: (serverId: string) => invoke<ServicesReport>("services_list", { serverId }),
   serviceStatus: (serverId: string, name: string) => invoke<string>("service_status", { serverId, name }),
   serviceAction: (serverId: string, name: string, action: string, sudoPassword: string | null) => invoke<OpResult>("service_action", { serverId, name, action, sudoPassword, useLoginPassword: false }),

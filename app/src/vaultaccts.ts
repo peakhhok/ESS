@@ -55,21 +55,18 @@ function sudoPicker(current: SudoMode | null, canChange: boolean) {
   return { el, value: (): SudoMode => (inputs.find((i) => i.checked)?.value as SudoMode) ?? "none" };
 }
 
-/** One line of radio buttons: how the account may log in ("keep" = leave it as it is). */
-type LoginChoice = "keep" | "key" | "password" | "either" | "both" | "default";
-function loginPicker(current: LoginChoice, canChange: boolean) {
-  const name = `lm-${Math.random().toString(36).slice(2)}`;
-  const opts: [LoginChoice, string, string][] = [
-    ["keep", t("그대로"), t("지금 설정을 바꾸지 않습니다.")],
-    ["key", t("키만"), t("키로만 로그인할 수 있습니다. 비밀번호는 통하지 않습니다.")],
-    ["password", t("비밀번호만"), t("비밀번호로만 로그인할 수 있습니다. 키는 통하지 않습니다.")],
-    ["either", t("키 또는 비밀번호"), t("둘 중 하나로 로그인할 수 있습니다.")],
-    ["both", t("둘 다"), t("키와 비밀번호를 차례로 모두 통과해야 로그인할 수 있습니다.")],
-    ["default", t("서버 설정대로"), t("이 계정만의 설정을 지우고, 서버 전체 설정을 따릅니다.")],
-  ];
-  const inputs = opts.map(([v]) => h("input", { type: "radio", name, value: v, ...(v === current ? { checked: true } : {}), ...(canChange ? {} : { disabled: true }) }) as HTMLInputElement);
-  const el = h("div", { class: "va-sudo-pick" }, ...opts.map(([, label, tip], i) => h("label", { title: tip }, inputs[i], h("b", {}, label))));
-  return { el, value: (): LoginChoice => (inputs.find((i) => i.checked)?.value as LoginChoice) ?? "keep" };
+/** Two boxes on one line: how the account may log in. Ticked 키 = a key works, ticked 비밀번호 = the password works; at least one stays on. */
+type LoginChoice = "key" | "password" | "either" | "both";
+function loginPicker(current: LoginChoice | null, canChange: boolean) {
+  const mk = (label: string, tip: string, on: boolean) => {
+    const input = h("input", { type: "checkbox", ...(on ? { checked: true } : {}), ...(canChange ? {} : { disabled: true }) }) as HTMLInputElement;
+    return { input, el: h("label", { title: tip }, input, h("b", {}, label)) };
+  };
+  const key = mk(t("키"), t("체크하면 키로 로그인할 수 있습니다."), current === "key" || current === "either" || current === "both");
+  const pw = mk(t("비밀번호"), t("체크하면 비밀번호로 로그인할 수 있습니다."), current === "password" || current === "either" || current === "both");
+  const el = h("div", { class: "va-sudo-pick" }, key.el, pw.el);
+  const value = (): "key" | "password" | "either" | null => (key.input.checked && pw.input.checked ? "either" : key.input.checked ? "key" : pw.input.checked ? "password" : null);
+  return { el, value };
 }
 
 /**
@@ -245,13 +242,13 @@ export function accountsCtl(ov: Overview, server: Server, onReload: () => Promis
     const sudo = sudoPicker(current, known);
     const ur = rules?.get(a.user);
     const canLogin = !!srv?.can_login && !!ur;
-    const lm = loginPicker("keep", canLogin);
     const nowLogin = ur ? loginChoiceOf(ur) : null;
+    const lm = loginPicker(nowLogin, canLogin);
     await modal(t("'{0}' 계정 편집", a.user), h("div", {},
       field(t("메모"), note), pf.age,
       field(t("sudo 권한"), sudo.el, known ? (viaGroup ? t("이 계정은 서버의 관리자 그룹(sudo·wheel)에도 들어 있습니다. 둘 다 끄더라도 그 그룹의 권한은 ESS 가 바꾸지 않습니다.") : t("서버에 규칙 파일(/etc/sudoers.d/essrule-acct-…)을 써서 적용합니다. 둘 다 끄면 sudo 를 쓸 수 없습니다.")) : t("이 서버의 sudo 권한을 읽지 못해 바꿀 수 없습니다.")),
       field(t("로그인 방식"), lm.el, canLogin
-        ? t("지금: {0}. 바꾸면 이 계정에만 적용되는 설정을 서버에 씁니다 (검사하고, 로그인이 되는지 확인한 뒤 확정하며, 실패하면 되돌립니다).", nowLogin ? loginChoiceText(nowLogin) : t("알 수 없음"))
+        ? t("둘 다 켜면 둘 중 하나로 로그인할 수 있습니다. 하나는 꼭 켜 두세요. 바꾸면 이 계정에만 적용되는 설정을 서버에 씁니다 (검사하고, 로그인이 되는지 확인한 뒤 확정하며, 실패하면 되돌립니다).")
         : t("이 서버의 로그인 설정을 읽지 못했거나 로그인할 수 없는 계정이라 바꿀 수 없습니다.")),
       h("div", { style: "margin-top:10px" }, h("button", { class: "btn small danger", type: "button", onclick: async (ev: Event) => {
         if (!confirm(t("'{0}' 계정을 ESS 의 목록에서 뺄까요? 서버의 계정은 그대로 두고, 볼트에 보관한 비밀번호와 ESS 가 만든 키만 지웁니다.", a.user))) return;
@@ -273,7 +270,9 @@ export function accountsCtl(ov: Overview, server: Server, onReload: () => Promis
           }
         }
         const choice = lm.value();
-        if (canLogin && choice !== "keep" && choice !== nowLogin) {
+        const same = choice === nowLogin || (choice === "either" && nowLogin === "both");
+        if (canLogin && !same && nowLogin !== null) {
+          if (!choice) { toast(t("키와 비밀번호 중 하나는 켜 두어야 합니다. 로그인 방식은 바꾸지 않았습니다."), "err"); again(); return; }
           if (confirm(t("'{0}' 계정의 로그인 방식을 '{1}'(으)로 바꿉니다. 서버의 sshd 설정에 이 계정만의 항목을 쓰고, 검사한 뒤 새로 로그인해 보고 확정합니다. 진행할까요?", a.user, loginChoiceText(choice)))) {
             try {
               const r = await api.vaultAcctLoginMethod(server.id, a.user, choice);
@@ -318,9 +317,14 @@ export function accountsCtl(ov: Overview, server: Server, onReload: () => Promis
         accountFlagIcon(srv, [srv ? "" : t("서버의 계정 목록에서 찾지 못했습니다"), reg?.note ?? ""].filter(Boolean)),
         srv?.logged_in ? h("span", { class: "pill ok sr-on" }, t("접속 중")) : null));
     const roleCell = h("td", {}, h("div", { class: "va-roles" }, privileged && srv ? sudoBadge(roles) : null, srv ? roleTags(roles, { sudo: false }) : null));
-    // like a line of /etc/passwd: UID, home folder, shell — each in its own place
+    // one line of /etc/passwd (name:x:uid:gid:comment:home:shell), every field in its own colour
+    const f = (cls: string, text: string, tip: string) => h("span", { class: `pw-f ${cls}`, title: tip }, text);
+    const sep = () => h("span", { class: "pw-sep" }, ":");
     const idCell = h("td", {}, srv
-      ? h("div", { class: "va-pw-id muted small" }, h("span", { class: "va-uid" }, String(srv.uid)), h("span", { class: "va-hs", title: `${srv.home}\n${srv.shell}` }, `${srv.home || "—"} · ${srv.shell || "—"}`))
+      ? h("div", { class: "va-pw-id", title: `${srv.name}:x:${srv.uid}:${srv.gid}:${srv.comment}:${srv.home}:${srv.shell}` },
+        f("pw-n", srv.name, t("계정 이름")), sep(), f("pw-x", "x", t("비밀번호는 /etc/shadow 에 따로 있습니다")), sep(),
+        f("pw-u", String(srv.uid), t("UID (사용자 번호)")), sep(), f("pw-g", String(srv.gid), t("GID (기본 그룹 번호)")), sep(),
+        f("pw-c", srv.comment, t("설명(GECOS)")), sep(), f("pw-h", srv.home, t("홈 폴더")), sep(), f("pw-s", srv.shell, t("로그인 셸")))
       : h("span", { class: "muted small" }, "—"));
 
     // password
@@ -435,7 +439,7 @@ export function accountsCtl(ov: Overview, server: Server, onReload: () => Promis
     return out;
   };
 
-  const head = () => h("tr", {}, ...[t("계정"), t("권한"), "UID · " + t("홈 폴더") + " · " + t("셸"), t("비밀번호"), t("로그인 방식"), t("변경일"), ""].map((c) => h("th", {}, c)));
+  const head = () => h("tr", {}, ...[t("계정"), t("권한"), t("계정정보"), t("비밀번호"), t("로그인 방식"), t("변경일"), ""].map((c) => h("th", {}, c)));
   const createButton = () => h("button", { class: "btn small", type: "button", title: t("서버에 새 계정을 실제로 만듭니다"), onclick: () => void createDialog() }, t("＋ 계정 만들기"));
   const hint = (): HTMLElement | null => {
     if (failed) return h("div", { class: "callout bad" }, failed);

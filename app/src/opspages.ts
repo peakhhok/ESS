@@ -16,13 +16,13 @@ import { roleTags } from "./roles";
 import { csvField } from "./reportexport";
 import { accountsCtl } from "./vaultaccts";
 
-export type OpsPage = "services" | "containers" | "updates" | "vulns" | "schedules" | "accounts" | "certs";
+export type OpsPage = "services" | "containers" | "updates" | "vulns" | "schedules" | "accounts" | "certs" | "groups" | "disks";
 
 /** The server picked on each page (kept while the app runs). */
 const picked: Partial<Record<OpsPage, string>> = {};
 export function chooseOpsServer(page: OpsPage, id: string) { picked[page] = id; }
 
-interface Frame { page: OpsPage; main: HTMLElement; server: () => Server | null; sudo: SudoBar; repaint: () => void }
+export interface Frame { page: OpsPage; main: HTMLElement; server: () => Server | null; sudo: SudoBar; repaint: () => void }
 
 /** What a server answered the last time it was asked for administrator rights (kept while the app runs). */
 const adminIssue = new Map<string, "wrong_password" | "no_sudo" | "need_password">();
@@ -62,6 +62,8 @@ const DESC: Record<OpsPage, () => string> = {
   schedules: () => t("서버에 예약된 작업(cron·타이머·at)의 목록입니다."),
   accounts: () => t("서버의 계정 목록입니다. ESS 에 등록한 계정은 비밀번호·키를 여기서 보고 바꿉니다. 초록색 이름은 ESS 가 이 서버에 접속할 때 쓰는 계정입니다."),
   certs: () => t("서버가 가진 TLS 인증서와 만료일입니다."),
+  groups: () => t("서버의 그룹과 그 그룹에 들어 있는 계정입니다. 계정을 그룹에 넣고 뺄 수 있습니다."),
+  disks: () => t("서버의 폴더를 들여다보며 권한·소유자·용량을 봅니다. (읽기만 합니다)"),
 };
 
 function sudoBar(ov: Overview, page: OpsPage): SudoBar {
@@ -75,7 +77,7 @@ function sudoBar(ov: Overview, page: OpsPage): SudoBar {
 }
 
 /** Left: the servers; right: the page. `load` runs when a server is picked. */
-function frame(container: HTMLElement, ov: Overview, page: OpsPage, title: string, sub: string, load: (f: Frame, s: Server) => void, sideAction?: Node): void {
+export function frame(container: HTMLElement, ov: Overview, page: OpsPage, title: string, sub: string, load: (f: Frame, s: Server) => void, sideAction?: Node): void {
   clear(container);
   const servers = [...ov.servers].sort((a, b) => Number(a.jump_only) - Number(b.jump_only) || a.name.localeCompare(b.name));
   if (!servers.length) {
@@ -107,12 +109,12 @@ function frame(container: HTMLElement, ov: Overview, page: OpsPage, title: strin
 const STATES = new Set(["active", "inactive", "failed", "activating", "deactivating", "reloading", "running", "exited", "paused", "created", "enabled", "disabled", "static", "masked", "restarting", "dead"]);
 const cls = (v: string) => (STATES.has(v) ? v : "unknown");
 
-const head = (title: string, s: Server, ...extra: (Node | null)[]) => h("div", { class: "fw-head" }, h("div", { class: "fw-title" }, `${title} — ${s.name}`), h("span", { class: "spacer" }), ...extra);
-const waiting = (msg: string) => h("div", { class: "muted lg-pad" }, msg);
-const failed = (e: unknown, retry: () => void) => h("div", {}, h("div", { class: "callout bad lg-pad" }, t("서버에 연결하지 못했습니다: {0}", errText(e))), h("button", { class: "btn small", type: "button", onclick: retry }, t("다시 시도")));
+export const head = (title: string, s: Server, ...extra: (Node | null)[]) => h("div", { class: "fw-head" }, h("div", { class: "fw-title" }, `${title} — ${s.name}`), h("span", { class: "spacer" }), ...extra);
+export const waiting = (msg: string) => h("div", { class: "muted lg-pad" }, msg);
+export const failed = (e: unknown, retry: () => void) => h("div", {}, h("div", { class: "callout bad lg-pad" }, t("서버에 연결하지 못했습니다: {0}", errText(e))), h("button", { class: "btn small", type: "button", onclick: retry }, t("다시 시도")));
 /** Action buttons in fixed slots, so the same kind of button sits in the same place on every row. */
 const slots = (n: number, ...b: (Node | null)[]) => h("span", { class: `ops-acts slots-${n}` }, ...Array.from({ length: n }, (_, i) => b[i] ?? h("span", {})));
-const btn = (label: string, onclick: () => void, cls = "") => h("button", { class: `btn small ${cls}`, type: "button", onclick }, label);
+export const btn = (label: string, onclick: () => void, cls = "") => h("button", { class: `btn small ${cls}`, type: "button", onclick }, label);
 
 /** A message for a change that could not even start for lack of administrator rights. */
 function adminText(a: SshdAdmin): string {
@@ -124,7 +126,7 @@ function adminText(a: SshdAdmin): string {
 /** Ask, run, and report a change (service, container, updates). Returns true when it ran and succeeded. */
 let changing = false; // a change is running on a server: a second one waits (two apt runs at once would clash)
 
-async function change(f: Frame, s: Server, title: string, body: Node, confirm: string, danger: boolean, run: (pw: string | null) => Promise<OpResult>, done: () => void): Promise<void> {
+export async function change(f: Frame, s: Server, title: string, body: Node, confirm: string, danger: boolean, run: (pw: string | null) => Promise<OpResult>, done: () => void): Promise<void> {
   if (changing) { toast(t("다른 작업이 진행 중입니다. 끝난 뒤에 다시 시도하세요"), "err"); return; }
   const i = await modal(title, body, [{ label: t("취소"), kind: "ghost" }, { label: confirm, kind: danger ? "danger" : "primary" }]);
   if (i !== 1) return;

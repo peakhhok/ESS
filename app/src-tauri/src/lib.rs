@@ -3188,6 +3188,41 @@ async fn vaultacct_login_method(state: State<'_, AppState>, server_id: String, u
     logged(&state.svc, &server_id, "sshd", &format!("{user} 계정의 로그인 방식: {what}"), r)
 }
 
+/// The groups of a server and who is in them (read-only).
+#[tauri::command]
+async fn groups_list(state: State<'_, AppState>, server_id: String) -> R<ess_ssh::GroupsReport> {
+    let (server, key, via) = state.svc.terminal_target(&server_id).map_err(e)?;
+    ess_ssh::groups_list(&server, &key, &via, ess_ssh::Timeouts::default()).await.map_err(e)
+}
+
+/// Put an account into a group / take it out, make a group, delete one (administrator rights; refusals decided on the server).
+#[tauri::command]
+async fn group_act(state: State<'_, AppState>, server_id: String, action: ess_ssh::GroupAction, sudo_password: Option<String>, use_login_password: bool) -> R<ess_ssh::OpResult> {
+    let (server, key, via) = state.svc.terminal_target(&server_id).map_err(e)?;
+    let pw = pick_sudo(&state.svc, &server_id, &key, sudo_password, use_login_password);
+    let r = ess_ssh::group_act(&server, &key, &via, pw.as_deref(), &action, ess_ssh::Timeouts::default()).await;
+    match &r {
+        Ok(rep) => state.svc.record_change(&server_id, "group", &action.summary(), if rep.ok { "applied" } else { "not_applied" }, &rep.detail),
+        Err(err) => state.svc.record_change(&server_id, "group", &action.summary(), "error", &err.to_string()),
+    }
+    r.map_err(e)
+}
+
+/// How full the file systems of a server are (read-only).
+#[tauri::command]
+async fn fs_usage(state: State<'_, AppState>, server_id: String) -> R<Vec<ess_ssh::FsMount>> {
+    let (server, key, via) = state.svc.terminal_target(&server_id).map_err(e)?;
+    ess_ssh::fs_usage(&server, &key, &via, ess_ssh::Timeouts::default()).await.map_err(e)
+}
+
+/// The size of every entry of one folder (read-only; `as_admin` also measures what the login user may not read).
+#[tauri::command]
+async fn dir_sizes(state: State<'_, AppState>, server_id: String, dir: String, as_admin: bool, sudo_password: Option<String>, use_login_password: bool) -> R<ess_ssh::DirSizes> {
+    let (server, key, via) = state.svc.terminal_target(&server_id).map_err(e)?;
+    let pw = pick_sudo(&state.svc, &server_id, &key, sudo_password, use_login_password);
+    ess_ssh::dir_sizes(&server, &key, &via, pw.as_deref(), as_admin, &dir, ess_ssh::Timeouts::default()).await.map_err(e)
+}
+
 /// The sudo rules of a server: every file as it is, and the ones this app wrote as editable rules.
 #[tauri::command]
 async fn sudo_status(state: State<'_, AppState>, server_id: String, sudo_password: Option<String>, use_login_password: bool) -> R<ess_ssh::SudoStatus> {
@@ -3773,6 +3808,10 @@ pub fn run() {
             set_sudo,
             sshd_change,
             sshd_set,
+            groups_list,
+            group_act,
+            fs_usage,
+            dir_sizes,
             vaultacct_login_method,
             password_rotate,
             password_policy_set,
