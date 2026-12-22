@@ -2151,7 +2151,7 @@ async fn vaultacct_adopt(
         _ => return Err("unknown method".into()),
     };
     let sudo = rotation_sudo(&svc, &server_id, sudo_password.as_deref(), "");
-    let pw = zeroize::Zeroizing::new(if want_pw { policy.clone().unwrap_or_default().generate().map_err(e)? } else { String::new() });
+    let pw = zeroize::Zeroizing::new(if want_pw { policy.unwrap_or_default().generate().map_err(e)? } else { String::new() });
     let info = {
         let (s, sid, n, p, pol) = (svc.clone(), server_id.clone(), name.clone(), pw.clone(), policy);
         blocking(move || if p.is_empty() { s.account_add_keyonly(&sid, &n, pol) } else { s.account_add(&sid, &n, &p, "", pol) }).await?
