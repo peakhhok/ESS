@@ -155,7 +155,6 @@ fi
 
 # --- account inventory ---
 # (plain shell, no awk: a minimal image such as a fresh Fedora WSL rootfs may not have it, and without the account table the whole page would be empty)
-have awk || echo ESS_NOAWK=1
 while IFS=: read -r _n _p _u _g _c _h _s; do
   case "$_u" in ''|*[!0-9]*) continue;; esac
   echo "ESS_ACCT=$_n:$_u:$_g:$_h:$_s"
@@ -389,11 +388,38 @@ ca=$(grep -hsiE '^[[:space:]]*ClientAliveInterval[[:space:]]+[0-9]+' /etc/ssh/ss
 cm=$(grep -hsiE '^[[:space:]]*ClientAliveCountMax[[:space:]]+[0-9]+' /etc/ssh/sshd_config /etc/ssh/sshd_config.d/*.conf 2>/dev/null | head -1 | { read -r _k _v _; echo "$_v"; })
 echo "ESS_CLIENTALIVE=${ca:--} ${cm:--}"
 for f in /etc/profile /etc/bashrc /etc/bash.bashrc /etc/profile.d/*.sh; do
-  [ -f "$f" ] && awk -v F="$f" '/^[[:space:]]*(readonly[[:space:]]+|export[[:space:]]+)*TMOUT=[0-9]+/ { v=$0; sub(/.*TMOUT=/,"",v); sub(/[^0-9].*/,"",v); print "ESS_TMOUT=" F " " v }' "$f" 2>/dev/null
+  [ -f "$f" ] && [ -r "$f" ] && while IFS= read -r _l || [ -n "$_l" ]; do
+    _t=${_l#"${_l%%[![:space:]]*}"}
+    while :; do
+      case "$_t" in
+        readonly[[:space:]]*) _t=${_t#readonly};; export[[:space:]]*) _t=${_t#export};; *) break;;
+      esac
+      _t=${_t#"${_t%%[![:space:]]*}"}
+    done
+    case "$_t" in
+      TMOUT=[0-9]*) _v=${_l##*TMOUT=}; _v=${_v%%[!0-9]*}; echo "ESS_TMOUT=$f $_v";;
+    esac
+  done < "$f"
 done | head -4
-awk -F: '{c[$3]=c[$3] (c[$3]==""?"":",") $1; n[$3]++} END {for (u in n) if (n[u]>1) print "ESS_DUPUID=" u " " c[u]}' /etc/passwd 2>/dev/null | head -5
+{ _ln=0; while IFS=: read -r _n _x _u _r; do _ln=$((_ln+1)); [ -n "$_u" ] && echo "$_u $_ln $_n"; done < /etc/passwd; } 2>/dev/null | sort -k1,1 -k2,2n | {
+  _pu=""; _names=""; _cnt=0
+  while read -r _u _o _n; do
+    if [ "$_u" = "$_pu" ]; then _names="$_names,$_n"; _cnt=$((_cnt+1))
+    else [ "$_cnt" -gt 1 ] && echo "ESS_DUPUID=$_pu $_names"; _pu=$_u; _names=$_n; _cnt=1; fi
+  done
+  [ "$_cnt" -gt 1 ] && echo "ESS_DUPUID=$_pu $_names"
+} | head -5
 for f in /root/.bash_profile /root/.bashrc /root/.profile /etc/profile; do
-  [ -r "$f" ] && awk -v F="$f" '/^[[:space:]]*(export[[:space:]]+)?PATH=/ { v=$0; sub(/^[^=]*=/,"",v); gsub(/["\047]/,"",v); sub(/[[:space:]]*#.*/,"",v); gsub(/\$\{?PATH\}?/,"X",v); n=split(v,a,":"); for (i=1;i<=n;i++) if (a[i]=="." || a[i]=="") { print "ESS_PATHDOT=" F ":" NR ": " $0; break } }' "$f" 2>/dev/null
+  [ -r "$f" ] && { _ln=0; while IFS= read -r _l || [ -n "$_l" ]; do
+    _ln=$((_ln+1)); _t=${_l#"${_l%%[![:space:]]*}"}
+    case "$_t" in export[[:space:]]*) _t=${_t#export}; _t=${_t#"${_t%%[![:space:]]*}"};; esac
+    case "$_t" in PATH=*) ;; *) continue;; esac
+    _v=${_l#*=}; _v=$(printf '%s' "$_v" | tr -d "\"'")
+    case "$_v" in *"#"*) _v=${_v%%"#"*}; _v=${_v%"${_v##*[![:space:]]}"};; esac
+    _v=$(printf '%s' "$_v" | sed 's/\$[{]\{0,1\}PATH[}]\{0,1\}/X/g')
+    [ -n "$_v" ] || continue
+    case ":$_v:" in *:.:*|*::*) echo "ESS_PATHDOT=$f:$_ln: $_l";; esac
+  done < "$f"; }
 done | head -4
 stat -c "ESS_ROOTHOME=%a %U:%G" /root 2>/dev/null
 [ -f /etc/hosts.equiv ] && echo "ESS_RHOSTS=/etc/hosts.equiv $(grep -c '^[[:space:]]*[^#[:space:]]' /etc/hosts.equiv 2>/dev/null)"
@@ -424,12 +450,16 @@ elif have netstat; then
   $T netstat -tulnp 2>/dev/null | grep -E '^(tcp|udp)' | head -150 | sed 's/^/ESS_NETSTAT=/'
 else
   for p in tcp tcp6 udp udp6; do
-    [ -r /proc/net/$p ] && awk -v proto=$p 'function h2d(s,  i,n){n=0;for(i=1;i<=length(s);i++)n=n*16+index("0123456789ABCDEF",substr(s,i,1))-1;return n}
-      FNR>1 { split($2,a,":"); st=$4; if (proto ~ /^tcp/ && st!="0A") next; if (proto ~ /^udp/ && st!="07") next;
-        addr=a[1]; scope="ip";
-        if (length(addr)==8) { if (addr=="00000000") scope="wild"; else if (substr(addr,7,2)=="7F") scope="lo" }
-        else if (length(addr)==32) { if (addr=="00000000000000000000000000000000") scope="wild"; else if (addr=="00000000000000000000000001000000") scope="lo" }
-        print "ESS_PROCNET=" proto " " scope " " h2d(a[2]) }' /proc/net/$p 2>/dev/null
+    [ -r /proc/net/$p ] || continue
+    { read -r _h; while read -r _sl _la _ra _st _; do
+        case "$p" in tcp*) [ "$_st" = 0A ] || continue;; udp*) [ "$_st" = 07 ] || continue;; esac
+        _ad=${_la%:*}; _po=${_la##*:}; _sc=ip
+        case ${#_ad} in
+          8) case "$_ad" in 00000000) _sc=wild;; ??????7F) _sc=lo;; esac;;
+          32) case "$_ad" in 00000000000000000000000000000000) _sc=wild;; 00000000000000000000000001000000) _sc=lo;; esac;;
+        esac
+        echo "ESS_PROCNET=$p $_sc $((0x$_po))"
+      done; } < /proc/net/$p 2>/dev/null
   done
 fi
 echo ESS_STAGE=ports
@@ -452,8 +482,12 @@ done
 if have getenforce; then echo "ESS_SELINUX=$(getenforce 2>/dev/null)"; fi
 if have aa-status; then aa-status --enabled >/dev/null 2>&1 && echo ESS_APPARMOR=1; elif [ -d /sys/kernel/security/apparmor ]; then echo ESS_APPARMOR=1; fi
 if have timedatectl; then echo "ESS_NTP=$(timedatectl show -p NTPSynchronized --value 2>/dev/null)"; fi
-df -P 2>/dev/null | awk 'NR>1 && $5+0>=85 && $1 !~ /^(tmpfs|devtmpfs|overlay|squashfs|none)/ {print $6 " " $5}' | head -5 | while read -r m p; do
-  o=$(awk -v m="$m" '$2==m {o=$4} END {print o}' /proc/mounts 2>/dev/null)
+df -P 2>/dev/null | { read -r _h; while read -r _fs _b _u _a _pc _m _; do
+  case "$_fs" in tmpfs*|devtmpfs*|overlay*|squashfs*|none*) continue;; esac
+  _p=${_pc%%%*}; case "$_p" in ""|*[!0-9]*) continue;; esac
+  [ "$_p" -ge 85 ] && echo "$_m $_pc"
+done; } | head -5 | while read -r m p; do
+  o=""; [ -r /proc/mounts ] && while read -r _d _mp _ty _op _; do [ "$_mp" = "$m" ] && o=$_op; done < /proc/mounts
   case ",$o," in *,ro,*) echo "ESS_DISK=$m $p ro";; *) echo "ESS_DISK=$m $p";; esac
 done
 echo ESS_STAGE=system
@@ -2115,9 +2149,6 @@ pub(crate) fn build_report(
     if let Some(e) = facts.env_label() {
         notes.push(format!("이 서버는 {e} 입니다. 이 환경에서 해당하지 않는 항목(접근 제한 장치, 시간 동기화, 읽기 전용 디스크 용량 등)은 \"해당 없음\"으로 두고 점수에서 뺐습니다."));
     }
-    if facts.raw.contains_key("NOAWK") {
-        notes.push("이 서버에는 awk 가 없어 일부 세부 항목(로그인 유휴 시간 제한, 중복 UID, PATH, 디스크 사용량, 데이터베이스 설정 등)을 읽지 못했습니다. [운용 도구] 에서 awk(gawk) 를 설치하면 더 정확히 점검됩니다.".into());
-    }
     if !facts.complete {
         let missing: Vec<&str> = [("permissions", "계정"), ("login", "로그인 보호"), ("password", "비밀번호 정책"), ("updates", "업데이트"), ("ports", "열린 포트"), ("db", "데이터베이스"), ("system", "시스템")]
             .iter()
@@ -2695,9 +2726,10 @@ ESS_SYSCTL=kernel.randomize_va_space 2\nESS_NTP=yes\nESS_APPARMOR=1\nESS_END\n";
 
     #[cfg(unix)]
     #[test]
-    fn the_accounts_are_read_even_on_a_machine_without_awk() {
-        // a minimal image (a fresh Fedora WSL rootfs, say) can lack awk: the account table must not depend on it
+    fn the_report_reads_the_same_on_a_machine_without_awk() {
+        // a minimal image (a fresh Fedora WSL rootfs, say) can lack awk: nothing in the readings may depend on it
         let dir = std::env::temp_dir().join(format!("ess-noawk-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         for d in ["/usr/bin", "/bin"] {
             let Ok(rd) = std::fs::read_dir(d) else { continue };
@@ -2707,22 +2739,32 @@ ESS_SYSCTL=kernel.randomize_va_space 2\nESS_NTP=yes\nESS_APPARMOR=1\nESS_END\n";
                 let _ = std::os::unix::fs::symlink(e.path(), dir.join(&n));
             }
         }
-        let o = std::process::Command::new("/bin/sh").arg("-c").arg(SCRIPT).env("PATH", &dir).output().unwrap();
-        let out = String::from_utf8_lossy(&o.stdout);
-        let f = parse_facts(&out);
-        assert!(f.raw.contains_key("NOAWK"), "the missing awk is noticed");
-        assert!(f.accts.iter().any(|a| a.0 == "root" && a.1 == 0), "root is read without awk: {out}");
+        let run = |path: Option<&std::path::Path>| {
+            let mut c = std::process::Command::new("/bin/sh");
+            c.arg("-c").arg(SCRIPT);
+            if let Some(p) = path { c.env("PATH", p); }
+            let o = c.output().unwrap();
+            (String::from_utf8_lossy(&o.stdout).to_string(), String::from_utf8_lossy(&o.stderr).to_string())
+        };
+        let (without, err) = run(Some(&dir));
+        let (with, _) = run(None);
+        assert!(!err.contains("awk"), "something still calls awk: {err}");
+        let f = parse_facts(&without);
+        assert!(f.accts.iter().any(|a| a.0 == "root" && a.1 == 0), "root is read without awk: {without}");
         assert!(accounts_of(&f).iter().any(|a| a.name == "root"));
         let r = build_report(&f, None, None, Admin::Root, f.root, "root", vec![]);
-        assert!(r.notes.iter().any(|n| n.contains("awk")), "{:?}", r.notes);
-        // the checks behind the basic checklist read the same with and without awk (a check that reads nothing would look fine)
-        let with = std::process::Command::new("/bin/sh").arg("-c").arg(SCRIPT).output().unwrap();
-        let with = String::from_utf8_lossy(&with.stdout).to_string();
+        assert!(!r.notes.iter().any(|n| n.contains("awk")), "no note about a missing awk is needed any more: {:?}", r.notes);
+        // every reading is the same with and without awk (a check that reads nothing would look fine)
         let keep = |t: &str| -> Vec<String> {
-            t.lines().filter(|l| ["ESS_UID0=", "ESS_EMPTYPW=", "ESS_ROOTPW=", "ESS_LOGINUSER=", "ESS_SUDOGRP=", "ESS_PWACCT=", "ESS_LOGINDEFS=", "ESS_UMASK=", "ESS_ACCT=", "ESS_SH=", "ESS_BANNER=", "ESS_CLIENTALIVE="].iter().any(|k| l.starts_with(k))).map(str::to_string).collect()
+            let mut v: Vec<String> = t.lines().filter(|l| l.starts_with("ESS_") && !l.starts_with("ESS_LOGIN=") && !l.starts_with("ESS_WHO=") && !l.starts_with("ESS_UPTIME") && !l.starts_with("ESS_LISTEN=") && !l.starts_with("ESS_STAGE=") && !l.starts_with("ESS_NOW=")).map(str::to_string).collect();
+            v.sort();
+            v
         };
-        assert!(!keep(&with).is_empty());
-        assert_eq!(keep(&out), keep(&with), "the readings differ without awk");
+        assert!(keep(&with).len() > 20, "{with}");
+        let (a, b) = (keep(&without), keep(&with));
+        let only_without: Vec<&String> = a.iter().filter(|l| !b.contains(l)).collect();
+        let only_with: Vec<&String> = b.iter().filter(|l| !a.contains(l)).collect();
+        assert!(only_without.is_empty() && only_with.is_empty(), "the readings differ without awk\nonly without awk: {only_without:?}\nonly with awk: {only_with:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -913,6 +913,41 @@ ESS_DB_DIR=postgres 700 postgres:postgres /var/lib/postgresql/16/main\n",
             let _ = std::fs::remove_dir_all(&root);
         }
 
+        /// A PATH that has everything except awk (a minimal image, such as a fresh Fedora WSL rootfs).
+        fn path_without_awk(tag: &str) -> std::path::PathBuf {
+            let dir = std::env::temp_dir().join(format!("ess-dbnoawk-{tag}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            for d in ["/usr/bin", "/bin"] {
+                let Ok(rd) = std::fs::read_dir(d) else { continue };
+                for e in rd.flatten() {
+                    let n = e.file_name().to_string_lossy().to_string();
+                    if n.contains("awk") { continue; }
+                    let _ = std::os::unix::fs::symlink(e.path(), dir.join(&n));
+                }
+            }
+            dir
+        }
+
+        #[test]
+        fn the_script_gives_the_same_answer_on_a_machine_without_awk() {
+            use std::io::Write;
+            let root = fake_root("noawk");
+            let bin = path_without_awk("db");
+            let script = format!("ESS_DBROOT={}\nexport ESS_DBROOT\n{}", root.display(), include_str!("audit_db.sh"));
+            let mut child = std::process::Command::new("/bin/sh").arg("-s").env("PATH", &bin).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().unwrap();
+            child.stdin.take().unwrap().write_all(script.as_bytes()).unwrap();
+            let o = child.wait_with_output().unwrap();
+            let without = String::from_utf8_lossy(&o.stdout).into_owned();
+            assert!(!String::from_utf8_lossy(&o.stderr).contains("not found"), "{}", String::from_utf8_lossy(&o.stderr));
+            judge(&without);
+            // the very same lines as with awk (the programs found on this machine may differ only in the ESS_DB_BIN/PROC lines)
+            let keep = |t: &str| -> Vec<String> { t.lines().filter(|l| !l.starts_with("ESS_DB_BIN=") && !l.starts_with("ESS_DB_PROC=") && !l.starts_with("ESS_DB_BACKUPJOB=timer")).map(str::to_string).collect() };
+            assert_eq!(keep(&without), keep(&run_gnu(&root)), "the readings differ without awk");
+            let _ = std::fs::remove_dir_all(&root);
+            let _ = std::fs::remove_dir_all(&bin);
+        }
+
         #[test]
         fn the_script_gives_the_same_answer_with_busybox_tools() {
             let Some(tools) = crate::testsh::busybox_tools("db") else { return };
