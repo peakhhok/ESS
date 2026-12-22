@@ -66,7 +66,7 @@ function loginPicker(current: LoginChoice | null, canChange: boolean) {
   const pw = mk(t("비밀번호"), t("체크하면 비밀번호로 로그인할 수 있습니다."), current === "password" || current === "either" || current === "both");
   const el = h("div", { class: "va-sudo-pick" }, key.el, pw.el);
   const value = (): "key" | "password" | "either" | null => (key.input.checked && pw.input.checked ? "either" : key.input.checked ? "key" : pw.input.checked ? "password" : null);
-  return { el, value };
+  return { el, value, key: key.input, pw: pw.input };
 }
 
 /**
@@ -239,6 +239,11 @@ export function accountsCtl(ov: Overview, server: Server, onReload: () => Promis
     const mkPw = h("input", { type: "checkbox" }) as HTMLInputElement;
     const keepPw = h("input", { type: "password", autocomplete: "off", placeholder: t("(선택) 지금 쓰는 비밀번호를 볼트에 보관") }) as HTMLInputElement;
     const way = (box: HTMLInputElement, title: string, tip: string) => h("label", { class: "va-adopt-opt" }, box, h("span", {}, h("b", {}, title), h("span", { class: "muted small" }, ` — ${tip}`)));
+    // a way in that the login method forbids is no way in: making a key turns 키 on there (and 비밀번호 for a password)
+    if (canLogin) {
+      mkKey.addEventListener("change", () => { if (mkKey.checked) lm.key.checked = true; });
+      mkPw.addEventListener("change", () => { if (mkPw.checked) lm.pw.checked = true; });
+    }
     const wayField: Node | null = a ? null : noWay
       ? field(t("로그인 수단 만들기"), h("div", {},
         way(mkKey, t("키"), t("ESS 가 이 계정 전용 키를 만들어 서버에 넣습니다. 비밀번호는 필요 없습니다.")),

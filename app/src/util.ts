@@ -119,7 +119,10 @@ export function modal(title: string, content: Node, actions: ModalAction[], opts
 }
 
 export function field(label: string, input: HTMLElement, hint?: string): HTMLElement {
-  return h("label", { class: "field" }, h("span", { class: "label" }, label), input, hint ? h("span", { class: "hint" }, hint) : null);
+  // A <label> hands a click anywhere inside it to its first control, so a group of checkboxes or buttons must not sit in one:
+  // pressing the empty space beside them would tick the first box. Only a single plain control gets a label.
+  const single = ["INPUT", "SELECT", "TEXTAREA"].includes(input.tagName);
+  return h(single ? "label" : "div", { class: "field" }, h("span", { class: "label" }, label), input, hint ? h("span", { class: "hint" }, hint) : null);
 }
 
 /** `min`: the shortest password the place accepts (the vault takes 8, an organization file 10). */
