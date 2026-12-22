@@ -1996,3 +1996,5 @@ body.srv-sorting { cursor: grabbing; user-select: none; }
 .sr-svc table { width: 100%; table-layout: fixed; }
 .sr-svc th:nth-child(1) { width: 46%; } .sr-svc th:nth-child(2) { width: 9%; } .sr-svc th:nth-child(3) { width: 21%; } .sr-svc th:nth-child(4) { width: 12%; } .sr-svc th:nth-child(5) { width: 12%; }
 .sr-svc td { overflow-wrap: anywhere; }
+.sr-svc td .muted, .sr-svc td.muted, .sr-svc td.bad { font-size: inherit; }
+.sr-svc td { vertical-align: middle; }

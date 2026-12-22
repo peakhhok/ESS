@@ -206,7 +206,8 @@ pub(crate) fn parse_status(stdout: &str, gave_password: bool) -> SshdStatus {
             .filter(|l| !l.starts_with("ESS_T_RC="))
             .filter_map(|l| {
                 let (k, v) = l.split_once(' ').unwrap_or((l, ""));
-                (!k.is_empty() && k.chars().all(|c| c.is_ascii_alphanumeric())).then(|| (k.to_string(), v.trim().to_string()))
+                // OpenSSH 10 prints the names as written in the manual (`PasswordAuthentication`), older versions in lower case
+                (!k.is_empty() && k.chars().all(|c| c.is_ascii_alphanumeric())).then(|| (k.to_ascii_lowercase(), v.trim().to_string()))
             })
             .collect();
         // `sshd -T` always prints these; without any of them what came back is not the configuration (a warning, an error
@@ -1372,6 +1373,18 @@ pub async fn sshd_apply_unconfirmed(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_setting_names_are_read_in_either_case() {
+        // OpenSSH 10 writes `PasswordAuthentication yes`, older versions `passwordauthentication yes`
+        let out = "ESS_SSHD=/usr/sbin/sshd\nESS_UID=1000\nESS_T_BEGIN\nPort 22200\nAddressFamily any\nListenAddress 127.0.0.1:22200\nPermitRootLogin prohibit-password\nPasswordAuthentication yes\nPubkeyAuthentication yes\nESS_T_RC=0\nESS_T_END\n";
+        let st = parse_status(out, false);
+        assert!(matches!(st.admin, Admin::Sudo), "{:?}", st.admin);
+        let eff = st.effective.expect("settings");
+        assert_eq!(first(&eff, "passwordauthentication"), Some("yes"));
+        assert_eq!(first(&eff, "port"), Some("22200"));
+        assert!(st.findings.iter().any(|f| f.title.contains("비밀번호 로그인")), "{:?}", st.findings.iter().map(|f| &f.title).collect::<Vec<_>>());
+    }
+
     #[test]
     fn an_empty_answer_with_exit_code_zero_is_not_taken_for_settings() {
         let out = "ESS_SSHD=/usr/sbin/sshd\nESS_UID=0\nESS_T_BEGIN\nESS_T_RC=0\nESS_T_END\nESS_F_BEGIN\nESS_F_END\n";

@@ -267,7 +267,7 @@ const NFT_TARGET_FN: &str = r#"nft_target() {
 const SSH_PORTS_FN: &str = r#"ssh_ports() {
   if [ -n "$SSHPORTS" ]; then echo $SSHPORTS; return; fi
   _p=""
-  command -v sshd >/dev/null 2>&1 && _p=$(sshd -T 2>/dev/null | awk '$1=="port"{print $2}')
+  command -v sshd >/dev/null 2>&1 && _p=$(sshd -T 2>/dev/null | while read -r _k _v _; do case "$_k" in [Pp][Oo][Rr][Tt]) echo "$_v";; esac; done)
   [ -n "$_p" ] || _p=$(ss -tlnp 2>/dev/null | awk 'NR>1 && /"sshd"/ {n=split($4,a,":"); print a[n]}' | sort -u)
   [ -n "$_p" ] || _p=$(netstat -tlnp 2>/dev/null | awk '/sshd/ && $1 ~ /^tcp/ {n=split($4,a,":"); print a[n]}' | sort -u)
   if [ -z "$_p" ] && command -v sshd >/dev/null 2>&1 && [ -f /etc/ssh/sshd_config ]; then
