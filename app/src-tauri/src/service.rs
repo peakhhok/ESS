@@ -107,11 +107,13 @@ pub struct AccountInfo {
     pub pending: bool,
     /// The key this account logs in with (an entry of the vault's keys), if it has one of its own.
     pub key_id: Option<String>,
+    /// The vault keeps a password for it (false = a key-only account that ESS registered without one).
+    pub has_password: bool,
 }
 
 impl AccountInfo {
     fn of(a: &ess_core::ManagedAccount, now: u64) -> Self {
-        Self { id: a.id.clone(), user: a.user.clone(), note: a.note.clone(), created_at: a.created_at, changed_at: a.changed_at, policy: a.policy, due: a.due(now), pending: a.next_password.is_some(), key_id: a.key_id.clone() }
+        Self { id: a.id.clone(), user: a.user.clone(), note: a.note.clone(), created_at: a.created_at, changed_at: a.changed_at, policy: a.policy, due: a.due(now), pending: a.next_password.is_some(), key_id: a.key_id.clone(), has_password: !a.password.expose().is_empty() }
     }
 }
 
@@ -1011,12 +1013,23 @@ impl Service {
 
     /// Register an account (nothing is changed on the server: the user types the password the account has now).
     pub fn account_add(&self, server_id: &str, user: &str, password: &str, note: &str, policy: Option<ess_core::pwpolicy::PasswordPolicy>) -> Result<AccountInfo> {
+        self.account_add_with(server_id, user, password, note, policy, false)
+    }
+
+    /// Register an account that logs in with a key only: the vault keeps no password for it (an empty one).
+    pub fn account_add_keyonly(&self, server_id: &str, user: &str, policy: Option<ess_core::pwpolicy::PasswordPolicy>) -> Result<AccountInfo> {
+        self.account_add_with(server_id, user, "", "", policy, true)
+    }
+
+    fn account_add_with(&self, server_id: &str, user: &str, password: &str, note: &str, policy: Option<ess_core::pwpolicy::PasswordPolicy>, allow_empty: bool) -> Result<AccountInfo> {
         no_personal_vault()?;
         let user = user.trim();
         if !ess_ssh::valid_login_name(user) {
             return Err(Error::Invalid("계정 이름은 영문자·숫자와 . _ - 만 쓸 수 있습니다.".into()));
         }
-        account_password_ok(password)?;
+        if !(allow_empty && password.is_empty()) {
+            account_password_ok(password)?;
+        }
         if let Some(p) = &policy {
             p.validate()?;
         }
@@ -1225,14 +1238,17 @@ impl Service {
                     }
                 }
                 for a in v.data.accounts.get(&s.id).map(|l| l.as_slice()).unwrap_or(&[]) {
-                    let mut p = mk("password", &a.user, Some(&a.id));
-                    p.changed_at = a.changed_at.unwrap_or(a.created_at);
-                    p.due = a.due(t);
-                    if s.ask_login {
-                        p.eligible = false;
-                        p.why = "‘계정 없이 연결’ 서버입니다.".into();
+                    // a key-only account has no password of its own to rotate
+                    if !a.password.expose().is_empty() {
+                        let mut p = mk("password", &a.user, Some(&a.id));
+                        p.changed_at = a.changed_at.unwrap_or(a.created_at);
+                        p.due = a.due(t);
+                        if s.ask_login {
+                            p.eligible = false;
+                            p.why = "‘계정 없이 연결’ 서버입니다.".into();
+                        }
+                        out.push(p);
                     }
-                    out.push(p);
                     if let Some(k) = a.key_id.as_deref().and_then(|k| v.data.key(k).ok()) {
                         let mut it = mk("key", &a.user, Some(&a.id));
                         it.label = k.label.clone();
@@ -1252,7 +1268,7 @@ impl Service {
     pub fn accounts_with_passwords(&self, server_id: &str) -> Result<(Vec<(String, String)>, Option<zeroize::Zeroizing<String>>)> {
         let items = self.with_vault(|v| {
             v.data.server(server_id)?;
-            Ok(v.data.accounts.get(server_id).map(|l| l.iter().filter(|a| a.next_password.is_none()).map(|a| (a.user.clone(), a.password.expose().to_string())).collect()).unwrap_or_default())
+            Ok(v.data.accounts.get(server_id).map(|l| l.iter().filter(|a| a.next_password.is_none() && !a.password.expose().is_empty()).map(|a| (a.user.clone(), a.password.expose().to_string())).collect()).unwrap_or_default())
         })?;
         Ok((items, self.sudo_password(server_id)?))
     }
@@ -1303,6 +1319,9 @@ impl Service {
         let (mut server, key, via) = self.terminal_target(server_id)?;
         let (user, pw) = self.with_vault(|v| {
             let a = v.data.accounts.get(server_id).and_then(|l| l.iter().find(|a| a.id == account_id)).ok_or_else(|| Error::NotFound("account".into()))?;
+            if a.password.expose().is_empty() {
+                return Err(Error::Invalid("이 계정은 키로만 등록되어 있어 보관한 비밀번호가 없습니다.".into()));
+            }
             Ok((a.user.clone(), a.password.expose().to_string()))
         })?;
         server.user = user.clone();
@@ -1938,7 +1957,7 @@ impl Service {
                 return Ok(Some(zeroize::Zeroizing::new(p.expose().to_string())));
             }
             let Ok(srv) = v.data.server(server_id) else { return Ok(None) };
-            Ok(v.data.accounts.get(server_id).and_then(|l| l.iter().find(|a| a.user == srv.user)).map(|a| zeroize::Zeroizing::new(a.password.expose().to_string())))
+            Ok(v.data.accounts.get(server_id).and_then(|l| l.iter().find(|a| a.user == srv.user && !a.password.expose().is_empty())).map(|a| zeroize::Zeroizing::new(a.password.expose().to_string())))
         })
     }
 
@@ -3519,6 +3538,31 @@ mod tests {
         let kid = first_key(&s);
         let other = s.add_server(input(&kid)).unwrap();
         assert!(s.terminal_target_typed(&other, "guest", "pw").is_err());
+    }
+
+    #[test]
+    fn an_account_registered_by_key_only_keeps_no_password_and_is_left_out_of_password_work() {
+        let (s, _d) = svc();
+        s.create("a-long-password").unwrap();
+        s.generate_key("k").unwrap();
+        let kid = s.overview().unwrap().keys[0].id.clone();
+        let sid = s.add_server(input(&kid)).unwrap();
+        let a = s.account_add_keyonly(&sid, "tester", None).unwrap();
+        assert!(!a.has_password);
+        assert!(s.account_add_keyonly(&sid, "tester", None).is_err(), "no duplicates");
+        assert!(s.account_add_keyonly(&sid, "bad name", None).is_err());
+        // an ordinary registration still needs a password
+        assert!(s.account_add(&sid, "svc", "", "", None).is_err());
+        let b = s.account_add(&sid, "svc", "svc-secret-1", "", None).unwrap();
+        assert!(b.has_password);
+        // password checks and the rotation list only take the account that has one
+        let (items, _) = s.accounts_with_passwords(&sid).unwrap();
+        assert_eq!(items.iter().map(|(u, _)| u.as_str()).collect::<Vec<_>>(), vec!["svc"]);
+        let list = s.rotation_items(std::slice::from_ref(&sid)).unwrap();
+        assert!(list.iter().all(|i| !(i.kind == "password" && i.account == "tester")));
+        assert!(list.iter().any(|i| i.kind == "password" && i.account == "svc"));
+        // there is nothing to log in with by password
+        assert!(s.account_login_target(&sid, &a.id).is_err());
     }
 
     #[test]

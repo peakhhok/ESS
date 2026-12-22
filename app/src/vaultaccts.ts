@@ -125,6 +125,35 @@ export function accountsCtl(ov: Overview, server: Server, onReload: () => Promis
       } }]);
   };
 
+  /** [등록] of an account nobody can log in as yet (a plain `useradd`): pick the way in — a key and/or a password ESS makes. */
+  const adoptDialog = async (name: string) => {
+    const pf = policyForm(DEFAULT_POLICY);
+    const result = h("div", { style: "margin-top:10px" });
+    const key = h("input", { type: "checkbox", checked: true }) as HTMLInputElement;
+    const pwd = h("input", { type: "checkbox" }) as HTMLInputElement;
+    const rules = h("div", {}, pf.len, pf.kinds);
+    const sync = () => { rules.style.display = pwd.checked ? "" : "none"; };
+    pwd.addEventListener("change", sync); sync();
+    const pick = (box: HTMLInputElement, title: string, tip: string) => h("label", { class: "va-adopt-opt" }, box, h("span", {}, h("b", {}, title), h("span", { class: "muted small" }, ` — ${tip}`)));
+    await modal(t("'{0}' 계정을 ESS 에 등록", name), h("div", {},
+      h("div", { class: "callout" }, t("이 계정은 지금 로그인할 방법이 없습니다(비밀번호가 잠겨 있고 키도 없음). 어떻게 로그인하게 할지 고르세요. 서버에는 고른 것만 적용하고, 서버가 받아들이지 않으면 등록하지 않습니다.")),
+      pick(key, t("키"), t("ESS 가 이 계정 전용 키를 만들어 서버에 넣습니다. 비밀번호는 필요 없습니다.")),
+      pick(pwd, t("비밀번호"), t("ESS 가 규칙에 맞는 안전한 비밀번호를 만들어 서버에 적용하고 볼트에 보관합니다(나중에 👁 로 볼 수 있음). 잠금이 풀립니다.")),
+      rules, pf.age, result),
+      [{ label: t("취소"), kind: "ghost" }, { label: t("등록"), kind: "primary", run: async () => {
+        if (!key.checked && !pwd.checked) { toast(t("키나 비밀번호 중 하나는 고르세요"), "err"); return false; }
+        clear(result);
+        result.append(h("div", { class: "muted" }, t("서버에 적용하고 확인하는 중입니다…")));
+        try {
+          const r = await api.vaultAcctAdopt(server.id, name, key.checked && pwd.checked ? "both" : key.checked ? "key" : "password", pwd.checked ? pf.get() : null, null);
+          clear(result);
+          if (r.outcome === "applied") { toast(r.detail, "ok"); again(); return true; }
+          result.append(h("div", { class: "callout warn" }, `✕ ${r.detail}`, h("div", { class: "hint" }, t("서버와 볼트는 바뀌지 않았습니다."))));
+        } catch (e) { clear(result); toast(errText(e), "err"); }
+        return false;
+      } }], { wide: true });
+  };
+
   /** ＋ 계정 만들기: the account is really made on the server. */
   const createDialog = async () => {
     const name = h("input", { type: "text", autocomplete: "off", placeholder: t("예: deploy") }) as HTMLInputElement;
@@ -338,6 +367,10 @@ export function accountsCtl(ov: Overview, server: Server, onReload: () => Promis
       const holder = h("div", { class: "va-pw" });
       const idle = () => {
         clear(holder);
+        if (reg && !reg.has_password) {
+          holder.append(glyph("↻", t("비밀번호를 정해 서버에 적용하고 볼트에 보관합니다"), () => void rotateDialog(reg)), h("span", { class: "muted", title: t("이 계정은 키로만 등록되어 있어 보관한 비밀번호가 없습니다") }, t("없음 (키 전용)")));
+          return;
+        }
         holder.append(
           glyph("↻", t("서버의 비밀번호를 새 값으로 바꿉니다"), () => (act ? void act.rotate() : void rotateDialog(reg!))),
           mask,
@@ -351,7 +384,9 @@ export function accountsCtl(ov: Overview, server: Server, onReload: () => Promis
       // with a password, or has none), so only its state is shown.
       const st = srv && privileged ? srv.password : "unknown";
       pwCell = h("td", {}, h("div", { class: "va-pw" },
-        st === "locked" ? h("span", { class: "muted", title: t("비밀번호로는 로그인할 수 없는 계정입니다 (키로만 접속하거나 서비스용 계정). 등록할 비밀번호가 없습니다.") }, t("잠김"))
+        st === "locked" ? h("span", { class: "va-locked" },
+          h("span", { class: "muted", title: t("비밀번호로는 로그인할 수 없는 계정입니다 (키로만 접속하거나 막 만든 계정).") }, t("잠김")),
+          iconBtn(t("등록"), t("ESS 에 등록하고, 키나 비밀번호로 로그인할 수 있게 만듭니다"), () => void adoptDialog(name), "btn small"))
           : st === "empty" ? h("span", { class: "bad", title: t("비밀번호가 비어 있어 누구나 로그인할 수 있는 상태입니다. 서버에서 비밀번호를 정하거나 계정을 잠그세요.") }, t("비어 있음!"))
           : iconBtn(t("등록"), t("이 계정이 지금 쓰는 비밀번호를 볼트에 보관합니다 (서버는 바꾸지 않습니다)"), () => void registerDialog(name), "btn small")));
     }

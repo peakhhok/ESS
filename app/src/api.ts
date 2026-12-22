@@ -191,6 +191,8 @@ export interface VaultAccount {
   pending: boolean;
   /** The key this account logs in with (an entry of `Overview.keys`), if it has one of its own. */
   key_id: string | null;
+  /** The vault keeps a password for it (false = registered by key only). */
+  has_password: boolean;
 }
 
 /** One thing 일괄 회전 can rotate. */
@@ -907,6 +909,7 @@ export const api = {
   vaultAcctSetPassword: (serverId: string, accountId: string, password: string) => invoke<void>("vaultacct_set_password", { serverId, accountId, password }),
   vaultAcctRemove: (serverId: string, accountId: string) => invoke<void>("vaultacct_remove", { serverId, accountId }),
   vaultAcctReveal: (serverId: string, accountId: string, masterPassword: string) => invoke<{ current: string; pending: string | null }>("vaultacct_reveal", { serverId, accountId, masterPassword }),
+  vaultAcctAdopt: (serverId: string, name: string, method: "key" | "password" | "both", policy: PasswordPolicy | null, sudoPassword: string | null) => invoke<{ outcome: string; detail: string; pending: boolean }>("vaultacct_adopt", { serverId, name, method, policy, sudoPassword }),
   vaultAcctRotate: (serverId: string, accountId: string, policy: PasswordPolicy | null, sudoPassword: string | null) => invoke<{ outcome: string; detail: string; pending: boolean }>("vaultacct_rotate", { serverId, accountId, policy, sudoPassword }),
   /** null: cannot be checked here (no administrator rights, or no tool to hash with). */
   accountLoginRules: (serverId: string, users: string[]) => invoke<LoginRules[] | null>("account_login_rules", { serverId, users }),

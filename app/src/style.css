@@ -2050,3 +2050,5 @@ body.srv-sorting { cursor: grabbing; user-select: none; }
 .gd-perm { white-space: nowrap; }
 .gd-sz { position: relative; }
 .gd-szbar { position: absolute; left: 10px; bottom: 3px; height: 3px; background: color-mix(in srgb, var(--accent, #60a5fa) 60%, transparent); border-radius: 2px; max-width: calc(100% - 20px); }
+.va-locked { display: inline-flex; align-items: center; gap: 8px; }
+.va-adopt-opt { display: flex; gap: 8px; align-items: flex-start; margin: 8px 0; }

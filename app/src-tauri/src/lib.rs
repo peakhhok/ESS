@@ -2126,6 +2126,79 @@ async fn vaultacct_create(
     Ok(AccountCreateReport { created: true, steps })
 }
 
+/// Register an account that cannot log in yet (made with a plain `useradd`: locked, no key), with the way in the user
+/// picks: `password` (ESS makes one by the rules, sets it on the server, keeps it in the vault), `key` (ESS makes a key of
+/// its own for the account and puts its public half on the server; the vault keeps no password) or `both`.
+/// Whatever the server does not take is not registered: a failed attempt leaves nothing half-way.
+#[tauri::command]
+async fn vaultacct_adopt(
+    state: State<'_, AppState>,
+    server_id: String,
+    name: String,
+    method: String,
+    policy: Option<ess_core::pwpolicy::PasswordPolicy>,
+    sudo_password: Option<String>,
+) -> R<AccountRotationReport> {
+    let svc = state.svc.clone();
+    let name = name.trim().to_string();
+    if !ess_ssh::valid_login_name(&name) {
+        return Err("계정 이름은 영문자·숫자와 . _ - 만 쓸 수 있습니다.".into());
+    }
+    let (want_pw, want_key) = match method.as_str() {
+        "password" => (true, false),
+        "key" => (false, true),
+        "both" => (true, true),
+        _ => return Err("unknown method".into()),
+    };
+    let sudo = rotation_sudo(&svc, &server_id, sudo_password.as_deref(), "");
+    let pw = zeroize::Zeroizing::new(if want_pw { policy.clone().unwrap_or_default().generate().map_err(e)? } else { String::new() });
+    let info = {
+        let (s, sid, n, p, pol) = (svc.clone(), server_id.clone(), name.clone(), pw.clone(), policy);
+        blocking(move || if p.is_empty() { s.account_add_keyonly(&sid, &n, pol) } else { s.account_add(&sid, &n, &p, "", pol) }).await?
+    };
+    let remove = |svc: std::sync::Arc<service::Service>, sid: String, aid: String| async move {
+        let _ = blocking(move || svc.account_remove(&sid, &aid)).await;
+    };
+    let mut details: Vec<String> = Vec::new();
+    if want_pw {
+        let r = match svc.terminal_target(&server_id) {
+            Ok((server, key, via)) => ess_ssh::change_account_password(&server, &key, &via, &name, &pw, Some(&sudo), ess_ssh::Timeouts::default()).await,
+            Err(err) => Err(err),
+        };
+        let (ok, detail) = match &r {
+            Ok(rep) => (rep.outcome == ess_ssh::ChangeOutcome::Applied, rep.detail.clone()),
+            Err(err) => (false, err.to_string()),
+        };
+        svc.record_change(&server_id, "password", &format!("잠긴 계정 등록·비밀번호 설정: {name}"), if ok { "applied" } else { "not_applied" }, &detail);
+        if !ok {
+            remove(svc.clone(), server_id.clone(), info.id.clone()).await;
+            return Ok(AccountRotationReport { outcome: "not_applied".into(), detail, pending: false });
+        }
+        details.push(detail);
+    }
+    if want_key {
+        match account_key_flow(&svc, &server_id, &info.id, sudo_password.as_deref()).await {
+            Ok((true, d)) => details.push(d),
+            Ok((false, d)) => {
+                if want_pw {
+                    // the password is on the server already: the account stays registered with it, without a key
+                    details.push(format!("키는 만들지 못했습니다: {d}"));
+                } else {
+                    remove(svc.clone(), server_id.clone(), info.id.clone()).await;
+                    return Ok(AccountRotationReport { outcome: "not_applied".into(), detail: d, pending: false });
+                }
+            }
+            Err(err) => {
+                if !want_pw {
+                    remove(svc.clone(), server_id.clone(), info.id.clone()).await;
+                }
+                return Ok(AccountRotationReport { outcome: if want_pw { "applied" } else { "not_applied" }.into(), detail: err, pending: false });
+            }
+        }
+    }
+    Ok(AccountRotationReport { outcome: "applied".into(), detail: details.join(" "), pending: false })
+}
+
 // ---- file upload (SFTP) -------------------------------------------------------------
 
 #[derive(serde::Serialize)]
@@ -3829,6 +3902,7 @@ pub fn run() {
             vaultacct_sudo_preview,
             vaultacct_sudo_set,
             vaultacct_create,
+        vaultacct_adopt,
             sudo_reveal,
             report_fix,
             sudo_status,
