@@ -1969,12 +1969,20 @@ body.srv-sorting { cursor: grabbing; user-select: none; }
 /* 계정 목록 맨 위: ESS 에 등록한 계정 */
 .va-card { margin-bottom: 14px; }
 .va-card .sr-card-h .spacer { flex: 1; }
-.va-table { table-layout: fixed; width: 100%; }
-/* 계정 | 권한 | UID·셸 | 비고 | 비밀번호 | 로그인 방식 | 변경일 | (버튼) — fixed places, so nothing shifts when a cell is empty */
-.va-table th:nth-child(1) { width: 11%; } .va-table th:nth-child(2) { width: 12%; } .va-table th:nth-child(3) { width: 37%; }
-.va-table th:nth-child(4) { width: 12%; } .va-table th:nth-child(5) { width: 13%; } .va-table th:nth-child(6) { width: 7%; }
-.va-table th:nth-child(7) { width: 8%; }
-.va-roles { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.va-table { table-layout: auto; width: 100%; }
+/* 계정 | 권한 | 계정정보 | 비밀번호 | 로그인 방식 | 변경일 | (버튼). The 계정정보 column takes whatever room is left and the others
+   keep to their content, so nothing is spread out. When the panel gets narrower, whole columns drop out (changed date first, then
+   the passwd line, then the roles) instead of being squeezed or scrolled; the buttons at the right end always stay. */
+.va-table th, .va-table td { width: 1%; white-space: nowrap; padding-left: 8px; padding-right: 8px; }
+.va-table th:nth-child(3), .va-table td:nth-child(3) { width: auto; white-space: normal; overflow-wrap: anywhere; }
+.sr-acct-wrap:has(.va-table) { overflow-x: visible; container-type: inline-size; }
+.va-table td:nth-child(2) { min-width: 0; }
+.va-table td:nth-child(1) { white-space: normal; }
+.va-name > b { white-space: nowrap; }
+@container (max-width: 1000px) { .va-table th:nth-child(6), .va-table td:nth-child(6) { display: none; } }
+@container (max-width: 800px) { .va-table th:nth-child(3), .va-table td:nth-child(3) { display: none; } }
+@container (max-width: 600px) { .va-table th:nth-child(2), .va-table td:nth-child(2) { display: none; } }
+.va-roles { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; max-width: 210px; }
 .va-roles > .sr-roles { display: contents; }
 .va-table td { overflow-wrap: anywhere; }
 .va-sub { font-size: 12px; margin: 2px 0 8px; }
