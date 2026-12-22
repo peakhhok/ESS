@@ -21,6 +21,7 @@ export type OpsPage = "services" | "containers" | "updates" | "vulns" | "schedul
 /** The server picked on each page (kept while the app runs). */
 const picked: Partial<Record<OpsPage, string>> = {};
 export function chooseOpsServer(page: OpsPage, id: string) { picked[page] = id; }
+export const pickedOpsServer = (page: OpsPage) => picked[page] ?? null;
 
 export interface Frame { page: OpsPage; main: HTMLElement; server: () => Server | null; sudo: SudoBar; repaint: () => void }
 

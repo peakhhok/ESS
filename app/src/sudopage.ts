@@ -15,6 +15,7 @@ let chosen: string | null = null;
 
 /** Open the page on this server. */
 export function chooseSudoServer(id: string) { chosen = id; }
+export const chosenSudoServer = () => chosen;
 
 const EXAMPLES: [string, string][] = [
   [t("서비스 재시작"), "/usr/bin/systemctl restart nginx"],
@@ -121,7 +122,7 @@ export function renderSudo(container: HTMLElement, ov: Overview) {
         const del = h("button", { class: "btn small ghost danger", type: "button", disabled: !canChange, title: t("이 규칙 지우기"), onclick: () => void removeRule(id) }, "🗑");
         if (r) {
           tbl.append(h("div", { class: "sd-row", "data-rule": id },
-            h("span", { class: "mono" }, id, r.note ? h("div", { class: "muted sd-note" }, r.note) : null),
+            h("span", { class: "mono" }, id, id.startsWith("acct-") ? h("span", { class: "pill", style: "margin-left:6px", title: t("계정 관리에서 계정의 sudo 설정을 바꾸면 만들어지는 규칙입니다") }, t("계정 관리")) : null, r.note ? h("div", { class: "muted sd-note" }, r.note) : null),
             h("span", {}, whoText(r.who), r.run_as !== "ALL" ? h("div", { class: "muted sd-note" }, t("{0} 권한으로", r.run_as)) : null),
             h("span", {}, h("span", { class: `pill ${r.nopasswd ? "warn" : ""}` }, passText(r)), r.noexec ? h("span", { class: "pill", style: "margin-left:4px", title: t("이 명령이 다른 프로그램을 실행하지 못하게 합니다") }, "NOEXEC") : null),
             cmdChips(r.commands),

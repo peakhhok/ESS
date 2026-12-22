@@ -2052,3 +2052,11 @@ body.srv-sorting { cursor: grabbing; user-select: none; }
 .gd-szbar { position: absolute; left: 10px; bottom: 3px; height: 3px; background: color-mix(in srgb, var(--accent, #60a5fa) 60%, transparent); border-radius: 2px; max-width: calc(100% - 20px); }
 .va-locked { display: inline-flex; align-items: center; gap: 8px; }
 .va-adopt-opt { display: flex; gap: 8px; align-items: flex-start; margin: 8px 0; }
+
+/* 계정·권한: tabs over the three pages */
+.perm-wrap { display: flex; flex-direction: column; height: 100%; min-height: 0; }
+.perm-tabs { display: flex; gap: 4px; padding: 8px 16px 0; border-bottom: 1px solid var(--border, #2a3550); }
+.perm-tab { border: 0; background: transparent; color: var(--muted); padding: 8px 14px; cursor: pointer; border-bottom: 2px solid transparent; font: inherit; }
+.perm-tab:hover { color: inherit; }
+.perm-tab.active { color: inherit; border-bottom-color: var(--accent, #60a5fa); font-weight: 600; }
+.perm-body { flex: 1; min-height: 0; }

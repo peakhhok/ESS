@@ -4,12 +4,12 @@ import { api, errText, events, winLabel, type Overview } from "./api";
 import { aiIsOpen, mountAi, resetAi, setAiView, toggleAi } from "./aichat";
 import { chooseFirewallServer, renderFirewall } from "./firewallpage";
 import { renderDisks, renderGroups } from "./groupdisk";
-import { renderSudo } from "./sudopage";
+import { chooseSudoServer, chosenSudoServer, renderSudo } from "./sudopage";
 import { chooseSecurityServer, forgetSecuritySudo, renderSecurity } from "./securitypage";
 import { renderFleet } from "./fleetpage";
 import { presetRotateDue, renderBatch } from "./batchpage";
 import { renderDashboard } from "./dashboard";
-import { chooseOpsServer, renderAccounts, renderCerts, renderContainers, renderSchedules, renderServices, renderUpdates, renderVulns } from "./opspages";
+import { chooseOpsServer, pickedOpsServer, type OpsPage, renderAccounts, renderCerts, renderContainers, renderSchedules, renderServices, renderUpdates, renderVulns } from "./opspages";
 import { renderLogs } from "./logpage";
 import { renderEssLog } from "./esslogpage";
 import { chooseStatusServer, renderStatus } from "./statuspage";
@@ -152,8 +152,11 @@ window.addEventListener("ess-goto", (e) => {
 window.addEventListener("ess-org-listed", () => { void load().then(() => { if (view === "servers") paintContent(); }).catch(() => {}); });
 const navDefault = () => (orgOn ? ["dashboard", "servers", "network", "sandbox", "security", "ops", "tools", "org", "esslog", "settings"] : NAV_DEFAULT);
 /** The pages inside the 서버 group, in this order. */
-const SERVER_PAGES: View[] = ["servers", "commands", "accounts", "groups", "logs", "customlogs", "status", "disks", "firewall", "sudo"];
-const inServerGroup = (v: View) => SERVER_PAGES.includes(v);
+const SERVER_PAGES: View[] = ["servers", "commands", "accounts", "logs", "customlogs", "status", "disks", "firewall"];
+/** 계정·권한: one menu entry, three tabs on one server (their own menu entries were folded into it). */
+const PERM_VIEWS: View[] = ["accounts", "groups", "sudo"];
+const PERM_TABS: [View, string][] = [["accounts", "👤 계정"], ["groups", "👥 그룹"], ["sudo", "🔑 sudo 규칙"]];
+const inServerGroup = (v: View) => SERVER_PAGES.includes(v) || PERM_VIEWS.includes(v);
 // Every group starts folded each time the app is opened: what was open when it was closed is not remembered.
 let serverFolded = true;
 function setServerFolded(v: boolean) {
@@ -300,6 +303,15 @@ function paintBg() {
 }
 window.addEventListener("ess-bg", () => paintBg());
 
+/** Switch between the 계정·권한 tabs; the server picked on one goes along to the next. */
+function goPerm(v: View) {
+  const pickedNow = (x: View): string | null => (x === "sudo" ? chosenSudoServer() : pickedOpsServer(x as OpsPage));
+  const sid = pickedNow(view);
+  if (sid) { if (v === "sudo") chooseSudoServer(sid); else chooseOpsServer(v as OpsPage, sid); }
+  view = v; paintContent(); paintNav();
+}
+window.addEventListener("ess-goto-perm", (e) => { const v = (e as CustomEvent<string>).detail as View; if (PERM_VIEWS.includes(v)) goPerm(v); });
+
 function paintNav() {
   if (!overview) return;
   const keepScroll = nav.querySelector<HTMLElement>(".nav-scroll")?.scrollTop ?? 0; // a repaint must not jump the menu back to the top
@@ -308,7 +320,7 @@ function paintNav() {
   nav.append(h("div", { class: "logo-row" }, h("div", { class: "logo" }, "Easy", h("b", {}, "Secure"), "SSH"), airgapSwitch()));
   const go = (v: View) => { if (navDragged) return; view = v; paintContent(); paintNav(); };
   const item = (v: View, label: string, badge = 0, sub = false) =>
-    h("button", { class: `item ${sub ? "sub" : "nav-unit"} ${view === v ? "active" : ""}`, "data-view": v, onclick: () => go(v) }, h("span", {}, label), badge ? h("span", { class: "badge", title: t("회전 권장 키 {0}개 — 눌러서 일괄 회전에서 확인", badge), onclick: (ev: Event) => { ev.stopPropagation(); if (navDragged) return; presetRotateDue(); view = "batch"; paintContent(); paintNav(); } }, String(badge)) : null);
+    h("button", { class: `item ${sub ? "sub" : "nav-unit"} ${view === v || (v === "accounts" && PERM_VIEWS.includes(view)) ? "active" : ""}`, "data-view": v, onclick: () => go(v) }, h("span", {}, label), badge ? h("span", { class: "badge", title: t("회전 권장 키 {0}개 — 눌러서 일괄 회전에서 확인", badge), onclick: (ev: Event) => { ev.stopPropagation(); if (navDragged) return; presetRotateDue(); view = "batch"; paintContent(); paintNav(); } }, String(badge)) : null);
   // 서버: clicking the header folds / unfolds the pages below it (unfolding from another page also opens the server list).
   const serverGroup = () => {
     const open = !serverFolded;
@@ -325,8 +337,8 @@ function paintNav() {
       h("span", { class: "nav-right" },
         h("span", { class: "fold", title: open ? t("접기") : t("펼치기") }, open ? "▾" : "▸")));
     const subItems: Record<string, HTMLElement> = {
-      servers: item("servers", t("🖥 서버 목록"), 0, true), commands: item("commands", t("⚡ 커스텀 명령어"), 0, true), accounts: item("accounts", t("👤 계정 관리"), 0, true), groups: item("groups", t("👥 그룹 관리"), 0, true), disks: item("disks", t("💽 디스크 관리"), 0, true),
-      logs: item("logs", t("📜 서버 로그"), 0, true), customlogs: item("customlogs", t("🗂 커스텀 로그"), 0, true), status: item("status", t("📊 서버 상태"), 0, true), firewall: item("firewall", t("🛡 방화벽"), 0, true), sudo: item("sudo", t("🔑 sudo 권한"), 0, true),
+      servers: item("servers", t("🖥 서버 목록"), 0, true), commands: item("commands", t("⚡ 커스텀 명령어"), 0, true), accounts: item("accounts", t("👤 계정·권한"), 0, true), disks: item("disks", t("💽 디스크 관리"), 0, true),
+      logs: item("logs", t("📜 서버 로그"), 0, true), customlogs: item("customlogs", t("🗂 커스텀 로그"), 0, true), status: item("status", t("📊 서버 상태"), 0, true), firewall: item("firewall", t("🛡 방화벽"), 0, true),
     };
     // press and hold a page to move it within the group (the list is built before it is attached, so the scope finds it)
     const subs = h("div", { class: "nav-sub" }, ...subOrder().map((v) => subItems[v]));
@@ -428,6 +440,15 @@ function paintContent() {
   setAiView(view);
   // servers added with "계정 없이 연결" have no stored login: the pages that work on a server by themselves do not list them
   const autoOv: Overview = { ...overview, servers: overview.servers.filter((s) => !s.ask_login) };
+  // 계정·권한: a tab bar on top, the chosen page under it (the picked server goes along from tab to tab)
+  const permBody = (): HTMLElement => {
+    const tabs = h("div", { class: "perm-tabs" }, ...PERM_TABS.filter(([v]) => !(workspace && WORKSPACE_HIDDEN.includes(v))).map(([v, label]) =>
+      h("button", { class: `perm-tab ${view === v ? "active" : ""}`, type: "button", "data-view": v, onclick: () => goPerm(v) }, t(label))));
+    const body = h("div", { class: "perm-body" });
+    clear(content);
+    content.append(h("div", { class: "perm-wrap" }, tabs, body));
+    return body;
+  };
   if (view === "dashboard") renderDashboard(content, autoOv, (page, id) => {
     if (id) { if (page === "security" || page === "saved") chooseSecurityServer(id); else if (page === "status") chooseStatusServer(id); else if (page === "vulns") chooseOpsServer("vulns", id); }
     if (page === "keys") { presetRotateDue(); view = "batch"; paintContent(); paintNav(); return; } // 교체 권장 키: 일괄 작업의 일괄 회전
@@ -456,11 +477,11 @@ function paintContent() {
   else if (view === "certs") renderCerts(content, autoOv);
   else if (view === "vulns") renderVulns(content, autoOv, (id) => { chooseOpsServer("updates", id); view = "updates"; paintContent(); paintNav(); });
   else if (view === "schedules") renderSchedules(content, autoOv);
-  else if (view === "accounts") renderAccounts(content, autoOv, reload);
-  else if (view === "groups") renderGroups(content, autoOv);
+  else if (view === "accounts") renderAccounts(permBody(), autoOv, reload);
+  else if (view === "groups") renderGroups(permBody(), autoOv);
   else if (view === "disks") renderDisks(content, autoOv);
   else if (view === "firewall") renderFirewall(content, autoOv);
-  else if (view === "sudo") renderSudo(content, autoOv);
+  else if (view === "sudo") renderSudo(permBody(), autoOv);
   else if (view === "tools") renderTools(content, overview);
   else if (view === "esslog") { renderEssLog(content); markErrSeen(); }
   else if (isOrgView(view)) { setOrgTab(ORG_TABS[view]); void renderOrg(content, overview, async (id) => {

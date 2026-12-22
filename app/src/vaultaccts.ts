@@ -345,7 +345,9 @@ export function accountsCtl(ov: Overview, server: Server, onReload: () => Promis
         h("b", isLogin ? { class: "va-main", title: t("ESS가 이 서버에 접속할 때 쓰는 계정") } : {}, name),
         accountFlagIcon(srv, [srv ? "" : t("서버의 계정 목록에서 찾지 못했습니다"), reg?.note ?? ""].filter(Boolean)),
         srv?.logged_in ? h("span", { class: "pill ok sr-on" }, t("접속 중")) : null));
-    const roleCell = h("td", {}, h("div", { class: "va-roles" }, privileged && srv ? sudoBadge(roles) : null, srv ? roleTags(roles, { sudo: false }) : null));
+    const sudoGo = privileged && srv ? sudoBadge(roles) : null;
+    if (sudoGo) { sudoGo.style.cursor = "pointer"; sudoGo.title = `${sudoGo.title ? sudoGo.title + "\n" : ""}${t("눌러서 이 서버의 sudo 규칙 탭 열기")}`; sudoGo.addEventListener("click", () => window.dispatchEvent(new CustomEvent("ess-goto-perm", { detail: "sudo" }))); }
+    const roleCell = h("td", {}, h("div", { class: "va-roles" }, sudoGo, srv ? roleTags(roles, { sudo: false }) : null));
     // one line of /etc/passwd (name:x:uid:gid:comment:home:shell), every field in its own colour
     const f = (cls: string, text: string, tip: string) => h("span", { class: `pw-f ${cls}`, title: tip }, text);
     const sep = () => h("span", { class: "pw-sep" }, ":");
