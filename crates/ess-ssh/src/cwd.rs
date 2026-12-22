@@ -92,7 +92,12 @@ for f in "$HOME/.bashrc" "$HOME/.zshrc"; do
   [ -f "$f" ] || continue
   grep -qF -- '{BEGIN}' "$f" || continue
   t="$f.ess-tmp.$$"
-  awk -v b='{BEGIN}' -v e='{END}' 'index($0, b) {{ skip = 1 }} !skip {{ print }} index($0, e) {{ skip = 0 }}' "$f" > "$t"
+  skip=0
+  while IFS= read -r l || [ -n "$l" ]; do
+    case "$l" in *'{BEGIN}'*) skip=1;; esac
+    [ "$skip" = 1 ] || printf '%s\n' "$l"
+    case "$l" in *'{END}'*) skip=0;; esac
+  done < "$f" > "$t"
   cat "$t" > "$f"
   rm -f "$t"
 done

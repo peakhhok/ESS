@@ -250,14 +250,16 @@ fn squeeze(t: &str) -> String {
 /// the table called `filter` comes first, ESS's own table (`ess_fw`) last. The status and the change use the same
 /// function so both talk about the same chain.
 const NFT_TARGET_FN: &str = r#"nft_target() {
-  nft list ruleset 2>/dev/null | awk '
-    $1=="table"{fam=$2; tab=$3}
-    $1=="chain"{ch=$2}
-    /type filter hook input/ && ch!="INPUT" {
-      if (tab ~ /^(f2b|crowdsec|cs-|sshguard|fail2ban|firewalld|docker|kube|cali|cilium|nixos-fw)/) next
-      rank = (tab=="filter") ? 1 : (tab=="ess_fw" ? 8 : 2)
-      print rank, fam, tab, ch
-    }' | sort | head -n 1 | cut -d' ' -f2-
+  nft list ruleset 2>/dev/null | while IFS= read -r _l; do
+    set -f; set -- $_l; set +f
+    case "$1" in table) _fam=$2; _tab=$3;; chain) _ch=$2;; esac
+    case "$_l" in *"type filter hook input"*)
+      [ "$_ch" = INPUT ] && continue
+      case "$_tab" in f2b*|crowdsec*|cs-*|sshguard*|fail2ban*|firewalld*|docker*|kube*|cali*|cilium*|nixos-fw*) continue;; esac
+      if [ "$_tab" = filter ]; then _r=1; elif [ "$_tab" = ess_fw ]; then _r=8; else _r=2; fi
+      echo "$_r $_fam $_tab $_ch";;
+    esac
+  done | sort | head -n 1 | cut -d' ' -f2-
 }"#;
 
 /// The ports sshd listens on, one per line. `sshd -T` is the exact answer, but it fails on servers where sshd has no host
@@ -268,10 +270,10 @@ const SSH_PORTS_FN: &str = r#"ssh_ports() {
   if [ -n "$SSHPORTS" ]; then echo $SSHPORTS; return; fi
   _p=""
   command -v sshd >/dev/null 2>&1 && _p=$(sshd -T 2>/dev/null | while read -r _k _v _; do case "$_k" in [Pp][Oo][Rr][Tt]) echo "$_v";; esac; done)
-  [ -n "$_p" ] || _p=$(ss -tlnp 2>/dev/null | awk 'NR>1 && /"sshd"/ {n=split($4,a,":"); print a[n]}' | sort -u)
-  [ -n "$_p" ] || _p=$(netstat -tlnp 2>/dev/null | awk '/sshd/ && $1 ~ /^tcp/ {n=split($4,a,":"); print a[n]}' | sort -u)
+  [ -n "$_p" ] || _p=$(ss -tlnp 2>/dev/null | tail -n +2 | grep '"sshd"' | while read -r _ _ _ _la _; do echo "${_la##*:}"; done | sort -u)
+  [ -n "$_p" ] || _p=$(netstat -tlnp 2>/dev/null | grep sshd | while read -r _pr _ _ _la _; do case "$_pr" in tcp*) echo "${_la##*:}";; esac; done | sort -u)
   if [ -z "$_p" ] && command -v sshd >/dev/null 2>&1 && [ -f /etc/ssh/sshd_config ]; then
-    _p=$(cat /etc/ssh/sshd_config /etc/ssh/sshd_config.d/*.conf 2>/dev/null | awk 'tolower($1)=="port" && $2 ~ /^[0-9]+$/ {print $2}' | sort -u)
+    _p=$(cat /etc/ssh/sshd_config /etc/ssh/sshd_config.d/*.conf 2>/dev/null | while read -r _k _v _; do case "$_k" in [Pp][Oo][Rr][Tt]) case "$_v" in ""|*[!0-9]*) :;; *) echo "$_v";; esac;; esac; done | sort -u)
     [ -n "$_p" ] || _p=22
   fi
   echo $_p
@@ -914,22 +916,27 @@ fn commands(backend: FwBackend, action: &FwAction) -> Result<Vec<String>> {
             }
             // Rewrite one rules file with its `### tuple ###` blocks in the new order.
             v.push(
-                r#"reorder() {
+                r####"reorder() {
   [ -f "$1" ] || fail ESS_ERR_CHANGED
-  awk -v ord="$2" -v want="$3" '
-    BEGIN { n = split(ord, o, " ") }
-    /^### tuple ###/ { k++; mode = 1 }
-    /^### END RULES ###/ { mode = 2; ended = 1 }
-    { if (mode == 0) head = head $0 "\n"; else if (mode == 1) blk[k] = blk[k] $0 "\n"; else tail = tail $0 "\n" }
-    END {
-      if (!ended || k != want + 0 || n != k) exit 3
-      for (i = 1; i <= n; i++) { x = o[i] + 0; if (x < 1 || x > k || seen[x]++) exit 3 }
-      printf "%s", head
-      for (i = 1; i <= n; i++) printf "%s", blk[o[i] + 0]
-      printf "%s", tail
-    }' "$1" > "$B/new.rules" || fail ESS_ERR_CHANGED
+  # plain shell (no awk on a minimal image): head, one file per rule block, tail
+  _d="$B/reorder"; rm -rf "$_d"; mkdir -p "$_d" || fail ESS_ERR_CHANGED
+  _k=0; _mode=0; _ended=0; : > "$_d/head"; : > "$_d/tail"
+  while IFS= read -r _l || [ -n "$_l" ]; do
+    case "$_l" in "### tuple ###"*) _k=$((_k+1)); _mode=1; : > "$_d/b$_k";; "### END RULES ###"*) _mode=2; _ended=1;; esac
+    case "$_mode" in 0) printf '%s\n' "$_l" >> "$_d/head";; 1) printf '%s\n' "$_l" >> "$_d/b$_k";; *) printf '%s\n' "$_l" >> "$_d/tail";; esac
+  done < "$1"
+  _n=0; for _x in $2; do _n=$((_n+1)); done
+  [ "$_ended" = 1 ] && [ "$_k" = "$3" ] && [ "$_n" = "$_k" ] || fail ESS_ERR_CHANGED
+  _seen=" "
+  for _x in $2; do
+    case "$_x" in ""|*[!0-9]*) fail ESS_ERR_CHANGED;; esac
+    { [ "$_x" -ge 1 ] && [ "$_x" -le "$_k" ]; } || fail ESS_ERR_CHANGED
+    case "$_seen" in *" $_x "*) fail ESS_ERR_CHANGED;; esac
+    _seen="$_seen$_x "
+  done
+  { cat "$_d/head"; for _x in $2; do cat "$_d/b$_x"; done; cat "$_d/tail"; } > "$B/new.rules" || fail ESS_ERR_CHANGED
   cat "$B/new.rules" > "$1" || fail ESS_ERR_CMD "could not write $1"
-}"#
+}"####
                 .to_string(),
             );
             let list = |r: &[(u32, u32, String)]| r.iter().map(|x| x.1.to_string()).collect::<Vec<_>>().join(" ");

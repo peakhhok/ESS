@@ -32,7 +32,7 @@ cat /proc/mdstat 2>/dev/null
 /// Only appended when administrator rights are in use.
 const SMART: &str = r#"echo ESS_SMART
 if command -v smartctl >/dev/null 2>&1; then
-  for d in $(lsblk -dno NAME,TYPE 2>/dev/null | awk '$2=="disk"{print $1}'); do
+  for d in $(lsblk -dno NAME,TYPE 2>/dev/null | while read -r n t; do [ "$t" = disk ] && echo "$n"; done); do
     echo "ESS_DISK=$d"
     smartctl -H -A "/dev/$d" 2>&1 | head -n 80
   done

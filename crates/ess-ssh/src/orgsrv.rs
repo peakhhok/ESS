@@ -106,13 +106,13 @@ CA='{ca}'; DIR='{dir}'
 # so ours would silently replace it. Leave such servers alone.
 PATH="$PATH:/usr/sbin:/sbin:/usr/local/sbin"
 if S=$(command -v sshd) && eff=$("$S" -T {sargs} -C "user=ess,host=localhost,addr=127.0.0.1" 2>/dev/null); then
-  other=$(printf '%s\n' "$eff" | awk -v ca="$CA" -v pf="$DIR/%u" 'tolower($1)=="trustedusercakeys" && $2!="none" && $2!=ca {{print $1" "$2}} tolower($1)=="authorizedprincipalsfile" && $2!="none" && $2!=pf {{print $1" "$2}}')
+  other=$(printf '%s\n' "$eff" | while read -r k v _; do kl=$(printf '%s' "$k" | tr 'A-Z' 'a-z'); case "$kl" in trustedusercakeys) [ "$v" != none ] && [ "$v" != "$CA" ] && echo "$k $v";; authorizedprincipalsfile) [ "$v" != none ] && [ "$v" != "$DIR/%u" ] && echo "$k $v";; esac; done)
   if [ -n "$other" ]; then echo ESS_ERR_OTHER_TRUST; printf '%s\n' "$other" | sed 's/^/ESS_SEEN /'; exit 0; fi
 fi
 if [ -s "$CA" ] && ! head -n 1 "$CA" | grep -q 'Managed by ESS'; then echo ESS_ERR_FOREIGN_CA; exit 0; fi
 # Ours by its first line, but another organization's CA: replacing it would cut that organization off.
 if [ -s "$CA" ]; then
-  have=$(sed -n 2p "$CA" | awk '{{print $1" "$2}}'); want=$(printf '%s' '{line}' | awk '{{print $1" "$2}}')
+  have=$(sed -n 2p "$CA" | while read -r a b _ || [ -n "$a" ]; do echo "$a $b"; done); want=$(printf '%s' '{line}' | while read -r a b _ || [ -n "$a" ]; do echo "$a $b"; done)
   if [ -n "$have" ] && [ "$have" != "$want" ]; then echo ESS_ERR_OTHER_ORG; exit 0; fi
 fi
 mkdir -p "$DIR" || {{ echo ESS_ERR_MKDIR; exit 0; }}
@@ -286,6 +286,17 @@ ess_role() {
   return "$r"
 }
 ess_field() { grep "^$1:" /etc/shadow 2>/dev/null | head -n 1 | cut -d: -f"$2"; }
+# Print line $1 of /etc/shadow with its field number $2 replaced by $3 (empty fields kept as they are).
+ess_field_put() {
+  rest=$1; i=1; out=
+  while :; do
+    f=${rest%%:*}
+    [ "$i" = "$2" ] && f=$3
+    if [ "$i" = 1 ]; then out=$f; else out=$out:$f; fi
+    case "$rest" in *:*) rest=${rest#*:}; i=$((i+1));; *) break;; esac
+  done
+  printf '%s\n' "$out"
+}
 # Set shadow field $2 (2 = password, 8 = account expiry) of account $1 to $3 when there is no usermod.
 ess_shadow_set() {
   # next to the real file, with its mode and owner (cp -p) before anything is written, moved in only when whole:
@@ -293,7 +304,13 @@ ess_shadow_set() {
   t=/etc/.ess-shadow.tmp
   rm -f "${t:?}"
   cp -p /etc/shadow "$t" 2>/dev/null || return 1
-  awk -F: -v OFS=: -v u="$1" -v n="$2" -v v="$3" '$1==u{$n=v}1' /etc/shadow > "$t" 2>/dev/null \
+  # plain shell (no awk on a minimal image): only the line of account $1 changes, every other line is copied as it is
+  while IFS= read -r line; do
+    case "$line" in
+      "$1":*) ess_field_put "$line" "$2" "$3";;
+      *) printf '%s\n' "$line";;
+    esac
+  done < /etc/shadow > "$t" 2>/dev/null \
     && [ "$(wc -l < "$t")" = "$(wc -l < /etc/shadow)" ] && mv -f "$t" /etc/shadow || { rm -f "${t:?}"; return 1; }
 }
 # "*": no password at all, yet sshd (UsePAM no) does not treat the account as locked.
@@ -797,7 +814,7 @@ pub async fn org_leftovers(server: &Server, key: &KeyEntry, via: &[Hop], sudo_pa
 /// accounts (UID below `UID_MIN`), root and the account ESS itself logs in with; a home folder is only
 /// touched when it is a plain private folder (not shared, not a system path, not a link).
 const PURGE_FN: &str = r#"mode=__MODE__; LOGIN='__LOGIN__'
-umin=$(awk '$1=="UID_MIN"{print $2}' /etc/login.defs 2>/dev/null | tail -1); [ -n "$umin" ] || umin=1000
+umin=$(sed -n 's/^[[:space:]]*UID_MIN[[:space:]][[:space:]]*\([0-9][0-9]*\).*/\1/p' /etc/login.defs 2>/dev/null | tail -1); [ -n "$umin" ] || umin=1000
 ess_purge() {
   A="$1"
   if ! ess_managed "$A"; then
@@ -814,7 +831,7 @@ ess_purge() {
       /*/*) :;;
       *) echo "ESS_PURGE_HOME $A"; return;;
     esac
-    { [ -d "$home" ] && [ ! -L "$home" ] && [ -z "$(awk -F: -v h="$home" -v a="$A" '$6==h && $1!=a' /etc/passwd)" ]; } || { echo "ESS_PURGE_HOME $A"; return; }
+    { [ -d "$home" ] && [ ! -L "$home" ] && [ -z "$(while IFS=: read -r pn _ _ _ _ ph _; do [ "$ph" = "$home" ] && [ "$pn" != "$A" ] && echo "$pn"; done < /etc/passwd)" ]; } || { echo "ESS_PURGE_HOME $A"; return; }
   fi
   rm -f "${DIR:?}/${A:?}"
   ess_sudo_off "$A"

@@ -160,7 +160,7 @@ else echo ESS_NOTOOL; exit 0; fi
 while IFS= read -r l; do
   [ -n "$l" ] || continue
   u=${l%%:*}; pw=${l#*:}
-  h=$(printf '%s\n' "$SH" | awk -F: -v u="$u" '$1==u{print $2; exit}')
+  h=$(printf '%s\n' "$SH" | while IFS=: read -r sn sp _; do [ "$sn" = "$u" ] && { echo "$sp"; break; }; done)
   case "$h" in
     "") echo "ESS_V $u NOHASH"; continue;;
     '!'*|'*'*) echo "ESS_V $u LOCKED"; continue;;

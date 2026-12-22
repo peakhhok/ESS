@@ -119,7 +119,7 @@ for d in /sys/devices/system/cpu/cpu[0-9]*; do
   [ -r "$f/scaling_cur_freq" ] && echo "F $n $(cat $f/scaling_cur_freq 2>/dev/null) $(cat $f/cpuinfo_max_freq 2>/dev/null) $(cat $f/scaling_governor 2>/dev/null)"
 done
 echo ESS_THROTTLE
-cat /sys/devices/system/cpu/cpu*/thermal_throttle/core_throttle_count 2>/dev/null | awk '{s+=$1} END{print s+0}'
+cat /sys/devices/system/cpu/cpu*/thermal_throttle/core_throttle_count 2>/dev/null | { s=0; while read -r v; do s=$((s+v)); done; echo $s; }
 echo ESS_END
 "#;
 
@@ -549,9 +549,9 @@ echo ESS_ROUTE; ip route show default 2>/dev/null; ip -6 route show default 2>/d
 echo ESS_DNS; grep -E '^(nameserver|search)' /etc/resolv.conf 2>/dev/null
 if command -v ss >/dev/null 2>&1; then
 echo ESS_LISTEN; ss -tulnp 2>/dev/null | tail -n +2
-echo ESS_STATES; ss -tan 2>/dev/null | awk 'NR>1{c[$1]++} END{for(k in c) print k, c[k]}'
-echo ESS_PEERS; ss -tn state established 2>/dev/null | awk 'NR>1{print $4}' | sed 's/:[0-9]*$//' | sort | uniq -c | sort -rn | head -n 10
-else
+echo ESS_STATES; ss -tan 2>/dev/null | tail -n +2 | while read -r st _; do echo "$st"; done | sort | uniq -c | while read -r c st; do echo "$st $c"; done
+echo ESS_PEERS; ss -tn state established 2>/dev/null | tail -n +2 | while read -r _ _ _ pl _; do echo "$pl"; done | sed 's/:[0-9]*$//' | sort | uniq -c | sort -rn | head -n 10
+elif command -v awk >/dev/null 2>&1; then
 # no `ss` (Alpine without iproute2): netstat, written out the way ss would (names as `users:(("sshd",pid=1,fd=0))`)
 echo ESS_LISTEN; { netstat -tulnp 2>/dev/null || netstat -tuln 2>/dev/null; } | awk '$1 ~ /^(tcp|udp)/ {p=$1; sub(/6$/,"",p); l=$4; if ($1 ~ /6$/) {i=match(l,/:[^:]*$/); l="[" substr(l,1,i-1) "]" substr(l,i)} st=(p=="tcp") ? "LISTEN" : "UNCONN"; u=""; n=split($NF,a,"/"); if (n>=2 && a[1] ~ /^[0-9]+$/) u=" users:((\"" a[2] "\",pid=" a[1] ",fd=0))"; print p, st, $2, $3, l, $5 u}'
 echo ESS_STATES; netstat -tan 2>/dev/null | awk '$1 ~ /^tcp/ {s=$6; if (s=="ESTABLISHED") s="ESTAB"; gsub(/_/,"-",s); if (s ~ /WAIT[12]$/) s=substr(s,1,length(s)-1) "-" substr(s,length(s)); c[s]++} END{for(k in c) print k, c[k]}'
@@ -711,7 +711,7 @@ PATH="$PATH:/usr/sbin:/sbin"; export PATH
 P={pid}; d=/proc/$P
 [ -d "$d" ] || {{ echo ESS_GONE; exit 0; }}
 echo ESS_STATUS; grep -E '^(Name|State|PPid|Uid|Threads|VmRSS|VmSwap|VmPeak|voluntary_ctxt_switches|nonvoluntary_ctxt_switches):' $d/status 2>/dev/null
-echo ESS_USER; uid=$(awk '/^Uid:/{{print $2}}' $d/status 2>/dev/null); awk -F: -v u="$uid" '$3==u{{print $1; exit}}' /etc/passwd 2>/dev/null
+echo ESS_USER; uid=$(sed -n 's/^Uid:[[:space:]]*\([0-9][0-9]*\).*/\1/p' $d/status 2>/dev/null); while IFS=: read -r un _ uu _; do [ "$uu" = "$uid" ] && {{ echo "$un"; break; }}; done < /etc/passwd 2>/dev/null
 echo ESS_CMD; tr '\0' ' ' < $d/cmdline 2>/dev/null; echo
 echo ESS_EXE; readlink $d/exe 2>/dev/null
 echo ESS_CWD; readlink $d/cwd 2>/dev/null
@@ -719,11 +719,11 @@ echo ESS_STAT; cat $d/stat 2>/dev/null
 echo ESS_UPTIME; cat /proc/uptime 2>/dev/null
 echo ESS_CLK; getconf CLK_TCK 2>/dev/null
 echo ESS_FDCOUNT; ls $d/fd 2>/dev/null | wc -l
-echo ESS_FDS; ls -l $d/fd 2>/dev/null | awk 'NR>1{{print $NF}}' | head -n 25
+echo ESS_FDS; ls -l $d/fd 2>/dev/null | tail -n +2 | sed 's/.* //' | head -n 25
 echo ESS_PARENTS
-pp=$(awk '/^PPid:/{{print $2}}' $d/status 2>/dev/null); n=0
-while [ -n "$pp" ] && [ "$pp" -gt 0 ] && [ $n -lt 8 ]; do echo "$pp $(cat /proc/$pp/comm 2>/dev/null)"; pp=$(awk '/^PPid:/{{print $2}}' /proc/$pp/status 2>/dev/null); n=$((n+1)); done
-echo ESS_CHILDREN; {{ ps -eo pid=,ppid=,comm= 2>/dev/null || ps -o pid=,ppid=,comm= 2>/dev/null; }} | awk -v P=$P '$2==P {{print $1, $3}}' | head -n 20
+pp=$(sed -n 's/^PPid:[[:space:]]*\([0-9][0-9]*\).*/\1/p' $d/status 2>/dev/null); n=0
+while [ -n "$pp" ] && [ "$pp" -gt 0 ] && [ $n -lt 8 ]; do echo "$pp $(cat /proc/$pp/comm 2>/dev/null)"; pp=$(sed -n 's/^PPid:[[:space:]]*\([0-9][0-9]*\).*/\1/p' /proc/$pp/status 2>/dev/null); n=$((n+1)); done
+echo ESS_CHILDREN; {{ ps -eo pid=,ppid=,comm= 2>/dev/null || ps -o pid=,ppid=,comm= 2>/dev/null; }} | while read -r cp pp2 cc _; do [ "$pp2" = "$P" ] && echo "$cp $cc"; done | head -n 20
 echo ESS_NET; if command -v ss >/dev/null 2>&1; then ss -tunap 2>/dev/null | grep "pid=$P," | head -n 30; else {{ netstat -tunap 2>/dev/null || true; }} | awk -v P=$P '$NF ~ ("^" P "/") {{p=$1; sub(/6$/,"",p); st=($1 ~ /^tcp/) ? $6 : "UNCONN"; print p, st, $2, $3, $4, $5}}' | head -n 30; fi
 echo ESS_END
 "#

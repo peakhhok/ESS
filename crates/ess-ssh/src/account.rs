@@ -103,7 +103,7 @@ ent=$(pw "$A")
 if [ -z "$ent" ]; then echo ESS_AI_NOUSER; exit 0; fi
 uid=$(echo "$ent" | cut -d: -f3); gid=$(echo "$ent" | cut -d: -f4)
 comment=$(echo "$ent" | cut -d: -f5); home=$(echo "$ent" | cut -d: -f6); shell=$(echo "$ent" | cut -d: -f7)
-umin=$(awk '$1=="UID_MIN"{{print $2}}' /etc/login.defs 2>/dev/null | tail -1); [ -n "$umin" ] || umin=1000
+umin=$(sed -n 's/^[[:space:]]*UID_MIN[[:space:]][[:space:]]*\([0-9][0-9]*\).*/\1/p' /etc/login.defs 2>/dev/null | tail -1); [ -n "$umin" ] || umin=1000
 is_admin() {{
   SUDU=""; [ -e /etc/sudoers ] || SUDU="/usr/etc/sudoers /usr/etc/sudoers.d"
   id -nG "$A" 2>/dev/null | tr ' ' '\n' | grep -qxE 'sudo|wheel|admin' && return 0
@@ -112,7 +112,7 @@ is_admin() {{
 other_admins() {{
   SUDU=""; [ -e /etc/sudoers ] || SUDU="/usr/etc/sudoers /usr/etc/sudoers.d"
   {{ for g in sudo wheel admin; do getent group "$g" 2>/dev/null | cut -d: -f4 | tr ',' '\n'; done
-     grep -rhsE '^[[:space:]]*[A-Za-z_][A-Za-z0-9_.-]*[[:space:]]+[A-Za-z0-9_.-]+[[:space:]]*=' /etc/sudoers /etc/sudoers.d $SUDU 2>/dev/null | awk '{{print $1}}' | grep -vE '^(Defaults|Cmnd_Alias|User_Alias|Host_Alias|Runas_Alias)'
+     grep -rhsE '^[[:space:]]*[A-Za-z_][A-Za-z0-9_.-]*[[:space:]]+[A-Za-z0-9_.-]+[[:space:]]*=' /etc/sudoers /etc/sudoers.d $SUDU 2>/dev/null | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]].*//' | grep -vE '^(Defaults|Cmnd_Alias|User_Alias|Host_Alias|Runas_Alias)'
   }} | grep -vE '^(%|$)' | grep -vx "$A" | grep -vx root | sort -u | while read -r u; do [ -n "$(pw "$u")" ] && echo "$u"; done
 }}
 why_not() {{
@@ -121,7 +121,7 @@ why_not() {{
   if [ "$A" = "$LOGIN" ]; then echo "지금 ESS 가 이 서버에 접속하는 데 쓰는 계정입니다"; return; fi
   if is_admin && [ -z "$(other_admins)" ]; then echo "sudo(관리자 권한)를 쓸 수 있는 마지막 일반 계정입니다 — 지우거나 잠그면 서버를 관리할 수 없게 됩니다"; return; fi
   if [ "$1" = delete ]; then
-    n=$(for d in /proc/[0-9]*; do awk -v u="$uid" '$1=="Uid:" && $2==u {{print 1}}' "$d/status" 2>/dev/null; done | wc -l | tr -d ' ')
+    n=$(c=0; for d in /proc/[0-9]*; do pu=$(sed -n 's/^Uid:[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$d/status" 2>/dev/null); [ "$pu" = "$uid" ] && c=$((c+1)); done; echo $c)
     if [ "${{n:-0}}" -gt 0 ] 2>/dev/null; then echo "실행 중인 프로세스가 ${{n}}개 있습니다(접속 중이거나 서비스가 돌고 있습니다)"; return; fi
   fi
 }}
@@ -154,10 +154,10 @@ case "$ll" in *"Never logged in"*) echo ESS_AI_NEVER=1;; *) lt=$(echo "$ll" | cu
 last -n 8 -F "$A" 2>/dev/null | grep -v '^$' | grep -v '^wtmp' | head -8
 end
 sec failed; lastb -n 5 "$A" 2>/dev/null | grep -v '^$' | grep -v '^btmp' | head -5; end
-sec who; who 2>/dev/null | awk -v u="$A" '$1==u'; end
+sec who; who 2>/dev/null | while IFS= read -r line; do set -- $line; [ "$1" = "$A" ] && echo "$line"; done; end
 sec procs
 ps -u "$A" -o pid=,etime=,args= 2>/dev/null | head -20
-echo "ESS_AI_PROCS=$(for d in /proc/[0-9]*; do awk -v u="$(id -u "$A" 2>/dev/null)" '$1=="Uid:" && $2==u {print 1}' "$d/status" 2>/dev/null; done | wc -l | tr -d ' ')"
+echo "ESS_AI_PROCS=$(c=0; au=$(id -u "$A" 2>/dev/null); for d in /proc/[0-9]*; do pu=$(sed -n 's/^Uid:[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$d/status" 2>/dev/null); [ "$pu" = "$au" ] && c=$((c+1)); done; echo $c)"
 [ -e "/var/lib/systemd/linger/$A" ] && echo "로그아웃 후에도 사용자 서비스가 유지되도록 설정되어 있습니다(linger)"
 end
 sec sched
@@ -181,7 +181,7 @@ if [ -d "$home" ]; then
   # the newest file the account really touched: files still identical to the skeleton it was created from do not count
   nw=$(T find "$home" -xdev -type f -exec stat -c '%Y %n' {} + 2>/dev/null | sort -rn | head -40 | while read -r t f; do rel=${f#"$home"/}; if [ -f "/etc/skel/$rel" ] && cmp -s "$f" "/etc/skel/$rel"; then continue; fi; echo "${t%%.*}"; break; done)
   [ -n "$nw" ] && echo "ESS_AI_NEWEST=$nw"
-  other=$(awk -F: -v h="$home" -v a="$A" '$6==h && $1!=a {print $1}' /etc/passwd | tr '\n' ' ')
+  other=$(while IFS=: read -r pn _ _ _ _ ph _; do [ "$ph" = "$home" ] && [ "$pn" != "$A" ] && echo "$pn"; done < /etc/passwd | tr '\n' ' ')
   [ -n "$other" ] && echo "이 홈 폴더를 쓰는 다른 계정이 있습니다: $other"
 else
   echo "ESS_AI_NOHOME=1"
@@ -272,7 +272,7 @@ home_safe() {
     *) return 1;;
   esac
   [ -d "$home" ] && [ ! -L "$home" ] || return 1
-  [ -z "$(awk -F: -v h="$home" -v a="$A" '$6==h && $1!=a' /etc/passwd)" ] || return 1
+  [ -z "$(while IFS=: read -r pn _ _ _ _ ph _; do [ "$ph" = "$home" ] && [ "$pn" != "$A" ] && echo "$pn"; done < /etc/passwd)" ] || return 1
   return 0
 }
 if [ "$mode" != keep ] && [ -e "$home" ] && ! home_safe; then

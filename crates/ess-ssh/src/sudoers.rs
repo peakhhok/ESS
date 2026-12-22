@@ -504,10 +504,10 @@ for f in {DIR}/*; do
   show "$f"
 done
 echo ESS_USERS_BEGIN
-getent passwd 2>/dev/null | awk -F: '$3>=1000 && $3<60000 {{print $1}}'
+getent passwd 2>/dev/null | while IFS=: read -r n _ u _; do [ "$u" -ge 1000 ] 2>/dev/null && [ "$u" -lt 60000 ] && echo "$n"; done
 echo ESS_USERS_END
 echo ESS_GROUPS_BEGIN
-getent group 2>/dev/null | awk -F: '$3>=1000 && $3<60000 {{print $1}}'
+getent group 2>/dev/null | while IFS=: read -r n _ u _; do [ "$u" -ge 1000 ] 2>/dev/null && [ "$u" -lt 60000 ] && echo "$n"; done
 for g in sudo wheel admin adm docker; do getent group "$g" >/dev/null 2>&1 && echo "$g"; done
 echo ESS_GROUPS_END
 echo ESS_DONE

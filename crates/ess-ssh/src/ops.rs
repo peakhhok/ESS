@@ -661,7 +661,7 @@ systemctl list-timers --all --no-legend --no-pager --plain 2>/dev/null | san
 echo ESS_AT
 atq 2>/dev/null | san
 echo ESS_ACCOUNTS
-awk -F: '($3==0 || $3>=1000) && $3!=65534 && $7 !~ /(nologin|false)$/ {print $1}' /etc/passwd 2>/dev/null | san
+while IFS=: read -r n _ u _ _ _ sh; do case "$sh" in *nologin|*false) continue;; esac; { [ "$u" = 0 ] || [ "$u" -ge 1000 ]; } 2>/dev/null && [ "$u" != 65534 ] && echo "$n"; done < /etc/passwd 2>/dev/null | san
 echo ESS_USERS
 for d in /var/spool/cron/crontabs /var/spool/cron/tabs /var/spool/cron /etc/crontabs; do
   if [ -d "$d" ]; then for f in "$d"/*; do [ -f "$f" ] && sed -e "s|^|$(basename "$f")	|" "$f" 2>/dev/null; done; fi

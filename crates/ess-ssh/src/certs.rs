@@ -56,7 +56,7 @@ tmp=$(mktemp 2>/dev/null || echo /tmp/.ess_certs.$$)
   for d in /etc/letsencrypt/live /etc/nginx /etc/apache2 /etc/httpd /etc/haproxy /etc/postfix /etc/dovecot /etc/openvpn /etc/pki/tls /etc/ssl /etc/mosquitto /etc/grafana /etc/gitlab/ssl /etc/pve /opt; do
     [ -d "$d" ] && find "$d" -maxdepth 5 \( -type f -o -type l \) \( -name '*.crt' -o -name '*.pem' -o -name '*.cer' \) 2>/dev/null
   done
-  grep -rhsE '^[[:space:]]*(ssl_certificate|SSLCertificateFile|SSLCertificateChainFile)[[:space:]]+' /etc/nginx /etc/apache2 /etc/httpd 2>/dev/null | awk '{print $2}' | tr -d "\";'"
+  grep -rhsE '^[[:space:]]*(ssl_certificate|SSLCertificateFile|SSLCertificateChainFile)[[:space:]]+' /etc/nginx /etc/apache2 /etc/httpd 2>/dev/null | sed -E 's/^[[:space:]]*[^[:space:]]+[[:space:]]+([^[:space:]]+).*/\1/' | tr -d "\";'"
 } 2>/dev/null | sort -u | head -n 400 > "$tmp"
 while IFS= read -r f; do
   case "$f" in /etc/ssl/certs/*|/usr/share/ca-certificates/*|/etc/pki/ca-trust/*|/etc/pki/tls/certs/ca-bundle*|/etc/pki/tls/cert.pem|/etc/ssl/cert.pem|*/ca-certificates.crt|*/ca-bundle.crt) continue ;; esac

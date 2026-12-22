@@ -952,16 +952,36 @@ S=$(command -v sshd) || { echo ESS_NO_SSHD; exit 0; }
 /// rollback (`sh rollback.sh`). It is self-contained.
 /// Takes a list option's lines (before the first `Match`) out of the main file and the other drop-ins,
 /// keeping a copy of each file under `$B/lists` (the rollback puts them back).
-const STRIP_LIST_FN: &str = r##"strip_list() {
+const STRIP_LIST_FN: &str = r##"# plain shell, nothing a minimal image may lack. strip_has KEY FILE: KEY is set before the first Match line.
+strip_has() {
+  sl_k=$(printf '%s' "$1" | tr 'A-Z' 'a-z')
+  while IFS= read -r sl_l || [ -n "$sl_l" ]; do
+    sl_l=$(printf '%s' "$sl_l" | tr 'A-Z' 'a-z'); sl_l=${sl_l#"${sl_l%%[![:space:]]*}"}
+    case "$sl_l" in match[[:space:]=]*) return 1;; esac
+    case "$sl_l" in "$sl_k"[[:space:]=]*) return 0;; esac
+  done < "$2"
+  return 1
+}
+# strip_write KEY FILE: the file with KEY lines (before the first Match) commented out, everything else as it is.
+strip_write() {
+  sl_k=$(printf '%s' "$1" | tr 'A-Z' 'a-z'); sl_m=0
+  while IFS= read -r sl_l || [ -n "$sl_l" ]; do
+    sl_t=$(printf '%s' "$sl_l" | tr 'A-Z' 'a-z'); sl_t=${sl_t#"${sl_t%%[![:space:]]*}"}
+    case "$sl_t" in match[[:space:]=]*) sl_m=1;; esac
+    if [ "$sl_m" = 0 ]; then case "$sl_t" in "$sl_k"[[:space:]=]*) printf '# disabled by EasySecureSSH: %s\n' "$sl_l"; continue;; esac; fi
+    printf '%s\n' "$sl_l"
+  done < "$2"
+}
+strip_list() {
   mkdir -p "$B/lists"
   for f in "$CONF" "$D"/*.conf; do
     [ -f "$f" ] || continue
     [ "$f" = "$F" ] && continue
-    if awk -v k="$1" 'BEGIN{k=tolower(k)} {l=tolower($0); if (l ~ /^[ \t]*match[ \t=]/) exit; if (l ~ ("^[ \t]*" k "[ \t=]")) found=1} END{exit !found}' "$f"; then
+    if strip_has "$1" "$f"; then
       n=$(printf '%s' "$f" | tr '/' '_')
       cp -p "$f" "$B/lists/$n"
       printf '%s' "$f" > "$B/lists/$n.path"
-      awk -v k="$1" 'BEGIN{k=tolower(k)} {l=tolower($0); if (l ~ /^[ \t]*match[ \t=]/) m=1; if (!m && l ~ ("^[ \t]*" k "[ \t=]")) {print "# disabled by EasySecureSSH: " $0; next} print}' "$f" > "$f.ess.tmp" && cat "$f.ess.tmp" > "$f"
+      strip_write "$1" "$f" > "$f.ess.tmp" && cat "$f.ess.tmp" > "$f"
       rm -f "$f.ess.tmp"
     fi
   done

@@ -196,7 +196,7 @@ const SOURCES_SCRIPT: &str = r##"PATH="$PATH:/usr/sbin:/sbin:/usr/local/sbin:/us
 echo "ESS_UID=$(id -u)"
 command -v journalctl >/dev/null 2>&1 && echo ESS_JOURNAL=1
 if command -v systemctl >/dev/null 2>&1; then
-  systemctl list-units --type=service --state=running,failed --no-legend --plain --no-pager 2>/dev/null | awk '{print "ESS_UNIT=" $1}'
+  systemctl list-units --type=service --state=running,failed --no-legend --plain --no-pager 2>/dev/null | while read -r _u _; do echo "ESS_UNIT=$_u"; done
 fi
 find /var/log -maxdepth 2 -type f ! -name "*.gz" ! -name "*.xz" ! -name "*.bz2" ! -name "*.zst" ! -name "*.[0-9]" ! -name "*.old" ! -name "*.journal" ! -name "*.journal~" ! -name "wtmp*" ! -name "btmp*" ! -name lastlog ! -name faillog 2>/dev/null | sort | head -300 | sed "s/^/ESS_FILE=/"
 echo ESS_DONE

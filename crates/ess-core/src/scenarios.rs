@@ -145,7 +145,7 @@ printf 'labguest ALL=(ALL) NOPASSWD: ALL\n' > /etc/sudoers.d/ess-lab-guest && ch
         families: &[],
         apply: r##"add_user labempty; passwd -d labempty >/dev/null 2>&1"##,
         revert: r##"del_user labempty"##,
-        verify: r##"awk -F: '$1=="labempty" && $2=="" {f=1} END {exit !f}' /etc/shadow"##,
+        verify: r##"grep -q '^labempty::' /etc/shadow"##,
         fact: "ESS_EMPTYPW=labempty",
     },
     Scenario {
@@ -161,7 +161,7 @@ printf 'labguest ALL=(ALL) NOPASSWD: ALL\n' > /etc/sudoers.d/ess-lab-guest && ch
         families: &[],
         apply: r##"id labroot2 >/dev/null 2>&1 || { useradd -o -u 0 -g 0 -M -s /bin/bash labroot2 >/dev/null 2>&1; passwd -l labroot2 >/dev/null 2>&1; }; true"##,
         revert: r##"sed -i '/^labroot2:/d' /etc/passwd /etc/shadow 2>/dev/null; true"##,
-        verify: r##"awk -F: '$1=="labroot2" && $3==0 {f=1} END {exit !f}' /etc/passwd"##,
+        verify: r##"grep -q '^labroot2:[^:]*:0:' /etc/passwd"##,
         fact: "ESS_UID0=labroot2",
     },
     Scenario {
@@ -193,7 +193,7 @@ printf 'labguest ALL=(ALL) NOPASSWD: ALL\n' > /etc/sudoers.d/ess-lab-guest && ch
         families: &[],
         apply: r##"ld_set UMASK 000"##,
         revert: r##"ld_restore UMASK"##,
-        verify: r##"awk '$1=="UMASK" && $2=="000" {f=1} END {exit !f}' /etc/login.defs"##,
+        verify: r##"grep -Eq '^[[:space:]]*UMASK[[:space:]]+000([[:space:]]|$)' /etc/login.defs"##,
         fact: "ESS_UMASK=/etc/login.defs UMASK 000",
     },
     Scenario {
@@ -209,7 +209,7 @@ printf 'labguest ALL=(ALL) NOPASSWD: ALL\n' > /etc/sudoers.d/ess-lab-guest && ch
         families: &[],
         apply: r##"ld_set PASS_MAX_DAYS 99999"##,
         revert: r##"ld_restore PASS_MAX_DAYS"##,
-        verify: r##"awk '$1=="PASS_MAX_DAYS" && $2=="99999" {f=1} END {exit !f}' /etc/login.defs"##,
+        verify: r##"grep -Eq '^[[:space:]]*PASS_MAX_DAYS[[:space:]]+99999([[:space:]]|$)' /etc/login.defs"##,
         fact: "ESS_LOGINDEFS=PASS_MAX_DAYS=99999",
     },
     Scenario {
