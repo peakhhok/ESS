@@ -2116,7 +2116,7 @@ pub(crate) fn build_report(
         notes.push(format!("이 서버는 {e} 입니다. 이 환경에서 해당하지 않는 항목(접근 제한 장치, 시간 동기화, 읽기 전용 디스크 용량 등)은 \"해당 없음\"으로 두고 점수에서 뺐습니다."));
     }
     if facts.raw.contains_key("NOAWK") {
-        notes.push("이 서버에는 awk 가 없어 일부 세부 항목(로그인 유휴 시간 제한, 중복 UID, PATH, 디스크 사용량, 데이터베이스 설정 등)을 읽지 못했습니다. awk(gawk) 를 설치하면 더 정확히 점검됩니다.".into());
+        notes.push("이 서버에는 awk 가 없어 일부 세부 항목(로그인 유휴 시간 제한, 중복 UID, PATH, 디스크 사용량, 데이터베이스 설정 등)을 읽지 못했습니다. [운용 도구] 에서 awk(gawk) 를 설치하면 더 정확히 점검됩니다.".into());
     }
     if !facts.complete {
         let missing: Vec<&str> = [("permissions", "계정"), ("login", "로그인 보호"), ("password", "비밀번호 정책"), ("updates", "업데이트"), ("ports", "열린 포트"), ("db", "데이터베이스"), ("system", "시스템")]

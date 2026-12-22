@@ -37,6 +37,7 @@ const PKG: Record<string, string | Partial<Record<PM, string>>> = {
   npm: "npm",
   btop: "btop", nethogs: "nethogs", pv: "pv", mc: "mc", dos2unix: "dos2unix", iperf3: "iperf3",
   pstree: { apt: "psmisc", dnf: "psmisc", yum: "psmisc", pacman: "psmisc", apk: "psmisc", zypper: "psmisc" },
+  awk: "gawk",
   "fail2ban-client": "fail2ban",
   auditctl: { apt: "auditd", dnf: "audit", yum: "audit", pacman: "audit", apk: "audit", zypper: "audit" },
   glances: "glances", smartctl: "smartmontools", lnav: "lnav", whois: "whois", socat: "socat", vnstat: "vnstat", zstd: "zstd",
