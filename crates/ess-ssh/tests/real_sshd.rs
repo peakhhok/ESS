@@ -1653,6 +1653,64 @@ fn a_password_server_can_be_converted_to_a_key_and_then_lose_password_login() {
 }
 
 #[test]
+fn how_one_account_may_log_in_is_written_checked_and_taken_back() {
+    use ess_ssh::{ChangeOutcome, LoginMethod, SshdChange, SshdPlan};
+    let Some(fx) = change_fixture() else { return };
+    let t = Timeouts::default();
+    let go = |change: SshdPlan| rt().block_on(ess_ssh::sshd_change_with(&fx.paths, &fx.server, &fx.key, None, &[], Some(SUDO_PW), change, t)).unwrap();
+    let one = |u: &str, m: Option<LoginMethod>| SshdPlan::login_method(u, m).unwrap();
+    let count = |text: &str, what: &str| text.matches(what).count();
+
+    // two accounts, two different ways; each `sshd -T -C user=…` must show it (the change checks that itself)
+    let r = go(one("ghost", Some(LoginMethod::Key)));
+    assert_eq!(r.outcome, ChangeOutcome::Applied, "{r:?}");
+    settle(&fx);
+    let r = go(one("other", Some(LoginMethod::Both)));
+    assert_eq!(r.outcome, ChangeOutcome::Applied, "{r:?}");
+    settle(&fx);
+    let file = dropin(&fx);
+    assert!(file.contains("# ESS-LOGIN-BEGIN") && file.contains("# ESS-LOGIN-END"), "{file}");
+    assert!(file.contains("# ess-login ghost key\nMatch User ghost\n    PubkeyAuthentication yes\n    PasswordAuthentication no"), "{file}");
+    assert!(file.contains("Match User other\n    PubkeyAuthentication yes\n    PasswordAuthentication yes") && file.contains("AuthenticationMethods publickey,password"), "{file}");
+
+    // changing one account rewrites only its block
+    let r = go(one("ghost", Some(LoginMethod::Password)));
+    assert_eq!(r.outcome, ChangeOutcome::Applied, "{r:?}");
+    settle(&fx);
+    let file = dropin(&fx);
+    assert_eq!(count(&file, "Match User ghost"), 1, "{file}");
+    assert!(file.contains("# ess-login ghost password") && !file.contains("# ess-login ghost key"), "{file}");
+    assert!(file.contains("# ess-login other both"), "the other account is left alone: {file}");
+
+    // a plain setting made afterwards never ends up inside a Match block
+    let r = go(SshdPlan::for_settings(&[("MaxAuthTries".to_string(), "3".to_string())]).unwrap());
+    assert_eq!(r.outcome, ChangeOutcome::Applied, "{r:?}");
+    settle(&fx);
+    let file = dropin(&fx);
+    assert!(file.find("MaxAuthTries 3").unwrap() < file.find("Match User ghost").unwrap(), "{file}");
+    assert!(file.contains("# ess-login other both"), "{file}");
+
+    // taking the accounts back to the server's own settings
+    let r = go(one("ghost", None));
+    assert_eq!(r.outcome, ChangeOutcome::Applied, "{r:?}");
+    settle(&fx);
+    let file = dropin(&fx);
+    assert!(!file.contains("Match User ghost") && file.contains("Match User other"), "{file}");
+    let r = go(one("other", None));
+    assert_eq!(r.outcome, ChangeOutcome::Applied, "{r:?}");
+    settle(&fx);
+    let file = dropin(&fx);
+    assert!(!file.contains("ESS-LOGIN") && !file.contains("Match User") && file.contains("MaxAuthTries 3"), "{file}");
+
+    // the account the app itself uses may not be shut out
+    let err = rt().block_on(ess_ssh::sshd_login_method(&fx.server, &fx.key, &[], Some(SUDO_PW), &fx.server.user, Some(LoginMethod::Password), t));
+    assert!(err.is_err(), "{err:?}");
+    assert!(LoginMethod::Key.lets_in(true) && !LoginMethod::Key.lets_in(false) && LoginMethod::Password.lets_in(false) && LoginMethod::Either.lets_in(true) && !LoginMethod::Both.lets_in(true));
+    let r = go(SshdPlan::from(SshdChange::Revert));
+    assert_eq!(r.outcome, ChangeOutcome::Applied, "{r:?}");
+}
+
+#[test]
 fn hand_edited_settings_are_written_checked_and_taken_back() {
     use ess_ssh::{ChangeOutcome, SshdChange, SshdPlan};
     let Some(fx) = change_fixture() else { return };

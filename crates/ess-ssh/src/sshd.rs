@@ -91,7 +91,7 @@ adm "$S" -T -C "user=$(id -un),host=localhost,addr=127.0.0.1" 2>&1
 echo "ESS_T_RC=$?"
 echo ESS_T_END
 echo ESS_F_BEGIN
-grep -rnHiE "^[[:space:]]*(#[[:space:]]*ESS-(ORG|LOCK|INLINE|INLINE-TAIL)-(BEGIN|END)|include|match|permitrootlogin|passwordauthentication|kbdinteractiveauthentication|challengeresponseauthentication|pubkeyauthentication|usepam|authenticationmethods|permitemptypasswords|allowusers|allowgroups|denyusers|denygroups|port|allowtcpforwarding|allowagentforwarding|gatewayports|x11forwarding|maxauthtries|permituserenvironment|ciphers|macs|kexalgorithms|hostkey)[[:space:]=]" /etc/ssh/sshd_config /etc/ssh/sshd_config.d 2>/dev/null
+grep -rnHiE "^[[:space:]]*(#[[:space:]]*ESS-(ORG|LOCK|LOGIN|INLINE|INLINE-TAIL)-(BEGIN|END)|#[[:space:]]*ess-login[[:space:]]|include|match|permitrootlogin|passwordauthentication|kbdinteractiveauthentication|challengeresponseauthentication|pubkeyauthentication|usepam|authenticationmethods|permitemptypasswords|allowusers|allowgroups|denyusers|denygroups|port|allowtcpforwarding|allowagentforwarding|gatewayports|x11forwarding|maxauthtries|permituserenvironment|ciphers|macs|kexalgorithms|hostkey)[[:space:]=]" /etc/ssh/sshd_config /etc/ssh/sshd_config.d 2>/dev/null
 echo ESS_F_END
 echo ESS_A_BEGIN
 sed -n "/^# ESS-ADVANCED-BEGIN/,/^# ESS-ADVANCED-END/p" /etc/ssh/sshd_config.d/00-ess.conf /etc/ssh/sshd_config 2>/dev/null
@@ -173,11 +173,11 @@ pub(crate) fn parse_status(stdout: &str, gave_password: bool) -> SshdStatus {
                     st.ess_inline = true;
                     continue;
                 }
-                if text.starts_with('#') && (text.contains("ESS-ORG-BEGIN") || text.contains("ESS-LOCK-BEGIN")) {
+                if text.starts_with('#') && (text.contains("ESS-ORG-BEGIN") || text.contains("ESS-LOCK-BEGIN") || text.contains("ESS-LOGIN-BEGIN")) {
                     in_org = Some(file.to_string());
                     continue;
                 }
-                if text.starts_with('#') && (text.contains("ESS-ORG-END") || text.contains("ESS-LOCK-END")) {
+                if text.starts_with('#') && (text.contains("ESS-ORG-END") || text.contains("ESS-LOCK-END") || text.contains("ESS-LOGIN-END")) {
                     in_org = None;
                     continue;
                 }
@@ -504,6 +504,76 @@ pub struct Plan {
     /// file), `Some(None)` takes it out, `None` leaves it as it is. Kept between two marker lines at the very top of the drop-in, so that nothing written
     /// later can switch a login method back on (sshd takes the first value it sees).
     lock: Option<Option<String>>,
+    /// Per-account login methods (`Match User …` blocks ESS keeps between `# ESS-LOGIN-BEGIN` / `# ESS-LOGIN-END`): the
+    /// accounts listed here are rewritten (`None` = take that account's block out), the others stay as they are.
+    logins: Vec<(String, Option<LoginMethod>)>,
+}
+
+/// How one account may log in (a `Match User` block of its own, see [`Plan::login_method`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LoginMethod {
+    /// Only a key.
+    Key,
+    /// Only the password.
+    Password,
+    /// Either of the two.
+    Either,
+    /// Both, one after the other (`AuthenticationMethods publickey,password`).
+    Both,
+}
+
+impl LoginMethod {
+    fn word(self) -> &'static str {
+        match self {
+            LoginMethod::Key => "key",
+            LoginMethod::Password => "password",
+            LoginMethod::Either => "either",
+            LoginMethod::Both => "both",
+        }
+    }
+    pub fn parse(w: &str) -> Option<LoginMethod> {
+        [LoginMethod::Key, LoginMethod::Password, LoginMethod::Either, LoginMethod::Both].into_iter().find(|m| m.word() == w.trim())
+    }
+    /// What the account's `Match` block says (every keyword is spelled out, so that a server-wide
+    /// `AuthenticationMethods` or a `PasswordAuthentication no` further up cannot leak into the account).
+    fn directives(self) -> [(&'static str, &'static str); 4] {
+        // The old name of `KbdInteractiveAuthentication` works on every version of OpenSSH.
+        match self {
+            LoginMethod::Key => [("PubkeyAuthentication", "yes"), ("PasswordAuthentication", "no"), ("ChallengeResponseAuthentication", "no"), ("AuthenticationMethods", "any")],
+            LoginMethod::Password => [("PubkeyAuthentication", "no"), ("PasswordAuthentication", "yes"), ("ChallengeResponseAuthentication", "no"), ("AuthenticationMethods", "any")],
+            LoginMethod::Either => [("PubkeyAuthentication", "yes"), ("PasswordAuthentication", "yes"), ("ChallengeResponseAuthentication", "no"), ("AuthenticationMethods", "any")],
+            LoginMethod::Both => [("PubkeyAuthentication", "yes"), ("PasswordAuthentication", "yes"), ("ChallengeResponseAuthentication", "no"), ("AuthenticationMethods", "publickey,password")],
+        }
+    }
+    /// The text kept in the drop-in file for one account.
+    fn block(self, user: &str) -> String {
+        let mut t = format!("# ess-login {user} {}\nMatch User {user}\n", self.word());
+        for (k, v) in self.directives() {
+            t.push_str(&format!("    {k} {v}\n"));
+        }
+        t.push_str(&format!("# ess-login-end {user}\n"));
+        t
+    }
+    /// What `sshd -T -C user=…` must print afterwards (`grep -ixE` patterns).
+    fn expected(self) -> Vec<String> {
+        self.directives()
+            .iter()
+            .map(|(k, v)| match *k {
+                "ChallengeResponseAuthentication" => format!("(kbdinteractiveauthentication|challengeresponseauthentication) {v}"),
+                _ => format!("{} {}", k.to_ascii_lowercase(), ere_escape(v)),
+            })
+            .collect()
+    }
+    /// Can the login the app itself uses (`with_key`: a key, otherwise the password) still get in?
+    pub fn lets_in(self, with_key: bool) -> bool {
+        match self {
+            LoginMethod::Key => with_key,
+            LoginMethod::Password => !with_key,
+            LoginMethod::Either => true,
+            LoginMethod::Both => false,
+        }
+    }
 }
 
 /// The group every account ESS makes for the organization joins. A server that limits logins with
@@ -546,7 +616,7 @@ fn clean_advanced(text: &str) -> Result<String> {
     if body.chars().any(|c| c.is_control() && c != '\n' && c != '\t') {
         return Err(Error::Invalid("직접 입력한 내용에 쓸 수 없는 문자가 있습니다".into()));
     }
-    if body.contains("ESS_") || body.contains("ESS-ADVANCED") || body.contains("ESS-ORG") || body.contains("ESS-LOCK") {
+    if body.contains("ESS_") || body.contains("ESS-ADVANCED") || body.contains("ESS-ORG") || body.contains("ESS-LOCK") || body.contains("ESS-LOGIN") || body.contains("ess-login") {
         return Err(Error::Invalid("직접 입력한 내용에 ESS 가 쓰는 표식이 들어 있습니다".into()));
     }
     Ok(body)
@@ -570,6 +640,7 @@ impl From<SshdChange> for Plan {
             clear: Vec::new(),
             org_block: None,
             lock: None,
+            logins: Vec::new(),
         }
     }
 }
@@ -599,6 +670,7 @@ impl Plan {
             clear: Vec::new(),
             org_block: Some(true),
             lock: None,
+            logins: Vec::new(),
         })
     }
 
@@ -613,6 +685,7 @@ impl Plan {
             clear: vec!["TrustedUserCAKeys".into(), "AuthorizedPrincipalsFile".into()],
             org_block: Some(false),
             lock: Some(None), // a server that leaves the organization is not left locked to it
+            logins: Vec::new(),
         }
     }
 
@@ -630,12 +703,13 @@ impl Plan {
             clear: Vec::new(),
             org_block: None,
             lock: Some(Some(emergency_dir.trim_end_matches('/').to_string())),
+            logins: Vec::new(),
         })
     }
 
     /// The opposite of [`Plan::org_lock`]: the login methods the server had before are back.
     pub fn org_unlock() -> Plan {
-        Plan { expected: Vec::new(), directives: Vec::new(), revert: false, lists: Vec::new(), advanced: None, clear: Vec::new(), org_block: None, lock: Some(None) }
+        Plan { expected: Vec::new(), directives: Vec::new(), revert: false, lists: Vec::new(), advanced: None, clear: Vec::new(), org_block: None, lock: Some(None), logins: Vec::new() }
     }
 }
 
@@ -686,6 +760,16 @@ fn valid_list_token(t: &str) -> bool {
 /// Regular-expression text matching `t` literally (for the `grep -E` check of `sshd -T`).
 fn ere_escape(t: &str) -> String {
     t.chars().flat_map(|c| if matches!(c, '.' | '*' | '?' | '+' | '[' | ']' | '(' | ')' | '{' | '}' | '^' | '$' | '|' | '\\') { vec!['\\', c] } else { vec![c] }).collect()
+}
+
+impl Plan {
+    /// Sets (or, with `None`, takes away) the way one account may log in. Other accounts' blocks stay as they are.
+    pub fn login_method(user: &str, method: Option<LoginMethod>) -> Result<Plan> {
+        if !valid_login_name(user) {
+            return Err(Error::Invalid("unusual user name".into()));
+        }
+        Ok(Plan { expected: Vec::new(), directives: Vec::new(), revert: false, lists: Vec::new(), advanced: None, clear: Vec::new(), org_block: None, lock: None, logins: vec![(user.to_string(), method)] })
+    }
 }
 
 impl Plan {
@@ -762,7 +846,7 @@ impl Plan {
                 }
             }
         }
-        Ok(Plan { directives, expected, revert: false, lists, advanced, clear: Vec::new(), org_block: None, lock: None })
+        Ok(Plan { directives, expected, revert: false, lists, advanced, clear: Vec::new(), org_block: None, lock: None, logins: Vec::new() })
     }
 }
 
@@ -960,11 +1044,33 @@ fn apply_payload(paths: &Paths, user: &str, change: &Plan) -> String {
             format!("lock_split\ncat > \"$F.lock\" <<'ESS_LOCKB'\n{body}\nESS_LOCKB\n")
         }
     };
+    // The accounts' own login methods (`Match User` blocks): the other accounts' blocks are kept, the changed ones rewritten.
+    let mut login_head = "login_split\n".to_string();
+    let mut login_checks = String::new();
+    for (u, m) in &change.logins {
+        login_head.push_str(&format!("login_drop '{u}'\n"));
+        if let Some(m) = m {
+            login_head.push_str(&format!("cat >> \"$F.login\" <<'ESS_LOGINB'\n{}ESS_LOGINB\n", m.block(u)));
+            login_checks.push_str(&format!("effu=$(\"$S\" -T $SARGS -C \"user={u},host=localhost,addr=127.0.0.1\" 2>&1)\n"));
+            for re in m.expected() {
+                login_checks.push_str(&format!(
+                    "printf '%s\\n' \"$effu\" | grep -qixE '{re}' || {{ sh \"$B/rollback.sh\" >/dev/null 2>&1; echo ESS_ERR_NOT_EFFECTIVE; exit 0; }}\n"
+                ));
+            }
+        }
+    }
+    let login_guard = if change.logins.iter().any(|(_, m)| m.is_some()) {
+        "grep -q '^# ESS-LOCK-BEGIN' \"$F.new\" && { sh \"$B/rollback.sh\" >/dev/null 2>&1; echo ESS_ERR_LOCKED; exit 0; }\n"
+    } else {
+        ""
+    };
     let lock_tail = r#"if [ -s "$F.lock" ]; then { head -n 1 "$F.new"; echo '# ESS-LOCK-BEGIN'; cat "$F.lock"; echo '# ESS-LOCK-END'; tail -n +2 "$F.new"; } > "$F.tmp"; mv "$F.tmp" "$F.new"; fi
 rm -f "$F.lock"
 "#;
     let adv_tail = r#"if [ -s "$F.org" ]; then { echo '# ESS-ORG-BEGIN'; cat "$F.org"; echo '# ESS-ORG-END'; } >> "$F.new"; fi
 rm -f "$F.org"
+if [ -s "$F.login" ]; then { echo '# ESS-LOGIN-BEGIN'; cat "$F.login"; echo '# ESS-LOGIN-END'; } >> "$F.new"; fi
+rm -f "$F.login" "$F.login.t"
 if [ -s "$F.adv" ]; then { echo '# ESS-ADVANCED-BEGIN'; cat "$F.adv"; echo '# ESS-ADVANCED-END'; } >> "$F.new"; fi
 rm -f "$F.adv"
 "#;
@@ -972,7 +1078,7 @@ rm -f "$F.adv"
         "rm -f \"$F\"\n".to_string()
     } else {
         format!(
-            r#"touch "$F.new"
+            r##"touch "$F.new"
 if [ -f "$F" ]; then cp "$F" "$F.new"; fi
 grep -qi 'EasySecureSSH' "$F.new" || {{ printf '%s\n' "$HDR" | cat - "$F.new" > "$F.tmp"; mv "$F.tmp" "$F.new"; }}
 set_dir() {{ grep -iv "^[[:space:]]*$1[[:space:]=]" "$F.new" > "$F.tmp"; printf '%s %s\n' "$1" "$2" >> "$F.tmp"; mv "$F.tmp" "$F.new"; }}
@@ -980,9 +1086,11 @@ clear_dir() {{ grep -iv "^[[:space:]]*$1[[:space:]=]" "$F.new" > "$F.tmp"; mv "$
 adv_split() {{ sed -e '/^# ESS-ADVANCED-BEGIN/,/^# ESS-ADVANCED-END/d' "$F.new" > "$F.tmp"; sed -n '/^# ESS-ADVANCED-BEGIN/,/^# ESS-ADVANCED-END/p' "$F.new" | sed -e '1d;$d' > "$F.adv"; mv "$F.tmp" "$F.new"; }}
 org_split() {{ sed -e '/^# ESS-ORG-BEGIN/,/^# ESS-ORG-END/d' "$F.new" > "$F.tmp"; sed -n '/^# ESS-ORG-BEGIN/,/^# ESS-ORG-END/p' "$F.new" | sed -e '1d;$d' > "$F.org"; mv "$F.tmp" "$F.new"; }}
 lock_split() {{ sed -e '/^# ESS-LOCK-BEGIN/,/^# ESS-LOCK-END/d' "$F.new" > "$F.tmp"; sed -n '/^# ESS-LOCK-BEGIN/,/^# ESS-LOCK-END/p' "$F.new" | sed -e '1d;$d' > "$F.lock"; mv "$F.tmp" "$F.new"; }}
-{STRIP_LIST_FN}{adv_head}{org_head}{lock_head}{set}{lock_tail}{adv_tail}chmod 644 "$F.new"
+login_split() {{ sed -e '/^# ESS-LOGIN-BEGIN/,/^# ESS-LOGIN-END/d' "$F.new" > "$F.tmp"; sed -n '/^# ESS-LOGIN-BEGIN/,/^# ESS-LOGIN-END/p' "$F.new" | sed -e '1d;$d' > "$F.login"; mv "$F.tmp" "$F.new"; }}
+login_drop() {{ [ -f "$F.login" ] || return 0; _skip=0; : > "$F.login.t"; while IFS= read -r _l || [ -n "$_l" ]; do case "$_l" in "# ess-login $1 "*) _skip=1;; esac; [ "$_skip" = 1 ] || printf '%s\n' "$_l" >> "$F.login.t"; case "$_l" in "# ess-login-end $1") _skip=0;; esac; done < "$F.login"; mv "$F.login.t" "$F.login"; }}
+{login_guard}{STRIP_LIST_FN}{adv_head}{org_head}{lock_head}{login_head}{set}{lock_tail}{adv_tail}chmod 644 "$F.new"
 mv "$F.new" "$F"
-"#
+"##
         )
     };
     // ESS writes its settings into a drop-in file, which only counts when the main file reads that folder
@@ -1005,9 +1113,9 @@ if [ "$INLINE" = 1 ]; then
   rm -f "$B/conf.tmp"
 fi
 "#;
-    let inline_publish = r#"if [ "$INLINE" = 1 ]; then
+    let inline_publish = r##"if [ "$INLINE" = 1 ]; then
   : > "$B/in.top"; : > "$B/in.tail"
-  if [ -f "$F" ]; then awk -v T="$B/in.top" -v L="$B/in.tail" '/^# ESS-(ORG|ADVANCED)-BEGIN$/ { t = 1 } { if (t) print > L; else print > T }' "$F"; fi
+  if [ -f "$F" ]; then _t=0; while IFS= read -r _l || [ -n "$_l" ]; do case "$_l" in "# ESS-ORG-BEGIN"|"# ESS-LOGIN-BEGIN"|"# ESS-ADVANCED-BEGIN") _t=1;; esac; if [ "$_t" = 1 ]; then printf '%s\n' "$_l" >> "$B/in.tail"; else printf '%s\n' "$_l" >> "$B/in.top"; fi; done < "$F"; fi
   {
     if [ -s "$B/in.top" ]; then echo '# ESS-INLINE-BEGIN'; cat "$B/in.top"; echo '# ESS-INLINE-END'; fi
     cat "$CONF"; if [ -n "$(tail -c 1 "$CONF")" ]; then echo; fi
@@ -1015,7 +1123,7 @@ fi
   } > "$B/conf.new" && cat "$B/conf.new" > "$CONF"
   rm -f "$B/conf.new" "$B/in.top" "$B/in.tail"
 fi
-"#;
+"##;
     let body = format!(
         r#"{PRELUDE}{RELOAD_FN}[ -f "$CONF" ] || {{ echo ESS_ERR_NOCONF; exit 0; }}
 if [ -f "$B/pending" ]; then
@@ -1037,7 +1145,7 @@ if [ -f "$F" ]; then cp -p "$F" "$B/00-ess.conf.orig"; else rm -f "$B/00-ess.con
 chmod 700 "$B/rollback.sh"
 {write_change}{inline_publish}if ! o=$("$S" -t $SARGS 2>&1); then sh "$B/rollback.sh" >/dev/null 2>&1; echo ESS_ERR_INVALID; echo "$o"; exit 0; fi
 eff=$("$S" -T $SARGS -C "user=$USERNAME,host=localhost,addr=127.0.0.1" 2>&1)
-{checks}touch "$B/pending"
+{checks}{login_checks}touch "$B/pending"
 if command -v setsid >/dev/null 2>&1; then SS=setsid; else SS=; fi
 if command -v nohup >/dev/null 2>&1; then NH=nohup; else NH=; fi
 $NH $SS sh "$B/rollback.sh" delayed </dev/null >/dev/null 2>&1 &
@@ -1163,6 +1271,9 @@ fn apply_refusal(out: &str) -> Option<String> {
             "다른 설정이 우선 적용되어(예: sshd_config 앞부분이나 Match 블록) 바뀌지 않았습니다. 원래대로 두었습니다. '상태 보기'의 '설정 파일에서 관련된 줄'을 확인하세요.".into(),
         );
     }
+    if has(out, "ESS_ERR_LOCKED") {
+        return Some("이 서버는 조직 전용으로 잠겨 있어(인증서 로그인만 허용) 계정별 로그인 방식을 바꿀 수 없습니다. 잠금을 풀고 다시 시도하세요.".into());
+    }
     if has(out, "ESS_ERR_RELOAD") {
         return Some("sshd 를 다시 읽게 하지 못해 원래대로 되돌렸습니다.".into());
     }
@@ -1209,6 +1320,31 @@ pub async fn sshd_set(
     timeouts: Timeouts,
 ) -> Result<ChangeReport> {
     sshd_set_more(server, key, via, sudo_password, settings, &[], timeouts).await
+}
+
+/// Lets one account log in only with a key, only with the password, with either, or with both one after the other
+/// (`None`: the account follows the server's settings again). The same safe procedure as [`sshd_set`]; refused when the
+/// account the app itself logs in with would be shut out.
+pub async fn sshd_login_method(
+    server: &Server,
+    key: &KeyEntry,
+    via: &[Hop],
+    sudo_password: Option<&str>,
+    user: &str,
+    method: Option<LoginMethod>,
+    timeouts: Timeouts,
+) -> Result<ChangeReport> {
+    let plan = Plan::login_method(user, method)?;
+    if let Some(m) = method {
+        if user == server.user && !m.lets_in(!key.is_password()) {
+            return Err(Error::Invalid(if key.is_password() {
+                "이 앱이 지금 비밀번호로 접속하는 계정이라, 비밀번호가 통하지 않게 바꿀 수 없습니다. 먼저 키로 접속하도록 바꾸세요.".into()
+            } else {
+                "이 앱이 지금 키로 접속하는 계정이라, 키가 통하지 않게 바꿀 수 없습니다.".into()
+            }));
+        }
+    }
+    sshd_change_with(&Paths::default(), server, key, None, via, sudo_password, plan, timeouts).await
 }
 
 /// [`sshd_set`] that also accepts the extra options in `more` (see [`Plan::for_settings_in`]).
@@ -1373,6 +1509,23 @@ pub async fn sshd_apply_unconfirmed(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_accounts_login_method_becomes_one_match_block_that_spells_everything_out() {
+        use super::LoginMethod;
+        assert_eq!(LoginMethod::parse("both"), Some(LoginMethod::Both));
+        assert_eq!(LoginMethod::parse("nonsense"), None);
+        let b = LoginMethod::Key.block("alice");
+        assert!(b.starts_with("# ess-login alice key\nMatch User alice\n") && b.ends_with("# ess-login-end alice\n"), "{b}");
+        for k in ["PubkeyAuthentication yes", "PasswordAuthentication no", "ChallengeResponseAuthentication no", "AuthenticationMethods any"] {
+            assert!(b.contains(k), "{k} in {b}");
+        }
+        assert!(LoginMethod::Both.block("a").contains("AuthenticationMethods publickey,password"));
+        assert!(LoginMethod::Password.block("a").contains("PubkeyAuthentication no"));
+        assert!(super::Plan::login_method("a b", Some(LoginMethod::Key)).is_err());
+        assert!(super::Plan::login_method("bob", None).is_ok());
+        assert!(LoginMethod::Key.expected().iter().any(|e| e == "passwordauthentication no"));
+    }
+
     #[test]
     fn the_setting_names_are_read_in_either_case() {
         // OpenSSH 10 writes `PasswordAuthentication yes`, older versions `passwordauthentication yes`

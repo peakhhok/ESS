@@ -7,7 +7,7 @@ import { api, errText, type AccountCreateReport, type KeyInfo, type Overview, ty
 import { accountFlagIcon } from "./accountpanel";
 import { describe, passwordEntryActions } from "./keys";
 import { t } from "./i18n";
-import { loginMethodsOf, type LoginRules } from "./loginmethods";
+import { loginMethodsOf, loginChoiceOf, loginChoiceText, type LoginRules } from "./loginmethods";
 import { roleTags, sudoBadge, sudoModeOfRoles } from "./roles";
 import { clear, copyText, field, fmtDate, h, modal, toast } from "./util";
 
@@ -43,17 +43,33 @@ function policyForm(p0: PasswordPolicy) {
   return { get, len: field(t("길이"), len), kinds: field(t("들어갈 글자"), h("div", {}, up.el, lo.el, di.el, sy.el, am.el)), age: field(t("교체 알림 주기(일)"), age, t("0 = 알리지 않음. 이 기간이 지나면 '교체 권장'이 표시됩니다.")) };
 }
 
-/** Radio buttons: what the account may do with sudo. */
+/** Two boxes on one line: what the account may do with sudo. Neither ticked = no sudo; ticking one unticks the other. */
 function sudoPicker(current: SudoMode | null, canChange: boolean) {
-  const name = `sudo-${Math.random().toString(36).slice(2)}`;
   const opts: [SudoMode, string, string][] = [
-    ["none", t("없음"), t("sudo 를 쓸 수 없습니다.")],
     ["ask", t("비밀번호 묻기"), t("sudo 를 쓸 때 이 계정의 비밀번호를 묻습니다.")],
     ["nopasswd", t("묻지 않기 (NOPASSWD)"), t("비밀번호 없이 sudo 를 쓸 수 있습니다. 계정이 뚫리면 서버 전체가 뚫리니 꼭 필요한 계정에만 주세요.")],
   ];
-  const inputs = opts.map(([v]) => h("input", { type: "radio", name, value: v, ...(v === (current ?? "none") ? { checked: "" } : {}), ...(canChange ? {} : { disabled: "" }) }) as HTMLInputElement);
-  const el = h("div", { class: "va-sudo-pick" }, ...opts.map(([, label, tip], i) => h("label", {}, inputs[i], h("span", {}, h("b", {}, label), h("div", { class: "hint" }, tip)))));
+  const inputs = opts.map(([v]) => h("input", { type: "checkbox", value: v, ...(v === current ? { checked: true } : {}), ...(canChange ? {} : { disabled: true }) }) as HTMLInputElement);
+  inputs.forEach((i) => i.addEventListener("change", () => { if (i.checked) inputs.filter((o) => o !== i).forEach((o) => (o.checked = false)); }));
+  const el = h("div", { class: "va-sudo-pick" }, ...opts.map(([, label, tip], i) => h("label", { title: tip }, inputs[i], h("b", {}, label))));
   return { el, value: (): SudoMode => (inputs.find((i) => i.checked)?.value as SudoMode) ?? "none" };
+}
+
+/** One line of radio buttons: how the account may log in ("keep" = leave it as it is). */
+type LoginChoice = "keep" | "key" | "password" | "either" | "both" | "default";
+function loginPicker(current: LoginChoice, canChange: boolean) {
+  const name = `lm-${Math.random().toString(36).slice(2)}`;
+  const opts: [LoginChoice, string, string][] = [
+    ["keep", t("그대로"), t("지금 설정을 바꾸지 않습니다.")],
+    ["key", t("키만"), t("키로만 로그인할 수 있습니다. 비밀번호는 통하지 않습니다.")],
+    ["password", t("비밀번호만"), t("비밀번호로만 로그인할 수 있습니다. 키는 통하지 않습니다.")],
+    ["either", t("키 또는 비밀번호"), t("둘 중 하나로 로그인할 수 있습니다.")],
+    ["both", t("둘 다"), t("키와 비밀번호를 차례로 모두 통과해야 로그인할 수 있습니다.")],
+    ["default", t("서버 설정대로"), t("이 계정만의 설정을 지우고, 서버 전체 설정을 따릅니다.")],
+  ];
+  const inputs = opts.map(([v]) => h("input", { type: "radio", name, value: v, ...(v === current ? { checked: true } : {}), ...(canChange ? {} : { disabled: true }) }) as HTMLInputElement);
+  const el = h("div", { class: "va-sudo-pick" }, ...opts.map(([, label, tip], i) => h("label", { title: tip }, inputs[i], h("b", {}, label))));
+  return { el, value: (): LoginChoice => (inputs.find((i) => i.checked)?.value as LoginChoice) ?? "keep" };
 }
 
 /**
@@ -143,20 +159,16 @@ export function accountsCtl(ov: Overview, server: Server, onReload: () => Promis
 
   const rotateDialog = async (a: VaultAccount) => {
     const pf = policyForm(a.policy ?? DEFAULT_POLICY);
-    const sudo = h("input", { type: "password", autocomplete: "off", placeholder: t("비워 두면 접속 계정에 등록된 비밀번호를 씁니다") }) as HTMLInputElement;
     const result = h("div", { style: "margin-top:10px" });
-    const root = server.user === "root";
     await modal(t("'{0}' 비밀번호 회전", a.user), h("div", {},
       a.pending ? h("div", { class: "callout warn" }, t("이전 회전이 중간에 멈춰 있습니다. 같은 새 비밀번호로 이어서 진행하며, 아래 규칙은 이번에는 쓰이지 않습니다.")) : null,
       h("div", { class: "callout" }, t("새 비밀번호를 만들어 서버의 '{0}' 계정에 실제로 적용합니다. ESS 가 접속 계정({1})으로 들어가 관리자 권한으로 바꾸고, 서버에 반영된 것을 확인한 뒤에야 볼트의 비밀번호를 바꿉니다. 실패하면 아무것도 바꾸지 않습니다.", a.user, server.user)),
-      pf.len, pf.kinds, pf.age,
-      root ? null : field(t("sudo 비밀번호 (선택)"), sudo, t("비밀번호 없이 sudo 가 되는 서버는 비워 두세요.")), result),
+      pf.len, pf.kinds, pf.age, result),
       [{ label: t("닫기"), kind: "ghost" }, { label: t("회전 실행"), kind: "primary", run: async () => {
         clear(result);
         result.append(h("div", { class: "muted" }, t("서버에 적용하고 확인하는 중입니다…")));
         try {
-          const r = await api.vaultAcctRotate(server.id, a.id, pf.get(), sudo.value || null);
-          sudo.value = "";
+          const r = await api.vaultAcctRotate(server.id, a.id, pf.get(), null);
           clear(result);
           result.append(h("div", { class: `callout ${r.outcome === "applied" ? "" : "warn"}` }, r.outcome === "applied" ? `✔ ${r.detail}` : `✕ ${r.detail}`,
             r.pending ? h("div", { class: "hint" }, t("새 비밀번호가 볼트에 남아 있습니다. 다시 회전하면 이어서 진행합니다.")) : null,
@@ -227,15 +239,20 @@ export function accountsCtl(ov: Overview, server: Server, onReload: () => Promis
     const isLogin = a.user === server.user;
     const note = h("input", { type: "text", autocomplete: "off", value: a.note }) as HTMLInputElement;
     const pf = policyForm(a.policy ?? DEFAULT_POLICY);
-    const pw = h("input", { type: "password", autocomplete: "off", placeholder: t("바꾸지 않으려면 비워 두세요") }) as HTMLInputElement;
     const known = !!srv && privileged;
     const current: SudoMode | null = known ? sudoModeOfRoles(srv!.roles) : null;
     const viaGroup = !!srv && srv.roles.some((r) => /^관리자\((sudo|wheel|admin) 그룹\)$/.test(r));
     const sudo = sudoPicker(current, known);
+    const ur = rules?.get(a.user);
+    const canLogin = !!srv?.can_login && !!ur;
+    const lm = loginPicker("keep", canLogin);
+    const nowLogin = ur ? loginChoiceOf(ur) : null;
     await modal(t("'{0}' 계정 편집", a.user), h("div", {},
       field(t("메모"), note), pf.age,
-      field(t("sudo 권한"), sudo.el, known ? (viaGroup ? t("이 계정은 서버의 관리자 그룹(sudo·wheel)에도 들어 있습니다. '없음'으로 해도 그 그룹의 권한은 ESS 가 바꾸지 않습니다.") : t("서버에 규칙 파일(/etc/sudoers.d)로 적용합니다. 저장하면 적용할 내용을 먼저 보여 드립니다.")) : t("현재 상태를 읽지 못해 바꿀 수 없습니다. 관리자 권한으로 읽은 뒤에 바꿀 수 있습니다.")),
-      field(t("보관한 비밀번호 바로잡기"), pw, t("서버에서 직접 비밀번호를 바꿨다면 여기에 새 값을 적어 두세요. 서버는 바꾸지 않고 볼트의 기록만 바꿉니다.")),
+      field(t("sudo 권한"), sudo.el, known ? (viaGroup ? t("이 계정은 서버의 관리자 그룹(sudo·wheel)에도 들어 있습니다. 둘 다 끄더라도 그 그룹의 권한은 ESS 가 바꾸지 않습니다.") : t("서버에 규칙 파일(/etc/sudoers.d/essrule-acct-…)을 써서 적용합니다. 둘 다 끄면 sudo 를 쓸 수 없습니다.")) : t("이 서버의 sudo 권한을 읽지 못해 바꿀 수 없습니다.")),
+      field(t("로그인 방식"), lm.el, canLogin
+        ? t("지금: {0}. 바꾸면 이 계정에만 적용되는 설정을 서버에 씁니다 (검사하고, 로그인이 되는지 확인한 뒤 확정하며, 실패하면 되돌립니다).", nowLogin ? loginChoiceText(nowLogin) : t("알 수 없음"))
+        : t("이 서버의 로그인 설정을 읽지 못했거나 로그인할 수 없는 계정이라 바꿀 수 없습니다.")),
       h("div", { style: "margin-top:10px" }, h("button", { class: "btn small danger", type: "button", onclick: async (ev: Event) => {
         if (!confirm(t("'{0}' 계정을 ESS 의 목록에서 뺄까요? 서버의 계정은 그대로 두고, 볼트에 보관한 비밀번호와 ESS 가 만든 키만 지웁니다.", a.user))) return;
         try { await api.vaultAcctRemove(server.id, a.id); (ev.target as HTMLElement).closest(".modal")?.querySelector<HTMLElement>(".modal-actions .btn.ghost")?.click(); await onReload(); again(); } catch (e) { toast(errText(e), "err"); }
@@ -244,15 +261,22 @@ export function accountsCtl(ov: Overview, server: Server, onReload: () => Promis
         try {
           const prev = a.policy ?? DEFAULT_POLICY;
           await api.vaultAcctUpdate(server.id, a.id, note.value, { ...prev, max_age_days: pf.get().max_age_days });
-          if (pw.value) await api.vaultAcctSetPassword(server.id, a.id, pw.value);
         } catch (e) { toast(errText(e), "err"); return false; }
-        pw.value = "";
         const mode = sudo.value();
         if (known && mode !== current) {
           const ok = await confirmSudo(a.user, mode, isLogin);
           if (ok) {
             try {
               const r = await api.vaultAcctSudoSet(server.id, a.user, mode, null);
+              toast(r.detail, r.outcome === "applied" ? "ok" : "err");
+            } catch (e) { toast(errText(e), "err"); }
+          }
+        }
+        const choice = lm.value();
+        if (canLogin && choice !== "keep" && choice !== nowLogin) {
+          if (confirm(t("'{0}' 계정의 로그인 방식을 '{1}'(으)로 바꿉니다. 서버의 sshd 설정에 이 계정만의 항목을 쓰고, 검사한 뒤 새로 로그인해 보고 확정합니다. 진행할까요?", a.user, loginChoiceText(choice)))) {
+            try {
+              const r = await api.vaultAcctLoginMethod(server.id, a.user, choice);
               toast(r.detail, r.outcome === "applied" ? "ok" : "err");
             } catch (e) { toast(errText(e), "err"); }
           }
@@ -381,9 +405,19 @@ export function accountsCtl(ov: Overview, server: Server, onReload: () => Promis
       clear(holder);
       let timer = 0;
       const hide = () => { window.clearTimeout(timer); if (holder.isConnected) idle(); };
+      // The shown value can be typed over; only the copy kept in the vault changes, never the server.
+      const edit = h("input", { type: "text", class: "mono va-pw-edit", value, autocomplete: "off", spellcheck: "false", style: "letter-spacing:0" }) as HTMLInputElement;
+      const save = glyph("💾", t("보관한 값만 바꿉니다 (서버의 비밀번호는 바꾸지 않습니다)"), async () => {
+        if (!edit.value || edit.value === value) return;
+        try { await api.vaultAcctSetPassword(server.id, a.id, edit.value); toast(t("보관한 비밀번호를 바꿨습니다. 서버는 그대로입니다."), "ok"); window.clearTimeout(timer); await onReload(); again(); }
+        catch (e) { toast(errText(e), "err"); }
+      });
+      save.style.display = "none";
+      edit.addEventListener("input", () => { window.clearTimeout(timer); save.style.display = edit.value && edit.value !== value ? "" : "none"; });
       holder.append(
-        h("code", { class: "mono", style: "user-select:all;letter-spacing:0" }, value),
-        glyph("⧉", t("복사"), () => void copyText(value, t("복사했습니다 (클립보드는 잠시 뒤 비워 주세요)"))),
+        edit,
+        glyph("⧉", t("복사"), () => void copyText(edit.value, t("복사했습니다 (클립보드는 잠시 뒤 비워 주세요)"))),
+        save,
         glyph("✕", t("가리기"), hide),
         ...(r.pending ? [h("span", { class: "pill warn", title: t("중단된 회전이 남아 있습니다. 서버에는 이 새 비밀번호가 이미 적용되어 있을 수 있습니다.") }, t("회전 중"))] : []));
       timer = window.setTimeout(hide, SHOWN_MS);

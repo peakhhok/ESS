@@ -1290,7 +1290,9 @@ button.sr-base-i:hover { background: var(--panel-2); }
 .va-mark.ok { color: #4ade80; }
 .va-mark.bad { color: #f87171; }
 .va-mark { display: inline-flex; }
-.va-sudo-pick label { display: flex; gap: 8px; align-items: flex-start; margin: 6px 0; }
+.va-sudo-pick { display: flex; flex-wrap: wrap; gap: 6px 18px; }
+.va-sudo-pick label { display: flex; gap: 6px; align-items: center; margin: 4px 0; white-space: nowrap; }
+.va-pw-edit { width: 17em; max-width: 100%; }
 .sr-acct td:nth-child(2) { min-width: 170px; }
 .sr-acct td:nth-child(3), .sr-acct td:nth-child(4) { white-space: nowrap; }
 /* detail tables: header cells line up with their columns (the numeric right-alignment is only for the process table) */

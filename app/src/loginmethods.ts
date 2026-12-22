@@ -78,3 +78,27 @@ export function loginMethodsOf(a: ServerAccount, rules: LoginRules | undefined):
   if (out.key === "no" && out.password === "no") out.none = [out.keyWhy, out.passwordWhy].filter(Boolean).join("\n");
   return out;
 }
+
+/** What sshd's own rules for the account amount to: key only / password only / either / both one after the other. */
+export function loginChoiceOf(r: LoginRules): "key" | "password" | "either" | "both" | null {
+  const key = (last(r, "pubkeyauthentication") ?? "yes") === "yes";
+  const kbd = (last(r, "kbdinteractiveauthentication") ?? last(r, "challengeresponseauthentication")) === "yes";
+  const pw = last(r, "passwordauthentication") === "yes" || (kbd && last(r, "usepam") === "yes");
+  const m = last(r, "authenticationmethods");
+  if (m && m !== "any") {
+    const alts = m.split(/\s+/).map((x) => x.split(","));
+    if (alts.every((x) => x.includes("publickey") && (x.includes("password") || x.includes("keyboard-interactive")))) return "both";
+    const hasKey = alts.some((x) => x.includes("publickey")), hasPw = alts.some((x) => x.includes("password") || x.includes("keyboard-interactive"));
+    if (hasKey && !hasPw) return "key";
+    if (hasPw && !hasKey) return "password";
+    return hasKey && hasPw ? "either" : null;
+  }
+  if (key && pw) return "either";
+  if (key) return "key";
+  if (pw) return "password";
+  return null;
+}
+
+export function loginChoiceText(c: string): string {
+  return c === "key" ? t("키만") : c === "password" ? t("비밀번호만") : c === "either" ? t("키 또는 비밀번호") : c === "both" ? t("키와 비밀번호 둘 다") : t("서버 설정대로");
+}

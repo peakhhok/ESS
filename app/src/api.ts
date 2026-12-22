@@ -905,6 +905,8 @@ export const api = {
   vaultAcctVerify: (serverId: string) => invoke<PasswordCheck[] | null>("vaultacct_verify", { serverId }),
   vaultAcctKeySet: (serverId: string, accountId: string, sudoPassword: string | null) => invoke<{ outcome: string; detail: string }>("vaultacct_key_set", { serverId, accountId, sudoPassword }),
   vaultAcctSudoPreview: (user: string, mode: SudoMode) => invoke<SudoPreview | null>("vaultacct_sudo_preview", { user, mode }),
+  /** method: key | password | either | both | default (the server's own settings). */
+  vaultAcctLoginMethod: (serverId: string, user: string, method: string) => invoke<ChangeReport>("vaultacct_login_method", { serverId, user, method }),
   vaultAcctSudoSet: (serverId: string, user: string, mode: SudoMode, sudoPassword: string | null) => invoke<SudoReport>("vaultacct_sudo_set", { serverId, user, mode, sudoPassword }),
   vaultAcctCreate: (serverId: string, name: string, password: string | null, policy: PasswordPolicy | null, sudoMode: SudoMode, withKey: boolean, sudoPassword: string | null) =>
     invoke<AccountCreateReport>("vaultacct_create", { serverId, name, password, policy, sudoMode, withKey, sudoPassword }),

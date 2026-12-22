@@ -61,7 +61,7 @@ export async function sshdDialog(server: Server, loginIsPassword: boolean, store
   };
 
   const convert = async () => {
-    const disable = h("input", { type: "checkbox", checked: "" }) as HTMLInputElement;
+    const disable = h("input", { type: "checkbox", checked: true }) as HTMLInputElement;
     disable.checked = true;
     let go = false;
     await modal(t("키로 전환"), h("div", {},

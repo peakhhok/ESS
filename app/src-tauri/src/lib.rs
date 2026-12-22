@@ -3169,6 +3169,25 @@ async fn sshd_set(
     logged_with(&state.svc, &server_id, "sshd", &format!("SSH 설정 변경: {what}"), revert, r)
 }
 
+/// Let one account log in only with a key, only with its password, with either, or with both (`method` = "key" |
+/// "password" | "either" | "both"; "default" takes the account back to the server's own settings). Safe procedure of
+/// `sshd_set`: checked with `sshd -t` and `sshd -T -C user=…`, a timer that restores the old settings, a fresh login before it is kept.
+#[tauri::command]
+async fn vaultacct_login_method(state: State<'_, AppState>, server_id: String, user: String, method: String) -> R<ess_ssh::ChangeReport> {
+    let m = if method == "default" { None } else { Some(ess_ssh::LoginMethod::parse(&method).ok_or_else(|| "unknown login method".to_string())?) };
+    let (server, key, via) = state.svc.terminal_target(&server_id).map_err(e)?;
+    let pw = pick_sudo(&state.svc, &server_id, &key, None, true);
+    let r = ess_ssh::sshd_login_method(&server, &key, &via, pw.as_deref(), &user, m, ess_ssh::Timeouts::default()).await;
+    let what = match method.as_str() {
+        "key" => "키로만",
+        "password" => "비밀번호로만",
+        "either" => "키 또는 비밀번호",
+        "both" => "키와 비밀번호 둘 다",
+        _ => "서버 설정대로",
+    };
+    logged(&state.svc, &server_id, "sshd", &format!("{user} 계정의 로그인 방식: {what}"), r)
+}
+
 /// The sudo rules of a server: every file as it is, and the ones this app wrote as editable rules.
 #[tauri::command]
 async fn sudo_status(state: State<'_, AppState>, server_id: String, sudo_password: Option<String>, use_login_password: bool) -> R<ess_ssh::SudoStatus> {
@@ -3754,6 +3773,7 @@ pub fn run() {
             set_sudo,
             sshd_change,
             sshd_set,
+            vaultacct_login_method,
             password_rotate,
             password_policy_set,
             password_reveal,
