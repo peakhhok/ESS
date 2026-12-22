@@ -1959,13 +1959,10 @@ async fn vaultacct_verify(state: State<'_, AppState>, server_id: String) -> R<Op
 /// `None` when it cannot be read; the page then shows no login-method column.
 #[tauri::command]
 async fn account_login_rules(state: State<'_, AppState>, server_id: String, users: Vec<String>) -> R<Option<Vec<ess_ssh::LoginRules>>> {
-    let svc = state.svc.clone();
-    let sudo = {
-        let (s, sid) = (svc.clone(), server_id.clone());
-        blocking(move || s.sudo_password(&sid)).await?
-    };
-    let (server, key, via) = svc.terminal_target(&server_id).map_err(e)?;
-    ess_ssh::account_login_rules(&server, &key, &via, &users, sudo.as_deref().map(|s| s.as_str()), ess_ssh::Timeouts::default()).await.map_err(e)
+    let (server, key, via) = state.svc.terminal_target(&server_id).map_err(e)?;
+    // (the page asks this by itself: a kept password `sudo` has just turned down is not sent again)
+    let sudo = pick_sudo(&state.svc, &server_id, &key, None, false);
+    ess_ssh::account_login_rules(&server, &key, &via, &users, sudo.as_deref(), ess_ssh::Timeouts::default()).await.map_err(e)
 }
 
 #[derive(serde::Serialize)]
