@@ -181,3 +181,11 @@ export function accountMark(a: ServerAccount): HTMLElement | null {
   if (a.notes.length) return h("div", { class: "muted small" }, t("ⓘ 비고 {0}", a.notes.length));
   return null;
 }
+
+/** A small ⚠ / ⓘ right beside the account name (the text is in its tooltip), or nothing when there is nothing to say. */
+export function accountFlagIcon(a: ServerAccount | null | undefined, extra: string[] = []): HTMLElement | null {
+  const bad = a?.flags ?? [];
+  const lines = [...bad.map((x) => `⚠ ${tr(x)}`), ...(a?.notes ?? []).map((x) => tr(x)), ...extra];
+  if (!lines.length) return null;
+  return h("span", { class: bad.length ? "va-flag bad" : "va-flag", title: lines.join("\n") }, bad.length ? "⚠" : "ⓘ");
+}

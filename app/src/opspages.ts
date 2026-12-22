@@ -525,7 +525,7 @@ export function renderAccounts(container: HTMLElement, ov: Overview, onReload: (
       const items = ctl ? ctl.rows(r.accounts, r.privileged) : r.accounts.map((a) => ({ srv: a, name: a.name, tr: legacyRow(a) }));
       for (const { srv: a, tr: tr0 } of items) {
         if (!a) { rows.push(tr0); continue; }
-        const more = h("tr", { class: "acp-row" }, h("td", { colspan: ctl ? "8" : "5" }));
+        const more = h("tr", { class: "acp-row" }, h("td", { colspan: ctl ? "7" : "5" }));
         const toggle = () => {
           const on = !more.isConnected;
           if (on) { tr0.after(more); more.firstElementChild!.replaceChildren(...[accountNotes(a), canAct ? accountPanel(s.id, a.name, () => { open = a.name; void load(true); }) : null].filter((x): x is HTMLElement => !!x)); open = a.name; } else { more.remove(); open = null; }

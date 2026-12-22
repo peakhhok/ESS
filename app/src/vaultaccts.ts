@@ -1,10 +1,10 @@
 // 계정 관리: 서버의 계정을 한 줄씩 — ESS 에 등록한 계정은 비밀번호·키를, 아직 등록하지 않은 계정은 [ESS에 등록] 을 보여 준다.
 //
-//   이름(ESS 접속 계정은 초록색) | 권한 | UID·셸 | 비고 |     ↻ ●●●●●●●● 👁 ✔    변경일    [키 관리] [편집]
+//   이름(ESS 접속 계정은 초록색) | 권한 | UID·홈·셸 |     ↻ ●●●●●●●● 👁 ✔    변경일    [키 관리] [편집]
 //
 // sudo 표시는 색으로만 구분한다(녹색 = 비밀번호를 묻는다, 주황 = 묻지 않는다).
 import { api, errText, type AccountCreateReport, type KeyInfo, type Overview, type PasswordCheck, type PasswordPolicy, type Server, type ServerAccount, type SudoMode, type VaultAccount } from "./api";
-import { accountMark } from "./accountpanel";
+import { accountFlagIcon } from "./accountpanel";
 import { describe, passwordEntryActions } from "./keys";
 import { t } from "./i18n";
 import { loginMethodsOf, type LoginRules } from "./loginmethods";
@@ -287,17 +287,17 @@ export function accountsCtl(ov: Overview, server: Server, onReload: () => Promis
     const keyed = (isLogin && lk?.kind === "key") || !!reg?.key_id || (srv?.keys?.length ?? 0) > 0;
     const keyTip = [reg?.key_id ? t("ESS 가 만든 키: {0}", ov.keys.find((k) => k.id === reg.key_id)?.label ?? "") : "", isLogin && lk?.kind === "key" ? t("ESS 접속 키: {0}", lk.label) : "", srv?.keys?.length ? t("서버의 authorized_keys: {0}개", srv.keys.length) : ""].filter(Boolean).join("\n");
 
-    // fixed columns, each thing always in its own place (an empty cell stays empty, nothing shifts): 계정 | 권한 | UID·셸 | 비고
+    // fixed columns, each thing always in its own place (an empty cell stays empty, nothing shifts): 계정 | 권한 | UID·홈·셸
     const nameCell = h("td", {},
       h("div", { class: "va-name" },
         h("b", isLogin ? { class: "va-main", title: t("ESS가 이 서버에 접속할 때 쓰는 계정") } : {}, name),
+        accountFlagIcon(srv, [srv ? "" : t("서버의 계정 목록에서 찾지 못했습니다"), reg?.note ?? ""].filter(Boolean)),
         srv?.logged_in ? h("span", { class: "pill ok sr-on" }, t("접속 중")) : null));
     const roleCell = h("td", {}, h("div", { class: "va-roles" }, privileged && srv ? sudoBadge(roles) : null, srv ? roleTags(roles, { sudo: false }) : null));
-    const idCell = h("td", {}, h("span", { class: "muted small" }, srv ? `${srv.uid} · ${srv.can_login ? srv.shell.split("/").pop() : t("셸 없음")}` : "—"));
-    const noteCell = h("td", {}, h("div", { class: "va-notes" },
-      srv ? null : h("span", { class: "muted small" }, t("서버의 계정 목록에서 찾지 못했습니다")),
-      reg?.note ? h("span", { class: "muted small" }, reg.note) : null,
-      srv ? accountMark(srv) : null));
+    // like a line of /etc/passwd: UID, home folder, shell — each in its own place
+    const idCell = h("td", {}, srv
+      ? h("div", { class: "va-pw-id muted small" }, h("span", { class: "va-uid" }, String(srv.uid)), h("span", { class: "va-home", title: srv.home }, srv.home || "—"), h("span", { class: "va-sh", title: srv.shell }, srv.shell || "—"))
+      : h("span", { class: "muted small" }, "—"));
 
     // password
     let pwCell: HTMLElement;
@@ -368,7 +368,7 @@ export function accountsCtl(ov: Overview, server: Server, onReload: () => Promis
     if (reg) acts.push(iconBtn(t("편집"), t("메모·알림 주기·sudo 권한 바꾸기, 목록에서 빼기"), () => void editDialog(reg, srv, privileged)));
     const actCell = h("td", { class: "va-act" }, ...acts);
 
-    return h("tr", { class: srv?.flags.length ? "flag" : "" }, nameCell, roleCell, idCell, noteCell, pwCell, lmCell, dateCell, actCell);
+    return h("tr", { class: srv?.flags.length ? "flag" : "" }, nameCell, roleCell, idCell, pwCell, lmCell, dateCell, actCell);
   };
 
   /** Show a stored password in place for a few seconds. */
@@ -401,7 +401,7 @@ export function accountsCtl(ov: Overview, server: Server, onReload: () => Promis
     return out;
   };
 
-  const head = () => h("tr", {}, ...[t("계정"), t("권한"), "UID · " + t("셸"), t("비고"), t("비밀번호"), t("로그인 방식"), t("변경일"), ""].map((c) => h("th", {}, c)));
+  const head = () => h("tr", {}, ...[t("계정"), t("권한"), "UID · " + t("홈 폴더") + " · " + t("셸"), t("비밀번호"), t("로그인 방식"), t("변경일"), ""].map((c) => h("th", {}, c)));
   const createButton = () => h("button", { class: "btn small", type: "button", title: t("서버에 새 계정을 실제로 만듭니다"), onclick: () => void createDialog() }, t("＋ 계정 만들기"));
   const hint = (): HTMLElement | null => {
     if (failed) return h("div", { class: "callout bad" }, failed);

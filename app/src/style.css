@@ -1969,10 +1969,10 @@ body.srv-sorting { cursor: grabbing; user-select: none; }
 .va-card .sr-card-h .spacer { flex: 1; }
 .va-table { table-layout: fixed; width: 100%; }
 /* 계정 | 권한 | UID·셸 | 비고 | 비밀번호 | 로그인 방식 | 변경일 | (버튼) — fixed places, so nothing shifts when a cell is empty */
-.va-table th:nth-child(1) { width: 11%; } .va-table th:nth-child(2) { width: 16%; } .va-table th:nth-child(3) { width: 11%; }
-.va-table th:nth-child(4) { width: 12%; } .va-table th:nth-child(5) { width: 14%; } .va-table th:nth-child(6) { width: 18%; }
-.va-table th:nth-child(7) { width: 9%; } .va-table th:nth-child(8) { width: 9%; }
-.va-roles, .va-notes { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.va-table th:nth-child(1) { width: 13%; } .va-table th:nth-child(2) { width: 15%; } .va-table th:nth-child(3) { width: 28%; }
+.va-table th:nth-child(4) { width: 13%; } .va-table th:nth-child(5) { width: 14%; } .va-table th:nth-child(6) { width: 7%; }
+.va-table th:nth-child(7) { width: 10%; }
+.va-roles { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
 .va-roles > .sr-roles { display: contents; }
 .va-table td { overflow-wrap: anywhere; }
 .va-sub { font-size: 12px; margin: 2px 0 8px; }
@@ -2004,8 +2004,12 @@ body.srv-sorting { cursor: grabbing; user-select: none; }
 .sr-svc td .muted, .sr-svc td.muted, .sr-svc td.bad { font-size: inherit; }
 .sr-svc td { vertical-align: middle; }
 /* 계정 관리: 열 제목과 같은 가운데에 값이 오도록 */
-.va-table th:nth-child(5), .va-table th:nth-child(6), .va-table th:nth-child(7),
-.va-table td:nth-child(5), .va-table td:nth-child(6), .va-table td:nth-child(7) { text-align: center; }
+.va-table th:nth-child(4), .va-table th:nth-child(5), .va-table th:nth-child(6),
+.va-table td:nth-child(4), .va-table td:nth-child(5), .va-table td:nth-child(6) { text-align: center; }
 .va-table .va-pw, .va-table .va-lms { justify-content: center; }
 .sr-svc td div.small { white-space: normal; }
 .va-lms { flex-wrap: nowrap; }
+.va-pw-id { display: grid; grid-template-columns: 3.4em minmax(0, 1.2fr) minmax(0, 1fr); gap: 6px; font-family: ui-monospace, Consolas, monospace; }
+.va-pw-id > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.va-flag { font-size: 12px; color: var(--muted); cursor: help; }
+.va-flag.bad { color: var(--bad, #e5484d); }
