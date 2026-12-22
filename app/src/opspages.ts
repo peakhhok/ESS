@@ -60,7 +60,7 @@ const DESC: Record<OpsPage, () => string> = {
   updates: () => t("서버에 설치할 수 있는 업데이트의 목록입니다."),
   vulns: () => t("서버에 설치된 패키지에 알려진 취약점(CVE)이 있는지 보여 줍니다."),
   schedules: () => t("서버에 예약된 작업(cron·타이머·at)의 목록입니다."),
-  accounts: () => t("서버의 계정 목록입니다. ESS 에 등록한 계정은 비밀번호·키를 여기서 보고 바꿉니다."),
+  accounts: () => t("서버의 계정 목록입니다. ESS 에 등록한 계정은 비밀번호·키를 여기서 보고 바꿉니다. 초록색 이름은 ESS 가 이 서버에 접속할 때 쓰는 계정입니다."),
   certs: () => t("서버가 가진 TLS 인증서와 만료일입니다."),
 };
 
@@ -525,7 +525,7 @@ export function renderAccounts(container: HTMLElement, ov: Overview, onReload: (
       const items = ctl ? ctl.rows(r.accounts, r.privileged) : r.accounts.map((a) => ({ srv: a, name: a.name, tr: legacyRow(a) }));
       for (const { srv: a, tr: tr0 } of items) {
         if (!a) { rows.push(tr0); continue; }
-        const more = h("tr", { class: "acp-row" }, h("td", { colspan: ctl ? "5" : "5" }));
+        const more = h("tr", { class: "acp-row" }, h("td", { colspan: ctl ? "8" : "5" }));
         const toggle = () => {
           const on = !more.isConnected;
           if (on) { tr0.after(more); more.firstElementChild!.replaceChildren(...[accountNotes(a), canAct ? accountPanel(s.id, a.name, () => { open = a.name; void load(true); }) : null].filter((x): x is HTMLElement => !!x)); open = a.name; } else { more.remove(); open = null; }

@@ -127,14 +127,17 @@ echo "ESS_NOW=$(date +%s 2>/dev/null)"
 # openSUSE Leap 16 keeps the vendor sudoers under /usr/etc; sudo reads it only while /etc/sudoers is absent
 SUDF=/etc/sudoers; SUDD=/etc/sudoers.d
 if [ ! -e /etc/sudoers ] && [ -e /usr/etc/sudoers ]; then SUDF=/usr/etc/sudoers; SUDD=/usr/etc/sudoers.d; fi
-awk -F: '$3==0 && $1!="root" {print "ESS_UID0=" $1}' /etc/passwd 2>/dev/null
+# the readings below use plain shell loops, not awk: a minimal image (a fresh Fedora WSL rootfs) may not have it, and a check that
+# silently reads nothing would look like "all fine"
+ess_users() { while IFS=: read -r _n _p _u _g _c _h _s; do case "$_u" in ''|*[!0-9]*) continue;; esac; if [ "$_u" -ge 1000 ] && [ "$_u" -lt 60000 ]; then case "$_s" in *nologin|*false) ;; *) echo "$_n:$_h";; esac; fi; done </etc/passwd 2>/dev/null; }
+while IFS=: read -r _n _p _u _r; do if [ "$_u" = 0 ] && [ "$_n" != root ]; then echo "ESS_UID0=$_n"; fi; done </etc/passwd 2>/dev/null
 if [ -r /etc/shadow ]; then
   echo ESS_SHADOW=1
-  awk -F: '$2=="" {print "ESS_EMPTYPW=" $1}' /etc/shadow 2>/dev/null
-  awk -F: '$1=="root" { p=substr($2,1,1); if ($2=="") s="empty"; else if (p=="!" || p=="*") s="locked"; else s="set"; print "ESS_ROOTPW=" s }' /etc/shadow 2>/dev/null
+  while IFS=: read -r _n _p _r; do if [ -z "$_p" ]; then echo "ESS_EMPTYPW=$_n"; fi; done </etc/shadow 2>/dev/null
+  while IFS=: read -r _n _p _r; do if [ "$_n" = root ]; then case "$_p" in '') _s=empty;; '!'*|'*'*) _s=locked;; *) _s=set;; esac; echo "ESS_ROOTPW=$_s"; fi; done </etc/shadow 2>/dev/null
 fi
-awk -F: '$3>=1000 && $3<60000 && $7!~/(nologin|false)$/ {print "ESS_LOGINUSER=" $1}' /etc/passwd 2>/dev/null
-for g in sudo wheel admin; do getent group $g 2>/dev/null | awk -F: '$4!="" {print "ESS_SUDOGRP=" $1 ":" $4}'; done
+ess_users | while IFS=: read -r _n _h; do echo "ESS_LOGINUSER=$_n"; done
+for g in sudo wheel admin; do getent group $g 2>/dev/null | while IFS=: read -r _gn _gp _gi _gm; do if [ -n "$_gm" ]; then echo "ESS_SUDOGRP=$_gn:$_gm"; fi; done; done
 if [ -r "$SUDF" ]; then
   echo ESS_SUDOERS_READ=1
   grep -rhE '^[[:space:]]*[^#[:space:]].*NOPASSWD' "$SUDF" $SUDD 2>/dev/null | head -10 | sed 's/^[[:space:]]*//;s/^/ESS_NOPASSWD=/'
@@ -168,7 +171,7 @@ fi
 # header of its own sudoers file), so the report can tell them from hand-made ones
 # (the comment field is the account owner's to change, so it only names candidates: ESS's own root-only marker decides)
 PD=/etc/ssh/auth_principals
-awk -F: '$5=="ESS managed" {print $1}' /etc/passwd 2>/dev/null | while read -r _u; do
+while IFS=: read -r _u _p _i _g _c _r; do if [ "$_c" = "ESS managed" ]; then echo "$_u"; fi; done </etc/passwd 2>/dev/null | while read -r _u; do
   if [ -f "$PD/.ess-managed/$_u" ] || { [ -f "$PD/$_u" ] && head -n 1 "$PD/$_u" 2>/dev/null | grep -q 'Managed by ESS'; }; then echo "ESS_ORGACCT=$_u"; fi
 done
 # the organization's name (a root-owned file next to the principals files; absent on servers set up by older versions)
@@ -218,7 +221,7 @@ if [ -r /etc/default/ufw ]; then sed -n 's/^IPV6=\(.*\)/ESS_UFW_IPV6=\1/p' /etc/
 echo ESS_STAGE=inventory
 # --- password policy ---
 if [ -r /etc/login.defs ]; then
-  grep -E '^[[:space:]]*(PASS_MAX_DAYS|PASS_MIN_DAYS|PASS_WARN_AGE|ENCRYPT_METHOD)[[:space:]]' /etc/login.defs 2>/dev/null | awk '{print "ESS_LOGINDEFS=" $1 "=" $2}'
+  grep -E '^[[:space:]]*(PASS_MAX_DAYS|PASS_MIN_DAYS|PASS_WARN_AGE|ENCRYPT_METHOD)[[:space:]]' /etc/login.defs 2>/dev/null | while read -r _k _v _; do echo "ESS_LOGINDEFS=$_k=$_v"; done
 fi
 if [ -r /etc/security/pwquality.conf ]; then
   grep -E '^[[:space:]]*(minlen|minclass|dcredit|ucredit|lcredit|ocredit|maxrepeat|dictcheck)[[:space:]]*=' /etc/security/pwquality.conf 2>/dev/null | sed 's/[[:space:]]//g;s/^/ESS_PWQ=/'
@@ -226,7 +229,13 @@ fi
 grep -lE '^[[:space:]]*[^#[:space:]].*(pam_pwquality|pam_cracklib|pam_passwdqc)' /etc/pam.d/* 2>/dev/null | head -3 | sed 's/^/ESS_PWQ_PAM=/'
 grep -lE '^[[:space:]]*[^#[:space:]].*(pam_pwhistory|pam_unix.*remember=)' /etc/pam.d/* 2>/dev/null | head -3 | sed 's/^/ESS_PWHIST=/'
 if [ -r /etc/shadow ]; then
-  awk -F: 'NR==FNR { if (($3>=1000 && $3<60000 && $7!~/(nologin|false)$/) || $1=="root") ok[$1]=1; next } ($1 in ok) && $2!="" && $2!~/^[!*]/ { h=(substr($2,1,1)=="$") ? substr($2,1,3) : "des"; print "ESS_PWACCT=" $1 " " $3 " " ($5==""?"-":$5) " " h }' /etc/passwd /etc/shadow 2>/dev/null
+  _ok=" root $(ess_users | cut -d: -f1 | tr '\n' ' ')"
+  while IFS=: read -r _n _p _l _mn _mx _r; do
+    case "$_ok" in *" $_n "*) ;; *) continue;; esac
+    case "$_p" in ''|'!'*|'*'*) continue;; esac
+    case "$_p" in '$'*) _h=$(printf '%.3s' "$_p");; *) _h=des;; esac
+    echo "ESS_PWACCT=$_n $_l ${_mx:--} $_h"
+  done </etc/shadow 2>/dev/null
 fi
 
 echo ESS_STAGE=password
@@ -235,7 +244,7 @@ for f in /etc/passwd /etc/shadow /etc/gshadow /etc/group /etc/sudoers /etc/ssh/s
   if [ -e "$f" ]; then stat -c "ESS_PERM=%n %a %U:%G" "$f" 2>/dev/null; fi
 done
 $T find /etc -xdev -type f -perm -0002 2>/dev/null | head -5 | sed 's/^/ESS_WW=/'
-{ echo "root:/root"; awk -F: '$3>=1000 && $3<60000 && $7!~/(nologin|false)$/ {print $1 ":" $6}' /etc/passwd 2>/dev/null; } | while IFS=: read u h; do
+{ echo "root:/root"; ess_users; } | while IFS=: read u h; do
   [ -n "$h" ] && [ -d "$h/.ssh" ] || continue
   d=$(stat -c %a "$h/.ssh" 2>/dev/null)
   m=-; n=0
@@ -254,13 +263,13 @@ if [ -d /etc/ssh/sshd_config.d ]; then
     [ -f "$f" ] && stat -c "ESS_SSHCONFD=%n %a %U:%G" "$f" 2>/dev/null
   done
 fi
-awk -F: '$3>=1000 && $3<60000 && $7!~/(nologin|false)$/ {print $1 ":" $6}' /etc/passwd 2>/dev/null | while IFS=: read u h; do
+ess_users | while IFS=: read u h; do
   [ -n "$h" ] && [ -d "$h" ] || continue
   m=$(stat -c %a "$h" 2>/dev/null)
   [ -n "$m" ] && echo "ESS_HOMEPERM=$u $m"
 done
 # private keys lying on the server without a passphrase: only the first 200 bytes of a file are read, never shown
-{ echo "root:/root"; awk -F: '$3>=1000 && $3<60000 && $7!~/(nologin|false)$/ {print $1 ":" $6}' /etc/passwd 2>/dev/null; } | while IFS=: read u h; do
+{ echo "root:/root"; ess_users; } | while IFS=: read u h; do
   [ -n "$h" ] && [ -d "$h/.ssh" ] || continue
   for k in "$h"/.ssh/*; do
     [ -f "$k" ] && [ -r "$k" ] || continue
@@ -305,11 +314,11 @@ if [ -n "$src" ]; then
   echo "ESS_FAILED_N=$(grep -cE 'Failed (password|publickey)|Invalid user|authentication failure|maximum authentication attempts' "$t")"
   echo "ESS_ACCEPTED_PW=$(grep -cE 'Accepted (password|keyboard-interactive)' "$t")"
   echo "ESS_ACCEPTED_KEY=$(grep -cE 'Accepted publickey' "$t")"
-  grep -E 'Failed password|Invalid user' "$t" | grep -oE 'from [0-9a-fA-F:.]+' | sed 's/from //' | sort | uniq -c | sort -rn | head -5 | awk '{print "ESS_FAILED_IP=" $2 " " $1}'
-  grep -E 'Failed password|Invalid user' "$t" | grep -oE '(Invalid user|Failed password for( invalid user)?) [^ ]+' | awk '{print $NF}' | sort | uniq -c | sort -rn | head -5 | awk '{print "ESS_FAILED_USER=" $2 " " $1}'
+  grep -E 'Failed password|Invalid user' "$t" | grep -oE 'from [0-9a-fA-F:.]+' | sed 's/from //' | sort | uniq -c | sort -rn | head -5 | while read -r _c _v; do echo "ESS_FAILED_IP=$_v $_c"; done
+  grep -E 'Failed password|Invalid user' "$t" | grep -oE '(Invalid user|Failed password for( invalid user)?) [^ ]+' | sed 's/.* //' | sort | uniq -c | sort -rn | head -5 | while read -r _c _v; do echo "ESS_FAILED_USER=$_v $_c"; done
 fi
 rm -f "$t"
-$T who 2>/dev/null | head -10 | awk '{print "ESS_WHO=" $1 " " $NF}'
+$T who 2>/dev/null | head -10 | while read -r _w _r; do echo "ESS_WHO=$_w ${_r##* }"; done
 
 echo ESS_STAGE=login
 # --- updates ---
@@ -358,11 +367,11 @@ else
   echo ESS_AUDITD=missing
 fi
 # default file mode of new files (umask), warning banner and the at scheduler: what the usual hardening lists ask about
-awk '$1=="UMASK" && $2 ~ /^[0-7]+$/ {print "ESS_UMASK=/etc/login.defs UMASK " $2}' /etc/login.defs 2>/dev/null
+while read -r _k _v _; do if [ "$_k" = UMASK ]; then case "$_v" in ''|*[!0-7]*) ;; *) echo "ESS_UMASK=/etc/login.defs UMASK $_v";; esac; fi; done </etc/login.defs 2>/dev/null
 for f in /etc/profile /etc/bashrc /etc/bash.bashrc /etc/profile.d/*.sh; do
-  [ -f "$f" ] && awk -v F="$f" 'tolower($1)=="umask" && $2 ~ /^[0-7]+$/ {print "ESS_UMASK=" F " umask " $2}' "$f" 2>/dev/null
+  [ -f "$f" ] && while read -r _k _v _; do case "$_k" in [Uu][Mm][Aa][Ss][Kk]) case "$_v" in ''|*[!0-7]*) ;; *) echo "ESS_UMASK=$f umask $_v";; esac;; esac; done <"$f" 2>/dev/null
 done | head -8
-bn=$(grep -hsiE '^[[:space:]]*Banner[[:space:]]+' /etc/ssh/sshd_config /etc/ssh/sshd_config.d/*.conf 2>/dev/null | head -1 | awk '{print $2}')
+bn=$(grep -hsiE '^[[:space:]]*Banner[[:space:]]+' /etc/ssh/sshd_config /etc/ssh/sshd_config.d/*.conf 2>/dev/null | head -1 | { read -r _k _v _; echo "$_v"; })
 if [ -z "$bn" ] || [ "$bn" = none ]; then echo "ESS_BANNER=none 0"; elif [ -s "$bn" ]; then echo "ESS_BANNER=$bn $(grep -c '[^[:space:]]' "$bn" 2>/dev/null)"; else echo "ESS_BANNER=$bn 0"; fi
 for f in /etc/issue /etc/issue.net /etc/motd; do
   [ -e "$f" ] && echo "ESS_ISSUE=$f $(grep -c '[^[:space:]]' "$f" 2>/dev/null)"
@@ -376,8 +385,8 @@ for f in /etc/at.allow /etc/at.deny; do
   [ -e "$f" ] && echo "ESS_ATFILE=$(stat -c '%n %a %U:%G' "$f" 2>/dev/null) $(grep -c '[^[:space:]]' "$f" 2>/dev/null)"
 done
 # more items the usual hardening lists ask about: idle timeout, su, PATH, orphans, trust files, login files, /dev, logs
-ca=$(grep -hsiE '^[[:space:]]*ClientAliveInterval[[:space:]]+[0-9]+' /etc/ssh/sshd_config /etc/ssh/sshd_config.d/*.conf 2>/dev/null | head -1 | awk '{print $2}')
-cm=$(grep -hsiE '^[[:space:]]*ClientAliveCountMax[[:space:]]+[0-9]+' /etc/ssh/sshd_config /etc/ssh/sshd_config.d/*.conf 2>/dev/null | head -1 | awk '{print $2}')
+ca=$(grep -hsiE '^[[:space:]]*ClientAliveInterval[[:space:]]+[0-9]+' /etc/ssh/sshd_config /etc/ssh/sshd_config.d/*.conf 2>/dev/null | head -1 | { read -r _k _v _; echo "$_v"; })
+cm=$(grep -hsiE '^[[:space:]]*ClientAliveCountMax[[:space:]]+[0-9]+' /etc/ssh/sshd_config /etc/ssh/sshd_config.d/*.conf 2>/dev/null | head -1 | { read -r _k _v _; echo "$_v"; })
 echo "ESS_CLIENTALIVE=${ca:--} ${cm:--}"
 for f in /etc/profile /etc/bashrc /etc/bash.bashrc /etc/profile.d/*.sh; do
   [ -f "$f" ] && awk -v F="$f" '/^[[:space:]]*(readonly[[:space:]]+|export[[:space:]]+)*TMOUT=[0-9]+/ { v=$0; sub(/.*TMOUT=/,"",v); sub(/[^0-9].*/,"",v); print "ESS_TMOUT=" F " " v }' "$f" 2>/dev/null
@@ -388,7 +397,7 @@ for f in /root/.bash_profile /root/.bashrc /root/.profile /etc/profile; do
 done | head -4
 stat -c "ESS_ROOTHOME=%a %U:%G" /root 2>/dev/null
 [ -f /etc/hosts.equiv ] && echo "ESS_RHOSTS=/etc/hosts.equiv $(grep -c '^[[:space:]]*[^#[:space:]]' /etc/hosts.equiv 2>/dev/null)"
-{ echo "root:/root"; awk -F: '$3>=1000 && $3<60000 && $7!~/(nologin|false)$/ {print $1 ":" $6}' /etc/passwd 2>/dev/null; } | while IFS=: read u h; do
+{ echo "root:/root"; ess_users; } | while IFS=: read u h; do
   [ -n "$h" ] || continue
   [ -f "$h/.rhosts" ] && echo "ESS_RHOSTS=$h/.rhosts $(grep -c '^[[:space:]]*[^#[:space:]]' "$h/.rhosts" 2>/dev/null)"
   for f in .profile .bash_profile .bash_login .bashrc .bash_logout .zshrc .zprofile .kshrc .cshrc .login; do
@@ -2107,7 +2116,7 @@ pub(crate) fn build_report(
         notes.push(format!("이 서버는 {e} 입니다. 이 환경에서 해당하지 않는 항목(접근 제한 장치, 시간 동기화, 읽기 전용 디스크 용량 등)은 \"해당 없음\"으로 두고 점수에서 뺐습니다."));
     }
     if facts.raw.contains_key("NOAWK") {
-        notes.push("이 서버에는 awk 가 없어 일부 항목(비밀번호 정책, 파일 권한 등)을 읽지 못했습니다. awk(gawk) 를 설치하면 더 정확히 점검됩니다.".into());
+        notes.push("이 서버에는 awk 가 없어 일부 세부 항목(로그인 유휴 시간 제한, 중복 UID, PATH, 디스크 사용량, 데이터베이스 설정 등)을 읽지 못했습니다. awk(gawk) 를 설치하면 더 정확히 점검됩니다.".into());
     }
     if !facts.complete {
         let missing: Vec<&str> = [("permissions", "계정"), ("login", "로그인 보호"), ("password", "비밀번호 정책"), ("updates", "업데이트"), ("ports", "열린 포트"), ("db", "데이터베이스"), ("system", "시스템")]
@@ -2706,6 +2715,14 @@ ESS_SYSCTL=kernel.randomize_va_space 2\nESS_NTP=yes\nESS_APPARMOR=1\nESS_END\n";
         assert!(accounts_of(&f).iter().any(|a| a.name == "root"));
         let r = build_report(&f, None, None, Admin::Root, f.root, "root", vec![]);
         assert!(r.notes.iter().any(|n| n.contains("awk")), "{:?}", r.notes);
+        // the checks behind the basic checklist read the same with and without awk (a check that reads nothing would look fine)
+        let with = std::process::Command::new("/bin/sh").arg("-c").arg(SCRIPT).output().unwrap();
+        let with = String::from_utf8_lossy(&with.stdout).to_string();
+        let keep = |t: &str| -> Vec<String> {
+            t.lines().filter(|l| ["ESS_UID0=", "ESS_EMPTYPW=", "ESS_ROOTPW=", "ESS_LOGINUSER=", "ESS_SUDOGRP=", "ESS_PWACCT=", "ESS_LOGINDEFS=", "ESS_UMASK=", "ESS_ACCT=", "ESS_SH=", "ESS_BANNER=", "ESS_CLIENTALIVE="].iter().any(|k| l.starts_with(k))).map(str::to_string).collect()
+        };
+        assert!(!keep(&with).is_empty());
+        assert_eq!(keep(&out), keep(&with), "the readings differ without awk");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

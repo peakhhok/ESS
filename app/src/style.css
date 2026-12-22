@@ -1276,7 +1276,7 @@ button.sr-base-i:hover { background: var(--panel-2); }
 .sr-role.va-sudo.ask { color: #4ade80; border-color: #1f6b3a; }
 .sr-role.va-sudo.nopw { color: #fb923c; border-color: #8a4a12; }
 .va-key { font-size: 11px; padding: 1px 7px; border-radius: 4px; border: 1px solid #1d4f91; color: #60a5fa; white-space: nowrap; }
-.va-crown { color: #e0b030; display: inline-flex; vertical-align: -3px; margin-right: 4px; }
+.va-main { color: #4ade80; }
 .va-name { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
 .va-pw { display: flex; align-items: center; gap: 6px; white-space: nowrap; }
 .va-pw .mono { letter-spacing: 1px; }
@@ -1967,9 +1967,14 @@ body.srv-sorting { cursor: grabbing; user-select: none; }
 /* 계정 목록 맨 위: ESS 에 등록한 계정 */
 .va-card { margin-bottom: 14px; }
 .va-card .sr-card-h .spacer { flex: 1; }
-.va-table { table-layout: auto; width: 100%; }
-.va-table th:nth-child(3) { width: 130px; }
-.va-table th:nth-child(4) { width: 170px; }
+.va-table { table-layout: fixed; width: 100%; }
+/* 계정 | 권한 | UID·셸 | 비고 | 비밀번호 | 로그인 방식 | 변경일 | (버튼) — fixed places, so nothing shifts when a cell is empty */
+.va-table th:nth-child(1) { width: 11%; } .va-table th:nth-child(2) { width: 16%; } .va-table th:nth-child(3) { width: 11%; }
+.va-table th:nth-child(4) { width: 12%; } .va-table th:nth-child(5) { width: 14%; } .va-table th:nth-child(6) { width: 18%; }
+.va-table th:nth-child(7) { width: 9%; } .va-table th:nth-child(8) { width: 9%; }
+.va-roles, .va-notes { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.va-roles > .sr-roles { display: contents; }
+.va-table td { overflow-wrap: anywhere; }
 .va-sub { font-size: 12px; margin: 2px 0 8px; }
 .va-table td { vertical-align: middle; }
 .va-table .va-act { white-space: nowrap; text-align: right; }
@@ -1998,3 +2003,9 @@ body.srv-sorting { cursor: grabbing; user-select: none; }
 .sr-svc td { overflow-wrap: anywhere; }
 .sr-svc td .muted, .sr-svc td.muted, .sr-svc td.bad { font-size: inherit; }
 .sr-svc td { vertical-align: middle; }
+/* 계정 관리: 열 제목과 같은 가운데에 값이 오도록 */
+.va-table th:nth-child(5), .va-table th:nth-child(6), .va-table th:nth-child(7),
+.va-table td:nth-child(5), .va-table td:nth-child(6), .va-table td:nth-child(7) { text-align: center; }
+.va-table .va-pw, .va-table .va-lms { justify-content: center; }
+.sr-svc td div.small { white-space: normal; }
+.va-lms { flex-wrap: nowrap; }

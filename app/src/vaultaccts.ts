@@ -1,6 +1,6 @@
 // 계정 관리: 서버의 계정을 한 줄씩 — ESS 에 등록한 계정은 비밀번호·키를, 아직 등록하지 않은 계정은 [ESS에 등록] 을 보여 준다.
 //
-//   👑(ESS 접속 계정)  이름  [sudo]  [KEY]     ↻ ●●●●●●●● 👁 ✔    변경일    [키 관리] [편집]
+//   이름(ESS 접속 계정은 초록색) | 권한 | UID·셸 | 비고 |     ↻ ●●●●●●●● 👁 ✔    변경일    [키 관리] [편집]
 //
 // sudo 표시는 색으로만 구분한다(녹색 = 비밀번호를 묻는다, 주황 = 묻지 않는다).
 import { api, errText, type AccountCreateReport, type KeyInfo, type Overview, type PasswordCheck, type PasswordPolicy, type Server, type ServerAccount, type SudoMode, type VaultAccount } from "./api";
@@ -287,17 +287,17 @@ export function accountsCtl(ov: Overview, server: Server, onReload: () => Promis
     const keyed = (isLogin && lk?.kind === "key") || !!reg?.key_id || (srv?.keys?.length ?? 0) > 0;
     const keyTip = [reg?.key_id ? t("ESS 가 만든 키: {0}", ov.keys.find((k) => k.id === reg.key_id)?.label ?? "") : "", isLogin && lk?.kind === "key" ? t("ESS 접속 키: {0}", lk.label) : "", srv?.keys?.length ? t("서버의 authorized_keys: {0}개", srv.keys.length) : ""].filter(Boolean).join("\n");
 
-    // one line: name, badges, role tags, 접속 중, UID·shell and the 비고/주의 mark side by side (wrapping only when the column is narrow)
+    // fixed columns, each thing always in its own place (an empty cell stays empty, nothing shifts): 계정 | 권한 | UID·셸 | 비고
     const nameCell = h("td", {},
       h("div", { class: "va-name" },
-        isLogin ? h("span", { class: "va-crown", title: t("ESS가 이 서버에 접속할 때 쓰는 계정") }, "👑") : null,
-        h("b", {}, name),
-        privileged && srv ? sudoBadge(roles) : null,
-        keyed ? h("span", { class: "va-key", title: keyTip }, "KEY") : null,
-        srv ? roleTags(roles, { sudo: false }) : null,
-        srv?.logged_in ? h("span", { class: "pill ok sr-on" }, t("접속 중")) : null,
-        h("span", { class: "muted small" }, srv ? `UID ${srv.uid} · ${srv.can_login ? srv.shell.split("/").pop() : t("로그인 셸 없음")}` : t("서버의 계정 목록에서 찾지 못했습니다"), reg?.note ? ` · ${reg.note}` : ""),
-        srv ? accountMark(srv) : null));
+        h("b", isLogin ? { class: "va-main", title: t("ESS가 이 서버에 접속할 때 쓰는 계정") } : {}, name),
+        srv?.logged_in ? h("span", { class: "pill ok sr-on" }, t("접속 중")) : null));
+    const roleCell = h("td", {}, h("div", { class: "va-roles" }, privileged && srv ? sudoBadge(roles) : null, srv ? roleTags(roles, { sudo: false }) : null));
+    const idCell = h("td", {}, h("span", { class: "muted small" }, srv ? `${srv.uid} · ${srv.can_login ? srv.shell.split("/").pop() : t("셸 없음")}` : "—"));
+    const noteCell = h("td", {}, h("div", { class: "va-notes" },
+      srv ? null : h("span", { class: "muted small" }, t("서버의 계정 목록에서 찾지 못했습니다")),
+      reg?.note ? h("span", { class: "muted small" }, reg.note) : null,
+      srv ? accountMark(srv) : null));
 
     // password
     let pwCell: HTMLElement;
@@ -342,10 +342,12 @@ export function accountsCtl(ov: Overview, server: Server, onReload: () => Promis
       if (lm.password === "yes") lmKids.push(chip(t("비밀번호"), "pw", t("비밀번호로 로그인할 수 있습니다")));
       if (lm.key === "unknown" || lm.password === "unknown") lmKids.push(chip("?", "unk", [lm.key === "unknown" ? t("키 로그인 여부를 확인하지 못했습니다") : "", lm.password === "unknown" ? t("비밀번호 로그인 여부를 확인하지 못했습니다") : ""].filter(Boolean).join("\n")));
       if (!lmKids.length) lmKids.push(chip(t("불가"), "off", [lm.keyWhy, lm.passwordWhy].filter(Boolean).join("\n")));
+      // it holds a key, but the server does not let a key in: grey, so that the key is not taken for a way in
+      else if (lm.key === "no" && keyed) lmKids.unshift(chip(t("키 막힘"), "off", lm.keyWhy));
     }
     if (lm && !lm.none && lm.caveats.length) lmKids.push(h("span", { class: "va-lm-note", title: lm.caveats.join("\n") }, "ⓘ"));
     const offTip = lm && !lm.none ? [lm.key === "no" ? `${t("키")}: ${lm.keyWhy}` : "", lm.password === "no" ? `${t("비밀번호")}: ${lm.passwordWhy}` : ""].filter(Boolean).join("\n") : "";
-    const lmCell = h("td", { title: offTip }, h("div", { class: "va-lms" }, ...lmKids));
+    const lmCell = h("td", { title: [offTip, keyed ? t("서버에 SSH 키가 등록되어 있습니다.") + (keyTip ? "\n" + keyTip : "") : ""].filter(Boolean).join("\n") }, h("div", { class: "va-lms" }, ...lmKids));
 
     // date
     const dateKids: (Node | string | null)[] = [];
@@ -366,7 +368,7 @@ export function accountsCtl(ov: Overview, server: Server, onReload: () => Promis
     if (reg) acts.push(iconBtn(t("편집"), t("메모·알림 주기·sudo 권한 바꾸기, 목록에서 빼기"), () => void editDialog(reg, srv, privileged)));
     const actCell = h("td", { class: "va-act" }, ...acts);
 
-    return h("tr", { class: srv?.flags.length ? "flag" : "" }, nameCell, pwCell, lmCell, dateCell, actCell);
+    return h("tr", { class: srv?.flags.length ? "flag" : "" }, nameCell, roleCell, idCell, noteCell, pwCell, lmCell, dateCell, actCell);
   };
 
   /** Show a stored password in place for a few seconds. */
@@ -399,7 +401,7 @@ export function accountsCtl(ov: Overview, server: Server, onReload: () => Promis
     return out;
   };
 
-  const head = () => h("tr", {}, ...[t("계정"), t("비밀번호"), t("로그인 방식"), t("변경일"), ""].map((c) => h("th", {}, c)));
+  const head = () => h("tr", {}, ...[t("계정"), t("권한"), "UID · " + t("셸"), t("비고"), t("비밀번호"), t("로그인 방식"), t("변경일"), ""].map((c) => h("th", {}, c)));
   const createButton = () => h("button", { class: "btn small", type: "button", title: t("서버에 새 계정을 실제로 만듭니다"), onclick: () => void createDialog() }, t("＋ 계정 만들기"));
   const hint = (): HTMLElement | null => {
     if (failed) return h("div", { class: "callout bad" }, failed);
