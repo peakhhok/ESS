@@ -147,11 +147,13 @@ export function renderDashboard(container: HTMLElement, ov: Overview, go: DashGo
       return;
     }
     const head = h("div", { class: "db-row db-head muted" }, h("span", {}, t("서버")), h("span", {}, t("마지막 점검")), h("span", {}, t("연결")), h("span", {}));
-    table.append(head);
+    // one grid for the whole list: the titles and every row share the same columns, whatever their buttons say
+    const list = h("div", { class: "db-srvlist" }, head);
+    table.append(list);
     for (const s of servers) {
       const r = latest.get(s.id);
       const old = r && Date.now() / 1000 - r.at > STALE_CHECK_DAYS * DAY;
-      table.append(h("div", { class: "db-row" },
+      list.append(h("div", { class: "db-row" },
         h("span", { class: "db-name" }, h("b", {}, s.name), h("span", { class: "muted mono" }, `${s.user}@${s.host}`), orgSet.has(s.id) ? h("span", { class: "db-tags" }, h("span", { class: "pill ok", title: t("조직에 설정된 서버입니다") }, t("조직"))) : null, s.tags.length ? h("span", { class: "db-tags" }, ...s.tags.slice(0, 3).map((x) => h("span", { class: "pill" }, x))) : null),
         r ? h("span", { class: "db-check" },
           h("span", { class: `pill sr-mini ${scoreClass(r.score)}`, title: scoreLabel(r.score) }, String(r.score)),

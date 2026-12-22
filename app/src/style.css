@@ -1209,7 +1209,8 @@ button.sr-base-i:hover { background: var(--panel-2); }
 .db-inner h2 { font-size: 14px; margin: 0 0 6px; }
 .db-inner p.hint { font-size: 12.5px; line-height: 1.5; margin: 0 0 8px; color: var(--muted); }
 .db-inner .actions { display: flex; align-items: center; gap: 8px; margin-top: 8px; flex-wrap: wrap; }
-.db-row { display: grid; grid-template-columns: minmax(130px, 1.3fr) minmax(130px, 1.2fr) minmax(120px, 1.4fr) auto; gap: 10px; align-items: center; padding: 9px 12px; border-bottom: 1px solid var(--line); font-size: 13px; }
+.db-srvlist { display: grid; grid-template-columns: minmax(130px, 1.3fr) minmax(130px, 1.2fr) minmax(120px, 1.4fr) auto; column-gap: 10px; }
+.db-row { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; align-items: center; padding: 9px 12px; border-bottom: 1px solid var(--line); font-size: 13px; }
 .db-row:last-child { border-bottom: 0; }
 .db-head { font-size: 12px; padding-top: 6px; padding-bottom: 6px; }
 .db-name { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
@@ -1227,7 +1228,7 @@ button.sr-base-i:hover { background: var(--panel-2); }
 .db-log { display: flex; flex-direction: column; gap: 1px; }
 .db-log .mono { font-size: 11px; }
 .db-log-t { overflow-wrap: anywhere; }
-@media (max-width: 760px) { .db-row { grid-template-columns: 1fr; } .db-head { display: none; } }
+@media (max-width: 760px) { .db-srvlist, .db-row { grid-template-columns: 1fr; } .db-head { display: none; } }
 
 /* ---- 서버 운영 (서비스·컨테이너·업데이트·예약 작업·계정 목록) ---- */
 .ops-main { padding-bottom: 24px; }
@@ -1277,7 +1278,7 @@ button.sr-base-i:hover { background: var(--panel-2); }
 .sr-role.va-sudo.nopw { color: var(--t-fg-fb923c); border-color: var(--t-line-8a4a12); }
 .va-key { font-size: 11px; padding: 1px 7px; border-radius: 4px; border: 1px solid var(--t-line-1d4f91); color: var(--t-fg-60a5fa); white-space: nowrap; }
 .va-main { color: var(--t-fg-4ade80); }
-.va-name { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.va-name { display: flex; align-items: center; flex-wrap: nowrap; gap: 6px; }
 .va-pw { display: flex; align-items: center; gap: 6px; white-space: nowrap; }
 .va-pw .mono { letter-spacing: 1px; }
 /* every cell of the 비밀번호 / 로그인 방식 columns starts at the column's left edge (as the heading does) and is as tall as a button */
@@ -1917,6 +1918,11 @@ pre.folded { max-height: none !important; overflow: hidden !important; }
 /* the small charts */
 .dbc { display: block; width: 100%; height: 100%; }
 .dbc-wrap { padding: 8px 10px 0; height: calc(100% - 34px); min-height: 100px; }
+/* a chart takes what the title and the legend leave of its card, so nothing is cut off at any card size */
+.db-card:has(> .dbc-wrap), .db-card:has(> .dbc-dist) { display: flex; flex-direction: column; }
+.db-card > .dbc-wrap, .db-card > .dbc-dist { flex: 1 1 0; height: auto; min-height: 60px; }
+.db-card > .db-card-h, .db-card > .dbc-legend { flex: none; }
+.dbboard.stack .db-card > .dbc-wrap, .dbboard.stack .db-card > .dbc-dist { flex: none; min-height: 100px; }
 .dbc-grid { stroke: var(--line); stroke-width: 1; }
 .dbc-ax { fill: var(--muted); font-size: 11px; }
 .dbc-big { fill: var(--text); font-size: 26px; font-weight: 700; }
@@ -1970,24 +1976,21 @@ body.srv-sorting { cursor: grabbing; user-select: none; }
 .va-card { margin-bottom: 14px; }
 .va-card .sr-card-h .spacer { flex: 1; }
 .va-table { table-layout: auto; width: 100%; }
-/* 계정 | 권한 | 계정정보 | 비밀번호 | 로그인 방식 | 변경일 | (버튼). The 계정정보 column takes whatever room is left and the others
-   keep to their content, so nothing is spread out. When the panel gets narrower, whole columns drop out (changed date first, then
-   the passwd line, then the roles) instead of being squeezed or scrolled; the buttons at the right end always stay. */
+/* 계정 | 권한 | 계정정보 | 비밀번호 | 로그인 방식 | 변경일 | (버튼). Every column is as wide as its longest value and stays
+   on one line; the room that is left over goes after the buttons, so nothing is spread out. When the panel gets narrower the table
+   does not rearrange itself at all: its right end slides out of sight, like a sliding door (buttons first, then changed date,
+   login method, password). */
 .va-table th, .va-table td { width: 1%; white-space: nowrap; padding-left: 8px; padding-right: 8px; }
-.va-table th:nth-child(3), .va-table td:nth-child(3) { width: auto; white-space: normal; overflow-wrap: anywhere; }
-.sr-acct-wrap:has(.va-table) { overflow-x: visible; container-type: inline-size; }
+.va-table th:last-child, .va-table td:last-child { width: auto; }
+.sr-acct-wrap:has(.va-table) { overflow: hidden; }
 .va-table td:nth-child(2) { min-width: 0; }
-.va-table td:nth-child(1) { white-space: normal; }
 .va-name > b { white-space: nowrap; }
-@container (max-width: 1000px) { .va-table th:nth-child(6), .va-table td:nth-child(6) { display: none; } }
-@container (max-width: 800px) { .va-table th:nth-child(3), .va-table td:nth-child(3) { display: none; } }
-@container (max-width: 600px) { .va-table th:nth-child(2), .va-table td:nth-child(2) { display: none; } }
-.va-roles { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; max-width: 210px; }
+.va-roles { display: flex; flex-wrap: nowrap; align-items: center; gap: 4px; }
 .va-roles > .sr-roles { display: contents; }
 .va-table td { overflow-wrap: anywhere; }
 .va-sub { font-size: 12px; margin: 2px 0 8px; }
 .va-table td { vertical-align: middle; }
-.va-table .va-act { white-space: nowrap; text-align: right; }
+.va-table .va-act { white-space: nowrap; text-align: left; }
 .va-table td.mono { letter-spacing: 1px; }
 .bt-bang { display: inline-flex; align-items: center; justify-content: center; width: 16px; height: 16px; border-radius: 50%; background: var(--bad, var(--t-bg-e5484d)); color: #fff; font-size: 11px; font-weight: 800; flex: none; cursor: help; }
 .bt-fail ul { margin: 6px 0 0 18px; }
@@ -2019,7 +2022,7 @@ body.srv-sorting { cursor: grabbing; user-select: none; }
 .va-table .va-pw, .va-table .va-lms { justify-content: center; }
 .sr-svc td div.small { white-space: normal; }
 .va-lms { flex-wrap: nowrap; }
-.va-pw-id { font-family: ui-monospace, Consolas, monospace; font-size: 12.5px; line-height: 1.5; overflow-wrap: anywhere; }
+.va-pw-id { font-family: ui-monospace, Consolas, monospace; font-size: 12.5px; line-height: 1.5; white-space: nowrap; }
 .va-pw-id .pw-sep, .va-pw-id .pw-x { color: var(--muted); opacity: .75; }
 .va-pw-id .pw-n { color: var(--t-fg-4ade80); } .va-pw-id .pw-u { color: var(--t-fg-fb923c); } .va-pw-id .pw-g { color: var(--t-fg-facc15); }
 .va-pw-id .pw-c { color: var(--t-fg-67e8f9); } .va-pw-id .pw-h { color: var(--t-fg-60a5fa); } .va-pw-id .pw-s { color: var(--t-fg-c084fc); }
