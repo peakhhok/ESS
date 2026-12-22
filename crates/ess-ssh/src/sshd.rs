@@ -209,10 +209,11 @@ pub(crate) fn parse_status(stdout: &str, gave_password: bool) -> SshdStatus {
                 (!k.is_empty() && k.chars().all(|c| c.is_ascii_alphanumeric())).then(|| (k.to_string(), v.trim().to_string()))
             })
             .collect();
-        if eff.is_empty() {
-            // exit code 0 and not one setting: not a reading to build a report on (it would say "nothing to show" and look fine)
+        // `sshd -T` always prints these; without any of them what came back is not the configuration (a warning, an error
+        // that still ended with code 0), and a report built on it would say "nothing to show" and look fine
+        if !eff.iter().any(|(k, _)| matches!(k.as_str(), "passwordauthentication" | "permitrootlogin" | "pubkeyauthentication" | "port" | "usepam")) {
             let said = t.iter().filter(|l| !l.starts_with("ESS_T_RC=")).take(3).cloned().collect::<Vec<_>>().join(" / ");
-            st.admin = Admin::Failed(format!("sshd -T 가 설정을 하나도 출력하지 않았습니다{}", if said.is_empty() { String::new() } else { format!(" ({said})") }));
+            st.admin = Admin::Failed(format!("sshd -T 의 답에 로그인 설정이 없습니다{}", if said.is_empty() { String::new() } else { format!(" ({said})") }));
             return st;
         }
         st.admin = if is_root { Admin::Root } else { Admin::Sudo };
@@ -1375,7 +1376,11 @@ mod tests {
     fn an_empty_answer_with_exit_code_zero_is_not_taken_for_settings() {
         let out = "ESS_SSHD=/usr/sbin/sshd\nESS_UID=0\nESS_T_BEGIN\nESS_T_RC=0\nESS_T_END\nESS_F_BEGIN\nESS_F_END\n";
         let st = parse_status(out, false);
-        assert!(st.effective.is_none() && matches!(st.admin, Admin::Failed(ref m) if m.contains("하나도")), "{:?}", st.admin);
+        assert!(st.effective.is_none() && matches!(st.admin, Admin::Failed(ref m) if m.contains("로그인 설정이 없습니다")), "{:?}", st.admin);
+        // a warning line that still came with exit code 0 is no configuration either, and is shown
+        let out = "ESS_SSHD=/usr/sbin/sshd\nESS_UID=0\nESS_T_BEGIN\nWarning permanently added something\nESS_T_RC=0\nESS_T_END\n";
+        let st = parse_status(out, false);
+        assert!(st.effective.is_none() && matches!(st.admin, Admin::Failed(ref m) if m.contains("Warning permanently")), "{:?}", st.admin);
     }
 
 
