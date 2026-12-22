@@ -74,7 +74,7 @@ pub use lab::{lab_apply, lab_check, lab_destroy, lab_exec, lab_install_docker, l
 pub use rec::{rec_history, rec_install, rec_remove, rec_status, RecChange, RecStatus, KEEP_DAYS as REC_KEEP_DAYS};
 pub use rechist::{RecFinding, RecHistory, RecPoint};
 pub use stats::{server_stats, CpuStats, Disk, Iface, MemStats, NetStats, Proc, Stats, Temp};
-pub use sshd::{sshd_apply_unconfirmed, sshd_change, sshd_change_with, sshd_login_method, sshd_set, LoginMethod, sshd_status, Admin, ChangeOutcome, ChangeReport, ConfigLine, Finding, Level, Paths as SshdPaths, OptionKind, Plan as SshdPlan, SshdChange, SshdStatus, ADVANCED_KEY as SSHD_ADVANCED_KEY, SSHD_OPTIONS};
+pub use sshd::{sshd_apply_unconfirmed, sshd_change, sshd_change_with, sshd_login_method, sshd_set, LoginMethod, sshd_status, admin_probe, Admin, ChangeOutcome, ChangeReport, ConfigLine, Finding, Level, Paths as SshdPaths, OptionKind, Plan as SshdPlan, SshdChange, SshdStatus, ADVANCED_KEY as SSHD_ADVANCED_KEY, SSHD_OPTIONS};
 pub use sudoers::{sudo_rule_delete, sudo_rule_preview, sudo_rule_save, sudo_status, FileKind as SudoFileKind, SudoEntry, SudoFile, SudoPreview, SudoReport, SudoRule, SudoStatus};
 pub use sftp::{plan_local, upload, Failure, LocalEntry, Overwrite, Plan, Progress, UploadReport, UploadRequest};
 pub use serial::{list_serial_ports, open_serial, SerialPortEntry};

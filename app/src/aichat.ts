@@ -2,7 +2,7 @@
 // It can only advise. It cannot run anything on this PC or on a server.
 import { api, errText, events, type AiEvent, type AiStatus, type AiWindow, type Chat, type ChatInfo, type ChatMessage, type ExecOut, type Overview, type PlannedCommand } from "./api";
 import { renderMarkdown } from "./md";
-import { clear, copyText, field, fmtDateTime, h, modal, toast } from "./util";
+import { clear, copyText, fmtDateTime, h, modal, toast } from "./util";
 import { activeServerId, pasteToActiveTerminal, terminalText } from "./workspace";
 import { pasteToSwitchTerminal, switchTerminalText } from "./switchpage";
 
@@ -724,21 +724,17 @@ async function execConsent(server: string): Promise<boolean> {
 /** The dialog for a command that needs the user's say. Resolves to the sudo password (or null) when approved, `false` when refused. */
 async function approval(serverId: string, p: PlannedCommand): Promise<{ sudo: string | null } | false> {
   const server = getOv()?.servers.find((x) => x.id === serverId);
-  const kept = (getOv()?.sudo_servers ?? []).includes(serverId);
-  const needPw = p.root && !kept && server?.user !== "root";
-  const pw = needPw ? (h("input", { type: "password", autocomplete: "off", placeholder: t("이번 한 번만 사용합니다") }) as HTMLInputElement) : null;
   const body = h("div", {},
     h("p", { style: "margin-top:0" }, t("Claude Code 가 서버 “{0}” 에서 아래 명령을 실행하려고 합니다.", server?.name ?? "")),
     h("pre", { class: "ai-pre" }, p.command),
     p.level === "danger" ? h("div", { class: "callout bad" }, t("⚠ 위험: {0}", p.reason)) : h("div", { class: "callout" }, p.reason),
     p.root ? h("div", { class: "callout warn" }, t("관리자(sudo) 권한으로 실행합니다. 줄 전체가 root 로 실행됩니다.")) : null,
-    pw ? field(t("sudo 비밀번호"), pw) : null,
     h("div", { class: "muted", style: "font-size:12px" }, t("‘실행’ 을 눌러야만 실행됩니다. 이 승인은 이 명령 한 번에만 적용되고, 결과는 변경 기록에 남습니다.")));
   const c = await modal(t("Claude Code 명령 승인"), body, [
     { label: t("거부"), kind: "ghost" },
-    { label: t("실행"), kind: p.level === "danger" ? "danger" : "primary", run: () => { if (pw && !pw.value) { toast(t("sudo 비밀번호를 입력하세요"), "err"); return false; } } },
+    { label: t("실행"), kind: p.level === "danger" ? "danger" : "primary" },
   ], { wide: true });
-  return c === 1 ? { sudo: pw?.value || null } : false;
+  return c === 1 ? { sudo: null } : false;
 }
 
 interface Result {

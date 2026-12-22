@@ -6,6 +6,7 @@
 // user agrees changes it — remembering the old state, logging in again to prove access still works,
 // undoing everything when it does not — and then checks the server again to see the finding is gone.
 
+import { probeAdmin } from "./admin";
 import { bgRun } from "./bgtasks";
 import { isAirgap } from "./airgap";
 import { api, errText, type AccountKey, type SecurityRemedy, type SecurityRemedyParam, type ChangeReport, type Grade, type KeyInfo, type Overview, type ReportNote, type SecurityBaseline, type SavedReportInfo, type SecurityCheck, type SecurityEvidence, type SecurityReport, type ServerAccount } from "./api";
@@ -87,10 +88,6 @@ export function primeSecurityReport(id: string, report: SecurityReport, notes: N
 }
 let onlyProblems = false;
 const cache = new Map<string, { at: number; report: SecurityReport }>();
-/** The sudo password typed in this window, kept in memory only while the person stays in the security report (and the vault stays unlocked):
- *  fixes made right here and the re-check after them use it instead of asking again. */
-const sessionSudo = new Map<string, string>();
-export function forgetSecuritySudo() { sessionSudo.clear(); }
 
 const ago = (at: number) => {
   const s = Math.max(0, Math.round((Date.now() - at) / 1000));
@@ -283,25 +280,27 @@ export function renderSecurity(container: HTMLElement, ov: Overview, go: (page: 
     if (chosen !== id) return; // another server was picked meanwhile
     const c = cache.get(id);
     if (c) paintReport(id, c.report, c.at);
-    else await run(id, "");
+    else {
+      const picked = servers.find((x) => x.id === id);
+      if (picked) await probeAdmin(picked);
+      await run(id);
+    }
   }
 
-  async function run(id: string, typedSudo: string) {
+  async function run(id: string) {
     if (chosen !== id) return;
     clear(mainEl);
     mainEl.append(h("div", { class: "muted lg-pad" }, t("서버에 연결해 점검하는 중… (10~30초 걸릴 수 있습니다)")));
     let report: SecurityReport;
-    const pw = typedSudo || sessionSudo.get(id) || "";
     try {
-      report = await bgRun(`sec:${id}`, "security", t("보안 점검 — {0}", ov.servers.find((x) => x.id === id)?.name ?? ""), api.securityReport(id, pw || null));
+      report = await bgRun(`sec:${id}`, "security", t("보안 점검 — {0}", ov.servers.find((x) => x.id === id)?.name ?? ""), api.securityReport(id, null));
     } catch (e) {
       if (chosen !== id) return;
       mainEl.replaceChildren(h("div", { class: "callout bad lg-pad" }, t("서버에 연결하지 못했습니다: {0}", errText(e))),
-        h("button", { class: "btn small", type: "button", onclick: () => void run(id, typedSudo) }, t("다시 시도")));
+        h("button", { class: "btn small", type: "button", onclick: () => void run(id) }, t("다시 시도")));
       return;
     }
     const at = Date.now();
-    if (pw) { if (report.privileged) sessionSudo.set(id, pw); else sessionSudo.delete(id); }
     cache.set(id, { at, report });
     await loadNotes(id);
     if (chosen !== id) return;
@@ -310,7 +309,7 @@ export function renderSecurity(container: HTMLElement, ov: Overview, go: (page: 
   }
 
   /** The form of one fix: what changes (with the editable lines for adjustable values), the sudo password, and a `submit` that applies it with the safe procedure. */
-  function fixForm(id: string, c: SecurityCheck, rm: SecurityRemedy, inline = false): { el: HTMLElement; submit: () => Promise<ChangeReport | null>; typed: () => string; actions: HTMLElement; setEditing: (on: boolean) => void } {
+  function fixForm(id: string, c: SecurityCheck, rm: SecurityRemedy, inline = false): { el: HTMLElement; submit: () => Promise<ChangeReport | null>; actions: HTMLElement; setEditing: (on: boolean) => void } {
     const err = h("div", {});
     const params = rm.params ?? [];
     // the values as chosen now (the recommended ones to begin with)
@@ -436,7 +435,6 @@ export function renderSecurity(container: HTMLElement, ov: Overview, go: (page: 
     paintPreview();
     // the arguments with the chosen values put back (`NAME=value` entries)
     const chosenArgs = () => rm.args.map((a) => { const k = a.split("=")[0]; return values.has(k) && a.includes("=") ? `${k}=${values.get(k)}` : a; });
-    const typed = () => sessionSudo.get(id) ?? "";
     const submit = async (): Promise<ChangeReport | null> => {
       clear(err);
       const why = apply();
@@ -445,32 +443,32 @@ export function renderSecurity(container: HTMLElement, ov: Overview, go: (page: 
         return null;
       }
       try {
-        return await api.reportFix(id, { ...rm, args: chosenArgs() }, typed() || null, true);
+        return await api.reportFix(id, { ...rm, args: chosenArgs() }, null, false);
       } catch (e) {
         err.append(h("div", { class: "callout bad" }, errText(e)));
         return null;
       }
     };
-    return { el: content, submit, typed, actions: actionsEl, setEditing: (on) => setEditing(on) };
+    return { el: content, submit, actions: actionsEl, setEditing: (on) => setEditing(on) };
   }
 
   /** What happens after a fix ran: re-check when it worked, say so when it did not. */
-  async function afterFix(id: string, c: SecurityCheck, rm: SecurityRemedy, r: ChangeReport, sudo: string) {
+  async function afterFix(id: string, c: SecurityCheck, rm: SecurityRemedy, r: ChangeReport) {
     if (chosen !== id) return;
     if (r.outcome === "applied") {
       lastFix = { id, title: c.title, label: rm.label, detail: r.detail };
       cache.delete(id);
-      await run(id, sudo);
+      await run(id);
       return;
     }
     const text = r.outcome === "rolled_back" ? t("바꿨다가 되돌렸습니다") : r.outcome === "auto_restore_pending" ? t("확정하지 못했습니다") : t("바꾸지 않았습니다");
     await modal(text, h("div", { class: "callout warn", style: "white-space:pre-wrap" }, tr(r.detail)), [{ label: t("닫기"), kind: "primary" }]);
   }
 
-  /** A fix needs administrator rights: root login, sudo without a password, or the sudo password kept for the server. */
+  /** A fix needs administrator rights: root login, sudo without a password, or the password kept for the account. */
   function fixAllowed(id: string): boolean {
     const admin = cache.get(id)?.report.admin;
-    return ov.sudo_servers.includes(id) || admin === "root" || admin === "sudo" || sessionSudo.has(id);
+    return ov.sudo_servers.includes(id) || admin === "root" || admin === "sudo";
   }
 
   /** The same form inside the finding itself (for fixes with values to adjust): two panes, then an apply button. */
@@ -478,10 +476,10 @@ export function renderSecurity(container: HTMLElement, ov: Overview, go: (page: 
     const form = fixForm(id, c, rm, true);
     const allowed = fixAllowed(id);
     const note = h("span", { class: "muted", style: "font-size:12px" }, "");
-    const start = h("button", { class: "btn small primary", type: "button", title: !allowed ? t("서버에 sudo 비밀번호가 설정되어 있지 않습니다") : "" }, t("수정하기")) as HTMLButtonElement;
+    const start = h("button", { class: "btn small primary", type: "button", title: !allowed ? t("접속 계정에 쓸 수 있는 sudo 권한이 없습니다") : "" }, t("수정하기")) as HTMLButtonElement;
     const go = h("button", { class: "btn small primary", type: "button", title: rm.label ? tr(rm.label) : "" }, t("수정")) as HTMLButtonElement;
     const cancel = h("button", { class: "btn small ghost", type: "button" }, t("취소")) as HTMLButtonElement;
-    if (!allowed) { start.disabled = true; go.disabled = true; go.title = t("서버에 sudo 비밀번호가 설정되어 있지 않습니다"); }
+    if (!allowed) { start.disabled = true; go.disabled = true; go.title = t("접속 계정에 쓸 수 있는 sudo 권한이 없습니다"); }
     // looking first; "수정하기" opens the editing view, where "수정" really applies it (after the checks) and "취소" leaves everything as it was
     const show = (editing: boolean) => {
       form.setEditing(editing);
@@ -496,7 +494,7 @@ export function renderSecurity(container: HTMLElement, ov: Overview, go: (page: 
       const r = await form.submit();
       note.textContent = "";
       go.disabled = !allowed; cancel.disabled = false;
-      if (r) await afterFix(id, c, rm, r, form.typed());
+      if (r) await afterFix(id, c, rm, r);
     });
     show(false);
     return h("div", { class: "sr-inline", style: "margin-top:8px;padding:10px;border:1px solid var(--border,#333);border-radius:8px" }, form.el);
@@ -509,7 +507,7 @@ export function renderSecurity(container: HTMLElement, ov: Overview, go: (page: 
     const open = new Map<SecurityRemedy, HTMLElement>();
     const buttons = (c.remedies ?? []).map((rm) => h("button", {
       class: "btn small primary", type: "button", disabled: !allowed, "aria-pressed": "false", "data-rm": String(rm.label),
-      title: !allowed ? t("서버에 sudo 비밀번호가 설정되어 있지 않습니다") : rm.params?.length ? t("지금 값과 적용할 값을 나란히 보고, 값을 고쳐서 적용합니다") : t("무엇이 바뀌는지 여기서 보여 주고, 버튼 한 번으로 적용합니다"),
+      title: !allowed ? t("접속 계정에 쓸 수 있는 sudo 권한이 없습니다") : rm.params?.length ? t("지금 값과 적용할 값을 나란히 보고, 값을 고쳐서 적용합니다") : t("무엇이 바뀌는지 여기서 보여 주고, 버튼 한 번으로 적용합니다"),
       onclick: () => {
         const cur = open.get(rm);
         const mark = (on: boolean) => { for (const b of buttons) { const mine = b.dataset.rm === String(rm.label) && on; b.classList.toggle("pressed", mine); b.setAttribute("aria-pressed", String(mine)); } };
@@ -523,7 +521,7 @@ export function renderSecurity(container: HTMLElement, ov: Overview, go: (page: 
         mark(true);
       },
     }, `🩹 ${tr(rm.label)}`) as HTMLButtonElement);
-    return h("div", {}, h("div", { class: "sr-remedies" }, ...buttons, allowed ? null : h("span", { class: "muted", style: "font-size:12px;margin-left:8px" }, t("서버에 sudo 비밀번호가 설정되어 있지 않습니다 (계정 관리에서 접속 계정의 비밀번호를 등록하면 바로 고칠 수 있습니다)"))), panels);
+    return h("div", {}, h("div", { class: "sr-remedies" }, ...buttons, allowed ? null : h("span", { class: "muted", style: "font-size:12px;margin-left:8px" }, t("접속 계정에 쓸 수 있는 sudo 권한이 없습니다"))), panels);
   }
 
   function paintReport(id: string, r: SecurityReport, at: number, ro?: { info: SavedReportInfo; back: () => void }) {
@@ -546,7 +544,7 @@ export function renderSecurity(container: HTMLElement, ov: Overview, go: (page: 
     const body = h("div", { class: "sr-body" });
     const rerun = ro
       ? h("button", { class: "btn small", type: "button", onclick: () => ro.back() }, t("← 목록"))
-      : h("button", { class: "btn small primary", type: "button", onclick: () => void run(id, "") }, t("다시 점검"));
+      : h("button", { class: "btn small primary", type: "button", onclick: () => void run(id) }, t("다시 점검"));
     const copy = h("button", { class: "btn small", type: "button", onclick: () => void copyText(reportText(server.name, r, at, ov.keys, notes), t("리포트를 복사했습니다")) }, t("리포트 복사"));
     const exportBtn = h("button", {
       class: "btn small", type: "button", "data-act": "export", title: t("점검 결과를 파일로 저장합니다 (제출·보관용)"),
@@ -592,15 +590,10 @@ export function renderSecurity(container: HTMLElement, ov: Overview, go: (page: 
       mainEl.append(box);
     }
 
-    // Without administrator rights half of the facts are hidden: offer the password right here.
+    // Without administrator rights half of the facts are hidden: say so.
     if (!r.privileged && !ro) {
       const problem = adminProblem(r.admin);
-      const pw = h("input", { type: "password", autocomplete: "off", placeholder: t("sudo 비밀번호 (이 화면을 벗어나기 전까지 기억)") }) as HTMLInputElement;
-      const go2 = () => { if (pw.value) void run(id, pw.value); };
-      pw.addEventListener("keydown", (e) => { if (e.key === "Enter") go2(); });
-      mainEl.append(h("div", { class: "callout warn" }, t("관리자 권한 없이 읽을 수 있는 것만 점검했습니다.{0}", problem && r.admin !== "need_password" ? " " + problem : "")),
-        h("div", { class: "callout lg-sudo" }, pw, h("button", { class: "btn small primary", type: "button", onclick: go2 }, t("전체 점검")),
-          h("span", { class: "muted" }, t(" 계정 관리에서 접속 계정의 비밀번호를 등록해 두면 다음부터 자동으로 전체 점검합니다."))));
+      mainEl.append(h("div", { class: "callout warn" }, t("관리자 권한 없이 읽을 수 있는 것만 점검했습니다.{0}", problem && r.admin !== "need_password" ? " " + problem : "")));
     }
     for (const n of r.notes) if (ro || r.privileged || !n.includes("관리자 권한")) mainEl.append(h("div", { class: "callout warn" }, tr(n)));
     mainEl.append(body);
@@ -781,7 +774,7 @@ export function renderSecurity(container: HTMLElement, ov: Overview, go: (page: 
         if (open) {
           tr0.after(more);
           const box = more.firstElementChild!;
-          box.replaceChildren(...[accountNotes(a), r.privileged && !ro ? accountPanel(id, a.name, () => { openAcct = a.name; void run(id, ""); }) : null].filter((x): x is HTMLElement => !!x));
+          box.replaceChildren(...[accountNotes(a), r.privileged && !ro ? accountPanel(id, a.name, () => { openAcct = a.name; void run(id); }) : null].filter((x): x is HTMLElement => !!x));
           openAcct = a.name;
         } else { more.remove(); openAcct = null; }
         tr0.classList.toggle("open", open);

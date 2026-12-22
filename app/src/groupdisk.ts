@@ -3,6 +3,7 @@
 // server on the left, like the other 서버 pages. Changing a group asks first and runs as administrator; the disk page
 // only reads.
 
+import { isAdmin, probeAdmin } from "./admin";
 import { api, errText, type DirSizes, type FileEntry, type FsMount, type GroupInfo, type GroupsReport, type Listing, type Overview, type Server } from "./api";
 import { btn, change, failed, frame, head, waiting } from "./opspages";
 import { t } from "./i18n";
@@ -131,13 +132,13 @@ function closeDisk() {
 
 export function renderDisks(container: HTMLElement, ov: Overview) {
   frame(container, ov, "disks", t("💽 디스크 관리"), t("왼쪽에서 서버를 고르면 폴더를 들여다봅니다. (읽기만 합니다)"), (f, s) => {
-    void diskPage(f.main, f.server, s, ov, f.sudo.value);
+    void diskPage(f.main, f.server, s, ov);
   });
 }
 
 type SortKey = "name" | "size" | "mtime";
 
-async function diskPage(main: HTMLElement, current: () => Server | null, s: Server, ov: Overview, sudoPw: () => string | null) {
+async function diskPage(main: HTMLElement, current: () => Server | null, s: Server, ov: Overview) {
   closeDisk();
   const alive = () => current()?.id === s.id && main.isConnected;
   const body = h("div", { class: "gd-disk" });
@@ -186,20 +187,23 @@ async function diskPage(main: HTMLElement, current: () => Server | null, s: Serv
     crumbs.append(h("span", { class: "spacer" }), btn(t("🏠 홈"), () => void go("~"), "ghost"));
   };
 
-  const measure = async (asAdmin: boolean) => {
+  const measure = async () => {
     if (!listing || measuring) return;
     measuring = true;
     paintTools();
     const dir = cwd;
     try {
-      const r: DirSizes = await api.dirSizes(s.id, dir, asAdmin, asAdmin ? sudoPw() : null);
+      // with administrator rights the folders the login account may not read are counted too
+      await probeAdmin(s);
+      const asAdmin = isAdmin(s);
+      const r: DirSizes = await api.dirSizes(s.id, dir, asAdmin, null);
       if (!alive() || dir !== cwd) return;
       if (r.error) { toast(r.error, "err"); } else {
         sizes = new Map(r.sizes.map((x) => [x.name, x.kb * 1024]));
         partial = new Set(r.partial);
         sort = "size"; desc = true;
         if (r.timed_out) toast(t("시간이 오래 걸려 일부 항목은 측정하지 못했습니다."), "err");
-        else if (r.partial.length && !asAdmin) toast(t("읽을 수 없는 폴더가 있어 그 크기는 적게 나올 수 있습니다. '관리자 권한으로 계산'을 쓰면 더 정확합니다."));
+        else if (r.partial.length && !asAdmin) toast(t("읽을 수 없는 폴더가 있어 그 크기는 적게 나올 수 있습니다."));
       }
     } catch (e) { toast(errText(e), "err"); } finally { measuring = false; }
     paintTools();
@@ -209,8 +213,7 @@ async function diskPage(main: HTMLElement, current: () => Server | null, s: Serv
   const paintTools = () => {
     clear(tools);
     tools.append(
-      btn(measuring ? t("계산하는 중…") : t("📏 폴더 용량 계산"), () => void measure(false), measuring ? "ghost" : "primary"),
-      btn(t("관리자 권한으로 계산"), () => void measure(true), "ghost"),
+      btn(measuring ? t("계산하는 중…") : t("📏 폴더 용량 계산"), () => void measure(), measuring ? "ghost" : "primary"),
       h("span", { class: "muted small" }, t("폴더 용량은 누를 때만 계산합니다 (큰 서버에서는 시간이 걸릴 수 있습니다).")));
   };
 
@@ -272,6 +275,6 @@ async function diskPage(main: HTMLElement, current: () => Server | null, s: Serv
     void api.fsUsage(s.id).then((m) => { if (alive()) paintFs(m); }).catch(() => {});
     await go(o.home);
   } catch (e) {
-    if (alive()) table.replaceChildren(failed(e, () => void diskPage(main, current, s, ov, sudoPw)));
+    if (alive()) table.replaceChildren(failed(e, () => void diskPage(main, current, s, ov)));
   }
 }

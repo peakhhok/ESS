@@ -139,13 +139,15 @@ const setPref = (key: string, on: boolean) => {
 
 const theme = EditorView.theme(
   {
-    "&": { height: "100%", backgroundColor: "#0d1424", color: "#e5e9f2", fontSize: "13.5px" },
+    "&": { height: "100%", backgroundColor: "var(--ed-bg, #0d1424)", color: "var(--text)", fontSize: "13.5px" },
     ".cm-scroller": { fontFamily: 'Consolas, "Cascadia Mono", "D2Coding", ui-monospace, monospace', lineHeight: "1.55" },
-    ".cm-gutters": { backgroundColor: "#0b1020", color: "#64748b", border: "none" },
-    ".cm-activeLine": { backgroundColor: "#13203a" },
-    ".cm-activeLineGutter": { backgroundColor: "#13203a", color: "#cbd5e1" },
+    ".cm-gutters": { backgroundColor: "var(--ed-gutter, #0b1020)", color: "var(--muted)", border: "none" },
+    ".cm-content": { caretColor: "var(--text)" },
+    ".cm-cursor": { borderLeftColor: "var(--text)" },
+    ".cm-activeLine": { backgroundColor: "var(--ed-line, #13203a)" },
+    ".cm-activeLineGutter": { backgroundColor: "var(--ed-line, #13203a)", color: "var(--text)" },
     "&.cm-focused": { outline: "none" },
-    ".cm-panels": { backgroundColor: "#172033", color: "#e5e9f2" },
+    ".cm-panels": { backgroundColor: "var(--panel-2)", color: "var(--text)" },
     ".cm-panels input, .cm-panels button": { fontSize: "12px" },
   },
   { dark: true },

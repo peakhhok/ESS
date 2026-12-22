@@ -31,7 +31,7 @@ export function renderSessionLogs(container: HTMLElement, ov: Overview, tabs: HT
     clear(listEl);
     listEl.append(h("button", { class: `lg-server ${chosen === null ? "on" : ""}`, type: "button", onclick: () => { chosen = null; opened = null; paintList(); void paintMain(); } },
       h("div", { class: "name" }, t("모든 서버"))));
-    paintServerList(listEl, servers, chosen, (s) => { chosen = s.id; opened = null; paintList(); void paintMain(); }, paintList);
+    paintServerList(listEl, servers, chosen, (s) => { chosen = s.id; opened = null; paintList(); void paintMain(); }, paintList, undefined, () => null);
   };
 
   async function paintMain() {

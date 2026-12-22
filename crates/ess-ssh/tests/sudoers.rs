@@ -390,7 +390,7 @@ fn without_the_right_sudo_password_nothing_happens() {
     let r = rule("p", &fx.admin, &["/usr/bin/uptime"]);
     let none = rt().block_on(sudo_rule_save(&fx.server, &fx.key, &[], None, &r, Timeouts::default())).unwrap();
     assert_eq!(none.outcome, ChangeOutcome::NotApplied);
-    assert!(none.detail.contains("sudo 비밀번호"), "{}", none.detail);
+    assert!(none.detail.contains("비밀번호가 필요"), "{}", none.detail);
     let wrong = rt().block_on(sudo_rule_save(&fx.server, &fx.key, &[], Some("not-the-password"), &r, Timeouts::default())).unwrap();
     assert_eq!(wrong.outcome, ChangeOutcome::NotApplied);
     assert!(wrong.detail.contains("맞지 않습니다"), "{}", wrong.detail);

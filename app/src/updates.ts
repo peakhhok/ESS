@@ -49,7 +49,7 @@ function mb(n: number): string {
 export async function updateDialog(info: UpdateInfo, atLockScreen = false): Promise<void> {
   const bar = h("progress", { max: "1", value: "0", class: "hidden" });
   const status = h("div", { class: "muted", style: "margin-top:6px" });
-  const notes = h("div", { class: "mono", style: "white-space:pre-wrap;max-height:200px;overflow:auto;background:#0d1424;border:1px solid var(--line);border-radius:8px;padding:10px;font-size:12px" }, info.notes?.trim() || t("변경 내용이 기재되지 않았습니다."));
+  const notes = h("div", { class: "mono", style: "white-space:pre-wrap;max-height:200px;overflow:auto;background:var(--panel-2);border:1px solid var(--line);border-radius:8px;padding:10px;font-size:12px" }, info.notes?.trim() || t("변경 내용이 기재되지 않았습니다."));
   const body = h("div", {},
     h("p", {}, `v${info.current_version} → `, h("b", {}, `v${info.version}`)),
     notes,

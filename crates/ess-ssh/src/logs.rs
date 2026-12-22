@@ -340,7 +340,7 @@ pub(crate) fn parse_dir(out: &str, dir: &str, privileged: bool, admin: Admin) ->
         } else if l == "ESS_IS_FILE" {
             note = Some("폴더가 아니라 파일입니다.".to_string());
         } else if l == "ESS_NO_READ" {
-            note = Some("이 폴더를 읽을 권한이 없습니다. sudo 비밀번호를 입력하면 관리자 권한으로 봅니다.".to_string());
+            note = Some("이 폴더를 읽을 권한이 없습니다. 접속 계정에 sudo 권한이 있어야 볼 수 있습니다.".to_string());
         } else if let Some(rest) = l.strip_prefix("ESS_F=") {
             let mut it = rest.splitn(3, ' ');
             if let (Some(m), Some(sz), Some(path)) = (it.next(), it.next(), it.next()) {

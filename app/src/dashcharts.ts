@@ -47,7 +47,7 @@ export function distChart(latest: SavedReportInfo[], unchecked: number): { html:
   ];
   const total = parts.reduce((a, p) => a + p.n, 0);
   const R = 52, C = 2 * Math.PI * R;
-  let body = `<circle cx="70" cy="70" r="${R}" fill="none" stroke="#1f2937" stroke-width="22"/>`;
+  let body = `<circle cx="70" cy="70" r="${R}" fill="none" style="stroke:var(--line)" stroke-width="22"/>`;
   let off = 0;
   if (total > 0) for (const p of parts) {
     if (!p.n) continue;

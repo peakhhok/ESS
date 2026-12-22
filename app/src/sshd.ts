@@ -1,5 +1,6 @@
 import { api, errText, type ChangeRecord, type ChangeReport, type Server, type SshdAdmin, type SshdChangeKind, type SshdStatus } from "./api";
-import { field, fmtDateTime, h, modal, toast } from "./util";
+import { probeAdmin } from "./admin";
+import { fmtDateTime, h, modal, toast } from "./util";
 
 import { t } from "./i18n";
 import { ADVANCED, currentOf, previousOf, valuesPanel } from "./sshvalues";
@@ -7,7 +8,7 @@ import { ADVANCED, currentOf, previousOf, valuesPanel } from "./sshvalues";
 /** Plain-language reason when we could not read the effective settings. */
 export function adminProblem(a: SshdAdmin): string | null {
   if (a === "root" || a === "sudo") return null;
-  if (a === "need_password") return t("이 계정은 sudo에 비밀번호가 필요합니다. 계정 관리에서 접속 계정의 비밀번호를 등록해 두거나, 이 창에서 입력하고 다시 조회하세요.");
+  if (a === "need_password") return t("이 계정은 sudo에 비밀번호가 필요한데 ESS 에 보관한 것이 없습니다. 계정 관리에서 접속 계정의 비밀번호를 보관해 주세요.");
   if (a === "wrong_password") return t("sudo 비밀번호가 맞지 않습니다. (openSUSE·SLES 는 기본 설정이 root 의 비밀번호를 요구합니다.)");
   if (a === "no_sudo") return t("이 계정은 sudo(관리자 권한)를 쓸 수 없어서 서버의 실제 설정을 읽을 수 없습니다. sudo 가 설치되어 있지 않은 서버(예: Alpine)는 서버에 sudo 를 설치하면 모든 기능을 쓸 수 있습니다.");
   if (a === "no_sshd") return t("이 서버에서 sshd(SSH 서버 프로그램)를 찾지 못했습니다. 접속만 받는 쪽이 아닐 수 있습니다.");
@@ -29,17 +30,14 @@ const SAFETY = t("안전 장치: 바꾸기 전에 설정을 백업하고, sshd�
 
 /**
  * The server's SSH security status, with the option to change it (safely) and to turn a password
- * login into a key login. `loginIsPassword`: the stored login of this server is a password.
- * `stored`: a sudo password is kept for this server (then it is used without asking).
+ * login into a key login. `loginIsPassword`: the stored login of this server is a password. Administrator rights are
+ * used by themselves (root, a sudo that asks for nothing, or the kept password of the account).
  */
-export async function sshdDialog(server: Server, loginIsPassword: boolean, stored: boolean, onChanged: () => Promise<void> = async () => {}, onBack?: () => void) {
+export async function sshdDialog(server: Server, loginIsPassword: boolean, onChanged: () => Promise<void> = async () => {}, onBack?: () => void) {
   let isPw = loginIsPassword;
-  const sudoPw = h("input", { type: "password", autocomplete: "off", placeholder: t("비워 두면 sudo 비밀번호 없이 시도") });
-  const useLogin = h("input", { type: "checkbox" });
-  const result = h("div", {}, h("div", { class: "muted" }, stored || server.user === "root" ? "" : t("아래 '조회'를 누르면 서버의 현재 SSH 설정을 읽어 옵니다. 조회만으로는 아무것도 바뀌지 않습니다.")));
+  const result = h("div", {});
   const actions = h("div", { class: "sshd-actions" });
   const outcome = h("div", {});
-  const pwArg = () => (sudoPw.value || null);
 
   const showReport = (r: ChangeReport) => {
     const kind = r.outcome === "applied" ? "ok" : r.outcome === "not_applied" ? "warn" : "bad";
@@ -52,7 +50,7 @@ export async function sshdDialog(server: Server, loginIsPassword: boolean, store
     if (!confirm(t("{0}\n\n{1}\n\n{2}\n\n계속할까요?", ct.title, ct.what, SAFETY))) return;
     outcome.replaceChildren(h("div", { class: "muted" }, t("적용하고 확인하는 중… (최대 1~2분)")));
     try {
-      const r = await api.sshdChange(server.id, change, pwArg(), useLogin.checked);
+      const r = await api.sshdChange(server.id, change, null, false);
       showReport(r);
       if (r.outcome === "applied") await query(true);
     } catch (e) {
@@ -70,16 +68,14 @@ export async function sshdDialog(server: Server, loginIsPassword: boolean, store
         h("li", {}, t("새 키를 만들고, 지금의 비밀번호 로그인으로 서버에 등록합니다.")),
         h("li", {}, t("새 키로 실제 로그인이 되는지 확인합니다. 안 되면 등록한 키를 지우고 멈춥니다.")),
         h("li", {}, t("확인되면 이 서버의 접속 방식을 새 키로 바꿉니다. (저장된 비밀번호 항목은 그대로 남습니다)")),
-        h("li", {}, t("선택하면 서버의 비밀번호 로그인도 끕니다. (sudo 비밀번호 필요, 위의 안전 절차 적용)"))),
-      h("label", { class: "check" }, disable, t(" 전환 뒤 서버의 비밀번호 로그인도 끄기 (권장)")),
-      h("div", { class: "muted", style: "font-size:12px;margin-top:6px" }, t("끄려면 위 입력칸에 sudo 비밀번호를 넣거나 '저장된 로그인 비밀번호 사용'을 체크해 두세요."))),
+        h("li", {}, t("선택하면 서버의 비밀번호 로그인도 끕니다. (관리자 권한 필요, 위의 안전 절차 적용)"))),
+      h("label", { class: "check" }, disable, t(" 전환 뒤 서버의 비밀번호 로그인도 끄기 (권장)"))),
       [{ label: t("취소"), kind: "ghost" }, { label: t("전환 시작"), kind: "primary", run: async () => { go = true; } }]);
     if (!go) return;
     outcome.replaceChildren(h("div", { class: "muted" }, t("키를 만들고 서버에 등록하는 중…")));
     try {
-      const r = await api.convertToKey(server.id, disable.checked, pwArg(), useLogin.checked);
+      const r = await api.convertToKey(server.id, disable.checked, null, false);
       isPw = false;
-      useLogin.checked = false;
       await onChanged();
       const parts: Node[] = [h("div", { class: "callout" }, h("b", {}, t("✓ 키로 전환했습니다")), h("div", {}, t("새 키 '{0}'(으)로 로그인이 확인되어, 이 서버는 이제 키로 접속합니다.", r.key_label)))];
       if (r.password_login) parts.push(h("div", { class: `callout ${r.password_login.outcome === "applied" ? "" : "warn"}` }, h("b", {}, t("비밀번호 로그인 끄기: ") + { applied: t("완료"), not_applied: t("하지 않음"), rolled_back: t("되돌림"), auto_restore_pending: t("확정 못 함") }[r.password_login.outcome]), h("div", {}, r.password_login.detail)));
@@ -87,10 +83,7 @@ export async function sshdDialog(server: Server, loginIsPassword: boolean, store
       outcome.replaceChildren(...parts);
       renderActions(null);
       toast(t("키로 전환했습니다"));
-      // The stored password is no longer this server's login, so "use the login password" is gone:
-      // refresh the status only when a sudo password was typed.
-      if (sudoPw.value) await query(true);
-      else result.replaceChildren(h("div", { class: "muted" }, t("새 상태를 보려면 sudo 비밀번호를 입력하고 '조회'를 누르세요.")));
+      await query(true);
     } catch (e) {
       outcome.replaceChildren(h("div", { class: "callout bad" }, t("전환하지 못했습니다(서버는 그대로입니다): {0}", errText(e))));
     }
@@ -128,7 +121,7 @@ export async function sshdDialog(server: Server, loginIsPassword: boolean, store
       if (!confirm(t("서버 설정(ESS 전용 파일의 맨 끝)에 아래 내용을 {0}.\n\n{1}\n\n{2}\n\n계속할까요?", text.trim() ? t("저장합니다") : t("지웁니다(비웁니다)"), text.trim() || t("(비어 있음)"), SAFETY))) return;
       outcome.replaceChildren(h("div", { class: "muted" }, t("적용하고 확인하는 중… (최대 1~2분)")));
       try {
-        showReport(await api.sshdSet(server.id, [[ADVANCED, text]], previousOf(st, [ADVANCED]), pwArg(), useLogin.checked));
+        showReport(await api.sshdSet(server.id, [[ADVANCED, text]], previousOf(st, [ADVANCED]), null, false));
         await query(true);
       } catch (e) { outcome.replaceChildren(h("div", { class: "callout bad" }, errText(e))); }
     } }, t("반영"));
@@ -150,7 +143,7 @@ export async function sshdDialog(server: Server, loginIsPassword: boolean, store
       if (!confirm(t("이 변경을 되돌립니다.\n\n{0}\n\n{1}\n\n계속할까요?", lines.join("\n"), SAFETY))) return;
       outcome.replaceChildren(h("div", { class: "muted" }, t("적용하고 확인하는 중… (최대 1~2분)")));
       try {
-        showReport(await api.sshdSet(server.id, pairs, previousOf(st, pairs.map(([n]) => n)), pwArg(), useLogin.checked));
+        showReport(await api.sshdSet(server.id, pairs, previousOf(st, pairs.map(([n]) => n)), null, false));
         await query(true);
       } catch (e) { outcome.replaceChildren(h("div", { class: "callout bad" }, errText(e))); }
     };
@@ -188,7 +181,7 @@ export async function sshdDialog(server: Server, loginIsPassword: boolean, store
       result.append(valuesPanel(st, server, isPw, {
         editable: true,
         title: t("현재 설정값"),
-        auth: () => ({ sudoPassword: pwArg(), useLoginPassword: useLogin.checked }),
+        auth: () => ({ sudoPassword: null, useLoginPassword: false }),
         done: async (report, error) => {
           if (report) showReport(report); else outcome.replaceChildren(h("div", { class: "callout bad" }, error ?? ""));
           await query(true);
@@ -223,30 +216,19 @@ export async function sshdDialog(server: Server, loginIsPassword: boolean, store
     if (!keep) outcome.replaceChildren();
     result.replaceChildren(h("div", { class: "muted" }, t("서버에서 읽는 중…")));
     try {
-      render(await api.sshdStatus(server.id, pwArg(), useLogin.checked));
+      render(await api.sshdStatus(server.id, null, false));
     } catch (e) {
       result.replaceChildren(h("div", { class: "callout bad" }, errText(e)));
     }
   };
 
   renderActions(null);
-  const sudoField = field(t("sudo 비밀번호 (선택)"), sudoPw, t("서버의 실제 설정을 읽고 바꾸려면 관리자 권한이 필요합니다. 비워 두면 sudo 비밀번호 없이 시도합니다. 여기에 입력한 값은 저장되지 않고 이 창을 닫으면 사라집니다. (계정 관리에서 접속 계정의 비밀번호를 등록해 두면 다음부터 묻지 않습니다)"));
-  // With a kept password there is nothing to ask: say so, and only offer a different one on request.
-  const keptNote = h("div", { class: "callout" }, t("✓ 저장된 sudo 비밀번호를 사용합니다. "),
-    h("button", { class: "btn small ghost", type: "button", onclick: () => { keptNote.classList.add("hidden"); sudoField.classList.remove("hidden"); sudoPw.focus(); } }, t("다른 비밀번호 입력")));
-  sudoField.classList.toggle("hidden", stored);
-  keptNote.classList.toggle("hidden", !stored);
   const body = h("div", {},
     h("div", { class: "sub" }, `${server.name} (${server.user}@${server.host})`),
-    keptNote, sudoField,
-    loginIsPassword
-      ? h("label", { class: "check" }, useLogin, t(" 저장된 로그인 비밀번호를 sudo 비밀번호로 사용 (대부분 같은 비밀번호입니다)"))
-      : null,
-    h("div", { style: "margin:8px 0" }, h("button", { class: "btn primary", type: "button", onclick: () => void query() }, stored ? t("다시 조회") : t("조회"))),
+    h("div", { style: "margin:8px 0" }, h("button", { class: "btn", type: "button", onclick: () => void query() }, t("다시 조회"))),
     outcome, result, actions);
-  if (stored || server.user === "root") void query();
+  void probeAdmin(server).then(() => query());
   const choice = await modal(t("서버 SSH 보안 상태"), body,
     onBack ? [{ label: t("← 요약으로"), kind: "ghost" }, { label: t("닫기"), kind: "ghost" }] : [{ label: t("닫기"), kind: "ghost" }], { wide: true });
-  sudoPw.value = "";
   if (onBack && choice === 0) onBack();
 }

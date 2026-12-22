@@ -15,7 +15,7 @@ interface Form {
   /** The kind of work picked on the first screen (`null` = still choosing). */
   task: Task | null;
   send: { on: boolean; files: BatchStaged[]; dest: string; ifExists: "skip" | "backup" | "overwrite"; mode: string; owner: string };
-  run: { on: boolean; kind: "text" | "file"; command: string; script: BatchStaged | null; helpers: BatchStaged[]; cwd: string; admin: boolean; sudoPw: string; minutes: number };
+  run: { on: boolean; kind: "text" | "file"; command: string; script: BatchStaged | null; helpers: BatchStaged[]; cwd: string; admin: boolean; minutes: number };
   get: { on: boolean; paths: string; dir: boolean };
   /** 일괄 회전: which kinds are listed, what was ticked, and what the servers have (cached per server). */
   rotate: { keys: boolean; passwords: boolean; sel: Set<string>; cache: Map<string, RotateItem[]>; loading: boolean; error: string; dueFirst: boolean };
@@ -26,7 +26,7 @@ interface Form {
 const form: Form = {
   task: null,
   send: { on: false, files: [], dest: "", ifExists: "skip", mode: "", owner: "" },
-  run: { on: true, kind: "text", command: "", script: null, helpers: [], cwd: "", admin: false, sudoPw: "", minutes: 5 },
+  run: { on: true, kind: "text", command: "", script: null, helpers: [], cwd: "", admin: false, minutes: 5 },
   get: { on: false, paths: "", dir: true },
   rotate: { keys: true, passwords: true, sel: new Set(), cache: new Map(), loading: false, error: "", dueFirst: false },
   canary: true,
@@ -140,7 +140,7 @@ function buildJob(servers: string[]): BatchJob {
     cwd: cwd || null,
     timeout_secs: Math.max(1, Math.round(r.minutes * 60)),
     admin: useRun && r.admin,
-    sudo_password: useRun && r.admin && r.sudoPw ? r.sudoPw : null,
+    sudo_password: null,
     collect_dir: fromRunFolder,
     collect_paths: form.get.on ? form.get.paths.split("\n").map((l) => l.trim()).filter(Boolean) : [],
     send: form.send.on ? { dest: form.send.dest.trim(), if_exists: form.send.ifExists, mode: form.send.mode.trim() || null, owner: form.send.owner.trim() || null, file_ids: form.send.files.map((x) => x.id) } : null,
@@ -202,7 +202,6 @@ async function start(idsIn: string[]) {
   try {
     const id = rot ? await api.rotateBatchStart(ids, rotateTicked().map((i) => i.key), null, form.canary, form.stopOnFail) : await api.batchStart(buildJob(ids), false);
     if (!id) return;
-    form.run.sudoPw = ""; // a typed password is not kept on the page
     run = { id, rows: new Map(), order: ids, finished: false, stopped: false, canary: null, folder: null, summary: lines.join(" · "), startedAt: Date.now(), group: false, open: new Set(), outputs: new Map() };
     bgStart(`batch:${id}`, "batch", t("일괄 작업 — 서버 {0}대", ids.length), 0);
     const snap = await api.batchState(id).catch(() => null);
@@ -321,13 +320,7 @@ function paintForm(main: HTMLElement, servers: Server[], repaint: () => void) {
             const cb = h("input", { type: "checkbox", checked: r.admin, "data-admin": "1" }) as HTMLInputElement;
             cb.addEventListener("change", () => { r.admin = cb.checked; fix(); });
             return h("label", { class: "bt-radio" }, cb, t("관리자(sudo)로 실행"));
-          })(),
-          r.admin ? field(t("sudo 비밀번호"), (() => {
-            const p = h("input", { type: "password", placeholder: t("비우면 서버마다 저장해 둔 값 사용"), autocomplete: "new-password" }) as HTMLInputElement;
-            p.addEventListener("input", () => (r.sudoPw = p.value));
-            p.value = r.sudoPw;
-            return p;
-          })()) : null)),
+          })())),
       (() => {
         const cb = h("input", { type: "checkbox", checked: form.get.on, "data-card": "get" }) as HTMLInputElement;
         cb.addEventListener("change", () => { form.get.on = cb.checked; fix(); });

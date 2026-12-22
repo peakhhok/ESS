@@ -1199,9 +1199,11 @@ fn rollback_payload(paths: &Paths, user: &str) -> String {
     )
 }
 
-/// The remote command that runs `payload` as root (directly, or through `sudo -S` reading the
-/// password from stdin) and prints `ESS_RC=<exit code>` at the end.
-fn as_root(payload: &str) -> String {
+/// The remote command that runs `payload` as root (directly, or through `sudo`) and prints `ESS_RC=<exit code>` at the end.
+/// With a password `sudo -S` reads it from stdin. Without one `sudo -n` is used: it works where sudo asks for nothing and
+/// otherwise fails at once, without ever counting as a wrong password (pam_faillock would lock the account after a few).
+fn as_root(payload: &str, with_password: bool) -> String {
+    let sudo = if with_password { r#"sudo -S -k -p """# } else { "sudo -n" };
     // The scripts that are compiled in with `include_str!` keep the line ends of the checkout. On a Windows checkout
     // that is `\r\n`, and a shell on the server then fails on every line ("$'\r': command not found", "syntax error near `do\r`").
     let payload = &crate::cwd::lf(payload);
@@ -1210,7 +1212,7 @@ fn as_root(payload: &str) -> String {
         r#"t=$(mktemp) || exit 1
 cat > "$t" <<'ESS_PAYLOAD'
 {payload}ESS_PAYLOAD
-if [ "$(id -u)" = 0 ]; then sh "$t" </dev/null 2>&1; else sudo -S -k -p "" sh -c 'exec sh "$1" </dev/null' sh "$t" 2>&1; fi
+if [ "$(id -u)" = 0 ]; then sh "$t" </dev/null 2>&1; else {sudo} sh -c 'exec sh "$1" </dev/null' sh "$t" 2>&1; fi
 echo "ESS_RC=$?"
 rm -f "$t"
 "#
@@ -1234,7 +1236,7 @@ pub(crate) async fn run_root<H: russh::client::Handler>(
         stdin.extend_from_slice(p.as_bytes());
         stdin.push(b'\n');
     }
-    let out = run(handle, &as_root(payload), &stdin, timeout).await?;
+    let out = run(handle, &as_root(payload, !stdin.is_empty()), &stdin, timeout).await?;
     let rc = out.stdout.lines().rev().find_map(|l| l.strip_prefix("ESS_RC=")).and_then(|v| v.trim().parse::<i32>().ok());
     let has_marker = out.stdout.lines().any(|l| l.starts_with("ESS_") && !l.starts_with("ESS_RC="));
     if rc == Some(0) || has_marker {
@@ -1242,6 +1244,37 @@ pub(crate) async fn run_root<H: russh::client::Handler>(
     }
     let text: String = out.stdout.lines().filter(|l| !l.starts_with("ESS_RC=")).collect::<Vec<_>>().join("\n");
     Ok(RootRun::NoAdmin(classify_sudo_error(&text, !stdin.is_empty())))
+}
+
+const PROBE_SCRIPT: &str = "if [ \"$(id -u)\" = 0 ]; then echo ESS_ROOT; elif ! command -v sudo >/dev/null 2>&1; then echo ESS_NOSUDO; elif sudo -n true >/dev/null 2>&1; then echo ESS_SUDO; else echo ESS_ASK; fi\n";
+
+/// Whether this account can act as administrator: it is root, `sudo` asks for nothing, or the password given works.
+/// The password is only sent where `sudo` really asks for one. Nothing on the server is changed.
+pub async fn admin_probe(server: &Server, key: &KeyEntry, via: &[Hop], sudo_password: Option<&str>, timeouts: Timeouts) -> Result<Admin> {
+    let h = connect(server, key, via, timeouts.connect, false).await?;
+    let r: Result<Admin> = async {
+        let out = run(&h, "sh -s", PROBE_SCRIPT.as_bytes(), timeouts.command).await?.stdout;
+        Ok(if has(&out, "ESS_ROOT") {
+            Admin::Root
+        } else if has(&out, "ESS_SUDO") {
+            Admin::Sudo
+        } else if has(&out, "ESS_NOSUDO") {
+            Admin::NoSudo
+        } else if has(&out, "ESS_ASK") {
+            match sudo_password.filter(|p| !p.is_empty()) {
+                Some(p) => match run_root(&h, "echo ESS_ADMIN_OK\n", Some(p), timeouts.command).await? {
+                    RootRun::Output(_) => Admin::Sudo,
+                    RootRun::NoAdmin(a) => a,
+                },
+                None => Admin::NeedPassword,
+            }
+        } else {
+            Admin::Failed("no answer".into())
+        })
+    }
+    .await;
+    let _ = h.disconnect(russh::Disconnect::ByApplication, "", "en").await;
+    r
 }
 
 pub(crate) fn has(out: &str, marker: &str) -> bool {
@@ -1260,7 +1293,7 @@ pub(crate) fn admin_text(a: &Admin) -> String {
 
 fn adminish(a: &Admin) -> Option<String> {
     Some(match a {
-        Admin::NeedPassword => "이 계정은 sudo에 비밀번호가 필요합니다. sudo 비밀번호를 입력하세요.".to_string(),
+        Admin::NeedPassword => "이 계정은 sudo에 비밀번호가 필요한데 ESS 에 보관한 것이 없습니다. 계정 관리에서 접속 계정의 비밀번호를 보관해 주세요.".to_string(),
         Admin::WrongPassword => "sudo 비밀번호가 서버와 맞지 않습니다. 저장해 둔 비밀번호라면 계정 관리에서 갱신하세요. (openSUSE·SLES 는 기본 설정이 root 의 비밀번호를 요구합니다.)".to_string(),
         Admin::NoSudo => "이 계정은 sudo(관리자 권한)를 쓸 수 없습니다. sudo 가 설치되어 있지 않은 서버(예: Alpine)는 서버에 sudo 를 설치하면 모든 기능을 쓸 수 있습니다.".to_string(),
         Admin::NoSshd => "이 서버에서 sshd 를 찾지 못했습니다.".to_string(),
@@ -1594,7 +1627,7 @@ mod tests {
 
     #[test]
     fn a_script_with_windows_line_ends_reaches_the_server_with_plain_ones() {
-        let cmd = as_root("echo a\r\nfor x in 1 2; do\r\n  echo $x\r\ndone\r\n");
+        let cmd = as_root("echo a\r\nfor x in 1 2; do\r\n  echo $x\r\ndone\r\n", true);
         assert!(!cmd.contains('\r'), "no carriage return may reach the server's shell: {cmd:?}");
         assert!(cmd.contains("for x in 1 2; do\n"));
     }
@@ -1762,7 +1795,7 @@ mod tests {
             return;
         }
         let crlf = crate::audit::facts_script().replace('\n', "\r\n");
-        let cmd = as_root(&crlf);
+        let cmd = as_root(&crlf, false);
         let o = std::process::Command::new("/bin/sh").arg("-c").arg(&cmd).output().unwrap();
         let out = String::from_utf8_lossy(&o.stdout);
         let f = crate::audit::parse_facts(&out);

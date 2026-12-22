@@ -213,7 +213,6 @@ async function rotatePasswordDialog(k: KeyInfo) {
   const box = (label: string, on: boolean) => { const c = h("input", { type: "checkbox", checked: on }) as HTMLInputElement; return { c, el: h("label", { class: "rotrow", style: "display:inline-flex;gap:6px;margin-right:14px" }, c, label) }; };
   const up = box(t("대문자"), p0.upper), lo = box(t("소문자"), p0.lower), di = box(t("숫자"), p0.digit), sy = box(t("기호"), p0.symbol), am = box(t("헷갈리는 글자(0 O 1 l I |) 빼기"), p0.no_ambiguous);
   const age = h("input", { type: "number", min: "0", max: "3650", value: String(p0.max_age_days), style: "width:80px" }) as HTMLInputElement;
-  const sudo = h("input", { type: "password", autocomplete: "off", placeholder: t("비워 두면 서버에 저장해 둔 것 → 로그인 비밀번호 순서로 씁니다") }) as HTMLInputElement;
   const result = h("div", { style: "margin-top:10px" });
   const policy = (): PasswordPolicy => ({ min_len: Math.floor(Number(len.value) || 16), upper: up.c.checked, lower: lo.c.checked, digit: di.c.checked, symbol: sy.c.checked, no_ambiguous: am.c.checked, max_age_days: Math.max(0, Math.floor(Number(age.value) || 0)) });
   const names = servers.map((s) => `${s.name} (${s.user}@${s.host})`).join(", ");
@@ -224,7 +223,6 @@ async function rotatePasswordDialog(k: KeyInfo) {
     field(t("길이"), len),
     field(t("들어갈 글자"), h("div", {}, up.el, lo.el, di.el, sy.el, am.el)),
     field(t("회전 권장 주기(일)"), age, t("0 = 알리지 않음. 이 기간이 지나면 이 항목에 '회전 권장'이 표시됩니다.")),
-    field(t("sudo 비밀번호 (선택)"), sudo, t("로그인 계정이 root 가 아니면 sudo 로 비밀번호를 바꿉니다. 이 서버들의 sudo 비밀번호가 로그인 비밀번호와 같다면 비워 두세요.")),
     result);
   const render = (r: PasswordRotationReport) => {
     clear(result);
@@ -238,8 +236,7 @@ async function rotatePasswordDialog(k: KeyInfo) {
     clear(result);
     result.append(h("div", { class: "muted" }, t("서버마다 바꾸고 새 비밀번호로 로그인해 확인하는 중입니다…")));
     try {
-      const r = await api.passwordRotate(k.id, policy(), sudo.value || null);
-      sudo.value = "";
+      const r = await api.passwordRotate(k.id, policy(), null);
       render(r);
       await reload();
     } catch (e) { clear(result); toast(errText(e), "err"); }

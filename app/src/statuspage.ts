@@ -97,11 +97,11 @@ export function renderStatus(container: HTMLElement, ov: Overview) {
     if (timer !== null) { window.clearInterval(timer); timer = null; }
     const server = servers.find((s) => s.id === id)!;
     if (detail === "history") {
-      renderRecHistory(mainEl, server, ov, () => { detail = null; open(id); });
+      renderRecHistory(mainEl, server, () => { detail = null; open(id); });
       return;
     }
     if (detail === "disk") {
-      renderDiskDetail(mainEl, server, ov, () => { detail = null; open(id); });
+      renderDiskDetail(mainEl, server, () => { detail = null; open(id); });
       return;
     }
     if (detail) {

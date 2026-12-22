@@ -321,7 +321,7 @@ pub(crate) fn db_section(f: &Facts) -> Option<Section> {
         // --- files that could not be read ---
         let unread: Vec<&str> = d.unreadable.iter().filter(|x| x.0 == e).map(|x| x.1.as_str()).collect();
         if !unread.is_empty() {
-            c.push(check(Grade::Unknown, format!("{label} 설정 파일 일부를 읽지 못했습니다"), format!("{} 은(는) 관리자 권한이 있어야 읽을 수 있습니다. sudo 비밀번호를 넣고 다시 점검하면 인증·접속 허용 설정까지 확인합니다. 읽지 못한 부분은 ‘문제 없음’이 아닙니다.", unread.join(", "))));
+            c.push(check(Grade::Unknown, format!("{label} 설정 파일 일부를 읽지 못했습니다"), format!("{} 은(는) 관리자 권한이 있어야 읽을 수 있습니다. 접속 계정에 sudo 권한이 있으면 인증·접속 허용 설정까지 확인합니다. 읽지 못한 부분은 ‘문제 없음’이 아닙니다.", unread.join(", "))));
         } else if !d.files.iter().any(|x| x.0 == e) && running && !matches!(e, Engine::Postgres) {
             c.push(with_evidence(
                 check(Grade::Info, format!("{label} 의 설정 파일을 찾지 못했습니다"), "흔한 위치(/etc/mysql, /etc/my.cnf.d, /etc/redis, /etc/mongod.conf 등)에 없습니다. 직접 지정한 위치나 컨테이너일 수 있어 인증·접속 설정은 확인하지 못했습니다."),

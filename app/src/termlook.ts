@@ -4,6 +4,7 @@
 import type { ITheme } from "@xterm/xterm";
 import type { Server, Settings } from "./api";
 import { hasProd } from "./broadcast";
+import { appTheme } from "./theme";
 import { t } from "./i18n";
 
 export const FONT_DEFAULT = 'Consolas, "Cascadia Mono", ui-monospace, monospace';
@@ -58,7 +59,7 @@ export function themeLabel(id: string): string {
     case "solarized": return t("Solarized 어둡게");
     case "contrast": return t("고대비 (검정·흰색)");
     case "dracula": return t("Dracula");
-    default: return t("기본 (어둡게)");
+    default: return t("기본 (화면 색을 따름)");
   }
 }
 
@@ -72,6 +73,15 @@ export interface Look {
   scrollback: number;
 }
 
+/** The chosen terminal colours. The default one goes with the colour of the screen. */
+function terminalTheme(id: string | undefined): ITheme {
+  const chosen = THEMES[id ?? "dark"] ?? THEMES.dark;
+  if (chosen !== THEMES.dark) return chosen;
+  const app = appTheme();
+  if (app === "white") return THEMES.light;
+  return app === "black" ? { ...chosen, background: "#000000", selectionBackground: "#33353b" } : chosen;
+}
+
 /** What the terminals should look like for these settings. */
 export function lookOf(s: Pick<Settings, "term_font_size" | "term_font" | "term_theme" | "term_cursor" | "term_scrollback"> | undefined): Look {
   const font = (s?.term_font ?? "").trim();
@@ -79,7 +89,7 @@ export function lookOf(s: Pick<Settings, "term_font_size" | "term_font" | "term_
   return {
     fontFamily: font ? `${font}, ${FONT_DEFAULT}` : FONT_DEFAULT,
     fontSize: s?.term_font_size ?? 14,
-    theme: THEMES[s?.term_theme ?? "dark"] ?? THEMES.dark,
+    theme: terminalTheme(s?.term_theme),
     cursorStyle: cursor === "bar" || cursor === "underline" ? cursor : "block",
     scrollback: s?.term_scrollback ?? 20000,
   };

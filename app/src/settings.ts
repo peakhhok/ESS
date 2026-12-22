@@ -7,6 +7,7 @@ import { needsInternet } from "./airgap";
 import { backupSection } from "./backup";
 import { importKeyDialog, retiredKeysDialog } from "./keys";
 import { clear, field, h, modal, strengthHint, toast } from "./util";
+import { appTheme, setAppTheme, type AppTheme } from "./theme";
 import { CURSORS, FONT_CHOICES, fontInstalled, lookOf, THEMES, themeLabel } from "./termlook";
 
 import { langPref, setLangPref, systemLang, t, type LangPref } from "./i18n";
@@ -160,13 +161,19 @@ export function renderSettings(container: HTMLElement, ov: Overview, version: st
     setLangPref(next);
     window.location.reload();
   });
+  const screenSel = h("select", { "data-screen-theme": "1" },
+    h("option", { value: "navy", selected: appTheme() === "navy" }, t("남색 (기본)")),
+    h("option", { value: "black", selected: appTheme() === "black" }, t("검정")),
+    h("option", { value: "white", selected: appTheme() === "white" }, t("밝게"))) as HTMLSelectElement;
+  screenSel.addEventListener("change", () => { setAppTheme(screenSel.value as AppTheme); paintSample(); });
+  const screenField = () => field(t("화면 색"), screenSel, t("이 PC 의 모든 화면에 바로 적용됩니다. 터미널 색 테마가 '기본'이면 터미널도 함께 바뀝니다."));
   if (ov.workspace) {
     // Organization-member mode: nothing personal is open, so what the vault would keep (terminal look, auto lock, backups,
     // the master password) has no place here. It is changed in the personal vault, which opens after logging out of the organization.
     container.append(h("div", { class: "page" },
       h("h1", {}, t("설정")),
       h("div", { class: "callout" }, t("조직 구성원으로 사용 중입니다. 터미널 모양·자동 잠금·백업·마스터 비밀번호 같은 개인 설정은 조직에서 로그아웃하면 열리는 개인 볼트에서 바꿉니다.")),
-      h("div", { style: "max-width:520px;margin-top:14px" }, field(t("언어 / Language"), langSel, t("화면 글자를 한국어 또는 English 로 바꿉니다. 바꾸면 화면을 다시 불러옵니다. 기본은 시스템(윈도우) 언어를 따릅니다."))),
+      h("div", { style: "max-width:520px;margin-top:14px" }, field(t("언어 / Language"), langSel, t("화면 글자를 한국어 또는 English 로 바꿉니다. 바꾸면 화면을 다시 불러옵니다. 기본은 시스템(윈도우) 언어를 따릅니다.")), screenField()),
       h("h3", { style: "margin:28px 0 10px" }, t("업데이트")),
       h("div", { style: "max-width:520px" },
         h("p", { class: "muted", style: "margin-top:0" }, t("현재 버전 v{0}", version)),
@@ -181,6 +188,7 @@ export function renderSettings(container: HTMLElement, ov: Overview, version: st
     h("div", { class: "sub" }, t("보안 관련 기본값을 조정합니다.")),
     h("div", { style: "max-width:520px" },
       field(t("언어 / Language"), langSel, t("화면 글자를 한국어 또는 English 로 바꿉니다. 바꾸면 화면을 다시 불러옵니다. 기본은 시스템(윈도우) 언어를 따릅니다.")),
+      screenField(),
       field(t("자동 잠금"), lock, t("아무 입력이 없으면 볼트를 잠그고 열려 있는 터미널 연결을 모두 끊습니다.")),
       field(t("키 회전 권장 주기 (일)"), days, t("이 기간이 지난 키에 '회전 권장' 표시와 알림 배지가 뜹니다. 0 = 알리지 않음.")),
       field(t("세션 기록 보관 기간 (일)"), logDays, t("서버 편집에서 ‘세션 기록 저장’을 켠 서버의 기록을 이 기간이 지나면 지웁니다. 0 = 기간으로는 지우지 않음(전체 500MB 를 넘으면 오래된 것부터 지움).")),

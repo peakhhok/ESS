@@ -1888,6 +1888,27 @@ fn a_server_whose_sudo_needs_no_password_is_read_as_administrator_without_asking
 }
 
 #[test]
+fn the_admin_check_tells_a_passwordless_sudoer_from_one_that_asks_and_from_no_sudoer() {
+    use ess_ssh::Admin;
+    let Some(fx) = change_fixture() else { return };
+    let t = Timeouts::default();
+    let probe = |pw: Option<&str>| rt().block_on(ess_ssh::admin_probe(&fx.server, &fx.key, &[], pw, t)).unwrap();
+
+    // the fixture account is a sudoer that has to give a password
+    assert_eq!(probe(None), Admin::NeedPassword);
+    assert_eq!(probe(Some("not-the-sudo-password")), Admin::WrongPassword);
+    assert_eq!(probe(Some(SUDO_PW)), Admin::Sudo);
+
+    // NOPASSWD: administrator with nothing kept, and a password that is kept anyway is not needed
+    let rule = format!("/etc/sudoers.d/ess-test-nopw-{}", fx.sshd.user);
+    std::fs::write(&rule, format!("{} ALL=(ALL) NOPASSWD: ALL\n", fx.sshd.user)).unwrap();
+    sh(&format!("chmod 440 {rule}"));
+    let (none, stale) = (probe(None), probe(Some("not-the-sudo-password")));
+    std::fs::remove_file(&rule).ok();
+    assert_eq!((none, stale), (Admin::Sudo, Admin::Sudo));
+}
+
+#[test]
 fn logs_are_listed_and_read_with_and_without_administrator_rights() {
     use ess_ssh::{LogQuery, LogSince, LogSource};
     let Some(fx) = change_fixture() else { return };
@@ -2280,7 +2301,7 @@ fn the_security_report_reads_a_real_server_and_says_what_it_could_not_check() {
     assert!(!r.privileged && r.admin == Admin::NeedPassword, "{:?}", r.admin);
     assert_eq!(grade(&r, "accounts", "sudo 설정"), Some(Grade::Unknown), "{:#?}", r.sections[2]);
     assert_eq!(grade(&r, "firewall", "방화벽을 확인하지"), Some(Grade::Unknown));
-    assert!(r.notes.iter().any(|n| n.contains("sudo 비밀번호")), "{:?}", r.notes);
+    assert!(r.notes.iter().any(|n| n.contains("비밀번호를 보관")), "{:?}", r.notes);
     assert!((8..=9).contains(&r.sections.len()), "the readable half is still reported");
 
     // A wrong password is explained, and the readable half is still reported.

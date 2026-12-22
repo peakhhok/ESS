@@ -2,6 +2,7 @@
 // The app only writes its own files (/etc/sudoers.d/essrule-*); everything else is shown read-only. Every change is
 // checked with visudo before and after, and is undone by the server side script if it would break sudo.
 
+import { probeAdmin } from "./admin";
 import { api, errText, type Overview, type SudoEntry, type SudoFile, type SudoReport, type SudoRule, type SudoStatus } from "./api";
 import { adminProblem } from "./sshd";
 import { clear, field, foldedPre, h, modal, toast } from "./util";
@@ -64,13 +65,14 @@ export function renderSudo(container: HTMLElement, ov: Overview) {
   if (chosen && servers.some((s) => s.id === chosen)) void openServer(chosen);
   else statusEl.append(h("div", { class: "muted lg-pad" }, t("왼쪽에서 서버를 고르세요.")));
 
-  async function openServer(id: string, typedSudo = "", message: HTMLElement | null = null) {
+  async function openServer(id: string, message: HTMLElement | null = null) {
     const server = servers.find((s) => s.id === id)!;
     clear(statusEl);
     statusEl.append(h("div", { class: "muted lg-pad" }, t("서버에 연결해 sudo 설정을 읽는 중…")));
     let st: SudoStatus;
     try {
-      st = await api.sudoStatus(id, typedSudo || null, false);
+      await probeAdmin(server);
+      st = await api.sudoStatus(id, null, false);
     } catch (e) {
       if (chosen !== id) return;
       statusEl.replaceChildren(h("div", { class: "callout bad lg-pad" }, t("서버에 연결하지 못했습니다: {0}", errText(e))));
@@ -81,21 +83,16 @@ export function renderSudo(container: HTMLElement, ov: Overview) {
 
     const problem = adminProblem(st.admin);
     if (problem) {
-      const pw = h("input", { type: "password", autocomplete: "off", placeholder: t("sudo 비밀번호 (이번 조회·변경에만 사용)") }) as HTMLInputElement;
-      const go = () => { if (pw.value) void openServer(id, pw.value); };
-      pw.addEventListener("keydown", (e) => { if (e.key === "Enter") go(); });
       statusEl.append(
         h("div", { class: "fw-title" }, t("{0} 의 sudo 권한", server.name)),
-        h("div", { class: "callout warn" }, t("sudo 규칙은 관리자 권한이 있어야 읽고 바꿀 수 있습니다. {0}", problem)),
-        h("div", { class: "callout lg-sudo" }, pw, h("button", { class: "btn small primary", type: "button", onclick: go }, t("조회")),
-          h("span", { class: "muted" }, t(" 계정 관리에서 접속 계정의 비밀번호를 등록해 두면 다음부터 묻지 않습니다."))));
+        h("div", { class: "callout warn" }, t("sudo 규칙은 관리자 권한이 있어야 읽고 바꿀 수 있습니다. {0}", problem)));
       return;
     }
 
     const canChange = st.visudo && st.include_ok && st.valid;
     const result = h("div", {});
     if (message) result.append(message);
-    const reload = (msg: HTMLElement) => void openServer(id, typedSudo, msg);
+    const reload = (msg: HTMLElement) => void openServer(id, msg);
 
     statusEl.append(h("div", { class: "fw-head" },
       h("div", { class: "fw-title" }, t("{0} 의 sudo 권한", server.name)),
@@ -147,7 +144,7 @@ export function renderSudo(container: HTMLElement, ov: Overview) {
       if (!confirm(t("규칙 '{0}' 을(를) 지웁니다.\n\n{1}\n\n계속할까요?", ruleId, SAFE))) return;
       result.replaceChildren(h("div", { class: "muted" }, t("검사하고 적용하는 중…")));
       try {
-        const r = await api.sudoRuleDelete(id, ruleId, typedSudo || null, false);
+        const r = await api.sudoRuleDelete(id, ruleId, null, false);
         reload(reportBox(r));
       } catch (e) { reload(h("div", { class: "callout bad" }, errText(e))); }
     }
@@ -213,7 +210,7 @@ export function renderSudo(container: HTMLElement, ov: Overview) {
           try { p = await api.sudoRulePreview(r); } catch (e) { toast(errText(e), "err"); return false; }
           const warn = p.warnings.length ? `\n\n${p.warnings.map((w) => `⚠ ${w}`).join("\n")}` : "";
           if (!confirm(t("서버 {0} 에 다음 규칙을 적용합니다.\n\n{1}{2}\n\n{3}\n\n계속할까요?", server.name, p.line, warn, SAFE))) return false;
-          try { report = await api.sudoRuleSave(id, r, typedSudo || null, false); } catch (e) { toast(errText(e), "err"); return false; }
+          try { report = await api.sudoRuleSave(id, r, null, false); } catch (e) { toast(errText(e), "err"); return false; }
           return true;
         } },
       ], { wide: true });

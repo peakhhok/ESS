@@ -1,11 +1,14 @@
 import { bgActive, bgSummary } from "./bgtasks";
+import { forgetAdmin } from "./admin";
 import "./style.css";
+import "./themes.css";
+import { applyAppTheme } from "./theme";
 import { api, errText, events, winLabel, type Overview } from "./api";
 import { aiIsOpen, mountAi, resetAi, setAiView, toggleAi } from "./aichat";
 import { chooseFirewallServer, renderFirewall } from "./firewallpage";
 import { renderDisks, renderGroups } from "./groupdisk";
 import { chooseSudoServer, chosenSudoServer, renderSudo } from "./sudopage";
-import { chooseSecurityServer, forgetSecuritySudo, renderSecurity } from "./securitypage";
+import { chooseSecurityServer, renderSecurity } from "./securitypage";
 import { renderFleet } from "./fleetpage";
 import { presetRotateDue, renderBatch } from "./batchpage";
 import { renderDashboard } from "./dashboard";
@@ -109,6 +112,8 @@ async function pollOrgLogin() {
     if (view === "servers" || isOrgView(view)) paintContent();
   }
 }
+
+applyAppTheme();
 
 async function reload() {
   try {
@@ -433,7 +438,6 @@ function airgapSwitch(): HTMLElement {
 }
 
 function paintContent() {
-  if (view !== "security" && view !== "saved") forgetSecuritySudo(); // the sudo password typed in the security report is not kept once that screen is left
   if (!overview) return;
   if (workspace && (WORKSPACE_HIDDEN.includes(view) || !memberSignedIn)) view = memberSignedIn ? "servers" : "org";
   bindWorkspace(overview, reload);
@@ -559,7 +563,7 @@ async function boot() {
   await loadEdition();
   await events.onUnlocked((from) => { if (lockShown && from !== winLabel()) void showApp(); });
   await events.onLocked(() => {
-    forgetSecuritySudo();
+    forgetAdmin();
     // the workspace has nothing to unlock: after the idle lock it asks for the organization login again
     if (workspace) { disposeAllSessions(); disposeSwitchSessions(); resetAi(); overview = null; void enterWorkspace(t("일정 시간 사용이 없어 조직에서 로그아웃되었습니다.")).then((ok) => { if (!ok) void lockedScreen(); }); return; }
     void lockedScreen(t("일정 시간 사용이 없어 자동으로 잠겼습니다."));

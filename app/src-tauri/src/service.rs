@@ -162,11 +162,18 @@ fn account_mut<'a>(d: &'a mut ess_core::VaultData, server_id: &str, account_id: 
 fn servers_with_sudo_password(d: &ess_core::VaultData) -> Vec<String> {
     let mut out: Vec<String> = d.sudo.keys().cloned().collect();
     for s in &d.servers {
-        if !out.contains(&s.id) && d.accounts.get(&s.id).is_some_and(|l| l.iter().any(|a| a.user == s.user)) {
+        if !out.contains(&s.id) && account_secret(d, s).is_some() {
             out.push(s.id.clone());
         }
     }
     out
+}
+
+/// The password of the account a server is reached with, as far as the vault knows it: the one registered for that
+/// account, else the login password of a server that signs in with a password.
+fn account_secret<'a>(d: &'a ess_core::VaultData, s: &ess_core::model::Server) -> Option<&'a str> {
+    let registered = d.accounts.get(&s.id).and_then(|l| l.iter().find(|a| a.user == s.user && !a.password.expose().is_empty())).map(|a| a.password.expose());
+    registered.or_else(|| d.keys.iter().find(|k| k.id == s.key_id && k.is_password()).map(|k| k.private_openssh.expose()))
 }
 
 /// A separate per-server `sudo` password is dropped once the login account's own password changes (it would be stale).
@@ -1957,7 +1964,7 @@ impl Service {
                 return Ok(Some(zeroize::Zeroizing::new(p.expose().to_string())));
             }
             let Ok(srv) = v.data.server(server_id) else { return Ok(None) };
-            Ok(v.data.accounts.get(server_id).and_then(|l| l.iter().find(|a| a.user == srv.user && !a.password.expose().is_empty())).map(|a| zeroize::Zeroizing::new(a.password.expose().to_string())))
+            Ok(account_secret(&v.data, srv).map(|p| zeroize::Zeroizing::new(p.to_string())))
         })
     }
 

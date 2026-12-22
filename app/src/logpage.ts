@@ -2,6 +2,7 @@
 // Searching and colouring happen here on the fetched lines; nothing typed in the search box is ever
 // sent to the server.
 
+import { probeAdmin } from "./admin";
 import { api, errText, type CustomLog, type CustomLogFile, type LogQuery, type LogReport, type LogSource, type LogSources, type Overview } from "./api";
 import { attachToAi } from "./aichat";
 import { clear, copyText, fmtDateTime, h, modal, toast } from "./util";
@@ -83,6 +84,8 @@ export function renderLogs(container: HTMLElement, ov: Overview, mode: "server" 
     try {
       if (!src) { src = await api.logSources(id); sourcesCache.set(id, src); }
       if (!customCache.has(id)) customCache.set(id, await api.customLogList(id).catch(() => []));
+      const picked = servers.find((x) => x.id === id);
+      if (picked) await probeAdmin(picked); // the logs are read with administrator rights where the account has them
     } catch (e) {
       if (chosen !== id) return;
       mainEl.replaceChildren(h("div", { class: "callout bad lg-pad" }, t("서버에 연결하지 못했습니다: {0}", errText(e))));
@@ -94,7 +97,6 @@ export function renderLogs(container: HTMLElement, ov: Overview, mode: "server" 
 
   function paintViewer(id: string, src: LogSources) {
     const server = servers.find((s) => s.id === id)!;
-    const stored = ov.sudo_servers.includes(id);
     let view = views.get(vkey(id));
     if (!view) {
       const auth = src.files.find((f) => /\/(auth|secure)\.log$/.test(f)) ?? src.files.find((f) => /\/syslog$|\/messages$/.test(f)) ?? src.files[0] ?? "";
@@ -102,7 +104,6 @@ export function renderLogs(container: HTMLElement, ov: Overview, mode: "server" 
       views.set(vkey(id), view);
     }
     const v = view;
-    let typedSudo = "";
     let token = 0;
     let last: LogReport | null = null;
     let shownLines: { n: number; l: string }[] = [];
@@ -137,7 +138,6 @@ export function renderLogs(container: HTMLElement, ov: Overview, mode: "server" 
     const auto = h("input", { type: "checkbox", checked: v.auto, onchange: () => { v.auto = auto.checked; setTimer(); } });
     const info = h("div", { class: "muted lg-info" });
     const noteEl = h("div", {});
-    const sudoBox = h("div", {});
     const view$ = h("div", { class: "lg-view mono" });
 
     const sync = () => {
@@ -172,11 +172,10 @@ export function renderLogs(container: HTMLElement, ov: Overview, mode: "server" 
       if (c?.dir) {
         const my = ++token;
         try {
-          const r = await api.customLogFiles(id, c.path, typedSudo || null);
+          const r = await api.customLogFiles(id, c.path, null);
           if (my !== token) return;
           cFiles = r.files;
           cNote = r.note;
-          if (r.admin === "wrong_password") typedSudo = "";
         } catch (e) { cNote = errText(e); }
         if (!cFiles.some((f) => f.path === v.customFile)) v.customFile = cFiles[0]?.path ?? "";
       } else v.customFile = c?.path ?? "";
@@ -235,21 +234,11 @@ export function renderLogs(container: HTMLElement, ov: Overview, mode: "server" 
         const pkg = packageFor("auditctl", info.pm).name;
         if (!confirm(t("'{0}' 으로 {1} 를 설치합니다. (관리자 권한 필요)\n\n계속할까요?", info.pm, pkg))) return;
         btn.textContent = t("설치하는 중… (최대 몇 분)");
-        const r = await api.installTools(sid, info.pm, [pkg], ["auditctl"], typedSudo || null, false);
+        const r = await api.installTools(sid, info.pm, [pkg], ["auditctl"], null, false);
         if (r.ok) { toast(t("✓ {0} 를 설치했습니다.", pkg)); void load(true); return; }
         toast(t("설치하지 못했습니다: {0}", r.detail), "err");
       } catch (e) { toast(errText(e), "err"); } finally { btn.disabled = false; btn.textContent = t("auditd 설치"); }
     } }, t("auditd 설치")));
-
-    const paintSudo = () => {
-      sudoBox.replaceChildren();
-      if (src.root || stored || typedSudo || last?.privileged) return; // (a server whose sudo needs no password was already read as administrator)
-      const pw = h("input", { type: "password", autocomplete: "off", placeholder: t("sudo 비밀번호 (이번 조회에만 사용)"), onkeydown: (e: KeyboardEvent) => { if (e.key === "Enter") { typedSudo = pw.value; paintSudo(); void load(true); } } });
-      sudoBox.append(h("div", { class: "callout lg-sudo" },
-        h("span", {}, t("관리자 권한이 없으면 일부 로그(다른 사용자·시스템 로그)가 보이지 않습니다. ")),
-        pw, h("button", { class: "btn small", type: "button", onclick: () => { typedSudo = pw.value; if (typedSudo) { paintSudo(); void load(true); } } }, t("적용")),
-        h("span", { class: "muted" }, t(" 계정 관리에서 접속 계정의 비밀번호를 등록하면 다음부터 묻지 않습니다."))));
-    };
 
     const paintLines = (scroll: boolean) => {
       const q = v.search.trim().toLowerCase();
@@ -294,14 +283,12 @@ export function renderLogs(container: HTMLElement, ov: Overview, mode: "server" 
       if (scroll) info.textContent = t("불러오는 중…");
       const query: LogQuery = { source: sourceOf(v), lines: v.lines, priority: v.kind === "file" || v.kind === "audit" || v.kind === "custom" ? null : v.priority, since: v.kind === "file" || v.kind === "audit" || v.kind === "custom" ? "all" : v.since };
       try {
-        const r = await api.fetchLogs(id, query, typedSudo || null);
+        const r = await api.fetchLogs(id, query, null);
         if (my !== token || chosen !== id) return;
         last = r;
         const bad = r.admin === "wrong_password" || r.admin === "need_password" || r.admin === "no_sudo" || typeof r.admin === "object";
-        if (bad && r.admin === "wrong_password") typedSudo = "";
         const noAudit = !!r.note && r.note.startsWith("이 서버에는 감사(auditd)가 설치되어 있지 않습니다");
         noteEl.replaceChildren(...(r.note ? [h("div", { class: `callout ${bad ? "bad" : "warn"} lg-note` }, r.note, noAudit ? installAudit(id) : null)] : []));
-        paintSudo();
         paintLines(scroll);
       } catch (e) {
         if (my !== token || chosen !== id) return;
@@ -344,8 +331,7 @@ export function renderLogs(container: HTMLElement, ov: Overview, mode: "server" 
           } }, t("Claude Code 에게 묻기"))),
         h("div", { class: "lg-bar" }, search, chips),
         cRow),
-      sudoBox, noteEl, info, view$);
-    paintSudo();
+      noteEl, info, view$);
     setTimer();
     if (v.kind === "custom") void prepareCustom().then(() => load(true));
     else void load(true);

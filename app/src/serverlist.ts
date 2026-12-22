@@ -2,6 +2,7 @@
 // the same shape as the 서버 screen. A 경유 서버 (bastion) is a group with the servers that go through
 // it nested below; the other servers stand alone.
 
+import { adminWhy, lacksAdmin, probeAdmin } from "./admin";
 import { byManual } from "./serverorder";
 import type { Server } from "./api";
 import { h } from "./util";
@@ -32,9 +33,13 @@ export function paintServerList(into: HTMLElement, all: Server[], chosen: string
     visited.add(g.id);
     return kids(g).some((c) => c.id === chosen || (c.jump_only && holds(c, visited)));
   };
-  // `warn` gives the reason a server needs attention: its name turns orange with a "!" and the reason shows on hover
+  // `warn` gives the reason a server needs attention: its name turns orange with a "!" and the reason shows on hover.
+  // Unless a page says otherwise it is the lack of administrator rights, asked for the picked server.
+  const reason = warn ?? adminWhy;
+  const picked = warn ? null : all.find((s) => s.id === chosen);
+  if (picked) void probeAdmin(picked).then(() => { if (lacksAdmin(picked) && into.isConnected && !into.querySelector(".lg-server.on.warn")) repaint(); });
   const button = (s: Server) => {
-    const why = warn ? warn(s) : null;
+    const why = reason(s);
     return h("button", { class: `lg-server ${chosen === s.id ? "on" : ""} ${why ? "warn" : ""}`, type: "button", title: why ?? "", onclick: () => pick(s) },
       h("div", { class: "name" }, `${s.jump_only ? "🚪 " : ""}${s.name}`, why ? h("span", { class: "lg-warn-mark" }, " !") : null, extra ? extra(s) : null),
       h("div", { class: "addr mono muted" }, `${s.user}@${s.host}`));

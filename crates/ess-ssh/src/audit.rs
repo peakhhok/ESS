@@ -1355,7 +1355,7 @@ fn firewall_section(fw: Option<&FirewallStatus>) -> Section {
     match fw {
         None => checks.push(check(Grade::Unknown, "방화벽을 확인하지 못했습니다", "읽는 중 문제가 생겼습니다.")),
         Some(f) if !matches!(f.admin, Admin::Root | Admin::Sudo) => {
-            checks.push(check(Grade::Unknown, "방화벽을 확인하지 못했습니다", "방화벽은 관리자 권한이 있어야 읽을 수 있습니다. sudo 비밀번호를 입력하고 다시 점검하세요."));
+            checks.push(check(Grade::Unknown, "방화벽을 확인하지 못했습니다", "방화벽은 관리자 권한이 있어야 읽을 수 있습니다. 접속 계정에 sudo 권한이 있어야 합니다(비밀번호를 묻는 sudo 라면 계정 관리에서 접속 계정의 비밀번호를 보관해 주세요)."));
         }
         Some(f) if raw_firewall(f) => {
             let tools: Vec<&str> = f.tools.iter().map(String::as_str).filter(|t| matches!(*t, "nft" | "iptables")).collect();
@@ -1594,7 +1594,7 @@ fn password_section(f: &Facts, pw_login: Option<bool>) -> Section {
     }
     // each account (needs administrator rights to read /etc/shadow)
     if !f.shadow {
-        c.push(check(Grade::Unknown, "계정별 비밀번호 만료·암호 방식을 확인하지 못했습니다", "/etc/shadow 는 관리자 권한이 있어야 읽을 수 있습니다. sudo 비밀번호를 입력하고 다시 점검하세요."));
+        c.push(check(Grade::Unknown, "계정별 비밀번호 만료·암호 방식을 확인하지 못했습니다", "/etc/shadow 는 관리자 권한이 있어야 읽을 수 있습니다. 접속 계정에 sudo 권한이 있어야 합니다(비밀번호를 묻는 sudo 라면 계정 관리에서 접속 계정의 비밀번호를 보관해 주세요)."));
     } else if f.pw_accts.is_empty() {
         c.push(check(Grade::Info, "비밀번호로 로그인할 수 있는 계정이 없습니다", "비밀번호가 잠겨 있거나 로그인 셸이 없는 계정뿐입니다."));
     } else {
@@ -1706,7 +1706,7 @@ fn login_section(f: &Facts, pw_login: Option<bool>) -> Section {
         Some(_) if f.accepted_key + f.accepted_pw == 0 => c.push(check(
             Grade::Unknown,
             "최근 로그인 실패 기록을 제대로 읽지 못했습니다",
-            "이 점검을 위해 방금 접속한 기록조차 보이지 않아, 로그를 일부만 읽은 것으로 봅니다. '실패 없음'으로 판단하지 않았습니다. sudo 비밀번호를 넣고 다시 점검하세요.",
+            "이 점검을 위해 방금 접속한 기록조차 보이지 않아, 로그를 일부만 읽은 것으로 봅니다. '실패 없음'으로 판단하지 않았습니다. 접속 계정에 로그를 모두 읽을 sudo 권한이 있어야 합니다.",
         )),
         Some(src) => {
             let span = if src == "journal" { "최근 24시간" } else { "최근 로그(약 5000줄)" };
@@ -2264,7 +2264,7 @@ pub async fn security_report(
     let mut notes = Vec::new();
     if !privileged {
         notes.push(match &admin {
-            Admin::NeedPassword => "관리자 권한 없이 읽을 수 있는 것만 점검했습니다. sudo 비밀번호를 입력하면 방화벽·계정·sudo 설정·로그까지 전체를 점검합니다.".to_string(),
+            Admin::NeedPassword => "관리자 권한 없이 읽을 수 있는 것만 점검했습니다. 계정 관리에서 접속 계정의 비밀번호를 보관해 두면 방화벽·계정·sudo 설정·로그까지 전체를 점검합니다.".to_string(),
             a => format!("{} 관리자 권한 없이 읽을 수 있는 것만 점검했습니다.", admin_text(a)),
         });
     }

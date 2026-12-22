@@ -19,6 +19,7 @@ import { folded, saveFolded } from "./serverlist";
 import { NameReader } from "./names";
 import { clampRatio, MIN_PANE_PX, SNAP_EDGE, snapPlan, snapZoneAt, SplitLayout, type SnapZone, type SplitDir } from "./split";
 import { commandPane } from "./commands";
+import { APP_THEME_EVENT } from "./theme";
 import { colorLabel, lookOf, serverColor, SERVER_COLORS } from "./termlook";
 import { serverWizard } from "./wizard";
 import { rdpConnect, rdpEdit, rdpRemove } from "./rdp";
@@ -847,6 +848,7 @@ export function bindWorkspace(overview: Overview, onReload: () => Promise<void>)
 // ---- terminal look (theme, font, cursor) and the colour that marks a server --------------------------
 
 let lookKey = "";
+window.addEventListener(APP_THEME_EVENT, () => applyLook()); // the default terminal colours follow the screen
 /** Apply the vault's look settings to every open terminal (a no-op when nothing changed). */
 function applyLook() {
   if (!ov) return;
@@ -1255,7 +1257,7 @@ const isOrgServer = (s: Server) => s.id.startsWith("org:");
 function sshEntry(server: Server, back: () => void, startOpen = false) {
   const isPw = ov.keys.find((k) => k.id === server.key_id)?.kind === "password";
   // The menu may just have kept a sudo password in the vault: read the overview again so the dialog knows.
-  return sshSettingsEntry(server, isPw, () => void reload().then(() => sshdDialog(server, isPw, ov.sudo_servers.includes(server.id), () => reload(), back)), startOpen);
+  return sshSettingsEntry(server, isPw, () => void reload().then(() => sshdDialog(server, isPw, () => reload(), back)), startOpen);
 }
 
 /** Delete a server from the list (from its right-click menu). Open sessions of it are closed first. */

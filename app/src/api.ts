@@ -6,6 +6,9 @@ import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 /** Commands whose answer is data (logs, files, chats) or is translated where it is drawn (the security report). */
 const AS_IS = new Set(["batch_stage", "batch_unstage", "batch_start", "batch_state", "batch_output", "batch_continue", "batch_stop", "batch_export_csv", "save_export", "batch_open_folder", "vuln_scan", "vuln_latest", "open_window", "window_count", "diagram_get", "diagram_save", "lab_templates", "lab_status", "lab_exec", "lab_check", "netlab_list", "netlab_start", "netlab_exec", "netlab_complete", "netlab_commands", "netlab_test", "netlab_solution", "netlab_graph", "netlab_ping", "security_report", "certs_list", "report_notes", "fetch_logs", "log_sources", "custom_log_list", "custom_log_files", "browser_list", "local_list", "local_roots", "browser_read_text", "browser_search", "chat_get", "chat_list", "ai_ask", "overview", "forward_list", "command_help", "terminal_write", "account_names", "account_history", "session_log_read", "session_log_list", "activity_list", "report_saved_list", "report_saved_latest", "services_list", "service_status", "groups_list", "fs_usage", "dir_sizes", "containers_list", "container_logs", "updates_list", "account_list", "report_saved_read", "command_save", "command_delete", "command_order", "org_call", "serial_ports", "console_save", "console_delete", "rdp_save", "rdp_delete", "rdp_connect"]);
 
+/** Commands that change which passwords or accounts ESS keeps for a server. */
+const CREDS = /^(vaultacct_(add|adopt|update|remove|rotate|create|set_password|sudo_set|key_set|login_method)|add_server|update_server|set_password|set_sudo|sshd_(register|forget)_sudo|sudo_rule_(save|delete)|account_act|group_act|convert_to_key|rotate_key|rotate_batch_start|password_rotate|backup_load|unlock)/;
+
 /** `invoke`, with the sentences the backend wrote (Korean) shown in the language in use. */
 async function invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
   // Errors are passed on as they are (the screens show them through `errText`, which translates).
@@ -17,6 +20,8 @@ async function invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T
     if (cmd !== "activity_error_count") window.dispatchEvent(new Event("ess-cmd-failed"));
     throw err;
   }
+  // the passwords or accounts ESS keeps may have changed: what a server answered about administrator rights is asked again
+  if (CREDS.test(cmd)) window.dispatchEvent(new Event("ess-creds-changed"));
   return AS_IS.has(cmd) ? r : trDeep(r);
 }
 
@@ -1082,6 +1087,7 @@ export const api = {
   groupsList: (serverId: string) => invoke<GroupsReport>("groups_list", { serverId }),
   groupAct: (serverId: string, action: GroupAction, sudoPassword: string | null) => invoke<OpResult>("group_act", { serverId, action, sudoPassword, useLoginPassword: false }),
   fsUsage: (serverId: string) => invoke<FsMount[]>("fs_usage", { serverId }),
+  adminProbe: (serverId: string) => invoke<SshdAdmin>("admin_probe", { serverId }),
   dirSizes: (serverId: string, dir: string, asAdmin: boolean, sudoPassword: string | null) => invoke<DirSizes>("dir_sizes", { serverId, dir, asAdmin, sudoPassword, useLoginPassword: false }),
   servicesList: (serverId: string) => invoke<ServicesReport>("services_list", { serverId }),
   serviceStatus: (serverId: string, name: string) => invoke<string>("service_status", { serverId, name }),

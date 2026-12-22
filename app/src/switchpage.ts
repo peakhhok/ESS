@@ -15,6 +15,7 @@ import { createCiscoHelper } from "./ciscohelper";
 import { diagram, forgetDiagram, loadDiagram } from "./netdiagram";
 import { helperEnabled, onHelperEnabled } from "./helper";
 import { lookOf } from "./termlook";
+import { APP_THEME_EVENT } from "./theme";
 import { b64decode, b64encode, clear, copyText, h, toast } from "./util";
 import { t } from "./i18n";
 
@@ -61,6 +62,11 @@ const termArea = h("div", { class: "term-area switch-area" }, tabbar, termBody);
 const shown = (s: Sess) => s.id === activeId && s.pane.isConnected && s.pane.getClientRects().length > 0;
 const refit = (s: Sess) => { if (shown(s)) try { s.fit.fit(); } catch { /* not laid out yet */ } };
 const refitAll = () => { for (const s of sessions.values()) refit(s); };
+// the default terminal colours follow the screen
+window.addEventListener(APP_THEME_EVENT, () => {
+  const theme = lookOf(ov?.settings).theme;
+  for (const s of sessions.values()) { s.term.options.theme = theme; s.pane.style.background = theme.background ?? ""; }
+});
 
 /** The strip is for Cisco devices that are in front. */
 const helperWanted = () => { const s = activeId ? sessions.get(activeId) : undefined; return helperEnabled() && !!s && s.device.vendor === "cisco"; };

@@ -2579,8 +2579,38 @@ fn pick_sudo(
     if use_login_password && key.is_password() {
         return zeroize::Zeroizing::new(Some(key.private_openssh.expose().to_string()));
     }
-    let kept = svc.sudo_password(server_id).ok().flatten().map(|p| p.to_string());
+    let kept = svc.sudo_password(server_id).ok().flatten().map(|p| p.to_string()).filter(|p| !was_rejected(server_id, p));
     zeroize::Zeroizing::new(kept)
+}
+
+/// Kept passwords a server has just turned down (only a fingerprint, only in memory, for ten minutes): pages do not send
+/// the same wrong password again and again, which would lock the account out on servers that count failures.
+fn rejected_sudo() -> &'static std::sync::Mutex<std::collections::HashMap<(String, u64), std::time::Instant>> {
+    static R: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<(String, u64), std::time::Instant>>> = std::sync::OnceLock::new();
+    R.get_or_init(Default::default)
+}
+
+fn fingerprint(password: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    password.hash(&mut h);
+    h.finish()
+}
+
+fn was_rejected(server_id: &str, password: &str) -> bool {
+    rejected_sudo().lock().unwrap().get(&(server_id.to_string(), fingerprint(password))).is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(600))
+}
+
+/// Whether the account a server is reached with can act as administrator (asked when the server is picked in a menu).
+#[tauri::command]
+async fn admin_probe(state: State<'_, AppState>, server_id: String) -> R<ess_ssh::Admin> {
+    let (server, key, via) = state.svc.terminal_target(&server_id).map_err(e)?;
+    let pw = pick_sudo(&state.svc, &server_id, &key, None, false);
+    let admin = ess_ssh::admin_probe(&server, &key, &via, pw.as_deref(), ess_ssh::Timeouts::default()).await.map_err(e)?;
+    if let (ess_ssh::Admin::WrongPassword, Some(p)) = (&admin, pw.as_deref()) {
+        rejected_sudo().lock().unwrap().insert((server_id.clone(), fingerprint(p)), std::time::Instant::now());
+    }
+    Ok(admin)
 }
 
 /// Which of the helper's known commands are missing on the server, and its package manager.
@@ -3884,7 +3914,7 @@ pub fn run() {
             lab_exec,
             lab_check,
             lab_solve,
-            server_disks,
+            server_disks, admin_probe,
             server_detail,
             process_detail,
             security_report,

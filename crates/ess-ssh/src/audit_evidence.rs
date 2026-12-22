@@ -32,7 +32,7 @@ fn finish(f: &Facts, command: &str, mut lines: Vec<String>, extra: Option<String
     }
     if lines.is_empty() && note.is_none() {
         note = Some(if command.starts_with("sudo") && !f.root {
-            "관리자 권한이 없어 이 명령을 실행하지 못했습니다(sudo 비밀번호를 넣고 다시 점검하면 읽습니다).".to_string()
+            "관리자 권한이 없어 이 명령을 실행하지 못했습니다(접속 계정에 sudo 권한이 있으면 읽습니다).".to_string()
         } else {
             "아무것도 출력되지 않았습니다. 이 명령에서는 '해당하는 것이 없다'는 뜻입니다.".to_string()
         });

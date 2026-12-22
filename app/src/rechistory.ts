@@ -2,7 +2,7 @@
 // page offers to turn it on (and says exactly what is installed); with it, it shows the last hours or days as graphs
 // plus a short list of what was noteworthy. Read-only except for the two buttons that install / remove the recorder.
 
-import { api, errText, type Overview, type RecChange, type RecFinding, type RecHistory, type RecPoint, type RecStatus, type Server } from "./api";
+import { api, errText, type RecChange, type RecFinding, type RecHistory, type RecPoint, type RecStatus, type Server } from "./api";
 import { fmtBytes } from "./transfers";
 import { clear, h, modal, toast } from "./util";
 import { t } from "./i18n";
@@ -142,8 +142,7 @@ const SCHED_TEXT: Record<string, string> = {
   crontabs: "cron (/etc/crontabs/ess-rec)",
 };
 
-export function renderRecHistory(container: HTMLElement, server: Server, ov: Overview, back: () => void): void {
-  const stored = ov.sudo_servers.includes(server.id) || server.user === "root";
+export function renderRecHistory(container: HTMLElement, server: Server, back: () => void): void {
   let token = 0;
   const body = h("div", { class: "rh-body" });
   const refresh = h("button", { class: "btn small", type: "button", onclick: () => void load() }, t("↻ 새로고침"));
@@ -154,18 +153,16 @@ export function renderRecHistory(container: HTMLElement, server: Server, ov: Ove
       h("b", {}, t("📈 로그")), h("span", { class: "muted" }, `  ${server.name} · ${server.user}@${server.host}`), h("span", { class: "spacer" }), refresh),
     body);
 
-  /** Ask for the sudo password when this server has none saved; resolves to the password ("" = use the saved one) or null (cancelled). */
-  const askAdmin = (title: string, intro: Node[], okLabel: string, run: (pw: string | null) => Promise<RecChange>, danger = false): Promise<RecChange | null> => {
+  /** Confirm, then run it with the administrator rights the account has; resolves to the result or null (cancelled). */
+  const askAdmin = (title: string, intro: Node[], okLabel: string, run: () => Promise<RecChange>, danger = false): Promise<RecChange | null> => {
     let result: RecChange | null = null;
-    const pw = h("input", { type: "password", autocomplete: "off", placeholder: t("sudo 비밀번호 (이번 작업에만 사용, 저장 안 함)") }) as HTMLInputElement;
     const err = h("div", { class: "callout bad", hidden: true });
-    const content = h("div", {}, ...intro, stored ? null : h("div", { class: "rh-pw" }, pw), err);
+    const content = h("div", {}, ...intro, err);
     return modal(title, content, [
       { label: t("취소") },
       { label: okLabel, kind: danger ? "danger" : "primary", run: async () => {
-        if (!stored && !pw.value) { err.hidden = false; err.textContent = t("sudo 비밀번호를 입력하세요."); return false; }
         try {
-          const r = await run(stored ? null : pw.value);
+          const r = await run();
           if (!r.ok) { err.hidden = false; err.textContent = r.detail; return false; }
           result = r;
         } catch (e) { err.hidden = false; err.textContent = errText(e); return false; }
@@ -184,7 +181,7 @@ export function renderRecHistory(container: HTMLElement, server: Server, ov: Ove
         h("li", {}, t("로그 파일: /var/lib/ess-rec (하루 한 파일, 합쳐서 최대 몇 MB)")),
         h("li", {}, t("열린 포트 없음 · 서버가 바깥으로 보내는 것 없음 · 명령줄 인자는 기록하지 않음 (프로그램 이름만)"))),
       h("p", { class: "muted" }, t("언제든 ‘로그 끄기’로 스크립트·타이머·계정·로그 파일을 모두 지울 수 있습니다.")),
-    ], t("로그 켜기"), (pw) => api.recInstall(server.id, pw));
+    ], t("로그 켜기"), () => api.recInstall(server.id, null));
     if (r) { toast(r.detail); await load(); }
   };
 
@@ -193,7 +190,7 @@ export function renderRecHistory(container: HTMLElement, server: Server, ov: Ove
     const sel = h("select", { onchange: () => { keep = sel.value === "keep"; } },
       h("option", { value: "all" }, t("로그 파일과 전용 계정까지 모두 지우기")),
       h("option", { value: "keep" }, t("로그 수집만 끄고 지금까지의 로그 파일은 남기기"))) as HTMLSelectElement;
-    const r = await askAdmin(t("로그 끄기"), [h("p", {}, t("1분마다 도는 로그 수집을 멈추고 서버에서 지웁니다.")), sel], t("로그 끄기"), (pw) => api.recRemove(server.id, keep, pw), true);
+    const r = await askAdmin(t("로그 끄기"), [h("p", {}, t("1분마다 도는 로그 수집을 멈추고 서버에서 지웁니다.")), sel], t("로그 끄기"), () => api.recRemove(server.id, keep, null), true);
     if (r) { toast(r.detail); await load(); }
   };
 

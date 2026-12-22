@@ -2,7 +2,7 @@
 // mounts), how full it is (space + inodes) and what state it is in (read-only mounts, RAID, SMART).
 // Read once when opened (and on refresh); the structure rarely changes, so it is not polled.
 
-import { api, errText, type DiskReport, type Overview, type Server } from "./api";
+import { api, errText, type DiskReport, type Server } from "./api";
 import { fmtBytes } from "./transfers";
 import { clear, h } from "./util";
 import { t } from "./i18n";
@@ -14,32 +14,17 @@ function bar(pct: number): HTMLElement {
   return h("div", { class: `st-bar ${grade(pct)}`, title: `${pct.toFixed(1)}%` }, h("div", { class: "fill", style: `width:${Math.max(0, Math.min(100, pct)).toFixed(1)}%` }));
 }
 
-export function renderDiskDetail(container: HTMLElement, server: Server, ov: Overview, back: () => void): void {
-  const stored = ov.sudo_servers.includes(server.id);
-  let typed = "";
+export function renderDiskDetail(container: HTMLElement, server: Server, back: () => void): void {
   let token = 0;
 
   const body = h("div", {});
-  const sudoBox = h("div", {});
   const refresh = h("button", { class: "btn small", type: "button", onclick: () => void load() }, t("↻ 새로고침"));
   clear(container);
   container.append(
     h("div", { class: "st-head" },
       h("button", { class: "btn small ghost", type: "button", onclick: back }, t("← 서버 상태")),
       h("b", {}, t("💽 디스크")), h("span", { class: "muted" }, `  ${server.name} · ${server.user}@${server.host}`), h("span", { class: "spacer" }), refresh),
-    sudoBox, body);
-
-  const paintSudo = (r: DiskReport | null) => {
-    sudoBox.replaceChildren();
-    if (server.user === "root" || stored || typed) return;
-    if (r && r.smart_state === "read") return;
-    const pw = h("input", { type: "password", autocomplete: "off", placeholder: t("sudo 비밀번호 (이번 조회에만 사용)"), onkeydown: (e: KeyboardEvent) => { if (e.key === "Enter") apply(); } }) as HTMLInputElement;
-    const apply = () => { typed = pw.value; if (typed) void load(); };
-    sudoBox.append(h("div", { class: "callout lg-sudo" },
-      h("span", {}, t("디스크 건강 상태(SMART)는 관리자 권한이 있어야 읽을 수 있습니다. ")), pw,
-      h("button", { class: "btn small", type: "button", onclick: apply }, t("적용")),
-      h("span", { class: "muted" }, t(" 계정 관리에서 접속 계정의 비밀번호를 등록해 두면 다음부터 자동으로 읽습니다."))));
-  };
+    body);
 
   const paint = (r: DiskReport) => {
     const find = h("div", { class: "dk-finds" }, ...r.findings.map((f) =>
@@ -92,9 +77,8 @@ export function renderDiskDetail(container: HTMLElement, server: Server, ov: Ove
     refresh.disabled = true;
     body.replaceChildren(h("div", { class: "muted st-wait" }, t("서버에 연결해 읽는 중…")));
     try {
-      const r = await api.serverDisks(server.id, typed || null);
+      const r = await api.serverDisks(server.id, null);
       if (my !== token || !container.isConnected) return;
-      paintSudo(r);
       paint(r);
     } catch (e) {
       if (my === token) body.replaceChildren(h("div", { class: "callout bad" }, t("디스크 정보를 읽지 못했습니다: {0}", errText(e))));
@@ -102,6 +86,5 @@ export function renderDiskDetail(container: HTMLElement, server: Server, ov: Ove
       if (my === token) refresh.disabled = false;
     }
   }
-  paintSudo(null);
   void load();
 }

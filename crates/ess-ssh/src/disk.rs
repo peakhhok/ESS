@@ -398,24 +398,21 @@ pub(crate) fn parse(out: &str, smart_state: &str, note: Option<String>) -> DiskR
 pub async fn server_disks(server: &Server, key: &KeyEntry, via: &[Hop], sudo_password: Option<&str>, timeouts: Timeouts) -> Result<DiskReport> {
     let h = connect(server, key, via, timeouts.connect, false).await?;
     let long = Duration::from_secs(40).max(timeouts.command);
-    let want_root = server.user == "root" || sudo_password.is_some_and(|p| !p.is_empty());
     let with_smart = format!("{BASE}{SMART}");
-    let result = if want_root {
-        match run_root(&h, &with_smart, sudo_password, long).await {
-            Ok(RootRun::Output(out)) => {
-                let state = if out.lines().any(|l| l.trim() == "ESS_NOSMARTCTL") { "no_smartctl" } else { "read" };
-                Ok(parse(&out, state, None))
-            }
-            Ok(RootRun::NoAdmin(a)) => {
-                // administrator rights did not work: still show everything that needs none
-                let out = run(&h, "sh -s", lf(BASE).as_bytes(), long).await;
-                let state = if matches!(a, Admin::WrongPassword) { "wrong_password" } else { "need_admin" };
-                out.map(|o| parse(&o.stdout, state, Some(admin_text(&a))))
-            }
-            Err(e) => Err(e),
+    // root, a `sudo` that asks for nothing, or the kept password: all are simply tried
+    let result = match run_root(&h, &with_smart, sudo_password, long).await {
+        Ok(RootRun::Output(out)) => {
+            let state = if out.lines().any(|l| l.trim() == "ESS_NOSMARTCTL") { "no_smartctl" } else { "read" };
+            Ok(parse(&out, state, None))
         }
-    } else {
-        run(&h, "sh -s", lf(BASE).as_bytes(), long).await.map(|o| parse(&o.stdout, "need_admin", None))
+        Ok(RootRun::NoAdmin(a)) => {
+            // administrator rights did not work: still show everything that needs none
+            let out = run(&h, "sh -s", lf(BASE).as_bytes(), long).await;
+            let state = if matches!(a, Admin::WrongPassword) { "wrong_password" } else { "need_admin" };
+            let note = if matches!(a, Admin::NeedPassword) { None } else { Some(admin_text(&a)) };
+            out.map(|o| parse(&o.stdout, state, note))
+        }
+        Err(e) => Err(e),
     };
     let _ = h.disconnect(russh::Disconnect::ByApplication, "", "en").await;
     result

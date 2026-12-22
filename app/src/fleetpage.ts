@@ -167,7 +167,7 @@ export function renderFleet(container: HTMLElement, ov: Overview, go: (serverId:
     const stop = batch ? h("button", { class: "btn ghost", type: "button", disabled: stopRequested, onclick: () => { stopRequested = true; paintControls(); } }, stopRequested ? t("멈추는 중…") : t("중지")) : null;
     const bar = batch ? h("div", { class: "fl-bar", title: `${batch.done}/${batch.total}` }, h("div", { class: "fl-bar-in", style: `width:${Math.round((batch.done / batch.total) * 100)}%` })) : null;
     controls.append(h("div", { class: "fl-picks" }, ...boxes), h("div", { class: "fl-actions" }, ...[all, start, stop].filter((x): x is HTMLButtonElement => !!x)), ...(bar ? [bar] : []),
-      h("div", { class: "muted fl-note" }, t("서버마다 접속 한 번으로 읽고 {0}대씩 동시에 점검합니다. 저장해 둔 sudo 비밀번호가 없는 서버는 관리자 권한이 필요한 항목이 '확인 못 함'으로 나옵니다. 결과는 '저장된 리포트'에도 남습니다.", PARALLEL)));
+      h("div", { class: "muted fl-note" }, t("서버마다 접속 한 번으로 읽고 {0}대씩 동시에 점검합니다. sudo 권한이 없는 서버는 관리자 권한이 필요한 항목이 '확인 못 함'으로 나옵니다. 결과는 '저장된 리포트'에도 남습니다.", PARALLEL)));
   };
 
   const paintTiles = () => {

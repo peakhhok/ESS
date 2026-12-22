@@ -6,6 +6,7 @@
 import { bgEnd, bgRun, bgSet, bgStart } from "./bgtasks";
 import { api, errText, events, type VulnGrade, type VulnGroup, type VulnItem, type VulnOutcome, type VulnProgress, type VulnView, type ReportNote, type AccountListReport, type CertsReport, type ContainersReport, type OpResult, type Overview, type PkgUpdate, type Server, type ServerAccount, type ServiceUnit, type ServicesReport, type ServiceAccount, type SshdAdmin, type UpdatesReport } from "./api";
 import { adminProblem } from "./sshd";
+import { isAdmin, lacksAdmin, noteAdmin, probeAdmin } from "./admin";
 import { accountPanel, accountNotes, accountMark } from "./accountpanel";
 import { paintServerList } from "./serverlist";
 import { reportEls } from "./statdetail";
@@ -25,34 +26,13 @@ export const pickedOpsServer = (page: OpsPage) => picked[page] ?? null;
 
 export interface Frame { page: OpsPage; main: HTMLElement; server: () => Server | null; sudo: SudoBar; repaint: () => void }
 
-/** What a server answered the last time it was asked for administrator rights (kept while the app runs). */
-const adminIssue = new Map<string, "wrong_password" | "no_sudo" | "need_password">();
-/** Servers where administrator rights have worked (a password-less sudo needs no kept password, so "no password kept" is no warning for them). */
-const adminOk = new Set<string>();
-
-/** Remember the answer of a server about administrator rights, and redraw the list when the mark changes. */
-function noteAdmin(f: Frame, s: Server, a: SshdAdmin | undefined | null) {
-  if (typeof a !== "string") return;
-  const before = adminIssue.get(s.id);
-  const wasOk = adminOk.has(s.id);
-  if (a === "wrong_password" || a === "no_sudo" || a === "need_password") adminIssue.set(s.id, a);
-  else if (a === "sudo" || a === "root") { adminIssue.delete(s.id); adminOk.add(s.id); }
-  if (a === "wrong_password" || a === "no_sudo" || a === "need_password") adminOk.delete(s.id);
-  if (adminIssue.get(s.id) !== before || adminOk.has(s.id) !== wasOk) f.repaint();
+/** Keep what a page's answer said about administrator rights, and redraw the list when the mark changes. */
+function note(f: Frame, s: Server, a: SshdAdmin | undefined | null) {
+  if (noteAdmin(s, a)) f.repaint();
 }
 
-/** Why this server cannot do things as administrator yet, or null when nothing is known to be missing. */
-function sudoWhy(ov: Overview, s: Server): string | null {
-  if (s.jump_only || s.user === "root") return null;
-  const bad = adminIssue.get(s.id);
-  if (bad === "wrong_password") return t("저장된 sudo 비밀번호가 맞지 않습니다. 계정 관리에서 접속 계정의 비밀번호를 갱신해 주세요.");
-  if (bad === "no_sudo") return t("이 계정은 sudo 권한이 없습니다. 관리자 권한이 필요한 항목은 '확인 못 함'으로 나오고, 서버를 바꾸는 작업은 할 수 없습니다. sudo 가 설치되어 있지 않은 서버(예: Alpine)는 서버에 sudo 를 설치하면 모든 기능을 쓸 수 있습니다.");
-  if (bad === "need_password" || (!ov.sudo_servers.includes(s.id) && !adminOk.has(s.id))) return t("sudo 권한이 확인되지 않았습니다. 더 나은 결과를 원하시면 계정 관리에서 접속 계정의 비밀번호를 등록해 주세요.");
-  return null;
-}
-
-/** The sudo password of a page is the one kept in the server's edit window (root and NOPASSWD accounts need none); nothing is typed on the page. */
-interface SudoBar { el: HTMLElement; needed: (s: Server) => boolean; value: () => string | null; paint: (s: Server | null) => void }
+/** The line that says what a page is. */
+interface SudoBar { el: HTMLElement; paint: (s: Server | null) => void }
 
 /** One short line under each page title: what the page is. */
 const DESC: Record<OpsPage, () => string> = {
@@ -67,14 +47,13 @@ const DESC: Record<OpsPage, () => string> = {
   disks: () => t("서버의 폴더를 들여다보며 권한·소유자·용량을 봅니다. (읽기만 합니다)"),
 };
 
-function sudoBar(ov: Overview, page: OpsPage): SudoBar {
+function sudoBar(page: OpsPage): SudoBar {
   const el = h("div", { class: "ops-sudo" });
-  const needed = (s: Server) => s.user !== "root" && !ov.sudo_servers.includes(s.id);
   const paint = (s: Server | null) => {
     clear(el);
     if (s) el.append(h("div", { class: "muted ops-desc" }, DESC[page]()));
   };
-  return { el, needed, value: () => null, paint };
+  return { el, paint };
 }
 
 /** Left: the servers; right: the page. `load` runs when a server is picked. */
@@ -88,11 +67,11 @@ export function frame(container: HTMLElement, ov: Overview, page: OpsPage, title
   const listEl = h("div", { class: "lg-servers" });
   const main = h("div", { class: "lg-main sr-main ops-main" });
   container.append(h("div", { class: "lg" }, h("div", { class: "lg-side" }, h("div", { class: "lg-title" }, title), sideAction ? h("div", { style: "padding:0 10px 8px" }, sideAction) : null, listEl), main));
-  const sudo = sudoBar(ov, page);
+  const sudo = sudoBar(page);
   const server = () => servers.find((s) => s.id === picked[page]) ?? null;
   const paintList = () => {
     clear(listEl);
-    paintServerList(listEl, servers, picked[page] ?? null, (s) => { picked[page] = s.id; paintList(); start(s); }, paintList, undefined, (s) => sudoWhy(ov, s));
+    paintServerList(listEl, servers, picked[page] ?? null, (s) => { picked[page] = s.id; paintList(); start(s); }, paintList);
   };
   const f: Frame = { page, main, server, sudo, repaint: paintList };
   const start = (s: Server) => {
@@ -135,8 +114,8 @@ export async function change(f: Frame, s: Server, title: string, body: Node, con
   changing = true;
   toast(t("실행 중…"));
   try {
-    const r = await bgRun(`ops:${f.page}:${s.id}`, f.page, `${title} — ${s.name}`, run(f.sudo.value()));
-    noteAdmin(f, s, r.admin);
+    const r = await bgRun(`ops:${f.page}:${s.id}`, f.page, `${title} — ${s.name}`, run(null));
+    note(f, s, r.admin);
     const reason = !r.ok && typeof r.admin === "string" && r.admin !== "sudo" && r.admin !== "root" ? adminText(r.admin) : "";
     if (r.ok) toast(tr(r.detail));
     await modal(r.ok ? t("완료") : t("실패"), h("div", {}, h("div", { class: r.ok ? "" : "bad" }, reason || tr(r.detail)),
@@ -229,35 +208,37 @@ export function renderServices(container: HTMLElement, ov: Overview) {
 
 // ---- 컨테이너 ------------------------------------------------------------------------------------------------------
 
-const asAdminOf = new Map<string, boolean>();
-
 export function renderContainers(container: HTMLElement, ov: Overview) {
   frame(container, ov, "containers", t("🐳 컨테이너"), t("왼쪽에서 서버를 고르면 Docker·Podman 컨테이너 목록을 읽어 옵니다. (읽기만 합니다)"), (f, s) => {
     let rep: ContainersReport | null = null;
-    const admin = () => asAdminOf.get(s.id) === true;
+    let asAdmin = false; // the login account may not see the containers: they are read (and changed) with administrator rights
+    const admin = () => asAdmin;
     const load = async () => {
       if (f.server()?.id !== s.id) return; // another server was picked: this one's screen is no longer wanted
       f.main.replaceChildren(head(t("🐳 컨테이너"), s, btn(t("새로 고침"), () => void load())), f.sudo.el, waiting(t("서버에 연결해 읽는 중…")));
       try {
-        const pw = admin() ? f.sudo.value() : null;
-        rep = await api.containersList(s.id, admin(), pw);
+        // as the login account first (a member of the docker group, or its own rootless containers), else as administrator
+        asAdmin = false;
+        rep = await api.containersList(s.id, false, null);
+        if (rep.need_admin) {
+          await probeAdmin(s);
+          if (isAdmin(s)) {
+            asAdmin = true;
+            rep = await api.containersList(s.id, true, null);
+            note(f, s, rep.admin);
+          }
+        }
         if (f.server()?.id !== s.id) return;
-        if (admin()) noteAdmin(f, s, rep.admin);
-        if (rep.need_admin && admin()) asAdminOf.delete(s.id); // refused: the next read starts as the login user again
         paint();
       } catch (e) {
         if (f.server()?.id !== s.id) return;
         f.main.replaceChildren(head(t("🐳 컨테이너"), s), failed(e, () => void load()));
       }
     };
-    const readAsAdmin = () => {
-      asAdminOf.set(s.id, true);
-      void load();
-    };
     const logs = async (c: { id: string; name: string }) => {
       const pre = h("pre", { class: "mono ops-out" }, t("읽는 중…"));
       void modal(t("{0} 의 로그 (마지막 300줄)", c.name), pre, [{ label: t("닫기") }], { wide: true });
-      try { pre.textContent = (await api.containerLogs(s.id, rep!.engine!, c.id, admin(), admin() ? f.sudo.value() : null)) || t("(출력 없음)"); } catch (e) { pre.textContent = errText(e); }
+      try { pre.textContent = (await api.containerLogs(s.id, rep!.engine!, c.id, admin(), null)) || t("(출력 없음)"); } catch (e) { pre.textContent = errText(e); }
     };
     const act = async (c: { id: string; name: string }, action: string, label: string, danger: boolean) => {
       await change(f, s, `${c.name} — ${label}`, h("div", {}, t("컨테이너 {0} 을(를) '{1}' 합니다.", c.name, label)), label, danger, (pw) => api.containerAction(s.id, rep!.engine!, c.id, action, admin(), pw), () => void load());
@@ -266,8 +247,7 @@ export function renderContainers(container: HTMLElement, ov: Overview) {
       const r = rep!;
       const bar: Node[] = [head(t("🐳 컨테이너"), s, r.engine ? h("span", { class: "pill" }, r.engine) : null, btn(t("새로 고침"), () => void load())), f.sudo.el];
       if (r.need_admin) {
-        bar.push(h("div", { class: "callout warn" }, r.engine ? t("이 계정은 {0} 에 접근할 권한이 없습니다. (docker 그룹이 아니면 관리자 권한이 필요합니다)", r.engine) : t("관리자 권한으로 읽지 못했습니다."),
-          h("div", { style: "margin-top:8px" }, btn(t("관리자 권한으로 보기"), readAsAdmin, "primary"))));
+        bar.push(h("div", { class: "callout warn" }, r.engine ? t("이 계정은 {0} 에 접근할 권한이 없습니다.", r.engine) : t("컨테이너를 읽지 못했습니다.")));
         if (r.error) bar.push(h("pre", { class: "mono ops-out" }, r.error));
       } else if (!r.engine) bar.push(h("div", { class: "callout warn" }, t("이 서버에 Docker나 Podman이 감지되지 않습니다."))); else if (r.error) bar.push(h("div", { class: "callout bad" }, r.error));
       else if (!r.containers.length) bar.push(h("div", { class: "muted lg-pad" }, t("컨테이너가 없습니다.")));
@@ -302,10 +282,10 @@ export function renderUpdates(container: HTMLElement, ov: Overview) {
       if (f.server()?.id !== s.id) return; // another server was picked: this one's screen is no longer wanted
       f.main.replaceChildren(head(t("⬆ 업데이트"), s), f.sudo.el, waiting(refresh ? t("새 업데이트를 확인하는 중… (몇십 초 걸릴 수 있습니다)") : t("서버에 연결해 읽는 중…")));
       try {
-        const listing = api.updatesList(s.id, refresh, refresh ? f.sudo.value() : null);
+        const listing = api.updatesList(s.id, refresh, null);
         const r = await (refresh ? bgRun(`ops:updates-check:${s.id}`, "updates", t("새 업데이트 확인 — {0}", s.name), listing) : listing);
         if (f.server()?.id !== s.id) return;
-        if (refresh) noteAdmin(f, s, r.admin);
+        if (refresh) note(f, s, r.admin);
         if (refresh && typeof r.admin === "string" && r.admin !== "sudo" && r.admin !== "root") toast(adminText(r.admin), "err");
         rep = r;
         off.clear();
@@ -384,21 +364,17 @@ export function renderUpdates(container: HTMLElement, ov: Overview) {
 
 export function renderSchedules(container: HTMLElement, ov: Overview) {
   frame(container, ov, "schedules", t("⏰ 예약 작업"), t("왼쪽에서 서버를 고르면 cron·systemd 타이머·at 로 예약된 작업을 읽어 옵니다. (읽기만 합니다)"), (f, s) => {
-    // Nothing is asked here: with a kept sudo password (or a root login) every account's crontab is read too,
-    // otherwise only what the login account itself can see.
-    const wide = !f.sudo.needed(s);
     const load = async () => {
       if (f.server()?.id !== s.id) return; // another server was picked: this one's screen is no longer wanted
       f.main.replaceChildren(head(t("⏰ 예약 작업"), s, btn(t("새로 고침"), () => void load())), waiting(t("서버에 연결해 읽는 중…")));
       try {
-        const r = await api.schedulesList(s.id, wide, null);
+        // with administrator rights every account's crontab is read too, without them what the login account can see
+        await probeAdmin(s);
+        const r = await api.schedulesList(s.id, !lacksAdmin(s), null);
         if (f.server()?.id !== s.id) return;
-        if (wide) noteAdmin(f, s, r.admin);
-        const worked = typeof r.admin === "string" && (r.admin === "sudo" || r.admin === "root");
+        note(f, s, r.admin);
         f.main.replaceChildren(head(t("⏰ 예약 작업"), s, btn(t("새로 고침"), () => void load())),
           h("div", { class: "muted ops-desc" }, DESC.schedules()),
-          ...(!wide ? [h("div", { class: "muted lg-info" }, t("저장된 sudo 비밀번호가 없어 이 계정이 직접 볼 수 있는 예약 작업만 보여 줍니다. 더 나은 결과를 원하시면 계정 관리에서 접속 계정의 비밀번호를 등록해 주세요."))] : []),
-          ...(wide && r.admin && !worked ? [h("div", { class: "muted lg-info" }, t("저장된 sudo 비밀번호를 쓰지 못해 이 계정이 볼 수 있는 것만 보여 줍니다."))] : []),
           ...reportEls(r.report));
       } catch (e) {
         if (f.server()?.id !== s.id) return;
@@ -421,14 +397,14 @@ const certWhen = (days: number | null) => (days === null ? t("날짜를 읽지 �
 export function renderCerts(container: HTMLElement, ov: Overview) {
   let soonOnly = false;
   frame(container, ov, "certs", t("🔐 인증서"), t("왼쪽에서 서버를 고르면 그 서버의 TLS 인증서(웹 서버·메일·Let's Encrypt 등)와 만료일을 읽어 옵니다. (읽기만 하며, 개인키는 열지 않습니다)"), (f, s) => {
-    const wide = !f.sudo.needed(s);
     const load = async () => {
       if (f.server()?.id !== s.id) return;
       f.main.replaceChildren(head(t("🔐 인증서"), s, btn(t("새로 고침"), () => void load())), waiting(t("서버에 연결해 읽는 중… (몇십 초 걸릴 수 있습니다)")));
       try {
-        const o = await api.certsList(s.id, wide, null);
+        await probeAdmin(s);
+        const o = await api.certsList(s.id, !lacksAdmin(s), null);
         if (f.server()?.id !== s.id) return;
-        if (wide) noteAdmin(f, s, o.admin);
+        note(f, s, o.admin);
         paint(o.report, o.admin);
       } catch (e) {
         if (f.server()?.id !== s.id) return;
@@ -447,12 +423,9 @@ export function renderCerts(container: HTMLElement, ov: Overview) {
       } catch (e) { toast(errText(e), "err"); }
     };
     const paint = (r: CertsReport, admin: SshdAdmin | null) => {
-      const worked = admin === "sudo" || admin === "root";
       const near = r.certs.filter((c) => certLevel(c.days_left) !== "ok").length;
       const bar = head(t("🔐 인증서"), s, r.certs.length ? btn(t("CSV 로 저장"), () => void csv(r)) : null, btn(t("새로 고침"), () => void load()));
       const out: Node[] = [bar, h("div", { class: "muted ops-desc" }, DESC.certs())];
-      if (!wide) out.push(h("div", { class: "muted lg-info" }, t("저장된 sudo 비밀번호가 없어 이 계정이 직접 읽을 수 있는 폴더만 봤습니다. Let's Encrypt 같은 관리자 전용 폴더까지 보려면 계정 관리에서 접속 계정의 비밀번호를 등록해 주세요.")));
-      else if (!worked) out.push(h("div", { class: "muted lg-info" }, t("관리자 권한을 쓰지 못해 이 계정이 볼 수 있는 것만 보여 줍니다.")));
       if (r.note) out.push(h("div", { class: "callout warn" }, tr(r.note)));
       if (r.openssl && !r.certs.length) {
         out.push(h("div", { class: "muted lg-pad" }, t("찾은 인증서가 없습니다. (살펴본 곳: /etc/letsencrypt, /etc/nginx, /etc/apache2, /etc/httpd, /etc/ssl, /etc/pki, /etc/haproxy, /etc/postfix, /etc/dovecot, /opt 와 443·8443·993·995·465 포트)")));
@@ -496,14 +469,15 @@ export function renderAccounts(container: HTMLElement, ov: Overview, onReload: (
     let open: string | null = null;
     let last: AccountListReport | null = null;
     // the accounts registered in ESS (local to this PC: shown at once, whatever the server says)
-    const ctl = ov.workspace || s.ask_login ? null : accountsCtl(ov, s, onReload, () => void load(last?.privileged ?? false), () => { if (last && f.server()?.id === s.id) paint(last); });
+    const ctl = ov.workspace || s.ask_login ? null : accountsCtl(ov, s, onReload, () => void load(), () => { if (last && f.server()?.id === s.id) paint(last); });
     const top = (...more: (Node | null)[]) => [head(t("👤 계정 관리"), s, ...more, ctl ? ctl.createButton() : null)];
-    const load = async (withSudo: boolean) => {
+    const load = async () => {
       if (f.server()?.id !== s.id) return; // another server was picked: this one's screen is no longer wanted
       f.main.replaceChildren(...top(), f.sudo.el, waiting(t("서버에 연결해 읽는 중…")));
       if (ctl) await ctl.load();
       try {
-        const r: AccountListReport = await api.accountList(s.id, withSudo ? f.sudo.value() : null);
+        await probeAdmin(s);
+        const r: AccountListReport = await api.accountList(s.id, null);
         if (f.server()?.id !== s.id) return;
         last = r;
         if (ctl) ctl.loadRules(r.accounts, r.privileged);
@@ -512,14 +486,12 @@ export function renderAccounts(container: HTMLElement, ov: Overview, onReload: (
         if (f.server()?.id !== s.id) return;
         last = null;
         const mine = ctl ? ctl.rows([], false) : [];
-        f.main.replaceChildren(...top(), f.sudo.el, failed(e, () => void load(withSudo)),
+        f.main.replaceChildren(...top(), f.sudo.el, failed(e, () => void load()),
           ...(mine.length && ctl ? [h("div", { class: "sr-card sr-accts va-card" }, h("div", { class: "sr-acct-wrap" }, h("table", { class: "sr-acct va-table" }, h("thead", {}, ctl.head()), h("tbody", {}, ...mine.map((x) => x.tr)))))] : []));
       }
     };
     const paint = (r: AccountListReport) => {
-      const bar: Node[] = [...top(r.os ? h("span", { class: "muted" }, r.os) : null, btn(t("새로 고침"), () => void load(r.privileged))), f.sudo.el];
-      if (!r.privileged) bar.push(h("div", { class: "callout warn" }, t("관리자 권한 없이 읽을 수 있는 것만 보입니다(비밀번호 상태·sudo 권한·다른 계정의 키는 '확인 못 함'). 접속 계정의 비밀번호를 이 목록에서 [등록] 하면 관리자 권한으로 읽을 수 있습니다. "),
-        btn(t("관리자 권한으로 다시 읽기"), () => void load(true), "primary")));
+      const bar: Node[] = [...top(r.os ? h("span", { class: "muted" }, r.os) : null, btn(t("새로 고침"), () => void load())), f.sudo.el];
       const hint = ctl?.hint();
       if (hint) bar.push(hint);
       if (!r.accounts.length && !(ctl && ctl.list().length)) { f.main.replaceChildren(...bar, h("div", { class: "muted lg-pad" }, t("계정 정보를 읽지 못했습니다."))); return; }
@@ -531,7 +503,7 @@ export function renderAccounts(container: HTMLElement, ov: Overview, onReload: (
         const more = h("tr", { class: "acp-row" }, h("td", { colspan: ctl ? "7" : "5" }));
         const toggle = () => {
           const on = !more.isConnected;
-          if (on) { tr0.after(more); more.firstElementChild!.replaceChildren(...[accountNotes(a), canAct ? accountPanel(s.id, a.name, () => { open = a.name; void load(true); }) : null].filter((x): x is HTMLElement => !!x)); open = a.name; } else { more.remove(); open = null; }
+          if (on) { tr0.after(more); more.firstElementChild!.replaceChildren(...[accountNotes(a), canAct ? accountPanel(s.id, a.name, () => { open = a.name; void load(); }) : null].filter((x): x is HTMLElement => !!x)); open = a.name; } else { more.remove(); open = null; }
           tr0.classList.toggle("open", on);
         };
         tr0.classList.add("clickable");
@@ -550,7 +522,7 @@ export function renderAccounts(container: HTMLElement, ov: Overview, onReload: (
       h("td", { class: a.password === "empty" ? "bad" : a.password === "unknown" ? "muted" : "" }, PW[a.password]),
       h("td", {}, a.keys === null ? h("span", { class: "muted" }, t("확인 못 함")) : a.keys.length ? h("span", { title: a.keys.map((k) => `${k.kind} ${k.fingerprint} ${k.comment}`).join("\n") }, t("{0}개", a.keys.length)) : h("span", { class: "muted" }, t("없음"))),
       h("td", { class: a.last_login ? "" : "muted" }, a.last_login ?? (a.last_checked ? t("기록 없음") : t("확인 못 함"))));
-    void load(false);
+    void load();
   });
 }
 

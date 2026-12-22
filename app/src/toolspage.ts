@@ -1,6 +1,7 @@
 // "도구" page: handy command-line programs, whether the chosen server has them, and a button that installs
 // them with that server's own package manager. Nothing is hidden: every row shows the exact command.
 
+import { lacksAdmin, probeAdmin } from "./admin";
 import { api, errText, type Overview } from "./api";
 import { packageFor, installCommand, type ToolsInfo } from "./install-help";
 import { TOOL_GROUPS, type Tool } from "./tools-catalog";
@@ -31,10 +32,9 @@ export function renderTools(container: HTMLElement, ov: Overview) {
   const server = () => ov.servers.find((s) => s.id === chosen)!;
 
   // What was typed or ticked belongs to the ONE server it was entered for: it is cleared when another server is chosen.
-  const pick = h("select", { onchange: () => { chosen = pick.value; typedSudo = ""; keepOn = false; sameOn = false; void check(); } },
+  const pick = h("select", { onchange: () => { chosen = pick.value; void check(); } },
     ...serverOptions(ov.servers, chosen));
   const env = h("div", { class: "muted tl-env" });
-  const sudoBox = h("div", {});
   const list = h("div", {});
   const search = h("input", { type: "text", placeholder: t("도구 찾기"), value: filter, oninput: () => { filter = search.value; paint(); } });
   const only = h("input", { type: "checkbox", checked: onlyMissing, onchange: () => { onlyMissing = only.checked; paint(); } });
@@ -44,9 +44,6 @@ export function renderTools(container: HTMLElement, ov: Overview) {
 
   let info: ToolsInfo | null = null;
   let busy = false;
-  let typedSudo = "";
-  let keepOn = false; // "keep it encrypted for this server"
-  let sameOn = false; // "same as the login password"
   let checkToken = 0;
 
   const all = TOOL_GROUPS.flatMap((g) => g.tools);
@@ -61,6 +58,8 @@ export function renderTools(container: HTMLElement, ov: Overview) {
       const got = await fetchTools(chosen!);
       if (my !== checkToken) return; // another server was chosen meanwhile
       info = got;
+      if (!got.root) await probeAdmin(server()); // the kept password of the account, or a sudo that asks for nothing
+      if (my !== checkToken) return;
       env.textContent = t("{0} · 패키지 관리자: {1} · {2}", info.os ?? t("알 수 없는 운영체제"), info.pm ?? t("찾지 못함"), info.root ? t("root 로 접속 (sudo 불필요)") : t("일반 계정 (설치에는 sudo 필요)"));
     } catch (e) {
       if (my !== checkToken) return;
@@ -78,33 +77,10 @@ export function renderTools(container: HTMLElement, ov: Overview) {
     }
   }
 
-  /** Shown on the install buttons while no sudo password is saved or typed for a normal (non-root) account. */
-  const SUDO_TIP = t("sudo 권한이 필요합니다. 위에 sudo 비밀번호를 입력하세요.");
+  /** Shown on the install buttons of an account that cannot act as administrator. */
+  const SUDO_TIP = t("접속 계정에 쓸 수 있는 sudo 권한이 없습니다");
 
-  function needsPassword(): boolean {
-    return !!info && !info.root && !ov.sudo_servers.includes(chosen!) && !typedSudo && !sameOn;
-  }
-
-  function paintSudo() {
-    sudoBox.replaceChildren();
-    if (!info || info.root || ov.sudo_servers.includes(chosen!)) {
-      return;
-    }
-    const pw = h("input", { type: "password", autocomplete: "off", placeholder: t("sudo 비밀번호 (설치에만 사용, 저장 안 함)"), oninput: () => { typedSudo = pw.value; paintBulk(); } });
-    const keep = h("input", { type: "checkbox", checked: keepOn, onchange: () => { keepOn = keep.checked; } }) as HTMLInputElement;
-    pw.value = typedSudo;
-    const sv = server();
-    const isPw = ov.keys.find((k) => k.id === sv.key_id)?.kind === "password";
-    const same = h("input", { type: "checkbox", checked: sameOn, onchange: () => { sameOn = same.checked; paintBulk(); } }) as HTMLInputElement;
-    sudoBox.append(h("div", { class: "callout" },
-      h("div", {}, t("일반 계정이라 설치할 때 관리자(sudo) 비밀번호가 필요합니다.")),
-      h("div", { class: "tl-pw" }, pw),
-      isPw ? h("label", { class: "ssh-check" }, same, h("span", {}, t("접속 비밀번호와 같음")), ) : null,
-      h("label", { class: "ssh-check" }, keep, h("span", {}, t("이 서버용으로 암호화해 보관 (다음부터 묻지 않음)"))),
-    ));
-  }
-  const useSame = () => sameOn;
-  const wantKeep = () => keepOn;
+  const noAdmin = () => !!info && !info.root && lacksAdmin(server());
 
   function row(tool: Tool): HTMLElement {
     const missing = !!info && info.missing.has(tool.cmd);
@@ -119,7 +95,7 @@ export function renderTools(container: HTMLElement, ov: Overview) {
     const action = !known ? h("span", { class: "muted" }, "…")
       : !missing ? h("span", { class: "tl-ok" }, t("✓ 설치됨"))
       : !cmd ? h("span", { class: "muted", title: t("이 서버의 패키지 관리자를 알 수 없습니다") }, t("설치 불가"))
-      : needsInternet(h("button", { class: `btn small primary tl-inst ${needsPassword() ? "nosudo" : ""}`, title: needsPassword() ? SUDO_TIP : "", disabled: busy, onclick: () => void installMany([tool.cmd]) }, t("설치")));
+      : needsInternet(h("button", { class: `btn small primary tl-inst ${noAdmin() ? "nosudo" : ""}`, title: noAdmin() ? SUDO_TIP : "", disabled: busy, onclick: () => void installMany([tool.cmd]) }, t("설치")));
     return h("div", { class: `tl-row ${missing ? "missing" : ""}`, "data-cmd": tool.cmd },
       box,
       h("div", { class: "tl-main" },
@@ -137,15 +113,13 @@ export function renderTools(container: HTMLElement, ov: Overview) {
     const n = selected.size;
     bulk.textContent = n ? t("선택한 {0}개 설치", n) : t("선택한 것 설치");
     (bulk as HTMLButtonElement).disabled = busy || n === 0 || !info?.pm || isAirgap();
-    const lacks = !!info && needsPassword();
+    const lacks = !!info && noAdmin();
     bulk.classList.toggle("nosudo", lacks);
     bulk.title = isAirgap() ? airgapTip() : lacks ? SUDO_TIP : "";
-    // the per-row buttons follow the same state (typing the password turns them back on)
     for (const b of list.querySelectorAll<HTMLElement>(".tl-inst")) { b.classList.toggle("nosudo", lacks); b.title = lacks ? SUDO_TIP : ""; }
   }
 
   function paint() {
-    paintSudo();
     list.replaceChildren();
     if (!info) { list.append(h("div", { class: "muted" }, "…")); paintBulk(); return; }
     const q = filter.trim().toLowerCase();
@@ -165,27 +139,18 @@ export function renderTools(container: HTMLElement, ov: Overview) {
 
   async function installMany(cmds: string[]) {
     if (!info || !info.pm || !cmds.length || busy) return;
-    if (needsPassword()) { toast(t("먼저 sudo 비밀번호를 입력하세요"), "err"); return; }
+    if (noAdmin()) { toast(SUDO_TIP, "err"); return; }
     const pkgs = [...new Set(cmds.map((c) => packageFor(c, info!.pm).name))];
     busy = true;
     const label = cmds.length === 1 ? t("{0} 설치 중…", find(cmds[0]).name) : t("{0}개 설치 중…", cmds.length);
     status.replaceChildren(h("div", { class: "callout" }, h("span", { class: "tl-spin" }), t(" {0} 서버의 패키지 관리자가 내려받는 중이라 1분 이상 걸릴 수 있습니다.", label)));
     paint();
     const sv = server();
-    const pw = typedSudo || null;
     try {
-      const r = await api.installTools(sv.id, info.pm, pkgs, cmds, pw, useSame());
+      const r = await api.installTools(sv.id, info.pm, pkgs, cmds, null, false);
       if (r.admin === "need_password" || r.admin === "wrong_password" || r.admin === "no_sudo" || typeof r.admin === "object") {
         status.replaceChildren(h("div", { class: "callout bad" }, r.detail));
-        if (r.admin === "wrong_password") typedSudo = "";
       } else {
-        if ((pw || useSame()) && wantKeep() && r.have.length) {
-          try {
-            await api.sshdRegisterSudo(sv.id, pw, useSame());
-            if (!ov.sudo_servers.includes(sv.id)) ov.sudo_servers.push(sv.id);
-            typedSudo = ""; keepOn = false; sameOn = false;
-          } catch { /* the install itself worked */ }
-        }
         void afterInstall(r);
         return;
       }
@@ -221,6 +186,6 @@ export function renderTools(container: HTMLElement, ov: Overview) {
     h("h1", {}, t("🧰 운용 도구")),
     isAirgap() ? h("div", { class: "callout warn" }, t("폐쇄망 모드: 설치 버튼은 꺼져 있습니다. 서버에 이미 있는 도구가 무엇인지는 볼 수 있습니다.")) : null,
     h("div", { class: "sub" }, t("서버에 기본으로 없는 편리한 프로그램들입니다. [설치]를 누르면 그 서버의 패키지 관리자(apt·dnf 등)에 맞는 명령으로 설치합니다. 설치한 뒤에는 터미널 아래 도우미가 그 명령의 사용법을 설명합니다.")),
-    head, sudoBox, status, list));
+    head, status, list));
   void check();
 }

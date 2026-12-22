@@ -2,6 +2,7 @@
 // Every change goes through the safe procedure of the backend (backup, new-login check, automatic
 // undo on the server), so a wrong rule cannot lock the user out for good.
 
+import { probeAdmin } from "./admin";
 import { api, errText, type ChangeRecord, type FirewallStatus, type FwAction, type FwRule, type Overview } from "./api";
 import { adminProblem } from "./sshd";
 import { fetchTools } from "./workspace";
@@ -111,14 +112,15 @@ export function renderFirewall(container: HTMLElement, ov: Overview) {
     histEl.append(h("div", { class: "muted", style: "font-size:12px" }, t("이 PC 의 앱에서 바꾼 것만 기록됩니다(서버에서 직접 바꾼 것은 기록되지 않습니다). 기록은 암호화된 볼트 안에 보관되며 서버마다 최근 1000건까지 남습니다.")));
   }
 
-  async function openServer(id: string, typedSudo = "", message: HTMLElement | null = null) {
+  async function openServer(id: string, message: HTMLElement | null = null) {
     const server = servers.find((s) => s.id === id)!;
     void paintHistory(id);
     clear(statusEl);
     statusEl.append(h("div", { class: "muted lg-pad" }, t("서버에 연결해 방화벽 상태를 읽는 중…")));
     let st: FirewallStatus;
     try {
-      st = await api.firewallStatus(id, typedSudo || null, false);
+      await probeAdmin(server);
+      st = await api.firewallStatus(id, null, false);
     } catch (e) {
       if (chosen !== id) return;
       statusEl.replaceChildren(h("div", { class: "callout bad lg-pad" }, t("서버에 연결하지 못했습니다: {0}", errText(e))));
@@ -129,15 +131,9 @@ export function renderFirewall(container: HTMLElement, ov: Overview) {
 
     const problem = adminProblem(st.admin);
     if (problem) {
-      // Reading a firewall needs administrator rights: ask for the sudo password (kept only for this call).
-      const pw = h("input", { type: "password", autocomplete: "off", placeholder: t("sudo 비밀번호 (이번 조회·변경에만 사용)") }) as HTMLInputElement;
-      const go = () => { if (pw.value) void openServer(id, pw.value); };
-      pw.addEventListener("keydown", (e) => { if (e.key === "Enter") go(); });
       statusEl.append(
         h("div", { class: "fw-title" }, t("{0} 의 방화벽", server.name)),
-        h("div", { class: "callout warn" }, t("방화벽은 관리자 권한이 있어야 읽고 바꿀 수 있습니다. {0}", problem)),
-        h("div", { class: "callout lg-sudo" }, pw, h("button", { class: "btn small primary", type: "button", onclick: go }, t("조회")),
-          h("span", { class: "muted" }, t(" 계정 관리에서 접속 계정의 비밀번호를 등록해 두면 다음부터 묻지 않습니다."))));
+        h("div", { class: "callout warn" }, t("방화벽은 관리자 권한이 있어야 읽고 바꿀 수 있습니다. {0}", problem)));
       return;
     }
 
@@ -156,14 +152,14 @@ export function renderFirewall(container: HTMLElement, ov: Overview) {
       statusEl.querySelectorAll("button").forEach((b) => ((b as HTMLButtonElement).disabled = true));
       result.replaceChildren(say("muted", t("적용하고 새로 접속해 확인하는 중… (최대 1~2분)")));
       try {
-        const r = await api.firewallChange(id, st.backend, action, typedSudo || null, false);
+        const r = await api.firewallChange(id, st.backend, action, null, false);
         const head = { applied: t("✓ 적용했습니다"), not_applied: t("바꾸지 않았습니다"), rolled_back: t("원래대로 되돌렸습니다"), auto_restore_pending: t("확정하지 못했습니다") }[r.outcome];
         const msg = say(r.outcome === "applied" ? "ok" : r.outcome === "not_applied" ? "warn" : "bad", `${head} — ${r.detail}`);
         busy = false;
-        void openServer(id, typedSudo, msg);
+        void openServer(id, msg);
       } catch (e) {
         busy = false;
-        void openServer(id, typedSudo, say("bad", errText(e)));
+        void openServer(id, say("bad", errText(e)));
       }
     };
 
@@ -198,7 +194,7 @@ export function renderFirewall(container: HTMLElement, ov: Overview) {
           h("button", { class: "btn small", type: "button", onclick: () => { void copyText(st.raw ?? ""); toast(t("복사했습니다")); } }, t("복사"))),
           h("pre", { class: "fw-raw" }, st.raw));
       }
-      statusEl.append(installBox(id, typedSudo, (m) => void openServer(id, typedSudo, m)));
+      statusEl.append(installBox(id, (m) => void openServer(id, m)));
       return;
     }
 
@@ -343,7 +339,7 @@ export function renderFirewall(container: HTMLElement, ov: Overview) {
 }
 
 /** When neither ufw nor firewalld is there: offer to install ufw with the server's package manager. */
-function installBox(id: string, sudo: string, done: (m: HTMLElement) => void): HTMLElement {
+function installBox(id: string, done: (m: HTMLElement) => void): HTMLElement {
   const box = h("div", { class: "callout lg-sudo" }, h("span", { class: "muted" }, t("설치 가능 여부를 확인하는 중…")));
   void fetchTools(id).then((info) => {
     if (!info.pm) { box.replaceChildren(h("span", { class: "muted" }, t("이 서버의 패키지 관리자를 알 수 없어 여기서 설치할 수 없습니다. 직접 설치한 뒤 새로고침하세요."))); return; }
@@ -354,7 +350,7 @@ function installBox(id: string, sudo: string, done: (m: HTMLElement) => void): H
         if (!confirm(t("'{0}' 으로 ufw 를 설치합니다. (관리자 권한 필요)\n\n계속할까요?", pm))) return;
         box.replaceChildren(h("span", { class: "muted" }, t("설치하는 중… (최대 몇 분)")));
         try {
-          const r = await api.installTools(id, pm, ["ufw"], ["ufw"], sudo || null, false);
+          const r = await api.installTools(id, pm, ["ufw"], ["ufw"], null, false);
           done(h("div", { class: r.ok ? "callout" : "callout bad" }, r.ok ? t("✓ ufw 를 설치했습니다. 아래에서 '켜기'를 누르면 방화벽이 시작됩니다.") : t("설치하지 못했습니다: {0}", r.detail)));
         } catch (e) { done(h("div", { class: "callout bad" }, errText(e))); }
       } }, t("ufw 설치"))));
