@@ -287,16 +287,17 @@ export function accountsCtl(ov: Overview, server: Server, onReload: () => Promis
     const keyed = (isLogin && lk?.kind === "key") || !!reg?.key_id || (srv?.keys?.length ?? 0) > 0;
     const keyTip = [reg?.key_id ? t("ESS 가 만든 키: {0}", ov.keys.find((k) => k.id === reg.key_id)?.label ?? "") : "", isLogin && lk?.kind === "key" ? t("ESS 접속 키: {0}", lk.label) : "", srv?.keys?.length ? t("서버의 authorized_keys: {0}개", srv.keys.length) : ""].filter(Boolean).join("\n");
 
+    // one line: name, badges, role tags, 접속 중, UID·shell and the 비고/주의 mark side by side (wrapping only when the column is narrow)
     const nameCell = h("td", {},
       h("div", { class: "va-name" },
         isLogin ? h("span", { class: "va-crown", title: t("ESS가 이 서버에 접속할 때 쓰는 계정") }, "👑") : null,
         h("b", {}, name),
         privileged && srv ? sudoBadge(roles) : null,
         keyed ? h("span", { class: "va-key", title: keyTip }, "KEY") : null,
-        srv?.logged_in ? h("span", { class: "pill ok sr-on" }, t("접속 중")) : null),
-      h("div", { class: "muted small" }, srv ? `UID ${srv.uid} · ${srv.can_login ? srv.shell.split("/").pop() : t("로그인 셸 없음")}` : t("서버의 계정 목록에서 찾지 못했습니다"), reg?.note ? ` · ${reg.note}` : ""),
-      srv ? roleTags(roles, { sudo: false }) : null,
-      srv ? accountMark(srv) : null);
+        srv ? roleTags(roles, { sudo: false }) : null,
+        srv?.logged_in ? h("span", { class: "pill ok sr-on" }, t("접속 중")) : null,
+        h("span", { class: "muted small" }, srv ? `UID ${srv.uid} · ${srv.can_login ? srv.shell.split("/").pop() : t("로그인 셸 없음")}` : t("서버의 계정 목록에서 찾지 못했습니다"), reg?.note ? ` · ${reg.note}` : ""),
+        srv ? accountMark(srv) : null));
 
     // password
     let pwCell: HTMLElement;

@@ -2249,7 +2249,15 @@ pub async fn account_list(server: &Server, key: &KeyEntry, via: &[Hop], sudo_pas
     let _ = h.disconnect(russh::Disconnect::ByApplication, "", "en").await;
     let (out, privileged, admin) = res?;
     let facts = parse_facts(&out);
-    let accounts = if facts.complete { accounts_of(&facts) } else { Vec::new() };
+    // The account table is built from the first part of the script: if a later part (updates, ports, …) stopped on some
+    // distribution, the accounts that were already read are still shown. Nothing readable at all is an error with the reason.
+    if !facts.reached("inventory") {
+        let rc = facts.rc.map(|c| format!(", 종료 코드 {c}")).unwrap_or_default();
+        let said = if facts.noise.is_empty() { String::new() } else { format!(" 서버가 남긴 메시지: {}.", facts.noise.join(" / ")) };
+        let at = if facts.last_key.is_empty() { "점검 내용이 하나도 오지 않았습니다".to_string() } else { format!("멈춘 곳: ESS_{} 다음", facts.last_key) };
+        return Err(ess_core::Error::Remote(format!("서버에서 계정 정보를 끝까지 읽지 못했습니다 ({at}{rc}).{said}")));
+    }
+    let accounts = accounts_of(&facts);
     Ok(AccountList { accounts, privileged, admin, os: facts.os.clone() })
 }
 
@@ -2623,6 +2631,14 @@ ESS_SYSCTL=kernel.randomize_va_space 2\nESS_NTP=yes\nESS_APPARMOR=1\nESS_END\n";
         let r = build_report(&f, None, None, Admin::Root, true, "root", vec![]);
         assert!(r.notes.iter().any(|n| n.contains("데이터베이스 점검이 중간에 멈춰") && n.contains("종료 코드 2")), "{:?}", r.notes);
         assert!(r.sections.iter().any(|s| s.id == "system") && !r.sections.iter().any(|s| s.id == "db"));
+    }
+
+    #[test]
+    fn the_accounts_survive_a_later_part_of_the_script_stopping() {
+        let out = "ESS_UID=1000\nESS_BEGIN\nESS_OS=Fedora Linux 45\nESS_ACCT=alice:1000:/bin/bash:/home/alice\nESS_STAGE=inventory\nESS_PM=dnf\nESS_RC=1\n";
+        let f = parse_facts(out);
+        assert!(!f.complete && f.reached("inventory"), "the accounts part ended even though the script did not");
+        assert!(!parse_facts("ESS_UID=1000\nESS_BEGIN\nESS_RC=1\n").reached("inventory"));
     }
 
     #[test]

@@ -1280,8 +1280,11 @@ button.sr-base-i:hover { background: var(--panel-2); }
 .va-name { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
 .va-pw { display: flex; align-items: center; gap: 6px; white-space: nowrap; }
 .va-pw .mono { letter-spacing: 1px; }
-.va-pw > .btn { margin-left: 4px; }
-.va-pw > .muted, .va-pw > .bad { margin-left: 4px; }
+/* every cell of the 비밀번호 / 로그인 방식 columns starts at the column's left edge (as the heading does) and is as tall as a button */
+.va-pw, .va-lms { min-height: 28px; box-sizing: border-box; }
+.va-pw > .va-icon:first-child { margin-left: -4px; }
+.va-pw > .btn { height: 24px; box-sizing: border-box; display: inline-flex; align-items: center; }
+.va-pw > .muted, .va-pw > .bad { font-size: 13px; line-height: 24px; }
 .va-icon { background: none; border: 0; color: var(--muted); cursor: pointer; padding: 2px 4px; border-radius: 4px; display: inline-flex; }
 .va-icon:hover { color: var(--text); background: rgba(128,128,128,.18); }
 .va-mark.ok { color: #4ade80; }
@@ -1982,3 +1985,5 @@ body.srv-sorting { cursor: grabbing; user-select: none; }
 .va-lm.both { color: #60a5fa; border-color: color-mix(in srgb, #60a5fa 45%, var(--line)); }
 .va-lm.off, .va-lm.unk { color: var(--muted); }
 .va-lm-note { color: var(--muted); cursor: help; font-size: 12px; }
+.va-name > .sr-roles { display: contents; }
+.va-name > div.small { display: inline; }

@@ -515,7 +515,7 @@ export function renderAccounts(container: HTMLElement, ov: Overview, onReload: (
     };
     const paint = (r: AccountListReport) => {
       const bar: Node[] = [...top(r.os ? h("span", { class: "muted" }, r.os) : null, btn(t("새로 고침"), () => void load(r.privileged))), f.sudo.el];
-      if (!r.privileged) bar.push(h("div", { class: "callout warn" }, t("관리자 권한 없이 읽을 수 있는 것만 보입니다(비밀번호 상태·sudo 권한·다른 계정의 키는 '확인 못 함'). 접속 계정의 비밀번호를 이 목록에서 [ESS에 등록] 하면 관리자 권한으로 읽을 수 있습니다. "),
+      if (!r.privileged) bar.push(h("div", { class: "callout warn" }, t("관리자 권한 없이 읽을 수 있는 것만 보입니다(비밀번호 상태·sudo 권한·다른 계정의 키는 '확인 못 함'). 접속 계정의 비밀번호를 이 목록에서 [등록] 하면 관리자 권한으로 읽을 수 있습니다. "),
         btn(t("관리자 권한으로 다시 읽기"), () => void load(true), "primary")));
       const hint = ctl?.hint();
       if (hint) bar.push(hint);
