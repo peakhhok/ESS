@@ -2253,8 +2253,12 @@ pub async fn account_list(server: &Server, key: &KeyEntry, via: &[Hop], sudo_pas
     let h = connect(server, key, via, timeouts.connect, false).await?;
     let long = Duration::from_secs(90).max(timeouts.command);
     let res: Result<(String, bool, Admin)> = async {
-        if want_root {
-            match run_root(&h, SCRIPT, sudo_password, long).await? {
+        // An account whose sudo needs no password (a sandbox, a lab box) is read with administrator rights without asking
+        // for one. `sudo -n` only asks "may I?" and never reaches the password step, so it cannot count as a failed login.
+        let passwordless = !want_root && run(&h, "sudo -n true >/dev/null 2>&1 && echo ESS_SUDO_NOPASSWD", &[], timeouts.command).await.is_ok_and(|o| has(&o.stdout, "ESS_SUDO_NOPASSWD"));
+        if want_root || passwordless {
+            let pw = if want_root { sudo_password } else { None };
+            match run_root(&h, SCRIPT, pw, long).await? {
                 RootRun::Output(out) => return Ok((out, true, if server.user == "root" { Admin::Root } else { Admin::Sudo })),
                 RootRun::NoAdmin(a) => {
                     let o = run(&h, "sh -s", lf(SCRIPT).as_bytes(), long).await?;

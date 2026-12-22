@@ -3498,3 +3498,16 @@ fn how_sshd_treats_each_account_is_read_from_the_servers_own_sshd() {
     // an odd name is refused before anything runs
     assert!(rt().block_on(ess_ssh::account_login_rules(&fx.server, &fx.key, &[], &["a b".to_string()], Some(SUDO_PW), t)).is_err());
 }
+
+#[test]
+fn an_account_whose_sudo_needs_no_password_is_read_with_administrator_rights() {
+    // a sandbox's login account has `NOPASSWD: ALL`: the account list must not ask for a password it does not need
+    let Some(fx) = change_fixture_with("PubkeyAuthentication yes") else { return };
+    let tm = Timeouts::default();
+    let a = rt().block_on(ess_ssh::account_list(&fx.server, &fx.key, &[], None, tm)).unwrap();
+    assert!(!a.privileged, "a sudo that asks for a password is not used without one");
+    std::fs::write(format!("/etc/sudoers.d/ess-test-{}", fx.sshd.user), format!("{} ALL=(ALL) NOPASSWD: ALL\n", fx.sshd.user)).unwrap();
+    sh(&format!("chmod 440 /etc/sudoers.d/ess-test-{}", fx.sshd.user));
+    let a = rt().block_on(ess_ssh::account_list(&fx.server, &fx.key, &[], None, tm)).unwrap();
+    assert!(a.privileged && !a.accounts.is_empty(), "{:?} {}", a.admin, a.accounts.len());
+}
