@@ -1478,6 +1478,12 @@ async fn sandbox_create_run(app: AppHandle, state: &AppState, name: String, sour
             return Err(e(err));
         }
     };
+    // The sandbox's account is one ESS made, so it is registered from the start (key only: its password is locked and
+    // the vault keeps none); a failure here only leaves it for the user to register by hand.
+    {
+        let (s, sid) = (state.svc.clone(), added.server_id.clone());
+        let _ = blocking(move || s.account_add_keyonly(&sid, ess_core::sandbox::SANDBOX_USER, None)).await;
+    }
     let mut run = ess_ssh::sandbox::ScenarioRun::default();
     if !scenarios.is_empty() {
         sandbox_progress(&app, "scenarios", None);
