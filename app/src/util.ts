@@ -70,11 +70,12 @@ export interface ModalAction {
 }
 
 /** Show a modal dialog. Resolves with the index of the clicked action (or -1 when dismissed). */
-export function modal(title: string, content: Node, actions: ModalAction[], opts: { wide?: boolean } = {}): Promise<number> {
+export function modal(title: string, content: Node, actions: ModalAction[], opts: { wide?: boolean; corner?: boolean } = {}): Promise<number> {
   return new Promise((resolve) => {
     const body = h("div", { class: "modal-body" }, content);
     const footer = h("div", { class: "modal-actions" });
-    const box = h("div", { class: `modal ${opts.wide ? "wide" : ""}`, role: "dialog", "aria-modal": "true" }, h("h2", {}, title), body, footer);
+    const x = opts.corner ? h("button", { class: "modal-x", type: "button", title: t("닫기"), "aria-label": t("닫기"), onclick: () => { if (!running) close(-1); } }, "✕") : null;
+    const box = h("div", { class: `modal ${opts.wide ? "wide" : ""}${opts.corner ? " has-x" : ""}`, role: "dialog", "aria-modal": "true" }, x, h("h2", {}, title), body, footer);
     const overlay = h("div", { class: "overlay" }, box);
     const prevFocus = document.activeElement as HTMLElement | null;
 

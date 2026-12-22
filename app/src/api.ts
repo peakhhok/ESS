@@ -904,6 +904,7 @@ export const api = {
   passwordRotate: (keyId: string, policy: PasswordPolicy, sudoPassword: string | null) => invoke<PasswordRotationReport>("password_rotate", { keyId, policy, sudoPassword }),
   passwordPolicySet: (keyId: string, policy: PasswordPolicy | null) => invoke<void>("password_policy_set", { keyId, policy }),
   vaultAcctList: (serverId: string) => invoke<VaultAccount[]>("vaultacct_list", { serverId }),
+  vaultAcctAddKeyOnly: (serverId: string, user: string, policy: PasswordPolicy | null) => invoke<VaultAccount>("vaultacct_add_keyonly", { serverId, user, policy }),
   vaultAcctAdd: (serverId: string, user: string, password: string, note: string, policy: PasswordPolicy | null) => invoke<VaultAccount>("vaultacct_add", { serverId, user, password, note, policy }),
   vaultAcctUpdate: (serverId: string, accountId: string, note: string, policy: PasswordPolicy | null) => invoke<void>("vaultacct_update", { serverId, accountId, note, policy }),
   vaultAcctSetPassword: (serverId: string, accountId: string, password: string) => invoke<void>("vaultacct_set_password", { serverId, accountId, password }),

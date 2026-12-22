@@ -1843,6 +1843,13 @@ async fn vaultacct_add(state: State<'_, AppState>, server_id: String, user: Stri
     blocking(move || svc.account_add(&server_id, &user, &password, &note, policy)).await
 }
 
+/// Register an account the vault keeps no password for (a key-only one): what 편집 does for an account ESS did not know yet.
+#[tauri::command]
+async fn vaultacct_add_keyonly(state: State<'_, AppState>, server_id: String, user: String, policy: Option<ess_core::pwpolicy::PasswordPolicy>) -> R<service::AccountInfo> {
+    let svc = state.svc.clone();
+    blocking(move || svc.account_add_keyonly(&server_id, &user, policy)).await
+}
+
 #[tauri::command]
 async fn vaultacct_update(state: State<'_, AppState>, server_id: String, account_id: String, note: String, policy: Option<ess_core::pwpolicy::PasswordPolicy>) -> R<()> {
     let svc = state.svc.clone();
@@ -3897,6 +3904,7 @@ pub fn run() {
             password_reveal,
             vaultacct_list,
             vaultacct_add,
+            vaultacct_add_keyonly,
             vaultacct_update,
             vaultacct_set_password,
             vaultacct_remove,

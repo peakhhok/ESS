@@ -2060,3 +2060,9 @@ body.srv-sorting { cursor: grabbing; user-select: none; }
 .perm-tab:hover { color: inherit; }
 .perm-tab.active { color: inherit; border-bottom-color: var(--accent, #60a5fa); font-weight: 600; }
 .perm-body { flex: 1; min-height: 0; }
+
+/* a dialog with its ✕ in the top right corner */
+.modal.has-x { position: relative; }
+.modal-x { position: absolute; top: 10px; right: 12px; border: 0; background: transparent; color: var(--muted); font-size: 16px; line-height: 1; padding: 6px 8px; border-radius: 6px; cursor: pointer; }
+.modal-x:hover { color: inherit; background: rgba(255,255,255,.08); }
+.modal.has-x h2 { padding-right: 36px; }
