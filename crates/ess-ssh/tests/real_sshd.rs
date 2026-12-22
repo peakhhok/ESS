@@ -2273,11 +2273,21 @@ fn the_security_report_reads_a_real_server_and_says_what_it_could_not_check() {
     let report = |pw: Option<&str>| rt().block_on(ess_ssh::security_report(&f.server, &f.key, &[], pw, Timeouts::default())).unwrap();
     let grade = |r: &ess_ssh::SecurityReport, sec: &str, needle: &str| r.sections.iter().find(|s| s.id == sec).and_then(|s| s.checks.iter().find(|c| c.title.contains(needle))).map(|c| c.grade);
 
+    // The report reads this machine's own sshd settings. Where those refuse passwords altogether there is no
+    // password policy to grade and the section is left out on purpose; CI machines differ in this.
+    let takes_passwords = {
+        let out = std::process::Command::new("/usr/sbin/sshd").arg("-T").output().unwrap();
+        let t = String::from_utf8_lossy(&out.stdout).to_string();
+        let is = |line: &str| t.lines().any(|l| l == line);
+        !out.status.success() || is("passwordauthentication yes") || (is("kbdinteractiveauthentication yes") && is("usepam yes"))
+    };
+    let wanted: Vec<&str> = ["ssh", "firewall", "accounts", "login", "password", "updates", "ports", "system"].into_iter().filter(|id| takes_passwords || *id != "password").collect();
+
     // With the sudo password everything is read.
     let r = report(Some(SUDO_PW));
     assert!(r.privileged && r.admin == Admin::Sudo, "{:?} {:?}", r.admin, r.notes);
     // (the database section appears only on a machine that has a database, which this one may)
-    assert_eq!(r.sections.iter().map(|s| s.id.as_str()).filter(|id| *id != "db").collect::<Vec<_>>(), ["ssh", "firewall", "accounts", "login", "password", "updates", "ports", "system"]);
+    assert_eq!(r.sections.iter().map(|s| s.id.as_str()).filter(|id| *id != "db").collect::<Vec<_>>(), wanted);
     if let Some(db) = r.sections.iter().find(|s| s.id == "db") {
         eprintln!("db section on this machine: {:?}", db.checks.iter().map(|c| (c.grade, c.title.as_str())).collect::<Vec<_>>());
         assert!(db.checks.iter().all(|c| c.evidence.is_some()), "{db:#?}");
