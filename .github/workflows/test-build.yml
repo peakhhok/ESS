@@ -1,0 +1,61 @@
+name: Test build
+
+# A quick build to try a change on a real Windows PC before releasing it. Nothing is published: no tag, no release, no
+# update feed, so the in-app updater never sees it. The result is a zip on the run page (Actions -> this run -> Artifacts).
+#
+# Unsigned and untested on purpose (the real Release workflow tests and signs). Personal edition only; add `host` or `member`
+# in the "edition" input to try the organization apps.
+on:
+  workflow_dispatch:
+    inputs:
+      edition:
+        description: "Which app to build"
+        required: false
+        default: personal
+        type: choice
+        options: [personal, host, member]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: Build (${{ inputs.edition }}), unsigned
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      # --no-bundle: only the program itself, no installer (the slow part) and no update signature.
+      - name: Build the program
+        working-directory: app
+        env:
+          EDITION: ${{ inputs.edition }}
+        run: |
+          npm ci
+          case "$EDITION" in
+            host)   npx tauri build --no-bundle --config src-tauri/tauri.host.conf.json --features host ;;
+            member) npx tauri build --no-bundle --config src-tauri/tauri.member.conf.json --features member ;;
+            *)      npx tauri build --no-bundle ;;
+          esac
+      - name: Collect
+        env:
+          EDITION: ${{ inputs.edition }}
+        run: |
+          mkdir out
+          cp target/release/ess-app.exe "out/ESS-test-${EDITION}-${GITHUB_SHA::7}.exe" 2>/dev/null || cp ../target/release/ess-app.exe "out/ESS-test-${EDITION}-${GITHUB_SHA::7}.exe"
+          ls -l out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ESS-test-${{ inputs.edition }}-${{ github.sha }}
+          path: out/*.exe
+          retention-days: 7

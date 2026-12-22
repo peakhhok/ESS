@@ -151,10 +151,18 @@ if [ -d "$SUDD" ]; then
 fi
 
 # --- account inventory ---
-awk -F: '{print "ESS_ACCT=" $1 ":" $3 ":" $4 ":" $6 ":" $7}' /etc/passwd 2>/dev/null
+# (plain shell, no awk: a minimal image such as a fresh Fedora WSL rootfs may not have it, and without the account table the whole page would be empty)
+have awk || echo ESS_NOAWK=1
+while IFS=: read -r _n _p _u _g _c _h _s; do
+  case "$_u" in ''|*[!0-9]*) continue;; esac
+  echo "ESS_ACCT=$_n:$_u:$_g:$_h:$_s"
+done </etc/passwd 2>/dev/null
 getent group sudo wheel admin adm docker lxd libvirt disk ess-root ess-admins 2>/dev/null | sed 's/^/ESS_GRP=/'
 if [ -r /etc/shadow ]; then
-  awk -F: '{ s = ($2=="") ? "empty" : (substr($2,1,1)=="!" || substr($2,1,1)=="*") ? "locked" : "set"; print "ESS_SH=" $1 ":" s ":" $3 ":" $8 }' /etc/shadow 2>/dev/null
+  while IFS=: read -r _n _p _c _a _b _w _i _e _r; do
+    if [ -z "$_p" ]; then _st=empty; else case "$_p" in '!'*|'*'*) _st=locked;; *) _st=set;; esac; fi
+    echo "ESS_SH=$_n:$_st:$_c:$_e"
+  done </etc/shadow 2>/dev/null
 fi
 # accounts and sudo rules the organization part of ESS made (marked by its root-only marker files and in the
 # header of its own sudoers file), so the report can tell them from hand-made ones
@@ -176,7 +184,11 @@ if [ -r "$SUDF" ]; then
   cat "$SUDF" "$SUDD"/* 2>/dev/null | grep -vE '^[[:space:]]*(#|$|Defaults|[A-Z_]+_Alias|@include)' | head -40 | sed 's/^[[:space:]]*//;s/^/ESS_SUDORULE=/'
 fi
 have last && $T last -n 1 >/dev/null 2>&1 && echo ESS_LASTCMD=1
-awk -F: '($3>=1000 && $3<60000) || $3==0 || $7 ~ /\/(bash|sh|zsh|fish|ksh|csh|tcsh|dash|ash|rbash|mksh)$/ {print $1 ":" $6}' /etc/passwd 2>/dev/null | while IFS=: read u h; do
+while IFS=: read -r u _p _uid _g _c h _sh; do
+  case "$_uid" in ''|*[!0-9]*) continue;; esac
+  if { [ "$_uid" -ge 1000 ] && [ "$_uid" -lt 60000 ]; } || [ "$_uid" -eq 0 ]; then :; else
+    case "$_sh" in */bash|*/sh|*/zsh|*/fish|*/ksh|*/csh|*/tcsh|*/dash|*/ash|*/rbash|*/mksh) ;; *) continue;; esac
+  fi
   l=$($T last -w -n 1 "$u" 2>/dev/null | head -1)
   [ -n "$l" ] || l=$($T last -n 1 "$u" 2>/dev/null | head -1)
   case "$l" in "$u "*) echo "ESS_LAST=$u|$l";; esac
@@ -193,7 +205,7 @@ awk -F: '($3>=1000 && $3<60000) || $3==0 || $7 ~ /\/(bash|sh|zsh|fish|ksh|csh|tc
       echo "ESS_AKFILE=$u|unreadable"
     fi
   done
-done
+done </etc/passwd 2>/dev/null
 if have journalctl; then
   $T journalctl _COMM=sudo --since "-7 days" --no-pager -o short-iso 2>/dev/null | grep 'COMMAND=' | tail -n 300 | sed 's/^/ESS_SUDOLOG=/'
 else
@@ -1275,7 +1287,12 @@ fn ssh_section(ssh: Option<&SshdStatus>, privileged: bool) -> Section {
             checks.push(check(Grade::Info, "이 서버에서 sshd 를 찾지 못했습니다", "SSH 서버 프로그램이 없거나 일반적인 위치에 없습니다."));
         }
         _ => {
-            let why = if privileged { "sshd 설정을 읽지 못했습니다." } else { "SSH 설정의 실제 적용값은 관리자 권한이 있어야 읽을 수 있습니다." };
+            let why = match ssh.map(|s| &s.admin) {
+                // the reason sshd itself or sudo gave, when there is one
+                Some(a @ Admin::Failed(_)) => format!("sshd 설정을 읽지 못했습니다. {}", admin_text(a)),
+                _ if privileged => "sshd 설정을 읽지 못했습니다.".to_string(),
+                _ => "SSH 설정의 실제 적용값은 관리자 권한이 있어야 읽을 수 있습니다.".to_string(),
+            };
             checks.push(check(Grade::Unknown, "SSH 설정을 확인하지 못했습니다", why));
         }
     }
@@ -2089,6 +2106,9 @@ pub(crate) fn build_report(
     if let Some(e) = facts.env_label() {
         notes.push(format!("이 서버는 {e} 입니다. 이 환경에서 해당하지 않는 항목(접근 제한 장치, 시간 동기화, 읽기 전용 디스크 용량 등)은 \"해당 없음\"으로 두고 점수에서 뺐습니다."));
     }
+    if facts.raw.contains_key("NOAWK") {
+        notes.push("이 서버에는 awk 가 없어 일부 항목(비밀번호 정책, 파일 권한 등)을 읽지 못했습니다. awk(gawk) 를 설치하면 더 정확히 점검됩니다.".into());
+    }
     if !facts.complete {
         let missing: Vec<&str> = [("permissions", "계정"), ("login", "로그인 보호"), ("password", "비밀번호 정책"), ("updates", "업데이트"), ("ports", "열린 포트"), ("db", "데이터베이스"), ("system", "시스템")]
             .iter()
@@ -2639,6 +2659,31 @@ ESS_SYSCTL=kernel.randomize_va_space 2\nESS_NTP=yes\nESS_APPARMOR=1\nESS_END\n";
         let f = parse_facts(out);
         assert!(!f.complete && f.reached("inventory"), "the accounts part ended even though the script did not");
         assert!(!parse_facts("ESS_UID=1000\nESS_BEGIN\nESS_RC=1\n").reached("inventory"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_accounts_are_read_even_on_a_machine_without_awk() {
+        // a minimal image (a fresh Fedora WSL rootfs, say) can lack awk: the account table must not depend on it
+        let dir = std::env::temp_dir().join(format!("ess-noawk-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for d in ["/usr/bin", "/bin"] {
+            let Ok(rd) = std::fs::read_dir(d) else { continue };
+            for e in rd.flatten() {
+                let n = e.file_name().to_string_lossy().to_string();
+                if n.contains("awk") { continue; }
+                let _ = std::os::unix::fs::symlink(e.path(), dir.join(&n));
+            }
+        }
+        let o = std::process::Command::new("/bin/sh").arg("-c").arg(SCRIPT).env("PATH", &dir).output().unwrap();
+        let out = String::from_utf8_lossy(&o.stdout);
+        let f = parse_facts(&out);
+        assert!(f.raw.contains_key("NOAWK"), "the missing awk is noticed");
+        assert!(f.accts.iter().any(|a| a.0 == "root" && a.1 == 0), "root is read without awk: {out}");
+        assert!(accounts_of(&f).iter().any(|a| a.name == "root"));
+        let r = build_report(&f, None, None, Admin::Root, f.root, "root", vec![]);
+        assert!(r.notes.iter().any(|n| n.contains("awk")), "{:?}", r.notes);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
