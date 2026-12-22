@@ -240,9 +240,19 @@ export function accountsCtl(ov: Overview, server: Server, onReload: () => Promis
     const keepPw = h("input", { type: "password", autocomplete: "off", placeholder: t("(선택) 지금 쓰는 비밀번호를 볼트에 보관") }) as HTMLInputElement;
     const way = (box: HTMLInputElement, title: string, tip: string) => h("label", { class: "va-adopt-opt" }, box, h("span", {}, h("b", {}, title), h("span", { class: "muted small" }, ` — ${tip}`)));
     // a way in that the login method forbids is no way in: making a key turns 키 on there (and 비밀번호 for a password)
+    // One way chosen: that one is forced on in 로그인 방식 (it cannot be unticked). Both chosen: both on, and free to change.
+    // None chosen: the boxes are as the server has them.
     if (canLogin) {
-      mkKey.addEventListener("change", () => { if (mkKey.checked) lm.key.checked = true; });
-      mkPw.addEventListener("change", () => { if (mkPw.checked) lm.pw.checked = true; });
+      const k0 = lm.key.checked, p0 = lm.pw.checked;
+      const sync = () => {
+        const k = mkKey.checked, w = mkPw.checked;
+        lm.key.disabled = k && !w; lm.pw.disabled = w && !k;
+        if (k) lm.key.checked = true;
+        if (w) lm.pw.checked = true;
+        if (!k && !w) { lm.key.checked = k0; lm.pw.checked = p0; }
+      };
+      mkKey.addEventListener("change", sync);
+      mkPw.addEventListener("change", sync);
     }
     const wayField: Node | null = a ? null : noWay
       ? field(t("로그인 수단 만들기"), h("div", {},
