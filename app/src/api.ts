@@ -675,7 +675,9 @@ export interface SchedulesReport { report: DetailReport; admin: SshdAdmin | null
 export interface CertInfo { source: string; kind: "file" | "port"; subject: string; issuer: string; names: string[]; expires: number | null; days_left: number | null; self_signed: boolean }
 export interface CertsReport { certs: CertInfo[]; privileged: boolean; openssl: boolean; server_now: number; note: string | null }
 export interface CertsOutcome { report: CertsReport; admin: SshdAdmin | null }
-export interface AccountListReport { accounts: ServerAccount[]; privileged: boolean; admin: SshdAdmin; os: string | null }
+/** An account for a program, not a person (no login): listed apart so that "are they all locked?" can be seen at a glance. */
+export interface ServiceAccount { name: string; uid: number; shell: string; home: string; password: string; keys: number | null; flags: string[] }
+export interface AccountListReport { accounts: ServerAccount[]; services: ServiceAccount[]; privileged: boolean; admin: SshdAdmin; os: string | null }
 
 /** One line of the ESS 로그: something the user did in the app. */
 export interface ActivityEntry { at: number; kind: string; text: string; server?: string }

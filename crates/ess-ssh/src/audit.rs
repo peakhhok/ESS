@@ -92,7 +92,7 @@ pub use evidence::Evidence;
 mod db;
 #[path = "audit_extra.rs"]
 mod extra;
-pub use extra::{Account, AccountKey, Baseline};
+pub use extra::{Account, AccountKey, Baseline, ServiceAccount};
 use extra::*;
 
 // ---------------------------------------------------------------------------------------------
@@ -2242,6 +2242,8 @@ pub async fn security_report(
 #[derive(Debug, Clone, Serialize)]
 pub struct AccountList {
     pub accounts: Vec<Account>,
+    /// Accounts for programs (no login), apart from the people's accounts above.
+    pub services: Vec<ServiceAccount>,
     /// Read with administrator rights (shadow, sudoers, other users' keys).
     pub privileged: bool,
     pub admin: Admin,
@@ -2282,7 +2284,8 @@ pub async fn account_list(server: &Server, key: &KeyEntry, via: &[Hop], sudo_pas
         return Err(ess_core::Error::Remote(format!("서버에서 계정 정보를 끝까지 읽지 못했습니다 ({at}{rc}).{said}")));
     }
     let accounts = accounts_of(&facts);
-    Ok(AccountList { accounts, privileged, admin, os: facts.os.clone() })
+    let services = service_accounts_of(&facts);
+    Ok(AccountList { accounts, services, privileged, admin, os: facts.os.clone() })
 }
 
 #[cfg(test)]
@@ -2315,6 +2318,22 @@ ESS_SYSCTL=kernel.randomize_va_space 1\nESS_SYSCTL=net.ipv4.ip_forward 1\nESS_NT
 
     fn find<'a>(r: &'a SecurityReport, section: &str, needle: &str) -> Option<&'a Check> {
         r.sections.iter().find(|s| s.id == section)?.checks.iter().find(|c| c.title.contains(needle))
+    }
+
+    #[test]
+    fn service_accounts_are_listed_apart_and_checked_for_being_closed() {
+        let f = parse_facts(&SAMPLE.replace("ESS_END\n", "ESS_ACCT=daemon:2:2:/sbin:/usr/sbin/nologin\nESS_ACCT=nginx:990:990:/var/lib/nginx:/sbin/nologin\nESS_ACCT=ftp:14:50:/var/ftp:/bin/sh2\nESS_ACCT=hhok:1000:1000:/home/hhok:/bin/bash\nESS_SH=nginx:locked:19000:\nESS_SH=daemon:set:19000:\nESS_END\n"));
+        let people: Vec<String> = accounts_of(&f).into_iter().map(|a| a.name).collect();
+        assert!(!people.contains(&"nginx".to_string()) && !people.contains(&"daemon".to_string()), "{people:?}");
+        let svc = service_accounts_of(&f);
+        let nginx = svc.iter().find(|a| a.name == "nginx").expect("nginx");
+        assert!(nginx.flags.is_empty() && nginx.password == "locked", "{nginx:?}");
+        let daemon = svc.iter().find(|a| a.name == "daemon").expect("daemon");
+        assert!(daemon.flags.iter().any(|m| m.contains("비밀번호가 설정")), "{daemon:?}");
+        let ftp = svc.iter().find(|a| a.name == "ftp").expect("ftp");
+        assert!(ftp.flags.iter().any(|m| m.contains("로그인 막는 셸")), "{ftp:?}");
+        assert!(!svc.iter().any(|a| a.name == "hhok"), "people are not service accounts");
+        assert!(!svc[0].flags.is_empty() && svc.last().unwrap().flags.is_empty(), "the ones that need a look come first");
     }
 
     #[test]

@@ -327,6 +327,58 @@ fn org_account_note(label: &str, role: Option<bool>) -> String {
     }
 }
 
+/// An account that is there for a program, not for a person: no login shell, and nothing else that would let anyone in.
+/// Listed apart from the people's accounts so that "are the service accounts really locked?" can be checked at a glance.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct ServiceAccount {
+    pub name: String,
+    pub uid: u32,
+    pub shell: String,
+    pub home: String,
+    /// `set`, `locked`, `empty`, `none` or `unknown` (no administrator rights), as in [`Account::password`].
+    pub password: String,
+    /// SSH keys in `authorized_keys`; `None` when that could not be read.
+    pub keys: Option<usize>,
+    /// Things that need a look: a password or key on a service account, a shell that is neither a login nor a "no login".
+    pub flags: Vec<String>,
+}
+
+/// The shells that mean "this account is not for logging in".
+const NOLOGIN_SHELLS: &[&str] = &["nologin", "false", "true", "sync", "shutdown", "halt", ""];
+
+/// Every account that [`accounts_of`] leaves out, checked for being as closed as a service account should be.
+pub(crate) fn service_accounts_of(f: &Facts) -> Vec<ServiceAccount> {
+    let listed: Vec<String> = accounts_of(f).into_iter().map(|a| a.name).collect();
+    let mut out = Vec::new();
+    for (name, uid, _gid, home, shell) in &f.accts {
+        if listed.iter().any(|n| n == name) {
+            continue;
+        }
+        let base = shell.rsplit('/').next().unwrap_or(shell);
+        let password = match f.sh.get(name) {
+            Some((state, _, _)) => state.clone(),
+            None => (if f.shadow { "none" } else { "unknown" }).to_string(),
+        };
+        let nkeys = f.akeys.iter().filter(|(u, _)| u == name).count();
+        let keys = if f.ak_files.get(name) == Some(&false) { None } else { Some(nkeys) };
+        let mut flags = Vec::new();
+        if !NOLOGIN_SHELLS.contains(&base) {
+            flags.push(format!("로그인 셸도, 로그인 막는 셸(nologin)도 아닌 {shell} 입니다 — 무엇을 실행하는 계정인지 확인하세요"));
+        }
+        match password.as_str() {
+            "empty" => flags.push("비밀번호가 비어 있습니다 — 서비스 계정은 비밀번호가 잠겨 있어야 합니다".to_string()),
+            "set" => flags.push("비밀번호가 설정되어 있습니다 — 서비스 계정은 보통 잠겨 있어야 합니다 (직접 쓰는 계정이 아니라면 잠그세요)".to_string()),
+            _ => {}
+        }
+        if nkeys > 0 {
+            flags.push(format!("SSH 키가 {nkeys}개 등록되어 있습니다 — 서비스 계정에는 보통 없습니다"));
+        }
+        out.push(ServiceAccount { name: name.clone(), uid: *uid, shell: shell.clone(), home: home.clone(), password, keys, flags });
+    }
+    out.sort_by(|a, b| a.flags.is_empty().cmp(&b.flags.is_empty()).then(a.uid.cmp(&b.uid)).then(a.name.cmp(&b.name)));
+    out
+}
+
 const DAY: u64 = 86_400;
 
 pub(crate) fn accounts_of(f: &Facts) -> Vec<Account> {

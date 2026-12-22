@@ -1987,3 +1987,12 @@ body.srv-sorting { cursor: grabbing; user-select: none; }
 .va-lm-note { color: var(--muted); cursor: help; font-size: 12px; }
 .va-name > .sr-roles { display: contents; }
 .va-name > div.small { display: inline; }
+
+/* 계정 관리: 접힌 서비스 계정 목록 */
+.sr-svc { margin-top: 12px; padding: 0; }
+.sr-svc > summary { cursor: pointer; padding: 10px 14px; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.sr-svc[open] > summary { border-bottom: 1px solid var(--line, rgba(128,128,128,.25)); }
+.sr-svc .sr-acct-wrap { padding: 0 4px 6px; }
+.sr-svc table { width: 100%; table-layout: fixed; }
+.sr-svc th:nth-child(1) { width: 46%; } .sr-svc th:nth-child(2) { width: 9%; } .sr-svc th:nth-child(3) { width: 21%; } .sr-svc th:nth-child(4) { width: 12%; } .sr-svc th:nth-child(5) { width: 12%; }
+.sr-svc td { overflow-wrap: anywhere; }

@@ -4,7 +4,7 @@
 // are written to the ESS 로그. Nothing here is done by itself.
 
 import { bgEnd, bgRun, bgSet, bgStart } from "./bgtasks";
-import { api, errText, events, type VulnGrade, type VulnGroup, type VulnItem, type VulnOutcome, type VulnProgress, type VulnView, type ReportNote, type AccountListReport, type CertsReport, type ContainersReport, type OpResult, type Overview, type PkgUpdate, type Server, type ServerAccount, type ServiceUnit, type ServicesReport, type SshdAdmin, type UpdatesReport } from "./api";
+import { api, errText, events, type VulnGrade, type VulnGroup, type VulnItem, type VulnOutcome, type VulnProgress, type VulnView, type ReportNote, type AccountListReport, type CertsReport, type ContainersReport, type OpResult, type Overview, type PkgUpdate, type Server, type ServerAccount, type ServiceUnit, type ServicesReport, type ServiceAccount, type SshdAdmin, type UpdatesReport } from "./api";
 import { adminProblem } from "./sshd";
 import { accountPanel, accountNotes, accountMark } from "./accountpanel";
 import { paintServerList } from "./serverlist";
@@ -538,7 +538,7 @@ export function renderAccounts(container: HTMLElement, ov: Overview, onReload: (
         rows.push(tr0);
       }
       const thead = ctl ? ctl.head() : h("tr", {}, ...[t("계정"), t("권한"), t("비밀번호"), t("SSH 키"), t("마지막 로그인")].map((c) => h("th", {}, c)));
-      f.main.replaceChildren(...bar, h("div", { class: "sr-card sr-accts" }, h("div", { class: "sr-acct-wrap" }, h("table", { class: ctl ? "sr-acct va-table" : "sr-acct" }, h("thead", {}, thead), h("tbody", {}, ...rows)))));
+      f.main.replaceChildren(...bar, h("div", { class: "sr-card sr-accts" }, h("div", { class: "sr-acct-wrap" }, h("table", { class: ctl ? "sr-acct va-table" : "sr-acct" }, h("thead", {}, thead), h("tbody", {}, ...rows)))), serviceAccounts(r.services ?? [], r.privileged));
     };
     /** The plain row (no registered accounts: the temporary workspace of an organization login). */
     const legacyRow = (a: ServerAccount) => h("tr", { class: a.flags.length ? "flag" : "" },
@@ -551,6 +551,24 @@ export function renderAccounts(container: HTMLElement, ov: Overview, onReload: (
   });
 }
 
+
+/** The accounts that are there for programs (no login shell): folded away, with a one-line verdict on whether they are shut. */
+function serviceAccounts(list: ServiceAccount[], privileged: boolean): Node {
+  if (!list.length) return h("span");
+  const odd = list.filter((a) => a.flags.length).length;
+  const pw: Record<string, string> = { locked: t("잠김"), set: t("설정됨"), empty: t("비어 있음"), none: t("없음"), unknown: t("확인 못 함") };
+  const rows = list.map((a) => h("tr", { class: a.flags.length ? "flag" : "" },
+    h("td", {}, h("b", {}, a.name), a.flags.length ? h("div", { class: "small bad" }, a.flags.join(" · ")) : null),
+    h("td", { class: "mono" }, String(a.uid)),
+    h("td", { class: "mono" }, a.shell || "—"),
+    h("td", { class: a.password === "set" || a.password === "empty" ? "bad" : a.password === "unknown" ? "muted" : "" }, pw[a.password] ?? a.password),
+    h("td", { class: a.keys ? "bad" : "muted" }, a.keys === null ? t("확인 못 함") : a.keys ? t("{0}개", a.keys) : t("없음"))));
+  const head = h("summary", { class: "sr-svc-sum" }, t("서비스 계정"), " ", h("span", { class: "pill" }, String(list.length)), " ",
+    odd ? h("span", { class: "pill warn" }, t("확인 필요 {0}", odd)) : h("span", { class: "pill ok" }, privileged ? t("모두 잠겨 있음") : t("로그인 셸 없음")),
+    h("span", { class: "muted small" }, privileged ? t(" — 프로그램용 계정(로그인 셸 없음): 비밀번호·키가 막혀 있는지 봅니다") : t(" — 프로그램용 계정입니다. 관리자 권한으로 읽으면 비밀번호·키 상태까지 확인합니다")));
+  return h("details", { class: "sr-card sr-svc" }, head, h("div", { class: "sr-acct-wrap" }, h("table", { class: "sr-acct" },
+    h("thead", {}, h("tr", {}, ...[t("계정"), "UID", t("셸"), t("비밀번호"), t("SSH 키")].map((c) => h("th", {}, c)))), h("tbody", {}, ...rows))));
+}
 
 // ---------------------------------------------------------------- 🛡 취약점
 

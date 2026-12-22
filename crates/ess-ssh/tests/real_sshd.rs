@@ -3510,4 +3510,7 @@ fn an_account_whose_sudo_needs_no_password_is_read_with_administrator_rights() {
     sh(&format!("chmod 440 /etc/sudoers.d/ess-test-{}", fx.sshd.user));
     let a = rt().block_on(ess_ssh::account_list(&fx.server, &fx.key, &[], None, tm)).unwrap();
     assert!(a.privileged && !a.accounts.is_empty(), "{:?} {}", a.admin, a.accounts.len());
+    // and the SSH settings are read the same way: `sudo -S` with nothing on stdin is enough when no password is asked for
+    let st = rt().block_on(ess_ssh::sshd_status(&fx.server, &fx.key, &[], None, tm)).unwrap();
+    assert!(st.effective.is_some(), "{:?}", st.admin);
 }
