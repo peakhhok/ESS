@@ -4,6 +4,7 @@
 pub mod service;
 mod compare;
 mod rdp;
+mod rdp_cert;
 mod rdp_embed;
 mod osv;
 mod batchjob;
@@ -1203,6 +1204,52 @@ fn rdp_connect(state: State<AppState>, id: String) -> R<()> {
     let h = state.svc.rdp_host(&id).map_err(e)?;
     rdp::launch(&h)?;
     state.svc.activity("rdp", &format!("원격 데스크톱 연결: {} ({})", h.name, h.target()), None);
+    Ok(())
+}
+
+#[derive(serde::Serialize)]
+struct RdpCertCheck {
+    /// "trusted" (go on) | "new" | "changed" (ask) | "unchecked" (could not look: Windows checks as it always did)
+    state: &'static str,
+    name: String,
+    fingerprint: String,
+    previous: String,
+}
+
+/// Ask the PC for its certificate and compare it with the one accepted before.
+#[tauri::command]
+async fn rdp_cert_check(state: State<'_, AppState>, id: String) -> R<RdpCertCheck> {
+    let h = state.svc.rdp_host(&id).map_err(e)?;
+    let (host, port) = (h.host.clone(), h.port);
+    let looked = tauri::async_runtime::spawn_blocking(move || rdp_cert::probe(&host, port)).await.map_err(|e| e.to_string())?;
+    let done = |state| RdpCertCheck { state, name: String::new(), fingerprint: String::new(), previous: String::new() };
+    let Ok(seen) = looked else { return Ok(done("unchecked")) };
+    if seen.windows_trusts {
+        return Ok(done("trusted"));
+    }
+    let fingerprint = seen.fingerprint();
+    let previous = h.cert.clone().unwrap_or_default();
+    if previous == fingerprint {
+        rdp::trust_certificate(&h.host, h.port, &seen.sha1, &seen.sha256);
+        return Ok(done("trusted"));
+    }
+    if !previous.is_empty() {
+        state.svc.activity("rdp", &format!("원격 데스크톱 인증서가 바뀌었습니다: {} ({})", h.name, h.target()), None);
+    }
+    let answer = RdpCertCheck { state: if previous.is_empty() { "new" } else { "changed" }, name: seen.name.clone(), fingerprint, previous };
+    rdp_cert::pending().lock().map_err(|e| e.to_string())?.insert(id, seen);
+    Ok(answer)
+}
+
+/// The person accepted the certificate shown by the last check.
+#[tauri::command]
+fn rdp_cert_trust(state: State<AppState>, id: String, fingerprint: String) -> R<()> {
+    let h = state.svc.rdp_host(&id).map_err(e)?;
+    let seen = rdp_cert::pending().lock().map_err(|e| e.to_string())?.remove(&id);
+    let seen = seen.filter(|s| s.fingerprint() == fingerprint).ok_or("인증서를 다시 확인해 주세요")?;
+    state.svc.set_rdp_cert(&id, &fingerprint).map_err(e)?;
+    rdp::trust_certificate(&h.host, h.port, &seen.sha1, &seen.sha256);
+    state.svc.activity("rdp", &format!("원격 데스크톱 인증서를 신뢰했습니다: {} ({})", h.name, h.target()), None);
     Ok(())
 }
 
@@ -3914,6 +3961,8 @@ pub fn run() {
             rdp_embed_state,
             rdp_embed_close,
             rdp_embed_close_window,
+            rdp_cert_check,
+            rdp_cert_trust,
             console_open,
             console_open_now,
             terminal_break,

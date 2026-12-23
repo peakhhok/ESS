@@ -33,12 +33,23 @@ pub fn launch(host: &RdpHost) -> Result<(), String> {
     win::launch(host)
 }
 
+/// Enter an accepted certificate in Windows' own list of trusted PCs (what ticking "do not ask again" in its warning
+/// writes). Both `mstsc` and the control still compare the certificate they are shown with this one.
+#[cfg(not(windows))]
+pub fn trust_certificate(_host: &str, _port: u16, _sha1: &[u8; 20], _sha256: &[u8; 32]) {}
+
+#[cfg(windows)]
+pub fn trust_certificate(host: &str, port: u16, sha1: &[u8; 20], sha256: &[u8; 32]) {
+    win::trust_certificate(host, port, sha1, sha256)
+}
+
 #[cfg(windows)]
 mod win {
     use super::{utf16_blob, KEEP_SECS, MARK};
     use ess_core::RdpHost;
     use std::ptr::null_mut;
     use windows_sys::Win32::Foundation::FILETIME;
+    use windows_sys::Win32::System::Registry::{RegCloseKey, RegCreateKeyExW, RegQueryValueExW, RegSetValueExW, HKEY, HKEY_CURRENT_USER, KEY_QUERY_VALUE, KEY_SET_VALUE, REG_BINARY, REG_OPTION_NON_VOLATILE};
     use windows_sys::Win32::Security::Credentials::{CredDeleteW, CredEnumerateW, CredFree, CredReadW, CredWriteW, CREDENTIALW, CRED_PERSIST_SESSION, CRED_TYPE_GENERIC};
     use zeroize::Zeroize;
 
@@ -138,6 +149,29 @@ mod win {
         }
     }
 
+    /// The hash is SHA-1; where Windows already keeps a 32-byte one for this address it gets SHA-256 instead.
+    pub fn trust_certificate(host: &str, port: u16, sha1: &[u8; 20], sha256: &[u8; 32]) {
+        let mut names = vec![host.to_string()];
+        if port != 3389 {
+            names.push(format!("{host}:{port}"));
+        }
+        for name in names {
+            let (path, value) = (wide(&format!("Software\\Microsoft\\Terminal Server Client\\Servers\\{name}")), wide("CertHash"));
+            let mut key: HKEY = null_mut();
+            // SAFETY: `path` and `value` are zero-terminated and live through the calls; the key opened here is closed.
+            unsafe {
+                if RegCreateKeyExW(HKEY_CURRENT_USER, path.as_ptr(), 0, std::ptr::null(), REG_OPTION_NON_VOLATILE, KEY_QUERY_VALUE | KEY_SET_VALUE, std::ptr::null(), &mut key, null_mut()) != 0 {
+                    continue;
+                }
+                let mut size = 0u32;
+                let kept = RegQueryValueExW(key, value.as_ptr(), std::ptr::null(), null_mut(), null_mut(), &mut size) == 0;
+                let hash: &[u8] = if kept && size == 32 { sha256 } else { sha1 };
+                RegSetValueExW(key, value.as_ptr(), 0, REG_BINARY, hash.as_ptr(), hash.len() as u32);
+                RegCloseKey(key);
+            }
+        }
+    }
+
     pub fn launch(h: &RdpHost) -> Result<(), String> {
         sweep();
         let target = format!("TERMSRV/{}", h.host);
@@ -194,7 +228,7 @@ mod tests {
     #[cfg(not(windows))]
     #[test]
     fn it_says_plainly_that_this_is_for_windows() {
-        let h = ess_core::RdpHost { id: "1".into(), name: "x".into(), host: "h".into(), port: 3389, user: String::new(), domain: String::new(), note: String::new(), password: None };
+        let h = ess_core::RdpHost { id: "1".into(), name: "x".into(), host: "h".into(), port: 3389, user: String::new(), domain: String::new(), note: String::new(), password: None, cert: None };
         assert!(launch(&h).unwrap_err().contains("Windows"));
     }
 }

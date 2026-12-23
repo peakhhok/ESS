@@ -4,6 +4,7 @@
 import { api, errText, type RdpArea, type RdpHost } from "./api";
 import { clear, contextMenu, h, toast } from "./util";
 import { t } from "./i18n";
+import { rdpCertOk } from "./rdp";
 
 export interface RdpViewHooks {
   external: (x: RdpHost) => void;
@@ -143,6 +144,7 @@ export function createRdpView(hooks: RdpViewHooks) {
     render();
     const mine = generation;
     try {
+      if (!(await rdpCertOk(x)) || mine !== generation) return;
       await api.rdpEmbedOpen(x.id, area(x.id));
       // the vault was locked while the screen was being made
       if (mine !== generation) { await api.rdpEmbedCloseWindow(); return; }

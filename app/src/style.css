@@ -2196,3 +2196,5 @@ body.card-dragging, body.card-dragging * { cursor: grabbing !important; user-sel
 .rv-screen { flex: 1; min-height: 0; display: grid; place-items: center; }
 .rv-empty { text-align: center; padding: 20px; color: var(--muted); }
 .rv-note { color: var(--t-fg-fecaca); }
+.cert-row { display: grid; grid-template-columns: 110px minmax(0, 1fr); gap: 10px; margin: 6px 0; }
+.cert-row .mono { overflow-wrap: anywhere; }

@@ -32,6 +32,9 @@ pub struct RdpHost {
     /// Never sent to the screen: the list the UI gets has only `has_password`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub password: Option<Secret>,
+    /// SHA-256 (hex) of the certificate the person accepted for this address and port.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cert: Option<String>,
 }
 
 fn d_port() -> u16 { 3389 }
@@ -144,16 +147,28 @@ impl VaultData {
             if self.rdp.len() >= RDP_MAX {
                 return Err(Error::Invalid(format!("at most {RDP_MAX} hosts")));
             }
-            let h = RdpHost { id: new_id(), name, host, port: i.port, user, domain, note, password: pw(None) };
+            let h = RdpHost { id: new_id(), name, host, port: i.port, user, domain, note, password: pw(None), cert: None };
             let info = h.info();
             self.rdp.push(h);
             Ok(info)
         } else {
             let slot = self.rdp.iter_mut().find(|x| x.id == i.id).ok_or_else(|| Error::Invalid("no such host".into()))?;
             let old = slot.password.take();
-            *slot = RdpHost { id: i.id.clone(), name, host, port: i.port, user, domain, note, password: pw(old) };
+            // another address or port may be another PC: what was accepted no longer says anything
+            let cert = slot.cert.take().filter(|_| slot.host.eq_ignore_ascii_case(&host) && slot.port == i.port);
+            *slot = RdpHost { id: i.id.clone(), name, host, port: i.port, user, domain, note, password: pw(old), cert };
             Ok(slot.info())
         }
+    }
+
+    /// Remember the certificate accepted for a host.
+    pub fn set_rdp_cert(&mut self, id: &str, fingerprint: &str) -> Result<()> {
+        if fingerprint.len() != 64 || !fingerprint.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(Error::Invalid("not a certificate fingerprint".into()));
+        }
+        let slot = self.rdp.iter_mut().find(|x| x.id == id).ok_or_else(|| Error::Invalid("no such host".into()))?;
+        slot.cert = Some(fingerprint.to_ascii_lowercase());
+        Ok(())
     }
 
     pub fn delete_rdp(&mut self, id: &str) {
@@ -197,6 +212,18 @@ mod tests {
     }
 
     #[test]
+    fn an_accepted_certificate_stays_with_its_address_and_port_only() {
+        let mut d = VaultData::default();
+        let a = d.save_rdp(&input()).unwrap();
+        assert!(d.set_rdp_cert(&a.id, "xyz").is_err());
+        d.set_rdp_cert(&a.id, &"AB".repeat(32)).unwrap();
+        d.save_rdp(&RdpInput { id: a.id.clone(), user: "lee".into(), password: None, ..input() }).unwrap();
+        assert_eq!(d.rdp_host(&a.id).unwrap().cert.as_deref(), Some("ab".repeat(32).as_str()));
+        d.save_rdp(&RdpInput { id: a.id.clone(), port: 3390, password: None, ..input() }).unwrap();
+        assert!(d.rdp_host(&a.id).unwrap().cert.is_none());
+    }
+
+    #[test]
     fn the_password_is_kept_in_the_vault_data_but_never_in_what_the_screen_gets() {
         let mut d = VaultData::default();
         d.save_rdp(&input()).unwrap();
@@ -223,7 +250,7 @@ mod tests {
 
     #[test]
     fn the_target_and_login_name_are_built_for_mstsc() {
-        let h = |host: &str, port: u16, domain: &str| RdpHost { id: "1".into(), name: "x".into(), host: host.into(), port, user: "kim".into(), domain: domain.into(), note: String::new(), password: None };
+        let h = |host: &str, port: u16, domain: &str| RdpHost { id: "1".into(), name: "x".into(), host: host.into(), port, user: "kim".into(), domain: domain.into(), note: String::new(), password: None, cert: None };
         assert_eq!(h("10.0.0.8", 3389, "").target(), "10.0.0.8");
         assert_eq!(h("10.0.0.8", 3390, "").target(), "10.0.0.8:3390");
         assert_eq!(h("fe80::1", 3390, "").target(), "[fe80::1]:3390");
