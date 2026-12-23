@@ -4,10 +4,11 @@
 
 export interface Box { x: number; y: number; w: number; h: number }
 export interface Spec { id: string; min: { w: number; h: number }; def: Box }
-export interface Saved { boxes: Record<string, Box>; shown: string[] }
+/** `sized`: cards whose height the person set (the others that follow their content keep doing so). */
+export interface Saved { boxes: Record<string, Box>; shown: string[]; sized: string[] }
 
 export const COLS = 12;
-const KEY = "ess.dashLayout";
+const KEY = "ess.dashLayout"; // the dashboard's; other boards pass their own
 
 const clamp = (n: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, n));
 const isBox = (b: unknown): b is Box => !!b && typeof b === "object" && ["x", "y", "w", "h"].every((k) => Number.isFinite((b as Record<string, unknown>)[k]));
@@ -45,24 +46,25 @@ export function settle(specs: Map<string, Spec>, boxes: Record<string, Box>, ids
 export const rows = (boxes: Record<string, Box>, ids: readonly string[]) => Math.max(0, ...ids.map((id) => boxes[id].y + boxes[id].h));
 
 export function defaults(specs: readonly Spec[], shown: readonly string[]): Saved {
-  return { boxes: Object.fromEntries(specs.map((s) => [s.id, { ...s.def }])), shown: [...shown] };
+  return { boxes: Object.fromEntries(specs.map((s) => [s.id, { ...s.def }])), shown: [...shown], sized: [] };
 }
 
 /** What was saved, brought in line with today's cards (new cards get their default place, vanished ones are dropped). */
-export function load(specs: readonly Spec[], shownByDefault: readonly string[]): Saved {
+export function load(specs: readonly Spec[], shownByDefault: readonly string[], key = KEY): Saved {
   const base = defaults(specs, shownByDefault);
   try {
-    const raw = JSON.parse(localStorage.getItem(KEY) ?? "null") as { boxes?: Record<string, unknown>; shown?: unknown } | null;
+    const raw = JSON.parse(localStorage.getItem(key) ?? "null") as { boxes?: Record<string, unknown>; shown?: unknown; sized?: unknown } | null;
     if (raw && typeof raw === "object") {
       for (const s of specs) if (raw.boxes && isBox(raw.boxes[s.id])) base.boxes[s.id] = fit(s, raw.boxes[s.id] as Box);
       if (Array.isArray(raw.shown)) base.shown = specs.map((s) => s.id).filter((id) => (raw.shown as unknown[]).includes(id));
+      if (Array.isArray(raw.sized)) base.sized = specs.map((s) => s.id).filter((id) => (raw.sized as unknown[]).includes(id));
     }
   } catch { /* ignore */ }
   return base;
 }
-export function save(s: Saved) {
-  try { localStorage.setItem(KEY, JSON.stringify(s)); } catch { /* ignore */ }
+export function save(s: Saved, key = KEY) {
+  try { localStorage.setItem(key, JSON.stringify(s)); } catch { /* ignore */ }
 }
-export function reset() {
-  try { localStorage.removeItem(KEY); } catch { /* ignore */ }
+export function reset(key = KEY) {
+  try { localStorage.removeItem(key); } catch { /* ignore */ }
 }

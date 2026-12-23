@@ -11,6 +11,7 @@ import { renderRecHistory } from "./rechistory";
 import { renderStatDetail, showProcess } from "./statdetail";
 import { fmtBytes } from "./transfers";
 import { bar, fmtPct, fmtRate, fmtUptime, grade, histOf, push, spark, tempGrade } from "./statlib";
+import { HOLD_MS, holdDrag, onScrollbar } from "./board";
 import { CARD_IDS, COLS, fit, loadLayout, MIN, resetLayout, rows, saveLayout, settle, type Box, type CardId, type Layout } from "./statlayout";
 
 import { t } from "./i18n";
@@ -119,7 +120,7 @@ export function renderStatus(container: HTMLElement, ov: Overview) {
     const shown = shownCards();
     let editing = false;
     const editEl = h("div", { class: "st-edit" });
-    const editBtn = h("button", { class: "btn small", type: "button", title: t("보고 싶은 카드를 고르고 배치를 초기화합니다 (카드는 편집을 켜지 않아도 끌어서 옮기고 테두리로 크기를 바꿀 수 있습니다)"), onclick: () => { editing = !editing; paintEdit(); } }, t("✎ 편집"));
+    const editBtn = h("button", { class: "btn small", type: "button", title: t("카드를 빼거나 더하고 배치를 초기화합니다. 옮기기는 카드를 꾹 눌러 끌고, 크기는 오른쪽 아래 모서리를 끌면 됩니다(편집을 켜지 않아도 됩니다)."), onclick: () => { editing = !editing; paintEdit(); } }, t("✎ 편집"));
     const histBtn = h("button", { class: "btn small", type: "button", title: t("서버가 1분마다 적어 둔 로그로 지난 며칠의 그래프와 요약을 봅니다 (서버에 로그 수집기를 켜야 합니다)"), onclick: () => { detail = "history"; open(id); } }, t("📈 로그"));
     const errEl = h("div", {});
     const cpuEl = h("div", {});
@@ -144,6 +145,7 @@ export function renderStatus(container: HTMLElement, ov: Overview) {
     const bodies: Record<CardId, HTMLElement> = { cpu: cpuEl, mem: memEl, temp: tempEl, disk: diskEl, net: netEl, procs: procCard };
     // every card sits in a slot that is placed on the grid; the right and bottom edges and the corner resize it
     const slots = Object.fromEntries(CARD_IDS.map((c) => [c, h("div", { class: "st-slot", "data-card": c }, bodies[c],
+      h("button", { class: "dbw-x st-x", type: "button", title: t("이 카드 숨기기"), onclick: (e: Event) => { e.stopPropagation(); shown.delete(c); saveShown(shown); applyShown(); paintEdit(); } }, "✕"),
       h("div", { class: "st-rz r", title: t("끌어서 크기 조절") }), h("div", { class: "st-rz b", title: t("끌어서 크기 조절") }), h("div", { class: "st-rz", title: t("끌어서 크기 조절") }))])) as unknown as Record<CardId, HTMLElement>;
     const dash = h("div", { class: "st-dash" }, ...CARD_IDS.map((c) => slots[c]));
     const ghost = h("div", { class: "st-ghost", hidden: true });
@@ -179,60 +181,53 @@ export function renderStatus(container: HTMLElement, ov: Overview) {
     /** Drag a card (move) or its corner (resize); the others make room, and the grid cell it would take shows as a ghost. */
     function startDrag(id: CardId, mode: "move" | "resize", ev: PointerEvent, axis: "xy" | "x" | "y" = "xy") {
       if (stacked() || ev.button !== 0) return;
-      // outside "편집" a card is moved by pressing and dragging it (past a few pixels, so a plain click still opens it);
-      // buttons, fields, links and the process table keep working as they do
-      const lazy = mode === "move" && !editing;
-      if (lazy && (ev.target as HTMLElement).closest("input, button, select, textarea, a, th.sortable, tr.dt-click, .st-scroll")) return;
-      if (!lazy) ev.preventDefault();
+      // outside "편집" a card comes loose when it is pressed and held (so a click still opens it); buttons, fields,
+      // links and the process table keep working as they do
+      const hold = mode === "move" && !editing ? HOLD_MS : 0;
+      if (hold && ((ev.target as HTMLElement).closest("input, button, select, textarea, a, th.sortable, tr.dt-click, .st-scroll") || onScrollbar(ev))) return;
+      if (!hold) ev.preventDefault();
       const el = slots[id];
       const m = pitch();
       const from = { ...layout[id] };
-      const sx = ev.clientX, sy = ev.clientY;
       let trial = layout;
-      let active = !lazy;
-      const activate = () => { active = true; el.setPointerCapture(ev.pointerId); el.classList.add("dragging"); dash.classList.add("busy"); };
-      if (active) activate();
-      const move = (e: PointerEvent) => {
-        const dx = e.clientX - sx, dy = e.clientY - sy;
-        if (!active) { if (Math.hypot(dx, dy) < 6) return; activate(); }
-        let want: Box;
-        if (mode === "move") {
-          el.style.left = `${from.x * m.px + dx}px`; el.style.top = `${Math.max(0, from.y * m.py + dy)}px`;
-          want = { ...from, x: from.x + dx / m.px, y: from.y + dy / m.py };
-        } else {
-          // the right edge changes only the width, the bottom edge only the height, the corner both
-          const rx = axis === "y" ? 0 : dx, ry = axis === "x" ? 0 : dy;
-          const w = Math.max(MIN[id].w * m.col, from.w * m.col + (from.w - 1) * GAP + rx), hgt = Math.max(MIN[id].h * CELL_H, from.h * CELL_H + (from.h - 1) * GAP + ry);
-          el.style.width = `${w}px`; el.style.height = `${hgt}px`;
-          want = { ...from, w: from.w + rx / m.px, h: from.h + ry / m.py };
-        }
-        const snapped = fit(id, want);
-        trial = settle({ ...layout, [id]: snapped }, visible(), id);
-        applyLayout(trial, id);
-        place(ghost, trial[id]); ghost.hidden = false;
-      };
-      const end = () => {
-        window.removeEventListener("pointermove", move);
-        window.removeEventListener("pointerup", end);
-        window.removeEventListener("pointercancel", end);
-        if (!active) return; // it was only a click
-        justDragged = true; window.setTimeout(() => { justDragged = false; }, 60);
-        el.classList.remove("dragging"); dash.classList.remove("busy"); ghost.hidden = true;
-        layout = settle(trial, visible());
-        saveLayout(layout);
-        applyLayout(layout);
-      };
-      window.addEventListener("pointermove", move);
-      window.addEventListener("pointerup", end);
-      window.addEventListener("pointercancel", end);
+      holdDrag(el, ev, {
+        hold,
+        lift: () => { el.classList.add("dragging"); dash.classList.add("busy"); },
+        move: (dx, dy) => {
+          let want: Box;
+          if (mode === "move") {
+            el.style.left = `${from.x * m.px + dx}px`; el.style.top = `${Math.max(0, from.y * m.py + dy)}px`;
+            want = { ...from, x: from.x + dx / m.px, y: from.y + dy / m.py };
+          } else {
+            // the right edge changes only the width, the bottom edge only the height, the corner both
+            const rx = axis === "y" ? 0 : dx, ry = axis === "x" ? 0 : dy;
+            const w = Math.max(MIN[id].w * m.col, from.w * m.col + (from.w - 1) * GAP + rx), hgt = Math.max(MIN[id].h * CELL_H, from.h * CELL_H + (from.h - 1) * GAP + ry);
+            el.style.width = `${w}px`; el.style.height = `${hgt}px`;
+            want = { ...from, w: from.w + rx / m.px, h: from.h + ry / m.py };
+          }
+          const snapped = fit(id, want);
+          trial = settle({ ...layout, [id]: snapped }, visible(), id);
+          applyLayout(trial, id);
+          place(ghost, trial[id]); ghost.hidden = false;
+        },
+        end: (moved) => {
+          el.classList.remove("dragging"); dash.classList.remove("busy"); ghost.hidden = true;
+          if (!moved) return; // held, but never moved: still a click
+          justDragged = true; window.setTimeout(() => { justDragged = false; }, 60);
+          layout = settle(trial, visible());
+          saveLayout(layout);
+          applyLayout(layout);
+        },
+      });
     }
     for (const c of CARD_IDS) {
       slots[c].addEventListener("pointerdown", (e) => {
+        if ((e.target as HTMLElement).closest(".st-x")) return;
         const grip = (e.target as HTMLElement).closest(".st-rz");
         startDrag(c, grip ? "resize" : "move", e, grip?.classList.contains("r") ? "x" : grip?.classList.contains("b") ? "y" : "xy");
       });
       // while arranging, a click must not open the card's detail view
-      slots[c].addEventListener("click", (e) => { if (editing || justDragged) { e.stopPropagation(); e.preventDefault(); } }, true);
+      slots[c].addEventListener("click", (e) => { if (justDragged || (editing && !(e.target as HTMLElement).closest(".st-x"))) { e.stopPropagation(); e.preventDefault(); } }, true);
     }
     new ResizeObserver(() => { if (!dash.isConnected) return; applyLayout(layout); }).observe(dash);
 
@@ -248,7 +243,7 @@ export function renderStatus(container: HTMLElement, ov: Overview) {
           saveShown(shown); applyShown();
         } }), cardName(c))),
         h("span", { class: "spacer" }),
-        h("span", { class: "muted" }, stacked() ? t("창이 좁아 카드를 한 줄로 쌓아 보여 줍니다") : t("카드를 끌어 옮기고, 오른쪽·아래 테두리나 모서리를 끌어 크기를 바꿉니다")),
+        h("span", { class: "muted" }, stacked() ? t("창이 좁아 카드를 한 줄로 쌓아 보여 줍니다") : t("✕ 로 카드를 빼고 위 체크로 다시 넣습니다. 옮기기·크기 조절은 평소에도 됩니다")),
         h("button", { class: "btn small ghost", type: "button", onclick: () => { resetLayout(); layout = loadLayout(); relayout(); } }, t("배치 초기화")));
     }
     mainEl.replaceChildren(head, editEl, errEl, dash);

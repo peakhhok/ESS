@@ -3,7 +3,7 @@
 // due for rotation, how old the last backup is and what was done in ESS lately. Nothing here changes a server.
 
 import { api, errText, type ActivityEntry, type Overview, type OrgView, type SavedReportInfo, type Server, type VaultInfo, type VulnView } from "./api";
-import * as lay from "./dashlayout";
+import { createBoard, type Card } from "./board";
 import { band, distChart, trendChart } from "./dashcharts";
 import { edition } from "./edition";
 import { loadOrgForDashboard, orgDoorCard, orgGoTab, orgIsHost, orgIssuedCard, orgTodoItems } from "./orgpage";
@@ -314,138 +314,36 @@ export function renderDashboard(container: HTMLElement, ov: Overview, go: DashGo
   memo.addEventListener("input", () => { try { localStorage.setItem(MEMO, memo.value); } catch { /* ignore */ } });
   memoEl.append(h("div", { class: "db-card dbw-memo-card" }, h("div", { class: "db-card-h" }, h("b", {}, t("메모"))), memo));
 
-  // ---- the board: every block is a card that can be moved, resized, hidden and brought back
-  interface W { spec: lay.Spec; title: string; el: HTMLElement; org: boolean }
-  const W = (id: string, title: string, el: HTMLElement, min: [number, number], def: [number, number, number, number], org = false): W =>
-    ({ spec: { id, min: { w: min[0], h: min[1] }, def: { x: def[0], y: def[1], w: def[2], h: def[3] } }, title, el, org });
-  const widgets: W[] = [
-    W("o-tiles", t("조직 현황"), orgTiles, [4, 3], [0, 0, 12, 4], true),
-    W("todo", t("확인할 일"), todoBox, [4, 3], [0, 4, 12, 5], true),
-    W("t-servers", t("서버 수"), tileEls[0], [2, 3], [0, 9, 3, 4]),
-    W("t-score", t("보안 점검 평균"), tileEls[1], [2, 3], [3, 9, 3, 4]),
-    W("t-keys", t("교체 권장 키 (개수)"), tileEls[2], [2, 3], [6, 9, 3, 4]),
-    W("t-backup", t("마지막 백업"), tileEls[3], [2, 3], [9, 9, 3, 4]),
-    W("servers", t("서버 목록"), table, [5, 5], [0, 13, 8, 14]),
-    W("keys", t("교체 권장 키"), keysEl, [3, 4], [8, 13, 4, 6]),
-    W("log", t("최근 ESS 로그"), logEl, [3, 4], [8, 19, 4, 8]),
-    W("door", t("구성원 접속 창"), doorEl, [3, 4], [8, 27, 4, 8], true),
-    W("issued", t("최근 발급"), issuedEl, [3, 4], [8, 37, 4, 8], true),
-    W("trend", t("보안 점수 추이"), trendEl, [4, 6], [0, 27, 8, 10]),
-    W("dist", t("점수 분포"), distEl, [3, 6], [8, 45, 4, 10]),
-    W("bars", t("서버별 점수"), barsEl, [3, 4], [0, 55, 6, 9]),
-    W("stale", t("점검이 필요한 서버"), staleEl, [3, 4], [6, 55, 6, 9]),
-    W("vulns", t("취약점 요약"), vulnEl, [4, 4], [0, 64, 8, 9]),
-    W("memo", t("메모"), memoEl, [3, 4], [8, 64, 4, 9]),
+  // ---- the board: every block is a card that can be moved, resized, hidden and brought back (board.ts)
+  const orgOnly = new Set(["o-tiles", "todo", "door", "issued"]);
+  const C = (id: string, title: string, el: HTMLElement, min: [number, number], def: [number, number, number, number]): Card => ({ id, title, el, min, def });
+  const cards: Card[] = [
+    C("o-tiles", t("조직 현황"), orgTiles, [4, 3], [0, 0, 12, 4]),
+    C("todo", t("확인할 일"), todoBox, [4, 3], [0, 4, 12, 5]),
+    C("t-servers", t("서버 수"), tileEls[0], [2, 3], [0, 9, 3, 4]),
+    C("t-score", t("보안 점검 평균"), tileEls[1], [2, 3], [3, 9, 3, 4]),
+    C("t-keys", t("교체 권장 키 (개수)"), tileEls[2], [2, 3], [6, 9, 3, 4]),
+    C("t-backup", t("마지막 백업"), tileEls[3], [2, 3], [9, 9, 3, 4]),
+    C("servers", t("서버 목록"), table, [5, 5], [0, 13, 8, 14]),
+    C("keys", t("교체 권장 키"), keysEl, [3, 4], [8, 13, 4, 6]),
+    C("log", t("최근 ESS 로그"), logEl, [3, 4], [8, 19, 4, 8]),
+    C("door", t("구성원 접속 창"), doorEl, [3, 4], [8, 27, 4, 8]),
+    C("issued", t("최근 발급"), issuedEl, [3, 4], [8, 37, 4, 8]),
+    C("trend", t("보안 점수 추이"), trendEl, [4, 6], [0, 27, 8, 10]),
+    C("dist", t("점수 분포"), distEl, [3, 6], [8, 45, 4, 10]),
+    C("bars", t("서버별 점수"), barsEl, [3, 4], [0, 55, 6, 9]),
+    C("stale", t("점검이 필요한 서버"), staleEl, [3, 4], [6, 55, 6, 9]),
+    C("vulns", t("취약점 요약"), vulnEl, [4, 4], [0, 64, 8, 9]),
+    C("memo", t("메모"), memoEl, [3, 4], [8, 64, 4, 9]),
   ];
-  const specs = new Map(widgets.map((w) => [w.spec.id, w.spec]));
   const SHOWN = ["o-tiles", "todo", "t-servers", "t-score", "t-keys", "t-backup", "servers", "keys", "log", "door", "issued", "trend", "dist"];
-  let saved = lay.load(widgets.map((w) => w.spec), SHOWN);
-  let editing = false;
-  const avail = (id: string) => { const w = widgets.find((x) => x.spec.id === id)!; return !w.org || (edition === "host" && orgIsHost); };
-  const visible = () => saved.shown.filter(avail);
-  const CELL_H = 24, GAP = 12, STACK_BELOW = 860;
-
-  const board = h("div", { class: "dbboard" });
-  const ghost = h("div", { class: "dbw-ghost", hidden: true });
-  const slots = new Map<string, HTMLElement>();
-  for (const w of widgets) {
-    const id = w.spec.id;
-    slots.set(id, h("div", { class: "dbw", "data-w": id },
-      h("div", { class: "dbw-body" }, w.el),
-      h("div", { class: "dbw-edit" }, h("span", { class: "dbw-name" }, w.title), h("button", { class: "dbw-x", type: "button", title: t("이 카드 숨기기"), onclick: (e: Event) => { e.stopPropagation(); hide(id); } }, "✕")),
-      h("div", { class: "dbw-rz r", title: t("끌어서 크기 조절") }), h("div", { class: "dbw-rz b", title: t("끌어서 크기 조절") }), h("div", { class: "dbw-rz c", title: t("끌어서 크기 조절") })));
-  }
-  board.append(...widgets.map((w) => slots.get(w.spec.id)!), ghost);
-  const stacked = () => board.clientWidth < STACK_BELOW;
-  const pitch = () => { const col = (board.clientWidth - GAP * (lay.COLS - 1)) / lay.COLS; return { col, px: col + GAP, py: CELL_H + GAP }; };
-  const place = (el: HTMLElement, b: lay.Box) => {
-    const m = pitch();
-    el.style.left = `${b.x * m.px}px`; el.style.top = `${b.y * m.py}px`;
-    el.style.width = `${b.w * m.col + (b.w - 1) * GAP}px`; el.style.height = `${b.h * CELL_H + (b.h - 1) * GAP}px`;
-  };
-  function applyLayout(boxes: Record<string, lay.Box>, skip?: string) {
-    const ids = visible();
-    for (const w of widgets) slots.get(w.spec.id)!.hidden = !ids.includes(w.spec.id);
-    board.classList.toggle("stack", stacked());
-    if (stacked()) {
-      for (const sl of slots.values()) { const st = sl.style; st.left = st.top = st.width = st.height = ""; }
-      board.style.height = "";
-      [...ids].sort((a, b) => boxes[a].y - boxes[b].y || boxes[a].x - boxes[b].x).forEach((id) => board.append(slots.get(id)!));
-      board.append(ghost);
-      return;
-    }
-    for (const id of ids) if (id !== skip) place(slots.get(id)!, boxes[id]);
-    board.style.height = `${Math.max(1, lay.rows(boxes, ids)) * (CELL_H + GAP) - GAP}px`;
-  }
-  const relayout = () => { saved.boxes = lay.settle(specs, saved.boxes, visible()); applyLayout(saved.boxes); };
-  const hide = (id: string) => { saved.shown = saved.shown.filter((x) => x !== id); lay.save(saved); relayout(); paintTools(); };
-  const show = (id: string) => {
-    if (!saved.shown.includes(id)) saved.shown.push(id);
-    // a card that comes back goes to the bottom, where it does not push the others about
-    saved.boxes[id] = { ...saved.boxes[id], y: lay.rows(saved.boxes, visible().filter((x) => x !== id)), x: 0 };
-    lay.save(saved); relayout(); paintTools();
-    slots.get(id)?.scrollIntoView({ block: "nearest" });
-  };
-
-  function startDrag(id: string, mode: "move" | "resize", ev: PointerEvent, axis: "xy" | "x" | "y" = "xy") {
-    if (!editing || stacked() || ev.button !== 0) return;
-    ev.preventDefault();
-    const el = slots.get(id)!, spec = specs.get(id)!, m = pitch(), from = { ...saved.boxes[id] };
-    const sx = ev.clientX, sy = ev.clientY;
-    let trial = saved.boxes;
-    el.setPointerCapture(ev.pointerId); el.classList.add("dragging"); board.classList.add("busy");
-    const move = (e: PointerEvent) => {
-      const dx = e.clientX - sx, dy = e.clientY - sy;
-      let want: lay.Box;
-      if (mode === "move") {
-        el.style.left = `${from.x * m.px + dx}px`; el.style.top = `${Math.max(0, from.y * m.py + dy)}px`;
-        want = { ...from, x: from.x + dx / m.px, y: from.y + dy / m.py };
-      } else {
-        const rx = axis === "y" ? 0 : dx, ry = axis === "x" ? 0 : dy;
-        el.style.width = `${Math.max(spec.min.w * m.col, from.w * m.col + (from.w - 1) * GAP + rx)}px`;
-        el.style.height = `${Math.max(spec.min.h * CELL_H, from.h * CELL_H + (from.h - 1) * GAP + ry)}px`;
-        want = { ...from, w: from.w + rx / m.px, h: from.h + ry / m.py };
-      }
-      trial = lay.settle(specs, { ...saved.boxes, [id]: lay.fit(spec, want) }, visible(), id);
-      applyLayout(trial, id);
-      place(ghost, trial[id]); ghost.hidden = false;
-    };
-    const end = () => {
-      window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", end); window.removeEventListener("pointercancel", end);
-      el.classList.remove("dragging"); board.classList.remove("busy"); ghost.hidden = true;
-      saved.boxes = lay.settle(specs, trial, visible());
-      lay.save(saved); applyLayout(saved.boxes);
-    };
-    window.addEventListener("pointermove", move); window.addEventListener("pointerup", end); window.addEventListener("pointercancel", end);
-  }
-  for (const w of widgets) {
-    const id = w.spec.id, sl = slots.get(id)!;
-    sl.addEventListener("pointerdown", (e) => { if (!(e.target as HTMLElement).closest(".dbw-rz, .dbw-x")) startDrag(id, "move", e); });
-    sl.querySelector(".dbw-rz.r")!.addEventListener("pointerdown", (e) => startDrag(id, "resize", e as PointerEvent, "x"));
-    sl.querySelector(".dbw-rz.b")!.addEventListener("pointerdown", (e) => startDrag(id, "resize", e as PointerEvent, "y"));
-    sl.querySelector(".dbw-rz.c")!.addEventListener("pointerdown", (e) => startDrag(id, "resize", e as PointerEvent, "xy"));
-  }
-  new ResizeObserver(() => { if (board.isConnected) applyLayout(saved.boxes); }).observe(board);
-
-  // the tool strip next to the title: edit / add a card / back to the standard arrangement
-  const tools = h("span", { class: "db-tools" });
-  const paintTools = () => {
-    clear(tools);
-    board.classList.toggle("editing", editing);
-    if (!editing) { tools.append(h("button", { class: "btn small", type: "button", "data-act": "edit", title: t("카드를 옮기고, 크기를 바꾸고, 숨기거나 더 꺼낼 수 있습니다"), onclick: () => { editing = true; paintTools(); } }, t("✎ 카드 편집"))); return; }
-    const hidden = widgets.filter((w) => avail(w.spec.id) && !saved.shown.includes(w.spec.id));
-    const add = h("select", { class: "db-add", "aria-label": t("카드 추가"), disabled: !hidden.length, onchange: () => { if (add.value) show(add.value); } },
-      h("option", { value: "" }, hidden.length ? t("＋ 카드 추가…") : t("숨긴 카드 없음")), ...hidden.map((w) => h("option", { value: w.spec.id }, w.title))) as HTMLSelectElement;
-    tools.append(add,
-      h("button", { class: "btn small ghost", type: "button", "data-act": "reset", onclick: () => { lay.reset(); saved = lay.load(widgets.map((w) => w.spec), SHOWN); relayout(); paintTools(); } }, t("기본 배치로")),
-      h("button", { class: "btn small primary", type: "button", "data-act": "done", onclick: () => { editing = false; paintTools(); } }, t("완료")));
-  };
+  const made = createBoard({ key: "ess.dashLayout", cards, shown: SHOWN, available: (id) => !orgOnly.has(id) || (edition === "host" && orgIsHost) });
+  const board = made.el;
 
   container.append(h("div", { class: "page db" },
-    h("div", { class: "db-titlebar" }, h("h1", {}, t("🏠 대시보드")), clock, refreshBtn, h("span", { class: "spacer" }), tools),
+    h("div", { class: "db-titlebar" }, h("h1", {}, t("🏠 대시보드")), clock, refreshBtn, h("span", { class: "spacer" }), made.tools),
     board));
-  paintTools();
-  relayout();
+  made.relayout();
   paintOrgTiles(); paintTodo(); paintTiles(); paintTable(); paintSide(); paintExtra();
   void reload();
 }

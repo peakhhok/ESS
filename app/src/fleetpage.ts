@@ -2,6 +2,7 @@
 // section-by-section heat map, and the problems that several servers share. It only reads (the same read-only check
 // as the security report, one server at a time); fixing is still done in a server's own report.
 
+import { createBoard, type Card } from "./board";
 import { api, errText, type Grade, type Overview, type ReportNote, type SecurityReport, type Server } from "./api";
 import { adjusted, nkey, primeSecurityReport, problem, waives, type NoteMap } from "./securitypage";
 import { clear, fmtDateTime, h } from "./util";
@@ -112,7 +113,8 @@ function columns(rs: Result[]): { id: string; title: string }[] {
 export function renderFleet(container: HTMLElement, ov: Overview, go: (serverId: string, focus?: { section: string; title?: string }) => void) {
   clear(container);
   const servers = ov.servers.filter((s) => !s.jump_only).sort((a, b) => a.name.localeCompare(b.name));
-  const page = h("div", { class: "page fl-page" }, h("h1", {}, t("🧭 일괄 점검")),
+  const title = h("div", { class: "db-titlebar" }, h("h1", {}, t("🧭 일괄 점검")), h("span", { class: "spacer" }));
+  const page = h("div", { class: "page fl-page" }, title,
     h("div", { class: "sub" }, t("서버 여러 대를 차례로 점검해서 한 화면에 모아 봅니다. 읽기만 하며 서버를 바꾸지 않습니다. 고치는 것은 서버를 눌러 그 서버의 리포트에서 합니다.")));
   container.append(page);
   if (!servers.length) {
@@ -123,10 +125,22 @@ export function renderFleet(container: HTMLElement, ov: Overview, go: (serverId:
   for (const id of [...picked]) if (!servers.some((s) => s.id === id)) picked.delete(id);
 
   const controls = h("div", { class: "db-card fl-controls" });
-  const tiles = h("div", { class: "db-tiles" });
+  const tileEls = [0, 1, 2, 3].map(() => h("div", { class: "db-tiles" })); // one number per card
   const matrix = h("div", { class: "db-card fl-matrix" });
   const common = h("div", { class: "db-card fl-common" });
-  page.append(controls, tiles, matrix, common);
+  // the picker stays put; the numbers, the table and the shared problems are cards to arrange (board.ts)
+  const C = (id: string, cardTitle: string, el: HTMLElement, min: [number, number], def: [number, number, number, number], fit = false): Card => ({ id, title: cardTitle, el, min, def, fit });
+  const cards: Card[] = [
+    C("t-avg", t("평균 점수"), tileEls[0], [2, 3], [0, 0, 3, 4]),
+    C("t-low", t("가장 낮은 서버"), tileEls[1], [2, 3], [3, 0, 3, 4]),
+    C("t-bad", t("문제 항목"), tileEls[2], [2, 3], [6, 0, 3, 4]),
+    C("t-unchecked", t("점검 안 함 · 오래됨"), tileEls[3], [2, 3], [9, 0, 3, 4]),
+    C("matrix", t("서버 × 점검 영역"), matrix, [5, 4], [0, 4, 12, 6], true),
+    C("common", t("서버마다 나온 문제"), common, [4, 4], [0, 10, 12, 6], true),
+  ];
+  const board = createBoard({ key: "ess.fleetLayout", cards, shown: cards.map((c) => c.id) });
+  title.append(board.tools);
+  page.append(controls, board.el);
 
   const paintControls = () => {
     clear(controls);
@@ -171,7 +185,6 @@ export function renderFleet(container: HTMLElement, ov: Overview, go: (serverId:
   };
 
   const paintTiles = () => {
-    clear(tiles);
     const rows = servers.map((s) => ({ s, r: results.get(s.id) })).filter((x): x is { s: Server; r: Result } => !!x.r);
     const scored = rows.map((x) => ({ ...x, score: adjusted(x.r.report, x.r.notes).score }));
     const unchecked = servers.length - rows.length;
@@ -184,12 +197,12 @@ export function renderFleet(container: HTMLElement, ov: Overview, go: (serverId:
     const avg = scored.length ? Math.round(scored.reduce((a, x) => a + x.score, 0) / scored.length) : null;
     const low = scored.length ? scored.reduce((a, x) => (x.score < a.score ? x : a)) : null;
     const tile = (label: string, value: string, note: string, cls = "") => h("div", { class: `db-tile ${cls}` }, h("div", { class: "db-t-l muted" }, label), h("div", { class: "db-t-v" }, value), h("div", { class: "db-t-n muted" }, note));
-    tiles.append(
+    [
       tile(t("평균 점수"), avg === null ? "—" : t("{0}점", avg), avg === null ? t("아직 점검한 서버가 없습니다") : `${scoreLabel(avg)} · ${t("{0}대 기준", scored.length)}`, avg === null ? "" : scoreClass(avg)),
       tile(t("가장 낮은 서버"), low ? low.s.name : "—", low ? t("{0}점", low.score) : "", low ? scoreClass(low.score) : ""),
       tile(t("문제 항목"), t("✕ {0} · ⚠ {1}", bad, warn), unknown ? t("확인 못 한 항목 {0}개", unknown) : t("모든 항목을 읽었습니다"), bad ? "bad" : warn ? "warn" : rows.length ? "good" : ""),
       tile(t("점검 안 함 · 오래됨"), t("{0}대 · {1}대", unchecked, old), t("오래됨 = 30일 넘게 점검하지 않음"), unchecked || old ? "warn" : rows.length ? "good" : ""),
-    );
+    ].forEach((el, i) => tileEls[i].replaceChildren(el));
   };
 
   const paintMatrix = () => {
@@ -273,5 +286,6 @@ export function renderFleet(container: HTMLElement, ov: Overview, go: (serverId:
   const paintAll = () => { paintControls(); paintTiles(); paintMatrix(); paintCommon(); };
   repaintNow = () => { if (container.contains(page)) paintAll(); else repaintNow = null; };
   paintAll();
+  board.relayout();
   void loadSaved(servers).then(() => { if (container.contains(page)) paintAll(); });
 }

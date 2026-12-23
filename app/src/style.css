@@ -2158,3 +2158,20 @@ body.srv-sorting { cursor: grabbing; user-select: none; }
 /* 대시보드 편집: 카드 추가 칸이 제목 줄을 다 차지하지 않게, 한 줄로 쌓인 좁은 화면에서는 끌 수 없는 손잡이를 감춘다 */
 select.db-add { width: auto; max-width: 220px; }
 .dbboard.editing.stack .dbw-rz { display: none; }
+/* 카드 배치: 편집을 켜지 않아도 꾹 눌러 옮기고 모서리로 크기를 바꾼다 (대시보드·일괄 점검·서버 상태) */
+body.card-dragging, body.card-dragging * { cursor: grabbing !important; user-select: none !important; }
+.dbboard:not(.stack) .dbw-rz { display: block; position: absolute; z-index: 6; }
+.dbboard:not(.editing) .dbw-rz.r:hover { box-shadow: inset -3px 0 0 var(--accent); }
+.dbboard:not(.editing) .dbw-rz.b:hover { box-shadow: inset 0 -3px 0 var(--accent); }
+.dbboard:not(.editing) .dbw-rz.c { opacity: 0; transition: opacity .15s; }
+.dbboard:not(.editing) .dbw:hover .dbw-rz.c { opacity: .7; }
+.dbboard:not(.editing) .dbw .dbw-rz.c:hover { opacity: 1; }
+.dbboard:not(.stack) .db-card-h, .st-dash:not(.stack) .st-ct { cursor: grab; }
+.dbw.dragging { box-shadow: 0 10px 28px rgba(0,0,0,.5); border-radius: 10px; outline: 1px solid var(--accent); }
+/* 내용에 맞춰 높이가 정해지는 카드(일괄 점검) */
+.dbw.measuring, .dbw.measuring :is(.dbw-body, .db-card, .db-tiles, .db-tile) { height: auto !important; }
+.dbboard.stack .dbw.fit :is(.dbw-body, .db-card) { max-height: none; }
+.dbw .db-tiles { grid-template-columns: minmax(0, 1fr); }
+.st-dash .st-slot > button.st-x { display: none; }
+.st-dash.editing .st-slot > button.st-x.st-x { display: inline-flex; position: absolute; top: 6px; right: 6px; height: 24px; z-index: 5; pointer-events: auto; cursor: pointer; }
+.st-dash.stack .st-slot { position: relative; }
