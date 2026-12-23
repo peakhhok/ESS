@@ -384,7 +384,7 @@ fn an_old_unconfirmed_change_whose_timer_died_does_not_block_the_server_for_ever
     // As after a reboot that killed the server-side timer: the marker is still there, and old.
     let b = &fx.paths.sshd.backup_dir;
     // (set from Rust: busybox's touch has no relative dates)
-    std::fs::File::open(format!("{b}/pending")).unwrap().set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(1800)).unwrap();
+    std::fs::File::options().append(true).create(true).open(format!("{b}/pending")).unwrap().set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(1800)).unwrap();
     let again = fx.enrol();
     assert_eq!(again.outcome, ChangeOutcome::Applied, "{}", again.detail);
     fx.settle();
