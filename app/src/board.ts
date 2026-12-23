@@ -65,7 +65,8 @@ export interface Card {
 
 const CELL_H = 24, GAP = 12, STACK_BELOW = 860;
 
-export function createBoard(o: { key: string; cards: Card[]; shown: readonly string[]; available?: (id: string) => boolean }) {
+/** `stackBelow`: below this width the cards are a plain column (a board inside a narrower pane passes less). */
+export function createBoard(o: { key: string; cards: Card[]; shown: readonly string[]; available?: (id: string) => boolean; stackBelow?: number }) {
   const specs: lay.Spec[] = o.cards.map((c) => ({ id: c.id, min: { w: c.min[0], h: c.min[1] }, def: { x: c.def[0], y: c.def[1], w: c.def[2], h: c.def[3] } }));
   const specOf = new Map(specs.map((s) => [s.id, s]));
   let saved = lay.load(specs, o.shown, o.key);
@@ -84,7 +85,7 @@ export function createBoard(o: { key: string; cards: Card[]; shown: readonly str
   }
   board.append(...o.cards.map((c) => slots.get(c.id)!), ghost);
 
-  const stacked = () => board.clientWidth < STACK_BELOW;
+  const stacked = () => board.clientWidth < (o.stackBelow ?? STACK_BELOW);
   const pitch = () => { const col = (board.clientWidth - GAP * (lay.COLS - 1)) / lay.COLS; return { col, px: col + GAP, py: CELL_H + GAP }; };
   const place = (el: HTMLElement, b: lay.Box) => {
     const m = pitch();

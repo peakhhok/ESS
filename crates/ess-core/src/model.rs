@@ -499,7 +499,10 @@ pub struct ChangeRecord {
 impl VaultData {
     /// Insert or replace the note on one finding (`None`: remove it).
     pub fn set_report_note(&mut self, server_id: &str, section: &str, title: &str, status_reason: Option<(&str, &str)>, at: u64) -> Result<()> {
-        self.server(server_id)?;
+        // a Linux server, or a Windows entry (its report has marks too)
+        if self.rdp_host(server_id).is_none() {
+            self.server(server_id)?;
+        }
         self.report_notes.retain(|n| !(n.server_id == server_id && n.section == section && n.title == title));
         if let Some((status, reason)) = status_reason {
             if !matches!(status, "fixed" | "false_positive" | "accepted") {

@@ -461,7 +461,7 @@ function paintContent() {
   const osHooks = { reload, repaint: () => { paintContent(); paintNav(); } };
   const permPage = (linux: (box: HTMLElement) => void) => { const box = permBody(); osPage(box, autoOv, "accounts", t("👤 계정·권한"), () => linux(box), osHooks); };
   if (view === "dashboard") renderDashboard(content, autoOv, (page, id) => {
-    if (id) { if (page === "security" || page === "saved") chooseSecurityServer(id); else if (page === "status") { setOsKind("linux"); chooseStatusServer(id); } else if (page === "vulns") chooseOpsServer("vulns", id); }
+    if (id) { if (page === "security" || page === "saved") { setOsKind("linux"); chooseSecurityServer(id); } else if (page === "status") { setOsKind("linux"); chooseStatusServer(id); } else if (page === "vulns") chooseOpsServer("vulns", id); }
     if (page === "keys") { presetRotateDue(); view = "batch"; paintContent(); paintNav(); return; } // 교체 권장 키: 일괄 작업의 일괄 회전
     view = page; paintContent(); paintNav();
   });
@@ -479,7 +479,7 @@ function paintContent() {
   else if (view === "security" || view === "saved") renderSecurity(content, autoOv, (page, id, tool) => {
     if (page === "firewall") chooseFirewallServer(id); else { chooseToolsServer(id); if (tool) focusTool(tool); }
     view = page; paintContent(); paintNav();
-  }, view === "saved" ? "saved" : "check");
+  }, view === "saved" ? "saved" : "check", osHooks);
   else if (view === "fleet") renderFleet(content, autoOv, (id, focus) => { chooseSecurityServer(id, focus); view = "security"; paintContent(); paintNav(); });
   else if (view === "services") renderServices(content, autoOv);
   else if (view === "containers") renderContainers(content, autoOv);

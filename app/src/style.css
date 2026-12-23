@@ -2203,7 +2203,11 @@ body.card-dragging, body.card-dragging * { cursor: grabbing !important; user-sel
 .page > .os-tabs { max-width: 230px; padding: 0 0 12px; }
 .win-main .fw-head { flex: none; }
 .win-main .wm { padding: 0; }
-.wm-bar { display: flex; align-items: center; justify-content: flex-end; gap: 10px; margin-bottom: 10px; }
+.wm .dbw .db-card { overflow: auto; }
+.wm-body { padding: 10px 12px; }
+.wm-bar .db-tools { margin-right: auto; }
+.wm-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 10px; margin-bottom: 10px; }
+.wm-bar button { white-space: nowrap; flex: none; }
 .wm-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 10px; align-items: start; }
 .wm-cards.one { grid-template-columns: minmax(0, 1fr); }
 .wm-card { border: 1px solid var(--line); border-radius: 10px; background: var(--panel); padding: 10px 12px; min-width: 0; overflow-x: auto; }

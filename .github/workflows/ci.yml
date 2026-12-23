@@ -148,6 +148,8 @@ jobs:
           "ESS_WINRM_TEST_PASSWORD=$password" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
       - name: Status and accounts over WinRM
         run: cargo test -p ess-core winrm -- --ignored --nocapture
+      - name: Security report over WinRM
+        run: cargo test -p ess-ssh --lib a_windows_server_is_checked -- --ignored --nocapture
 
   build-windows:
     name: Windows installer

@@ -1662,7 +1662,10 @@ impl Service {
             }
             let meta = ess_core::reportstore::Meta {
                 server_id: server_id.to_string(),
-                server_name: v.data.server(server_id)?.name.clone(),
+                server_name: match v.data.rdp_host(server_id) {
+                    Some(h) => h.name.clone(),
+                    None => v.data.server(server_id)?.name.clone(),
+                },
                 at: now(),
                 score: report.get("score").and_then(|x| x.as_u64()).unwrap_or(0).min(100) as u8,
                 good: count("good"),
@@ -2057,11 +2060,14 @@ impl Service {
     }
 
     pub fn delete_rdp(&self, id: &str) -> Result<Vec<ess_core::RdpInfo>> {
-        self.with_vault_mut(|v| {
+        let list = self.with_vault_mut(|v| {
             v.data.delete_rdp(id);
             v.save(&self.path)?;
             Ok(v.data.rdp_infos())
-        })
+        })?;
+        // its saved reports go with it, as a removed server's do
+        let _ = ess_core::reportstore::delete_server(&self.report_root(), id);
+        Ok(list)
     }
 
     /// Keep the certificate the person accepted for a host.

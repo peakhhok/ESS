@@ -44,10 +44,12 @@ mod tools;
 mod serial;
 mod terminal;
 mod vi;
+mod winaudit;
 
 pub use groups::{dir_sizes, fs_usage, group_act, groups_list, DirSize, DirSizes, FsMount, GroupAction, GroupInfo, GroupsReport, UserBrief};
 pub use account::{account_act, account_history, account_info, name_ok as account_name_ok, AccountAction, AccountInfo, AccountReport, HomeAction, InfoSection, Verdict};
 pub use aiexec::{run_command, ExecResult, RunRequest};
+pub use winaudit::{judge as judge_windows, windows_security_report};
 pub use audit::{account_list, facts_script, leave_out_internet_items, security_report, AccountList, Check, Grade, SecurityReport, Section};
 pub use batch::{batch_run, local_rel, MAX_FILE as BATCH_MAX_FILE, MAX_FILES as BATCH_MAX_FILES, BatchOutcome, BatchSpec, Fetched, IfExists, Put, Send as BatchSend, Skipped};
 pub use browse::{download, Access, safe_local_component, Browser, DownloadReport, DownloadRequest, Entry, Listing};

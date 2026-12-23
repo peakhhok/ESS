@@ -22,20 +22,24 @@ let picked: string | null = null;
 export interface OsHooks { reload: () => Promise<void>; repaint: () => void }
 let reload: () => Promise<void> = async () => {};
 
-function edit(x: RdpHost | undefined) {
+/** Add or change a Windows entry; what was read with the old values is dropped and the page is drawn again. */
+export function winEdit(x: RdpHost | undefined) {
   void rdpEdit(x, (_list, edited) => {
     if (edited) manage.forget(edited);
     void reload();
   });
 }
 
-const manage = createWinManage({ edit: (x) => edit(x) });
+const manage = createWinManage({ edit: (x) => winEdit(x) });
 
 /** The vault locked, or an entry changed elsewhere: what was read is dropped. */
 export const winClear = () => { manage.clear(); picked = null; };
 export const winForget = (id: string) => manage.forget(id);
 
-function osTabs(ov: Overview, change: () => void): HTMLElement {
+/** A page that draws its own Windows side (보안 리포트) says how to reload after an entry is edited. */
+export const useOsHooks = (hooks: OsHooks) => { reload = hooks.reload; };
+
+export function osTabs(ov: Overview, change: () => void): HTMLElement {
   const tab = (k: OsKind, label: string, n: number) => h("button", {
     class: `kind-tab ${kind === k ? "on" : ""}`, type: "button", "data-os": k,
     onclick: () => { if (kind === k) return; setOsKind(k); change(); },
@@ -64,11 +68,11 @@ function windowsSide(box: HTMLElement, ov: Overview, what: WinWhat, title: strin
       manage.show(null, null);
       head.after(h("div", { class: "lg-pad" },
         h("p", { class: "muted" }, t("저장된 Windows 서버가 없습니다. 주소와 관리자 계정을 넣으면 설치 없이 읽어 옵니다.")),
-        h("button", { class: "btn small primary", type: "button", onclick: () => edit(undefined) }, t("Windows 서버 추가"))));
+        h("button", { class: "btn small primary", type: "button", onclick: () => winEdit(undefined) }, t("Windows 서버 추가"))));
       return;
     }
     head.append(h("div", { class: "fw-title" }, `${title} — ${x.name}`), h("span", { class: "spacer" }),
-      h("button", { class: "btn small ghost", type: "button", onclick: () => edit(x) }, t("편집")));
+      h("button", { class: "btn small ghost", type: "button", onclick: () => winEdit(x) }, t("편집")));
     manage.show(x, what);
   };
   paint();

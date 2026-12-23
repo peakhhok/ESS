@@ -19,6 +19,8 @@ import { paintServerList } from "./serverlist";
 import { accountPanel, accountNotes, accountMark } from "./accountpanel";
 
 import { t, tr } from "./i18n";
+import { osKind, osTabs, useOsHooks, winEdit, type OsHooks } from "./winpage";
+import { winFailure } from "./winmanage";
 type Target = "firewall" | "tools";
 
 const GRADE: Record<Grade, { icon: string; label: string }> = {
@@ -50,11 +52,18 @@ let lastFix: { id: string; title: string; label: string; detail: string } | null
 export function adjusted(r: SecurityReport, notes: NoteMap): { score: number; waived: number } {
   let score = r.score;
   let waived = 0;
+  let judged = 0; // waived items that were counted as not passing
   for (const s of r.sections) for (const c of s.checks) {
     if (problem(c.grade) && waives(notes.get(nkey(s.id, c.title)))) {
       waived++;
+      if (c.grade !== "unknown") judged++;
       score += c.grade === "bad" ? 12 : c.grade === "warn" ? 4 : 0;
     }
+  }
+  // a Windows report: the share of the judged items that pass, the waived ones left out
+  if (r.ratio) {
+    const all = r.good + r.warn + r.bad - judged;
+    return { score: all > 0 ? Math.floor((r.good * 100) / all) : judged ? 100 : r.score, waived };
   }
   return { score: Math.min(100, score), waived };
 }
@@ -175,31 +184,50 @@ export function reportText(name: string, r: SecurityReport, at: number, keys: Ke
 }
 
 /** `check`: run a check and show it. `saved`: the list of reports kept from earlier checks (opened read-only). */
-export function renderSecurity(container: HTMLElement, ov: Overview, go: (page: Target, serverId: string, tool?: string) => void, mode: "check" | "saved" = "check") {
+/** What was picked last on each side of the Linux | Windows switch. */
+const lastPick: Record<string, string | null> = { linux: null, windows: null };
+
+export function renderSecurity(container: HTMLElement, ov: Overview, go: (page: Target, serverId: string, tool?: string) => void, mode: "check" | "saved", hooks: OsHooks) {
   clear(container);
   const savedMode = mode === "saved";
   const title = savedMode ? t("🗂 저장된 리포트") : t("🔍 보안 리포트");
-  const servers = [...ov.servers].sort((a, b) => Number(a.jump_only) - Number(b.jump_only) || a.name.localeCompare(b.name));
+  // the member-only workspace has no saved Windows entries
+  const win = !ov.workspace && osKind() === "windows";
+  useOsHooks(hooks);
+  const linux = [...ov.servers].sort((a, b) => Number(a.jump_only) - Number(b.jump_only) || a.name.localeCompare(b.name));
+  const windows = [...(ov.rdp ?? [])].sort((a, b) => a.name.localeCompare(b.name));
+  const servers: { id: string; name: string; host: string }[] = win ? windows : linux;
+  if (!servers.some((s) => s.id === chosen)) chosen = lastPick[win ? "windows" : "linux"];
   if (!servers.length) {
-    container.append(h("div", { class: "page" }, h("h1", {}, title), h("div", { class: "sub" }, t("서버를 먼저 추가하세요. 서버를 고르면 방화벽·SSH·계정·로그인 보호·업데이트·열린 포트를 한 번에 점검합니다."))));
+    const page = h("div", { class: "page" }, ov.workspace ? null : osTabs(ov, hooks.repaint), h("h1", {}, title),
+      h("div", { class: "sub" }, win ? t("저장된 Windows 서버가 없습니다. 주소와 관리자 계정을 넣으면 설치 없이 점검합니다.") : t("서버를 먼저 추가하세요. 서버를 고르면 방화벽·SSH·계정·로그인 보호·업데이트·열린 포트를 한 번에 점검합니다.")),
+      win ? h("button", { class: "btn small primary", type: "button", onclick: () => winEdit(undefined) }, t("Windows 서버 추가")) : null);
+    container.append(page);
     return;
   }
   const listEl = h("div", { class: "lg-servers" });
   const mainEl = h("div", { class: "lg-main sr-main" });
-  container.append(h("div", { class: "lg" }, h("div", { class: "lg-side" }, h("div", { class: "lg-title" }, title), listEl), mainEl));
+  container.append(h("div", { class: "lg" }, h("div", { class: "lg-side" }, h("div", { class: "lg-title" }, title), ov.workspace ? null : osTabs(ov, hooks.repaint), listEl), mainEl));
 
+  const pick = (id: string) => { chosen = id; lastPick[win ? "windows" : "linux"] = id; openAcct = null; paintList(); void (savedMode ? openSaved(id) : open(id)); };
+  const mini = (id: string) => {
+    const c = savedMode ? undefined : cache.get(id);
+    if (!c) return null;
+    const sc = adjusted(c.report, noteCache.get(id) ?? new Map()).score;
+    return h("span", { class: `pill sr-mini ${scoreClass(sc)}`, title: t("{0} 점검", ago(c.at)) }, String(sc));
+  };
   const paintList = () => {
     clear(listEl);
-    paintServerList(listEl, servers, chosen, (s) => { chosen = s.id; openAcct = null; paintList(); void (savedMode ? openSaved(s.id) : open(s.id)); }, paintList, (s) => {
-      const c = savedMode ? undefined : cache.get(s.id);
-      if (!c) return null;
-      const sc = adjusted(c.report, noteCache.get(s.id) ?? new Map()).score;
-      return h("span", { class: `pill sr-mini ${scoreClass(sc)}`, title: t("{0} 점검", ago(c.at)) }, String(sc));
-    });
+    if (!win) { paintServerList(listEl, linux, chosen, (s) => pick(s.id), paintList, (s) => mini(s.id)); return; }
+    for (const x of windows) {
+      listEl.append(h("button", { class: `lg-server ${chosen === x.id ? "on" : ""}`, type: "button", "data-id": x.id, title: `${x.name}\n${x.user ? `${x.user}@` : ""}${x.host}`, onclick: () => pick(x.id) },
+        h("div", { class: "name" }, `🪟 ${x.name}`, mini(x.id)),
+        h("div", { class: "addr mono muted" }, x.user ? `${x.user}@${x.host}` : x.host)));
+    }
   };
   paintList();
   if (chosen && servers.some((s) => s.id === chosen)) void (savedMode ? openSaved(chosen) : open(chosen));
-  else mainEl.append(h("div", { class: "muted lg-pad" }, savedMode ? t("왼쪽에서 서버를 고르면 그 서버의 저장된 리포트 목록이 나옵니다. 점검할 때마다 자동으로 저장됩니다.") : t("왼쪽에서 서버를 고르면 바로 점검합니다. (읽기만 하며 서버를 바꾸지 않습니다)")));
+  else mainEl.append(h("div", { class: "muted lg-pad" }, savedMode ? t("왼쪽에서 서버를 고르면 그 서버의 저장된 리포트 목록이 나옵니다. 점검할 때마다 자동으로 저장됩니다.") : win ? t("왼쪽에서 서버를 고르면 바로 점검합니다. KISA 2026 상세가이드의 Windows 서버 64개 항목을 읽기만 합니다.") : t("왼쪽에서 서버를 고르면 바로 점검합니다. (읽기만 하며 서버를 바꾸지 않습니다)")));
 
   /** Show the cached report if there is one, else run the check. */
   /** The account whose panel is open (kept open when the report is checked again after a change). */
@@ -281,7 +309,7 @@ export function renderSecurity(container: HTMLElement, ov: Overview, go: (page: 
     const c = cache.get(id);
     if (c) paintReport(id, c.report, c.at);
     else {
-      const picked = servers.find((x) => x.id === id);
+      const picked = win ? undefined : linux.find((x) => x.id === id);
       if (picked) await probeAdmin(picked);
       await run(id);
     }
@@ -292,8 +320,21 @@ export function renderSecurity(container: HTMLElement, ov: Overview, go: (page: 
     clear(mainEl);
     mainEl.append(h("div", { class: "muted lg-pad" }, t("서버에 연결해 점검하는 중… (10~30초 걸릴 수 있습니다)")));
     let report: SecurityReport;
+    const label = t("보안 점검 — {0}", servers.find((x) => x.id === id)?.name ?? "");
     try {
-      report = await bgRun(`sec:${id}`, "security", t("보안 점검 — {0}", ov.servers.find((x) => x.id === id)?.name ?? ""), api.securityReport(id, null));
+      if (win) {
+        const answer = await bgRun(`sec:${id}`, "security", label, api.winSecurityReport(id));
+        if (chosen !== id) return;
+        if (!answer.data) {
+          const x = windows.find((s) => s.id === id)!;
+          mainEl.replaceChildren(h("div", { class: "lg-pad" }, winFailure(x, answer.error ?? { kind: "other", message: "" }, { edit: winEdit, retry: () => run(id) }),
+            h("button", { class: "btn small", type: "button", onclick: () => void run(id) }, t("다시 시도"))));
+          return;
+        }
+        report = answer.data;
+      } else {
+        report = await bgRun(`sec:${id}`, "security", label, api.securityReport(id, null));
+      }
     } catch (e) {
       if (chosen !== id) return;
       mainEl.replaceChildren(h("div", { class: "callout bad lg-pad" }, t("서버에 연결하지 못했습니다: {0}", errText(e))),
@@ -530,7 +571,8 @@ export function renderSecurity(container: HTMLElement, ov: Overview, go: (page: 
     const notes: NoteMap = ro ? new Map() : noteCache.get(id) ?? new Map();
     // marks are stored in whole seconds: only a mark at least a second older than the check counts as made before it
     const before = (n: ReportNote) => n.at * 1000 + 1000 <= at;
-    const present = (n: ReportNote) => r.sections.some((s) => s.id === n.section && s.checks.some((c) => c.title === n.title));
+    // (in a Windows report an item keeps its title whatever the outcome, so it is gone once it passes)
+    const present = (n: ReportNote) => r.sections.some((s) => s.id === n.section && s.checks.some((c) => c.title === n.title && (!r.ratio || problem(c.grade))));
     // A full check taken after a finding was marked tells whether it is really gone; marks on
     // findings that no longer appear are dropped. (Only a full check: without administrator
     // rights many findings are simply not read.)
@@ -573,7 +615,7 @@ export function renderSecurity(container: HTMLElement, ov: Overview, go: (page: 
           ...(["bad", "warn", "unknown", "info", "good"] as Grade[]).map((g) => h("span", { class: `pill ${g === "bad" ? "bad" : g === "warn" ? "warn" : g === "good" ? "ok" : ""}` }, `${GRADE[g].label} ${r[g]}`)),
           adj.waived ? h("span", { class: "pill sr-waived-pill" }, t("오탐·감수 {0}", adj.waived)) : null,
           h("label", { class: "sr-only muted" }, only, t(" 문제·주의·확인 못 한 것만 보기"))),
-        h("div", { class: "muted", style: "font-size:12px" }, ro ? t("점수는 문제 −12, 주의 −4 로 계산한 참고용 값입니다. 서버의 용도에 따라 '주의'가 괜찮은 경우도 있으니 항목별 설명을 읽어 보세요.") : t("점수는 문제 −12, 주의 −4 로 계산한 참고용 값입니다. 서버의 용도에 따라 '주의'가 괜찮은 경우도 있으니 항목별 설명을 읽어 보세요. 주의·문제 항목의 표시(⚠ ✕ ?)를 누르면 조치 완료·오탐·위험 감수로 표시하고 사유를 남길 수 있습니다."),
+        h("div", { class: "muted", style: "font-size:12px" }, r.ratio ? t("점수는 판정한 항목 중 양호한 비율입니다. '직접 확인'(ℹ)과 확인 못 한 것은 넣지 않습니다. KISA 2026 상세가이드의 W-01~W-64 기준이며 읽기만 합니다(Windows 가 보안 정책을 파일로만 내보내므로 서버의 임시 폴더에 잠깐 만들고 바로 지웁니다).") : ro ? t("점수는 문제 −12, 주의 −4 로 계산한 참고용 값입니다. 서버의 용도에 따라 '주의'가 괜찮은 경우도 있으니 항목별 설명을 읽어 보세요.") : t("점수는 문제 −12, 주의 −4 로 계산한 참고용 값입니다. 서버의 용도에 따라 '주의'가 괜찮은 경우도 있으니 항목별 설명을 읽어 보세요. 주의·문제 항목의 표시(⚠ ✕ ?)를 누르면 조치 완료·오탐·위험 감수로 표시하고 사유를 남길 수 있습니다."),
           adj.waived ? h("span", { class: "sr-waived-note" }, t(" 오탐·위험 감수로 표시한 {0}개는 점수에서 뺐습니다 (원래 {1}점).", adj.waived, r.score)) : null)));
     if (ro) mainEl.append(h("div", { class: "callout sr-saved-banner" }, t("🗂 저장된 리포트입니다 — {0} 에 점검한 그때의 모습이며, 지금 서버 상태와 다를 수 있습니다. 표시(조치 완료·오탐)나 계정 작업은 새로 점검한 화면에서 하세요.", new Date(at).toLocaleString())));
     if (confirmed.length) mainEl.append(h("div", { class: "callout ok sr-confirmed" }, t("✔ 조치 완료로 표시했던 {0}개가 이번 점검에서 더 이상 나오지 않습니다: {1}", confirmed.length, confirmed.map((n) => tr(n.title)).join(" · "))));
@@ -593,7 +635,7 @@ export function renderSecurity(container: HTMLElement, ov: Overview, go: (page: 
     // Without administrator rights half of the facts are hidden: say so.
     if (!r.privileged && !ro) {
       const problem = adminProblem(r.admin);
-      mainEl.append(h("div", { class: "callout warn" }, t("관리자 권한 없이 읽을 수 있는 것만 점검했습니다.{0}", problem && r.admin !== "need_password" ? " " + problem : "")));
+      mainEl.append(h("div", { class: "callout warn" }, r.ratio ? t("접속 계정이 관리자 권한을 받지 못해, 읽을 수 있는 것만 점검했습니다. 서버의 Administrator 계정을 저장해 주세요.") : t("관리자 권한 없이 읽을 수 있는 것만 점검했습니다.{0}", problem && r.admin !== "need_password" ? " " + problem : "")));
     }
     for (const n of r.notes) if (ro || r.privileged || !n.includes("관리자 권한")) mainEl.append(h("div", { class: "callout warn" }, tr(n)));
     mainEl.append(body);
@@ -614,7 +656,7 @@ export function renderSecurity(container: HTMLElement, ov: Overview, go: (page: 
         body.append(card);
         if (s.id === "accounts" && (r.accounts ?? []).length) body.append(accountsCard(r.accounts, r, id, !!ro));
       }
-      body.append(glossary());
+      if (!r.ratio) body.append(glossary()); // the glossary is of Linux words
     }
     const row = (c: SecurityCheck, sec: string) => {
       const n = noteOf(sec, c);
@@ -662,8 +704,8 @@ export function renderSecurity(container: HTMLElement, ov: Overview, go: (page: 
         h("div", { class: "muted sr-ev-h" }, t("서버가 돌려준 내용")),
         e.lines.length ? foldedPre(e.lines.join("\n"), "mono sr-ev-out") : h("div", { class: "muted sr-ev-none" }, t("(출력 없음)")),
         e.note ? h("div", { class: "muted sr-ev-note" }, tr(e.note)) : null,
-        h("div", { class: "muted sr-ev-h" }, t("설정 파일 위치")),
-        e.files.length ? foldedPre(e.files.map((f) => tr(f)).join("\n"), "mono sr-ev-out") : h("div", { class: "muted sr-ev-none" }, t("한 파일에 적혀 있지 않습니다. 서버에서 실행 중인 프로그램이 정합니다.")))));
+        r.ratio ? null : h("div", { class: "muted sr-ev-h" }, t("설정 파일 위치")),
+        r.ratio ? null : e.files.length ? foldedPre(e.files.map((f) => tr(f)).join("\n"), "mono sr-ev-out") : h("div", { class: "muted sr-ev-none" }, t("한 파일에 적혀 있지 않습니다. 서버에서 실행 중인 프로그램이 정합니다.")))));
     }
 
     /** Mark a finding as fixed / false alarm / accepted risk, with a reason. */

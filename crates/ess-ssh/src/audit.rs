@@ -71,6 +71,9 @@ pub struct SecurityReport {
     pub kernel: Option<String>,
     /// 0..=100, rough: Bad −12, Warn −4. Only a guide to what to look at first.
     pub score: u8,
+    /// The score is the share of judged items that pass (the Windows report), not points taken off.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub ratio: bool,
     pub good: u32,
     pub info: u32,
     pub warn: u32,
@@ -2193,6 +2196,7 @@ pub(crate) fn build_report(
         os: facts.os.clone(),
         kernel: facts.kernel.clone(),
         score,
+        ratio: false,
         good: n[0],
         info: n[1],
         warn: n[2],

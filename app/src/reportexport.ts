@@ -97,6 +97,7 @@ export function reportHtml(i: ExportInput): string {
     + `<dt>${esc(t("점검 방식"))}</dt><dd>${esc(r.privileged ? t("관리자 권한으로 읽기만 함 (서버를 바꾸지 않음)") : t("관리자 권한 없이 읽기만 함 — 일부 항목은 확인하지 못했습니다"))}</dd>`
     + `<dt>${esc(t("점검 도구"))}</dt><dd>EasySecureSSH ${esc(i.version)}</dd></dl>`);
   o.push(`<div class="score"><b>${i.score}</b><span>/100</span><span>${[...ORDER].map((g) => `<span class="pill g-${g}">${esc(G[g])} ${g === "bad" ? r.bad : g === "warn" ? r.warn : g === "unknown" ? r.unknown : g === "info" ? r.info : r.good}</span>`).join(" ")}</span></div>`);
+  if (r.ratio) o.push(`<p class="cmd">${esc(t("점수는 판정한 항목 중 양호한 비율입니다. '직접 확인' 항목과 확인하지 못한 항목은 넣지 않았습니다. 기준: KISA 2026 상세가이드 W-01~W-64."))}</p>`);
   if (i.waived) o.push(`<p class="cmd">${esc(t("점수는 담당자가 '오탐' 또는 '위험 감수' 로 판단한 {0}건을 뺀 값입니다 (원래 점수 {1}).", i.waived, r.score))}</p>`);
 
   const bl = r.baseline ?? [];
@@ -124,7 +125,14 @@ export function reportHtml(i: ExportInput): string {
   };
   for (const x of bad) o.push(item(x, true));
 
-  const good = all.filter((x) => x.c.grade === "good" || x.c.grade === "info");
+  // a Windows report: what only a person can decide is listed with what was found
+  const manual = r.ratio ? all.filter((x) => x.c.grade === "info" && x.c.detail.startsWith("직접 확인")) : [];
+  if (manual.length) {
+    o.push(`<h2>${esc(t("직접 확인할 항목 ({0})", manual.length))}</h2>`);
+    for (const x of manual) o.push(item(x, true));
+  }
+
+  const good = all.filter((x) => (x.c.grade === "good" || x.c.grade === "info") && !manual.includes(x));
   o.push(`<h2>${esc(t("양호·참고 항목 ({0})", good.length))}</h2><table><colgroup><col style="width:70px"><col style="width:112px"><col style="width:34%"><col></colgroup><tr><th>${esc(t("등급"))}</th><th>${esc(t("구역"))}</th><th>${esc(t("항목"))}</th><th>${esc(t("확인 명령"))}</th></tr>`);
   for (const x of good) o.push(`<tr><td class="nw"><span class="pill g-${x.c.grade}">${esc(G[x.c.grade])}</span></td><td class="nw">${esc(x.section)}</td><td>${esc(tr(x.c.title))}</td><td class="cmd">${esc(x.c.evidence?.command ?? "")}</td></tr>`);
   o.push("</table>");

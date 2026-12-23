@@ -233,7 +233,7 @@ export function renderDashboard(container: HTMLElement, ov: Overview, go: DashGo
     if (l.status === "fulfilled") latest = new Map(l.value.map((x) => [x.server_id, x]));
     if (v.status === "fulfilled") vault = v.value;
     if (a.status === "fulfilled") recent = a.value;
-    if (hs.status === "fulfilled") history = hs.value;
+    if (hs.status === "fulfilled") history = hs.value.filter((x) => servers.some((s) => s.id === x.server_id)); // Linux servers only, as everything here
     vulnViews = new Map();
     vv.forEach((r, i) => { if (r.status === "fulfilled" && r.value.report) vulnViews.set(servers[i].id, r.value); });
     if (edition === "host" && orgIsHost) { const o = await loadOrgForDashboard(); if (board.isConnected) org = o; } else org = null;

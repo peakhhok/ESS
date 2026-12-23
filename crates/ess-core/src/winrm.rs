@@ -3,7 +3,8 @@
 //! ESS speaks no WinRM of its own. It starts the Windows PowerShell that is part of this PC and lets its
 //! `Invoke-Command` do the connection. The address, the account, the password and the script go in through standard
 //! input (never on a command line, where other programs could read them); one marked line of JSON comes back.
-//! Reading only: neither script changes anything on the server.
+//! Reading only: no script changes a setting on the server (the security report's script writes two temporary
+//! files, the only way Windows exports its policy, and removes them).
 //!
 //! A PC that is not in the same domain as the server must list it under WinRM's `TrustedHosts` first
 //! ([`trust_host`], which asks for administrator rights once per server).
@@ -26,6 +27,8 @@ pub const WINRM_PORT: u16 = 5985;
 pub enum Query {
     Status,
     Accounts,
+    /// The facts the security report is judged from (`winaudit.ps1`).
+    Audit,
 }
 
 impl Query {
@@ -33,6 +36,7 @@ impl Query {
         match s {
             "status" => Some(Query::Status),
             "accounts" => Some(Query::Accounts),
+            "audit" => Some(Query::Audit),
             _ => None,
         }
     }
@@ -41,6 +45,7 @@ impl Query {
         match self {
             Query::Status => STATUS_SCRIPT,
             Query::Accounts => ACCOUNTS_SCRIPT,
+            Query::Audit => AUDIT_SCRIPT,
         }
     }
 }
@@ -117,6 +122,9 @@ $list = @($c.psbase.Children | Where-Object { $_.psbase.SchemaClassName -eq 'Use
 })
 @{ accounts = $list; admin_group = $admins; errors = @() } | ConvertTo-Json -Depth 5 -Compress
 "#;
+
+/// The facts of the security report. Judged in `ess-ssh` (`winaudit.rs`), next to the Linux report.
+const AUDIT_SCRIPT: &str = include_str!("winaudit.ps1");
 
 /// Sort what PowerShell said. Its texts are in the language of the PC, so the error's id and number decide.
 fn classify(id: &str, code: i64, message: &str) -> WinError {

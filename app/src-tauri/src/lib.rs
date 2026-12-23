@@ -1225,9 +1225,34 @@ async fn win_query(state: State<'_, AppState>, id: String, what: String) -> R<se
     .map_err(|e| e.to_string())?;
     Ok(match answer {
         Ok(data) => {
-            let what = match q { ess_core::winrm::Query::Status => "상태", ess_core::winrm::Query::Accounts => "계정 목록" };
+            let what = match q { ess_core::winrm::Query::Status => "상태", ess_core::winrm::Query::Accounts => "계정 목록", ess_core::winrm::Query::Audit => "보안 설정" };
             state.svc.activity("rdp", &format!("Windows 서버의 {what}을 읽었습니다: {name} ({target})"), None);
             serde_json::json!({ "data": data })
+        }
+        Err(error) => serde_json::json!({ "error": error }),
+    })
+}
+
+/// The security report of a Windows server (KISA W-01 ~ W-64). Read-only; kept like the Linux one.
+/// Answers `{"data": …}` or `{"error": {"kind", "message"}}`, as `win_query` does.
+#[tauri::command]
+async fn win_security_report(state: State<'_, AppState>, id: String) -> R<serde_json::Value> {
+    let h = state.svc.rdp_host(&id).map_err(e)?;
+    if h.user.is_empty() || h.password.is_none() {
+        return Ok(serde_json::json!({ "error": { "kind": "no_account", "message": "" } }));
+    }
+    let answer = tauri::async_runtime::spawn_blocking(move || {
+        let password = h.password.as_ref().map(|p| p.expose()).unwrap_or_default();
+        ess_ssh::windows_security_report(&h.host, &h.login_name(), password)
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(match answer {
+        Ok(report) => {
+            state.svc.activity("check", &format!("Windows 보안 리포트를 점검했습니다 (점수 {})", report.score), Some(&id));
+            let json = serde_json::to_value(&report).map_err(|e| e.to_string())?;
+            state.svc.save_report(&id, &json);
+            serde_json::json!({ "data": json })
         }
         Err(error) => serde_json::json!({ "error": error }),
     })
@@ -4060,6 +4085,7 @@ pub fn run() {
             rdp_window_grow,
             win_query,
             win_trust,
+            win_security_report,
             console_open,
             console_open_now,
             terminal_break,

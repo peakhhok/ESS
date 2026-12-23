@@ -173,6 +173,7 @@ impl VaultData {
 
     pub fn delete_rdp(&mut self, id: &str) {
         self.rdp.retain(|c| c.id != id);
+        self.report_notes.retain(|n| n.server_id != id);
     }
 
     pub fn rdp_host(&self, id: &str) -> Option<&RdpHost> {
