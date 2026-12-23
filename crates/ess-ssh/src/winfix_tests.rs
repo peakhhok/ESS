@@ -168,7 +168,10 @@ fn every_fix_is_undone_when_it_fails(addr: &str, user: &str, password: &str) {
         });
         // the numbers without a fix say so; those are not the point here
         let Ok(s) = script(&a) else { continue };
-        let failing = s.replace(EPILOGUE, &format!("throw 'ESS-TEST'\n{EPILOGUE}"));
+        // W-17 removes ADMIN$ only when nothing can fail any more, so its failure is put before that step
+        let at = if code == "W-17" { "# ADMIN$ last" } else { EPILOGUE };
+        assert!(s.contains(at), "{code}");
+        let failing = s.replace(at, &format!("throw 'ESS-TEST'\n{at}"));
         let answer = ess_core::winrm::run_script(addr, user, password, &failing).unwrap_or_else(|e| panic!("{code}: {e:?}"));
         println!("{code} undo: touched {} undone {} error {}", answer["touched"], answer["undone"], answer["error"]);
         if answer["error"] != "ESS-TEST" || answer["undone"] != true {

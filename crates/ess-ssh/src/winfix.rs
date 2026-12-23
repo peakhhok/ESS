@@ -158,7 +158,7 @@ pub(crate) fn offer(code: &str, facts: &Value) -> Vec<Remedy> {
         "W-15" => ("개인 키에 암호 묻기", vec![line("ForceKeyProtection", "2"), "서비스나 예약 작업이 사용자 인증서(개인 키)를 쓰면, 암호를 입력할 수 없어 실패할 수 있습니다.".into()]),
         "W-17" => (
             "기본 공유 없애기",
-            vec![line("AutoShareServer", "0"), "지금 있는 C$·D$·ADMIN$ 공유를 중지합니다.".into(), "이 공유로 파일을 옮기는 백업·배포·관리 도구(PsExec 등)가 있으면 멈춥니다.".into()],
+            vec![line("AutoShareServer", "0"), "지금 있는 C$·D$·ADMIN$ 공유를 중지합니다.".into(), "이 공유로 파일을 옮기는 백업·배포·관리 도구(PsExec 등)가 있으면 멈춥니다.".into(), "다시 쓰려면 AutoShareServer 값을 지우고 Server 서비스를 다시 시작합니다.".into()],
         ),
         "W-18" | "W-34" | "W-44" => {
             let wanted: Vec<&str> = match code {
@@ -325,13 +325,7 @@ function Undo-One($u) {
     'pol' { if ($u.old.Count) { Write-Pol $u.section $u.old } }
     'svc' { $m = @{ Auto = 'Automatic'; Manual = 'Manual'; Disabled = 'Disabled' }[$u.mode]; if ($m) { Set-Service -Name $u.name -StartupType $m }; if ($u.state -eq 'Running') { Start-Service -Name $u.name } }
     'audit' { if ((Run 'auditpol.exe' $u.argv) -ne 0) { throw 'ESS-AUDIT' } }
-    'share' {
-      $a = @('share', $u.name); if ($u.name -ne 'ADMIN$') { $a = @('share', "$($u.name)=$($u.path)") }
-      if ((Run 'net.exe' $a) -eq 0) { return }
-      $net = $script:said
-      $r = Invoke-CimMethod -ClassName Win32_Share -MethodName Create -Arguments @{ Name = [string]$u.name; Path = [string]$u.path; Type = [uint32]2147483648 }
-      if ($r.ReturnValue -ne 0) { throw "ESS-SHARE:$($u.name) WMI $($r.ReturnValue) net $net" }
-    }
+    'share' { if ((Run 'net.exe' @('share', "$($u.name)=$($u.path)")) -ne 0) { throw "ESS-SHARE:$($u.name) $script:said" } }
     'flags' { $x = [ADSI]$u.path; $x.psbase.Properties['UserFlags'].Value = $u.old; $x.psbase.CommitChanges() }
     'log' { if ((Run 'wevtutil.exe' @('sl', $u.name, "/ms:$($u.old)")) -ne 0) { throw 'ESS-LOG' } }
     'netbios' { $a = Get-CimInstance Win32_NetworkAdapterConfiguration -Filter "Index=$($u.index)"; $null = Invoke-CimMethod -InputObject $a -MethodName SetTcpipNetbios -Arguments @{ TcpipNetbiosOptions = [uint32]$u.old } }
@@ -349,6 +343,21 @@ const EPILOGUE: &str = r#"} catch {
 $out.touched = $undo.Count
 $out.changes = @($done.ToArray())
 $out | ConvertTo-Json -Depth 4 -Compress
+"#;
+
+/// Removing the default shares. A drive share can be made again if a later step fails; `ADMIN$` cannot (Windows only
+/// makes it when the Server service starts), so it goes last, when nothing is left that could fail.
+const ADMIN_SHARES: &str = r#"$shares = @(Get-CimInstance Win32_Share | Where-Object { [long]$_.Type -band 2147483648 })
+foreach ($s in @($shares | Where-Object { $_.Name -match '^[A-Za-z]\$$' })) {
+  if ((Run 'net.exe' @('share', [string]$s.Name, '/delete', '/y')) -ne 0) { throw "ESS-SHARE:$($s.Name) $script:said" }
+  [void]$undo.Add(@{ kind = 'share'; name = [string]$s.Name; path = [string]$s.Path })
+  Note $s.Name $s.Path $null
+}
+# ADMIN$ last
+foreach ($s in @($shares | Where-Object { $_.Name -eq 'ADMIN$' })) {
+  if ((Run 'net.exe' @('share', 'ADMIN$', '/delete', '/y')) -ne 0) { throw "ESS-SHARE:ADMIN$ $script:said" }
+  Note $s.Name $s.Path $null
+}
 "#;
 
 /// The PowerShell for one fix, or why it cannot be done. `args` = the item's code, then what it needs.
@@ -421,10 +430,7 @@ Note ([string]$g.psbase.Name) 'enabled' 'disabled'
         "W-12" => pol(&[("LSAAnonymousNameLookup", 0)]),
         "W-13" => dword(LSA, "LimitBlankPasswordUse", 1),
         "W-15" => dword(CRYPTO_POLICY, "ForceKeyProtection", 2),
-        "W-17" => format!(
-            "{}foreach ($s in @(Get-CimInstance Win32_Share | Where-Object {{ ($_.Name -match '^[A-Za-z]\\$$' -or $_.Name -eq 'ADMIN$') -and ([long]$_.Type -band 2147483648) }})) {{\n  [void]$undo.Add(@{{ kind = 'share'; name = [string]$s.Name; path = [string]$s.Path }})\n  if ((Run 'net.exe' @('share', [string]$s.Name, '/delete', '/y')) -ne 0) {{ throw \"ESS-SHARE:$($s.Name)\" }}\n  Note $s.Name $s.Path $null\n}}\n",
-            dword(SERVER_PARAMS, "AutoShareServer", 0)
-        ),
+        "W-17" => format!("{}{ADMIN_SHARES}", dword(SERVER_PARAMS, "AutoShareServer", 0)),
         "W-18" | "W-34" | "W-44" => {
             if services.is_empty() {
                 return Err(bad());
