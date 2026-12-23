@@ -686,7 +686,11 @@ fn vi_compatible_mode_is_detected_fixed_and_undone_over_ssh() {
         })
     };
 
-    assert_eq!(probe(&u), ViState::Ok, "this machine's normal vi is not Vi-compatible");
+    // (where `vi` is the traditional one, as on Arch, there is no other behaviour to tell apart)
+    if probe(&u) != ViState::Ok {
+        eprintln!("SKIP: this machine's own vi is Vi-compatible");
+        return;
+    }
 
     // A `vi` that behaves like Debian's default (vim-tiny with `set compatible` in the system vimrc):
     // Vi-compatible until the user has a ~/.vimrc, after which it follows that file.
@@ -2282,7 +2286,7 @@ fn the_security_report_reads_a_real_server_and_says_what_it_could_not_check() {
     // password policy to grade and the section is left out on purpose; CI machines differ in this.
     let takes_passwords = {
         let out = std::process::Command::new("/usr/sbin/sshd").arg("-T").output().unwrap();
-        let t = String::from_utf8_lossy(&out.stdout).to_string();
+        let t = String::from_utf8_lossy(&out.stdout).to_ascii_lowercase();
         let is = |line: &str| t.lines().any(|l| l == line);
         !out.status.success() || is("passwordauthentication yes") || (is("kbdinteractiveauthentication yes") && is("usepam yes"))
     };
@@ -2379,7 +2383,7 @@ fn the_allowed_users_list_is_replaced_not_added_to_and_a_lockout_is_taken_back()
     };
     let effective = || {
         let o = std::process::Command::new("sshd").args(["-T", "-f", &conf, "-C", &format!("user={user},host=localhost,addr=127.0.0.1")]).output().unwrap();
-        String::from_utf8_lossy(&o.stdout).lines().filter(|l| l.starts_with("allowusers ")).map(String::from).collect::<Vec<_>>()
+        String::from_utf8_lossy(&o.stdout).to_ascii_lowercase().lines().filter(|l| l.starts_with("allowusers ")).map(String::from).collect::<Vec<_>>()
     };
     assert_eq!(effective().len(), 2, "{:?}", effective());
 
@@ -2422,7 +2426,7 @@ fn a_free_form_match_block_stays_last_works_for_that_user_only_and_a_bad_one_is_
     };
     let tries = |who: &str| {
         let o = std::process::Command::new("sshd").args(["-T", "-f", &conf, "-C", &format!("user={who},host=localhost,addr=127.0.0.1")]).output().unwrap();
-        String::from_utf8_lossy(&o.stdout).lines().find(|l| l.starts_with("maxauthtries ")).unwrap_or("").to_string()
+        String::from_utf8_lossy(&o.stdout).to_ascii_lowercase().lines().find(|l| l.starts_with("maxauthtries ")).unwrap_or("").to_string()
     };
 
     let r = go(&[("MaxAuthTries", "3")]);
@@ -3273,6 +3277,7 @@ fn schedules_are_read_and_suspicious_ones_are_flagged_over_real_ssh() {
     // an intruder's habits: a system cron entry running from /tmp, and another account's crontab
     let user = f.sshd.user.clone();
     let _c = Cleanup(vec![format!("rm -f /etc/cron.d/ess-test-{user} /var/spool/cron/crontabs/ess-test-{user}")]);
+    std::fs::create_dir_all("/etc/cron.d").unwrap(); // (not there where no cron is installed)
     std::fs::write(format!("/etc/cron.d/ess-test-{user}"), "*/10 * * * * root /tmp/.x/run.sh\n").unwrap();
     sh("mkdir -p /var/spool/cron/crontabs");
     std::fs::write(format!("/var/spool/cron/crontabs/ess-test-{user}"), "@reboot echo aGk= | base64 -d | sh\n").unwrap();

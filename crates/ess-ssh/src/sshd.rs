@@ -1294,7 +1294,7 @@ pub(crate) fn admin_text(a: &Admin) -> String {
 fn adminish(a: &Admin) -> Option<String> {
     Some(match a {
         Admin::NeedPassword => "이 계정은 sudo에 비밀번호가 필요한데 ESS 에 보관한 것이 없습니다. 계정 관리에서 접속 계정의 비밀번호를 보관해 주세요.".to_string(),
-        Admin::WrongPassword => "sudo 비밀번호가 서버와 맞지 않습니다. 저장해 둔 비밀번호라면 계정 관리에서 갱신하세요. (openSUSE·SLES 는 기본 설정이 root 의 비밀번호를 요구합니다.)".to_string(),
+        Admin::WrongPassword => "sudo 비밀번호가 서버와 맞지 않습니다. 저장해 둔 비밀번호라면 계정 관리에서 갱신하세요. (Arch 등은 여러 번 틀리면 계정이 잠시 잠겨 맞는 비밀번호도 거절합니다. openSUSE·SLES 는 기본 설정이 root 의 비밀번호를 요구합니다.)".to_string(),
         Admin::NoSudo => "이 계정은 sudo(관리자 권한)를 쓸 수 없습니다. sudo 가 설치되어 있지 않은 서버(예: Alpine)는 서버에 sudo 를 설치하면 모든 기능을 쓸 수 있습니다.".to_string(),
         Admin::NoSshd => "이 서버에서 sshd 를 찾지 못했습니다.".to_string(),
         Admin::Failed(m) => format!("관리자 권한 실행에 실패했습니다: {m}"),
@@ -1709,7 +1709,7 @@ mod tests {
         .unwrap();
         let out = sh(apply_payload(&paths, "someone", &plan));
         assert!(out.contains("ESS_APPLIED"), "{out}");
-        let eff = sh(format!("sshd -T -f {conf} 2>&1 | grep -iE '^(ciphers|macs|kexalgorithms) '"));
+        let eff = sh(format!("sshd -T -f {conf} 2>&1 | grep -iE '^(ciphers|macs|kexalgorithms) '")).to_ascii_lowercase();
         assert!(eff.contains("ciphers chacha20-poly1305@openssh.com,aes256-gcm@openssh.com,aes256-ctr"), "{eff}");
         assert!(eff.contains("macs hmac-sha2-256-etm@openssh.com,hmac-sha2-512-etm@openssh.com"), "{eff}");
         assert!(eff.contains("kexalgorithms curve25519-sha256,curve25519-sha256@libssh.org"), "{eff}");
@@ -1739,7 +1739,7 @@ mod tests {
         std::fs::write(format!("{p}/sshd.pid"), sleeper.id().to_string()).unwrap();
         let paths = Paths { conf: conf.clone(), dropin_dir: format!("{p}/sshd_config.d"), backup_dir: format!("{p}/bk"), sshd_args: format!("-f {conf}"), reload_pidfile: format!("{p}/sshd.pid"), restore_after_secs: 600 };
         let sh = |script: String| String::from_utf8_lossy(&std::process::Command::new("sh").arg("-c").arg(script).output().unwrap().stdout).to_string();
-        let eff = |user: &str| sh(format!("sshd -T -f {conf} -C user={user},host=localhost,addr=127.0.0.1 2>&1"));
+        let eff = |user: &str| sh(format!("sshd -T -f {conf} -C user={user},host=localhost,addr=127.0.0.1 2>&1")).to_ascii_lowercase();
         let apply = |plan: Plan| sh(apply_payload(&paths, "someone", &plan));
         let confirm = || sh(confirm_payload(&paths, "someone"));
 

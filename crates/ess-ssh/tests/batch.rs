@@ -142,7 +142,7 @@ fn send_run_and_fetch_over_a_real_login() {
     let Some(fx) = start() else { return };
     let dest = format!("/home/{}/chk", fx.admin);
     let spec = BatchSpec {
-        send: Some(BatchSend { dest: dest.clone(), if_exists: Some(IfExists::Backup), mode: Some("755".into()), owner: None, files: vec![("check.sh".into(), b"#!/bin/sh\nhostname > host.txt\necho \"files: $(ls | tr '\\n' ' ')\"\nexit 3\n".to_vec())] }),
+        send: Some(BatchSend { dest: dest.clone(), if_exists: Some(IfExists::Backup), mode: Some("755".into()), owner: None, files: vec![("check.sh".into(), b"#!/bin/sh\nuname -n > host.txt\necho \"files: $(ls | tr '\\n' ' ')\"\nexit 3\n".to_vec())] }),
         ..Default::default()
     };
     let o = run(&fx, false, &spec);

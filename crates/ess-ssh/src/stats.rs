@@ -28,7 +28,7 @@ sample 1
 sleep 1
 sample 2
 echo ESS_ONCE
-echo "H $(hostname 2>/dev/null)"
+echo "H $(uname -n 2>/dev/null)"
 echo "K $(uname -r 2>/dev/null)"
 echo "O $( (. /etc/os-release 2>/dev/null; echo "$PRETTY_NAME") )"
 echo "U $(cut -d' ' -f1 /proc/uptime 2>/dev/null)"
