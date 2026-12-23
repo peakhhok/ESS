@@ -44,7 +44,7 @@ h1, h2, h3 { margin: 0; font-weight: 600; }
 .btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .btn.pressed, .btn[aria-pressed="true"] { filter: brightness(.82); box-shadow: inset 0 2px 5px rgba(0, 0, 0, .45); transform: translateY(1px); }
 .btn.small { padding: 2px 10px; font-size: 12px; }
-input[type=text], input[type=password], input[type=number], textarea, select {
+input[type=text], input[type=password], input[type=number], input[type=search], textarea, select {
   width: 100%; background: var(--t-bg-0d1424); border: 1px solid var(--line); border-radius: 8px; padding: 7px 10px; outline: none;
 }
 input:focus, textarea:focus, select:focus { border-color: var(--accent); }
@@ -227,6 +227,7 @@ table.report td, table.report th { text-align: left; padding: 5px 8px; border-bo
 .cwdline:empty { display: none; }
 .transfers { display: flex; flex-direction: column; }
 .tx { padding: 8px 12px; border-top: 1px solid var(--line); }
+.v.tx, .st-spark.tx { padding: 0; border-top: 0; } /* the network card's "upload" also uses the class "tx" */
 .tx-head { display: flex; align-items: center; gap: 10px; margin-bottom: 4px; }
 .tx-name { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 40%; }
 .tx-dest { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -670,7 +671,7 @@ button.sr-ic.mark:hover { box-shadow: 0 0 0 2px var(--line); }
 .sr-base { border-width: 2px; }
 .sr-base.good { border-color: var(--t-line-14513c); }
 .sr-base.bad { border-color: var(--t-line-7f1d1d); }
-.sr-base-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 4px 16px; padding: 10px 12px; font-size: 13px; }
+.sr-base-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(440px, 100%), 1fr)); gap: 4px 16px; padding: 10px 12px; font-size: 13px; }
 .sr-base-i { display: flex; gap: 8px; align-items: flex-start; }
 button.sr-base-i { background: none; border: 0; color: inherit; font: inherit; text-align: left; padding: 2px 4px; margin: -2px -4px; border-radius: 6px; cursor: pointer; }
 button.sr-base-i:hover { background: var(--panel-2); }
@@ -808,6 +809,7 @@ button.sr-base-i:hover { background: var(--panel-2); }
 .st-cmd { max-width: 520px; overflow: hidden; text-overflow: ellipsis; }
 .st-pinfo { font-size: 12px; display: flex; align-items: center; gap: 10px; }
 .st-table th:nth-child(n+3):nth-child(-n+6) { text-align: right; }
+.st-table.dk-table th:nth-child(n) { text-align: left; } .st-table.dk-table th.num:nth-child(n) { text-align: right; }
 
 /* menu reordering (press and hold, then drag) */
 .nav button.item { touch-action: none; }
@@ -1361,7 +1363,7 @@ body.airgap .nav .logo b { color: var(--warn); }
 .dp-err { margin: 0; }
 .lg-cfile { max-width: 340px; }
 .lg-empty { display: flex; flex-direction: column; gap: 10px; align-items: flex-start; max-width: 560px; }
-.lg-empty { font-family: inherit; font-size: 14px; }
+.lg-empty { font-family: "Segoe UI", "Malgun Gothic", system-ui, -apple-system, sans-serif; font-size: 14px; }
 
 /* Organization-member mode before the login: no menu, only the login screen in the middle */
 .shell.ws-login { grid-template-columns: 1fr; }
@@ -1697,7 +1699,7 @@ pre.folded { max-height: none !important; overflow: hidden !important; }
 .bt-file { display: flex; align-items: center; gap: 10px; font-size: 13px; }
 .bt-fn { overflow-wrap: anywhere; min-width: 0; }
 .bt-order { margin: 4px 2px; font-size: 12px; }
-.bt-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 12px; margin: 14px 0; max-width: 820px; }
+.bt-tiles { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin: 14px 0; max-width: 820px; }
 .bt-tile { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; text-align: left; padding: 16px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); color: inherit; cursor: pointer; font: inherit; }
 .bt-tile:hover { border-color: var(--accent, var(--t-line-3ddc97)); }
 .bt-tile-i { font-size: 22px; }
@@ -2077,3 +2079,82 @@ body.srv-sorting { cursor: grabbing; user-select: none; }
 .modal-x { position: absolute; top: 10px; right: 12px; border: 0; background: transparent; color: var(--muted); font-size: 16px; line-height: 1; padding: 6px 8px; border-radius: 6px; cursor: pointer; }
 .modal-x:hover { color: inherit; background: rgba(var(--hi),.08); }
 .modal.has-x h2 { padding-right: 36px; }
+
+/* ---- 균형 다듬기: 한 줄에 놓인 것들은 같은 높이·같은 선에, 긴 글은 잘리거나 다음 줄로 ---- */
+/* 왼쪽 메뉴: 폐쇄망 스위치가 메뉴 밖으로 나가지 않게 */
+.nav .logo-row { gap: 6px; padding-right: 0; }
+.nav .logo-row .logo { padding-left: 6px; }
+.airgap-switch { width: 36px; height: 20px; }
+.airgap-switch .airgap-thumb { width: 16px; height: 16px; line-height: 16px; font-size: 10px; }
+.airgap-switch.on .airgap-thumb { transform: translateX(16px); }
+/* 서버 고르는 왼쪽 목록: 긴 이름·주소는 … 으로 (전체는 툴팁) */
+.lg-side { overflow-x: hidden; }
+.lg-server, .lg-ghead { min-width: 0; }
+.lg-server .name, .lg-server .addr { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* 도구 줄: 고르기 칸·입력 칸·버튼의 높이를 맞춘다 */
+:is(.lg-bar, .st-head, .tl-pick, .qc-row) :is(select, input[type=text], input[type=password], input[type=number], input[type=search]) { height: 30px; padding-top: 2px; padding-bottom: 2px; }
+:is(.lg-bar, .st-head, .tl-pick, .qc-row) .btn:not([hidden]) { height: 30px; display: inline-flex; align-items: center; justify-content: center; white-space: nowrap; }
+:is(.fl-actions, .sbx-actions) .btn:not([hidden]) { height: 34px; display: inline-flex; align-items: center; justify-content: center; white-space: nowrap; }
+.qc-port { flex: 2; }
+/* 터미널 위쪽 줄: 버튼이 가장자리에 붙지 않게 */
+.tabbar { min-height: 37px; }
+.tabbar > .btn { align-self: center; flex: none; }
+.tabbar > .btn:last-child { margin-right: 8px; }
+/* 방화벽 등의 "자주 쓰는" 칩: 한 줄씩, 좁으면 칩 단위로 내려간다 */
+.lg-chips { flex-wrap: wrap; }
+.lg-chips > .muted, .lg-chip { white-space: nowrap; }
+.pill.lg-chip { background: var(--panel-2); color: var(--text); }
+/* 디스크 관리: 권한·소유자·날짜는 한 줄, 남는 폭은 이름이 */
+.gd-table { table-layout: auto; }
+.gd-table th:nth-child(1) { width: 40%; }
+.gd-table th:nth-child(2), .gd-table th:nth-child(3), .gd-table th:nth-child(5) { width: 1%; }
+.gd-table th:nth-child(4) { width: 18%; }
+.gd-table th, .gd-table td:not(:first-child) { white-space: nowrap; }
+/* 컨테이너: 상태와 포트 칸을 넓게 */
+.ops-row.ops-ct { grid-template-columns: 14px minmax(180px, 1.4fr) minmax(130px, 1fr) minmax(150px, 1fr) auto; }
+@container (max-width: 860px) { .ops-row.ops-ct { grid-template-columns: 14px 1fr; } }
+/* 서비스: 분류 버튼과 검색 칸 사이 */
+.ops-body > .al-kinds { margin-bottom: 8px; }
+/* 모아 보기 표: 글자 칸은 제목도 왼쪽 */
+.fl-table th:nth-child(2), .fl-table th:last-child { text-align: left; }
+/* 예약 작업처럼 긴 명령이 있는 표: 마지막 칸은 줄을 바꾼다 */
+.st-table.dt-sec td:last-child { white-space: normal; overflow-wrap: anywhere; }
+/* 서버 상태 카드 */
+.st-more { white-space: nowrap; flex: none; }
+.st-row > .mono:last-child { white-space: nowrap; }
+.st-bar { min-width: 24px; }
+/* a narrow card: name and value on one line, the bar under them */
+.st-slot .st-card { container-type: inline-size; }
+.st-slot .st-card:not(.st-procs) > * { flex-shrink: 0; } /* a full card scrolls; its bars are not squashed flat */
+@container (max-width: 240px) {
+  .st-row { grid-template-columns: minmax(0, 1fr) auto; row-gap: 2px; }
+  .st-temp .st-row { grid-template-columns: minmax(0, 1fr) auto; }
+  .st-row > :nth-child(2) { grid-column: 1 / -1; grid-row: 2; }
+  .st-row > :nth-child(3) { grid-column: 2; grid-row: 1; }
+  .st-row > :nth-child(2):empty { display: none; }
+  .st-row > :nth-child(2):empty + :nth-child(3) { grid-column: 1 / -1; grid-row: 2; }
+}
+.st-temp .st-row { grid-template-columns: minmax(70px, 52%) 1fr auto; }
+/* 일괄 작업의 서버 고르기: 이름 아래에 주소 (긴 주소가 이름을 밀어내지 않게) */
+.bt-pickrow:not(.bt-all) { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; column-gap: 8px; row-gap: 0; }
+.bt-pickrow:not(.bt-all) > input { grid-column: 1; grid-row: 1 / span 2; }
+.bt-pickrow:not(.bt-all) > .bt-sname { grid-column: 2; grid-row: 1; }
+.bt-pickrow:not(.bt-all) > .bt-bang { grid-column: 3; grid-row: 1 / span 2; }
+.bt-pickrow:not(.bt-all) > .bt-addr { grid-column: 2; grid-row: 2; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+@media (max-width: 860px) { .bt-tiles { grid-template-columns: 1fr; } }
+/* 스위치 연습: 고르기 칸이 화면 전체로 늘어나지 않게 */
+.nl-bar select { width: auto; }
+/* 샌드박스가 없을 때의 안내: 제목·버튼과 같은 왼쪽 선에 */
+.sbx .empty { height: auto; place-items: start; text-align: left; padding: 20px 0; }
+/* 조직 구성원 그림: 가로줄은 뿌리에서 내려온 줄기 끝에 */
+.org-branches { margin-top: var(--gap); }
+/* 좁은 화면의 대시보드: 작은 숫자 카드는 한 줄에 나란히 */
+.dbboard.stack { display: flex; flex-wrap: wrap; column-gap: 12px; align-items: stretch; }
+.dbboard.stack .dbw { flex: 1 1 100%; }
+.dbboard.stack .dbw[data-w^="t-"] { flex: 1 1 calc(25% - 9px); min-width: 170px; }
+.dbboard.stack .dbw[data-w^="t-"] :is(.dbw-body, .db-tiles, .db-tile) { height: 100%; }
+/* 로그: 복사·묻기 버튼은 검색 줄의 오른쪽 끝에 */
+.lg-acts { display: inline-flex; gap: 8px; margin-left: auto; }
+/* 대시보드 편집: 카드 추가 칸이 제목 줄을 다 차지하지 않게, 한 줄로 쌓인 좁은 화면에서는 끌 수 없는 손잡이를 감춘다 */
+select.db-add { width: auto; max-width: 220px; }
+.dbboard.editing.stack .dbw-rz { display: none; }

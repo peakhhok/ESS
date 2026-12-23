@@ -60,7 +60,7 @@ export function reportEls(r: DetailReport): HTMLElement[] {
 /** The busiest processes of the last reading; a click opens that process. */
 function procTable(server: Server, rows: StatProc[], key: "cpu" | "rss"): HTMLElement {
   return h("table", { class: "st-table dk-table" },
-    h("thead", {}, h("tr", {}, ...[t("PID"), t("이름"), t("사용자"), t("CPU %"), t("메모리"), t("스레드")].map((x) => h("th", {}, x)))),
+    h("thead", {}, h("tr", {}, ...[t("PID"), t("이름"), t("사용자"), t("CPU %"), t("메모리"), t("스레드")].map((x, i) => h("th", { class: i >= 3 ? "num" : "" }, x)))),
     h("tbody", {}, ...[...rows].sort((a, b) => (key === "cpu" ? b.cpu - a.cpu : b.rss - a.rss)).slice(0, 8).map((p) =>
       h("tr", { class: "dt-click", title: p.cmd || p.name, onclick: () => void showProcess(server, p.pid, p.name) },
         h("td", { class: "mono" }, String(p.pid)), h("td", {}, p.name), h("td", {}, p.user || "?"),

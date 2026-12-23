@@ -256,7 +256,7 @@ export function renderContainers(container: HTMLElement, ov: Overview) {
         bar.push(h("div", { class: "muted lg-info" }, t("전체 {0}개 · 실행 중 {1}개", r.containers.length, run)),
           h("div", { class: "ops-table" }, ...r.containers.map((c) => {
             const on = c.state === "running";
-            return h("div", { class: `ops-row ${on ? "active" : c.state === "exited" ? "inactive" : cls(c.state)}` },
+            return h("div", { class: `ops-row ops-ct ${on ? "active" : c.state === "exited" ? "inactive" : cls(c.state)}` },
               h("span", { class: `ops-dot ${on ? "active" : "inactive"}`, title: c.state }),
               h("div", { class: "ops-name" }, h("b", {}, c.name), h("div", { class: "muted mono" }, `${c.image} · ${c.id.slice(0, 12)}`)),
               h("span", { class: "ops-state" }, c.status),

@@ -321,15 +321,15 @@ export function renderLogs(container: HTMLElement, ov: Overview, mode: "server" 
         h("div", { class: "lg-name" }, h("b", {}, server.name), h("span", { class: "muted" }, `  ${server.user}@${server.host}`)),
         h("div", { class: "lg-bar" }, ...(custom ? [] : [kindSel]), unitSel, fileSel, customSel, cFileSel, sinceSel, prioSel, linesSel,
           h("button", { class: "btn small", type: "button", onclick: () => void (v.kind === "custom" ? prepareCustom().then(() => load(true)) : load(true)) }, t("↻ 새로고침")),
-          h("label", { class: "ssh-check" }, auto, h("span", {}, t("5초마다 자동 갱신"))),
+          h("label", { class: "ssh-check" }, auto, h("span", {}, t("5초마다 자동 갱신")))),
+        h("div", { class: "lg-bar" }, search, chips, h("span", { class: "lg-acts" },
           h("button", { class: "btn small ghost", type: "button", onclick: () => void copyText((last?.lines ?? []).join("\n"), t("로그를 복사했습니다")) }, t("복사")),
           h("button", { class: "btn small ghost", type: "button", title: t("보이는 로그를 Claude Code 창에 붙입니다"), onclick: () => {
             const rows = shownLines.slice(-600);
             if (!rows.length) return;
             const w = String(rows[rows.length - 1].n).length;
             attachToAi(t("화면: 로그 ({0}) {1}~{2}번째 줄", server.name, rows[0].n, rows[rows.length - 1].n), rows.map((e) => `${String(e.n).padStart(w)}: ${e.l}`).join("\n"));
-          } }, t("Claude Code 에게 묻기"))),
-        h("div", { class: "lg-bar" }, search, chips),
+          } }, t("Claude Code 에게 묻기")))),
         cRow),
       noteEl, info, view$);
     setTimer();

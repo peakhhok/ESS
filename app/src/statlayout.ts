@@ -14,12 +14,12 @@ export const MIN: Record<CardId, { w: number; h: number }> = {
   cpu: { w: 3, h: 5 }, mem: { w: 3, h: 5 }, temp: { w: 3, h: 4 }, disk: { w: 3, h: 3 }, net: { w: 3, h: 5 }, procs: { w: 4, h: 6 },
 };
 export const DEFAULT_LAYOUT: Layout = {
-  cpu: { x: 0, y: 0, w: 4, h: 10 },
-  mem: { x: 4, y: 0, w: 4, h: 8 },
-  temp: { x: 8, y: 0, w: 4, h: 10 },
-  disk: { x: 4, y: 8, w: 4, h: 5 },
-  net: { x: 0, y: 10, w: 4, h: 8 },
-  procs: { x: 0, y: 18, w: 12, h: 12 },
+  cpu: { x: 0, y: 0, w: 4, h: 15 },
+  mem: { x: 4, y: 0, w: 4, h: 9 },
+  temp: { x: 8, y: 0, w: 4, h: 7 },
+  disk: { x: 4, y: 9, w: 4, h: 6 },
+  net: { x: 8, y: 7, w: 4, h: 8 },
+  procs: { x: 0, y: 15, w: 12, h: 12 },
 };
 
 const KEY = "ess.statusLayout";

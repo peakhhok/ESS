@@ -124,7 +124,7 @@ export function renderStatus(container: HTMLElement, ov: Overview) {
     const errEl = h("div", {});
     const cpuEl = h("div", {});
     const memEl = h("div", {});
-    const tempEl = h("div", {});
+    const tempEl = h("div", { class: "st-temp" });
     const diskEl = h("div", {});
     const netEl = h("div", {});
     const procBody = h("tbody", {});

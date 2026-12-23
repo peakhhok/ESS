@@ -40,7 +40,7 @@ export function paintServerList(into: HTMLElement, all: Server[], chosen: string
   if (picked) void probeAdmin(picked).then(() => { if (lacksAdmin(picked) && into.isConnected && !into.querySelector(".lg-server.on.warn")) repaint(); });
   const button = (s: Server) => {
     const why = reason(s);
-    return h("button", { class: `lg-server ${chosen === s.id ? "on" : ""} ${why ? "warn" : ""}`, type: "button", title: why ?? "", onclick: () => pick(s) },
+    return h("button", { class: `lg-server ${chosen === s.id ? "on" : ""} ${why ? "warn" : ""}`, type: "button", title: why ?? `${s.name}\n${s.user}@${s.host}`, onclick: () => pick(s) },
       h("div", { class: "name" }, `${s.jump_only ? "🚪 " : ""}${s.name}`, why ? h("span", { class: "lg-warn-mark" }, " !") : null, extra ? extra(s) : null),
       h("div", { class: "addr mono muted" }, `${s.user}@${s.host}`));
   };
