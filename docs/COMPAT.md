@@ -11,7 +11,27 @@ ESS 의 각 기능이 어떤 리눅스에서 되고, 어떤 리눅스에서는 �
 
 **Ubuntu · Debian · RHEL · CentOS · Fedora · Arch · Alpine** 에서는 어떤 기능을 쓰든 똑같이 잘 동작해야 합니다(2026-12-23 결정).
 EC2 에 각 배포판을 띄워 **변경 동작까지** 시험하고, 이후에도 주기적으로 다시 확인합니다.
-현재는 아직 이 기준에 못 미칩니다: 변경 동작을 실제로 시험한 곳은 Ubuntu 뿐입니다(아래 표).
+
+### EC2 시험 결과 (2026-12-23, 커밋 `0defb81`)
+각 서버에서 저장소를 빌드해 `ess-core`·`ess-ssh`·`ess-host` 시험 전체(851개)를 root 로, 실제 `sshd` 에 접속해 돌렸습니다.
+
+| 배포판 | 결과 |
+|---|---|
+| Ubuntu 24.04 | 851 통과 |
+| Ubuntu 22.04 | 848 통과, 3 실패 (아래 '옛 busybox') |
+| Debian 12 · 13 | 851 통과 |
+| RHEL 9 · 10 | 851 통과 (SELinux permissive) |
+| CentOS Stream 9 · 10 | 851 통과 (SELinux permissive) |
+| Fedora 44 | 851 통과 (SELinux permissive) |
+| Arch (OpenSSH 10.6) | 851 통과 (faillock 끔) |
+| Alpine 3.24 (busybox·musl) | 851 통과 |
+
+알고 읽어야 할 조건:
+- **RHEL·CentOS·Fedora 의 변경 시험은 SELinux 를 permissive 로 두고 했습니다.** enforcing 에서는 시험용 `sshd` 가 시험 환경(cloud-init)에서 뜨지 못합니다. enforcing 상태에서 확인한 것은 시스템 `sshd` 에 대한 읽기 전용 점검(RHEL 9·10, CentOS 9, Fedora 44)까지입니다.
+- Alpine 시험 서버에는 시험 코드가 쓰는 `runuser`·`/etc/skel`·`/etc/cron.d` 를 만들어 두었습니다. Arch 는 시험이 일부러 틀린 sudo 비밀번호를 넣기 때문에 faillock 을 껐습니다.
+- 해당 도구가 없는 배포판에서는 시험 일부가 건너뜁니다(예: systemd 가 아닌 서버의 서비스 변경, apt 가 아닌 서버의 업데이트 적용, PAM 없는 sshd 의 비밀번호 입력). 그 부분은 그 배포판에서 확인한 것이 아닙니다.
+- '옛 busybox' 3건: Ubuntu 22.04 의 busybox 1.30 만으로 서버 상태·기록기 스크립트를 돌리는 모의 시험입니다. 2019년 무렵 busybox 만 쓰는 오래된 서버에 해당하며, Alpine 3.24 에서는 통과합니다.
+- CentOS 7(지원 종료)은 EC2 에서 시험하지 않았습니다.
 
 ## 확인 등급
 
@@ -23,8 +43,8 @@ EC2 에 각 배포판을 띄워 **변경 동작까지** 시험하고, 이후에�
 | **D** | 배포판별 응답 샘플로 읽는 부분만 단위 시험 | Rocky·Alpine·SUSE·Arch·dnf·yum·apk·zypper·pacman 등의 출력 샘플을 넣어 파서가 맞게 읽는지 |
 | **E** | 코드로만 판단 | 해당 배포판에서 직접 돌려 본 적 없음 |
 
-핵심 정리: **변경 동작(설정 바꾸기·규칙 추가·계정 만들기·방화벽 켜기)을 실제로 시험한 곳은 Ubuntu 뿐**이고,
-다른 배포판은 *읽기*까지만 실제 서버에서 확인했습니다. 변경 동작은 표준 도구(`sshd`, `visudo`, `useradd`, `ufw`/`firewalld`/`nft`/`iptables`)를
+핵심 정리: 필수 배포판 7종은 위 EC2 시험으로 **변경 동작까지** 확인했습니다(아래 표의 (E) 는 그 전 기준입니다).
+ufw·firewalld 처럼 서버에 따로 깔아야 하는 도구의 변경과, SUSE 등 그 밖의 배포판은 여전히 표의 등급대로입니다. 변경 동작은 표준 도구(`sshd`, `visudo`, `useradd`, `ufw`/`firewalld`/`nft`/`iptables`)를
 쓰고 실패하면 되돌리는 구조라서 대부분 안전하지만, 그 사실이 "시험했다"는 뜻은 아닙니다.
 
 ## 한눈에 보는 표
@@ -132,8 +152,16 @@ OSV 에서 패키지 목록으로 조회합니다. OSV 가 다루는 배포판�
 3. **꺼진 ufw 가 nftables·iptables 의 실제 규칙을 가리던 문제** — 실제로 적용 중인 쪽을 보여 주도록 수정.
 4. **조각 폴더를 읽지 않는 sshd(OpenSSH 8.2 미만)에서 SSH 설정 변경이 안 되던 문제** — 본 `sshd_config` 의 표식 블록으로 쓰는 방식을 추가(위 'SSH 설정').
 
+2026-12-23 EC2 점검에서 더 고친 것:
+5. **시간 초과가 '시간 초과'로 안 보이던 문제**(Alpine) — busybox `timeout` 은 124 가 아닌 143 을 돌려줍니다(일괄 작업·AI 명령 실행).
+6. **폴더 추적에서 한글 경로가 깨지던 문제**(Alpine, musl). 이미 설치한 서버는 '자동 설정 관리'에서 지우고 다시 설치해야 반영됩니다.
+7. **내용 검색이 바이너리 파일을 거르지 않던 문제**(busybox).
+8. **저장 비밀번호 확인이 항상 '확인 못 함'이던 문제**(Alpine) — musl `getent` 는 shadow 목록을 주지 않고, perl·python 도 기본으로 없습니다. Python 3.13 에서 `crypt` 모듈이 없어진 것도 함께 처리.
+9. **서버 상태의 호스트 이름이 비던 문제**(Arch) — `hostname` 명령이 없어 `uname -n` 으로.
+10. **sudo 비밀번호 오류 안내**에 "여러 번 틀려 계정이 잠긴 경우"를 추가(Arch 는 3번 틀리면 10분 잠김).
+
 ## 아직 안 되는 것 / 알려진 한계 (우선순위 순)
-1. 변경 동작을 Ubuntu 밖에서 실제로 시험한 적이 없음(구버전 OpenSSH 서버 포함) — Rocky·Alma·Amazon Linux·Debian·Alpine 에서 *변경* 까지 도는 CI 잡이 없습니다(가장 큰 빈틈).
+1. SELinux enforcing 상태의 *변경* 동작, Amazon Linux·Rocky·Alma, OpenSSH 8.2 미만 서버는 실제로 시험하지 않음. CI 는 Ubuntu 에서만 돕니다(다른 배포판은 EC2 에서 손으로).
 2. Amazon Linux·CentOS 7 이하의 CVE 조회 불가(공개 데이터가 없음). 대안은 서버의 `yum`/`dnf` 보안 공지(`updateinfo`)를 읽어 보여 주는 것.
 3. SysV·runit·s6 서비스 목록 없음, 불변 배포판(rpm-ostree)·Gentoo·NixOS·Void 의 업데이트·도구 설치 없음.
 4. Dropbear 서버의 SSH 설정 화면 없음.
