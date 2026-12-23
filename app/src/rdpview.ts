@@ -76,9 +76,14 @@ export function createRdpView(hooks: RdpViewHooks) {
           await api.rdpEmbedClose(id);
           render();
           hooks.changed();
-        } else if (r.state === "connected" && !s.connected) {
-          s.connected = true;
-          render();
+        } else {
+          if (r.state === "connected" && !s.connected) {
+            s.connected = true;
+            render();
+          }
+          // (테스트) what Windows says about the screen's window, readable in a screenshot
+          if (current?.id === id && r.diag) status.textContent = `${s.connected ? t("연결됨") : t("연결하는 중…")} · ${r.diag}`;
+          s.sent = ""; // and put back on top, should anything have moved over it
         }
       }
     } catch (e) {

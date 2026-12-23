@@ -27,6 +27,8 @@ pub struct State {
     pub state: &'static str,
     /// The control's extended disconnect reason (0 when it gives none).
     pub reason: i32,
+    /// (테스트) what Windows says about the window, to tell from a screenshot why nothing shows.
+    pub diag: String,
 }
 
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -69,7 +71,7 @@ mod other {
     }
     pub fn place(_window: &str, _id: &str, _area: Area, _visible: bool) {}
     pub fn state(_window: &str, _id: &str) -> State {
-        State { state: "closed", reason: 0 }
+        State { state: "closed", reason: 0, diag: String::new() }
     }
     pub fn close(_window: &str, _id: &str) {}
     pub fn close_window(_window: &str) {}
@@ -88,12 +90,15 @@ mod win {
     use std::ptr::null_mut;
     use std::time::{Duration, Instant};
     use windows::core::{s, w, Interface, IUnknown, BOOL, BSTR, GUID, HRESULT, PCWSTR};
-    use windows::Win32::Foundation::HWND;
+    use windows::Win32::Foundation::{HWND, RECT};
     use windows::Win32::System::Com::{IDispatch, DISPATCH_FLAGS, DISPATCH_METHOD, DISPATCH_PROPERTYGET, DISPATCH_PROPERTYPUT, DISPPARAMS};
     use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32};
     use windows::Win32::System::Ole::DISPID_PROPERTYPUT;
     use windows::Win32::System::Variant::VARIANT;
-    use windows::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow, IsWindow, SetWindowPos, ShowWindow, HWND_TOP, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, WINDOW_EX_STYLE, WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DestroyWindow, GetWindow, GetWindowLongPtrW, GetWindowRect, IsWindow, IsWindowVisible, SetWindowLongPtrW, SetWindowPos, ShowWindow, GWL_STYLE, GW_CHILD, GW_HWNDNEXT, HWND_TOP, SWP_FRAMECHANGED,
+        SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, WINDOW_EX_STYLE, WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_VISIBLE,
+    };
 
     const LOCALE_USER_DEFAULT: u32 = 0x0400;
 
@@ -101,6 +106,8 @@ mod win {
     type AtlControl = unsafe extern "system" fn(HWND, *mut *mut c_void) -> HRESULT;
 
     struct Session {
+        /// The app window our screen sits in.
+        parent: HWND,
         hwnd: HWND,
         ax: IDispatch,
         opened: Instant,
@@ -134,6 +141,48 @@ mod win {
                 return Err("ActiveX 창을 준비하지 못했습니다".into());
             }
             Ok(std::mem::transmute::<unsafe extern "system" fn() -> isize, AtlControl>(get))
+        }
+    }
+
+    /// The web page's window is made without `WS_CLIPSIBLINGS`, so it paints over anything laid on top of it. Give it
+    /// (and every other child of the app window) the style, so it leaves our screen alone.
+    fn make_room(parent: HWND, ours: HWND) {
+        // SAFETY: windows of this thread; a handle that just went away only makes the calls fail.
+        unsafe {
+            let mut next = GetWindow(parent, GW_CHILD).ok();
+            while let Some(w) = next {
+                next = GetWindow(w, GW_HWNDNEXT).ok();
+                if w == ours {
+                    continue;
+                }
+                let style = GetWindowLongPtrW(w, GWL_STYLE);
+                let wanted = style | WS_CLIPSIBLINGS.0 as isize;
+                if wanted != style {
+                    SetWindowLongPtrW(w, GWL_STYLE, wanted);
+                    let _ = SetWindowPos(w, None, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+                }
+            }
+        }
+    }
+
+    /// (테스트) Is our window shown, on top, and does the control have a window of its own inside it?
+    fn diagnose(parent: HWND, hwnd: HWND) -> String {
+        let size = |w: HWND| {
+            let mut r = RECT::default();
+            // SAFETY: a window handle and a local to write into.
+            match unsafe { GetWindowRect(w, &mut r) } {
+                Ok(()) => format!("{}x{}", r.right - r.left, r.bottom - r.top),
+                Err(_) => "?".to_string(),
+            }
+        };
+        // SAFETY: plain queries about windows.
+        unsafe {
+            let top = GetWindow(parent, GW_CHILD).ok() == Some(hwnd);
+            let inner = match GetWindow(hwnd, GW_CHILD).ok() {
+                Some(c) => format!("{} 보임 {}", size(c), u8::from(IsWindowVisible(c).as_bool())),
+                None => "없음".to_string(),
+            };
+            format!("창 {} 보임 {} 맨위 {} · 컨트롤 {inner}", size(hwnd), u8::from(IsWindowVisible(hwnd).as_bool()), u8::from(top))
         }
     }
 
@@ -214,7 +263,7 @@ mod win {
                 WINDOW_EX_STYLE(0),
                 w!("AtlAxWin"),
                 w!("{8B918B82-7985-4C24-89DF-C33AD2BBFBCD}"), // MsRdpClient9NotSafeForScripting
-                WS_CHILD | WS_CLIPSIBLINGS | WS_CLIPCHILDREN,
+                WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | WS_CLIPCHILDREN,
                 x,
                 y,
                 cw,
@@ -226,6 +275,12 @@ mod win {
             )
         }
         .map_err(|e| format!("원격 화면 창을 만들지 못했습니다: {e}"))?;
+        let parent = HWND(parent as *mut c_void);
+        make_room(parent, hwnd);
+        // SAFETY: our own window.
+        unsafe {
+            let _ = SetWindowPos(hwnd, Some(HWND_TOP), x, y, cw, ch, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        }
         let made = (|| {
             let mut raw: *mut c_void = null_mut();
             // SAFETY: on success `raw` is an IUnknown with a reference that is now ours.
@@ -246,7 +301,7 @@ mod win {
                 let scale = area.scale();
                 // at 100 % the size given above is already right; otherwise the scale is sent once logged in
                 let applied = if scale == 100 { wanted } else { (0, 0) };
-                SESSIONS.with(|m| m.borrow_mut().insert(key(window, &h.id), Session { hwnd, ax, opened: Instant::now(), wanted, applied, scale }));
+                SESSIONS.with(|m| m.borrow_mut().insert(key(window, &h.id), Session { parent, hwnd, ax, opened: Instant::now(), wanted, applied, scale }));
                 Ok(())
             }
             Err(e) => {
@@ -266,10 +321,13 @@ mod win {
                     s.wanted = area.desktop();
                     s.scale = area.scale();
                 }
-                s.hwnd
+                (s.parent, s.hwnd)
             })
         });
-        let Some(hwnd) = hwnd else { return };
+        let Some((parent, hwnd)) = hwnd else { return };
+        if visible {
+            make_room(parent, hwnd);
+        }
         // SAFETY: a window of ours (a stale handle only makes the call fail).
         unsafe {
             if visible {
@@ -283,8 +341,9 @@ mod win {
 
     pub fn state(window: &str, id: &str) -> State {
         let k = key(window, id);
-        let found = SESSIONS.with(|m| m.borrow().get(&k).map(|s| (s.ax.clone(), s.opened, s.wanted, s.applied, s.scale)));
-        let Some((ax, opened, wanted, applied, scale)) = found else { return State { state: "closed", reason: 0 } };
+        let found = SESSIONS.with(|m| m.borrow().get(&k).map(|s| (s.ax.clone(), s.parent, s.hwnd, s.opened, s.wanted, s.applied, s.scale)));
+        let Some((ax, parent, hwnd, opened, wanted, applied, scale)) = found else { return State { state: "closed", reason: 0, diag: String::new() } };
+        let diag = diagnose(parent, hwnd);
         match get_int(&ax, "Connected") {
             Ok(1) => {
                 if wanted != applied {
@@ -307,11 +366,11 @@ mod win {
                         });
                     }
                 }
-                State { state: "connected", reason: 0 }
+                State { state: "connected", reason: 0, diag }
             }
-            Ok(0) if opened.elapsed() > Duration::from_secs(2) => State { state: "closed", reason: get_int(&ax, "ExtendedDisconnectReason").unwrap_or(0) },
-            Ok(_) => State { state: "connecting", reason: 0 },
-            Err(_) => State { state: "closed", reason: 0 },
+            Ok(0) if opened.elapsed() > Duration::from_secs(2) => State { state: "closed", reason: get_int(&ax, "ExtendedDisconnectReason").unwrap_or(0), diag },
+            Ok(_) => State { state: "connecting", reason: 0, diag },
+            Err(_) => State { state: "closed", reason: 0, diag },
         }
     }
 
