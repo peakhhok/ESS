@@ -2175,3 +2175,12 @@ body.card-dragging, body.card-dragging * { cursor: grabbing !important; user-sel
 .st-dash .st-slot > button.st-x { display: none; }
 .st-dash.editing .st-slot > button.st-x.st-x { display: inline-flex; position: absolute; top: 6px; right: 6px; height: 24px; z-index: 5; pointer-events: auto; cursor: pointer; }
 .st-dash.stack .st-slot { position: relative; }
+/* 크기 조절 모서리: 빗나가지 않게 넓게 잡힌다(카드 밖 8px 까지). 표시는 늘 옅게, 올리면 진하게 */
+.dbboard:not(.stack) .dbw-rz.c, .st-dash:not(.stack) .st-rz:not(.r):not(.b) { right: -8px; bottom: -8px; width: 30px; height: 30px; border: 0; background: none; z-index: 7; cursor: nwse-resize; opacity: .4; }
+.dbboard:not(.stack) .dbw-rz.c::after, .st-dash:not(.stack) .st-rz:not(.r):not(.b)::after { content: ""; position: absolute; right: 9px; bottom: 9px; width: 13px; height: 13px; border-right: 3px solid var(--accent); border-bottom: 3px solid var(--accent); border-radius: 0 0 6px 0; }
+.dbboard:not(.stack) .dbw:hover .dbw-rz.c, .st-dash:not(.stack) .st-slot:hover .st-rz:not(.r):not(.b) { opacity: .85; }
+.dbboard:not(.stack) .dbw .dbw-rz.c:hover, .st-dash:not(.stack) .st-slot .st-rz:not(.r):not(.b):hover, .dbboard.editing:not(.stack) .dbw-rz.c { opacity: 1; }
+.dbboard:not(.stack) .dbw-rz.r { width: 12px; right: -6px; bottom: 24px; }
+.dbboard:not(.stack) .dbw-rz.b { height: 12px; bottom: -6px; right: 24px; }
+.st-dash:not(.stack) .st-rz.r { width: 12px; right: -6px; bottom: 24px; }
+.st-dash:not(.stack) .st-rz.b { height: 12px; bottom: -6px; right: 24px; }
