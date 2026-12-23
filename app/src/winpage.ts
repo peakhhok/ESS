@@ -1,0 +1,88 @@
+// The Linux | Windows switch on 서버 상태 and 계정·권한, and the Windows side of those two pages: the list of Windows
+// servers on the left (the same entries as the Windows tab of the server list), what was read over WinRM on the right.
+import type { Overview, RdpHost } from "./api";
+import { clear, h } from "./util";
+import { t } from "./i18n";
+import { rdpEdit } from "./rdp";
+import { createWinManage, type WinWhat } from "./winmanage";
+
+export type OsKind = "linux" | "windows";
+
+const KIND_KEY = "ess.osKind";
+let kind: OsKind = (() => { try { return localStorage.getItem(KIND_KEY) === "windows" ? "windows" : "linux"; } catch { return "linux"; } })();
+export const osKind = (): OsKind => kind;
+export function setOsKind(k: OsKind) {
+  kind = k;
+  try { localStorage.setItem(KIND_KEY, k); } catch { /* kept for this run only */ }
+}
+
+/** The server picked on the Windows side; the same one on both pages. */
+let picked: string | null = null;
+/** What the caller does for these pages: reload the overview (an entry was edited) and draw the page again (switched). */
+export interface OsHooks { reload: () => Promise<void>; repaint: () => void }
+let reload: () => Promise<void> = async () => {};
+
+function edit(x: RdpHost | undefined) {
+  void rdpEdit(x, (_list, edited) => {
+    if (edited) manage.forget(edited);
+    void reload();
+  });
+}
+
+const manage = createWinManage({ edit: (x) => edit(x) });
+
+/** The vault locked, or an entry changed elsewhere: what was read is dropped. */
+export const winClear = () => { manage.clear(); picked = null; };
+export const winForget = (id: string) => manage.forget(id);
+
+function osTabs(ov: Overview, change: () => void): HTMLElement {
+  const tab = (k: OsKind, label: string, n: number) => h("button", {
+    class: `kind-tab ${kind === k ? "on" : ""}`, type: "button", "data-os": k,
+    onclick: () => { if (kind === k) return; setOsKind(k); change(); },
+  }, label, h("span", { class: "kind-n" }, String(n)));
+  return h("div", { class: "kind-tabs os-tabs" }, tab("linux", "Linux", ov.servers.length), tab("windows", "Windows", (ov.rdp ?? []).length));
+}
+
+function windowsSide(box: HTMLElement, ov: Overview, what: WinWhat, title: string, change: () => void) {
+  clear(box);
+  const all = [...(ov.rdp ?? [])].sort((a, b) => a.name.localeCompare(b.name));
+  if (!all.some((x) => x.id === picked)) picked = all[0]?.id ?? null;
+  const listEl = h("div", { class: "lg-servers" });
+  const head = h("div", { class: "fw-head" });
+  const main = h("div", { class: "lg-main win-main" }, head, manage.el);
+  box.append(h("div", { class: "lg" }, h("div", { class: "lg-side" }, h("div", { class: "lg-title" }, title), osTabs(ov, change), listEl), main));
+  const paint = () => {
+    clear(listEl);
+    clear(head);
+    for (const x of all) {
+      listEl.append(h("button", { class: `lg-server ${picked === x.id ? "on" : ""}`, type: "button", "data-id": x.id, title: `${x.name}\n${x.user ? `${x.user}@` : ""}${x.host}`, onclick: () => { picked = x.id; paint(); } },
+        h("div", { class: "name" }, `🪟 ${x.name}`),
+        h("div", { class: "addr mono muted" }, x.user ? `${x.user}@${x.host}` : x.host)));
+    }
+    const x = all.find((s) => s.id === picked) ?? null;
+    if (!x) {
+      manage.show(null, null);
+      head.after(h("div", { class: "lg-pad" },
+        h("p", { class: "muted" }, t("저장된 Windows 서버가 없습니다. 주소와 관리자 계정을 넣으면 설치 없이 읽어 옵니다.")),
+        h("button", { class: "btn small primary", type: "button", onclick: () => edit(undefined) }, t("Windows 서버 추가"))));
+      return;
+    }
+    head.append(h("div", { class: "fw-title" }, `${title} — ${x.name}`), h("span", { class: "spacer" }),
+      h("button", { class: "btn small ghost", type: "button", onclick: () => edit(x) }, t("편집")));
+    manage.show(x, what);
+  };
+  paint();
+}
+
+/** Draw one of the two pages into `box`: the Linux page as it always was, with the switch added, or the Windows side. */
+export function osPage(box: HTMLElement, ov: Overview, what: WinWhat, title: string, linux: () => void, hooks: OsHooks) {
+  // the member-only workspace has no saved Windows servers
+  if (ov.workspace) { linux(); return; }
+  reload = hooks.reload;
+  if (kind === "windows") { windowsSide(box, ov, what, title, hooks.repaint); return; }
+  linux();
+  const tabs = osTabs(ov, hooks.repaint);
+  const heading = box.querySelector(".lg-side > .lg-title");
+  if (heading) heading.after(tabs);
+  else (box.querySelector(".page") ?? box).prepend(tabs); // no servers yet: the page is one column
+}

@@ -120,7 +120,7 @@ export function createWinManage(hooks: { edit: (x: RdpHost) => void }) {
       if (a.disabled) tag(t("사용 안 함"));
       else tag(t("사용 중"), "ok");
       if (a.locked) tag(t("잠김"), "bad");
-      if (a.no_password_needed && !a.disabled) tag(t("암호 없이 가능"), "bad");
+      if (a.no_password_needed && !a.disabled) tag(t("빈 암호 허용"), "warn");
       if (a.no_expire && !a.disabled) tag(t("암호 만료 없음"));
       return out;
     };

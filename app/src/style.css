@@ -2196,14 +2196,13 @@ body.card-dragging, body.card-dragging * { cursor: grabbing !important; user-sel
 .rv-screen { flex: 1; min-height: 0; display: grid; place-items: center; }
 .rv-empty { text-align: center; padding: 20px; color: var(--muted); }
 .rv-note { color: var(--t-fg-fecaca); }
-.rv-screen.hidden { display: none; }
-.rv-pages { display: flex; gap: 4px; flex: none; }
-.rv-page { padding: 3px 12px; border: 1px solid var(--line); border-radius: 8px; background: transparent; color: var(--muted); font-weight: 600; cursor: pointer; white-space: nowrap; }
-.rv-page:hover { background: var(--panel-2); }
-.rv-page.on { border-color: var(--accent); background: var(--panel-2); color: var(--text); }
 /* 상태·계정 of a Windows server */
 .wm { flex: 1; min-height: 0; overflow: auto; padding: 12px 14px 20px; user-select: text; }
 .wm.hidden { display: none; }
+.lg-side .os-tabs { padding: 0 0 6px; }
+.page > .os-tabs { max-width: 230px; padding: 0 0 12px; }
+.win-main .fw-head { flex: none; }
+.win-main .wm { padding: 0; }
 .wm-bar { display: flex; align-items: center; justify-content: flex-end; gap: 10px; margin-bottom: 10px; }
 .wm-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 10px; align-items: start; }
 .wm-cards.one { grid-template-columns: minmax(0, 1fr); }

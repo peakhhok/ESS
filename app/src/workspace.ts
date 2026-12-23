@@ -24,6 +24,7 @@ import { colorLabel, lookOf, serverColor, SERVER_COLORS } from "./termlook";
 import { serverWizard } from "./wizard";
 import { rdpConnect, rdpEdit, rdpRemove } from "./rdp";
 import { createRdpView } from "./rdpview";
+import { winClear, winForget } from "./winpage";
 import { deleteImported, importServersCsv, retryImport } from "./csvimport";
 import { edition } from "./edition";
 import { hasProd, pickTargets, type BcastTarget } from "./broadcast";
@@ -311,6 +312,7 @@ export function openSessionCount(): number {
 /** Close every session and wipe terminal contents (used when the vault locks). */
 export function disposeAllSessions() {
   rdpView.closeAll();
+  winClear();
   for (const s of [...sessions.values()]) destroy(s);
   bcast.clear();
   paintBcast();
@@ -1411,7 +1413,7 @@ const listEl = h("div", { class: "items" });
 const tagEl = h("div", { class: "tag-filter" });
 const kindEl = h("div", { class: "kind-tabs" });
 
-const rdpDone = (list: RdpHost[], edited?: string) => { ov.rdp = list; if (edited) rdpView.changedEntry(edited); rdpView.prune(list.map((x) => x.id)); renderList(); };
+const rdpDone = (list: RdpHost[], edited?: string) => { ov.rdp = list; if (edited) winForget(edited); rdpView.prune(list.map((x) => x.id)); renderList(); };
 
 // (테스트) the remote screen lies over the terminal area while the RDP list is shown
 const rdpView = createRdpView({
@@ -1434,7 +1436,7 @@ function paintKinds() {
   if (ov.workspace) return;
   const tab = (kind: "ssh" | "rdp", label: string, n: number) => h("button", {
     class: `kind-tab ${listKind === kind ? "on" : ""}`, type: "button", "data-kind": kind,
-    title: kind === "ssh" ? t("SSH 로 접속하는 서버") : t("Windows 서버·PC: 원격 화면, 상태, 계정"),
+    title: kind === "ssh" ? t("SSH 로 접속하는 서버") : t("원격 데스크톱으로 접속하는 Windows 서버·PC"),
     onclick: () => { listKind = kind; try { localStorage.setItem("ess.listKind", kind); } catch { /* ignore */ } renderList(); },
   }, label, h("span", { class: "kind-n" }, String(n)));
   kindEl.append(tab("ssh", "SSH", ov.servers.length), tab("rdp", "Windows", (ov.rdp ?? []).length));
@@ -1446,7 +1448,7 @@ function renderRdpList() {
   const all = ov.rdp ?? [];
   const list = all.filter((x) => !q || `${x.name} ${x.host} ${x.user} ${x.domain} ${x.note}`.toLowerCase().includes(q)).sort((a, b) => a.name.localeCompare(b.name));
   if (!all.length) {
-    listEl.append(h("div", { class: "empty" }, h("div", {}, h("p", {}, h("b", {}, t("저장된 Windows 서버·PC 가 없습니다"))), h("p", {}, t("＋ 로 주소와 계정을 넣어 두면 원격 화면에 접속하고, 서버의 상태와 계정을 볼 수 있습니다.")))));
+    listEl.append(h("div", { class: "empty" }, h("div", {}, h("p", {}, h("b", {}, t("저장된 Windows 서버·PC 가 없습니다"))), h("p", {}, t("＋ 로 주소와 계정을 넣어 두면 버튼 한 번으로 접속합니다. 상태와 계정은 ‘서버 상태’·‘계정·권한’ 메뉴의 Windows 탭에서 봅니다.")))));
     return;
   }
   if (!list.length) { listEl.append(h("div", { class: "empty" }, h("div", {}, t("검색 결과가 없습니다")))); return; }

@@ -16,6 +16,7 @@ import { chooseOpsServer, pickedOpsServer, type OpsPage, renderAccounts, renderC
 import { renderLogs } from "./logpage";
 import { renderEssLog } from "./esslogpage";
 import { chooseStatusServer, renderStatus } from "./statuspage";
+import { osKind, osPage, setOsKind } from "./winpage";
 import { rememberCheckUpdates, showLock } from "./lock";
 import { renderSettings } from "./settings";
 import { orgIsHost, refreshOrgHost, renderOrg, setOrgTab } from "./orgpage";
@@ -445,16 +446,22 @@ function paintContent() {
   // servers added with "계정 없이 연결" have no stored login: the pages that work on a server by themselves do not list them
   const autoOv: Overview = { ...overview, servers: overview.servers.filter((s) => !s.ask_login) };
   // 계정·권한: a tab bar on top, the chosen page under it (the picked server goes along from tab to tab)
+  // Windows has only the account list: groups and sudo rules are Linux pages
+  const windows = !workspace && osKind() === "windows";
+  if (windows && PERM_VIEWS.includes(view)) view = "accounts";
   const permBody = (): HTMLElement => {
-    const tabs = h("div", { class: "perm-tabs" }, ...PERM_TABS.filter(([v]) => !(workspace && WORKSPACE_HIDDEN.includes(v))).map(([v, label]) =>
+    const tabs = h("div", { class: "perm-tabs" }, ...PERM_TABS.filter(([v]) => !(workspace && WORKSPACE_HIDDEN.includes(v)) && (!windows || v === "accounts")).map(([v, label]) =>
       h("button", { class: `perm-tab ${view === v ? "active" : ""}`, type: "button", "data-view": v, onclick: () => goPerm(v) }, t(label))));
     const body = h("div", { class: "perm-body" });
     clear(content);
     content.append(h("div", { class: "perm-wrap" }, tabs, body));
     return body;
   };
+  // 서버 상태 and 계정·권한 have a Linux | Windows switch
+  const osHooks = { reload, repaint: () => { paintContent(); paintNav(); } };
+  const permPage = (linux: (box: HTMLElement) => void) => { const box = permBody(); osPage(box, autoOv, "accounts", t("👤 계정·권한"), () => linux(box), osHooks); };
   if (view === "dashboard") renderDashboard(content, autoOv, (page, id) => {
-    if (id) { if (page === "security" || page === "saved") chooseSecurityServer(id); else if (page === "status") chooseStatusServer(id); else if (page === "vulns") chooseOpsServer("vulns", id); }
+    if (id) { if (page === "security" || page === "saved") chooseSecurityServer(id); else if (page === "status") { setOsKind("linux"); chooseStatusServer(id); } else if (page === "vulns") chooseOpsServer("vulns", id); }
     if (page === "keys") { presetRotateDue(); view = "batch"; paintContent(); paintNav(); return; } // 교체 권장 키: 일괄 작업의 일괄 회전
     view = page; paintContent(); paintNav();
   });
@@ -468,7 +475,7 @@ function paintContent() {
   });
   else if (view === "logs") renderLogs(content, autoOv, "server");
   else if (view === "customlogs") renderLogs(content, autoOv, "custom");
-  else if (view === "status") renderStatus(content, autoOv);
+  else if (view === "status") osPage(content, autoOv, "status", t("📊 서버 상태"), () => renderStatus(content, autoOv), osHooks);
   else if (view === "security" || view === "saved") renderSecurity(content, autoOv, (page, id, tool) => {
     if (page === "firewall") chooseFirewallServer(id); else { chooseToolsServer(id); if (tool) focusTool(tool); }
     view = page; paintContent(); paintNav();
@@ -481,11 +488,11 @@ function paintContent() {
   else if (view === "certs") renderCerts(content, autoOv);
   else if (view === "vulns") renderVulns(content, autoOv, (id) => { chooseOpsServer("updates", id); view = "updates"; paintContent(); paintNav(); });
   else if (view === "schedules") renderSchedules(content, autoOv);
-  else if (view === "accounts") renderAccounts(permBody(), autoOv, reload);
-  else if (view === "groups") renderGroups(permBody(), autoOv);
+  else if (view === "accounts") permPage((box) => renderAccounts(box, autoOv, reload));
+  else if (view === "groups") permPage((box) => renderGroups(box, autoOv));
   else if (view === "disks") renderDisks(content, autoOv);
   else if (view === "firewall") renderFirewall(content, autoOv);
-  else if (view === "sudo") renderSudo(permBody(), autoOv);
+  else if (view === "sudo") permPage((box) => renderSudo(box, autoOv));
   else if (view === "tools") renderTools(content, overview);
   else if (view === "esslog") { renderEssLog(content); markErrSeen(); }
   else if (isOrgView(view)) { setOrgTab(ORG_TABS[view]); void renderOrg(content, overview, async (id) => {
