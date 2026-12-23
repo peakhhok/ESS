@@ -467,9 +467,9 @@ export function renderSecurity(container: HTMLElement, ov: Overview, go: (page: 
       ...(editor ? [actionsEl] : []),
       h("div", { class: "muted", style: "margin-bottom:4px" }, t("이렇게 바뀝니다")),
       previewEl,
-      h("div", { class: "muted", style: "font-size:12px" }, t("순서: 지금 상태를 기억 → 변경 → 새로 접속해서 로그인 확인 → 안 되면 원래대로 되돌림 → 끝나면 다시 점검해 정말 해결됐는지 확인합니다. 변경 내용은 서버의 '변경 기록'에 남습니다.")),
+      h("div", { class: "muted", style: "font-size:12px" }, rm.kind === "win" ? t("순서: 지금 값을 기억 → 변경 → 값이 바뀌었는지 확인, 중간에 실패하면 원래 값으로 → 새로 접속해 다시 점검합니다. 이전 값은 리포트 아래 '바꾼 기록'에 남습니다.") : t("순서: 지금 상태를 기억 → 변경 → 새로 접속해서 로그인 확인 → 안 되면 원래대로 되돌림 → 끝나면 다시 점검해 정말 해결됐는지 확인합니다. 변경 내용은 서버의 '변경 기록'에 남습니다.")),
       h("div", { class: "callout", style: "font-size:12px;margin-top:8px" },
-        h("div", {}, h("b", {}, t("확인하는 것: ")), t("설정 문법, 새로 접속했을 때의 로그인, 적용 뒤 이 항목이 정말 사라졌는지.")),
+        h("div", {}, h("b", {}, t("확인하는 것: ")), rm.kind === "win" ? t("값이 실제로 바뀌었는지, 적용 뒤 새로 접속했을 때 이 항목이 사라졌는지.") : t("설정 문법, 새로 접속했을 때의 로그인, 적용 뒤 이 항목이 정말 사라졌는지.")),
         h("div", {}, h("b", {}, t("확인하지 못하는 것: ")), t("이 서버의 다른 서비스·자동화 스크립트·다른 사용자에게 미치는 영향. 서버의 용도를 아는 사람이 값을 정해 주세요."))),
       err,
       ...(editor ? [] : [actionsEl]));
@@ -484,7 +484,7 @@ export function renderSecurity(container: HTMLElement, ov: Overview, go: (page: 
         return null;
       }
       try {
-        return await api.reportFix(id, { ...rm, args: chosenArgs() }, null, false);
+        return rm.kind === "win" ? await api.winFix(id, chosenArgs(), rm.label) : await api.reportFix(id, { ...rm, args: chosenArgs() }, null, false);
       } catch (e) {
         err.append(h("div", { class: "callout bad" }, errText(e)));
         return null;
@@ -506,8 +506,11 @@ export function renderSecurity(container: HTMLElement, ov: Overview, go: (page: 
     await modal(text, h("div", { class: "callout warn", style: "white-space:pre-wrap" }, tr(r.detail)), [{ label: t("닫기"), kind: "primary" }]);
   }
 
+  const noRights = (id: string) => (windows.some((x) => x.id === id) ? t("관리자 권한으로 점검한 서버에서만 고칠 수 있습니다") : t("접속 계정에 쓸 수 있는 sudo 권한이 없습니다"));
+
   /** A fix needs administrator rights: root login, sudo without a password, or the password kept for the account. */
   function fixAllowed(id: string): boolean {
+    if (windows.some((x) => x.id === id)) return !!cache.get(id)?.report.privileged;
     const admin = cache.get(id)?.report.admin;
     return ov.sudo_servers.includes(id) || admin === "root" || admin === "sudo";
   }
@@ -517,10 +520,10 @@ export function renderSecurity(container: HTMLElement, ov: Overview, go: (page: 
     const form = fixForm(id, c, rm, true);
     const allowed = fixAllowed(id);
     const note = h("span", { class: "muted", style: "font-size:12px" }, "");
-    const start = h("button", { class: "btn small primary", type: "button", title: !allowed ? t("접속 계정에 쓸 수 있는 sudo 권한이 없습니다") : "" }, t("수정하기")) as HTMLButtonElement;
+    const start = h("button", { class: "btn small primary", type: "button", title: !allowed ? noRights(id) : "" }, t("수정하기")) as HTMLButtonElement;
     const go = h("button", { class: "btn small primary", type: "button", title: rm.label ? tr(rm.label) : "" }, t("수정")) as HTMLButtonElement;
     const cancel = h("button", { class: "btn small ghost", type: "button" }, t("취소")) as HTMLButtonElement;
-    if (!allowed) { start.disabled = true; go.disabled = true; go.title = t("접속 계정에 쓸 수 있는 sudo 권한이 없습니다"); }
+    if (!allowed) { start.disabled = true; go.disabled = true; go.title = noRights(id); }
     // looking first; "수정하기" opens the editing view, where "수정" really applies it (after the checks) and "취소" leaves everything as it was
     const show = (editing: boolean) => {
       form.setEditing(editing);
@@ -531,7 +534,7 @@ export function renderSecurity(container: HTMLElement, ov: Overview, go: (page: 
     cancel.addEventListener("click", () => show(false));
     go.addEventListener("click", async () => {
       go.disabled = true; cancel.disabled = true;
-      note.textContent = t("적용하고 새 로그인으로 확인하는 중입니다…");
+      note.textContent = rm.kind === "win" ? t("서버에 적용하는 중입니다…") : t("적용하고 새 로그인으로 확인하는 중입니다…");
       const r = await form.submit();
       note.textContent = "";
       go.disabled = !allowed; cancel.disabled = false;
@@ -548,7 +551,7 @@ export function renderSecurity(container: HTMLElement, ov: Overview, go: (page: 
     const open = new Map<SecurityRemedy, HTMLElement>();
     const buttons = (c.remedies ?? []).map((rm) => h("button", {
       class: "btn small primary", type: "button", disabled: !allowed, "aria-pressed": "false", "data-rm": String(rm.label),
-      title: !allowed ? t("접속 계정에 쓸 수 있는 sudo 권한이 없습니다") : rm.params?.length ? t("지금 값과 적용할 값을 나란히 보고, 값을 고쳐서 적용합니다") : t("무엇이 바뀌는지 여기서 보여 주고, 버튼 한 번으로 적용합니다"),
+      title: !allowed ? noRights(id) : rm.params?.length ? t("지금 값과 적용할 값을 나란히 보고, 값을 고쳐서 적용합니다") : t("무엇이 바뀌는지 여기서 보여 주고, 버튼 한 번으로 적용합니다"),
       onclick: () => {
         const cur = open.get(rm);
         const mark = (on: boolean) => { for (const b of buttons) { const mine = b.dataset.rm === String(rm.label) && on; b.classList.toggle("pressed", mine); b.setAttribute("aria-pressed", String(mine)); } };
@@ -562,7 +565,7 @@ export function renderSecurity(container: HTMLElement, ov: Overview, go: (page: 
         mark(true);
       },
     }, `🩹 ${tr(rm.label)}`) as HTMLButtonElement);
-    return h("div", {}, h("div", { class: "sr-remedies" }, ...buttons, allowed ? null : h("span", { class: "muted", style: "font-size:12px;margin-left:8px" }, t("접속 계정에 쓸 수 있는 sudo 권한이 없습니다"))), panels);
+    return h("div", {}, h("div", { class: "sr-remedies" }, ...buttons, allowed ? null : h("span", { class: "muted", style: "font-size:12px;margin-left:8px" }, noRights(id))), panels);
   }
 
   function paintReport(id: string, r: SecurityReport, at: number, ro?: { info: SavedReportInfo; back: () => void }) {
@@ -627,7 +630,7 @@ export function renderSecurity(container: HTMLElement, ov: Overview, go: (page: 
       const box = h("div", { class: `callout ${still ? "warn" : "ok"} sr-fixed` },
         h("b", {}, still ? t("고쳤지만 이 항목이 아직 남아 있습니다: {0}", tr(f.label)) : t("✔ 고쳤고, 다시 점검해 보니 해결되었습니다: {0}", tr(f.label))),
         h("div", { class: "sr-fixed-d" }, f.detail),
-        still ? h("div", { class: "muted" }, t("다른 설정 파일에도 같은 값이 남아 있을 수 있습니다. 항목을 눌러 '설정 파일 위치'를 확인하세요.")) : null,
+        still ? h("div", { class: "muted" }, r.ratio ? t("서버를 다시 시작해야 반영되거나, 그룹 정책이 값을 덮어쓰고 있을 수 있습니다.") : t("다른 설정 파일에도 같은 값이 남아 있을 수 있습니다. 항목을 눌러 '설정 파일 위치'를 확인하세요.")) : null,
         h("button", { class: "btn small", type: "button", onclick: () => box.remove() }, t("닫기")));
       mainEl.append(box);
     }
@@ -657,6 +660,20 @@ export function renderSecurity(container: HTMLElement, ov: Overview, go: (page: 
         if (s.id === "accounts" && (r.accounts ?? []).length) body.append(accountsCard(r.accounts, r, id, !!ro));
       }
       if (!r.ratio) body.append(glossary()); // the glossary is of Linux words
+      else if (!ro) body.append(changedCard(id));
+    }
+    /** The changes ESS made on this server, newest first, with the values that were there before. */
+    function changedCard(server: string): HTMLElement {
+      const box = h("div", { class: "sr-card hidden", "data-sec": "changes" });
+      void api.changeHistory(server).then((list) => {
+        const fixes = list.filter((x) => x.kind === "fix").slice(0, 20);
+        if (!fixes.length) return;
+        box.classList.remove("hidden");
+        box.append(h("div", { class: "sr-card-h" }, h("b", {}, t("바꾼 기록"))), ...fixes.map((x) => h("details", { class: "sr-changed" },
+          h("summary", {}, `${new Date(x.at * 1000).toLocaleString()} · ${tr(x.summary)}${x.outcome === "applied" ? "" : ` · ${x.outcome === "rolled_back" ? t("바꿨다가 되돌렸습니다") : x.outcome === "not_applied" ? t("바꾸지 않았습니다") : t("확정하지 못했습니다")}`}`),
+          h("pre", { class: "mono" }, x.detail))));
+      }).catch(() => undefined);
+      return box;
     }
     const row = (c: SecurityCheck, sec: string) => {
       const n = noteOf(sec, c);

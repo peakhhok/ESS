@@ -224,7 +224,7 @@ fn powershell(script: &str, input: &[u8], limit: Duration) -> Result<(bool, Stri
     Ok((status.success(), String::from_utf8_lossy(&out).into_owned()))
 }
 
-fn run_on(host: &str, port: u16, user: &str, password: &str, q: Query) -> Result<Value, WinError> {
+fn run_on(host: &str, port: u16, user: &str, password: &str, script: &str) -> Result<Value, WinError> {
     if !host_is_sane(host) {
         return Err(fail("other", "주소에 쓸 수 없는 글자가 있습니다"));
     }
@@ -233,7 +233,7 @@ fn run_on(host: &str, port: u16, user: &str, password: &str, q: Query) -> Result
     }
     port_open(host, port)?;
     let request = Zeroizing::new(
-        serde_json::json!({ "host": win_host(host), "port": port, "user": user, "password": password, "script": q.script() }).to_string(),
+        serde_json::json!({ "host": win_host(host), "port": port, "user": user, "password": password, "script": script }).to_string(),
     );
     let input = Zeroizing::new(B64.encode(request.as_bytes()));
     let (_, out) = powershell(BOOTSTRAP, input.as_bytes(), Duration::from_secs(180))?;
@@ -242,7 +242,13 @@ fn run_on(host: &str, port: u16, user: &str, password: &str, q: Query) -> Result
 
 /// Read `q` from the Windows server at `host` with a local account of that server.
 pub fn run(host: &str, user: &str, password: &str, q: Query) -> Result<Value, WinError> {
-    run_on(host, WINRM_PORT, user, password, q)
+    run_on(host, WINRM_PORT, user, password, q.script())
+}
+
+/// Run a script built by ESS itself (the report's fixes, see `ess-ssh` `winfix.rs`) on the server. It must print one
+/// JSON object as its last output. Never pass it anything a person typed without checking it first.
+pub fn run_script(host: &str, user: &str, password: &str, script: &str) -> Result<Value, WinError> {
+    run_on(host, WINRM_PORT, user, password, script)
 }
 
 /// The script that adds one server to this PC's `TrustedHosts`, keeping what is there. `host` has passed

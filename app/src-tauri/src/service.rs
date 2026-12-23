@@ -1989,7 +1989,10 @@ impl Service {
         };
         self.activity(if kind == "ai" { "ai" } else { "change" }, &format!("{summary} — {result}"), Some(server_id));
         let _ = self.with_vault_mut(|v| {
-            let server_name = v.data.server(server_id).map(|s| s.name.clone()).unwrap_or_else(|_| server_id.to_string());
+            let server_name = match v.data.rdp_host(server_id) {
+                Some(h) => h.name.clone(),
+                None => v.data.server(server_id).map(|s| s.name.clone()).unwrap_or_else(|_| server_id.to_string()),
+            };
             v.data.push_history(ess_core::ChangeRecord { at: now(), server_id: server_id.to_string(), server_name, kind: kind.to_string(), summary: summary.to_string(), outcome: outcome.to_string(), detail: detail.to_string(), revert });
             v.save(&self.path)
         });

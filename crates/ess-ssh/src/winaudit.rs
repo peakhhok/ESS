@@ -726,7 +726,7 @@ const BASICS: [(&str, &str); 8] = [("W-64", "방화벽"), ("W-04", "계정 잠�
 
 pub fn judge(facts: &Value) -> SecurityReport {
     let f = Facts(facts);
-    let sections: Vec<Section> = [
+    let mut sections: Vec<Section> = [
         ("win_account", "계정 관리", accounts(&f)),
         ("win_service", "서비스 관리", services(&f)),
         ("win_patch", "패치 관리", patching(&f)),
@@ -736,6 +736,14 @@ pub fn judge(facts: &Value) -> SecurityReport {
     .into_iter()
     .map(|(id, title, items)| Section { id: id.into(), title: title.into(), checks: items.into_iter().map(|(code, name, weight, fix, it)| check(code, name, weight, fix, it)).collect() })
     .collect();
+
+    // what failed and has one right value can be fixed from the report
+    for c in sections.iter_mut().flat_map(|s| &mut s.checks) {
+        if matches!(c.grade, Grade::Bad | Grade::Warn) {
+            let code = c.title.split(' ').next().unwrap_or("").to_string();
+            c.remedies = crate::winfix::offer(&code, facts);
+        }
+    }
 
     let baseline = BASICS
         .iter()

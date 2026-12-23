@@ -979,6 +979,7 @@ export const api = {
   winQuery: <T>(id: string, what: "status" | "accounts") => invoke<WinAnswer<T>>("win_query", { id, what }),
   winTrust: (id: string) => invoke<void>("win_trust", { id }),
   winSecurityReport: (id: string) => invoke<WinAnswer<SecurityReport>>("win_security_report", { id }),
+  winFix: (id: string, args: string[], label: string) => invoke<ChangeReport>("win_fix", { id, args, label }),
   // (테스트) the remote screen inside this window; `area` is where it goes, in CSS pixels
   rdpEmbedOpen: (id: string, area: RdpArea) => invoke<void>("rdp_embed_open", { id, area }),
   rdpEmbedPlace: (id: string, area: RdpArea, visible: boolean) => invoke<void>("rdp_embed_place", { id, area, visible }),

@@ -1258,6 +1258,24 @@ async fn win_security_report(state: State<'_, AppState>, id: String) -> R<serde_
     })
 }
 
+/// One fix offered by the Windows security report (see `ess_ssh::windows_fix`): change, undo when a step fails. The
+/// result, with the old values, is written to the change history.
+#[tauri::command]
+async fn win_fix(state: State<'_, AppState>, id: String, args: Vec<String>, label: String) -> R<ess_ssh::ChangeReport> {
+    let h = state.svc.rdp_host(&id).map_err(e)?;
+    if h.user.is_empty() || h.password.is_none() {
+        return Err("이 서버의 계정과 비밀번호를 먼저 저장해 주세요".into());
+    }
+    let done = tauri::async_runtime::spawn_blocking(move || {
+        let password = h.password.as_ref().map(|p| p.expose()).unwrap_or_default();
+        ess_ssh::windows_fix(&h.host, &h.login_name(), password, &args)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    let label: String = label.chars().filter(|c| !c.is_control()).take(80).collect();
+    logged(&state.svc, &id, "fix", &format!("Windows 보안 리포트에서 고침: {label}"), Ok(done))
+}
+
 /// Add the entry's address to this PC's WinRM `TrustedHosts` (Windows asks for administrator approval).
 #[tauri::command]
 async fn win_trust(state: State<'_, AppState>, id: String) -> R<()> {
@@ -4086,6 +4104,7 @@ pub fn run() {
             win_query,
             win_trust,
             win_security_report,
+            win_fix,
             console_open,
             console_open_now,
             terminal_break,

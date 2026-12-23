@@ -150,6 +150,11 @@ jobs:
         run: cargo test -p ess-core winrm -- --ignored --nocapture
       - name: Security report over WinRM
         run: cargo test -p ess-ssh --lib a_windows_server_is_checked -- --ignored --nocapture
+      # last, because it changes the (throw-away) machine
+      - name: Apply every offered fix and check again
+        env:
+          ESS_WINRM_TEST_FIX: "1"
+        run: cargo test -p ess-ssh --lib a_windows_server_is_fixed -- --ignored --nocapture
 
   build-windows:
     name: Windows installer
