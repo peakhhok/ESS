@@ -10,7 +10,7 @@ const AS_IS = new Set(["batch_stage", "batch_unstage", "batch_start", "batch_sta
 const CREDS = /^(vaultacct_(add|adopt|update|remove|rotate|create|set_password|sudo_set|key_set|login_method)|add_server|update_server|set_password|set_sudo|sshd_(register|forget)_sudo|sudo_rule_(save|delete)|account_act|group_act|convert_to_key|rotate_key|rotate_batch_start|password_rotate|backup_load|unlock)/;
 
 /** Where the remote screen goes in this page: CSS pixels, and the page's pixel ratio. */
-export interface RdpArea { x: number; y: number; width: number; height: number; ratio: number }
+export interface RdpArea { x: number; y: number; width: number; height: number; ratio: number; fixedWidth?: number; fixedHeight?: number }
 
 /** `invoke`, with the sentences the backend wrote (Korean) shown in the language in use. */
 async function invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {

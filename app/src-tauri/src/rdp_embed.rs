@@ -11,14 +11,20 @@
 
 use serde::{Deserialize, Serialize};
 
-/// The screen area in the page, in CSS pixels, and the page's pixel ratio.
+/// Where the screen goes in the page, in CSS pixels, the page's pixel ratio, and the resolution if one was chosen.
 #[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Area {
     pub x: f64,
     pub y: f64,
     pub width: f64,
     pub height: f64,
     pub ratio: f64,
+    /// A chosen remote resolution; 0 follows the size of the area.
+    #[serde(default)]
+    pub fixed_width: i32,
+    #[serde(default)]
+    pub fixed_height: i32,
 }
 
 #[derive(Serialize)]
@@ -42,15 +48,33 @@ impl Area {
         (p(self.x), p(self.y), p(self.width).max(1), p(self.height).max(1))
     }
 
-    /// The remote desktop's size for this area (RDP takes 200..=8192 and an even width).
+    fn fixed(&self) -> bool {
+        self.fixed_width > 0 && self.fixed_height > 0
+    }
+
+    /// The remote desktop's size: the chosen one, else this area's (RDP takes 200..=8192 and an even width).
     fn desktop(&self) -> (i32, i32) {
-        let (_, _, w, h) = self.pixels();
+        let (w, h) = if self.fixed() {
+            (self.fixed_width, self.fixed_height)
+        } else {
+            let (_, _, w, h) = self.pixels();
+            (w, h)
+        };
         (w.clamp(200, 8192) & !1, h.clamp(200, 8192))
     }
 
-    /// The remote desktop's text scale, so it matches this screen's (100..=500 percent).
+    /// The remote desktop's text scale (100..=500 percent): this screen's when it follows the window, plain at a chosen size.
     fn scale(&self) -> u32 {
+        if self.fixed() {
+            return 100;
+        }
         (self.ratio() * 100.0).round().clamp(100.0, 500.0) as u32
+    }
+
+    /// Size and scale together: what is sent to the server when it changes.
+    fn display(&self) -> (i32, i32, u32) {
+        let (w, h) = self.desktop();
+        (w, h, self.scale())
     }
 }
 
@@ -109,10 +133,9 @@ mod win {
         hwnd: HWND,
         ax: IDispatch,
         opened: Instant,
-        /// The remote desktop size the area asks for, and the one last accepted by the server.
-        wanted: (i32, i32),
-        applied: (i32, i32),
-        scale: u32,
+        /// The remote size and scale asked for, and the ones last accepted by the server.
+        wanted: (i32, i32, u32),
+        applied: (i32, i32, u32),
     }
 
     type Key = (String, String);
@@ -274,11 +297,10 @@ mod win {
         })();
         match made {
             Ok(ax) => {
-                let wanted = area.desktop();
-                let scale = area.scale();
+                let wanted = area.display();
                 // at 100 % the size given above is already right; otherwise the scale is sent once logged in
-                let applied = if scale == 100 { wanted } else { (0, 0) };
-                SESSIONS.with(|m| m.borrow_mut().insert(key(window, &h.id), Session { parent, hwnd, ax, opened: Instant::now(), wanted, applied, scale }));
+                let applied = if wanted.2 == 100 { wanted } else { (0, 0, 0) };
+                SESSIONS.with(|m| m.borrow_mut().insert(key(window, &h.id), Session { parent, hwnd, ax, opened: Instant::now(), wanted, applied }));
                 Ok(())
             }
             Err(e) => {
@@ -295,8 +317,7 @@ mod win {
         let hwnd = SESSIONS.with(|m| {
             m.borrow_mut().get_mut(&key(window, id)).map(|s| {
                 if visible {
-                    s.wanted = area.desktop();
-                    s.scale = area.scale();
+                    s.wanted = area.display();
                 }
                 (s.parent, s.hwnd)
             })
@@ -318,18 +339,19 @@ mod win {
 
     pub fn state(window: &str, id: &str) -> State {
         let k = key(window, id);
-        let found = SESSIONS.with(|m| m.borrow().get(&k).map(|s| (s.ax.clone(), s.opened, s.wanted, s.applied, s.scale)));
-        let Some((ax, opened, wanted, applied, scale)) = found else { return State { state: "closed", reason: 0 } };
+        let found = SESSIONS.with(|m| m.borrow().get(&k).map(|s| (s.ax.clone(), s.opened, s.wanted, s.applied)));
+        let Some((ax, opened, wanted, applied)) = found else { return State { state: "closed", reason: 0 } };
         match get_int(&ax, "Connected") {
             Ok(1) => {
                 if wanted != applied {
                     // refused until the login has finished: it is simply tried again at the next look
+                    let (w, h, scale) = wanted;
                     let mm = |px: i32| ((f64::from(px) * 25.4 / (96.0 * f64::from(scale) / 100.0)).round() as u32).clamp(10, 10000);
                     let args = vec![
-                        VARIANT::from(wanted.0 as u32),
-                        VARIANT::from(wanted.1 as u32),
-                        VARIANT::from(mm(wanted.0)),
-                        VARIANT::from(mm(wanted.1)),
+                        VARIANT::from(w as u32),
+                        VARIANT::from(h as u32),
+                        VARIANT::from(mm(w)),
+                        VARIANT::from(mm(h)),
                         VARIANT::from(0u32),
                         VARIANT::from(scale),
                         VARIANT::from(100u32),
@@ -393,7 +415,7 @@ mod tests {
     use super::*;
 
     fn area(w: f64, h: f64, ratio: f64) -> Area {
-        Area { x: 10.0, y: 20.0, width: w, height: h, ratio }
+        Area { x: 10.0, y: 20.0, width: w, height: h, ratio, fixed_width: 0, fixed_height: 0 }
     }
 
     #[test]
@@ -404,5 +426,8 @@ mod tests {
         assert_eq!(area(50.0, 20000.0, 1.0).desktop(), (200, 8192));
         assert_eq!(area(800.0, 600.0, 1.25).scale(), 125);
         assert_eq!(area(800.0, 600.0, f64::NAN).scale(), 100);
+        let chosen = Area { fixed_width: 1920, fixed_height: 1080, ..area(800.0, 450.0, 1.5) };
+        assert_eq!(chosen.display(), (1920, 1080, 100));
+        assert_eq!(chosen.pixels(), (15, 30, 1200, 675));
     }
 }

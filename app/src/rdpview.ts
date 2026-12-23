@@ -2,7 +2,7 @@
 // over `.rv-screen`; this file keeps it in place, hides it while a menu or dialog is on top (a native window always covers
 // the page), and follows whether it is connected. A session stays connected while another one is shown.
 import { api, errText, type RdpArea, type RdpHost } from "./api";
-import { clear, h, toast } from "./util";
+import { clear, contextMenu, h, toast } from "./util";
 import { t } from "./i18n";
 
 export interface RdpViewHooks {
@@ -13,6 +13,21 @@ export interface RdpViewHooks {
 }
 
 interface Live { connected: boolean; sent: string }
+
+/** Resolutions that can be chosen instead of following the window; remembered per PC on this computer. */
+const SIZES = ["3840x2160", "2560x1440", "1920x1080", "1680x1050", "1600x900", "1440x900", "1366x768", "1280x1024", "1280x720"];
+const SIZE_KEY = "ess.rdpSize";
+
+function chosenSizes(): Record<string, string> {
+  try { return JSON.parse(localStorage.getItem(SIZE_KEY) ?? "{}") || {}; } catch { return {}; }
+}
+const chosenSize = (id: string): string | null => { const v = chosenSizes()[id]; return SIZES.includes(v) ? v : null; };
+function chooseSize(id: string, size: string | null) {
+  const all = chosenSizes();
+  if (size) all[id] = size; else delete all[id];
+  try { localStorage.setItem(SIZE_KEY, JSON.stringify(all)); } catch { /* kept for this run only */ }
+}
+const sizeText = (size: string | null) => (size ? size.replace("x", " × ") : t("창에 맞춤"));
 
 export function createRdpView(hooks: RdpViewHooks) {
   const title = h("div", { class: "rv-title" });
@@ -30,9 +45,16 @@ export function createRdpView(hooks: RdpViewHooks) {
   let asking = false;
   let generation = 0;
 
-  function area(): RdpArea {
+  /** The whole area, or for a chosen resolution the middle of it: its own size, shrunk (same shape) if it does not fit. */
+  function area(id: string): RdpArea {
     const r = screen.getBoundingClientRect();
-    return { x: r.left, y: r.top, width: r.width, height: r.height, ratio: window.devicePixelRatio || 1 };
+    const ratio = window.devicePixelRatio || 1;
+    const size = chosenSize(id);
+    if (!size) return { x: r.left, y: r.top, width: r.width, height: r.height, ratio };
+    const [w, ht] = size.split("x").map(Number);
+    const k = Math.min(1, (r.width * ratio) / w, (r.height * ratio) / ht);
+    const width = (w * k) / ratio, height = (ht * k) / ratio;
+    return { x: r.left + (r.width - width) / 2, y: r.top + (r.height - height) / 2, width, height, ratio, fixedWidth: w, fixedHeight: ht };
   }
 
   /** Is anything of the page drawn where the remote screen goes? */
@@ -55,8 +77,8 @@ export function createRdpView(hooks: RdpViewHooks) {
   function place() {
     for (const [id, s] of live) {
       const visible = current?.id === id && onScreen();
-      const a = area();
-      const key = visible ? `${a.x},${a.y},${a.width},${a.height},${a.ratio}` : "hidden";
+      const a = area(id);
+      const key = visible ? `${a.x},${a.y},${a.width},${a.height},${a.ratio},${a.fixedWidth ?? 0}` : "hidden";
       if (key === s.sent) continue;
       s.sent = key;
       api.rdpEmbedPlace(id, a, visible).catch(() => { s.sent = ""; });
@@ -121,7 +143,7 @@ export function createRdpView(hooks: RdpViewHooks) {
     render();
     const mine = generation;
     try {
-      await api.rdpEmbedOpen(x.id, area());
+      await api.rdpEmbedOpen(x.id, area(x.id));
       // the vault was locked while the screen was being made
       if (mine !== generation) { await api.rdpEmbedCloseWindow(); return; }
       live.set(x.id, { connected: false, sent: "" });
@@ -134,6 +156,20 @@ export function createRdpView(hooks: RdpViewHooks) {
       render();
       hooks.changed();
     }
+  }
+
+  function sizeMenu(x: RdpHost, at: DOMRect) {
+    const now = chosenSize(x.id);
+    contextMenu(at.left, at.bottom + 4, [null, ...SIZES].map((size) => ({
+      label: `${size === now ? "✓ " : "　"}${sizeText(size)}`,
+      onClick: () => {
+        chooseSize(x.id, size);
+        const s = live.get(x.id);
+        if (s) s.sent = "";
+        render();
+        place();
+      },
+    })));
   }
 
   function render() {
@@ -154,6 +190,7 @@ export function createRdpView(hooks: RdpViewHooks) {
     buttons.append(
       s ? h("button", { class: "btn small", onclick: () => void close(x.id) }, t("연결 해제"))
         : h("button", { class: "btn small primary", disabled: busy, onclick: () => void connect(x) }, t("연결")),
+      h("button", { class: "btn small ghost rv-size", title: t("원격 화면의 해상도"), onclick: (e: Event) => sizeMenu(x, (e.currentTarget as HTMLElement).getBoundingClientRect()) }, `${t("해상도")}: ${sizeText(chosenSize(x.id))} ▾`),
       h("button", { class: "btn small ghost", title: t("Windows 원격 데스크톱(mstsc) 창을 따로 엽니다"), onclick: () => hooks.external(x) }, t("새 창으로")),
       h("button", { class: "btn small ghost", onclick: () => hooks.edit(x) }, t("편집")));
     screen.append(h("div", { class: "rv-empty" },
