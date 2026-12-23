@@ -1276,6 +1276,65 @@ async fn win_fix(state: State<'_, AppState>, id: String, args: Vec<String>, labe
     logged(&state.svc, &id, "fix", &format!("Windows 보안 리포트에서 고침: {label}"), Ok(done))
 }
 
+/// Read something from a Windows server with the entry's account: `{"data": …}` or `{"error": {"kind", "message"}}`.
+async fn win_read(
+    state: &AppState,
+    id: &str,
+    what: &str,
+    read: impl FnOnce(&str, &str, &str) -> Result<serde_json::Value, ess_core::winrm::WinError> + Send + 'static,
+) -> R<serde_json::Value> {
+    let h = state.svc.rdp_host(id).map_err(e)?;
+    if h.user.is_empty() || h.password.is_none() {
+        return Ok(serde_json::json!({ "error": { "kind": "no_account", "message": "" } }));
+    }
+    let (name, target) = (h.name.clone(), h.host.clone());
+    let answer = tauri::async_runtime::spawn_blocking(move || {
+        let password = h.password.as_ref().map(|p| p.expose()).unwrap_or_default();
+        read(&h.host, &h.login_name(), password)
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(match answer {
+        Ok(data) => {
+            state.svc.activity("rdp", &format!("Windows 서버의 {what}을 읽었습니다: {name} ({target})"), None);
+            serde_json::json!({ "data": data })
+        }
+        Err(error) => serde_json::json!({ "error": error }),
+    })
+}
+
+#[tauri::command]
+async fn win_volumes(state: State<'_, AppState>, id: String) -> R<serde_json::Value> {
+    win_read(&state, &id, "디스크", ess_ssh::windows_volumes).await
+}
+
+#[tauri::command]
+async fn win_folder(state: State<'_, AppState>, id: String, path: String, measure: bool) -> R<serde_json::Value> {
+    win_read(&state, &id, "폴더", move |h, u, p| ess_ssh::windows_folder(h, u, p, &path, measure)).await
+}
+
+#[tauri::command]
+async fn win_firewall(state: State<'_, AppState>, id: String) -> R<serde_json::Value> {
+    win_read(&state, &id, "방화벽 설정", ess_ssh::windows_firewall).await
+}
+
+/// One change to a Windows server's firewall, confirmed over a new connection (the server undoes it otherwise).
+#[tauri::command]
+async fn win_firewall_change(state: State<'_, AppState>, id: String, action: ess_ssh::WinFwAction, label: String) -> R<ess_ssh::ChangeReport> {
+    let h = state.svc.rdp_host(&id).map_err(e)?;
+    if h.user.is_empty() || h.password.is_none() {
+        return Err("이 서버의 계정과 비밀번호를 먼저 저장해 주세요".into());
+    }
+    let done = tauri::async_runtime::spawn_blocking(move || {
+        let password = h.password.as_ref().map(|p| p.expose()).unwrap_or_default();
+        ess_ssh::windows_firewall_change(&h.host, &h.login_name(), password, &action)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    let label: String = label.chars().filter(|c| !c.is_control()).take(160).collect();
+    logged(&state.svc, &id, "firewall", &format!("Windows 방화벽: {label}"), Ok(done))
+}
+
 /// Add the entry's address to this PC's WinRM `TrustedHosts` (Windows asks for administrator approval).
 #[tauri::command]
 async fn win_trust(state: State<'_, AppState>, id: String) -> R<()> {
@@ -4105,6 +4164,10 @@ pub fn run() {
             win_trust,
             win_security_report,
             win_fix,
+            win_volumes,
+            win_folder,
+            win_firewall,
+            win_firewall_change,
             console_open,
             console_open_now,
             terminal_break,

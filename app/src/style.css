@@ -648,6 +648,25 @@ ol.steps { margin: 8px 0 8px 18px; padding: 0; font-size: 13px; line-height: 1.6
 .sr-fixed { margin: 8px 0; }
 .sr-fixed .sr-fixed-d { white-space: pre-wrap; font-size: 12px; margin: 4px 0 6px; }
 .sr-card.hidden { display: none; }
+.wf, .wd { display: flex; flex-direction: column; gap: 10px; }
+.wf.hidden, .wd.hidden { display: none; }
+/* the page scrolls; its parts are never squeezed */
+.wf > *, .wd > * { flex-shrink: 0; }
+.wf .fw-hrow { grid-template-columns: 140px minmax(0, 1fr) 80px; }
+.wd .gd-n { white-space: nowrap; }
+.wd .gd-n .gd-link { white-space: nowrap; }
+.wf .fw-hist { margin-top: 4px; }
+.fw-row.wf-row { grid-template-columns: minmax(96px, 1fr) 44px minmax(90px, 1.1fr) minmax(140px, 2fr) 96px; }
+.wf-row > span { overflow-wrap: anywhere; min-width: 0; }
+.wf-off { opacity: .55; }
+.wf-port { max-width: 220px; }
+.wd-scroll { overflow-x: auto; }
+.wd .gd-table td.wd-perm { white-space: normal; min-width: 180px; }
+.wd .gd-table th:nth-child(1) { width: 24%; }
+.wd .gd-table th:nth-child(3) { width: 34%; }
+.wd-perm summary { cursor: pointer; }
+.wd-perm pre { margin: 4px 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 11px; }
+.wd-hidden .gd-n { opacity: .6; }
 .sr-changed { padding: 6px 12px; font-size: 12px; }
 .sr-changed summary { cursor: pointer; }
 .sr-changed pre { margin: 6px 0; white-space: pre-wrap; overflow-wrap: anywhere; }

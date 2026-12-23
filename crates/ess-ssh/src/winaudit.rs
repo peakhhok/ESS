@@ -745,6 +745,11 @@ pub fn judge(facts: &Value) -> SecurityReport {
         }
     }
 
+    // the firewall has its own page, with rules to add by hand
+    for c in sections.iter_mut().flat_map(|s| &mut s.checks).filter(|c| c.title.starts_with("W-64 ")) {
+        c.page = Some("firewall".into());
+    }
+
     let baseline = BASICS
         .iter()
         .filter_map(|(code, label)| {

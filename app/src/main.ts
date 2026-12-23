@@ -16,7 +16,7 @@ import { chooseOpsServer, pickedOpsServer, type OpsPage, renderAccounts, renderC
 import { renderLogs } from "./logpage";
 import { renderEssLog } from "./esslogpage";
 import { chooseStatusServer, renderStatus } from "./statuspage";
-import { osKind, osPage, setOsKind } from "./winpage";
+import { osKind, osPage, setOsKind, chooseWinServer } from "./winpage";
 import { rememberCheckUpdates, showLock } from "./lock";
 import { renderSettings } from "./settings";
 import { orgIsHost, refreshOrgHost, renderOrg, setOrgTab } from "./orgpage";
@@ -477,7 +477,10 @@ function paintContent() {
   else if (view === "customlogs") renderLogs(content, autoOv, "custom");
   else if (view === "status") osPage(content, autoOv, "status", t("📊 서버 상태"), () => renderStatus(content, autoOv), osHooks);
   else if (view === "security" || view === "saved") renderSecurity(content, autoOv, (page, id, tool) => {
-    if (page === "firewall") chooseFirewallServer(id); else { chooseToolsServer(id); if (tool) focusTool(tool); }
+    if (page === "firewall") {
+      if ((overview?.rdp ?? []).some((x) => x.id === id)) chooseWinServer(id);
+      else { setOsKind("linux"); chooseFirewallServer(id); }
+    } else { chooseToolsServer(id); if (tool) focusTool(tool); }
     view = page; paintContent(); paintNav();
   }, view === "saved" ? "saved" : "check", osHooks);
   else if (view === "fleet") renderFleet(content, autoOv, (id, focus) => { chooseSecurityServer(id, focus); view = "security"; paintContent(); paintNav(); });
@@ -490,8 +493,8 @@ function paintContent() {
   else if (view === "schedules") renderSchedules(content, autoOv);
   else if (view === "accounts") permPage((box) => renderAccounts(box, autoOv, reload));
   else if (view === "groups") permPage((box) => renderGroups(box, autoOv));
-  else if (view === "disks") renderDisks(content, autoOv);
-  else if (view === "firewall") renderFirewall(content, autoOv);
+  else if (view === "disks") osPage(content, autoOv, "disks", t("💽 디스크 관리"), () => renderDisks(content, autoOv), osHooks);
+  else if (view === "firewall") osPage(content, autoOv, "firewall", t("🛡 방화벽"), () => renderFirewall(content, autoOv), osHooks);
   else if (view === "sudo") permPage((box) => renderSudo(box, autoOv));
   else if (view === "tools") renderTools(content, overview);
   else if (view === "esslog") { renderEssLog(content); markErrSeen(); }
