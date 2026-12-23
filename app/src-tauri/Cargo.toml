@@ -49,3 +49,5 @@ ssh-key = "0.6"
 # Lock when Windows locks the screen or sleeps (src/winlock.rs).
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Credentials", "Win32_System_LibraryLoader", "Win32_System_Power", "Win32_System_RemoteDesktop", "Win32_UI_WindowsAndMessaging"] }
+# The Remote Desktop screen inside the window (src/rdp_embed.rs): the system's RDP control, driven through COM.
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_System_Com", "Win32_System_Ole", "Win32_System_Variant", "Win32_System_LibraryLoader", "Win32_UI_WindowsAndMessaging"] }

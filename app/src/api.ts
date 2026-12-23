@@ -9,6 +9,9 @@ const AS_IS = new Set(["batch_stage", "batch_unstage", "batch_start", "batch_sta
 /** Commands that change which passwords or accounts ESS keeps for a server. */
 const CREDS = /^(vaultacct_(add|adopt|update|remove|rotate|create|set_password|sudo_set|key_set|login_method)|add_server|update_server|set_password|set_sudo|sshd_(register|forget)_sudo|sudo_rule_(save|delete)|account_act|group_act|convert_to_key|rotate_key|rotate_batch_start|password_rotate|backup_load|unlock)/;
 
+/** Where the remote screen goes in this page: CSS pixels, and the page's pixel ratio. */
+export interface RdpArea { x: number; y: number; width: number; height: number; ratio: number }
+
 /** `invoke`, with the sentences the backend wrote (Korean) shown in the language in use. */
 async function invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
   // Errors are passed on as they are (the screens show them through `errText`, which translates).
@@ -954,6 +957,12 @@ export const api = {
   rdpSave: (host: RdpInput) => invoke<RdpHost[]>("rdp_save", { host }),
   rdpDelete: (id: string) => invoke<RdpHost[]>("rdp_delete", { id }),
   rdpConnect: (id: string) => invoke<void>("rdp_connect", { id }),
+  // (테스트) the remote screen inside this window; `area` is where it goes, in CSS pixels
+  rdpEmbedOpen: (id: string, area: RdpArea) => invoke<void>("rdp_embed_open", { id, area }),
+  rdpEmbedPlace: (id: string, area: RdpArea, visible: boolean) => invoke<void>("rdp_embed_place", { id, area, visible }),
+  rdpEmbedState: (id: string) => invoke<{ state: "connecting" | "connected" | "closed"; reason: number }>("rdp_embed_state", { id }),
+  rdpEmbedClose: (id: string) => invoke<void>("rdp_embed_close", { id }),
+  rdpEmbedCloseWindow: () => invoke<void>("rdp_embed_close_window"),
   serialPorts: () => invoke<SerialPortEntry[]>("serial_ports"),
   diagramGet: () => invoke<Diagram>("diagram_get"),
   diagramSave: (diagram: Diagram) => invoke<Diagram>("diagram_save", { diagram }),

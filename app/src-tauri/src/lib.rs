@@ -4,6 +4,7 @@
 pub mod service;
 mod compare;
 mod rdp;
+mod rdp_embed;
 mod osv;
 mod batchjob;
 #[cfg(windows)]
@@ -162,8 +163,9 @@ async fn unlock_with_recovery(app: AppHandle, window: tauri::Window, state: Stat
 }
 
 #[tauri::command]
-async fn lock(state: State<'_, AppState>) -> R<()> {
+async fn lock(app: AppHandle, state: State<'_, AppState>) -> R<()> {
     state.svc.lock().map_err(e)?;
+    let _ = app.run_on_main_thread(rdp_embed::close_all);
     #[cfg(any(feature = "host", feature = "member"))]
     state.org.vault_locked();
     state.svc.close_all_terminals().await;
@@ -1202,6 +1204,56 @@ fn rdp_connect(state: State<AppState>, id: String) -> R<()> {
     rdp::launch(&h)?;
     state.svc.activity("rdp", &format!("원격 데스크톱 연결: {} ({})", h.name, h.target()), None);
     Ok(())
+}
+
+/// Run on the UI thread and wait for the answer (the remote screen's control lives there).
+async fn on_ui<T: Send + 'static>(app: &AppHandle, f: impl FnOnce() -> T + Send + 'static) -> R<T> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    app.run_on_main_thread(move || {
+        let _ = tx.send(f());
+    })
+    .map_err(|e| e.to_string())?;
+    rx.await.map_err(|_| "원격 화면 작업이 중단되었습니다".to_string())
+}
+
+/// (테스트) Connect and show the remote screen inside this window, over `area`.
+#[tauri::command]
+async fn rdp_embed_open(app: AppHandle, window: tauri::Window, state: State<'_, AppState>, id: String, area: rdp_embed::Area) -> R<()> {
+    let h = state.svc.rdp_host(&id).map_err(e)?;
+    let (name, target) = (h.name.clone(), h.target());
+    #[cfg(windows)]
+    let parent = window.hwnd().map_err(|e| e.to_string())?.0 as isize;
+    #[cfg(not(windows))]
+    let parent = 0isize;
+    let label = window.label().to_string();
+    on_ui(&app, move || rdp_embed::open(parent, &label, &h, area)).await??;
+    state.svc.activity("rdp", &format!("원격 데스크톱 연결(앱 안): {name} ({target})"), None);
+    Ok(())
+}
+
+#[tauri::command]
+async fn rdp_embed_place(app: AppHandle, window: tauri::Window, id: String, area: rdp_embed::Area, visible: bool) -> R<()> {
+    let label = window.label().to_string();
+    on_ui(&app, move || rdp_embed::place(&label, &id, area, visible)).await
+}
+
+#[tauri::command]
+async fn rdp_embed_state(app: AppHandle, window: tauri::Window, id: String) -> R<rdp_embed::State> {
+    let label = window.label().to_string();
+    on_ui(&app, move || rdp_embed::state(&label, &id)).await
+}
+
+#[tauri::command]
+async fn rdp_embed_close(app: AppHandle, window: tauri::Window, id: String) -> R<()> {
+    let label = window.label().to_string();
+    on_ui(&app, move || rdp_embed::close(&label, &id)).await
+}
+
+/// Every remote screen of this window (it is going back to the lock screen).
+#[tauri::command]
+async fn rdp_embed_close_window(app: AppHandle, window: tauri::Window) -> R<()> {
+    let label = window.label().to_string();
+    on_ui(&app, move || rdp_embed::close_window(&label)).await
 }
 
 /// Open the serial port of a console device in a terminal. Same event stream (`terminal-<id>`) and same
@@ -3714,6 +3766,7 @@ pub fn run() {
                         #[cfg(any(feature = "host", feature = "member"))]
                         org_svc.vault_locked();
                         let (svc, handle) = (svc.clone(), handle.clone());
+                        let _ = handle.run_on_main_thread(rdp_embed::close_all);
                         tauri::async_runtime::spawn(async move {
                             svc.close_all_terminals().await;
                             let _ = handle.emit("locked", ());
@@ -3856,6 +3909,11 @@ pub fn run() {
             rdp_save,
             rdp_delete,
             rdp_connect,
+            rdp_embed_open,
+            rdp_embed_place,
+            rdp_embed_state,
+            rdp_embed_close,
+            rdp_embed_close_window,
             console_open,
             console_open_now,
             terminal_break,
