@@ -247,7 +247,7 @@ const PRELUDE: &str = r#"$ErrorActionPreference = 'Stop'
 $done = New-Object System.Collections.ArrayList
 $undo = New-Object System.Collections.ArrayList
 function Note($n, $b, $a) { $x = @{ name = [string]$n; before = $null; after = $null }; if ($null -ne $b) { $x.before = (@($b) -join ',') }; if ($null -ne $a) { $x.after = (@($a) -join ',') }; [void]$done.Add($x) }
-function Run($exe, $argv) { $ErrorActionPreference = 'Continue'; $null = & $exe @argv 2>&1; $LASTEXITCODE }
+function Run($exe, $argv) { $ErrorActionPreference = 'Continue'; $script:said = (& $exe @argv 2>&1 | ForEach-Object { [string]$_ }) -join ' '; $LASTEXITCODE }
 function Temp-Base { Join-Path $env:TEMP ('ess-' + [guid]::NewGuid().ToString('N')) }
 function Set-Reg($key, $name, $value, $type) {
   $had = $false; $old = $null; $was = $type
@@ -325,20 +325,26 @@ function Undo-One($u) {
     'pol' { if ($u.old.Count) { Write-Pol $u.section $u.old } }
     'svc' { $m = @{ Auto = 'Automatic'; Manual = 'Manual'; Disabled = 'Disabled' }[$u.mode]; if ($m) { Set-Service -Name $u.name -StartupType $m }; if ($u.state -eq 'Running') { Start-Service -Name $u.name } }
     'audit' { if ((Run 'auditpol.exe' $u.argv) -ne 0) { throw 'ESS-AUDIT' } }
-    'share' { $a = @('share', $u.name); if ($u.name -ne 'ADMIN$') { $a = @('share', "$($u.name)=$($u.path)") }; if ((Run 'net.exe' $a) -ne 0) { throw 'ESS-SHARE' } }
+    'share' {
+      $a = @('share', $u.name); if ($u.name -ne 'ADMIN$') { $a = @('share', "$($u.name)=$($u.path)") }
+      if ((Run 'net.exe' $a) -eq 0) { return }
+      $net = $script:said
+      $r = Invoke-CimMethod -ClassName Win32_Share -MethodName Create -Arguments @{ Name = [string]$u.name; Path = [string]$u.path; Type = [uint32]2147483648 }
+      if ($r.ReturnValue -ne 0) { throw "ESS-SHARE:$($u.name) WMI $($r.ReturnValue) net $net" }
+    }
     'flags' { $x = [ADSI]$u.path; $x.psbase.Properties['UserFlags'].Value = $u.old; $x.psbase.CommitChanges() }
     'log' { if ((Run 'wevtutil.exe' @('sl', $u.name, "/ms:$($u.old)")) -ne 0) { throw 'ESS-LOG' } }
     'netbios' { $a = Get-CimInstance Win32_NetworkAdapterConfiguration -Filter "Index=$($u.index)"; $null = Invoke-CimMethod -InputObject $a -MethodName SetTcpipNetbios -Arguments @{ TcpipNetbiosOptions = [uint32]$u.old } }
   }
 }
-$out = @{ ok = $true; undone = $true; error = $null; changes = @() }
+$out = @{ ok = $true; undone = $true; error = $null; changes = @(); why = '' }
 try {
 "#;
 
 const EPILOGUE: &str = r#"} catch {
   $out.ok = $false
   $out.error = [string]$_.Exception.Message
-  for ($i = $undo.Count - 1; $i -ge 0; $i--) { try { Undo-One $undo[$i] } catch { $out.undone = $false } }
+  for ($i = $undo.Count - 1; $i -ge 0; $i--) { try { Undo-One $undo[$i] } catch { $out.undone = $false; $out.why += [string]$_.Exception.Message + '; ' } }
 }
 $out.touched = $undo.Count
 $out.changes = @($done.ToArray())
@@ -501,7 +507,8 @@ fn outcome(code: &str, answer: &Value) -> ChangeReport {
     } else if answer["undone"] == true {
         report(ChangeOutcome::RolledBack, format!("{why}\n바꾸던 값은 원래대로 되돌렸습니다."))
     } else {
-        report(ChangeOutcome::AutoRestorePending, format!("{why}\n원래대로 되돌리지 못한 값이 있을 수 있습니다. 서버에서 확인해 주세요.\n{}", changes.join("\n")))
+        let stuck = answer["why"].as_str().unwrap_or("");
+        report(ChangeOutcome::AutoRestorePending, format!("{why}\n원래대로 되돌리지 못한 값이 있을 수 있습니다. 서버에서 확인해 주세요. {stuck}\n{}", changes.join("\n")))
     }
 }
 
