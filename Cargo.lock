@@ -1423,7 +1423,7 @@ dependencies = [
 
 [[package]]
 name = "ess-ai"
-version = "1.26.1"
+version = "1.27.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -1433,7 +1433,7 @@ dependencies = [
 
 [[package]]
 name = "ess-app"
-version = "1.26.1"
+version = "1.27.0"
 dependencies = [
  "base64 0.22.1",
  "data-encoding",
@@ -1464,7 +1464,7 @@ dependencies = [
 
 [[package]]
 name = "ess-core"
-version = "1.26.1"
+version = "1.27.0"
 dependencies = [
  "argon2 0.5.3",
  "base64 0.22.1",
@@ -1484,7 +1484,7 @@ dependencies = [
 
 [[package]]
 name = "ess-host"
-version = "1.26.1"
+version = "1.27.0"
 dependencies = [
  "argon2 0.5.3",
  "base64 0.22.1",
@@ -1506,7 +1506,7 @@ dependencies = [
 
 [[package]]
 name = "ess-link"
-version = "1.26.1"
+version = "1.27.0"
 dependencies = [
  "data-encoding",
  "rcgen",
@@ -1520,7 +1520,7 @@ dependencies = [
 
 [[package]]
 name = "ess-probe"
-version = "1.26.1"
+version = "1.27.0"
 dependencies = [
  "ess-core",
  "ess-ssh",
@@ -1529,7 +1529,7 @@ dependencies = [
 
 [[package]]
 name = "ess-ssh"
-version = "1.26.1"
+version = "1.27.0"
 dependencies = [
  "base64 0.22.1",
  "ess-core",

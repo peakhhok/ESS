@@ -1,10 +1,11 @@
-//! Windows 원격 관리 (WinRM): read a Windows server's status and local accounts without installing anything on it.
+//! Windows 원격 관리 (WinRM): read and manage a Windows server without installing anything on it.
 //!
 //! ESS speaks no WinRM of its own. It starts the Windows PowerShell that is part of this PC and lets its
 //! `Invoke-Command` do the connection. The address, the account, the password and the script go in through standard
 //! input (never on a command line, where other programs could read them); one marked line of JSON comes back.
-//! Reading only: no script changes a setting on the server (the security report's script writes two temporary
-//! files, the only way Windows exports its policy, and removes them).
+//! The queries here only read (the security report's script writes two temporary files, the only way Windows exports
+//! its policy, and removes them). What changes a server is built in `ess-ssh` (`winfix.rs`, `winfw.rs`) from a fixed
+//! set of actions and run through [`run_script`].
 //!
 //! A PC that is not in the same domain as the server must list it under WinRM's `TrustedHosts` first
 //! ([`trust_host`], which asks for administrator rights once per server).
