@@ -100,7 +100,7 @@ fn start() -> Option<Fx> {
             format!("{d}/sshd_config"),
             format!(
                 "Include {d}/sshd_config.d/*.conf\nPort {port}\n{pen}ListenAddress 127.0.0.1\nHostKey {d}/host_key\nPidFile {d}/sshd.pid\n\
-                 PasswordAuthentication no\nPubkeyAuthentication yes\nUsePAM no\nStrictModes yes\nLogLevel ERROR\n\
+                 PasswordAuthentication no\nPubkeyAuthentication yes\nUsePAM no\nStrictModes no\nLogLevel ERROR\n\
                  Subsystem sftp /usr/lib/openssh/sftp-server\n"
             ),
         )

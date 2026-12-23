@@ -40,7 +40,8 @@ __ess_osc7() {{
         c="${{s:i:1}}"
         case "$c" in
           [a-zA-Z0-9/._~-]) o="$o$c" ;;
-          *) o="$o$(printf '%%%02X' "'$c")" ;;
+          # musl (Alpine) gives 0xDF80+ for a byte above 127: keep the low byte only
+          *) o="$o$(printf '%%%02X' "$(( $(printf '%d' "'$c") & 255 ))")" ;;
         esac
       done ;;
     *) o="$s" ;;

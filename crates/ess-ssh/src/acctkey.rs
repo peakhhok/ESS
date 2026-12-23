@@ -155,7 +155,8 @@ else SH=$(printf '%s\n' "$p" | sudo -S -k -p "" getent shadow 2>/dev/null)
 fi
 if [ -z "$SH" ]; then echo ESS_NOROOT; exit 0; fi
 if command -v perl >/dev/null 2>&1; then T=perl
-elif command -v python3 >/dev/null 2>&1 && python3 -c 'import crypt' >/dev/null 2>&1; then T=py
+elif command -v python3 >/dev/null 2>&1 && python3 -c 'import ctypes,ctypes.util;ctypes.CDLL(ctypes.util.find_library("crypt") or "libcrypt.so.2").crypt' >/dev/null 2>&1; then T=py
+elif command -v cryptpw >/dev/null 2>&1; then T=bb
 else echo ESS_NOTOOL; exit 0; fi
 while IFS= read -r l; do
   [ -n "$l" ] || continue
@@ -167,8 +168,20 @@ while IFS= read -r l; do
   esac
   if [ "$T" = perl ]; then
     r=$(printf '%s\n%s\n' "$h" "$pw" | perl -e '$h=<STDIN>;$p=<STDIN>;chomp($h,$p);print((crypt($p,$h) eq $h)?"OK":"NO")' 2>/dev/null)
+  elif [ "$T" = py ]; then
+    # the C library's crypt(): Python 3.13 dropped its own `crypt` module
+    r=$(printf '%s\n%s\n' "$h" "$pw" | python3 -c 'import sys,ctypes,ctypes.util
+h=sys.stdin.buffer.readline().rstrip(b"\n");p=sys.stdin.buffer.readline().rstrip(b"\n")
+c=ctypes.CDLL(ctypes.util.find_library("crypt") or "libcrypt.so.2").crypt
+c.restype=ctypes.c_char_p;c.argtypes=[ctypes.c_char_p,ctypes.c_char_p];o=c(p,h)
+print("ERR" if not o or o.startswith(b"*") else "OK" if o==h else "NO")' 2>/dev/null)
   else
-    r=$(printf '%s\n%s\n' "$h" "$pw" | python3 -c 'import sys,crypt;h=sys.stdin.readline().rstrip("\n");p=sys.stdin.readline().rstrip("\n");print("OK" if crypt.crypt(p,h)==h else "NO")' 2>/dev/null)
+    # busybox (Alpine without perl and python): it knows the md5/sha records, nothing else
+    case "$h" in '$6$'*) m=sha512;; '$5$'*) m=sha256;; '$1$'*) m=md5;; *) m=;; esac
+    s=${h#\$?\$}; s=${s%\$*}; r=
+    [ -n "$m" ] && r=$(printf '%s\n' "$pw" | cryptpw -m "$m" -S "$s" 2>/dev/null)
+    # "no" only when the same salt was really used; anything else is "could not check"
+    case "$r" in "$h") r=OK;; "${h%\$*}\$"*) r=NO;; *) r=ERR;; esac
   fi
   echo "ESS_V $u ${r:-ERR}"
 done

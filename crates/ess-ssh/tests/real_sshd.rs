@@ -611,7 +611,7 @@ fn opening_a_terminal_without_the_request_never_modifies_the_server() {
 fn a_server_that_cannot_be_modified_still_gives_a_working_terminal() {
     let Some(u) = up_fixture() else { return };
     // Make .bashrc and the home directory unwritable for the login user.
-    sh(&format!("chown root: {h}/.bashrc && chmod 444 {h}/.bashrc && chown root: {h} && chmod 755 {h}", h = u.sshd.home));
+    sh(&format!("chown root:root {h}/.bashrc && chmod 444 {h}/.bashrc && chown root:root {h} && chmod 755 {h}", h = u.sshd.home));
     rt().block_on(async {
         let mut o = open_terminal_with(&u.server, &u.key, &[], 80, 24, Timeouts::default(), TRACK).await.unwrap();
         assert!(matches!(o.tracking, Tracking::Failed(_)), "{:?}", o.tracking);
@@ -749,7 +749,7 @@ fn vi_compatible_mode_is_detected_fixed_and_undone_over_ssh() {
     assert!(!vimrc.exists(), "probing alone never writes");
 
     // A server that cannot be written to: the repair fails quietly, the state stays Compat for the UI hint.
-    sh(&format!("chown root: {h} && chmod 755 {h}", h = u.sshd.home));
+    sh(&format!("chown root:root {h} && chmod 755 {h}", h = u.sshd.home));
     assert_eq!(probe_fix(&u), ViState::Compat);
     assert!(!vimrc.exists());
     sh(&format!("chown {u}: {h}", u = u.sshd.user, h = u.sshd.home));
@@ -3000,7 +3000,7 @@ fn a_download_starts_over_when_the_server_file_changed() {
     // (2) same size, only the modification time differs
     let b = server_file(&u, "b.bin", 20_000_000);
     assert!(interrupted_download(&u, "b.bin", local.path(), 4_000_000, false).cancelled);
-    sh(&format!("touch -d '+2 hours' '{}'", b.display()));
+    std::fs::File::options().write(true).open(&b).unwrap().set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(7200)).unwrap();
     let r = down_with(&u, &["b.bin"], local.path(), Overwrite::Skip, &AtomicBool::new(false), &mut |_| {});
     assert_eq!((r.downloaded, r.resumed, r.notes.len()), (1, 0, 1), "{r:?}");
     assert_eq!(sha(local.path().join("b.bin")), sha(&b));

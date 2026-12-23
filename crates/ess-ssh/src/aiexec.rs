@@ -41,7 +41,8 @@ fn payload(command: &str, secs: u64) -> String {
         r#"t=$(mktemp) || exit 1
 r=$(mktemp) || exit 1
 if command -v timeout >/dev/null 2>&1; then T="timeout {secs}"; else T=""; fi
-{{ $T {inner} </dev/null 2>&1; echo $? > "$r"; }} 2>&1 | head -c {CAP_BYTES} > "$t"
+t0=$(date +%s)
+{{ $T {inner} </dev/null 2>&1; rc=$?; [ "$rc" = 143 ] && [ $(($(date +%s) - t0)) -ge {secs} ] && rc=124; echo "$rc" > "$r"; }} 2>&1 | head -c {CAP_BYTES} > "$t"
 s=$(wc -c < "$t")
 if [ "$s" -gt {limit} ]; then head -c {OUTPUT_HEAD} "$t"; echo; echo {CUT_MARK}; tail -c {OUTPUT_TAIL} "$t"; else cat "$t"; fi
 echo
