@@ -109,6 +109,7 @@ fn a_windows_server_is_fixed() {
     let env = |k: &str| std::env::var(k).unwrap_or_else(|_| panic!("{k} is not set"));
     let (addr, user, password) = (env("ESS_WINRM_TEST_ADDR"), env("ESS_WINRM_TEST_USER"), env("ESS_WINRM_TEST_PASSWORD"));
     ess_core::winrm::trust_host(&addr).unwrap();
+    every_fix_is_undone_when_it_fails(&addr, &user, &password);
     let before = crate::windows_security_report(&addr, &user, &password).unwrap();
     let offered: Vec<(String, Remedy)> = before.sections.iter().flat_map(|s| &s.checks).flat_map(|c| c.remedies.iter().map(|r| (c.title.split(' ').next().unwrap().to_string(), r.clone()))).collect();
     let mut failed = Vec::new();
@@ -130,4 +131,53 @@ fn a_windows_server_is_fixed() {
     }
     assert!(!offered.is_empty());
     assert!(failed.is_empty(), "{failed:#?}");
+}
+
+/// Run every fix with a failure put at its end: the server must say it undid everything, and reading it again must show
+/// what was there before. (W-52 is left out: it removes a stored password, which by design cannot be put back.)
+#[cfg(windows)]
+fn every_fix_is_undone_when_it_fails(addr: &str, user: &str, password: &str) {
+    // the settings a fix may touch, as the report reads them
+    let state = || {
+        let f = ess_core::winrm::run(addr, user, password, ess_core::winrm::Query::Audit).unwrap();
+        let services: Vec<String> = SERVICES.iter().map(|s| format!("{} {} {}", s.0, f["services"][s.0]["running"], f["services"][s.0]["start"])).collect();
+        let mut shares: Vec<String> = f["shares"].as_array().unwrap().iter().map(|s| s["name"].to_string()).collect();
+        shares.sort();
+        let sizes: Vec<String> = f["eventlogs"].as_array().unwrap().iter().map(|l| format!("{} {}", l["name"], l["max"])).collect();
+        let guest: Vec<String> = f["users"].as_array().unwrap().iter().map(|u| format!("{} {}", u["name"], u["disabled"])).collect();
+        json!({ "pol": f["pol"], "reg": f["reg"], "rdp": f["rdp"], "audit": f["audit"], "netbios": f["netbios"], "services": services, "shares": shares, "logs": sizes, "users": guest })
+    };
+    let before = state();
+    let mut broken = Vec::new();
+    for n in (1..=64).filter(|n| *n != 52) {
+        let code = format!("W-{n:02}");
+        let mut a = vec![code.clone()];
+        a.extend(match n {
+            4 => vec!["LockoutBadCount=3".to_string()],
+            8 => args(&["LockoutDuration=120", "ResetLockoutCount=90"]),
+            9 => args(&["MinimumPasswordLength=9", "MaximumPasswordAge=80", "MinimumPasswordAge=2", "PasswordHistorySize=5"]),
+            18 => SERVICES.iter().filter(|s| s.0 != "TlntSvr").map(|s| format!("svc:{}", s.0)).collect(),
+            34 => args(&["svc:TlntSvr"]),
+            44 => args(&["svc:RemoteRegistry"]),
+            36 => args(&["MaxIdleMinutes=20"]),
+            40 => AUDIT.iter().map(|x| format!("audit:{}", x.0)).collect(),
+            42 => args(&["LogMaxMB=128"]),
+            47 => args(&["InactivityTimeoutSecs=300"]),
+            59 => args(&["LmCompatibilityLevel=5"]),
+            _ => Vec::new(),
+        });
+        // the numbers without a fix say so; those are not the point here
+        let Ok(s) = script(&a) else { continue };
+        let failing = s.replace(EPILOGUE, &format!("throw 'ESS-TEST'\n{EPILOGUE}"));
+        let answer = ess_core::winrm::run_script(addr, user, password, &failing).unwrap_or_else(|e| panic!("{code}: {e:?}"));
+        println!("{code} undo: touched {} undone {} error {}", answer["touched"], answer["undone"], answer["error"]);
+        if answer["error"] != "ESS-TEST" || answer["undone"] != true {
+            broken.push(format!("{code}: {answer}"));
+        }
+    }
+    assert!(broken.is_empty(), "{broken:#?}");
+    let after = state();
+    for (key, was) in before.as_object().unwrap() {
+        assert_eq!(&after[key], was, "{key} was not put back");
+    }
 }

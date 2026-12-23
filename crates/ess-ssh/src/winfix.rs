@@ -486,7 +486,8 @@ fn reason(message: &str) -> String {
 /// What the server answered, as the report of a change.
 fn outcome(code: &str, answer: &Value) -> ChangeReport {
     let value = |v: &Value| v.as_str().map_or("(없음)".to_string(), str::to_string);
-    let changes: Vec<String> = answer["changes"].as_array().map(|c| c.iter().map(|x| format!("{}: {} → {}", value(&x["name"]), value(&x["before"]), value(&x["after"]))).collect()).unwrap_or_default();
+    // a value that was already right is not a change
+    let changes: Vec<String> = answer["changes"].as_array().map(|c| c.iter().filter(|x| x["before"] != x["after"]).map(|x| format!("{}: {} → {}", value(&x["name"]), value(&x["before"]), value(&x["after"]))).collect()).unwrap_or_default();
     if answer["ok"] == true {
         if changes.is_empty() {
             return report(ChangeOutcome::NotApplied, "바꿀 것이 없었습니다. 다시 점검해 주세요.");
