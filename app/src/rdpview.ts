@@ -1,4 +1,4 @@
-// (테스트) The Remote Desktop screen inside the ESS window. The picture itself is a native Windows control the backend lays
+// The Remote Desktop screen inside the ESS window. The picture itself is a native Windows control the backend lays
 // over `.rv-screen`; this file keeps it in place, hides it while a menu or dialog is on top (a native window always covers
 // the page), and follows whether it is connected. A session stays connected while another one is shown.
 import { api, errText, type RdpArea, type RdpHost } from "./api";
@@ -15,7 +15,8 @@ export interface RdpViewHooks {
 
 interface Live { connected: boolean; sent: string }
 
-/** Resolutions that can be chosen instead of following the window; remembered per PC on this computer. */
+/** Resolutions that can be chosen instead of following the window (the window itself then grows or shrinks to show them
+ *  1:1); remembered per PC on this computer. */
 const SIZES = ["3840x2160", "2560x1440", "1920x1080", "1680x1050", "1600x900", "1440x900", "1366x768", "1280x1024", "1280x720"];
 const SIZE_KEY = "ess.rdpSize";
 
@@ -45,15 +46,48 @@ export function createRdpView(hooks: RdpViewHooks) {
   let ticks = 0;
   let asking = false;
   let generation = 0;
+  /** PCs whose chosen resolution does not fit this monitor: they follow the window here. */
+  const tooBig = new Set<string>();
+  const sizeOf = (id: string): string | null => (tooBig.has(id) ? null : chosenSize(id));
+
+  /** How many screen pixels the screen area is short of a resolution (negative: it has more than enough). */
+  function short(size: string): [number, number] {
+    const [w, ht] = size.split("x").map(Number);
+    const r = screen.getBoundingClientRect();
+    const ratio = window.devicePixelRatio || 1;
+    return [Math.ceil(w - r.width * ratio), Math.ceil(ht - r.height * ratio)];
+  }
+  /** Can the window be made big enough for it on this monitor? */
+  const fits = (size: string, room: [number, number]) => { const [dw, dh] = short(size); return dw <= room[0] + 1 && dh <= room[1] + 1; };
+
+  /** Grow or shrink the window until the screen area is the PC's chosen resolution. */
+  async function fitWindow(id: string) {
+    const size = chosenSize(id);
+    tooBig.delete(id);
+    if (!size) return;
+    try {
+      if (!fits(size, await api.rdpWindowRoom())) { tooBig.add(id); return; }
+      // a second pass: the page may lay itself out differently at the new width
+      for (let pass = 0; pass < 2; pass++) {
+        const [dw, dh] = short(size);
+        if (Math.abs(dw) <= 1 && Math.abs(dh) <= 1) return;
+        await api.rdpWindowGrow(dw, dh);
+        await new Promise((done) => window.setTimeout(done, 150));
+      }
+    } catch (e) {
+      toast(errText(e), "err");
+    }
+  }
 
   /** The whole area, or for a chosen resolution the middle of it: its own size, shrunk (same shape) if it does not fit. */
   function area(id: string): RdpArea {
     const r = screen.getBoundingClientRect();
     const ratio = window.devicePixelRatio || 1;
-    const size = chosenSize(id);
+    const size = sizeOf(id);
     if (!size) return { x: r.left, y: r.top, width: r.width, height: r.height, ratio };
     const [w, ht] = size.split("x").map(Number);
-    const k = Math.min(1, (r.width * ratio) / w, (r.height * ratio) / ht);
+    let k = Math.min(1, (r.width * ratio) / w, (r.height * ratio) / ht);
+    if (k > 0.998) k = 1; // a pixel short of it: shown 1:1 rather than blurred by shrinking
     const width = (w * k) / ratio, height = (ht * k) / ratio;
     return { x: r.left + (r.width - width) / 2, y: r.top + (r.height - height) / 2, width, height, ratio, fixedWidth: w, fixedHeight: ht };
   }
@@ -138,13 +172,21 @@ export function createRdpView(hooks: RdpViewHooks) {
   async function connect(x: RdpHost) {
     current = x;
     el.classList.remove("hidden");
-    if (live.has(x.id) || opening.has(x.id)) { render(); place(); return; }
+    if (live.has(x.id) || opening.has(x.id)) {
+      render();
+      if (live.has(x.id)) await fitWindow(x.id);
+      render();
+      place();
+      return;
+    }
     opening.add(x.id);
     notes.delete(x.id);
     render();
     const mine = generation;
     try {
       if (!(await rdpCertOk(x)) || mine !== generation) return;
+      await fitWindow(x.id);
+      if (mine !== generation) return;
       await api.rdpEmbedOpen(x.id, area(x.id));
       // the vault was locked while the screen was being made
       if (mine !== generation) { await api.rdpEmbedCloseWindow(); return; }
@@ -160,18 +202,26 @@ export function createRdpView(hooks: RdpViewHooks) {
     }
   }
 
-  function sizeMenu(x: RdpHost, at: DOMRect) {
-    const now = chosenSize(x.id);
-    contextMenu(at.left, at.bottom + 4, [null, ...SIZES].map((size) => ({
-      label: `${size === now ? "✓ " : "　"}${sizeText(size)}`,
-      onClick: () => {
-        chooseSize(x.id, size);
-        const s = live.get(x.id);
-        if (s) s.sent = "";
-        render();
-        place();
-      },
-    })));
+  async function sizeMenu(x: RdpHost, at: DOMRect) {
+    let room: [number, number];
+    try { room = await api.rdpWindowRoom(); } catch (e) { toast(errText(e), "err"); return; }
+    const now = sizeOf(x.id);
+    contextMenu(at.left, at.bottom + 4, [null, ...SIZES].map((size) => {
+      const big = !!size && !fits(size, room);
+      return {
+        label: `${size === now ? "✓ " : "　"}${sizeText(size)}`,
+        hint: big ? t("모니터보다 큼") : undefined,
+        disabled: big,
+        onClick: async () => {
+          chooseSize(x.id, size);
+          await fitWindow(x.id);
+          const s = live.get(x.id);
+          if (s) s.sent = "";
+          render();
+          place();
+        },
+      };
+    }));
   }
 
   function render() {
@@ -192,7 +242,7 @@ export function createRdpView(hooks: RdpViewHooks) {
     buttons.append(
       s ? h("button", { class: "btn small", onclick: () => void close(x.id) }, t("연결 해제"))
         : h("button", { class: "btn small primary", disabled: busy, onclick: () => void connect(x) }, t("연결")),
-      h("button", { class: "btn small ghost rv-size", title: t("원격 화면의 해상도"), onclick: (e: Event) => sizeMenu(x, (e.currentTarget as HTMLElement).getBoundingClientRect()) }, `${t("해상도")}: ${sizeText(chosenSize(x.id))} ▾`),
+      h("button", { class: "btn small ghost rv-size", title: t("원격 화면의 해상도"), onclick: (e: Event) => void sizeMenu(x, (e.currentTarget as HTMLElement).getBoundingClientRect()) }, `${t("해상도")}: ${sizeText(sizeOf(x.id))} ▾`),
       h("button", { class: "btn small ghost", title: t("Windows 원격 데스크톱(mstsc) 창을 따로 엽니다"), onclick: () => hooks.external(x) }, t("새 창으로")),
       h("button", { class: "btn small ghost", onclick: () => hooks.edit(x) }, t("편집")));
     screen.append(h("div", { class: "rv-empty" },
@@ -209,9 +259,12 @@ export function createRdpView(hooks: RdpViewHooks) {
     /** Which PC the screen shows (`null` with `on` shows the "choose one" text). */
     show(x: RdpHost | null, on: boolean) {
       el.classList.toggle("hidden", !on);
+      const other = on && current?.id !== x?.id;
       if (on) current = x;
       render();
       place();
+      // another connected PC is shown: the window takes that PC's resolution
+      if (other && x && live.has(x.id)) void fitWindow(x.id).then(() => { render(); place(); });
     },
     /** Sessions of entries that no longer exist are ended. */
     prune(ids: string[]) {

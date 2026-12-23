@@ -1296,6 +1296,55 @@ async fn rdp_embed_close(app: AppHandle, window: tauri::Window, id: String) -> R
     on_ui(&app, move || rdp_embed::close(&label, &id)).await
 }
 
+/// Where this window may be: the work area of its monitor, one side border, and the height the frame adds (screen pixels).
+struct WindowLimits {
+    area: tauri::PhysicalRect<i32, u32>,
+    side: u32,
+    frame: u32,
+}
+
+/// `None` when the monitor cannot be told.
+fn window_limits(window: &tauri::Window) -> tauri::Result<Option<WindowLimits>> {
+    let Some(monitor) = window.current_monitor()? else { return Ok(None) };
+    let (inner, outer) = (window.inner_size()?, window.outer_size()?);
+    let side = outer.width.saturating_sub(inner.width) / 2;
+    Ok(Some(WindowLimits { area: *monitor.work_area(), side, frame: outer.height.saturating_sub(inner.height) }))
+}
+
+/// How much (screen pixels, width and height) the window can still grow; negative when it already hangs over.
+#[tauri::command]
+fn rdp_window_room(window: tauri::Window) -> R<(i32, i32)> {
+    let text = |x: tauri::Error| x.to_string();
+    let inner = window.inner_size().map_err(text)?;
+    let Some(WindowLimits { area, side, frame }) = window_limits(&window).map_err(text)? else { return Ok((0, 0)) };
+    // the side and bottom borders are invisible and may hang outside; the title bar may not
+    let title = frame.saturating_sub(side);
+    Ok((area.size.width as i32 - inner.width as i32, area.size.height.saturating_sub(title) as i32 - inner.height as i32))
+}
+
+/// Make the window this much bigger or smaller (a chosen Remote Desktop resolution is shown 1:1), staying on its monitor.
+#[tauri::command]
+fn rdp_window_grow(window: tauri::Window, width: i32, height: i32) -> R<()> {
+    let text = |x: tauri::Error| x.to_string();
+    let inner = window.inner_size().map_err(text)?;
+    let (room_w, room_h) = rdp_window_room(window.clone())?;
+    let limits = window_limits(&window).map_err(text)?;
+    let new_w = (inner.width as i32 + width.min(room_w)).max(1) as u32;
+    let new_h = (inner.height as i32 + height.min(room_h)).max(1) as u32;
+    if window.is_maximized().map_err(text)? {
+        window.unmaximize().map_err(text)?;
+    }
+    window.set_size(tauri::PhysicalSize::new(new_w, new_h)).map_err(text)?;
+    if let Some(WindowLimits { area, side, frame }) = limits {
+        let at = window.outer_position().map_err(text)?;
+        let (left, top, side) = (area.position.x, area.position.y, side as i32);
+        let x = at.x.min(left + area.size.width as i32 - new_w as i32 - side).max(left - side);
+        let y = at.y.min(top + area.size.height as i32 - (new_h + frame) as i32 + side).max(top);
+        window.set_position(tauri::PhysicalPosition::new(x, y)).map_err(text)?;
+    }
+    Ok(())
+}
+
 /// Every remote screen of this window (it is going back to the lock screen).
 #[tauri::command]
 async fn rdp_embed_close_window(app: AppHandle, window: tauri::Window) -> R<()> {
@@ -3963,6 +4012,8 @@ pub fn run() {
             rdp_embed_close_window,
             rdp_cert_check,
             rdp_cert_trust,
+            rdp_window_room,
+            rdp_window_grow,
             console_open,
             console_open_now,
             terminal_break,
