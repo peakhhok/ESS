@@ -5,6 +5,7 @@ import { api, errText, type RdpArea, type RdpHost } from "./api";
 import { clear, contextMenu, h, toast } from "./util";
 import { t } from "./i18n";
 import { rdpCertOk } from "./rdp";
+import { createWinManage, type WinWhat } from "./winmanage";
 
 export interface RdpViewHooks {
   external: (x: RdpHost) => void;
@@ -36,7 +37,11 @@ export function createRdpView(hooks: RdpViewHooks) {
   const status = h("span", { class: "rv-status muted" });
   const buttons = h("div", { class: "rv-buttons" });
   const screen = h("div", { class: "rv-screen" });
-  const el = h("div", { class: "rdp-view hidden" }, h("div", { class: "rv-head" }, title, status, buttons), screen);
+  const pages = h("div", { class: "rv-pages" });
+  const manage = createWinManage({ edit: (x) => hooks.edit(x) });
+  const el = h("div", { class: "rdp-view hidden" }, h("div", { class: "rv-head" }, title, pages, status, buttons), screen, manage.el);
+  /** 원격 화면, or one of the pages read over WinRM. A connected screen stays connected behind the other pages. */
+  let page: "screen" | WinWhat = "screen";
 
   const live = new Map<string, Live>();
   const notes = new Map<string, string>();
@@ -171,6 +176,7 @@ export function createRdpView(hooks: RdpViewHooks) {
 
   async function connect(x: RdpHost) {
     current = x;
+    page = "screen";
     el.classList.remove("hidden");
     if (live.has(x.id) || opening.has(x.id)) {
       render();
@@ -229,7 +235,10 @@ export function createRdpView(hooks: RdpViewHooks) {
     clear(buttons);
     clear(screen);
     status.textContent = "";
+    clear(pages);
     const x = current;
+    screen.classList.toggle("hidden", !!x && page !== "screen");
+    manage.show(x, x && page !== "screen" ? page : null);
     if (!x) {
       screen.append(h("div", { class: "rv-empty" }, h("p", {}, t("왼쪽에서 Windows PC 를 고르세요"))));
       return;
@@ -238,7 +247,13 @@ export function createRdpView(hooks: RdpViewHooks) {
     title.append(h("b", {}, x.name), h("span", { class: "mono muted" }, `${x.host}${x.port === 3389 ? "" : `:${x.port}`} · ${who}`));
     const s = live.get(x.id);
     const busy = opening.has(x.id);
+    const tab = (p: "screen" | WinWhat, label: string) => h("button", { class: `rv-page ${page === p ? "on" : ""}`, type: "button", "data-page": p, onclick: () => { page = p; render(); place(); } }, label);
+    pages.append(tab("screen", t("원격 화면")), tab("status", t("상태")), tab("accounts", t("계정")));
     status.textContent = s ? (s.connected ? t("연결됨") : t("연결하는 중…")) : busy ? t("연결하는 중…") : "";
+    if (page !== "screen") {
+      buttons.append(h("button", { class: "btn small ghost", onclick: () => hooks.edit(x) }, t("편집")));
+      return;
+    }
     buttons.append(
       s ? h("button", { class: "btn small", onclick: () => void close(x.id) }, t("연결 해제"))
         : h("button", { class: "btn small primary", disabled: busy, onclick: () => void connect(x) }, t("연결")),
@@ -266,6 +281,8 @@ export function createRdpView(hooks: RdpViewHooks) {
       // another connected PC is shown: the window takes that PC's resolution
       if (other && x && live.has(x.id)) void fitWindow(x.id).then(() => { render(); place(); });
     },
+    /** An entry was edited: what was read with its old address or account is dropped. */
+    changedEntry(id: string) { manage.forget(id); },
     /** Sessions of entries that no longer exist are ended. */
     prune(ids: string[]) {
       for (const id of [...live.keys()]) if (!ids.includes(id)) void close(id);
@@ -276,6 +293,8 @@ export function createRdpView(hooks: RdpViewHooks) {
       const any = live.size > 0 || opening.size > 0;
       live.clear();
       notes.clear();
+      manage.clear();
+      page = "screen";
       current = null;
       el.classList.add("hidden");
       if (any) void api.rdpEmbedCloseWindow().catch(() => {});

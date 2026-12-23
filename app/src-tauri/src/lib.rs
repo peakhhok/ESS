@@ -1207,6 +1207,45 @@ fn rdp_connect(state: State<AppState>, id: String) -> R<()> {
     Ok(())
 }
 
+/// Read a Windows server's status or local accounts over WinRM, with the account saved for the entry. Reading only.
+/// Answers `{"data": …}` or `{"error": {"kind", "message"}}` so that the screen can say what to do.
+#[tauri::command]
+async fn win_query(state: State<'_, AppState>, id: String, what: String) -> R<serde_json::Value> {
+    let q = ess_core::winrm::Query::parse(&what).ok_or("unknown query")?;
+    let h = state.svc.rdp_host(&id).map_err(e)?;
+    if h.user.is_empty() || h.password.is_none() {
+        return Ok(serde_json::json!({ "error": { "kind": "no_account", "message": "" } }));
+    }
+    let (name, target) = (h.name.clone(), h.host.clone());
+    let answer = tauri::async_runtime::spawn_blocking(move || {
+        let password = h.password.as_ref().map(|p| p.expose()).unwrap_or_default();
+        ess_core::winrm::run(&h.host, &h.login_name(), password, q)
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(match answer {
+        Ok(data) => {
+            let what = match q { ess_core::winrm::Query::Status => "상태", ess_core::winrm::Query::Accounts => "계정 목록" };
+            state.svc.activity("rdp", &format!("Windows 서버의 {what}을 읽었습니다: {name} ({target})"), None);
+            serde_json::json!({ "data": data })
+        }
+        Err(error) => serde_json::json!({ "error": error }),
+    })
+}
+
+/// Add the entry's address to this PC's WinRM `TrustedHosts` (Windows asks for administrator approval).
+#[tauri::command]
+async fn win_trust(state: State<'_, AppState>, id: String) -> R<()> {
+    let h = state.svc.rdp_host(&id).map_err(e)?;
+    let host = h.host.clone();
+    tauri::async_runtime::spawn_blocking(move || ess_core::winrm::trust_host(&host))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.message)?;
+    state.svc.activity("rdp", &format!("이 PC 의 WinRM 신뢰 대상에 등록했습니다: {} ({})", h.name, h.host), None);
+    Ok(())
+}
+
 #[derive(serde::Serialize)]
 struct RdpCertCheck {
     /// "trusted" (go on) | "new" | "changed" (ask) | "unchecked" (could not look: Windows checks as it always did)
@@ -4019,6 +4058,8 @@ pub fn run() {
             rdp_cert_trust,
             rdp_window_room,
             rdp_window_grow,
+            win_query,
+            win_trust,
             console_open,
             console_open_now,
             terminal_break,

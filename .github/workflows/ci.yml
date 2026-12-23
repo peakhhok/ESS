@@ -117,6 +117,38 @@ jobs:
       - name: Organization end-to-end tests as root
         run: sudo -E env "PATH=$PATH" "HOME=$HOME" cargo test -p ess-app --features host --lib -- --test-threads=1 e2e
 
+  # Windows 서버 관리(WinRM): the real thing on a Windows Server, with a second local administrator account as the
+  # managed server's account and the machine's own network address as the server. TrustedHosts starts empty.
+  winrm-windows:
+    name: WinRM management (${{ matrix.image }})
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: ${{ matrix.image }}
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [windows-2022, windows-2025]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Turn on WinRM and make a test account
+        shell: powershell
+        run: |
+          Enable-PSRemoting -SkipNetworkProfileCheck -Force
+          New-ItemProperty -Path HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System -Name LocalAccountTokenFilterPolicy -Value 1 -PropertyType DWord -Force | Out-Null
+          Set-Item WSMan:\localhost\Client\TrustedHosts -Value '' -Force
+          $password = 'Ess!' + [guid]::NewGuid().ToString('N').Substring(0, 10)
+          Write-Output "::add-mask::$password"
+          New-LocalUser -Name esstest -Password (ConvertTo-SecureString $password -AsPlainText -Force) | Out-Null
+          Add-LocalGroupMember -SID 'S-1-5-32-544' -Member esstest
+          $addr = (Get-NetIPConfiguration | Where-Object { $_.IPv4DefaultGateway } | Select-Object -First 1).IPv4Address.IPAddress
+          "ESS_WINRM_TEST_ADDR=$addr" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "ESS_WINRM_TEST_USER=esstest" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "ESS_WINRM_TEST_PASSWORD=$password" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+      - name: Status and accounts over WinRM
+        run: cargo test -p ess-core winrm -- --ignored --nocapture
+
   build-windows:
     name: Windows installer
     runs-on: windows-latest

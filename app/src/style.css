@@ -2196,5 +2196,30 @@ body.card-dragging, body.card-dragging * { cursor: grabbing !important; user-sel
 .rv-screen { flex: 1; min-height: 0; display: grid; place-items: center; }
 .rv-empty { text-align: center; padding: 20px; color: var(--muted); }
 .rv-note { color: var(--t-fg-fecaca); }
+.rv-screen.hidden { display: none; }
+.rv-pages { display: flex; gap: 4px; flex: none; }
+.rv-page { padding: 3px 12px; border: 1px solid var(--line); border-radius: 8px; background: transparent; color: var(--muted); font-weight: 600; cursor: pointer; white-space: nowrap; }
+.rv-page:hover { background: var(--panel-2); }
+.rv-page.on { border-color: var(--accent); background: var(--panel-2); color: var(--text); }
+/* 상태·계정 of a Windows server */
+.wm { flex: 1; min-height: 0; overflow: auto; padding: 12px 14px 20px; user-select: text; }
+.wm.hidden { display: none; }
+.wm-bar { display: flex; align-items: center; justify-content: flex-end; gap: 10px; margin-bottom: 10px; }
+.wm-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 10px; align-items: start; }
+.wm-cards.one { grid-template-columns: minmax(0, 1fr); }
+.wm-card { border: 1px solid var(--line); border-radius: 10px; background: var(--panel); padding: 10px 12px; min-width: 0; overflow-x: auto; }
+.wm-card h4 { margin: 0 0 8px; font-size: 13px; }
+.wm-gauge { height: 6px; margin: 6px 0; border-radius: 3px; background: var(--panel-2); overflow: hidden; }
+.wm-gauge i { display: block; height: 100%; background: var(--accent); }
+.wm-gauge i.warn { background: var(--warn); }
+.wm-gauge i.bad { background: var(--danger); }
+.wm-disk + .wm-disk { margin-top: 8px; }
+.wm-tags { display: flex; flex-wrap: wrap; gap: 4px; }
+.wm-tags .pill { white-space: nowrap; }
+.wm-accounts th, .wm-accounts td:nth-child(n + 4) { white-space: nowrap; }
+.wm-fail { max-width: 720px; }
+.wm-cmd { display: flex; align-items: flex-start; gap: 8px; margin: 0 0 10px; }
+.wm-cmd pre { flex: 1; min-width: 0; margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.wm-partial { margin-bottom: 10px; color: var(--warn); }
 .cert-row { display: grid; grid-template-columns: 110px minmax(0, 1fr); gap: 10px; margin: 6px 0; }
 .cert-row .mono { overflow-wrap: anywhere; }

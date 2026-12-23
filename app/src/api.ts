@@ -403,6 +403,22 @@ export interface Console {
 }
 /** A Windows machine opened with the system's mstsc. */
 export interface RdpHost { id: string; name: string; host: string; port: number; user: string; domain: string; note: string; has_password: boolean }
+export interface WinError { kind: "unreachable" | "untrusted" | "denied" | "timeout" | "unsupported" | "no_account" | "other"; message: string }
+export type WinAnswer<T> = { data?: T; error?: WinError };
+export interface WinStatus {
+  os?: { name: string; caption: string; version: string; uptime: number; mem_total: number; mem_free: number; domain: boolean };
+  cpu?: { name: string; cores: number; load: number };
+  disks?: { id: string; label: string; size: number; free: number }[];
+  ips?: string[];
+  procs?: { name: string; pid: number; mem: number }[];
+  stopped?: { name: string; display: string }[];
+  errors: { section: string; message: string }[];
+}
+export interface WinAccount {
+  name: string; description: string; disabled: boolean; locked: boolean; no_password_needed: boolean; no_expire: boolean;
+  builtin_admin: boolean; admin: boolean; groups: string[]; last_login: string | null; password_days: number | null;
+}
+export interface WinAccounts { accounts: WinAccount[]; admin_group: string; errors: { section: string; message: string }[] }
 /** `password`: null keeps the stored one, "" removes it. */
 export interface RdpInput { id: string; name: string; host: string; port: number; user: string; domain: string; note: string; password: string | null }
 export interface SerialPortEntry { name: string; description: string }
@@ -957,6 +973,9 @@ export const api = {
   rdpSave: (host: RdpInput) => invoke<RdpHost[]>("rdp_save", { host }),
   rdpDelete: (id: string) => invoke<RdpHost[]>("rdp_delete", { id }),
   rdpConnect: (id: string) => invoke<void>("rdp_connect", { id }),
+  // Windows 서버 관리 (WinRM): 읽기만 한다
+  winQuery: <T>(id: string, what: "status" | "accounts") => invoke<WinAnswer<T>>("win_query", { id, what }),
+  winTrust: (id: string) => invoke<void>("win_trust", { id }),
   // (테스트) the remote screen inside this window; `area` is where it goes, in CSS pixels
   rdpEmbedOpen: (id: string, area: RdpArea) => invoke<void>("rdp_embed_open", { id, area }),
   rdpEmbedPlace: (id: string, area: RdpArea, visible: boolean) => invoke<void>("rdp_embed_place", { id, area, visible }),

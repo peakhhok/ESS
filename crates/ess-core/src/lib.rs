@@ -26,6 +26,7 @@ pub mod scenarios;
 pub mod sesslog;
 pub mod vault;
 pub mod vuln;
+pub mod winrm;
 
 pub use commands::CustomCommand;
 pub use console::Console;
