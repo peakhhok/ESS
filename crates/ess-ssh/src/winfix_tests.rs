@@ -140,13 +140,17 @@ fn every_fix_is_undone_when_it_fails(addr: &str, user: &str, password: &str) {
     // the settings a fix may touch, as the report reads them
     let state = || {
         let f = ess_core::winrm::run(addr, user, password, ess_core::winrm::Query::Audit).unwrap();
-        let services: Vec<String> = SERVICES.iter().map(|s| format!("{} {} {}", s.0, f["services"][s.0]["running"], f["services"][s.0]["start"])).collect();
+        // Remote Registry stops by itself when nobody uses it, so whether it runs is checked right after its own undo
+        // (below) rather than in this comparison at the end.
+        let running = |name: &str| if name == "RemoteRegistry" { serde_json::Value::Null } else { f["services"][name]["running"].clone() };
+        let services: Vec<String> = SERVICES.iter().map(|s| format!("{} {} {}", s.0, running(s.0), f["services"][s.0]["start"])).collect();
         let mut shares: Vec<String> = f["shares"].as_array().unwrap().iter().map(|s| s["name"].to_string()).collect();
         shares.sort();
         let sizes: Vec<String> = f["eventlogs"].as_array().unwrap().iter().map(|l| format!("{} {}", l["name"], l["max"])).collect();
         let guest: Vec<String> = f["users"].as_array().unwrap().iter().map(|u| format!("{} {}", u["name"], u["disabled"])).collect();
         json!({ "pol": f["pol"], "reg": f["reg"], "rdp": f["rdp"], "audit": f["audit"], "netbios": f["netbios"], "services": services, "shares": shares, "logs": sizes, "users": guest })
     };
+    let registry_runs = || ess_core::winrm::run(addr, user, password, ess_core::winrm::Query::Audit).unwrap()["services"]["RemoteRegistry"]["running"].clone();
     let before = state();
     let mut broken = Vec::new();
     for n in (1..=64).filter(|n| *n != 52) {
@@ -172,10 +176,18 @@ fn every_fix_is_undone_when_it_fails(addr: &str, user: &str, password: &str) {
         let at = if code == "W-17" { "# ADMIN$ last" } else { EPILOGUE };
         assert!(s.contains(at), "{code}");
         let failing = s.replace(at, &format!("throw 'ESS-TEST'\n{at}"));
+        let ran = (code == "W-44").then(registry_runs);
         let answer = ess_core::winrm::run_script(addr, user, password, &failing).unwrap_or_else(|e| panic!("{code}: {e:?}"));
         println!("{code} undo: touched {} undone {} error {}", answer["touched"], answer["undone"], answer["error"]);
         if answer["error"] != "ESS-TEST" || answer["undone"] != true {
             broken.push(format!("{code}: {answer}"));
+        }
+        if let Some(ran) = ran {
+            let now = registry_runs();
+            println!("Remote Registry running before {ran}, after the undo {now}");
+            if now != ran {
+                broken.push(format!("{code}: Remote Registry running was {ran}, is {now}"));
+            }
         }
     }
     assert!(broken.is_empty(), "{broken:#?}");

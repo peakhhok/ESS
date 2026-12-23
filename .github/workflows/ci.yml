@@ -142,7 +142,9 @@ jobs:
           Write-Output "::add-mask::$password"
           New-LocalUser -Name esstest -Password (ConvertTo-SecureString $password -AsPlainText -Force) | Out-Null
           Add-LocalGroupMember -SID 'S-1-5-32-544' -Member esstest
-          $addr = (Get-NetIPConfiguration | Where-Object { $_.IPv4DefaultGateway } | Select-Object -First 1).IPv4Address.IPAddress
+          # (not Get-NetIPConfiguration: it failed with a CimInstance conversion error on a windows-2025 runner)
+          $route = Get-NetRoute -DestinationPrefix '0.0.0.0/0' | Sort-Object RouteMetric | Select-Object -First 1
+          $addr = (Get-NetIPAddress -InterfaceIndex $route.InterfaceIndex -AddressFamily IPv4 | Select-Object -First 1).IPAddress
           "ESS_WINRM_TEST_ADDR=$addr" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           "ESS_WINRM_TEST_USER=esstest" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           "ESS_WINRM_TEST_PASSWORD=$password" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
