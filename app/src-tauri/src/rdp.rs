@@ -33,6 +33,17 @@ pub fn launch(host: &RdpHost) -> Result<(), String> {
     win::launch(host)
 }
 
+/// What to put in Windows' list for an accepted certificate (`None`: leave what is there). Current Windows keeps the
+/// SHA-256 of the certificate, older ones the SHA-1. SHA-256 is written, except where one of the two is already there
+/// for this certificate: on an older Windows that is what it wrote itself after "do not ask again".
+#[cfg_attr(not(windows), allow(dead_code))]
+fn windows_hash<'a>(kept: Option<&[u8]>, sha1: &[u8; 20], sha256: &'a [u8; 32]) -> Option<&'a [u8]> {
+    match kept {
+        Some(k) if k == sha1 || k == sha256 => None,
+        _ => Some(sha256),
+    }
+}
+
 /// Enter an accepted certificate in Windows' own list of trusted PCs (what ticking "do not ask again" in its warning
 /// writes). Both `mstsc` and the control still compare the certificate they are shown with this one.
 #[cfg(not(windows))]
@@ -45,7 +56,7 @@ pub fn trust_certificate(host: &str, port: u16, sha1: &[u8; 20], sha256: &[u8; 3
 
 #[cfg(windows)]
 mod win {
-    use super::{utf16_blob, KEEP_SECS, MARK};
+    use super::{utf16_blob, windows_hash, KEEP_SECS, MARK};
     use ess_core::RdpHost;
     use std::ptr::null_mut;
     use windows_sys::Win32::Foundation::FILETIME;
@@ -149,7 +160,6 @@ mod win {
         }
     }
 
-    /// The hash is SHA-1; where Windows already keeps a 32-byte one for this address it gets SHA-256 instead.
     pub fn trust_certificate(host: &str, port: u16, sha1: &[u8; 20], sha256: &[u8; 32]) {
         let mut names = vec![host.to_string()];
         if port != 3389 {
@@ -158,15 +168,18 @@ mod win {
         for name in names {
             let (path, value) = (wide(&format!("Software\\Microsoft\\Terminal Server Client\\Servers\\{name}")), wide("CertHash"));
             let mut key: HKEY = null_mut();
-            // SAFETY: `path` and `value` are zero-terminated and live through the calls; the key opened here is closed.
+            // SAFETY: `path` and `value` are zero-terminated and live through the calls, `kept` is as long as `size`
+            // says, and the key opened here is closed.
             unsafe {
                 if RegCreateKeyExW(HKEY_CURRENT_USER, path.as_ptr(), 0, std::ptr::null(), REG_OPTION_NON_VOLATILE, KEY_QUERY_VALUE | KEY_SET_VALUE, std::ptr::null(), &mut key, null_mut()) != 0 {
                     continue;
                 }
-                let mut size = 0u32;
-                let kept = RegQueryValueExW(key, value.as_ptr(), std::ptr::null(), null_mut(), null_mut(), &mut size) == 0;
-                let hash: &[u8] = if kept && size == 32 { sha256 } else { sha1 };
-                RegSetValueExW(key, value.as_ptr(), 0, REG_BINARY, hash.as_ptr(), hash.len() as u32);
+                let mut kept = [0u8; 64];
+                let mut size = kept.len() as u32;
+                let found = RegQueryValueExW(key, value.as_ptr(), std::ptr::null(), null_mut(), kept.as_mut_ptr(), &mut size) == 0;
+                if let Some(hash) = windows_hash(found.then(|| &kept[..size as usize]), sha1, sha256) {
+                    RegSetValueExW(key, value.as_ptr(), 0, REG_BINARY, hash.as_ptr(), hash.len() as u32);
+                }
                 RegCloseKey(key);
             }
         }
@@ -223,6 +236,17 @@ mod tests {
         assert_eq!(utf16_blob("aB"), vec![b'a', 0, b'B', 0]);
         assert_eq!(utf16_blob("가"), vec![0x00, 0xAC]);
         assert!(utf16_blob("").is_empty());
+    }
+
+    #[test]
+    fn windows_gets_the_sha256_unless_it_already_holds_this_certificate() {
+        let (sha1, sha256) = ([1u8; 20], [2u8; 32]);
+        assert_eq!(windows_hash(None, &sha1, &sha256), Some(&sha256[..]));
+        assert_eq!(windows_hash(Some(&sha1), &sha1, &sha256), None);
+        assert_eq!(windows_hash(Some(&sha256), &sha1, &sha256), None);
+        // another certificate's hash (it changed, and the person accepted the new one) is replaced
+        assert_eq!(windows_hash(Some(&[9u8; 32]), &sha1, &sha256), Some(&sha256[..]));
+        assert_eq!(windows_hash(Some(&[9u8; 20]), &sha1, &sha256), Some(&sha256[..]));
     }
 
     #[cfg(not(windows))]

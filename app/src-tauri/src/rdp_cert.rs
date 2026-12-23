@@ -25,7 +25,7 @@ const ANSWER: Duration = Duration::from_secs(6);
 #[derive(Debug, Clone)]
 pub struct Seen {
     pub sha256: [u8; 32],
-    /// What Windows' own list of trusted PCs holds.
+    /// What older Windows keeps in its own list of trusted PCs (current Windows keeps the SHA-256).
     pub sha1: [u8; 20],
     /// The name written in the certificate ("" when it has none).
     pub name: String,
