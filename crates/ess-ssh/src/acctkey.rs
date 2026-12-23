@@ -149,9 +149,11 @@ pub async fn account_create(server: &Server, login_key: &KeyEntry, via: &[Hop], 
 /// password hashes are read once as root; each stored password is hashed the same way (`crypt` of the system, through
 /// perl or python) and compared. Passwords and hashes only travel through pipes and shell variables.
 const VERIFY_SCRIPT: &str = r#"IFS= read -r p
-if [ "$(id -u)" = 0 ]; then SH=$(getent shadow 2>/dev/null)
-elif sudo -n true 2>/dev/null; then SH=$(sudo -n getent shadow 2>/dev/null)
-else SH=$(printf '%s\n' "$p" | sudo -S -k -p "" getent shadow 2>/dev/null)
+# musl's getent lists nothing for `shadow` (and says it succeeded): the file itself then
+RD='x=$(getent shadow 2>/dev/null); if [ -n "$x" ]; then printf "%s\n" "$x"; else cat /etc/shadow; fi'
+if [ "$(id -u)" = 0 ]; then SH=$(sh -c "$RD" 2>/dev/null)
+elif sudo -n true 2>/dev/null; then SH=$(sudo -n sh -c "$RD" 2>/dev/null)
+else SH=$(printf '%s\n' "$p" | sudo -S -k -p "" sh -c "$RD" 2>/dev/null)
 fi
 if [ -z "$SH" ]; then echo ESS_NOROOT; exit 0; fi
 if command -v perl >/dev/null 2>&1; then T=perl

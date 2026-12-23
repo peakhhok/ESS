@@ -1750,6 +1750,11 @@ fn password_login_falls_back_to_keyboard_interactive_when_only_pam_asks() {
     use ess_core::rotate::RemoteExecutor;
     // `PasswordAuthentication no` + PAM keyboard-interactive: the plain `password` method is refused
     // and the password has to be typed into PAM's prompt - what many Debian/Ubuntu servers do.
+    // (an sshd built without PAM, like Alpine's, has no such prompt)
+    if Command::new("/usr/sbin/sshd").args(["-T", "-o", "UsePAM=yes"]).output().is_ok_and(|o| String::from_utf8_lossy(&o.stderr).contains("Unsupported option UsePAM")) {
+        eprintln!("SKIP: this sshd has no PAM");
+        return;
+    }
     let key = generate_key("it", 1_700_000_000).unwrap();
     let Some(sshd) = start_sshd_conf(&key.public_openssh, "UsePAM yes\nKbdInteractiveAuthentication yes\nPasswordAuthentication no") else { return };
     sh(&format!("echo '{}:Correct-Horse-9' | chpasswd", sshd.user));
@@ -3196,7 +3201,11 @@ fn services_and_containers_are_read_and_changed_over_real_ssh_and_sudo() {
     let had_systemd = std::path::Path::new("/run/systemd/system").exists();
     if !had_systemd {
         let r = rt().block_on(ess_ssh::services_list(&f.server, &f.key, &[], tm)).unwrap();
-        assert!(!r.systemd && r.units.is_empty(), "{r:?}");
+        assert!(!r.systemd, "{r:?}");
+        if r.init == "openrc" {
+            return;
+        }
+        assert!(r.units.is_empty(), "{r:?}");
     }
 
     // With systemd the list is read as the login user, sorted, "not found" ghosts left out.
@@ -3331,10 +3340,12 @@ fn updates_and_accounts_are_read_over_real_ssh_and_a_bad_update_fails_cleanly() 
     }
     assert!(rt().block_on(ess_ssh::updates_apply(&f.server, &f.key, &[], Some(NASTY_PW), "apt", &[], tm)).is_err());
     assert!(rt().block_on(ess_ssh::updates_apply(&f.server, &f.key, &[], Some(NASTY_PW), "brew", &["curl".to_string()], tm)).is_err());
+    if std::process::Command::new("apt-get").arg("--version").output().is_ok() {
     let r = rt().block_on(ess_ssh::updates_apply(&f.server, &f.key, &[], Some("wrong"), "apt", &["ess-no-such-package".to_string()], tm)).unwrap();
     assert!(!r.ok && r.admin != ess_ssh::Admin::Sudo, "{r:?}");
     let r = rt().block_on(ess_ssh::updates_apply(&f.server, &f.key, &[], Some(NASTY_PW), "apt", &["ess-no-such-package".to_string()], tm)).unwrap();
     assert!(!r.ok && r.admin == ess_ssh::Admin::Sudo && r.output.contains("Unable to locate package") && r.detail.contains("100"), "{r:?}");
+    }
 
     // Accounts: as the login user only what is readable; with the sudo password the password state is filled in.
     let a = rt().block_on(ess_ssh::account_list(&f.server, &f.key, &[], None, tm)).unwrap();

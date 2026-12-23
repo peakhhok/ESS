@@ -435,8 +435,8 @@ mod tests {
             proc_at(&root, [10_000, 2_000], 100, 1_000_000);
             // an hour boundary (3600 * n), so the clean-up runs; one file is 20 days old, one is today's
             std::fs::write(dir.join("20260101.tsv"), "R1\told\n").unwrap();
-            let old = std::process::Command::new("touch").args(["-d", "20 days ago"]).arg(dir.join("20260101.tsv")).status().unwrap();
-            assert!(old.success());
+            // (set from Rust: busybox's touch has no relative dates)
+            std::fs::File::options().write(true).open(dir.join("20260101.tsv")).unwrap().set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(20 * 86_400)).unwrap();
             run(None, &root, &dir, 3_600 * 1_000);
             assert!(!dir.join("20260101.tsv").exists(), "older than 14 days");
             assert!(dir.join("20261220.tsv").exists());

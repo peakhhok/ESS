@@ -1963,8 +1963,8 @@ mod tests {
         assert!(run().contains("ESS_ERR_PENDING"));
         assert!(!dir.join("undone").exists());
         // old marker (timer long dead): undone, marker gone, the new change may go on
-        let old = std::process::Command::new("touch").args(["-d", "10 minutes ago"]).arg(dir.join("pending")).status().unwrap();
-        assert!(old.success());
+        // (set from Rust: busybox's touch has no relative dates)
+        std::fs::File::options().write(true).open(dir.join("pending")).unwrap().set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(600)).unwrap();
         let out = run();
         assert!(out.contains("CLEAR") && !out.contains("ESS_ERR_PENDING"), "{out}");
         assert!(dir.join("undone").exists() && !dir.join("pending").exists());
