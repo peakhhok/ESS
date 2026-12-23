@@ -1459,7 +1459,7 @@ function renderRdpList() {
       oncontextmenu: (e: MouseEvent) => {
         e.preventDefault(); rdpSel = x.id; renderList();
         contextMenu(e.clientX, e.clientY, [
-          { label: t("연결"), onClick: () => rdpOpenHere(x) },
+          rdpView.isLive(x.id) ? { label: t("연결 해제"), onClick: () => void rdpView.close(x.id) } : { label: t("연결"), onClick: () => rdpOpenHere(x) },
           { label: t("새 창으로 연결 (mstsc)"), onClick: () => void rdpConnect(x) },
           { label: t("편집…"), onClick: () => void rdpEdit(x, rdpDone) },
           "sep",
@@ -1473,7 +1473,9 @@ function renderRdpList() {
         x.note ? h("div", { class: "muted small" }, x.note) : null),
       h("div", { class: "actions" },
         h("button", { class: "btn small ghost edit", title: t("편집"), onclick: (e: Event) => { e.stopPropagation(); void rdpEdit(x, rdpDone); } }, "✎"),
-        h("button", { class: "btn small conn primary", title: t("이 PC 에 연결합니다"), onclick: (e: Event) => { e.stopPropagation(); rdpOpenHere(x); } }, t("연결")))));
+        rdpView.isLive(x.id)
+          ? h("button", { class: "btn small conn", title: t("이 PC 와의 연결을 끊습니다"), onclick: (e: Event) => { e.stopPropagation(); void rdpView.close(x.id); } }, t("연결 해제"))
+          : h("button", { class: "btn small conn primary", title: t("이 PC 에 연결합니다"), onclick: (e: Event) => { e.stopPropagation(); rdpOpenHere(x); } }, t("연결")))));
   }
 }
 

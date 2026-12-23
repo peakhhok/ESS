@@ -81,9 +81,7 @@ export function createRdpView(hooks: RdpViewHooks) {
             s.connected = true;
             render();
           }
-          // (테스트) what Windows says about the screen's window, readable in a screenshot
-          if (current?.id === id && r.diag) status.textContent = `${s.connected ? t("연결됨") : t("연결하는 중…")} · ${r.diag}`;
-          s.sent = ""; // and put back on top, should anything have moved over it
+          s.sent = ""; // put back on top, should anything have moved over it
         }
       }
     } catch (e) {
@@ -154,7 +152,7 @@ export function createRdpView(hooks: RdpViewHooks) {
     const busy = opening.has(x.id);
     status.textContent = s ? (s.connected ? t("연결됨") : t("연결하는 중…")) : busy ? t("연결하는 중…") : "";
     buttons.append(
-      s ? h("button", { class: "btn small", onclick: () => void close(x.id) }, t("연결 끊기"))
+      s ? h("button", { class: "btn small", onclick: () => void close(x.id) }, t("연결 해제"))
         : h("button", { class: "btn small primary", disabled: busy, onclick: () => void connect(x) }, t("연결")),
       h("button", { class: "btn small ghost", title: t("Windows 원격 데스크톱(mstsc) 창을 따로 엽니다"), onclick: () => hooks.external(x) }, t("새 창으로")),
       h("button", { class: "btn small ghost", onclick: () => hooks.edit(x) }, t("편집")));
@@ -167,6 +165,7 @@ export function createRdpView(hooks: RdpViewHooks) {
   return {
     el,
     connect,
+    close,
     isLive: (id: string) => live.has(id),
     /** Which PC the screen shows (`null` with `on` shows the "choose one" text). */
     show(x: RdpHost | null, on: boolean) {
