@@ -4,10 +4,13 @@ import { emit as tauriEmit, listen, type UnlistenFn } from "@tauri-apps/api/even
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 
 /** Commands whose answer is data (logs, files, chats) or is translated where it is drawn (the security report). */
-const AS_IS = new Set(["batch_stage", "batch_unstage", "batch_start", "batch_state", "batch_output", "batch_continue", "batch_stop", "batch_export_csv", "save_export", "batch_open_folder", "vuln_scan", "vuln_latest", "open_window", "window_count", "diagram_get", "diagram_save", "lab_templates", "lab_status", "lab_exec", "lab_check", "netlab_list", "netlab_start", "netlab_exec", "netlab_complete", "netlab_commands", "netlab_test", "netlab_solution", "netlab_graph", "netlab_ping", "security_report", "certs_list", "report_notes", "fetch_logs", "log_sources", "custom_log_list", "custom_log_files", "browser_list", "local_list", "local_roots", "browser_read_text", "browser_search", "chat_get", "chat_list", "ai_ask", "overview", "forward_list", "command_help", "terminal_write", "account_names", "account_history", "session_log_read", "session_log_list", "activity_list", "report_saved_list", "report_saved_latest", "services_list", "service_status", "groups_list", "fs_usage", "dir_sizes", "containers_list", "container_logs", "updates_list", "account_list", "report_saved_read", "command_save", "command_delete", "command_order", "org_call", "serial_ports", "console_save", "console_delete", "rdp_save", "rdp_delete", "rdp_connect"]);
+const AS_IS = new Set(["batch_stage", "batch_unstage", "batch_start", "batch_state", "batch_output", "batch_continue", "batch_stop", "batch_export_csv", "save_export", "batch_open_folder", "vuln_scan", "vuln_latest", "open_window", "window_count", "diagram_get", "diagram_save", "lab_templates", "lab_status", "lab_exec", "lab_check", "netlab_list", "netlab_start", "netlab_exec", "netlab_complete", "netlab_commands", "netlab_test", "netlab_solution", "netlab_graph", "netlab_ping", "security_report", "certs_list", "report_notes", "fetch_logs", "log_sources", "custom_log_list", "custom_log_files", "browser_list", "local_list", "local_roots", "browser_read_text", "browser_search", "chat_get", "chat_list", "ai_ask", "overview", "forward_list", "command_help", "terminal_write", "account_names", "account_history", "session_log_read", "session_log_list", "activity_list", "report_saved_list", "report_saved_latest", "services_list", "service_status", "groups_list", "fs_usage", "dir_sizes", "containers_list", "container_logs", "updates_list", "account_list", "report_saved_read", "command_save", "command_delete", "command_order", "org_call", "serial_ports", "console_save", "console_delete", "rdp_save", "rdp_delete", "rdp_connect", "rdp_cert_check"]);
 
 /** Commands that change which passwords or accounts ESS keeps for a server. */
 const CREDS = /^(vaultacct_(add|adopt|update|remove|rotate|create|set_password|sudo_set|key_set|login_method)|add_server|update_server|set_password|set_sudo|sshd_(register|forget)_sudo|sudo_rule_(save|delete)|account_act|group_act|convert_to_key|rotate_key|rotate_batch_start|password_rotate|backup_load|unlock)/;
+
+/** Where the remote screen goes in this page: CSS pixels, and the page's pixel ratio. */
+export interface RdpArea { x: number; y: number; width: number; height: number; ratio: number; fixedWidth?: number; fixedHeight?: number }
 
 /** `invoke`, with the sentences the backend wrote (Korean) shown in the language in use. */
 async function invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
@@ -954,6 +957,16 @@ export const api = {
   rdpSave: (host: RdpInput) => invoke<RdpHost[]>("rdp_save", { host }),
   rdpDelete: (id: string) => invoke<RdpHost[]>("rdp_delete", { id }),
   rdpConnect: (id: string) => invoke<void>("rdp_connect", { id }),
+  // (테스트) the remote screen inside this window; `area` is where it goes, in CSS pixels
+  rdpEmbedOpen: (id: string, area: RdpArea) => invoke<void>("rdp_embed_open", { id, area }),
+  rdpEmbedPlace: (id: string, area: RdpArea, visible: boolean) => invoke<void>("rdp_embed_place", { id, area, visible }),
+  rdpEmbedState: (id: string) => invoke<{ state: "connecting" | "connected" | "closed"; reason: number }>("rdp_embed_state", { id }),
+  rdpEmbedClose: (id: string) => invoke<void>("rdp_embed_close", { id }),
+  rdpEmbedCloseWindow: () => invoke<void>("rdp_embed_close_window"),
+  rdpWindowRoom: () => invoke<[number, number]>("rdp_window_room"),
+  rdpWindowGrow: (width: number, height: number) => invoke<void>("rdp_window_grow", { width, height }),
+  rdpCertCheck: (id: string) => invoke<{ state: "trusted" | "new" | "changed" | "unchecked"; name: string; fingerprint: string; previous: string }>("rdp_cert_check", { id }),
+  rdpCertTrust: (id: string, fingerprint: string) => invoke<void>("rdp_cert_trust", { id, fingerprint }),
   serialPorts: () => invoke<SerialPortEntry[]>("serial_ports"),
   diagramGet: () => invoke<Diagram>("diagram_get"),
   diagramSave: (diagram: Diagram) => invoke<Diagram>("diagram_save", { diagram }),

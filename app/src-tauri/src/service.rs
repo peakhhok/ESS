@@ -2064,6 +2064,14 @@ impl Service {
         })
     }
 
+    /// Keep the certificate the person accepted for a host.
+    pub fn set_rdp_cert(&self, id: &str, fingerprint: &str) -> Result<()> {
+        self.with_vault_mut(|v| {
+            v.data.set_rdp_cert(id, fingerprint)?;
+            v.save(&self.path)
+        })
+    }
+
     /// The host with its password, for handing to mstsc (never returned to the screen).
     pub fn rdp_host(&self, id: &str) -> Result<ess_core::RdpHost> {
         self.with_vault(|v| v.data.rdp_host(id).cloned().ok_or_else(|| Error::NotFound("remote desktop host".into())))

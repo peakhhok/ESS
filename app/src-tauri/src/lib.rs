@@ -4,6 +4,8 @@
 pub mod service;
 mod compare;
 mod rdp;
+mod rdp_cert;
+mod rdp_embed;
 mod osv;
 mod batchjob;
 #[cfg(windows)]
@@ -162,8 +164,9 @@ async fn unlock_with_recovery(app: AppHandle, window: tauri::Window, state: Stat
 }
 
 #[tauri::command]
-async fn lock(state: State<'_, AppState>) -> R<()> {
+async fn lock(app: AppHandle, state: State<'_, AppState>) -> R<()> {
     state.svc.lock().map_err(e)?;
+    let _ = app.run_on_main_thread(rdp_embed::close_all);
     #[cfg(any(feature = "host", feature = "member"))]
     state.org.vault_locked();
     state.svc.close_all_terminals().await;
@@ -1202,6 +1205,156 @@ fn rdp_connect(state: State<AppState>, id: String) -> R<()> {
     rdp::launch(&h)?;
     state.svc.activity("rdp", &format!("원격 데스크톱 연결: {} ({})", h.name, h.target()), None);
     Ok(())
+}
+
+#[derive(serde::Serialize)]
+struct RdpCertCheck {
+    /// "trusted" (go on) | "new" | "changed" (ask) | "unchecked" (could not look: Windows checks as it always did)
+    state: &'static str,
+    name: String,
+    fingerprint: String,
+    previous: String,
+}
+
+/// Ask the PC for its certificate and compare it with the one accepted before.
+#[tauri::command]
+async fn rdp_cert_check(state: State<'_, AppState>, id: String) -> R<RdpCertCheck> {
+    let h = state.svc.rdp_host(&id).map_err(e)?;
+    let (host, port) = (h.host.clone(), h.port);
+    let looked = tauri::async_runtime::spawn_blocking(move || rdp_cert::probe(&host, port)).await.map_err(|e| e.to_string())?;
+    let done = |state| RdpCertCheck { state, name: String::new(), fingerprint: String::new(), previous: String::new() };
+    let Ok(seen) = looked else { return Ok(done("unchecked")) };
+    if seen.windows_trusts {
+        return Ok(done("trusted"));
+    }
+    let fingerprint = seen.fingerprint();
+    let previous = h.cert.clone().unwrap_or_default();
+    if previous == fingerprint {
+        rdp::trust_certificate(&h.host, h.port, &seen.sha1, &seen.sha256);
+        return Ok(done("trusted"));
+    }
+    if !previous.is_empty() {
+        state.svc.activity("rdp", &format!("원격 데스크톱 인증서가 바뀌었습니다: {} ({})", h.name, h.target()), None);
+    }
+    let answer = RdpCertCheck { state: if previous.is_empty() { "new" } else { "changed" }, name: seen.name.clone(), fingerprint, previous };
+    rdp_cert::pending().lock().map_err(|e| e.to_string())?.insert(id, seen);
+    Ok(answer)
+}
+
+/// The person accepted the certificate shown by the last check.
+#[tauri::command]
+fn rdp_cert_trust(state: State<AppState>, id: String, fingerprint: String) -> R<()> {
+    let h = state.svc.rdp_host(&id).map_err(e)?;
+    let seen = rdp_cert::pending().lock().map_err(|e| e.to_string())?.remove(&id);
+    let seen = seen.filter(|s| s.fingerprint() == fingerprint).ok_or("인증서를 다시 확인해 주세요")?;
+    state.svc.set_rdp_cert(&id, &fingerprint).map_err(e)?;
+    rdp::trust_certificate(&h.host, h.port, &seen.sha1, &seen.sha256);
+    state.svc.activity("rdp", &format!("원격 데스크톱 인증서를 신뢰했습니다: {} ({})", h.name, h.target()), None);
+    Ok(())
+}
+
+/// Run on the UI thread and wait for the answer (the remote screen's control lives there).
+async fn on_ui<T: Send + 'static>(app: &AppHandle, f: impl FnOnce() -> T + Send + 'static) -> R<T> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    app.run_on_main_thread(move || {
+        let _ = tx.send(f());
+    })
+    .map_err(|e| e.to_string())?;
+    rx.await.map_err(|_| "원격 화면 작업이 중단되었습니다".to_string())
+}
+
+/// (테스트) Connect and show the remote screen inside this window, over `area`.
+#[tauri::command]
+async fn rdp_embed_open(app: AppHandle, window: tauri::Window, state: State<'_, AppState>, id: String, area: rdp_embed::Area) -> R<()> {
+    let h = state.svc.rdp_host(&id).map_err(e)?;
+    let (name, target) = (h.name.clone(), h.target());
+    #[cfg(windows)]
+    let parent = window.hwnd().map_err(|e| e.to_string())?.0 as isize;
+    #[cfg(not(windows))]
+    let parent = 0isize;
+    let label = window.label().to_string();
+    on_ui(&app, move || rdp_embed::open(parent, &label, &h, area)).await??;
+    state.svc.activity("rdp", &format!("원격 데스크톱 연결(앱 안): {name} ({target})"), None);
+    Ok(())
+}
+
+#[tauri::command]
+async fn rdp_embed_place(app: AppHandle, window: tauri::Window, id: String, area: rdp_embed::Area, visible: bool) -> R<()> {
+    let label = window.label().to_string();
+    on_ui(&app, move || rdp_embed::place(&label, &id, area, visible)).await
+}
+
+#[tauri::command]
+async fn rdp_embed_state(app: AppHandle, window: tauri::Window, state: State<'_, AppState>, id: String) -> R<rdp_embed::State> {
+    let label = window.label().to_string();
+    let now = on_ui(&app, move || rdp_embed::state(&label, &id)).await?;
+    // input into the remote screen never reaches the page: count it here, or the idle lock would close a session in use
+    if now.in_use {
+        state.svc.touch();
+    }
+    Ok(now)
+}
+
+#[tauri::command]
+async fn rdp_embed_close(app: AppHandle, window: tauri::Window, id: String) -> R<()> {
+    let label = window.label().to_string();
+    on_ui(&app, move || rdp_embed::close(&label, &id)).await
+}
+
+/// Where this window may be: the work area of its monitor, one side border, and the height the frame adds (screen pixels).
+struct WindowLimits {
+    area: tauri::PhysicalRect<i32, u32>,
+    side: u32,
+    frame: u32,
+}
+
+/// `None` when the monitor cannot be told.
+fn window_limits(window: &tauri::Window) -> tauri::Result<Option<WindowLimits>> {
+    let Some(monitor) = window.current_monitor()? else { return Ok(None) };
+    let (inner, outer) = (window.inner_size()?, window.outer_size()?);
+    let side = outer.width.saturating_sub(inner.width) / 2;
+    Ok(Some(WindowLimits { area: *monitor.work_area(), side, frame: outer.height.saturating_sub(inner.height) }))
+}
+
+/// How much (screen pixels, width and height) the window can still grow; negative when it already hangs over.
+#[tauri::command]
+fn rdp_window_room(window: tauri::Window) -> R<(i32, i32)> {
+    let text = |x: tauri::Error| x.to_string();
+    let inner = window.inner_size().map_err(text)?;
+    let Some(WindowLimits { area, side, frame }) = window_limits(&window).map_err(text)? else { return Ok((0, 0)) };
+    // the side and bottom borders are invisible and may hang outside; the title bar may not
+    let title = frame.saturating_sub(side);
+    Ok((area.size.width as i32 - inner.width as i32, area.size.height.saturating_sub(title) as i32 - inner.height as i32))
+}
+
+/// Make the window this much bigger or smaller (a chosen Remote Desktop resolution is shown 1:1), staying on its monitor.
+#[tauri::command]
+fn rdp_window_grow(window: tauri::Window, width: i32, height: i32) -> R<()> {
+    let text = |x: tauri::Error| x.to_string();
+    let inner = window.inner_size().map_err(text)?;
+    let (room_w, room_h) = rdp_window_room(window.clone())?;
+    let limits = window_limits(&window).map_err(text)?;
+    let new_w = (inner.width as i32 + width.min(room_w)).max(1) as u32;
+    let new_h = (inner.height as i32 + height.min(room_h)).max(1) as u32;
+    if window.is_maximized().map_err(text)? {
+        window.unmaximize().map_err(text)?;
+    }
+    window.set_size(tauri::PhysicalSize::new(new_w, new_h)).map_err(text)?;
+    if let Some(WindowLimits { area, side, frame }) = limits {
+        let at = window.outer_position().map_err(text)?;
+        let (left, top, side) = (area.position.x, area.position.y, side as i32);
+        let x = at.x.min(left + area.size.width as i32 - new_w as i32 - side).max(left - side);
+        let y = at.y.min(top + area.size.height as i32 - (new_h + frame) as i32 + side).max(top);
+        window.set_position(tauri::PhysicalPosition::new(x, y)).map_err(text)?;
+    }
+    Ok(())
+}
+
+/// Every remote screen of this window (it is going back to the lock screen).
+#[tauri::command]
+async fn rdp_embed_close_window(app: AppHandle, window: tauri::Window) -> R<()> {
+    let label = window.label().to_string();
+    on_ui(&app, move || rdp_embed::close_window(&label)).await
 }
 
 /// Open the serial port of a console device in a terminal. Same event stream (`terminal-<id>`) and same
@@ -3714,6 +3867,7 @@ pub fn run() {
                         #[cfg(any(feature = "host", feature = "member"))]
                         org_svc.vault_locked();
                         let (svc, handle) = (svc.clone(), handle.clone());
+                        let _ = handle.run_on_main_thread(rdp_embed::close_all);
                         tauri::async_runtime::spawn(async move {
                             svc.close_all_terminals().await;
                             let _ = handle.emit("locked", ());
@@ -3856,6 +4010,15 @@ pub fn run() {
             rdp_save,
             rdp_delete,
             rdp_connect,
+            rdp_embed_open,
+            rdp_embed_place,
+            rdp_embed_state,
+            rdp_embed_close,
+            rdp_embed_close_window,
+            rdp_cert_check,
+            rdp_cert_trust,
+            rdp_window_room,
+            rdp_window_grow,
             console_open,
             console_open_now,
             terminal_break,

@@ -38,14 +38,20 @@ zeroize = "1"
 sha2 = "0.10"
 # 🛡 취약점: the only thing in this app that talks to a public web service (api.osv.dev, package names + versions only).
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls-no-provider", "system-proxy"] }
-rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+# 🪟 the certificate a Remote Desktop PC shows (src/rdp_cert.rs): does Windows already trust it, and its hashes.
+rustls-platform-verifier = "0.7"
+sha1 = "0.10"
 
 [dev-dependencies]
 tokio = { version = "1", features = ["net", "io-util", "macros", "rt-multi-thread"] }
 tempfile = "3"
 data-encoding = "2"
+rcgen = { version = "0.13", default-features = false, features = ["ring", "pem"] }
 ssh-key = "0.6"
 
 # Lock when Windows locks the screen or sleeps (src/winlock.rs).
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Credentials", "Win32_System_LibraryLoader", "Win32_System_Power", "Win32_System_RemoteDesktop", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Credentials", "Win32_System_LibraryLoader", "Win32_System_Power", "Win32_System_Registry", "Win32_System_RemoteDesktop", "Win32_UI_WindowsAndMessaging"] }
+# The Remote Desktop screen inside the window (src/rdp_embed.rs): the system's RDP control, driven through COM.
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_System_Com", "Win32_System_Ole", "Win32_System_SystemInformation", "Win32_System_Variant", "Win32_System_LibraryLoader", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }

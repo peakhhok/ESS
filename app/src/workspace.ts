@@ -23,6 +23,7 @@ import { APP_THEME_EVENT } from "./theme";
 import { colorLabel, lookOf, serverColor, SERVER_COLORS } from "./termlook";
 import { serverWizard } from "./wizard";
 import { rdpConnect, rdpEdit, rdpRemove } from "./rdp";
+import { createRdpView } from "./rdpview";
 import { deleteImported, importServersCsv, retryImport } from "./csvimport";
 import { edition } from "./edition";
 import { hasProd, pickTargets, type BcastTarget } from "./broadcast";
@@ -309,6 +310,7 @@ export function openSessionCount(): number {
 
 /** Close every session and wipe terminal contents (used when the vault locks). */
 export function disposeAllSessions() {
+  rdpView.closeAll();
   for (const s of [...sessions.values()]) destroy(s);
   bcast.clear();
   paintBcast();
@@ -897,6 +899,7 @@ export function openServerNow(id: string) {
 /** `split`: put the new session next to an open one (see splitSession). Returns the new session's id, or null if none was opened. */
 async function connect(server: Server, opts: OpenOptions = {}): Promise<string | null> {
   if (connecting.has(server.id)) return null;
+  if (listKind === "rdp") listKind = "ssh"; // the new terminal must not open behind the remote screen
   connecting.add(server.id);
   renderList();
   try {
@@ -1408,7 +1411,21 @@ const listEl = h("div", { class: "items" });
 const tagEl = h("div", { class: "tag-filter" });
 const kindEl = h("div", { class: "kind-tabs" });
 
-const rdpDone = (list: RdpHost[]) => { ov.rdp = list; renderList(); };
+const rdpDone = (list: RdpHost[]) => { ov.rdp = list; rdpView.prune(list.map((x) => x.id)); renderList(); };
+
+// (테스트) the remote screen lies over the terminal area while the RDP list is shown
+const rdpView = createRdpView({
+  external: (x) => void rdpConnect(x),
+  edit: (x) => void rdpEdit(x, rdpDone),
+  changed: () => { if (listKind === "rdp") renderList(); },
+});
+termArea.append(rdpView.el);
+
+function rdpOpenHere(x: RdpHost) {
+  rdpSel = x.id;
+  renderList();
+  void rdpView.connect(x);
+}
 
 /** The SSH | RDP switch under the search box (not shown for the member-only workspace, which has no personal servers). */
 function paintKinds() {
@@ -1435,26 +1452,30 @@ function renderRdpList() {
   if (!list.length) { listEl.append(h("div", { class: "empty" }, h("div", {}, t("검색 결과가 없습니다")))); return; }
   for (const x of list) {
     const who = x.user ? (x.domain ? `${x.domain}\\${x.user}` : x.user) : t("계정 없음");
-    listEl.append(h("div", { class: `server rdp ${rdpSel === x.id ? "sel" : ""}`, "data-id": x.id, title: t("더블클릭: 연결 (mstsc)"),
-      onclick: () => { rdpSel = x.id; renderList(); },
-      ondblclick: () => void rdpConnect(x),
+    listEl.append(h("div", { class: `server rdp ${rdpSel === x.id ? "sel" : ""}`, "data-id": x.id, title: t("더블클릭: 연결"),
+      // drawn again only when the choice changes, so that the second click of a double click lands on the same row
+      onclick: () => { if (rdpSel !== x.id) { rdpSel = x.id; renderList(); } },
+      ondblclick: () => rdpOpenHere(x),
       oncontextmenu: (e: MouseEvent) => {
         e.preventDefault(); rdpSel = x.id; renderList();
         contextMenu(e.clientX, e.clientY, [
-          { label: t("연결"), onClick: () => void rdpConnect(x) },
+          rdpView.isLive(x.id) ? { label: t("연결 해제"), onClick: () => void rdpView.close(x.id) } : { label: t("연결"), onClick: () => rdpOpenHere(x) },
+          { label: t("새 창으로 연결 (mstsc)"), onClick: () => void rdpConnect(x) },
           { label: t("편집…"), onClick: () => void rdpEdit(x, rdpDone) },
           "sep",
           { label: t("삭제…"), danger: true, onClick: () => void rdpRemove(x, rdpDone) },
         ]);
       } },
-      h("span", { class: "dot" }),
+      h("span", { class: `dot ${rdpView.isLive(x.id) ? "live" : ""}` }),
       h("div", { class: "meta" },
         h("div", { class: "name" }, `🪟 ${x.name}`, x.has_password ? h("span", { class: "rdp-lock", title: t("비밀번호가 금고에 저장되어 있어 연결할 때 자동으로 넘깁니다") }, " 🔒") : null),
         h("div", { class: "addr mono" }, `${x.host}${x.port === 3389 ? "" : `:${x.port}`} · ${who}`),
         x.note ? h("div", { class: "muted small" }, x.note) : null),
       h("div", { class: "actions" },
         h("button", { class: "btn small ghost edit", title: t("편집"), onclick: (e: Event) => { e.stopPropagation(); void rdpEdit(x, rdpDone); } }, "✎"),
-        h("button", { class: "btn small conn primary", title: t("이 PC 에 연결합니다 (mstsc)"), onclick: (e: Event) => { e.stopPropagation(); void rdpConnect(x); } }, t("연결")))));
+        rdpView.isLive(x.id)
+          ? h("button", { class: "btn small conn", title: t("이 PC 와의 연결을 끊습니다"), onclick: (e: Event) => { e.stopPropagation(); void rdpView.close(x.id); } }, t("연결 해제"))
+          : h("button", { class: "btn small conn primary", title: t("이 PC 에 연결합니다"), onclick: (e: Event) => { e.stopPropagation(); rdpOpenHere(x); } }, t("연결")))));
   }
 }
 
@@ -1462,7 +1483,15 @@ function renderList() {
   clear(listEl);
   clear(tagEl);
   paintKinds();
-  if (listKind === "rdp" && !ov.workspace) { tagEl.classList.add("hidden"); renderRdpList(); return; }
+  if (listKind === "rdp" && !ov.workspace) {
+    tagEl.classList.add("hidden");
+    const all = ov.rdp ?? [];
+    if (!all.some((x) => x.id === rdpSel)) rdpSel = all[0]?.id ?? null;
+    renderRdpList();
+    rdpView.show(all.find((x) => x.id === rdpSel) ?? null, true);
+    return;
+  }
+  rdpView.show(null, false);
   const tags = [...new Set(ov.servers.flatMap((s) => s.tags))].sort();
   tagEl.classList.toggle("hidden", tags.length === 0);
   for (const t of tags) {
@@ -1813,6 +1842,7 @@ export function renderWorkspace(container: HTMLElement, overview: Overview, onRe
     })()
     : h("div", { class: "slist" }, head, kindEl, tagEl, listEl);
   container.append(h("div", { class: "work" }, left, termArea));
+  if (mode !== "servers") rdpView.show(null, false);
   if (mode === "servers") { renderList(); void loadOrgLogins().then((changed) => { if (changed && container.isConnected) renderList(); }); }
   void initDragDrop();
   if (!panes.querySelector(".pane")) renderEmptyHint();

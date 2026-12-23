@@ -7,8 +7,33 @@ import { t } from "./i18n";
 /** What the caller does with the list the backend returns (keeps `ov.rdp` current and repaints). */
 export type RdpDone = (list: RdpHost[]) => void;
 
+const printed = (fp: string) => (fp.toUpperCase().match(/.{1,4}/g) ?? []).join(" ");
+
+/** Before connecting: the PC's certificate, asked about here the first time and when it changes. `false` = do not connect. */
+export async function rdpCertOk(x: RdpHost): Promise<boolean> {
+  const c = await api.rdpCertCheck(x.id);
+  if (c.state === "trusted" || c.state === "unchecked") return true;
+  const changed = c.state === "changed";
+  const row = (label: string, value: string, mono = false) => h("div", { class: "cert-row" }, h("span", { class: "muted" }, label), h("span", { class: mono ? "mono" : "" }, value));
+  const body = h("div", {},
+    h("p", {}, changed
+      ? t("저장해 둔 인증서와 다릅니다. Windows 를 다시 설치했거나 인증서를 새로 만들었다면 정상이지만, 그런 적이 없다면 다른 PC 가 가로채고 있을 수 있습니다. 확실하지 않으면 취소하세요.")
+      : t("이 PC 에 처음 접속합니다. 접속하려는 PC 가 맞는지 확인해 주세요. 신뢰하면 다음부터는 묻지 않고, 인증서가 바뀌면 알려 드립니다.")),
+    row(t("주소"), `${x.host}${x.port === 3389 ? "" : `:${x.port}`}`, true),
+    c.name ? row(t("인증서 이름"), c.name) : null,
+    row(changed ? t("새 지문") : t("지문 (SHA-256)"), printed(c.fingerprint), true),
+    changed ? row(t("이전 지문"), printed(c.previous), true) : null);
+  const i = await modal(changed ? t("⚠ 이 PC 의 인증서가 바뀌었습니다") : t("원격 PC 확인"), body, [
+    { label: t("취소"), kind: "ghost" }, { label: t("신뢰하고 연결"), kind: changed ? "danger" : "primary" },
+  ]);
+  if (i !== 1) return false;
+  await api.rdpCertTrust(x.id, c.fingerprint);
+  return true;
+}
+
 export async function rdpConnect(x: RdpHost) {
   try {
+    if (!(await rdpCertOk(x))) return;
     await api.rdpConnect(x.id);
     toast(t("{0} 에 연결합니다 (mstsc)", x.name));
   } catch (e) { toast(errText(e), "err"); }
