@@ -1285,9 +1285,14 @@ async fn rdp_embed_place(app: AppHandle, window: tauri::Window, id: String, area
 }
 
 #[tauri::command]
-async fn rdp_embed_state(app: AppHandle, window: tauri::Window, id: String) -> R<rdp_embed::State> {
+async fn rdp_embed_state(app: AppHandle, window: tauri::Window, state: State<'_, AppState>, id: String) -> R<rdp_embed::State> {
     let label = window.label().to_string();
-    on_ui(&app, move || rdp_embed::state(&label, &id)).await
+    let now = on_ui(&app, move || rdp_embed::state(&label, &id)).await?;
+    // input into the remote screen never reaches the page: count it here, or the idle lock would close a session in use
+    if now.in_use {
+        state.svc.touch();
+    }
+    Ok(now)
 }
 
 #[tauri::command]

@@ -1,4 +1,4 @@
-//! (테스트) The Remote Desktop screen drawn inside the ESS window.
+//! The Remote Desktop screen drawn inside the ESS window.
 //!
 //! Windows ships the control `mstsc` itself is built on (mstscax.dll, "MsRdpClient9"). It is an ActiveX control, so it is
 //! hosted in a child window of ours by the host that also ships with Windows (atl.dll, window class `AtlAxWin`) and driven
@@ -33,6 +33,10 @@ pub struct State {
     pub state: &'static str,
     /// The control's extended disconnect reason (0 when it gives none).
     pub reason: i32,
+    /// The person is at this program's window right now. What they type into the remote screen never reaches the page,
+    /// so this is what keeps the idle lock from closing a session in use.
+    #[serde(skip)]
+    pub in_use: bool,
 }
 
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -93,7 +97,7 @@ mod other {
     }
     pub fn place(_window: &str, _id: &str, _area: Area, _visible: bool) {}
     pub fn state(_window: &str, _id: &str) -> State {
-        State { state: "closed", reason: 0 }
+        State { state: "closed", reason: 0, in_use: false }
     }
     pub fn close(_window: &str, _id: &str) {}
     pub fn close_window(_window: &str) {}
@@ -116,9 +120,11 @@ mod win {
     use windows::Win32::System::Com::{IDispatch, DISPATCH_FLAGS, DISPATCH_METHOD, DISPATCH_PROPERTYGET, DISPATCH_PROPERTYPUT, DISPPARAMS};
     use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32};
     use windows::Win32::System::Ole::DISPID_PROPERTYPUT;
+    use windows::Win32::System::SystemInformation::GetTickCount;
     use windows::Win32::System::Variant::VARIANT;
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
     use windows::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DestroyWindow, GetWindow, GetWindowLongPtrW, IsWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow, GWL_STYLE, GW_CHILD, GW_HWNDNEXT, HWND_TOP, SWP_FRAMECHANGED,
+        CreateWindowExW, DestroyWindow, GetForegroundWindow, GetWindow, GetWindowLongPtrW, IsWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow, GWL_STYLE, GW_CHILD, GW_HWNDNEXT, HWND_TOP, SWP_FRAMECHANGED,
         SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, WINDOW_EX_STYLE, WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_VISIBLE,
     };
 
@@ -337,10 +343,17 @@ mod win {
         }
     }
 
+    /// Is our app window in front, with a key or mouse input in the last few seconds? (The page looks about once a second.)
+    fn used(parent: HWND) -> bool {
+        let mut last = LASTINPUTINFO { cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };
+        // SAFETY: `last` is a LASTINPUTINFO with its size filled in.
+        unsafe { GetForegroundWindow() == parent && GetLastInputInfo(&mut last).as_bool() && GetTickCount().wrapping_sub(last.dwTime) < 5_000 }
+    }
+
     pub fn state(window: &str, id: &str) -> State {
         let k = key(window, id);
-        let found = SESSIONS.with(|m| m.borrow().get(&k).map(|s| (s.ax.clone(), s.opened, s.wanted, s.applied)));
-        let Some((ax, opened, wanted, applied)) = found else { return State { state: "closed", reason: 0 } };
+        let found = SESSIONS.with(|m| m.borrow().get(&k).map(|s| (s.parent, s.ax.clone(), s.opened, s.wanted, s.applied)));
+        let Some((parent, ax, opened, wanted, applied)) = found else { return State { state: "closed", reason: 0, in_use: false } };
         match get_int(&ax, "Connected") {
             Ok(1) => {
                 if wanted != applied {
@@ -364,11 +377,11 @@ mod win {
                         });
                     }
                 }
-                State { state: "connected", reason: 0 }
+                State { state: "connected", reason: 0, in_use: used(parent) }
             }
-            Ok(0) if opened.elapsed() > Duration::from_secs(2) => State { state: "closed", reason: get_int(&ax, "ExtendedDisconnectReason").unwrap_or(0) },
-            Ok(_) => State { state: "connecting", reason: 0 },
-            Err(_) => State { state: "closed", reason: 0 },
+            Ok(0) if opened.elapsed() > Duration::from_secs(2) => State { state: "closed", reason: get_int(&ax, "ExtendedDisconnectReason").unwrap_or(0), in_use: false },
+            Ok(_) => State { state: "connecting", reason: 0, in_use: used(parent) },
+            Err(_) => State { state: "closed", reason: 0, in_use: false },
         }
     }
 
