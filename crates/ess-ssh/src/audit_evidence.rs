@@ -117,7 +117,7 @@ fn ssh_keys(title: &str) -> Option<&'static [&'static str]> {
 fn ssh_evidence(f: &Facts, c: &Check, ssh: Option<&SshdStatus>) -> Option<Evidence> {
     if c.title.starts_with("Match 블록") {
         let lines: Vec<String> = ssh.map(|s| s.lines.iter().filter(|l| l.text.trim_start().to_ascii_lowercase().starts_with("match ")).map(|l| format!("{}:{}   {}", l.file, l.line, l.text.trim())).collect()).unwrap_or_default();
-        return Some(finish(f, "sudo grep -rniE '^[[:space:]]*Match[[:space:]]' /etc/ssh/sshd_config /etc/ssh/sshd_config.d", lines, None));
+        return Some(finish(f, "sudo grep -rsniE '^[[:space:]]*Match[[:space:]]' /etc/ssh/sshd_config /etc/ssh/sshd_config.d", lines, None));
     }
     if let Some(keys) = ssh_keys(&c.title) {
         let cmd = format!("sudo sshd -T | grep -iE '^({})'", keys.join("|"));
@@ -134,7 +134,7 @@ fn firewall_evidence(f: &Facts, fw: Option<&FirewallStatus>) -> Evidence {
     let cmd = match x.backend {
         Some(crate::firewall::FwBackend::Firewalld) => "sudo firewall-cmd --list-all",
         Some(_) => "sudo ufw status verbose",
-        None => "command -v ufw firewall-cmd nft iptables",
+        None => "for p in ufw firewall-cmd nft iptables; do command -v $p; done",
     };
     let mut lines = Vec::new();
     if x.backend.is_none() {
@@ -199,29 +199,29 @@ fn listening(f: &Facts, only: Option<u16>) -> Evidence {
 fn accounts_evidence(f: &Facts, c: &Check) -> Option<Evidence> {
     let t = c.title.as_str();
     Some(if t.starts_with("UID 가 같은") {
-        raw(f, "awk -F: '{print $3}' /etc/passwd | sort | uniq -d", &["DUPUID"])
+        raw(f, "cut -d: -f3 /etc/passwd | sort | uniq -d", &["DUPUID"])
     } else if t.starts_with("root 의 PATH") {
-        raw(f, "grep -nE '^[[:space:]]*(export[[:space:]]+)?PATH=' /root/.bash_profile /root/.bashrc /root/.profile /etc/profile", &["PATHDOT"])
+        raw(f, "sudo grep -snE '^[[:space:]]*(export[[:space:]]+)?PATH=' /root/.bash_profile /root/.bashrc /root/.profile /etc/profile", &["PATHDOT"])
     } else if t.starts_with("root 홈 폴더") {
         raw(f, "stat -c '%a %U:%G' /root", &["ROOTHOME"])
     } else if t.starts_with(".rhosts") {
-        let mut e = raw(f, "ls -l /etc/hosts.equiv ~/.rhosts; grep -c . /etc/hosts.equiv", &["RHOSTS"]);
+        let mut e = raw(f, "sudo sh -c 'ls -l /etc/hosts.equiv /root/.rhosts /home/*/.rhosts'; grep -c . /etc/hosts.equiv", &["RHOSTS"]);
         e.note.get_or_insert_with(|| "각 줄: 파일 · 설정이 적힌(주석 아닌) 줄 수".to_string());
         e
     } else if t.starts_with("다른 사용자가 고칠 수 있는 로그인") {
-        raw(f, "stat -c '%a %n' ~/.profile ~/.bashrc ~/.bash_profile (각 계정의 홈 폴더)", &["ENVPERM"])
+        raw(f, "sudo sh -c \"stat -c '%a %n' /root/.profile /root/.bashrc /home/*/.profile /home/*/.bashrc /home/*/.bash_profile\"", &["ENVPERM"])
     } else if t.contains("UID 0") {
-        raw(f, "awk -F: '$3==0 && $1!=\"root\" {print $1}' /etc/passwd", &["UID0"])
+        raw(f, "grep -E '^[^:]*:[^:]*:0+:' /etc/passwd | cut -d: -f1 | grep -vx root", &["UID0"])
     } else if t.contains("비밀번호가 비어 있는") {
-        raw(f, "sudo awk -F: '$2==\"\" {print $1}' /etc/shadow", &["EMPTYPW"])
+        raw(f, "sudo grep -E '^[^:]*::' /etc/shadow | cut -d: -f1", &["EMPTYPW"])
     } else if t.starts_with("root 계정") {
-        let mut e = labelled(f, "sudo awk -F: '$1==\"root\" {print substr($2,1,1)}' /etc/shadow", &[("ROOTPW", "root 비밀번호 상태: ")]);
+        let mut e = labelled(f, "sudo grep '^root:' /etc/shadow | cut -d: -f2 | cut -c1", &[("ROOTPW", "root 비밀번호 상태: ")]);
         e.note = Some("비밀번호 해시 자체는 읽지도 보여 주지도 않고, 앞 한 글자(! * 잠김 / 비어 있음 / 설정됨)만 봅니다.".to_string());
         e
     } else if t.contains("authenticate") {
         raw(f, "sudo grep -rhE '^[[:space:]]*Defaults[^#]*![[:space:]]*authenticate' /etc/sudoers /etc/sudoers.d", &["SUDO_NOAUTH"])
     } else if t.starts_with("sudoers.d") {
-        raw(f, "stat -c '%n %a %U:%G' /etc/sudoers.d /etc/sudoers.d/*", &["SUDOERSD"])
+        raw(f, "sudo sh -c \"stat -c '%n %a %U:%G' /etc/sudoers.d /etc/sudoers.d/*\"", &["SUDOERSD"])
     } else if t.starts_with("SSH 호스트 키") {
         raw(f, "stat -c '%n %a %U:%G' /etc/ssh/ssh_host_*_key", &["HOSTKEY"])
     } else if t.starts_with("sshd_config.d") {
@@ -239,7 +239,7 @@ fn accounts_evidence(f: &Facts, c: &Check) -> Option<Evidence> {
     } else if t.starts_with("관리자(sudo) 권한") {
         raw(f, "getent group sudo wheel admin", &["SUDOGRP"])
     } else if t.starts_with("로그인할 수 있는 일반 계정") {
-        raw(f, "awk -F: '$3>=1000 && $3<60000 && $7!~/(nologin|false)$/ {print $1}' /etc/passwd", &["LOGINUSER"])
+        raw(f, "grep -E '^[^:]*:[^:]*:([1-9][0-9]{3}|[1-5][0-9]{4}):' /etc/passwd | grep -vE '(nologin|false)$' | cut -d: -f1", &["LOGINUSER"])
     } else if t.contains("중요 파일") {
         let mut lines: Vec<String> = f.raw.get("PERM").cloned().unwrap_or_default();
         lines.extend(f.raw.get("WW").into_iter().flatten().map(|p| format!("{p} (누구나 수정 가능)")));
@@ -252,7 +252,7 @@ fn accounts_evidence(f: &Facts, c: &Check) -> Option<Evidence> {
     } else if t.contains("확인이 필요한 계정") || t.contains("이상한 점이 없습니다") {
         let names: Vec<&str> = f.accts.iter().map(|a| a.0.as_str()).filter(|n| t.contains(n)).collect();
         let lines: Vec<String> = f.raw.get("ACCT").into_iter().flatten().filter(|l| names.is_empty() || l.split(':').next().is_some_and(|n| names.contains(&n))).cloned().collect();
-        text(f, "awk -F: '{print $1\":\"$3\":\"$4\":\"$6\":\"$7}' /etc/passwd", lines)
+        text(f, "cut -d: -f1,3,4,6,7 /etc/passwd", lines)
     } else {
         return None;
     })
@@ -269,7 +269,7 @@ fn password_evidence(f: &Facts, c: &Check) -> Option<Evidence> {
     } else if t.contains("마다 바꾸게") || t.contains("만료되지 않습니다") {
         raw(f, "grep -E '^[[:space:]]*(PASS_MAX_DAYS|PASS_MIN_DAYS|PASS_WARN_AGE|ENCRYPT_METHOD)' /etc/login.defs", &["LOGINDEFS"])
     } else {
-        let mut e = raw(f, "sudo awk -F: '{print $1, $3, $5, substr($2,1,3)}' /etc/shadow", &["PWACCT"]);
+        let mut e = raw(f, "sudo sed -nE 's/^([^:]*):([^:]{0,3})[^:]*:([^:]*):[^:]*:([^:]*):.*/\\1 \\3 \\4 \\2/p' /etc/shadow", &["PWACCT"]);
         e.note.get_or_insert_with(|| "각 줄: 계정 · 비밀번호를 바꾼 날(1970년부터의 일수) · 최대 사용 일수 · 저장 방식 표시(해시 앞 3글자). 해시 자체는 읽지 않습니다.".to_string());
         e
     })
@@ -291,7 +291,7 @@ fn login_evidence(f: &Facts, c: &Check) -> Option<Evidence> {
         raw(f, "who", &["WHO"])
     } else if t.contains("로그인 실패") || t.contains("로그인한 기록") || t.contains("실패 기록") {
         let cmd = if f.failed_src.as_deref() == Some("file") {
-            "sudo tail -n 5000 /var/log/auth.log | grep -E 'Failed (password|publickey)|Invalid user|Accepted'"
+            "sudo cat /var/log/auth.log /var/log/secure 2>/dev/null | tail -n 5000 | grep -E 'Failed (password|publickey)|Invalid user|Accepted|authentication failure|maximum authentication attempts'"
         } else {
             "sudo journalctl -u ssh -u sshd --since \"-1 day\" -o cat | grep -E 'Failed (password|publickey)|Invalid user|Accepted'"
         };
@@ -322,7 +322,7 @@ fn updates_evidence(f: &Facts, c: &Check) -> Option<Evidence> {
         };
         text(f, cmd, lines)
     } else if t.contains("패키지 관리자") || t.contains("이 화면에서 확인하지 못합니다") {
-        labelled(f, "command -v apt-get dnf yum zypper pacman apk", &[("PM", "패키지 관리자: ")])
+        labelled(f, "for p in apt-get dnf yum zypper pacman apk; do command -v $p; done", &[("PM", "패키지 관리자: ")])
     } else if t.contains("업데이트") {
         labelled(f, "apt-get -s upgrade | grep '^Inst'", &[("UPG_N", "대기 중인 패키지 수: "), ("UPG_SEC", "그중 보안 업데이트: ")])
     } else {
@@ -335,7 +335,7 @@ fn ports_evidence(f: &Facts, c: &Check) -> Option<Evidence> {
     Some(if t.starts_with("IPv6") {
         let mut lines: Vec<String> = f.raw.get("UFW_IPV6").into_iter().flatten().map(|v| format!("IPV6={v}")).collect();
         lines.extend(f.raw.get("LISTEN").into_iter().flatten().filter(|l| l.contains('[') || l.contains(" *:")).cloned());
-        text(f, "grep ^IPV6 /etc/default/ufw; sudo ss -tulnp", lines)
+        text(f, "grep ^IPV6 /etc/default/ufw; sudo ss -tulnp || sudo netstat -tulnp", lines)
     } else if let Some(p) = port_of(t) {
         listening(f, Some(p))
     } else {
@@ -346,7 +346,7 @@ fn ports_evidence(f: &Facts, c: &Check) -> Option<Evidence> {
 fn system_evidence(f: &Facts, c: &Check) -> Option<Evidence> {
     let t = c.title.as_str();
     Some(if t.starts_with("세션 종료") {
-        let mut e = raw(f, "grep -hE '^[[:space:]]*(readonly +|export +)*TMOUT=' /etc/profile /etc/profile.d/*.sh /etc/bashrc; grep -iE '^[[:space:]]*ClientAlive' /etc/ssh/sshd_config /etc/ssh/sshd_config.d/*.conf", &["TMOUT", "CLIENTALIVE"]);
+        let mut e = raw(f, "grep -shE '^[[:space:]]*(readonly +|export +)*TMOUT=' /etc/profile /etc/profile.d/*.sh /etc/bashrc; grep -shiE '^[[:space:]]*ClientAlive' /etc/ssh/sshd_config /etc/ssh/sshd_config.d/*.conf", &["TMOUT", "CLIENTALIVE"]);
         e.note.get_or_insert_with(|| "CLIENTALIVE 줄: 간격(초) 횟수 (- 는 적혀 있지 않음, 횟수 기본값은 3). 두 값의 곱이 응답 없는 접속을 끊기까지의 시간입니다.".to_string());
         e
     } else if t.starts_with("/dev 안에") {
@@ -356,36 +356,36 @@ fn system_evidence(f: &Facts, c: &Check) -> Option<Evidence> {
         lines.extend(f.raw.get("LOGWW").into_iter().flatten().map(|p| format!("{p} (누구나 수정 가능)")));
         text(f, "stat -c '%a %U:%G' /var/log; find /var/log -xdev -type f -perm -0002", lines)
     } else if t.starts_with("로그가 재부팅") {
-        raw(f, "systemctl is-active rsyslog; ls -d /var/log/journal", &["LOGGING"])
+        raw(f, "pgrep -x rsyslogd; ls -d /var/log/journal", &["LOGGING"])
     } else if t.contains("ASLR") {
-        labelled(f, "sysctl kernel.randomize_va_space", &[("SYSCTL", "")]).retain_lines("kernel.randomize_va_space")
+        labelled(f, "cat /proc/sys/kernel/randomize_va_space", &[("SYSCTL", "")]).retain_lines("kernel.randomize_va_space")
     } else if t.contains("SYN") {
-        labelled(f, "sysctl net.ipv4.tcp_syncookies", &[("SYSCTL", "")]).retain_lines("net.ipv4.tcp_syncookies")
+        labelled(f, "cat /proc/sys/net/ipv4/tcp_syncookies", &[("SYSCTL", "")]).retain_lines("net.ipv4.tcp_syncookies")
     } else if t.contains("ip_forward") {
-        labelled(f, "sysctl net.ipv4.ip_forward", &[("SYSCTL", "")]).retain_lines("net.ipv4.ip_forward")
+        labelled(f, "cat /proc/sys/net/ipv4/ip_forward", &[("SYSCTL", "")]).retain_lines("net.ipv4.ip_forward")
     } else if t.contains("SELinux") || t.contains("AppArmor") || t.contains("접근 제한 장치") {
         let mut lines: Vec<String> = f.raw.get("SELINUX").into_iter().flatten().map(|v| format!("getenforce: {v}")).collect();
         if f.apparmor {
             lines.push("AppArmor: 켜져 있음".to_string());
         }
-        text(f, "getenforce; aa-status --enabled", lines)
+        text(f, "getenforce; cat /sys/module/apparmor/parameters/enabled", lines)
     } else if t.contains("시간") {
         labelled(f, "timedatectl show -p NTPSynchronized --value", &[("NTP", "NTPSynchronized: ")])
     } else if t.starts_with("지원이 끝난") {
         let lines = [("OS", f.os.clone()), ("ID", f.os_id.clone()), ("VERSION_ID", f.os_version.clone())].into_iter().filter_map(|(k, v)| v.map(|v| format!("{k}={v}"))).collect();
         text(f, "cat /etc/os-release", lines)
     } else if t.starts_with("감사(auditd)") {
-        raw(f, "command -v auditctl; systemctl is-active auditd", &["AUDITD"])
+        raw(f, "command -v auditctl; ls /sbin/auditd /usr/sbin/auditd; pgrep -x auditd", &["AUDITD"])
     } else if t.contains("umask") {
-        raw(f, "grep -iE '^\\s*(UMASK|umask)\\s' /etc/login.defs /etc/profile /etc/bashrc /etc/bash.bashrc /etc/profile.d/*.sh", &["UMASK"])
+        raw(f, "grep -siE '^[[:space:]]*(UMASK|umask)[[:space:]]' /etc/login.defs /etc/profile /etc/bashrc /etc/bash.bashrc /etc/profile.d/*.sh", &["UMASK"])
     } else if t.contains("경고 배너") {
-        let mut e = raw(f, "grep -iE '^\\s*Banner\\s' /etc/ssh/sshd_config /etc/ssh/sshd_config.d/*.conf; grep -c '[^[:space:]]' /etc/issue /etc/issue.net /etc/motd", &["BANNER", "ISSUE"]);
+        let mut e = raw(f, "grep -siE '^[[:space:]]*Banner[[:space:]]' /etc/ssh/sshd_config /etc/ssh/sshd_config.d/*.conf; grep -sc '[^[:space:]]' /etc/issue /etc/issue.net /etc/motd", &["BANNER", "ISSUE"]);
         e.note.get_or_insert_with(|| "각 줄: 파일 · 공백이 아닌 줄 수. Banner 가 none 이면 지정되어 있지 않다는 뜻입니다.".to_string());
         e
     } else if t.starts_with("at(") || t.starts_with("at ") {
-        raw(f, "systemctl is-active atd; stat -c '%n %a %U:%G' /etc/at.allow /etc/at.deny", &["AT", "ATFILE"])
+        raw(f, "pgrep -x atd; stat -c '%n %a %U:%G' /etc/at.allow /etc/at.deny", &["AT", "ATFILE"])
     } else if t.starts_with("패키지 저장소") {
-        raw(f, "grep -rEi 'trusted=yes|allow-insecure|Allow-Insecure|AllowUnauthenticated|gpgcheck *= *0' /etc/apt /etc/yum.repos.d /etc/zypp/repos.d", &["REPOSIG"])
+        raw(f, "grep -rsEi 'trusted=yes|allow-insecure|Allow-Insecure|AllowUnauthenticated|gpgcheck *= *0' /etc/apt /etc/yum.repos.d /etc/zypp/repos.d", &["REPOSIG"])
     } else if t.starts_with("디스크") {
         let lines = f.raw.get("DISK").into_iter().flatten().filter(|l| t.contains(l.split(' ').next().unwrap_or("\u{0}"))).cloned().collect();
         text(f, "df -P", lines)
@@ -585,5 +585,42 @@ pub(crate) fn attach(sections: &mut [Section], f: &Facts, ssh: Option<&SshdStatu
                 e
             });
         }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    /// The account commands shown under a finding give the answer awk used to give, without needing awk: each is run on a
+    /// made-up passwd / shadow.
+    #[test]
+    fn the_account_commands_answer_without_awk() {
+        let dir = tempfile::tempdir().unwrap();
+        let passwd = dir.path().join("passwd");
+        let shadow = dir.path().join("shadow");
+        std::fs::write(&passwd, "root:x:0:0:root:/root:/bin/bash\ndaemon:x:1:1:d:/usr/sbin:/usr/sbin/nologin\ntoor:x:0:0::/root:/bin/sh\nann:x:1000:1000:Ann:/home/ann:/bin/bash\nbob:x:1001:1001::/home/bob:/bin/false\nbig:x:59999:100::/home/big:/bin/sh\nnobody:x:65534:65534::/:/usr/sbin/nologin\nann2:x:1000:100::/home/ann2:/bin/bash\n").unwrap();
+        std::fs::write(&shadow, "root:$y$j9T$secretsecret:20000:0:99999:7:::\nann:$6$saltsalt$hashhash:19000:0:90:7:::\nbob::19000:0:99999:7:::\ndaemon:*:19000:0:99999:7:::\nbig:!locked:19000::::::\nbroken line\n").unwrap();
+        let facts = Facts::default();
+        let answer = |title: &str, password: bool| {
+            let c = Check { grade: Grade::Info, title: title.to_string(), detail: String::new(), fix: None, page: None, tool: None, remedies: Vec::new(), evidence: None };
+            let e = if password { password_evidence(&facts, &c) } else { accounts_evidence(&facts, &c) };
+            let command = e.expect(title).command;
+            assert!(!command.contains("awk"), "{command}");
+            let command = command.strip_prefix("sudo ").unwrap_or(&command).replace("/etc/passwd", &passwd.display().to_string()).replace("/etc/shadow", &shadow.display().to_string());
+            // awk stubbed out, as on a machine that has none
+            let out = std::process::Command::new("sh").arg("-c").arg(format!("awk() {{ return 127; }}\n{command}")).output().expect("sh");
+            String::from_utf8_lossy(&out.stdout).into_owned()
+        };
+        assert_eq!(answer("UID 가 같은 계정", false), "0\n1000\n");
+        assert_eq!(answer("root 말고 UID 0 인 계정", false), "toor\n");
+        assert_eq!(answer("비밀번호가 비어 있는 계정", false), "bob\n");
+        assert_eq!(answer("root 계정 비밀번호", false), "$\n");
+        assert_eq!(answer("로그인할 수 있는 일반 계정", false), "ann\nbig\nann2\n");
+        assert!(answer("이상한 점이 없습니다", false).starts_with("root:0:0:/root:/bin/bash\n"), "name:uid:gid:home:shell");
+        // name, day of the last change, longest age, the first three characters of the hash - never more of it
+        let shown = answer("비밀번호 저장 방식", true);
+        assert_eq!(shown, "root 20000 99999 $y$\nann 19000 90 $6$\nbob 19000 99999 \ndaemon 19000 99999 *\nbig 19000  !lo\n");
+        assert!(!shown.contains("secret") && !shown.contains("hashhash") && !shown.contains("broken"));
     }
 }

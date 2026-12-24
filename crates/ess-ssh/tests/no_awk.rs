@@ -27,17 +27,16 @@ fn no_script_sent_to_a_server_calls_awk() {
     }
     let mut bad = Vec::new();
     for f in files {
-        let name = f.file_name().unwrap().to_string_lossy().to_string();
         let text = std::fs::read_to_string(&f).unwrap();
         // the unit tests of a file may talk about awk (they build a PATH without it)
-        let body = text.split("#[cfg(test)]").next().unwrap();
+        let body = text.split("#[cfg(test)]").next().unwrap().split("#[cfg(all(test").next().unwrap();
         for (i, line) in body.lines().enumerate() {
             let t = line.trim_start();
             if t.starts_with("//") || t.starts_with('#') || !line.contains("awk") {
                 continue;
             }
-            // audit_evidence.rs only *shows* the reader a command that gives the same answer; ESS does not run it
-            if name == "audit_evidence.rs" || line.contains("\"awk\"") {
+            // (this covers the commands a report only shows, too: whoever pastes one has the same machine)
+            if line.contains("\"awk\"") {
                 continue;
             }
             bad.push(format!("{}:{}: {}", f.strip_prefix(&root).unwrap().display(), i + 1, line.trim()));

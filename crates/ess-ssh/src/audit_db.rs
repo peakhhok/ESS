@@ -287,10 +287,10 @@ pub(crate) fn db_section(f: &Facts) -> Option<Section> {
         c.push(with_evidence(
             summary,
             match e {
-                Engine::MySql => "ss -tlnp | grep -E 'mysqld|mariadbd'; ps -eo user,comm | grep -E 'mysqld|mariadbd'",
-                Engine::Postgres => "ss -tlnp | grep postgres; ps -eo user,comm | grep postgres",
-                Engine::Redis => "ss -tlnp | grep -E 'redis|valkey'; ps -eo user,comm | grep -E 'redis|valkey'",
-                Engine::Mongo => "ss -tlnp | grep mongod; ps -eo user,comm | grep mongod",
+                Engine::MySql => "(ss -tlnp || netstat -tlnp) | grep -E 'mysqld|mariadbd'; ps -eo user,comm | grep -E 'mysqld|mariadbd'",
+                Engine::Postgres => "(ss -tlnp || netstat -tlnp) | grep postgres; ps -eo user,comm | grep postgres",
+                Engine::Redis => "(ss -tlnp || netstat -tlnp) | grep -E 'redis|valkey'; ps -eo user,comm | grep -E 'redis|valkey'",
+                Engine::Mongo => "(ss -tlnp || netstat -tlnp) | grep mongod; ps -eo user,comm | grep mongod",
             },
             {
                 let mut v: Vec<String> = ls.iter().map(|l| format!("tcp {}:{} {}", l.addr, l.port, l.process.as_deref().unwrap_or(""))).collect();
@@ -348,7 +348,7 @@ fn mysql_checks(f: &Facts, ls: &[&Listen], c: &mut Vec<Check>) {
     let srv: Vec<&Setting> = d.my.iter().filter(|s| matches!(s.section.as_str(), "mysqld" | "mariadb" | "server" | "mysqld_safe" | "mariadbd" | "galera" | "mariadb-10.5" | "mariadb-10.6")).collect();
     let srv_last = |k: &str| srv.iter().rev().find(|s| s.key == k).copied();
     let files = files_of(d, Engine::MySql);
-    let cmd = "sudo grep -nEi 'bind[-_]address|skip[-_]networking|skip[-_]grant[-_]tables|local[-_]infile' /etc/my.cnf /etc/my.cnf.d/*.cnf /etc/mysql/my.cnf /etc/mysql/*.cnf /etc/mysql/*/*.cnf";
+    let cmd = "sudo grep -snEi 'bind[-_]address|skip[-_]networking|skip[-_]grant[-_]tables|local[-_]infile' /etc/my.cnf /etc/my.cnf.d/*.cnf /etc/mysql/my.cnf /etc/mysql/*.cnf /etc/mysql/*/*.cnf";
     if let Some(s) = srv_last("skip_grant_tables") {
         c.push(with_evidence(
             check(Grade::Bad, "MySQL/MariaDB 가 비밀번호 확인 없이 접속을 받습니다 (skip-grant-tables)", "이 설정이 켜져 있으면 누구나 관리자로 접속해 모든 데이터를 읽고 지울 수 있습니다. 비밀번호를 잃어버려 복구하던 중에 켜 두고 잊은 경우가 많습니다.")
@@ -406,7 +406,7 @@ fn mysql_checks(f: &Facts, ls: &[&Listen], c: &mut Vec<Check>) {
                 None,
             ));
         } else {
-            c.push(with_evidence(check(Grade::Info, "MySQL/MariaDB 설정 파일에 비밀번호가 평문으로 적혀 있습니다", "다른 사용자는 읽을 수 없는 권한이라 급하지는 않지만, 파일이 백업이나 공유 폴더에 섞이면 노출됩니다."), "sudo grep -n '^[[:space:]]*password' /etc/mysql/*.cnf /etc/my.cnf", setting_lines(&pw), files.clone(), Some("비밀번호 값은 화면에 표시하지 않습니다.")));
+            c.push(with_evidence(check(Grade::Info, "MySQL/MariaDB 설정 파일에 비밀번호가 평문으로 적혀 있습니다", "다른 사용자는 읽을 수 없는 권한이라 급하지는 않지만, 파일이 백업이나 공유 폴더에 섞이면 노출됩니다."), "sudo grep -sn '^[[:space:]]*password' /etc/mysql/*.cnf /etc/my.cnf", setting_lines(&pw), files.clone(), Some("비밀번호 값은 화면에 표시하지 않습니다.")));
         }
     }
 }
@@ -431,7 +431,7 @@ fn anywhere(addr: &str) -> bool {
 fn postgres_checks(f: &Facts, ls: &[&Listen], c: &mut Vec<Check>) {
     let d = &f.db;
     let files = files_of(d, Engine::Postgres);
-    let cmd = "sudo grep -vE '^[[:space:]]*(#|$)' /etc/postgresql/*/*/pg_hba.conf /var/lib/pgsql/data/pg_hba.conf /var/lib/pgsql/*/data/pg_hba.conf";
+    let cmd = "sudo grep -svE '^[[:space:]]*(#|$)' /etc/postgresql/*/*/pg_hba.conf /var/lib/pgsql/data/pg_hba.conf /var/lib/pgsql/*/data/pg_hba.conf";
     let mut trust_remote: Vec<String> = Vec::new();
     let mut trust_local: Vec<String> = Vec::new();
     let mut clear: Vec<String> = Vec::new();
@@ -505,11 +505,11 @@ fn postgres_checks(f: &Facts, ls: &[&Listen], c: &mut Vec<Check>) {
         } else {
             (Grade::Info, "PostgreSQL 이 특정 주소에서 접속을 받도록 설정돼 있습니다", format!("listen_addresses = {}", s.value))
         };
-        c.push(with_evidence(check(grade, title, detail), "sudo grep -nE '^[[:space:]]*listen_addresses' /etc/postgresql/*/*/postgresql.conf /var/lib/pgsql/data/postgresql.conf", vec![format!("{}  {} = {}", at(s), s.key, s.value)], files.clone(), None));
+        c.push(with_evidence(check(grade, title, detail), "sudo grep -snE '^[[:space:]]*listen_addresses' /etc/postgresql/*/*/postgresql.conf /var/lib/pgsql/data/postgresql.conf", vec![format!("{}  {} = {}", at(s), s.key, s.value)], files.clone(), None));
     }
     if let Some(s) = last(&d.pg, "password_encryption") {
         if s.value.eq_ignore_ascii_case("md5") && md5.is_empty() {
-            c.push(with_evidence(check(Grade::Info, "PostgreSQL 이 새 비밀번호를 md5 로 저장합니다", "password_encryption = md5. scram-sha-256 이 더 안전합니다."), "sudo grep -n password_encryption /etc/postgresql/*/*/postgresql.conf", vec![format!("{}  {} = {}", at(s), s.key, s.value)], files.clone(), None));
+            c.push(with_evidence(check(Grade::Info, "PostgreSQL 이 새 비밀번호를 md5 로 저장합니다", "password_encryption = md5. scram-sha-256 이 더 안전합니다."), "sudo grep -sn password_encryption /etc/postgresql/*/*/postgresql.conf", vec![format!("{}  {} = {}", at(s), s.key, s.value)], files.clone(), None));
         }
     }
     // pg_hba.conf could not be read but the server listens on the network: say what is missing, not "fine"
@@ -519,7 +519,7 @@ fn postgres_checks(f: &Facts, ls: &[&Listen], c: &mut Vec<Check>) {
 fn redis_checks(f: &Facts, ls: &[&Listen], running: bool, c: &mut Vec<Check>) {
     let d = &f.db;
     let files = files_of(d, Engine::Redis);
-    let cmd = "sudo grep -nEi '^[[:space:]]*(bind|port|protected-mode|requirepass|user|aclfile)\\b' /etc/redis/redis.conf /etc/redis.conf /etc/valkey/valkey.conf";
+    let cmd = "sudo grep -snEi '^[[:space:]]*(bind|port|protected-mode|requirepass|user|aclfile)([[:space:]]|$)' /etc/redis/redis.conf /etc/redis.conf /etc/valkey/valkey.conf";
     if d.files.iter().all(|x| x.0 != Engine::Redis) {
         return;
     }
@@ -590,7 +590,7 @@ fn mongo_checks(f: &Facts, ls: &[&Listen], running: bool, c: &mut Vec<Check>) {
     if files.is_empty() {
         return;
     }
-    let cmd = "sudo grep -nEi 'bindIp|authorization|noauth|^auth|keyFile' /etc/mongod.conf /etc/mongodb.conf";
+    let cmd = "sudo grep -snEi 'bindIp|authorization|noauth|^auth|keyFile' /etc/mongod.conf /etc/mongodb.conf";
     let yaml_auth = last(&d.mongo, "authorization").map(|s| s.value.to_ascii_lowercase());
     let ini_auth = last(&d.mongo, "auth").map(|s| truthy(&s.value));
     let ini_noauth = last(&d.mongo, "noauth").map(|s| truthy(&s.value));
@@ -625,7 +625,7 @@ fn mongo_checks(f: &Facts, ls: &[&Listen], running: bool, c: &mut Vec<Check>) {
 fn backup_check(f: &Facts, c: &mut Vec<Check>) {
     let d = &f.db;
     let jobs = &d.backup_jobs;
-    let cmd = "sudo grep -rlE 'mysqldump|pg_dump|mongodump|pgbackrest|xtrabackup' /etc/cron* /var/spool/cron /etc/systemd/system; systemctl list-timers --all | grep -iE 'backup|dump'";
+    let cmd = "sudo grep -rslE 'mysqldump|pg_dump|mongodump|pgbackrest|xtrabackup' /etc/cron* /var/spool/cron /etc/systemd/system; systemctl list-timers --all | grep -iE 'backup|dump'";
     let age_days = match (d.backup_file.as_ref(), f.now) {
         (Some((t, _)), Some(now)) => Some(now.saturating_sub(*t) / 86_400),
         _ => None,

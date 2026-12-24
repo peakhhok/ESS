@@ -101,7 +101,7 @@ decisive_first() {
 
 # --- 1. 계정 관리 ---
 u01() {
-  cmd 'sshd -T | grep -i permitrootlogin'
+  cmd 'sudo sshd -T | grep -i permitrootlogin'
   if [ -n "$(running sshd sshd-session dropbear)" ] || port_open tcp 22; then fact ssh 1; fi
   [ -n "$(running dropbear)" ] && fact dropbear 1
   _s=$(command -v sshd); [ -n "$_s" ] || _s=/usr/sbin/sshd
@@ -180,7 +180,7 @@ u06() {
   fact "others $_c"; line "root 말고 로그인할 수 있는 계정 ${_c}개"
 }
 u07() {
-  cmd 'cat /etc/passwd; lastlog'
+  cmd 'cat /etc/passwd; lastlog || lastlog2'
   login_users | while IFS=: read -r _n _u _g _h _s; do
     [ "$_u" = 0 ] && continue
     _last=
@@ -190,7 +190,7 @@ u07() {
   done
 }
 u08() {
-  cmd "grep -E '^(root|wheel|sudo|admin):' /etc/group; grep -rE 'ALL=' /etc/sudoers /etc/sudoers.d"
+  cmd 'grep -E '\''^(root|wheel|sudo|admin):'\'' /etc/group; sudo grep -rE '\''ALL='\'' /etc/sudoers /etc/sudoers.d'
   grep -E '^(root|wheel|sudo|admin):' /etc/group 2>/dev/null | while IFS=: read -r _n _p _g _m; do
     line "$_n:$_g:$_m"
     for _x in $(printf '%s' "$_m" | tr ',' ' '); do [ "$_x" = root ] || fact "admin $_x ($_n)"; done
@@ -232,7 +232,7 @@ u11() {
   done
 }
 u12() {
-  cmd 'grep TMOUT /etc/profile /etc/profile.d/*.sh /etc/bashrc /etc/bash.bashrc; grep autologout /etc/csh.*'
+  cmd 'grep -s TMOUT /etc/profile /etc/profile.d/*.sh /etc/bashrc /etc/bash.bashrc; grep -s autologout /etc/csh.*'
   for _f in /etc/profile /etc/profile.d/*.sh /etc/bashrc /etc/bash.bashrc /etc/bash/bashrc; do
     [ -f "$_f" ] || continue
     grep -E 'TMOUT=' "$_f" 2>/dev/null | grep -vE '^[[:space:]]*#' | while IFS= read -r _l; do
@@ -247,7 +247,7 @@ u12() {
   done
 }
 u13() {
-  cmd "grep ENCRYPT_METHOD /etc/login.defs; cut -d'\$' -f1,2 /etc/shadow"
+  cmd 'grep ENCRYPT_METHOD /etc/login.defs; sudo cut -d'\''$'\'' -f1,2 /etc/shadow'
   _m=$(logindef ENCRYPT_METHOD); fact "method $_m"; line "ENCRYPT_METHOD ${_m:-(없음)}"
   [ -n "$(pam_lines '^[[:space:]]*password[[:space:]].*pam_unix\.so.*[[:space:]](md5|bigcrypt)([[:space:]]|$)' system-auth password-auth common-password system-password passwd)" ] && { fact pammd5 1; line 'pam_unix.so 가 md5 를 씁니다'; }
   if [ -r /etc/shadow ]; then
@@ -262,7 +262,7 @@ u13() {
 
 # --- 2. 파일 및 디렉터리 관리 ---
 u14() {
-  cmd 'echo $PATH   (root 로그인 쉘); grep PATH= /etc/profile /root/.profile /root/.bashrc'
+  cmd 'sudo -i printenv PATH; grep -s PATH= /etc/profile; sudo grep -s PATH= /root/.profile /root/.bash_profile /root/.bashrc'
   if [ "$(id -u)" = 0 ]; then
     _p=$($T env -i HOME=/root TERM=dumb /bin/sh -lc 'printf %s "$PATH"' </dev/null 2>/dev/null | tail -n 1)
     [ -n "$_p" ] && { fact "path $_p"; line "PATH=$_p"; }
@@ -273,7 +273,7 @@ u14() {
   done
 }
 u15() {
-  cmd 'find / -xdev \( -nouser -o -nogroup \)'
+  cmd 'sudo find / -xdev \( -nouser -o -nogroup \)'
   if find /dev/null -nouser >/dev/null 2>&1; then
     _o=$(hunt 30 \( -nouser -o -nogroup \) -print)
   else
@@ -310,12 +310,12 @@ u20() { cmd 'ls -l /etc/inetd.conf /etc/xinetd.conf /etc/xinetd.d/'; perms f /et
 u21() { cmd 'ls -l /etc/syslog.conf /etc/rsyslog.conf'; perms f /etc/rsyslog.conf /etc/syslog.conf; }
 u22() { cmd 'ls -l /etc/services'; perms f /etc/services /usr/etc/services; }
 u23() {
-  cmd 'find / -xdev -type f \( -perm -04000 -o -perm -02000 \) -exec ls -l {} \;'
+  cmd 'sudo find / -xdev -type f \( -perm -04000 -o -perm -02000 \) -exec ls -l {} \;'
   _o=$(hunt 20000 -type f \( -perm -4000 -o -perm -2000 \) -exec stat -c '%a %U %G %n' {} \;)
   decisive_first 80 "$_o" '^[0-7]+ [^ ]+ [^ ]+ (/usr/s?bin/|/s?bin/|/usr/lib|/lib)' -v | while IFS= read -r _l; do case "$_l" in '') ;; =*) echo "$_l" ;; *) fact "s $_l"; line "$_l" ;; esac; done
 }
 u24() {
-  cmd 'ls -l ~계정/.profile ~계정/.bashrc ~계정/.bash_profile ~계정/.netrc …'
+  cmd 'sudo sh -c '\''ls -l /root/.profile /root/.bashrc /home/*/.profile /home/*/.bashrc /home/*/.bash_profile /home/*/.netrc'\'''
   { echo "root:0:0:/root:/bin/sh"; login_users; } | while IFS=: read -r _n _u _g _h _s; do
     [ -d "$_h" ] && [ "$_h" != / ] || continue
     for _x in .profile .kshrc .cshrc .bashrc .bash_profile .bash_login .bash_logout .login .exrc .netrc .zshrc .zprofile; do
@@ -326,12 +326,12 @@ u24() {
   done | sort -u | while IFS= read -r _l; do echo "$_l"; set -- $_l; case "$4" in "$2"|root) case "$3" in *[2367]?|*[2367]) line "$_l" ;; esac ;; *) line "$_l" ;; esac; done
 }
 u25() {
-  cmd 'find / -xdev -type f -perm -2 -exec ls -l {} \;'
+  cmd 'sudo find / -xdev -type f -perm -2 -exec ls -l {} \;'
   _o=$(hunt 20000 -type f -perm -0002 -print)
   decisive_first 40 "$_o" '^/(etc/|usr/|bin/|sbin/|lib|boot/|root/)' | while IFS= read -r _l; do case "$_l" in '') ;; =*) echo "$_l" ;; *) fact "ww $_l"; line "$_l" ;; esac; done
 }
 u26() {
-  cmd 'find /dev -type f'
+  cmd 'sudo find /dev -xdev -type f'
   have find || fact partial 1
   $T find /dev -xdev -type f 2>/dev/null | grep -vE '^/dev/(shm|mqueue)/' | head -n 20 | while IFS= read -r _l; do fact "devfile $_l"; line "$_l"; done
 }
@@ -341,7 +341,7 @@ r_services() {
   inetd_on shell login exec
 }
 u27() {
-  cmd 'ls -l /etc/hosts.equiv ~계정/.rhosts'
+  cmd 'sudo sh -c '\''ls -l /etc/hosts.equiv /root/.rhosts /home/*/.rhosts'\'''
   _r=$(r_services)
   [ -n "$_r" ] && { fact r 1; printf '%s\n' "$_r" | ev 6; }
   { echo "root:/root:/etc/hosts.equiv"; { echo "root:0:0:/root:/bin/sh"; login_users; } | while IFS=: read -r _n _u _g _h _s; do echo "$_n:$_h:$_h/.rhosts"; done; } | sort -u | while IFS=: read -r _n _h _f; do
@@ -352,7 +352,7 @@ u27() {
   done
 }
 u28() {
-  cmd 'cat /etc/hosts.allow /etc/hosts.deny; ufw status / firewall-cmd --list-all / nft list ruleset'
+  cmd 'cat /etc/hosts.allow /etc/hosts.deny; sudo ufw status; sudo firewall-cmd --list-all; sudo nft list ruleset'
   for _f in /etc/hosts.deny /etc/hosts.allow; do
     [ -f "$_f" ] || continue
     grep -vE '^[[:space:]]*(#|$)' "$_f" 2>/dev/null | head -n 500 | while IFS= read -r _l; do
@@ -363,7 +363,7 @@ u28() {
 }
 u29() { cmd 'ls -l /etc/hosts.lpd'; perms f /etc/hosts.lpd; }
 u30() {
-  cmd 'grep -i umask /etc/profile /etc/profile.d/*.sh /etc/bashrc /etc/bash.bashrc /etc/login.defs'
+  cmd 'grep -si umask /etc/profile /etc/profile.d/*.sh /etc/bashrc /etc/bash.bashrc /etc/login.defs'
   _v=$(logindef UMASK); [ -n "$_v" ] && { fact "umask $_v"; line "/etc/login.defs: UMASK $_v"; }
   for _f in /etc/profile /etc/profile.d/*.sh /etc/bashrc /etc/bash.bashrc /etc/bash/bashrc /etc/csh.cshrc /etc/csh.login; do
     [ -f "$_f" ] || continue
@@ -377,7 +377,7 @@ u30() {
   fi
 }
 u31() {
-  cmd 'ls -ld ~계정'
+  cmd 'cut -d: -f1,6 /etc/passwd; sudo ls -ld /root /home/*'
   { echo "root:0:0:/root:/bin/sh"; login_users; } | sort -u -t: -k1,1 | while IFS=: read -r _n _u _g _h _s; do
     [ -d "$_h" ] && [ "$_h" != / ] || continue
     _s2=$(st "$_h") || continue
@@ -386,7 +386,7 @@ u31() {
   done
 }
 u32() {
-  cmd 'ls -ld ~계정'
+  cmd 'cut -d: -f1,6 /etc/passwd; sudo ls -ld /root /home/*'
   _c=0
   for _x in $(login_users | cut -d: -f1); do _c=$((_c + 1)); done
   login_users | while IFS=: read -r _n _u _g _h _s; do
@@ -395,7 +395,7 @@ u32() {
   line "로그인할 수 있는 계정 ${_c}개 확인"
 }
 u33() {
-  cmd 'find /tmp /var/tmp /dev/shm -name ".*"; find / -xdev -name "..." -o -name ".. *"'
+  cmd 'sudo find /tmp /var/tmp /dev/shm -name ".*"; sudo find / -xdev -name "..." -o -name ".. *"'
   have find || fact partial 1
   $T find /tmp /var/tmp /dev/shm -xdev -mindepth 1 -maxdepth 4 -name '.*' 2>/dev/null | grep -vE '/\.(X11-unix|ICE-unix|font-unix|XIM-unix|Test-unix)(/|$)|/\.X[0-9]+-lock$' | head -n 20 | while IFS= read -r _l; do fact "hidden $_l"; line "$_l"; done
   _o=$(hunt 10 \( -name '...' -o -name '.. *' -o -name '. *' \) -print)
@@ -410,7 +410,7 @@ svc() { # svc "<process names>" "<proto/port list>" "<inetd names>"
   [ -n "$2" ] && open_of $2 | sed 's/^/열린 포트 /'
   [ -n "$3" ] && inetd_on $3
 }
-u34() { cmd 'ps -ef | grep finger; ss -lnt'; found "$(svc 'fingerd in.fingerd cfingerd efingerd' 'tcp/79' 'finger')"; }
+u34() { cmd 'ps -ef | grep finger; ss -lnt || netstat -lnt'; found "$(svc 'fingerd in.fingerd cfingerd efingerd' 'tcp/79' 'finger')"; }
 
 ftp_kind() {
   [ -n "$(running vsftpd)" ] && echo vsftpd
@@ -430,7 +430,7 @@ SMBD=; [ -n "$(running smbd)" ] && SMBD=1
 exports_lines() { cat /etc/exports /etc/exports.d/*.exports 2>/dev/null | grep -vE '^[[:space:]]*(#|$)'; }
 
 u35() {
-  cmd 'grep anonymous_enable vsftpd.conf; grep "<Anonymous" proftpd.conf; cat /etc/exports; testparm -s'
+  cmd 'grep -s anonymous_enable /etc/vsftpd.conf /etc/vsftpd/vsftpd.conf; grep -s "<Anonymous" /etc/proftpd.conf /etc/proftpd/proftpd.conf; cat /etc/exports; testparm -s'
   ftp_facts
   case "$FTP" in *' vsftpd '*)
     _f=$(vsconf); _v=$(opt "$_f" anonymous_enable); fact "vs_anon $_v"; line "$_f: anonymous_enable=${_v:-(없음)}" ;; esac
@@ -446,9 +446,9 @@ u35() {
     done
   fi
 }
-u36() { cmd 'systemctl list-units | grep -E "rsh|rlogin|rexec"; cat /etc/inetd.conf'; found "$(r_services)"; }
+u36() { cmd 'ps -ef | grep -E "rshd|rlogind|rexecd"; cat /etc/inetd.conf'; found "$(r_services)"; }
 u37() {
-  cmd 'ls -l /usr/bin/crontab /usr/bin/at /etc/crontab /etc/cron.d/ /etc/cron.allow /etc/cron.deny /var/spool/cron/'
+  cmd 'sudo ls -l /usr/bin/crontab /usr/bin/at /etc/crontab /etc/cron.d/ /etc/cron.allow /etc/cron.deny /var/spool/cron/'
   for _x in crontab at; do _p=$(command -v $_x); [ -n "$_p" ] && perms bin "$_p"; done
   perms conf /etc/crontab /etc/cron.d/* /etc/cron.allow /etc/cron.deny /etc/at.allow /etc/at.deny
   for _f in /var/spool/cron/* /var/spool/cron/crontabs/* /var/spool/cron/tabs/* /var/spool/at/* /var/spool/cron/atjobs/* /etc/crontabs/*; do
@@ -457,12 +457,12 @@ u37() {
   done
 }
 u38() {
-  cmd 'ss -lntu; cat /etc/inetd.conf /etc/xinetd.d/*'
+  cmd 'ss -lntu || netstat -lntu; cat /etc/inetd.conf /etc/xinetd.d/*'
   found "$(open_of tcp/7 udp/7 tcp/9 udp/9 tcp/13 udp/13 tcp/19 udp/19 | sed 's/^/열린 포트 /'; inetd_on echo discard daytime chargen)"
   for _p in udp/123 udp/161 udp/53; do case "$PORTS" in *" $_p "*) fact "also $_p" ;; esac; done
 }
 u39() {
-  cmd 'systemctl list-units | grep nfs; cat /etc/exports'
+  cmd 'ps -ef | grep -E "nfsd|mountd"; cat /etc/exports'
   [ -n "$NFSD" ] && { fact nfs 1; line 'NFS 서버가 켜져 있습니다'; }
   _c=$(exports_lines | wc -l | tr -d ' '); fact "exports $_c"; line "/etc/exports 의 공유 ${_c}개"
 }
@@ -479,7 +479,7 @@ u42() {
   [ -n "$NFSD" ] && fact nfs 1
 }
 u43() { cmd 'ps -ef | grep yp'; found "$(svc 'ypserv ypbind ypxfrd rpc.yppasswdd rpc.ypupdated yppasswdd rpc.ypxfrd' '' '')"; }
-u44() { cmd 'ss -lnu; cat /etc/inetd.conf'; found "$(svc 'tftpd in.tftpd atftpd talkd in.talkd ntalkd in.ntalkd' 'udp/69 udp/517 udp/518' 'tftp talk ntalk')"; }
+u44() { cmd 'ss -lnu || netstat -lnu; cat /etc/inetd.conf'; found "$(svc 'tftpd in.tftpd atftpd talkd in.talkd ntalkd in.ntalkd' 'udp/69 udp/517 udp/518' 'tftp talk ntalk')"; }
 
 # --- mail ---
 MTA=
@@ -493,7 +493,7 @@ sm_opt() { grep -E "^O[[:space:]]+$1=" /etc/mail/sendmail.cf 2>/dev/null | tail 
 exim_conf() { cat /etc/exim/exim.conf /etc/exim4/exim4.conf /etc/exim4/exim4.conf.template /etc/exim4/update-exim4.conf.conf /etc/exim4/conf.d/*/* 2>/dev/null; }
 
 u45() {
-  cmd 'postconf mail_version; sendmail -d0.1; exim -bV'
+  cmd 'postconf mail_version; echo '\''$Z'\'' | sendmail -bt -d0; exim -bV'
   mta_fact
   case "$MTA" in
     postfix) _v=$(pc mail_version); line "postfix $_v"; fact "version $_v" ;;
@@ -519,7 +519,7 @@ u47() {
   esac
 }
 u48() {
-  cmd 'postconf disable_vrfy_command; grep PrivacyOptions /etc/mail/sendmail.cf; grep acl_smtp_ exim.conf'
+  cmd 'postconf disable_vrfy_command; grep PrivacyOptions /etc/mail/sendmail.cf; grep -rs acl_smtp_ /etc/exim /etc/exim4'
   mta_fact
   case "$MTA" in
     postfix) _v=$(pc disable_vrfy_command); fact "vrfyoff $_v"; line "disable_vrfy_command = $_v" ;;
@@ -538,28 +538,28 @@ named_conf() {
 }
 u49() { cmd 'named -v'; [ -n "$NAMED" ] && { fact named 1; _v=$($T named -v 2>/dev/null | head -n 1); fact "version $_v"; line "${_v:-named 가 켜져 있습니다}"; }; }
 u50() {
-  cmd 'named-checkconf -p | grep -A3 allow-transfer'
+  cmd 'sudo named-checkconf -p | grep -A3 allow-transfer'
   [ -n "$NAMED" ] || return 0
   fact named 1
   _c=$(named_conf); [ -n "$(printf '%s' "$_c" | tr -d ' ')" ] && fact conf 1
   printf '%s' "$_c" | grep -oE 'allow-transfer[^{;]*\{[^}]*\}' | head -n 200 | while IFS= read -r _l; do fact "transfer $_l"; line "$_l"; done
 }
 u51() {
-  cmd 'named-checkconf -p | grep -A3 allow-update'
+  cmd 'sudo named-checkconf -p | grep -A3 allow-update'
   [ -n "$NAMED" ] || return 0
   fact named 1
   _c=$(named_conf); [ -n "$(printf '%s' "$_c" | tr -d ' ')" ] && fact conf 1
   printf '%s' "$_c" | grep -oE 'allow-update[^{;]*\{[^}]*\}' | head -n 200 | while IFS= read -r _l; do fact "update $_l"; line "$_l"; done
 }
-u52() { cmd 'ss -lnt | grep ":23"; ps -ef | grep telnetd'; found "$(svc 'telnetd in.telnetd' 'tcp/23' 'telnet')"; }
+u52() { cmd '(ss -lnt || netstat -lnt) | grep ":23 "; ps -ef | grep telnetd'; found "$(svc 'telnetd in.telnetd' 'tcp/23' 'telnet')"; }
 u53() {
-  cmd 'grep ftpd_banner vsftpd.conf; grep ServerIdent proftpd.conf'
+  cmd 'grep -s ftpd_banner /etc/vsftpd.conf /etc/vsftpd/vsftpd.conf; grep -s ServerIdent /etc/proftpd.conf /etc/proftpd/proftpd.conf'
   ftp_facts
   case "$FTP" in *' vsftpd '*) _f=$(vsconf); _v=$(opt "$_f" ftpd_banner); [ -n "$_v" ] || _v=$(opt "$_f" banner_file); fact "vs_banner $_v"; line "$_f: ftpd_banner=${_v:-(없음)}" ;; esac
   case "$FTP" in *' proftpd '*) _f=$(proconf); _v=$(opt "$_f" ServerIdent); fact "pro_ident $_v"; line "$_f: ServerIdent ${_v:-(없음)}" ;; esac
 }
 u54() {
-  cmd 'ss -lnt | grep ":21"; grep -E "ssl_enable|force_local" vsftpd.conf; grep TLSRequired proftpd.conf'
+  cmd '(ss -lnt || netstat -lnt) | grep ":21 "; grep -sE "ssl_enable|force_local" /etc/vsftpd.conf /etc/vsftpd/vsftpd.conf; grep -s TLSRequired /etc/proftpd.conf /etc/proftpd/proftpd.conf'
   ftp_facts
   case "$FTP" in *' vsftpd '*) _f=$(vsconf); for _k in ssl_enable force_local_logins_ssl force_local_data_ssl; do _v=$(opt "$_f" $_k); fact "vs_$_k $_v"; line "$_f: $_k=${_v:-(없음)}"; done ;; esac
   case "$FTP" in *' proftpd '*) _v=$(cat /etc/proftpd.conf /etc/proftpd/*.conf /etc/proftpd/conf.d/* 2>/dev/null | grep -iE '^[[:space:]]*TLSRequired' | tail -n 1 | tr -s ' \t' ' '); fact "pro_tls $_v"; line "${_v:-TLSRequired 설정 없음}" ;; esac
@@ -573,7 +573,7 @@ u55() {
 }
 FTPLISTS="/etc/ftpusers /etc/ftpd/ftpusers /etc/vsftpd.ftpusers /etc/vsftpd/ftpusers /etc/vsftpd.user_list /etc/vsftpd/user_list"
 u56() {
-  cmd 'ls -l /etc/ftpusers /etc/vsftpd/user_list; grep ftp /etc/hosts.allow /etc/hosts.deny; grep -A4 "<Limit LOGIN>" proftpd.conf'
+  cmd 'ls -l /etc/ftpusers /etc/vsftpd/user_list; grep -s ftp /etc/hosts.allow /etc/hosts.deny; grep -s -A4 "<Limit LOGIN>" /etc/proftpd.conf /etc/proftpd/proftpd.conf'
   ftp_facts
   [ "$FTP" = "  " ] && return 0
   grep -hiE '^[[:space:]]*[^#]*(vsftpd|proftpd|pure-ftpd|in\.ftpd|ftpd|ALL)[^:]*:' /etc/hosts.allow /etc/hosts.deny 2>/dev/null | head -n 50 | while IFS= read -r _l; do fact "wrapper $_l"; line "$_l"; done
@@ -581,7 +581,7 @@ u56() {
   case "$FTP" in *' proftpd '*) _f=$(proconf); grep -A6 -iE '<Limit[^>]*LOGIN' "$_f" 2>/dev/null | grep -iE '^[[:space:]]*(Allow|Deny)[[:space:]]+from' | head -n 50 | while IFS= read -r _l; do fact "pro_from $_l"; line "$_f: $_l"; done ;; esac
 }
 u57() {
-  cmd 'grep root /etc/ftpusers /etc/vsftpd/ftpusers /etc/vsftpd/user_list; grep userlist vsftpd.conf; grep RootLogin proftpd.conf'
+  cmd 'grep -s root /etc/ftpusers /etc/vsftpd/ftpusers /etc/vsftpd/user_list; grep -s userlist /etc/vsftpd.conf /etc/vsftpd/vsftpd.conf; grep -s RootLogin /etc/proftpd.conf /etc/proftpd/proftpd.conf'
   ftp_facts
   [ "$FTP" = "  " ] && return 0
   for _f in $FTPLISTS; do
@@ -630,10 +630,10 @@ snmp_conf() {
   done
   [ "$_read" = 1 ] && fact conf 1
 }
-u58() { cmd 'ps -ef | grep snmpd; ss -lnu | grep 161'; snmp_fact; }
-u59() { cmd 'grep -E "community|com2sec|rouser|rwuser" /etc/snmp/snmpd.conf'; snmp_fact; [ -n "$SNMP" ] && snmp_conf; }
-u60() { cmd 'grep -E "community|com2sec" /etc/snmp/snmpd.conf   (값은 가려서 보여 줍니다)'; snmp_fact; [ -n "$SNMP" ] && snmp_conf; }
-u61() { cmd 'grep -E "community|com2sec|agentaddress" /etc/snmp/snmpd.conf'; snmp_fact; [ -n "$SNMP" ] && snmp_conf; }
+u58() { cmd 'ps -ef | grep snmpd; (ss -lnu || netstat -lnu) | grep ":161 "'; snmp_fact; }
+u59() { cmd 'sudo grep -E "community|com2sec|rouser|rwuser" /etc/snmp/snmpd.conf'; snmp_fact; [ -n "$SNMP" ] && snmp_conf; }
+u60() { cmd 'sudo grep -E "community|com2sec" /etc/snmp/snmpd.conf   # ESS 는 값을 가려서 가져옵니다'; snmp_fact; [ -n "$SNMP" ] && snmp_conf; }
+u61() { cmd 'sudo grep -E "community|com2sec|agentaddress" /etc/snmp/snmpd.conf'; snmp_fact; [ -n "$SNMP" ] && snmp_conf; }
 
 WARNWORDS='unauthori[sz]|authori[sz]ed|warning|prohibit|monitor|forbidden|legal|경고|허가|권한이 없|비인가|불법|금지|모니터링'
 banner_of() { # banner_of <key> <file>
@@ -643,7 +643,7 @@ banner_of() { # banner_of <key> <file>
   grep -vE '^[[:space:]]*$' "$2" 2>/dev/null | ev 4
 }
 u62() {
-  cmd 'cat /etc/motd /etc/issue /etc/issue.net; sshd -T | grep banner'
+  cmd 'cat /etc/motd /etc/issue /etc/issue.net; sudo sshd -T | grep banner'
   banner_of motd /etc/motd
   for _f in /etc/motd.d/*; do banner_of motd "$_f"; done
   banner_of issue /etc/issue
@@ -671,7 +671,14 @@ u63() {
 
 # --- 4. 패치 관리 ---
 u64() {
-  cmd 'cat /etc/os-release; uname -r; 대기 중인 업데이트(저장된 패키지 목록 기준)'
+  if have apt-get; then _c='apt list --upgradable'
+  elif have dnf; then _c='dnf -C check-update'
+  elif have yum; then _c='yum -C check-update'
+  elif have apk; then _c="apk version -l '<'"
+  elif have pacman; then _c='pacman -Qu'
+  elif have zypper; then _c='zypper --no-refresh list-updates'
+  else _c=; fi
+  cmd "cat /etc/os-release; uname -r${_c:+; $_c}"
   line "${OSNAME} · 커널 $(uname -r 2>/dev/null)"
   _o=
   if have apt-get; then _o=$($TF apt list --upgradable 2>/dev/null | grep '/'); fact 'pm apt'
@@ -707,7 +714,7 @@ u66() {
   cat /etc/rsyslog.conf /etc/rsyslog.d/*.conf /etc/syslog.conf 2>/dev/null | grep -E '^[[:space:]]*(\*|auth|authpriv|cron|mail|kern|daemon|user|local[0-7])[.,*]' | head -n 100 | while IFS= read -r _l; do fact "rule $_l"; line "$_l"; done
 }
 u67() {
-  cmd 'ls -lR /var/log'
+  cmd 'sudo ls -lR /var/log'
   have find || { fact partial 1; return; }
   _o=$($TF find /var/log -xdev -type f \( ! -user root -o -perm -0100 -o -perm -0020 -o -perm -0010 -o -perm -0002 -o -perm -0001 -o -perm -4000 -o -perm -2000 \) -exec stat -c '%a %U %G %n' {} \; 2>/dev/null)
   if [ -n "$_o" ]; then

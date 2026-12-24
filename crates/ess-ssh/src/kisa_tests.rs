@@ -188,6 +188,44 @@ fn a_cut_list_keeps_what_decides() {
     assert_eq!(run("decisive_first 2 \"$found\" '^/opt/' -v"), ["=partial 1", "/etc/passwd", "/opt/a"]);
 }
 
+/// Every command the check shows as its evidence can be pasted into a shell as it is: no notes written in, no
+/// stand-ins for a name, no awk.
+#[cfg(unix)]
+#[test]
+fn the_shown_commands_can_be_pasted() {
+    let mut seen = 0;
+    for line in KISA_SCRIPT.lines().filter(|l| !l.trim_start().starts_with('#')) {
+        let Some(at) = line.find("cmd '").or_else(|| line.find("cmd \"")) else { continue };
+        // the list of pending updates is put together on the server, from the package manager found there
+        if line.contains("${_c") {
+            continue;
+        }
+        // the argument as the shell reads it: one quoted word ('\\'' and \" stand for a quote inside it)
+        let rest = &line[at + 4..];
+        let quote = rest.chars().next().unwrap();
+        let mut i = 1;
+        let end = loop {
+            i += rest[i..].find(quote).expect("closing quote");
+            if quote == '\'' && rest[i..].starts_with("'\\''") {
+                i += 4;
+            } else if quote == '"' && rest[..i].ends_with('\\') {
+                i += 1;
+            } else {
+                break i + 1;
+            }
+        };
+        let out = std::process::Command::new("sh").arg("-c").arg(format!("printf '%s' {}", &rest[..end])).output().expect("sh");
+        let command = String::from_utf8(out.stdout).unwrap();
+        let run = command.split(" # ").next().unwrap();
+        assert!(run.is_ascii(), "a note is written into the command: {command}");
+        assert!(!command.contains("awk") && !command.contains('~'), "{command}");
+        let ok = std::process::Command::new("sh").arg("-n").arg("-c").arg(&command).output().expect("sh");
+        assert!(ok.status.success(), "not valid shell: {command}");
+        seen += 1;
+    }
+    assert_eq!(seen, 66, "one command for every item but the updates");
+}
+
 /// The script itself, on this machine: every item runs to its end and nothing it prints breaks the reader.
 #[cfg(unix)]
 #[test]

@@ -3065,7 +3065,7 @@ ESS_REPOSIG=deb [trusted=yes] http://x.example/repo ./\nESS_AUDITD=missing\nESS_
         assert_eq!(ev("ssh", "로그 수준").lines, ["loglevel quiet"]);
         assert!(find(&r, "ssh", "Match 블록").is_some());
         // nothing printed is said as such, and without admin rights the reason is the missing rights
-        let none = evidence::raw(&parse_facts("ESS_UID=1000\nESS_BEGIN\nESS_END\n"), "sudo awk -F: '$2==\"\"' /etc/shadow", &["EMPTYPW"]);
+        let none = evidence::raw(&parse_facts("ESS_UID=1000\nESS_BEGIN\nESS_END\n"), "sudo grep -E '^[^:]*::' /etc/shadow", &["EMPTYPW"]);
         assert!(none.lines.is_empty() && none.note.as_deref().is_some_and(|n| n.contains("관리자 권한")));
     }
 
