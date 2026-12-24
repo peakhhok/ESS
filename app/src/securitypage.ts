@@ -21,6 +21,7 @@ import { accountPanel, accountNotes, accountMark } from "./accountpanel";
 import { t, tr } from "./i18n";
 import { osKind, osTabs, useOsHooks, winEdit, type OsHooks } from "./winpage";
 import { winFailure } from "./winmanage";
+import { waiting } from "./waiting";
 type Target = "firewall" | "tools" | "updates";
 
 const GRADE: Record<Grade, { icon: string; label: string }> = {
@@ -321,7 +322,7 @@ export function renderSecurity(container: HTMLElement, ov: Overview, go: (page: 
   async function run(id: string) {
     if (chosen !== id) return;
     clear(mainEl);
-    mainEl.append(h("div", { class: "muted lg-pad" }, win ? t("서버에 연결해 점검하는 중… (10~30초 걸릴 수 있습니다)") : t("서버에 연결해 점검하는 중… (디스크를 훑어보므로 몇 분 걸릴 수 있습니다)")));
+    mainEl.append(waiting(win ? t("서버에 연결해 점검하는 중… (10~30초 걸릴 수 있습니다)") : t("서버에 연결해 점검하는 중… (디스크를 훑어보므로 몇 분 걸릴 수 있습니다)")));
     let report: SecurityReport;
     const name = servers.find((x) => x.id === id)?.name ?? "";
     const label = t("보안 점검 — {0}", name);

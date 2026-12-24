@@ -11,6 +11,7 @@ import { paintServerList } from "./serverlist";
 
 import { t } from "./i18n";
 import { needsInternet } from "./airgap";
+import { waiting } from "./waiting";
 const SAFE = t("바꾸기 전에 현재 상태를 백업하고, 바꾼 뒤 새로 접속해 보아 성공해야만 확정합니다. 실패하면 자동으로 되돌리고, 연결이 끊겨도 서버가 약 90초 뒤 스스로 되돌립니다.");
 
 /** The confirmation sentence for adding a rule, written whole for each case so it reads naturally in either language. */
@@ -116,7 +117,7 @@ export function renderFirewall(container: HTMLElement, ov: Overview) {
     const server = servers.find((s) => s.id === id)!;
     void paintHistory(id);
     clear(statusEl);
-    statusEl.append(h("div", { class: "muted lg-pad" }, t("서버에 연결해 방화벽 상태를 읽는 중…")));
+    statusEl.append(waiting(t("서버에 연결해 방화벽 상태를 읽는 중…")));
     let st: FirewallStatus;
     try {
       await probeAdmin(server);

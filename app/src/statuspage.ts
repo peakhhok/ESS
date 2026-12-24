@@ -15,6 +15,7 @@ import { HOLD_MS, holdDrag, onScrollbar } from "./board";
 import { CARD_IDS, COLS, fit, loadLayout, MIN, resetLayout, rows, saveLayout, settle, type Box, type CardId, type Layout } from "./statlayout";
 
 import { t } from "./i18n";
+import { waiting } from "./waiting";
 let chosen: string | null = null;
 /** Open 서버 상태 with this server already picked. */
 export function chooseStatusServer(id: string) { chosen = id; }
@@ -246,11 +247,14 @@ export function renderStatus(container: HTMLElement, ov: Overview) {
         h("span", { class: "muted" }, stacked() ? t("창이 좁아 카드를 한 줄로 쌓아 보여 줍니다") : t("✕ 로 카드를 빼고 위 체크로 다시 넣습니다. 옮기기·크기 조절은 평소에도 됩니다")),
         h("button", { class: "btn small ghost", type: "button", onclick: () => { resetLayout(); layout = loadLayout(); relayout(); } }, t("배치 초기화")));
     }
-    mainEl.replaceChildren(head, editEl, errEl, dash);
+    // the cards stay out of sight until the first reading is in (they keep their width, which the layout is worked out from)
+    let wait: HTMLElement | null = waiting(t("서버에 연결해 읽는 중…"));
+    const ready = () => { wait?.remove(); wait = null; };
+    dash.classList.add("loading");
+    mainEl.replaceChildren(head, editEl, errEl, wait, dash);
     applyShown(); paintEdit();
     head.append(h("b", {}, server.name), h("span", { class: "muted" }, `  ${server.user}@${server.host}`), h("span", { class: "spacer" }),
       h("span", { class: "muted" }, t("갱신 간격")), intervalSel, pauseBtn, histBtn, editBtn);
-    cpuEl.append(h("div", { class: "muted st-wait" }, t("서버에 연결해 읽는 중…")));
 
     function paintProcs() {
       if (!last) return;
@@ -339,8 +343,11 @@ export function renderStatus(container: HTMLElement, ov: Overview) {
         push(hs.temp, Math.max(0, ...s.temps.map((x) => x.celsius)));
         last = s;
         errEl.replaceChildren();
+        ready();
+        dash.classList.remove("loading");
         paint(s);
       } catch (e) {
+        ready();
         if (chosen === id && mainEl.isConnected) errEl.replaceChildren(h("div", { class: "callout bad" }, t("서버 상태를 읽지 못했습니다: {0}", errText(e))));
       } finally {
         inflight = false;

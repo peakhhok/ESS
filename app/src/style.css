@@ -519,6 +519,9 @@ ol.steps { margin: 8px 0 8px 18px; padding: 0; font-size: 13px; line-height: 1.6
 .tl-log pre { max-height: 220px; overflow: auto; background: var(--t-bg-0d1424); padding: 8px; border-radius: 6px; font-size: 11px; white-space: pre-wrap; }
 .tl-spin { display: inline-block; width: 10px; height: 10px; border: 2px solid var(--muted); border-top-color: var(--accent); border-radius: 50%; animation: tlspin 0.8s linear infinite; vertical-align: -1px; }
 @keyframes tlspin { to { transform: rotate(360deg); } }
+/* reading from a server: a ring in the middle of the space that is waiting */
+.wait-center { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; min-height: 240px; padding: 20px; text-align: center; }
+.wait-ring { width: 38px; height: 38px; border: 3px solid var(--line); border-top-color: var(--accent); border-radius: 50%; animation: tlspin 0.8s linear infinite; }
 .tl-copy { white-space: nowrap; flex: none; }
 
 /* 경유 서버 page */
@@ -856,6 +859,7 @@ button.sr-base-i:hover { background: var(--panel-2); }
 
 /* the cards sit on a 12-column grid (positions set from statpage.ts); editing = drag to move, corner to resize */
 .st-dash { position: relative; }
+.st-dash.loading { height: 0 !important; min-height: 0 !important; overflow: hidden; visibility: hidden; }
 .st-slot { position: absolute; box-sizing: border-box; transition: left .15s, top .15s, width .15s, height .15s; min-width: 0; }
 .st-slot > :not(.st-rz) { height: 100%; }
 .st-slot .st-card { height: 100%; box-sizing: border-box; overflow: auto; scrollbar-width: thin; }

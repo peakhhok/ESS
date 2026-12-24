@@ -6,6 +6,7 @@ import { api, errText, type RecChange, type RecFinding, type RecHistory, type Re
 import { fmtBytes } from "./transfers";
 import { clear, h, modal, toast } from "./util";
 import { t } from "./i18n";
+import { waiting } from "./waiting";
 
 const RANGES: [number, string][] = [[1, "1시간"], [6, "6시간"], [24, "24시간"], [168, "7일"], [336, "14일"]];
 let hours = 24;
@@ -233,7 +234,7 @@ export function renderRecHistory(container: HTMLElement, server: Server, back: (
 
   async function load() {
     const my = ++token;
-    body.replaceChildren(h("div", { class: "muted st-wait" }, t("서버에서 로그를 읽는 중…")));
+    body.replaceChildren(waiting(t("서버에서 로그를 읽는 중…")));
     try {
       const st = await api.recStatus(server.id);
       if (my !== token || !container.isConnected) return;

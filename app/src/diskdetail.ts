@@ -6,6 +6,7 @@ import { api, errText, type DiskReport, type Server } from "./api";
 import { fmtBytes } from "./transfers";
 import { clear, h } from "./util";
 import { t } from "./i18n";
+import { waiting } from "./waiting";
 
 const grade = (pct: number) => (pct >= 90 ? "bad" : pct >= 80 ? "warn" : "good");
 const KIND: Record<string, string> = { disk: "disk", part: "part", lvm: "LVM", crypt: "crypt", loop: "loop" };
@@ -75,7 +76,7 @@ export function renderDiskDetail(container: HTMLElement, server: Server, back: (
   async function load() {
     const my = ++token;
     refresh.disabled = true;
-    body.replaceChildren(h("div", { class: "muted st-wait" }, t("서버에 연결해 읽는 중…")));
+    body.replaceChildren(waiting(t("서버에 연결해 읽는 중…")));
     try {
       const r = await api.serverDisks(server.id, null);
       if (my !== token || !container.isConnected) return;

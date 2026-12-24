@@ -14,6 +14,7 @@ import { t } from "./i18n";
 import { fetchTools } from "./workspace";
 import { packageFor } from "./install-help";
 import { needsInternet } from "./airgap";
+import { waiting } from "./waiting";
 type SourceKind = "system" | "ssh" | "kernel" | "unit" | "file" | "audit" | "custom";
 
 interface View {
@@ -79,7 +80,7 @@ export function renderLogs(container: HTMLElement, ov: Overview, mode: "server" 
   async function openServer(id: string) {
     if (timer !== null) { window.clearInterval(timer); timer = null; }
     clear(mainEl);
-    mainEl.append(h("div", { class: "muted lg-pad" }, t("서버에 연결해 로그 목록을 확인하는 중…")));
+    mainEl.append(waiting(t("서버에 연결해 로그 목록을 확인하는 중…")));
     let src = sourcesCache.get(id);
     try {
       if (!src) { src = await api.logSources(id); sourcesCache.set(id, src); }

@@ -16,6 +16,7 @@ import { isAirgap, needsInternet } from "./airgap";
 import { roleTags } from "./roles";
 import { csvField } from "./reportexport";
 import { accountsCtl } from "./vaultaccts";
+import { waiting } from "./waiting";
 
 export type OpsPage = "services" | "containers" | "updates" | "vulns" | "schedules" | "accounts" | "certs" | "groups" | "disks";
 
@@ -90,7 +91,7 @@ const STATES = new Set(["active", "inactive", "failed", "activating", "deactivat
 const cls = (v: string) => (STATES.has(v) ? v : "unknown");
 
 export const head = (title: string, s: Server, ...extra: (Node | null)[]) => h("div", { class: "fw-head" }, h("div", { class: "fw-title" }, `${title} — ${s.name}`), h("span", { class: "spacer" }), ...extra);
-export const waiting = (msg: string) => h("div", { class: "muted lg-pad" }, msg);
+export { waiting };
 export const failed = (e: unknown, retry: () => void) => h("div", {}, h("div", { class: "callout bad lg-pad" }, t("서버에 연결하지 못했습니다: {0}", errText(e))), h("button", { class: "btn small", type: "button", onclick: retry }, t("다시 시도")));
 /** Action buttons in fixed slots, so the same kind of button sits in the same place on every row. */
 const slots = (n: number, ...b: (Node | null)[]) => h("span", { class: `ops-acts slots-${n}` }, ...Array.from({ length: n }, (_, i) => b[i] ?? h("span", {})));

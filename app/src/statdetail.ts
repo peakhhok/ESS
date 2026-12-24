@@ -8,6 +8,7 @@ import { bar, fmtPct, fmtRate, fmtUptime, grade, histOf, push, spark, tempGrade 
 import { fmtBytes } from "./transfers";
 import { clear, h, modal } from "./util";
 import { t, tr } from "./i18n";
+import { waiting } from "./waiting";
 import { cronHuman } from "./cron";
 
 const TITLE: Record<DetailKind, () => string> = { cpu: () => t("🧠 CPU"), mem: () => t("🧮 메모리"), temp: () => t("🌡 온도"), net: () => t("🌐 네트워크") };
@@ -70,7 +71,7 @@ function procTable(server: Server, rows: StatProc[], key: "cpu" | "rss"): HTMLEl
 
 /** One process in a dialog: what `/proc/<pid>` says. */
 export async function showProcess(server: Server, pid: number, name: string): Promise<void> {
-  const body = h("div", { class: "dt-proc" }, h("div", { class: "muted st-wait" }, t("서버에 연결해 읽는 중…")));
+  const body = h("div", { class: "dt-proc" }, waiting(t("서버에 연결해 읽는 중…")));
   void modal(`${name} (PID ${pid})`, body, [{ label: t("닫기") }], { wide: true });
   try {
     body.replaceChildren(...reportEls(await api.processDetail(server.id, pid)));
@@ -156,7 +157,7 @@ export function renderStatDetail(container: HTMLElement, server: Server, kind: D
   async function load() {
     const my = ++token;
     refresh.disabled = true;
-    body.replaceChildren(h("div", { class: "muted st-wait" }, t("서버에 연결해 읽는 중…")));
+    body.replaceChildren(waiting(t("서버에 연결해 읽는 중…")));
     try {
       const r = await api.serverDetail(id, kind);
       if (my !== token || !body.isConnected) return;
