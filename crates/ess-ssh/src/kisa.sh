@@ -90,6 +90,14 @@ hunt() {
     case $? in 124|143) echo "=partial 1" ;; esac
   done | head -n "$_max"
 }
+# cut a long result short without losing what decides the answer: decisive_first <max> <result> <pattern> [-v]
+# ("=partial" marks first, then the lines that match the pattern - or, with -v, that do not - and then the others)
+decisive_first() {
+  _not=; _yes=-v
+  [ "${4:-}" = -v ] && { _not=-v; _yes=; }
+  printf '%s\n' "$2" | grep '^='
+  { printf '%s\n' "$2" | grep -v '^=' | grep -E $_not -e "$3"; printf '%s\n' "$2" | grep -v '^=' | grep -E $_yes -e "$3"; } | head -n "$1"
+}
 
 # --- 1. 계정 관리 ---
 u01() {
@@ -303,8 +311,8 @@ u21() { cmd 'ls -l /etc/syslog.conf /etc/rsyslog.conf'; perms f /etc/rsyslog.con
 u22() { cmd 'ls -l /etc/services'; perms f /etc/services /usr/etc/services; }
 u23() {
   cmd 'find / -xdev -type f \( -perm -04000 -o -perm -02000 \) -exec ls -l {} \;'
-  _o=$(hunt 80 -type f \( -perm -4000 -o -perm -2000 \) -exec stat -c '%a %U %G %n' {} \;)
-  printf '%s\n' "$_o" | while IFS= read -r _l; do case "$_l" in '') ;; =*) echo "$_l" ;; *) fact "s $_l"; line "$_l" ;; esac; done
+  _o=$(hunt 20000 -type f \( -perm -4000 -o -perm -2000 \) -exec stat -c '%a %U %G %n' {} \;)
+  decisive_first 80 "$_o" '^[0-7]+ [^ ]+ [^ ]+ (/usr/s?bin/|/s?bin/|/usr/lib|/lib)' -v | while IFS= read -r _l; do case "$_l" in '') ;; =*) echo "$_l" ;; *) fact "s $_l"; line "$_l" ;; esac; done
 }
 u24() {
   cmd 'ls -l ~계정/.profile ~계정/.bashrc ~계정/.bash_profile ~계정/.netrc …'
@@ -319,8 +327,8 @@ u24() {
 }
 u25() {
   cmd 'find / -xdev -type f -perm -2 -exec ls -l {} \;'
-  _o=$(hunt 40 -type f -perm -0002 -print)
-  printf '%s\n' "$_o" | while IFS= read -r _l; do case "$_l" in '') ;; =*) echo "$_l" ;; *) fact "ww $_l"; line "$_l" ;; esac; done
+  _o=$(hunt 20000 -type f -perm -0002 -print)
+  decisive_first 40 "$_o" '^/(etc/|usr/|bin/|sbin/|lib|boot/|root/)' | while IFS= read -r _l; do case "$_l" in '') ;; =*) echo "$_l" ;; *) fact "ww $_l"; line "$_l" ;; esac; done
 }
 u26() {
   cmd 'find /dev -type f'
@@ -347,7 +355,7 @@ u28() {
   cmd 'cat /etc/hosts.allow /etc/hosts.deny; ufw status / firewall-cmd --list-all / nft list ruleset'
   for _f in /etc/hosts.deny /etc/hosts.allow; do
     [ -f "$_f" ] || continue
-    grep -vE '^[[:space:]]*(#|$)' "$_f" 2>/dev/null | head -n 10 | while IFS= read -r _l; do
+    grep -vE '^[[:space:]]*(#|$)' "$_f" 2>/dev/null | head -n 500 | while IFS= read -r _l; do
       case "$_f" in */hosts.deny) fact "deny $_l" ;; *) fact "allow $_l" ;; esac
       line "$_f: $_l"
     done
@@ -429,10 +437,10 @@ u35() {
   case "$FTP" in *' proftpd '*)
     _f=$(proconf); grep -qiE '^[[:space:]]*<Anonymous' "$_f" 2>/dev/null && { fact pro_anon 1; line "$_f: <Anonymous> 블록이 있음"; } ;; esac
   grep -qE '^(ftp|anonymous):' /etc/passwd && { fact ftpaccount 1; line "$(grep -E '^(ftp|anonymous):' /etc/passwd | head -n 2 | tr '\n' ' ')"; }
-  if [ -n "$NFSD" ]; then exports_lines | grep -E 'anonuid|anongid' | head -n 5 | while IFS= read -r _l; do fact "nfs_anon $_l"; line "/etc/exports: $_l"; done; fi
+  if [ -n "$NFSD" ]; then exports_lines | grep -E 'anonuid|anongid' | head -n 200 | while IFS= read -r _l; do fact "nfs_anon $_l"; line "/etc/exports: $_l"; done; fi
   if [ -n "$SMBD" ]; then
     fact smb 1
-    { if have testparm; then $T testparm -s 2>/dev/null; else cat /etc/samba/smb.conf 2>/dev/null; fi; } | grep -iE '^[[:space:]]*(guest ok|public|map to guest)[[:space:]]*=' | head -n 8 | while IFS= read -r _l; do
+    { if have testparm; then $T testparm -s 2>/dev/null; else cat /etc/samba/smb.conf 2>/dev/null; fi; } | grep -iE '^[[:space:]]*(guest ok|public|map to guest)[[:space:]]*=' | head -n 500 | while IFS= read -r _l; do
       line "smb.conf: $_l"
       printf '%s' "$_l" | grep -qiE '(guest ok|public)[[:space:]]*=[[:space:]]*(yes|true|1)' && fact smb_guest 1
     done
@@ -462,7 +470,7 @@ u40() {
   cmd 'ls -l /etc/exports; cat /etc/exports'
   [ -n "$NFSD" ] && fact nfs 1
   perms f /etc/exports
-  exports_lines | head -n 20 | while IFS= read -r _l; do fact "export $_l"; line "$_l"; done
+  exports_lines | head -n 500 | while IFS= read -r _l; do fact "export $_l"; line "$_l"; done
 }
 u41() { cmd 'ps -ef | grep -E "automount|autofs"'; found "$(svc 'automount autofs' '' '')"; }
 u42() {
@@ -534,14 +542,14 @@ u50() {
   [ -n "$NAMED" ] || return 0
   fact named 1
   _c=$(named_conf); [ -n "$(printf '%s' "$_c" | tr -d ' ')" ] && fact conf 1
-  printf '%s' "$_c" | grep -oE 'allow-transfer[^{;]*\{[^}]*\}' | head -n 10 | while IFS= read -r _l; do fact "transfer $_l"; line "$_l"; done
+  printf '%s' "$_c" | grep -oE 'allow-transfer[^{;]*\{[^}]*\}' | head -n 200 | while IFS= read -r _l; do fact "transfer $_l"; line "$_l"; done
 }
 u51() {
   cmd 'named-checkconf -p | grep -A3 allow-update'
   [ -n "$NAMED" ] || return 0
   fact named 1
   _c=$(named_conf); [ -n "$(printf '%s' "$_c" | tr -d ' ')" ] && fact conf 1
-  printf '%s' "$_c" | grep -oE 'allow-update[^{;]*\{[^}]*\}' | head -n 10 | while IFS= read -r _l; do fact "update $_l"; line "$_l"; done
+  printf '%s' "$_c" | grep -oE 'allow-update[^{;]*\{[^}]*\}' | head -n 200 | while IFS= read -r _l; do fact "update $_l"; line "$_l"; done
 }
 u52() { cmd 'ss -lnt | grep ":23"; ps -ef | grep telnetd'; found "$(svc 'telnetd in.telnetd' 'tcp/23' 'telnet')"; }
 u53() {
@@ -568,9 +576,9 @@ u56() {
   cmd 'ls -l /etc/ftpusers /etc/vsftpd/user_list; grep ftp /etc/hosts.allow /etc/hosts.deny; grep -A4 "<Limit LOGIN>" proftpd.conf'
   ftp_facts
   [ "$FTP" = "  " ] && return 0
-  grep -hiE '^[[:space:]]*[^#]*(vsftpd|proftpd|pure-ftpd|in\.ftpd|ftpd|ALL)[^:]*:' /etc/hosts.allow /etc/hosts.deny 2>/dev/null | head -n 6 | while IFS= read -r _l; do fact "wrapper $_l"; line "$_l"; done
+  grep -hiE '^[[:space:]]*[^#]*(vsftpd|proftpd|pure-ftpd|in\.ftpd|ftpd|ALL)[^:]*:' /etc/hosts.allow /etc/hosts.deny 2>/dev/null | head -n 50 | while IFS= read -r _l; do fact "wrapper $_l"; line "$_l"; done
   case "$FTP" in *' vsftpd '*) _f=$(vsconf); _v=$(opt "$_f" tcp_wrappers); fact "vs_wrappers $_v"; line "$_f: tcp_wrappers=${_v:-(없음)}" ;; esac
-  case "$FTP" in *' proftpd '*) _f=$(proconf); grep -A6 -iE '<Limit[^>]*LOGIN' "$_f" 2>/dev/null | grep -iE '^[[:space:]]*(Allow|Deny)[[:space:]]+from' | head -n 6 | while IFS= read -r _l; do fact "pro_from $_l"; line "$_f: $_l"; done ;; esac
+  case "$FTP" in *' proftpd '*) _f=$(proconf); grep -A6 -iE '<Limit[^>]*LOGIN' "$_f" 2>/dev/null | grep -iE '^[[:space:]]*(Allow|Deny)[[:space:]]+from' | head -n 50 | while IFS= read -r _l; do fact "pro_from $_l"; line "$_f: $_l"; done ;; esac
 }
 u57() {
   cmd 'grep root /etc/ftpusers /etc/vsftpd/ftpusers /etc/vsftpd/user_list; grep userlist vsftpd.conf; grep RootLogin proftpd.conf'
@@ -696,7 +704,7 @@ u66() {
   cmd 'ps -ef | grep syslog; grep -vE "^#" /etc/rsyslog.conf /etc/rsyslog.d/*'
   _d=$(running rsyslogd syslog-ng syslogd | head -n 1); [ -n "$_d" ] && { fact "daemon $_d"; line "로그 프로세스: $_d"; }
   [ -d /var/log/journal ] && { fact journal 1; line '저널이 /var/log/journal 에 남습니다'; }
-  cat /etc/rsyslog.conf /etc/rsyslog.d/*.conf /etc/syslog.conf 2>/dev/null | grep -E '^[[:space:]]*(\*|auth|authpriv|cron|mail|kern|daemon|user|local[0-7])[.,*]' | head -n 14 | while IFS= read -r _l; do fact "rule $_l"; line "$_l"; done
+  cat /etc/rsyslog.conf /etc/rsyslog.d/*.conf /etc/syslog.conf 2>/dev/null | grep -E '^[[:space:]]*(\*|auth|authpriv|cron|mail|kern|daemon|user|local[0-7])[.,*]' | head -n 100 | while IFS= read -r _l; do fact "rule $_l"; line "$_l"; done
 }
 u67() {
   cmd 'ls -lR /var/log'

@@ -173,6 +173,21 @@ fn community_strings_stay_on_the_server() {
     assert!(text.contains("=v3 1") && text.contains("=conf 1"), "{text}");
 }
 
+/// A long search result is cut short: what decides the answer must be at the front, however late it was found.
+#[cfg(unix)]
+#[test]
+fn a_cut_list_keeps_what_decides() {
+    let start = KISA_SCRIPT.find("\ndecisive_first() {").unwrap();
+    let end = start + KISA_SCRIPT[start..].find("\n}\n").unwrap() + 3;
+    let run = |call: &str| {
+        let script = format!("{}\nfound=$(printf '/opt/a\\n/opt/b\\n=partial 1\\n/etc/passwd\\n')\n{call}\n", &KISA_SCRIPT[start..end]);
+        let out = std::process::Command::new("sh").arg("-c").arg(&script).output().expect("sh");
+        String::from_utf8_lossy(&out.stdout).lines().map(str::to_string).collect::<Vec<_>>()
+    };
+    assert_eq!(run("decisive_first 2 \"$found\" '^/etc/'"), ["=partial 1", "/etc/passwd", "/opt/a"]);
+    assert_eq!(run("decisive_first 2 \"$found\" '^/opt/' -v"), ["=partial 1", "/etc/passwd", "/opt/a"]);
+}
+
 /// The script itself, on this machine: every item runs to its end and nothing it prints breaks the reader.
 #[cfg(unix)]
 #[test]

@@ -2343,11 +2343,19 @@ fn the_kisa_check_reads_all_67_items_on_a_real_server() {
     std::fs::write(&open, "x\n").unwrap();
     sh(&format!("chmod 666 {open}"));
     std::fs::write(&dev, "x\n").unwrap();
+    // ...also when a server has more such files elsewhere than the list can show (CI runners have hundreds under /opt)
+    let crowd = format!("/opt/ess-kisa-test-{user}");
+    std::fs::create_dir_all(&crowd).unwrap();
+    for i in 0..60 {
+        std::fs::write(format!("{crowd}/{i}"), "x\n").unwrap();
+    }
+    sh(&format!("chmod 666 {crowd}/*"));
     let report = |pw: Option<&str>| rt().block_on(ess_ssh::kisa_report(&f.server, &f.key, &[], pw, Timeouts::default()));
     let with = report(Some(SUDO_PW));
     let without = report(None);
     let _ = std::fs::remove_file(&open);
     let _ = std::fs::remove_file(&dev);
+    let _ = std::fs::remove_dir_all(&crowd);
 
     let r = with.unwrap();
     let checks: Vec<_> = r.sections.iter().flat_map(|s| &s.checks).collect();
