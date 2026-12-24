@@ -235,7 +235,7 @@ fn accounts_evidence(f: &Facts, c: &Check) -> Option<Evidence> {
     } else if t.contains("NOPASSWD") || t.contains("비밀번호 없이") && t.contains("sudo") {
         raw(f, "sudo grep -rhE 'NOPASSWD' /etc/sudoers /etc/sudoers.d", &["NOPASSWD"])
     } else if t.contains("sudo 사용") {
-        raw(f, "sudo journalctl _COMM=sudo --since \"-7 days\" | grep COMMAND=", &["SUDOLOG"])
+        raw(f, "(sudo journalctl _COMM=sudo --since \"-7 days\" || sudo cat /var/log/auth.log /var/log/secure) 2>/dev/null | grep COMMAND=", &["SUDOLOG"])
     } else if t.starts_with("관리자(sudo) 권한") {
         raw(f, "getent group sudo wheel admin", &["SUDOGRP"])
     } else if t.starts_with("로그인할 수 있는 일반 계정") {
@@ -290,10 +290,12 @@ fn login_evidence(f: &Facts, c: &Check) -> Option<Evidence> {
     } else if t.contains("접속 중인 세션") {
         raw(f, "who", &["WHO"])
     } else if t.contains("로그인 실패") || t.contains("로그인한 기록") || t.contains("실패 기록") {
-        let cmd = if f.failed_src.as_deref() == Some("file") {
+        let cmd = if f.failed_src.is_none() {
+            "command -v journalctl; ls -l /var/log/auth.log /var/log/secure"
+        } else if f.failed_src.as_deref() == Some("file") {
             "sudo cat /var/log/auth.log /var/log/secure 2>/dev/null | tail -n 5000 | grep -E 'Failed (password|publickey)|Invalid user|Accepted|authentication failure|maximum authentication attempts'"
         } else {
-            "sudo journalctl -u ssh -u sshd --since \"-1 day\" -o cat | grep -E 'Failed (password|publickey)|Invalid user|Accepted'"
+            "sudo journalctl -u ssh -u sshd --since \"-1 day\" -o cat | grep -E 'Failed (password|publickey)|Invalid user|Accepted|authentication failure|maximum authentication attempts'"
         };
         let mut e = labelled(f, cmd, &[("FAILED_SRC", "읽은 곳: "), ("FAILED_N", "실패 횟수: "), ("ACCEPTED_KEY", "키 로그인 성공: "), ("ACCEPTED_PW", "비밀번호 로그인 성공: "), ("FAILED_IP", "시도한 주소(주소 횟수): "), ("FAILED_USER", "시도한 계정(계정 횟수): ")]);
         e.note.get_or_insert_with(|| "로그 원문은 비밀번호·계정 이름이 섞일 수 있어 가져오지 않고, 위 명령의 결과를 센 값만 가져옵니다.".to_string());

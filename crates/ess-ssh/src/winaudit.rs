@@ -531,11 +531,11 @@ fn logging(f: &Facts) -> Vec<Row> {
 
     let logs = f.0["acl"]["logs"].as_object().filter(|l| !l.is_empty());
     let w43 = match logs {
-        None => item(Unknown, "icacls %SystemRoot%\\System32\\winevt\\Logs", Vec::new()),
+        None => item(Unknown, "icacls $env:SystemRoot\\System32\\winevt\\Logs", Vec::new()),
         Some(l) => {
             let open: Vec<&str> = l.iter().filter(|(_, v)| **v == Value::Bool(true)).map(|(k, _)| k.as_str()).collect();
             let v = if !open.is_empty() { Fail(format!("Everyone 권한이 있는 로그 폴더: {}", open.join(", "))) } else if l.values().any(|v| v.as_bool().is_none()) { Unknown } else { Good("로그 폴더에 Everyone 권한이 없습니다".into()) };
-            item(v, "icacls %SystemRoot%\\System32\\winevt\\Logs", l.iter().map(|(k, v)| format!("{k}: Everyone {}", if *v == Value::Bool(true) { "있음" } else if *v == Value::Bool(false) { "없음" } else { "확인 못 함" })).collect())
+            item(v, "icacls $env:SystemRoot\\System32\\winevt\\Logs", l.iter().map(|(k, v)| format!("{k}: Everyone {}", if *v == Value::Bool(true) { "있음" } else if *v == Value::Bool(false) { "없음" } else { "확인 못 함" })).collect())
         }
     };
     out.push(("W-43", "이벤트 로그 파일 접근 통제 설정", '중', "로그 폴더의 보안 탭에서 Everyone 권한을 뺍니다", w43));
@@ -566,11 +566,11 @@ fn security(f: &Facts) -> Vec<Row> {
 
     let sam = f.0["acl"]["sam"].as_array().filter(|l| !l.is_empty());
     let w46 = match sam {
-        None => item(Unknown, "icacls %SystemRoot%\\System32\\config\\SAM", Vec::new()),
+        None => item(Unknown, "icacls $env:SystemRoot\\System32\\config\\SAM", Vec::new()),
         Some(l) => {
             let extra: Vec<&str> = l.iter().filter(|e| !["S-1-5-32-544", "S-1-5-18"].contains(&text(e, "sid"))).map(|e| text(e, "name")).collect();
             let v = if extra.is_empty() { Good("Administrators 와 SYSTEM 만 접근할 수 있습니다".into()) } else { Fail(format!("SAM 파일에 다른 권한이 있습니다: {}", extra.join(", "))) };
-            item(v, "icacls %SystemRoot%\\System32\\config\\SAM", l.iter().map(|e| text(e, "name").to_string()).collect())
+            item(v, "icacls $env:SystemRoot\\System32\\config\\SAM", l.iter().map(|e| text(e, "name").to_string()).collect())
         }
     };
     out.push(("W-46", "SAM 파일 접근 통제 설정", '상', "SAM 파일 권한에서 Administrators·SYSTEM 외를 뺍니다", w46));
