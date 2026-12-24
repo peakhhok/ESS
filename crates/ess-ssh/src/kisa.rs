@@ -1,4 +1,4 @@
-//! KISA 점검 of a Linux server: the 67 Unix items (U-01 ~ U-67) of the KISA 「2026 주요정보통신기반시설 기술적 취약점
+//! The KISA items of a Linux server's 점검 (put into ESS's report by `merge.rs`): the 67 Unix items (U-01 ~ U-67) of the KISA 「2026 주요정보통신기반시설 기술적 취약점
 //! 분석·평가 방법 상세가이드」. `kisa.sh` reads the facts over SSH (read only), this module judges them by the guide's
 //! criteria. The result has the shape of the other security reports, so the screen, the saved reports, the export and
 //! the user's marks are the same ones.
@@ -8,22 +8,12 @@
 //! This is a self-check: an official assessment is made by people and may weigh the same facts differently.
 
 use crate::audit::{Baseline, Check, Evidence, Grade, Section, SecurityReport};
-use crate::conn::connect;
-use crate::cwd::lf;
-use crate::executor::run;
-use crate::firewall::{denies_by_default, firewall_status, FirewallStatus};
-use crate::sshd::{admin_text, has, run_root, Admin, RootRun};
-use crate::Timeouts;
-use ess_core::model::{Hop, KeyEntry, Server};
-use ess_core::Result;
+use crate::firewall::{denies_by_default, FirewallStatus};
+use crate::sshd::Admin;
 use std::collections::BTreeMap;
-use std::time::Duration;
 
 /// The script that reads the facts (public for the tests that run it in other distributions).
 pub const KISA_SCRIPT: &str = include_str!("kisa.sh");
-
-/// `SecurityReport::standard` of these reports.
-pub const KISA_STANDARD: &str = "kisa-unix";
 
 #[derive(Debug, Default)]
 struct Item {
@@ -1236,6 +1226,8 @@ fn check(n: u8, f: &Facts, fw: Option<&FirewallStatus>) -> Check {
         page: (n == 28 && matches!(grade, Grade::Bad | Grade::Warn)).then(|| "firewall".to_string()),
         tool: None,
         remedies: Vec::new(),
+        covers: 0,
+        merged: Vec::new(),
         evidence: Some(Evidence {
             command: if it.command.is_empty() { "(읽지 못함)".into() } else { it.command.clone() },
             lines: it.lines.clone(),
@@ -1288,7 +1280,7 @@ fn report(f: &Facts, fw: Option<&FirewallStatus>, admin: Admin, privileged: bool
         kernel: f.kernel.clone(),
         score,
         ratio: true,
-        standard: Some(KISA_STANDARD.into()),
+        standard: None,
         good,
         info,
         warn,
@@ -1301,60 +1293,10 @@ fn report(f: &Facts, fw: Option<&FirewallStatus>, admin: Admin, privileged: bool
     }
 }
 
-/// The KISA 점검 of one server. Read only. `sudo_password` (or a root login) lets the script see everything.
-pub async fn kisa_report(server: &Server, key: &KeyEntry, via: &[Hop], sudo_password: Option<&str>, timeouts: Timeouts) -> Result<SecurityReport> {
-    let want_root = server.user == "root" || sudo_password.is_some_and(|p| !p.is_empty());
-    let pw = if want_root { sudo_password } else { None };
-    let facts_job = async {
-        let h = connect(server, key, via, timeouts.connect, false).await?;
-        // several searches over the whole disk
-        let long = Duration::from_secs(480).max(timeouts.command);
-        let result: Result<(String, bool, Admin)> = async {
-            let passwordless = !want_root && run(&h, "sudo -n true >/dev/null 2>&1 && echo ESS_SUDO_NOPASSWD", &[], timeouts.command).await.is_ok_and(|o| has(&o.stdout, "ESS_SUDO_NOPASSWD"));
-            if want_root || passwordless {
-                match run_root(&h, KISA_SCRIPT, pw, long).await? {
-                    RootRun::Output(out) => return Ok((out, true, if server.user == "root" { Admin::Root } else { Admin::Sudo })),
-                    RootRun::NoAdmin(a) => {
-                        let o = run(&h, "sh -s", lf(KISA_SCRIPT).as_bytes(), long).await?;
-                        return Ok((o.stdout, false, a));
-                    }
-                }
-            }
-            let o = run(&h, "sh -s", lf(KISA_SCRIPT).as_bytes(), long).await?;
-            Ok((o.stdout, false, Admin::NeedPassword))
-        }
-        .await;
-        let _ = h.disconnect(russh::Disconnect::ByApplication, "", "en").await;
-        result
-    };
-    let (facts_res, fw_res) = tokio::join!(facts_job, firewall_status(server, key, via, pw, timeouts));
-    let (out, privileged, admin) = facts_res?;
-    let mut notes = Vec::new();
-    if !privileged {
-        notes.push(match &admin {
-            Admin::NeedPassword => "관리자 권한 없이 읽을 수 있는 것만 점검했습니다. 계정 관리에서 접속 계정의 비밀번호를 보관해 두면 전체를 점검합니다.".to_string(),
-            a => format!("{} 관리자 권한 없이 읽을 수 있는 것만 점검했습니다.", admin_text(a)),
-        });
-    }
-    let fw = match fw_res {
-        Ok(f) => Some(f),
-        Err(e) => {
-            notes.push(format!("방화벽을 읽지 못했습니다: {e}"));
-            None
-        }
-    };
-    let facts = parse(&out);
-    if facts.items.is_empty() {
-        return Err(ess_core::Error::Remote("서버에서 점검 내용을 읽지 못했습니다(sh 로 점검 스크립트를 실행하지 못했습니다).".into()));
-    }
-    Ok(report(&facts, fw.as_ref(), admin, privileged, notes))
-}
-
-/// Judge the output of [`KISA_SCRIPT`] without a firewall reading (for tests that run the script themselves).
-pub fn judge_kisa(out: &str) -> SecurityReport {
+/// Judge what [`KISA_SCRIPT`] printed; `None` when it printed none of the items.
+pub(crate) fn judged(out: &str, fw: Option<&FirewallStatus>, admin: Admin, privileged: bool) -> Option<SecurityReport> {
     let f = parse(out);
-    let admin = if f.root { Admin::Root } else { Admin::NeedPassword };
-    report(&f, None, admin, f.root, Vec::new())
+    (!f.items.is_empty()).then(|| report(&f, fw, admin, privileged, Vec::new()))
 }
 
 #[cfg(test)]

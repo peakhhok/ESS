@@ -942,14 +942,12 @@ pub(crate) fn identity_checks(f: &Facts, c: &mut Vec<Check>) {
     if !dup.is_empty() {
         c.push(
             check(Grade::Warn, "UID 가 같은 계정이 있습니다", format!("{}\n시스템은 같은 UID 를 한 사람으로 보므로, 한 계정으로 다른 계정의 파일과 프로세스를 마음대로 다룹니다. 누가 무엇을 했는지 기록으로도 구분되지 않습니다.", dup.join("\n")))
-                .fix("sudo usermod -u 새UID 계정 (그 계정 소유의 파일은 sudo find / -xdev -uid 옛UID -exec chown 계정 {} + 로 함께 바꾸세요)"),
-        );
+                .fix("sudo usermod -u 새UID 계정 (그 계정 소유의 파일은 sudo find / -xdev -uid 옛UID -exec chown 계정 {} + 로 함께 바꾸세요)").kisa(10));
     }
     if !f.path_dot.is_empty() {
         c.push(
             check(Grade::Warn, "root 의 PATH 에 현재 폴더(.)나 빈 항목이 들어 있습니다", format!("{}\nPATH 에 '.' 이나 빈 항목(::)이 있으면 어느 폴더에서든 그 폴더의 같은 이름 파일(예: ls)이 먼저 실행됩니다. 누군가 심어 둔 프로그램이 root 권한으로 돌 수 있습니다.", f.path_dot.join("\n")))
-                .fix("해당 줄에서 '.' 과 빈 항목을 지우거나 PATH 의 맨 뒤로 옮기세요."),
-        );
+                .fix("해당 줄에서 '.' 과 빈 항목을 지우거나 PATH 의 맨 뒤로 옮기세요.").kisa(14));
     }
     if let Some((m, owner)) = &f.root_home {
         if m & 0o022 != 0 || !owner.starts_with("root:") {
@@ -964,8 +962,7 @@ pub(crate) fn identity_checks(f: &Facts, c: &mut Vec<Check>) {
     if !trust.is_empty() {
         c.push(
             check(Grade::Warn, ".rhosts / hosts.equiv 로 접속을 믿어 주는 설정이 있습니다", format!("{}\n비밀번호 없이 다른 호스트·사용자를 믿어 주는 옛 방식(r 계열 서비스)입니다. 요즘에는 쓸 이유가 거의 없고, 한 곳이 뚫리면 번져 갑니다.", trust.join("\n")))
-                .fix("파일을 지우세요(sudo rm /etc/hosts.equiv ~/.rhosts). r 계열 서비스(rsh·rlogin)도 쓰지 않는지 확인하세요."),
-        );
+                .fix("파일을 지우세요(sudo rm /etc/hosts.equiv ~/.rhosts). r 계열 서비스(rsh·rlogin)도 쓰지 않는지 확인하세요.").kisa(27));
     }
 }
 
@@ -1020,8 +1017,7 @@ pub(crate) fn dev_and_log_checks(f: &Facts, c: &mut Vec<Check>) {
     if !f.dev_files.is_empty() {
         c.push(
             check(Grade::Warn, "/dev 안에 장치가 아닌 일반 파일이 있습니다", format!("{}\n/dev 에는 장치 파일만 있어야 합니다. 공격자가 도구나 백도어를 숨기는 곳으로 자주 쓰입니다.", f.dev_files.join("\n")))
-                .fix("무엇인지 확인하세요(ls -l, file). 직접 만든 것이 아니면 지우고, 침입 가능성을 의심해 로그를 살펴보세요."),
-        );
+                .fix("무엇인지 확인하세요(ls -l, file). 직접 만든 것이 아니면 지우고, 침입 가능성을 의심해 로그를 살펴보세요.").kisa(26));
     }
     let mut bad: Vec<String> = f.log_ww.iter().map(|p| format!("{p} (누구나 수정 가능)")).collect();
     if let Some((m, o)) = &f.log_dir {
@@ -1033,15 +1029,13 @@ pub(crate) fn dev_and_log_checks(f: &Facts, c: &mut Vec<Check>) {
         c.push(
             check(Grade::Warn, "로그 파일·폴더의 권한이 느슨합니다", format!("{}\n로그를 아무나 고치거나 지울 수 있으면 침입 흔적을 지울 수 있어 사고 뒤에 되짚을 수 없습니다.", bad.join("\n")))
                 .fix("sudo chmod o-w 파일 (폴더는 sudo chmod 755 /var/log)")
-                .maybe(chmod_remedy("쓰기 권한 줄이기", &f.log_ww.iter().map(|p| (p.clone(), "o-w")).collect::<Vec<_>>())),
-        );
+                .maybe(chmod_remedy("쓰기 권한 줄이기", &f.log_ww.iter().map(|p| (p.clone(), "o-w")).collect::<Vec<_>>())).kisa(67));
     } else if f.log_dir.is_some() {
-        c.push(check(Grade::Good, "로그 폴더(/var/log)와 로그 파일의 권한이 정상입니다", ""));
+        c.push(check(Grade::Good, "로그 폴더(/var/log)와 로그 파일의 권한이 정상입니다", "").kisa(67));
     }
     if f.logging.as_deref() == Some("volatile") {
         c.push(
             check(Grade::Info, "로그가 재부팅하면 사라집니다 (로그 서비스 없음, 저널이 메모리에만 있음)", "rsyslog 같은 로그 서비스가 없고 systemd 저널도 /var/log/journal 이 없어 메모리에만 쌓입니다. 재부팅이나 침입 뒤 되짚을 기록이 남지 않습니다.")
-                .fix("sudo mkdir -p /var/log/journal && sudo systemctl restart systemd-journald (또는 rsyslog 설치)"),
-        );
+                .fix("sudo mkdir -p /var/log/journal && sudo systemctl restart systemd-journald (또는 rsyslog 설치)").kisa(66));
     }
 }

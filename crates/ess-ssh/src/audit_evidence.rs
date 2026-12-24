@@ -605,7 +605,7 @@ mod tests {
         std::fs::write(&shadow, "root:$y$j9T$secretsecret:20000:0:99999:7:::\nann:$6$saltsalt$hashhash:19000:0:90:7:::\nbob::19000:0:99999:7:::\ndaemon:*:19000:0:99999:7:::\nbig:!locked:19000::::::\nbroken line\n").unwrap();
         let facts = Facts::default();
         let answer = |title: &str, password: bool| {
-            let c = Check { grade: Grade::Info, title: title.to_string(), detail: String::new(), fix: None, page: None, tool: None, remedies: Vec::new(), evidence: None };
+            let c = Check { grade: Grade::Info, title: title.to_string(), detail: String::new(), fix: None, page: None, tool: None, remedies: Vec::new(), covers: 0, merged: Vec::new(), evidence: None };
             let e = if password { password_evidence(&facts, &c) } else { accounts_evidence(&facts, &c) };
             let command = e.expect(title).command;
             assert!(!command.contains("awk"), "{command}");

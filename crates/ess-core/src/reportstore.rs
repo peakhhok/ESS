@@ -44,7 +44,8 @@ pub struct Meta {
     pub warn: u32,
     pub bad: u32,
     pub unknown: u32,
-    /// The checklist, when it is not ESS's own (`kisa-unix`); scores of different checklists are not compared.
+    /// `linux` on a Linux report that holds the KISA items; scores counted differently are not compared.
+    /// (`kisa-unix`: a KISA-only report of a test build.)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub standard: Option<String>,
 }
@@ -161,7 +162,7 @@ pub fn latest(root: &Path, key: &SecretKey) -> Vec<Info> {
         // checklist are passed over, so that a server's score does not jump when one was run
         for n in names(&dir).iter().rev().take(30) {
             if let Ok(st) = open_file(key, &dir.join(format!("{n}.essrpt"))) {
-                if st.meta.standard.is_some() {
+                if st.meta.standard.as_deref() == Some("kisa-unix") {
                     continue;
                 }
                 out.push(Info { id: format!("{s}/{n}"), meta: st.meta });
@@ -231,12 +232,17 @@ mod tests {
         let l = latest(d.path(), &k);
         assert_eq!(l.iter().map(|i| (i.meta.server_id.as_str(), i.meta.at)).collect::<Vec<_>>(), [("web", 200), ("db", 150)], "one newest report per server");
         assert!(latest(d.path(), &key(4)).is_empty());
-        // a report of another checklist is listed, but it is not the server's "latest score"
+        // a KISA-only report is listed, but it is not the server's "latest score"
         let other = Meta { standard: Some("kisa-unix".into()), ..meta("web", 300, 10) };
         let c = save(d.path(), &k, &other, &json!({})).unwrap();
         assert_eq!(list(d.path(), &k, Some("web")).len(), 3);
         assert_eq!(latest(d.path(), &k)[0].meta.at, 200);
         delete(d.path(), &c).unwrap();
+        // today's Linux report carries a mark of its own and is the latest like any other
+        let now = Meta { standard: Some("linux".into()), ..meta("web", 400, 60) };
+        let n = save(d.path(), &k, &now, &json!({})).unwrap();
+        assert_eq!(latest(d.path(), &k)[0].meta.at, 400);
+        delete(d.path(), &n).unwrap();
         let (m, r) = read(d.path(), &k, &a).unwrap();
         assert_eq!((m.score, r["sections"][0].as_str()), (70, Some("첫째")));
         let disk = fs::read(d.path().join(format!("{a}.essrpt"))).unwrap();

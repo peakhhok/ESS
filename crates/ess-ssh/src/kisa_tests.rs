@@ -12,7 +12,8 @@ fn item(n: u8, lines: &[&str]) -> String {
 }
 
 fn judged(uid: u32, items: &str) -> SecurityReport {
-    judge_kisa(&format!("ESS_KISA=1\nESS_UID={uid}\nESS_OS=Test Linux\nESS_KERNEL=1.0\n{items}@END\n"))
+    let f = parse(&format!("ESS_KISA=1\nESS_UID={uid}\nESS_OS=Test Linux\nESS_KERNEL=1.0\n{items}@END\n"));
+    report(&f, None, if f.root { Admin::Root } else { Admin::NeedPassword }, f.root, Vec::new())
 }
 
 fn get(r: &SecurityReport, code: &str) -> Check {
@@ -27,7 +28,6 @@ fn one(n: u8, lines: &[&str]) -> Check {
 fn every_item_is_in_the_report_and_in_the_script() {
     let r = judged(0, "");
     assert_eq!(r.sections.iter().map(|s| s.checks.len()).sum::<usize>(), 67);
-    assert_eq!(r.standard.as_deref(), Some(KISA_STANDARD));
     assert!(r.ratio);
     for n in 1..=67 {
         assert!(KISA_SCRIPT.contains(&format!("\nu{n:02}() {{")), "kisa.sh has no u{n:02}");

@@ -233,8 +233,14 @@ export function renderDashboard(container: HTMLElement, ov: Overview, go: DashGo
     if (l.status === "fulfilled") latest = new Map(l.value.map((x) => [x.server_id, x]));
     if (v.status === "fulfilled") vault = v.value;
     if (a.status === "fulfilled") recent = a.value;
-    // Linux servers only, as everything here; one checklist only, so that a KISA score does not bend the trend
-    if (hs.status === "fulfilled") history = hs.value.filter((x) => !x.standard && servers.some((s) => s.id === x.server_id));
+    // Linux servers only, as everything here; a server's line is drawn from the reports scored the same way as its
+    // newest one (older reports took points off, today's count the share that passes), so that it does not jump
+    if (hs.status === "fulfilled") {
+      const mine = hs.value.filter((x) => x.standard !== "kisa-unix" && servers.some((s) => s.id === x.server_id));
+      const newest = new Map<string, SavedReportInfo>();
+      for (const x of mine) if (x.at >= (newest.get(x.server_id)?.at ?? 0)) newest.set(x.server_id, x);
+      history = mine.filter((x) => x.standard === newest.get(x.server_id)?.standard);
+    }
     vulnViews = new Map();
     vv.forEach((r, i) => { if (r.status === "fulfilled" && r.value.report) vulnViews.set(servers[i].id, r.value); });
     if (edition === "host" && orgIsHost) { const o = await loadOrgForDashboard(); if (board.isConnected) org = o; } else org = null;

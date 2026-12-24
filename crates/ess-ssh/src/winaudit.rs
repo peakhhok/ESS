@@ -717,6 +717,8 @@ fn check(code: &str, title: &str, weight: char, fix: &str, it: Item) -> Check {
         page: None,
         tool: None,
         remedies: Vec::new(),
+        covers: 0,
+        merged: Vec::new(),
         evidence: Some(Evidence { command: it.command.to_string(), lines: it.lines, note: Some(format!("중요도 {weight} (KISA 2026 상세가이드)")), files: Vec::new() }),
     }
 }

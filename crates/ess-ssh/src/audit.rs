@@ -49,6 +49,12 @@ pub struct Check {
     /// Fixes the app can apply from this report (button, preview, safe procedure).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub remedies: Vec<crate::remedy::Remedy>,
+    /// The KISA item that judges the same thing (0: none); used while the two are put together (`merge.rs`).
+    #[serde(skip)]
+    pub covers: u8,
+    /// Titles of ESS findings folded into this item: a mark made on one of them is not "gone".
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub merged: Vec<String>,
     /// The command that shows the same thing and what the server answered ("근거").
     #[serde(skip_serializing_if = "Option::is_none")]
     pub evidence: Option<Evidence>,
@@ -74,7 +80,7 @@ pub struct SecurityReport {
     /// The score is the share of judged items that pass (the Windows report), not points taken off.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub ratio: bool,
-    /// Which checklist a Linux report follows: absent for ESS's own, `kisa-unix` for the KISA items.
+    /// `linux` on a Linux report that holds the KISA items too (`merge.rs`); absent on a Windows report.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub standard: Option<String>,
     pub good: u32,
@@ -1232,10 +1238,14 @@ pub(crate) fn cover(fw: Option<&FirewallStatus>, port: u16, proto: &str) -> Cove
 // ---------------------------------------------------------------------------------------------
 
 fn check(grade: Grade, title: impl Into<String>, detail: impl Into<String>) -> Check {
-    Check { grade, title: title.into(), detail: detail.into(), fix: None, page: None, tool: None, remedies: Vec::new(), evidence: None }
+    Check { grade, title: title.into(), detail: detail.into(), fix: None, page: None, tool: None, remedies: Vec::new(), covers: 0, merged: Vec::new(), evidence: None }
 }
 
 impl Check {
+    fn kisa(mut self, item: u8) -> Self {
+        self.covers = item;
+        self
+    }
     fn fix(mut self, text: &str) -> Self {
         self.fix = Some(text.to_string());
         self
@@ -1336,6 +1346,9 @@ fn ssh_section(ssh: Option<&SshdStatus>, privileged: bool) -> Section {
                 if matches!(grade, Grade::Warn | Grade::Bad) && c.remedies.is_empty() {
                     c = c.fix("서버 목록에서 이 서버를 우클릭 → 'SSH 설정'에서 값을 골라 바꿀 수 있습니다(바꾸기 전 백업, 실패하면 자동 복구).");
                 }
+                if f.title.starts_with("root") {
+                    c = c.kisa(1);
+                }
                 checks.push(c);
             }
             extra::ssh_extra_checks(ssh, &mut checks);
@@ -1408,6 +1421,9 @@ fn firewall_section(fw: Option<&FirewallStatus>) -> Section {
             }
         }
     }
+    for c in checks.iter_mut().filter(|c| !c.title.starts_with("방화벽 규칙 ")) {
+        c.covers = 28;
+    }
     Section { id: "firewall".into(), title: "방화벽".into(), checks }
 }
 
@@ -1462,9 +1478,9 @@ fn mode_text(m: u32) -> String {
 fn accounts_section(f: &Facts, login_user: &str) -> Section {
     let mut c = Vec::new();
     if f.uid0.is_empty() {
-        c.push(check(Grade::Good, "root 말고 관리자(UID 0) 계정이 없습니다", ""));
+        c.push(check(Grade::Good, "root 말고 관리자(UID 0) 계정이 없습니다", "").kisa(5));
     } else {
-        c.push(check(Grade::Bad, format!("root 와 같은 권한(UID 0)을 가진 계정이 있습니다: {}", list(&f.uid0, 5)), "UID 0 계정은 root 와 똑같이 무엇이든 할 수 있습니다. 직접 만든 게 아니라면 침입으로 생긴 계정일 수 있습니다.").fix("계정 목록(/etc/passwd)을 확인하고, 필요 없으면 지우거나 UID 를 바꾸세요."));
+        c.push(check(Grade::Bad, format!("root 와 같은 권한(UID 0)을 가진 계정이 있습니다: {}", list(&f.uid0, 5)), "UID 0 계정은 root 와 똑같이 무엇이든 할 수 있습니다. 직접 만든 게 아니라면 침입으로 생긴 계정일 수 있습니다.").fix("계정 목록(/etc/passwd)을 확인하고, 필요 없으면 지우거나 UID 를 바꾸세요.").kisa(5));
     }
     if !f.shadow {
         c.push(check(Grade::Unknown, "비밀번호가 비어 있는 계정을 확인하지 못했습니다", "/etc/shadow 는 관리자 권한이 있어야 읽을 수 있습니다."));
@@ -1487,10 +1503,10 @@ fn accounts_section(f: &Facts, login_user: &str) -> Section {
     admins.sort();
     admins.dedup();
     if !admins.is_empty() {
-        c.push(check(Grade::Info, format!("관리자(sudo) 권한을 가진 계정: {}", list(&admins, 6)), "꼭 필요한 사람만 있는지 확인하세요."));
+        c.push(check(Grade::Info, format!("관리자(sudo) 권한을 가진 계정: {}", list(&admins, 6)), "꼭 필요한 사람만 있는지 확인하세요.").kisa(8));
     }
     if !f.login_users.is_empty() {
-        c.push(check(Grade::Info, format!("로그인할 수 있는 일반 계정 {}개: {}", f.login_users.len(), list(&f.login_users, 6)), "쓰지 않는 계정은 잠그거나 지우는 것이 좋습니다."));
+        c.push(check(Grade::Info, format!("로그인할 수 있는 일반 계정 {}개: {}", f.login_users.len(), list(&f.login_users, 6)), "쓰지 않는 계정은 잠그거나 지우는 것이 좋습니다.").kisa(7));
     }
 
     // permissions of the files that matter
@@ -1513,14 +1529,33 @@ fn accounts_section(f: &Facts, login_user: &str) -> Section {
         bad_perm.extend(f.world_writable.iter().map(|p| format!("{p} (누구나 수정 가능)")));
         perm_fix.extend(f.world_writable.iter().map(|p| (p.clone(), "o-w")));
     }
+    // (the KISA item that looks at this file, 0 for the files no item looks at: each group becomes one line)
+    let item_of = |line: &str| match line.split(' ').next().unwrap_or("") {
+        "/etc/passwd" => 16,
+        "/etc/shadow" => 18,
+        "/etc/hosts" => 19,
+        "/etc/rsyslog.conf" => 21,
+        "/etc/services" => 22,
+        "/etc/sudoers" => 63,
+        _ if line.ends_with("(누구나 수정 가능)") => 25,
+        _ => 0,
+    };
     if bad_perm.is_empty() {
         if f.perms.is_empty() {
             c.push(check(Grade::Unknown, "중요 파일의 권한을 확인하지 못했습니다", ""));
         } else {
-            c.push(check(Grade::Good, "중요 파일(/etc/passwd·shadow·group·sudoers·sshd_config·hosts·services·rsyslog.conf)의 권한이 정상입니다", ""));
+            c.push(check(Grade::Good, "중요 파일(/etc/passwd·shadow·group·sudoers·sshd_config·hosts·services·rsyslog.conf)의 권한이 정상입니다", "").kisa(16));
         }
     } else {
-        c.push(check(Grade::Bad, "권한이 위험하게 열려 있는 중요 파일이 있습니다", bad_perm.join("\n")).fix("예: sudo chmod 640 /etc/shadow · sudo chmod 644 /etc/passwd · sudo chmod 440 /etc/sudoers").maybe(chmod_remedy("권한 줄이기", &perm_fix)));
+        let groups: Vec<(u8, Vec<String>)> = [16, 18, 19, 21, 22, 63, 25, 0].iter().map(|n| (*n, bad_perm.iter().filter(|l| item_of(l) == *n).cloned().collect::<Vec<_>>())).filter(|(_, l)| !l.is_empty()).collect();
+        let several = groups.len() > 1;
+        for (item, lines) in groups {
+            // (a mark is kept by title: the file names only tell the lines apart when there is more than one)
+            let names: Vec<String> = lines.iter().filter_map(|l| l.split(' ').next()).map(str::to_string).collect();
+            let title = if several { format!("권한이 위험하게 열려 있는 중요 파일이 있습니다: {}", list(&names, 3)) } else { "권한이 위험하게 열려 있는 중요 파일이 있습니다".to_string() };
+            let fixes: Vec<(String, &'static str)> = perm_fix.iter().filter(|(p, _)| lines.iter().any(|l| l.split(' ').next() == Some(p.as_str()))).cloned().collect();
+            c.push(check(Grade::Bad, title, lines.join("\n")).fix("예: sudo chmod 640 /etc/shadow · sudo chmod 644 /etc/passwd · sudo chmod 440 /etc/sudoers").maybe(chmod_remedy("권한 줄이기", &fixes)).kisa(item));
+        }
     }
 
     // ~/.ssh
@@ -1561,14 +1596,21 @@ fn accounts_section(f: &Facts, login_user: &str) -> Section {
     }
     extra::host_key_check(f, &mut c);
     extra::sshd_conf_d_check(f, &mut c);
-    extra::home_perm_check(f, &mut c);
+    tagged(&mut c, 31, |c| extra::home_perm_check(f, c));
     extra::plain_key_check(f, &mut c);
     extra::identity_checks(f, &mut c);
-    extra::login_file_checks(f, &mut c);
+    tagged(&mut c, 24, |c| extra::login_file_checks(f, c));
     if !f.suid_odd.is_empty() {
-        c.push(check(Grade::Warn, "일반적인 위치 밖에 setuid 파일이 있습니다", f.suid_odd.join("\n")).fix("직접 설치한 프로그램이 아니라면 확인하세요. 필요 없으면 sudo chmod u-s 파일"));
+        c.push(check(Grade::Warn, "일반적인 위치 밖에 setuid 파일이 있습니다", f.suid_odd.join("\n")).fix("직접 설치한 프로그램이 아니라면 확인하세요. 필요 없으면 sudo chmod u-s 파일").kisa(23));
     }
     Section { id: "accounts".into(), title: "계정 · 권한".into(), checks: c }
+}
+
+/// Run one of the extra checks and mark what it adds with the KISA item that judges the same thing.
+fn tagged(c: &mut Vec<Check>, item: u8, add: impl FnOnce(&mut Vec<Check>)) {
+    let from = c.len();
+    add(c);
+    c[from..].iter_mut().for_each(|c| c.covers = item);
 }
 
 fn threshold_text(f: &Facts) -> String {
@@ -1591,16 +1633,16 @@ fn password_section(f: &Facts, pw_login: Option<bool>) -> Section {
     let warn_age = days("PASS_WARN_AGE").map(|d| format!(" 만료 {d}일 전부터 알려 줍니다.")).unwrap_or_default();
     // how long a password lives
     match max {
-        Some(m) if (1..99999).contains(&m) => c.push(check(Grade::Good, format!("비밀번호는 {m}일마다 바꾸게 되어 있습니다"), format!("새로 만드는 계정과 비밀번호를 바꿀 때 적용되는 기본값입니다.{warn_age}"))),
+        Some(m) if (1..99999).contains(&m) => c.push(check(Grade::Good, format!("비밀번호는 {m}일마다 바꾸게 되어 있습니다"), format!("새로 만드는 계정과 비밀번호를 바꿀 때 적용되는 기본값입니다.{warn_age}")).kisa(2)),
         _ => c.push(check(
             Grade::Info,
             "비밀번호가 만료되지 않습니다 (최대 사용 기간 없음)",
             "새 계정의 기본값(PASS_MAX_DAYS)이 무제한입니다. 요즘 권장은 '주기적으로 바꾸기'보다 길고 겹치지 않는 비밀번호 + 유출이 의심될 때 바꾸기입니다. 주기를 두고 싶다면 /etc/login.defs 의 PASS_MAX_DAYS 와 기존 계정의 `sudo chage -M 일수 계정` 을 쓰세요.",
-        )),
+        ).kisa(2)),
     }
     // each account (needs administrator rights to read /etc/shadow)
     if !f.shadow {
-        c.push(check(Grade::Unknown, "계정별 비밀번호 만료·암호 방식을 확인하지 못했습니다", "/etc/shadow 는 관리자 권한이 있어야 읽을 수 있습니다. 접속 계정에 sudo 권한이 있어야 합니다(비밀번호를 묻는 sudo 라면 계정 관리에서 접속 계정의 비밀번호를 보관해 주세요)."));
+        c.push(check(Grade::Unknown, "계정별 비밀번호 만료·암호 방식을 확인하지 못했습니다", "/etc/shadow 는 관리자 권한이 있어야 읽을 수 있습니다. 접속 계정에 sudo 권한이 있어야 합니다(비밀번호를 묻는 sudo 라면 계정 관리에서 접속 계정의 비밀번호를 보관해 주세요).").kisa(2));
     } else if f.pw_accts.is_empty() {
         c.push(check(Grade::Info, "비밀번호로 로그인할 수 있는 계정이 없습니다", "비밀번호가 잠겨 있거나 로그인 셸이 없는 계정뿐입니다."));
     } else {
@@ -1623,15 +1665,15 @@ fn password_section(f: &Facts, pw_login: Option<bool>) -> Section {
             c.push(check(Grade::Warn, format!("비밀번호 사용 기간이 지난 계정이 있습니다: {}", list(&expired, 5)), "다음 로그인 때 바꾸라고 하거나, 설정에 따라 로그인이 막힐 수 있습니다.").fix("sudo passwd 계정이름 (바꾸기) 또는 sudo chage -M 99999 계정이름 (기간 없애기)"));
         }
         if !weak_hash.is_empty() {
-            c.push(check(Grade::Bad, format!("약한 방식으로 저장된 비밀번호가 있습니다: {}", list(&weak_hash, 5)), "MD5·DES 로 저장된 비밀번호는 유출되면 빠르게 풀립니다.").fix("sudo passwd 계정이름 으로 다시 설정하면 새 방식(SHA-512/yescrypt)으로 저장됩니다."));
+            c.push(check(Grade::Bad, format!("약한 방식으로 저장된 비밀번호가 있습니다: {}", list(&weak_hash, 5)), "MD5·DES 로 저장된 비밀번호는 유출되면 빠르게 풀립니다.").fix("sudo passwd 계정이름 으로 다시 설정하면 새 방식(SHA-512/yescrypt)으로 저장됩니다.").kisa(13));
         }
         if never.is_empty() && expired.is_empty() {
-            c.push(check(Grade::Good, "모든 로그인 계정에 비밀번호 만료 기간이 있습니다", ""));
+            c.push(check(Grade::Good, "모든 로그인 계정에 비밀번호 만료 기간이 있습니다", "").kisa(2));
         } else if !never.is_empty() {
-            c.push(check(Grade::Info, format!("비밀번호가 만료되지 않는 계정: {}", list(&never, 6)), "이 계정들은 비밀번호 사용 기간이 무제한입니다. 의도한 것이면 그대로 두어도 됩니다.").fix("기간을 두려면 sudo chage -M 90 계정이름"));
+            c.push(check(Grade::Info, format!("비밀번호가 만료되지 않는 계정: {}", list(&never, 6)), "이 계정들은 비밀번호 사용 기간이 무제한입니다. 의도한 것이면 그대로 두어도 됩니다.").fix("기간을 두려면 sudo chage -M 90 계정이름").kisa(2));
         }
         if weak_hash.is_empty() {
-            c.push(check(Grade::Good, "비밀번호가 안전한 방식(SHA-512/yescrypt 등)으로 저장되어 있습니다", ""));
+            c.push(check(Grade::Good, "비밀번호가 안전한 방식(SHA-512/yescrypt 등)으로 저장되어 있습니다", "").kisa(13));
         }
     }
     // new passwords: strength rules
@@ -1640,20 +1682,19 @@ fn password_section(f: &Facts, pw_login: Option<bool>) -> Section {
         let d = f.pwq.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join(", ");
         let d = if d.is_empty() { "기본 규칙(8자 이상, 흔한 단어·사전 단어 거부)".to_string() } else { d };
         match minlen {
-            Some(m) if m < 8 => c.push(check(weak(Grade::Warn), format!("비밀번호 최소 길이가 짧습니다 ({m}자)"), format!("{d}\n8자 미만은 쉽게 풀립니다. 12자 이상을 권장합니다.")).fix("/etc/security/pwquality.conf 에서 minlen = 12")),
-            Some(m) if m < 12 => c.push(check(Grade::Info, format!("비밀번호 검사가 켜져 있습니다 (최소 {m}자)"), format!("{d}\n12자 이상이면 더 안전합니다."))),
-            _ => c.push(check(Grade::Good, "새 비밀번호의 강도를 검사합니다 (pwquality)", d)),
+            Some(m) if m < 8 => c.push(check(weak(Grade::Warn), format!("비밀번호 최소 길이가 짧습니다 ({m}자)"), format!("{d}\n8자 미만은 쉽게 풀립니다. 12자 이상을 권장합니다.")).fix("/etc/security/pwquality.conf 에서 minlen = 12").kisa(2)),
+            Some(m) if m < 12 => c.push(check(Grade::Info, format!("비밀번호 검사가 켜져 있습니다 (최소 {m}자)"), format!("{d}\n12자 이상이면 더 안전합니다.")).kisa(2)),
+            _ => c.push(check(Grade::Good, "새 비밀번호의 강도를 검사합니다 (pwquality)", d).kisa(2)),
         }
     } else {
         c.push(
-            check(weak(Grade::Warn), "새 비밀번호의 강도를 검사하지 않습니다", "짧거나 흔한 비밀번호도 그대로 만들 수 있습니다.").fix("sudo apt install libpam-pwquality (Debian·Ubuntu) / sudo dnf install libpwquality (RHEL 계열) 후 /etc/security/pwquality.conf 에서 minlen = 12"),
-        );
+            check(weak(Grade::Warn), "새 비밀번호의 강도를 검사하지 않습니다", "짧거나 흔한 비밀번호도 그대로 만들 수 있습니다.").fix("sudo apt install libpam-pwquality (Debian·Ubuntu) / sudo dnf install libpwquality (RHEL 계열) 후 /etc/security/pwquality.conf 에서 minlen = 12").kisa(2));
     }
     // reuse
     if f.pw_history {
-        c.push(check(Grade::Good, "이전에 쓴 비밀번호를 다시 쓰지 못하게 기억합니다", ""));
+        c.push(check(Grade::Good, "이전에 쓴 비밀번호를 다시 쓰지 못하게 기억합니다", "").kisa(2));
     } else {
-        c.push(check(Grade::Info, "같은 비밀번호를 다시 쓰는 것을 막지 않습니다 (선택)", "pam_pwhistory 의 remember=5 같은 설정으로 최근 비밀번호 재사용을 막을 수 있습니다. 비밀번호를 주기적으로 바꾸게 할 때 의미가 큽니다."));
+        c.push(check(Grade::Info, "같은 비밀번호를 다시 쓰는 것을 막지 않습니다 (선택)", "pam_pwhistory 의 remember=5 같은 설정으로 최근 비밀번호 재사용을 막을 수 있습니다. 비밀번호를 주기적으로 바꾸게 할 때 의미가 큽니다.").kisa(2));
     }
     Section { id: "password".into(), title: "비밀번호 정책".into(), checks: c }
 }
@@ -1664,21 +1705,20 @@ fn login_section(f: &Facts, pw_login: Option<bool>) -> Section {
     // faillock: a recommendation, never a warning (fail2ban or key-only SSH cover most of it)
     if f.faillock_pam {
         let t = threshold_text(f);
-        c.push(check(Grade::Good, "로그인 실패 횟수 제한(faillock)이 켜져 있습니다", if t.is_empty() { "PAM 에 설정되어 있습니다.".to_string() } else { t }));
+        c.push(check(Grade::Good, "로그인 실패 횟수 제한(faillock)이 켜져 있습니다", if t.is_empty() { "PAM 에 설정되어 있습니다.".to_string() } else { t }).kisa(3));
     } else if f.f2b_bin && f.f2b_active.as_deref() == Some("active") && f.f2b_jails.as_deref().map_or(true, |j| j.contains("sshd")) {
         c.push(check(
             Grade::Info,
             "로그인 실패 횟수 제한(faillock): 없어도 fail2ban 이 SSH 를 지키고 있습니다 (선택)",
             "둘 다 '실패를 반복하면 막는다'는 비슷한 일을 하지만 지키는 곳이 다릅니다. fail2ban 은 SSH 접속 실패가 쌓인 주소(IP)를 방화벽으로 막고, faillock 은 서버 안의 계정(콘솔·su·sudo 비밀번호 포함)을 잠깐 잠급니다. SSH 만 인터넷에 열려 있다면 fail2ban 하나로 충분하고, 둘을 함께 쓰면 더 촘촘할 뿐 필수는 아닙니다.",
-        ));
+        ).kisa(3));
     } else if pw_login == Some(false) {
-        c.push(check(Grade::Info, "로그인 실패 횟수 제한(faillock): 설정하지 않아도 됩니다 (SSH 가 키 전용)", "SSH 가 키 전용이라 비밀번호 대입 공격이 통하지 않으므로 영향은 작습니다. 콘솔·su·sudo 비밀번호에는 적용되지 않는 점만 알아 두세요."));
+        c.push(check(Grade::Info, "로그인 실패 횟수 제한(faillock): 설정하지 않아도 됩니다 (SSH 가 키 전용)", "SSH 가 키 전용이라 비밀번호 대입 공격이 통하지 않으므로 영향은 작습니다. 콘솔·su·sudo 비밀번호에는 적용되지 않는 점만 알아 두세요.").kisa(3));
     } else {
         let have = if f.faillock_bin { "faillock 프로그램은 있지만 PAM 에 연결되어 있지 않습니다." } else { "이 서버에는 설정이 없습니다." };
         c.push(
             check(Grade::Info, "로그인 실패 횟수 제한(faillock) 설정을 추천합니다", format!("{have} 비밀번호 로그인이 켜져 있다면 비밀번호를 계속 바꿔 가며 시도하는 공격을 늦추는 데 도움이 됩니다."))
-                .fix("가장 쉬운 방법은 SSH 를 키 전용으로 바꾸는 것입니다(서버 우클릭 → SSH 설정). 비밀번호를 계속 쓴다면 fail2ban 을 설치하거나 PAM 에 pam_faillock 을 설정하세요."),
-        );
+                .fix("가장 쉬운 방법은 SSH 를 키 전용으로 바꾸는 것입니다(서버 우클릭 → SSH 설정). 비밀번호를 계속 쓴다면 fail2ban 을 설치하거나 PAM 에 pam_faillock 을 설정하세요.").kisa(3));
     }
     // fail2ban
     if f.f2b_bin {
@@ -1756,10 +1796,10 @@ fn updates_section(f: &Facts) -> Section {
                 _ => None,
             };
             match (f.security_upgrades, f.upgrades) {
-                (Some(s), Some(u)) if s > 0 => c.push(check(Grade::Warn, format!("보안 업데이트 {s}개가 대기 중입니다 (전체 {u}개)"), "알려진 취약점이 고쳐진 버전이 나와 있습니다.").fix("sudo apt update && sudo apt upgrade")),
-                (Some(_), Some(u)) if u > 0 => c.push(check(Grade::Info, format!("일반 업데이트 {u}개가 대기 중입니다"), "보안 업데이트는 없습니다.").fix("sudo apt upgrade")),
-                (Some(_), Some(_)) => c.push(check(Grade::Good, "대기 중인 업데이트가 없습니다", "")),
-                _ => c.push(check(Grade::Unknown, "업데이트 상태를 확인하지 못했습니다", "")),
+                (Some(s), Some(u)) if s > 0 => c.push(check(Grade::Warn, format!("보안 업데이트 {s}개가 대기 중입니다 (전체 {u}개)"), "알려진 취약점이 고쳐진 버전이 나와 있습니다.").fix("sudo apt update && sudo apt upgrade").kisa(64)),
+                (Some(_), Some(u)) if u > 0 => c.push(check(Grade::Info, format!("일반 업데이트 {u}개가 대기 중입니다"), "보안 업데이트는 없습니다.").fix("sudo apt upgrade").kisa(64)),
+                (Some(_), Some(_)) => c.push(check(Grade::Good, "대기 중인 업데이트가 없습니다", "").kisa(64)),
+                _ => c.push(check(Grade::Unknown, "업데이트 상태를 확인하지 못했습니다", "").kisa(64)),
             }
             if let Some(d) = stale {
                 if d >= 14 {
@@ -1783,7 +1823,7 @@ fn updates_section(f: &Facts) -> Section {
                 "apk" => ("apk version -l '<'", None),
                 _ => ("", None),
             };
-            c.push(check(Grade::Unknown, "대기 중인 업데이트는 이 화면에서 확인하지 못합니다", "저장소에 접속해야 알 수 있어 읽기 전용 점검에서는 건너뜁니다.").fix(&format!("서버에서 직접: {cmd}")));
+            c.push(check(Grade::Unknown, "대기 중인 업데이트는 이 화면에서 확인하지 못합니다", "저장소에 접속해야 알 수 있어 읽기 전용 점검에서는 건너뜁니다.").fix(&format!("서버에서 직접: {cmd}")).kisa(64));
             if let Some(auto) = auto {
                 if f.unatt_bin && f.unatt_on {
                     c.push(check(Grade::Good, format!("자동 업데이트({auto})가 켜져 있습니다"), ""));
@@ -1798,7 +1838,7 @@ fn updates_section(f: &Facts) -> Section {
                 }
             }
         }
-        None => c.push(check(Grade::Unknown, "패키지 관리자를 알 수 없어 업데이트를 확인하지 못했습니다", "")),
+        None => c.push(check(Grade::Unknown, "패키지 관리자를 알 수 없어 업데이트를 확인하지 못했습니다", "").kisa(64)),
     }
     Section { id: "updates".into(), title: "업데이트".into(), checks: c }
 }
@@ -2068,9 +2108,9 @@ fn system_section(f: &Facts) -> Section {
         }
     }
     match f.ntp {
-        _ if na.is_some() => c.push(check(Grade::Info, format!("시간 동기화는 이 환경({})에서는 해당 없음", na.unwrap_or("")), "시계는 이 서버를 돌리는 쪽(호스트)이 맞춥니다. 점수에는 넣지 않았습니다.")),
-        Some(true) => c.push(check(Grade::Good, "시간이 자동으로 맞춰지고 있습니다", "")),
-        Some(false) => c.push(check(Grade::Warn, "시간 동기화가 되고 있지 않습니다", "시간이 틀어지면 로그를 맞춰 보기 어렵고 인증서·2단계 인증이 실패할 수 있습니다.").fix("도구 메뉴에서 chrony 를 설치하거나 sudo timedatectl set-ntp true").tool("chronyc")),
+        _ if na.is_some() => c.push(check(Grade::Info, format!("시간 동기화는 이 환경({})에서는 해당 없음", na.unwrap_or("")), "시계는 이 서버를 돌리는 쪽(호스트)이 맞춥니다. 점수에는 넣지 않았습니다.").kisa(65)),
+        Some(true) => c.push(check(Grade::Good, "시간이 자동으로 맞춰지고 있습니다", "").kisa(65)),
+        Some(false) => c.push(check(Grade::Warn, "시간 동기화가 되고 있지 않습니다", "시간이 틀어지면 로그를 맞춰 보기 어렵고 인증서·2단계 인증이 실패할 수 있습니다.").fix("도구 메뉴에서 chrony 를 설치하거나 sudo timedatectl set-ntp true").tool("chronyc").kisa(65)),
         None => {}
     }
     for (mount, pct) in &f.disks {
@@ -2090,10 +2130,10 @@ fn system_section(f: &Facts) -> Section {
     extra::eol_check(f, &mut c);
     extra::repo_sig_check(f, &mut c);
     extra::auditd_check(f, &mut c);
-    extra::umask_check(f, &mut c);
-    extra::banner_check(f, &mut c);
-    extra::at_check(f, &mut c);
-    extra::session_timeout_check(f, &mut c);
+    tagged(&mut c, 30, |c| extra::umask_check(f, c));
+    tagged(&mut c, 62, |c| extra::banner_check(f, c));
+    tagged(&mut c, 37, |c| extra::at_check(f, c));
+    tagged(&mut c, 12, |c| extra::session_timeout_check(f, c));
     extra::dev_and_log_checks(f, &mut c);
     if c.is_empty() {
         c.push(check(Grade::Unknown, "시스템 설정을 확인하지 못했습니다", ""));
@@ -2218,12 +2258,21 @@ pub(crate) fn build_report(
 /// the server's own state.) The score, the counts and the checklist follow.
 pub fn leave_out_internet_items(r: &mut SecurityReport) {
     for s in r.sections.iter_mut().filter(|s| s.id == "updates") {
-        s.checks.retain(|c| c.title.starts_with("재시작해야 적용되는"));
+        s.checks.retain(|c| c.title.starts_with("재시작해야 적용되는") || c.title.starts_with("U-64 "));
+        for c in s.checks.iter_mut().filter(|c| c.title.starts_with("U-64 ")) {
+            c.grade = Grade::Info;
+            c.detail = "직접 확인: 폐쇄망 모드라 대기 중인 업데이트는 보지 않았습니다. 패치 정책을 세워 주기적으로 적용하는지 확인하세요".into();
+            c.remedies.clear();
+        }
     }
     r.sections.retain(|s| !(s.id == "updates" && s.checks.is_empty()));
     r.baseline.retain(|b| b.section != "updates");
-    let (score, n) = score_of(&r.sections);
-    (r.score, r.good, r.info, r.warn, r.bad, r.unknown) = (score, n[0], n[1], n[2], n[3], n[4]);
+    if r.ratio {
+        crate::merge::tally(r);
+    } else {
+        let (score, n) = score_of(&r.sections);
+        (r.score, r.good, r.info, r.warn, r.bad, r.unknown) = (score, n[0], n[1], n[2], n[3], n[4]);
+    }
     r.notes.push("폐쇄망 모드: 인터넷이 필요한 항목(대기 중인 업데이트·자동 업데이트)은 점검하지 않았습니다.".into());
 }
 
@@ -2245,30 +2294,39 @@ pub async fn security_report(
     let facts_job = async {
         let h = connect(server, key, via, timeouts.connect, false).await?;
         let long = Duration::from_secs(90).max(timeouts.command);
-        let result: Result<(String, bool, Admin)> = async {
+        // several searches over the whole disk
+        let kisa_time = Duration::from_secs(480).max(timeouts.command);
+        let result: Result<(String, bool, Admin, Option<String>)> = async {
             // No password given: an account whose sudo needs none (a sandbox, a lab box) is checked in full anyway.
             // `sudo -n` only asks "may I?" and never reaches the password step, so it cannot count as a failed login
             // (pam_faillock would, on some distributions).
             let passwordless = !want_root && run(&h, "sudo -n true >/dev/null 2>&1 && echo ESS_SUDO_NOPASSWD", &[], timeouts.command).await.is_ok_and(|o| has(&o.stdout, "ESS_SUDO_NOPASSWD"));
             if want_root || passwordless {
                 match run_root(&h, SCRIPT, pw, long).await? {
-                    RootRun::Output(out) => return Ok((out, true, if server.user == "root" { Admin::Root } else { Admin::Sudo })),
+                    RootRun::Output(out) => {
+                        // the KISA items: only now that sudo is known to work, so that a wrong password is not tried twice
+                        let kisa = match run_root(&h, crate::kisa::KISA_SCRIPT, pw, kisa_time).await {
+                            Ok(RootRun::Output(o)) => Some(o),
+                            _ => None,
+                        };
+                        return Ok((out, true, if server.user == "root" { Admin::Root } else { Admin::Sudo }, kisa));
+                    }
                     RootRun::NoAdmin(a) => {
                         // wrong password and the like: still give the user what can be read without it
                         let o = run(&h, "sh -s", lf(SCRIPT).as_bytes(), long).await?;
-                        return Ok((o.stdout, false, a));
+                        return Ok((o.stdout, false, a, kisa_plain(&h, kisa_time).await));
                     }
                 }
             }
             let o = run(&h, "sh -s", lf(SCRIPT).as_bytes(), long).await?;
-            Ok((o.stdout, false, Admin::NeedPassword))
+            Ok((o.stdout, false, Admin::NeedPassword, kisa_plain(&h, kisa_time).await))
         }
         .await;
         let _ = h.disconnect(russh::Disconnect::ByApplication, "", "en").await;
         result
     };
     let (facts_res, ssh_res, fw_res) = tokio::join!(facts_job, sshd_status(server, key, via, pw, timeouts), firewall_status(server, key, via, pw, timeouts));
-    let (out, privileged, admin) = facts_res?;
+    let (out, privileged, admin, kisa_out) = facts_res?;
     let mut notes = Vec::new();
     if !privileged {
         notes.push(match &admin {
@@ -2290,7 +2348,17 @@ pub async fn security_report(
             None
         }
     };
-    Ok(build_report(&parse_facts(&out), ssh.as_ref(), fw.as_ref(), admin, privileged, &server.user, notes))
+    let kisa = kisa_out.and_then(|o| crate::kisa::judged(&o, fw.as_ref(), admin.clone(), privileged));
+    if kisa.is_none() {
+        notes.push("KISA 항목(U-01~U-67)은 점검 스크립트가 끝까지 돌지 않아 이번에는 빠졌습니다. 다시 점검해 보세요.".to_string());
+    }
+    let mut report = build_report(&parse_facts(&out), ssh.as_ref(), fw.as_ref(), admin, privileged, &server.user, notes);
+    crate::merge::put_together(&mut report, kisa);
+    Ok(report)
+}
+
+async fn kisa_plain(h: &crate::conn::Session, limit: Duration) -> Option<String> {
+    run(h, "sh -s", lf(crate::kisa::KISA_SCRIPT).as_bytes(), limit).await.ok().map(|o| o.stdout)
 }
 
 /// The accounts of a server (the 계정 목록 page): the same facts the security report reads, but only the
@@ -2563,7 +2631,9 @@ ESS_SYSCTL=kernel.randomize_va_space 1\nESS_SYSCTL=net.ipv4.ip_forward 1\nESS_NT
         assert!(find(&r, "accounts", "비어 있는").unwrap().grade == Grade::Bad);
         assert!(find(&r, "accounts", "비밀번호 없이 모든 명령을 sudo").unwrap().grade == Grade::Warn);
         assert!(find(&r, "accounts", "비밀번호 없이 모든 명령을 sudo").unwrap().detail.contains("→ hhok 계정 은(는) 비밀번호 없이 어떤 명령이든"));
-        assert!(find(&r, "accounts", "권한이 위험하게").unwrap().detail.contains("/etc/shadow") && find(&r, "accounts", "권한이 위험하게").unwrap().detail.contains("leaky"));
+        // one line per file a KISA item looks at, so that each can be put together with its item
+        let open: String = r.sections.iter().flat_map(|s| &s.checks).filter(|c| c.title.contains("권한이 위험하게")).map(|c| format!("{} {} {}\n", c.covers, c.title, c.detail)).collect();
+        assert!(open.contains("18 ") && open.contains("/etc/shadow") && open.contains("25 ") && open.contains("leaky"), "{open}");
         assert!(find(&r, "accounts", "키 폴더").unwrap().detail.contains("755"));
         assert!(find(&r, "accounts", "setuid").is_some());
         assert!(find(&r, "login", "faillock").unwrap().grade == Grade::Info && find(&r, "login", "faillock").unwrap().title.contains("추천"), "faillock is only ever a recommendation");
@@ -3336,8 +3406,8 @@ ESS_REPOSIG=deb [trusted=yes] http://x.example/repo ./\nESS_AUDITD=missing\nESS_
         let mut c = Vec::new();
         let s = accounts_section(&f, "hhok");
         c.extend(s.checks);
-        let r = &one(&c, "권한이 위험하게").remedies[0];
-        assert_eq!(r.args, ["/etc/shadow:g-w,o-rwx", "/etc/passwd:go-w"], "{r:?}");
+        let args: Vec<String> = c.iter().filter(|c| c.title.contains("권한이 위험하게")).flat_map(|c| c.remedies.iter().flat_map(|r| r.args.clone())).collect();
+        assert_eq!(args, ["/etc/passwd:go-w", "/etc/shadow:g-w,o-rwx"]);
         // the report serialises the buttons for the app
         let v = serde_json::to_value(one(&c, "권한이 위험하게")).unwrap();
         assert_eq!(v["remedies"][0]["kind"], "chmod");

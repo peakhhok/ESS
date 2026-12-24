@@ -2282,15 +2282,8 @@ fn the_security_report_reads_a_real_server_and_says_what_it_could_not_check() {
     let report = |pw: Option<&str>| rt().block_on(ess_ssh::security_report(&f.server, &f.key, &[], pw, Timeouts::default())).unwrap();
     let grade = |r: &ess_ssh::SecurityReport, sec: &str, needle: &str| r.sections.iter().find(|s| s.id == sec).and_then(|s| s.checks.iter().find(|c| c.title.contains(needle))).map(|c| c.grade);
 
-    // The report reads this machine's own sshd settings. Where those refuse passwords altogether there is no
-    // password policy to grade and the section is left out on purpose; CI machines differ in this.
-    let takes_passwords = {
-        let out = std::process::Command::new("/usr/sbin/sshd").arg("-T").output().unwrap();
-        let t = String::from_utf8_lossy(&out.stdout).to_ascii_lowercase();
-        let is = |line: &str| t.lines().any(|l| l == line);
-        !out.status.success() || is("passwordauthentication yes") || (is("kbdinteractiveauthentication yes") && is("usepam yes"))
-    };
-    let wanted: Vec<&str> = ["ssh", "firewall", "accounts", "login", "password", "updates", "ports", "system"].into_iter().filter(|id| takes_passwords || *id != "password").collect();
+    // (the KISA items bring the file and service sections; the password section is there even where passwords are refused)
+    let wanted = ["ssh", "firewall", "accounts", "password", "login", "files", "services", "updates", "ports", "system"];
 
     // With the sudo password everything is read.
     let r = report(Some(SUDO_PW));
@@ -2319,21 +2312,23 @@ fn the_security_report_reads_a_real_server_and_says_what_it_could_not_check() {
     let r = report(None);
     assert!(!r.privileged && r.admin == Admin::NeedPassword, "{:?}", r.admin);
     assert_eq!(grade(&r, "accounts", "sudo 설정"), Some(Grade::Unknown), "{:#?}", r.sections[2]);
-    assert_eq!(grade(&r, "firewall", "방화벽을 확인하지"), Some(Grade::Unknown));
+    // the firewall could not be read by either: one line, the KISA one, which keeps ESS's title
+    let fw = r.sections.iter().flat_map(|s| &s.checks).find(|c| c.title.starts_with("U-28 ")).unwrap();
+    assert!(fw.grade == Grade::Unknown && fw.merged.iter().any(|t| t.contains("방화벽을 확인하지")), "{fw:#?}");
     assert!(r.notes.iter().any(|n| n.contains("비밀번호를 보관")), "{:?}", r.notes);
-    assert!((8..=9).contains(&r.sections.len()), "the readable half is still reported");
+    assert!((10..=11).contains(&r.sections.len()), "the readable half is still reported");
 
     // A wrong password is explained, and the readable half is still reported.
     let r = report(Some("not-the-password"));
     assert!(!r.privileged && r.admin == Admin::WrongPassword, "{:?}", r.admin);
     assert!(r.notes.iter().any(|n| n.contains("맞지 않습니다")), "{:?}", r.notes);
-    assert!((8..=9).contains(&r.sections.len()));
+    assert!((10..=11).contains(&r.sections.len()));
 
     let _ = std::fs::remove_file(&nopw);
 }
 
 #[test]
-fn the_kisa_check_reads_all_67_items_on_a_real_server() {
+fn the_report_holds_all_67_kisa_items_of_a_real_server() {
     use ess_ssh::{Admin, Grade};
     let Some(f) = change_fixture() else { return };
     let user = f.sshd.user.clone();
@@ -2350,7 +2345,7 @@ fn the_kisa_check_reads_all_67_items_on_a_real_server() {
         std::fs::write(format!("{crowd}/{i}"), "x\n").unwrap();
     }
     sh(&format!("chmod 666 {crowd}/*"));
-    let report = |pw: Option<&str>| rt().block_on(ess_ssh::kisa_report(&f.server, &f.key, &[], pw, Timeouts::default()));
+    let report = |pw: Option<&str>| rt().block_on(ess_ssh::security_report(&f.server, &f.key, &[], pw, Timeouts::default()));
     let with = report(Some(SUDO_PW));
     let without = report(None);
     let _ = std::fs::remove_file(&open);
@@ -2361,8 +2356,9 @@ fn the_kisa_check_reads_all_67_items_on_a_real_server() {
     let checks: Vec<_> = r.sections.iter().flat_map(|s| &s.checks).collect();
     let get = |code: &str| *checks.iter().find(|c| c.title.starts_with(code)).unwrap();
     assert!(r.privileged && r.admin == Admin::Sudo, "{:?} {:?}", r.admin, r.notes);
-    assert_eq!(r.standard.as_deref(), Some(ess_ssh::KISA_STANDARD));
-    assert_eq!(checks.len(), 67);
+    assert_eq!(r.standard.as_deref(), Some(ess_ssh::LINUX_STANDARD));
+    assert_eq!(checks.iter().filter(|c| c.title.starts_with("U-")).count(), 67, "{:?}", r.notes);
+    assert!(checks.len() > 67, "ESS's own checks are in the same report");
     for c in &checks {
         eprintln!("{:?} {} | {}", c.grade, c.title, c.detail);
     }
@@ -2376,7 +2372,7 @@ fn the_kisa_check_reads_all_67_items_on_a_real_server() {
     let r = without.unwrap();
     assert!(!r.privileged, "{:?}", r.admin);
     let checks: Vec<_> = r.sections.iter().flat_map(|s| &s.checks).collect();
-    assert_eq!(checks.len(), 67);
+    assert_eq!(checks.iter().filter(|c| c.title.starts_with("U-")).count(), 67, "{:?}", r.notes);
     for code in ["U-15", "U-25", "U-59"] {
         let c = checks.iter().find(|c| c.title.starts_with(code)).unwrap();
         assert!(c.grade != Grade::Good || code == "U-59", "{code}: {}", c.detail);
