@@ -188,6 +188,29 @@ fn a_cut_list_keeps_what_decides() {
     assert_eq!(run("decisive_first 2 \"$found\" '^/opt/' -v"), ["=partial 1", "/etc/passwd", "/opt/a"]);
 }
 
+/// U-25 is decided by what lies in the system directories. A disk with more world-writable files elsewhere than the
+/// search keeps - listed before /etc - must not push those out: the old search did, and called the server "look yourself".
+#[cfg(unix)]
+#[test]
+fn a_crowd_of_open_files_elsewhere_does_not_hide_one_under_etc() {
+    let part = |name: &str| {
+        let start = KISA_SCRIPT.find(&format!("\n{name}() {{")).unwrap();
+        &KISA_SCRIPT[start..start + KISA_SCRIPT[start..].find("\n}\n").unwrap() + 3]
+    };
+    // a find that answers by where it is told to start: one file under /etc, and 30000 elsewhere when the whole disk is
+    // walked (which lists them before it ever reaches /etc)
+    let script = format!(
+        "{}{}{}\nhave() {{ return 0; }}; cmd() {{ :; }}; fact() {{ echo \"=$*\"; }}; line() {{ :; }}; TF=\nfind() {{ case $1 in /etc) echo /etc/open ;; /) i=0; while [ $i -lt 30000 ]; do echo /opt/x/$i; i=$((i+1)); done ;; esac; }}\nMOUNTS=/\nu25\n",
+        part("hunt"),
+        part("decisive_first"),
+        part("u25"),
+    );
+    let out = std::process::Command::new("sh").arg("-c").arg(&script).output().expect("sh");
+    let out = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(out.lines().next(), Some("=ww /etc/open"), "{}", &out[..out.len().min(200)]);
+    assert_eq!(out.lines().count(), 40);
+}
+
 /// Every command the check shows as its evidence can be pasted into a shell as it is: no notes written in, no
 /// stand-ins for a name, no awk.
 #[cfg(unix)]

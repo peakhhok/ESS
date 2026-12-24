@@ -327,7 +327,11 @@ u24() {
 }
 u25() {
   cmd 'sudo find / -xdev -type f -perm -2 -exec ls -l {} \;'
-  _o=$(hunt 20000 -type f -perm -0002 -print)
+  # The system directories are searched first, on their own: what is found there decides the answer, and a server can
+  # hold more such files elsewhere than the search keeps (a CI runner has tens of thousands under /opt), in whichever
+  # order the disk happens to list them
+  _o=$( (MOUNTS='/etc /usr /bin /sbin /lib /lib64 /boot /root'; hunt 5000 -type f -perm -0002 -print)
+        hunt 20000 \( -path /etc -o -path /usr -o -path /bin -o -path /sbin -o -path /lib -o -path /lib64 -o -path /boot -o -path /root \) -prune -o -type f -perm -0002 -print)
   decisive_first 40 "$_o" '^/(etc/|usr/|bin/|sbin/|lib|boot/|root/)' | while IFS= read -r _l; do case "$_l" in '') ;; =*) echo "$_l" ;; *) fact "ww $_l"; line "$_l" ;; esac; done
 }
 u26() {

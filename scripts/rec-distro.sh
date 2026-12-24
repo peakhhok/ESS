@@ -10,7 +10,7 @@ trap 'rm -rf "$work"' EXIT
 {
   echo 'd=$(mktemp -d) || exit 1'
   # a slim container may run nothing but this shell, and it can be under the 1 MB the recorder starts listing at
-  echo 'ballast=$(head -c 3000000 /dev/zero | tr "\0" a)'
+  printf '%s\n' 'ballast=$(head -c 3000000 /dev/zero | tr "\0" a)'
   echo 'cat >"$d/rec.sh" <<'"'"'ESS_REC_EOF'"'"
   cat "$here/crates/ess-ssh/src/rec.sh"
   echo 'ESS_REC_EOF'
