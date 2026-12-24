@@ -187,6 +187,9 @@ export function reportText(name: string, r: SecurityReport, at: number, keys: Ke
 /** What was picked last on each side of the Linux | Windows switch. */
 const lastPick: Record<string, string | null> = { linux: null, windows: null };
 
+/** Leaving a security page forgets the picked server: coming back, nothing is checked until one is clicked. */
+export function forgetSecurityPick() { chosen = null; lastPick.linux = lastPick.windows = null; }
+
 export function renderSecurity(container: HTMLElement, ov: Overview, go: (page: Target, serverId: string, tool?: string) => void, mode: "check" | "saved", hooks: OsHooks) {
   clear(container);
   const savedMode = mode === "saved";

@@ -8,7 +8,7 @@ import { aiIsOpen, mountAi, resetAi, setAiView, toggleAi } from "./aichat";
 import { chooseFirewallServer, renderFirewall } from "./firewallpage";
 import { renderDisks, renderGroups } from "./groupdisk";
 import { chooseSudoServer, chosenSudoServer, renderSudo } from "./sudopage";
-import { chooseSecurityServer, renderSecurity } from "./securitypage";
+import { chooseSecurityServer, forgetSecurityPick, renderSecurity } from "./securitypage";
 import { renderFleet } from "./fleetpage";
 import { presetRotateDue, renderBatch } from "./batchpage";
 import { renderDashboard } from "./dashboard";
@@ -438,9 +438,13 @@ function airgapSwitch(): HTMLElement {
   return sw;
 }
 
+/** The page painted last, to tell a repaint of the same page from leaving it. */
+let shownView: View | null = null;
 function paintContent() {
   if (!overview) return;
   if (workspace && (WORKSPACE_HIDDEN.includes(view) || !memberSignedIn)) view = memberSignedIn ? "servers" : "org";
+  if ((shownView === "security" || shownView === "saved") && view !== shownView) forgetSecurityPick();
+  shownView = view;
   bindWorkspace(overview, reload);
   setAiView(view);
   // servers added with "계정 없이 연결" have no stored login: the pages that work on a server by themselves do not list them
