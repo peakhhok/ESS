@@ -5,6 +5,7 @@ import { api, errText, type ChangeRecord, type RdpHost, type WinError, type WinF
 import { clear, fmtDateTime, h, toast } from "./util";
 import { winFailure } from "./winmanage";
 import { t, tr } from "./i18n";
+import { waiting } from "./waiting";
 
 interface Entry {
   busy: boolean;
@@ -143,9 +144,10 @@ export function createWinFirewall(hooks: { edit: (x: RdpHost) => void }) {
     if (!x) return;
     const e = seen.get(x.id);
     el.append(h("div", { class: "wm-bar" },
-      h("span", { class: "muted" }, e?.changing ? t("적용하고 새로 접속해 확인하는 중…") : e?.busy ? t("서버에서 읽는 중…") : ""),
+      h("span", { class: "muted" }, e?.changing ? t("적용하고 새로 접속해 확인하는 중…") : e?.busy && e.data ? t("서버에서 읽는 중…") : ""),
       h("button", { class: "btn small", type: "button", disabled: !!(e?.busy || e?.changing), onclick: () => void load(x) }, t("새로 고침"))));
     if (!e) return;
+    if (e.busy && !e.data) { el.append(waiting(t("서버에서 읽는 중…"))); return; }
     if (e.message) el.append(h("div", { class: `callout ${e.message.kind === "ok" ? "" : e.message.kind}` }, e.message.text));
     if (e.error) { el.append(winFailure(x, e.error, { edit: hooks.edit, retry: () => load(x) })); return; }
     const d = e.data;

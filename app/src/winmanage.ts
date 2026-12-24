@@ -4,6 +4,7 @@ import { clear, copyText, h, toast } from "./util";
 import { createBoard } from "./board";
 import { fmtBytes } from "./transfers";
 import { t } from "./i18n";
+import { waiting } from "./waiting";
 
 export type WinWhat = "status" | "accounts";
 
@@ -172,10 +173,11 @@ export function createWinManage(hooks: { edit: (x: RdpHost) => void }) {
     const e = seen.get(keyOf(x.id, what));
     const bar = h("div", { class: "wm-bar" },
       what === "status" && e?.answer?.data ? board.tools : null,
-      h("span", { class: "muted" }, e?.busy ? t("서버에서 읽는 중…") : e?.at ? t("{0} 에 읽음", e.at) : ""),
+      h("span", { class: "muted" }, e?.busy ? (e.answer?.data ? t("서버에서 읽는 중…") : "") : e?.at ? t("{0} 에 읽음", e.at) : ""),
       h("button", { class: "btn small", disabled: !!e?.busy, onclick: () => void load(x, what) }, t("새로 고침")));
     el.append(bar);
     const a = e?.answer;
+    if (e?.busy && !a?.data) { el.append(waiting(t("서버에서 읽는 중…"))); return; }
     if (!a) return;
     if (a.error) { el.append(winFailure(x, a.error, { edit: hooks.edit, retry: () => load(x, what) })); return; }
     if (!a.data) return;

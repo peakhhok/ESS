@@ -5,6 +5,7 @@ import { clear, fmtDateTime, h } from "./util";
 import { fmtBytes } from "./transfers";
 import { winFailure } from "./winmanage";
 import { t } from "./i18n";
+import { waiting } from "./waiting";
 
 interface Entry {
   busy: boolean;
@@ -126,7 +127,7 @@ export function createWinDisk(hooks: { edit: (x: RdpHost) => void }) {
       h("span", { class: "muted small" }, t("폴더 용량은 누를 때만 계산합니다 (큰 서버에서는 시간이 걸릴 수 있습니다).")));
     const out: HTMLElement[] = [crumbs, tools];
     if (e.folderError) out.push(h("div", { class: "callout warn" }, e.folderError));
-    if (e.reading === "list") { out.push(h("div", { class: "muted lg-pad" }, t("읽는 중…"))); return out; }
+    if (e.reading === "list") { out.push(waiting(t("읽는 중…"))); return out; }
     const f = e.folder;
     if (!f) return out;
     const rows = [...f.entries].sort((a, b) =>
@@ -160,9 +161,10 @@ export function createWinDisk(hooks: { edit: (x: RdpHost) => void }) {
     if (!x) return;
     const e = seen.get(x.id);
     el.append(h("div", { class: "wm-bar" },
-      h("span", { class: "muted" }, e?.busy ? t("서버에서 읽는 중…") : t("읽기만 합니다.")),
+      h("span", { class: "muted" }, e?.busy ? (e.data ? t("서버에서 읽는 중…") : "") : t("읽기만 합니다.")),
       h("button", { class: "btn small", type: "button", disabled: !!e?.busy, onclick: () => void load(x) }, t("새로 고침"))));
     if (!e) return;
+    if (e.busy && !e.data) { el.append(waiting(t("서버에서 읽는 중…"))); return; }
     if (e.error) { el.append(winFailure(x, e.error, { edit: hooks.edit, retry: () => load(x) })); return; }
     if (!e.data) return;
     const missing = e.data.errors ?? [];
