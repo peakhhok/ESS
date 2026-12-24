@@ -90,14 +90,16 @@ export function reportHtml(i: ExportInput): string {
   const r = i.report, G = GRADE_LABEL(), N = NOTE_LABEL(), P = PW();
   const all = rows(i);
   const o: string[] = [];
-  o.push(`<h1>${esc(t("보안 점검 결과 — {0}", i.name))}</h1>`);
+  const heading = r.standard ? t("KISA 점검 결과 — {0}", i.name) : t("보안 점검 결과 — {0}", i.name);
+  o.push(`<h1>${esc(heading)}</h1>`);
   o.push(`<dl class="meta"><dt>${esc(t("서버"))}</dt><dd>${esc(i.name)}${i.host ? ` (${esc(i.host)})` : ""}</dd>`
     + `<dt>${esc(t("점검 시각"))}</dt><dd>${esc(when(i.at))}</dd>`
     + (r.os ? `<dt>${esc(t("운영체제"))}</dt><dd>${esc(r.os)}${r.kernel ? ` · ${esc(r.kernel)}` : ""}</dd>` : "")
     + `<dt>${esc(t("점검 방식"))}</dt><dd>${esc(r.privileged ? t("관리자 권한으로 읽기만 함 (서버를 바꾸지 않음)") : t("관리자 권한 없이 읽기만 함 — 일부 항목은 확인하지 못했습니다"))}</dd>`
     + `<dt>${esc(t("점검 도구"))}</dt><dd>EasySecureSSH ${esc(i.version)}</dd></dl>`);
   o.push(`<div class="score"><b>${i.score}</b><span>/100</span><span>${[...ORDER].map((g) => `<span class="pill g-${g}">${esc(G[g])} ${g === "bad" ? r.bad : g === "warn" ? r.warn : g === "unknown" ? r.unknown : g === "info" ? r.info : r.good}</span>`).join(" ")}</span></div>`);
-  if (r.ratio) o.push(`<p class="cmd">${esc(t("점수는 판정한 항목 중 양호한 비율입니다. '직접 확인' 항목과 확인하지 못한 항목은 넣지 않았습니다. 기준: KISA 2026 상세가이드 W-01~W-64."))}</p>`);
+  if (r.standard) o.push(`<p class="cmd">${esc(t("점수는 판정한 항목 중 양호한 비율입니다. '직접 확인' 항목과 확인하지 못한 항목은 넣지 않았습니다. 기준: KISA 2026 상세가이드 Unix 서버 U-01~U-67. 스스로 점검한 결과이며 공식 평가 결과가 아닙니다."))}</p>`);
+  else if (r.ratio) o.push(`<p class="cmd">${esc(t("점수는 판정한 항목 중 양호한 비율입니다. '직접 확인' 항목과 확인하지 못한 항목은 넣지 않았습니다. 기준: KISA 2026 상세가이드 W-01~W-64."))}</p>`);
   if (i.waived) o.push(`<p class="cmd">${esc(t("점수는 담당자가 '오탐' 또는 '위험 감수' 로 판단한 {0}건을 뺀 값입니다 (원래 점수 {1}).", i.waived, r.score))}</p>`);
 
   const bl = r.baseline ?? [];
@@ -125,7 +127,7 @@ export function reportHtml(i: ExportInput): string {
   };
   for (const x of bad) o.push(item(x, true));
 
-  // a Windows report: what only a person can decide is listed with what was found
+  // a Windows or KISA report: what only a person can decide is listed with what was found
   const manual = r.ratio ? all.filter((x) => x.c.grade === "info" && x.c.detail.startsWith("직접 확인")) : [];
   if (manual.length) {
     o.push(`<h2>${esc(t("직접 확인할 항목 ({0})", manual.length))}</h2>`);
@@ -145,7 +147,7 @@ export function reportHtml(i: ExportInput): string {
   }
   if (r.notes?.length) o.push(`<h2>${esc(t("참고"))}</h2><ul>${r.notes.map((n) => `<li>${esc(tr(n))}</li>`).join("")}</ul>`);
   o.push(`<footer>${esc(t("이 문서는 EasySecureSSH {0} 이(가) {1} 에 서버에서 읽은 값으로 만들었습니다. 서버의 설정은 바꾸지 않았습니다. 인쇄하거나 PDF 로 저장해 제출할 수 있습니다.", i.version, when(i.at)))}</footer>`);
-  return `<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(t("보안 점검 결과 — {0}", i.name))}</title><style>${CSS}</style></head><body><div class="page">${o.join("\n")}</div></body></html>`;
+  return `<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(heading)}</title><style>${CSS}</style></head><body><div class="page">${o.join("\n")}</div></body></html>`;
 }
 
 /** Ask where to save, then write it. */
@@ -155,7 +157,7 @@ export async function exportReport(i: Omit<ExportInput, "version">, kind: "html"
 }
 
 async function exportWith(i: ExportInput, kind: "html" | "csv"): Promise<void> {
-  const base = `보안점검-${safeName(i.name)}-${stamp(i.at)}`;
+  const base = `${i.report.standard ? "KISA점검" : "보안점검"}-${safeName(i.name)}-${stamp(i.at)}`;
   try {
     const name = kind === "html"
       ? await api.saveExport(t("보안 점검 결과 저장"), `${base}.html`, "HTML", "html", reportHtml(i), false, t("보안 리포트를 HTML 파일로 내보냈습니다 ({0})", i.name), i.serverId)

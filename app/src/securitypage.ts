@@ -86,13 +86,23 @@ function checkFor(b: SecurityBaseline, r: SecurityReport): { section: string; ch
 const noteText = (n: ReportNote) => t("[{0}로 표시{1}]", NOTE[n.status]?.label ?? n.status, n.reason ? `: ${n.reason}` : "");
 
 let chosen: string | null = null;
-/** Open the security pages with this server already picked. */
-export function chooseSecurityServer(id: string, focus?: { section: string; title?: string }) { chosen = id; pendingFocus = focus ? { id, ...focus } : null; }
+/** The checklist of a Linux check: ESS's own, or the KISA items. */
+type Standard = "ess" | "kisa";
+const STD_KEY = "ess.linuxStandard";
+let standard: Standard = (() => { try { return localStorage.getItem(STD_KEY) === "kisa" ? "kisa" : "ess"; } catch { return "ess"; } })();
+function setStandard(s: Standard) {
+  standard = s;
+  try { localStorage.setItem(STD_KEY, s); } catch { /* kept for this run only */ }
+}
+/** A KISA item's section: marks on these belong to the KISA report only. */
+const kisaSection = (section: string) => section.startsWith("kisa_");
+/** Open the security pages with this server already picked (from the dashboard and the overview check, which show ESS's own checklist). */
+export function chooseSecurityServer(id: string, focus?: { section: string; title?: string }) { chosen = id; setStandard("ess"); pendingFocus = focus ? { id, ...focus } : null; }
 /** Where the report should scroll to once it is painted (set by the overview check: a problem was clicked there). Used once. */
 let pendingFocus: { id: string; section: string; title?: string } | null = null;
 /** A report just read by the overview check: opening that server's report page shows it at once instead of checking again. */
 export function primeSecurityReport(id: string, report: SecurityReport, notes: NoteMap) {
-  cache.set(id, { at: Date.now(), report });
+  cache.set(`ess:${id}`, { at: Date.now(), report });
   noteCache.set(id, notes);
 }
 let onlyProblems = false;
@@ -145,7 +155,7 @@ const lastText = (a: ServerAccount) => a.last_login ?? (a.last_checked ? t("기�
 
 /** The report as plain text (to paste into a note or a chat). */
 export function reportText(name: string, r: SecurityReport, at: number, keys: KeyInfo[] = [], notes: NoteMap = new Map()): string {
-  const lines = [t("보안 리포트 — {0}{1}", name, r.os ? ` (${r.os})` : ""), t("점검 시각: {0}", new Date(at).toLocaleString()), t("점수 {0}/100 ({1}) — 문제 {2} · 주의 {3} · 확인 못 함 {4} · 참고 {5} · 양호 {6}", r.score, scoreLabel(r.score), r.bad, r.warn, r.unknown, r.info, r.good), ""];
+  const lines = [r.standard ? t("KISA 점검 — {0}{1}", name, r.os ? ` (${r.os})` : "") : t("보안 리포트 — {0}{1}", name, r.os ? ` (${r.os})` : ""), t("점검 시각: {0}", new Date(at).toLocaleString()), t("점수 {0}/100 ({1}) — 문제 {2} · 주의 {3} · 확인 못 함 {4} · 참고 {5} · 양호 {6}", r.score, scoreLabel(r.score), r.bad, r.warn, r.unknown, r.info, r.good), ""];
   const bl = r.baseline ?? [];
   if (bl.length) {
     const counted = bl.filter((b) => b.state !== "na");
@@ -207,11 +217,21 @@ export function renderSecurity(container: HTMLElement, ov: Overview, go: (page: 
   }
   const listEl = h("div", { class: "lg-servers" });
   const mainEl = h("div", { class: "lg-main sr-main" });
-  container.append(h("div", { class: "lg" }, h("div", { class: "lg-side" }, h("div", { class: "lg-title" }, title), ov.workspace ? null : osTabs(ov, hooks.repaint), listEl), mainEl));
+  // Linux has two checklists; the saved list shows both together
+  const kisa = !win && !savedMode && standard === "kisa";
+  const cacheKey = (id: string) => (win ? id : `${standard}:${id}`);
+  const stdTab = (s: Standard, label: string, tip: string) => h("button", {
+    class: `kind-tab ${standard === s ? "on" : ""}`, type: "button", "data-std": s, title: tip,
+    onclick: () => { if (standard === s) return; setStandard(s); hooks.repaint(); },
+  }, label);
+  const stdTabs = win || savedMode ? null : h("div", { class: "kind-tabs os-tabs" },
+    stdTab("ess", t("ESS 점검"), t("ESS 의 점검표입니다. 바로 고치기와 계정 현황이 있습니다.")),
+    stdTab("kisa", t("KISA 점검"), t("KISA 2026 상세가이드의 Unix 서버 항목 U-01~U-67 입니다. 읽기만 합니다.")));
+  container.append(h("div", { class: "lg" }, h("div", { class: "lg-side" }, h("div", { class: "lg-title" }, title), ov.workspace ? null : osTabs(ov, hooks.repaint), stdTabs, listEl), mainEl));
 
   const pick = (id: string) => { chosen = id; lastPick[win ? "windows" : "linux"] = id; openAcct = null; paintList(); void (savedMode ? openSaved(id) : open(id)); };
   const mini = (id: string) => {
-    const c = savedMode ? undefined : cache.get(id);
+    const c = savedMode ? undefined : cache.get(cacheKey(id));
     if (!c) return null;
     const sc = adjusted(c.report, noteCache.get(id) ?? new Map()).score;
     return h("span", { class: `pill sr-mini ${scoreClass(sc)}`, title: t("{0} 점검", ago(c.at)) }, String(sc));
@@ -227,7 +247,7 @@ export function renderSecurity(container: HTMLElement, ov: Overview, go: (page: 
   };
   paintList();
   if (chosen && servers.some((s) => s.id === chosen)) void (savedMode ? openSaved(chosen) : open(chosen));
-  else mainEl.append(h("div", { class: "muted lg-pad" }, savedMode ? t("왼쪽에서 서버를 고르면 그 서버의 저장된 리포트 목록이 나옵니다. 점검할 때마다 자동으로 저장됩니다.") : win ? t("왼쪽에서 서버를 고르면 바로 점검합니다. KISA 2026 상세가이드의 Windows 서버 64개 항목을 읽기만 합니다.") : t("왼쪽에서 서버를 고르면 바로 점검합니다. (읽기만 하며 서버를 바꾸지 않습니다)")));
+  else mainEl.append(h("div", { class: "muted lg-pad" }, savedMode ? t("왼쪽에서 서버를 고르면 그 서버의 저장된 리포트 목록이 나옵니다. 점검할 때마다 자동으로 저장됩니다.") : win ? t("왼쪽에서 서버를 고르면 바로 점검합니다. KISA 2026 상세가이드의 Windows 서버 64개 항목을 읽기만 합니다.") : kisa ? t("왼쪽에서 서버를 고르면 KISA 점검을 합니다. KISA 2026 상세가이드의 Unix 서버 67개 항목을 읽기만 합니다. 서버의 디스크를 훑어보므로 몇 분 걸릴 수 있습니다.") : t("왼쪽에서 서버를 고르면 바로 점검합니다. (읽기만 하며 서버를 바꾸지 않습니다)")));
 
   /** Show the cached report if there is one, else run the check. */
   /** The account whose panel is open (kept open when the report is checked again after a change). */
@@ -270,12 +290,13 @@ export function renderSecurity(container: HTMLElement, ov: Overview, go: (page: 
     }
     const rows = h("div", { class: "sr-saved" });
     list.forEach((it, i) => {
-      const older = list[i + 1];
+      const older = list.slice(i + 1).find((x) => x.standard === it.standard);
       const diff = older ? it.score - older.score : 0;
       const when = new Date(it.at * 1000);
       rows.append(h("div", { class: "sr-saved-row", tabindex: "0", role: "button", title: t("눌러서 이 점검표 열기"), onclick: (ev: Event) => { if (!(ev.target as HTMLElement).closest("button")) void viewSaved(id, it, () => void openSaved(id)); },
         onkeydown: (ev: KeyboardEvent) => { if (ev.key === "Enter" && ev.target === ev.currentTarget) void viewSaved(id, it, () => void openSaved(id)); } },
         h("div", { class: "sr-saved-when" }, h("b", {}, when.toLocaleDateString()), h("span", { class: "muted mono" }, when.toLocaleTimeString())),
+        it.standard ? h("span", { class: "pill" }, "KISA") : null,
         h("span", { class: `pill sr-mini ${scoreClass(it.score)}`, title: scoreLabel(it.score) }, String(it.score)),
         h("span", { class: "sr-saved-diff muted", title: older ? t("이전 점검과의 점수 차이") : "" }, older ? (diff > 0 ? `▲${diff}` : diff < 0 ? `▼${-diff}` : "＝") : t("첫 점검")),
         h("span", { class: "sr-saved-counts" }, ...(["bad", "warn", "unknown"] as Grade[]).filter((g) => it[g]).map((g) => h("span", { class: `pill ${g === "bad" ? "bad" : g === "warn" ? "warn" : ""}` }, `${GRADE[g].label} ${it[g]}`)),
@@ -306,7 +327,7 @@ export function renderSecurity(container: HTMLElement, ov: Overview, go: (page: 
   async function open(id: string) {
     await loadNotes(id);
     if (chosen !== id) return; // another server was picked meanwhile
-    const c = cache.get(id);
+    const c = cache.get(cacheKey(id));
     if (c) paintReport(id, c.report, c.at);
     else {
       const picked = win ? undefined : linux.find((x) => x.id === id);
@@ -318,9 +339,11 @@ export function renderSecurity(container: HTMLElement, ov: Overview, go: (page: 
   async function run(id: string) {
     if (chosen !== id) return;
     clear(mainEl);
-    mainEl.append(h("div", { class: "muted lg-pad" }, t("서버에 연결해 점검하는 중… (10~30초 걸릴 수 있습니다)")));
+    mainEl.append(h("div", { class: "muted lg-pad" }, kisa ? t("서버에 연결해 KISA 점검을 하는 중… (디스크를 훑어보므로 몇 분 걸릴 수 있습니다)") : t("서버에 연결해 점검하는 중… (10~30초 걸릴 수 있습니다)")));
     let report: SecurityReport;
-    const label = t("보안 점검 — {0}", servers.find((x) => x.id === id)?.name ?? "");
+    const name = servers.find((x) => x.id === id)?.name ?? "";
+    const label = kisa ? t("KISA 점검 — {0}", name) : t("보안 점검 — {0}", name);
+    const key = cacheKey(id);
     try {
       if (win) {
         const answer = await bgRun(`sec:${id}`, "security", label, api.winSecurityReport(id));
@@ -332,6 +355,8 @@ export function renderSecurity(container: HTMLElement, ov: Overview, go: (page: 
           return;
         }
         report = answer.data;
+      } else if (kisa) {
+        report = await bgRun(`kisa:${id}`, "security", label, api.kisaReport(id));
       } else {
         report = await bgRun(`sec:${id}`, "security", label, api.securityReport(id, null));
       }
@@ -342,7 +367,7 @@ export function renderSecurity(container: HTMLElement, ov: Overview, go: (page: 
       return;
     }
     const at = Date.now();
-    cache.set(id, { at, report });
+    cache.set(key, { at, report });
     await loadNotes(id);
     if (chosen !== id) return;
     paintList();
@@ -498,7 +523,7 @@ export function renderSecurity(container: HTMLElement, ov: Overview, go: (page: 
     if (chosen !== id) return;
     if (r.outcome === "applied") {
       lastFix = { id, title: c.title, label: rm.label, detail: r.detail };
-      cache.delete(id);
+      cache.delete(cacheKey(id));
       await run(id);
       return;
     }
@@ -511,7 +536,7 @@ export function renderSecurity(container: HTMLElement, ov: Overview, go: (page: 
   /** A fix needs administrator rights: root login, sudo without a password, or the password kept for the account. */
   function fixAllowed(id: string): boolean {
     if (windows.some((x) => x.id === id)) return !!cache.get(id)?.report.privileged;
-    const admin = cache.get(id)?.report.admin;
+    const admin = cache.get(cacheKey(id))?.report.admin;
     return ov.sudo_servers.includes(id) || admin === "root" || admin === "sudo";
   }
 
@@ -570,6 +595,9 @@ export function renderSecurity(container: HTMLElement, ov: Overview, go: (page: 
 
   function paintReport(id: string, r: SecurityReport, at: number, ro?: { info: SavedReportInfo; back: () => void }) {
     const server = servers.find((s) => s.id === id)!;
+    const isKisa = !!r.standard;
+    // `ratio` without a standard: a Windows report
+    const isWin = !!r.ratio && !isKisa;
     // a saved report is shown as it was: today's marks do not belong to it
     const notes: NoteMap = ro ? new Map() : noteCache.get(id) ?? new Map();
     // marks are stored in whole seconds: only a mark at least a second older than the check counts as made before it
@@ -579,7 +607,8 @@ export function renderSecurity(container: HTMLElement, ov: Overview, go: (page: 
     // A full check taken after a finding was marked tells whether it is really gone; marks on
     // findings that no longer appear are dropped. (Only a full check: without administrator
     // rights many findings are simply not read.)
-    const gone = r.privileged && !ro ? [...notes.values()].filter((n) => before(n) && !present(n)) : [];
+    // (marks of the other Linux checklist are not "gone", they are just not part of this one)
+    const gone = r.privileged && !ro ? [...notes.values()].filter((n) => before(n) && !present(n) && (isWin || kisaSection(n.section) === isKisa)) : [];
     const confirmed = gone.filter((n) => n.status === "fixed");
     for (const n of gone) {
       notes.delete(nkey(n.section, n.title));
@@ -602,7 +631,7 @@ export function renderSecurity(container: HTMLElement, ov: Overview, go: (page: 
         ]);
       },
     }, t("내보내기"));
-    const ask = h("button", { class: "btn small", type: "button", title: t("이 리포트를 Claude Code 창에 붙입니다"), onclick: () => attachToAi(t("보안 리포트 ({0})", server.name), reportText(server.name, r, at, ov.keys, notes)) }, t("Claude Code 에게 묻기"));
+    const ask = h("button", { class: "btn small", type: "button", title: t("이 리포트를 Claude Code 창에 붙입니다"), onclick: () => attachToAi(isKisa ? t("KISA 점검 ({0})", server.name) : t("보안 리포트 ({0})", server.name), reportText(server.name, r, at, ov.keys, notes)) }, t("Claude Code 에게 묻기"));
     const only = h("input", { type: "checkbox", checked: onlyProblems, onchange: () => { onlyProblems = only.checked; paintBody(); } }) as HTMLInputElement;
     const adj = adjusted(r, notes);
     const noteOf = (sec: string, c: SecurityCheck) => notes.get(nkey(sec, c.title));
@@ -610,7 +639,7 @@ export function renderSecurity(container: HTMLElement, ov: Overview, go: (page: 
 
     mainEl.append(
       h("div", { class: "fw-head" },
-        h("div", { class: "fw-title" }, t("{0} 의 보안 리포트", server.name), r.os ? h("span", { class: "muted" }, ` · ${r.os}`) : null),
+        h("div", { class: "fw-title" }, isKisa ? t("{0} 의 KISA 점검", server.name) : t("{0} 의 보안 리포트", server.name), r.os ? h("span", { class: "muted" }, ` · ${r.os}`) : null),
         h("span", { class: "spacer" }), h("span", { class: "muted", style: "font-size:12px" }, ro ? t("{0} 에 점검", new Date(at).toLocaleString()) : t("{0} 점검", ago(at))), ask, copy, exportBtn, rerun),
       h("div", { class: "sr-score" },
         h("div", { class: `sr-num ${scoreClass(adj.score)}` }, h("b", {}, String(adj.score)), h("span", {}, `/100 ${scoreLabel(adj.score)}`)),
@@ -618,7 +647,7 @@ export function renderSecurity(container: HTMLElement, ov: Overview, go: (page: 
           ...(["bad", "warn", "unknown", "info", "good"] as Grade[]).map((g) => h("span", { class: `pill ${g === "bad" ? "bad" : g === "warn" ? "warn" : g === "good" ? "ok" : ""}` }, `${GRADE[g].label} ${r[g]}`)),
           adj.waived ? h("span", { class: "pill sr-waived-pill" }, t("오탐·감수 {0}", adj.waived)) : null,
           h("label", { class: "sr-only muted" }, only, t(" 문제·주의·확인 못 한 것만 보기"))),
-        h("div", { class: "muted", style: "font-size:12px" }, r.ratio ? t("점수는 판정한 항목 중 양호한 비율입니다. '직접 확인'(ℹ)과 확인 못 한 것은 넣지 않습니다. KISA 2026 상세가이드의 W-01~W-64 기준이며 읽기만 합니다(Windows 가 보안 정책을 파일로만 내보내므로 서버의 임시 폴더에 잠깐 만들고 바로 지웁니다).") : ro ? t("점수는 문제 −12, 주의 −4 로 계산한 참고용 값입니다. 서버의 용도에 따라 '주의'가 괜찮은 경우도 있으니 항목별 설명을 읽어 보세요.") : t("점수는 문제 −12, 주의 −4 로 계산한 참고용 값입니다. 서버의 용도에 따라 '주의'가 괜찮은 경우도 있으니 항목별 설명을 읽어 보세요. 주의·문제 항목의 표시(⚠ ✕ ?)를 누르면 조치 완료·오탐·위험 감수로 표시하고 사유를 남길 수 있습니다."),
+        h("div", { class: "muted", style: "font-size:12px" }, isKisa ? t("점수는 판정한 항목 중 양호한 비율입니다. '직접 확인'(ℹ)과 확인 못 한 것은 넣지 않습니다. KISA 2026 상세가이드의 Unix 서버 항목 U-01~U-67 기준이며 읽기만 합니다. 스스로 점검하는 용도이며 공식 평가 결과를 대신하지 않습니다.") : r.ratio ? t("점수는 판정한 항목 중 양호한 비율입니다. '직접 확인'(ℹ)과 확인 못 한 것은 넣지 않습니다. KISA 2026 상세가이드의 W-01~W-64 기준이며 읽기만 합니다(Windows 가 보안 정책을 파일로만 내보내므로 서버의 임시 폴더에 잠깐 만들고 바로 지웁니다).") : ro ? t("점수는 문제 −12, 주의 −4 로 계산한 참고용 값입니다. 서버의 용도에 따라 '주의'가 괜찮은 경우도 있으니 항목별 설명을 읽어 보세요.") : t("점수는 문제 −12, 주의 −4 로 계산한 참고용 값입니다. 서버의 용도에 따라 '주의'가 괜찮은 경우도 있으니 항목별 설명을 읽어 보세요. 주의·문제 항목의 표시(⚠ ✕ ?)를 누르면 조치 완료·오탐·위험 감수로 표시하고 사유를 남길 수 있습니다."),
           adj.waived ? h("span", { class: "sr-waived-note" }, t(" 오탐·위험 감수로 표시한 {0}개는 점수에서 뺐습니다 (원래 {1}점).", adj.waived, r.score)) : null)));
     if (ro) mainEl.append(h("div", { class: "callout sr-saved-banner" }, t("🗂 저장된 리포트입니다 — {0} 에 점검한 그때의 모습이며, 지금 서버 상태와 다를 수 있습니다. 표시(조치 완료·오탐)나 계정 작업은 새로 점검한 화면에서 하세요.", new Date(at).toLocaleString())));
     if (confirmed.length) mainEl.append(h("div", { class: "callout ok sr-confirmed" }, t("✔ 조치 완료로 표시했던 {0}개가 이번 점검에서 더 이상 나오지 않습니다: {1}", confirmed.length, confirmed.map((n) => tr(n.title)).join(" · "))));
@@ -630,7 +659,7 @@ export function renderSecurity(container: HTMLElement, ov: Overview, go: (page: 
       const box = h("div", { class: `callout ${still ? "warn" : "ok"} sr-fixed` },
         h("b", {}, still ? t("고쳤지만 이 항목이 아직 남아 있습니다: {0}", tr(f.label)) : t("✔ 고쳤고, 다시 점검해 보니 해결되었습니다: {0}", tr(f.label))),
         h("div", { class: "sr-fixed-d" }, f.detail),
-        still ? h("div", { class: "muted" }, r.ratio ? t("서버를 다시 시작해야 반영되거나, 그룹 정책이 값을 덮어쓰고 있을 수 있습니다.") : t("다른 설정 파일에도 같은 값이 남아 있을 수 있습니다. 항목을 눌러 '설정 파일 위치'를 확인하세요.")) : null,
+        still ? h("div", { class: "muted" }, isWin ? t("서버를 다시 시작해야 반영되거나, 그룹 정책이 값을 덮어쓰고 있을 수 있습니다.") : t("다른 설정 파일에도 같은 값이 남아 있을 수 있습니다. 항목을 눌러 '설정 파일 위치'를 확인하세요.")) : null,
         h("button", { class: "btn small", type: "button", onclick: () => box.remove() }, t("닫기")));
       mainEl.append(box);
     }
@@ -638,7 +667,7 @@ export function renderSecurity(container: HTMLElement, ov: Overview, go: (page: 
     // Without administrator rights half of the facts are hidden: say so.
     if (!r.privileged && !ro) {
       const problem = adminProblem(r.admin);
-      mainEl.append(h("div", { class: "callout warn" }, r.ratio ? t("접속 계정이 관리자 권한을 받지 못해, 읽을 수 있는 것만 점검했습니다. 서버의 Administrator 계정을 저장해 주세요.") : t("관리자 권한 없이 읽을 수 있는 것만 점검했습니다.{0}", problem && r.admin !== "need_password" ? " " + problem : "")));
+      mainEl.append(h("div", { class: "callout warn" }, isWin ? t("접속 계정이 관리자 권한을 받지 못해, 읽을 수 있는 것만 점검했습니다. 서버의 Administrator 계정을 저장해 주세요.") : t("관리자 권한 없이 읽을 수 있는 것만 점검했습니다.{0}", problem && r.admin !== "need_password" ? " " + problem : "")));
     }
     for (const n of r.notes) if (ro || r.privileged || !n.includes("관리자 권한")) mainEl.append(h("div", { class: "callout warn" }, tr(n)));
     mainEl.append(body);
@@ -659,7 +688,7 @@ export function renderSecurity(container: HTMLElement, ov: Overview, go: (page: 
         body.append(card);
         if (s.id === "accounts" && (r.accounts ?? []).length) body.append(accountsCard(r.accounts, r, id, !!ro));
       }
-      if (!r.ratio) body.append(glossary()); // the glossary is of Linux words
+      if (!isWin) body.append(glossary()); // the glossary is of Linux words
       else if (!ro) body.append(changedCard(id));
     }
     /** The changes ESS made on this server, newest first, with the values that were there before. */

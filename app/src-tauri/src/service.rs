@@ -1673,6 +1673,7 @@ impl Service {
                 warn: count("warn"),
                 bad: count("bad"),
                 unknown: count("unknown"),
+                standard: report.get("standard").and_then(|x| x.as_str()).map(str::to_string),
             };
             ess_core::reportstore::save(&self.report_root(), &v.report_store_key(), &meta, report)?;
             Ok(())

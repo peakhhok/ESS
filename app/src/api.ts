@@ -4,7 +4,7 @@ import { emit as tauriEmit, listen, type UnlistenFn } from "@tauri-apps/api/even
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 
 /** Commands whose answer is data (logs, files, chats) or is translated where it is drawn (the security report). */
-const AS_IS = new Set(["batch_stage", "batch_unstage", "batch_start", "batch_state", "batch_output", "batch_continue", "batch_stop", "batch_export_csv", "save_export", "batch_open_folder", "vuln_scan", "vuln_latest", "open_window", "window_count", "diagram_get", "diagram_save", "lab_templates", "lab_status", "lab_exec", "lab_check", "netlab_list", "netlab_start", "netlab_exec", "netlab_complete", "netlab_commands", "netlab_test", "netlab_solution", "netlab_graph", "netlab_ping", "security_report", "win_security_report", "win_volumes", "win_folder", "win_firewall", "certs_list", "report_notes", "fetch_logs", "log_sources", "custom_log_list", "custom_log_files", "browser_list", "local_list", "local_roots", "browser_read_text", "browser_search", "chat_get", "chat_list", "ai_ask", "overview", "forward_list", "command_help", "terminal_write", "account_names", "account_history", "session_log_read", "session_log_list", "activity_list", "report_saved_list", "report_saved_latest", "services_list", "service_status", "groups_list", "fs_usage", "dir_sizes", "containers_list", "container_logs", "updates_list", "account_list", "report_saved_read", "command_save", "command_delete", "command_order", "org_call", "serial_ports", "console_save", "console_delete", "rdp_save", "rdp_delete", "rdp_connect", "rdp_cert_check"]);
+const AS_IS = new Set(["batch_stage", "batch_unstage", "batch_start", "batch_state", "batch_output", "batch_continue", "batch_stop", "batch_export_csv", "save_export", "batch_open_folder", "vuln_scan", "vuln_latest", "open_window", "window_count", "diagram_get", "diagram_save", "lab_templates", "lab_status", "lab_exec", "lab_check", "netlab_list", "netlab_start", "netlab_exec", "netlab_complete", "netlab_commands", "netlab_test", "netlab_solution", "netlab_graph", "netlab_ping", "security_report", "kisa_report", "win_security_report", "win_volumes", "win_folder", "win_firewall", "certs_list", "report_notes", "fetch_logs", "log_sources", "custom_log_list", "custom_log_files", "browser_list", "local_list", "local_roots", "browser_read_text", "browser_search", "chat_get", "chat_list", "ai_ask", "overview", "forward_list", "command_help", "terminal_write", "account_names", "account_history", "session_log_read", "session_log_list", "activity_list", "report_saved_list", "report_saved_latest", "services_list", "service_status", "groups_list", "fs_usage", "dir_sizes", "containers_list", "container_logs", "updates_list", "account_list", "report_saved_read", "command_save", "command_delete", "command_order", "org_call", "serial_ports", "console_save", "console_delete", "rdp_save", "rdp_delete", "rdp_connect", "rdp_cert_check"]);
 
 /** Commands that change which passwords or accounts ESS keeps for a server. */
 const CREDS = /^(vaultacct_(add|adopt|update|remove|rotate|create|set_password|sudo_set|key_set|login_method)|add_server|update_server|set_password|set_sudo|sshd_(register|forget)_sudo|sudo_rule_(save|delete)|account_act|group_act|convert_to_key|rotate_key|rotate_batch_start|password_rotate|backup_load|unlock)/;
@@ -706,7 +706,7 @@ export interface ChangeRecord {
 }
 
 /** One saved security report in the list (at: unix seconds). */
-export interface SavedReportInfo { id: string; server_id: string; server_name: string; at: number; score: number; good: number; info: number; warn: number; bad: number; unknown: number }
+export interface SavedReportInfo { id: string; server_id: string; server_name: string; at: number; score: number; good: number; info: number; warn: number; bad: number; unknown: number; standard?: string }
 
 /** 서비스 · 컨테이너 · 업데이트 · 예약 작업 · 계정 목록 pages. */
 export interface ServiceUnit { name: string; active: string; sub: string; enabled: string; description: string }
@@ -764,6 +764,8 @@ export interface SecurityReport {
   score: number;
   /** The score is the share of judged items that pass (a Windows report), not points taken off. */
   ratio?: boolean;
+  /** Set on a Linux report of another checklist than ESS's own: `kisa-unix` (KISA 점검). */
+  standard?: string;
   good: number;
   info: number;
   warn: number;
@@ -1144,6 +1146,7 @@ export const api = {
   recInstall: (serverId: string, sudoPassword: string | null) => invoke<RecChange>("rec_install", { serverId, sudoPassword, useLoginPassword: false }),
   recRemove: (serverId: string, keepData: boolean, sudoPassword: string | null) => invoke<RecChange>("rec_remove", { serverId, keepData, sudoPassword, useLoginPassword: false }),
   securityReport: (serverId: string, sudoPassword: string | null) => invoke<SecurityReport>("security_report", { serverId, sudoPassword }),
+  kisaReport: (serverId: string) => invoke<SecurityReport>("kisa_report", { serverId }),
   groupsList: (serverId: string) => invoke<GroupsReport>("groups_list", { serverId }),
   groupAct: (serverId: string, action: GroupAction, sudoPassword: string | null) => invoke<OpResult>("group_act", { serverId, action, sudoPassword, useLoginPassword: false }),
   fsUsage: (serverId: string) => invoke<FsMount[]>("fs_usage", { serverId }),

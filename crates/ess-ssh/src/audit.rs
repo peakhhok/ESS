@@ -74,6 +74,9 @@ pub struct SecurityReport {
     /// The score is the share of judged items that pass (the Windows report), not points taken off.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub ratio: bool,
+    /// Which checklist a Linux report follows: absent for ESS's own, `kisa-unix` for the KISA items.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub standard: Option<String>,
     pub good: u32,
     pub info: u32,
     pub warn: u32,
@@ -2197,6 +2200,7 @@ pub(crate) fn build_report(
         kernel: facts.kernel.clone(),
         score,
         ratio: false,
+        standard: None,
         good: n[0],
         info: n[1],
         warn: n[2],

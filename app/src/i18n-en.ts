@@ -4771,7 +4771,7 @@ export const EN: Record<string, string> = {
  "← 목록": "← List",
  "{0} 에 점검": "Checked {0}",
  "점수는 문제 −12, 주의 −4 로 계산한 참고용 값입니다. 서버의 용도에 따라 '주의'가 괜찮은 경우도 있으니 항목별 설명을 읽어 보세요.": "The score is a rough guide: −12 per problem, −4 per warning. Depending on what the server is for, a warning can be fine, so read each explanation.",
- "리포트 생성": "Create report",
+ "개별 점검": "Create report",
  "NOPASSWD: 비밀번호 없이 모든 명령을 sudo 로 실행할 수 있습니다.": "NOPASSWD: can run every command with sudo without a password.",
  "계정 잠금 풀기": "Unlock account",
  "고쳤지만 이 항목이 아직 남아 있습니다: {0}": "Fixed, but this finding is still there: {0}",

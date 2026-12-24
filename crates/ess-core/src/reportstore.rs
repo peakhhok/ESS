@@ -44,6 +44,9 @@ pub struct Meta {
     pub warn: u32,
     pub bad: u32,
     pub unknown: u32,
+    /// The checklist, when it is not ESS's own (`kisa-unix`); scores of different checklists are not compared.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub standard: Option<String>,
 }
 
 /// A listed report: `id` is what [`read`] and [`delete`] take.
@@ -148,15 +151,19 @@ pub fn list(root: &Path, key: &SecretKey, server_id: Option<&str>) -> Vec<Info> 
     out
 }
 
-/// The newest saved report of every server (one file opened per server: for the dashboard).
+/// The newest saved report of ESS's own checklist for every server (for the dashboard and the overview).
 pub fn latest(root: &Path, key: &SecretKey) -> Vec<Info> {
     let servers: Vec<String> = fs::read_dir(root).map(|d| d.flatten().filter(|f| f.path().is_dir()).map(|f| f.file_name().to_string_lossy().to_string()).filter(|n| plain_name(n)).collect()).unwrap_or_default();
     let mut out = Vec::new();
     for s in servers {
         let dir = root.join(&s);
-        // the newest file that opens (a damaged newest one falls back to the one before it)
-        for n in names(&dir).iter().rev().take(3) {
+        // the newest file that opens (a damaged newest one falls back to the one before it); reports of another
+        // checklist are passed over, so that a server's score does not jump when one was run
+        for n in names(&dir).iter().rev().take(30) {
             if let Ok(st) = open_file(key, &dir.join(format!("{n}.essrpt"))) {
+                if st.meta.standard.is_some() {
+                    continue;
+                }
                 out.push(Info { id: format!("{s}/{n}"), meta: st.meta });
                 break;
             }
@@ -207,7 +214,7 @@ mod tests {
     }
 
     fn meta(server: &str, at: u64, score: u8) -> Meta {
-        Meta { server_id: server.into(), server_name: format!("srv-{server}"), at, score, good: 5, info: 1, warn: 2, bad: 0, unknown: 0 }
+        Meta { server_id: server.into(), server_name: format!("srv-{server}"), at, score, good: 5, info: 1, warn: 2, bad: 0, unknown: 0, standard: None }
     }
 
     #[test]
@@ -224,6 +231,12 @@ mod tests {
         let l = latest(d.path(), &k);
         assert_eq!(l.iter().map(|i| (i.meta.server_id.as_str(), i.meta.at)).collect::<Vec<_>>(), [("web", 200), ("db", 150)], "one newest report per server");
         assert!(latest(d.path(), &key(4)).is_empty());
+        // a report of another checklist is listed, but it is not the server's "latest score"
+        let other = Meta { standard: Some("kisa-unix".into()), ..meta("web", 300, 10) };
+        let c = save(d.path(), &k, &other, &json!({})).unwrap();
+        assert_eq!(list(d.path(), &k, Some("web")).len(), 3);
+        assert_eq!(latest(d.path(), &k)[0].meta.at, 200);
+        delete(d.path(), &c).unwrap();
         let (m, r) = read(d.path(), &k, &a).unwrap();
         assert_eq!((m.score, r["sections"][0].as_str()), (70, Some("첫째")));
         let disk = fs::read(d.path().join(format!("{a}.essrpt"))).unwrap();

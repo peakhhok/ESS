@@ -2333,6 +2333,49 @@ fn the_security_report_reads_a_real_server_and_says_what_it_could_not_check() {
 }
 
 #[test]
+fn the_kisa_check_reads_all_67_items_on_a_real_server() {
+    use ess_ssh::{Admin, Grade};
+    let Some(f) = change_fixture() else { return };
+    let user = f.sshd.user.clone();
+    // two things the check must find: a file anyone can change under /etc, and a plain file under /dev
+    let open = format!("/etc/ess-kisa-test-{user}");
+    let dev = format!("/dev/ess-kisa-test-{user}");
+    std::fs::write(&open, "x\n").unwrap();
+    sh(&format!("chmod 666 {open}"));
+    std::fs::write(&dev, "x\n").unwrap();
+    let report = |pw: Option<&str>| rt().block_on(ess_ssh::kisa_report(&f.server, &f.key, &[], pw, Timeouts::default()));
+    let with = report(Some(SUDO_PW));
+    let without = report(None);
+    let _ = std::fs::remove_file(&open);
+    let _ = std::fs::remove_file(&dev);
+
+    let r = with.unwrap();
+    let checks: Vec<_> = r.sections.iter().flat_map(|s| &s.checks).collect();
+    let get = |code: &str| *checks.iter().find(|c| c.title.starts_with(code)).unwrap();
+    assert!(r.privileged && r.admin == Admin::Sudo, "{:?} {:?}", r.admin, r.notes);
+    assert_eq!(r.standard.as_deref(), Some(ess_ssh::KISA_STANDARD));
+    assert_eq!(checks.len(), 67);
+    for c in &checks {
+        eprintln!("{:?} {} | {}", c.grade, c.title, c.detail);
+    }
+    assert!(checks.iter().all(|c| !c.detail.contains("끝까지 읽지 못했습니다")), "{checks:#?}");
+    assert_eq!(get("U-25").grade, Grade::Bad, "{}", get("U-25").detail);
+    assert_eq!(get("U-26").grade, Grade::Bad, "{}", get("U-26").detail);
+    assert_ne!(get("U-01").grade, Grade::Unknown, "sshd -T was readable as root: {}", get("U-01").detail);
+    assert_ne!(get("U-28").grade, Grade::Unknown, "{}", get("U-28").detail);
+
+    // Without the password the rest is still read; what needs root is never called fine.
+    let r = without.unwrap();
+    assert!(!r.privileged, "{:?}", r.admin);
+    let checks: Vec<_> = r.sections.iter().flat_map(|s| &s.checks).collect();
+    assert_eq!(checks.len(), 67);
+    for code in ["U-15", "U-25", "U-59"] {
+        let c = checks.iter().find(|c| c.title.starts_with(code)).unwrap();
+        assert!(c.grade != Grade::Good || code == "U-59", "{code}: {}", c.detail);
+    }
+}
+
+#[test]
 fn ai_commands_run_on_a_real_server_with_limits_and_as_administrator_only_with_the_password() {
     let Some(f) = change_fixture() else { return };
     let go = |cmd: &str, root: bool, pw: Option<&str>, secs: u64| rt().block_on(ess_ssh::run_command(&f.server, &f.key, &[], ess_ssh::RunRequest { command: cmd, root, sudo_password: pw, limit: Duration::from_secs(secs) }, Timeouts::default())).unwrap();

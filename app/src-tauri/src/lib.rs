@@ -3119,6 +3119,19 @@ async fn security_report(state: State<'_, AppState>, server_id: String, sudo_pas
     Ok(r)
 }
 
+/// KISA 점검: the 67 Unix items of the KISA guide, read only.
+#[tauri::command]
+async fn kisa_report(state: State<'_, AppState>, server_id: String) -> R<ess_ssh::SecurityReport> {
+    let (server, key, via) = state.svc.terminal_target(&server_id).map_err(e)?;
+    let pw = pick_sudo(&state.svc, &server_id, &key, None, false);
+    let r = ess_ssh::kisa_report(&server, &key, &via, pw.as_deref(), ess_ssh::Timeouts::default()).await.map_err(e)?;
+    state.svc.activity("check", &format!("KISA 점검을 했습니다 (점수 {})", r.score), Some(&server_id));
+    if let Ok(json) = serde_json::to_value(&r) {
+        state.svc.save_report(&server_id, &json);
+    }
+    Ok(r)
+}
+
 /// One fix offered by the security report (see `ess_ssh::fix_apply`): change, check that a new login
 /// still works, undo when it does not. The result is written to the change history.
 #[tauri::command]
@@ -4227,6 +4240,7 @@ pub fn run() {
             server_detail,
             process_detail,
             security_report,
+            kisa_report,
             sshd_status,
             sshd_register_sudo,
             sshd_forget_sudo,

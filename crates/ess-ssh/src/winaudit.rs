@@ -782,6 +782,7 @@ pub fn judge(facts: &Value) -> SecurityReport {
         kernel: os["version"].as_str().map(String::from),
         score,
         ratio: true,
+        standard: None,
         good,
         info,
         warn,

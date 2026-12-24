@@ -9,7 +9,7 @@ fn rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
         let p = e.path();
         if p.is_dir() {
             rs_files(&p, out);
-        } else if p.extension().is_some_and(|x| x == "rs") {
+        } else if p.extension().is_some_and(|x| x == "rs") || p.file_name().is_some_and(|n| n == "kisa.sh") {
             out.push(p);
         }
     }
