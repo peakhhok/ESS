@@ -140,6 +140,39 @@ fn what_a_person_decides_does_not_count() {
     assert_eq!((r.good, r.bad, r.info, r.score), (1, 1, 1, 50));
 }
 
+/// The SNMP part of the script on a made-up snmpd.conf: community strings must never come out of it.
+#[cfg(unix)]
+#[test]
+fn community_strings_stay_on_the_server() {
+    let dir = tempfile::tempdir().unwrap();
+    let conf = dir.path().join("snmpd.conf");
+    std::fs::write(
+        &conf,
+        "rocommunity public\nrwcommunity Zq9secretTOKEN 10.0.0.0/8\nrocommunity \"Two wordsZq9\" 10.1.1.1\ncom2sec readonly 192.168.1.0/24 Zq9viaCom2sec\ncom2sec -Cn ctx readonly 10.2.0.0/16 Zq9context\ncreateUser bob SHA Zq9authpass AES Zq9privpass\nrouser bob\n",
+    )
+    .unwrap();
+    let start = KISA_SCRIPT.find("\nsnmp_files() {").unwrap();
+    let end = KISA_SCRIPT.find("\nu58() {").unwrap();
+    let script = format!(
+        "fact() {{ printf '=%s\\n' \"$*\"; }}\nline() {{ printf '|%s\\n' \"$*\"; }}\n{}\nsnmp_files() {{ echo '{}'; }}\nsnmp_conf\n",
+        &KISA_SCRIPT[start..end],
+        conf.display()
+    );
+    let out = std::process::Command::new("sh").arg("-c").arg(&script).output().expect("sh");
+    let text = String::from_utf8_lossy(&out.stdout);
+    for secret in ["Zq9", "secretTOKEN", "public", "Two", "words"] {
+        assert!(!text.contains(secret), "{secret} came out:\n{text}");
+    }
+    let facts: Vec<&str> = text.lines().filter_map(|l| l.strip_prefix("=community ")).collect();
+    assert_eq!(facts.len(), 5, "{text}");
+    assert_eq!(facts[0], "6 1 0 0 1 default");
+    assert_eq!(facts[1], "14 1 1 0 0 10.0.0.0/8");
+    assert_eq!(facts[2], "12 1 1 1 0 10.1.1.1", "a quoted string with a space is one community");
+    assert_eq!(facts[3], "13 1 1 0 0 192.168.1.0/24");
+    assert_eq!(facts[4], "10 1 1 0 0 10.2.0.0/16");
+    assert!(text.contains("=v3 1") && text.contains("=conf 1"), "{text}");
+}
+
 /// The script itself, on this machine: every item runs to its end and nothing it prints breaks the reader.
 #[cfg(unix)]
 #[test]

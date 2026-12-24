@@ -606,8 +606,15 @@ snmp_conf() {
     _read=1
     while read -r _k _a _b _c _rest; do
       case "$_k" in
-        rocommunity|rwcommunity|rocommunity6|rwcommunity6) community "$_k" "$_a" "$_b" ;;
-        com2sec|com2sec6) if [ "$_a" = -Cn ]; then community "$_k" "$_rest" "$_c"; else community "$_k" "$_c" "$_b"; fi ;;
+        rocommunity|rwcommunity|rocommunity6|rwcommunity6)
+          # a quoted string may hold spaces: take it whole, so that no part of it is mistaken for the source
+          case "$_a" in
+            \"*) _all="$_a $_b $_c $_rest"; _all=${_all#\"}; _a=${_all%%\"*}; set -f; set -- ${_all#*\"}; set +f; _b=${1:-} ;;
+            \'*) _all="$_a $_b $_c $_rest"; _all=${_all#\'}; _a=${_all%%\'*}; set -f; set -- ${_all#*\'}; set +f; _b=${1:-} ;;
+          esac
+          community "$_k" "$_a" "$_b" ;;
+        # com2sec [-Cn context] name source community
+        com2sec|com2sec6) if [ "$_a" = -Cn ]; then community "$_k" "${_rest#* }" "${_rest%% *}"; else community "$_k" "$_c" "$_b"; fi ;;
         rouser|rwuser) fact v3 1; line "$_k $_a" ;;
         agentaddress|agentAddress) fact "agentaddress $_a"; line "agentaddress $_a" ;;
       esac
