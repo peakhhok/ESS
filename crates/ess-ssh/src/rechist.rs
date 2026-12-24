@@ -172,7 +172,7 @@ fn point(s: &Sample, r: &Rate) -> RecPoint {
         cpu: r.cpu,
         cpu_max: r.cpu,
         mem: used_pct(s),
-        swap: (s.sw_t > 0).then(|| 100.0 * s.sw_u as f64 / s.sw_t as f64),
+        swap: (s.sw_t > 0).then_some(100.0 * s.sw_u as f64 / s.sw_t as f64),
         load: s.load,
         rx: r.rx,
         tx: r.tx,
@@ -189,7 +189,7 @@ fn mean(v: impl Iterator<Item = f64>) -> Option<f64> {
         n += 1;
         sum += x;
     }
-    (n > 0).then(|| sum / n as f64)
+    (n > 0).then_some(sum / n as f64)
 }
 
 /// Fewer points for the graph: one per `bucket` seconds, average of the ordinary values, the highest CPU and the
@@ -274,7 +274,7 @@ fn disk_trend(samples: &[Sample], mount: &str) -> Option<(f64, u64, u64)> {
         sxy += (p.0 - mx) * (p.1 - my);
         sxx += (p.0 - mx) * (p.0 - mx);
     }
-    (sxx > 0.0).then(|| (sxy / sxx, last.1, last.2))
+    (sxx > 0.0).then_some((sxy / sxx, last.1, last.2))
 }
 
 fn findings(samples: &[Sample], rs: &[Rate]) -> Vec<RecFinding> {
