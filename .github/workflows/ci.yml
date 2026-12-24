@@ -117,9 +117,9 @@ jobs:
       - name: Organization end-to-end tests as root
         run: sudo -E env "PATH=$PATH" "HOME=$HOME" cargo test -p ess-app --features host --lib -- --test-threads=1 e2e
 
-  # the KISA check script, item by item, inside the images of the distributions ESS promises to work with
+  # the longer scripts ESS runs on servers, inside the images of the distributions ESS promises to work with
   kisa-distros:
-    name: KISA check script (${{ matrix.image }})
+    name: Server scripts (${{ matrix.image }})
     needs: changes
     if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
@@ -129,8 +129,10 @@ jobs:
         image: ["ubuntu:22.04", "ubuntu:24.04", "debian:12", "debian:13", "redhat/ubi9", "redhat/ubi10", "quay.io/centos/centos:stream9", "quay.io/centos/centos:stream10", "fedora:latest", "archlinux:latest", "alpine:3.20", "alpine:latest", "opensuse/leap:15.6"]
     steps:
       - uses: actions/checkout@v4
-      - name: Every item runs to its end
+      - name: KISA check - every item runs to its end
         run: scripts/kisa-distro.sh "${{ matrix.image }}"
+      - name: Status recorder - writes complete lines
+        run: scripts/rec-distro.sh "${{ matrix.image }}"
 
   # Windows 서버 관리(WinRM): the real thing on a Windows Server, with a second local administrator account as the
   # managed server's account and the machine's own network address as the server. TrustedHosts starts empty.

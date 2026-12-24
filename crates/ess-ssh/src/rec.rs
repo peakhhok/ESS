@@ -370,7 +370,8 @@ mod tests {
                 d = dir.display()
             );
             match tools {
-                Some(t) => crate::testsh::run_script(t, &script),
+                // (awk stubbed out: a minimal image may not have it, and busybox's shell would otherwise use its own)
+                Some(t) => crate::testsh::run_script(t, &format!("awk() {{ return 127; }}\n{script}")),
                 None => {
                     let mut c = std::process::Command::new("sh").arg("-s").stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn().unwrap();
                     c.stdin.take().unwrap().write_all(script.as_bytes()).unwrap();

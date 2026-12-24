@@ -63,7 +63,7 @@ export const TOOL_GROUPS: { title: string; tools: Tool[] }[] = [
     { cmd: "sshfs", name: "sshfs", desc: t("원격 서버 폴더를 내 폴더처럼 붙이기") },
   ] },
   { title: t("텍스트 · 데이터"), tools: [
-    { cmd: "awk", name: "gawk (awk)", desc: t("글자를 칸 단위로 나눠 골라내는 도구 (일부 최소 설치 서버에는 없음 — ESS 보안 리포트의 일부 세부 항목에 쓰입니다)") },
+    { cmd: "awk", name: "gawk (awk)", desc: t("글자를 칸 단위로 나눠 골라내는 도구 (일부 최소 설치 서버에는 없음)") },
     { cmd: "jq", name: "jq", desc: t("JSON을 보기 좋게, 필요한 값만 뽑기") },
     { cmd: "rg", name: "ripgrep (rg)", desc: t("아주 빠른 글자 검색") },
     { cmd: "lnav", name: "lnav", desc: t("로그 파일을 색·필터로 편하게 읽는 뷰어") },

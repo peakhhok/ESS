@@ -551,11 +551,32 @@ if command -v ss >/dev/null 2>&1; then
 echo ESS_LISTEN; ss -tulnp 2>/dev/null | tail -n +2
 echo ESS_STATES; ss -tan 2>/dev/null | tail -n +2 | while read -r st _; do echo "$st"; done | sort | uniq -c | while read -r c st; do echo "$st $c"; done
 echo ESS_PEERS; ss -tn state established 2>/dev/null | tail -n +2 | while read -r _ _ _ pl _; do echo "$pl"; done | sed 's/:[0-9]*$//' | sort | uniq -c | sort -rn | head -n 10
-elif command -v awk >/dev/null 2>&1; then
+elif command -v netstat >/dev/null 2>&1; then
 # no `ss` (Alpine without iproute2): netstat, written out the way ss would (names as `users:(("sshd",pid=1,fd=0))`)
-echo ESS_LISTEN; { netstat -tulnp 2>/dev/null || netstat -tuln 2>/dev/null; } | awk '$1 ~ /^(tcp|udp)/ {p=$1; sub(/6$/,"",p); l=$4; if ($1 ~ /6$/) {i=match(l,/:[^:]*$/); l="[" substr(l,1,i-1) "]" substr(l,i)} st=(p=="tcp") ? "LISTEN" : "UNCONN"; u=""; n=split($NF,a,"/"); if (n>=2 && a[1] ~ /^[0-9]+$/) u=" users:((\"" a[2] "\",pid=" a[1] ",fd=0))"; print p, st, $2, $3, l, $5 u}'
-echo ESS_STATES; netstat -tan 2>/dev/null | awk '$1 ~ /^tcp/ {s=$6; if (s=="ESTABLISHED") s="ESTAB"; gsub(/_/,"-",s); if (s ~ /WAIT[12]$/) s=substr(s,1,length(s)-1) "-" substr(s,length(s)); c[s]++} END{for(k in c) print k, c[k]}'
-echo ESS_PEERS; netstat -tn 2>/dev/null | awk '$1 ~ /^tcp/ && $6=="ESTABLISHED"{print $5}' | sed 's/:[0-9]*$//' | sort | uniq -c | sort -rn | head -n 10
+echo ESS_LISTEN; { netstat -tulnp 2>/dev/null || netstat -tuln 2>/dev/null; } | while read -r p rq sq l f rest; do
+  case "$p" in tcp*) st=LISTEN ;; udp*) st=UNCONN ;; *) continue ;; esac
+  case "$p" in *6) l="[${l%:*}]:${l##*:}" ;; esac
+  # the last column is PID/Program; tcp lines have the state word in front of it
+  case "$rest" in [A-Z]*' '*) rest=${rest#* }; rest=${rest#"${rest%%[! ]*}"} ;; esac
+  u=
+  case "$rest" in
+    [0-9]*/*)
+      pid=${rest%%/*}; n=${rest#*/}; n=${n%% *}; n=${n%%/*}; n=${n%:}
+      case "$pid" in *[!0-9]*) ;; *) u=" users:((\"$n\",pid=$pid,fd=0))" ;; esac ;;
+  esac
+  printf '%s %s %s %s %s %s%s\n' "${p%6}" "$st" "$rq" "$sq" "$l" "$f" "$u"
+done
+echo ESS_STATES; netstat -tan 2>/dev/null | while read -r p _ _ _ _ s _; do
+  case "$p" in tcp*) ;; *) continue ;; esac
+  case "$s" in
+    ESTABLISHED) s=ESTAB ;; FIN_WAIT1) s=FIN-WAIT-1 ;; FIN_WAIT2) s=FIN-WAIT-2 ;;
+    *) while :; do case "$s" in *_*) s=${s%%_*}-${s#*_} ;; *) break ;; esac; done ;;
+  esac
+  echo "$s"
+done | sort | uniq -c | while read -r c st; do echo "$st $c"; done
+echo ESS_PEERS; netstat -tn 2>/dev/null | while read -r p _ _ _ f s _; do
+  case "$p" in tcp*) if [ "$s" = ESTABLISHED ]; then echo "$f"; fi ;; esac
+done | sed 's/:[0-9]*$//' | sort | uniq -c | sort -rn | head -n 10
 fi
 echo ESS_END
 "#;
@@ -724,7 +745,11 @@ echo ESS_PARENTS
 pp=$(sed -n 's/^PPid:[[:space:]]*\([0-9][0-9]*\).*/\1/p' $d/status 2>/dev/null); n=0
 while [ -n "$pp" ] && [ "$pp" -gt 0 ] && [ $n -lt 8 ]; do echo "$pp $(cat /proc/$pp/comm 2>/dev/null)"; pp=$(sed -n 's/^PPid:[[:space:]]*\([0-9][0-9]*\).*/\1/p' /proc/$pp/status 2>/dev/null); n=$((n+1)); done
 echo ESS_CHILDREN; {{ ps -eo pid=,ppid=,comm= 2>/dev/null || ps -o pid=,ppid=,comm= 2>/dev/null; }} | while read -r cp pp2 cc _; do [ "$pp2" = "$P" ] && echo "$cp $cc"; done | head -n 20
-echo ESS_NET; if command -v ss >/dev/null 2>&1; then ss -tunap 2>/dev/null | grep "pid=$P," | head -n 30; else {{ netstat -tunap 2>/dev/null || true; }} | awk -v P=$P '$NF ~ ("^" P "/") {{p=$1; sub(/6$/,"",p); st=($1 ~ /^tcp/) ? $6 : "UNCONN"; print p, st, $2, $3, $4, $5}}' | head -n 30; fi
+echo ESS_NET; if command -v ss >/dev/null 2>&1; then ss -tunap 2>/dev/null | grep "pid=$P," | head -n 30; else netstat -tunap 2>/dev/null | while read -r p rq sq l f st rest; do
+  case " $st $rest" in *" $P/"*) ;; *) continue ;; esac
+  case "$p" in tcp*) ;; *) st=UNCONN ;; esac
+  echo "${{p%6}} $st $rq $sq $l $f"
+done | head -n 30; fi
 echo ESS_END
 "#
     )
@@ -903,7 +928,8 @@ mod tests {
         let _client = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
         let (_server_side, _) = listener.accept().unwrap();
 
-        let out = crate::testsh::run_script(&tools, NET_SCRIPT);
+        // a minimal image may not have awk: any call of it would empty these sections
+        let out = crate::testsh::run_script(&tools, &format!("awk() {{ return 127; }}\n{NET_SCRIPT}"));
         let listen = crate::testsh::section(&out, "ESS_LISTEN");
         assert!(listen.iter().any(|l| l.starts_with("tcp LISTEN") && l.contains(&format!("127.0.0.1:{port} "))), "{out}");
         let states = crate::testsh::section(&out, "ESS_STATES");
@@ -919,6 +945,42 @@ mod tests {
         let _ = child.kill();
         let _ = child.wait();
         assert!(kids.iter().any(|l| l.split_whitespace().next() == Some(&child.id().to_string())), "{kids:?}");
+        let _ = std::fs::remove_dir_all(tools.parent().unwrap());
+    }
+
+    /// The netstat fallback on fixed netstat output: names, IPv6 addresses and state names as `ss` writes them.
+    #[cfg(unix)]
+    #[test]
+    fn netstat_lines_are_written_the_way_ss_would() {
+        let Some(tools) = crate::testsh::busybox_tools("netstat") else { return };
+        let _ = std::fs::remove_file(tools.join("ss"));
+        // (a function, not a file on PATH: busybox's shell would run its own netstat instead)
+        let fake = "awk() { return 127; }\n\
+            netstat() {\n\
+            echo 'Active Internet connections (servers and established)'\n\
+            echo 'Proto Recv-Q Send-Q Local Address           Foreign Address         State       PID/Program name'\n\
+            echo 'tcp        0    128 0.0.0.0:22              0.0.0.0:*               LISTEN      812/sshd: /usr/sb'\n\
+            echo 'tcp6       0      0 :::80                   :::*                    LISTEN      -'\n\
+            echo 'tcp        0      0 10.0.0.1:22             10.0.0.9:50000          ESTABLISHED 900/sshd'\n\
+            echo 'tcp        0      0 10.0.0.1:22             10.0.0.9:50001          FIN_WAIT2   -'\n\
+            echo 'tcp        0      0 10.0.0.1:22             10.0.0.8:50002          TIME_WAIT   -'\n\
+            echo 'udp        0      0 0.0.0.0:68              0.0.0.0:*                           700/dhclient'\n\
+            }\n";
+
+        let out = crate::testsh::run_script(&tools, &format!("{fake}{NET_SCRIPT}"));
+        let listen = crate::testsh::section(&out, "ESS_LISTEN");
+        assert!(listen.contains(&"tcp LISTEN 0 128 0.0.0.0:22 0.0.0.0:* users:((\"sshd\",pid=812,fd=0))".to_string()), "{listen:?}");
+        assert!(listen.contains(&"tcp LISTEN 0 0 [::]:80 :::*".to_string()), "{listen:?}");
+        assert!(listen.contains(&"udp UNCONN 0 0 0.0.0.0:68 0.0.0.0:* users:((\"dhclient\",pid=700,fd=0))".to_string()), "{listen:?}");
+        let mut states = crate::testsh::section(&out, "ESS_STATES");
+        states.sort();
+        assert_eq!(states, ["ESTAB 1", "FIN-WAIT-2 1", "LISTEN 2", "TIME-WAIT 1"]);
+        let peers: Vec<String> = crate::testsh::section(&out, "ESS_PEERS").iter().map(|l| l.trim().to_string()).collect();
+        assert_eq!(peers, ["1 10.0.0.9"]);
+        // the connections of one process (it has to be one that exists, so this test's own)
+        let me = std::process::id();
+        let out = crate::testsh::run_script(&tools, &format!("{}{}", fake.replace("812/", &format!("{me}/")), process_script(me)));
+        assert_eq!(crate::testsh::section(&out, "ESS_NET"), ["tcp LISTEN 0 128 0.0.0.0:22 0.0.0.0:*"], "{out}");
         let _ = std::fs::remove_dir_all(tools.parent().unwrap());
     }
 

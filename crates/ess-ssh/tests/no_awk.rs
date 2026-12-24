@@ -9,7 +9,7 @@ fn rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
         let p = e.path();
         if p.is_dir() {
             rs_files(&p, out);
-        } else if p.extension().is_some_and(|x| x == "rs") || p.file_name().is_some_and(|n| n == "kisa.sh") {
+        } else if p.extension().is_some_and(|x| x == "rs") || p.extension().is_some_and(|x| x == "sh") {
             out.push(p);
         }
     }
@@ -36,9 +36,8 @@ fn no_script_sent_to_a_server_calls_awk() {
             if t.starts_with("//") || t.starts_with('#') || !line.contains("awk") {
                 continue;
             }
-            // the netstat fallbacks of detail.rs (a machine with neither ss nor awk simply shows nothing there) are run only after
-            // `command -v awk`
-            if name == "audit_evidence.rs" || line.contains("\"awk\"") || line.contains("command -v awk") || (name == "detail.rs" && line.contains("netstat")) {
+            // audit_evidence.rs only *shows* the reader a command that gives the same answer; ESS does not run it
+            if name == "audit_evidence.rs" || line.contains("\"awk\"") {
                 continue;
             }
             bad.push(format!("{}:{}: {}", f.strip_prefix(&root).unwrap().display(), i + 1, line.trim()));
