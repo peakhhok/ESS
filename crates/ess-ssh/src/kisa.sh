@@ -156,6 +156,9 @@ u03() {
     _d=$(grep -E '^[[:space:]]*deny[[:space:]]*=' "$_f" 2>/dev/null | tail -n 1 | tr -cd '0-9')
     [ -n "$_d" ] && { fact "confdeny $_d"; line "$_f: deny = $_d"; }
   fi
+  # which tool may safely change the PAM files here (ESS offers to turn the lockout on only with one)
+  if have authselect && authselect current >/dev/null 2>&1; then fact 'tool authselect'
+  elif have pam-auth-update && [ -f /etc/pam.d/common-auth ]; then fact 'tool pamauth'; fi
 }
 u04() {
   cmd 'cut -d: -f1,2 /etc/passwd'

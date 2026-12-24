@@ -5,6 +5,7 @@
 //! Nothing ESS found is lost: a problem of ESS's that the KISA item passes (its criterion is narrower) stays a line of
 //! its own, and what ESS said about a folded problem is added to the KISA item's text.
 
+use crate::remedy::Remedy;
 use crate::audit::{Check, Grade, Section, SecurityReport};
 
 /// `SecurityReport::standard` of this report: tells it from an older Linux report (scored another way) and from a
@@ -67,7 +68,13 @@ fn fold(ess: Check, kisa: &mut Check) {
         kisa.detail = format!("{}\n\n{}\n{}", kisa.detail, ess.title, ess.detail).trim_end().to_string();
     }
     if problem(kisa.grade) {
-        kisa.remedies.extend(ess.remedies);
+        // one button for one thing: the same setting, or the permissions of the same system files
+        let names = |r: &Remedy| r.args.iter().map(|a| a.split('=').next().unwrap_or_default().to_string()).collect::<Vec<_>>();
+        let files = matches!(code_of(&kisa.title), Some(16 | 18 | 19 | 21 | 22 | 63));
+        let mut add = ess.remedies;
+        add.retain(|e| !(files && e.kind == "chmod" && !kisa.remedies.is_empty()));
+        kisa.remedies.retain(|k| !add.iter().any(|e| e.kind == k.kind && names(e) == names(k)));
+        kisa.remedies.extend(add);
         kisa.page = kisa.page.take().or(ess.page);
         kisa.tool = kisa.tool.take().or(ess.tool);
     }

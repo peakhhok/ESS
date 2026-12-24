@@ -21,7 +21,7 @@ import { accountPanel, accountNotes, accountMark } from "./accountpanel";
 import { t, tr } from "./i18n";
 import { osKind, osTabs, useOsHooks, winEdit, type OsHooks } from "./winpage";
 import { winFailure } from "./winmanage";
-type Target = "firewall" | "tools";
+type Target = "firewall" | "tools" | "updates";
 
 const GRADE: Record<Grade, { icon: string; label: string }> = {
   bad: { icon: "✕", label: t("문제") },
@@ -699,7 +699,7 @@ export function renderSecurity(container: HTMLElement, ov: Overview, go: (page: 
         h("div", { class: "sr-t" }, tr(c.title)),
         noteEl,
         c.detail ? foldedDetail(tr(c.detail)) : null,
-        c.fix ? h("div", { class: "sr-fix" }, h("span", {}, `→ ${tr(c.fix)} `), c.page && !ro ? h("button", { class: "btn small", type: "button", onclick: () => go(c.page!, id, c.tool ?? undefined) }, c.page === "firewall" ? t("방화벽 열기") : t("도구 열기")) : null) : null,
+        c.fix ? h("div", { class: "sr-fix" }, h("span", {}, `→ ${tr(c.fix)} `), c.page && !ro ? h("button", { class: "btn small", type: "button", onclick: () => go(c.page!, id, c.tool ?? undefined) }, c.page === "firewall" ? t("방화벽 열기") : c.page === "updates" ? t("업데이트 열기") : t("도구 열기")) : null) : null,
         c.remedies?.length && !ro ? remediesBlock(id, c) : null,
         c.evidence ? evidenceBox(c.evidence) : null),
       c.evidence ? h("span", { class: "sr-chev", "aria-hidden": "true" }, "▾") : null);

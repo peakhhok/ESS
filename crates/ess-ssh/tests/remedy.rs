@@ -242,3 +242,42 @@ fn a_wrong_sudo_password_changes_nothing() {
     assert_eq!(r.outcome, ChangeOutcome::NotApplied, "{}", r.detail);
     assert_eq!(fx.mode(&home), "775");
 }
+
+#[test]
+fn a_kisa_fix_is_confirmed_after_a_new_login() {
+    let Some(fx) = start() else { return };
+    let before = fx.mode("/etc/hosts");
+    sh("chmod 666 /etc/hosts");
+    let r = fx.fix("kisa", &["U-19"]);
+    let after = fx.mode("/etc/hosts");
+    sh(&format!("chmod {before} /etc/hosts"));
+    assert_eq!(r.outcome, ChangeOutcome::Applied, "{}", r.detail);
+    assert!(r.detail.contains("666 → 644") && r.detail.contains("새로 접속"), "{}", r.detail);
+    assert_eq!(after, "644");
+    let again = fx.fix("kisa", &["U-19"]);
+    assert_eq!(again.outcome, ChangeOutcome::NotApplied, "{}", again.detail);
+}
+
+/// The worst case: the change takes the account's shell away, so neither a new login nor the open connection
+/// can run anything any more. The timer the script started on the server is what brings it back.
+#[test]
+fn a_kisa_fix_that_locks_the_login_out_comes_back_by_itself() {
+    let Some(fx) = start() else { return };
+    // the fix for U-11 only touches system accounts: make the test account one
+    let uid = (700..999).rev().find(|u| !Command::new("id").arg(u.to_string()).output().unwrap().status.success()).unwrap();
+    sh(&format!("usermod -u {uid} {0} && chown -R {0}: /home/{0}", fx.admin));
+    let shell = || {
+        let line = std::fs::read_to_string("/etc/passwd").unwrap().lines().find(|l| l.starts_with(&format!("{}:", fx.admin))).unwrap().to_string();
+        line.rsplit(':').next().unwrap().to_string()
+    };
+    assert_eq!(shell(), "/bin/bash");
+    let r = fx.fix("kisa", &["U-11", &format!("ACCOUNTS={}", fx.admin)]);
+    assert!(matches!(r.outcome, ChangeOutcome::AutoRestorePending | ChangeOutcome::RolledBack), "{:?} {}", r.outcome, r.detail);
+    for _ in 0..200 {
+        if shell() == "/bin/bash" {
+            return;
+        }
+        std::thread::sleep(Duration::from_secs(1));
+    }
+    panic!("the server did not take the change back: shell is {}", shell());
+}

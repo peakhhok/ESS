@@ -454,6 +454,7 @@ pub async fn fix_apply(server: &Server, key: &KeyEntry, via: &[Hop], sudo_passwo
             let secs = tmout_seconds(args)?;
             file_fix(server, key, via, sudo_password, tmout_script(secs), timeouts, true).await
         }
+        "kisa" => crate::kisa::fix::apply(server, key, via, sudo_password, args, timeouts).await,
         "at_allow" => file_fix(server, key, via, sudo_password, at_allow_script(), timeouts, true).await,
         other => Err(Error::Invalid(format!("unknown fix '{other}'"))),
     }

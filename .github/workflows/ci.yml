@@ -131,6 +131,8 @@ jobs:
       - uses: actions/checkout@v4
       - name: KISA check - every item runs to its end
         run: scripts/kisa-distro.sh "${{ matrix.image }}"
+      - name: KISA fixes - work on this distribution and can be taken back
+        run: scripts/kisafix-distro.sh "${{ matrix.image }}"
       - name: Status recorder - writes complete lines
         run: scripts/rec-distro.sh "${{ matrix.image }}"
 

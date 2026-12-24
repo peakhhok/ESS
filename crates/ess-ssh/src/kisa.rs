@@ -1218,14 +1218,27 @@ fn check(n: u8, f: &Facts, fw: Option<&FirewallStatus>) -> Check {
         Na(d) => (Grade::Info, format!("해당 없음: {d}")),
         Unknown(d) => (Grade::Unknown, d),
     };
+    let wanting = matches!(grade, Grade::Bad | Grade::Warn);
+    let remedies = if wanting { fix::remedies(n, f) } else { Vec::new() };
+    let page = match n {
+        28 if wanting => Some("firewall".to_string()),
+        64 if wanting => Some("updates".to_string()),
+        _ => None,
+    };
+    // an item without a button says why, so that it does not look forgotten
+    let why = (wanting && remedies.is_empty()).then(|| fix::why_manual(n)).flatten();
+    let fix = match why {
+        Some(w) => format!("{fix}. 자동으로 고치지 않습니다: {w} 직접 해야 합니다."),
+        None => fix.to_string(),
+    };
     Check {
         grade,
         title: format!("U-{n:02} {title}"),
         detail,
-        fix: (grade != Grade::Good).then(|| fix.to_string()),
-        page: (n == 28 && matches!(grade, Grade::Bad | Grade::Warn)).then(|| "firewall".to_string()),
+        fix: (grade != Grade::Good).then_some(fix),
+        page,
         tool: None,
-        remedies: Vec::new(),
+        remedies,
         covers: 0,
         merged: Vec::new(),
         evidence: Some(Evidence {
@@ -1298,6 +1311,9 @@ pub(crate) fn judged(out: &str, fw: Option<&FirewallStatus>, admin: Admin, privi
     let f = parse(out);
     (!f.items.is_empty()).then(|| report(&f, fw, admin, privileged, Vec::new()))
 }
+
+#[path = "kisafix.rs"]
+pub(crate) mod fix;
 
 #[cfg(test)]
 #[path = "kisa_tests.rs"]

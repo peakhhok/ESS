@@ -754,7 +754,7 @@ export interface SecurityRemedyParam {
   sep: string;
 }
 export interface SecurityRemedy { kind: string; args: string[]; label: string; preview: string[]; params?: SecurityRemedyParam[]; file?: string }
-export interface SecurityCheck { grade: Grade; title: string; detail: string; fix: string | null; page: "firewall" | "tools" | null; tool?: string | null; remedies?: SecurityRemedy[]; evidence?: SecurityEvidence; /** Titles of ESS findings folded into this KISA item. */ merged?: string[] }
+export interface SecurityCheck { grade: Grade; title: string; detail: string; fix: string | null; page: "firewall" | "tools" | "updates" | null; tool?: string | null; remedies?: SecurityRemedy[]; evidence?: SecurityEvidence; /** Titles of ESS findings folded into this KISA item. */ merged?: string[] }
 export interface SecuritySection { id: string; title: string; checks: SecurityCheck[] }
 export interface SecurityReport {
   admin: SshdAdmin;

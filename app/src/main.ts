@@ -484,7 +484,8 @@ function paintContent() {
     if (page === "firewall") {
       if ((overview?.rdp ?? []).some((x) => x.id === id)) chooseWinServer(id);
       else { setOsKind("linux"); chooseFirewallServer(id); }
-    } else { chooseToolsServer(id); if (tool) focusTool(tool); }
+    } else if (page === "updates") { setOsKind("linux"); chooseOpsServer("updates", id); }
+    else { chooseToolsServer(id); if (tool) focusTool(tool); }
     view = page; paintContent(); paintNav();
   }, view === "saved" ? "saved" : "check", osHooks);
   else if (view === "fleet") renderFleet(content, autoOv, (id, focus) => { chooseSecurityServer(id, focus); view = "security"; paintContent(); paintNav(); });
