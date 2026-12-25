@@ -753,7 +753,9 @@ u67() {
 echo "ESS_KISA=1"
 echo "ESS_UID=$(id -u)"
 OSNAME=Linux
-if [ -r /etc/os-release ]; then OSNAME=$( . /etc/os-release 2>/dev/null; echo "${PRETTY_NAME:-$NAME}" ); fi
+if [ -r /etc/os-release ]; then OSNAME=$( . /etc/os-release 2>/dev/null; echo "${PRETTY_NAME:-$NAME}" )
+else for _f in /etc/oracle-release /etc/redhat-release /etc/system-release /etc/SuSE-release; do [ -r "$_f" ] && { read -r OSNAME < "$_f"; break; }; done
+fi
 echo "ESS_OS=$OSNAME"
 echo "ESS_KERNEL=$(uname -r 2>/dev/null)"
 ENVK=

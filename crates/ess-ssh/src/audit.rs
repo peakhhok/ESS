@@ -125,7 +125,22 @@ have() { command -v "$1" >/dev/null 2>&1; }
 if have timeout; then T="timeout 20"; else T=; fi
 echo "ESS_UID=$(id -u)"
 echo ESS_BEGIN
-if [ -r /etc/os-release ]; then ( . /etc/os-release 2>/dev/null; echo "ESS_OS=${PRETTY_NAME:-$NAME}"; echo "ESS_OSID=$ID"; echo "ESS_OSVER=$VERSION_ID" ); fi
+if [ -r /etc/os-release ]; then ( . /etc/os-release 2>/dev/null; echo "ESS_OS=${PRETTY_NAME:-$NAME}"; echo "ESS_OSID=$ID"; echo "ESS_OSVER=$VERSION_ID" )
+else
+  # old servers (RHEL / CentOS 6, SLES 11, ...) have no os-release
+  for _f in /etc/oracle-release /etc/redhat-release /etc/system-release /etc/SuSE-release /etc/debian_version; do
+    [ -r "$_f" ] || continue
+    read -r _n < "$_f"
+    case "$_f" in */debian_version) _n="Debian $_n" ;; esac
+    case "$_n" in
+      (CentOS*) _i=centos ;; ("Red Hat"*) _i=rhel ;; (Oracle*) _i=ol ;; (Amazon*) _i=amzn ;;
+      (*SUSE*) _i=sles ;; (Debian*) _i=debian ;; (Fedora*) _i=fedora ;; (*) _i= ;;
+    esac
+    echo "ESS_OS=$_n"; echo "ESS_OSID=$_i"
+    echo "ESS_OSVER=$(printf '%s\n' "$_n" | sed -n 's/^[^0-9]*\([0-9][0-9.]*\).*/\1/p')"
+    break
+  done
+fi
 echo "ESS_KERNEL=$(uname -r 2>/dev/null)"
 # a machine whose kernel, clock and disks belong to something else (WSL, a container): some checks do not apply there
 ENVK=
