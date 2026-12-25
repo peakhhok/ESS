@@ -379,6 +379,33 @@ elif have pacman; then
 elif have apk; then
   echo ESS_PM=apk
 fi
+# waiting updates, from the package list the server already has (no network, nothing is changed). A count is only printed
+# when a list was really read; the security count only when the distribution's list can tell them apart.
+if ! have apt-get; then
+  _n=; _s=
+  if have dnf || have yum; then
+    if have dnf; then _m=dnf; else _m=yum; fi
+    _o=$($T $_m -q -C check-update 2>/dev/null)
+    case $? in 0|100) _n=$(printf '%s\n' "$_o" | sed -n '/^Obsoleting/q; /^[^ ][^ ]*\.[^ ][^ ]*[[:space:]]/p' | grep -c .) ;; esac
+    if [ -n "$_n" ]; then
+      if _o=$($T $_m -q -C updateinfo list security 2>/dev/null); then
+        _c=$(printf '%s\n' "$_o" | grep -ciE 'sec')
+        _id=$( . /etc/os-release 2>/dev/null; echo "$ID")
+        if [ "$_c" -gt 0 ]; then _s=$_c; else case "$_id" in rhel|rocky|almalinux|ol|fedora|amzn) _s=0 ;; esac; fi
+      fi
+    fi
+  elif have zypper; then
+    _o=$($T zypper --no-refresh -q list-updates 2>/dev/null) && _n=$(printf '%s\n' "$_o" | grep -c '^v ')
+    if [ -n "$_n" ]; then _o=$($T zypper --no-refresh -q list-patches --category security 2>/dev/null) && _s=$(printf '%s\n' "$_o" | grep -c '| security '); fi
+  elif have pacman; then
+    if ls /var/lib/pacman/sync/*.db >/dev/null 2>&1; then _n=$($T pacman -Qu 2>/dev/null | grep -c .); fi
+  elif have apk; then
+    if ls /var/cache/apk/APKINDEX* /etc/apk/cache/APKINDEX* >/dev/null 2>&1; then _n=$($T apk version -l '<' 2>/dev/null | grep -v '^Installed' | grep -c .); fi
+  fi
+  if [ "$_n" = 0 ]; then _s=0; fi
+  if [ -n "$_n" ]; then echo "ESS_UPG_N=$_n"; fi
+  if [ -n "$_s" ]; then echo "ESS_UPG_SEC=$_s"; fi
+fi
 # package sources that are used without checking their signature (a local file: repository is left alone)
 {
   grep -rhiE '^[[:space:]]*[^#[:space:]].*(trusted=yes|allow-insecure=yes)' /etc/apt/sources.list /etc/apt/sources.list.d 2>/dev/null | grep -v 'file:'
@@ -2021,7 +2048,14 @@ fn updates_section(f: &Facts) -> Section {
                 "apk" => ("apk version -l '<'", None),
                 _ => ("", None),
             };
-            c.push(check(Grade::Unknown, "대기 중인 업데이트는 이 화면에서 확인하지 못합니다", "저장소에 접속해야 알 수 있어 읽기 전용 점검에서는 건너뜁니다.").fix(&format!("서버에서 직접: {cmd}")).kisa(64));
+            let see = format!("서버에서 직접: {cmd}");
+            match (f.security_upgrades, f.upgrades) {
+                (Some(s), _) if s > 0 => c.push(check(Grade::Warn, format!("보안 업데이트 {s}개가 대기 중입니다"), "알려진 취약점이 고쳐진 버전이 나와 있습니다(서버에 저장된 패키지 목록 기준).").fix(&see).kisa(64)),
+                (_, Some(0)) => c.push(check(Grade::Good, "대기 중인 업데이트가 없습니다", "서버에 저장된 패키지 목록 기준입니다.").kisa(64)),
+                (Some(_), Some(u)) => c.push(check(Grade::Info, format!("일반 업데이트 {u}개가 대기 중입니다"), "보안 업데이트는 없습니다(서버에 저장된 패키지 목록 기준).").fix(&see).kisa(64)),
+                (None, Some(u)) => c.push(check(Grade::Info, format!("업데이트 {u}개가 대기 중입니다"), "이 배포판의 패키지 목록에는 어느 것이 보안 업데이트인지 표시가 없습니다.").fix(&see).kisa(64)),
+                _ => c.push(check(Grade::Unknown, "대기 중인 업데이트를 확인하지 못했습니다", "서버에 저장된 패키지 목록이 없습니다. 이 점검은 서버를 바꾸지 않아 목록을 새로 받지 않습니다.").fix(&see).kisa(64)),
+            }
             if let Some(auto) = auto {
                 if f.unatt_bin && f.unatt_on {
                     c.push(check(Grade::Good, format!("자동 업데이트({auto})가 켜져 있습니다"), ""));
@@ -2776,6 +2810,25 @@ ESS_SYSCTL=kernel.randomize_va_space 1\nESS_SYSCTL=net.ipv4.ip_forward 1\nESS_NT
         });
         without_sudo(&mut r, &f);
         assert!(r.sections.iter().flat_map(|s| &s.checks).all(|c| !c.evidence.as_ref().is_some_and(|e| e.command.contains("sudo "))));
+    }
+
+    #[test]
+    fn waiting_updates_are_counted_only_from_a_list_that_was_read() {
+        let of = |extra: &str| {
+            let f = parse_facts(&format!("ESS_UID=0\nESS_BEGIN\nESS_PM=dnf\n{extra}ESS_END\n"));
+            let r = build_report(&f, None, None, Admin::Root, true, "root", Vec::new());
+            let first = r.sections.iter().find(|s| s.id == "updates").unwrap().checks[0].clone();
+            let base = r.baseline.iter().find(|b| b.label.contains("보안 업데이트") && b.section == "updates" && !b.label.contains("자동")).unwrap().state.clone();
+            (first, base)
+        };
+        let (c, b) = of("");
+        assert!(c.grade == Grade::Unknown && c.title.contains("확인하지 못했") && b == "unknown");
+        let (c, b) = of("ESS_UPG_N=0\nESS_UPG_SEC=0\n");
+        assert!(c.grade == Grade::Good && b == "ok");
+        let (c, b) = of("ESS_UPG_N=7\nESS_UPG_SEC=3\n");
+        assert!(c.grade == Grade::Warn && c.title.contains("보안 업데이트 3개") && b == "bad");
+        let (c, b) = of("ESS_UPG_N=7\n");
+        assert!(c.grade == Grade::Info && c.title.contains("업데이트 7개") && b == "unknown");
     }
 
     #[test]

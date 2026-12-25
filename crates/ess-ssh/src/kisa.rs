@@ -1000,7 +1000,7 @@ fn u64_(it: &Item) -> V {
     } else {
         let count = match (it.has("pm"), pending) {
             (true, Some(n)) => format!("저장된 패키지 목록 기준으로 대기 중인 업데이트 {n}개"),
-            _ => "대기 중인 업데이트를 확인하지 못했습니다".to_string(),
+            _ => "저장된 패키지 목록이 없어 대기 중인 업데이트를 셀 수 없습니다(서버에서 목록을 한 번 갱신하면 보입니다)".to_string(),
         };
         Manual(format!("{count}{reboot}. 패치 정책을 세워 주기적으로 적용하는지 확인하세요"))
     }

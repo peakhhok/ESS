@@ -688,15 +688,29 @@ u64() {
   else _c=; fi
   cmd "cat /etc/os-release; uname -r${_c:+; $_c}"
   line "${OSNAME} · 커널 $(uname -r 2>/dev/null)"
-  _o=
-  if have apt-get; then _o=$($TF apt list --upgradable 2>/dev/null | grep '/'); fact 'pm apt'
-  elif have dnf; then _o=$($TF dnf -q -C check-update 2>/dev/null | grep -E '^[^ ]+\.[^ ]+[[:space:]]'); fact 'pm dnf'
-  elif have yum; then _o=$($TF yum -q -C check-update 2>/dev/null | grep -E '^[^ ]+\.[^ ]+[[:space:]]'); fact 'pm yum'
-  elif have apk; then _o=$($TF apk version -l '<' 2>/dev/null | grep -v '^Installed'); fact 'pm apk'
-  elif have pacman; then _o=$($TF pacman -Qu 2>/dev/null); fact 'pm pacman'
-  elif have zypper; then _o=$($TF zypper --no-refresh -q list-updates 2>/dev/null | grep '^v '); fact 'pm zypper'
+  # "none waiting" may only be said when a package list was really read: -C / --no-refresh fail (or list nothing) without one
+  _o=; _ok=; _sec=
+  if have apt-get; then
+    ls /var/lib/apt/lists/*Packages* >/dev/null 2>&1 && _ok=1
+    _o=$($TF apt list --upgradable 2>/dev/null | grep '/'); fact 'pm apt'
+    _sec=$(printf '%s\n' "$_o" | grep -ciE 'security')
+  elif have dnf || have yum; then
+    if have dnf; then _m=dnf; else _m=yum; fi
+    _all=$($TF $_m -q -C check-update 2>/dev/null); case $? in 0|100) _ok=1 ;; esac
+    _o=$(printf '%s\n' "$_all" | sed -n '/^Obsoleting/q; /^[^ ][^ ]*\.[^ ][^ ]*[[:space:]]/p'); fact "pm $_m"
+    _sec=$($TF $_m -q -C updateinfo list security 2>/dev/null | grep -ciE 'sec')
+  elif have apk; then
+    ls /var/cache/apk/APKINDEX* /etc/apk/cache/APKINDEX* >/dev/null 2>&1 && _ok=1
+    _o=$($TF apk version -l '<' 2>/dev/null | grep -v '^Installed'); fact 'pm apk'
+  elif have pacman; then
+    ls /var/lib/pacman/sync/*.db >/dev/null 2>&1 && _ok=1
+    _o=$($TF pacman -Qu 2>/dev/null); fact 'pm pacman'
+  elif have zypper; then
+    _all=$($TF zypper --no-refresh -q list-updates 2>/dev/null) && _ok=1
+    _o=$(printf '%s\n' "$_all" | grep '^v '); fact 'pm zypper'
+    _sec=$($TF zypper --no-refresh -q list-patches --category security 2>/dev/null | grep -c '| security ')
   fi
-  if [ -n "$_o" ]; then fact "pending $(printf '%s\n' "$_o" | wc -l | tr -d ' ')"; fact "security $(printf '%s\n' "$_o" | grep -ciE 'security')"; printf '%s\n' "$_o" | ev 8; else fact 'pending 0'; fi
+  if [ -n "$_o" ]; then fact "pending $(printf '%s\n' "$_o" | wc -l | tr -d ' ')"; fact "security ${_sec:-0}"; printf '%s\n' "$_o" | ev 8; elif [ -n "$_ok" ]; then fact 'pending 0'; fi
   [ -f /var/run/reboot-required ] && { fact reboot 1; line '재시작해야 적용되는 업데이트가 있습니다'; }
 }
 

@@ -617,11 +617,12 @@ pub(crate) fn baseline(f: &Facts, ssh: Option<&SshdStatus>, fw: Option<&Firewall
             item("위험한 서비스가 바깥에 열려 있지 않음", "ok", "DB·Redis·Telnet·FTP 등이 바깥에서 닿지 않습니다")
         });
     }
-    match (f.pm.as_deref(), f.security_upgrades) {
-        (Some("apt"), Some(0)) => b.push(item("대기 중인 보안 업데이트 없음", "ok", "")),
-        (Some("apt"), Some(n)) => b.push(item("대기 중인 보안 업데이트 없음", "bad", format!("보안 업데이트 {n}개가 기다리고 있습니다"))),
-        _ => b.push(item("대기 중인 보안 업데이트 없음", "unknown", "apt 를 쓰는 서버에서만 셉니다")),
-    }
+    b.push(match (f.security_upgrades, f.upgrades) {
+        (Some(0), _) => item("대기 중인 보안 업데이트 없음", "ok", ""),
+        (Some(n), _) => item("대기 중인 보안 업데이트 없음", "bad", format!("보안 업데이트 {n}개가 기다리고 있습니다")),
+        (None, Some(n)) => item("대기 중인 보안 업데이트 없음", "unknown", format!("업데이트 {n}개가 있지만, 이 배포판의 목록은 보안 업데이트를 따로 표시하지 않습니다")),
+        _ => item("대기 중인 보안 업데이트 없음", "unknown", "서버에 저장된 패키지 목록이 없어 셀 수 없습니다"),
+    });
     match f.pm.as_deref() {
         Some("apt") if f.unatt_bin && f.unatt_on => b.push(item("보안 업데이트 자동 설치", "ok", "unattended-upgrades 가 켜져 있습니다")),
         Some("apt") => b.push(item("보안 업데이트 자동 설치", "bad", if f.unatt_bin { "unattended-upgrades 가 설치되어 있지만 꺼져 있습니다" } else { "unattended-upgrades 가 없습니다" })),
@@ -638,7 +639,9 @@ pub(crate) fn baseline(f: &Facts, ssh: Option<&SshdStatus>, fw: Option<&Firewall
     } else {
         item("비밀번호 없는 계정·숨은 root 계정 없음", "ok", "")
     });
-    b.push(if !f.sudoers_read {
+    b.push(if !f.sudoers_read && f.raw.contains_key("ELEVATE") {
+        item("비밀번호 없이 모든 명령을 sudo 하는 계정 없음", "ok", "sudo 가 설치되어 있지 않습니다")
+    } else if !f.sudoers_read {
         item("비밀번호 없이 모든 명령을 sudo 하는 계정 없음", "unknown", "/etc/sudoers 를 읽으려면 관리자 권한이 필요합니다")
     } else {
         let mut who: Vec<String> = rules_of(f).into_iter().filter(|r| r.nopasswd && (r.all || r.cmds.iter().any(|c| escapes(c)))).map(|r| r.who).collect();
