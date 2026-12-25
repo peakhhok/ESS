@@ -104,10 +104,6 @@ textarea { resize: vertical; min-height: 90px; }
 }
 .server:hover { background: var(--panel-2); }
 /* 커스텀 명령어: one block per command in the left column */
-.cmd-block { padding: 8px 10px; border-radius: 8px; cursor: pointer; user-select: none; border: 1px solid transparent; }
-.cmd-block:hover { background: var(--panel-2); border-color: var(--line); }
-.cmd-block .cmd-name { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.cmd-block .cmd-line { color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .server.sel { background: var(--panel-2); }
 .server .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--t-bg-475569); flex: none; }
 .server .dot.live { background: var(--accent); }
@@ -2332,3 +2328,24 @@ body.card-dragging, body.card-dragging * { cursor: grabbing !important; user-sel
 .rc-lines .rc-mark { flex: none; }
 .rc-group.worse .rc-lines { font-weight: 500; }
 .rc-mark { color: var(--muted); }
+
+/* 커스텀 명령어: a bar under the terminal; the panel comes up from it and takes its height from the terminal */
+.cmd-drawer { flex: none; border-top: 1px solid var(--line); background: var(--panel); overflow: hidden; }
+.cmd-drawer.hidden { display: none; }
+.cmd-bar { display: flex; align-items: center; gap: 8px; width: 100%; padding: 6px 12px; background: transparent; border: 0; border-radius: 0; color: var(--text); font-weight: 600; cursor: pointer; }
+.cmd-bar:hover { background: var(--panel-2); }
+.cmd-caret { margin-left: auto; color: var(--muted); font-size: 11px; }
+.cmd-panel { display: flex; flex-direction: column; gap: 8px; height: min(220px, 40vh); padding: 4px 12px 10px; box-sizing: border-box; animation: cmd-up .18s ease-out; }
+.cmd-panel.hidden { display: none; }
+@keyframes cmd-up { from { transform: translateY(50%); opacity: 0; } to { transform: none; opacity: 1; } }
+.cmd-tools { display: flex; gap: 8px; }
+.cmd-tools .cmd-search { flex: 1; min-width: 0; }
+.cmd-tools .cmd-add { flex: none; white-space: nowrap; }
+.cmd-grid { flex: 1; min-height: 0; overflow: auto; display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 6px; align-content: start; }
+.cmd-none { grid-column: 1 / -1; text-align: center; }
+.cmd-block { display: flex; align-items: center; gap: 6px; min-width: 0; padding: 7px 8px 7px 10px; border-radius: 8px; cursor: pointer; user-select: none; border: 1px solid var(--line); background: var(--panel-2); }
+.cmd-block:hover, .cmd-block:focus-visible { border-color: var(--accent); }
+.cmd-text { flex: 1; min-width: 0; }
+.cmd-block .cmd-name { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cmd-block .cmd-line { color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cmd-edit { flex: none; padding: 2px 8px; }

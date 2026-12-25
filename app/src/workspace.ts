@@ -18,7 +18,7 @@ import { HelpReader } from "./helptext";
 import { folded, saveFolded } from "./serverlist";
 import { NameReader } from "./names";
 import { clampRatio, MIN_PANE_PX, SNAP_EDGE, snapPlan, snapZoneAt, SplitLayout, type SnapZone, type SplitDir } from "./split";
-import { commandPane } from "./commands";
+import { commandDrawer } from "./commands";
 import { APP_THEME_EVENT } from "./theme";
 import { colorLabel, lookOf, serverColor, SERVER_COLORS } from "./termlook";
 import { serverWizard } from "./wizard";
@@ -264,7 +264,13 @@ const helper = createHelper((text) => {
   const s = activeId ? sessions.get(activeId) : undefined;
   return s && !s.closed ? nameReader.lookup(s.server.id, kind) : null;
 });
-const termMain = h("div", { class: "term-main" }, panes, helper.el);
+const commands = commandDrawer(() => ov?.commands ?? [], {
+  hasTerminal: () => activeServerId() !== null,
+  insert: pasteToActiveTerminal,
+  changed: (list) => { ov.commands = list; },
+  resized: () => requestAnimationFrame(refitShown),
+});
+const termMain = h("div", { class: "term-main" }, panes, helper.el, commands.el);
 const termBody = h("div", { class: "term-body" }, termMain, files.handle, files.panel);
 const applyHelper = () => {
   helper.el.classList.toggle("hidden", !helperEnabled());
@@ -323,6 +329,7 @@ export function disposeAllSessions() {
   for (const p of [...panes.querySelectorAll(".pane, .empty")]) p.remove();
   resetTransfers();
   files.reset();
+  commands.reset();
 }
 
 const OSC7 = [0x1b, 0x5d, 0x37, 0x3b]; // ESC ] 7 ;
@@ -1817,7 +1824,7 @@ const importDeps = () => ({ reload: () => reload(), confirmHostKey });
 
 // ---- view -----------------------------------------------------------------------------
 
-export function renderWorkspace(container: HTMLElement, overview: Overview, onReload: () => Promise<void>, mode: "servers" | "commands" = "servers") {
+export function renderWorkspace(container: HTMLElement, overview: Overview, onReload: () => Promise<void>) {
   ov = overview;
   reload = onReload;
   clear(container);
@@ -1832,20 +1839,12 @@ export function renderWorkspace(container: HTMLElement, overview: Overview, onRe
       { label: t("📥 CSV 로 서버 한꺼번에 추가"), onClick: () => void importServersCsv(importDeps()) },
     ]);
   } }, "＋"));
-  // 커스텀 명령어 take the place of the server list; the terminal stays where it is.
-  const left = mode === "commands"
-    ? (() => {
-      const p = commandPane(() => ov.commands, {
-        hasTerminal: () => activeServerId() !== null,
-        insert: pasteToActiveTerminal,
-        changed: (list) => { ov.commands = list; },
-      });
-      return h("div", { class: "slist" }, p.head, p.items);
-    })()
-    : h("div", { class: "slist" }, head, kindEl, tagEl, listEl);
-  container.append(h("div", { class: "work" }, left, termArea));
-  if (mode !== "servers") rdpView.show(null, false);
-  if (mode === "servers") { renderList(); void loadOrgLogins().then((changed) => { if (changed && container.isConnected) renderList(); }); }
+  container.append(h("div", { class: "work" }, h("div", { class: "slist" }, head, kindEl, tagEl, listEl), termArea));
+  // the member-only workspace has no commands of its own
+  commands.el.classList.toggle("hidden", !!overview.workspace);
+  commands.refresh();
+  renderList();
+  void loadOrgLogins().then((changed) => { if (changed && container.isConnected) renderList(); });
   void initDragDrop();
   if (!panes.querySelector(".pane")) renderEmptyHint();
   if (activeId) activate(activeId);

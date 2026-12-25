@@ -34,7 +34,7 @@ import { renderSandbox, sandboxMenuOn } from "./sandboxpage";
 
 import { t } from "./i18n";
 import { startIcons } from "./iconize";
-type View = "dashboard" | "servers" | "switch" | "netmap" | "netlab" | "sandbox" | "commands" | "logs" | "customlogs" | "status" | "security" | "saved" | "fleet" | "services" | "containers" | "updates" | "batch" | "certs" | "vulns" | "schedules" | "accounts" | "groups" | "acctall" | "disks" | "firewall" | "sudo" | "tools" | "esslog" | "org" | "orgdash" | "orgservers" | "orggrants" | "orgaudit" | "orgsessions" | "orgsettings" | "settings";
+type View = "dashboard" | "servers" | "switch" | "netmap" | "netlab" | "sandbox" | "logs" | "customlogs" | "status" | "security" | "saved" | "fleet" | "services" | "containers" | "updates" | "batch" | "certs" | "vulns" | "schedules" | "accounts" | "groups" | "acctall" | "disks" | "firewall" | "sudo" | "tools" | "esslog" | "org" | "orgdash" | "orgservers" | "orggrants" | "orgaudit" | "orgsessions" | "orgsettings" | "settings";
 
 // The browser's own right-click menu (back, reload, save as, print, developer tools) means nothing in this app.
 // Menus the app draws itself call preventDefault first; what is left is plain space. Text fields and a selected
@@ -57,7 +57,7 @@ let workspace = false;
 /** In that mode: is the member signed in to the organization? Until then only the login is shown, no menu. */
 let memberSignedIn = false;
 /** Pages that belong to the personal vault and have no place in the workspace. */
-const WORKSPACE_HIDDEN: View[] = ["switch", "netmap", "netlab", "sandbox", "dashboard", "commands", "customlogs", "esslog", "saved", "fleet", "sudo", "acctall", "vulns", "batch"];
+const WORKSPACE_HIDDEN: View[] = ["switch", "netmap", "netlab", "sandbox", "dashboard", "customlogs", "esslog", "saved", "fleet", "sudo", "acctall", "vulns", "batch"];
 function applyShellMode() {
   const shell = root.querySelector<HTMLElement>(".shell");
   shell?.classList.toggle("ws-login", workspace && !memberSignedIn);
@@ -159,7 +159,7 @@ window.addEventListener("ess-goto", (e) => {
 window.addEventListener("ess-org-listed", () => { void load().then(() => { if (view === "servers") paintContent(); }).catch(() => {}); });
 const navDefault = () => (orgOn ? ["dashboard", "servers", "network", "sandbox", "security", "ops", "tools", "org", "esslog", "settings"] : NAV_DEFAULT);
 /** The pages inside the 서버 group, in this order. */
-const SERVER_PAGES: View[] = ["servers", "commands", "accounts", "logs", "customlogs", "status", "disks", "firewall"];
+const SERVER_PAGES: View[] = ["servers", "accounts", "logs", "customlogs", "status", "disks", "firewall"];
 /** 계정·권한: one menu entry; three tabs on one server and one over many (통합) (their own menu entries were folded into it). */
 const PERM_VIEWS: View[] = ["accounts", "groups", "sudo", "acctall"];
 const PERM_TABS: [View, string][] = [["accounts", "👤 계정"], ["groups", "👥 그룹"], ["sudo", "🔑 sudo 규칙"], ["acctall", "📋 통합"]];
@@ -344,7 +344,7 @@ function paintNav() {
       h("span", { class: "nav-right" },
         h("span", { class: "fold", title: open ? t("접기") : t("펼치기") }, open ? "▾" : "▸")));
     const subItems: Record<string, HTMLElement> = {
-      servers: item("servers", t("🖥 서버 목록"), 0, true), commands: item("commands", t("⚡ 커스텀 명령어"), 0, true), accounts: item("accounts", t("👤 계정·권한"), 0, true), disks: item("disks", t("💽 디스크 관리"), 0, true),
+      servers: item("servers", t("🖥 서버 목록"), 0, true), accounts: item("accounts", t("👤 계정·권한"), 0, true), disks: item("disks", t("💽 디스크 관리"), 0, true),
       logs: item("logs", t("📜 서버 로그"), 0, true), customlogs: item("customlogs", t("🗂 커스텀 로그"), 0, true), status: item("status", t("📊 서버 상태"), 0, true), firewall: item("firewall", t("🛡 방화벽"), 0, true),
     };
     // press and hold a page to move it within the group (the list is built before it is attached, so the scope finds it)
@@ -470,7 +470,7 @@ function paintContent() {
     if (page === "keys") { presetRotateDue(); view = "batch"; paintContent(); paintNav(); return; } // 교체 권장 키: 일괄 작업의 일괄 회전
     view = page; paintContent(); paintNav();
   });
-  else if (view === "servers" || view === "commands") renderWorkspace(content, overview, reload, view);
+  else if (view === "servers") renderWorkspace(content, overview, reload);
   else if (view === "switch") renderSwitch(content, overview, reload);
   else if (view === "netmap") renderNetmap(content, overview, { connect: (n) => { view = "switch"; paintContent(); paintNav(); connectNode(n); } });
   else if (view === "netlab") renderNetlab(content, overview, () => { view = "sandbox"; paintContent(); paintNav(); });

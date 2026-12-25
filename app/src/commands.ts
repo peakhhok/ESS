@@ -1,6 +1,6 @@
-// 커스텀 명령어: the user's own command lines. A click puts one into the terminal in front (never
-// presses Enter); a right-click edits, copies, moves or deletes it. Shown in the left column in place
-// of the server list, with the terminal staying where it is.
+// 커스텀 명령어: the user's own command lines, in a drawer under the terminal. A click puts one into the
+// terminal in front (never presses Enter); ✎ edits it and a right-click edits, copies, moves or deletes it.
+// The drawer takes its height from the terminal instead of covering it: the line being typed stays visible.
 import { api, errText, type CustomCommand } from "./api";
 import { contextMenu, copyText, field, h, modal, toast } from "./util";
 import { t } from "./i18n";
@@ -71,10 +71,21 @@ async function confirmDelete(c: CustomCommand): Promise<boolean> {
   return i === 1;
 }
 
-/** The two parts of the left column for 커스텀 명령어: the header (search + add) and the list. */
-export function commandPane(getList: () => CustomCommand[], deps: CommandPaneDeps): { head: HTMLElement; items: HTMLElement } {
-  const items = h("div", { class: "items cmd-items" });
+export interface CommandDrawer {
+  el: HTMLElement;
+  /** The list may have changed (the overview was read again). */
+  refresh: () => void;
+  /** The vault locked: close and drop what is shown. */
+  reset: () => void;
+}
+
+/** The bar under the terminal and the panel that comes up from it. `resized`: the terminal got taller or shorter. */
+export function commandDrawer(getList: () => CustomCommand[], deps: CommandPaneDeps & { resized: () => void }): CommandDrawer {
+  let open = false;
   let q = "";
+  const grid = h("div", { class: "cmd-grid" });
+  const count = h("span", { class: "kind-n" });
+  const caret = h("span", { class: "cmd-caret", "aria-hidden": "true" }, "▲");
   const apply = (list: CustomCommand[]) => { deps.changed(list); paint(); };
 
   const use = async (c: CustomCommand) => {
@@ -107,29 +118,52 @@ export function commandPane(getList: () => CustomCommand[], deps: CommandPaneDep
   };
 
   const paint = () => {
-    items.replaceChildren();
     const list = getList();
+    count.textContent = String(list.length);
+    grid.replaceChildren();
+    if (!open) return;
     const needle = q.trim().toLowerCase();
     const shown = list.filter((c) => !needle || c.name.toLowerCase().includes(needle) || c.command.toLowerCase().includes(needle));
     if (shown.length === 0) {
-      items.append(h("div", { class: "empty" }, list.length === 0
+      grid.append(h("div", { class: "cmd-none muted" }, list.length === 0
         ? h("div", {}, h("p", {}, h("b", {}, t("아직 커스텀 명령어가 없습니다"))), h("p", {}, t("자주 입력하는 명령을 ＋ 로 저장해 두면 블록을 눌러 터미널에 입력할 수 있습니다.")))
         : h("div", {}, t("검색 결과가 없습니다"))));
       return;
     }
     for (const c of shown) {
-      items.append(h("div", {
-        class: "cmd-block",
+      grid.append(h("div", {
+        class: "cmd-block", tabindex: "0",
         title: t("{0}\n\n누르면 터미널에 입력합니다 (Enter 는 누르지 않음) · 우클릭: 편집·복사·삭제", c.command),
         onclick: () => void use(c),
+        onkeydown: (e: KeyboardEvent) => { if (e.key === "Enter" && e.target === e.currentTarget) { e.preventDefault(); void use(c); } },
         oncontextmenu: (e: MouseEvent) => { e.preventDefault(); menu(e.clientX, e.clientY, c); },
-      }, h("div", { class: "cmd-name" }, c.name), h("div", { class: "cmd-line mono" }, c.command)));
+      },
+        h("div", { class: "cmd-text" }, h("div", { class: "cmd-name" }, c.name), h("div", { class: "cmd-line mono" }, c.command)),
+        h("button", { class: "btn small ghost cmd-edit", type: "button", title: t("✎ 편집"), onclick: (e: MouseEvent) => { e.stopPropagation(); void commandDialog(c, apply); } }, "✎")));
     }
   };
 
-  const head = h("div", { class: "head" },
-    h("input", { type: "text", placeholder: t("검색 (이름, 명령어)"), oninput: (e: Event) => { q = (e.target as HTMLInputElement).value; paint(); } }),
-    h("button", { class: "btn primary add-menu", title: t("커스텀 명령어 추가"), onclick: () => void commandDialog(undefined, apply) }, "＋"));
-  paint();
-  return { head, items };
+  const search = h("input", { type: "text", class: "cmd-search", placeholder: t("검색 (이름, 명령어)"), spellcheck: false, autocomplete: "off", oninput: (e: Event) => { q = (e.target as HTMLInputElement).value; paint(); } });
+  const panel = h("div", { class: "cmd-panel hidden" },
+    h("div", { class: "cmd-tools" }, search,
+      h("button", { class: "btn small primary cmd-add", type: "button", title: t("커스텀 명령어 추가"), onclick: () => void commandDialog(undefined, apply) }, t("＋ 추가"))),
+    grid);
+  const bar = h("button", { class: "cmd-bar", type: "button", "aria-expanded": "false", onclick: () => show(!open) },
+    h("span", {}, t("⚡ 커스텀 명령어")), count, caret);
+  const el = h("div", { class: "cmd-drawer" }, bar, panel);
+
+  function show(next: boolean) {
+    open = next;
+    bar.setAttribute("aria-expanded", String(open));
+    caret.textContent = open ? "▼" : "▲";
+    panel.classList.toggle("hidden", !open);
+    paint();
+    deps.resized();
+  }
+
+  return {
+    el,
+    refresh: paint,
+    reset: () => { q = ""; search.value = ""; show(false); count.textContent = ""; },
+  };
 }
