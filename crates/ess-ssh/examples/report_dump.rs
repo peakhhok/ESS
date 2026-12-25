@@ -2,10 +2,11 @@
 //! does, and prints it as short text. Meant for a throw-away test server.
 //!
 //!   report_dump prepare <keyfile>                     make a key, print its authorized_keys line
+//!   report_dump prepare-pw <keyfile> <password>       a password login instead (for a server too old for Ed25519)
 //!   report_dump run <keyfile> <user> [port] [sudopw]  log in as <user> and print the report
 //!   report_dump script facts|kisa|fw                  print a check script, to run it by hand
 
-use ess_core::keys::{authorized_line, generate_key};
+use ess_core::keys::{authorized_line, generate_key, new_password_entry};
 use ess_core::model::{KeyEntry, NewServer, VaultData};
 use std::time::Duration;
 
@@ -22,6 +23,10 @@ async fn main() {
             let key = generate_key("compat", 1_700_000_000).expect("key");
             std::fs::write(&a[1], serde_json::to_vec(&key).expect("json")).expect("write key");
             println!("{}", authorized_line(&key.public_openssh, None).expect("line"));
+        }
+        Some("prepare-pw") => {
+            let key = new_password_entry("compat", &a[2], 1_700_000_000).expect("password entry");
+            std::fs::write(&a[1], serde_json::to_vec(&key).expect("json")).expect("write entry");
         }
         Some("script") => match a.get(1).map(String::as_str) {
             Some("kisa") => print!("{}", ess_ssh::KISA_SCRIPT),
