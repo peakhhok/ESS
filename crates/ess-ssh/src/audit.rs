@@ -165,6 +165,15 @@ if [ -d "$SUDD" ]; then
   done | head -40
 fi
 
+# a server without sudo (Alpine: doas)
+if ! have sudo; then if have doas; then echo ESS_ELEVATE=doas; else echo ESS_ELEVATE=none; fi; fi
+if have doas; then
+  for _f in /etc/doas.conf /etc/doas.d/*.conf; do
+    [ -r "$_f" ] || continue
+    while read -r _w _r || [ -n "$_w" ]; do case "$_w" in permit) echo "ESS_DOASRULE=$_w $_r";; esac; done < "$_f"
+  done
+fi
+
 # --- account inventory ---
 # (plain shell, no awk: a minimal image such as a fresh Fedora WSL rootfs may not have it, and without the account table the whole page would be empty)
 while IFS=: read -r _n _p _u _g _c _h _s; do
@@ -1547,7 +1556,8 @@ fn firewall_section(fw: Option<&FirewallStatus>) -> Section {
     if let Some(c) = fw.and_then(iptables_check) {
         checks.push(c);
     }
-    for c in checks.iter_mut().filter(|c| !c.title.starts_with("방화벽 규칙 ")) {
+    // the two overview lines and the rule list stay lines of their own: folded into U-28 nobody would see them
+    for c in checks.iter_mut().filter(|c| !["방화벽 규칙 ", "사용 중인 방화벽", "iptables 확인"].iter().any(|p| c.title.starts_with(p))) {
         c.covers = 28;
     }
     Section { id: "firewall".into(), title: "방화벽".into(), checks }
@@ -1651,6 +1661,14 @@ fn mode_text(m: u32) -> String {
 
 fn accounts_section(f: &Facts, login_user: &str) -> Section {
     let mut c = Vec::new();
+    if let Some(rules) = f.raw.get("DOASRULE") {
+        let open = rules.iter().any(|r| r.split_whitespace().any(|w| w == "nopass"));
+        let grade = if open { Grade::Warn } else { Grade::Info };
+        let title = if open { "비밀번호 없이 doas 로 관리자 권한을 쓰는 설정이 있습니다" } else { "doas 로 관리자 권한을 쓰는 설정" };
+        let mut d = check(grade, title, format!("{}\n'permit' 뒤의 계정(':이름' 은 그룹)이 doas 로 root 권한을 씁니다. 필요한 것만 남겨 두세요.", rules.join("\n")));
+        d.evidence = Some(Evidence { command: "cat /etc/doas.conf /etc/doas.d/*.conf".into(), lines: rules.iter().take(14).cloned().collect(), note: None, files: Vec::new() });
+        c.push(d);
+    }
     if f.uid0.is_empty() {
         c.push(check(Grade::Good, "root 말고 관리자(UID 0) 계정이 없습니다", "").kisa(5));
     } else {
@@ -2476,7 +2494,7 @@ pub async fn security_report(
             // No password given: an account whose sudo needs none (a sandbox, a lab box) is checked in full anyway.
             // `sudo -n` only asks "may I?" and never reaches the password step, so it cannot count as a failed login
             // (pam_faillock would, on some distributions).
-            let passwordless = !want_root && run(&h, "sudo -n true >/dev/null 2>&1 && echo ESS_SUDO_NOPASSWD", &[], timeouts.command).await.is_ok_and(|o| has(&o.stdout, "ESS_SUDO_NOPASSWD"));
+            let passwordless = !want_root && run(&h, crate::sshd::PASSWORDLESS, &[], timeouts.command).await.is_ok_and(|o| has(&o.stdout, "ESS_SUDO_NOPASSWD"));
             if want_root || passwordless {
                 match run_root(&h, SCRIPT, pw, long).await? {
                     RootRun::Output(out) => {
@@ -2530,7 +2548,20 @@ pub async fn security_report(
     }
     let mut report = build_report(&parse_facts(&out), ssh.as_ref(), fw.as_ref(), admin, privileged, &server.user, notes);
     crate::merge::put_together(&mut report, kisa);
+    without_sudo(&mut report, &parse_facts(&out));
     Ok(report)
+}
+
+/// The "근거" commands must run when pasted: a server without sudo gets `doas`, or (none of the two) the
+/// plain command.
+fn without_sudo(report: &mut SecurityReport, f: &Facts) {
+    let Some(how) = f.raw.get("ELEVATE").and_then(|v| v.first()) else { return };
+    let with = if how == "doas" { "doas " } else { "" };
+    for c in report.sections.iter_mut().flat_map(|s| s.checks.iter_mut()) {
+        if let Some(e) = &mut c.evidence {
+            e.command = e.command.replace("sudo ", with);
+        }
+    }
 }
 
 async fn kisa_plain(h: &crate::conn::Session, limit: Duration) -> Option<String> {
@@ -2557,7 +2588,7 @@ pub async fn account_list(server: &Server, key: &KeyEntry, via: &[Hop], sudo_pas
     let res: Result<(String, bool, Admin)> = async {
         // An account whose sudo needs no password (a sandbox, a lab box) is read with administrator rights without asking
         // for one. `sudo -n` only asks "may I?" and never reaches the password step, so it cannot count as a failed login.
-        let passwordless = !want_root && run(&h, "sudo -n true >/dev/null 2>&1 && echo ESS_SUDO_NOPASSWD", &[], timeouts.command).await.is_ok_and(|o| has(&o.stdout, "ESS_SUDO_NOPASSWD"));
+        let passwordless = !want_root && run(&h, crate::sshd::PASSWORDLESS, &[], timeouts.command).await.is_ok_and(|o| has(&o.stdout, "ESS_SUDO_NOPASSWD"));
         if want_root || passwordless {
             let pw = if want_root { sudo_password } else { None };
             match run_root(&h, SCRIPT, pw, long).await? {
@@ -2729,6 +2760,21 @@ ESS_SYSCTL=kernel.randomize_va_space 1\nESS_SYSCTL=net.ipv4.ip_forward 1\nESS_NT
     }
 
     #[test]
+    fn doas_is_listed_and_evidence_commands_fit_a_server_without_sudo() {
+        let f = parse_facts("ESS_UID=0\nESS_BEGIN\nESS_ELEVATE=doas\nESS_DOASRULE=permit nopass :wheel\nESS_END\n");
+        let mut r = build_report(&f, None, None, Admin::Root, true, "root", Vec::new());
+        let found = r.sections.iter().flat_map(|s| &s.checks).find(|c| c.title.contains("doas")).expect("a doas line");
+        assert_eq!(found.grade, Grade::Warn);
+        r.sections.iter_mut().flat_map(|s| s.checks.iter_mut()).for_each(|c| {
+            if c.evidence.is_none() {
+                c.evidence = Some(Evidence { command: "sudo sshd -T".into(), lines: vec![], note: None, files: vec![] });
+            }
+        });
+        without_sudo(&mut r, &f);
+        assert!(r.sections.iter().flat_map(|s| &s.checks).all(|c| !c.evidence.as_ref().is_some_and(|e| e.command.contains("sudo "))));
+    }
+
+    #[test]
     fn the_report_shows_iptables_even_when_ufw_manages_the_firewall() {
         let both = crate::firewall::parse_status("ESS_TOOL=ufw\nESS_TOOL=firewall-cmd\nESS_FWD_STATE=running\nESS_UFW_BEGIN\nStatus: active\nESS_UFW_END\n", Admin::Root);
         let first = &firewall_section(Some(&both)).checks[0];
@@ -2739,6 +2785,9 @@ ESS_SYSCTL=kernel.randomize_va_space 1\nESS_SYSCTL=net.ipv4.ip_forward 1\nESS_NT
         let sec = firewall_section(Some(&st));
         assert!(sec.checks.iter().any(|c| c.title.contains("꺼져 있습니다")));
         assert_eq!(sec.checks[0].title, "사용 중인 방화벽 없음");
+        // lines that must survive the merge with the KISA items
+        assert!(sec.checks.iter().filter(|c| c.covers == 28).all(|c| !c.title.starts_with("사용 중인") && !c.title.starts_with("iptables 확인")));
+        assert_eq!(sec.checks[0].covers, 0);
         assert!(sec.checks[0].detail.contains("설치돼 있지만 쓰지 않는 것: ufw"), "{}", sec.checks[0].detail);
         let ipt = sec.checks.iter().find(|c| c.title.starts_with("iptables 확인")).expect("an iptables line");
         assert_eq!(ipt.grade, Grade::Info);

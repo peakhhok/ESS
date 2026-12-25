@@ -119,6 +119,13 @@ pub(crate) fn put_together(report: &mut SecurityReport, kisa: Option<SecurityRep
         }
     }
     report.sections.extend(old);
+    // "is a firewall working, and which one" is read first
+    for s in report.sections.iter_mut().filter(|s| s.id == "firewall") {
+        if let Some(at) = s.checks.iter().position(|c| c.title.starts_with("사용 중인 방화벽")) {
+            let c = s.checks.remove(at);
+            s.checks.insert(0, c);
+        }
+    }
 
     // the short list at the top points at a line by a part of its title: follow the line to where it went
     for b in &mut report.baseline {

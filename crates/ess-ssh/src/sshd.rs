@@ -125,6 +125,10 @@ fn tagged<'a>(text: &'a str, tag: &str) -> Option<&'a str> {
 
 pub(crate) fn classify_sudo_error(msg: &str, gave_password: bool) -> Admin {
     let m = msg.to_lowercase();
+    // doas cannot be given a password without a terminal: only `nopass` rules work from here
+    if m.contains("doas:") {
+        return Admin::Failed("이 서버는 sudo 대신 doas 를 씁니다. doas 는 비밀번호를 대신 넣을 수 없어, 비밀번호 없이(nopass) 허용한 계정이나 root 로 접속해야 전체를 점검합니다.".into());
+    }
     // sudo-rs (the default sudo of Ubuntu 25.10 and later) words it differently: "Authentication failed, try again."
     if m.contains("incorrect password") || m.contains("sorry, try again") || m.contains("authentication failed") {
         Admin::WrongPassword
@@ -1212,7 +1216,9 @@ fn as_root(payload: &str, with_password: bool) -> String {
         r#"t=$(mktemp) || exit 1
 cat > "$t" <<'ESS_PAYLOAD'
 {payload}ESS_PAYLOAD
-if [ "$(id -u)" = 0 ]; then sh "$t" </dev/null 2>&1; else {sudo} sh -c 'exec sh "$1" </dev/null' sh "$t" 2>&1; fi
+if [ "$(id -u)" = 0 ]; then sh "$t" </dev/null 2>&1
+elif ! command -v sudo >/dev/null 2>&1 && command -v doas >/dev/null 2>&1; then doas -n sh -c 'exec sh "$1" </dev/null' sh "$t" 2>&1
+else {sudo} sh -c 'exec sh "$1" </dev/null' sh "$t" 2>&1; fi
 echo "ESS_RC=$?"
 rm -f "$t"
 "#
@@ -1246,7 +1252,10 @@ pub(crate) async fn run_root<H: russh::client::Handler>(
     Ok(RootRun::NoAdmin(classify_sudo_error(&text, !stdin.is_empty())))
 }
 
-const PROBE_SCRIPT: &str = "if [ \"$(id -u)\" = 0 ]; then echo ESS_ROOT; elif ! command -v sudo >/dev/null 2>&1; then echo ESS_NOSUDO; elif sudo -n true >/dev/null 2>&1; then echo ESS_SUDO; else echo ESS_ASK; fi\n";
+/// Asks "is this account an administrator without a password?": `sudo`, or `doas` where there is no sudo (Alpine).
+pub(crate) const PASSWORDLESS: &str = "if command -v sudo >/dev/null 2>&1; then sudo -n true >/dev/null 2>&1 && echo ESS_SUDO_NOPASSWD; elif command -v doas >/dev/null 2>&1; then doas -n true >/dev/null 2>&1 && echo ESS_SUDO_NOPASSWD; fi";
+
+const PROBE_SCRIPT: &str = "if [ \"$(id -u)\" = 0 ]; then echo ESS_ROOT; elif ! command -v sudo >/dev/null 2>&1; then if command -v doas >/dev/null 2>&1 && doas -n true >/dev/null 2>&1; then echo ESS_SUDO; else echo ESS_NOSUDO; fi; elif sudo -n true >/dev/null 2>&1; then echo ESS_SUDO; else echo ESS_ASK; fi\n";
 
 /// Whether this account can act as administrator: it is root, `sudo` asks for nothing, or the password given works.
 /// The password is only sent where `sudo` really asks for one. Nothing on the server is changed.
@@ -1295,7 +1304,7 @@ fn adminish(a: &Admin) -> Option<String> {
     Some(match a {
         Admin::NeedPassword => "이 계정은 sudo에 비밀번호가 필요한데 ESS 에 보관한 것이 없습니다. 계정 관리에서 접속 계정의 비밀번호를 보관해 주세요.".to_string(),
         Admin::WrongPassword => "sudo 비밀번호가 서버와 맞지 않습니다. 저장해 둔 비밀번호라면 계정 관리에서 갱신하세요. (Arch 등은 여러 번 틀리면 계정이 잠시 잠겨 맞는 비밀번호도 거절합니다. openSUSE·SLES 는 기본 설정이 root 의 비밀번호를 요구합니다.)".to_string(),
-        Admin::NoSudo => "이 계정은 sudo(관리자 권한)를 쓸 수 없습니다. sudo 가 설치되어 있지 않은 서버(예: Alpine)는 서버에 sudo 를 설치하면 모든 기능을 쓸 수 있습니다.".to_string(),
+        Admin::NoSudo => "이 계정은 sudo(관리자 권한)를 쓸 수 없습니다. sudo 가 설치되어 있지 않은 서버(예: Alpine)는 sudo 를 설치하거나, doas 에 비밀번호 없이(nopass) 허용해 두면 됩니다.".to_string(),
         Admin::NoSshd => "이 서버에서 sshd 를 찾지 못했습니다.".to_string(),
         Admin::Failed(m) => format!("관리자 권한 실행에 실패했습니다: {m}"),
         Admin::Root | Admin::Sudo => return None,
