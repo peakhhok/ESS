@@ -7,6 +7,7 @@ import { api, errText, type AccountCreateReport, type KeyInfo, type Overview, ty
 import { accountFlagIcon } from "./accountpanel";
 import { describe, passwordEntryActions } from "./keys";
 import { t } from "./i18n";
+import { loginBlocks, passwdLine } from "./acctcells";
 import { loginMethodsOf, loginChoiceOf, loginChoiceText, type LoginRules } from "./loginmethods";
 import { roleTags, sudoBadge, sudoModeOfRoles } from "./roles";
 import { clear, copyText, field, fmtDate, h, modal, toast, type ModalAction, copySecret } from "./util";
@@ -355,15 +356,7 @@ export function accountsCtl(ov: Overview, server: Server, onReload: () => Promis
     const sudoGo = privileged && srv ? sudoBadge(roles) : null;
     if (sudoGo) { sudoGo.style.cursor = "pointer"; sudoGo.title = `${sudoGo.title ? sudoGo.title + "\n" : ""}${t("눌러서 이 서버의 sudo 규칙 탭 열기")}`; sudoGo.addEventListener("click", () => window.dispatchEvent(new CustomEvent("ess-goto-perm", { detail: "sudo" }))); }
     const roleCell = h("td", {}, h("div", { class: "va-roles" }, sudoGo, srv ? roleTags(roles, { sudo: false }) : null));
-    // one line of /etc/passwd (name:x:uid:gid:comment:home:shell), every field in its own colour
-    const f = (cls: string, text: string, tip: string) => h("span", { class: `pw-f ${cls}`, title: tip }, text);
-    const sep = () => h("span", { class: "pw-sep" }, ":");
-    const idCell = h("td", {}, srv
-      ? h("div", { class: "va-pw-id", title: `${srv.name}:x:${srv.uid}:${srv.gid}:${srv.comment}:${srv.home}:${srv.shell}` },
-        f("pw-n", srv.name, t("계정 이름")), sep(), f("pw-x", "x", t("비밀번호는 /etc/shadow 에 따로 있습니다")), sep(),
-        f("pw-u", String(srv.uid), t("UID (사용자 번호)")), sep(), f("pw-g", String(srv.gid), t("GID (기본 그룹 번호)")), sep(),
-        f("pw-c", srv.comment, t("설명(GECOS)")), sep(), f("pw-h", srv.home, t("홈 폴더")), sep(), f("pw-s", srv.shell, t("로그인 셸")))
-      : h("span", { class: "muted small" }, "—"));
+    const idCell = h("td", {}, srv ? passwdLine(srv) : h("span", { class: "muted small" }, "—"));
 
     // password
     let pwCell: HTMLElement;
@@ -397,26 +390,19 @@ export function accountsCtl(ov: Overview, server: Server, onReload: () => Promis
           : h("span", { class: "muted", title: t("ESS 에 등록되어 있지 않습니다. 오른쪽 [편집]에서 설정하면 등록됩니다.") }, "—")));
     }
 
-    // 로그인 방식
-    const lm = loginMethodsOf(srv ?? ({ name, can_login: true, keys: null, password: "unknown" } as unknown as ServerAccount), (rules ?? undefined)?.get(name));
-    const chip = (text: string, cls: string, tip: string) => h("span", { class: `va-lm ${cls}`, title: tip }, text);
-    const lmKids: Node[] = [];
-    if (!srv || !privileged) lmKids.push(h("span", { class: "muted", title: t("관리자 권한으로 읽으면 보입니다") }, "—"));
-    else if (rules === undefined && lm === null) lmKids.push(h("span", { class: "muted" }, "…"));
-    else if (!lm) lmKids.push(h("span", { class: "muted", title: t("서버의 sshd 설정을 읽지 못했습니다 (sshd 를 찾지 못했거나 읽을 권한이 없습니다)") }, "—"));
-    else if (lm.none) lmKids.push(chip(t("불가"), "off", lm.none));
-    else if (lm.both) lmKids.push(chip(t("키 + 비밀번호"), "both", t("두 가지를 차례로 모두 통과해야 로그인됩니다 (서버 설정 AuthenticationMethods).")));
-    else {
-      if (lm.key === "yes") lmKids.push(chip(t("키"), "key", t("키로 로그인할 수 있습니다")));
-      if (lm.password === "yes") lmKids.push(chip(t("비밀번호"), "pw", t("비밀번호로 로그인할 수 있습니다")));
-      if (lm.key === "unknown" || lm.password === "unknown") lmKids.push(chip("?", "unk", [lm.key === "unknown" ? t("키 로그인 여부를 확인하지 못했습니다") : "", lm.password === "unknown" ? t("비밀번호 로그인 여부를 확인하지 못했습니다") : ""].filter(Boolean).join("\n")));
-      if (!lmKids.length) lmKids.push(chip(t("불가"), "off", [lm.keyWhy, lm.passwordWhy].filter(Boolean).join("\n")));
-      // it holds a key, but the server does not let a key in: grey, so that the key is not taken for a way in
-      else if (lm.key === "no" && keyed) lmKids.unshift(chip(t("키 막힘"), "off", lm.keyWhy));
+    // 로그인 방식: two blocks, 비밀번호 · 키
+    let lmKid: Node = h("span", { class: "muted" }, "—");
+    if (srv) {
+      const lm = loginMethodsOf(srv, (rules ?? undefined)?.get(name));
+      lmKid = privileged && rules === undefined && lm === null ? h("span", { class: "muted" }, "…") : loginBlocks(lm, {
+        keys: srv.keys?.length ?? null,
+        keyTip: keyed ? t("서버에 SSH 키가 등록되어 있습니다.") + (keyTip ? "\n" + keyTip : "") : "",
+        empty: privileged && srv.password === "empty",
+        expired: srv.expires !== null && srv.expires * 1000 <= Date.now(),
+        unknownWhy: privileged ? t("서버의 sshd 설정을 읽지 못했습니다 (sshd 를 찾지 못했거나 읽을 권한이 없습니다)") : "",
+      });
     }
-    if (lm && !lm.none && lm.caveats.length) lmKids.push(h("span", { class: "va-lm-note", title: lm.caveats.join("\n") }, "ⓘ"));
-    const offTip = lm && !lm.none ? [lm.key === "no" ? `${t("키")}: ${lm.keyWhy}` : "", lm.password === "no" ? `${t("비밀번호")}: ${lm.passwordWhy}` : ""].filter(Boolean).join("\n") : "";
-    const lmCell = h("td", { title: [offTip, keyed ? t("서버에 SSH 키가 등록되어 있습니다.") + (keyTip ? "\n" + keyTip : "") : ""].filter(Boolean).join("\n") }, h("div", { class: "va-lms" }, ...lmKids));
+    const lmCell = h("td", {}, h("div", { class: "va-lms" }, lmKid));
 
     // date
     const dateKids: (Node | string | null)[] = [];

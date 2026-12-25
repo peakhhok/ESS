@@ -19,6 +19,10 @@ export interface LoginMethods {
   caveats: string[];
 }
 
+/** Only the settings read below: what 통합 keeps of each account's rules (sshd prints a hundred or so). */
+const READ = new Set(["denyusers", "allowusers", "allowgroups", "denygroups", "pubkeyauthentication", "usepam", "kbdinteractiveauthentication", "challengeresponseauthentication", "passwordauthentication", "permitrootlogin", "authenticationmethods", "permitemptypasswords"]);
+export const slimRules = (r: LoginRules): LoginRules => ({ user: r.user, values: r.values.filter(([k]) => READ.has(k)) });
+
 const last = (r: LoginRules, k: string): string | undefined => [...r.values].reverse().find(([x]) => x === k)?.[1];
 const all = (r: LoginRules, k: string): string[] => r.values.filter(([x]) => x === k).flatMap(([, v]) => v.split(/[\s,]+/)).filter(Boolean);
 

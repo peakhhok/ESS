@@ -733,6 +733,8 @@ export interface AccountListReport { accounts: ServerAccount[]; services: Servic
 
 /** 계정·권한 > 통합: what one server answered at the last scan that reached it. */
 export interface AccountOverviewServer {
+  /** sshd's login settings per account (only the ones ESS reads). Null: could not be read; absent: kept by an earlier build. */
+  rules?: LoginRules[] | null;
   /** When `accounts` were read (ms). 0: never. */
   at: number;
   accounts: ServerAccount[];

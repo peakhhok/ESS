@@ -2,9 +2,11 @@
 // person presses 갱신; what the scan read is kept (encrypted) and shown again the next time. Read-only — changing
 // an account is done on that server's own 계정 page, which a row opens.
 
+import { loginBlocks, passwdLine } from "./acctcells";
 import { probeAdmin } from "./admin";
 import { api, errText, type AccountKey, type AccountOverview, type AccountOverviewServer, type KeyInfo, type Overview, type Server, type ServerAccount, type ServiceAccount } from "./api";
 import { bgEnd, bgSet, bgStart } from "./bgtasks";
+import { loginMethodsOf, slimRules, type LoginMethods } from "./loginmethods";
 import { openAccountOn } from "./opspages";
 import { roleTags, sudoModeOfRoles } from "./roles";
 import { clear, fmtDateTime, h, toast } from "./util";
@@ -28,8 +30,6 @@ let query = "";
 let queryFingerprint: string | null = null;
 const only = { sudo: false, login: false, key: false, flag: false };
 let hideSystem = true;
-let mode: "account" | "server" = "account";
-const opened = new Set<string>();
 
 /** The vault was locked: what was read about the accounts leaves memory. */
 export function forgetAcctAll() {
@@ -38,7 +38,6 @@ export function forgetAcctAll() {
   running = null;
   query = "";
   queryFingerprint = null;
-  opened.clear();
   reading.clear();
   bgEnd("acctall");
 }
@@ -50,6 +49,12 @@ interface Row {
   name: string;
   uid: number;
   comment: string;
+  /** The account's own line; null for a program account (the list carries less about those). */
+  account: ServerAccount | null;
+  home: string;
+  shell: string;
+  /** How it can log in by the server's own rules; null: not known. */
+  lm: LoginMethods | null;
   /** A program account (no login shell), listed apart on the server's own page. */
   system: boolean;
   canLogin: boolean;
@@ -68,14 +73,17 @@ function rowsOf(server: Server, entry: AccountOverviewServer): Row[] {
   const now = Date.now() / 1000;
   // Without administrator rights another account's home is often closed: "no key found" then says nothing.
   const count = (name: string, n: number | null) => (n === null || (n === 0 && !entry.privileged && name !== server.user) ? null : n);
+  const rules = new Map((entry.rules ?? []).map((x) => [x.user, x]));
   const people = entry.accounts.map((a: ServerAccount): Row => ({
     server, entry, name: a.name, uid: a.uid, comment: a.comment ?? "", system: false,
+    account: a, home: a.home, shell: a.shell, lm: loginMethodsOf(a, rules.get(a.name)),
     canLogin: a.can_login, password: a.password, expired: a.expires !== null && a.expires <= now, roles: a.roles,
     keys: count(a.name, a.keys === null ? null : a.keys.length), keyList: a.keys ?? [],
     lastLogin: a.last_login, lastChecked: a.last_checked, flags: a.flags,
   }));
   const system = entry.services.map((a: ServiceAccount): Row => ({
     server, entry, name: a.name, uid: a.uid, comment: "", system: true,
+    account: null, home: a.home, shell: a.shell, lm: loginMethodsOf({ name: a.name, can_login: false } as ServerAccount, undefined),
     canLogin: false, password: a.password, expired: false, roles: [],
     keys: count(a.name, a.keys), keyList: [],
     lastLogin: null, lastChecked: false, flags: a.flags,
@@ -85,11 +93,13 @@ function rowsOf(server: Server, entry: AccountOverviewServer): Row[] {
 
 const isRoot = (r: Row) => r.uid === 0;
 const hasSudo = (r: Row) => isRoot(r) || sudoModeOfRoles(r.roles) !== "none";
+/** Some way in is open, or may be (not known is not "no"). */
+const canSignIn = (r: Row) => !r.expired && (r.lm ? r.lm.key !== "no" || r.lm.password !== "no" : r.canLogin);
 
 function matches(r: Row): boolean {
   if (hideSystem && r.system && !r.flags.length) return false;
   if (only.sudo && !hasSudo(r)) return false;
-  if (only.login && !r.canLogin) return false;
+  if (only.login && !canSignIn(r)) return false;
   if (only.key && !r.keys) return false;
   if (only.flag && !r.flags.length) return false;
   if (queryFingerprint) return r.keyList.some((k) => k.fingerprint === queryFingerprint);
@@ -124,12 +134,22 @@ function loginTime(line: string | null): number | null {
 }
 const shortDay = (at: number) => { const d = new Date(at); return `${d.getMonth() + 1}/${d.getDate()}`; };
 
-function loginCell(r: Row): HTMLElement {
-  if (r.password === "empty") return h("span", { class: "bad" }, t("비밀번호 없음!"));
-  if (r.expired) return h("span", { class: "muted" }, t("만료됨"));
-  if (!r.canLogin) return h("span", { class: "muted" }, t("로그인 셸 없음"));
-  if (r.password === "locked") return h("span", { title: t("비밀번호로는 못 들어옵니다. SSH 키가 있으면 키로는 들어올 수 있습니다.") }, t("비밀번호 잠김"));
-  return h("span", {}, t("가능"));
+function infoCell(r: Row): HTMLElement {
+  return r.account ? passwdLine(r.account) : h("span", { class: "muted small" }, `${r.home} · ${r.shell}`);
+}
+
+function loginCell(r: Row, keys: KeyInfo[]): HTMLElement {
+  const tip = r.keyList.map((k) => {
+    const mine = keys.find((x) => x.kind === "key" && x.fingerprint === k.fingerprint);
+    return `${k.kind} ${k.fingerprint} ${k.comment}${mine ? ` — ${t("ESS 키 '{0}'", mine.label)}` : ""}`;
+  }).join("\n");
+  return loginBlocks(r.lm, {
+    keys: r.keys,
+    keyTip: r.keys ? tip || t("서버의 authorized_keys: {0}개", r.keys) : r.keys === null ? t("키 목록을 읽지 못했습니다.") : "",
+    empty: r.password === "empty",
+    expired: r.expired,
+    unknownWhy: !r.entry.privileged ? "" : r.entry.rules === undefined ? t("다시 갱신하면 표시됩니다") : t("서버의 sshd 설정을 읽지 못했습니다 (sshd 를 찾지 못했거나 읽을 권한이 없습니다)"),
+  });
 }
 
 function roleCell(r: Row): HTMLElement {
@@ -139,16 +159,6 @@ function roleCell(r: Row): HTMLElement {
   if (r.system) return h("span", { class: "muted" }, "—");
   // sudo rules are in root-only files: without them "none" is not known
   return h("span", { class: "muted" }, r.entry.privileged ? t("일반") : t("확인 못 함"));
-}
-
-function keyCell(r: Row, keys: KeyInfo[]): HTMLElement {
-  if (r.keys === null) return h("span", { class: "muted" }, t("확인 못 함"));
-  if (!r.keys) return h("span", { class: "muted" }, t("없음"));
-  const tip = r.keyList.map((k) => {
-    const mine = keys.find((x) => x.kind === "key" && x.fingerprint === k.fingerprint);
-    return `${k.kind} ${k.fingerprint} ${k.comment}${mine ? ` — ${t("ESS 키 '{0}'", mine.label)}` : ""}`;
-  }).join("\n");
-  return h("span", { title: tip || undefined, class: r.system ? "bad" : "" }, t("{0}개", r.keys));
 }
 
 function lastCell(r: Row): HTMLElement {
@@ -267,62 +277,25 @@ export function renderAcctAll(container: HTMLElement, ov: Overview) {
       cb.addEventListener("change", () => { set(cb.checked); paintTable(); });
       return h("label", { class: "aa-filter" }, cb, h("span", {}, label));
     };
-    const tab = (v: "account" | "server", label: string) => h("button", { class: `btn small ${mode === v ? "primary" : "ghost"}`, type: "button", "data-mode": v, onclick: () => { mode = v; paintFilters(); paintTable(); } }, label);
     filters.append(
       box(t("sudo 있음"), only.sudo, (v) => { only.sudo = v; }),
       box(t("로그인 가능"), only.login, (v) => { only.login = v; }),
       box(t("키 있음"), only.key, (v) => { only.key = v; }),
       box(t("⚠ 주의만"), only.flag, (v) => { only.flag = v; }),
-      box(t("시스템 계정 숨김"), hideSystem, (v) => { hideSystem = v; }),
-      h("span", { class: "spacer" }), tab("account", t("계정별")), tab("server", t("서버별")));
+      box(t("시스템 계정 숨김"), hideSystem, (v) => { hideSystem = v; }));
   };
 
   const go = (r: Row) => {
     openAccountOn(r.server.id, r.system ? null : r.name);
     window.dispatchEvent(new CustomEvent("ess-goto-perm", { detail: "accounts" }));
   };
-  const clickRow = (r: Row, cls: string, ...cells: HTMLElement[]) => h("tr", {
-    class: `clickable ${cls}${r.flags.length ? " flag" : ""}`, tabindex: "0", "data-server": r.server.name, "data-account": r.name,
+  const clickRow = (r: Row, ...cells: HTMLElement[]) => h("tr", {
+    class: `clickable${r.flags.length ? " flag" : ""}`, tabindex: "0", "data-server": r.server.name, "data-account": r.name,
     title: t("눌러서 {0} 서버의 계정 화면 열기", r.server.name),
     onclick: () => go(r), onkeydown: (ev: KeyboardEvent) => { if (ev.key === "Enter") go(r); },
   }, ...cells.map((c) => h("td", {}, c)));
 
   const headRow = (...labels: string[]) => h("thead", {}, h("tr", {}, ...labels.map((x) => h("th", {}, x))));
-
-  const byAccount = (rows: Row[]) => {
-    const groups = new Map<string, Row[]>();
-    for (const r of rows) groups.set(r.name, [...(groups.get(r.name) ?? []), r]);
-    const names = [...groups.keys()].sort((a, b) => Number(groups.get(a)!.every((r) => r.system)) - Number(groups.get(b)!.every((r) => r.system)) || a.localeCompare(b));
-    // a search that leaves only a few names opens them by itself
-    const auto = (!!query.trim() && names.length <= 5);
-    const body: HTMLElement[] = [];
-    for (const name of names) {
-      const list = groups.get(name)!;
-      const open = opened.has(name) !== auto;
-      const sudo = list.filter(hasSudo).length;
-      const nopass = list.filter((r) => sudoModeOfRoles(r.roles) === "nopasswd").length;
-      const sudoUnknown = list.filter((r) => !hasSudo(r) && !r.system && !r.entry.privileged).length;
-      const keys = list.reduce((a, r) => a + (r.keys ?? 0), 0);
-      const keyUnknown = list.filter((r) => r.keys === null).length;
-      const last = Math.max(0, ...list.map((r) => loginTime(r.lastLogin) ?? 0));
-      const flags = list.flatMap((r) => r.flags.map((f) => `${r.server.name}: ${tr(f)}`));
-      const toggle = () => { if (opened.has(name)) opened.delete(name); else opened.add(name); paintTable(); };
-      body.push(h("tr", {
-        class: `clickable aa-group${open ? " open" : ""}${flags.length ? " flag" : ""}`, tabindex: "0", "data-account": name, "aria-expanded": String(open),
-        onclick: toggle, onkeydown: (ev: KeyboardEvent) => { if (ev.key === "Enter") toggle(); },
-      },
-      h("td", {}, h("span", { class: "aa-caret" }, open ? "▾" : "▸"), h("b", {}, name), flags.length ? h("span", { class: "va-flag bad", title: flags.join("\n") }, " ⚠") : null),
-      h("td", { title: list.map((r) => r.server.name).join("\n") }, t("{0}대", list.length)),
-      h("td", {}, sudo ? h("span", {}, t("{0}대", sudo), nopass ? h("span", { class: "aa-nopw" }, t(" (비밀번호 없이 {0})", nopass)) : null) : h("span", { class: "muted" }, sudoUnknown ? t("확인 못 함") : t("없음")), sudo && sudoUnknown ? h("span", { class: "muted small" }, t(" · 확인 못 함 {0}", sudoUnknown)) : null),
-      h("td", {}, keys ? h("span", {}, t("{0}개", keys)) : h("span", { class: "muted" }, keyUnknown ? t("확인 못 함") : t("없음")), keys && keyUnknown ? h("span", { class: "muted small" }, t(" · 확인 못 함 {0}", keyUnknown)) : null),
-      h("td", { class: last ? "" : "muted" }, last ? shortDay(last) : "—")));
-      if (!open) continue;
-      for (const r of list) body.push(clickRow(r, "aa-sub", h("span", { class: "aa-server" }, r.server.name), loginCell(r), roleCell(r), keyCell(r, ov.keys), lastCell(r)));
-    }
-    return h("div", { class: "sr-card sr-accts" }, h("div", { class: "sr-acct-wrap" }, h("table", { class: "sr-acct aa-table" },
-      headRow(t("계정 (펼치면 서버별)"), t("있는 서버 · 로그인"), t("sudo · 권한"), t("SSH 키"), t("마지막 로그인")),
-      h("tbody", {}, ...body))));
-  };
 
   const byServer = (rows: Row[]) => chosen().flatMap((s) => {
     const mine = rows.filter((r) => r.server.id === s.id);
@@ -331,8 +304,8 @@ export function renderAcctAll(container: HTMLElement, ov: Overview) {
     return [h("div", { class: "sr-card sr-accts", "data-server": s.name },
       h("div", { class: "sr-card-h" }, h("b", {}, s.name), h("span", { class: "muted" }, ` · ${e.os ?? s.host} · ${t("{0}개 계정", mine.length)} · ${fmtDateTime(Math.floor(e.at / 1000))}`)),
       h("div", { class: "sr-acct-wrap" }, h("table", { class: "sr-acct aa-table" },
-        headRow(t("계정"), t("로그인"), t("sudo · 권한"), t("SSH 키"), t("마지막 로그인")),
-        h("tbody", {}, ...mine.map((r) => clickRow(r, "", h("span", {}, h("b", {}, r.name), flagMark(r.flags), h("span", { class: "muted small" }, ` UID ${r.uid}`)), loginCell(r), roleCell(r), keyCell(r, ov.keys), lastCell(r)))))))];
+        headRow(t("계정"), t("계정정보"), t("sudo · 권한"), t("로그인 방식"), t("마지막 로그인")),
+        h("tbody", {}, ...mine.map((r) => clickRow(r, h("span", {}, h("b", {}, r.name), flagMark(r.flags)), infoCell(r), roleCell(r), loginCell(r, ov.keys), lastCell(r)))))))];
   });
 
   const paintTable = () => {
@@ -347,7 +320,7 @@ export function renderAcctAll(container: HTMLElement, ov: Overview) {
       table.append(h("div", { class: "muted lg-pad" }, queryFingerprint ? t("이 공개키가 등록된 계정을 읽은 범위에서는 찾지 못했습니다. (지문 {0})", queryFingerprint) : t("조건에 맞는 계정이 없습니다.")));
       return;
     }
-    table.append(...(mode === "account" ? [byAccount(rows)] : byServer(rows)));
+    table.append(...byServer(rows));
   };
 
   const paint = () => { paintControls(); paintStatus(); paintFilters(); paintTable(); };
@@ -356,7 +329,6 @@ export function renderAcctAll(container: HTMLElement, ov: Overview) {
     query = search.value;
     const typed = query;
     queryFingerprint = null;
-    opened.clear();
     paintTable();
     void fingerprintOf(typed).then((fp) => { if (fp && query === typed) { queryFingerprint = fp; paintTable(); } });
   });
@@ -382,7 +354,10 @@ export function renderAcctAll(container: HTMLElement, ov: Overview) {
         try {
           await probeAdmin(s);
           const r = await api.accountList(s.id, null);
-          next.servers[s.id] = { at: Date.now(), accounts: r.accounts, services: r.services ?? [], privileged: r.privileged, os: r.os, error: null };
+          // how each account may log in is sshd's to say (needs the same rights as the list itself)
+          const users = r.privileged ? r.accounts.filter((a) => a.can_login).map((a) => a.name) : [];
+          const rules = users.length ? await api.accountLoginRules(s.id, users).then((x) => x?.map(slimRules) ?? null).catch(() => null) : null;
+          next.servers[s.id] = { at: Date.now(), accounts: r.accounts, services: r.services ?? [], privileged: r.privileged, os: r.os, error: null, rules };
         } catch (e) {
           const before = next.servers[s.id] ?? { at: 0, accounts: [], services: [], privileged: false, os: null, error: null };
           next.servers[s.id] = { ...before, error: errText(e) };

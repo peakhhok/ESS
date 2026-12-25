@@ -2027,11 +2027,14 @@ body.srv-sorting { cursor: grabbing; user-select: none; }
 
 /* 계정 관리 › 로그인 방식 */
 .va-lms { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
-.va-lm { display: inline-block; padding: 1px 8px; border-radius: 10px; font-size: 11.5px; border: 1px solid var(--line); white-space: nowrap; }
-.va-lm.key { color: var(--t-fg-4ade80); border-color: color-mix(in srgb, var(--t-line-4ade80) 45%, var(--line)); }
-.va-lm.pw { color: var(--t-fg-fb923c); border-color: color-mix(in srgb, var(--t-line-fb923c) 45%, var(--line)); }
-.va-lm.both { color: var(--t-fg-60a5fa); border-color: color-mix(in srgb, var(--t-line-60a5fa) 45%, var(--line)); }
-.va-lm.off, .va-lm.unk { color: var(--muted); }
+/* 비밀번호 · 키 두 블록: 녹색은 그 방법으로 로그인할 수 있음, 회색은 안 됨, 점선은 확인 못 함 (계정·통합 공통) */
+.lg-blocks { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
+.lg-b { display: inline-block; min-width: 54px; text-align: center; padding: 1px 8px; border-radius: 5px; font-size: 11.5px; border: 1px solid var(--line); cursor: help; }
+.lg-b.on { color: var(--t-fg-4ade80); border-color: color-mix(in srgb, var(--t-line-4ade80) 60%, var(--line)); background: color-mix(in srgb, var(--t-line-4ade80) 16%, transparent); font-weight: 600; }
+.lg-b.off { color: var(--muted); background: rgb(127 127 127 / 10%); opacity: .6; }
+.lg-b.unk { color: var(--muted); border-style: dashed; }
+.lg-b.bad { color: var(--danger); border-color: var(--danger); background: color-mix(in srgb, var(--danger) 14%, transparent); font-weight: 700; }
+.lg-plus { color: var(--muted); cursor: help; font-weight: 700; }
 .va-lm-note { color: var(--muted); cursor: help; font-size: 12px; }
 .va-name > .sr-roles { display: contents; }
 .va-name > div.small { display: inline; }
@@ -2297,12 +2300,16 @@ body.card-dragging, body.card-dragging * { cursor: grabbing !important; user-sel
 .aa-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 16px; margin-bottom: 10px; }
 .aa-filter { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; cursor: pointer; }
 .aa-result .sr-card { margin-bottom: 10px; }
-.aa-table { width: 100%; }
+/* 서버마다 표가 따로라, 열 너비를 고정해 위아래 카드의 열이 맞도록 한다 */
+.sr-acct.aa-table { width: 100%; table-layout: fixed; }
+.sr-acct.aa-table th, .sr-acct.aa-table td { min-width: 0; white-space: normal; overflow-wrap: anywhere; vertical-align: middle; }
+.aa-table th:nth-child(1) { width: 15%; }
+.aa-table th:nth-child(2) { width: 42%; }
+.aa-table th:nth-child(3) { width: 17%; }
+.aa-table th:nth-child(4) { width: 16%; }
+.aa-table th:nth-child(5) { width: 10%; }
+.aa-table .va-pw-id { white-space: normal; }
 .aa-table tr.clickable { cursor: pointer; }
-.aa-table tr.aa-sub > td:first-child { padding-left: 30px; }
-.aa-table tr.aa-sub { background: rgb(127 127 127 / 7%); }
-.aa-caret { display: inline-block; width: 16px; color: var(--muted); }
-.aa-nopw { color: var(--warn); }
 .aa-table .sr-roles { flex-wrap: wrap; }
 
 /* 보안 리포트 > 지난 결과와 비교 */
