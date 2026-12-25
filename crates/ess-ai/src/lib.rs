@@ -1022,6 +1022,23 @@ mod tests {
         use super::*;
         use std::os::unix::fs::PermissionsExt;
 
+        /// Returns once the script just written can be run. A test on another thread that
+        /// starts a process at the same moment briefly holds our write handle open, and
+        /// Linux then refuses to run the file ("Text file busy"). After one run succeeds
+        /// no handle is left, so the test itself cannot hit it.
+        fn wait_until_runnable(p: &Path) {
+            for _ in 0..500 {
+                match std::process::Command::new(p).arg("--version").output() {
+                    Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy => std::thread::sleep(Duration::from_millis(10)),
+                    r => {
+                        r.unwrap();
+                        return;
+                    }
+                }
+            }
+            panic!("{} stayed busy", p.display());
+        }
+
         /// A stand-in for `claude`: records its arguments, answers from stdin, can be slow.
         fn fake(dir: &Path) -> PathBuf {
             let p = dir.join("claude");
@@ -1046,6 +1063,7 @@ echo '{"type":"result","usage":{"input_tokens":3,"output_tokens":2}}'
             )
             .unwrap();
             std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+            wait_until_runnable(&p);
             p
         }
 
@@ -1076,6 +1094,7 @@ esac
             )
             .unwrap();
             std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+            wait_until_runnable(&p);
             p
         }
 
