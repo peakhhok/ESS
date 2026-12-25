@@ -168,17 +168,21 @@ export function renderFirewall(container: HTMLElement, ov: Overview) {
     // nftables / iptables have no on/off switch: "on" = incoming traffic nothing allows is blocked (policy drop), rules apply either way.
     const rawBased = st.backend === "nftables" || st.backend === "iptables";
     const blocksByDefault = (d: string | null) => d === "deny" || d === "reject" || d === "drop";
+    // another tool writes the rules: what ESS put in would be gone the next time it applies its own
+    const managed = rawBased ? st.manager : null;
     const sshNote = st.ssh_ports.length ? t("이 서버의 SSH 포트: {0}", st.ssh_ports.join(", ")) : "";
     const head = h("div", { class: "fw-head" },
       h("div", { class: "fw-title" }, t("{0} 의 방화벽", server.name), backendName ? h("span", { class: "muted" }, ` · ${backendName}`) : null),
       st.backend ? h("span", { class: `pill ${st.active ? "ok" : "warn"}` }, st.active ? t("켜짐") : t("꺼짐")) : null,
       st.backend && st.default_in ? h("span", { class: "muted" }, t("들어오는 연결 기본: {0}", blocksByDefault(st.default_in) ? t("차단 (허용한 것만 통과)") : st.default_in === "allow" || st.default_in === "accept" ? t("허용 (차단한 것만 막힘)") : st.default_in)) : null,
       h("span", { class: "spacer" }),
-      st.backend ? h("button", { class: `btn small ${st.active ? "" : "primary"}`, type: "button", onclick: () => void apply(st.active ? { kind: "disable" } : { kind: "enable" },
+      st.backend && !managed ? h("button", { class: `btn small ${st.active ? "" : "primary"}`, type: "button", onclick: () => void apply(st.active ? { kind: "disable" } : { kind: "enable" },
         st.active ? (rawBased ? t("{0} 의 들어오는 연결 기본을 '허용'으로 바꿉니다. 규칙은 그대로 두며, 막는 규칙이 있다면 그것만 적용됩니다.", backendName) : t("{0} 방화벽을 끕니다. 모든 포트가 열린 상태가 됩니다.", backendName)) : t("{0} 방화벽을 켭니다. 켜기 전에 이 서버의 SSH 포트({1})를 먼저 허용하고, 허용하지 않은 들어오는 연결은 막힙니다.", backendName, st.ssh_ports.join(", ") || "?")) }, st.active ? t("끄기") : t("켜기")) : null);
     statusEl.append(head);
     if (sshNote) statusEl.append(h("div", { class: "muted", style: "font-size:12px" }, `${sshNote}${st.active ? t(" — 이 포트의 허용 규칙을 지우면 접속이 막힐 수 있습니다.") : t(" — 켤 때 자동으로 허용됩니다.")}`));
-    if (rawBased) {
+    if (managed) {
+      statusEl.append(h("div", { class: "callout warn" }, t("이 서버의 방화벽 규칙은 {0} 쪽에 있습니다. 여기서 바꾸면 적용되지 않거나 다시 사라질 수 있어 ESS 는 읽기만 합니다. 설정은 {0} 에서 바꾸세요.", managed)));
+    } else if (rawBased) {
       statusEl.append(h("div", { class: "muted", style: "font-size:12px" }, st.active
         ? t("이 서버는 {0} 를 직접 쓰고 있습니다. 새 규칙은 목록 맨 위에 놓여 먼저 적용됩니다(나중에 만든 규칙이 우선).", backendName)
         : t("이 서버는 {0} 를 직접 쓰고 있으며 들어오는 연결 기본이 '허용'입니다. 지금은 아래에 '차단' 규칙이 있을 때 그것만 적용됩니다. '켜기'를 누르면 SSH 포트와 기본 통신(이미 맺은 연결·loopback·ping·DHCP)을 먼저 허용한 뒤 기본을 '차단'으로 바꿉니다. 새 규칙은 목록 맨 위에 놓여 먼저 적용됩니다.", backendName)));
@@ -301,13 +305,13 @@ export function renderFirewall(container: HTMLElement, ov: Overview) {
           h("span", { class: "mono" }, toText(r.to), r.v6 ? h("span", { class: "pill", style: "margin-left:6px" }, "IPv6") : null),
           h("span", { class: `fw-act ${actionClass(r.action)}` }, actionText(r.action)),
           h("span", { class: "mono" }, fromText(r.from)),
-          h("button", { class: "btn small ghost danger", type: "button", title: t("이 규칙 지우기"), onclick: () => void remove(r) }, "🗑")));
+          managed ? h("span", {}) : h("button", { class: "btn small ghost danger", type: "button", title: t("이 규칙 지우기"), onclick: () => void remove(r) }, "🗑")));
       }
     }
     if (!(st.backend === "ufw" && st.active && rows.length)) statusEl.append(table);
 
     // ---- add a rule ----
-    if (st.backend === "ufw" || rawBased || st.active) {
+    if (!managed && (st.backend === "ufw" || rawBased || st.active)) {
       const verb = h("select", {}, h("option", { value: "allow" }, t("허용")), h("option", { value: "deny" }, t("차단"))) as HTMLSelectElement;
       const port = h("input", { type: "text", placeholder: t("포트 (80 또는 6000-6007)"), spellcheck: false, style: "width:200px" }) as HTMLInputElement;
       const proto = h("select", {}, h("option", { value: "any" }, t("TCP·UDP 모두")), h("option", { value: "tcp" }, "TCP"), h("option", { value: "udp" }, "UDP")) as HTMLSelectElement;

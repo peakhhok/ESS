@@ -14,6 +14,7 @@ mod cwd;
 mod executor;
 mod hostkey;
 mod firewall;
+mod iptwalk;
 mod forward;
 mod hashsum;
 mod install;

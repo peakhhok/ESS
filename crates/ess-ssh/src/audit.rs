@@ -1246,10 +1246,33 @@ fn from_everyone(from: &str) -> bool {
     from.is_empty() || from == "Anywhere"
 }
 
+/// iptables with the whole table at hand: jumps into other chains are followed, as the kernel does.
+fn followed(fw: &FirewallStatus, port: u16, proto: &str) -> Option<Cover> {
+    use crate::iptwalk::{reach, Reach};
+    if fw.backend != Some(crate::firewall::FwBackend::Iptables) {
+        return None;
+    }
+    let card = fw.card.as_deref();
+    let (v4, _) = reach(&fw.table4, port, proto, card)?;
+    // IPv4 first; a port an IPv6 rule opens to everyone is reachable all the same.
+    if matches!(v4, Reach::Closed | Reach::Limited) && reach(&fw.table6, port, proto, card) == Some((Reach::Open, true)) {
+        return Some(Cover::Open);
+    }
+    Some(match v4 {
+        Reach::Open => Cover::Open,
+        Reach::Limited => Cover::Limited,
+        Reach::Closed => Cover::Closed,
+        Reach::Unknown => Cover::Unknown,
+    })
+}
+
 /// nftables / iptables chains: the first rule that matches decides, and the policy gets what is left.
 /// A rule that cannot be read (or a jump into another chain) only makes the answer unsure when it could
 /// have changed it.
 fn in_order(fw: &FirewallStatus, port: u16, proto: &str) -> Cover {
+    if let Some(c) = followed(fw, port, proto) {
+        return c;
+    }
     // IPv4 first; a port the IPv6 chain opens to everyone is reachable all the same.
     let v4 = walk(fw, false, port, proto).unwrap_or_else(|(limited, maybe_allow, maybe_deny)| {
         if fw.default_in.as_deref().is_some_and(crate::firewall::denies_by_default) {
@@ -1300,6 +1323,13 @@ fn walk(fw: &FirewallStatus, v6: bool, port: u16, proto: &str) -> std::result::R
 /// Policy "accept", but the chain ends everything else with a drop / reject for everyone: the same as a
 /// "block" default.
 pub(crate) fn ends_in_deny(fw: &FirewallStatus) -> bool {
+    use crate::iptwalk::Reach;
+    // with the whole table: is a port nobody would name shut by a rule?
+    if fw.backend == Some(crate::firewall::FwBackend::Iptables) {
+        if let Some((r, by_rule)) = crate::iptwalk::reach(&fw.table4, 65533, "tcp", fw.card.as_deref()) {
+            return by_rule && matches!(r, Reach::Closed | Reach::Limited);
+        }
+    }
     rule_based(fw)
         && fw
             .rules
@@ -1500,14 +1530,19 @@ fn firewall_section(fw: Option<&FirewallStatus>) -> Section {
                 if let Some(c) = rules_check(f) {
                     checks.push(c);
                 }
-                let ssh_open = f.rules.iter().any(|r| {
-                    r.action.to_ascii_lowercase().starts_with("allow") && r.from == "Anywhere" && f.ssh_ports.iter().any(|p| covers(&r.to, *p, "tcp") == Some(true))
-                });
+                let ssh_open = if rule_based(f) {
+                    f.ssh_ports.iter().any(|p| cover(Some(f), *p, "tcp") == Cover::Open)
+                } else {
+                    f.rules.iter().any(|r| r.action.to_ascii_lowercase().starts_with("allow") && r.from == "Anywhere" && f.ssh_ports.iter().any(|p| covers(&r.to, *p, "tcp") == Some(true)))
+                };
                 if ssh_open {
                     checks.push(check(Grade::Info, "SSH 포트가 모든 곳에 열려 있습니다", "접속하는 장소가 정해져 있다면(집·사무실 IP) 그 주소에서만 허용하면 무차별 대입 시도가 아예 닿지 않습니다.").page("firewall"));
                 }
             }
         }
+    }
+    if let Some(c) = fw.and_then(in_use_check) {
+        checks.insert(0, c);
     }
     if let Some(c) = fw.and_then(iptables_check) {
         checks.push(c);
@@ -1516,6 +1551,34 @@ fn firewall_section(fw: Option<&FirewallStatus>) -> Section {
         c.covers = 28;
     }
     Section { id: "firewall".into(), title: "방화벽".into(), checks }
+}
+
+/// The first thing to know: is a firewall working here, and which one is in charge.
+fn in_use_check(f: &FirewallStatus) -> Option<Check> {
+    // not read (no rights, or the rules could not be listed): the other lines say so
+    if !matches!(f.admin, Admin::Root | Admin::Sudo) || raw_firewall(f) {
+        return None;
+    }
+    let mut detail: Vec<String> = Vec::new();
+    let title = match f.in_use.split_first() {
+        None => "사용 중인 방화벽 없음".to_string(),
+        Some((main, [])) => format!("사용 중인 방화벽: {main}"),
+        Some((main, rest)) => {
+            detail.push(format!("{main} 와(과) {} 가 함께 켜져 있습니다. 서로 간섭할 수 있으니 하나만 쓰는 것이 좋습니다(어느 쪽이든 막으면 막힙니다).", rest.join(", ")));
+            format!("사용 중인 방화벽: {main} (외 {})", rest.join(", "))
+        }
+    };
+    if f.manager.is_some() {
+        detail.push(format!("iptables/nftables 규칙은 {} 쪽에 있습니다. 설정은 그쪽에서 바꾸세요. ESS 는 읽기만 합니다.", f.manager.as_deref().unwrap_or_default()));
+    }
+    if !f.idle.is_empty() {
+        detail.push(format!("설치돼 있지만 쓰지 않는 것: {}", f.idle.join(", ")));
+    }
+    if !f.bans.is_empty() {
+        detail.push(format!("따로 {} 이(가) 공격한 주소만 막고 있습니다(방화벽을 대신하지는 않습니다).", f.bans.join(", ")));
+    }
+    detail.push("클라우드 보안 그룹·공유기처럼 서버 밖의 방화벽은 여기서 알 수 없습니다.".into());
+    Some(check(Grade::Info, title, detail.join("\n")).page("firewall"))
 }
 
 /// What `iptables` itself holds, said in the report whichever program manages the firewall: a server with
@@ -2535,7 +2598,7 @@ mod tests {
     }
 
     fn fw(active: bool, default_in: &str, rules: Vec<FwRule>) -> FirewallStatus {
-        FirewallStatus { admin: Admin::Sudo, tools: vec!["ufw".into()], backend: Some(FwBackend::Ufw), active, default_in: Some(default_in.into()), ssh_ports: vec![22], rules, note: None, raw: None, input4: vec![], input6: vec![] }
+        FirewallStatus { admin: Admin::Sudo, tools: vec!["ufw".into()], backend: Some(FwBackend::Ufw), active, default_in: Some(default_in.into()), ssh_ports: vec![22], rules, note: None, raw: None, input4: vec![], input6: vec![], table4: vec![], table6: vec![], card: None, manager: None, in_use: vec![], idle: vec![], bans: vec![] }
     }
 
     const SAMPLE: &str = "ESS_UID=0\nESS_BEGIN\nESS_OS=Debian GNU/Linux 13 (trixie)\nESS_KERNEL=6.12.0\nESS_NOW=2000000\n\
@@ -2667,9 +2730,16 @@ ESS_SYSCTL=kernel.randomize_va_space 1\nESS_SYSCTL=net.ipv4.ip_forward 1\nESS_NT
 
     #[test]
     fn the_report_shows_iptables_even_when_ufw_manages_the_firewall() {
+        let both = crate::firewall::parse_status("ESS_TOOL=ufw\nESS_TOOL=firewall-cmd\nESS_FWD_STATE=running\nESS_UFW_BEGIN\nStatus: active\nESS_UFW_END\n", Admin::Root);
+        let first = &firewall_section(Some(&both)).checks[0];
+        assert_eq!(first.title, "사용 중인 방화벽: ufw (외 firewalld)");
+        assert!(first.detail.contains("함께 켜져"), "{}", first.detail);
+
         let st = crate::firewall::parse_status("ESS_TOOL=ufw\nESS_TOOL=iptables\nESS_UFW_BEGIN\nStatus: inactive\nESS_UFW_END\nESS_IPT4_BEGIN\n-P INPUT ACCEPT\nESS_IPT4_END\nESS_IPT6_BEGIN\n-P INPUT ACCEPT\nESS_IPT6_END\n", Admin::Root);
         let sec = firewall_section(Some(&st));
         assert!(sec.checks.iter().any(|c| c.title.contains("꺼져 있습니다")));
+        assert_eq!(sec.checks[0].title, "사용 중인 방화벽 없음");
+        assert!(sec.checks[0].detail.contains("설치돼 있지만 쓰지 않는 것: ufw"), "{}", sec.checks[0].detail);
         let ipt = sec.checks.iter().find(|c| c.title.starts_with("iptables 확인")).expect("an iptables line");
         assert_eq!(ipt.grade, Grade::Info);
         assert!(ipt.detail.contains("IPv4: 기본 ACCEPT(허용) · 규칙 0개") && ipt.detail.contains("IPv6:") && ipt.detail.contains("막는 것이 없습니다"), "{}", ipt.detail);
@@ -2874,7 +2944,7 @@ ESS_SYSCTL=kernel.randomize_va_space 2\nESS_NTP=yes\nESS_APPARMOR=1\nESS_END\n";
     #[test]
     fn without_administrator_rights_unreadable_things_are_unknown_not_guessed() {
         let f = parse_facts("ESS_UID=1000\nESS_BEGIN\nESS_PERM=/etc/passwd 644 root:root\nESS_PM=apt\nESS_UPG_N=0\nESS_UPG_SEC=0\nESS_PROCNET=tcp wild 22\nESS_END\n");
-        let denied = FirewallStatus { admin: Admin::NeedPassword, tools: vec![], backend: None, active: false, default_in: None, ssh_ports: vec![], rules: vec![], note: None, raw: None, input4: vec![], input6: vec![] };
+        let denied = FirewallStatus { admin: Admin::NeedPassword, tools: vec![], backend: None, active: false, default_in: None, ssh_ports: vec![], rules: vec![], note: None, raw: None, input4: vec![], input6: vec![], table4: vec![], table6: vec![], card: None, manager: None, in_use: vec![], idle: vec![], bans: vec![] };
         let r = build_report(&f, None, Some(&denied), Admin::NeedPassword, false, "hhok", vec![]);
         for (sec, needle) in [("ssh", "SSH 설정을 확인하지"), ("firewall", "방화벽을 확인하지"), ("accounts", "비어 있는 계정을 확인하지"), ("accounts", "sudo 설정"), ("login", "로그인 실패 기록을 확인하지")] {
             assert_eq!(find(&r, sec, needle).map(|c| c.grade), Some(Grade::Unknown), "{sec}/{needle}");
@@ -3499,7 +3569,8 @@ ESS_REPOSIG=deb [trusted=yes] http://x.example/repo ./\nESS_AUDITD=missing\nESS_
         none.backend = None;
         none.tools = vec![];
         assert_eq!(cover(Some(&none), 3306, "tcp"), Cover::Open);
-        assert_eq!(firewall_section(Some(&none)).checks[0].grade, Grade::Warn);
+        let sec = firewall_section(Some(&none));
+        assert_eq!((sec.checks[0].title.as_str(), sec.checks[1].grade), ("사용 중인 방화벽 없음", Grade::Warn));
         // not an administrator: cannot tell either way, as before
         let mut nonadmin = raw.clone();
         nonadmin.admin = Admin::NeedPassword;

@@ -153,6 +153,13 @@ fn firewall_evidence(f: &Facts, fw: Option<&FirewallStatus>) -> Evidence {
             chains.push(format!("… 외 {}줄", chain.len() - 12));
         }
     }
+    // rules that sit in other chains (Shorewall, CSF, … keep theirs there)
+    let opened: Vec<&String> = x.table4.iter().filter(|l| l.starts_with("-A ") && l.contains("--dport") && l.ends_with("-j ACCEPT")).collect();
+    if opened.iter().any(|l| !l.starts_with("-A INPUT ")) {
+        cmd.push("sudo iptables -S | grep -E -- '--dports? .*-j ACCEPT'");
+        chains.push("# 다른 체인까지 포함한 포트 허용".to_string());
+        chains.extend(opened.iter().take(8).map(|l| l.to_string()));
+    }
     if cmd.is_empty() {
         cmd.push("sudo iptables -S INPUT");
     }

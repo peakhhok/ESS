@@ -77,6 +77,26 @@ pub struct FirewallStatus {
     pub input4: Vec<String>,
     #[serde(skip)]
     pub input6: Vec<String>,
+    /// The whole filter table (`iptables -S` / `ip6tables -S`, without the lines that only ban one address),
+    /// to follow jumps into other chains. Empty when it was too long to read whole.
+    #[serde(skip)]
+    pub table4: Vec<String>,
+    #[serde(skip)]
+    pub table6: Vec<String>,
+    /// The network card of the default route: what arrives there comes from outside.
+    #[serde(skip)]
+    pub card: Option<String>,
+    /// The tool that writes the iptables/nftables rules (Shorewall, CSF, …). ESS then only reads.
+    pub manager: Option<String>,
+    /// What is filtering incoming traffic right now, the main one first.
+    #[serde(skip)]
+    pub in_use: Vec<String>,
+    /// Installed firewall programs that are not the ones filtering.
+    #[serde(skip)]
+    pub idle: Vec<String>,
+    /// Tools that only shut out addresses that attacked (fail2ban, …).
+    #[serde(skip)]
+    pub bans: Vec<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -175,7 +195,9 @@ impl FwPaths {
         text.replace("@BIN@", &bin)
             .replace("@BACKUP@", &self.backup_dir)
             .replace("@UFWDIR@", &self.ufw_dir)
+            .replace("@MANAGERSFN@", MANAGERS_FN)
             .replace("@ETC@", &self.etc_dir)
+            .replace("@LIMIT@", &TABLE_LIMIT.to_string())
             .replace("@SSHPORTSFN@", SSH_PORTS_FN)
             .replace("@NFTTARGET@", NFT_TARGET_FN)
             .replace("@DELAY@", &self.restore_after_secs.to_string())
@@ -285,6 +307,47 @@ const SSH_PORTS_FN: &str = r#"ssh_ports() {
   echo $_p
 }"#;
 
+/// Shell function: the tools that are writing this server's rules right now, one per line. A change made
+/// behind their back would be lost when they apply their own rules again, so ESS only reads then.
+const MANAGERS_FN: &str = r#"legacy_only() {
+  # only the old tables hold rules (`iptables` here is the nftables one): /proc lists them without loading anything
+  grep -qx filter /proc/net/ip_tables_names 2>/dev/null && command -v iptables-legacy >/dev/null 2>&1 &&
+    ! iptables -S 2>/dev/null | grep -q -e '^-A ' -e '^-P INPUT DROP' &&
+    iptables-legacy -S 2>/dev/null | grep -q -e '^-A ' -e '^-P INPUT DROP'
+}
+managers_on() {
+  _ipt=iptables; _old=; if legacy_only; then _ipt=iptables-legacy; _old=iptables-legacy; fi
+  _marked=$($_ipt -S 2>/dev/null | while read -r _a _n _; do
+      [ "$_a" = -N ] || continue
+      case "$_n" in shorewall) echo Shorewall;; LOCALINPUT) echo CSF;; TALLOW|TGALLOW) echo APF;; EXT_INPUT_CHAIN) echo Arno;; input_ext) echo SuSEfirewall2;; esac
+    done)
+  {
+    [ -z "$_old" ] || echo "$_old"
+    if [ -n "$_marked" ]; then echo "$_marked"; else
+    if command -v ferm >/dev/null 2>&1 && [ -f "@ETC@/ferm/ferm.conf" ] && { systemctl is-enabled ferm >/dev/null 2>&1 || [ -e /etc/runlevels/default/ferm ] || [ -e /etc/runlevels/boot/ferm ]; }; then echo ferm; fi
+    if [ -f "@ETC@/iptables/awall-save" ]; then echo awall; fi
+    if command -v firehol >/dev/null 2>&1 && systemctl is-active firehol >/dev/null 2>&1; then echo FireHOL; fi
+    fi
+  } | sort -u
+}"#;
+
+/// Does anything here shut incoming traffic out: a blocking `INPUT` policy, or a drop/reject in a chain
+/// that is not one of a container or ban tool's?
+fn blocks_something<'a>(lines: impl Iterator<Item = &'a str>) -> bool {
+    lines.into_iter().any(|l| {
+        let l = l.trim();
+        if l == "-P INPUT DROP" || l == "-P INPUT REJECT" {
+            return true;
+        }
+        let Some((chain, rest)) = l.strip_prefix("-A ").and_then(|r| r.split_once(' ')) else { return false };
+        let other = ["FORWARD", "OUTPUT", "DOCKER", "KUBE", "LIBVIRT", "ts-", "f2b", "fail2ban", "sshguard", "crowdsec", "CROWDSEC"].iter().any(|p| chain.starts_with(p));
+        !other && [" -j DROP", " -j REJECT"].iter().any(|t| format!(" {rest}").contains(t))
+    })
+}
+
+/// Lines of one whole table read; a longer one is not used (a cut table would give wrong answers).
+const TABLE_LIMIT: usize = 5000;
+
 // ---- reading --------------------------------------------------------------------------------------
 
 fn status_script(paths: &FwPaths) -> String {
@@ -294,6 +357,7 @@ PATH="@BIN@$PATH:/usr/sbin:/sbin:/usr/local/sbin"; export PATH
 SSHPORTS='@SSHPORTS@'
 @SSHPORTSFN@
 @NFTTARGET@
+@MANAGERSFN@
 for t in ufw firewall-cmd nft iptables; do command -v $t >/dev/null 2>&1 && echo "ESS_TOOL=$t"; done
 for p in $(ssh_ports); do echo "ESS_SSHPORT=$p"; done
 if command -v ufw >/dev/null 2>&1; then
@@ -306,12 +370,24 @@ if command -v nft >/dev/null 2>&1; then
   if [ -n "$3" ]; then echo "ESS_NFT_TARGET=$1 $2 $3"; echo ESS_NFTC_BEGIN; nft -a list chain "$1" "$2" "$3" 2>&1 | head -n 400; echo ESS_NFTC_END; fi
 fi
 if command -v iptables >/dev/null 2>&1; then
-  echo ESS_IPT_BEGIN; iptables -S 2>&1 | head -n 300
-  if command -v ip6tables >/dev/null 2>&1; then echo '# ip6tables'; ip6tables -S 2>&1 | head -n 200; fi
+  IPT=iptables; IPT6=ip6tables
+  if legacy_only; then IPT=iptables-legacy; IPT6=ip6tables-legacy; fi
+  echo ESS_IPT_BEGIN; $IPT -S 2>&1 | head -n 300
+  if command -v $IPT6 >/dev/null 2>&1; then echo '# ip6tables'; $IPT6 -S 2>&1 | head -n 200; fi
   echo ESS_IPT_END
-  echo ESS_IPT4_BEGIN; iptables -S INPUT 2>&1 | head -n 400; echo ESS_IPT4_END
-  if command -v ip6tables >/dev/null 2>&1; then echo ESS_IPT6_BEGIN; ip6tables -S INPUT 2>&1 | head -n 400; echo ESS_IPT6_END; fi
+  echo ESS_IPT4_BEGIN; $IPT -S INPUT 2>&1 | head -n 400; echo ESS_IPT4_END
+  if command -v $IPT6 >/dev/null 2>&1; then echo ESS_IPT6_BEGIN; $IPT6 -S INPUT 2>&1 | head -n 400; echo ESS_IPT6_END; fi
+  # the whole table, without the lines that only ban one address (ban lists can be thousands long)
+  _ban='^-A [^ ]+ (! -i lo )?-s [^ ]+ -j [A-Za-z_]*(DROP|REJECT)'
+  echo ESS_TAB4_BEGIN; $IPT -S 2>/dev/null | grep -v -E "$_ban" | head -n @LIMIT@; echo ESS_TAB4_END
+  if command -v $IPT6 >/dev/null 2>&1; then echo ESS_TAB6_BEGIN; $IPT6 -S 2>/dev/null | grep -v -E "$_ban" | head -n @LIMIT@; echo ESS_TAB6_END; fi
 fi
+if command -v ip >/dev/null 2>&1; then
+  set -- $(ip route show default 2>/dev/null | head -n 1)
+  while [ $# -gt 1 ]; do if [ "$1" = dev ]; then echo "ESS_DEFDEV=$2"; break; fi; shift; done
+fi
+for _m in $(managers_on); do echo "ESS_MGR=$_m"; done
+for _t in shorewall csf apf awall ferm firehol arno-iptables-firewall SuSEfirewall2; do command -v $_t >/dev/null 2>&1 && echo "ESS_HAVE=$_t"; done
 if command -v firewall-cmd >/dev/null 2>&1; then
   echo "ESS_FWD_STATE=$(firewall-cmd --state 2>&1 | head -n 1)"
   echo ESS_FWD_SERVICES; firewall-cmd --list-services 2>&1
@@ -647,7 +723,7 @@ fn rich_fields(text: &str) -> (String, String, String) {
 }
 
 pub(crate) fn parse_status(out: &str, admin: Admin) -> FirewallStatus {
-    let mut st = FirewallStatus { admin, tools: vec![], backend: None, active: false, default_in: None, ssh_ports: vec![], rules: vec![], note: None, raw: None, input4: vec![], input6: vec![] };
+    let mut st = FirewallStatus { admin, tools: vec![], backend: None, active: false, default_in: None, ssh_ports: vec![], rules: vec![], note: None, raw: None, input4: vec![], input6: vec![], table4: vec![], table6: vec![], card: None, manager: None, in_use: vec![], idle: vec![], bans: vec![] };
     for l in out.lines() {
         if let Some(t) = l.strip_prefix("ESS_TOOL=") {
             st.tools.push(t.trim().to_string());
@@ -670,6 +746,15 @@ pub(crate) fn parse_status(out: &str, admin: Admin) -> FirewallStatus {
     let chain = |lines: &[&str]| lines.iter().map(|l| l.trim()).filter(|l| l.starts_with("-P INPUT ") || l.starts_with("-A INPUT ")).map(str::to_string).collect::<Vec<_>>();
     st.input4 = chain(&ipt4);
     st.input6 = chain(&between(out, "ESS_IPT6_BEGIN", "ESS_IPT6_END"));
+    let whole = |begin: &str, end: &str| {
+        let t = between(out, begin, end);
+        if t.len() >= TABLE_LIMIT { Vec::new() } else { t.iter().map(|l| l.trim().to_string()).collect() }
+    };
+    st.table4 = whole("ESS_TAB4_BEGIN", "ESS_TAB4_END");
+    st.table6 = whole("ESS_TAB6_BEGIN", "ESS_TAB6_END");
+    st.card = out.lines().find_map(|l| l.strip_prefix("ESS_DEFDEV=")).map(|d| d.trim().to_string()).filter(|d| !d.is_empty());
+    let managers: Vec<&str> = out.lines().filter_map(|l| l.strip_prefix("ESS_MGR=")).map(str::trim).filter(|m| !m.is_empty()).collect();
+    st.manager = (!managers.is_empty()).then(|| managers.join("·"));
     // ufw installed but switched off, while nftables/iptables hold the rules that really apply (a policy that
     // drops, or rules of their own): those are the firewall to show, not an empty ufw.
     let nft_lines = between(out, "ESS_NFTC_BEGIN", "ESS_NFTC_END");
@@ -698,6 +783,50 @@ pub(crate) fn parse_status(out: &str, admin: Admin) -> FirewallStatus {
     } else {
         None
     };
+    // What is actually filtering. ufw, firewalld and the other tools are named; rules that none of them
+    // wrote count only when they shut something out (Docker, fail2ban and the like add rules of their own).
+    let mut in_use: Vec<String> = Vec::new();
+    if ufw_active {
+        in_use.push("ufw".into());
+    }
+    if fwd_running {
+        in_use.push("firewalld".into());
+    }
+    in_use.extend(managers.iter().filter(|m| **m != "iptables-legacy").map(|m| m.to_string()));
+    if in_use.is_empty() {
+        if nft_in_use {
+            in_use.push("nftables(직접 만든 규칙)".into());
+        }
+        if ipt_in_use && blocks_something(st.table4.iter().map(String::as_str).chain(ipt4.iter().copied())) {
+            in_use.push("iptables(직접 넣은 규칙)".into());
+        }
+    }
+    let used = |name: &str| in_use.iter().any(|u| u == name);
+    st.idle = [("ufw", has("ufw"), "ufw"), ("firewalld", has("firewall-cmd"), "firewalld")]
+        .into_iter()
+        .filter(|(_, installed, name)| *installed && !used(name))
+        .map(|(n, _, _)| n.to_string())
+        .collect();
+    for tool in out.lines().filter_map(|l| l.strip_prefix("ESS_HAVE=")).map(str::trim) {
+        let name = match tool {
+            "shorewall" => "Shorewall",
+            "csf" => "CSF",
+            "apf" => "APF",
+            "firehol" => "FireHOL",
+            "arno-iptables-firewall" => "Arno",
+            other => other,
+        };
+        if !used(name) {
+            st.idle.push(name.to_string());
+        }
+    }
+    let jumps: Vec<&str> = ipt4.iter().copied().chain(st.table4.iter().map(String::as_str)).collect();
+    for (mark, name) in [("f2b", "fail2ban"), ("sshguard", "sshguard"), ("crowdsec", "crowdsec")] {
+        if jumps.iter().any(|l| l.contains(&format!("-j {mark}")) || l.starts_with(&format!("-N {mark}"))) {
+            st.bans.push(name.into());
+        }
+    }
+    st.in_use = in_use;
     match st.backend {
         Some(FwBackend::Ufw) => {
             st.active = ufw_active;
@@ -785,7 +914,7 @@ pub async fn firewall_status_with(paths: &FwPaths, server: &Server, key: &KeyEnt
         RootRun::Output(o) => parse_status(&o, if server.user == "root" { Admin::Root } else { Admin::Sudo }),
         RootRun::NoAdmin(a) => {
             let note = Some(admin_text(&a));
-            FirewallStatus { admin: a, tools: vec![], backend: None, active: false, default_in: None, ssh_ports: vec![], rules: vec![], note, raw: None, input4: vec![], input6: vec![] }
+            FirewallStatus { admin: a, tools: vec![], backend: None, active: false, default_in: None, ssh_ports: vec![], rules: vec![], note, raw: None, input4: vec![], input6: vec![], table4: vec![], table6: vec![], card: None, manager: None, in_use: vec![], idle: vec![], bans: vec![] }
         }
     })
 }
@@ -1178,6 +1307,8 @@ echo "$was" > "$B/was"
         }
         FwBackend::Nftables => {
             r#"command -v nft >/dev/null 2>&1 || { echo ESS_ERR_NOTOOL; exit 0; }
+@MANAGERSFN@
+_m=$(managers_on); [ -z "$_m" ] || { echo ESS_ERR_MANAGED; echo "$_m"; exit 0; }
 @NFTTARGET@
 nft_has() { nft list chain $F $T $C 2>/dev/null | sed -E 's/^[[:space:]]+//; s/ counter packets [0-9]+ bytes [0-9]+//' | grep -qxF -- "$1"; }
 set -- $(nft_target); F=$1; T=$2; C=$3
@@ -1193,6 +1324,8 @@ fi
         }
         FwBackend::Iptables => {
             r#"command -v iptables >/dev/null 2>&1 && command -v iptables-save >/dev/null 2>&1 && command -v iptables-restore >/dev/null 2>&1 || { echo ESS_ERR_NOTOOL; exit 0; }
+@MANAGERSFN@
+_m=$(managers_on); [ -z "$_m" ] || { echo ESS_ERR_MANAGED; echo "$_m"; exit 0; }
 W=; iptables -w -S INPUT >/dev/null 2>&1 && W=-w
 i4() { iptables $W "$@"; }
 i6() { ip6tables $W "$@"; }
@@ -1303,6 +1436,9 @@ fn after(out: &str, marker: &str) -> String {
 fn refusal(out: &str) -> Option<String> {
     if has(out, "ESS_ERR_NOTOOL") {
         return Some("이 서버에는 그 방화벽 프로그램이 없습니다.".into());
+    }
+    if has(out, "ESS_ERR_MANAGED") {
+        return Some(format!("이 서버의 방화벽 규칙은 {} 쪽에 있습니다. 직접 바꾸면 적용되지 않거나 다시 사라질 수 있어 ESS 는 바꾸지 않았습니다. 설정은 그쪽에서 하세요.", after(out, "ESS_ERR_MANAGED").split_whitespace().collect::<Vec<_>>().join("·")));
     }
     if has(out, "ESS_ERR_PENDING") {
         return Some("이전 변경이 아직 확정되지 않았습니다. 잠시(약 1~2분) 뒤 다시 시도하세요.".into());
@@ -1664,6 +1800,24 @@ mod tests {
 
     #[test]
     fn which_backend_is_used_without_ufw_or_firewalld() {
+        let st = |text: &str| parse_status(text, Admin::Root);
+        let idle = "ESS_UFW_BEGIN\nStatus: inactive\nESS_UFW_END\n";
+        // switched-off ufw, a hand-made iptables rule set is what works
+        let a = st(&format!("ESS_TOOL=ufw\nESS_TOOL=iptables\n{idle}ESS_IPT4_BEGIN\n-P INPUT DROP\nESS_IPT4_END\n"));
+        assert_eq!((a.in_use, a.idle), (vec!["iptables(직접 넣은 규칙)".to_string()], vec!["ufw".to_string()]));
+        // an active ufw owns the iptables chains: they are not counted twice
+        let b = st("ESS_TOOL=ufw\nESS_TOOL=iptables\nESS_UFW_BEGIN\nStatus: active\nESS_UFW_END\nESS_IPT4_BEGIN\n-P INPUT DROP\n-A INPUT -j ufw-before-input\nESS_IPT4_END\n");
+        assert_eq!(b.in_use, vec!["ufw".to_string()]);
+        // a tool that writes the rules is named, not "iptables"
+        let c = st("ESS_TOOL=iptables\nESS_MGR=Shorewall\nESS_HAVE=shorewall\nESS_HAVE=ferm\nESS_IPT4_BEGIN\n-P INPUT DROP\nESS_IPT4_END\n");
+        assert_eq!((c.in_use, c.idle), (vec!["Shorewall".to_string()], vec!["ferm".to_string()]));
+        // rules in the old tables: ESS only reads, and that is not a second firewall
+        let l = st("ESS_TOOL=iptables\nESS_MGR=ferm\nESS_MGR=iptables-legacy\nESS_IPT4_BEGIN\n-P INPUT DROP\nESS_IPT4_END\n");
+        assert_eq!((l.in_use, l.manager), (vec!["ferm".to_string()], Some("ferm·iptables-legacy".to_string())));
+        // ban lists and allow-only rules are not a firewall
+        let d = st("ESS_TOOL=iptables\nESS_IPT4_BEGIN\n-P INPUT ACCEPT\n-A INPUT -p tcp -j f2b-sshd\n-A INPUT -j ts-input\nESS_IPT4_END\nESS_TAB4_BEGIN\n-P INPUT ACCEPT\n-N f2b-sshd\n-A f2b-sshd -j REJECT\n-A FORWARD -j DROP\nESS_TAB4_END\n");
+        assert_eq!((d.in_use, d.bans), (Vec::<String>::new(), vec!["fail2ban".to_string()]));
+
         // a native input chain wins over iptables (iptables-nft only fills upper-case INPUT chains, which are skipped by the script)
         let both = "ESS_TOOL=nft\nESS_TOOL=iptables\nESS_NFT_TARGET=inet filter input\nESS_NFTC_BEGIN\nESS_NFTC_END\nESS_IPT4_BEGIN\n-P INPUT ACCEPT\nESS_IPT4_END\n";
         assert_eq!(parse_status(both, Admin::Sudo).backend, Some(FwBackend::Nftables));
