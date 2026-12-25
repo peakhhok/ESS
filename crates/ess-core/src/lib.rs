@@ -17,6 +17,7 @@ pub mod localfs;
 pub mod netlab;
 pub mod model;
 pub mod pwpolicy;
+pub mod acctsnap;
 pub mod rdp;
 pub mod rotate;
 pub mod activity;

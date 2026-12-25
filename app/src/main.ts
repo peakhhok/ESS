@@ -7,6 +7,7 @@ import { api, errText, events, winLabel, type Overview } from "./api";
 import { aiIsOpen, mountAi, resetAi, setAiView, toggleAi } from "./aichat";
 import { chooseFirewallServer, renderFirewall } from "./firewallpage";
 import { renderDisks, renderGroups } from "./groupdisk";
+import { forgetAcctAll, renderAcctAll } from "./acctall";
 import { chooseSudoServer, chosenSudoServer, renderSudo } from "./sudopage";
 import { chooseSecurityServer, forgetSecurityPick, renderSecurity } from "./securitypage";
 import { renderFleet } from "./fleetpage";
@@ -33,7 +34,7 @@ import { renderSandbox, sandboxMenuOn } from "./sandboxpage";
 
 import { t } from "./i18n";
 import { startIcons } from "./iconize";
-type View = "dashboard" | "servers" | "switch" | "netmap" | "netlab" | "sandbox" | "commands" | "logs" | "customlogs" | "status" | "security" | "saved" | "fleet" | "services" | "containers" | "updates" | "batch" | "certs" | "vulns" | "schedules" | "accounts" | "groups" | "disks" | "firewall" | "sudo" | "tools" | "esslog" | "org" | "orgdash" | "orgservers" | "orggrants" | "orgaudit" | "orgsessions" | "orgsettings" | "settings";
+type View = "dashboard" | "servers" | "switch" | "netmap" | "netlab" | "sandbox" | "commands" | "logs" | "customlogs" | "status" | "security" | "saved" | "fleet" | "services" | "containers" | "updates" | "batch" | "certs" | "vulns" | "schedules" | "accounts" | "groups" | "acctall" | "disks" | "firewall" | "sudo" | "tools" | "esslog" | "org" | "orgdash" | "orgservers" | "orggrants" | "orgaudit" | "orgsessions" | "orgsettings" | "settings";
 
 // The browser's own right-click menu (back, reload, save as, print, developer tools) means nothing in this app.
 // Menus the app draws itself call preventDefault first; what is left is plain space. Text fields and a selected
@@ -56,7 +57,7 @@ let workspace = false;
 /** In that mode: is the member signed in to the organization? Until then only the login is shown, no menu. */
 let memberSignedIn = false;
 /** Pages that belong to the personal vault and have no place in the workspace. */
-const WORKSPACE_HIDDEN: View[] = ["switch", "netmap", "netlab", "sandbox", "dashboard", "commands", "customlogs", "esslog", "saved", "fleet", "sudo", "vulns", "batch"];
+const WORKSPACE_HIDDEN: View[] = ["switch", "netmap", "netlab", "sandbox", "dashboard", "commands", "customlogs", "esslog", "saved", "fleet", "sudo", "acctall", "vulns", "batch"];
 function applyShellMode() {
   const shell = root.querySelector<HTMLElement>(".shell");
   shell?.classList.toggle("ws-login", workspace && !memberSignedIn);
@@ -159,9 +160,9 @@ window.addEventListener("ess-org-listed", () => { void load().then(() => { if (v
 const navDefault = () => (orgOn ? ["dashboard", "servers", "network", "sandbox", "security", "ops", "tools", "org", "esslog", "settings"] : NAV_DEFAULT);
 /** The pages inside the 서버 group, in this order. */
 const SERVER_PAGES: View[] = ["servers", "commands", "accounts", "logs", "customlogs", "status", "disks", "firewall"];
-/** 계정·권한: one menu entry, three tabs on one server (their own menu entries were folded into it). */
-const PERM_VIEWS: View[] = ["accounts", "groups", "sudo"];
-const PERM_TABS: [View, string][] = [["accounts", "👤 계정"], ["groups", "👥 그룹"], ["sudo", "🔑 sudo 규칙"]];
+/** 계정·권한: one menu entry; three tabs on one server and one over many (통합) (their own menu entries were folded into it). */
+const PERM_VIEWS: View[] = ["accounts", "groups", "sudo", "acctall"];
+const PERM_TABS: [View, string][] = [["accounts", "👤 계정"], ["groups", "👥 그룹"], ["sudo", "🔑 sudo 규칙"], ["acctall", "📋 통합"]];
 const inServerGroup = (v: View) => SERVER_PAGES.includes(v) || PERM_VIEWS.includes(v);
 // Every group starts folded each time the app is opened: what was open when it was closed is not remembered.
 let serverFolded = true;
@@ -501,6 +502,7 @@ function paintContent() {
   else if (view === "disks") osPage(content, autoOv, "disks", t("💽 디스크 관리"), () => renderDisks(content, autoOv), osHooks);
   else if (view === "firewall") osPage(content, autoOv, "firewall", t("🛡 방화벽"), () => renderFirewall(content, autoOv), osHooks);
   else if (view === "sudo") permPage((box) => renderSudo(box, autoOv));
+  else if (view === "acctall") renderAcctAll(permBody(), autoOv);
   else if (view === "tools") renderTools(content, overview);
   else if (view === "esslog") { renderEssLog(content); markErrSeen(); }
   else if (isOrgView(view)) { setOrgTab(ORG_TABS[view]); void renderOrg(content, overview, async (id) => {
@@ -579,6 +581,7 @@ async function boot() {
   await events.onUnlocked((from) => { if (lockShown && from !== winLabel()) void showApp(); });
   await events.onLocked(() => {
     forgetAdmin();
+    forgetAcctAll();
     // the workspace has nothing to unlock: after the idle lock it asks for the organization login again
     if (workspace) { disposeAllSessions(); disposeSwitchSessions(); resetAi(); overview = null; void enterWorkspace(t("일정 시간 사용이 없어 조직에서 로그아웃되었습니다.")).then((ok) => { if (!ok) void lockedScreen(); }); return; }
     void lockedScreen(t("일정 시간 사용이 없어 자동으로 잠겼습니다."));

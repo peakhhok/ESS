@@ -4,7 +4,7 @@ import { emit as tauriEmit, listen, type UnlistenFn } from "@tauri-apps/api/even
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 
 /** Commands whose answer is data (logs, files, chats) or is translated where it is drawn (the security report). */
-const AS_IS = new Set(["batch_stage", "batch_unstage", "batch_start", "batch_state", "batch_output", "batch_continue", "batch_stop", "batch_export_csv", "save_export", "batch_open_folder", "vuln_scan", "vuln_latest", "open_window", "window_count", "diagram_get", "diagram_save", "lab_templates", "lab_status", "lab_exec", "lab_check", "netlab_list", "netlab_start", "netlab_exec", "netlab_complete", "netlab_commands", "netlab_test", "netlab_solution", "netlab_graph", "netlab_ping", "security_report", "win_security_report", "win_volumes", "win_folder", "win_firewall", "certs_list", "report_notes", "fetch_logs", "log_sources", "custom_log_list", "custom_log_files", "browser_list", "local_list", "local_roots", "browser_read_text", "browser_search", "chat_get", "chat_list", "ai_ask", "overview", "forward_list", "command_help", "terminal_write", "account_names", "account_history", "session_log_read", "session_log_list", "activity_list", "report_saved_list", "report_saved_latest", "services_list", "service_status", "groups_list", "fs_usage", "dir_sizes", "containers_list", "container_logs", "updates_list", "account_list", "report_saved_read", "command_save", "command_delete", "command_order", "org_call", "serial_ports", "console_save", "console_delete", "rdp_save", "rdp_delete", "rdp_connect", "rdp_cert_check"]);
+const AS_IS = new Set(["batch_stage", "batch_unstage", "batch_start", "batch_state", "batch_output", "batch_continue", "batch_stop", "batch_export_csv", "save_export", "batch_open_folder", "vuln_scan", "vuln_latest", "open_window", "window_count", "diagram_get", "diagram_save", "lab_templates", "lab_status", "lab_exec", "lab_check", "netlab_list", "netlab_start", "netlab_exec", "netlab_complete", "netlab_commands", "netlab_test", "netlab_solution", "netlab_graph", "netlab_ping", "security_report", "win_security_report", "win_volumes", "win_folder", "win_firewall", "certs_list", "report_notes", "fetch_logs", "log_sources", "custom_log_list", "custom_log_files", "browser_list", "local_list", "local_roots", "browser_read_text", "browser_search", "chat_get", "chat_list", "ai_ask", "overview", "forward_list", "command_help", "terminal_write", "account_names", "account_history", "session_log_read", "session_log_list", "activity_list", "report_saved_list", "report_saved_latest", "services_list", "service_status", "groups_list", "fs_usage", "dir_sizes", "containers_list", "container_logs", "updates_list", "account_list", "acct_overview_get", "report_saved_read", "command_save", "command_delete", "command_order", "org_call", "serial_ports", "console_save", "console_delete", "rdp_save", "rdp_delete", "rdp_connect", "rdp_cert_check"]);
 
 /** Commands that change which passwords or accounts ESS keeps for a server. */
 const CREDS = /^(vaultacct_(add|adopt|update|remove|rotate|create|set_password|sudo_set|key_set|login_method)|add_server|update_server|set_password|set_sudo|sshd_(register|forget)_sudo|sudo_rule_(save|delete)|account_act|group_act|convert_to_key|rotate_key|rotate_batch_start|password_rotate|backup_load|unlock)/;
@@ -731,6 +731,19 @@ export interface FsMount { device: string; mount: string; size_kb: number; used_
 export interface DirSizes { sizes: { name: string; kb: number }[]; partial: string[]; timed_out: boolean; error: string | null }
 export interface AccountListReport { accounts: ServerAccount[]; services: ServiceAccount[]; privileged: boolean; admin: SshdAdmin; os: string | null }
 
+/** 계정·권한 > 통합: what one server answered at the last scan that reached it. */
+export interface AccountOverviewServer {
+  /** When `accounts` were read (ms). 0: never. */
+  at: number;
+  accounts: ServerAccount[];
+  services: ServiceAccount[];
+  privileged: boolean;
+  os: string | null;
+  /** The newest try failed: what is above (if anything) is from `at`. */
+  error: string | null;
+}
+export interface AccountOverview { version: 1; servers: Record<string, AccountOverviewServer> }
+
 /** One line of the ESS 로그: something the user did in the app. */
 export interface ActivityEntry { at: number; kind: string; text: string; server?: string }
 
@@ -1163,6 +1176,8 @@ export const api = {
   schedulesList: (serverId: string, asAdmin: boolean, sudoPassword: string | null) => invoke<SchedulesReport>("schedules_list", { serverId, asAdmin, sudoPassword, useLoginPassword: false }),
   certsList: (serverId: string, asAdmin: boolean, sudoPassword: string | null) => invoke<CertsOutcome>("certs_list", { serverId, asAdmin, sudoPassword, useLoginPassword: false }),
   accountList: (serverId: string, sudoPassword: string | null) => invoke<AccountListReport>("account_list", { serverId, sudoPassword }),
+  acctOverviewGet: () => invoke<AccountOverview | null>("acct_overview_get"),
+  acctOverviewSave: (snapshot: AccountOverview, scanned: number) => invoke<void>("acct_overview_save", { snapshot, scanned }),
   reportSavedList: (serverId: string | null) => invoke<SavedReportInfo[]>("report_saved_list", { serverId }),
   reportSavedLatest: () => invoke<SavedReportInfo[]>("report_saved_latest"),
   reportSavedRead: (id: string) => invoke<{ meta: Omit<SavedReportInfo, "id">; report: SecurityReport }>("report_saved_read", { id }),

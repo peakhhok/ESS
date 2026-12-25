@@ -99,6 +99,11 @@ impl Vault {
         crate::reportstore::derive_key(&self.dek)
     }
 
+    /// The key that seals the last 계정·권한 > 통합 scan (see [`crate::acctsnap`]).
+    pub fn account_snapshot_key(&self) -> SecretKey {
+        crate::acctsnap::derive_key(&self.dek)
+    }
+
     /// Create a new empty vault. Returns it together with the one-time recovery key
     /// that the caller must show to the user.
     pub fn create(password: &str) -> Result<(Self, String)> {

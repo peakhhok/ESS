@@ -1646,6 +1646,32 @@ impl Service {
         Ok(())
     }
 
+    // ---- 계정·권한 > 통합 (the last scan of several servers' accounts) ------------------------
+
+    fn account_overview_file(&self) -> PathBuf {
+        self.path.parent().map(Path::to_path_buf).unwrap_or_default().join("accounts-overview.essacc")
+    }
+
+    /// The last scan, without servers that are gone since (`None`: never scanned).
+    pub fn account_overview(&self) -> Result<Option<serde_json::Value>> {
+        let (key, known) = self.with_vault(|v| Ok((v.account_snapshot_key(), v.data.servers.iter().map(|s| s.id.clone()).collect::<std::collections::HashSet<_>>())))?;
+        let mut snap = ess_core::acctsnap::load(&self.account_overview_file(), &key);
+        if let Some(servers) = snap.as_mut().and_then(|v| v.get_mut("servers")).and_then(|v| v.as_object_mut()) {
+            servers.retain(|id, _| known.contains(id));
+        }
+        Ok(snap)
+    }
+
+    /// Keep what a scan put together.
+    pub fn save_account_overview(&self, snapshot: &serde_json::Value, scanned: usize) -> Result<()> {
+        let key = self.with_vault(|v| Ok((!v.is_ephemeral()).then(|| v.account_snapshot_key())))?;
+        if let Some(key) = key {
+            ess_core::acctsnap::save(&self.account_overview_file(), &key, snapshot)?;
+        }
+        self.activity("check", &format!("서버 {scanned}대의 계정·권한을 모아서 읽었습니다 (통합)"), None);
+        Ok(())
+    }
+
     // ---- saved security reports (저장된 리포트) --------------------------------------------
 
     fn report_root(&self) -> PathBuf {

@@ -465,9 +465,18 @@ export function renderCerts(container: HTMLElement, ov: Overview) {
 
 const PW: Record<ServerAccount["password"], string> = { set: t("있음"), locked: t("잠김"), empty: t("비어 있음!"), none: t("없음"), unknown: t("확인 못 함") };
 
+/** The account row the next 계정 page of this server opens (coming from 계정·권한 > 통합). */
+let wanted: { server: string; name: string | null } | null = null;
+export function openAccountOn(serverId: string, name: string | null) {
+  chooseOpsServer("accounts", serverId);
+  wanted = { server: serverId, name };
+}
+
 export function renderAccounts(container: HTMLElement, ov: Overview, onReload: () => Promise<void> = async () => {}) {
   frame(container, ov, "accounts", t("👤 계정 관리"), t("왼쪽에서 서버를 고르면 계정 목록을 읽어 옵니다. 계정 한 줄에서 비밀번호·키·sudo 권한을 보고 바꿀 수 있고, 줄을 누르면 기록을 보고 잠그거나 삭제할 수 있습니다(관리자 권한으로 읽었을 때)."), (f, s) => {
-    let open: string | null = null;
+    let open: string | null = wanted?.server === s.id ? wanted.name : null;
+    let scrollTo = open;
+    wanted = null;
     let last: AccountListReport | null = null;
     // the accounts registered in ESS (local to this PC: shown at once, whatever the server says)
     const ctl = ov.workspace || s.ask_login ? null : accountsCtl(ov, s, onReload, () => void load(), () => { if (last && f.server()?.id === s.id) paint(last); });
@@ -510,7 +519,7 @@ export function renderAccounts(container: HTMLElement, ov: Overview, onReload: (
         tr0.classList.add("clickable");
         tr0.title = canAct ? t("눌러서 비고와 이 계정의 기록을 보고, 잠그거나 삭제합니다") : t("눌러서 비고 보기");
         tr0.addEventListener("click", (ev) => { if (!(ev.target as HTMLElement).closest("button,a,input,.va-icon,code")) toggle(); });
-        if (open === a.name) queueMicrotask(toggle);
+        if (open === a.name) queueMicrotask(() => { toggle(); if (scrollTo === a.name) { scrollTo = null; tr0.scrollIntoView({ block: "center" }); } });
         rows.push(tr0);
       }
       const thead = ctl ? ctl.head() : h("tr", {}, ...[t("계정"), t("권한"), t("비밀번호"), t("SSH 키"), t("마지막 로그인")].map((c) => h("th", {}, c)));

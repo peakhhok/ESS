@@ -3482,6 +3482,18 @@ async fn certs_list(state: State<'_, AppState>, server_id: String, as_admin: boo
     ess_ssh::certs_list(&server, &key, &via, pw.as_deref(), as_admin, ess_ssh::Timeouts::default()).await.map_err(e)
 }
 
+/// 계정·권한 > 통합: the last scan (`null`: never scanned).
+#[tauri::command]
+fn acct_overview_get(state: State<AppState>) -> R<Option<serde_json::Value>> {
+    state.svc.account_overview().map_err(e)
+}
+
+/// Keep the scan the screen just made from `account_list` answers.
+#[tauri::command]
+fn acct_overview_save(state: State<AppState>, snapshot: serde_json::Value, scanned: usize) -> R<()> {
+    state.svc.save_account_overview(&snapshot, scanned).map_err(e)
+}
+
 /// The accounts of a server (read-only; with a sudo password the password state, roles and keys are read too).
 #[tauri::command]
 async fn account_list(state: State<'_, AppState>, server_id: String, sudo_password: Option<String>) -> R<ess_ssh::AccountList> {
@@ -4138,6 +4150,8 @@ pub fn run() {
             schedules_list,
             certs_list,
             account_list,
+            acct_overview_get,
+            acct_overview_save,
             report_saved_latest,
             report_saved_read,
             report_saved_delete,

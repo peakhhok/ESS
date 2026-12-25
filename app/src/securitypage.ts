@@ -14,6 +14,7 @@ import { adminProblem } from "./sshd";
 import { attachToAi } from "./aichat";
 import { clear, contextMenu, copyText, foldedPre, h, modal, toast, type ModalAction } from "./util";
 import { exportReport } from "./reportexport";
+import { compareReports, comparisonView } from "./reportcompare";
 import { roleTags } from "./roles";
 import { paintServerList } from "./serverlist";
 import { accountPanel, accountNotes, accountMark } from "./accountpanel";
@@ -573,6 +574,55 @@ export function renderSecurity(container: HTMLElement, ov: Overview, go: (page: 
     return h("div", {}, h("div", { class: "sr-remedies" }, ...buttons, allowed ? null : h("span", { class: "muted", style: "font-size:12px;margin-left:8px" }, noRights(id))), panels);
   }
 
+  /** 지난 결과와 비교: an earlier saved report of this server on the left, the one on screen on the right. */
+  async function compare(id: string, r: SecurityReport, at: number, ro?: { info: SavedReportInfo; back: () => void }) {
+    let earlier: SavedReportInfo[];
+    try {
+      const all = await api.reportSavedList(id);
+      // the report on screen is in that list too (it was saved as it was made): only what came before it counts
+      const own = ro ? all.findIndex((x) => x.id === ro.info.id) : -1;
+      earlier = ro ? (own < 0 ? [] : all.slice(own + 1)) : all.filter((x) => x.at < Math.floor(at / 1000) - 5);
+    } catch (e) {
+      toast(errText(e), "err");
+      return;
+    }
+    if (chosen !== id) return;
+    if (!earlier.length) {
+      toast(t("비교할 지난 결과가 없습니다. 이 서버를 한 번 더 점검하면 비교할 수 있습니다."));
+      return;
+    }
+    const server = servers.find((s) => s.id === id)!;
+    const pick = h("select", { class: "rc-pick" }, ...earlier.map((x) => h("option", { value: x.id }, `${new Date(x.at * 1000).toLocaleString()} · ${t("{0}점", x.score)}`))) as HTMLSelectElement;
+    // by default the newest one that was counted the same way
+    pick.value = (earlier.find((x) => (x.standard ?? "") === (r.standard ?? "")) ?? earlier[0]).id;
+    const body = h("div", {});
+    let asked = 0;
+    const show = async () => {
+      const mine = ++asked;
+      const info = earlier.find((x) => x.id === pick.value)!;
+      body.replaceChildren(h("div", { class: "muted lg-pad" }, t("불러오는 중…")));
+      try {
+        const got = await api.reportSavedRead(info.id);
+        if (mine !== asked || chosen !== id) return;
+        const diff = r.score - got.report.score;
+        body.replaceChildren(
+          h("div", { class: "rc-score" }, t("점수 {0} → {1}", got.report.score, r.score), h("b", { class: diff > 0 ? "rc-up" : diff < 0 ? "rc-down" : "muted" }, diff > 0 ? ` ▲${diff}` : diff < 0 ? ` ▼${-diff}` : " ＝")),
+          comparisonView(compareReports(got.report, r), info.at * 1000, at));
+      } catch (e) {
+        if (mine === asked) body.replaceChildren(h("div", { class: "callout bad" }, errText(e)));
+      }
+    };
+    pick.addEventListener("change", () => void show());
+    mainEl.replaceChildren(
+      h("div", { class: "fw-head" },
+        h("div", { class: "fw-title" }, t("{0} 지난 결과와 비교", server.name)),
+        h("span", { class: "spacer" }), h("button", { class: "btn small", type: "button", onclick: () => paintReport(id, r, at, ro) }, t("← 리포트"))),
+      h("div", { class: "rc-bar" }, h("label", {}, t("비교할 지난 점검"), pick)),
+      body);
+    mainEl.scrollTop = 0;
+    void show();
+  }
+
   function paintReport(id: string, r: SecurityReport, at: number, ro?: { info: SavedReportInfo; back: () => void }) {
     const server = servers.find((s) => s.id === id)!;
     // `ratio` without a standard: a Windows report; `standard`: a Linux report that holds the KISA items too
@@ -620,7 +670,8 @@ export function renderSecurity(container: HTMLElement, ov: Overview, go: (page: 
     mainEl.append(
       h("div", { class: "fw-head" },
         h("div", { class: "fw-title" }, t("{0} 의 보안 리포트", server.name), r.os ? h("span", { class: "muted" }, ` · ${r.os}`) : null),
-        h("span", { class: "spacer" }), h("span", { class: "muted", style: "font-size:12px" }, ro ? t("{0} 에 점검", new Date(at).toLocaleString()) : t("{0} 점검", ago(at))), ask, copy, exportBtn, rerun),
+        h("span", { class: "spacer" }), h("span", { class: "muted", style: "font-size:12px" }, ro ? t("{0} 에 점검", new Date(at).toLocaleString()) : t("{0} 점검", ago(at))), ask, copy, exportBtn,
+        h("button", { class: "btn small", type: "button", "data-act": "compare", title: t("지난번에 점검한 결과와 나란히 놓고 달라진 것만 봅니다"), onclick: () => void compare(id, r, at, ro) }, t("지난 결과와 비교")), rerun),
       h("div", { class: "sr-score" },
         h("div", { class: `sr-num ${scoreClass(adj.score)}` }, h("b", {}, String(adj.score)), h("span", {}, `/100 ${scoreLabel(adj.score)}`)),
         h("div", { class: "sr-counts" },
