@@ -1272,9 +1272,9 @@ pub(crate) async fn run_root<H: russh::client::Handler>(
 }
 
 /// Asks "is this account an administrator without a password?": `sudo`, or `doas` where there is no sudo (Alpine).
-pub(crate) const PASSWORDLESS: &str = "if command -v sudo >/dev/null 2>&1; then sudo -n true >/dev/null 2>&1 && echo ESS_SUDO_NOPASSWD; elif command -v doas >/dev/null 2>&1; then doas -n true >/dev/null 2>&1 && echo ESS_SUDO_NOPASSWD; fi";
+pub(crate) const PASSWORDLESS: &str = "if command -v sudo >/dev/null 2>&1; then if _o=$(sudo -n true 2>&1); then echo ESS_SUDO_NOPASSWD; else printf '%s\\n' \"$_o\"; fi; elif command -v doas >/dev/null 2>&1; then doas -n true >/dev/null 2>&1 && echo ESS_SUDO_NOPASSWD; fi";
 
-const PROBE_SCRIPT: &str = "if [ \"$(id -u)\" = 0 ]; then echo ESS_ROOT; elif ! command -v sudo >/dev/null 2>&1; then if command -v doas >/dev/null 2>&1 && doas -n true >/dev/null 2>&1; then echo ESS_SUDO; else echo ESS_NOSUDO; fi; elif sudo -n true >/dev/null 2>&1; then echo ESS_SUDO; else echo ESS_ASK; fi\n";
+const PROBE_SCRIPT: &str = "if [ \"$(id -u)\" = 0 ]; then echo ESS_ROOT; elif ! command -v sudo >/dev/null 2>&1; then if command -v doas >/dev/null 2>&1 && doas -n true >/dev/null 2>&1; then echo ESS_SUDO; else echo ESS_NOSUDO; fi; elif _o=$(sudo -n true 2>&1); then echo ESS_SUDO; else printf '%s\\n' \"$_o\"; echo ESS_ASK; fi\n";
 
 /// Whether this account can act as administrator: it is root, `sudo` asks for nothing, or the password given works.
 /// The password is only sent where `sudo` really asks for one. Nothing on the server is changed.

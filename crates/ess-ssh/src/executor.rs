@@ -1,5 +1,6 @@
 //! `RemoteExecutor` over SSH: edits `~/.ssh/authorized_keys` with small POSIX `sh`
-//! scripts that are sent over stdin (`sh -s`), so no quoting depends on the login shell.
+//! scripts that are sent over stdin (`sh -s`), so no quoting depends on the login shell. `run` does the same for every
+//! other command, too.
 
 use crate::conn::{connect, remote};
 use crate::Timeouts;
@@ -10,6 +11,7 @@ use ess_core::{Error, Result};
 use russh::client::Handle;
 use russh::ChannelMsg;
 use tokio::runtime::Runtime;
+use zeroize::Zeroizing;
 
 const OK_MARK: &str = "ESS_OK";
 
@@ -40,17 +42,71 @@ pub(crate) struct Output {
 
 const MAX_OUTPUT: usize = 16 * 1024 * 1024;
 
+/// Runs `command` (plain `sh`) on the server, whatever the account's login shell is.
 pub(crate) async fn run<H>(handle: &Handle<H>, command: &str, stdin: &[u8], timeout: std::time::Duration) -> Result<Output>
+where
+    H: russh::client::Handler,
+{
+    let (line, input) = portable(command, stdin);
+    let out = send(handle, &line, &input, false, timeout).await?;
+    if !wants_terminal(&out) {
+        return Ok(out);
+    }
+    // sudo with `requiretty` (RHEL 6, hardened servers) refused before doing anything: the same again on a terminal
+    let (line, input) = portable(&on_terminal(command, stdin), stdin);
+    send(handle, &line, &input, true, timeout).await
+}
+
+/// What goes over SSH for `command`. The server hands an `exec` request to the account's login shell, which may be csh or
+/// fish and cannot read `sh` syntax. So the script goes over stdin and the command line is one every shell reads the same
+/// way: `dd` takes exactly the script's bytes and leaves the rest (a sudo password) for the script to read.
+fn portable(command: &str, stdin: &[u8]) -> (String, Zeroizing<Vec<u8>>) {
+    let one_word = command.starts_with("echo ") && !command.trim_end().contains(['\n', ';', '$', '(']);
+    if command == "sh -s" || one_word {
+        return (command.to_string(), Zeroizing::new(stdin.to_vec()));
+    }
+    let mut input = Zeroizing::new(Vec::with_capacity(command.len() + stdin.len()));
+    input.extend_from_slice(command.as_bytes());
+    input.extend_from_slice(stdin);
+    (format!(r#"sh -c 'eval "$(dd bs=1 count={} 2>/dev/null)"'"#, command.len()), input)
+}
+
+/// `command` for a run on a terminal. Its input still comes from a pipe that ends, so a wrong password can not leave
+/// sudo waiting at the terminal for another one. The password passes through a shell variable and the built-in `printf`,
+/// never through the arguments of a program.
+fn on_terminal(command: &str, stdin: &[u8]) -> String {
+    if stdin.is_empty() {
+        format!("{{\n{command}\n}} </dev/null")
+    } else {
+        format!("_in=$(dd bs=1 count={} 2>/dev/null; echo x)\nprintf %s \"${{_in%x}}\" | {{\n{command}\n}}", stdin.len())
+    }
+}
+
+fn wants_terminal(out: &Output) -> bool {
+    // at the start of a line only: the same words appear inside sudo's own log lines, which a report reads
+    out.stdout.lines().chain(out.stderr.lines()).any(|l| l.starts_with("sudo: sorry, you must have a tty to run sudo"))
+}
+
+async fn send<H>(handle: &Handle<H>, command: &str, stdin: &[u8], terminal: bool, timeout: std::time::Duration) -> Result<Output>
 where
     H: russh::client::Handler,
 {
     let work = async {
         let mut ch = handle.channel_open_session().await.map_err(remote)?;
+        if terminal {
+            // raw: nothing is echoed back (the password) or translated (line ends, control characters)
+            use russh::Pty::*;
+            let raw = [ECHO, ICANON, ISIG, IEXTEN, IXON, ICRNL, INLCR, IGNCR, ISTRIP, OPOST].map(|m| (m, 0));
+            ch.request_pty(false, "dumb", 80, 24, 0, 0, &raw).await.map_err(remote)?;
+        }
         ch.exec(true, command).await.map_err(remote)?;
         if !stdin.is_empty() {
             ch.data(stdin).await.map_err(remote)?;
         }
-        ch.eof().await.map_err(remote)?;
+        // a terminal has no half-close: the command reads exactly the bytes it was told about
+        if !terminal {
+            ch.eof().await.map_err(remote)?;
+        }
         let (mut out, mut err, mut code) = (Vec::new(), Vec::new(), None);
         let mut end = Vec::<u8>::new();
         while let Some(msg) = ch.wait().await {
@@ -191,6 +247,51 @@ impl RemoteExecutor for SshExecutor {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_command_line_reads_the_same_in_every_login_shell() {
+        let (line, input) = super::portable("if true; then\n  echo 'a'\nfi\n", b"pw\n");
+        assert_eq!(line, r#"sh -c 'eval "$(dd bs=1 count=28 2>/dev/null)"'"#);
+        assert_eq!(&input[..], b"if true; then\n  echo 'a'\nfi\npw\n");
+        // nothing csh or fish treat specially outside or inside their single quotes
+        assert!(!line.contains(['\n', '!', '\\']));
+        assert_eq!(super::portable("sh -s", b"x").0, "sh -s");
+        assert_eq!(super::portable("echo ESS_OK\n", b"").0, "echo ESS_OK\n");
+        assert_ne!(super::portable("echo a; b", b"").0, "echo a; b");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn what_goes_over_really_runs_with_its_input() {
+        use std::io::Write;
+        let run = |line: &str, input: &[u8]| {
+            let mut c = std::process::Command::new("sh")
+                .args(["-c", line])
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .spawn()
+                .unwrap();
+            c.stdin.take().unwrap().write_all(input).unwrap();
+            let o = c.wait_with_output().unwrap();
+            (o.status.code(), String::from_utf8_lossy(&o.stdout).into_owned())
+        };
+        let script = "read -r p\ncat <<'E'\nit's $HOME\nE\nprintf '%s\\n' \"got $p\"\nexit 3\n";
+        let secret = b"a%s \\b'c\n";
+        let (line, input) = super::portable(script, secret);
+        assert_eq!(run(&line, &input), (Some(3), "it's $HOME\ngot a%s \\b'c\n".into()));
+        // the variant for a terminal gives the command the same input, from a pipe that ends
+        let (line, input) = super::portable(&super::on_terminal("read -r p; printf '%s\\n' \"got $p\"; cat; echo end", secret), secret);
+        assert_eq!(run(&line, &input), (Some(0), "got a%s \\b'c\nend\n".into()));
+        let (line, input) = super::portable(&super::on_terminal("cat; echo end", b""), b"");
+        assert_eq!(run(&line, &input), (Some(0), "end\n".into()));
+    }
+
+    #[test]
+    fn only_sudo_itself_asking_for_a_terminal_counts() {
+        let out = |stdout: &str| super::Output { code: Some(1), stdout: stdout.into(), stderr: String::new() };
+        assert!(super::wants_terminal(&out("lecture\nsudo: sorry, you must have a tty to run sudo\nESS_RC=1\n")));
+        assert!(!super::wants_terminal(&out("ESS_SUDOLOG=... sudo: sorry, you must have a tty to run sudo ; COMMAND=/bin/ls\n")));
+    }
+
     use super::*;
 
     #[test]
