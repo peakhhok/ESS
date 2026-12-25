@@ -1654,10 +1654,17 @@ impl Service {
 
     /// The last scan, without servers that are gone since (`None`: never scanned).
     pub fn account_overview(&self) -> Result<Option<serde_json::Value>> {
-        let (key, known) = self.with_vault(|v| Ok((v.account_snapshot_key(), v.data.servers.iter().map(|s| s.id.clone()).collect::<std::collections::HashSet<_>>())))?;
+        use std::collections::HashSet;
+        let (key, linux, windows) = self.with_vault(|v| {
+            let linux: HashSet<_> = v.data.servers.iter().map(|s| s.id.clone()).collect();
+            let windows: HashSet<_> = v.data.rdp.iter().map(|x| x.id.clone()).collect();
+            Ok((v.account_snapshot_key(), linux, windows))
+        })?;
         let mut snap = ess_core::acctsnap::load(&self.account_overview_file(), &key);
-        if let Some(servers) = snap.as_mut().and_then(|v| v.get_mut("servers")).and_then(|v| v.as_object_mut()) {
-            servers.retain(|id, _| known.contains(id));
+        for (side, known) in [("servers", &linux), ("windows", &windows)] {
+            if let Some(entries) = snap.as_mut().and_then(|v| v.get_mut(side)).and_then(|v| v.as_object_mut()) {
+                entries.retain(|id, _| known.contains(id));
+            }
         }
         Ok(snap)
     }
@@ -2714,6 +2721,23 @@ mod tests {
     fn svc() -> (Service, tempfile::TempDir) {
         let dir = tempfile::tempdir().unwrap();
         (Service::new(dir.path().join("vault.ess")), dir)
+    }
+
+    #[test]
+    fn the_kept_account_overview_drops_only_servers_that_are_gone() {
+        let (s, _dir) = svc();
+        s.create("correct horse battery").unwrap();
+        let rdp = s
+            .save_rdp(&ess_core::RdpInput { id: String::new(), name: "win".into(), host: "10.0.0.9".into(), port: 3389, user: String::new(), domain: String::new(), note: String::new(), password: None })
+            .unwrap();
+        let id = rdp[0].id.clone();
+        let mut windows = serde_json::Map::new();
+        windows.insert(id.clone(), serde_json::json!({ "at": 1 }));
+        windows.insert("gone".into(), serde_json::json!({ "at": 1 }));
+        s.save_account_overview(&serde_json::json!({ "version": 1, "servers": { "gone": {} }, "windows": windows }), 1).unwrap();
+        let kept = s.account_overview().unwrap().unwrap();
+        assert_eq!(kept["windows"].as_object().unwrap().keys().collect::<Vec<_>>(), vec![&id]);
+        assert!(kept["servers"].as_object().unwrap().is_empty());
     }
 
     fn input(key_id: &str) -> ServerInput {

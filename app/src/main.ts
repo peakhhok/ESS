@@ -451,11 +451,11 @@ function paintContent() {
   // servers added with "계정 없이 연결" have no stored login: the pages that work on a server by themselves do not list them
   const autoOv: Overview = { ...overview, servers: overview.servers.filter((s) => !s.ask_login) };
   // 계정·권한: a tab bar on top, the chosen page under it (the picked server goes along from tab to tab)
-  // Windows has only the account list: groups and sudo rules are Linux pages
+  // Windows has the account list and 통합: groups and sudo rules are Linux pages
   const windows = !workspace && osKind() === "windows";
-  if (windows && PERM_VIEWS.includes(view)) view = "accounts";
+  if (windows && (view === "groups" || view === "sudo")) view = "accounts";
   const permBody = (): HTMLElement => {
-    const tabs = h("div", { class: "perm-tabs" }, ...PERM_TABS.filter(([v]) => !(workspace && WORKSPACE_HIDDEN.includes(v)) && (!windows || v === "accounts")).map(([v, label]) =>
+    const tabs = h("div", { class: "perm-tabs" }, ...PERM_TABS.filter(([v]) => !(workspace && WORKSPACE_HIDDEN.includes(v)) && (!windows || v === "accounts" || v === "acctall")).map(([v, label]) =>
       h("button", { class: `perm-tab ${view === v ? "active" : ""}`, type: "button", "data-view": v, onclick: () => goPerm(v) }, t(label))));
     const body = h("div", { class: "perm-body" });
     clear(content);
@@ -502,7 +502,7 @@ function paintContent() {
   else if (view === "disks") osPage(content, autoOv, "disks", t("💽 디스크 관리"), () => renderDisks(content, autoOv), osHooks);
   else if (view === "firewall") osPage(content, autoOv, "firewall", t("🛡 방화벽"), () => renderFirewall(content, autoOv), osHooks);
   else if (view === "sudo") permPage((box) => renderSudo(box, autoOv));
-  else if (view === "acctall") renderAcctAll(permBody(), autoOv);
+  else if (view === "acctall") renderAcctAll(permBody(), autoOv, osHooks);
   else if (view === "tools") renderTools(content, overview);
   else if (view === "esslog") { renderEssLog(content); markErrSeen(); }
   else if (isOrgView(view)) { setOrgTab(ORG_TABS[view]); void renderOrg(content, overview, async (id) => {

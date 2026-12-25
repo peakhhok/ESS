@@ -744,7 +744,19 @@ export interface AccountOverviewServer {
   /** The newest try failed: what is above (if anything) is from `at`. */
   error: string | null;
 }
-export interface AccountOverview { version: 1; servers: Record<string, AccountOverviewServer> }
+/** The same for a Windows server (read over WinRM). */
+export interface AccountOverviewWin {
+  /** When `accounts` were read (ms). 0: never. */
+  at: number;
+  accounts: WinAccount[];
+  admin_group: string;
+  /** Parts the server did not answer. */
+  partial: string[];
+  error: string | null;
+  /** What kind of failure `error` is. */
+  kind: WinError["kind"] | null;
+}
+export interface AccountOverview { version: 1; servers: Record<string, AccountOverviewServer>; windows?: Record<string, AccountOverviewWin> }
 
 /** One line of the ESS 로그: something the user did in the app. */
 export interface ActivityEntry { at: number; kind: string; text: string; server?: string }
