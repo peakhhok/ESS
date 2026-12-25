@@ -1191,10 +1191,12 @@ pub(crate) fn cover(fw: Option<&FirewallStatus>, port: u16, proto: &str) -> Cove
     if raw_firewall(fw) {
         return Cover::Unknown;
     }
-    // ufw / firewalld off = nothing is blocked. nftables / iptables have no off switch: with the default "accept"
-    // they still block what a rule says (that is why their rules are read either way).
-    let rule_based = matches!(fw.backend, Some(crate::firewall::FwBackend::Nftables | crate::firewall::FwBackend::Iptables));
-    if fw.backend.is_none() || (!fw.active && !rule_based) {
+    // nftables / iptables have no off switch: with the default "accept" they still block what a rule says.
+    if rule_based(fw) {
+        return in_order(fw, port, proto);
+    }
+    // ufw / firewalld off = nothing is blocked.
+    if fw.backend.is_none() || !fw.active {
         return Cover::Open;
     }
     let mut open = false;
@@ -1234,6 +1236,90 @@ pub(crate) fn cover(fw: Option<&FirewallStatus>, port: u16, proto: &str) -> Cove
     } else {
         Cover::Open
     }
+}
+
+fn rule_based(fw: &FirewallStatus) -> bool {
+    matches!(fw.backend, Some(crate::firewall::FwBackend::Nftables | crate::firewall::FwBackend::Iptables))
+}
+
+fn from_everyone(from: &str) -> bool {
+    from.is_empty() || from == "Anywhere"
+}
+
+/// nftables / iptables chains: the first rule that matches decides, and the policy gets what is left.
+/// A rule that cannot be read (or a jump into another chain) only makes the answer unsure when it could
+/// have changed it.
+fn in_order(fw: &FirewallStatus, port: u16, proto: &str) -> Cover {
+    // IPv4 first; a port the IPv6 chain opens to everyone is reachable all the same.
+    let v4 = walk(fw, false, port, proto).unwrap_or_else(|(limited, maybe_allow, maybe_deny)| {
+        if fw.default_in.as_deref().is_some_and(crate::firewall::denies_by_default) {
+            if maybe_allow { Cover::Unknown } else if limited { Cover::Limited } else { Cover::Closed }
+        } else if maybe_deny {
+            Cover::Unknown
+        } else {
+            Cover::Open
+        }
+    });
+    if matches!(v4, Cover::Closed | Cover::Limited) && walk(fw, true, port, proto) == Ok(Cover::Open) {
+        return Cover::Open;
+    }
+    v4
+}
+
+/// The verdict of the first rule of one family that decides for everyone; `Err((an address is let in,
+/// an unread rule might accept, might drop))` when the chain runs to its end.
+fn walk(fw: &FirewallStatus, v6: bool, port: u16, proto: &str) -> std::result::Result<Cover, (bool, bool, bool)> {
+    let (mut limited, mut maybe_allow, mut maybe_deny) = (false, false, false);
+    for r in fw.rules.iter().filter(|r| r.v6 == v6) {
+        if let Some(target) = r.action.strip_prefix("→ ") {
+            if !crate::firewall::passes_by(target) && covers(&r.to, port, proto) != Some(false) {
+                (maybe_allow, maybe_deny) = (true, true);
+            }
+            continue;
+        }
+        let act = r.action.to_ascii_lowercase();
+        let allow = act.starts_with("allow") || act.starts_with("accept");
+        let deny = act.starts_with("deny") || act.starts_with("reject") || act.starts_with("drop");
+        if !allow && !deny {
+            continue;
+        }
+        match covers(&r.to, port, proto) {
+            Some(false) => {}
+            None => {
+                maybe_allow |= allow;
+                maybe_deny |= deny;
+            }
+            Some(true) if !from_everyone(&r.from) => limited |= allow,
+            Some(true) if allow => return Ok(if maybe_deny { Cover::Unknown } else { Cover::Open }),
+            Some(true) => return Ok(if maybe_allow { Cover::Unknown } else if limited { Cover::Limited } else { Cover::Closed }),
+        }
+    }
+    Err((limited, maybe_allow, maybe_deny))
+}
+
+/// Policy "accept", but the chain ends everything else with a drop / reject for everyone: the same as a
+/// "block" default.
+pub(crate) fn ends_in_deny(fw: &FirewallStatus) -> bool {
+    rule_based(fw)
+        && fw
+            .rules
+            .iter()
+            .filter(|r| !r.v6 && r.to == "Anywhere" && from_everyone(&r.from))
+            .find_map(|r| match r.action.as_str() {
+                "ALLOW" => Some(false),
+                "DENY" | "REJECT" => Some(true),
+                _ => None,
+            })
+            .unwrap_or(false)
+}
+
+/// Is anything being blocked by default, and is the firewall "on".
+pub(crate) fn blocks_rest(fw: &FirewallStatus) -> bool {
+    fw.default_in.as_deref().is_some_and(crate::firewall::denies_by_default) || ends_in_deny(fw)
+}
+
+pub(crate) fn switched_on(fw: &FirewallStatus) -> bool {
+    fw.active || ends_in_deny(fw)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1395,15 +1481,14 @@ fn firewall_section(fw: Option<&FirewallStatus>) -> Section {
             );
         }
         Some(f) => {
-            if !f.active {
+            if !switched_on(f) {
                 checks.push(
                     check(Grade::Warn, "방화벽이 꺼져 있습니다", "허용하지 않은 포트도 모두 열려 있는 상태입니다. 공유기 뒤의 집 안 장비라면 위험이 작지만, 인터넷에 직접 연결된 서버라면 켜는 것이 좋습니다.")
                         .fix("방화벽 메뉴에서 '켜기'를 누르면 SSH 포트를 먼저 허용한 뒤 켭니다.")
                         .page("firewall"),
                 );
             } else {
-                let deny = f.default_in.as_deref().is_some_and(crate::firewall::denies_by_default);
-                if deny {
+                if blocks_rest(f) {
                     checks.push(check(Grade::Good, "방화벽이 켜져 있고 기본이 '차단'입니다", format!("허용한 것만 통과합니다. 규칙 {}개.", f.rules.len())));
                 } else {
                     checks.push(
@@ -1467,7 +1552,8 @@ fn rules_check(f: &FirewallStatus) -> Option<Check> {
     if let Some(def) = &f.default_in {
         d.push_str(&format!("기본(들어오는 연결): {def}\n"));
     }
-    if !f.active {
+    // nftables / iptables rules apply whatever the policy says.
+    if !f.active && !rule_based(f) {
         d.push_str("(방화벽이 꺼져 있어 아래 규칙은 아직 적용되지 않습니다)\n");
     }
     d.push_str(&lines.join("\n"));
@@ -2036,7 +2122,7 @@ fn ports_section(f: &Facts, fw: Option<&FirewallStatus>) -> Section {
         let (rank, fwtext) = match cover(fw, *port, proto) {
             _ if fw.is_none() => (2, "방화벽: 확인 못 함 (관리자 권한 필요)".to_string()),
             Cover::Unknown if fw.is_some_and(raw_firewall) => (2, "방화벽: nftables/iptables 로 직접 관리 중이라 ESS 가 읽지 못해 확인 못 함".to_string()),
-            Cover::Open if fw.is_some_and(|x| x.backend.is_none() || !x.active) => (0, "방화벽: 없음/꺼짐 → 어디서나 접속 가능".to_string()),
+            Cover::Open if fw.is_some_and(|x| x.backend.is_none() || !switched_on(x)) => (0, "방화벽: 없음/꺼짐 → 어디서나 접속 가능".to_string()),
             Cover::Open => (0, "방화벽: 허용 → 어디서나 접속 가능".to_string()),
             Cover::Limited => (0, "방화벽: 일부 주소만 허용".to_string()),
             Cover::Closed if gap && v6 => (0, "방화벽: IPv4 는 막힘, IPv6 는 검사 안 함 → IPv6 로는 닿음".to_string()),
@@ -2541,6 +2627,43 @@ ESS_SYSCTL=kernel.randomize_va_space 1\nESS_SYSCTL=net.ipv4.ip_forward 1\nESS_NT
         nft.active = false;
         nft.default_in = Some("accept".into());
         assert!(firewall_section(Some(&nft)).checks.iter().any(|c| c.title.contains("꺼져 있습니다")));
+    }
+
+    /// The classic hand-written iptables setup: policy ACCEPT, a few allows, everything else rejected last.
+    #[test]
+    fn iptables_rules_are_judged_in_order_like_the_kernel_does() {
+        let st = crate::firewall::parse_status("ESS_TOOL=iptables\nESS_SSHPORT=22\nESS_IPT4_BEGIN\n-P INPUT ACCEPT\n-A INPUT -m state --state RELATED,ESTABLISHED -j ACCEPT\n-A INPUT -i lo -j ACCEPT\n-A INPUT -p tcp -m state --state NEW -m tcp --dport 22 -j ACCEPT\n-A INPUT -p tcp -m conntrack --ctstate NEW -m tcp --dport 3306 -j ACCEPT\n-A INPUT -s 10.0.0.0/8 -p tcp -m tcp --dport 5432 -j ACCEPT\n-A INPUT -j REJECT --reject-with icmp-host-prohibited\nESS_IPT4_END\n", Admin::Root);
+        assert_eq!(cover(Some(&st), 22, "tcp"), Cover::Open, "allowed before the final reject");
+        assert_eq!(cover(Some(&st), 3306, "tcp"), Cover::Open);
+        assert_eq!(cover(Some(&st), 5432, "tcp"), Cover::Limited);
+        assert_eq!(cover(Some(&st), 6379, "tcp"), Cover::Closed);
+        let sec = firewall_section(Some(&st));
+        assert!(sec.checks.iter().any(|c| c.title.contains("기본이 '차단'")), "the final reject is a block default: {:?}", sec.checks.iter().map(|c| &c.title).collect::<Vec<_>>());
+        let f = parse_facts("ESS_UID=0\nESS_BEGIN\nESS_END\n");
+        assert_eq!(baseline(&f, None, Some(&st), &[]).iter().find(|i| i.label.contains("방화벽")).unwrap().state, "ok");
+    }
+
+    #[test]
+    fn nftables_new_connection_rules_are_for_everyone_too() {
+        let st = crate::firewall::parse_status("ESS_TOOL=nft\nESS_NFT_TARGET=inet filter input\nESS_NFTC_BEGIN\ntable inet filter {\n\tchain input { # handle 1\n\t\ttype filter hook input priority filter; policy accept;\n\t\tct state established,related accept # handle 2\n\t\tct state new tcp dport 22 accept # handle 3\n\t\treject with icmpx admin-prohibited # handle 4\n\t}\n}\nESS_NFTC_END\n", Admin::Root);
+        assert_eq!(cover(Some(&st), 22, "tcp"), Cover::Open);
+        assert_eq!(cover(Some(&st), 3306, "tcp"), Cover::Closed);
+        assert!(ends_in_deny(&st) && switched_on(&st));
+    }
+
+    #[test]
+    fn a_jump_to_another_chain_is_not_guessed() {
+        let ipt = |rules: &str| crate::firewall::parse_status(&format!("ESS_TOOL=iptables\nESS_IPT4_BEGIN\n-P INPUT DROP\n{rules}ESS_IPT4_END\n"), Admin::Root);
+        let own = ipt("-A INPUT -j MY-RULES\n-A INPUT -p tcp -m tcp --dport 22 -j ACCEPT\n");
+        assert_eq!(cover(Some(&own), 22, "tcp"), Cover::Unknown, "the other chain may drop it first");
+        assert_eq!(cover(Some(&own), 3306, "tcp"), Cover::Unknown, "or accept it");
+        // decided before the jump: still known
+        let first = ipt("-A INPUT -p tcp -m tcp --dport 22 -j ACCEPT\n-A INPUT -j MY-RULES\n");
+        assert_eq!(cover(Some(&first), 22, "tcp"), Cover::Open);
+        // fail2ban only bans single addresses, LOG only writes
+        let f2b = ipt("-A INPUT -p tcp -m multiport --dports 22 -j f2b-sshd\n-A INPUT -j LOG --log-prefix \"in \"\n-A INPUT -p tcp -m tcp --dport 22 -j ACCEPT\n");
+        assert_eq!(cover(Some(&f2b), 22, "tcp"), Cover::Open);
+        assert_eq!(cover(Some(&f2b), 3306, "tcp"), Cover::Closed);
     }
 
     #[test]

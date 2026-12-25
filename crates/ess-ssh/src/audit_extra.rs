@@ -565,14 +565,13 @@ pub(crate) fn baseline(f: &Facts, ssh: Option<&SshdStatus>, fw: Option<&Firewall
     });
     b.push(match fw {
         Some(x) if matches!(x.admin, Admin::Root | Admin::Sudo) => {
-            let deny = x.default_in.as_deref().is_some_and(crate::firewall::denies_by_default);
             if crate::audit::raw_firewall(x) {
                 item("방화벽이 켜져 있고 기본이 차단", "unknown", "nftables/iptables 로 직접 관리하는 서버라 ESS 가 규칙을 읽지 못했습니다")
             } else if x.backend.is_none() {
                 item("방화벽이 켜져 있고 기본이 차단", "bad", "방화벽 프로그램이 없습니다")
-            } else if !x.active {
+            } else if !crate::audit::switched_on(x) {
                 item("방화벽이 켜져 있고 기본이 차단", "bad", "방화벽이 꺼져 있습니다")
-            } else if !deny {
+            } else if !crate::audit::blocks_rest(x) {
                 item("방화벽이 켜져 있고 기본이 차단", "bad", "들어오는 연결의 기본이 허용입니다")
             } else {
                 item("방화벽이 켜져 있고 기본이 차단", "ok", format!("허용 규칙 {}개", x.rules.iter().filter(|r| !r.v6).count()))

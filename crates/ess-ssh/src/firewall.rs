@@ -494,6 +494,13 @@ fn parse_nft_rule(line: &str) -> Option<FwRule> {
                 }
             }
             "counter" | "log" => i += 1,
+            "ct" if toks.get(i + 1) == Some(&"state") => {
+                i += 2;
+                let v = take_value(&toks, &mut i);
+                if !v.split(',').any(|s| s == "new") {
+                    r.other.push(format!("ct state {v}"));
+                }
+            }
             "comment" => {
                 // The comment's text (quoted) is not a condition.
                 i += 1;
@@ -515,6 +522,17 @@ fn parse_nft_rule(line: &str) -> Option<FwRule> {
     }
     let (to, action, from) = describe(&r, &body);
     Some(FwRule { id: format!("nft:{handle}"), to, action, from, v6: false, text: body })
+}
+
+/// A jump that does not decide about a port: LOG only writes, fail2ban & friends only ban single addresses.
+pub(crate) fn passes_by(target: &str) -> bool {
+    let t = target.to_ascii_lowercase();
+    matches!(t.as_str(), "log" | "nflog" | "audit") || ["f2b", "fail2ban", "sshguard", "crowdsec"].iter().any(|p| t.starts_with(p))
+}
+
+/// `--state NEW,…` / `--ctstate NEW,…`: "a new connection", which is what a port rule is about anyway (RHEL's usual form).
+fn new_connections(flag: Option<&&str>, value: Option<&&str>) -> bool {
+    matches!(flag, Some(&"--state" | &"--ctstate")) && value.is_some_and(|v| v.split(',').any(|s| s == "NEW"))
 }
 
 /// `iptables -S INPUT` output → rules (`id` = `v4:<number>` / `v6:<number>`, the number counted among the `-A INPUT` lines).
@@ -555,10 +573,12 @@ fn parse_iptables_rules(lines: &[&str], v6: bool) -> Vec<FwRule> {
                     // tcp / udp / multiport / comment are not conditions of their own.
                     match toks.get(i + 1).copied().unwrap_or("") {
                         "tcp" | "udp" | "multiport" | "comment" | "limit" | "hashlimit" | "recent" => {}
+                        "state" | "conntrack" if new_connections(toks.get(i + 2), toks.get(i + 3)) => {}
                         m => r.other.push(format!("-m {m}")),
                     }
                     i += 2;
                 }
+                "--state" | "--ctstate" if new_connections(toks.get(i), toks.get(i + 1)) && (i == 0 || toks[i - 1] != "!") => i += 2,
                 "--comment" => {
                     i += 1;
                     if toks.get(i).is_some_and(|w| w.starts_with('"') && !(w.len() > 1 && w.ends_with('"'))) {
@@ -636,7 +656,8 @@ pub(crate) fn parse_status(out: &str, admin: Admin) -> FirewallStatus {
     let ufw_active = ufw_lines.iter().any(|l| l.trim().eq_ignore_ascii_case("status: active"));
     let fwd_state = out.lines().find_map(|l| l.strip_prefix("ESS_FWD_STATE=")).map(str::trim).unwrap_or("");
     let fwd_running = fwd_state == "running";
-    // ufw wins unless it is off while firewalld is the one running.
+    // ufw wins unless it is off while firewalld is the one running. A stopped firewalld does not hide
+    // hand-written rules either.
     let nft_target = out.lines().find_map(|l| l.strip_prefix("ESS_NFT_TARGET=")).map(|t| t.split_whitespace().map(str::to_string).collect::<Vec<_>>()).filter(|t| t.len() == 3 && t.iter().all(|w| name_ok(w)));
     let ipt4 = between(out, "ESS_IPT4_BEGIN", "ESS_IPT4_END");
     let ipt_readable = ipt4.iter().any(|l| l.trim().starts_with("-P INPUT "));
@@ -649,14 +670,16 @@ pub(crate) fn parse_status(out: &str, admin: Admin) -> FirewallStatus {
         && ipt_readable
         && (ipt4.iter().any(|l| {
             let l = l.trim();
-            l == "-P INPUT DROP" || l == "-P INPUT REJECT" || l.starts_with("-A INPUT ")
+            // fail2ban's own jump is not "somebody runs a firewall here".
+            let own = l.starts_with("-A INPUT ") && !l.split(" -j ").nth(1).or_else(|| l.split(" -g ").nth(1)).is_some_and(|t| passes_by(t.split_whitespace().next().unwrap_or("")));
+            l == "-P INPUT DROP" || l == "-P INPUT REJECT" || own
         }));
     let native_in_use = nft_in_use || ipt_in_use;
     st.backend = if has("ufw") && (ufw_active || (!fwd_running && !native_in_use)) {
         Some(FwBackend::Ufw)
-    } else if has("firewall-cmd") {
+    } else if has("firewall-cmd") && (fwd_running || !native_in_use) {
         Some(FwBackend::Firewalld)
-    } else if nft_target.is_some() {
+    } else if nft_target.is_some() && (nft_in_use || !ipt_in_use) {
         // A real nftables `input` chain: that is where the rules are. (iptables-nft only fills `INPUT` chains.)
         Some(FwBackend::Nftables)
     } else if has("iptables") && ipt_readable {
@@ -1614,6 +1637,20 @@ mod tests {
         // ufw that is on keeps winning
         let on = parse_status("ESS_TOOL=ufw\nESS_TOOL=iptables\nESS_UFW_BEGIN\nStatus: active\nESS_UFW_END\nESS_IPT4_BEGIN\n-P INPUT DROP\n-A INPUT -j ufw-before-input\nESS_IPT4_END\n", Admin::Root);
         assert_eq!(on.backend, Some(FwBackend::Ufw));
+    }
+
+    #[test]
+    fn a_stopped_firewalld_does_not_hide_rules_that_are_really_applied() {
+        let stopped = "ESS_TOOL=firewall-cmd\nESS_TOOL=iptables\nESS_FWD_STATE=not running\n";
+        let own = parse_status(&format!("{stopped}ESS_IPT4_BEGIN\n-P INPUT DROP\n-A INPUT -p tcp -m tcp --dport 22 -j ACCEPT\nESS_IPT4_END\n"), Admin::Root);
+        assert_eq!(own.backend, Some(FwBackend::Iptables));
+        // nothing but fail2ban's jump: firewalld stays (it can be switched on from here), and so does an idle ufw
+        let ban = "ESS_IPT4_BEGIN\n-P INPUT ACCEPT\n-A INPUT -p tcp -m multiport --dports 22 -j f2b-sshd\nESS_IPT4_END\n";
+        assert_eq!(parse_status(&format!("{stopped}{ban}"), Admin::Root).backend, Some(FwBackend::Firewalld));
+        assert_eq!(parse_status(&format!("ESS_TOOL=ufw\nESS_TOOL=iptables\nESS_UFW_BEGIN\nStatus: inactive\nESS_UFW_END\n{ban}"), Admin::Root).backend, Some(FwBackend::Ufw));
+        // an empty native nftables chain next to iptables rules that really apply: iptables is shown
+        let both = "ESS_TOOL=nft\nESS_TOOL=iptables\nESS_NFT_TARGET=inet filter input\nESS_NFTC_BEGIN\nESS_NFTC_END\nESS_IPT4_BEGIN\n-P INPUT DROP\nESS_IPT4_END\n";
+        assert_eq!(parse_status(both, Admin::Root).backend, Some(FwBackend::Iptables));
     }
 
     #[test]

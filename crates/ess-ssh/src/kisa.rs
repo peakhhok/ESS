@@ -8,7 +8,7 @@
 //! This is a self-check: an official assessment is made by people and may weigh the same facts differently.
 
 use crate::audit::{Baseline, Check, Evidence, Grade, Section, SecurityReport};
-use crate::firewall::{denies_by_default, FirewallStatus};
+use crate::firewall::FirewallStatus;
 use crate::sshd::Admin;
 use std::collections::BTreeMap;
 
@@ -542,8 +542,8 @@ fn u28(it: &Item, fw: Option<&FirewallStatus>) -> V {
     let Some(fw) = fw else {
         return Unknown("방화벽을 읽지 못했습니다".into());
     };
-    if fw.backend.is_some() && fw.active {
-        let block = fw.default_in.as_deref().is_some_and(denies_by_default);
+    if fw.backend.is_some() && crate::audit::switched_on(fw) {
+        let block = crate::audit::blocks_rest(fw);
         let anywhere = |f: &str| matches!(f.trim().trim_end_matches(" (v6)"), "" | "Anywhere" | "0.0.0.0/0" | "::/0" | "any");
         let ssh: Vec<u16> = if fw.ssh_ports.is_empty() { vec![22] } else { fw.ssh_ports.clone() };
         let is_ssh = |to: &str| to.to_ascii_lowercase().contains("ssh") || ssh.iter().any(|p| to.split(['/', ',', ' ', ':']).any(|t| t == p.to_string()));
