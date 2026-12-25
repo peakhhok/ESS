@@ -424,6 +424,18 @@ mod tests {
         String::from_utf8_lossy(&c.wait_with_output().unwrap().stdout).into_owned()
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn the_run_folder_goes_when_the_script_fails_or_runs_too_long() {
+        for (body, secs) in [("exit 1\n", 20), ("this-command-does-not-exist\n", 20), ("if\n", 20), ("sleep 30\n", 1)] {
+            let spec = BatchSpec { script: Some(("w.sh".into(), body.as_bytes().to_vec())), collect_dir: true, timeout_secs: secs, ..Default::default() };
+            let scratch = tempfile::tempdir().unwrap();
+            let o = parse_outcome(&run_local_in(&build_script(&spec, "ef56").unwrap(), scratch.path()));
+            assert!(!o.incomplete && o.code != Some(0), "{body:?}: {o:?}");
+            assert_eq!(std::fs::read_dir(scratch.path()).unwrap().count(), 0, "{body:?} left something behind");
+        }
+    }
+
     #[test]
     fn names_and_patterns_are_checked() {
         assert!(rel_ok("a.txt") && rel_ok("sub/dir/a b.conf"));
