@@ -385,8 +385,11 @@ if ! have apt-get; then
   _n=; _s=
   if have dnf || have yum; then
     if have dnf; then _m=dnf; else _m=yum; fi
+    # a server with no repository at all (an unregistered RHEL) "has no updates" only because it cannot know
+    _repos=$($T $_m -q -C repolist 2>/dev/null | grep -vE '^(repo id|repolist)' | grep -c .)
     _o=$($T $_m -q -C check-update 2>/dev/null)
-    case $? in 0|100) _n=$(printf '%s\n' "$_o" | sed -n '/^Obsoleting/q; /^[^ ][^ ]*\.[^ ][^ ]*[[:space:]]/p' | grep -c .) ;; esac
+    _r=$?; [ "$_repos" -gt 0 ] || _r=1
+    case $_r in 0|100) _n=$(printf '%s\n' "$_o" | sed -n '/^Obsoleting/q; /^[^ ][^ ]*\.[^ ][^ ]*[[:space:]]/p' | grep -c .) ;; esac
     if [ -n "$_n" ]; then
       if _o=$($T $_m -q -C updateinfo list security 2>/dev/null); then
         _c=$(printf '%s\n' "$_o" | grep -ciE 'sec')
@@ -395,7 +398,8 @@ if ! have apt-get; then
       fi
     fi
   elif have zypper; then
-    _o=$($T zypper --no-refresh -q list-updates 2>/dev/null) && _n=$(printf '%s\n' "$_o" | grep -c '^v ')
+    _repos=$($T zypper --no-refresh -q lr -E 2>/dev/null | grep -c '^ *[0-9]')
+    [ "$_repos" -gt 0 ] && _o=$($T zypper --no-refresh -q list-updates 2>/dev/null) && _n=$(printf '%s\n' "$_o" | grep -c '^v ')
     if [ -n "$_n" ]; then _o=$($T zypper --no-refresh -q list-patches --category security 2>/dev/null) && _s=$(printf '%s\n' "$_o" | grep -c '| security '); fi
   elif have pacman; then
     if ls /var/lib/pacman/sync/*.db >/dev/null 2>&1; then _n=$($T pacman -Qu 2>/dev/null | grep -c .); fi

@@ -697,6 +697,8 @@ u64() {
   elif have dnf || have yum; then
     if have dnf; then _m=dnf; else _m=yum; fi
     _all=$($TF $_m -q -C check-update 2>/dev/null); case $? in 0|100) _ok=1 ;; esac
+    # no repository at all (an unregistered RHEL): it cannot know
+    [ -n "$($TF $_m -q -C repolist 2>/dev/null | grep -vE '^(repo id|repolist)')" ] || _ok=
     _o=$(printf '%s\n' "$_all" | sed -n '/^Obsoleting/q; /^[^ ][^ ]*\.[^ ][^ ]*[[:space:]]/p'); fact "pm $_m"
     _sec=$($TF $_m -q -C updateinfo list security 2>/dev/null | grep -ciE 'sec')
   elif have apk; then
@@ -707,6 +709,7 @@ u64() {
     _o=$($TF pacman -Qu 2>/dev/null); fact 'pm pacman'
   elif have zypper; then
     _all=$($TF zypper --no-refresh -q list-updates 2>/dev/null) && _ok=1
+    [ -n "$($TF zypper --no-refresh -q lr -E 2>/dev/null | grep '^ *[0-9]')" ] || _ok=
     _o=$(printf '%s\n' "$_all" | grep '^v '); fact 'pm zypper'
     _sec=$($TF zypper --no-refresh -q list-patches --category security 2>/dev/null | grep -c '| security ')
   fi
