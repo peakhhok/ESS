@@ -2349,3 +2349,24 @@ body.card-dragging, body.card-dragging * { cursor: grabbing !important; user-sel
 .cmd-block .cmd-name { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .cmd-block .cmd-line { color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .cmd-edit { flex: none; padding: 2px 8px; }
+
+/* what the login account may do with an entry: read-only amber, no access red */
+.acc-read, .frow .fname.acc-read, .gd-link.acc-read { color: var(--warn); }
+.acc-none, .gd-link.acc-none { color: var(--danger); }
+.acc-legend { display: inline-flex; gap: 10px; flex-wrap: wrap; }
+.dp-row.roacc .dp-name { color: var(--warn); }
+.dp-row.noacc .dp-name { color: var(--danger); }
+.dp > .acc-legend { align-self: flex-end; }
+.gd-find { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 10px; }
+.gd-find .gd-search { flex: 1; width: auto; min-width: 180px; max-width: 420px; }
+.gd-find .gd-scope { width: auto; flex: none; }
+.gd-find .btn { flex: none; }
+.gd-find.hidden, .gd-crumbs.hidden, .gd-tools.hidden { display: none; }
+.gd-found { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-bottom: 8px; }
+.gd-table .gd-file { color: var(--text); text-align: left; }
+.gd-table .gd-file.acc-read { color: var(--warn); }
+.gd-table tr.sel td { background: color-mix(in srgb, var(--accent) 16%, transparent); }
+.gd-table.gd-hits th:nth-child(1) { width: 40%; }
+.gd-table.gd-hits th:nth-child(2) { width: auto; }
+.gd-table.gd-hits th:nth-child(3), .gd-table.gd-hits td.gd-act { width: 1%; }
+.gd-table.gd-hits td.gd-where { white-space: normal; overflow-wrap: anywhere; text-align: left; }

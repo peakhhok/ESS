@@ -749,7 +749,7 @@ function render() {
       },
     },
       h("span", { class: "ficon" }, e.is_dir ? "📁" : e.is_symlink ? "🔗" : "📄"),
-      h("span", { class: `fname${e.access === "none" ? " acc-none" : ""}` }, e.name),
+      h("span", { class: `fname${e.access === "none" ? " acc-none" : e.access === "read" ? " acc-read" : ""}` }, e.name),
       h("span", { class: "fsize muted" }, cmpMark(cv, "server"), e.is_dir ? "" : fmtBytes(e.size)),
       showPerms ? h("span", { class: "fsub muted mono", title: e.mode !== null ? t("권한 {0}", e.mode.toString(8).padStart(3, "0")) : "" },
         h("span", { class: "fmode" }, modeText(e)), " ", h("span", { class: "fowner" }, ownerText(e)), " ", h("span", { class: "ftime" }, fmtTime(e.modified))) : null);

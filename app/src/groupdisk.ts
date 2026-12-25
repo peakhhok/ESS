@@ -3,8 +3,9 @@
 // server on the left, like the other 서버 pages. Changing a group asks first and runs as administrator; the disk page
 // only reads.
 
+import { accessLegend } from "./accesscolor";
 import { isAdmin, probeAdmin } from "./admin";
-import { api, errText, type DirSizes, type FileEntry, type FsMount, type GroupInfo, type GroupsReport, type Listing, type Overview, type Server } from "./api";
+import { api, errText, type DirSizes, type FileEntry, type FsMount, type GroupInfo, type GroupsReport, type Listing, type Overview, type SearchHit, type Server } from "./api";
 import { btn, change, failed, frame, head, waiting } from "./opspages";
 import { t } from "./i18n";
 import { fmtBytes } from "./transfers";
@@ -130,39 +131,61 @@ function closeDisk() {
   if (o) void api.browserClose(o.id).catch(() => {});
 }
 
+let editorMod: typeof import("./editor") | undefined;
+/** The vault locked: no file text stays behind the lock screen, and the connection is closed. */
+export function resetDisks() {
+  editorMod?.discardEditor();
+  closeDisk();
+}
+
 export function renderDisks(container: HTMLElement, ov: Overview) {
-  frame(container, ov, "disks", t("💽 디스크 관리"), t("왼쪽에서 서버를 고르면 폴더를 들여다봅니다. (읽기만 합니다)"), (f, s) => {
+  frame(container, ov, "disks", t("💽 디스크 관리"), t("왼쪽에서 서버를 고르면 폴더와 용량을 봅니다. 파일을 이름으로 찾고 고칠 수 있습니다."), (f, s) => {
     void diskPage(f.main, f.server, s, ov);
   });
 }
 
 type SortKey = "name" | "size" | "mtime";
+const MAX_EDIT = 2 * 1024 * 1024;
+const MAX_FOUND = 500;
+const accClass = (a: FileEntry["access"]) => (a === "none" ? "acc-none" : a === "read" ? "acc-read" : "");
 
 async function diskPage(main: HTMLElement, current: () => Server | null, s: Server, ov: Overview) {
   closeDisk();
   const alive = () => current()?.id === s.id && main.isConnected;
   const body = h("div", { class: "gd-disk" });
   const fsBox = h("div", { class: "gd-fs" });
+  const q = h("input", { type: "text", class: "gd-search", placeholder: t("파일 이름으로 찾기"), spellcheck: false, autocomplete: "off", onkeydown: (e: KeyboardEvent) => { if (e.key === "Enter") void find(); } });
+  const scope = h("select", { class: "gd-scope", "aria-label": t("찾을 범위") },
+    h("option", { value: "here" }, t("이 폴더 아래")), h("option", { value: "all" }, t("서버 전체")));
+  const findBar = h("div", { class: "gd-find" }, q, scope, btn(t("찾기"), () => void find(), "primary"));
   const crumbs = h("div", { class: "gd-crumbs" });
   const tools = h("div", { class: "gd-tools" });
   const table = h("div", {});
-  main.replaceChildren(head(t("💽 디스크 관리"), s, btn(t("새로 고침"), () => void go(cwd))), body);
-  body.append(fsBox, crumbs, tools, table);
+  main.replaceChildren(head(t("💽 디스크 관리"), s, btn(t("새로 고침"), () => { measured.clear(); void go(cwd); })), body);
+  body.append(fsBox, findBar, crumbs, tools, table);
   table.append(waiting(t("서버에 연결하는 중…")));
 
   let id = "";
   let cwd = "";
   let listing: Listing | null = null;
-  let sizes = new Map<string, number>(); // name -> bytes
-  let partial = new Set<string>();
+  let mounts: FsMount[] = [];
+  /** What was already measured, per folder (read again by 새로 고침). */
+  const measured = new Map<string, DirSizes>();
   let measuring = false;
   let sort: SortKey = "name";
   let desc = false;
+  /** The person chose a column: the sizes arriving later do not re-order the list. */
+  let chosen = false;
+  /** The name to highlight after jumping from a search hit. */
+  let mark = "";
+  /** A search is on screen instead of the folder (its number: an older one stops). */
+  let finding = 0;
+  let searches = 0;
 
   // when the page is left, the connection is closed
   const watch = window.setInterval(() => { if (!alive()) { window.clearInterval(watch); closeDisk(); } }, 3000);
 
-  const paintFs = (mounts: FsMount[]) => {
+  const paintFs = () => {
     clear(fsBox);
     for (const m of mounts) {
       const cls = m.percent >= 90 ? "bad" : m.percent >= 80 ? "warn" : "ok";
@@ -187,42 +210,49 @@ async function diskPage(main: HTMLElement, current: () => Server | null, s: Serv
     crumbs.append(h("span", { class: "spacer" }), btn(t("🏠 홈"), () => void go("~"), "ghost"));
   };
 
+  // Folder sizes are worked out as soon as a folder is shown, one calculation at a time; when it ends,
+  // the folder then on screen is measured if it has none yet.
   const measure = async () => {
-    if (!listing || measuring) return;
-    measuring = true;
-    paintTools();
+    if (measuring || !listing || measured.has(cwd) || !alive()) return;
     const dir = cwd;
+    measuring = true;
+    let r: DirSizes;
     try {
       // with administrator rights the folders the login account may not read are counted too
       await probeAdmin(s);
-      const asAdmin = isAdmin(s);
-      const r: DirSizes = await api.dirSizes(s.id, dir, asAdmin, null);
-      if (!alive() || dir !== cwd) return;
-      if (r.error) { toast(r.error, "err"); } else {
-        sizes = new Map(r.sizes.map((x) => [x.name, x.kb * 1024]));
-        partial = new Set(r.partial);
-        sort = "size"; desc = true;
-        if (r.timed_out) toast(t("시간이 오래 걸려 일부 항목은 측정하지 못했습니다."), "err");
-        else if (r.partial.length && !asAdmin) toast(t("읽을 수 없는 폴더가 있어 그 크기는 적게 나올 수 있습니다."));
-      }
-    } catch (e) { toast(errText(e), "err"); } finally { measuring = false; }
-    paintTools();
-    paintTable();
+      if (!alive()) return;
+      r = await api.dirSizes(s.id, dir, isAdmin(s), null);
+    } catch (e) {
+      r = { sizes: [], partial: [], timed_out: false, error: errText(e) };
+    } finally { measuring = false; }
+    if (!alive()) return;
+    measured.set(dir, r);
+    if (dir === cwd) {
+      if (!chosen && r.sizes.length) { sort = "size"; desc = true; }
+      paintTools();
+      paintTable();
+    }
+    void measure();
   };
 
   const paintTools = () => {
     clear(tools);
-    tools.append(
-      btn(measuring ? t("계산하는 중…") : t("📏 폴더 용량 계산"), () => void measure(), measuring ? "ghost" : "primary"),
-      h("span", { class: "muted small" }, t("폴더 용량은 누를 때만 계산합니다 (큰 서버에서는 시간이 걸릴 수 있습니다).")));
+    const m = measured.get(cwd);
+    const note = !m ? t("폴더 용량을 계산하는 중… (큰 폴더는 시간이 걸립니다)")
+      : m.error ? t("폴더 용량을 계산하지 못했습니다: {0}", m.error)
+        : m.timed_out ? t("시간이 오래 걸려 일부 항목은 측정하지 못했습니다.")
+          : m.partial.length && !isAdmin(s) ? t("읽을 수 없는 폴더가 있어 그 크기는 적게 나올 수 있습니다.") : "";
+    tools.append(h("span", { class: "muted small" }, note), h("span", { class: "spacer" }), accessLegend());
   };
 
-  const th = (label: string, key: SortKey, cls = "") => h("th", { class: `gd-th ${cls}`, onclick: () => { if (sort === key) desc = !desc; else { sort = key; desc = key !== "name"; } paintTable(); } }, label + (sort === key ? (desc ? " ▼" : " ▲") : ""));
-
-  const sizeOf = (e: FileEntry): number | null => (e.is_dir && !e.is_symlink ? sizes.get(e.name) ?? null : e.size);
+  const th = (label: string, key: SortKey, cls = "") => h("th", { class: `gd-th ${cls}`, onclick: () => { chosen = true; if (sort === key) desc = !desc; else { sort = key; desc = key !== "name"; } paintTable(); } }, label + (sort === key ? (desc ? " ▼" : " ▲") : ""));
 
   const paintTable = () => {
-    if (!listing) return;
+    if (!listing || finding) return;
+    const m = measured.get(cwd);
+    const sizes = new Map((m?.sizes ?? []).map((x) => [x.name, x.kb * 1024]));
+    const partial = new Set(m?.partial ?? []);
+    const sizeOf = (e: FileEntry): number | null => (e.is_dir && !e.is_symlink ? sizes.get(e.name) ?? null : e.size);
     const rows = [...listing.entries];
     const cmp = (a: FileEntry, b: FileEntry) => {
       if (sort === "size") return (sizeOf(a) ?? -1) - (sizeOf(b) ?? -1);
@@ -234,14 +264,18 @@ async function diskPage(main: HTMLElement, current: () => Server | null, s: Serv
     const total = rows.reduce((n, e) => n + (sizeOf(e) ?? 0), 0);
     const tr = rows.map((e) => {
       const canOpen = e.is_dir && e.access !== "none";
-      const nameEl = canOpen ? h("button", { class: "gd-link", type: "button", onclick: () => void go(joinPath(cwd, e.name)) }, `📁 ${e.name}`) : h("span", { class: e.access === "none" ? "muted" : "" }, `${e.is_dir ? "📁" : e.is_symlink ? "🔗" : "📄"} ${e.name}`);
+      const canEdit = !e.is_dir && !e.is_symlink && e.access !== "none" && e.size <= MAX_EDIT;
+      const label = `${e.is_dir ? "📁" : e.is_symlink ? "🔗" : "📄"} ${e.name}`;
+      const nameEl = canOpen ? h("button", { class: `gd-link ${accClass(e.access)}`, type: "button", onclick: () => void go(joinPath(cwd, e.name)) }, label)
+        : canEdit ? h("button", { class: `gd-link gd-file ${accClass(e.access)}`, type: "button", title: e.access === "read" ? t("눌러서 열기 (읽기 전용)") : t("눌러서 편집"), onclick: () => void edit(cwd, e.name) }, label)
+          : h("span", { class: accClass(e.access) }, label);
       const sz = sizeOf(e);
-      const szText = sz === null ? "—" : `${partial.has(e.name) ? "≥ " : ""}${fmtBytes(sz)}`;
+      const szText = sz === null ? (m ? "—" : "…") : `${partial.has(e.name) ? "≥ " : ""}${fmtBytes(sz)}`;
       const owner = e.owner ?? (e.uid !== null ? String(e.uid) : "");
       const group = e.group ?? (e.gid !== null ? String(e.gid) : "");
-      return h("tr", {},
+      return h("tr", { class: e.name === mark ? "sel" : "" },
         h("td", { class: "gd-n" }, nameEl, e.access === "none" ? h("span", { class: "pill muted", style: "margin-left:6px", title: t("이 계정에는 열 권한이 없습니다") }, "🚫") : null),
-        h("td", { class: "mono gd-perm", title: e.mode !== null ? (e.mode & 0o7777).toString(8).padStart(4, "0") : "" }, modeText(e), e.mode !== null ? h("span", { class: "muted" }, ` ${(e.mode & 0o777).toString(8)}`) : null),
+        h("td", { class: `mono gd-perm ${accClass(e.access)}`, title: e.mode !== null ? (e.mode & 0o7777).toString(8).padStart(4, "0") : "" }, modeText(e), e.mode !== null ? h("span", { class: "muted" }, ` ${(e.mode & 0o777).toString(8)}`) : null),
         h("td", { class: "mono" }, owner || group ? `${owner}:${group}` : ""),
         h("td", { class: "gd-sz" }, h("div", { class: "gd-szbar", style: `width:${sz === null ? 0 : Math.max(1, Math.round((sz / max) * 100))}%` }), h("span", { class: `mono${partial.has(e.name) ? " warn" : ""}`, title: partial.has(e.name) ? t("읽을 수 없는 부분이 있어 실제보다 적게 나올 수 있습니다") : "" }, szText)),
         h("td", { class: "muted small" }, e.modified ? fmtDateTime(e.modified) : ""));
@@ -253,18 +287,90 @@ async function diskPage(main: HTMLElement, current: () => Server | null, s: Serv
         h("tbody", {}, ...(tr.length ? tr : [h("tr", {}, h("td", { colspan: "5", class: "muted lg-pad" }, t("비어 있습니다")))])))));
   };
 
-  const go = async (path: string) => {
+  const showFolder = (on: boolean) => { crumbs.classList.toggle("hidden", !on); tools.classList.toggle("hidden", !on); };
+
+  const go = async (path: string, highlight = "") => {
     if (!id) return;
+    finding = 0;
+    showFolder(true);
     table.replaceChildren(waiting(t("읽는 중…")));
     try {
       const l = await api.browserList(id, path);
-      if (!alive()) return;
-      listing = l; cwd = l.path; sizes = new Map(); partial = new Set(); sort = "name"; desc = false;
+      if (!alive() || finding) return;
+      listing = l; cwd = l.path; sort = "name"; desc = false; chosen = false; mark = highlight;
+      const m = measured.get(cwd);
+      if (m?.sizes.length && !highlight) { sort = "size"; desc = true; }
       paintCrumbs(); paintTools(); paintTable();
+      table.querySelector("tr.sel")?.scrollIntoView({ block: "center" });
+      void measure();
     } catch (e) {
       if (!alive()) return;
       table.replaceChildren(failed(e, () => void go(cwd || "~")));
     }
+  };
+
+  const edit = async (dir: string, name: string) => {
+    try {
+      editorMod ??= await import("./editor");
+    } catch (e) {
+      return void toast(t("편집기를 불러오지 못했습니다: {0}", errText(e)), "err");
+    }
+    if (!alive()) return;
+    await editorMod.openEditor({ browserId: id, serverName: s.name, dir, name, onSaved: () => { measured.delete(dir); if (!finding && dir === cwd) void go(cwd, name); } });
+  };
+
+  // Where is a file? Names that contain the text, below this folder or on every mounted disk.
+  const find = async () => {
+    const query = q.value.trim();
+    if (!query || !id) return;
+    const mine = (finding = ++searches);
+    // `find` stays on one disk, so "everywhere" asks each mounted disk in turn
+    const roots = scope.value === "all" ? [...new Set(["/", ...mounts.map((m) => m.mount)])] : [cwd];
+    showFolder(false);
+    const hits = new Map<string, SearchHit>();
+    let cut = false, late = false, failure = "";
+    const paint = (busy: boolean) => {
+      const rows = [...hits.values()].slice(0, MAX_FOUND).map((x) => {
+        const name = x.path.slice(x.path.lastIndexOf("/") + 1);
+        const dir = parentOf(x.path);
+        return h("tr", {},
+          h("td", { class: "gd-n" }, x.is_dir
+            ? h("button", { class: "gd-link", type: "button", onclick: () => void go(x.path) }, `📁 ${name}`)
+            : h("button", { class: "gd-link gd-file", type: "button", title: t("눌러서 편집"), onclick: () => void edit(dir, name) }, `📄 ${name}`)),
+          h("td", { class: "mono gd-where" }, h("button", { class: "gd-link", type: "button", title: t("이 위치로 이동"), onclick: () => void go(dir, name) }, dir)),
+          h("td", { class: "gd-act" }, x.is_dir ? null : btn(t("편집"), () => void edit(dir, name), "ghost")));
+      });
+      table.replaceChildren(
+        h("div", { class: "gd-found" },
+          btn(t("← 폴더로"), () => void go(cwd), "ghost"),
+          h("b", {}, t("'{0}' 찾기 결과 {1}개", query, rows.length)),
+          h("span", { class: "muted small" }, [
+            busy ? t("찾는 중…") : "",
+            cut || hits.size > MAX_FOUND ? t("너무 많아 일부만 보입니다. 이름을 더 길게 입력하세요.") : "",
+            late ? t("시간이 걸려 다 찾지 못했을 수 있습니다.") : "",
+            t("접속 계정이 읽을 수 있는 폴더에서만 찾습니다."),
+          ].filter(Boolean).join(" "))),
+        busy && !rows.length ? waiting(t("찾는 중…"))
+          : h("div", { class: "sr-card" }, h("table", { class: "gd-table gd-hits" },
+            h("thead", {}, h("tr", {}, h("th", {}, t("이름")), h("th", {}, t("위치")), h("th", {}, ""))),
+            h("tbody", {}, ...(rows.length ? rows : [h("tr", {}, h("td", { colspan: "3", class: "muted lg-pad" }, failure || t("찾는 이름이 없습니다")))])))));
+    };
+    paint(true);
+    for (const root of roots) {
+      try {
+        const r = await api.browserSearch(id, root, query, "name");
+        if (mine !== finding || !alive()) return;
+        for (const x of r.hits) hits.set(x.path, x);
+        cut ||= r.truncated;
+        late ||= r.timed_out;
+      } catch (e) {
+        if (mine !== finding || !alive()) return;
+        failure = errText(e);
+      }
+      if (hits.size >= MAX_FOUND) break;
+      paint(true);
+    }
+    paint(false);
   };
 
   try {
@@ -272,7 +378,7 @@ async function diskPage(main: HTMLElement, current: () => Server | null, s: Serv
     if (!alive()) { void api.browserClose(o.id).catch(() => {}); return; }
     id = o.id;
     diskOpen = { serverId: s.id, id };
-    void api.fsUsage(s.id).then((m) => { if (alive()) paintFs(m); }).catch(() => {});
+    void api.fsUsage(s.id).then((m) => { if (alive()) { mounts = m; paintFs(); } }).catch(() => {});
     await go(o.home);
   } catch (e) {
     if (alive()) table.replaceChildren(failed(e, () => void diskPage(main, current, s, ov)));

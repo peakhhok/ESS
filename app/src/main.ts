@@ -6,7 +6,7 @@ import { applyAppTheme } from "./theme";
 import { api, errText, events, winLabel, type Overview } from "./api";
 import { aiIsOpen, mountAi, resetAi, setAiView, toggleAi } from "./aichat";
 import { chooseFirewallServer, renderFirewall } from "./firewallpage";
-import { renderDisks, renderGroups } from "./groupdisk";
+import { renderDisks, renderGroups, resetDisks } from "./groupdisk";
 import { forgetAcctAll, renderAcctAll } from "./acctall";
 import { chooseSudoServer, chosenSudoServer, renderSudo } from "./sudopage";
 import { chooseSecurityServer, forgetSecurityPick, renderSecurity } from "./securitypage";
@@ -553,6 +553,7 @@ let lockShown = false;
 async function lockedScreen(notice?: string) {
   lockShown = true;
   disposeAllSessions();
+  resetDisks();
   disposeSwitchSessions();
   resetAi();
   overview = null;
@@ -583,7 +584,7 @@ async function boot() {
     forgetAdmin();
     forgetAcctAll();
     // the workspace has nothing to unlock: after the idle lock it asks for the organization login again
-    if (workspace) { disposeAllSessions(); disposeSwitchSessions(); resetAi(); overview = null; void enterWorkspace(t("일정 시간 사용이 없어 조직에서 로그아웃되었습니다.")).then((ok) => { if (!ok) void lockedScreen(); }); return; }
+    if (workspace) { disposeAllSessions(); resetDisks(); disposeSwitchSessions(); resetAi(); overview = null; void enterWorkspace(t("일정 시간 사용이 없어 조직에서 로그아웃되었습니다.")).then((ok) => { if (!ok) void lockedScreen(); }); return; }
     void lockedScreen(t("일정 시간 사용이 없어 자동으로 잠겼습니다."));
   });
   const st = await api.status();

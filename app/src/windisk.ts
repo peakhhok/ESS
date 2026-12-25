@@ -15,7 +15,11 @@ interface Entry {
   path: string;
   folder?: WinFolder;
   folderError?: string;
-  reading?: "list" | "sizes";
+  reading?: boolean;
+  /** A size calculation is running (one at a time per server). */
+  sizing?: boolean;
+  /** Folders already measured (read again by 새로 고침). */
+  measured: Map<string, WinFolder>;
   sort: "name" | "size" | "modified";
 }
 
@@ -57,7 +61,7 @@ export function createWinDisk(hooks: { edit: (x: RdpHost) => void }) {
     let e = seen.get(x.id);
     if (e?.busy) return;
     const mine = generation;
-    e = { path: "", sort: "name", ...e, busy: true, error: undefined };
+    e = { path: "", sort: "name", ...e, measured: new Map(), busy: true, error: undefined };
     seen.set(x.id, e);
     paint();
     try {
@@ -71,34 +75,61 @@ export function createWinDisk(hooks: { edit: (x: RdpHost) => void }) {
     e.busy = false;
     paint();
     const first = e.data?.volumes?.[0];
-    if (!e.error && first) void open(x, e.path || `${first.id}\\`, false);
+    if (!e.error && first) void open(x, e.path || `${first.id}\\`);
   }
 
-  async function open(x: RdpHost, path: string, measure: boolean) {
+  async function open(x: RdpHost, path: string) {
     const e = seen.get(x.id);
     if (!e || e.reading) return;
     const mine = generation;
-    e.reading = measure ? "sizes" : "list";
     e.folderError = undefined;
+    const kept = e.measured.get(path);
+    if (kept) { e.folder = kept; e.path = kept.path; e.sort = "size"; paint(); return; }
+    e.reading = true;
     paint();
     let folder: WinFolder | undefined, error: string | undefined;
     try {
-      const a = await api.winFolder(x.id, path, measure);
+      const a = await api.winFolder(x.id, path, false);
       folder = a.data;
       error = a.error?.message;
     } catch (err) { error = errText(err); }
     if (mine !== generation || seen.get(x.id) !== e) return;
-    e.reading = undefined;
-    if (folder) { e.folder = folder; e.path = folder.path; e.sort = measure ? "size" : "name"; }
+    e.reading = false;
+    if (folder) { e.folder = folder; e.path = folder.path; e.sort = "name"; }
     else e.folderError = `${path} — ${error ?? ""}`;
     paint();
+    if (folder) void measure(x);
+  }
+
+  // Folder sizes follow the listing on their own; when one ends, the folder then on screen is next.
+  async function measure(x: RdpHost) {
+    const e = seen.get(x.id);
+    if (!e || e.sizing || !e.folder || e.measured.has(e.path)) return;
+    const mine = generation;
+    const path = e.path;
+    e.sizing = true;
+    paint();
+    let folder: WinFolder | undefined;
+    try {
+      folder = (await api.winFolder(x.id, path, true)).data;
+    } catch { /* said below */ }
+    if (mine !== generation || seen.get(x.id) !== e) return;
+    e.sizing = false;
+    // a failed calculation is kept as the plain list, so it is not asked for again and again
+    e.measured.set(path, folder ?? e.folder);
+    if (e.path === path) {
+      if (folder) { e.folder = folder; e.sort = "size"; }
+      else e.folderError = t("폴더 용량을 계산하지 못했습니다. 새로 고침으로 다시 시도하세요.");
+    }
+    paint();
+    void measure(x);
   }
 
   function volumes(x: RdpHost, d: WinVolumes): HTMLElement[] {
     const bars = h("div", { class: "gd-fs" }, ...(d.volumes ?? []).map((v) => {
       const used = v.size - v.free;
       const pct = v.size > 0 ? Math.round((used / v.size) * 100) : 0;
-      return h("button", { class: "gd-fsc", type: "button", title: t("눌러서 이 위치로 이동"), onclick: () => void open(x, `${v.id}\\`, false) },
+      return h("button", { class: "gd-fsc", type: "button", title: t("눌러서 이 위치로 이동"), onclick: () => void open(x, `${v.id}\\`) },
         h("div", { class: "gd-fsm mono" }, `${v.id} ${v.label}`, v.removable ? ` (${t("이동식")})` : ""),
         h("div", { class: "gd-bar-o" }, h("div", { class: `gd-bar-i ${pct >= 90 ? "bad" : pct >= 80 ? "warn" : "ok"}`, style: `width:${pct}%` })),
         h("div", { class: "muted small" }, `${fmtBytes(used)} / ${fmtBytes(v.size)} (${pct}%) · ${t("남음 {0}", fmtBytes(v.free))} · ${v.fs}`));
@@ -116,18 +147,17 @@ export function createWinDisk(hooks: { edit: (x: RdpHost) => void }) {
     const crumbs = h("div", { class: "gd-crumbs" });
     const parts = e.path.split("\\").filter(Boolean);
     if (parts.length) {
-      crumbs.append(h("button", { class: "btn small ghost", type: "button", disabled: !!e.reading || parts.length === 1, onclick: () => void open(x, parent(e.path), false) }, "↑"));
+      crumbs.append(h("button", { class: "btn small ghost", type: "button", disabled: !!e.reading || parts.length === 1, onclick: () => void open(x, parent(e.path)) }, "↑"));
       parts.forEach((p, i) => {
         const to = i === 0 ? `${p}\\` : parts.slice(0, i + 1).join("\\");
-        crumbs.append(h("button", { class: "gd-crumb", type: "button", onclick: () => void open(x, to, false) }, p), h("span", { class: "muted" }, "\\"));
+        crumbs.append(h("button", { class: "gd-crumb", type: "button", onclick: () => void open(x, to) }, p), h("span", { class: "muted" }, "\\"));
       });
     }
     const tools = h("div", { class: "gd-tools" },
-      h("button", { class: `btn small ${e.reading === "sizes" ? "ghost" : "primary"}`, type: "button", disabled: !!e.reading || !e.folder, onclick: () => void open(x, e.path, true) }, e.reading === "sizes" ? t("계산하는 중…") : t("📏 폴더 용량 계산")),
-      h("span", { class: "muted small" }, t("폴더 용량은 누를 때만 계산합니다 (큰 서버에서는 시간이 걸릴 수 있습니다).")));
+      h("span", { class: "muted small" }, e.sizing ? t("폴더 용량을 계산하는 중… (큰 폴더는 시간이 걸립니다)") : ""));
     const out: HTMLElement[] = [crumbs, tools];
     if (e.folderError) out.push(h("div", { class: "callout warn" }, e.folderError));
-    if (e.reading === "list") { out.push(waiting(t("읽는 중…"))); return out; }
+    if (e.reading) { out.push(waiting(t("읽는 중…"))); return out; }
     const f = e.folder;
     if (!f) return out;
     const rows = [...f.entries].sort((a, b) =>
@@ -141,10 +171,10 @@ export function createWinDisk(hooks: { edit: (x: RdpHost) => void }) {
       const perm = h("td", { class: "small wd-perm" });
       if (r.access.length) perm.append(h("details", {}, h("summary", {}, summary(r.access)), h("pre", { class: "mono" }, r.access.join("\n"))));
       return h("tr", { class: r.hidden ? "wd-hidden" : "" },
-        h("td", { class: "gd-n" }, r.dir && !r.link ? h("button", { class: "gd-link", type: "button", onclick: () => void open(x, join(e.path, r.name), false) }, name) : h("span", {}, name), r.link ? h("span", { class: "pill muted", style: "margin-left:6px" }, t("바로 가기")) : null),
+        h("td", { class: "gd-n" }, r.dir && !r.link ? h("button", { class: "gd-link", type: "button", onclick: () => void open(x, join(e.path, r.name)) }, name) : h("span", {}, name), r.link ? h("span", { class: "pill muted", style: "margin-left:6px" }, t("바로 가기")) : null),
         h("td", { class: "mono small" }, r.owner),
         perm,
-        h("td", { class: "gd-sz" }, h("div", { class: "gd-szbar", style: `width:${r.size === null ? 0 : Math.max(1, Math.round((r.size / max) * 100))}%` }), h("span", { class: `mono${r.partial ? " warn" : ""}`, title: r.partial ? t("읽을 수 없는 부분이 있어 실제보다 적게 나올 수 있습니다") : "" }, r.size === null ? "—" : `${r.partial ? "≥ " : ""}${fmtBytes(r.size)}`)),
+        h("td", { class: "gd-sz" }, h("div", { class: "gd-szbar", style: `width:${r.size === null ? 0 : Math.max(1, Math.round((r.size / max) * 100))}%` }), h("span", { class: `mono${r.partial ? " warn" : ""}`, title: r.partial ? t("읽을 수 없는 부분이 있어 실제보다 적게 나올 수 있습니다") : "" }, r.size === null ? (r.dir && e.sizing ? "…" : "—") : `${r.partial ? "≥ " : ""}${fmtBytes(r.size)}`)),
         h("td", { class: "muted small" }, r.modified > 0 ? fmtDateTime(r.modified) : ""));
     };
     out.push(
@@ -162,7 +192,7 @@ export function createWinDisk(hooks: { edit: (x: RdpHost) => void }) {
     const e = seen.get(x.id);
     el.append(h("div", { class: "wm-bar" },
       h("span", { class: "muted" }, e?.busy ? (e.data ? t("서버에서 읽는 중…") : "") : t("읽기만 합니다.")),
-      h("button", { class: "btn small", type: "button", disabled: !!e?.busy, onclick: () => void load(x) }, t("새로 고침"))));
+      h("button", { class: "btn small", type: "button", disabled: !!e?.busy, onclick: () => { e?.measured.clear(); void load(x); } }, t("새로 고침"))));
     if (!e) return;
     if (e.busy && !e.data) { el.append(waiting(t("서버에서 읽는 중…"))); return; }
     if (e.error) { el.append(winFailure(x, e.error, { edit: hooks.edit, retry: () => load(x) })); return; }

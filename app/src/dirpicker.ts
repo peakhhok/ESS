@@ -1,6 +1,7 @@
 // A dialog to pick a file or a folder on a server while looking at its directories (the same SFTP read
 // the folder panel uses). Nothing is changed on the server; it only lists.
 
+import { accessLegend } from "./accesscolor";
 import { api, errText, type FileEntry } from "./api";
 import { clear, fmtDate, h, modal } from "./util";
 import { fmtBytes } from "./transfers";
@@ -68,6 +69,8 @@ export async function pickServerPath(serverId: string, serverName: string, opts:
         if (isDir) { selected = { path: p, dir: true }; paintList(); paintChosen(); }
         else { selected = { path: p, dir: false }; paintList(); paintChosen(); }
       }, isDir ? () => void go(p) : undefined);
+      if (e.access === "none") { r.classList.add("noacc"); r.title = t("권한이 없어 열 수 없습니다"); }
+      else if (e.access === "read") { r.classList.add("roacc"); r.title = t("읽기만 가능합니다"); }
       if (selected?.path === p) r.classList.add("sel");
       list.append(r);
     }
@@ -89,7 +92,7 @@ export async function pickServerPath(serverId: string, serverName: string, opts:
       h("button", { class: "btn small", type: "button", onclick: () => browser && void go(browser.home) }, t("홈")),
       h("button", { class: "btn small", type: "button", onclick: () => void go("/var/log") }, "/var/log"),
       pathBox),
-    err, list, chosen, h("label", { class: "dp-name-row" }, h("span", {}, t("이름")), nameBox));
+    err, list, accessLegend(), chosen, h("label", { class: "dp-name-row" }, h("span", {}, t("이름")), nameBox));
 
   try {
     browser = await api.browserOpen(serverId);
