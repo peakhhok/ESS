@@ -28,7 +28,8 @@ if command -v restorecon >/dev/null 2>&1; then restorecon -R "$d" >/dev/null 2>&
 if grep -qxF -- "$n" "$f"; then echo ESS_KEY_OK; else echo ESS_ERR_WRITE; exit 6; fi'
 if [ "$(id -u)" = 0 ]; then sh -c "$INNER" sh "$u" "$n" "$o" 2>&1
 elif sudo -n true 2>/dev/null; then sudo -n sh -c "$INNER" sh "$u" "$n" "$o" 2>&1
-else printf '%s\n' "$p" | sudo -S -k -p "" sh -c "$INNER" sh "$u" "$n" "$o" 2>&1
+else printf '%s\n' "$p" | sudo -S -k -p "
+" sh -c "$INNER" sh "$u" "$n" "$o" 2>&1
 fi
 echo "ESS_RC=$?""#;
 
@@ -104,7 +105,8 @@ else echo ESS_NOTOOL; exit 4; fi
 id "$1" >/dev/null 2>&1 && echo ESS_CREATED || exit 5'
 if [ "$(id -u)" = 0 ]; then sh -c "$INNER" sh "$u" 2>&1
 elif sudo -n true 2>/dev/null; then sudo -n sh -c "$INNER" sh "$u" 2>&1
-else printf '%s\n' "$p" | sudo -S -k -p "" sh -c "$INNER" sh "$u" 2>&1
+else printf '%s\n' "$p" | sudo -S -k -p "
+" sh -c "$INNER" sh "$u" 2>&1
 fi
 echo "ESS_RC=$?""#;
 

@@ -219,6 +219,11 @@ fn is_org_rule(f: &Facts, r: &SudoRule) -> bool {
 
 /// Checks about sudo rules that need no password (replaces the plain count).
 pub(crate) fn nopasswd_checks(f: &Facts, c: &mut Vec<Check>) {
+    // no sudo on this server (Alpine uses doas, listed on its own line)
+    if !f.sudoers_read && f.raw.contains_key("ELEVATE") {
+        c.push(check(Grade::Info, "sudo 가 설치되어 있지 않습니다", "sudo 의 NOPASSWD 설정은 이 서버에 해당하지 않습니다."));
+        return;
+    }
     if !f.sudoers_read {
         c.push(check(Grade::Unknown, "sudo 설정(NOPASSWD)을 확인하지 못했습니다", "/etc/sudoers 는 관리자 권한이 있어야 읽을 수 있습니다."));
         return;

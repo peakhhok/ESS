@@ -80,7 +80,8 @@ const STATUS_SCRIPT: &str = r#"LC_ALL=C; export LC_ALL
 PATH="$PATH:/usr/sbin:/sbin:/usr/local/sbin"
 S=$(command -v sshd 2>/dev/null)
 if [ -z "$S" ]; then echo ESS_NO_SSHD; exit 0; fi
-adm() { if [ "$(id -u)" = 0 ]; then "$@"; else sudo -S -k -p "" "$@"; fi; }
+adm() { if [ "$(id -u)" = 0 ]; then "$@"; elif ! command -v sudo >/dev/null 2>&1 && command -v doas >/dev/null 2>&1; then doas -n "$@"; else sudo -S -k -p "
+" "$@"; fi; }
 echo "ESS_SSHD=$S"
 echo "ESS_UID=$(id -u)"
 V=$(ssh -V 2>&1 | head -n 1)
@@ -1203,6 +1204,23 @@ fn rollback_payload(paths: &Paths, user: &str) -> String {
     )
 }
 
+/// Printed just before the payload's own output. Whatever `sudo` itself wrote first is cut away up to it: the first
+/// time "lecture", and on sudo 1.8.21 (Ubuntu 18.04) a password prompt even though an empty one was asked for, which
+/// glued itself to the first line of the answer.
+const ROOT_OUT: &str = "ESS_ROOTOUT";
+
+/// The payload's own output (everything when the marker is not there, i.e. `sudo` refused).
+fn payload_output(stdout: &str) -> &str {
+    let mut at = 0;
+    for line in stdout.split_inclusive('\n') {
+        at += line.len();
+        if line.trim_end() == ROOT_OUT {
+            return &stdout[at..];
+        }
+    }
+    stdout
+}
+
 /// The remote command that runs `payload` as root (directly, or through `sudo`) and prints `ESS_RC=<exit code>` at the end.
 /// With a password `sudo -S` reads it from stdin. Without one `sudo -n` is used: it works where sudo asks for nothing and
 /// otherwise fails at once, without ever counting as a wrong password (pam_faillock would lock the account after a few).
@@ -1216,9 +1234,9 @@ fn as_root(payload: &str, with_password: bool) -> String {
         r#"t=$(mktemp) || exit 1
 cat > "$t" <<'ESS_PAYLOAD'
 {payload}ESS_PAYLOAD
-if [ "$(id -u)" = 0 ]; then sh "$t" </dev/null 2>&1
-elif ! command -v sudo >/dev/null 2>&1 && command -v doas >/dev/null 2>&1; then doas -n sh -c 'exec sh "$1" </dev/null' sh "$t" 2>&1
-else {sudo} sh -c 'exec sh "$1" </dev/null' sh "$t" 2>&1; fi
+if [ "$(id -u)" = 0 ]; then echo {ROOT_OUT}; sh "$t" </dev/null 2>&1
+elif ! command -v sudo >/dev/null 2>&1 && command -v doas >/dev/null 2>&1; then doas -n sh -c 'echo; echo {ROOT_OUT}; exec sh "$1" </dev/null' sh "$t" 2>&1
+else {sudo} sh -c 'echo; echo {ROOT_OUT}; exec sh "$1" </dev/null' sh "$t" 2>&1; fi
 echo "ESS_RC=$?"
 rm -f "$t"
 "#
@@ -1242,7 +1260,8 @@ pub(crate) async fn run_root<H: russh::client::Handler>(
         stdin.extend_from_slice(p.as_bytes());
         stdin.push(b'\n');
     }
-    let out = run(handle, &as_root(payload, !stdin.is_empty()), &stdin, timeout).await?;
+    let mut out = run(handle, &as_root(payload, !stdin.is_empty()), &stdin, timeout).await?;
+    out.stdout = payload_output(&out.stdout).to_string();
     let rc = out.stdout.lines().rev().find_map(|l| l.strip_prefix("ESS_RC=")).and_then(|v| v.trim().parse::<i32>().ok());
     let has_marker = out.stdout.lines().any(|l| l.starts_with("ESS_") && !l.starts_with("ESS_RC="));
     if rc == Some(0) || has_marker {
@@ -1633,6 +1652,16 @@ mod tests {
         assert!(text.contains(&"AuthorizedKeysFile /etc/ssh/ess-emergency/%u".to_string()), "{text:?}");
     }
     use super::*;
+
+    #[test]
+    fn whatever_sudo_prints_before_the_payload_is_cut_away() {
+        // sudo 1.8.21 prints its prompt although an empty one was asked for; the first use also gets a lecture
+        let out = "We trust you have received the usual lecture\n\n[sudo] password for bob: \nESS_ROOTOUT\nESS_UID=0\nESS_RC=0\n";
+        assert_eq!(payload_output(out), "ESS_UID=0\nESS_RC=0\n");
+        // refused: nothing is cut, the message is still there to be read
+        assert_eq!(payload_output("sudo: a password is required\nESS_RC=1\n"), "sudo: a password is required\nESS_RC=1\n");
+        assert!(as_root("echo x\n", true).contains("ESS_ROOTOUT"));
+    }
 
     #[test]
     fn a_script_with_windows_line_ends_reaches_the_server_with_plain_ones() {

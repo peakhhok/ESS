@@ -330,6 +330,10 @@ if [ -z "$src" ]; then
     if [ -r "$f" ]; then tail -n 5000 "$f" > "$t" 2>/dev/null; src=file; break; fi
   done
 fi
+# Alpine and other syslog-only servers keep the sshd lines in the general log (only when they really are there)
+if [ -z "$src" ] && [ -r /var/log/messages ] && grep -q 'sshd' /var/log/messages 2>/dev/null; then
+  tail -n 20000 /var/log/messages | grep 'sshd' | tail -n 5000 > "$t" 2>/dev/null; src=file
+fi
 if [ -n "$src" ]; then
   echo "ESS_FAILED_SRC=$src"
   echo "ESS_FAILED_N=$(grep -cE 'Failed (password|publickey)|Invalid user|authentication failure|maximum authentication attempts' "$t")"

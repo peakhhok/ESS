@@ -106,7 +106,7 @@ u01() {
   [ -n "$(running dropbear)" ] && fact dropbear 1
   _s=$(command -v sshd); [ -n "$_s" ] || _s=/usr/sbin/sshd
   if [ -x "$_s" ]; then
-    _v=$($T "$_s" -T 2>/dev/null | grep '^permitrootlogin ')
+    _v=$($T "$_s" -T 2>/dev/null | grep -i '^permitrootlogin ')
     [ -n "$_v" ] && { line "$_v"; fact "permitrootlogin ${_v#* }"; }
   fi
   if [ -n "$(running telnetd in.telnetd)" ] || port_open tcp 23; then
@@ -658,7 +658,7 @@ u62() {
   banner_of issuenet /etc/issue.net
   _s=$(command -v sshd); [ -n "$_s" ] || _s=/usr/sbin/sshd
   if [ -x "$_s" ]; then
-    _v=$($T "$_s" -T 2>/dev/null | grep '^banner ')
+    _v=$($T "$_s" -T 2>/dev/null | grep -i '^banner ')
     [ -n "$_v" ] && { fact sshdread 1; line "$_v"; _b=${_v#banner }; [ "$_b" != none ] && banner_of sshbanner "$_b"; }
   fi
   if [ -n "$(running telnetd in.telnetd)" ] || port_open tcp 23; then fact telnet 1; fi

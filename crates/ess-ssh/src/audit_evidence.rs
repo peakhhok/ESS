@@ -321,9 +321,9 @@ fn login_evidence(f: &Facts, c: &Check) -> Option<Evidence> {
         raw(f, "who", &["WHO"])
     } else if t.contains("로그인 실패") || t.contains("로그인한 기록") || t.contains("실패 기록") {
         let cmd = if f.failed_src.is_none() {
-            "command -v journalctl; ls -l /var/log/auth.log /var/log/secure"
+            "command -v journalctl; ls -l /var/log/auth.log /var/log/secure /var/log/messages"
         } else if f.failed_src.as_deref() == Some("file") {
-            "sudo cat /var/log/auth.log /var/log/secure 2>/dev/null | tail -n 5000 | grep -E 'Failed (password|publickey)|Invalid user|Accepted|authentication failure|maximum authentication attempts'"
+            "sudo cat /var/log/auth.log /var/log/secure /var/log/messages 2>/dev/null | tail -n 5000 | grep -E 'Failed (password|publickey)|Invalid user|Accepted|authentication failure|maximum authentication attempts'"
         } else {
             "sudo journalctl -u ssh -u sshd --since \"-1 day\" -o cat | grep -E 'Failed (password|publickey)|Invalid user|Accepted|authentication failure|maximum authentication attempts'"
         };
