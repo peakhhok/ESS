@@ -78,7 +78,7 @@ secconf() { for _d in /etc/security /usr/etc/security; do [ -f "$_d/$1" ] && { e
 logindef() { _f=/etc/login.defs; [ -f "$_f" ] || _f=/usr/etc/login.defs; grep -E "^[[:space:]]*$1[[:space:]]" "$_f" 2>/dev/null | tail -n 1 | { read -r _k _v _r; echo "$_v"; }; }
 
 # the real disks (not /proc, not a container's layers); the root when there is no such thing (a container)
-MOUNTS=$(while read -r _d _m _t _r; do case "$_t" in ext2|ext3|ext4|xfs|btrfs|zfs|f2fs|jfs|reiserfs) echo "$_m" ;; esac; done </proc/mounts 2>/dev/null | sort -u)
+MOUNTS=$(while read -r _d _m _t _r; do case "$_t" in (ext2|ext3|ext4|xfs|btrfs|zfs|f2fs|jfs|reiserfs) echo "$_m" ;; esac; done </proc/mounts 2>/dev/null | sort -u)
 [ -n "$MOUNTS" ] || MOUNTS=/
 # search the disks: hunt <max lines> <find expression>...   ("=partial 1" when it did not finish)
 hunt() {

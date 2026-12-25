@@ -3,7 +3,7 @@
 //!
 //!   report_dump prepare <keyfile>                     make a key, print its authorized_keys line
 //!   report_dump run <keyfile> <user> [port] [sudopw]  log in as <user> and print the report
-//!   report_dump script facts|kisa                     print a check script, to run it by hand
+//!   report_dump script facts|kisa|fw                  print a check script, to run it by hand
 
 use ess_core::keys::{authorized_line, generate_key};
 use ess_core::model::{KeyEntry, NewServer, VaultData};
@@ -23,9 +23,13 @@ async fn main() {
             std::fs::write(&a[1], serde_json::to_vec(&key).expect("json")).expect("write key");
             println!("{}", authorized_line(&key.public_openssh, None).expect("line"));
         }
-        Some("script") => print!("{}", if a.get(1).map(String::as_str) == Some("kisa") { ess_ssh::KISA_SCRIPT } else { ess_ssh::facts_script() }),
+        Some("script") => match a.get(1).map(String::as_str) {
+            Some("kisa") => print!("{}", ess_ssh::KISA_SCRIPT),
+            Some("fw") => print!("{}", ess_ssh::firewall_script_by_hand()),
+            _ => print!("{}", ess_ssh::facts_script()),
+        },
         Some("run") => run(&a[1], &a[2], a.get(3).and_then(|p| p.parse().ok()).unwrap_or(22), a.get(4).map(String::as_str)).await,
-        _ => eprintln!("usage: report_dump prepare <keyfile> | run <keyfile> <user> [port] [sudopw] | script facts|kisa"),
+        _ => eprintln!("usage: report_dump prepare <keyfile> | run <keyfile> <user> [port] [sudopw] | script facts|kisa|fw"),
     }
 }
 

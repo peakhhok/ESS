@@ -297,11 +297,11 @@ const NFT_TARGET_FN: &str = r#"nft_target() {
 const SSH_PORTS_FN: &str = r#"ssh_ports() {
   if [ -n "$SSHPORTS" ]; then echo $SSHPORTS; return; fi
   _p=""
-  command -v sshd >/dev/null 2>&1 && _p=$(sshd -T 2>/dev/null | while read -r _k _v _; do case "$_k" in [Pp][Oo][Rr][Tt]) echo "$_v";; esac; done)
+  command -v sshd >/dev/null 2>&1 && _p=$(sshd -T 2>/dev/null | while read -r _k _v _; do case "$_k" in ([Pp][Oo][Rr][Tt]) echo "$_v";; esac; done)
   [ -n "$_p" ] || _p=$(ss -tlnp 2>/dev/null | tail -n +2 | grep '"sshd"' | while read -r _ _ _ _la _; do echo "${_la##*:}"; done | sort -u)
-  [ -n "$_p" ] || _p=$(netstat -tlnp 2>/dev/null | grep sshd | while read -r _pr _ _ _la _; do case "$_pr" in tcp*) echo "${_la##*:}";; esac; done | sort -u)
+  [ -n "$_p" ] || _p=$(netstat -tlnp 2>/dev/null | grep sshd | while read -r _pr _ _ _la _; do case "$_pr" in (tcp*) echo "${_la##*:}";; esac; done | sort -u)
   if [ -z "$_p" ] && command -v sshd >/dev/null 2>&1 && [ -f /etc/ssh/sshd_config ]; then
-    _p=$(cat /etc/ssh/sshd_config /etc/ssh/sshd_config.d/*.conf 2>/dev/null | while read -r _k _v _; do case "$_k" in [Pp][Oo][Rr][Tt]) case "$_v" in ""|*[!0-9]*) :;; *) echo "$_v";; esac;; esac; done | sort -u)
+    _p=$(cat /etc/ssh/sshd_config /etc/ssh/sshd_config.d/*.conf 2>/dev/null | while read -r _k _v _; do case "$_k" in ([Pp][Oo][Rr][Tt]) case "$_v" in (""|*[!0-9]*) :;; (*) echo "$_v";; esac;; esac; done | sort -u)
     [ -n "$_p" ] || _p=22
   fi
   echo $_p
@@ -319,7 +319,7 @@ managers_on() {
   _ipt=iptables; _old=; if legacy_only; then _ipt=iptables-legacy; _old=iptables-legacy; fi
   _marked=$($_ipt -S 2>/dev/null | while read -r _a _n _; do
       [ "$_a" = -N ] || continue
-      case "$_n" in shorewall) echo Shorewall;; LOCALINPUT) echo CSF;; TALLOW|TGALLOW) echo APF;; EXT_INPUT_CHAIN) echo Arno;; input_ext) echo SuSEfirewall2;; esac
+      case "$_n" in (shorewall) echo Shorewall;; (LOCALINPUT) echo CSF;; (TALLOW|TGALLOW) echo APF;; (EXT_INPUT_CHAIN) echo Arno;; (input_ext) echo SuSEfirewall2;; esac
     done)
   {
     [ -z "$_old" ] || echo "$_old"
@@ -349,6 +349,12 @@ fn blocks_something<'a>(lines: impl Iterator<Item = &'a str>) -> bool {
 const TABLE_LIMIT: usize = 5000;
 
 // ---- reading --------------------------------------------------------------------------------------
+
+/// The status script as it is sent, for trying it by hand on a server (see `examples/report_dump.rs`).
+#[doc(hidden)]
+pub fn firewall_script_by_hand() -> String {
+    status_script(&FwPaths::default())
+}
 
 fn status_script(paths: &FwPaths) -> String {
     paths.fill(

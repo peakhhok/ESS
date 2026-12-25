@@ -8,7 +8,7 @@ ess_cut() { _l=$1; case "$_l" in *[[:space:]]"#"*) _l=${_l%%[[:space:]]"#"*}; _l
 ess_lower() { printf '%s' "$1" | tr 'A-Z' 'a-z'; }
 DBA=$([ -r $R/etc/passwd ] && while IFS=: read -r _n _x _u _g _c _h _s; do
   _e=""
-  case "$_n" in mysql|mariadb) _e=mysql;; postgres) _e=postgres;; redis|valkey) _e=redis;; mongodb|mongod) _e=mongo;; esac
+  case "$_n" in (mysql|mariadb) _e=mysql;; (postgres) _e=postgres;; (redis|valkey) _e=redis;; (mongodb|mongod) _e=mongo;; esac
   [ -n "$_e" ] && echo "ESS_DB_ACCT=$_e $_n $_s"
 done < $R/etc/passwd)
 DBB=""
@@ -23,10 +23,10 @@ ESS_DB_BIN=postgres ${b#"$R"}"
 done
 DBP=$( { ps -eo user:24=,comm= 2>/dev/null || ps -o user=,comm= 2>/dev/null; } | while read -r _u _c _; do
   case "$_c" in
-    mysqld|mariadbd) echo "ESS_DB_PROC=mysql $_u";;
-    postgres) echo "ESS_DB_PROC=postgres $_u";;
-    redis-server|valkey-server) echo "ESS_DB_PROC=redis $_u";;
-    mongod) echo "ESS_DB_PROC=mongo $_u";;
+    (mysqld|mariadbd) echo "ESS_DB_PROC=mysql $_u";;
+    (postgres) echo "ESS_DB_PROC=postgres $_u";;
+    (redis-server|valkey-server) echo "ESS_DB_PROC=redis $_u";;
+    (mongod) echo "ESS_DB_PROC=mongo $_u";;
   esac
 done | sort -u)
 for v in "$DBA" "$DBB" "$DBP"; do [ -n "$v" ] && printf '%s\n' "$v"; done

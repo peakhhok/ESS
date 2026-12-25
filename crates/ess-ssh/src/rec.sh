@@ -56,7 +56,7 @@ SU=$((ST - SF))
 NET=$(sed 's/:/ /' "$P/net/dev" 2>/dev/null | {
   rx=0; tx=0; read -r _; read -r _
   while read -r n r _ _ _ _ _ _ _ x _; do
-    case "$n" in lo|veth*|docker*|br-*|virbr*|cni*|flannel*|cali*) continue ;; esac
+    case "$n" in (lo|veth*|docker*|br-*|virbr*|cni*|flannel*|cali*) continue ;; esac
     rx=$((rx + ${r:-0})); tx=$((tx + ${x:-0}))
   done
   echo "$rx $tx"; })
@@ -74,14 +74,14 @@ TEMP=-; [ "$m" -gt 0 ] && TEMP=$((m / 1000))
 DISKS=$(df -Pk 2>/dev/null | {
   out=; seen=' '; read -r _
   while read -r dev total used _ _ mnt _; do
-    case "$dev" in tmpfs|devtmpfs|udev|shm|none|squashfs|overlay|efivarfs) continue ;; esac
+    case "$dev" in (tmpfs|devtmpfs|udev|shm|none|squashfs|overlay|efivarfs) continue ;; esac
     case "$mnt" in
-      /proc|/proc/*|/sys|/sys/*|/dev|/dev/*|/run|/run/*|/snap|/snap/*) continue ;;
-      /var/lib/docker*|/var/lib/containers*|/var/lib/kubelet*) continue ;;
+      (/proc|/proc/*|/sys|/sys/*|/dev|/dev/*|/run|/run/*|/snap|/snap/*) continue ;;
+      (/var/lib/docker*|/var/lib/containers*|/var/lib/kubelet*) continue ;;
     esac
-    case "$seen" in *" $dev "*) continue ;; esac
+    case "$seen" in (*" $dev "*) continue ;; esac
     seen="$seen$dev "
-    while :; do case "$mnt" in *[\;:]*) mnt=${mnt%%[\;:]*}_${mnt#*[\;:]} ;; *) break ;; esac; done
+    while :; do case "$mnt" in (*[\;:]*) mnt=${mnt%%[\;:]*}_${mnt#*[\;:]} ;; (*) break ;; esac; done
     out="$out${out:+;}$mnt:$used:$total"
   done
   printf '%s' "${out:--}"; })

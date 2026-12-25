@@ -106,7 +106,7 @@ CA='{ca}'; DIR='{dir}'
 # so ours would silently replace it. Leave such servers alone.
 PATH="$PATH:/usr/sbin:/sbin:/usr/local/sbin"
 if S=$(command -v sshd) && eff=$("$S" -T {sargs} -C "user=ess,host=localhost,addr=127.0.0.1" 2>/dev/null); then
-  other=$(printf '%s\n' "$eff" | while read -r k v _; do kl=$(printf '%s' "$k" | tr 'A-Z' 'a-z'); case "$kl" in trustedusercakeys) [ "$v" != none ] && [ "$v" != "$CA" ] && echo "$k $v";; authorizedprincipalsfile) [ "$v" != none ] && [ "$v" != "$DIR/%u" ] && echo "$k $v";; esac; done)
+  other=$(printf '%s\n' "$eff" | while read -r k v _; do kl=$(printf '%s' "$k" | tr 'A-Z' 'a-z'); case "$kl" in (trustedusercakeys) [ "$v" != none ] && [ "$v" != "$CA" ] && echo "$k $v";; (authorizedprincipalsfile) [ "$v" != none ] && [ "$v" != "$DIR/%u" ] && echo "$k $v";; esac; done)
   if [ -n "$other" ]; then echo ESS_ERR_OTHER_TRUST; printf '%s\n' "$other" | sed 's/^/ESS_SEEN /'; exit 0; fi
 fi
 if [ -s "$CA" ] && ! head -n 1 "$CA" | grep -q 'Managed by ESS'; then echo ESS_ERR_FOREIGN_CA; exit 0; fi
