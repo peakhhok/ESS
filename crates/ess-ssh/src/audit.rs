@@ -2529,7 +2529,8 @@ pub async fn security_report(
     let pw = if want_root { sudo_password } else { None };
     let facts_job = async {
         let h = connect(server, key, via, timeouts.connect, false).await?;
-        let long = Duration::from_secs(90).max(timeouts.command);
+        // a slow disk or a busy server: losing the whole report is worse than waiting (each slow command has its own limit)
+        let long = Duration::from_secs(240).max(timeouts.command);
         // several searches over the whole disk
         let kisa_time = Duration::from_secs(480).max(timeouts.command);
         let result: Result<(String, bool, Admin, Option<String>)> = async {
@@ -2626,7 +2627,7 @@ pub struct AccountList {
 pub async fn account_list(server: &Server, key: &KeyEntry, via: &[Hop], sudo_password: Option<&str>, timeouts: Timeouts) -> Result<AccountList> {
     let want_root = server.user == "root" || sudo_password.is_some_and(|p| !p.is_empty());
     let h = connect(server, key, via, timeouts.connect, false).await?;
-    let long = Duration::from_secs(90).max(timeouts.command);
+    let long = Duration::from_secs(240).max(timeouts.command);
     let res: Result<(String, bool, Admin)> = async {
         // An account whose sudo needs no password (a sandbox, a lab box) is read with administrator rights without asking
         // for one. `sudo -n` only asks "may I?" and never reaches the password step, so it cannot count as a failed login.
