@@ -45,6 +45,21 @@ struct AppState {
 }
 
 /// Which product this is: "personal", "host" (organization administrator) or "member" (organization client).
+/// Copy something secret: kept out of the clipboard history, gone after 30 seconds.
+/// `false` where that is not possible and the screen should copy the ordinary way.
+#[tauri::command]
+fn copy_secret(window: tauri::WebviewWindow, text: String) -> std::result::Result<bool, String> {
+    #[cfg(windows)]
+    let owner = window.hwnd().map(|h| h.0 as isize).unwrap_or(0);
+    #[cfg(not(windows))]
+    let owner = {
+        let _ = window;
+        0
+    };
+    let text = zeroize::Zeroizing::new(text);
+    ess_clip::copy_secret(owner, &text, Duration::from_secs(30))
+}
+
 #[tauri::command]
 fn edition() -> &'static str {
     service::EDITION
@@ -4059,6 +4074,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             edition,
+            copy_secret,
             workspace_open,
             org_call,
             touch,
@@ -4329,6 +4345,8 @@ pub fn run() {
             // Quitting while an AI answer or login is still running: stop that `claude` process too, so it does not
             // outlive the app (killing a child only happens when its task is cancelled, and a quitting process never gets there).
             if let tauri::RunEvent::Exit = event {
+                // a copied password does not stay behind on the clipboard
+                ess_clip::clear_if_ours();
                 // sandboxes started by this run stop with the app (WSL would keep them awake otherwise)
                 ess_ssh::sandbox::stop_all(&ess_ssh::sandbox::SystemRunner);
                 if let Some(c) = app.try_state::<AiCancels>() {

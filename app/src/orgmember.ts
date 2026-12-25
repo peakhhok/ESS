@@ -3,7 +3,7 @@
 // Nothing secret is kept on this PC: the host's address and fingerprint, and the member's own name.
 
 import { api, errText } from "./api";
-import { clear, contextMenu, copyText, field, fmtDateTime, h, modal, strengthHint, toast, type MenuEntry } from "./util";
+import { clear, contextMenu, field, fmtDateTime, h, modal, strengthHint, toast, type MenuEntry, copySecret } from "./util";
 import { t } from "./i18n";
 import { updateBanner } from "./lock";
 import qrcode from "qrcode-generator";
@@ -201,10 +201,10 @@ function showSetup(body: HTMLElement, r: { secret: string; uri: string; recovery
     h("h2", {}, t("2/2 · 2단계 인증 설정")),
     h("p", {}, t("1. 폰의 인증 앱(Google Authenticator)에서 '+' → 'QR 코드 스캔'을 눌러 아래 QR 코드를 비추세요.")),
     qrBox,
-    h("details", { class: "org-manual" }, h("summary", {}, t("QR 을 스캔할 수 없나요? 설정 키를 직접 입력")), h("div", { class: "org-kv" }, h("span", { class: "k" }, t("설정 키")), h("code", { class: "v" }, r.secret), h("button", { class: "btn small", onclick: () => void copyText(r.secret) }, t("복사")))),
+    h("details", { class: "org-manual" }, h("summary", {}, t("QR 을 스캔할 수 없나요? 설정 키를 직접 입력")), h("div", { class: "org-kv" }, h("span", { class: "k" }, t("설정 키")), h("code", { class: "v" }, r.secret), h("button", { class: "btn small", onclick: () => void copySecret(r.secret) }, t("복사")))),
     h("p", {}, t("2. 복구 코드 {0}개를 안전한 곳에 적어 두세요. 폰을 잃어버렸을 때 한 번씩만 쓸 수 있습니다. 이 화면을 벗어나면 다시 볼 수 없습니다.", r.recovery_codes.length)),
     h("pre", { class: "org-secret" }, codes),
-    h("div", { class: "actions" }, h("button", { class: "btn small", onclick: () => void copyText(codes) }, t("복구 코드 복사"))),
+    h("div", { class: "actions" }, h("button", { class: "btn small", onclick: () => void copySecret(codes) }, t("복구 코드 복사"))),
     h("label", { class: "check" }, saved, " ", t("복구 코드를 안전한 곳에 보관했습니다")),
     h("p", {}, t("3. 인증 앱에 나온 6자리 코드를 입력하면 설정이 끝납니다.")),
     field(t("인증 코드"), code),
@@ -373,7 +373,7 @@ async function teamAct(args: Record<string, unknown>, again: () => Promise<void>
 }
 
 async function showInitial(username: string, password: string, title: string) {
-  const row = h("div", { class: "org-kv" }, h("span", { class: "k" }, t("처음 비밀번호")), h("code", { class: "v" }, password), h("button", { class: "btn small", onclick: () => void copyText(password) }, t("복사")));
+  const row = h("div", { class: "org-kv" }, h("span", { class: "k" }, t("처음 비밀번호")), h("code", { class: "v" }, password), h("button", { class: "btn small", onclick: () => void copySecret(password) }, t("복사")));
   await modal(title, h("div", {}, h("p", {}, t("{0} 님에게 아래 정보를 안전하게 전달하세요. 이 창을 닫으면 다시 볼 수 없습니다.", username)), row,
     h("p", { class: "hint" }, t("본인이 첫 로그인에서 비밀번호를 바꾸고, 2단계 인증을 직접 등록합니다."))), [{ label: t("전달했습니다"), kind: "primary" }]);
 }

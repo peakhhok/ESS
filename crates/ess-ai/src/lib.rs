@@ -392,10 +392,144 @@ pub fn redact(text: &str, secrets: &[String]) -> (String, u32) {
         }
     }
 
-    // 3. well-known key shapes, then password hashes (`/etc/shadow` lines)
+    // 3. well-known key shapes, password hashes (`/etc/shadow` lines), then `password = …` settings
     let (o, c) = redact_tokens(&out);
     let (o, h) = redact_hashes(&o);
-    (o, n + c + h)
+    let (o, a) = redact_assignments(&o);
+    (o, n + c + h + a)
+}
+
+/// A name ending like this holds a secret: `DB_PASSWORD`, `client_secret`, `--password`, `psk`.
+const SECRET_NAMES: &[&str] = &["password", "passwd", "passphrase", "secret", "token", "apikey", "api_key", "api-key", "secretkey", "secret_key", "access_key", "psk", "_pass", "_pwd"];
+
+/// Redis writes these as `name value`, without `=` or `:`.
+const SPACED_NAMES: &[&str] = &["requirepass", "masterauth"];
+
+/// Values that are settings, not secrets (`nsswitch.conf` has `passwd: files`).
+const NOT_SECRET: &[&str] = &["yes", "no", "true", "false", "on", "off", "none", "null", "required", "files", "compat", "sss", "db", "ldap", "systemd", "nis", "winbind", "x"];
+
+/// Hide the value of `password=…`, `"secret": "…"`, `requirepass …` and `scheme://user:pass@host`.
+/// A `name: value` line counts only when the value is all that follows, so log messages stay readable.
+fn redact_assignments(text: &str) -> (String, u32) {
+    let mut out = String::with_capacity(text.len());
+    let mut n = 0u32;
+    for line in text.split_inclusive('\n') {
+        let mut spans = secret_values(line);
+        spans.sort_unstable();
+        let mut at = 0;
+        for (from, to) in spans {
+            if from < at {
+                continue;
+            }
+            out.push_str(&line[at..from]);
+            out.push_str("[hidden: password]");
+            n += 1;
+            at = to;
+        }
+        out.push_str(&line[at..]);
+    }
+    (out, n)
+}
+
+/// Byte ranges of the secret values in one line.
+fn secret_values(line: &str) -> Vec<(usize, usize)> {
+    let b = line.as_bytes();
+    let name_byte = |c: u8| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.' | b'-');
+    let skip_blank = |mut i: usize| {
+        while i < b.len() && matches!(b[i], b' ' | b'\t') {
+            i += 1;
+        }
+        i
+    };
+    // the value starting at `i`: inside quotes, or up to the next blank or separator
+    let value = |i: usize| -> (usize, usize, usize) {
+        let quote = b.get(i).copied().filter(|c| matches!(c, b'"' | b'\''));
+        let from = i + usize::from(quote.is_some());
+        let mut to = from;
+        while to < b.len() {
+            let c = b[to];
+            let end = match quote {
+                Some(q) => c == q || c == b'\n',
+                None => c.is_ascii_whitespace() || matches!(c, b';' | b',' | b'&' | b'"' | b'\''),
+            };
+            if end {
+                break;
+            }
+            to += 1;
+        }
+        let after = to + usize::from(quote.is_some() && b.get(to) == quote.as_ref());
+        (from, to, after)
+    };
+    let worth = |from: usize, to: usize| {
+        let v = &line[from..to];
+        !v.is_empty() && !NOT_SECRET.contains(&v.to_ascii_lowercase().as_str()) && !v.starts_with(['$', '<', '[', '*', '!'])
+    };
+    let mut found = Vec::new();
+    let mut i = 0;
+    while i < b.len() {
+        if !name_byte(b[i]) {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < b.len() && name_byte(b[i]) {
+            i += 1;
+        }
+        let name = line[start..i].to_ascii_lowercase();
+        // `/etc/passwd:…` is a file and `pam_unix(passwd:…)` a service, not a setting
+        if start > 0 && matches!(b[start - 1], b'/' | b'(') {
+            continue;
+        }
+        if SPACED_NAMES.contains(&name.as_str()) {
+            let (from, to, _) = value(skip_blank(i));
+            if from > i && worth(from, to) {
+                found.push((from, to));
+            }
+            continue;
+        }
+        if !SECRET_NAMES.iter().any(|s| name.ends_with(s)) {
+            continue;
+        }
+        let mut j = i + usize::from(matches!(b.get(i), Some(b'"' | b'\'')));
+        j = skip_blank(j);
+        match b.get(j) {
+            Some(b'=') if b.get(j + 1) != Some(&b'=') => {
+                let (from, to, _) = value(skip_blank(j + 1));
+                if worth(from, to) {
+                    found.push((from, to));
+                }
+            }
+            Some(b':') if b.get(j + 1) != Some(&b':') => {
+                let (from, to, after) = value(skip_blank(j + 1));
+                let rest = line[after..].trim();
+                if worth(from, to) && (rest.is_empty() || rest.starts_with([',', '}', '#'])) {
+                    found.push((from, to));
+                }
+            }
+            // `--password hunter2` in a process list
+            _ if name.starts_with("--") && j > i => {
+                let (from, to, _) = value(j);
+                if worth(from, to) && !line[from..to].starts_with('-') {
+                    found.push((from, to));
+                }
+            }
+            _ => {}
+        }
+    }
+    // credentials inside an address
+    for (at, _) in line.match_indices("://") {
+        let rest = &line[at + 3..];
+        let end = rest.find(|c: char| c.is_whitespace() || matches!(c, '/' | '"' | '\'')).unwrap_or(rest.len());
+        if let Some(host) = rest[..end].rfind('@') {
+            if let Some(colon) = rest[..host].find(':') {
+                let (from, to) = (at + 3 + colon + 1, at + 3 + host);
+                if worth(from, to) {
+                    found.push((from, to));
+                }
+            }
+        }
+    }
+    found
 }
 
 /// `$6$salt$hash`, `$y$…`, `$2b$…` and friends: what `/etc/shadow` keeps.
@@ -754,6 +888,47 @@ mod tests {
         assert_eq!((o.as_str(), n), ("costs $5 and $PATH and $6$x", 0), "short or ordinary dollar words stay");
         let (o, n) = redact("the task-ant-farm and sk-short are fine", &[]);
         assert_eq!((o.as_str(), n), ("the task-ant-farm and sk-short are fine", 0), "only whole tokens of the right length");
+    }
+
+    #[test]
+    fn secrets_written_as_settings_are_hidden() {
+        for (line, secret) in [
+            ("requirepass s3cretPw", "s3cretPw"),
+            ("/etc/redis/redis.conf:requirepass s3cretPw", "s3cretPw"),
+            ("DB_PASSWORD=s3cretPw", "s3cretPw"),
+            ("export MYSQL_PWD='s3cret Pw'", "s3cret Pw"),
+            ("  password: s3cretPw  # the app's", "s3cretPw"),
+            ("  \"client_secret\": \"s3cretPw\",", "s3cretPw"),
+            ("psk=s3cretPw", "s3cretPw"),
+            ("root  812 mysqldump --password=s3cretPw db", "s3cretPw"),
+            ("root  813 tool --token s3cretPw --verbose", "s3cretPw"),
+            ("url = postgres://app:s3cretPw@10.0.0.2:5432/db", "s3cretPw"),
+        ] {
+            let (o, n) = redact(line, &[]);
+            assert!(n == 1 && !o.contains(secret) && o.contains("[hidden: password]"), "{line} -> {o}");
+        }
+    }
+
+    #[test]
+    fn ordinary_lines_about_passwords_stay_readable() {
+        for line in [
+            "PasswordAuthentication no",
+            "PermitEmptyPasswords=no",
+            "passwd:         files systemd",
+            "passwd: files",
+            "/etc/passwd:root:x:0:0:root:/root:/bin/bash",
+            "password    requisite     pam_pwquality.so retry=3",
+            "Failed password for root from 10.0.0.9 port 22 ssh2",
+            "gpasswd: user bob added by root to group sudo",
+            "pam_unix(passwd:chauthtok): password changed for bob",
+            "sudo: bob : TTY=pts/0 ; PWD=/home/bob ; USER=root ; COMMAND=/usr/bin/passwd bob",
+            "DB_PASSWORD=$DB_PASSWORD",
+            "ChangePassword: yes",
+            "https://example.com:8443/path@x",
+            "설정 password 를 바꾸세요",
+        ] {
+            assert_eq!(redact(line, &[]), (line.to_string(), 0), "{line}");
+        }
     }
 
     #[test]

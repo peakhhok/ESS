@@ -1,5 +1,5 @@
 import { api, errText } from "./api";
-import { clear, copyText, field, h, modal, strengthHint } from "./util";
+import { clear, field, h, modal, strengthHint, copySecret } from "./util";
 
 import { airgapRemembered, isAirgap } from "./airgap";
 import { checkSilently, getAvailableUpdate, getCheckError, onUpdateChange, updateDialog } from "./updates";
@@ -146,7 +146,7 @@ export async function showRecoveryKey(key: string, title: string): Promise<void>
   const confirmBox = h("input", { type: "checkbox", id: "saved" });
   box.append(h("label", { style: "display:flex;gap:8px;align-items:center;margin-top:8px" }, confirmBox, t("안전한 곳에 보관했습니다")));
   await modal(title, box, [
-    { label: t("복사"), kind: "ghost", run: () => { void copyText(key, t("복구 키를 복사했습니다 (붙여넣은 뒤 클립보드를 비우세요)")); return false; } },
+    { label: t("복사"), kind: "ghost", run: () => { void copySecret(key); return false; } },
     { label: t("확인"), kind: "primary", run: () => (confirmBox.checked ? true : (confirmBox.focus(), false)) },
   ]);
 }

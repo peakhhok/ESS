@@ -25,6 +25,7 @@ tauri-build = { version = "2", features = [] }
 ess-core = { path = "../../crates/ess-core" }
 ess-ssh = { path = "../../crates/ess-ssh" }
 ess-ai = { path = "../../crates/ess-ai" }
+ess-clip = { path = "../../crates/ess-clip" }
 ess-host = { path = "../../crates/ess-host", optional = true }
 ess-link = { path = "../../crates/ess-link", optional = true }
 tauri = { version = "2", features = [] }

@@ -9,7 +9,7 @@ import { describe, passwordEntryActions } from "./keys";
 import { t } from "./i18n";
 import { loginMethodsOf, loginChoiceOf, loginChoiceText, type LoginRules } from "./loginmethods";
 import { roleTags, sudoBadge, sudoModeOfRoles } from "./roles";
-import { clear, copyText, field, fmtDate, h, modal, toast, type ModalAction } from "./util";
+import { clear, copyText, field, fmtDate, h, modal, toast, type ModalAction, copySecret } from "./util";
 
 const MASK = "••••••••";
 const DEFAULT_POLICY: PasswordPolicy = { min_len: 16, upper: true, lower: true, digit: true, symbol: true, no_ambiguous: true, max_age_days: 90 };
@@ -461,7 +461,7 @@ export function accountsCtl(ov: Overview, server: Server, onReload: () => Promis
       edit.addEventListener("input", () => { window.clearTimeout(timer); save.style.display = edit.value && edit.value !== value ? "" : "none"; });
       holder.append(
         edit,
-        glyph("⧉", t("복사"), () => void copyText(edit.value, t("복사했습니다 (클립보드는 잠시 뒤 비워 주세요)"))),
+        glyph("⧉", t("복사"), () => void copySecret(edit.value)),
         save,
         glyph("✕", t("가리기"), hide),
         ...(r.pending ? [h("span", { class: "pill warn", title: t("중단된 회전이 남아 있습니다. 서버에는 이 새 비밀번호가 이미 적용되어 있을 수 있습니다.") }, t("회전 중"))] : []));

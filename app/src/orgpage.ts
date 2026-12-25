@@ -3,7 +3,7 @@
 // The PC that shows this page is the host: its root administrator does everything here.
 
 import { api, errText, type AffectedServer, type Overview, type OrgAccess, type OrgGrant, type OrgMember, type OrgNewMember, type OrgServerView, type OrgSync, type OrgView } from "./api";
-import { clear, contextMenu, copyText, field, fmtDate, fmtDateTime, h, modal, strengthHint, toast, type MenuEntry } from "./util";
+import { clear, contextMenu, copyText, field, fmtDate, fmtDateTime, h, modal, strengthHint, toast, type MenuEntry, copySecret } from "./util";
 import { t } from "./i18n";
 import { memberStatus, paintMember } from "./orgmember";
 import { edition } from "./edition";
@@ -385,7 +385,7 @@ function paintDashboard(body: HTMLElement, v: OrgView, repaint: () => Promise<vo
 }
 
 async function showNewMember(m: OrgNewMember, title: string) {
-  const row = (label: string, value: string) => h("div", { class: "org-kv" }, h("span", { class: "k" }, label), h("code", { class: "v" }, value), h("button", { class: "btn small", onclick: () => void copyText(value) }, t("복사")));
+  const row = (label: string, value: string) => h("div", { class: "org-kv" }, h("span", { class: "k" }, label), h("code", { class: "v" }, value), h("button", { class: "btn small", onclick: () => void copySecret(value) }, t("복사")));
   const body = h("div", {},
     h("p", {}, t("{0} 님에게 아래 정보를 안전하게 전달하세요. 이 창을 닫으면 다시 볼 수 없습니다.", m.username)),
     row(t("처음 비밀번호"), m.initial_password),

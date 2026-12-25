@@ -1,3 +1,4 @@
+import { invoke } from "@tauri-apps/api/core";
 import { t } from "./i18n";
 /** Tiny DOM helpers. Text is always set via textContent/createTextNode, never innerHTML. */
 
@@ -57,6 +58,16 @@ export async function copyText(text: string, what = t("복사했습니다")) {
   try {
     await navigator.clipboard.writeText(text);
     toast(what);
+  } catch {
+    toast(t("클립보드에 복사하지 못했습니다"), "err");
+  }
+}
+
+/** Copy a password or key: kept out of the clipboard history and taken off again after 30 seconds. */
+export async function copySecret(text: string) {
+  try {
+    if (await invoke<boolean>("copy_secret", { text })) toast(t("복사했습니다. 클립보드 기록에 남기지 않고 30초 뒤 지웁니다"));
+    else await copyText(text, t("복사했습니다 (붙여넣은 뒤 클립보드를 비우세요)"));
   } catch {
     toast(t("클립보드에 복사하지 못했습니다"), "err");
   }

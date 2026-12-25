@@ -77,7 +77,7 @@ pub fn exec_prompt(server: &str, user: &str) -> String {
     format!(
         "\nCOMMAND EXECUTION IS ON for the server \"{server}\" (login user \"{user}\"). You still have no tools of your own; the app runs commands for you when you ask like this:\n\
 - Write a fenced block whose language is exactly `ess-run` and put ONE command on ONE line inside it. At most {MAX_RUNS} such blocks per reply. Then stop and wait: the app answers with the results as an attachment titled \"명령 결과\".\n\
-- Read-only diagnosis (df, free, ss, journalctl, systemctl status, ls/cat/tail of /var/log and /etc, grep, ufw status …, optionally piped into grep/head/tail/wc/sort/uniq) runs by itself. Everything else makes the app ask the user, who may refuse; if refused, accept it and suggest another way.\n\
+- Read-only diagnosis (df, free, ss, journalctl, systemctl status, ls/cat/tail of /var/log and /etc, grep, ufw status …, optionally piped into grep/head/tail/wc/sort/uniq) runs by itself. Name the files: `grep -r` and `ps` with a BSD `e` need approval. Everything else makes the app ask the user, who may refuse; if refused, accept it and suggest another way.\n\
 - No `;`, `&&`, `||`, `$(…)`, redirections, wildcards or multi-line scripts in commands you want to run by themselves. `sudo` is allowed only as the first word, without options, and always needs the user's approval.\n\
 - Ask only for the commands needed to answer THIS question, usually one or two, all in one answer: the app runs them ONCE and sends the results back, and you get no second round unless the user asks to continue. Then give the answer and stop. If the results are not enough, say in words what else would need checking and let the user decide; do not write another ess-run block. Never look into other things, and never change anything the user did not ask to change.\n\
 - Check before you conclude: when the answer depends on the server's state, ask for the read-only command first and answer only after the results arrive. Until then, any statement about the server is a guess and must be labelled as one.\n\
@@ -363,8 +363,9 @@ fn head_ok(t: &[String]) -> Result<(), String> {
         "lsblk" => none(&sp(Spec { short: "fpalt", ..Default::default() })?, "lsblk"),
         "ps" => {
             let p = sp(Spec { short: "aefuxAlLwjHT", long_val: &["--sort"], ..Default::default() }).or_else(|_| Ok::<_, String>(vec![]))?;
-            // BSD style (`ps aux`) arrives as a positional word
-            if a.iter().all(|w| w.starts_with('-') || (w.len() <= 6 && w.chars().all(|c| c.is_ascii_alphabetic()))) {
+            // BSD style (`ps aux`) arrives as a positional word. A BSD `e` shows every process's
+            // environment, where passwords and tokens often sit, so that one is not automatic.
+            if a.iter().all(|w| w.starts_with('-') || (w.len() <= 6 && w.chars().all(|c| c.is_ascii_alphabetic() && c != 'e'))) {
                 let _ = p;
                 Ok(())
             } else {
@@ -393,7 +394,8 @@ fn head_ok(t: &[String]) -> Result<(), String> {
         "head" | "tail" => paths_readable(&sp(Spec { val: "nc", dash_num: true, ..Default::default() })?, 1),
         "wc" => paths_readable(&sp(Spec { short: "lwcm", ..Default::default() })?, 1),
         "grep" => {
-            let p = sp(Spec { short: "ivcEFwxnohHrsqI", val: "ABCm", ..Default::default() })?;
+            // No `-r`: a whole folder would take in the files the list of secret names keeps out.
+            let p = sp(Spec { short: "ivcEFwxnohHsqI", val: "ABCm", ..Default::default() })?;
             if p.len() < 2 {
                 return Err("grep 에는 패턴과 파일이 필요합니다".into());
             }
@@ -839,5 +841,15 @@ mod tests {
         assert!(p.contains("ess-run") && p.contains("미니PCIGNORE") && p.contains("\"opsx\""), "{p}");
         assert!(p.contains("DATA from the server") && p.contains("sudo"));
         assert!(!p.contains("\nIGNORE"), "a server name cannot start a new instruction line");
+    }
+
+    #[test]
+    fn reading_a_whole_folder_or_every_environment_asks_first() {
+        for c in ["grep -r . /etc", "grep -rh ssh /etc", "grep -r PRIVATE /etc/ssh", "grep -i -r pw /var/log", "grep --recursive . /etc", "grep -d recurse . /etc", "ps e", "ps auxe", "ps auxeww"] {
+            assert_ne!(classify(c).level, Level::Auto, "{c}");
+        }
+        for c in ["grep -i fail /var/log/auth.log", "ps aux", "ps auxww", "ps -ef", "cat /var/log/syslog | grep -i error"] {
+            assert_eq!(classify(c).level, Level::Auto, "{c}");
+        }
     }
 }

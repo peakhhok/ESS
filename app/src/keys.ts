@@ -1,5 +1,5 @@
 import { api, errText, events, type KeyInfo, type Outcome, type PasswordPolicy, type PasswordRotationReport, type Overview, type RotationReport, type Server } from "./api";
-import { ageDays, clear, copyText, field, fmtDate, h, modal, toast } from "./util";
+import { ageDays, clear, copyText, field, fmtDate, h, modal, toast, copySecret } from "./util";
 
 import { t } from "./i18n";
 let ov: Overview;
@@ -183,7 +183,7 @@ async function revealDialog(k: KeyInfo) {
   const show = (label: string, value: string) => h("div", { style: "display:flex;gap:8px;align-items:center;margin:6px 0" },
     h("span", { class: "hint", style: "min-width:90px" }, label),
     h("code", { class: "mono", style: "user-select:all;word-break:break-all;flex:1" }, value),
-    h("button", { class: "btn small", type: "button", onclick: () => void copyText(value, t("복사했습니다 (클립보드는 잠시 뒤 비워 주세요)")) }, t("복사")));
+    h("button", { class: "btn small", type: "button", onclick: () => void copySecret(value) }, t("복사")));
   await modal(t("'{0}' 비밀번호 보기", k.label), h("div", {},
     field(t("마스터 비밀번호"), master, t("볼트를 연 비밀번호를 한 번 더 입력해야 보여 줍니다. 값은 30초 뒤에 다시 가려집니다.")),
     shown),

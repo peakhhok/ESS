@@ -197,6 +197,9 @@ jobs:
           cache-dependency-path: app/package-lock.json
       - name: Core tests (Windows)
         run: cargo test -p ess-core -p ess-ssh
+      # A copied password on a real Windows clipboard: marked private, then taken off again.
+      - name: Clipboard (Windows)
+        run: cargo test -p ess-clip -- --ignored
       - name: Build installer
         working-directory: app
         shell: bash
