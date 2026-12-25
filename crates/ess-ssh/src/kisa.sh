@@ -359,7 +359,8 @@ u27() {
   done
 }
 u28() {
-  cmd 'cat /etc/hosts.allow /etc/hosts.deny; sudo ufw status; sudo firewall-cmd --list-all; sudo nft list ruleset'
+  cmd 'cat /etc/hosts.allow /etc/hosts.deny; sudo ufw status; sudo firewall-cmd --list-all; sudo nft list ruleset; sudo iptables -S INPUT'
+  if have iptables; then $T iptables -S INPUT 2>/dev/null | head -n 20 | while IFS= read -r _l; do line "iptables: $_l"; done; fi
   for _f in /etc/hosts.deny /etc/hosts.allow; do
     [ -f "$_f" ] || continue
     grep -vE '^[[:space:]]*(#|$)' "$_f" 2>/dev/null | head -n 500 | while IFS= read -r _l; do

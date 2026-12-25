@@ -131,17 +131,39 @@ fn ssh_evidence(f: &Facts, c: &Check, ssh: Option<&SshdStatus>) -> Option<Eviden
 
 fn firewall_evidence(f: &Facts, fw: Option<&FirewallStatus>) -> Evidence {
     let Some(x) = fw else { return finish(f, "sudo ufw status verbose", Vec::new(), None) };
-    let cmd = match x.backend {
-        Some(crate::firewall::FwBackend::Firewalld) => "sudo firewall-cmd --list-all",
-        Some(_) => "sudo ufw status verbose",
-        None => "for p in ufw firewall-cmd nft iptables; do command -v $p; done",
+    use crate::firewall::FwBackend;
+    let mut cmd: Vec<&str> = match x.backend {
+        Some(FwBackend::Ufw) => vec!["sudo ufw status verbose"],
+        Some(FwBackend::Firewalld) => vec!["sudo firewall-cmd --list-all"],
+        Some(FwBackend::Nftables) => vec!["sudo nft list ruleset"],
+        // the chains below are the whole answer
+        Some(FwBackend::Iptables) => vec![],
+        None => vec!["for p in ufw firewall-cmd nft iptables; do command -v $p; done"],
     };
+    // iptables is shown beside whatever manages the firewall
+    let mut chains = Vec::new();
+    for (command, chain) in [("sudo iptables -S INPUT", &x.input4), ("sudo ip6tables -S INPUT", &x.input6)] {
+        if chain.is_empty() {
+            continue;
+        }
+        cmd.push(command);
+        chains.push(format!("# {}", command.trim_start_matches("sudo ")));
+        chains.extend(chain.iter().take(12).cloned());
+        if chain.len() > 12 {
+            chains.push(format!("… 외 {}줄", chain.len() - 12));
+        }
+    }
+    if cmd.is_empty() {
+        cmd.push("sudo iptables -S INPUT");
+    }
+    let cmd = cmd.join("; ");
     let mut lines = Vec::new();
     if x.backend.is_none() {
         lines.extend(x.tools.iter().cloned());
-        return finish(f, cmd, lines, Some("ufw·firewalld 는 찾지 못했습니다(위는 찾은 방화벽 프로그램).".to_string()));
+        lines.extend(chains);
+        return finish(f, &cmd, lines, Some("ufw·firewalld 는 찾지 못했습니다(첫 줄들은 찾은 방화벽 프로그램).".to_string()));
     }
-    if matches!(x.admin, Admin::Root | Admin::Sudo) {
+    if matches!(x.admin, Admin::Root | Admin::Sudo) && x.backend != Some(FwBackend::Iptables) {
         lines.push(format!("Status: {}", if x.active { "active" } else { "inactive" }));
         if let Some(d) = &x.default_in {
             lines.push(format!("Default: {d} (incoming)"));
@@ -155,7 +177,8 @@ fn firewall_evidence(f: &Facts, fw: Option<&FirewallStatus>) -> Evidence {
         }
         lines.extend(seen);
     }
-    finish(f, cmd, lines, None)
+    lines.extend(chains);
+    finish(f, &cmd, lines, None)
 }
 
 /// `MySQL/MariaDB(3306)이(가) …` -> 3306 (the last number in parentheses wins: `Docker API(암호화 없음)(2375)`)

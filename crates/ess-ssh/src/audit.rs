@@ -1509,10 +1509,32 @@ fn firewall_section(fw: Option<&FirewallStatus>) -> Section {
             }
         }
     }
+    if let Some(c) = fw.and_then(iptables_check) {
+        checks.push(c);
+    }
     for c in checks.iter_mut().filter(|c| !c.title.starts_with("방화벽 규칙 ")) {
         c.covers = 28;
     }
     Section { id: "firewall".into(), title: "방화벽".into(), checks }
+}
+
+/// What `iptables` itself holds, said in the report whichever program manages the firewall: a server with
+/// "ufw is off" can still be asked "and iptables?".
+fn iptables_check(f: &FirewallStatus) -> Option<Check> {
+    let of = |name: &str, chain: &[String]| {
+        let policy = chain.iter().find_map(|l| l.strip_prefix("-P INPUT "))?;
+        let word = if policy == "ACCEPT" { "허용" } else { "차단" };
+        Some(format!("{name}: 기본 {policy}({word}) · 규칙 {}개", chain.iter().filter(|l| l.starts_with("-A INPUT ")).count()))
+    };
+    let lines: Vec<String> = [of("IPv4", &f.input4), of("IPv6", &f.input6)].into_iter().flatten().collect();
+    if lines.is_empty() {
+        return None;
+    }
+    let mut detail = lines.join("\n");
+    if f.input4.iter().chain(&f.input6).all(|l| l.starts_with("-P INPUT ") && l.ends_with(" ACCEPT")) {
+        detail.push_str("\niptables 에는 들어오는 연결을 막는 것이 없습니다.");
+    }
+    Some(check(Grade::Info, "iptables 확인 (INPUT 체인)", detail).page("firewall"))
 }
 
 /// The rules in a short form (`ufw tcp/25525 allow`), one per line. The IPv6 twin of a rule is not
@@ -2513,7 +2535,7 @@ mod tests {
     }
 
     fn fw(active: bool, default_in: &str, rules: Vec<FwRule>) -> FirewallStatus {
-        FirewallStatus { admin: Admin::Sudo, tools: vec!["ufw".into()], backend: Some(FwBackend::Ufw), active, default_in: Some(default_in.into()), ssh_ports: vec![22], rules, note: None, raw: None }
+        FirewallStatus { admin: Admin::Sudo, tools: vec!["ufw".into()], backend: Some(FwBackend::Ufw), active, default_in: Some(default_in.into()), ssh_ports: vec![22], rules, note: None, raw: None, input4: vec![], input6: vec![] }
     }
 
     const SAMPLE: &str = "ESS_UID=0\nESS_BEGIN\nESS_OS=Debian GNU/Linux 13 (trixie)\nESS_KERNEL=6.12.0\nESS_NOW=2000000\n\
@@ -2641,6 +2663,16 @@ ESS_SYSCTL=kernel.randomize_va_space 1\nESS_SYSCTL=net.ipv4.ip_forward 1\nESS_NT
         assert!(sec.checks.iter().any(|c| c.title.contains("기본이 '차단'")), "the final reject is a block default: {:?}", sec.checks.iter().map(|c| &c.title).collect::<Vec<_>>());
         let f = parse_facts("ESS_UID=0\nESS_BEGIN\nESS_END\n");
         assert_eq!(baseline(&f, None, Some(&st), &[]).iter().find(|i| i.label.contains("방화벽")).unwrap().state, "ok");
+    }
+
+    #[test]
+    fn the_report_shows_iptables_even_when_ufw_manages_the_firewall() {
+        let st = crate::firewall::parse_status("ESS_TOOL=ufw\nESS_TOOL=iptables\nESS_UFW_BEGIN\nStatus: inactive\nESS_UFW_END\nESS_IPT4_BEGIN\n-P INPUT ACCEPT\nESS_IPT4_END\nESS_IPT6_BEGIN\n-P INPUT ACCEPT\nESS_IPT6_END\n", Admin::Root);
+        let sec = firewall_section(Some(&st));
+        assert!(sec.checks.iter().any(|c| c.title.contains("꺼져 있습니다")));
+        let ipt = sec.checks.iter().find(|c| c.title.starts_with("iptables 확인")).expect("an iptables line");
+        assert_eq!(ipt.grade, Grade::Info);
+        assert!(ipt.detail.contains("IPv4: 기본 ACCEPT(허용) · 규칙 0개") && ipt.detail.contains("IPv6:") && ipt.detail.contains("막는 것이 없습니다"), "{}", ipt.detail);
     }
 
     #[test]
@@ -2842,7 +2874,7 @@ ESS_SYSCTL=kernel.randomize_va_space 2\nESS_NTP=yes\nESS_APPARMOR=1\nESS_END\n";
     #[test]
     fn without_administrator_rights_unreadable_things_are_unknown_not_guessed() {
         let f = parse_facts("ESS_UID=1000\nESS_BEGIN\nESS_PERM=/etc/passwd 644 root:root\nESS_PM=apt\nESS_UPG_N=0\nESS_UPG_SEC=0\nESS_PROCNET=tcp wild 22\nESS_END\n");
-        let denied = FirewallStatus { admin: Admin::NeedPassword, tools: vec![], backend: None, active: false, default_in: None, ssh_ports: vec![], rules: vec![], note: None, raw: None };
+        let denied = FirewallStatus { admin: Admin::NeedPassword, tools: vec![], backend: None, active: false, default_in: None, ssh_ports: vec![], rules: vec![], note: None, raw: None, input4: vec![], input6: vec![] };
         let r = build_report(&f, None, Some(&denied), Admin::NeedPassword, false, "hhok", vec![]);
         for (sec, needle) in [("ssh", "SSH 설정을 확인하지"), ("firewall", "방화벽을 확인하지"), ("accounts", "비어 있는 계정을 확인하지"), ("accounts", "sudo 설정"), ("login", "로그인 실패 기록을 확인하지")] {
             assert_eq!(find(&r, sec, needle).map(|c| c.grade), Some(Grade::Unknown), "{sec}/{needle}");

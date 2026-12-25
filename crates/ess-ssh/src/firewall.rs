@@ -71,6 +71,12 @@ pub struct FirewallStatus {
     pub note: Option<String>,
     /// nftables / iptables as the server prints them (the original, next to ESS's own list of the rules).
     pub raw: Option<String>,
+    /// `iptables -S INPUT` / `ip6tables -S INPUT` as the server prints them, whichever program manages the
+    /// firewall: the report shows them.
+    #[serde(skip)]
+    pub input4: Vec<String>,
+    #[serde(skip)]
+    pub input6: Vec<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -641,7 +647,7 @@ fn rich_fields(text: &str) -> (String, String, String) {
 }
 
 pub(crate) fn parse_status(out: &str, admin: Admin) -> FirewallStatus {
-    let mut st = FirewallStatus { admin, tools: vec![], backend: None, active: false, default_in: None, ssh_ports: vec![], rules: vec![], note: None, raw: None };
+    let mut st = FirewallStatus { admin, tools: vec![], backend: None, active: false, default_in: None, ssh_ports: vec![], rules: vec![], note: None, raw: None, input4: vec![], input6: vec![] };
     for l in out.lines() {
         if let Some(t) = l.strip_prefix("ESS_TOOL=") {
             st.tools.push(t.trim().to_string());
@@ -661,6 +667,9 @@ pub(crate) fn parse_status(out: &str, admin: Admin) -> FirewallStatus {
     let nft_target = out.lines().find_map(|l| l.strip_prefix("ESS_NFT_TARGET=")).map(|t| t.split_whitespace().map(str::to_string).collect::<Vec<_>>()).filter(|t| t.len() == 3 && t.iter().all(|w| name_ok(w)));
     let ipt4 = between(out, "ESS_IPT4_BEGIN", "ESS_IPT4_END");
     let ipt_readable = ipt4.iter().any(|l| l.trim().starts_with("-P INPUT "));
+    let chain = |lines: &[&str]| lines.iter().map(|l| l.trim()).filter(|l| l.starts_with("-P INPUT ") || l.starts_with("-A INPUT ")).map(str::to_string).collect::<Vec<_>>();
+    st.input4 = chain(&ipt4);
+    st.input6 = chain(&between(out, "ESS_IPT6_BEGIN", "ESS_IPT6_END"));
     // ufw installed but switched off, while nftables/iptables hold the rules that really apply (a policy that
     // drops, or rules of their own): those are the firewall to show, not an empty ufw.
     let nft_lines = between(out, "ESS_NFTC_BEGIN", "ESS_NFTC_END");
@@ -776,7 +785,7 @@ pub async fn firewall_status_with(paths: &FwPaths, server: &Server, key: &KeyEnt
         RootRun::Output(o) => parse_status(&o, if server.user == "root" { Admin::Root } else { Admin::Sudo }),
         RootRun::NoAdmin(a) => {
             let note = Some(admin_text(&a));
-            FirewallStatus { admin: a, tools: vec![], backend: None, active: false, default_in: None, ssh_ports: vec![], rules: vec![], note, raw: None }
+            FirewallStatus { admin: a, tools: vec![], backend: None, active: false, default_in: None, ssh_ports: vec![], rules: vec![], note, raw: None, input4: vec![], input6: vec![] }
         }
     })
 }
