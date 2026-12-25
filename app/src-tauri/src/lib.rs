@@ -2882,7 +2882,8 @@ fn pick_sudo(
     if let Some(t) = typed.filter(|t| !t.is_empty()) {
         return zeroize::Zeroizing::new(Some(t));
     }
-    if use_login_password && key.is_password() {
+    // a server that turned the login password down (SUSE asks for root's) gets the kept `sudo` password instead
+    if use_login_password && key.is_password() && !was_rejected(server_id, key.private_openssh.expose()) {
         return zeroize::Zeroizing::new(Some(key.private_openssh.expose().to_string()));
     }
     let kept = svc.sudo_password(server_id).ok().flatten().map(|p| p.to_string()).filter(|p| !was_rejected(server_id, p));
@@ -2915,6 +2916,25 @@ async fn admin_probe(state: State<'_, AppState>, server_id: String) -> R<ess_ssh
     let admin = ess_ssh::admin_probe(&server, &key, &via, pw.as_deref(), ess_ssh::Timeouts::default()).await.map_err(e)?;
     if let (ess_ssh::Admin::WrongPassword, Some(p)) = (&admin, pw.as_deref()) {
         rejected_sudo().lock().unwrap().insert((server_id.clone(), fingerprint(p)), std::time::Instant::now());
+    }
+    Ok(admin)
+}
+
+/// Whether 일괄 작업 can work on a server: its account must be able to act as administrator. Asked when the server is
+/// ticked there. A password typed for it is kept once the server accepts it, and one it turned down is not tried again.
+#[tauri::command]
+async fn batch_admin_check(state: State<'_, AppState>, server_id: String, password: Option<String>) -> R<ess_ssh::Admin> {
+    let (server, key, via) = state.svc.terminal_target(&server_id).map_err(e)?;
+    let typed = password.filter(|p| !p.is_empty());
+    let was_typed = typed.is_some();
+    let pw = pick_sudo(&state.svc, &server_id, &key, typed, true);
+    let admin = ess_ssh::admin_probe(&server, &key, &via, pw.as_deref(), ess_ssh::Timeouts::default()).await.map_err(e)?;
+    match (&admin, pw.as_deref()) {
+        (ess_ssh::Admin::WrongPassword, Some(p)) => {
+            rejected_sudo().lock().unwrap().insert((server_id.clone(), fingerprint(p)), std::time::Instant::now());
+        }
+        (ess_ssh::Admin::Sudo, Some(p)) if was_typed => state.svc.set_sudo_password(&server_id, Some(p)).map_err(e)?,
+        _ => {}
     }
     Ok(admin)
 }
@@ -4321,6 +4341,7 @@ pub fn run() {
             batchjob::batch_stage,
             batchjob::batch_unstage,
             batchjob::batch_precheck,
+            batch_admin_check,
             batchjob::batch_start,
             batchjob::rotate_items,
             batchjob::rotate_batch_start,

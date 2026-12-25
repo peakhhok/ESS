@@ -201,3 +201,61 @@ fn a_slow_script_is_stopped_at_the_time_limit() {
     assert!(t.elapsed() < Duration::from_secs(25), "stopped by the limit, not by waiting it out");
     assert!(o.timed_out || o.code == Some(124) || o.code == Some(137), "{o:?}");
 }
+
+#[test]
+fn large_files_go_as_root_and_keep_sensible_owners() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(fx) = start() else { return };
+    let tmp = tempfile::tempdir().unwrap();
+    let root_dir = tmp.path().join("srv");
+    std::fs::create_dir_all(&root_dir).unwrap();
+    std::fs::set_permissions(tmp.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::set_permissions(&root_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let home = format!("/home/{}", fx.admin);
+    // bytes of every value, well over what one command-line argument may hold (128 KiB)
+    let big: Vec<u8> = (0..2_000_000u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8).collect();
+    let send = |dest: String, files: Vec<(String, Vec<u8>)>| BatchSpec {
+        admin: true,
+        send: Some(BatchSend { dest, if_exists: Some(IfExists::Overwrite), mode: Some("644".into()), owner: None, files }),
+        ..Default::default()
+    };
+    let admin_uid: u32 = String::from_utf8(Command::new("id").args(["-u", &fx.admin]).output().unwrap().stdout).unwrap().trim().parse().unwrap();
+
+    // a folder only root may write: a new folder and file there are root's and others can read them
+    let dest = format!("{}/a/b", root_dir.display());
+    let o = run(&fx, true, &send(dest.clone(), vec![("big.bin".into(), big.clone()), ("two.bin".into(), big.clone())]));
+    assert!(o.problem.is_none() && !o.incomplete && o.put.iter().all(|p| p.state == "ok"), "{o:?}");
+    assert_eq!(std::fs::read(format!("{dest}/big.bin")).unwrap(), big, "every byte arrived");
+    let m = std::fs::metadata(format!("{dest}/big.bin")).unwrap();
+    assert_eq!((m.uid(), m.mode() & 0o777), (0, 0o644));
+    assert_eq!(std::fs::metadata(&dest).unwrap().mode() & 0o777, 0o755, "a new folder is readable");
+
+    // in the account's own home: what is new belongs to the account, not to root
+    let o = run(&fx, true, &send(format!("{home}/new/sub"), vec![("x.conf".into(), b"1\n".to_vec())]));
+    assert!(o.put.iter().all(|p| p.state == "ok"), "{o:?}");
+    for p in [format!("{home}/new"), format!("{home}/new/sub"), format!("{home}/new/sub/x.conf")] {
+        assert_eq!(std::fs::metadata(&p).unwrap().uid(), admin_uid, "{p}");
+    }
+    // a replaced file keeps the owner it had
+    std::os::unix::fs::chown(format!("{dest}/two.bin"), Some(admin_uid), None).unwrap();
+    let o = run(&fx, true, &send(dest.clone(), vec![("two.bin".into(), b"new\n".to_vec())]));
+    assert!(o.put.iter().all(|p| p.state == "ok"), "{o:?}");
+    assert_eq!(std::fs::metadata(format!("{dest}/two.bin")).unwrap().uid(), admin_uid);
+
+    // a large helper with a script, as root; what it makes comes back and the folder is gone
+    let spec = BatchSpec {
+        admin: true,
+        script: Some(("check.sh".into(), b"#!/bin/sh\nid -u\nwc -c < data.bin > result.txt\npwd > where.txt\n".to_vec())),
+        helpers: vec![("data.bin".into(), big.clone())],
+        collect_dir: true,
+        timeout_secs: 60,
+        ..Default::default()
+    };
+    let o = run(&fx, true, &spec);
+    assert!(o.problem.is_none() && !o.incomplete, "{o:?}");
+    assert_eq!((o.code, o.output.lines().next()), (Some(0), Some("0")), "{o:?}");
+    let file = |n: &str| String::from_utf8_lossy(&o.files.iter().find(|f| f.name == n).unwrap().data).trim().to_string();
+    assert_eq!(file("result.txt"), big.len().to_string());
+    assert!(!Path::new(&file("where.txt")).exists(), "the run folder is removed");
+}

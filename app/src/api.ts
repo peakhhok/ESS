@@ -1179,6 +1179,8 @@ export const api = {
   groupAct: (serverId: string, action: GroupAction, sudoPassword: string | null) => invoke<OpResult>("group_act", { serverId, action, sudoPassword, useLoginPassword: false }),
   fsUsage: (serverId: string) => invoke<FsMount[]>("fs_usage", { serverId }),
   adminProbe: (serverId: string) => invoke<SshdAdmin>("admin_probe", { serverId }),
+  /** 일괄 작업: can this server be worked on as administrator? A typed password is kept once the server accepts it. */
+  batchAdminCheck: (serverId: string, password: string | null) => invoke<SshdAdmin>("batch_admin_check", { serverId, password }),
   dirSizes: (serverId: string, dir: string, asAdmin: boolean, sudoPassword: string | null) => invoke<DirSizes>("dir_sizes", { serverId, dir, asAdmin, sudoPassword, useLoginPassword: false }),
   servicesList: (serverId: string) => invoke<ServicesReport>("services_list", { serverId }),
   serviceStatus: (serverId: string, name: string) => invoke<string>("service_status", { serverId, name }),

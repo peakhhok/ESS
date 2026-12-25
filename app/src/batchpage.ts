@@ -1,22 +1,25 @@
 // 📜 일괄 작업: send files to, run a command or script on, and bring files back from many servers at once.
-// Left: the servers (tick the ones to work on). Right: first pick ONE kind of work — 파일 보내기, 명령 실행 or 파일 가져오기 —
-// then fill in that one form (명령 실행 may also bring back the files it made). While it runs, one row per server shows its
-// state; afterwards the table can be grouped by identical output. Fetched files are saved on this PC under
+// Left: the servers (tick the ones to work on). Right: first pick ONE kind of work — 파일 보내기, 명령 실행, 파일 가져오기,
+// 스크립트 작업 (upload, run, bring the results back, delete) or 일괄 회전 — then fill in that one form. All but 회전 work
+// as administrator (root), so they take only servers whose account can use `sudo`: each is asked when it is ticked.
+// While it runs, one row per server shows its state; afterwards the table can be grouped by identical output. Fetched files are saved on this PC under
 // `일괄실행/날짜-시간/서버이름/…` (the folder is chosen in a native dialog); nothing is kept in the page.
 
 import { bgEnd, bgSet, bgStart } from "./bgtasks";
-import { api, errText, events, type BatchJob, type BatchServerResult, type LoginCheckRow, type BatchStaged, type Overview, type RotateItem, type Server } from "./api";
+import { api, errText, events, type BatchJob, type BatchServerResult, type LoginCheckRow, type BatchStaged, type Overview, type RotateItem, type Server, type SshdAdmin } from "./api";
 import { clear, fmtDate, h, modal, toast } from "./util";
 import { t } from "./i18n";
 
-type Task = "send" | "run" | "get" | "rotate";
+type Task = "send" | "run" | "get" | "script" | "rotate";
 
 interface Form {
   /** The kind of work picked on the first screen (`null` = still choosing). */
   task: Task | null;
   send: { on: boolean; files: BatchStaged[]; dest: string; ifExists: "skip" | "backup" | "overwrite"; mode: string; owner: string };
-  run: { on: boolean; kind: "text" | "file"; command: string; script: BatchStaged | null; helpers: BatchStaged[]; cwd: string; admin: boolean; minutes: number };
-  get: { on: boolean; paths: string; dir: boolean };
+  run: { on: boolean; command: string; cwd: string; minutes: number };
+  get: { on: boolean; paths: string };
+  /** 스크립트 작업: a script of this PC, run in a temporary folder of the server that is removed afterwards. */
+  script: { on: boolean; script: BatchStaged | null; helpers: BatchStaged[]; collect: boolean; paths: string; minutes: number };
   /** 일괄 회전: which kinds are listed, what was ticked, and what the servers have (cached per server). */
   rotate: { keys: boolean; passwords: boolean; sel: Set<string>; cache: Map<string, RotateItem[]>; loading: boolean; error: string; dueFirst: boolean };
   canary: boolean;
@@ -26,8 +29,9 @@ interface Form {
 const form: Form = {
   task: null,
   send: { on: false, files: [], dest: "", ifExists: "skip", mode: "", owner: "" },
-  run: { on: true, kind: "text", command: "", script: null, helpers: [], cwd: "", admin: false, minutes: 5 },
-  get: { on: false, paths: "", dir: true },
+  run: { on: false, command: "", cwd: "", minutes: 5 },
+  get: { on: false, paths: "" },
+  script: { on: false, script: null, helpers: [], collect: true, paths: "", minutes: 10 },
   rotate: { keys: true, passwords: true, sel: new Set(), cache: new Map(), loading: false, error: "", dueFirst: false },
   canary: true,
   stopOnFail: false,
@@ -57,6 +61,94 @@ let picked: Set<string> | null = null;
 let filter = "";
 let repaintRight: (() => void) | null = null;
 let listening = false;
+
+/** Whether the account a server is reached with can act as administrator (asked when it is ticked). */
+type Sudo = { state: "checking" | "ok" | "password" | "no" | "error"; why: string };
+const sudo = new Map<string, Sudo>();
+const sudoQueue: string[] = [];
+let sudoRunning = 0;
+const needsSudo = () => form.task !== null && form.task !== "rotate";
+
+function sudoOf(a: SshdAdmin): Sudo {
+  if (a === "root" || a === "sudo") return { state: "ok", why: "" };
+  if (a === "need_password" || a === "wrong_password") return { state: "password", why: "" };
+  if (a === "no_sudo") return { state: "no", why: "" };
+  return { state: "error", why: typeof a === "object" ? a.failed : a };
+}
+
+/** The start button and the list follow what is known (the form stays as it is). */
+function sudoChanged() {
+  if (run) return;
+  if (needsSudo()) for (const id of picked ?? []) checkSudo(id); // one whose answer was dropped is asked again
+  repaintLeft?.();
+  refreshStart();
+}
+
+// a password was kept or changed somewhere: ask again where it was not settled
+window.addEventListener("ess-creds-changed", () => {
+  for (const [id, x] of [...sudo]) if (x.state === "password" || x.state === "error") sudo.delete(id);
+  if (document.querySelector(".bt-page")) sudoChanged();
+});
+
+function checkSudo(id: string) {
+  if (sudo.has(id)) return;
+  sudo.set(id, { state: "checking", why: "" });
+  sudoQueue.push(id);
+  pumpSudo();
+}
+
+function pumpSudo() {
+  while (sudoRunning < 6 && sudoQueue.length) {
+    const id = sudoQueue.shift()!;
+    sudoRunning++;
+    void api.batchAdminCheck(id, null)
+      .then((a) => void sudo.set(id, sudoOf(a)))
+      .catch((e) => void sudo.set(id, { state: "error", why: errText(e) }))
+      .finally(() => { sudoRunning--; pumpSudo(); sudoChanged(); });
+  }
+}
+
+async function askSudo(server: Server) {
+  const input = h("input", { type: "password", id: "bt-sudo-pw", autocomplete: "off" }) as HTMLInputElement;
+  const i = await modal(t("sudo 비밀번호"), h("div", {},
+    h("p", {}, t("{0} 서버의 sudo 비밀번호를 넣으세요. 서버가 받아들이면 이 서버의 sudo 비밀번호로 암호화해 보관합니다.", server.name)), input),
+    [{ label: t("취소"), kind: "ghost" }, { label: t("확인"), kind: "primary" }]);
+  const pw = input.value;
+  input.value = "";
+  if (i !== 1 || !pw) return;
+  sudo.set(server.id, { state: "checking", why: "" });
+  sudoChanged();
+  try {
+    const next = sudoOf(await api.batchAdminCheck(server.id, pw));
+    // the password is kept now: the other pages ask this server again
+    if (next.state === "ok") window.dispatchEvent(new Event("ess-creds-changed"));
+    sudo.set(server.id, next);
+    if (next.state === "password") toast(t("{0}: sudo 비밀번호가 맞지 않습니다", server.name), "err");
+  } catch (e) {
+    sudo.set(server.id, { state: "error", why: errText(e) });
+  }
+  sudoChanged();
+}
+
+/** The ticked servers this task can work on. */
+const targets = () => [...(picked ?? [])].filter((id) => !needsSudo() || sudo.get(id)?.state === "ok");
+
+/** The start button: whether it can be pressed, and what it says. */
+function startState(): [boolean, string] {
+  if (checking) return [false, t("접속 확인 중…")];
+  if (form.task === "rotate") {
+    const n = rotateTicked().length;
+    return n ? [true, t("선택한 {0}개 회전…", n)] : [false, t("회전할 항목을 고르세요")];
+  }
+  const states = [...(picked ?? [])].map((id) => sudo.get(id)?.state);
+  if (states.some((x) => x === undefined || x === "checking")) return [false, t("sudo 확인 중…")];
+  if (states.includes("password")) return [false, t("sudo 비밀번호를 넣거나 체크를 푸세요")];
+  if (states.includes("error")) return [false, t("확인하지 못한 서버의 체크를 푸세요")];
+  const n = targets().length;
+  return n ? [true, t("선택한 {0}대에서 시작…", n)] : [false, t("왼쪽에서 서버를 고르세요")];
+}
+
+const pathLines = (text: string) => text.split("\n").map((l) => l.trim()).filter(Boolean);
 
 const DONE = new Set(["ok", "failed", "error", "skipped", "stopped"]);
 const STATE_TEXT: Record<string, string> = { waiting: "대기", running: "진행 중", ok: "성공", failed: "실패", error: "실행 못 함", skipped: "건너뜀", stopped: "중지됨" };
@@ -105,44 +197,46 @@ function whatLines(): string[] {
     return [t("🔄 키 {0}개 · 비밀번호 {1}개를 새 값으로 바꿉니다", its.filter((i) => i.kind === "key").length, its.filter((i) => i.kind === "password").length)];
   }
   if (form.send.on) out.push(t("📤 파일 {0}개를 {1} 에 보냅니다", form.send.files.length, form.send.dest.trim()));
-  if (form.run.on) out.push(form.run.admin ? t("▶ 명령을 관리자(sudo)로 실행합니다") : t("▶ 명령을 실행합니다"));
+  if (form.run.on) out.push(t("▶ 명령을 실행합니다"));
   if (form.get.on) out.push(t("📥 파일을 가져옵니다"));
+  if (form.script.on) {
+    out.push(t("📜 스크립트를 올려 실행합니다"));
+    if (form.script.collect || pathLines(form.script.paths).length) out.push(t("📥 결과 파일을 가져옵니다"));
+    out.push(t("🧹 올린 파일과 임시 폴더를 지웁니다"));
+  }
   return out;
 }
 
 function validate(): string | null {
   if (form.task === "rotate") return rotateTicked().length ? null : t("회전할 항목을 하나 이상 고르세요.");
-  if (!form.send.on && !form.run.on && !form.get.on) return t("먼저 할 일을 고르세요.");
+  if (!form.send.on && !form.run.on && !form.get.on && !form.script.on) return t("먼저 할 일을 고르세요.");
   if (form.send.on) {
     if (!form.send.files.length) return t("보낼 파일을 고르세요.");
     if (!form.send.dest.trim().startsWith("/")) return t("받는 폴더는 서버의 절대 경로(/로 시작)로 적으세요. 예: /opt/chk");
   }
   if (form.run.on) {
-    if (form.run.kind === "text" && !form.run.command.trim()) return t("실행할 명령을 적으세요.");
-    if (form.run.kind === "file" && !form.run.script) return t("실행할 스크립트 파일을 고르세요.");
+    if (!form.run.command.trim()) return t("실행할 명령을 적으세요.");
     if (form.run.cwd.trim() && !form.run.cwd.trim().startsWith("/")) return t("실행 위치는 서버의 절대 경로(/로 시작)로 적으세요.");
   }
-  if (form.get.on && !form.get.dir && !form.get.paths.trim()) return t("가져올 파일 경로를 적으세요.");
-  if (form.get.on && form.get.dir && !(form.run.on && !form.run.cwd.trim()) && !form.get.paths.trim()) return t("가져올 파일 경로를 적으세요.");
+  if (form.get.on && !pathLines(form.get.paths).length) return t("가져올 파일 경로를 적으세요.");
+  if (form.script.on && !form.script.script) return t("실행할 스크립트 파일을 고르세요.");
   return null;
 }
 
 function buildJob(servers: string[]): BatchJob {
   const r = form.run;
-  const useRun = r.on;
-  const cwd = useRun ? r.cwd.trim() : "";
-  const fromRunFolder = form.get.on && form.get.dir && useRun && !cwd;
+  const sc = form.script;
   return {
     servers,
-    command: useRun && r.kind === "text" ? r.command : null,
-    script_id: useRun && r.kind === "file" ? r.script?.id ?? null : null,
-    helper_ids: useRun && r.kind === "file" ? r.helpers.map((x) => x.id) : [],
-    cwd: cwd || null,
-    timeout_secs: Math.max(1, Math.round(r.minutes * 60)),
-    admin: useRun && r.admin,
+    command: r.on ? r.command : null,
+    script_id: sc.on ? sc.script?.id ?? null : null,
+    helper_ids: sc.on ? sc.helpers.map((x) => x.id) : [],
+    cwd: (r.on && r.cwd.trim()) || null,
+    timeout_secs: Math.max(1, Math.round((sc.on ? sc.minutes : r.minutes) * 60)),
+    admin: true,
     sudo_password: null,
-    collect_dir: fromRunFolder,
-    collect_paths: form.get.on ? form.get.paths.split("\n").map((l) => l.trim()).filter(Boolean) : [],
+    collect_dir: sc.on && sc.collect,
+    collect_paths: form.get.on ? pathLines(form.get.paths) : sc.on ? pathLines(sc.paths) : [],
     send: form.send.on ? { dest: form.send.dest.trim(), if_exists: form.send.ifExists, mode: form.send.mode.trim() || null, owner: form.send.owner.trim() || null, file_ids: form.send.files.map((x) => x.id) } : null,
     canary: form.canary,
     stop_on_fail: form.stopOnFail,
@@ -167,15 +261,20 @@ async function start(idsIn: string[]) {
   const bad = validate();
   if (bad) { toast(bad, "err"); return; }
   const lines = whatLines();
+  const left = rot ? 0 : [...(picked ?? [])].filter((id) => sudo.get(id)?.state === "no").length;
+  const fetch = form.get.on ? pathLines(form.get.paths) : form.script.on ? pathLines(form.script.paths) : [];
   const body = h("div", {},
     h("div", {}, t("서버 {0}대에서 아래 일을 합니다.", ids.length)),
     h("ul", { class: "bt-confirm" }, ...lines.map((l) => h("li", {}, l))),
-    form.run.on && form.run.kind === "text" ? h("pre", { class: "bt-cmd" }, form.run.command.trim().split("\n").slice(0, 8).join("\n")) : null,
-    form.run.on && form.run.kind === "file" && form.run.script ? h("div", { class: "muted" }, t("스크립트 {0} (SHA-256 {1}…)", form.run.script.name, form.run.script.sha256.slice(0, 12))) : null,
+    form.run.on ? h("pre", { class: "bt-cmd" }, form.run.command.trim().split("\n").slice(0, 8).join("\n")) : null,
+    form.script.on && form.script.script ? h("div", { class: "muted" }, t("스크립트 {0} (SHA-256 {1}…)", form.script.script.name, form.script.script.sha256.slice(0, 12))) : null,
+    fetch.length ? h("pre", { class: "bt-cmd" }, fetch.slice(0, 8).join("\n")) : null,
+    rot ? null : h("div", { class: "callout" }, t("관리자(root) 권한으로 합니다.")),
+    left ? h("div", { class: "muted" }, t("sudo 를 쓸 수 없는 {0}대는 빼고 합니다.", left)) : null,
     rot ? h("div", { class: "callout" }, t("키는 서버마다 새 키를 따로 만들어 넣고, 새 키로 로그인되는 것을 확인한 뒤에 옛 키를 지웁니다. 비밀번호는 새 값을 서버에 적용해 확인한 뒤에야 볼트에 기록합니다. 실패하면 옛 값이 그대로 남습니다.")) : null,
     form.canary && ids.length > 1 ? h("div", { class: "muted" }, t("먼저 1대만 실행하고, 결과를 보여 드린 뒤 계속할지 묻습니다.")) : null,
     h("div", { class: "muted bt-note" }, t("실행한 내용은 ESS 로그에 파일 이름·크기·스크립트 해시만 남습니다. 명령 내용과 파일 내용은 남기지 않습니다.")));
-  const i = await modal(t("일괄 작업 시작"), body, [{ label: t("취소"), kind: "ghost" }, { label: t("시작"), kind: form.run.admin ? "danger" : "primary" }]);
+  const i = await modal(t("일괄 작업 시작"), body, [{ label: t("취소"), kind: "ghost" }, { label: t("시작"), kind: form.run.on || form.script.on ? "danger" : "primary" }]);
   if (i !== 1) return;
   // every chosen server is tried once; if even one cannot be logged in to, nothing is started
   failures = new Map();
@@ -241,11 +340,10 @@ function chooseTask(task: Task) {
   form.send.on = task === "send";
   form.run.on = task === "run";
   form.get.on = task === "get";
-  if (task === "get") form.get.dir = false;
+  form.script.on = task === "script";
 }
 
 function paintForm(main: HTMLElement, servers: Server[], repaint: () => void) {
-  const selected = servers.filter((s) => picked!.has(s.id));
   const fix = () => paintForm(main, servers, repaint);
 
   const sendBody = () => {
@@ -273,73 +371,63 @@ function paintForm(main: HTMLElement, servers: Server[], repaint: () => void) {
         field(t("소유자"), textInput(() => s.owner, (v) => (s.owner = v), t("(그대로)")), t("관리자 권한이 필요합니다"))));
   };
 
-  const runBody = () => {
-    const r = form.run;
-    const kind = (k: "text" | "file", label: string) => {
-      const rb = h("input", { type: "radio", name: "bt-kind", checked: r.kind === k }) as HTMLInputElement;
-      rb.addEventListener("change", () => { r.kind = k; fix(); });
-      return h("label", { class: "bt-radio" }, rb, label);
-    };
-    const input = r.kind === "text"
-      ? (() => {
-        const ta = h("textarea", { class: "bt-ta", rows: 4, placeholder: "cd /opt/chk && ./run.sh", spellcheck: false }) as HTMLTextAreaElement;
-        ta.value = r.command;
-        ta.addEventListener("input", () => (r.command = ta.value));
-        return ta;
-      })()
-      : h("div", {},
-        h("div", { class: "bt-row" },
-          h("button", { class: "btn small", type: "button", onclick: async () => {
-            try {
-              const got = await api.batchStage(false, t("실행할 스크립트 선택"));
-              if (got[0]) { if (r.script) void api.batchUnstage([r.script.id]); r.script = got[0]; fix(); }
-            } catch (e) { toast(errText(e), "err"); }
-          } }, t("스크립트 고르기…")),
-          r.script ? h("span", {}, `${r.script.name} `, h("span", { class: "muted" }, `${sizeText(r.script.size)} · SHA-256 ${r.script.sha256.slice(0, 12)}…`)) : h("span", { class: "muted" }, t("고른 파일이 없습니다"))),
-        h("div", { class: "bt-row" },
-          h("button", { class: "btn small ghost", type: "button", onclick: async () => {
-            try {
-              const got = await api.batchStage(true, t("스크립트와 같이 올릴 파일 선택"));
-              r.helpers = [...r.helpers, ...got.filter((g) => !r.helpers.some((x) => x.name === g.name))];
-              fix();
-            } catch (e) { toast(errText(e), "err"); }
-          } }, t("같이 쓸 파일 추가…")), h("span", { class: "muted" }, t("스크립트가 쓰는 설정·목록 파일 (선택)"))),
-        fileList(r.helpers, (f) => { r.helpers = r.helpers.filter((x) => x !== f); void api.batchUnstage([f.id]); fix(); }));
-    return h("div", {},
-      h("div", { class: "bt-row" }, kind("text", t("명령 입력")), kind("file", t("스크립트 파일"))),
-      input,
-      field(t("실행 위치 (서버의 폴더)"), textInput(() => r.cwd, (v) => (r.cwd = v), t("비워 두면 서버의 임시 폴더에서 실행하고 끝나면 지웁니다")), t("예: /opt/chk")),
-      h("div", { class: "bt-cols" },
-        field(t("제한 시간 (분)"), (() => {
-          const n = h("input", { type: "number", min: 1, max: 360, value: r.minutes, class: "bt-num" }) as HTMLInputElement;
-          n.addEventListener("input", () => (r.minutes = Math.max(1, Number(n.value) || 1)));
-          return n;
-        })(), t("넘으면 중단합니다")),
-        h("div", { class: "bt-admin" },
-          (() => {
-            const cb = h("input", { type: "checkbox", checked: r.admin, "data-admin": "1" }) as HTMLInputElement;
-            cb.addEventListener("change", () => { r.admin = cb.checked; fix(); });
-            return h("label", { class: "bt-radio" }, cb, t("관리자(sudo)로 실행"));
-          })())),
-      (() => {
-        const cb = h("input", { type: "checkbox", checked: form.get.on, "data-card": "get" }) as HTMLInputElement;
-        cb.addEventListener("change", () => { form.get.on = cb.checked; fix(); });
-        return h("div", { class: "bt-addon" }, h("label", { class: "bt-radio" }, cb, t("끝난 뒤 서버에 생긴 파일을 이 PC로 가져오기")), form.get.on ? getBody() : null);
-      })());
+  const minutes = (of: { minutes: number }) => field(t("제한 시간 (분)"), (() => {
+    const n = h("input", { type: "number", min: 1, max: 360, value: of.minutes, class: "bt-num" }) as HTMLInputElement;
+    n.addEventListener("input", () => (of.minutes = Math.max(1, Number(n.value) || 1)));
+    return n;
+  })(), t("넘으면 중단합니다"));
+
+  const pathsInput = (of: { paths: string }, placeholder: string) => {
+    const ta = h("textarea", { class: "bt-ta", rows: 3, placeholder, spellcheck: false }) as HTMLTextAreaElement;
+    ta.value = of.paths;
+    ta.addEventListener("input", () => (of.paths = ta.value));
+    return ta;
   };
 
-  const getBody = () => {
-    const g = form.get;
-    const fromRunFolder = form.run.on && !form.run.cwd.trim();
-    const ta = h("textarea", { class: "bt-ta", rows: 3, placeholder: "/opt/chk/*.txt\n/var/log/audit/summary.log", spellcheck: false }) as HTMLTextAreaElement;
-    ta.value = g.paths;
-    ta.addEventListener("input", () => (g.paths = ta.value));
-    const dirCb = h("input", { type: "checkbox", checked: g.dir, "data-dir": "1" }) as HTMLInputElement;
-    dirCb.addEventListener("change", () => { g.dir = dirCb.checked; fix(); });
+  const saveHint = () => h("div", { class: "muted bt-hint" }, t("시작할 때 이 PC의 저장 폴더를 고릅니다. 그 안에 일괄실행/날짜-시간/서버이름/ 으로 저장됩니다."));
+
+  const runBody = () => {
+    const r = form.run;
+    const ta = h("textarea", { class: "bt-ta", rows: 4, placeholder: "cd /opt/chk && ./run.sh", spellcheck: false }) as HTMLTextAreaElement;
+    ta.value = r.command;
+    ta.addEventListener("input", () => (r.command = ta.value));
     return h("div", {},
-      fromRunFolder ? h("label", { class: "bt-radio" }, dirCb, t("실행하는 동안 임시 폴더에 생긴 파일을 모두 가져오기")) : null,
-      field(t("가져올 파일 (한 줄에 하나, * ? 사용 가능)"), ta, t("절대 경로만. 한 파일 4 MB, 전체 8 MB, 200개까지 가져옵니다")),
-      h("div", { class: "muted bt-hint" }, t("시작할 때 이 PC의 저장 폴더를 고릅니다. 그 안에 일괄실행/날짜-시간/서버이름/ 으로 저장됩니다.")));
+      field(t("명령 입력"), ta, t("서버에 있는 스크립트는 경로를 적어 실행합니다. PC의 스크립트를 올려 돌리려면 [스크립트 작업]을 쓰세요.")),
+      field(t("실행 위치 (서버의 폴더)"), textInput(() => r.cwd, (v) => (r.cwd = v), t("비워 두면 서버의 임시 폴더에서 실행하고 끝나면 지웁니다")), t("예: /opt/chk")),
+      h("div", { class: "bt-cols" }, minutes(r)));
+  };
+
+  const getBody = () => h("div", {},
+    field(t("가져올 파일 (한 줄에 하나, * ? 사용 가능)"), pathsInput(form.get, "/opt/chk/*.txt\n/var/log/audit/summary.log"), t("절대 경로만. 한 파일 4 MB, 전체 8 MB, 200개까지 가져옵니다")),
+    saveHint());
+
+  const scriptBody = () => {
+    const s = form.script;
+    const collect = h("input", { type: "checkbox", checked: s.collect, "data-collect": "1" }) as HTMLInputElement;
+    collect.addEventListener("change", () => { s.collect = collect.checked; fix(); });
+    return h("div", {},
+      h("div", { class: "bt-row" },
+        h("button", { class: "btn small", type: "button", onclick: async () => {
+          try {
+            const got = await api.batchStage(false, t("실행할 스크립트 선택"));
+            if (got[0]) { if (s.script) void api.batchUnstage([s.script.id]); s.script = got[0]; fix(); }
+          } catch (e) { toast(errText(e), "err"); }
+        } }, t("스크립트 고르기…")),
+        s.script ? h("span", {}, `${s.script.name} `, h("span", { class: "muted" }, `${sizeText(s.script.size)} · SHA-256 ${s.script.sha256.slice(0, 12)}…`)) : h("span", { class: "muted" }, t("고른 파일이 없습니다"))),
+      h("div", { class: "bt-row" },
+        h("button", { class: "btn small ghost", type: "button", onclick: async () => {
+          try {
+            const got = await api.batchStage(true, t("스크립트와 같이 올릴 파일 선택"));
+            s.helpers = [...s.helpers, ...got.filter((g) => !s.helpers.some((x) => x.name === g.name))];
+            fix();
+          } catch (e) { toast(errText(e), "err"); }
+        } }, t("같이 쓸 파일 추가…")), h("span", { class: "muted" }, t("스크립트가 쓰는 설정·목록 파일 (선택)"))),
+      fileList(s.helpers, (f) => { s.helpers = s.helpers.filter((x) => x !== f); void api.batchUnstage([f.id]); fix(); }),
+      h("div", { class: "bt-addon" }, h("label", { class: "bt-radio" }, collect, t("스크립트가 임시 폴더에 만든 파일을 이 PC로 가져오기"))),
+      field(t("그 밖에 가져올 파일 (선택, 한 줄에 하나)"), pathsInput(s, "/var/tmp/report_*.txt"), t("임시 폴더 밖에 만드는 결과가 있으면 절대 경로로 적으세요")),
+      h("div", { class: "bt-cols" }, minutes(s)),
+      h("div", { class: "muted bt-hint" }, t("서버의 임시 폴더에 올려 실행하고, 끝나면 그 폴더를 지웁니다. 스크립트가 임시 폴더 밖에 만든 파일은 지우지 않습니다.")),
+      saveHint());
   };
 
   /** 일괄 회전: the keys and passwords ESS manages on the chosen servers, with who uses them and when they were changed. */
@@ -395,17 +483,20 @@ function paintForm(main: HTMLElement, servers: Server[], repaint: () => void) {
         h("span", { class: "bt-tile-i" }, icon), h("span", { class: "bt-tile-t" }, title), h("span", { class: "muted bt-tile-d" }, desc));
     clear(main);
     main.append(h("div", { class: "page bt-page" }, h("h1", {}, t("📜 일괄 작업")),
-      h("div", { class: "sub" }, t("서버 여러 대에 할 일을 고르세요. 서버는 왼쪽에서 고릅니다.")),
+      h("div", { class: "sub" }, t("서버 여러 대에 할 일을 고르세요. 서버는 왼쪽에서 고릅니다. 회전을 뺀 작업은 sudo(관리자 권한)를 쓸 수 있는 서버에서만 되고 root 권한으로 합니다.")),
       h("div", { class: "bt-tiles" },
-        tile("send", "📤", t("파일 보내기"), t("PC의 파일을 서버로 올립니다 (스크립트, 설정 파일 등)")),
-        tile("run", "▶", t("명령 실행"), t("명령을 적거나 스크립트 파일을 골라 서버에서 실행합니다")),
+        tile("send", "📤", t("파일 보내기"), t("PC의 파일을 서버의 원하는 폴더에 올립니다")),
+        tile("run", "▶", t("명령 실행"), t("명령을 적어 서버에서 실행합니다")),
         tile("get", "📥", t("파일 가져오기"), t("서버에 있는 파일을 이 PC로 가져옵니다 (서버마다 폴더가 따로 만들어집니다)")),
+        tile("script", "📜", t("스크립트 작업"), t("PC의 스크립트를 올려 실행하고, 결과 파일을 가져온 뒤 서버에서 지웁니다")),
         tile("rotate", "🔄", t("일괄 회전"), t("선택한 서버의 키와 비밀번호를 새 값으로 바꿉니다 (바꾼 날짜가 오래된 것부터 고를 수 있습니다)")))));
+    repaintLeft?.();
     void repaint;
     return;
   }
-  const taskInfo: Record<Task, [string, string]> = { send: ["📤", t("파일 보내기")], run: ["▶", t("명령 실행")], get: ["📥", t("파일 가져오기")], rotate: ["🔄", t("일괄 회전")] };
-  const body = form.task === "send" ? sendBody() : form.task === "run" ? runBody() : form.task === "rotate" ? rotateBody() : getBody();
+  if (needsSudo()) for (const id of picked!) checkSudo(id);
+  const taskInfo: Record<Task, [string, string]> = { send: ["📤", t("파일 보내기")], run: ["▶", t("명령 실행")], get: ["📥", t("파일 가져오기")], script: ["📜", t("스크립트 작업")], rotate: ["🔄", t("일괄 회전")] };
+  const body = form.task === "send" ? sendBody() : form.task === "run" ? runBody() : form.task === "rotate" ? rotateBody() : form.task === "script" ? scriptBody() : getBody();
   const head = h("div", { class: "bt-task-h" },
     h("button", { class: "btn small ghost", type: "button", id: "bt-back", onclick: () => { form.task = null; fix(); } }, t("← 작업 고르기")),
     h("span", { class: "bt-card-t" }, `${taskInfo[form.task][0]} ${taskInfo[form.task][1]}`));
@@ -423,10 +514,9 @@ function paintForm(main: HTMLElement, servers: Server[], repaint: () => void) {
       return h("label", { class: "bt-radio" }, cb, t("한 대라도 실패하면 아직 시작하지 않은 서버는 건너뛰기"));
     })());
 
-  const go = h("button", { class: "btn primary", type: "button", id: "bt-start", disabled: !selected.length || checking },
-    checking ? t("접속 확인 중…") : selected.length ? t("선택한 {0}대에서 시작…", selected.length) : t("왼쪽에서 서버를 고르세요"));
-  go.onclick = () => void start(servers.filter((s) => picked!.has(s.id)).map((s) => s.id));
-  if (form.task === "rotate") { const n = rotateTicked().length; go.disabled = !n || checking; go.textContent = checking ? t("접속 확인 중…") : n ? t("선택한 {0}개 회전…", n) : t("회전할 항목을 고르세요"); }
+  const [can, label] = startState();
+  const go = h("button", { class: "btn primary", type: "button", id: "bt-start", disabled: !can }, label);
+  go.onclick = () => void start(targets());
 
   clear(main);
   const failBox = failures.size
@@ -436,7 +526,10 @@ function paintForm(main: HTMLElement, servers: Server[], repaint: () => void) {
     : null;
   main.append(h("div", { class: "page bt-page" }, h("h1", {}, t("📜 일괄 작업")),
     h("div", { class: "sub" }, t("서버 여러 대에 할 일을 고르세요. 서버는 왼쪽에서 고릅니다.")),
-    ...(failBox ? [failBox] : []), head, taskBox, safe, h("div", { class: "bt-go" }, go)));
+    ...(failBox ? [failBox] : []), head,
+    ...(needsSudo() ? [h("div", { class: "muted bt-hint" }, t("sudo(관리자 권한)를 쓸 수 있는 서버에서만 되고, root 권한으로 합니다."))] : []),
+    taskBox, safe, h("div", { class: "bt-go" }, go)));
+  repaintLeft?.();
   void repaint;
 }
 
@@ -558,14 +651,9 @@ let repaintLeft: (() => void) | null = null;
 function refreshStart() {
   const b = document.querySelector<HTMLButtonElement>("#bt-start");
   if (!b || !picked) return;
-  if (form.task === "rotate") {
-    const n = rotateTicked().length;
-    b.disabled = !n || checking;
-    b.textContent = checking ? t("접속 확인 중…") : n ? t("선택한 {0}개 회전…", n) : t("회전할 항목을 고르세요");
-    return;
-  }
-  b.disabled = !picked.size || checking;
-  b.textContent = checking ? t("접속 확인 중…") : picked.size ? t("선택한 {0}대에서 시작…", picked.size) : t("왼쪽에서 서버를 고르세요");
+  const [can, label] = startState();
+  b.disabled = !can;
+  b.textContent = label;
 }
 
 /** Open 일괄 작업 on 일괄 회전 with everything that is due ticked (from the dashboard and the menu badge). */
@@ -593,6 +681,8 @@ export function renderBatch(container: HTMLElement, ov: Overview) {
   if (!picked) picked = presetAll ? new Set(servers.filter((s) => !s.ask_login).map((s) => s.id)) : new Set();
   presetAll = false;
   for (const id of [...picked]) if (!servers.some((s) => s.id === id)) picked.delete(id);
+  // opening the page again asks anew where it was not settled (rights may have been given since)
+  for (const [id, x] of [...sudo]) if (x.state !== "ok" && x.state !== "checking") sudo.delete(id);
 
   const listEl = h("div", { class: "bt-list" });
   const main = h("div", { class: "lg-main sr-main ops-main" });
@@ -602,24 +692,41 @@ export function renderBatch(container: HTMLElement, ov: Overview) {
     clear(listEl);
     const locked = !!run && !run.finished;
     const shown = servers.filter((s) => !filter || s.name.toLowerCase().includes(filter.toLowerCase()) || s.host.toLowerCase().includes(filter.toLowerCase()) || s.tags.some((x) => x.toLowerCase().includes(filter.toLowerCase())));
+    const off = (id: string) => needsSudo() && sudo.get(id)?.state === "no";
     const all = h("input", { type: "checkbox", id: "bt-all", disabled: locked }) as HTMLInputElement;
-    const n = shown.filter((s) => picked!.has(s.id)).length;
-    all.checked = shown.length > 0 && n === shown.length;
-    all.indeterminate = n > 0 && n < shown.length;
-    all.addEventListener("change", () => { for (const s of shown) { if (all.checked) picked!.add(s.id); else picked!.delete(s.id); } paintLeft(); if (!run) { if (form.task === "rotate") repaintRight?.(); else refreshStart(); } });
+    const usable = shown.filter((s) => !off(s.id));
+    const n = usable.filter((s) => picked!.has(s.id)).length;
+    all.checked = usable.length > 0 && n === usable.length;
+    all.indeterminate = n > 0 && n < usable.length;
+    const picksChanged = () => {
+      if (needsSudo() && !run) for (const id of picked!) checkSudo(id);
+      paintLeft();
+      if (!run) { if (form.task === "rotate") repaintRight?.(); else refreshStart(); }
+    };
+    // unticking a server that could not be settled forgets the answer, so ticking it again asks again
+    const forget = (id: string) => { const x = sudo.get(id)?.state; if (x === "password" || x === "error") sudo.delete(id); };
+    all.addEventListener("change", () => { for (const s of usable) { if (all.checked) picked!.add(s.id); else { picked!.delete(s.id); forget(s.id); } } picksChanged(); });
     const search = h("input", { type: "search", class: "bt-search", placeholder: t("서버 찾기"), value: filter, disabled: locked }) as HTMLInputElement;
     search.addEventListener("input", () => { filter = search.value; const pos = search.selectionStart; paintLeft(); const s2 = listEl.querySelector<HTMLInputElement>(".bt-search"); s2?.focus(); if (pos !== null) s2?.setSelectionRange(pos, pos); });
     listEl.append(search, h("label", { class: "bt-pickrow bt-all" }, all, h("span", {}, t("전체 선택")), h("span", { class: "muted" }, `${picked!.size}/${servers.length}`)));
     for (const s of shown) {
-      const cb = h("input", { type: "checkbox", disabled: locked, "data-server": s.name }) as HTMLInputElement;
-      cb.checked = picked!.has(s.id);
+      const no = off(s.id);
+      const cb = h("input", { type: "checkbox", disabled: locked || no, "data-server": s.name }) as HTMLInputElement;
+      cb.checked = picked!.has(s.id) && !no;
       cb.addEventListener("change", () => {
-        if (cb.checked) picked!.add(s.id); else { picked!.delete(s.id); if (failures.delete(s.id)) repaintRight?.(); }
-        paintLeft(); if (!run) { if (form.task === "rotate") repaintRight?.(); else refreshStart(); }
+        if (cb.checked) picked!.add(s.id); else { picked!.delete(s.id); forget(s.id); if (failures.delete(s.id)) repaintRight?.(); }
+        picksChanged();
       });
       const bad = failures.get(s.id);
-      listEl.append(h("label", { class: "bt-pickrow" }, cb, h("span", { class: "bt-sname" }, s.name),
-        bad ? h("span", { class: "bt-bang", title: `${bad.user ? `${bad.user} — ` : ""}${bad.reason}`, "data-bang": s.name }, "!") : null, h("span", { class: "muted bt-addr" }, s.port && s.port !== 22 ? `${s.host}:${s.port}` : s.host)));
+      const x = needsSudo() && !locked && (picked!.has(s.id) || no) ? sudo.get(s.id) : undefined;
+      const mark = !x ? null
+        : x.state === "checking" ? h("span", { class: "muted bt-sudo" }, t("확인 중"))
+        : x.state === "ok" ? h("span", { class: "bt-sudo ok", title: t("관리자 권한을 쓸 수 있습니다") }, "sudo")
+        : x.state === "no" ? h("span", { class: "bt-sudo no" }, t("sudo 없음"))
+        : x.state === "password" ? h("button", { class: "bt-sudo ask", type: "button", "data-ask": s.name, onclick: (e: Event) => { e.preventDefault(); void askSudo(s); } }, t("sudo 비밀번호"))
+        : h("span", { class: "bt-bang", title: x.why, "data-bang": s.name }, "!");
+      listEl.append(h("label", { class: no ? "bt-pickrow bt-no" : "bt-pickrow", title: no ? t("sudo(관리자 권한)를 쓸 수 없는 계정이라 이 작업에는 쓸 수 없습니다") : "" }, cb, h("span", { class: "bt-sname" }, s.name),
+        bad ? h("span", { class: "bt-bang", title: `${bad.user ? `${bad.user} — ` : ""}${bad.reason}`, "data-bang": s.name }, "!") : mark, h("span", { class: "muted bt-addr" }, s.port && s.port !== 22 ? `${s.host}:${s.port}` : s.host)));
     }
   };
   repaintLeft = paintLeft;

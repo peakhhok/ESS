@@ -246,7 +246,8 @@ pub fn build_script(spec: &BatchSpec, run_id: &str) -> Result<String> {
             }
         }
         let policy = send.if_exists.unwrap_or(IfExists::Backup);
-        s.push_str(&format!("ESS_DEST={}\nmkdir -p \"$ESS_DEST\" || {{ echo ESS_FAIL=dest; echo ESS_END; cd /; rm -rf \"$ESS_D\"; exit 0; }}\n", sq(&send.dest)));
+        s.push_str("mkd() { [ -d \"$1\" ] && return 0; mkd \"$(dirname \"$1\")\" || return 1; (umask 022; mkdir \"$1\") 2>/dev/null || [ -d \"$1\" ] || return 1; ESS_O=$(stat -c %u:%g \"$(dirname \"$1\")\" 2>/dev/null); [ -z \"$ESS_O\" ] || chown \"$ESS_O\" \"$1\" 2>/dev/null; return 0; }\n");
+        s.push_str(&format!("ESS_DEST={}\nmkd \"$ESS_DEST\" || {{ echo ESS_FAIL=dest; echo ESS_END; cd /; rm -rf \"$ESS_D\"; exit 0; }}\n", sq(&send.dest)));
         for (i, (n, d)) in send.files.iter().enumerate() {
             let stage = format!(".ess-put-{i}");
             s.push_str(&format!("dec > {} <<'{end}'\n{}\n{end}\n", sq(&stage), wrap76(d)));
@@ -254,13 +255,19 @@ pub fn build_script(spec: &BatchSpec, run_id: &str) -> Result<String> {
             let target = format!("\"$ESS_DEST\"/{}", sq(n));
             s.push_str(&format!("ESS_P={target}\n"));
             if let Some((dir, _)) = n.rsplit_once('/') {
-                s.push_str(&format!("mkdir -p \"$ESS_DEST\"/{}\n", sq(dir)));
+                s.push_str(&format!("mkd \"$ESS_DEST\"/{}\n", sq(dir)));
             }
-            let backup = if policy == IfExists::Backup { "[ -e \"$ESS_P\" ] && cp -p \"$ESS_P\" \"$ESS_P.ess-bak-$(date +%Y%m%d%H%M%S)\" 2>/dev/null; " } else { "" };
-            let chown = send.owner.as_ref().map(|o| format!("chown {} \"$ESS_TMP\" 2>/dev/null && ", sq(o))).unwrap_or_default();
+            // the backup name is made new: a link someone put there is not written through
+            let backup = if policy == IfExists::Backup { "if [ -e \"$ESS_P\" ]; then ESS_B=\"$ESS_P.ess-bak-$(date +%Y%m%d%H%M%S)\"; [ ! -L \"$ESS_B\" ] || rm -f \"$ESS_B\"; cp -p \"$ESS_P\" \"$ESS_B\" 2>/dev/null; fi; " } else { "" };
+            let chown = match &send.owner {
+                Some(o) => format!("chown {} \"$ESS_TMP\" 2>/dev/null && ", sq(o)),
+                // written as root: a replaced file keeps its owner, a new one belongs to whoever owns the folder
+                None if spec.admin => "{ ESS_O=$(stat -c %u:%g \"$ESS_P\" 2>/dev/null || stat -c %u:%g \"$(dirname \"$ESS_P\")\" 2>/dev/null); [ -z \"$ESS_O\" ] || chown \"$ESS_O\" \"$ESS_TMP\" 2>/dev/null || true; } && ".to_string(),
+                None => String::new(),
+            };
             let exists = if policy == IfExists::Skip { "[ -e \"$ESS_P\" ] || [ -L \"$ESS_P\" ]" } else { "false" };
             s.push_str(&format!(
-                "if {exists}; then echo ESS_PUT={lbl}\\ skipped; else ESS_TMP=\"$ESS_P.ess-tmp.$$\"; {backup}if cp {stage} \"$ESS_TMP\" 2>/dev/null && chmod {mode} \"$ESS_TMP\" && {chown}mv -f \"$ESS_TMP\" \"$ESS_P\" 2>/dev/null; then echo ESS_PUT={lbl}\\ ok; else rm -f \"$ESS_TMP\"; echo ESS_PUT={lbl}\\ failed; fi; fi\n",
+                "if {exists}; then echo ESS_PUT={lbl}\\ skipped; else {backup}ESS_TMP=$(mktemp \"$ESS_P.ess-tmp.XXXXXX\" 2>/dev/null); if [ -n \"$ESS_TMP\" ] && cp {stage} \"$ESS_TMP\" 2>/dev/null && {chown}chmod {mode} \"$ESS_TMP\" && mv -f \"$ESS_TMP\" \"$ESS_P\" 2>/dev/null; then echo ESS_PUT={lbl}\\ ok; else rm -f \"$ESS_TMP\"; echo ESS_PUT={lbl}\\ failed; fi; fi\n",
                 stage = sq(&stage)
             ));
         }

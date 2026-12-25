@@ -1230,7 +1230,8 @@ fn as_root(payload: &str, with_password: bool) -> String {
     // that is `\r\n`, and a shell on the server then fails on every line ("$'\r': command not found", "syntax error near `do\r`").
     let payload = &crate::cwd::lf(payload);
     assert!(!payload.contains("ESS_PAYLOAD\n"), "payload must not contain the heredoc terminator");
-    sh_c(&format!(
+    // `run` hands this to `sh` over stdin: it is never an argument of a program, which may hold 128 KiB only
+    format!(
         r#"t=$(mktemp) || exit 1
 cat > "$t" <<'ESS_PAYLOAD'
 {payload}ESS_PAYLOAD
@@ -1240,7 +1241,7 @@ else {sudo} sh -c 'echo; echo {ROOT_OUT}; exec sh "$1" </dev/null' sh "$t" 2>&1;
 echo "ESS_RC=$?"
 rm -f "$t"
 "#
-    ))
+    )
 }
 
 /// Result of one root payload: its output lines, or why we could not become root.

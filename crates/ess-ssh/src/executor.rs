@@ -41,31 +41,45 @@ pub(crate) struct Output {
 }
 
 const MAX_OUTPUT: usize = 16 * 1024 * 1024;
+const LARGE: usize = 64 * 1024;
 
 /// Runs `command` (plain `sh`) on the server, whatever the account's login shell is.
 pub(crate) async fn run<H>(handle: &Handle<H>, command: &str, stdin: &[u8], timeout: std::time::Duration) -> Result<Output>
 where
     H: russh::client::Handler,
 {
-    let (line, input) = portable(command, stdin);
+    let (line, input) = portable(command, stdin, false);
     let out = send(handle, &line, &input, false, timeout).await?;
     if !wants_terminal(&out) {
         return Ok(out);
     }
     // sudo with `requiretty` (RHEL 6, hardened servers) refused before doing anything: the same again on a terminal
-    let (line, input) = portable(&on_terminal(command, stdin), stdin);
+    let (line, input) = portable(&on_terminal(command, stdin), stdin, true);
     send(handle, &line, &input, true, timeout).await
 }
 
 /// What goes over SSH for `command`. The server hands an `exec` request to the account's login shell, which may be csh or
 /// fish and cannot read `sh` syntax. So the script goes over stdin and the command line is one every shell reads the same
 /// way: `dd` takes exactly the script's bytes and leaves the rest (a sudo password) for the script to read.
-fn portable(command: &str, stdin: &[u8]) -> (String, Zeroizing<Vec<u8>>) {
+///
+/// A large script (files to send travel inside it) would take `dd` millions of reads, so there the input goes first and
+/// `cat` takes all the rest. That needs the end of the stream, which a terminal (`terminal`) does not have.
+fn portable(command: &str, stdin: &[u8], terminal: bool) -> (String, Zeroizing<Vec<u8>>) {
     let one_word = command.starts_with("echo ") && !command.trim_end().contains(['\n', ';', '$', '(']);
     if command == "sh -s" || one_word {
         return (command.to_string(), Zeroizing::new(stdin.to_vec()));
     }
     let mut input = Zeroizing::new(Vec::with_capacity(command.len() + stdin.len()));
+    if command.len() > LARGE && !terminal {
+        input.extend_from_slice(stdin);
+        input.extend_from_slice(command.as_bytes());
+        let line = if stdin.is_empty() {
+            r#"sh -c 'eval "$(cat)"'"#.to_string()
+        } else {
+            format!(r#"sh -c '_in=$(dd bs=1 count={} 2>/dev/null; echo x); _cmd=$(cat); printf %s "${{_in%x}}" | eval "$_cmd"'"#, stdin.len())
+        };
+        return (line, input);
+    }
     input.extend_from_slice(command.as_bytes());
     input.extend_from_slice(stdin);
     (format!(r#"sh -c 'eval "$(dd bs=1 count={} 2>/dev/null)"'"#, command.len()), input)
@@ -249,14 +263,14 @@ impl RemoteExecutor for SshExecutor {
 mod tests {
     #[test]
     fn the_command_line_reads_the_same_in_every_login_shell() {
-        let (line, input) = super::portable("if true; then\n  echo 'a'\nfi\n", b"pw\n");
+        let (line, input) = super::portable("if true; then\n  echo 'a'\nfi\n", b"pw\n", false);
         assert_eq!(line, r#"sh -c 'eval "$(dd bs=1 count=28 2>/dev/null)"'"#);
         assert_eq!(&input[..], b"if true; then\n  echo 'a'\nfi\npw\n");
         // nothing csh or fish treat specially outside or inside their single quotes
         assert!(!line.contains(['\n', '!', '\\']));
-        assert_eq!(super::portable("sh -s", b"x").0, "sh -s");
-        assert_eq!(super::portable("echo ESS_OK\n", b"").0, "echo ESS_OK\n");
-        assert_ne!(super::portable("echo a; b", b"").0, "echo a; b");
+        assert_eq!(super::portable("sh -s", b"x", false).0, "sh -s");
+        assert_eq!(super::portable("echo ESS_OK\n", b"", false).0, "echo ESS_OK\n");
+        assert_ne!(super::portable("echo a; b", b"", false).0, "echo a; b");
     }
 
     #[cfg(unix)]
@@ -276,13 +290,20 @@ mod tests {
         };
         let script = "read -r p\ncat <<'E'\nit's $HOME\nE\nprintf '%s\\n' \"got $p\"\nexit 3\n";
         let secret = b"a%s \\b'c\n";
-        let (line, input) = super::portable(script, secret);
+        let (line, input) = super::portable(script, secret, false);
         assert_eq!(run(&line, &input), (Some(3), "it's $HOME\ngot a%s \\b'c\n".into()));
         // the variant for a terminal gives the command the same input, from a pipe that ends
-        let (line, input) = super::portable(&super::on_terminal("read -r p; printf '%s\\n' \"got $p\"; cat; echo end", secret), secret);
+        let (line, input) = super::portable(&super::on_terminal("read -r p; printf '%s\\n' \"got $p\"; cat; echo end", secret), secret, true);
         assert_eq!(run(&line, &input), (Some(0), "got a%s \\b'c\nend\n".into()));
-        let (line, input) = super::portable(&super::on_terminal("cat; echo end", b""), b"");
+        let (line, input) = super::portable(&super::on_terminal("cat; echo end", b""), b"", true);
         assert_eq!(run(&line, &input), (Some(0), "end\n".into()));
+        // a large script (files travel inside it) reaches the shell whole, and its input is still its own
+        let large = format!("{}read -r p\nprintf '%s\\n' \"got $p\"\nexit 3\n", "# 0123456789012345678901234567890123456789\n".repeat(200_000));
+        let (line, input) = super::portable(&large, secret, false);
+        assert!(line.contains("_cmd=$(cat)") && !line.contains(['\n', '!', '\\']), "{line}");
+        assert_eq!(run(&line, &input), (Some(3), "got a%s \\b'c\n".into()));
+        let (line, input) = super::portable(&large, b"", false);
+        assert_eq!(run(&line, &input), (Some(3), "got \n".into()));
     }
 
     #[test]

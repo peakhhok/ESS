@@ -1717,7 +1717,6 @@ pre.folded { max-height: none !important; overflow: hidden !important; }
 .bt-hint { font-size: 12px; }
 .bt-ta { width: 100%; box-sizing: border-box; font-family: var(--mono, ui-monospace, monospace); font-size: 12.5px; margin-top: 8px; resize: vertical; }
 .bt-radio { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; white-space: nowrap; }
-.bt-admin { display: flex; flex-direction: column; gap: 4px; margin-top: 8px; }
 .bt-num { max-width: 100px; }
 .bt-files { display: flex; flex-direction: column; gap: 2px; margin-top: 6px; max-height: 160px; overflow: auto; }
 .bt-file { display: flex; align-items: center; gap: 10px; font-size: 13px; }
@@ -1744,6 +1743,12 @@ pre.folded { max-height: none !important; overflow: hidden !important; }
 .bt-all { font-weight: 600; border-bottom: 1px solid var(--line); border-radius: 0; margin-bottom: 4px; }
 .bt-sname { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; flex: 1; }
 .bt-addr { font-size: 11px; white-space: nowrap; }
+.bt-pickrow.bt-no { cursor: default; opacity: .5; }
+.bt-pickrow.bt-no:hover { background: none; }
+.bt-sudo { font-size: 10.5px; white-space: nowrap; border: 1px solid var(--line); border-radius: 999px; padding: 0 6px; line-height: 1.7; }
+.bt-sudo.ok { color: var(--accent); border-color: currentColor; }
+.bt-sudo.ask { background: none; font-family: inherit; color: var(--warn); border-color: currentColor; cursor: pointer; }
+.bt-sudo.no { color: var(--warn); border-color: currentColor; }
 .bt-run-h { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin: 6px 0; }
 .bt-run-t { font-weight: 700; }
 .bt-canary { margin: 12px 0; }
