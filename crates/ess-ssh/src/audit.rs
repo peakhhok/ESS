@@ -295,7 +295,7 @@ done
   done
 done | head -10
 if have timeout; then T="timeout 20"; else T=; fi
-$T find / -xdev -type f -perm -4000 2>/dev/null | grep -vE '^/(usr/)?(s?bin|lib(exec|64)?)/|^/usr/lib' | head -10 | sed 's/^/ESS_SUID_ODD=/'
+{ { $T find / -xdev -type f -perm -4000 2>/dev/null; case $? in 124|127|143) echo ESS_SUID_PARTIAL=1 >&3 ;; esac; } | grep -vE '^/(usr/)?(s?bin|lib(exec|64)?)/|^/usr/lib' | head -10 | sed 's/^/ESS_SUID_ODD=/'; } 3>&1
 
 echo ESS_STAGE=permissions
 # --- login protection ---
@@ -573,6 +573,8 @@ pub(crate) struct Facts {
     pub world_writable: Vec<String>,
     pub ssh_dirs: Vec<SshDir>,
     pub suid_odd: Vec<String>,
+    /// The search for them was cut off (time limit, or no `find`): "none found" means nothing then.
+    pub suid_partial: bool,
     pub login_defs: BTreeMap<String, String>,
     pub pwq: BTreeMap<String, String>,
     pub pwq_pam: bool,
@@ -837,6 +839,7 @@ pub(crate) fn parse_facts(out: &str) -> Facts {
                 }
             }
             "ESS_SUID_ODD" => f.suid_odd.push(v),
+            "ESS_SUID_PARTIAL" => f.suid_partial = true,
             "ESS_FAILLOCK_BIN" => f.faillock_bin = true,
             "ESS_FAILLOCK_CONF" | "ESS_FAILLOCK_OPT" => {
                 if let Some((a, b)) = v.split_once('=') {
@@ -1602,6 +1605,8 @@ fn accounts_section(f: &Facts, login_user: &str) -> Section {
     tagged(&mut c, 24, |c| extra::login_file_checks(f, c));
     if !f.suid_odd.is_empty() {
         c.push(check(Grade::Warn, "일반적인 위치 밖에 setuid 파일이 있습니다", f.suid_odd.join("\n")).fix("직접 설치한 프로그램이 아니라면 확인하세요. 필요 없으면 sudo chmod u-s 파일").kisa(23));
+    } else if f.suid_partial {
+        c.push(check(Grade::Unknown, "일반적인 위치 밖의 setuid 파일을 다 찾아보지 못했습니다", "디스크 검색이 제한 시간 안에 끝나지 않았거나 find 가 없습니다. '없음'이 아니라 '확인 못 함'입니다."));
     }
     Section { id: "accounts".into(), title: "계정 · 권한".into(), checks: c }
 }
@@ -2689,6 +2694,15 @@ ESS_SYSCTL=kernel.randomize_va_space 2\nESS_NTP=yes\nESS_APPARMOR=1\nESS_END\n";
         assert!(find("").iter().any(|(g, t)| *g == Grade::Info && t.contains("자동 업데이트가 설치되어 있지 않습니다")));
         assert!(find("ESS_UNATT_BIN=1\n").iter().any(|(g, t)| *g == Grade::Warn && t.contains("yum-cron") && t.contains("적용하지 않습니다")));
         assert!(find("ESS_UNATT_BIN=1\nESS_UNATT_ON=yum-cron\n").iter().any(|(g, t)| *g == Grade::Good && t.contains("yum-cron")));
+    }
+
+    #[test]
+    fn a_setuid_search_that_was_cut_off_is_unknown_not_clean() {
+        let report = |extra: &str| build_report(&parse_facts(&format!("ESS_UID=0\nESS_BEGIN\n{extra}ESS_END\n")), None, None, Admin::Sudo, true, "hhok", vec![]);
+        let grade = |r: &SecurityReport| find(r, "accounts", "setuid").map(|c| c.grade);
+        assert_eq!(grade(&report("")), None);
+        assert_eq!(grade(&report("ESS_SUID_PARTIAL=1\n")), Some(Grade::Unknown));
+        assert_eq!(grade(&report("ESS_SUID_PARTIAL=1\nESS_SUID_ODD=/opt/odd/su2\n")), Some(Grade::Warn), "what was found still counts");
     }
 
     #[test]

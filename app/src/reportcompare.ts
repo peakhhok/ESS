@@ -38,6 +38,8 @@ const isProblem = (g: Grade) => g === "bad" || g === "warn";
 
 const code = (title: string) => title.match(/^([UW]-\d{2})/)?.[1] ?? null;
 const command = (c: SecurityCheck) => c.evidence?.command.replace(/^sudo /, "") ?? null;
+/** The report's searches over the disks ran out of time (U-15 is where it says so), so "no such file" is not known. */
+const searchCut = (r: SecurityReport) => r.sections.some((s) => s.checks.some((c) => c.grade === "unknown" && code(c.title) === "U-15"));
 
 const lines = (text: string) => text.split("\n").map((x) => x.trim()).filter(Boolean);
 const onlyIn = (a: string[], b: string[]) => { const other = new Set(b); return a.filter((x) => !other.has(x)); };
@@ -100,7 +102,8 @@ function compareChecks(prev: SecurityReport, cur: SecurityReport, out: Change[])
       // only one report has it
       const c = (x ?? y)!;
       // was the other report able to see this at all?
-      const blind = otherKind || !a || !b || (x ? !cur.privileged && prev.privileged : !prev.privileged && cur.privileged);
+      // (reports from before this version do not say so for the setuid search itself)
+      const blind = otherKind || !a || !b || (x ? !cur.privileged && prev.privileged : !prev.privileged && cur.privileged) || (/setuid/i.test(c.title) && searchCut(x ? cur : prev));
       if (c.grade === "unknown" || (blind && isProblem(c.grade))) push("unknown");
       else if (isProblem(c.grade)) push(y ? "worse" : "better");
       else push("changed");
