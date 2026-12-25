@@ -19,7 +19,7 @@ interface Form {
   run: { on: boolean; command: string; cwd: string; minutes: number };
   get: { on: boolean; paths: string };
   /** 스크립트 작업: a script of this PC, run in a temporary folder of the server that is removed afterwards. */
-  script: { on: boolean; script: BatchStaged | null; helpers: BatchStaged[]; collect: boolean; paths: string; minutes: number };
+  script: { on: boolean; script: BatchStaged | null; helpers: BatchStaged[]; minutes: number };
   /** 일괄 회전: which kinds are listed, what was ticked, and what the servers have (cached per server). */
   rotate: { keys: boolean; passwords: boolean; sel: Set<string>; cache: Map<string, RotateItem[]>; loading: boolean; error: string; dueFirst: boolean };
   canary: boolean;
@@ -31,7 +31,7 @@ const form: Form = {
   send: { on: false, files: [], dest: "", ifExists: "skip", mode: "", owner: "" },
   run: { on: false, command: "", cwd: "", minutes: 5 },
   get: { on: false, paths: "" },
-  script: { on: false, script: null, helpers: [], collect: true, paths: "", minutes: 10 },
+  script: { on: false, script: null, helpers: [], minutes: 10 },
   rotate: { keys: true, passwords: true, sel: new Set(), cache: new Map(), loading: false, error: "", dueFirst: false },
   canary: true,
   stopOnFail: false,
@@ -201,7 +201,7 @@ function whatLines(): string[] {
   if (form.get.on) out.push(t("📥 파일을 가져옵니다"));
   if (form.script.on) {
     out.push(t("📜 스크립트를 올려 실행합니다"));
-    if (form.script.collect || pathLines(form.script.paths).length) out.push(t("📥 결과 파일을 가져옵니다"));
+    out.push(t("📥 스크립트가 만든 파일을 가져옵니다"));
     out.push(t("🧹 올린 파일과 임시 폴더를 지웁니다"));
   }
   return out;
@@ -235,8 +235,8 @@ function buildJob(servers: string[]): BatchJob {
     timeout_secs: Math.max(1, Math.round((sc.on ? sc.minutes : r.minutes) * 60)),
     admin: true,
     sudo_password: null,
-    collect_dir: sc.on && sc.collect,
-    collect_paths: form.get.on ? pathLines(form.get.paths) : sc.on ? pathLines(sc.paths) : [],
+    collect_dir: sc.on,
+    collect_paths: form.get.on ? pathLines(form.get.paths) : [],
     send: form.send.on ? { dest: form.send.dest.trim(), if_exists: form.send.ifExists, mode: form.send.mode.trim() || null, owner: form.send.owner.trim() || null, file_ids: form.send.files.map((x) => x.id) } : null,
     canary: form.canary,
     stop_on_fail: form.stopOnFail,
@@ -262,7 +262,7 @@ async function start(idsIn: string[]) {
   if (bad) { toast(bad, "err"); return; }
   const lines = whatLines();
   const left = rot ? 0 : [...(picked ?? [])].filter((id) => sudo.get(id)?.state === "no").length;
-  const fetch = form.get.on ? pathLines(form.get.paths) : form.script.on ? pathLines(form.script.paths) : [];
+  const fetch = form.get.on ? pathLines(form.get.paths) : [];
   const body = h("div", {},
     h("div", {}, t("서버 {0}대에서 아래 일을 합니다.", ids.length)),
     h("ul", { class: "bt-confirm" }, ...lines.map((l) => h("li", {}, l))),
@@ -403,8 +403,6 @@ function paintForm(main: HTMLElement, servers: Server[], repaint: () => void) {
 
   const scriptBody = () => {
     const s = form.script;
-    const collect = h("input", { type: "checkbox", checked: s.collect, "data-collect": "1" }) as HTMLInputElement;
-    collect.addEventListener("change", () => { s.collect = collect.checked; fix(); });
     return h("div", {},
       h("div", { class: "bt-row" },
         h("button", { class: "btn small", type: "button", onclick: async () => {
@@ -423,10 +421,8 @@ function paintForm(main: HTMLElement, servers: Server[], repaint: () => void) {
           } catch (e) { toast(errText(e), "err"); }
         } }, t("같이 쓸 파일 추가…")), h("span", { class: "muted" }, t("스크립트가 쓰는 설정·목록 파일 (선택)"))),
       fileList(s.helpers, (f) => { s.helpers = s.helpers.filter((x) => x !== f); void api.batchUnstage([f.id]); fix(); }),
-      h("div", { class: "bt-addon" }, h("label", { class: "bt-radio" }, collect, t("스크립트가 임시 폴더에 만든 파일을 이 PC로 가져오기"))),
-      field(t("그 밖에 가져올 파일 (선택, 한 줄에 하나)"), pathsInput(s, "/var/tmp/report_*.txt"), t("임시 폴더 밖에 만드는 결과가 있으면 절대 경로로 적으세요")),
       h("div", { class: "bt-cols" }, minutes(s)),
-      h("div", { class: "muted bt-hint" }, t("서버의 임시 폴더에 올려 실행하고, 끝나면 그 폴더를 지웁니다. 스크립트가 임시 폴더 밖에 만든 파일은 지우지 않습니다.")),
+      h("div", { class: "muted bt-hint" }, t("서버의 임시 폴더에 올려 실행합니다. 스크립트가 그 폴더에 새로 만들거나 고친 파일은 알아서 가져오고, 끝나면 폴더를 지웁니다. 다른 폴더에 만든 파일은 가져오지도 지우지도 않습니다.")),
       saveHint());
   };
 

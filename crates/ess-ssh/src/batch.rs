@@ -226,6 +226,11 @@ pub fn build_script(spec: &BatchSpec, run_id: &str) -> Result<String> {
         write(&mut s, n, d);
         skip_names.push(n.clone());
     }
+    if spec.collect_dir {
+        for (i, n) in skip_names.iter().enumerate() {
+            s.push_str(&format!("ESS_S{i}=$(cksum < {} 2>/dev/null)\n", sq(n)));
+        }
+    }
     // ---- sending files
     if let Some(send) = &spec.send {
         if !abs_ok(&send.dest) {
@@ -297,8 +302,9 @@ pub fn build_script(spec: &BatchSpec, run_id: &str) -> Result<String> {
     s.push_str("[ \"$(wc -c < \"$ESS_D.out\" | tr -d ' ')\" -gt 1000000 ] && echo ESS_OUT_CUT=1\n");
     if spec.collect_dir && spec.cwd.is_none() {
         s.push_str("find . -type f 2>/dev/null | sort | while IFS= read -r f; do\n  f=${f#./}\n  case \"$f\" in\n");
-        for n in &skip_names {
-            s.push_str(&format!("    {}) continue;;\n", sq(n)));
+        // what was sent stays behind, unless the script wrote into it
+        for (i, n) in skip_names.iter().enumerate() {
+            s.push_str(&format!("    {}) [ \"$(cksum < \"$f\" 2>/dev/null)\" = \"$ESS_S{i}\" ] && continue;;\n", sq(n)));
         }
         s.push_str("    .ess-put-*) continue;;\n  esac\n  emit \"$f\" \"./$f\"\ndone\n");
         // the loop above runs in a subshell in some shells: the totals are enforced per file inside it, which is what matters
@@ -434,8 +440,8 @@ mod tests {
     #[test]
     fn a_script_runs_in_its_own_folder_and_what_it_creates_there_comes_back() {
         let spec = BatchSpec {
-            script: Some(("run.sh".into(), b"#!/bin/sh\necho hello; echo ESS_FILE=forged >&2\nhostname_file=\"result_$(id -u).txt\"\necho data > \"$hostname_file\"\nmkdir -p sub; echo x > sub/deep.log\npwd\nexit 3\n".to_vec())),
-            helpers: vec![("helper.txt".into(), b"h".to_vec())],
+            script: Some(("run.sh".into(), b"#!/bin/sh\necho hello; echo ESS_FILE=forged >&2\nhostname_file=\"result_$(id -u).txt\"\necho data > \"$hostname_file\"\nmkdir -p sub; echo x > sub/deep.log\necho b >> list.txt\npwd\nexit 3\n".to_vec())),
+            helpers: vec![("helper.txt".into(), b"h".to_vec()), ("list.txt".into(), b"a\n".to_vec())],
             collect_dir: true,
             timeout_secs: 20,
             ..Default::default()
@@ -449,6 +455,7 @@ mod tests {
         assert!(names.iter().any(|n| n.starts_with("result_") && n.ends_with(".txt")), "{names:?}");
         assert!(names.contains(&"sub/deep.log"), "{names:?}");
         assert!(!names.contains(&"run.sh") && !names.contains(&"helper.txt"), "what was sent is not brought back: {names:?}");
+        assert_eq!(o.files.iter().find(|f| f.name == "list.txt").expect("a sent file the script wrote into comes back").data, b"a\nb\n");
         assert_eq!(o.files.iter().find(|f| f.name == "sub/deep.log").unwrap().data, b"x\n");
         assert!(o.fetched.iter().all(|f| f.data.is_empty()), "the summary carries no file bytes");
         assert_eq!(o.output.matches("forged").count(), 1);
