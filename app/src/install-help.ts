@@ -112,6 +112,9 @@ export function insteadOf(cmd: string, tools: ToolsInfo | null): { cmd: string; 
     }
     case "ufw": return has("firewall-cmd") ? way("firewall-cmd", `${su}firewall-cmd --list-all `) : null;
     case "firewall-cmd": return has("ufw") ? way("ufw", `${su}ufw status `) : null;
+    // Alpine has no `ss` of its own; its `netstat` answers the same question
+    case "ss": return has("netstat") ? way("netstat", `${su}netstat -tulnp `) : null;
+    case "netstat": return has("ss") ? way("ss", `${su}ss -tulnp `) : null;
     case "sudo": return has("doas") ? way("doas", "doas ") : null;
     case "doas": return has("sudo") ? way("sudo", "sudo ") : null;
     default: return null;
