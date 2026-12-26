@@ -378,7 +378,12 @@ fn a_change_that_would_cost_the_login_its_sudo_is_undone() {
     assert_eq!(fx.save(&r).outcome, ChangeOutcome::Applied);
     let saved = std::fs::read_to_string(&own).unwrap();
     std::fs::remove_file(&own).unwrap();
+    // one command left over is not sudo enough for the app (SUSE's cloud images give every account such a rule)
+    let narrow = format!("/etc/sudoers.d/ess-test-narrow-{}", fx.admin);
+    std::fs::write(&narrow, format!("{} ALL=(root) NOPASSWD: /usr/bin/uptime\n", fx.admin)).unwrap();
+    sh(&format!("chmod 440 {narrow}"));
     let rep = fx.delete(&r.id);
+    std::fs::remove_file(&narrow).unwrap();
     // put the other source back before anything can fail for a different reason
     std::fs::write(&own, &saved).unwrap();
     sh(&format!("chmod 440 {own}"));

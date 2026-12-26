@@ -539,6 +539,10 @@ if ! vc; then echo ESS_ERR_BROKEN; printf '%s\n' "$VO" | grep -v 'parsed OK$' | 
 # Can the account the app uses sudo now? (Only then is "still can" worth enforcing.)
 can_sudo() {{ [ "$LU" = root ] && return 0; ! sudo -l -U "$LU" 2>&1 | grep -qiE 'not allowed to run sudo|may not run sudo|is not in the sudoers'; }}
 base_ok=0; can_sudo && base_ok=1
+# The app runs whole scripts as root, so a login that had every command must keep every command: "some sudo left" is
+# not enough (SUSE's cloud images give every account one command of its own)
+full_sudo() {{ [ "$LU" = root ] && return 0; sudo -l -U "$LU" 2>/dev/null | grep -v '!root' | grep -qE '^[[:space:]]*\(([^):]*[ ,])?(ALL|root)([ ,:][^)]*)?\)[[:space:]]+([A-Z_]+:[[:space:]]*)*(.*,[[:space:]]*)?ALL([[:space:]]*,|[[:space:]]*$)'; }}
+base_full=0; full_sudo && base_full=1
 # If the login uses sudo WITHOUT a password right now (cloud images do), a rule of ours that is read later and
 # asks for one would shut the app out although `sudo -l` still lists the account: so test what really happens.
 # only where a passwordless rule is listed: elsewhere the try itself can count as a failed login (sudo 1.9.9)
@@ -576,6 +580,7 @@ mv -f "$TMP" "$T" || {{ rm -f "$TMP"; echo ESS_ERR_WRITE; exit 0; }}
 restore() {{ if [ -n "$PREV" ]; then cp -p "$PREV" "$T"; else rm -f "$T"; fi; }}
 if ! vc; then restore; echo ESS_ERR_ROLLED_BACK; printf '%s\n' "$VO" | grep -v 'parsed OK$' | head -n 6; exit 0; fi
 if [ "$base_ok" = 1 ] && ! can_sudo; then restore; echo ESS_ERR_LOCKOUT; exit 0; fi
+if [ "$base_full" = 1 ] && ! full_sudo; then restore; echo ESS_ERR_LOCKOUT; exit 0; fi
 if [ "$base_nopw" = 1 ] && ! nopw_ok; then restore; echo ESS_ERR_LOCKOUT_NOPW; exit 0; fi
 ls -1t "$BK"/"$NAME".* 2>/dev/null | tail -n +21 | while read -r old; do rm -f "$old"; done
 {cmd_checks}{effective}echo ESS_APPLIED
@@ -598,6 +603,7 @@ rm -f "$T"
 restore() {{ cp -p "$PREV" "$T"; }}
 if ! vc; then restore; echo ESS_ERR_ROLLED_BACK; printf '%s\n' "$VO" | grep -v 'parsed OK$' | head -n 6; exit 0; fi
 if [ "$base_ok" = 1 ] && ! can_sudo; then restore; echo ESS_ERR_LOCKOUT; exit 0; fi
+if [ "$base_full" = 1 ] && ! full_sudo; then restore; echo ESS_ERR_LOCKOUT; exit 0; fi
 if [ "$base_nopw" = 1 ] && ! nopw_ok; then restore; echo ESS_ERR_LOCKOUT_NOPW; exit 0; fi
 echo ESS_APPLIED
 "#,
@@ -616,7 +622,7 @@ fn refusal(out: &str) -> Option<String> {
         ("ESS_ERR_FOREIGN", "같은 이름의 파일이 이미 있는데 이 앱이 만든 것이 아니라 건드리지 않았습니다. 다른 이름을 쓰세요."),
         ("ESS_ERR_MISSING", "그 규칙 파일이 서버에 없습니다."),
         ("ESS_ERR_LOCKOUT_NOPW", "이 변경을 하면 지금 접속에 쓰는 계정이 비밀번호 없이 쓰던 sudo 가 막혀(비밀번호를 묻게 되어) 이 앱이 서버를 관리하지 못하게 되므로, 원래대로 되돌렸습니다. 이 계정에는 '비밀번호 없이(NOPASSWD)'로 규칙을 만들거나, 다른 계정에 규칙을 만드세요. 아무것도 바뀌지 않았습니다."),
-        ("ESS_ERR_LOCKOUT", "이 변경을 하면 지금 접속에 쓰는 계정이 sudo 를 쓸 수 없게 되어, 원래대로 되돌렸습니다. 아무것도 바뀌지 않았습니다."),
+        ("ESS_ERR_LOCKOUT", "이 변경을 하면 지금 접속에 쓰는 계정이 sudo 를 쓸 수 없게(또는 일부 명령만 쓸 수 있게) 되어, 원래대로 되돌렸습니다. 아무것도 바뀌지 않았습니다."),
     ];
     for (m, text) in table {
         if has(out, m) {
