@@ -263,7 +263,7 @@ pub async fn fetch_logs(
     } else {
         // No password to give: many servers (cloud images, the sandbox) let this account use sudo without one, and then
         // there is nothing to ask. If sudo does want a password it fails at once and the plain read below is used.
-        match passwordless_sudo(&h, &format!("{}@{}:{}:{}", server.id, server.user, server.host, server.port)).await {
+        match passwordless_sudo(&h).await {
             true => match run_root(&h, &script, None, long).await {
                 Ok(RootRun::Output(out)) => Ok(parse(&out, true, Admin::Sudo)),
                 _ => run(&h, "sh -s", lf(&script).as_bytes(), long).await.map(|o| parse(&o.stdout, false, Admin::NeedPassword)),
@@ -275,23 +275,21 @@ pub async fn fetch_logs(
     result
 }
 
-/// Whether this account may use sudo without a password (cloud images, the sandbox). `sudo -n` never asks, so it cannot
-/// count as a failed password (pam_faillock on RHEL would lock the account after a few) and it is the only way to find
-/// out without trying a password. The answer is kept for a while: a page that refreshes every few seconds must not write
-/// a line to the server's auth log each time.
-async fn passwordless_sudo<H: russh::client::Handler>(h: &russh::client::Handle<H>, server_id: &str) -> bool {
+/// Whether this account may use sudo without a password (cloud images, the sandbox; see [`crate::sudo`]). The answer is
+/// kept for a while: a page that refreshes every few seconds must not write a line to the server's auth log each time.
+async fn passwordless_sudo(h: &crate::conn::Session) -> bool {
     use std::collections::HashMap;
     use std::sync::{Mutex, OnceLock};
     use std::time::Instant;
     static KNOWN: OnceLock<Mutex<HashMap<String, (bool, Instant)>>> = OnceLock::new();
     let known = KNOWN.get_or_init(|| Mutex::new(HashMap::new()));
-    if let Some((yes, at)) = known.lock().unwrap().get(server_id) {
+    if let Some((yes, at)) = known.lock().unwrap().get(h.identity()) {
         if at.elapsed() < Duration::from_secs(600) {
             return *yes;
         }
     }
-    let yes = run(h, "sh -s", b"sudo -n true >/dev/null 2>&1 && echo ESS_NOPASS\n", Duration::from_secs(20)).await.map(|o| o.stdout.lines().any(|l| l.trim() == "ESS_NOPASS")).unwrap_or(false);
-    known.lock().unwrap().insert(server_id.to_string(), (yes, Instant::now()));
+    let yes = matches!(crate::sudo::gate(h, None, Duration::from_secs(20)).await, crate::sudo::Gate::Run(_));
+    known.lock().unwrap().insert(h.identity().to_string(), (yes, Instant::now()));
     yes
 }
 
@@ -375,7 +373,7 @@ pub async fn custom_log_files(server: &Server, key: &KeyEntry, via: &[Hop], sudo
             Err(e) => Err(e),
         }
     } else {
-        match passwordless_sudo(&h, &format!("{}@{}:{}:{}", server.id, server.user, server.host, server.port)).await {
+        match passwordless_sudo(&h).await {
             true => match run_root(&h, &script, None, long).await {
                 Ok(RootRun::Output(out)) => Ok(parse_dir(&out, dir, true, Admin::Sudo)),
                 _ => run(&h, "sh -s", lf(&script).as_bytes(), long).await.map(|o| parse_dir(&o.stdout, dir, false, Admin::NeedPassword)),

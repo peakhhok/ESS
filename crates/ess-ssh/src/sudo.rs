@@ -1,14 +1,15 @@
-//! One wrong `sudo` password, one failed login.
+//! What `sudo` on a server wants, asked without ever being counted as a failed login more than once.
 //!
-//! `sudo -S` asks again when a password is wrong, and the end of its input then counts as a second failed attempt. Servers
-//! with `pam_faillock` (RHEL family, Arch) lock an account after a few of those, and one page of ESS runs several things
-//! at once. So a password is tried once, on its own, before any script gets it: `sudo -S … true` with its input held
-//! open, and when it asks a second time it is ended before it can record anything. What the server said is remembered
-//! for a while, so a wrong password is not sent again.
+//! Two things cost a failed login where `pam_faillock` counts them (RHEL family, Arch, hardened Ubuntu), and a few of
+//! those lock the account: a wrong password, which `sudo -S` asks for again (and the end of its input then counts as a
+//! second wrong one), and, with sudo 1.9.9 (Ubuntu 22.04), even `sudo -n`. So ESS asks in one place: `sudo -S … true`
+//! with its input held open, ended at its first question when there is no password to give, and at its second when the
+//! one given is wrong. The answer is remembered for a while, so neither is asked over and over.
 
 use crate::conn::{remote, Session};
+use crate::sshd::Admin;
 use ess_core::Result;
-use russh::ChannelMsg;
+use russh::{Channel, ChannelMsg};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -17,21 +18,47 @@ use zeroize::Zeroizing;
 /// Says its process id and becomes `sudo` (every login shell reads this line the same way).
 const CHECK: &str = r#"sh -c 'LC_ALL=C; export LC_ALL; echo ESS-SUDO-PID=$$; exec sudo -S -k -p "ESS-SUDO-PW: " true'"#;
 const PROMPT: &str = "ESS-SUDO-PW";
-/// The prompt of `sudo` itself, for a server whose PAM module words its own and so never shows ours twice.
+/// The words of `sudo` itself for a wrong password, for a server whose PAM module words its own prompt.
 const AGAIN: [&str; 2] = ["try again", "incorrect password"];
-const TURNED_DOWN_FOR: Duration = Duration::from_secs(600);
-const ACCEPTED_FOR: Duration = Duration::from_secs(300);
+/// The password was right, and the account still may not run this.
+const NOT_ALLOWED: [&str; 5] = ["not allowed to execute", "not in the sudoers", "may not run sudo", "not allowed to run sudo", "afraid i can't"];
+/// How long `sudo` may take to ask.
+const FIRST_WORD: Duration = Duration::from_secs(20);
 
-/// The password a script may be given.
-pub(crate) struct Checked<'a> {
-    /// `None`: there is none, or the server turns it down. Scripts then use `sudo -n`, which never counts as a failure.
-    pub password: Option<&'a str>,
-    /// The server turns the password down.
-    pub rejected: bool,
+/// What a script that needs root may do.
+pub(crate) enum Gate<'a> {
+    /// Go on: with this password, or (`None`) with `sudo -n` / `doas -n`.
+    Run(Option<&'a str>),
+    /// Do not call `sudo` at all: it would only count against the account.
+    Blocked(Admin),
 }
 
-/// (when, accepted)
-type Verdict = Arc<tokio::sync::Mutex<Option<(Instant, bool)>>>;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Said {
+    /// Runs without asking for a password.
+    Free,
+    /// Asked, and took the one given.
+    Accepted,
+    Rejected,
+    /// Asks for a password, and there is none to give.
+    Asks,
+}
+
+impl Said {
+    fn kept_for(self) -> Duration {
+        Duration::from_secs(match self {
+            // a rule may be taken away on the server, and `sudo -n` would then count
+            Said::Free => 60,
+            Said::Accepted => 300,
+            Said::Rejected => 600,
+            // asking again costs nothing, and a rule added on the server must show at once
+            Said::Asks => 0,
+        })
+    }
+}
+
+/// (when, what)
+type Verdict = Arc<tokio::sync::Mutex<Option<(Instant, Said)>>>;
 
 fn verdicts() -> &'static Mutex<HashMap<(String, u64), Verdict>> {
     static V: OnceLock<Mutex<HashMap<(String, u64), Verdict>>> = OnceLock::new();
@@ -44,56 +71,65 @@ fn fingerprint(password: &str) -> u64 {
     KEY.get_or_init(RandomState::new).hash_one(password)
 }
 
-/// Forget what a server said about passwords: one was changed, or the user saved one and wants it tried.
+/// Forget what a server said: a password or a `sudo` rule was changed, or the user wants a password tried again.
 pub fn forget_sudo(server_id: &str) {
     let mine = format!("{server_id}\n");
     verdicts().lock().unwrap().retain(|(who, _), _| !who.starts_with(&mine));
 }
 
-/// Try `password` against `sudo` on this server, unless the answer is already known.
-pub(crate) async fn checked<'a>(h: &Session, password: Option<&'a str>, limit: Duration) -> Checked<'a> {
-    let Some(p) = password.filter(|p| !p.is_empty()) else { return Checked { password: None, rejected: false } };
+/// Ask what `sudo` wants from this account (unless the answer is already known).
+pub(crate) async fn gate<'a>(h: &Session, password: Option<&'a str>, limit: Duration) -> Gate<'a> {
+    let password = password.filter(|p| !p.is_empty());
     if h.login_is_root() {
-        return Checked { password: Some(p), rejected: false };
+        return Gate::Run(password);
     }
-    let cell = verdicts().lock().unwrap().entry((h.identity().to_string(), fingerprint(p))).or_default().clone();
+    let cell = verdicts().lock().unwrap().entry((h.identity().to_string(), fingerprint(password.unwrap_or("")))).or_default().clone();
     // one question at a time: whoever comes while it is being asked gets the same answer
     let mut known = cell.lock().await;
-    let fresh = known.filter(|(at, ok)| at.elapsed() < if *ok { ACCEPTED_FOR } else { TURNED_DOWN_FOR });
-    let accepted = match fresh {
-        Some((_, ok)) => Some(ok),
+    let said = match known.filter(|(at, said)| at.elapsed() < said.kept_for()) {
+        // a refused password is not sent again, but `sudo` may have stopped asking for one since
+        Some((_, Said::Rejected)) if matches!(ask(h, None, limit).await, Ok(Some(Said::Free))) => return Gate::Run(None),
+        Some((_, said)) => Some(said),
         None => {
             // a check that can not be made (no more channels, a dropped line) leaves it to the script itself
-            let said = ask(h, p, limit).await.unwrap_or(None);
-            if let Some(ok) = said {
-                *known = Some((Instant::now(), ok));
+            let said = ask(h, password, limit).await.unwrap_or(None);
+            if let Some(said) = said {
+                *known = Some((Instant::now(), said));
             }
             said
         }
     };
-    if accepted == Some(false) {
-        Checked { password: None, rejected: true }
-    } else {
-        Checked { password: Some(p), rejected: false }
+    match said {
+        Some(Said::Free) => Gate::Run(None),
+        Some(Said::Rejected) => Gate::Blocked(Admin::WrongPassword),
+        Some(Said::Asks) if password.is_none() => Gate::Blocked(Admin::NeedPassword),
+        _ => Gate::Run(password),
     }
 }
 
-struct Answer {
-    accepted: Option<bool>,
-    needs_terminal: bool,
-}
-
-async fn ask(h: &Session, password: &str, limit: Duration) -> Result<Option<bool>> {
+async fn ask(h: &Session, password: Option<&str>, limit: Duration) -> Result<Option<Said>> {
     let limit = limit.clamp(Duration::from_secs(20), Duration::from_secs(60));
     let first = attempt(h, password, false, limit).await?;
     if !first.needs_terminal {
-        return Ok(first.accepted);
+        return Ok(first.said);
     }
-    // `requiretty` refused before asking for anything
-    Ok(attempt(h, password, true, limit).await?.accepted)
+    // `requiretty`: the same on a terminal
+    Ok(attempt(h, password, true, limit).await?.said)
 }
 
-async fn attempt(h: &Session, password: &str, terminal: bool, limit: Duration) -> Result<Answer> {
+struct Answer {
+    said: Option<Said>,
+    needs_terminal: bool,
+}
+
+async fn give(ch: &mut Channel<russh::client::Msg>, password: &str) -> Result<()> {
+    let mut line = Zeroizing::new(Vec::with_capacity(password.len() + 1));
+    line.extend_from_slice(password.as_bytes());
+    line.push(b'\n');
+    ch.data(&line[..]).await.map_err(remote)
+}
+
+async fn attempt(h: &Session, password: Option<&str>, terminal: bool, limit: Duration) -> Result<Answer> {
     let mut ch = h.channel_open_session().await.map_err(remote)?;
     if terminal {
         use russh::Pty::*;
@@ -101,17 +137,32 @@ async fn attempt(h: &Session, password: &str, terminal: bool, limit: Duration) -
         ch.request_pty(false, "dumb", 80, 24, 0, 0, &raw).await.map_err(remote)?;
     }
     ch.exec(true, CHECK).await.map_err(remote)?;
-    let mut line = Zeroizing::new(Vec::with_capacity(password.len() + 1));
-    line.extend_from_slice(password.as_bytes());
-    line.push(b'\n');
-    ch.data(&line[..]).await.map_err(remote)?;
-    // the input stays open: its end would be a second wrong password
+    // the input stays open to the end: its end would count as a wrong password
     let (mut said, mut code) = (Vec::<u8>::new(), None);
-    let (mut ended, mut rejected, mut gave_up) = (false, false, false);
+    // the password is given when it is asked for: a terminal throws away what was typed before the question
+    let (mut asked, mut sent, mut ended, mut rejected, mut gave_up) = (false, false, false, false, false);
     loop {
-        let msg = match tokio::time::timeout(limit, ch.wait()).await {
+        let wait = if asked || sent { limit } else { FIRST_WORD };
+        let msg = match tokio::time::timeout(wait, ch.wait()).await {
             Ok(Some(msg)) => msg,
             Ok(None) => break,
+            Err(_) if !asked && !sent => {
+                match password {
+                    // a question worded by a PAM module is not ours: answer it all the same
+                    Some(p) => {
+                        give(&mut ch, p).await?;
+                        sent = true;
+                    }
+                    None => {
+                        asked = true;
+                        ended = true;
+                        if let Some(pid) = process_of(&String::from_utf8_lossy(&said)) {
+                            end(h, pid, limit).await;
+                        }
+                    }
+                }
+                continue;
+            }
             // something else is being asked for (a second factor): let it go on as it would without us
             Err(_) if !gave_up => {
                 gave_up = true;
@@ -126,10 +177,22 @@ async fn attempt(h: &Session, password: &str, terminal: bool, limit: Duration) -
             ChannelMsg::Close => break,
             _ => {}
         }
+        if ended {
+            continue;
+        }
         let text = String::from_utf8_lossy(&said);
-        if !ended && asks_again(&text) {
+        let wrong = sent && asks_again(&text);
+        if !wrong && !asked && text.contains(PROMPT) {
+            asked = true;
+            if let (Some(p), false) = (password, sent) {
+                give(&mut ch, p).await?;
+                sent = true;
+                continue;
+            }
+        }
+        if wrong || (asked && password.is_none()) {
             ended = true;
-            rejected = true;
+            rejected = wrong;
             if let Some(pid) = process_of(&text) {
                 end(h, pid, limit).await;
             }
@@ -137,14 +200,24 @@ async fn attempt(h: &Session, password: &str, terminal: bool, limit: Duration) -
     }
     let text = String::from_utf8_lossy(&said);
     let needs_terminal = !terminal && text.lines().any(|l| l.starts_with("sudo: sorry, you must have a tty"));
-    let accepted = if rejected {
-        Some(false)
+    let said = judge(&text, code, password.is_some(), asked, sent, rejected);
+    Ok(Answer { said: said.filter(|_| !needs_terminal || said == Some(Said::Rejected) || password.is_none() && asked), needs_terminal: needs_terminal && !rejected && !(password.is_none() && asked) })
+}
+
+fn judge(text: &str, code: Option<u32>, has_password: bool, asked: bool, sent: bool, rejected: bool) -> Option<Said> {
+    let low = text.to_lowercase();
+    if rejected {
+        Some(Said::Rejected)
+    } else if !has_password && asked {
+        Some(Said::Asks)
     } else if code == Some(0) {
-        Some(true)
+        Some(if asked && sent { Said::Accepted } else { Said::Free })
+    } else if asked && sent && code.is_some() && !NOT_ALLOWED.iter().any(|w| low.contains(w)) {
+        // `sudo` gave up after one try (sudo-rs on a PAM error, a locked account): do not send it again
+        Some(Said::Rejected)
     } else {
         None
-    };
-    Ok(Answer { accepted, needs_terminal })
+    }
 }
 
 fn asks_again(text: &str) -> bool {
@@ -185,5 +258,18 @@ mod tests {
         assert!(!asks_again("Sorry, user ops is not allowed to execute '/bin/true' as root on web."));
         assert_eq!(process_of("lecture\nESS-SUDO-PID=4711\nESS-SUDO-PW: "), Some(4711));
         assert_eq!(process_of("ESS-SUDO-PW: "), None);
+    }
+
+    #[test]
+    fn what_the_check_means() {
+        let judged = |text, code, pw, asked, sent| judge(text, code, pw, asked, sent, false);
+        assert_eq!(judged("", Some(0), false, false, false), Some(Said::Free));
+        assert_eq!(judged("", Some(0), true, false, false), Some(Said::Free), "sudo never asked");
+        assert_eq!(judged("ESS-SUDO-PW: ", Some(0), true, true, true), Some(Said::Accepted));
+        assert_eq!(judged("ESS-SUDO-PW: ", None, false, true, false), Some(Said::Asks));
+        // sudo-rs gives up at once when PAM says so: that password is not sent again
+        assert_eq!(judged("[sudo: ESS-SUDO-PW:] Password: sudo: PAM error: Permission denied", Some(1), true, true, true), Some(Said::Rejected));
+        assert_eq!(judged("ESS-SUDO-PW: Sorry, user ops is not allowed to execute '/bin/true' as root", Some(1), true, true, true), None);
+        assert_eq!(judged("sh: exec: sudo: not found", Some(127), true, false, false), None);
     }
 }

@@ -538,7 +538,8 @@ can_sudo() {{ [ "$LU" = root ] && return 0; ! sudo -l -U "$LU" 2>&1 | grep -qiE 
 base_ok=0; can_sudo && base_ok=1
 # If the login uses sudo WITHOUT a password right now (cloud images do), a rule of ours that is read later and
 # asks for one would shut the app out although `sudo -l` still lists the account: so test what really happens.
-nopw_ok() {{ [ "$LU" = root ] && return 0; sudo -u "$LU" sudo -n true >/dev/null 2>&1; }}
+# only where a passwordless rule is listed: elsewhere the try itself can count as a failed login (sudo 1.9.9)
+nopw_ok() {{ [ "$LU" = root ] && return 0; sudo -l -U "$LU" 2>/dev/null | grep -qE 'NOPASSWD|!authenticate' && sudo -u "$LU" sudo -n true >/dev/null 2>&1; }}
 base_nopw=0; nopw_ok && base_nopw=1
 mkdir -p "$BK" && chmod 700 "$BK" || {{ echo ESS_ERR_BACKUP; exit 0; }}
 "#
@@ -688,6 +689,8 @@ async fn change(server: &Server, key: &KeyEntry, via: &[Hop], sudo_password: Opt
     let h = connect(server, key, via, timeouts.connect, false).await?;
     let r = run_root(&h, &payload, sudo_password, timeouts.command.max(std::time::Duration::from_secs(60))).await;
     let _ = h.disconnect(russh::Disconnect::ByApplication, "", "en").await;
+    // the rules may have changed what `sudo` asks of this account
+    crate::sudo::forget_sudo(&server.id);
     let out = match r? {
         RootRun::NoAdmin(adm) => return Ok(report(ChangeOutcome::NotApplied, admin_text(&adm))),
         RootRun::Output(o) => o,

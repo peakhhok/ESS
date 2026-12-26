@@ -580,6 +580,14 @@ pub async fn batch_run(server: &Server, key: &KeyEntry, via: &[Hop], sudo: Optio
     let h = connect(server, key, via, timeouts.connect, false).await?;
     let mut staged: Option<String> = None;
     let r: Result<BatchOutcome> = async {
+        // before anything is uploaded: can this account become root at all?
+        let password = match spec.admin {
+            false => None,
+            true => match crate::sudo::gate(&h, sudo, timeouts.command).await {
+                crate::sudo::Gate::Run(p) => p,
+                crate::sudo::Gate::Blocked(a) => return Ok(BatchOutcome { problem: Some(crate::sshd::admin_text(&a)), admin: Some(a), ..Default::default() }),
+            },
+        };
         if !locals.is_empty() {
             // the files are uploaded by the login account itself, next to each other in a private folder
             let made = run(&h, "sh -s", b"umask 077; d=$(mktemp -d /var/tmp/ess-up.XXXXXX 2>/dev/null || mktemp -d \"${TMPDIR:-/tmp}/ess-up.XXXXXX\") && echo \"ESS_UP=$d\"\n", timeouts.command).await?;
@@ -593,10 +601,9 @@ pub async fn batch_run(server: &Server, key: &KeyEntry, via: &[Hop], sudo: Optio
         let script = crate::cwd::lf(&script_for(spec, run_id, staged.as_deref())?);
         let mut reader = Reader::new(save, spec.admin);
         let gave = if spec.admin {
-            let checked = crate::sudo::checked(&h, sudo, timeouts.command).await;
-            let (command, stdin) = root_command(&script, checked.password);
+            let (command, stdin) = root_command(&script, password);
             run_into(&h, &command, &stdin, idle, &mut reader).await?;
-            !stdin.is_empty() || checked.rejected
+            !stdin.is_empty()
         } else {
             run_into(&h, "sh -s", script.as_bytes(), idle, &mut reader).await?;
             false

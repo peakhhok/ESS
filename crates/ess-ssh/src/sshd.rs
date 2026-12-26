@@ -6,6 +6,7 @@
 
 use crate::conn::connect;
 use crate::executor::run;
+use crate::sudo::{gate, Gate};
 use crate::Timeouts;
 use ess_core::model::{Hop, KeyEntry, Server};
 use ess_core::{Error, Result};
@@ -99,13 +100,8 @@ sed -n "/^# ESS-ADVANCED-BEGIN/,/^# ESS-ADVANCED-END/p" /etc/ssh/sshd_config.d/0
 echo ESS_A_END
 "#;
 
-/// Without a password `sudo -S` would read the end of its input as a wrong one, so it is asked with `-n` then.
-fn status_script(with_password: bool) -> String {
-    if with_password {
-        return STATUS_SCRIPT.to_string();
-    }
-    STATUS_SCRIPT.replace("sudo -S -k -p \"\n\"", "sudo -n")
-}
+/// The `sudo` call of [`STATUS_SCRIPT`], replaced when there is no password to give it.
+const SUDO_ASKING: &str = "sudo -S -k -p \"\n\" \"$@\"";
 
 /// `sh -c '<script>'`, quoted so it survives the remote login shell.
 pub(crate) fn sh_c(script: &str) -> String {
@@ -423,19 +419,31 @@ pub async fn sshd_status(
     timeouts: Timeouts,
 ) -> Result<SshdStatus> {
     let h = connect(server, key, via, timeouts.connect, false).await?;
-    let checked = crate::sudo::checked(&h, sudo_password, timeouts.command).await;
+    let (password, blocked) = match gate(&h, sudo_password, timeouts.command).await {
+        Gate::Run(p) => (p, None),
+        Gate::Blocked(a) => (None, Some(a)),
+    };
     let mut stdin = Zeroizing::new(Vec::<u8>::new());
-    if let Some(p) = checked.password {
+    if let Some(p) = password {
         stdin.extend_from_slice(p.as_bytes());
         stdin.push(b'\n');
     }
-    let out = run(&h, &sh_c(&status_script(!stdin.is_empty())), &stdin, timeouts.command).await;
+    let how = match (&blocked, stdin.is_empty()) {
+        (Some(_), _) => "false",
+        (None, true) => r#"sudo -n "$@""#,
+        (None, false) => SUDO_ASKING,
+    };
+    let out = run(&h, &sh_c(&STATUS_SCRIPT.replace(SUDO_ASKING, how)), &stdin, timeouts.command).await;
     let _ = h.disconnect(russh::Disconnect::ByApplication, "", "en").await;
     let out = out?;
     if out.stdout.trim().is_empty() {
         return Err(Error::Remote(format!("sshd status: no answer from the server ({})", out.stderr.trim())));
     }
-    Ok(parse_status(&out.stdout, !stdin.is_empty() || checked.rejected))
+    let mut status = parse_status(&out.stdout, !stdin.is_empty());
+    if let Some(a) = blocked.filter(|_| status.admin != Admin::NoSshd) {
+        status.admin = a;
+    }
+    Ok(status)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -552,12 +560,12 @@ impl LoginMethod {
     /// What the account's `Match` block says (every keyword is spelled out, so that a server-wide
     /// `AuthenticationMethods` or a `PasswordAuthentication no` further up cannot leak into the account).
     fn directives(self) -> [(&'static str, &'static str); 4] {
-        // The old name of `KbdInteractiveAuthentication` works on every version of OpenSSH.
+        // Not the old name `ChallengeResponseAuthentication`: before OpenSSH 8.7 it is not allowed inside a `Match`.
         match self {
-            LoginMethod::Key => [("PubkeyAuthentication", "yes"), ("PasswordAuthentication", "no"), ("ChallengeResponseAuthentication", "no"), ("AuthenticationMethods", "any")],
-            LoginMethod::Password => [("PubkeyAuthentication", "no"), ("PasswordAuthentication", "yes"), ("ChallengeResponseAuthentication", "no"), ("AuthenticationMethods", "any")],
-            LoginMethod::Either => [("PubkeyAuthentication", "yes"), ("PasswordAuthentication", "yes"), ("ChallengeResponseAuthentication", "no"), ("AuthenticationMethods", "any")],
-            LoginMethod::Both => [("PubkeyAuthentication", "yes"), ("PasswordAuthentication", "yes"), ("ChallengeResponseAuthentication", "no"), ("AuthenticationMethods", "publickey,password")],
+            LoginMethod::Key => [("PubkeyAuthentication", "yes"), ("PasswordAuthentication", "no"), ("KbdInteractiveAuthentication", "no"), ("AuthenticationMethods", "any")],
+            LoginMethod::Password => [("PubkeyAuthentication", "no"), ("PasswordAuthentication", "yes"), ("KbdInteractiveAuthentication", "no"), ("AuthenticationMethods", "any")],
+            LoginMethod::Either => [("PubkeyAuthentication", "yes"), ("PasswordAuthentication", "yes"), ("KbdInteractiveAuthentication", "no"), ("AuthenticationMethods", "any")],
+            LoginMethod::Both => [("PubkeyAuthentication", "yes"), ("PasswordAuthentication", "yes"), ("KbdInteractiveAuthentication", "no"), ("AuthenticationMethods", "publickey,password")],
         }
     }
     /// The text kept in the drop-in file for one account.
@@ -573,10 +581,7 @@ impl LoginMethod {
     fn expected(self) -> Vec<String> {
         self.directives()
             .iter()
-            .map(|(k, v)| match *k {
-                "ChallengeResponseAuthentication" => format!("(kbdinteractiveauthentication|challengeresponseauthentication) {v}"),
-                _ => format!("{} {}", k.to_ascii_lowercase(), ere_escape(v)),
-            })
+            .map(|(k, v)| format!("{} {}", k.to_ascii_lowercase(), ere_escape(v)))
             .collect()
     }
     /// Can the login the app itself uses (`with_key`: a key, otherwise the password) still get in?
@@ -600,6 +605,9 @@ fn org_block_text() -> String {
     format!("Match Group {ORG_GROUP}\n    AllowUsers *\n    AllowGroups {ORG_GROUP}")
 }
 
+/// Written beside `KbdInteractiveAuthentication` in the lock; newer versions do not print it, so it is not looked for.
+const OLD_KBD_NAME: &str = "ChallengeResponseAuthentication";
+
 /// The directives of the "organization only" lock: what is left is certificate login (and the emergency key's file).
 fn lock_lines(emergency_dir: &str) -> Result<Vec<(&'static str, String)>> {
     let d = emergency_dir.trim_end_matches('/');
@@ -609,6 +617,8 @@ fn lock_lines(emergency_dir: &str) -> Result<Vec<(&'static str, String)>> {
     Ok(vec![
         ("PasswordAuthentication", "no".into()),
         ("KbdInteractiveAuthentication", "no".into()),
+        // before OpenSSH 8.7 this is a setting of its own, and while it is on it switches the one above back on
+        (OLD_KBD_NAME, "no".into()),
         ("PubkeyAuthentication", "yes".into()),
         ("AuthenticationMethods", "publickey".into()),
         // a root-owned folder with one file for the administration account: every other account has no key file at all
@@ -709,7 +719,7 @@ impl Plan {
     pub fn org_lock(emergency_dir: &str) -> Result<Plan> {
         let lines = lock_lines(emergency_dir)?;
         Ok(Plan {
-            expected: lines.iter().map(|(k, v)| format!("{} {}", k.to_ascii_lowercase(), ere_escape(&v.to_ascii_lowercase()))).collect(),
+            expected: lines.iter().filter(|(k, _)| *k != OLD_KBD_NAME).map(|(k, v)| format!("{} {}", k.to_ascii_lowercase(), ere_escape(&v.to_ascii_lowercase()))).collect(),
             directives: Vec::new(),
             revert: false,
             lists: Vec::new(),
@@ -1265,8 +1275,11 @@ pub(crate) async fn run_root(
     sudo_password: Option<&str>,
     timeout: std::time::Duration,
 ) -> Result<RootRun> {
-    let checked = crate::sudo::checked(handle, sudo_password, timeout).await;
-    let (command, stdin) = root_command(payload, checked.password);
+    let password = match gate(handle, sudo_password, timeout).await {
+        Gate::Run(p) => p,
+        Gate::Blocked(a) => return Ok(RootRun::NoAdmin(a)),
+    };
+    let (command, stdin) = root_command(payload, password);
     let mut out = run(handle, &command, &stdin, timeout).await?;
     out.stdout = payload_output(&out.stdout).to_string();
     let rc = out.stdout.lines().rev().find_map(|l| l.strip_prefix("ESS_RC=")).and_then(|v| v.trim().parse::<i32>().ok());
@@ -1275,7 +1288,7 @@ pub(crate) async fn run_root(
         return Ok(RootRun::Output(out.stdout));
     }
     let text: String = out.stdout.lines().filter(|l| !l.starts_with("ESS_RC=")).collect::<Vec<_>>().join("\n");
-    Ok(RootRun::NoAdmin(classify_sudo_error(&text, !stdin.is_empty() || checked.rejected)))
+    Ok(RootRun::NoAdmin(classify_sudo_error(&text, !stdin.is_empty())))
 }
 
 /// The command and its input that run `payload` as root: what [`run_root`] sends.
@@ -1288,13 +1301,10 @@ pub(crate) fn root_command(payload: &str, sudo_password: Option<&str>) -> (Strin
     (as_root(payload, !stdin.is_empty()), stdin)
 }
 
-/// Asks "is this account an administrator without a password?": `sudo`, or `doas` where there is no sudo (Alpine).
-pub(crate) const PASSWORDLESS: &str = "if command -v sudo >/dev/null 2>&1; then if _o=$(sudo -n true 2>&1); then echo ESS_SUDO_NOPASSWD; else printf '%s\\n' \"$_o\"; fi; elif command -v doas >/dev/null 2>&1; then doas -n true >/dev/null 2>&1 && echo ESS_SUDO_NOPASSWD; fi";
-
-const PROBE_SCRIPT: &str = "if [ \"$(id -u)\" = 0 ]; then echo ESS_ROOT; elif ! command -v sudo >/dev/null 2>&1; then if command -v doas >/dev/null 2>&1 && doas -n true >/dev/null 2>&1; then echo ESS_SUDO; else echo ESS_NOSUDO; fi; elif _o=$(sudo -n true 2>&1); then echo ESS_SUDO; else printf '%s\\n' \"$_o\"; echo ESS_ASK; fi\n";
+const PROBE_SCRIPT: &str = "if [ \"$(id -u)\" = 0 ]; then echo ESS_ROOT; elif ! command -v sudo >/dev/null 2>&1; then if command -v doas >/dev/null 2>&1 && doas -n true >/dev/null 2>&1; then echo ESS_SUDO; else echo ESS_NOSUDO; fi; else echo ESS_ASK; fi\n";
 
 /// Whether this account can act as administrator: it is root, `sudo` asks for nothing, or the password given works.
-/// The password is only sent where `sudo` really asks for one. Nothing on the server is changed.
+/// The password is only sent where `sudo` really asks for one (see [`crate::sudo`]). Nothing on the server is changed.
 pub async fn admin_probe(server: &Server, key: &KeyEntry, via: &[Hop], sudo_password: Option<&str>, timeouts: Timeouts) -> Result<Admin> {
     let h = connect(server, key, via, timeouts.connect, false).await?;
     let r: Result<Admin> = async {
@@ -1306,12 +1316,9 @@ pub async fn admin_probe(server: &Server, key: &KeyEntry, via: &[Hop], sudo_pass
         } else if has(&out, "ESS_NOSUDO") {
             Admin::NoSudo
         } else if has(&out, "ESS_ASK") {
-            match sudo_password.filter(|p| !p.is_empty()) {
-                Some(p) => match run_root(&h, "echo ESS_ADMIN_OK\n", Some(p), timeouts.command).await? {
-                    RootRun::Output(_) => Admin::Sudo,
-                    RootRun::NoAdmin(a) => a,
-                },
-                None => Admin::NeedPassword,
+            match run_root(&h, "echo ESS_ADMIN_OK\n", sudo_password, timeouts.command).await? {
+                RootRun::Output(_) => Admin::Sudo,
+                RootRun::NoAdmin(a) => a,
             }
         } else {
             Admin::Failed("no answer".into())
@@ -1614,7 +1621,7 @@ mod tests {
         assert_eq!(LoginMethod::parse("nonsense"), None);
         let b = LoginMethod::Key.block("alice");
         assert!(b.starts_with("# ess-login alice key\nMatch User alice\n") && b.ends_with("# ess-login-end alice\n"), "{b}");
-        for k in ["PubkeyAuthentication yes", "PasswordAuthentication no", "ChallengeResponseAuthentication no", "AuthenticationMethods any"] {
+        for k in ["PubkeyAuthentication yes", "PasswordAuthentication no", "KbdInteractiveAuthentication no", "AuthenticationMethods any"] {
             assert!(b.contains(k), "{k} in {b}");
         }
         assert!(LoginMethod::Both.block("a").contains("AuthenticationMethods publickey,password"));
@@ -1667,6 +1674,9 @@ mod tests {
         let text: Vec<String> = lines.iter().map(|(k, v)| format!("{k} {v}")).collect();
         assert!(text.contains(&"PasswordAuthentication no".to_string()) && text.contains(&"AuthenticationMethods publickey".to_string()));
         assert!(text.contains(&"AuthorizedKeysFile /etc/ssh/ess-emergency/%u".to_string()), "{text:?}");
+        // OpenSSH before 8.7 keeps kbd-interactive on unless its own name is off too, and newer ones do not print that name
+        assert!(text.contains(&"ChallengeResponseAuthentication no".to_string()), "{text:?}");
+        assert!(!Plan::org_lock("/etc/ssh/ess-emergency").unwrap().expected.iter().any(|e| e.starts_with("challengeresponse")));
     }
     use super::*;
 

@@ -7,6 +7,7 @@
 
 use crate::conn::connect;
 use crate::executor::run;
+use crate::sudo::{gate, Gate};
 use crate::sshd::{admin_text, classify_sudo_error, report, valid_login_name, Admin, ChangeOutcome, ChangeReport};
 use crate::Timeouts;
 use ess_core::model::{Hop, KeyEntry, Server};
@@ -27,7 +28,6 @@ grep -qxF -- "$n" "$f" || printf "%s\n" "$n" >> "$f"
 if command -v restorecon >/dev/null 2>&1; then restorecon -R "$d" >/dev/null 2>&1 || true; fi
 if grep -qxF -- "$n" "$f"; then echo ESS_KEY_OK; else echo ESS_ERR_WRITE; exit 6; fi'
 if [ "$(id -u)" = 0 ]; then sh -c "$INNER" sh "$u" "$n" "$o" 2>&1
-elif sudo -n true 2>/dev/null; then sudo -n sh -c "$INNER" sh "$u" "$n" "$o" 2>&1
 elif [ -z "$p" ]; then sudo -n sh -c "$INNER" sh "$u" "$n" "$o" 2>&1
 else printf '%s\n' "$p" | sudo -S -k -p "
 " sh -c "$INNER" sh "$u" "$n" "$o" 2>&1
@@ -55,9 +55,12 @@ pub async fn account_key_set(server: &Server, login_key: &KeyEntry, via: &[Hop],
     let a = connect(server, login_key, via, timeouts.connect, false).await?;
     let limit = timeouts.command.max(Duration::from_secs(30));
     let r = async {
-        let checked = crate::sudo::checked(&a, sudo_password, limit).await;
+        let password = match gate(&a, sudo_password, limit).await {
+            Gate::Run(p) => p,
+            Gate::Blocked(adm) => return Ok(report(ChangeOutcome::NotApplied, admin_text(&adm))),
+        };
         let mut stdin = Zeroizing::new(Vec::<u8>::new());
-        stdin.extend_from_slice(checked.password.unwrap_or("").as_bytes());
+        stdin.extend_from_slice(password.unwrap_or("").as_bytes());
         stdin.push(b'\n');
         stdin.extend_from_slice(format!("{target}\n{new_pub}\n{}\n", old_public.map(str::trim).unwrap_or("")).as_bytes());
         let out = run(&a, &crate::sshd::sh_c(KEY_SCRIPT), &stdin, limit).await?;
@@ -69,7 +72,7 @@ pub async fn account_key_set(server: &Server, login_key: &KeyEntry, via: &[Hop],
             } else if text.contains("ESS_ERR_") {
                 format!("{target} 계정의 authorized_keys 를 쓰지 못했습니다.")
             } else {
-                let given = checked.password.is_some() || checked.rejected;
+                let given = password.is_some();
                 match classify_sudo_error(&text, given) {
                     Admin::Failed(m) => format!("서버가 키 등록을 받아들이지 않았습니다: {m}"),
                     other => admin_text(&other),
@@ -106,7 +109,6 @@ elif command -v adduser >/dev/null 2>&1; then adduser -D -s /bin/sh "$1" || exit
 else echo ESS_NOTOOL; exit 4; fi
 id "$1" >/dev/null 2>&1 && echo ESS_CREATED || exit 5'
 if [ "$(id -u)" = 0 ]; then sh -c "$INNER" sh "$u" 2>&1
-elif sudo -n true 2>/dev/null; then sudo -n sh -c "$INNER" sh "$u" 2>&1
 elif [ -z "$p" ]; then sudo -n sh -c "$INNER" sh "$u" 2>&1
 else printf '%s\n' "$p" | sudo -S -k -p "
 " sh -c "$INNER" sh "$u" 2>&1
@@ -121,9 +123,12 @@ pub async fn account_create(server: &Server, login_key: &KeyEntry, via: &[Hop], 
     let a = connect(server, login_key, via, timeouts.connect, false).await?;
     let limit = timeouts.command.max(Duration::from_secs(30));
     let r = async {
-        let checked = crate::sudo::checked(&a, sudo_password, limit).await;
+        let password = match gate(&a, sudo_password, limit).await {
+            Gate::Run(p) => p,
+            Gate::Blocked(adm) => return Ok(report(ChangeOutcome::NotApplied, admin_text(&adm))),
+        };
         let mut stdin = Zeroizing::new(Vec::<u8>::new());
-        stdin.extend_from_slice(checked.password.unwrap_or("").as_bytes());
+        stdin.extend_from_slice(password.unwrap_or("").as_bytes());
         stdin.push(b'\n');
         stdin.extend_from_slice(format!("{name}\n").as_bytes());
         let out = run(&a, &crate::sshd::sh_c(CREATE_SCRIPT), &stdin, limit).await?;
@@ -137,7 +142,7 @@ pub async fn account_create(server: &Server, login_key: &KeyEntry, via: &[Hop], 
             return Ok(report(ChangeOutcome::Applied, format!("{name} 계정을 만들었습니다.")));
         }
         let text = out.stdout.lines().filter(|l| !l.starts_with("ESS_RC=")).collect::<Vec<_>>().join("\n");
-        let given = checked.password.is_some() || checked.rejected;
+        let given = password.is_some();
         Ok(report(
             ChangeOutcome::NotApplied,
             match classify_sudo_error(&text, given) {
@@ -158,7 +163,6 @@ const VERIFY_SCRIPT: &str = r#"IFS= read -r p
 # musl's getent lists nothing for `shadow` (and says it succeeded): the file itself then
 RD='x=$(getent shadow 2>/dev/null); if [ -n "$x" ]; then printf "%s\n" "$x"; else cat /etc/shadow; fi'
 if [ "$(id -u)" = 0 ]; then SH=$(sh -c "$RD" 2>/dev/null)
-elif sudo -n true 2>/dev/null; then SH=$(sudo -n sh -c "$RD" 2>/dev/null)
 elif [ -z "$p" ]; then SH=$(sudo -n sh -c "$RD" 2>/dev/null)
 else SH=$(printf '%s\n' "$p" | sudo -S -k -p "" sh -c "$RD" 2>/dev/null)
 fi
@@ -214,9 +218,12 @@ pub async fn verify_account_passwords(server: &Server, login_key: &KeyEntry, via
     let a = connect(server, login_key, via, timeouts.connect, false).await?;
     let limit = timeouts.command.max(Duration::from_secs(45));
     let r = async {
-        let checked = crate::sudo::checked(&a, sudo_password, limit).await;
+        let password = match gate(&a, sudo_password, limit).await {
+            Gate::Run(p) => p,
+            Gate::Blocked(_) => return Ok(None),
+        };
         let mut stdin = Zeroizing::new(Vec::<u8>::new());
-        stdin.extend_from_slice(checked.password.unwrap_or("").as_bytes());
+        stdin.extend_from_slice(password.unwrap_or("").as_bytes());
         stdin.push(b'\n');
         for (u, p) in items {
             stdin.extend_from_slice(format!("{u}:{p}\n").as_bytes());
@@ -268,9 +275,12 @@ pub async fn account_login_rules(server: &Server, login_key: &KeyEntry, via: &[H
     let a = connect(server, login_key, via, timeouts.connect, false).await?;
     let limit = timeouts.command.max(Duration::from_secs(45));
     let r = async {
-        let checked = crate::sudo::checked(&a, sudo_password, limit).await;
+        let password = match gate(&a, sudo_password, limit).await {
+            Gate::Run(p) => p,
+            Gate::Blocked(_) => return Ok(None),
+        };
         let mut stdin = Zeroizing::new(Vec::<u8>::new());
-        stdin.extend_from_slice(checked.password.unwrap_or("").as_bytes());
+        stdin.extend_from_slice(password.unwrap_or("").as_bytes());
         stdin.push(b'\n');
         for u in users {
             stdin.extend_from_slice(format!("{u}\n").as_bytes());
@@ -290,7 +300,6 @@ for d in /usr/sbin /usr/local/sbin /sbin /usr/bin; do [ -x "$d/sshd" ] && { S="$
 if [ -z "$S" ]; then echo ESS_NOSSHD; exit 0; fi
 R() {
   if [ "$(id -u)" = 0 ]; then "$@"
-  elif sudo -n true 2>/dev/null; then sudo -n "$@"
   elif [ -z "$p" ]; then sudo -n "$@"
   else printf '%s\n' "$p" | sudo -S -k -p "" "$@"
   fi

@@ -15,7 +15,7 @@ use crate::cwd::lf;
 use crate::executor::run;
 use crate::firewall::{firewall_status, FirewallStatus};
 use crate::remedy::{chmod_remedy, Param, Remedy};
-use crate::sshd::{admin_text, has, run_root, sshd_status, Admin, Level, RootRun, SshdStatus};
+use crate::sshd::{admin_text, run_root, sshd_status, Admin, Level, RootRun, SshdStatus};
 use crate::Timeouts;
 use ess_core::model::{Hop, KeyEntry, Server};
 use ess_core::Result;
@@ -2550,9 +2550,7 @@ pub async fn security_report(
         let kisa_time = Duration::from_secs(480).max(timeouts.command);
         let result: Result<(String, bool, Admin, Option<String>)> = async {
             // No password given: an account whose sudo needs none (a sandbox, a lab box) is checked in full anyway.
-            // `sudo -n` only asks "may I?" and never reaches the password step, so it cannot count as a failed login
-            // (pam_faillock would, on some distributions).
-            let passwordless = !want_root && run(&h, crate::sshd::PASSWORDLESS, &[], timeouts.command).await.is_ok_and(|o| has(&o.stdout, "ESS_SUDO_NOPASSWD"));
+            let passwordless = !want_root && matches!(crate::sudo::gate(&h, None, timeouts.command).await, crate::sudo::Gate::Run(_));
             if want_root || passwordless {
                 match run_root(&h, SCRIPT, pw, long).await? {
                     RootRun::Output(out) => {
@@ -2645,8 +2643,8 @@ pub async fn account_list(server: &Server, key: &KeyEntry, via: &[Hop], sudo_pas
     let long = Duration::from_secs(240).max(timeouts.command);
     let res: Result<(String, bool, Admin)> = async {
         // An account whose sudo needs no password (a sandbox, a lab box) is read with administrator rights without asking
-        // for one. `sudo -n` only asks "may I?" and never reaches the password step, so it cannot count as a failed login.
-        let passwordless = !want_root && run(&h, crate::sshd::PASSWORDLESS, &[], timeouts.command).await.is_ok_and(|o| has(&o.stdout, "ESS_SUDO_NOPASSWD"));
+        // for one.
+        let passwordless = !want_root && matches!(crate::sudo::gate(&h, None, timeouts.command).await, crate::sudo::Gate::Run(_));
         if want_root || passwordless {
             let pw = if want_root { sudo_password } else { None };
             match run_root(&h, SCRIPT, pw, long).await? {
