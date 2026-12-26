@@ -1332,7 +1332,7 @@ echo "$was" > "$B/was"
 @MANAGERSFN@
 _m=$(managers_on); [ -z "$_m" ] || { echo ESS_ERR_MANAGED; echo "$_m"; exit 0; }
 @NFTTARGET@
-nft_has() { nft list chain $F $T $C 2>/dev/null | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//; s/ counter packets [0-9]+ bytes [0-9]+//' | grep -qxF -- "$1"; }
+nft_has() { nft list chain $F $T $C 2>/dev/null | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//; s/([^ ])[}]/\1 }/g; s/ counter packets [0-9]+ bytes [0-9]+//' | grep -qxF -- "$1"; }
 set -- $(nft_target); F=$1; T=$2; C=$3
 if [ -n "$C" ]; then
   { echo "add table $F $T"; echo "delete table $F $T"; nft list table "$F" "$T"; } > "$B/nft.rules" 2>/dev/null || { echo ESS_ERR_CMD "could not read the nftables rules"; exit 0; }
