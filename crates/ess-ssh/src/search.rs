@@ -66,14 +66,14 @@ fn script(dir: &str, needle: &str, kind: SearchKind) -> String {
     let body = match kind {
         SearchKind::Name => {
             // No `-printf` (busybox's find has none): a small loop prints the type letter instead.
-            r#"$T sh -c 'find -P "$ESS_DIR" -xdev -iname "$ESS_Q" -exec sh -c '"'"'for f; do if [ -L "$f" ]; then t=l; elif [ -d "$f" ]; then t=d; else t=f; fi; printf "%s %s\0" "$t" "$f"; done'"'"' sh {} + 2>/dev/null | head -c 400000' </dev/null"#
+            r#"$T sh -c 'find "$ESS_DIR" -xdev -iname "$ESS_Q" -exec sh -c '"'"'for f; do if [ -L "$f" ]; then t=l; elif [ -d "$f" ]; then t=d; else t=f; fi; printf "%s %s\0" "$t" "$f"; done'"'"' sh {} + 2>/dev/null | head -c 400000' </dev/null"#
         }
         SearchKind::Content => {
             // GNU grep can end the file name with a NUL (`-Z`); busybox's cannot, so there the plain
             // `path:line:text` is printed and `parse_content` splits it at the first `:<digits>:`.
             // busybox also takes `-I` without skipping binary files: there each matching file is
             // looked at for NUL bytes before its line is printed.
-            r#"$T sh -c 'if echo x | grep -Z x >/dev/null 2>&1; then Z=-Z; else Z=; fi; if printf "x\000" | grep -I x >/dev/null 2>&1; then BIN=1; else BIN=; fi; find -P "$ESS_DIR" -xdev -type f -size -3000k -print0 2>/dev/null | if [ -z "$BIN" ]; then xargs -0 -r grep -HIn $Z -m1 -F -i -e "$ESS_Q" 2>/dev/null; else xargs -0 -r grep -l -F -i -e "$ESS_Q" 2>/dev/null | while IFS= read -r f; do if [ "$(head -c 8192 "$f" | tr -dc "\000" | wc -c)" -eq 0 ]; then grep -Hn -m1 -F -i -e "$ESS_Q" "$f"; fi; done; fi | { if [ -n "$Z" ]; then cat; else tr -d "\000"; fi; } | cut -c1-1500 | head -c 400000' </dev/null"#
+            r#"$T sh -c 'if echo x | grep -Z x >/dev/null 2>&1; then Z=-Z; else Z=; fi; if printf "x\000" | grep -I x >/dev/null 2>&1; then BIN=1; else BIN=; fi; find "$ESS_DIR" -xdev -type f -size -3000k -print0 2>/dev/null | if [ -z "$BIN" ]; then xargs -0 -r grep -HIn $Z -m1 -F -i -e "$ESS_Q" 2>/dev/null; else xargs -0 -r grep -l -F -i -e "$ESS_Q" 2>/dev/null | while IFS= read -r f; do if [ "$(head -c 8192 "$f" | tr -dc "\000" | wc -c)" -eq 0 ]; then grep -Hn -m1 -F -i -e "$ESS_Q" "$f"; fi; done; fi | { if [ -n "$Z" ]; then cat; else tr -d "\000"; fi; } | cut -c1-1500 | head -c 400000' </dev/null"#
         }
     };
     format!(

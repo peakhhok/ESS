@@ -605,6 +605,16 @@ fn org_block_text() -> String {
     format!("Match Group {ORG_GROUP}\n    AllowUsers *\n    AllowGroups {ORG_GROUP}")
 }
 
+/// The shell line that rolls the change back unless `sshd -T` (`$eff`) shows `re`. "… none" is asked the other way
+/// round, as "no other value is left": OpenSSH 7.4 and older print no line at all for a setting that is not made.
+fn expect_line(re: &str) -> String {
+    let undo = "{ sh \"$B/rollback.sh\" >/dev/null 2>&1; echo ESS_ERR_NOT_EFFECTIVE; exit 0; }";
+    match re.strip_suffix(" none").filter(|k| k.chars().all(|c| c.is_ascii_alphanumeric())) {
+        Some(key) => format!("printf '%s\\n' \"$eff\" | grep -i '^{key} ' | grep -qivx '{re}' && {undo}\n"),
+        None => format!("printf '%s\\n' \"$eff\" | grep -qixE '{re}' || {undo}\n"),
+    }
+}
+
 /// Written beside `KbdInteractiveAuthentication` in the lock; newer versions do not print it, so it is not looked for.
 const OLD_KBD_NAME: &str = "ChallengeResponseAuthentication";
 
@@ -1060,11 +1070,7 @@ fn apply_payload(paths: &Paths, user: &str, change: &Plan) -> String {
     let checks: String = change
         .expected
         .iter()
-        .map(|re| {
-            format!(
-                "printf '%s\\n' \"$eff\" | grep -qixE '{re}' || {{ sh \"$B/rollback.sh\" >/dev/null 2>&1; echo ESS_ERR_NOT_EFFECTIVE; exit 0; }}\n"
-            )
-        })
+        .map(|re| expect_line(re))
         .collect::<String>()
         + &extra_checks;
     // The free-form block lives between two marker lines at the very end of the file, so that lines
@@ -1614,6 +1620,17 @@ pub async fn sshd_apply_unconfirmed(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_setting_that_should_be_none_may_also_be_missing() {
+        let passes = |eff: &str| {
+            let script = format!("B=/nonexistent; eff='{eff}'\n{}echo KEPT\n", expect_line("trustedusercakeys none"));
+            String::from_utf8_lossy(&std::process::Command::new("sh").arg("-c").arg(script).output().unwrap().stdout).trim() == "KEPT"
+        };
+        assert!(passes("port 22"), "OpenSSH 7.4 and older leave the line out");
+        assert!(passes("port 22\ntrustedusercakeys none"));
+        assert!(!passes("trustedusercakeys /etc/ssh/ca.pub"), "a value that is still there");
+    }
+
     #[test]
     fn an_accounts_login_method_becomes_one_match_block_that_spells_everything_out() {
         use super::LoginMethod;
