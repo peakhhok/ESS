@@ -55,8 +55,11 @@ const PKG: Record<string, string | Partial<Record<PM, string>>> = {
   mtr: { apt: "mtr-tiny", dnf: "mtr", yum: "mtr", pacman: "mtr", apk: "mtr", zypper: "mtr" },
 };
 
+/** Commands that differ between distributions: also checked, so that the helper can point at what this server uses. */
+const PLATFORM = ["systemctl", "journalctl", "rc-service", "rc-update", "service", "apt", "apt-get", "dpkg", "dnf", "yum", "rpm", "apk", "pacman", "zypper", "firewall-cmd", "doas"];
+
 /** The commands worth checking on a server. */
-export const PROBE_NAMES: string[] = Object.keys(PKG);
+export const PROBE_NAMES: string[] = [...new Set([...Object.keys(PKG), ...PLATFORM])];
 
 /** The package that provides `cmd`; `guess` = it is not in the table, so the command name is assumed. */
 export function packageFor(cmd: string, pm: string | null): { name: string; guess: boolean } {
@@ -68,11 +71,51 @@ export function packageFor(cmd: string, pm: string | null): { name: string; gues
 
 const VERB: Record<PM, string> = { apt: "apt install", dnf: "dnf install", yum: "yum install", pacman: "pacman -S", apk: "apk add", zypper: "zypper install" };
 
+/** The word that runs a command as administrator there: `doas` where there is no `sudo` (Alpine). */
+export function suWord(tools: ToolsInfo | null): string {
+  return tools && tools.missing.has("sudo") && !tools.missing.has("doas") ? "doas" : "sudo";
+}
+
 /** The install command for `cmd`, or null when the package manager is unknown. */
-export function installCommand(cmd: string, pm: string | null, root: boolean): { text: string; guess: boolean } | null {
+export function installCommand(cmd: string, pm: string | null, root: boolean, su = "sudo"): { text: string; guess: boolean } | null {
   if (!pm || !(pm in VERB)) return null;
   const { name, guess } = packageFor(cmd, pm);
-  return { text: `${root ? "" : "sudo "}${VERB[pm as PM]} ${name}`, guess };
+  return { text: `${root ? "" : `${su} `}${VERB[pm as PM]} ${name}`, guess };
+}
+
+/**
+ * What this server uses where it lacks `cmd` (another distribution's way of doing the same): the command to name and
+ * what to type. Null when the server has `cmd`, or there is nothing to point at.
+ */
+export function insteadOf(cmd: string, tools: ToolsInfo | null): { cmd: string; text: string } | null {
+  if (!tools || !tools.missing.has(cmd)) return null;
+  const has = (c: string) => !tools.missing.has(c);
+  const su = tools.root ? "" : `${suWord(tools)} `;
+  const pm = tools.pm && tools.pm in VERB ? (tools.pm as PM) : null;
+  const way = (c: string, text: string) => ({ cmd: c, text });
+  /** The list of installed packages, the way of that package manager. */
+  const listed = (): { cmd: string; text: string } | null =>
+    pm === "apt" ? way("dpkg", "dpkg -l ") : pm === "apk" ? way("apk", "apk info ") : pm === "pacman" ? way("pacman", "pacman -Q ") : pm ? way("rpm", "rpm -qa ") : null;
+  switch (cmd) {
+    case "systemctl": return has("rc-service") ? way("rc-service", `${su}rc-service `) : has("service") ? way("service", `${su}service `) : null;
+    case "journalctl": return way("tail", `${su}tail -n 100 /var/log/${pm === "apt" ? "syslog" : "messages"} `);
+    case "rc-service": return has("systemctl") ? way("systemctl", `${su}systemctl status `) : null;
+    case "rc-update": return has("systemctl") ? way("systemctl", `${su}systemctl enable `) : null;
+    case "service": return has("systemctl") ? way("systemctl", `${su}systemctl status `) : null;
+    case "apt": case "apt-get": case "dnf": case "yum": case "apk": case "pacman": case "zypper": {
+      const own = cmd === "apt-get" ? "apt" : cmd;
+      return pm && pm !== own ? way(pm, `${su}${VERB[pm]} `) : null;
+    }
+    case "dpkg": case "rpm": {
+      const l = listed();
+      return l && l.cmd !== cmd ? l : null;
+    }
+    case "ufw": return has("firewall-cmd") ? way("firewall-cmd", `${su}firewall-cmd --list-all `) : null;
+    case "firewall-cmd": return has("ufw") ? way("ufw", `${su}ufw status `) : null;
+    case "sudo": return has("doas") ? way("doas", "doas ") : null;
+    case "doas": return has("sudo") ? way("sudo", "sudo ") : null;
+    default: return null;
+  }
 }
 
 /** "bash: tree: command not found" and its relatives (bash/zsh/dash, English/Korean, Ubuntu's hint). */

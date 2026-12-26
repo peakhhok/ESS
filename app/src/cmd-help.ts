@@ -193,6 +193,13 @@ export const COMMANDS: [string, Cmd][] = [
   ["dpkg", { d: t(".deb 패키지 도구"), o: [["-i FILE", t(".deb 파일 설치")], ["-l", t("설치된 패키지 목록")], ["-L PKG", t("패키지가 설치한 파일 목록")], ["-S FILE", t("파일이 속한 패키지")], ["-r PKG", t("제거")], ["-P PKG", t("설정까지 제거")]] }],
   ["yum", { d: t("패키지 관리 (옛 RedHat 계열)"), s: [{ n: "install", d: t("설치"), o: [["-y", t("묻지 않고 예")]] }, { n: "remove", d: t("제거") }, { n: "update", d: t("업데이트") }, { n: "search", d: t("검색") }, { n: "info", d: t("정보") }, { n: "list", d: t("목록") }, { n: "makecache", d: t("캐시 갱신") }] }],
   ["dnf", { d: t("패키지 관리 (RedHat/Fedora 계열)"), s: [{ n: "install", d: t("설치"), o: [["-y", t("묻지 않고 예")]] }, { n: "remove", d: t("제거") }, { n: "upgrade", d: t("업그레이드") }, { n: "search", d: t("검색") }, { n: "info", d: t("정보") }, { n: "list", d: t("목록") }, { n: "autoremove", d: t("불필요한 패키지 정리") }, { n: "history", d: t("작업 기록") }] }],
+  ["rpm", { d: t(".rpm 패키지 도구"), o: [["-qa", t("설치된 패키지 목록")], ["-qi PKG", t("패키지 정보")], ["-ql PKG", t("패키지가 설치한 파일 목록")], ["-qf FILE", t("파일이 속한 패키지")], ["-ivh FILE", t(".rpm 파일 설치")], ["-e PKG", t("제거")]] }],
+  ["apk", { d: t("패키지 설치·관리 (Alpine)"), ex: "apk add nginx", s: [{ n: "add", d: t("설치") }, { n: "del", d: t("제거") }, { n: "update", d: t("패키지 목록 갱신") }, { n: "upgrade", d: t("업그레이드") }, { n: "search", d: t("검색") }, { n: "info", d: t("설치된 패키지와 정보") }] }],
+  ["pacman", { d: t("패키지 설치·관리 (Arch)"), ex: "pacman -S nginx", o: [["-S PKG", t("설치")], ["-Syu", t("전체 업그레이드")], ["-R PKG", t("제거")], ["-Ss WORD", t("검색")], ["-Q", t("설치된 패키지 목록")], ["-Qi PKG", t("패키지 정보")], ["-Ql PKG", t("패키지가 설치한 파일 목록")]] }],
+  ["zypper", { d: t("패키지 설치·관리 (openSUSE/SLES)"), ex: "zypper install nginx", s: [{ n: "install", d: t("설치") }, { n: "remove", d: t("제거") }, { n: "refresh", d: t("패키지 목록 갱신") }, { n: "update", d: t("업데이트") }, { n: "search", d: t("검색") }, { n: "info", d: t("정보") }] }],
+  ["rc-service", { d: t("서비스 시작·중지·상태 (Alpine, OpenRC)"), ex: "rc-service nginx status" }],
+  ["rc-update", { d: t("부팅 때 켤 서비스 정하기 (Alpine, OpenRC)"), ex: "rc-update add nginx default", s: [{ n: "add", d: t("부팅 때 켜기") }, { n: "del", d: t("부팅 때 켜지 않기") }, { n: "show", d: t("부팅 때 켜는 목록") }] }],
+  ["doas", { d: t("관리자(root) 권한으로 실행 (sudo 대신)"), ex: "doas rc-service nginx restart" }],
   ["snap", { d: t("스냅 패키지 관리"), s: [{ n: "install", d: t("설치") }, { n: "list", d: t("설치 목록") }, { n: "remove", d: t("제거") }, { n: "refresh", d: t("업데이트") }, { n: "find", d: t("검색") }] }],
   ["pip", { d: t("파이썬 패키지 설치"), ex: "pip install -r requirements.txt", s: [
     { n: "install", d: t("설치"), o: [["-r FILE", t("requirements 파일로 한꺼번에")], ["-U, --upgrade", t("최신으로 업그레이드")], ["--user", t("내 계정에만 설치")]] }, { n: "uninstall", d: t("제거"), o: [["-y", t("묻지 않고 예")]] },
@@ -401,11 +408,11 @@ export const TAG_GROUPS: [tag: string, names: string][] = [
   [t("용량"), "df du free"],
   [t("네트워크"), "mtr iperf3 tcpdump iftop nload nethogs ethtool host telnet ping traceroute ip ifconfig ss netstat nslookup dig nc nmap ufw iptables firewall-cmd hostname curl wget lsof socat whois vnstat resolvectl fuser glances"],
   [t("원격"), "ssh scp sftp rsync curl wget nc sshfs autossh ssh-add ssh-keyscan"],
-  [t("서비스"), "systemctl service journalctl crontab nginx mysql psql redis-cli docker docker-compose chronyc logrotate certbot needrestart loginctl"],
+  [t("서비스"), "systemctl service journalctl rc-service rc-update crontab nginx mysql psql redis-cli docker docker-compose chronyc logrotate certbot needrestart loginctl"],
   [t("로그"), "journalctl dmesg tail last less grep zcat zgrep lnav logrotate"],
-  [t("패키지"), "apt apt-get dpkg yum dnf snap pip pip3 npm needrestart"],
+  [t("패키지"), "apt apt-get dpkg yum dnf rpm apk pacman zypper snap pip pip3 npm needrestart"],
   [t("개발"), "gcc g++ sqlite3 git docker docker-compose make python3 node npm pip pip3"],
-  [t("보안"), "unattended-upgrade lynis fail2ban-client ssh-keygen ssh-copy-id ssh-add ssh-keyscan sshd openssl gpg certbot md5sum sha256sum base64 ufw iptables firewall-cmd passwd sudo visudo chmod chown"],
+  [t("보안"), "unattended-upgrade lynis fail2ban-client ssh-keygen ssh-copy-id ssh-add ssh-keyscan sshd openssl gpg certbot md5sum sha256sum base64 ufw iptables firewall-cmd passwd sudo doas visudo chmod chown"],
   [t("셸"), "history clear exit alias export env source man type which jobs bg fg sleep time watch echo"],
 ];
 

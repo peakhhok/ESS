@@ -4,7 +4,7 @@
 // the cursor, minus the prompt (text up to the first "$ ", "# ", "% " …). That way history, Tab completion
 // and editing all just work, and a password prompt (which echoes nothing) shows nothing.
 import { addHelperGrip } from "./helpersize";
-import { installCommand, notFoundCommand, type ToolsInfo } from "./install-help";
+import { insteadOf, installCommand, notFoundCommand, suWord, type ToolsInfo } from "./install-help";
 import { commandWord, detectProgram, programFor, type Program, type ProgramId } from "./screen-help";
 import { completion, matchEntries, pathWord, type Lookup, type PathItem } from "./pathhint";
 import { matchNames, nameWord, type NameKind, type NamesLookup } from "./names";
@@ -374,20 +374,26 @@ export function createHelper(insert: (text: string) => void, lookupPath: PathLoo
   /** The tag picked on the empty-prompt view (per client); null = the recommended list. */
   const picked: Record<string, string | null> = {};
 
-  /** Install hint for a command this server lacks (null when it is there, or we do not know). */
-  function lacking(name: string): { text: string | null; guess: boolean } | null {
+  /** What to say about a command this server lacks: what it uses instead, else how to install it (null when it is there, or we do not know). */
+  function lacking(name: string): { text: string | null; guess: boolean; instead: string | null } | null {
     if (!tools || !tools.missing.has(name)) return null;
-    const i = installCommand(name, tools.pm, tools.root);
-    return { text: i ? i.text : null, guess: i ? i.guess : false };
+    const other = insteadOf(name, tools);
+    if (other) return { text: null, guess: false, instead: other.text.trim() };
+    const i = installCommand(name, tools.pm, tools.root, suWord(tools));
+    return { text: i ? i.text : null, guess: i ? i.guess : false, instead: null };
   }
   const lackTip = (name: string): string => {
     const l = lacking(name);
-    return l ? t("\n⚠ 이 서버에는 설치되어 있지 않습니다{0}", l.text ? t("\n설치: {0}{1}", l.text, l.guess ? t(" (패키지 이름은 다를 수 있어요)") : "") : "") : "";
+    if (!l) return "";
+    if (l.instead) return t("\n⚠ 이 서버에는 없는 명령입니다. 대신: {0}", l.instead);
+    return t("\n⚠ 이 서버에는 설치되어 있지 않습니다{0}", l.text ? t("\n설치: {0}{1}", l.text, l.guess ? t(" (패키지 이름은 다를 수 있어요)") : "") : "");
   };
 
   const lackNote = (name: string): string | null => {
     const l = lacking(name);
-    return l ? t("⚠ 이 서버에는 설치되어 있지 않습니다{0}", l.text ? t(" — 설치: {0}", l.text) : "") : null;
+    if (!l) return null;
+    if (l.instead) return t("⚠ 이 서버에는 없는 명령입니다 — 대신: {0}", l.instead);
+    return t("⚠ 이 서버에는 설치되어 있지 않습니다{0}", l.text ? t(" — 설치: {0}", l.text) : "");
   };
 
   function item(key: HTMLElement | string, desc: string, text: string, opts: { used?: boolean; title?: string; missing?: boolean } = {}): HTMLElement {
@@ -479,10 +485,18 @@ export function createHelper(insert: (text: string) => void, lookupPath: PathLoo
           // Installed, just in an administrator folder that an ordinary user's PATH does not include.
           head.append(h("b", {}, help.cmd), h("span", { class: "muted" }, t(" — 설치되어 있습니다. 관리자용 폴더(/usr/sbin)에 있어서 sudo 로 실행해야 합니다")));
           note.textContent = t("일반 계정의 PATH 에 /usr/sbin 이 없어서 이름만으로는 찾지 못합니다");
-          list.append(item("sudo", `sudo ${help.cmd}`, `sudo ${help.cmd} `, { title: t("sudo {0}\n클릭하면 입력됩니다", help.cmd) }));
+          const su = suWord(tools);
+          list.append(item(su, `${su} ${help.cmd}`, `${su} ${help.cmd} `, { title: t("{0}\n클릭하면 입력됩니다", `${su} ${help.cmd}`) }));
           break;
         }
-        const i = installCommand(help.cmd, tools?.pm ?? null, tools?.root ?? false);
+        const other = insteadOf(help.cmd, tools);
+        if (other) {
+          head.append(h("b", {}, help.cmd), h("span", { class: "muted" }, t(" — 이 서버에는 없는 명령입니다")));
+          note.textContent = tools?.os ?? "";
+          list.append(item(t("대신"), other.text.trim(), other.text, { title: t("{0}\n클릭하면 입력됩니다", other.text.trim()) }));
+          break;
+        }
+        const i = installCommand(help.cmd, tools?.pm ?? null, tools?.root ?? false, suWord(tools));
         head.append(h("b", {}, help.cmd), h("span", { class: "muted" }, t(" — 이 서버에 설치되어 있지 않은 명령입니다")));
         note.textContent = [tools?.os, i?.guess ? t("패키지 이름은 다를 수 있어요") : ""].filter(Boolean).join(" · ");
         if (i) {
@@ -509,7 +523,8 @@ export function createHelper(insert: (text: string) => void, lookupPath: PathLoo
             break;
           }
           head.append(h("b", {}, tag === null ? t("운영에 자주 쓰는 명령어") : `#${tag}`), h("span", { class: "muted" }, tag === null ? "" : t(" {0}개", commandsWithTag(tag).length)));
-          const names = tag === null ? STARTERS : commandsWithTag(tag);
+          // the first view names what this server uses (rc-service on Alpine, not systemctl)
+          const names = tag === null ? [...new Set(STARTERS.map((n) => insteadOf(n, tools)?.cmd ?? n))] : commandsWithTag(tag);
           for (const n of names) {
             const c = COMMAND_MAP.get(n);
             if (!c) continue;

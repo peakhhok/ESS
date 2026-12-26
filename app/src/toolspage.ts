@@ -3,7 +3,7 @@
 
 import { lacksAdmin, probeAdmin } from "./admin";
 import { api, errText, type Overview } from "./api";
-import { packageFor, installCommand, type ToolsInfo } from "./install-help";
+import { packageFor, installCommand, suWord, type ToolsInfo } from "./install-help";
 import { TOOL_GROUPS, type Tool } from "./tools-catalog";
 import { COMMAND_MAP } from "./cmd-help";
 import { activeServerId, fetchTools } from "./workspace";
@@ -85,7 +85,7 @@ export function renderTools(container: HTMLElement, ov: Overview) {
   function row(tool: Tool): HTMLElement {
     const missing = !!info && info.missing.has(tool.cmd);
     const known = !!info;
-    const cmd = info ? installCommand(tool.cmd, info.pm, info.root) : null;
+    const cmd = info ? installCommand(tool.cmd, info.pm, info.root, suWord(info)) : null;
     const ex = COMMAND_MAP.get(tool.cmd)?.ex;
     const pkg = info ? packageFor(tool.cmd, info.pm) : null;
     const box = missing ? h("input", { type: "checkbox", checked: selected.has(tool.cmd), onchange: (e: Event) => {
