@@ -51,6 +51,12 @@ fn start_sshd(initial_pub: &str) -> Option<Sshd> {
     start_sshd_conf(initial_pub, "")
 }
 
+/// How long a change waits to be confirmed before the server undoes it. Short, so that the test of the undoing is
+/// quick; a slow test machine can be given more.
+fn restore_secs() -> u32 {
+    std::env::var("ESS_TEST_RESTORE_SECS").ok().and_then(|v| v.parse().ok()).unwrap_or(8)
+}
+
 /// `extra` is appended to sshd_config (e.g. `AllowTcpForwarding no`).
 fn start_sshd_conf(initial_pub: &str, extra: &str) -> Option<Sshd> {
     if !Path::new("/usr/sbin/sshd").exists() || Command::new("id").arg("-u").output().ok()?.stdout != b"0\n" {
@@ -1458,7 +1464,7 @@ fn change_fixture_with(extra: &str) -> Option<ChangeFx> {
         backup_dir: format!("{d}/ess-backup"),
         sshd_args: format!("-f {d}/sshd_config"),
         reload_pidfile: format!("{d}/sshd.pid"),
-        restore_after_secs: 8,
+        restore_after_secs: restore_secs(),
     };
     Some(ChangeFx { sshd, server, key, paths })
 }
@@ -2083,7 +2089,7 @@ fn fw_fixture(scripts: &[(&str, &str)]) -> Option<FwFx> {
     for (name, text) in scripts {
         write_exe(&format!("{bin}/{name}"), text, &state);
     }
-    let paths = ess_ssh::FwPaths { backup_dir: format!("{d}/fw-backup"), ufw_dir: state.clone(), bin_dir: bin, ssh_ports: "22 2222".into(), restore_after_secs: 8, ..Default::default() };
+    let paths = ess_ssh::FwPaths { backup_dir: format!("{d}/fw-backup"), ufw_dir: state.clone(), bin_dir: bin, ssh_ports: "22 2222".into(), restore_after_secs: restore_secs(), ..Default::default() };
     Some(FwFx { fx, paths, state })
 }
 
@@ -3203,7 +3209,7 @@ fn ops_fixture(fakes: &[(&str, &str)]) -> Option<ChangeFx> {
     data.server_mut(&sid).unwrap().host_key_fingerprint = Some(host_key.fingerprint);
     let server = data.server(&sid).unwrap().clone();
     let d = sshd._dir.path().display().to_string();
-    let paths = ess_ssh::SshdPaths { conf: format!("{d}/sshd_config"), dropin_dir: format!("{d}/sshd_config.d"), backup_dir: format!("{d}/b"), sshd_args: String::new(), reload_pidfile: format!("{d}/sshd.pid"), restore_after_secs: 8 };
+    let paths = ess_ssh::SshdPaths { conf: format!("{d}/sshd_config"), dropin_dir: format!("{d}/sshd_config.d"), backup_dir: format!("{d}/b"), sshd_args: String::new(), reload_pidfile: format!("{d}/sshd.pid"), restore_after_secs: restore_secs() };
     Some(ChangeFx { sshd, server, key, paths })
 }
 
