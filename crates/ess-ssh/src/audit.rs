@@ -155,6 +155,17 @@ echo "ESS_NOW=$(date +%s 2>/dev/null)"
 # and it includes both sudoers.d folders
 SUDF=/etc/sudoers; SUDD=/etc/sudoers.d
 if [ ! -e /etc/sudoers ] && [ -e /usr/etc/sudoers ]; then SUDF=/usr/etc/sudoers; SUDD="/usr/etc/sudoers.d /etc/sudoers.d"; fi
+# "read" means all of it: the vendor file is open to everybody while the rules under sudoers.d are not, and what was
+# only half read must not pass for "no such rule"
+SUDR=
+if [ -r "$SUDF" ]; then
+  SUDR=1
+  for dd in $SUDD; do
+    [ -d "$dd" ] || continue
+    { [ -r "$dd" ] && [ -x "$dd" ]; } || SUDR=
+    for f in "$dd"/*; do [ ! -f "$f" ] || [ -r "$f" ] || SUDR=; done
+  done
+fi
 # the readings below use plain shell loops, not awk: a minimal image (a fresh Fedora WSL rootfs) may not have it, and a check that
 # silently reads nothing would look like "all fine"
 ess_users() { while IFS=: read -r _n _p _u _g _c _h _s; do case "$_u" in ''|*[!0-9]*) continue;; esac; if [ "$_u" -ge 1000 ] && [ "$_u" -lt 60000 ]; then case "$_s" in *nologin|*false) ;; *) echo "$_n:$_h";; esac; fi; done </etc/passwd 2>/dev/null; }
@@ -166,7 +177,7 @@ if [ -r /etc/shadow ]; then
 fi
 ess_users | while IFS=: read -r _n _h; do echo "ESS_LOGINUSER=$_n"; done
 for g in sudo wheel admin; do getent group $g 2>/dev/null | while IFS=: read -r _gn _gp _gi _gm; do if [ -n "$_gm" ]; then echo "ESS_SUDOGRP=$_gn:$_gm"; fi; done; done
-if [ -r "$SUDF" ]; then
+if [ -n "$SUDR" ]; then
   echo ESS_SUDOERS_READ=1
   grep -rhE '^[[:space:]]*[^#[:space:]].*NOPASSWD' "$SUDF" $SUDD 2>/dev/null | head -10 | sed 's/^[[:space:]]*//;s/^/ESS_NOPASSWD=/'
   grep -rhE '^[[:space:]]*Defaults[^#]*![[:space:]]*authenticate' "$SUDF" $SUDD 2>/dev/null | head -5 | sed 's/^[[:space:]]*//;s/^/ESS_SUDO_NOAUTH=/'
@@ -214,14 +225,14 @@ while IFS=: read -r _u _p _i _g _c _r; do if [ "$_c" = "ESS managed" ]; then ech
 done
 # the organization's name (a root-owned file next to the principals files; absent on servers set up by older versions)
 [ -r "$PD/.ess-org" ] && head -n 1 "$PD/.ess-org" 2>/dev/null | cut -c1-200 | sed 's/^/ESS_ORGNAME=/'
-if [ -r "$SUDF" ]; then
+if [ -n "$SUDR" ]; then
   for dd in $SUDD; do for f in "$dd"/ess-*; do
     [ -f "$f" ] || continue
     head -n 1 "$f" 2>/dev/null | grep -q '^# Managed by ESS (EasySecureSSH)' || continue
     grep -vE '^[[:space:]]*(#|$)' "$f" 2>/dev/null | head -3 | sed 's/^[[:space:]]*//;s/^/ESS_SUDO_ORG=/'
   done; done
 fi
-if [ -r "$SUDF" ]; then
+if [ -n "$SUDR" ]; then
   { cat "$SUDF"; for dd in $SUDD; do cat "$dd"/*; done; } 2>/dev/null | grep -vE '^[[:space:]]*(#|$|Defaults|[A-Z_]+_Alias|@include)' | head -40 | sed 's/^[[:space:]]*//;s/^/ESS_SUDORULE=/'
 fi
 have last && $T last -n 1 >/dev/null 2>&1 && echo ESS_LASTCMD=1
