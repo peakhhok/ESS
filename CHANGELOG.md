@@ -2,6 +2,12 @@
 
 버전 번호는 0.1.0 부터 다시 시작했습니다. 앱의 업데이트 창에 보이는 글은 각 릴리즈의 노트이고, 이 파일은 그것을 모아 둔 것입니다. 쓰는 형식은 [docs/RELEASING.md](docs/RELEASING.md) 를 따릅니다.
 
+## 다음 버전
+
+- 옛 nftables(RHEL·CentOS·Oracle Linux 7, Amazon Linux 2, Ubuntu 16.04·18.04)에서 방화벽 규칙의 포트가 `22` 대신 `ssh` 로 읽히던 문제를 고쳤습니다.
+- 옛 vim(RHEL·CentOS·Oracle Linux 7, Ubuntu 14.04)에서 `vi` 호환 모드를 알아내지 못하던 문제를 고쳤습니다.
+- 커널에 방화벽 모듈이 없어 iptables 변경이 거절되면 이유를 알려 줍니다(RHEL 10 계열의 `kernel-modules-extra`).
+
 ## 1.31.0 (스크립트 작업, 일괄 작업 정리, 리눅스 호환성)
 
 ### 바뀜

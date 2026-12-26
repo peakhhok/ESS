@@ -47,13 +47,17 @@ pub fn vimrc_text() -> String {
 /// Asks the real `vi` for its `compatible` option after a *real* startup (so `~/.vimrc`, system
 /// vimrc and `defaults.vim` all count). `-es` would be simpler but skips all initialisation and
 /// would keep reporting "compatible" even after the user's vimrc exists. `--not-a-term` avoids
-/// vim's 2-second "output is not a terminal" pause; `timeout` bounds an unusual `vi` that hangs.
+/// vim's 2-second "output is not a terminal" pause (only given to a vim that knows it);
+/// `timeout` bounds an unusual `vi` that hangs.
 pub(crate) fn probe_script() -> String {
     r###"if ! command -v vi >/dev/null 2>&1; then echo ESS_VI_MISSING; echo ESS_OK; exit 0; fi
 T=""
-if timeout 1 true >/dev/null 2>&1; then T="timeout 2"; elif timeout -t 1 true >/dev/null 2>&1; then T="timeout -t 2"; else T=; fi
+if timeout 1 true >/dev/null 2>&1; then T="timeout"; elif timeout -t 1 true >/dev/null 2>&1; then T="timeout -t"; fi
+N=--not-a-term; S=2
+# vim older than 8.0 (RHEL/CentOS 7, Ubuntu 14.04) stops at this option; without it, it pauses 2 seconds before starting
+${T:+$T 2} vi --not-a-term --version </dev/null >/dev/null 2>&1 || { [ $? = 1 ] && N= && S=6; }
 o=$(mktemp 2>/dev/null || echo "/tmp/.ess-vi.$$")
-TERM=dumb $T vi -n --not-a-term -c "redir! > $o" -c 'set cp?' -c 'redir END' -c 'qa!' </dev/null >/dev/null 2>&1
+TERM=dumb ${T:+$T $S} vi -n $N -c "redir! > $o" -c 'set cp?' -c 'redir END' -c 'qa!' </dev/null >/dev/null 2>&1
 r=$(tr -d ' \r\n' < "$o" 2>/dev/null)
 rm -f "$o"
 case "$r" in
@@ -276,6 +280,20 @@ mod tests {
         assert!(!home.path().join(".vimrc").exists());
         assert_eq!(state(home.path()), ViState::Compat);
         assert!(sh(&remove_script(), home.path(), Some(&path)).contains("ESS_VIMRC_ABSENT"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_vim_without_not_a_term_is_still_read() {
+        // vim 7.4 (RHEL/CentOS 7) ends with "Unknown option argument" when it is given --not-a-term
+        let Some(path) = debian_style_vi_path() else { return eprintln!("SKIP: no vim on this machine") };
+        let old = custom_vi_path(&format!(
+            "case \" $* \" in *\" --not-a-term \"*) echo 'Unknown option argument' >&2; exit 1;; esac; PATH='{path}' exec vi \"$@\""
+        ));
+        let home = tempfile::tempdir().unwrap();
+        assert_eq!(state_of(sh(&probe_script(), home.path(), Some(&old))), ViState::Compat);
+        std::fs::write(home.path().join(".vimrc"), "set nocompatible\n").unwrap();
+        assert_eq!(state_of(sh(&probe_script(), home.path(), Some(&old))), ViState::Ok);
     }
 
     #[cfg(unix)]

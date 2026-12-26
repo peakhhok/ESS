@@ -200,6 +200,7 @@ impl FwPaths {
             .replace("@LIMIT@", &TABLE_LIMIT.to_string())
             .replace("@SSHPORTSFN@", SSH_PORTS_FN)
             .replace("@NFTTARGET@", NFT_TARGET_FN)
+            .replace("@NFTNUMERIC@", NFT_NUMERIC_FN)
             .replace("@DELAY@", &self.restore_after_secs.to_string())
             .replace("@SSHPORTS@", &self.ssh_ports)
     }
@@ -290,6 +291,12 @@ const NFT_TARGET_FN: &str = r#"nft_target() {
   done | sort | head -n 1 | cut -d' ' -f2-
 }"#;
 
+/// Old nft (before the `--service` option: RHEL/CentOS 7, Amazon Linux 2, Ubuntu 18.04) lists port 22 as `ssh` and 80 as
+/// `http`, so ports would not match what was asked for. There it is told to print numbers.
+const NFT_NUMERIC_FN: &str = r#"if command -v nft >/dev/null 2>&1; then
+  case "$(nft --help 2>&1)" in *--service*) :;; *) nft() { command nft -nn "$@"; };; esac
+fi"#;
+
 /// The ports sshd listens on, one per line. `sshd -T` is the exact answer, but it fails on servers where sshd has no host
 /// keys yet or `/run/sshd` does not exist (a sandbox or container where sshd was started by hand, an sshd that only runs
 /// on demand), so the listening sockets and then the config files are asked too. Turning the firewall on without knowing
@@ -361,6 +368,7 @@ fn status_script(paths: &FwPaths) -> String {
         r#"LC_ALL=C; export LC_ALL
 PATH="@BIN@$PATH:/usr/sbin:/sbin:/usr/local/sbin"; export PATH
 SSHPORTS='@SSHPORTS@'
+@NFTNUMERIC@
 @SSHPORTSFN@
 @NFTTARGET@
 @MANAGERSFN@
@@ -944,6 +952,7 @@ fi
 const PRELUDE: &str = r#"LC_ALL=C; export LC_ALL
 PATH="@BIN@$PATH:/usr/sbin:/sbin:/usr/local/sbin"; export PATH
 B='@BACKUP@'; UFWDIR='@UFWDIR@'; DELAY='@DELAY@'; SSHPORTS='@SSHPORTS@'
+@NFTNUMERIC@
 @SSHPORTSFN@
 "#;
 
@@ -1462,7 +1471,9 @@ fn refusal(out: &str) -> Option<String> {
     }
     if has(out, "ESS_ERR_CMD") {
         let why = after(out, "ESS_ERR_CMD");
-        let hint = if why.contains("problem running") || why.contains("iptables-restore") || why.contains("Operation not supported") || why.contains("Protocol not supported") {
+        let hint = if why.contains("missing kernel module") {
+            "\n(이 서버의 커널에 방화벽 규칙에 필요한 모듈이 없습니다. RHEL·Rocky·Alma 10 은 실행 중인 커널과 같은 버전의 `kernel-modules-extra` 패키지가 필요합니다.)"
+        } else if why.contains("problem running") || why.contains("iptables-restore") || why.contains("Operation not supported") || why.contains("Protocol not supported") {
             "\n(이 서버의 커널이나 컨테이너가 방화벽 기능(netfilter)을 쓰지 못하게 막고 있을 수 있습니다. WSL·컨테이너 안의 샌드박스에서 흔합니다. 실제 서버라면 `ufw status verbose` 를 서버에서 직접 실행해 보세요.)"
         } else {
             ""
@@ -1950,11 +1961,25 @@ mod tests {
         assert!(st.lines().any(|l| l == "ESS_SSHPORT=2222"), "{st}");
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn an_old_nft_that_names_ports_is_asked_for_numbers() {
+        // nft 0.8 (RHEL 7, Ubuntu 18.04) has no --service option and prints `tcp dport ssh` unless it gets -nn
+        let b = boxed(90);
+        let nft = format!("{}/nft", b.paths.bin_dir);
+        std::fs::write(&nft, "#!/bin/sh\ncase \"$*\" in *--help*) echo '  -n, --numeric'; exit 0;; esac\np=ssh; [ \"$1\" = -nn ] && p=22\nprintf 'table inet filter {\\n chain input {\\n  type filter hook input priority 0; policy accept;\\n  tcp dport %s accept # handle 2\\n }\\n}\\n' \"$p\"\n").unwrap();
+        std::process::Command::new("chmod").args(["+x", &nft]).status().unwrap();
+        let st = status(&b);
+        assert!(rule_with(&st, "22/tcp", "ALLOW").is_some(), "{st:?}");
+    }
+
     #[test]
     fn a_ufw_that_cannot_reach_netfilter_is_explained() {
         let r = refusal("ESS_ERR_CMD\nERROR: problem running\n").unwrap();
         assert!(r.contains("problem running") && r.contains("netfilter"), "{r}");
         assert!(!refusal("ESS_ERR_CMD\nERROR: Bad port\n").unwrap().contains("netfilter"));
+        let m = refusal("ESS_ERR_CMD\nWarning: Extension conntrack revision 0 not supported, missing kernel module?\n").unwrap();
+        assert!(m.contains("kernel-modules-extra"), "{m}");
     }
 
     fn status(b: &Sandbox) -> FirewallStatus {
@@ -2039,7 +2064,7 @@ mod tests {
         // not confirmed: the server undoes it by itself, and a second change meanwhile is refused
         let a = sh(&apply_payload(&b.paths, FwBackend::Nftables, &allow("8080", "tcp", None)).unwrap());
         assert!(has(&a, "ESS_APPLIED"));
-        assert!(sh("nft list ruleset").contains("8080"));
+        assert!(sh("nft -nn list ruleset").contains("8080"));
         let second = sh(&apply_payload(&b.paths, FwBackend::Nftables, &allow("9090", "tcp", None)).unwrap());
         assert!(has(&second, "ESS_ERR_PENDING"), "{second}");
         std::thread::sleep(std::time::Duration::from_secs(5));
