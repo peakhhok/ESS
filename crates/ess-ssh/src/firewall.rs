@@ -1220,9 +1220,8 @@ fn commands(backend: FwBackend, action: &FwAction) -> Result<Vec<String>> {
         (FwBackend::Nftables, FwAction::Enable) => {
             v.push("ports=$(ssh_ports); [ -n \"$ports\" ] || fail ESS_ERR_NOSSHPORT".into());
             // Answers to our own connections, loopback, ping and the address the server gets from DHCP must keep working.
-            for base in ["ct state established,related accept", "iif lo accept|iif \"lo\" accept", "meta l4proto icmp accept", "udp dport { 68, 546 } accept"] {
-                let (cmd, shown) = base.split_once('|').unwrap_or((base, base));
-                v.push(format!("nft_has '{shown}' || {}", run(format!("nft insert rule $F $T $C {cmd}"))));
+            for rule in ["ct state established,related accept", "iif lo accept", "meta l4proto icmp accept", "udp dport { 68, 546 } accept"] {
+                v.push(format!("nft_has '{rule}' || {}", run(format!("nft insert rule $F $T $C {rule}"))));
             }
             v.push(format!("case $F in inet|ip6) nft_has 'meta l4proto ipv6-icmp accept' || {};; esac", run("nft insert rule $F $T $C meta l4proto ipv6-icmp accept".into())));
             v.push(format!("for p in $ports; do nft_has \"tcp dport $p accept\" || {}; done", run("nft insert rule $F $T $C tcp dport \"$p\" accept".into())));
@@ -1332,7 +1331,7 @@ echo "$was" > "$B/was"
 @MANAGERSFN@
 _m=$(managers_on); [ -z "$_m" ] || { echo ESS_ERR_MANAGED; echo "$_m"; exit 0; }
 @NFTTARGET@
-nft_has() { nft list chain $F $T $C 2>/dev/null | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//; s/([^ ])[}]/\1 }/g; s/ counter packets [0-9]+ bytes [0-9]+//' | grep -qxF -- "$1"; }
+nft_has() { nft list chain $F $T $C 2>/dev/null | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//; s/([^ ])[}]/\1 }/g; s/iif "lo"/iif lo/; s/ counter packets [0-9]+ bytes [0-9]+//' | grep -qxF -- "$1"; }
 set -- $(nft_target); F=$1; T=$2; C=$3
 if [ -n "$C" ]; then
   { echo "add table $F $T"; echo "delete table $F $T"; nft list table "$F" "$T"; } > "$B/nft.rules" 2>/dev/null || { echo ESS_ERR_CMD "could not read the nftables rules"; exit 0; }
