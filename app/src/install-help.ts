@@ -49,7 +49,7 @@ const PKG: Record<string, string | Partial<Record<PM, string>>> = {
   sshfs: { apt: "sshfs", dnf: "fuse-sshfs", yum: "fuse-sshfs", pacman: "sshfs", apk: "sshfs", zypper: "sshfs" },
   setfacl: "acl",
   gpg: { apt: "gnupg", dnf: "gnupg2", yum: "gnupg2", pacman: "gnupg", apk: "gnupg", zypper: "gpg2" },
-  needrestart: { apt: "needrestart" },
+  needrestart: "needrestart",
   "unattended-upgrade": { apt: "unattended-upgrades" },
   psql: { apt: "postgresql-client", dnf: "postgresql", yum: "postgresql", pacman: "postgresql", apk: "postgresql-client", zypper: "postgresql" },
   mysql: { apt: "mariadb-client", dnf: "mariadb", yum: "mariadb", pacman: "mariadb-clients", apk: "mariadb-client", zypper: "mariadb-client" },
@@ -70,10 +70,10 @@ function redHat(os: string | null): { rhel: boolean; major: number } | null {
 }
 
 /** What the Red Hat family only has in the extra EPEL repository (checked on 7, 8, 9 and 10). */
-const EPEL = ["htop", "ncdu", "iftop", "nload", "rg", "fzf", "ufw", "7z", "btop", "nethogs", "pv", "fail2ban-client", "glances", "lnav", "vnstat", "autossh", "lynis", "certbot", "sshfs"];
+const EPEL = ["htop", "ncdu", "iftop", "nload", "rg", "fzf", "ufw", "7z", "btop", "nethogs", "pv", "fail2ban-client", "glances", "lnav", "vnstat", "autossh", "lynis", "certbot", "sshfs", "needrestart"];
 /** Also from EPEL, but only on these versions. */
 const EPEL_ON: Record<string, (major: number) => boolean> = {
-  screen: (v) => v >= 9, jq: (v) => v === 7, node: (v) => v === 7, npm: (v) => v === 7, zstd: (v) => v === 7, "redis-cli": (v) => v === 7,
+  screen: (v) => v >= 8, jq: (v) => v === 7, node: (v) => v === 7, npm: (v) => v === 7, zstd: (v) => v === 7, "redis-cli": (v) => v === 7,
 };
 
 /** What turns EPEL on there, when `cmd` can only be installed from it; null when the ordinary repositories have it. */
