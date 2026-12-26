@@ -291,10 +291,12 @@ const NFT_TARGET_FN: &str = r#"nft_target() {
   done | sort | head -n 1 | cut -d' ' -f2-
 }"#;
 
-/// Old nft (before the `--service` option: RHEL/CentOS 7, Amazon Linux 2, Ubuntu 18.04) lists port 22 as `ssh` and 80 as
-/// `http`, so ports would not match what was asked for. There it is told to print numbers.
+/// Old nft (before 0.9.1: RHEL/CentOS 7, Amazon Linux 2, Ubuntu 18.04, Debian 10) lists port 22 as `ssh` and 80 as
+/// `http`, so ports would not match what was asked for. There `-nn` (numbers for services) is added; its help is the one
+/// that explains `-n` as "When specified once, ...". A newer nft must not get it: there it also turns `ct state
+/// established` into `ct state 0x2`.
 const NFT_NUMERIC_FN: &str = r#"if command -v nft >/dev/null 2>&1; then
-  case "$(nft --help 2>&1)" in *--service*) :;; *) nft() { command nft -nn "$@"; };; esac
+  case "$(nft --help 2>&1)" in *"When specified once"*) nft() { command nft -nn "$@"; };; esac
 fi"#;
 
 /// The ports sshd listens on, one per line. `sshd -T` is the exact answer, but it fails on servers where sshd has no host
@@ -1964,10 +1966,10 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn an_old_nft_that_names_ports_is_asked_for_numbers() {
-        // nft 0.8 (RHEL 7, Ubuntu 18.04) has no --service option and prints `tcp dport ssh` unless it gets -nn
+        // nft 0.8 (RHEL 7, Ubuntu 18.04) prints `tcp dport ssh` unless it gets -nn
         let b = boxed(90);
         let nft = format!("{}/nft", b.paths.bin_dir);
-        std::fs::write(&nft, "#!/bin/sh\ncase \"$*\" in *--help*) echo '  -n, --numeric'; exit 0;; esac\np=ssh; [ \"$1\" = -nn ] && p=22\nprintf 'table inet filter {\\n chain input {\\n  type filter hook input priority 0; policy accept;\\n  tcp dport %s accept # handle 2\\n }\\n}\\n' \"$p\"\n").unwrap();
+        std::fs::write(&nft, "#!/bin/sh\ncase \"$*\" in *--help*) echo '  -n, --numeric When specified once, show addresses numerically'; exit 0;; esac\np=ssh; [ \"$1\" = -nn ] && p=22\nprintf 'table inet filter {\\n chain input {\\n  type filter hook input priority 0; policy accept;\\n  tcp dport %s accept # handle 2\\n }\\n}\\n' \"$p\"\n").unwrap();
         std::process::Command::new("chmod").args(["+x", &nft]).status().unwrap();
         let st = status(&b);
         assert!(rule_with(&st, "22/tcp", "ALLOW").is_some(), "{st:?}");
@@ -2005,6 +2007,8 @@ mod tests {
             eprintln!("skipped: needs root, unshare(2) and nft/iptables");
             return;
         }
+        // nft before 0.8 has no -c (check only): there the boot configuration is left as it is, and that is said
+        let keeps = sh("nft --help 2>&1").contains("check");
         let b = boxed(3);
         let etc = format!("{}/etc/nftables.conf", b.dir.path().display());
         std::fs::write(&etc, "#!/usr/sbin/nft -f\nflush ruleset\n").unwrap();
@@ -2018,7 +2022,7 @@ mod tests {
         for _ in 0..2 {
             let (a, c) = change(&b, FwBackend::Nftables, &allow("80", "tcp", None));
             assert!(has(&a, "ESS_APPLIED") && has(&c, "ESS_CONFIRMED"), "{a}{c}");
-            assert!(c.contains("ESS_PERSISTED"), "{c}");
+            assert!(c.contains(if keeps { "ESS_PERSISTED" } else { "ESS_NOT_PERSISTED" }), "{c}");
         }
         let (_, c) = change(&b, FwBackend::Nftables, &FwAction::Deny { port: "25".into(), proto: "tcp".into(), from: Some("203.0.113.9".into()) });
         assert!(has(&c, "ESS_CONFIRMED"), "{c}");
@@ -2026,9 +2030,11 @@ mod tests {
         assert_eq!(st.rules.iter().filter(|r| r.to == "80/tcp").count(), 1, "no duplicate");
         let deny = rule_with(&st, "25/tcp", "DENY").unwrap();
         assert_eq!(deny.from, "203.0.113.9");
-        let saved = std::fs::read_to_string(&etc).unwrap();
-        assert!(saved.contains("tcp dport 80 accept") && saved.contains("flush ruleset"), "{saved}");
-        assert!(std::path::Path::new(&format!("{etc}.ess-bak")).exists(), "the original file is kept");
+        if keeps {
+            let saved = std::fs::read_to_string(&etc).unwrap();
+            assert!(saved.contains("tcp dport 80 accept") && saved.contains("flush ruleset"), "{saved}");
+            assert!(std::path::Path::new(&format!("{etc}.ess-bak")).exists(), "the original file is kept");
+        }
 
         // a stale delete is refused, a right one removes the rule
         let wrong = FwAction::Delete { items: vec![FwDeleteItem { id: deny.id.clone(), expect: "tcp dport 9999 accept".into() }] };
@@ -2056,6 +2062,8 @@ mod tests {
 
         // a command the server refuses undoes everything (an IPv6 source in an IPv4-only table)
         sh("nft flush ruleset; nft add table ip filter; nft 'add chain ip filter input { type filter hook input priority 0; policy accept; }'; nft add rule ip filter input tcp dport 22 accept");
+        // iptables-nft 1.8.2 (Debian 10) makes its empty INPUT chain when it is first listed: list before comparing
+        status(&b);
         let before = sh("nft list ruleset");
         let (a, _) = change(&b, FwBackend::Nftables, &allow("3306", "tcp", Some("2001:db8::/32")));
         assert!(has(&a, "ESS_ERR_CMD") && !has(&a, "ESS_APPLIED"), "{a}");
