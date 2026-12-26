@@ -4,7 +4,7 @@
 // the cursor, minus the prompt (text up to the first "$ ", "# ", "% " …). That way history, Tab completion
 // and editing all just work, and a password prompt (which echoes nothing) shows nothing.
 import { addHelperGrip } from "./helpersize";
-import { insteadOf, installCommand, notFoundCommand, suWord, type ToolsInfo } from "./install-help";
+import { insteadOf, installCommand, notFoundCommand, suWord, unavailable, type ToolsInfo } from "./install-help";
 import { commandWord, detectProgram, programFor, type Program, type ProgramId } from "./screen-help";
 import { completion, matchEntries, pathWord, type Lookup, type PathItem } from "./pathhint";
 import { matchNames, nameWord, type NameKind, type NamesLookup } from "./names";
@@ -394,7 +394,7 @@ export function createHelper(insert: (text: string) => void, lookupPath: PathLoo
     const l = lacking(name);
     if (!l) return null;
     if (l.instead) return t("⚠ 이 서버에는 없는 명령입니다 — 대신: {0}", l.instead);
-    return t("⚠ 이 서버에는 설치되어 있지 않습니다{0}", l.text ? t(" — 설치: {0}", l.text) : "") + (l.repo ? t(" (EPEL 저장소 필요)") : "");
+    return t("⚠ 이 서버에는 설치되어 있지 않습니다{0}", l.text ? t(" — 설치: {0}", l.text) : "") + (l.repo ? t(" (EPEL 저장소 필요)") : "") + (unavailable(name, tools?.pm ?? null, tools?.os ?? null) ? t(" — 이 배포판 저장소에는 없습니다") : "");
   };
 
   function item(key: HTMLElement | string, desc: string, text: string, opts: { used?: boolean; title?: string; missing?: boolean } = {}): HTMLElement {
@@ -499,6 +499,10 @@ export function createHelper(insert: (text: string) => void, lookupPath: PathLoo
         }
         const i = installCommand(help.cmd, tools?.pm ?? null, tools?.root ?? false, suWord(tools), tools?.os ?? null);
         head.append(h("b", {}, help.cmd), h("span", { class: "muted" }, t(" — 이 서버에 설치되어 있지 않은 명령입니다")));
+        if (unavailable(help.cmd, tools?.pm ?? null, tools?.os ?? null)) {
+          note.textContent = [tools?.os, t("이 배포판 저장소에는 없습니다")].filter(Boolean).join(" · ");
+          break;
+        }
         note.textContent = [tools?.os, i?.guess ? t("패키지 이름은 다를 수 있어요") : "", i?.repo ? t("EPEL 저장소가 꺼져 있으면 ① 먼저") : ""].filter(Boolean).join(" · ");
         if (i?.repo) list.append(item(t("① 저장소"), i.repo, i.repo, { title: t("{0}\n클릭하면 입력됩니다 (Enter로 실행)", i.repo) }));
         if (i) {

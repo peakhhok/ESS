@@ -9,7 +9,8 @@ const PKG: Record<string, string | Partial<Record<PM, string>>> = {
   iotop: "iotop", nmap: "nmap", tcpdump: "tcpdump", traceroute: "traceroute", bc: "bc", less: "less",
   telnet: { apt: "telnet", dnf: "telnet", yum: "telnet", pacman: "inetutils", apk: "busybox-extras", zypper: "telnet" },
   file: "file", make: "make", python3: "python3", sudo: "sudo", bzip2: "bzip2", ethtool: "ethtool", iftop: "iftop",
-  nload: "nload", lynx: "lynx", rg: "ripgrep", fzf: "fzf", ufw: "ufw", iptables: "iptables", emacs: "emacs",
+  nload: "nload", lynx: "lynx", rg: "ripgrep", fzf: "fzf", ufw: "ufw", iptables: "iptables",
+  emacs: { apt: "emacs", dnf: "emacs", yum: "emacs", pacman: "emacs", apk: "emacs-nox", zypper: "emacs" },
   dig: { apt: "dnsutils", dnf: "bind-utils", yum: "bind-utils", pacman: "bind", apk: "bind-tools", zypper: "bind-utils" },
   nslookup: { apt: "dnsutils", dnf: "bind-utils", yum: "bind-utils", pacman: "bind", apk: "bind-tools", zypper: "bind-utils" },
   host: { apt: "bind9-host", dnf: "bind-utils", yum: "bind-utils", pacman: "bind", apk: "bind-tools", zypper: "bind-utils" },
@@ -42,7 +43,7 @@ const PKG: Record<string, string | Partial<Record<PM, string>>> = {
   "fail2ban-client": "fail2ban",
   auditctl: { apt: "auditd", dnf: "audit", yum: "audit", pacman: "audit", apk: "audit", zypper: "audit" },
   glances: "glances", smartctl: "smartmontools", lnav: "lnav", whois: "whois", socat: "socat", vnstat: "vnstat", zstd: "zstd",
-  autossh: "autossh", lynis: "lynis", openssl: "openssl", certbot: "certbot", chronyc: "chrony", logrotate: "logrotate", acl: "acl",
+  autossh: "autossh", lynis: "lynis", openssl: "openssl", certbot: "certbot", chronyc: "chrony", logrotate: "logrotate", "firewall-cmd": "firewalld",
   fuser: { apt: "psmisc", dnf: "psmisc", yum: "psmisc", pacman: "psmisc", apk: "psmisc", zypper: "psmisc" },
   sensors: { apt: "lm-sensors", dnf: "lm_sensors", yum: "lm_sensors", pacman: "lm_sensors", apk: "lm-sensors", zypper: "sensors" },
   sshfs: { apt: "sshfs", dnf: "fuse-sshfs", yum: "fuse-sshfs", pacman: "sshfs", apk: "sshfs", zypper: "sshfs" },
@@ -86,6 +87,17 @@ export function repoFor(cmd: string, pm: string | null, os: string | null): stri
   return `${pm} install ${url}`;
 }
 
+/** Tools a distribution does not package at all, or only in a repository we do not turn on (checked by installing there). */
+export function unavailable(cmd: string, pm: string | null, os: string | null): boolean {
+  const r = redHat(os);
+  if (cmd === "unattended-upgrade") return !!pm && pm !== "apt";
+  if (cmd === "needrestart") return pm === "pacman" || pm === "apk";
+  if (cmd === "lynis") return pm === "apk";
+  if (r && ((r.major === 7 && ["rg", "fzf", "btop"].includes(cmd)) || (r.major === 8 && ["lynx", "sshfs"].includes(cmd)) || (r.major === 10 && ["autossh", "redis-cli"].includes(cmd)))) return true;
+  if (!os) return false;
+  return (cmd === "btop" && /^(Debian GNU\/Linux (9|10)\b|Ubuntu 18\.)/.test(os)) || ((cmd === "rg" || cmd === "fzf") && /^Ubuntu 18\./.test(os));
+}
+
 /** Names that changed between versions of one distribution. */
 function packageOn(cmd: string, os: string): string | null {
   const r = redHat(os);
@@ -111,9 +123,9 @@ export function suWord(tools: ToolsInfo | null): string {
   return tools && tools.missing.has("sudo") && !tools.missing.has("doas") ? "doas" : "sudo";
 }
 
-/** The install command for `cmd` (`repo`: what to run first to reach the package), or null when the package manager is unknown. */
+/** The install command for `cmd` (`repo`: what to run first to reach the package), or null when the package manager is unknown or the distribution does not have it. */
 export function installCommand(cmd: string, pm: string | null, root: boolean, su = "sudo", os: string | null = null): { text: string; guess: boolean; repo: string | null } | null {
-  if (!pm || !(pm in VERB)) return null;
+  if (!pm || !(pm in VERB) || unavailable(cmd, pm, os)) return null;
   const { name, guess } = packageFor(cmd, pm, os);
   const as = root ? "" : `${su} `;
   const repo = repoFor(cmd, pm, os);

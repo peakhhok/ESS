@@ -3,7 +3,7 @@
 
 import { lacksAdmin, probeAdmin } from "./admin";
 import { api, errText, type Overview } from "./api";
-import { packageFor, installCommand, suWord, type ToolsInfo } from "./install-help";
+import { packageFor, installCommand, suWord, unavailable, type ToolsInfo } from "./install-help";
 import { TOOL_GROUPS, type Tool } from "./tools-catalog";
 import { COMMAND_MAP } from "./cmd-help";
 import { activeServerId, fetchTools } from "./workspace";
@@ -70,7 +70,7 @@ export function renderTools(container: HTMLElement, ov: Overview) {
     paint();
     if (focusCmd) {
       const cmd = focusCmd; focusCmd = null;
-      if (info?.missing.has(cmd)) { selected.add(cmd); paint(); }
+      if (info?.missing.has(cmd) && !unavailable(cmd, info.pm, info.os)) { selected.add(cmd); paint(); }
       const row = list.querySelector<HTMLElement>(`.tl-row[data-cmd="${cmd}"]`);
       row?.classList.add("tl-focus");
       row?.scrollIntoView({ block: "center", behavior: "smooth" });
@@ -88,13 +88,13 @@ export function renderTools(container: HTMLElement, ov: Overview) {
     const cmd = info ? installCommand(tool.cmd, info.pm, info.root, suWord(info), info.os) : null;
     const ex = COMMAND_MAP.get(tool.cmd)?.ex;
     const pkg = info ? packageFor(tool.cmd, info.pm, info.os) : null;
-    const box = missing ? h("input", { type: "checkbox", checked: selected.has(tool.cmd), onchange: (e: Event) => {
+    const box = missing && cmd ? h("input", { type: "checkbox", checked: selected.has(tool.cmd), onchange: (e: Event) => {
       if ((e.target as HTMLInputElement).checked) selected.add(tool.cmd); else selected.delete(tool.cmd);
       paintBulk();
     } }) : h("span", { class: "tl-nobox" });
     const action = !known ? h("span", { class: "muted" }, "…")
       : !missing ? h("span", { class: "tl-ok" }, t("✓ 설치됨"))
-      : !cmd ? h("span", { class: "muted", title: t("이 서버의 패키지 관리자를 알 수 없습니다") }, t("설치 불가"))
+      : !cmd ? h("span", { class: "muted", title: unavailable(tool.cmd, info!.pm, info!.os) ? t("이 배포판 저장소에는 없습니다") : t("이 서버의 패키지 관리자를 알 수 없습니다") }, t("설치 불가"))
       : needsInternet(h("button", { class: `btn small primary tl-inst ${noAdmin() ? "nosudo" : ""}`, title: noAdmin() ? SUDO_TIP : "", disabled: busy, onclick: () => void installMany([tool.cmd]) }, t("설치")));
     return h("div", { class: `tl-row ${missing ? "missing" : ""}`, "data-cmd": tool.cmd },
       box,
