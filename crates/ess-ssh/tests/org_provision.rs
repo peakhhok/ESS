@@ -147,7 +147,7 @@ fn start() -> Option<Fx> {
         std::fs::write(
             format!("{d}/sshd_config"),
             format!(
-                "{inc}Port {port}\n{pen}ListenAddress 127.0.0.1\nHostKey {d}/host_key\nPidFile {d}/sshd.pid\n\
+                "{inc}Port {port}\n{pen}ListenAddress 127.0.0.1\nHostKey {d}/host_key\nPidFile {d}/sshd.own.pid\n\
                  PasswordAuthentication no\nPubkeyAuthentication yes\nUsePAM no\nStrictModes yes\nLogLevel ERROR\n\
                  Subsystem sftp /usr/lib/openssh/sftp-server\n"
             ),
@@ -159,7 +159,7 @@ fn start() -> Option<Fx> {
             .stderr(Stdio::null())
             .spawn()
             .unwrap();
-        // some distributions' sshd keeps no pid file when run with -D (SUSE), and the reload reads this one
+        // SUSE's sshd removes its pid file on every reload and, under -D, writes none back: the reload reads one of our own
         std::fs::write(format!("{d}/sshd.pid"), child.id().to_string()).unwrap();
         for _ in 0..100 {
             if let Ok(Some(status)) = child.try_wait() {

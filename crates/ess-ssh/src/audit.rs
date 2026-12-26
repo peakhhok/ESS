@@ -151,9 +151,10 @@ elif have systemd-detect-virt && systemd-detect-virt -cq 2>/dev/null; then ENVK=
 echo "ESS_NOW=$(date +%s 2>/dev/null)"
 
 # --- accounts ---
-# openSUSE Leap 16 keeps the vendor sudoers under /usr/etc; sudo reads it only while /etc/sudoers is absent
+# openSUSE Leap 16 and SLES 16 keep the vendor sudoers under /usr/etc; sudo reads it only while /etc/sudoers is absent,
+# and it includes both sudoers.d folders
 SUDF=/etc/sudoers; SUDD=/etc/sudoers.d
-if [ ! -e /etc/sudoers ] && [ -e /usr/etc/sudoers ]; then SUDF=/usr/etc/sudoers; SUDD=/usr/etc/sudoers.d; fi
+if [ ! -e /etc/sudoers ] && [ -e /usr/etc/sudoers ]; then SUDF=/usr/etc/sudoers; SUDD="/usr/etc/sudoers.d /etc/sudoers.d"; fi
 # the readings below use plain shell loops, not awk: a minimal image (a fresh Fedora WSL rootfs) may not have it, and a check that
 # silently reads nothing would look like "all fine"
 ess_users() { while IFS=: read -r _n _p _u _g _c _h _s; do case "$_u" in ''|*[!0-9]*) continue;; esac; if [ "$_u" -ge 1000 ] && [ "$_u" -lt 60000 ]; then case "$_s" in *nologin|*false) ;; *) echo "$_n:$_h";; esac; fi; done </etc/passwd 2>/dev/null; }
@@ -170,15 +171,16 @@ if [ -r "$SUDF" ]; then
   grep -rhE '^[[:space:]]*[^#[:space:]].*NOPASSWD' "$SUDF" $SUDD 2>/dev/null | head -10 | sed 's/^[[:space:]]*//;s/^/ESS_NOPASSWD=/'
   grep -rhE '^[[:space:]]*Defaults[^#]*![[:space:]]*authenticate' "$SUDF" $SUDD 2>/dev/null | head -5 | sed 's/^[[:space:]]*//;s/^/ESS_SUDO_NOAUTH=/'
 fi
-if [ -d "$SUDD" ]; then
-  stat -c "ESS_SUDOERSD=%n %a %U:%G" "$SUDD" 2>/dev/null
-  for f in "$SUDD"/*; do
+for dd in $SUDD; do
+  [ -d "$dd" ] || continue
+  stat -c "ESS_SUDOERSD=%n %a %U:%G" "$dd" 2>/dev/null
+  for f in "$dd"/*; do
     [ -f "$f" ] || continue
     b=${f##*/}
     case "$b" in *.*|*~) continue;; esac
     stat -c "ESS_SUDOERSD=%n %a %U:%G" "$f" 2>/dev/null
   done | head -40
-fi
+done
 
 # a server without sudo (Alpine: doas)
 if ! have sudo; then if have doas; then echo ESS_ELEVATE=doas; else echo ESS_ELEVATE=none; fi; fi
@@ -213,14 +215,14 @@ done
 # the organization's name (a root-owned file next to the principals files; absent on servers set up by older versions)
 [ -r "$PD/.ess-org" ] && head -n 1 "$PD/.ess-org" 2>/dev/null | cut -c1-200 | sed 's/^/ESS_ORGNAME=/'
 if [ -r "$SUDF" ]; then
-  for f in "$SUDD"/ess-*; do
+  for dd in $SUDD; do for f in "$dd"/ess-*; do
     [ -f "$f" ] || continue
     head -n 1 "$f" 2>/dev/null | grep -q '^# Managed by ESS (EasySecureSSH)' || continue
     grep -vE '^[[:space:]]*(#|$)' "$f" 2>/dev/null | head -3 | sed 's/^[[:space:]]*//;s/^/ESS_SUDO_ORG=/'
-  done
+  done; done
 fi
 if [ -r "$SUDF" ]; then
-  cat "$SUDF" "$SUDD"/* 2>/dev/null | grep -vE '^[[:space:]]*(#|$|Defaults|[A-Z_]+_Alias|@include)' | head -40 | sed 's/^[[:space:]]*//;s/^/ESS_SUDORULE=/'
+  { cat "$SUDF"; for dd in $SUDD; do cat "$dd"/*; done; } 2>/dev/null | grep -vE '^[[:space:]]*(#|$|Defaults|[A-Z_]+_Alias|@include)' | head -40 | sed 's/^[[:space:]]*//;s/^/ESS_SUDORULE=/'
 fi
 have last && $T last -n 1 >/dev/null 2>&1 && echo ESS_LASTCMD=1
 while IFS=: read -r u _p _uid _g _c h _sh; do
