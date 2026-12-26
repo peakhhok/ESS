@@ -42,6 +42,15 @@ pub(crate) struct Output {
 
 const MAX_OUTPUT: usize = 16 * 1024 * 1024;
 const LARGE: usize = 64 * 1024;
+/// With a [`Sink`], only this much of the output is also kept in memory (enough to see why nothing started).
+const HEAD: usize = 8 * 1024;
+
+/// Takes a command's output as it arrives, for output of any size (files that are brought back).
+pub(crate) trait Sink: std::marker::Send {
+    fn data(&mut self, data: &[u8]);
+    /// The command is about to run again (on a terminal): forget what arrived.
+    fn restart(&mut self);
+}
 
 /// Runs `command` (plain `sh`) on the server, whatever the account's login shell is.
 pub(crate) async fn run<H>(handle: &Handle<H>, command: &str, stdin: &[u8], timeout: std::time::Duration) -> Result<Output>
@@ -49,13 +58,73 @@ where
     H: russh::client::Handler,
 {
     let (line, input) = portable(command, stdin, false);
-    let out = send(handle, &line, &input, false, timeout).await?;
+    let out = send(handle, &line, &input, false, timeout, None).await?;
     if !wants_terminal(&out) {
         return Ok(out);
     }
     // sudo with `requiretty` (RHEL 6, hardened servers) refused before doing anything: the same again on a terminal
     let (line, input) = portable(&on_terminal(command, stdin), stdin, true);
-    send(handle, &line, &input, true, timeout).await
+    send(handle, &line, &input, true, timeout, None).await
+}
+
+/// [`run`] with the output handed to `sink`. There is no limit on the whole run: `idle` is the longest silence, so
+/// a long transfer is not cut off while it keeps coming.
+pub(crate) async fn run_into<H>(handle: &Handle<H>, command: &str, stdin: &[u8], idle: std::time::Duration, sink: &mut dyn Sink) -> Result<Output>
+where
+    H: russh::client::Handler,
+{
+    let (line, input) = portable(command, stdin, false);
+    let out = send(handle, &line, &input, false, idle, Some(&mut *sink)).await?;
+    if !wants_terminal(&out) {
+        return Ok(out);
+    }
+    sink.restart();
+    let (line, input) = portable(&on_terminal(command, stdin), stdin, true);
+    send(handle, &line, &input, true, idle, Some(sink)).await
+}
+
+/// Send a file of this computer into `command`'s input. It is read piece by piece, so its size does not matter.
+pub(crate) async fn upload<H>(handle: &Handle<H>, command: &str, file: &std::path::Path, idle: std::time::Duration) -> Result<()>
+where
+    H: russh::client::Handler,
+{
+    use tokio::io::AsyncReadExt;
+    let late = || Error::Remote("upload timed out".into());
+    let mut source = tokio::fs::File::open(file).await.map_err(|x| Error::Invalid(format!("{}: {x}", file.display())))?;
+    let ch = tokio::time::timeout(idle, handle.channel_open_session()).await.map_err(|_| late())?.map_err(remote)?;
+    ch.exec(true, command).await.map_err(remote)?;
+    let (mut from, to) = ch.split();
+    // the server's messages are read while the file goes out, so that neither side waits for the other
+    let write = async {
+        let mut buf = vec![0u8; 64 * 1024];
+        loop {
+            let n = source.read(&mut buf).await.map_err(|x| Error::Invalid(format!("{}: {x}", file.display())))?;
+            if n == 0 {
+                break;
+            }
+            tokio::time::timeout(idle, to.data(&buf[..n])).await.map_err(|_| late())?.map_err(remote)?;
+        }
+        to.eof().await.map_err(remote)?;
+        Ok::<_, Error>(())
+    };
+    let read = async {
+        let (mut code, mut err) = (None, Vec::new());
+        while let Some(msg) = from.wait().await {
+            match msg {
+                ChannelMsg::ExitStatus { exit_status } => code = Some(exit_status),
+                ChannelMsg::ExtendedData { data, .. } if err.len() < HEAD => err.extend_from_slice(&data),
+                ChannelMsg::Close => break,
+                _ => {}
+            }
+        }
+        (code, err)
+    };
+    let (sent, (code, err)) = tokio::join!(write, read);
+    if code == Some(0) {
+        sent
+    } else {
+        Err(Error::Remote(format!("upload failed: {}", String::from_utf8_lossy(&err).trim())))
+    }
 }
 
 /// What goes over SSH for `command`. The server hands an `exec` request to the account's login shell, which may be csh or
@@ -101,10 +170,11 @@ fn wants_terminal(out: &Output) -> bool {
     out.stdout.lines().chain(out.stderr.lines()).any(|l| l.starts_with("sudo: sorry, you must have a tty to run sudo"))
 }
 
-async fn send<H>(handle: &Handle<H>, command: &str, stdin: &[u8], terminal: bool, timeout: std::time::Duration) -> Result<Output>
+async fn send<H>(handle: &Handle<H>, command: &str, stdin: &[u8], terminal: bool, timeout: std::time::Duration, mut sink: Option<&mut dyn Sink>) -> Result<Output>
 where
     H: russh::client::Handler,
 {
+    let streaming = sink.is_some();
     let work = async {
         let mut ch = handle.channel_open_session().await.map_err(remote)?;
         if terminal {
@@ -123,8 +193,18 @@ where
         }
         let (mut out, mut err, mut code) = (Vec::new(), Vec::new(), None);
         let mut end = Vec::<u8>::new();
-        while let Some(msg) = ch.wait().await {
+        loop {
+            let msg = if streaming { tokio::time::timeout(timeout, ch.wait()).await.map_err(|_| Error::Remote("command timed out".into()))? } else { ch.wait().await };
+            let Some(msg) = msg else { break };
             match msg {
+                ChannelMsg::Data { data } if streaming => {
+                    if let Some(s) = sink.as_mut() {
+                        s.data(&data);
+                    }
+                    if out.len() < HEAD {
+                        out.extend_from_slice(&data);
+                    }
+                }
                 // A server that never stops talking can not fill this computer's memory: after 16 MiB only the
                 // last few KiB are kept (our own result lines, like `ESS_RC=`, come last).
                 ChannelMsg::Data { data } if out.len() < MAX_OUTPUT => out.extend_from_slice(&data),
@@ -146,6 +226,9 @@ where
             stderr: String::from_utf8_lossy(&err).into_owned(),
         })
     };
+    if streaming {
+        return work.await;
+    }
     tokio::time::timeout(timeout, work)
         .await
         .map_err(|_| Error::Remote("command timed out".into()))?

@@ -1207,7 +1207,7 @@ fn rollback_payload(paths: &Paths, user: &str) -> String {
 /// Printed just before the payload's own output. Whatever `sudo` itself wrote first is cut away up to it: the first
 /// time "lecture", and on sudo 1.8.21 (Ubuntu 18.04) a password prompt even though an empty one was asked for, which
 /// glued itself to the first line of the answer.
-const ROOT_OUT: &str = "ESS_ROOTOUT";
+pub(crate) const ROOT_OUT: &str = "ESS_ROOTOUT";
 
 /// The payload's own output (everything when the marker is not there, i.e. `sudo` refused).
 fn payload_output(stdout: &str) -> &str {
@@ -1256,12 +1256,8 @@ pub(crate) async fn run_root<H: russh::client::Handler>(
     sudo_password: Option<&str>,
     timeout: std::time::Duration,
 ) -> Result<RootRun> {
-    let mut stdin = Zeroizing::new(Vec::<u8>::new());
-    if let Some(p) = sudo_password.filter(|p| !p.is_empty()) {
-        stdin.extend_from_slice(p.as_bytes());
-        stdin.push(b'\n');
-    }
-    let mut out = run(handle, &as_root(payload, !stdin.is_empty()), &stdin, timeout).await?;
+    let (command, stdin) = root_command(payload, sudo_password);
+    let mut out = run(handle, &command, &stdin, timeout).await?;
     out.stdout = payload_output(&out.stdout).to_string();
     let rc = out.stdout.lines().rev().find_map(|l| l.strip_prefix("ESS_RC=")).and_then(|v| v.trim().parse::<i32>().ok());
     let has_marker = out.stdout.lines().any(|l| l.starts_with("ESS_") && !l.starts_with("ESS_RC="));
@@ -1270,6 +1266,16 @@ pub(crate) async fn run_root<H: russh::client::Handler>(
     }
     let text: String = out.stdout.lines().filter(|l| !l.starts_with("ESS_RC=")).collect::<Vec<_>>().join("\n");
     Ok(RootRun::NoAdmin(classify_sudo_error(&text, !stdin.is_empty())))
+}
+
+/// The command and its input that run `payload` as root: what [`run_root`] sends.
+pub(crate) fn root_command(payload: &str, sudo_password: Option<&str>) -> (String, Zeroizing<Vec<u8>>) {
+    let mut stdin = Zeroizing::new(Vec::<u8>::new());
+    if let Some(p) = sudo_password.filter(|p| !p.is_empty()) {
+        stdin.extend_from_slice(p.as_bytes());
+        stdin.push(b'\n');
+    }
+    (as_root(payload, !stdin.is_empty()), stdin)
 }
 
 /// Asks "is this account an administrator without a password?": `sudo`, or `doas` where there is no sudo (Alpine).

@@ -7,7 +7,7 @@
 
 use crate::service::Service;
 use crate::{e, pick_sudo, AppState, R};
-use ess_ssh::{BatchOutcome, BatchSpec, IfExists};
+use ess_ssh::{BatchSpec, IfExists, Source};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
@@ -35,9 +35,36 @@ fn sha(b: &[u8]) -> String {
 
 // ---- local files chosen for sending ------------------------------------------------------------------------------
 
+/// A chosen local file. Its content stays on disk until it is sent.
 struct Staged {
     name: String,
-    data: Vec<u8>,
+    path: PathBuf,
+    size: u64,
+    sha256: String,
+}
+
+impl Staged {
+    fn source(&self) -> Source {
+        Source::Local { path: self.path.clone(), size: self.size, sha256: self.sha256.clone() }
+    }
+}
+
+/// Size and SHA-256 of a file, read piece by piece.
+fn digest_file(path: &Path) -> std::io::Result<(u64, String)> {
+    use std::io::Read;
+    let mut f = std::fs::File::open(path)?;
+    let mut h = Sha256::new();
+    let mut buf = vec![0u8; 256 * 1024];
+    let mut size = 0u64;
+    loop {
+        let n = f.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        h.update(&buf[..n]);
+        size += n as u64;
+    }
+    Ok((size, hex(&h.finalize())))
 }
 
 static STAGED: OnceLock<Mutex<HashMap<String, Staged>>> = OnceLock::new();
@@ -50,7 +77,7 @@ fn staged() -> std::sync::MutexGuard<'static, HashMap<String, Staged>> {
 pub struct StagedInfo {
     id: String,
     name: String,
-    size: usize,
+    size: u64,
     sha256: String,
 }
 
@@ -68,35 +95,38 @@ fn getrandom_fill(b: &mut [u8]) {
     b.copy_from_slice(&v.to_le_bytes()[..b.len()]);
 }
 
-/// Let the user choose local files (`multiple`: several). They are read now and kept in memory until the job starts or
-/// `batch_unstage` is called. An empty list means that the dialog was closed.
+/// Let the user choose local files (`multiple`: several). Only what they are (name, size, hash) is read now; the
+/// content is read while it is sent. An empty list means that the dialog was closed.
 #[tauri::command]
 pub async fn batch_stage(app: AppHandle, multiple: bool, title: String) -> R<Vec<StagedInfo>> {
     let app2 = app.clone();
-    let picked: Vec<PathBuf> = tauri::async_runtime::spawn_blocking(move || {
+    let chosen: Vec<R<Staged>> = tauri::async_runtime::spawn_blocking(move || {
         let d = app2.dialog().file().set_title(title);
-        if multiple {
+        let picked: Vec<PathBuf> = if multiple {
             d.blocking_pick_files().unwrap_or_default().into_iter().filter_map(|p| p.into_path().ok()).collect()
         } else {
             d.blocking_pick_file().and_then(|p| p.into_path().ok()).into_iter().collect()
-        }
+        };
+        picked
+            .into_iter()
+            .map(|path| {
+                let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                if !path.is_file() {
+                    return Err(format!("{name}: 폴더는 보낼 수 없습니다. 파일을 고르세요."));
+                }
+                let (size, sha256) = digest_file(&path).map_err(|x| format!("{name}: {x}"))?;
+                Ok(Staged { name, path, size, sha256 })
+            })
+            .collect()
     })
     .await
     .map_err(|x| x.to_string())?;
+    let chosen = chosen.into_iter().collect::<R<Vec<_>>>()?;
     let mut out = Vec::new();
-    for p in picked.into_iter().take(ess_ssh::BATCH_MAX_FILES) {
-        let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        let meta = std::fs::metadata(&p).map_err(|x| format!("{name}: {x}"))?;
-        if !meta.is_file() {
-            return Err(format!("{name}: 폴더는 보낼 수 없습니다. 파일을 고르세요."));
-        }
-        if meta.len() as usize > ess_ssh::BATCH_MAX_FILE {
-            return Err(format!("{name}: 파일이 너무 큽니다 (한 파일 최대 {} MB).", ess_ssh::BATCH_MAX_FILE / 1024 / 1024));
-        }
-        let data = std::fs::read(&p).map_err(|x| format!("{name}: {x}"))?;
+    for f in chosen {
         let id = new_id("f");
-        out.push(StagedInfo { id: id.clone(), name: name.clone(), size: data.len(), sha256: sha(&data) });
-        staged().insert(id, Staged { name, data });
+        out.push(StagedInfo { id: id.clone(), name: f.name.clone(), size: f.size, sha256: f.sha256.clone() });
+        staged().insert(id, f);
     }
     Ok(out)
 }
@@ -147,7 +177,7 @@ pub struct JobIn {
 #[derive(Serialize, Clone, Default)]
 pub struct FileRow {
     name: String,
-    size: usize,
+    size: u64,
     saved: bool,
 }
 
@@ -236,14 +266,19 @@ fn build_spec(job: &JobIn) -> R<(BatchSpec, String)> {
         } else if let Some(id) = job.script_id.as_deref().filter(|i| !i.is_empty()) {
             let s = st.get(id).ok_or("고른 스크립트 파일을 찾을 수 없습니다. 다시 고르세요.")?;
             let name = if s.name.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c)) && !s.name.starts_with('-') && !s.name.starts_with('.') { s.name.clone() } else { "script.sh".to_string() };
-            let body = lf(&s.data);
+            // the script travels inside the job: it is read now, and must still be the file that was chosen
+            let data = std::fs::read(&s.path).map_err(|x| format!("{}: {x}", s.name))?;
+            if sha(&data) != s.sha256 {
+                return Err(format!("{}: 고른 뒤에 파일이 바뀌었습니다. 다시 고르세요.", s.name));
+            }
+            let body = lf(&data);
             hashes.push(sha(&body));
             spec.script = Some((name, body));
         }
         for id in &job.helper_ids {
             let s = st.get(id).ok_or("고른 파일을 찾을 수 없습니다. 다시 고르세요.")?;
-            hashes.push(sha(&s.data));
-            spec.helpers.push((s.name.clone(), s.data.clone()));
+            hashes.push(s.sha256.clone());
+            spec.helpers.push((s.name.clone(), s.source()));
         }
         if let Some(sd) = &job.send {
             let policy = match sd.if_exists.as_str() {
@@ -254,8 +289,8 @@ fn build_spec(job: &JobIn) -> R<(BatchSpec, String)> {
             let mut files = Vec::new();
             for id in &sd.file_ids {
                 let s = st.get(id).ok_or("고른 파일을 찾을 수 없습니다. 다시 고르세요.")?;
-                hashes.push(sha(&s.data));
-                files.push((s.name.clone(), s.data.clone()));
+                hashes.push(s.sha256.clone());
+                files.push((s.name.clone(), s.source()));
             }
             if !files.is_empty() {
                 spec.send = Some(ess_ssh::BatchSend {
@@ -306,30 +341,6 @@ fn set_result(app: &AppHandle, b: &Batch, id: &str, r: ServerResult) {
     emit_result(app, id, &r);
 }
 
-/// Save what came back under `<dir>/<server folder>/…`; returns the file rows.
-fn save_files(dir: &Path, folder: &str, out: &BatchOutcome) -> Vec<FileRow> {
-    let base = dir.join(folder);
-    let mut used = HashSet::new();
-    let mut rows = Vec::new();
-    for f in &out.files {
-        let mut parts = ess_ssh::local_rel(&f.name);
-        let mut path = base.clone();
-        let last = parts.pop().unwrap_or_else(|| "_file".into());
-        for p in &parts {
-            path.push(p);
-        }
-        let mut file = path.join(&last);
-        let mut i = 2;
-        while !used.insert(file.to_string_lossy().to_lowercase()) {
-            file = path.join(format!("{i}-{last}"));
-            i += 1;
-        }
-        let ok = std::fs::create_dir_all(&path).is_ok() && std::fs::write(&file, &f.data).is_ok();
-        rows.push(FileRow { name: f.name.clone(), size: f.size, saved: ok });
-    }
-    rows
-}
-
 #[allow(clippy::too_many_arguments)]
 async fn run_one(app: AppHandle, svc: Arc<Service>, batch_id: String, b: Arc<Batch>, server_id: String, spec: BatchSpec, typed: Option<String>, run_id: String, folder: String, script_hash: String) {
     let started = std::time::Instant::now();
@@ -337,11 +348,13 @@ async fn run_one(app: AppHandle, svc: Arc<Service>, batch_id: String, b: Arc<Bat
     let mut r = ServerResult { server_id: server_id.clone(), name: name.clone(), state: "running".into(), ..Default::default() };
     set_result(&app, &b, &batch_id, r.clone());
     let target = svc.terminal_target(&server_id);
+    // fetched files are written here as they arrive
+    let own = b.dir.as_ref().map(|d| d.join(&folder));
     let out = match target {
         Err(x) => Err(x.to_string()),
         Ok((server, key, via)) => {
             let sudo = if spec.admin { pick_sudo(&svc, &server_id, &key, typed, true) } else { zeroize::Zeroizing::new(None) };
-            ess_ssh::batch_run(&server, &key, &via, sudo.as_deref(), &spec, &run_id, ess_ssh::Timeouts::default()).await.map_err(|x| x.to_string())
+            ess_ssh::batch_run(&server, &key, &via, sudo.as_deref(), &spec, &run_id, own.as_deref(), ess_ssh::Timeouts::default()).await.map_err(|x| x.to_string())
         }
     };
     r.secs = started.elapsed().as_secs();
@@ -370,10 +383,7 @@ async fn run_one(app: AppHandle, svc: Arc<Service>, batch_id: String, b: Arc<Bat
             r.left_out = o.skipped.clone();
             r.put = o.put.clone();
             r.message = o.problem.clone().unwrap_or_default();
-            r.fetched = match &b.dir {
-                Some(d) if !o.files.is_empty() => save_files(d, &folder, &o),
-                _ => o.fetched.iter().map(|f| FileRow { name: f.name.clone(), size: f.size, saved: false }).collect(),
-            };
+            r.fetched = o.fetched.iter().map(|f| FileRow { name: f.name.clone(), size: f.size, saved: f.saved }).collect();
             r.state = if o.problem.is_some() {
                 "error"
             } else if o.timed_out || matches!(o.code, Some(c) if c != 0) || o.incomplete || o.put.iter().any(|p| p.state == "failed") {
@@ -397,7 +407,7 @@ async fn run_one(app: AppHandle, svc: Arc<Service>, batch_id: String, b: Arc<Bat
         match r.state.as_str() { "ok" => "성공", "failed" => "실패", _ => "실행하지 못함" },
         script_hash,
         r.fetched.len(),
-        r.fetched.iter().map(|f| f.size).sum::<usize>()
+        r.fetched.iter().map(|f| f.size).sum::<u64>()
     );
     svc.activity("check", &line, Some(&server_id));
     set_result(&app, &b, &batch_id, r);
@@ -714,7 +724,15 @@ pub async fn batch_start(app: AppHandle, state: State<'_, AppState>, job: JobIn,
     }
     state.svc.activity("check", &format!("일괄 작업 시작 — {summary} · 서버 {}대 (스크립트 SHA-256 {script_hash}…)", servers.len()), None);
 
-    let folders = folder_names(&servers);
+    // one folder per server, named `name-address`
+    let labels: Vec<(String, String)> = servers
+        .iter()
+        .map(|(id, name)| {
+            let host = state.svc.terminal_target(id).map(|(s, _, _)| s.host).unwrap_or_default();
+            (id.clone(), if host.is_empty() || host == *name { name.clone() } else { format!("{name}-{host}") })
+        })
+        .collect();
+    let folders = folder_names(&labels);
     let st = state.svc.clone();
     let app2 = app.clone();
     let bid = id.clone();

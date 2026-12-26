@@ -64,7 +64,7 @@ pub use audit::{account_list, facts_script, leave_out_internet_items, security_r
 pub use kisa::KISA_SCRIPT;
 pub use firewall::firewall_script_by_hand;
 pub use merge::LINUX_STANDARD;
-pub use batch::{batch_run, local_rel, MAX_FILE as BATCH_MAX_FILE, MAX_FILES as BATCH_MAX_FILES, BatchOutcome, BatchSpec, Fetched, IfExists, Put, Send as BatchSend, Skipped};
+pub use batch::{batch_run, local_rel, BatchOutcome, BatchSpec, Fetched, IfExists, Put, Send as BatchSend, Skipped, Source};
 pub use browse::{download, Access, safe_local_component, Browser, DownloadReport, DownloadRequest, Entry, Listing};
 pub use cwd::{cwd_tracking_installed, install_cwd_tracking, remove_cwd_tracking, snippet as cwd_tracking_snippet, Tracking};
 pub use executor::SshExecutor;

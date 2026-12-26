@@ -3,7 +3,7 @@
 // 스크립트 작업 (upload, run, bring the results back, delete) or 일괄 회전 — then fill in that one form. All but 회전 work
 // as administrator (root), so they take only servers whose account can use `sudo`: each is asked when it is ticked.
 // While it runs, one row per server shows its state; afterwards the table can be grouped by identical output. Fetched files are saved on this PC under
-// `일괄실행/날짜-시간/서버이름/…` (the folder is chosen in a native dialog); nothing is kept in the page.
+// `일괄실행/날짜-시간/서버이름-주소/…` (the folder is chosen in a native dialog); nothing is kept in the page.
 
 import { bgEnd, bgSet, bgStart } from "./bgtasks";
 import { api, errText, events, type BatchJob, type BatchServerResult, type LoginCheckRow, type BatchStaged, type Overview, type RotateItem, type Server, type SshdAdmin } from "./api";
@@ -153,7 +153,7 @@ const pathLines = (text: string) => text.split("\n").map((l) => l.trim()).filter
 const DONE = new Set(["ok", "failed", "error", "skipped", "stopped"]);
 const STATE_TEXT: Record<string, string> = { waiting: "대기", running: "진행 중", ok: "성공", failed: "실패", error: "실행 못 함", skipped: "건너뜀", stopped: "중지됨" };
 
-const sizeText = (n: number) => (n < 1024 ? `${n} B` : n < 1024 * 1024 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 1024 / 1024).toFixed(1)} MB`);
+const sizeText = (n: number) => (n < 1024 ? `${n} B` : n < 1024 * 1024 ? `${(n / 1024).toFixed(1)} KB` : n < 1024 * 1024 * 1024 ? `${(n / 1024 / 1024).toFixed(1)} MB` : `${(n / 1024 / 1024 / 1024).toFixed(2)} GB`);
 const stampNow = () => {
   const d = new Date();
   const p = (n: number) => String(n).padStart(2, "0");
@@ -357,7 +357,7 @@ function paintForm(main: HTMLElement, servers: Server[], repaint: () => void) {
             fix();
           } catch (e) { toast(errText(e), "err"); }
         } }, t("파일 고르기…")),
-        s.files.length ? h("span", { class: "muted" }, t("{0}개 · 합계 {1}", s.files.length, sizeText(s.files.reduce((a, f) => a + f.size, 0)))) : h("span", { class: "muted" }, t("한 파일 최대 4 MB, 전체 6 MB까지"))),
+        s.files.length ? h("span", { class: "muted" }, t("{0}개 · 합계 {1}", s.files.length, sizeText(s.files.reduce((a, f) => a + f.size, 0)))) : h("span", { class: "muted" }, t("크기 제한은 없습니다"))),
       fileList(s.files, (f) => { s.files = s.files.filter((x) => x !== f); void api.batchUnstage([f.id]); fix(); }),
       field(t("받는 폴더 (서버)"), textInput(() => s.dest, (v) => (s.dest = v), "/opt/chk"), t("없으면 만듭니다")),
       h("div", { class: "bt-cols" },
@@ -384,7 +384,7 @@ function paintForm(main: HTMLElement, servers: Server[], repaint: () => void) {
     return ta;
   };
 
-  const saveHint = () => h("div", { class: "muted bt-hint" }, t("시작할 때 이 PC의 저장 폴더를 고릅니다. 그 안에 일괄실행/날짜-시간/서버이름/ 으로 저장됩니다."));
+  const saveHint = () => h("div", { class: "muted bt-hint" }, t("시작할 때 이 PC의 저장 폴더를 고릅니다. 그 안에 일괄실행/날짜-시간/서버이름-주소/ 로 저장됩니다."));
 
   const runBody = () => {
     const r = form.run;
@@ -398,7 +398,7 @@ function paintForm(main: HTMLElement, servers: Server[], repaint: () => void) {
   };
 
   const getBody = () => h("div", {},
-    field(t("가져올 파일 (한 줄에 하나, * ? 사용 가능)"), pathsInput(form.get, "/opt/chk/*.txt\n/var/log/audit/summary.log"), t("절대 경로만. 한 파일 4 MB, 전체 8 MB, 200개까지 가져옵니다")),
+    field(t("가져올 파일 (한 줄에 하나, * ? 사용 가능)"), pathsInput(form.get, "/opt/chk/*.txt\n/var/log/audit/summary.log"), t("절대 경로만. 크기 제한은 없습니다")),
     saveHint());
 
   const scriptBody = () => {
@@ -550,8 +550,11 @@ function rowOf(r: Run, x: BatchServerResult) {
     const bits: Node[] = [];
     if (x.message) bits.push(h("div", { class: "bad" }, x.message));
     for (const p of x.put) bits.push(h("div", { class: "muted" }, `📤 ${p.path} — ${p.state === "ok" ? t("보냈습니다") : p.state === "skipped" ? t("이미 있어 건너뜀") : t("실패")}`));
-    if (x.fetched.length) bits.push(h("div", { class: "muted" }, `📥 ${x.fetched.map((f) => `${f.name} (${sizeText(f.size)})`).join(", ")}`));
-    for (const l of x.left_out) bits.push(h("div", { class: "muted" }, `⚠ ${l.name} — ${l.why === "too_big" ? t("너무 커서 가져오지 않음") : l.why === "limit" ? t("개수·용량 한도로 가져오지 않음") : t("읽을 수 없음")}`));
+    // any number of files may come back: the row names the first ones, the folder has them all
+    if (x.fetched.length) bits.push(h("div", { class: "muted" }, `📥 ${x.fetched.slice(0, 20).map((f) => `${f.name} (${sizeText(f.size)})`).join(", ")}${x.fetched.length > 20 ? ` ${t("외 {0}개", x.fetched.length - 20)}` : ""}`));
+    const unsaved = x.fetched.filter((f) => !f.saved).length;
+    if (unsaved) bits.push(h("div", { class: "muted" }, `⚠ ${t("이 PC에 저장하지 못한 파일 {0}개 (디스크 공간과 폴더 권한을 확인하세요)", unsaved)}`));
+    for (const l of x.left_out.slice(0, 20)) bits.push(h("div", { class: "muted" }, `⚠ ${l.name} — ${l.why === "damaged" ? t("온전히 받지 못해 저장하지 않음") : t("읽을 수 없음")}`));
     detail.append(...bits, h("div", { class: "bt-out-slot" }));
     void loadOutput(r, x.server_id, detail.querySelector(".bt-out-slot") as HTMLElement);
   }

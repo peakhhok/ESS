@@ -5,7 +5,8 @@
 mod common;
 use ess_core::keys::generate_key;
 use ess_core::model::{KeyEntry, NewServer, Server, VaultData};
-use ess_ssh::{batch_run, scan_host_key, BatchSend, BatchSpec, IfExists, Timeouts};
+use ess_ssh::{batch_run, scan_host_key, BatchSend, BatchSpec, IfExists, Source, Timeouts};
+use sha2::{Digest, Sha256};
 use std::net::TcpListener;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
@@ -132,8 +133,23 @@ fn start() -> Option<Fx> {
 static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 fn run(fx: &Fx, sudo: bool, spec: &BatchSpec) -> ess_ssh::BatchOutcome {
+    run_save(fx, sudo, spec, None)
+}
+
+/// Fetched files are written under `save`.
+fn run_save(fx: &Fx, sudo: bool, spec: &BatchSpec, save: Option<&Path>) -> ess_ssh::BatchOutcome {
     let pw = if sudo { Some(SUDO_PW) } else { None };
-    rt().block_on(batch_run(&fx.server, &fx.key, &[], pw, spec, "ab01cd02", Timeouts::default())).unwrap()
+    rt().block_on(batch_run(&fx.server, &fx.key, &[], pw, spec, "ab01cd02", save, Timeouts::default())).unwrap()
+}
+
+/// Where a fetched file landed (a path of the server keeps its folders).
+fn at(save: &Path, name: &str) -> std::path::PathBuf {
+    ess_ssh::local_rel(name).iter().fold(save.to_path_buf(), |d, p| d.join(p))
+}
+
+fn left(pattern: &str) -> usize {
+    let o = Command::new("sh").arg("-c").arg(format!("ls -d {pattern} 2>/dev/null | wc -l")).output().unwrap();
+    String::from_utf8_lossy(&o.stdout).trim().parse().unwrap()
 }
 
 #[test]
@@ -142,7 +158,7 @@ fn send_run_and_fetch_over_a_real_login() {
     let Some(fx) = start() else { return };
     let dest = format!("/home/{}/chk", fx.admin);
     let spec = BatchSpec {
-        send: Some(BatchSend { dest: dest.clone(), if_exists: Some(IfExists::Backup), mode: Some("755".into()), owner: None, files: vec![("check.sh".into(), b"#!/bin/sh\nuname -n > host.txt\necho \"files: $(ls | tr '\\n' ' ')\"\nexit 3\n".to_vec())] }),
+        send: Some(BatchSend { dest: dest.clone(), if_exists: Some(IfExists::Backup), mode: Some("755".into()), owner: None, files: vec![("check.sh".into(), b"#!/bin/sh\nuname -n > host.txt\necho \"files: $(ls | tr '\\n' ' ')\"\nexit 3\n".to_vec().into())] }),
         ..Default::default()
     };
     let o = run(&fx, false, &spec);
@@ -158,12 +174,13 @@ fn send_run_and_fetch_over_a_real_login() {
         timeout_secs: 20,
         ..Default::default()
     };
-    let o = run(&fx, false, &spec);
+    let got = tempfile::tempdir().unwrap();
+    let o = run_save(&fx, false, &spec, Some(got.path()));
     assert!(o.problem.is_none() && !o.incomplete, "{o:?}");
     assert_eq!(o.code, Some(3));
     assert!(o.output.contains("check.sh"), "{}", o.output);
-    assert_eq!(o.files.len(), 1, "{o:?}");
-    assert!(!o.files[0].data.is_empty());
+    assert_eq!(o.fetched.len(), 1, "{o:?}");
+    assert!(!std::fs::read(at(got.path(), &o.fetched[0].name)).unwrap().is_empty());
     // the private folder is not left on the server
     let left = Command::new("sh").arg("-c").arg("ls -d /tmp/ess-run.* 2>/dev/null | wc -l").output().unwrap();
     assert_eq!(String::from_utf8_lossy(&left.stdout).trim(), "0");
@@ -180,14 +197,14 @@ fn a_script_in_its_own_folder_and_run_as_root() {
         timeout_secs: 20,
         ..Default::default()
     };
-    let o = run(&fx, true, &spec);
+    let got = tempfile::tempdir().unwrap();
+    let o = run_save(&fx, true, &spec, Some(got.path()));
     assert!(o.problem.is_none() && !o.incomplete, "{o:?}");
     assert_eq!(o.code, Some(0), "{o:?}");
     assert!(o.output.contains("done"));
-    let who = o.files.iter().find(|f| f.name == "who.txt").expect("who.txt comes back");
-    assert_eq!(String::from_utf8_lossy(&who.data).trim(), "0", "it ran as root");
+    assert_eq!(std::fs::read_to_string(got.path().join("who.txt")).expect("who.txt comes back").trim(), "0", "it ran as root");
     // without the password the run is refused cleanly (nothing runs)
-    let refused = rt().block_on(batch_run(&fx.server, &fx.key, &[], Some("wrong-password"), &spec, "ab01cd03", Timeouts::default())).unwrap();
+    let refused = rt().block_on(batch_run(&fx.server, &fx.key, &[], Some("wrong-password"), &spec, "ab01cd03", None, Timeouts::default())).unwrap();
     assert!(refused.problem.is_some() || refused.code != Some(0), "{refused:?}");
 }
 
@@ -217,7 +234,7 @@ fn large_files_go_as_root_and_keep_sensible_owners() {
     let big: Vec<u8> = (0..2_000_000u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8).collect();
     let send = |dest: String, files: Vec<(String, Vec<u8>)>| BatchSpec {
         admin: true,
-        send: Some(BatchSend { dest, if_exists: Some(IfExists::Overwrite), mode: Some("644".into()), owner: None, files }),
+        send: Some(BatchSend { dest, if_exists: Some(IfExists::Overwrite), mode: Some("644".into()), owner: None, files: files.into_iter().map(|(n, d)| (n, d.into())).collect() }),
         ..Default::default()
     };
     let admin_uid: u32 = String::from_utf8(Command::new("id").args(["-u", &fx.admin]).output().unwrap().stdout).unwrap().trim().parse().unwrap();
@@ -247,15 +264,76 @@ fn large_files_go_as_root_and_keep_sensible_owners() {
     let spec = BatchSpec {
         admin: true,
         script: Some(("check.sh".into(), b"#!/bin/sh\nid -u\nwc -c < data.bin > result.txt\npwd > where.txt\n".to_vec())),
-        helpers: vec![("data.bin".into(), big.clone())],
+        helpers: vec![("data.bin".into(), big.clone().into())],
         collect_dir: true,
         timeout_secs: 60,
         ..Default::default()
     };
-    let o = run(&fx, true, &spec);
+    let got = tempfile::tempdir().unwrap();
+    let o = run_save(&fx, true, &spec, Some(got.path()));
     assert!(o.problem.is_none() && !o.incomplete, "{o:?}");
     assert_eq!((o.code, o.output.lines().next()), (Some(0), Some("0")), "{o:?}");
-    let file = |n: &str| String::from_utf8_lossy(&o.files.iter().find(|f| f.name == n).unwrap().data).trim().to_string();
+    let file = |n: &str| std::fs::read_to_string(got.path().join(n)).unwrap().trim().to_string();
     assert_eq!(file("result.txt"), big.len().to_string());
     assert!(!Path::new(&file("where.txt")).exists(), "the run folder is removed");
+}
+
+/// A file of this computer, as the app hands it over.
+fn local(dir: &Path, name: &str, data: &[u8]) -> Source {
+    let path = dir.join(name);
+    std::fs::write(&path, data).unwrap();
+    Source::Local { path, size: data.len() as u64, sha256: Sha256::digest(data).iter().map(|b| format!("{b:02x}")).collect() }
+}
+
+/// Files far beyond the old limits (6 MB sent, 8 MB fetched), both ways, streamed from and to this computer's disk.
+#[test]
+fn files_of_this_computer_are_streamed_both_ways_without_a_size_limit() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(fx) = start() else { return };
+    let pc = tempfile::tempdir().unwrap();
+    let big: Vec<u8> = (0..30_000_000u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 9) as u8).collect();
+    let dest = format!("/home/{}/in", fx.admin);
+    let (ups, runs) = (left("/var/tmp/ess-up.*"), left("/var/tmp/ess-run.*"));
+    let spec = BatchSpec {
+        admin: true,
+        send: Some(BatchSend { dest: dest.clone(), if_exists: Some(IfExists::Overwrite), mode: None, owner: None, files: vec![("big.bin".into(), local(pc.path(), "big.bin", &big))] }),
+        script: Some(("copy.sh".into(), b"cp data.bin out.bin\n".to_vec())),
+        helpers: vec![("data.bin".into(), local(pc.path(), "data.bin", &big))],
+        collect_dir: true,
+        timeout_secs: 120,
+        ..Default::default()
+    };
+    let got = tempfile::tempdir().unwrap();
+    let o = run_save(&fx, true, &spec, Some(got.path()));
+    assert!(o.problem.is_none() && !o.incomplete && o.code == Some(0), "{:?} {:?} {:?}", o.problem, o.code, o.output);
+    assert!(std::fs::read(format!("{dest}/big.bin")).unwrap() == big, "every byte arrived on the server");
+    assert_eq!(o.fetched.iter().map(|f| (f.name.as_str(), f.size, f.saved)).collect::<Vec<_>>(), vec![("out.bin", big.len() as u64, true)], "{:?}", o.skipped);
+    assert!(std::fs::read(got.path().join("out.bin")).unwrap() == big, "every byte came back");
+    assert_eq!((left("/var/tmp/ess-up.*"), left("/var/tmp/ess-run.*")), (ups, runs), "nothing stays on the server");
+
+    // the file changed after it was chosen: nothing is put in place, and the upload is removed all the same
+    let chosen = local(pc.path(), "changed.bin", b"before");
+    std::fs::write(pc.path().join("changed.bin"), b"after!").unwrap();
+    let spec = BatchSpec { admin: true, send: Some(BatchSend { dest: dest.clone(), if_exists: Some(IfExists::Overwrite), mode: None, owner: None, files: vec![("changed.bin".into(), chosen)] }), ..Default::default() };
+    let o = run(&fx, true, &spec);
+    assert!(o.problem.as_deref().unwrap_or("").contains("원본과 다릅니다"), "{o:?}");
+    assert!(!Path::new(&format!("{dest}/changed.bin")).exists());
+    assert_eq!(left("/var/tmp/ess-up.*"), ups);
+
+    // sudo that only works on a terminal (RHEL 6, hardened servers)
+    let rule = format!("/etc/sudoers.d/ess-test-{}", fx.admin);
+    std::fs::write(&rule, format!("Defaults:{0} requiretty\n{0} ALL=(ALL) ALL\n", fx.admin)).unwrap();
+    let spec = BatchSpec {
+        admin: true,
+        script: Some(("sum.sh".into(), b"wc -c < data.bin > n.txt; cp data.bin copy.bin\n".to_vec())),
+        helpers: vec![("data.bin".into(), local(pc.path(), "data.bin", &big[..3_000_000]))],
+        collect_dir: true,
+        timeout_secs: 60,
+        ..Default::default()
+    };
+    let got = tempfile::tempdir().unwrap();
+    let o = run_save(&fx, true, &spec, Some(got.path()));
+    assert!(o.problem.is_none() && !o.incomplete && o.code == Some(0), "{:?} {:?} {:?}", o.problem, o.code, o.output);
+    assert!(std::fs::read(got.path().join("copy.bin")).unwrap() == big[..3_000_000], "intact through a terminal");
+    assert_eq!(std::fs::read_to_string(got.path().join("n.txt")).unwrap().trim(), "3000000");
 }
