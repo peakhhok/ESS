@@ -85,9 +85,9 @@ export function renderTools(container: HTMLElement, ov: Overview) {
   function row(tool: Tool): HTMLElement {
     const missing = !!info && info.missing.has(tool.cmd);
     const known = !!info;
-    const cmd = info ? installCommand(tool.cmd, info.pm, info.root, suWord(info)) : null;
+    const cmd = info ? installCommand(tool.cmd, info.pm, info.root, suWord(info), info.os) : null;
     const ex = COMMAND_MAP.get(tool.cmd)?.ex;
-    const pkg = info ? packageFor(tool.cmd, info.pm) : null;
+    const pkg = info ? packageFor(tool.cmd, info.pm, info.os) : null;
     const box = missing ? h("input", { type: "checkbox", checked: selected.has(tool.cmd), onchange: (e: Event) => {
       if ((e.target as HTMLInputElement).checked) selected.add(tool.cmd); else selected.delete(tool.cmd);
       paintBulk();
@@ -105,6 +105,10 @@ export function renderTools(container: HTMLElement, ov: Overview) {
           h("code", { class: "mono" }, cmd.text),
           h("button", { class: "btn small ghost tl-copy", title: t("설치 명령 복사 (터미널에 직접 붙여넣어도 됩니다)"), onclick: () => void copyText(cmd.text, t("설치 명령을 복사했습니다")) }, t("복사")),
           cmd.guess ? h("span", { class: "muted", title: t("패키지 이름 {0}은(는) 추정입니다", pkg?.name ?? "") }, t("· 패키지 이름 추정")) : null) : null,
+        missing && cmd?.repo ? h("div", { class: "tl-install" },
+          h("span", { class: "muted" }, t("EPEL 저장소가 필요합니다. 꺼져 있으면 먼저:")),
+          h("code", { class: "mono" }, cmd.repo),
+          h("button", { class: "btn small ghost tl-copy", title: t("설치 명령 복사 (터미널에 직접 붙여넣어도 됩니다)"), onclick: () => void copyText(cmd.repo!, t("설치 명령을 복사했습니다")) }, t("복사"))) : null,
         !missing && known && ex ? h("div", { class: "tl-ex" }, t("예) "), h("span", { class: "mono" }, ex)) : null),
       h("div", { class: "tl-act" }, action));
   }
@@ -140,7 +144,7 @@ export function renderTools(container: HTMLElement, ov: Overview) {
   async function installMany(cmds: string[]) {
     if (!info || !info.pm || !cmds.length || busy) return;
     if (noAdmin()) { toast(SUDO_TIP, "err"); return; }
-    const pkgs = [...new Set(cmds.map((c) => packageFor(c, info!.pm).name))];
+    const pkgs = [...new Set(cmds.map((c) => packageFor(c, info!.pm, info!.os).name))];
     busy = true;
     const label = cmds.length === 1 ? t("{0} 설치 중…", find(cmds[0]).name) : t("{0}개 설치 중…", cmds.length);
     status.replaceChildren(h("div", { class: "callout" }, h("span", { class: "tl-spin" }), t(" {0} 서버의 패키지 관리자가 내려받는 중이라 1분 이상 걸릴 수 있습니다.", label)));

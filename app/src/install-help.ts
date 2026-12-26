@@ -6,7 +6,8 @@ export type PM = "apt" | "dnf" | "yum" | "pacman" | "apk" | "zypper";
 const PKG: Record<string, string | Partial<Record<PM, string>>> = {
   tree: "tree", htop: "htop", curl: "curl", wget: "wget", git: "git", vim: "vim", nano: "nano", rsync: "rsync",
   tmux: "tmux", screen: "screen", jq: "jq", unzip: "unzip", zip: "zip", lsof: "lsof", strace: "strace", ncdu: "ncdu",
-  iotop: "iotop", nmap: "nmap", tcpdump: "tcpdump", traceroute: "traceroute", telnet: "telnet", bc: "bc", less: "less",
+  iotop: "iotop", nmap: "nmap", tcpdump: "tcpdump", traceroute: "traceroute", bc: "bc", less: "less",
+  telnet: { apt: "telnet", dnf: "telnet", yum: "telnet", pacman: "inetutils", apk: "busybox-extras", zypper: "telnet" },
   file: "file", make: "make", python3: "python3", sudo: "sudo", bzip2: "bzip2", ethtool: "ethtool", iftop: "iftop",
   nload: "nload", lynx: "lynx", rg: "ripgrep", fzf: "fzf", ufw: "ufw", iptables: "iptables", emacs: "emacs",
   dig: { apt: "dnsutils", dnf: "bind-utils", yum: "bind-utils", pacman: "bind", apk: "bind-tools", zypper: "bind-utils" },
@@ -61,8 +62,42 @@ const PLATFORM = ["systemctl", "journalctl", "rc-service", "rc-update", "service
 /** The commands worth checking on a server. */
 export const PROBE_NAMES: string[] = [...new Set([...Object.keys(PKG), ...PLATFORM])];
 
+/** The Red Hat family and its major version (Fedora is not one of them: it carries these tools itself). */
+function redHat(os: string | null): { rhel: boolean; major: number } | null {
+  const m = os && /^(Red Hat Enterprise Linux|CentOS|Rocky Linux|AlmaLinux|Oracle Linux)\D*(\d+)/.exec(os);
+  return m ? { rhel: m[1] === "Red Hat Enterprise Linux" || m[1] === "Oracle Linux", major: Number(m[2]) } : null;
+}
+
+/** What the Red Hat family only has in the extra EPEL repository (checked on 7, 8, 9 and 10). */
+const EPEL = ["htop", "ncdu", "iftop", "nload", "rg", "fzf", "ufw", "7z", "btop", "nethogs", "pv", "fail2ban-client", "glances", "lnav", "vnstat", "autossh", "lynis", "certbot", "sshfs"];
+/** Also from EPEL, but only on these versions. */
+const EPEL_ON: Record<string, (major: number) => boolean> = {
+  screen: (v) => v >= 9, jq: (v) => v === 7, node: (v) => v === 7, npm: (v) => v === 7, zstd: (v) => v === 7, "redis-cli": (v) => v === 7,
+};
+
+/** What turns EPEL on there, when `cmd` can only be installed from it; null when the ordinary repositories have it. */
+export function repoFor(cmd: string, pm: string | null, os: string | null): string | null {
+  const r = redHat(os);
+  if (!r || (pm !== "dnf" && pm !== "yum") || !(EPEL.includes(cmd) || EPEL_ON[cmd]?.(r.major))) return null;
+  // CentOS, Rocky and Alma ship the package that adds it; Red Hat itself has to be given its address
+  if (!r.rhel) return `${pm} install epel-release`;
+  const url = r.major === 7 ? "https://archives.fedoraproject.org/pub/archive/epel/7/x86_64/Packages/e/epel-release-7-14.noarch.rpm"
+    : `https://dl.fedoraproject.org/pub/epel/epel-release-latest-${r.major}.noarch.rpm`;
+  return `${pm} install ${url}`;
+}
+
+/** Names that changed between versions of one distribution. */
+function packageOn(cmd: string, os: string): string | null {
+  const r = redHat(os);
+  if (cmd === "locate" && ((r && r.major <= 9) || /^(Debian GNU\/Linux (9|10)\b|Ubuntu (18|20)\.)/.test(os))) return "mlocate";
+  if (cmd === "7z" && r) return "p7zip-plugins"; // `p7zip` alone only brings `7za`
+  return null;
+}
+
 /** The package that provides `cmd`; `guess` = it is not in the table, so the command name is assumed. */
-export function packageFor(cmd: string, pm: string | null): { name: string; guess: boolean } {
+export function packageFor(cmd: string, pm: string | null, os: string | null = null): { name: string; guess: boolean } {
+  const own = pm && os ? packageOn(cmd, os) : null;
+  if (own) return { name: own, guess: false };
   const e = PKG[cmd];
   if (e === undefined) return { name: cmd, guess: true };
   if (typeof e === "string") return { name: e, guess: false };
@@ -76,11 +111,13 @@ export function suWord(tools: ToolsInfo | null): string {
   return tools && tools.missing.has("sudo") && !tools.missing.has("doas") ? "doas" : "sudo";
 }
 
-/** The install command for `cmd`, or null when the package manager is unknown. */
-export function installCommand(cmd: string, pm: string | null, root: boolean, su = "sudo"): { text: string; guess: boolean } | null {
+/** The install command for `cmd` (`repo`: what to run first to reach the package), or null when the package manager is unknown. */
+export function installCommand(cmd: string, pm: string | null, root: boolean, su = "sudo", os: string | null = null): { text: string; guess: boolean; repo: string | null } | null {
   if (!pm || !(pm in VERB)) return null;
-  const { name, guess } = packageFor(cmd, pm);
-  return { text: `${root ? "" : `${su} `}${VERB[pm as PM]} ${name}`, guess };
+  const { name, guess } = packageFor(cmd, pm, os);
+  const as = root ? "" : `${su} `;
+  const repo = repoFor(cmd, pm, os);
+  return { text: `${as}${VERB[pm as PM]} ${name}`, guess, repo: repo ? as + repo : null };
 }
 
 /**

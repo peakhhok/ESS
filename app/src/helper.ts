@@ -375,25 +375,26 @@ export function createHelper(insert: (text: string) => void, lookupPath: PathLoo
   const picked: Record<string, string | null> = {};
 
   /** What to say about a command this server lacks: what it uses instead, else how to install it (null when it is there, or we do not know). */
-  function lacking(name: string): { text: string | null; guess: boolean; instead: string | null } | null {
+  function lacking(name: string): { text: string | null; guess: boolean; instead: string | null; repo: string | null } | null {
     if (!tools || !tools.missing.has(name)) return null;
     const other = insteadOf(name, tools);
-    if (other) return { text: null, guess: false, instead: other.text.trim() };
-    const i = installCommand(name, tools.pm, tools.root, suWord(tools));
-    return { text: i ? i.text : null, guess: i ? i.guess : false, instead: null };
+    if (other) return { text: null, guess: false, instead: other.text.trim(), repo: null };
+    const i = installCommand(name, tools.pm, tools.root, suWord(tools), tools.os);
+    return { text: i ? i.text : null, guess: i ? i.guess : false, instead: null, repo: i ? i.repo : null };
   }
   const lackTip = (name: string): string => {
     const l = lacking(name);
     if (!l) return "";
     if (l.instead) return t("\n⚠ 이 서버에는 없는 명령입니다. 대신: {0}", l.instead);
-    return t("\n⚠ 이 서버에는 설치되어 있지 않습니다{0}", l.text ? t("\n설치: {0}{1}", l.text, l.guess ? t(" (패키지 이름은 다를 수 있어요)") : "") : "");
+    const epel = l.repo ? t("\nEPEL 저장소가 필요합니다. 꺼져 있으면 먼저: {0}", l.repo) : "";
+    return t("\n⚠ 이 서버에는 설치되어 있지 않습니다{0}", l.text ? t("\n설치: {0}{1}", l.text, l.guess ? t(" (패키지 이름은 다를 수 있어요)") : "") : "") + epel;
   };
 
   const lackNote = (name: string): string | null => {
     const l = lacking(name);
     if (!l) return null;
     if (l.instead) return t("⚠ 이 서버에는 없는 명령입니다 — 대신: {0}", l.instead);
-    return t("⚠ 이 서버에는 설치되어 있지 않습니다{0}", l.text ? t(" — 설치: {0}", l.text) : "");
+    return t("⚠ 이 서버에는 설치되어 있지 않습니다{0}", l.text ? t(" — 설치: {0}", l.text) : "") + (l.repo ? t(" (EPEL 저장소 필요)") : "");
   };
 
   function item(key: HTMLElement | string, desc: string, text: string, opts: { used?: boolean; title?: string; missing?: boolean } = {}): HTMLElement {
@@ -496,11 +497,12 @@ export function createHelper(insert: (text: string) => void, lookupPath: PathLoo
           list.append(item(t("대신"), other.text.trim(), other.text, { title: t("{0}\n클릭하면 입력됩니다", other.text.trim()) }));
           break;
         }
-        const i = installCommand(help.cmd, tools?.pm ?? null, tools?.root ?? false, suWord(tools));
+        const i = installCommand(help.cmd, tools?.pm ?? null, tools?.root ?? false, suWord(tools), tools?.os ?? null);
         head.append(h("b", {}, help.cmd), h("span", { class: "muted" }, t(" — 이 서버에 설치되어 있지 않은 명령입니다")));
-        note.textContent = [tools?.os, i?.guess ? t("패키지 이름은 다를 수 있어요") : ""].filter(Boolean).join(" · ");
+        note.textContent = [tools?.os, i?.guess ? t("패키지 이름은 다를 수 있어요") : "", i?.repo ? t("EPEL 저장소가 꺼져 있으면 ① 먼저") : ""].filter(Boolean).join(" · ");
+        if (i?.repo) list.append(item(t("① 저장소"), i.repo, i.repo, { title: t("{0}\n클릭하면 입력됩니다 (Enter로 실행)", i.repo) }));
         if (i) {
-          list.append(item(t("설치"), i.text, i.text, { title: t("{0}\n클릭하면 입력됩니다 (Enter로 실행)", i.text) }));
+          list.append(item(i.repo ? t("② 설치") : t("설치"), i.text, i.text, { title: t("{0}\n클릭하면 입력됩니다 (Enter로 실행)", i.text) }));
         } else {
           for (const [pm, text] of [["apt", "Debian·Ubuntu"], ["dnf", "Fedora·RHEL"], ["pacman", "Arch"], ["apk", "Alpine"]] as const) {
             const c = installCommand(help.cmd, pm, false)!;
