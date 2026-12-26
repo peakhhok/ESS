@@ -5,6 +5,7 @@
 ## 다음 버전
 
 - 옛 nftables(RHEL·CentOS·Oracle Linux 7, Amazon Linux 2, Ubuntu 16.04·18.04)에서 방화벽 규칙의 포트가 `22` 대신 `ssh` 로 읽히던 문제를 고쳤습니다.
+- nft 0.5(Ubuntu 16.04)에서 같은 방화벽 규칙을 다시 넣으면 두 번 들어가던 문제를 고쳤습니다.
 - 옛 vim(RHEL·CentOS·Oracle Linux 7, Ubuntu 14.04)에서 `vi` 호환 모드를 알아내지 못하던 문제를 고쳤습니다.
 - 커널에 방화벽 모듈이 없어 iptables 변경이 거절되면 이유를 알려 줍니다(RHEL 10 계열의 `kernel-modules-extra`).
 

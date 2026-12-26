@@ -1332,7 +1332,7 @@ echo "$was" > "$B/was"
 @MANAGERSFN@
 _m=$(managers_on); [ -z "$_m" ] || { echo ESS_ERR_MANAGED; echo "$_m"; exit 0; }
 @NFTTARGET@
-nft_has() { nft list chain $F $T $C 2>/dev/null | sed -E 's/^[[:space:]]+//; s/ counter packets [0-9]+ bytes [0-9]+//' | grep -qxF -- "$1"; }
+nft_has() { nft list chain $F $T $C 2>/dev/null | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//; s/ counter packets [0-9]+ bytes [0-9]+//' | grep -qxF -- "$1"; }
 set -- $(nft_target); F=$1; T=$2; C=$3
 if [ -n "$C" ]; then
   { echo "add table $F $T"; echo "delete table $F $T"; nft list table "$F" "$T"; } > "$B/nft.rules" 2>/dev/null || { echo ESS_ERR_CMD "could not read the nftables rules"; exit 0; }
@@ -2064,10 +2064,11 @@ mod tests {
         sh("nft flush ruleset; nft add table ip filter; nft 'add chain ip filter input { type filter hook input priority 0; policy accept; }'; nft add rule ip filter input tcp dport 22 accept");
         // iptables-nft 1.8.2 (Debian 10) makes its empty INPUT chain when it is first listed: list before comparing
         status(&b);
-        let before = sh("nft list ruleset");
+        // (only that table: putting it back moves it behind the tables iptables-nft made, which is no difference)
+        let before = sh("nft list table ip filter");
         let (a, _) = change(&b, FwBackend::Nftables, &allow("3306", "tcp", Some("2001:db8::/32")));
         assert!(has(&a, "ESS_ERR_CMD") && !has(&a, "ESS_APPLIED"), "{a}");
-        assert_eq!(sh("nft list ruleset"), before);
+        assert_eq!(sh("nft list table ip filter"), before);
 
         // not confirmed: the server undoes it by itself, and a second change meanwhile is refused
         let a = sh(&apply_payload(&b.paths, FwBackend::Nftables, &allow("8080", "tcp", None)).unwrap());
@@ -2076,7 +2077,7 @@ mod tests {
         let second = sh(&apply_payload(&b.paths, FwBackend::Nftables, &allow("9090", "tcp", None)).unwrap());
         assert!(has(&second, "ESS_ERR_PENDING"), "{second}");
         std::thread::sleep(std::time::Duration::from_secs(5));
-        assert_eq!(sh("nft list ruleset"), before, "undone by the server's own timer");
+        assert_eq!(sh("nft list table ip filter"), before, "undone by the server's own timer");
 
         // the first rule on a server with no nftables rules at all makes ESS's own table, and undoing removes it again
         sh("nft flush ruleset; nft delete table ip filter");
