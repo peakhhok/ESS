@@ -143,10 +143,11 @@ fn start() -> Option<Fx> {
     for attempt in 1..=5 {
         let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
         let pen = common::loopback_exemption();
+        let inc = common::include_line(&d);
         std::fs::write(
             format!("{d}/sshd_config"),
             format!(
-                "Include {d}/sshd_config.d/*.conf\nPort {port}\n{pen}ListenAddress 127.0.0.1\nHostKey {d}/host_key\nPidFile {d}/sshd.pid\n\
+                "{inc}Port {port}\n{pen}ListenAddress 127.0.0.1\nHostKey {d}/host_key\nPidFile {d}/sshd.pid\n\
                  PasswordAuthentication no\nPubkeyAuthentication yes\nUsePAM no\nStrictModes yes\nLogLevel ERROR\n\
                  Subsystem sftp /usr/lib/openssh/sftp-server\n"
             ),
@@ -211,7 +212,7 @@ fn enrol_allow_login_deny_and_the_safety_rails() {
     fx.settle();
     let ca_file = std::fs::read_to_string(&fx.paths.ca_pub).unwrap();
     assert!(ca_file.starts_with("# Managed by ESS") && ca_file.contains(fx.ca_public().split(' ').nth(1).unwrap()), "{ca_file}");
-    let dropin = std::fs::read_to_string(format!("{}/00-ess.conf", fx.paths.sshd.dropin_dir)).unwrap();
+    let dropin = common::ess_written(&fx.paths.sshd.conf, &fx.paths.sshd.dropin_dir).unwrap();
     assert!(dropin.contains("TrustedUserCAKeys") && dropin.contains("AuthorizedPrincipalsFile"), "{dropin}");
     // Repeating is harmless.
     let again = fx.enrol();
@@ -408,14 +409,16 @@ fn unenrolling_stops_the_trust_and_removes_only_our_files() {
     assert_eq!(fx.login(&alice, &cred).unwrap(), alice);
     // some other directive of ours in the same drop-in must survive
     let f = format!("{}/00-ess.conf", fx.paths.sshd.dropin_dir);
+    let f = if Path::new(&f).exists() { f } else { fx.paths.sshd.conf.clone() };
     sh(&format!("printf 'MaxAuthTries 4\\n' >> {f}"));
     assert!(fx.access(&[AccessOp::Deny { account: alice.clone() }])[0].ok);
     let r = rt().block_on(org_unenroll(&fx.server, &fx.key, &[], Some(SUDO_PW), &fx.paths, Timeouts::default())).unwrap();
     assert_eq!(r.outcome, ChangeOutcome::Applied, "{}", r.detail);
     fx.settle();
-    let dropin = std::fs::read_to_string(&f).unwrap();
+    let dropin = common::ess_written(&fx.paths.sshd.conf, &fx.paths.sshd.dropin_dir).unwrap();
     assert!(!dropin.contains("TrustedUserCAKeys") && !dropin.contains("AuthorizedPrincipalsFile"), "{dropin}");
-    assert!(dropin.contains("MaxAuthTries 4"), "{dropin}");
+    let kept = std::fs::read_to_string(&f).unwrap();
+    assert!(kept.contains("MaxAuthTries 4"), "{kept}");
     assert!(!Path::new(&fx.paths.ca_pub).exists());
     // no principals file is left; only the marker of the account that still exists (it is locked, not deleted)
     let left: Vec<String> = std::fs::read_dir(&fx.paths.principals_dir).map(|d| d.filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().to_string()).collect()).unwrap_or_default();
@@ -443,8 +446,7 @@ fn a_server_with_its_own_allowusers_still_lets_the_organizations_accounts_in_and
     let alice = fx.account("au");
     assert_eq!(fx.enrol().outcome, ChangeOutcome::Applied);
     fx.settle();
-    let f = format!("{}/00-ess.conf", fx.paths.sshd.dropin_dir);
-    let dropin = std::fs::read_to_string(&f).unwrap();
+    let dropin = common::ess_written(&fx.paths.sshd.conf, &fx.paths.sshd.dropin_dir).unwrap();
     assert!(dropin.contains("# ESS-ORG-BEGIN") && dropin.contains("Match Group ess-members") && dropin.contains("# ESS-ORG-END"), "{dropin}");
     // every later line of ours goes above the block, never into its Match
     assert!(dropin.find("TrustedUserCAKeys").unwrap() < dropin.find("# ESS-ORG-BEGIN").unwrap(), "{dropin}");
@@ -460,7 +462,7 @@ fn a_server_with_its_own_allowusers_still_lets_the_organizations_accounts_in_and
     // a repeat keeps exactly one block, and a later settings change does not end up inside its Match
     assert_eq!(fx.enrol().outcome, ChangeOutcome::Applied);
     fx.settle();
-    let dropin = std::fs::read_to_string(&f).unwrap();
+    let dropin = common::ess_written(&fx.paths.sshd.conf, &fx.paths.sshd.dropin_dir).unwrap();
     assert_eq!(dropin.matches("# ESS-ORG-BEGIN").count(), 1, "{dropin}");
     // taking access away removes the account from the group; unenrolling removes the block and the group
     assert!(fx.access(&[AccessOp::Deny { account: alice.clone() }])[0].ok);
@@ -468,7 +470,7 @@ fn a_server_with_its_own_allowusers_still_lets_the_organizations_accounts_in_and
     let r = rt().block_on(org_unenroll(&fx.server, &fx.key, &[], Some(SUDO_PW), &fx.paths, Timeouts::default())).unwrap();
     assert_eq!(r.outcome, ChangeOutcome::Applied, "{}", r.detail);
     fx.settle();
-    let dropin = std::fs::read_to_string(&f).unwrap_or_default();
+    let dropin = common::ess_written(&fx.paths.sshd.conf, &fx.paths.sshd.dropin_dir).unwrap_or_default();
     assert!(!dropin.contains("ESS-ORG") && !dropin.contains("Match"), "{dropin}");
     // (other tests share this machine's group list and may make the group again at any moment: what must hold is that
     // the marker of the group ESS made here is gone with it)
@@ -639,13 +641,12 @@ fn a_locked_server_lets_only_the_organizations_certificates_and_the_emergency_ke
     assert!(res.iter().all(|r| r.ok), "{res:?}");
     let mut as_adm = fx.server.clone();
     as_adm.user = adm.clone();
-    let f = format!("{}/00-ess.conf", fx.paths.sshd.dropin_dir);
     let t = Timeouts::default();
 
     // no emergency key on the server yet: refused before anything is changed
     let early = rt().block_on(ess_ssh::org_lock(&as_adm, &fx.cert_for(&adm, 10, 600), &[], &fx.paths, t)).unwrap();
     assert_eq!(early.outcome, ChangeOutcome::NotApplied, "{}", early.detail);
-    assert!(!std::fs::read_to_string(&f).unwrap().contains("ESS-LOCK"), "nothing written without the way back in");
+    assert!(!common::ess_written(&fx.paths.sshd.conf, &fx.paths.sshd.dropin_dir).unwrap().contains("ESS-LOCK"), "nothing written without the way back in");
 
     // the emergency key: a plain key pair, its public half in a root-owned file for the administration account only
     let em = generate_key("emergency", 1_700_000_000).unwrap();
@@ -662,7 +663,7 @@ fn a_locked_server_lets_only_the_organizations_certificates_and_the_emergency_ke
     let r = rt().block_on(ess_ssh::org_lock(&as_adm, &fx.cert_for(&adm, 11, 600), &[], &fx.paths, t)).unwrap();
     assert_eq!(r.outcome, ChangeOutcome::Applied, "{}", r.detail);
     fx.settle();
-    let dropin = std::fs::read_to_string(&f).unwrap();
+    let dropin = common::ess_written(&fx.paths.sshd.conf, &fx.paths.sshd.dropin_dir).unwrap();
     let lines: Vec<&str> = dropin.lines().collect();
     assert!(lines[1] == "# ESS-LOCK-BEGIN" && dropin.contains("# ESS-LOCK-END"), "the lock is the first thing sshd reads:\n{dropin}");
     assert!(dropin.contains(&format!("AuthorizedKeysFile {}/%u", fx.paths.emergency_dir)), "{dropin}");
@@ -689,13 +690,13 @@ fn a_locked_server_lets_only_the_organizations_certificates_and_the_emergency_ke
     let again = rt().block_on(ess_ssh::org_lock(&as_adm, &fx.cert_for(&adm, 15, 600), &[], &fx.paths, t)).unwrap();
     assert_eq!(again.outcome, ChangeOutcome::Applied, "{}", again.detail);
     fx.settle();
-    assert_eq!(std::fs::read_to_string(&f).unwrap().matches("# ESS-LOCK-BEGIN").count(), 1, "one block, however often it is set");
+    assert_eq!(common::ess_written(&fx.paths.sshd.conf, &fx.paths.sshd.dropin_dir).unwrap().matches("# ESS-LOCK-BEGIN").count(), 1, "one block, however often it is set");
 
     // unlocking brings the old way back; the emergency file stays for the next lock
     let un = rt().block_on(ess_ssh::org_unlock(&as_adm, &fx.cert_for(&adm, 16, 600), &[], &fx.paths, t)).unwrap();
     assert_eq!(un.outcome, ChangeOutcome::Applied, "{}", un.detail);
     fx.settle();
-    assert!(!std::fs::read_to_string(&f).unwrap().contains("ESS-LOCK"));
+    assert!(!common::ess_written(&fx.paths.sshd.conf, &fx.paths.sshd.dropin_dir).unwrap().contains("ESS-LOCK"));
     assert_eq!(fx.login(&fx.admin, &fx.key).unwrap(), fx.admin, "the vault's key logs in again");
     assert!(Path::new(&efile).exists());
 
@@ -711,7 +712,7 @@ fn a_locked_server_lets_only_the_organizations_certificates_and_the_emergency_ke
     let gone = rt().block_on(org_unenroll(&fx.server, &fx.key, &[], Some(SUDO_PW), &fx.paths, t)).unwrap();
     assert_eq!(gone.outcome, ChangeOutcome::Applied, "{}", gone.detail);
     assert!(!Path::new(&fx.paths.emergency_dir).exists(), "the emergency key files go with the organization");
-    assert!(!std::fs::read_to_string(&f).map(|d| d.contains("ESS-LOCK")).unwrap_or(false));
+    assert!(!common::ess_written(&fx.paths.sshd.conf, &fx.paths.sshd.dropin_dir).map(|d| d.contains("ESS-LOCK")).unwrap_or(false));
 }
 
 fn groups_of(account: &str) -> Vec<String> {

@@ -68,6 +68,8 @@ fn start_sshd_conf(initial_pub: &str, extra: &str) -> Option<Sshd> {
     // A login shell reads ~/.bashrc only through the first of ~/.bash_profile, ~/.bash_login, ~/.profile that exists. Images
     // differ (some ship no such file, some ship a .bash_profile that never mentions .bashrc), and either would hide every
     // rc-file feature under test; make sure the file bash really reads pulls in .bashrc, like Ubuntu's stock .profile does.
+    // some images give a new account no .bashrc at all
+    sh(&format!("[ -e {home}/.bashrc ] || {{ : > {home}/.bashrc && chown {user}: {home}/.bashrc; }}"));
     sh(&format!(
         "cd {home} && f=.profile; for c in .bash_profile .bash_login .profile; do if [ -e \"$c\" ]; then f=\"$c\"; break; fi; done; \
          grep -qs bashrc \"$f\" || printf '%s\\n' 'if [ -n \"$BASH_VERSION\" ] && [ -f \"$HOME/.bashrc\" ]; then . \"$HOME/.bashrc\"; fi' >> \"$f\"; \
@@ -96,10 +98,11 @@ fn start_sshd_conf(initial_pub: &str, extra: &str) -> Option<Sshd> {
             l.local_addr().unwrap().port()
         };
         let pen = common::loopback_exemption();
+        let inc = common::include_line(&d);
         std::fs::write(
             format!("{d}/sshd_config"),
             format!(
-                "Include {d}/sshd_config.d/*.conf\nPort {port}\n{pen}ListenAddress 127.0.0.1\nHostKey {d}/host_key\nPidFile {d}/sshd.pid\n\
+                "{inc}Port {port}\n{pen}ListenAddress 127.0.0.1\nHostKey {d}/host_key\nPidFile {d}/sshd.pid\n\
                  {extra}\nPasswordAuthentication no\nPubkeyAuthentication yes\nUsePAM no\nStrictModes yes\n\
                  AllowUsers {user}\nLogLevel ERROR\nSubsystem sftp /usr/lib/openssh/sftp-server\n"
             ),
@@ -1477,7 +1480,7 @@ fn settle(fx: &ChangeFx) {
 }
 
 fn dropin(fx: &ChangeFx) -> String {
-    std::fs::read_to_string(format!("{}/00-ess.conf", fx.paths.dropin_dir)).unwrap_or_default()
+    common::ess_written(&fx.paths.conf, &fx.paths.dropin_dir).unwrap_or_default()
 }
 
 #[test]
@@ -1581,6 +1584,10 @@ fn a_setting_that_another_line_overrides_is_not_pretended_to_work() {
     // A Match block later does not matter here; what matters is "first value wins": put a line
     // *before* the Include, so the drop-in cannot win.
     let conf = std::fs::read_to_string(&fx.paths.conf).unwrap();
+    if !conf.starts_with("Include ") {
+        // without `Include` the app writes at the top of the main file, where no line comes before it
+        return;
+    }
     std::fs::write(&fx.paths.conf, format!("PermitRootLogin yes\n{conf}")).unwrap();
     let r = rt()
         .block_on(ess_ssh::sshd_change_with(&fx.paths, &fx.server, &fx.key, None, &[], Some(SUDO_PW), SshdChange::RootLoginOff, Timeouts::default()))
@@ -3687,7 +3694,8 @@ fn counts_once(extra_rule: &str) {
     let Some(fx) = change_fixture() else { return };
     let user = fx.sshd.user.clone();
     let service = PamService(format!("ess-test-{user}"));
-    let has_faillock = Command::new("sh").args(["-c", "command -v faillock >/dev/null"]).status().unwrap().success();
+    // (a `sudo` built without PAM, as on Alpine, counts nothing)
+    let has_faillock = Command::new("sh").args(["-c", "command -v faillock >/dev/null && sudo -V | grep -q \"Authentication methods: 'pam'\""]).status().unwrap().success();
     if !has_faillock {
         eprintln!("SKIP: no faillock here");
         return;

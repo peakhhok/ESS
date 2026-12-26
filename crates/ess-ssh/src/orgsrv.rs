@@ -340,7 +340,9 @@ ess_sudo_mine() { [ -f "$SD/ess-$1" ] && head -n 1 "$SD/ess-$1" | grep -q 'Manag
 ess_sudo_on() {
   command -v visudo >/dev/null 2>&1 || return 1
   [ -d "$SD" ] || return 1
-  grep -qsE '^[[:space:]]*[#@]includedir[[:space:]]+/etc/sudoers\.d' /etc/sudoers || return 1
+  # SUSE keeps the vendor's sudoers under /usr/etc, read while /etc/sudoers is absent
+  m=/etc/sudoers; [ -e "$m" ] || [ ! -e /usr/etc/sudoers ] || m=/usr/etc/sudoers
+  grep -qsE '^[[:space:]]*[#@]includedir[[:space:]]+/etc/sudoers\.d' "$m" || return 1
   { [ ! -e "$SD/ess-$1" ] || ess_sudo_mine "$1"; } || return 1
   t="$SD/.ess-$1.tmp"
   { printf '%s\n' '# Managed by ESS (EasySecureSSH). Manual changes are overwritten.'; printf '%s\n' "$1 ALL=(ALL) NOPASSWD: ALL"; } > "$t" \
@@ -741,10 +743,11 @@ pub struct OrgScan {
 pub async fn org_scan(server: &Server, key: &KeyEntry, via: &[Hop], sudo_password: Option<&str>, paths: &OrgPaths, timeouts: Timeouts) -> Result<OrgScan> {
     paths.check()?;
     let payload = format!(
-        "DIR='{}'\n[ -d \"$DIR\" ] || {{ echo ESS_ERR_NODIR; exit 0; }}\nfor f in \"$DIR\"/*; do [ -f \"$f\" ] || continue; head -n 1 \"$f\" | grep -q 'Managed by ESS' && echo \"ESS_HAS $(basename \"$f\")\"; done\nfor f in /etc/sudoers.d/ess-*; do [ -f \"$f\" ] || continue; head -n 1 \"$f\" | grep -q 'Managed by ESS' && echo \"ESS_SUDOER $(basename \"$f\" | cut -c5-)\"; done\n[ -f '{}/00-ess.conf' ] && grep -q '^# ESS-LOCK-BEGIN' '{}/00-ess.conf' 2>/dev/null && echo ESS_LOCKED\nfor g in {rg} {ag}; do [ -f \"$DIR/.ess-managed/.group-$g\" ] || continue; for u in $(getent group \"$g\" 2>/dev/null | cut -d: -f4 | tr ',' ' '); do echo \"ESS_ROLE $g $u\"; done; done\n[ -f \"$DIR/{lf}\" ] && echo \"ESS_LABEL $(head -n 1 \"$DIR/{lf}\" | cut -c1-200)\"\necho ESS_SCAN_DONE\n",
+        "DIR='{}'\n[ -d \"$DIR\" ] || {{ echo ESS_ERR_NODIR; exit 0; }}\nfor f in \"$DIR\"/*; do [ -f \"$f\" ] || continue; head -n 1 \"$f\" | grep -q 'Managed by ESS' && echo \"ESS_HAS $(basename \"$f\")\"; done\nfor f in /etc/sudoers.d/ess-*; do [ -f \"$f\" ] || continue; head -n 1 \"$f\" | grep -q 'Managed by ESS' && echo \"ESS_SUDOER $(basename \"$f\" | cut -c5-)\"; done\ngrep -qs '^# ESS-LOCK-BEGIN' '{}/00-ess.conf' '{}' && echo ESS_LOCKED\nfor g in {rg} {ag}; do [ -f \"$DIR/.ess-managed/.group-$g\" ] || continue; for u in $(getent group \"$g\" 2>/dev/null | cut -d: -f4 | tr ',' ' '); do echo \"ESS_ROLE $g $u\"; done; done\n[ -f \"$DIR/{lf}\" ] && echo \"ESS_LABEL $(head -n 1 \"$DIR/{lf}\" | cut -c1-200)\"\necho ESS_SCAN_DONE\n",
         paths.dir(),
         paths.sshd.dropin_dir.trim_end_matches('/'),
-        paths.sshd.dropin_dir.trim_end_matches('/'),
+        // without `Include` (OpenSSH before 8.2) the lock is written into the main file
+        paths.sshd.conf,
         rg = ROOT_GROUP,
         ag = ADMIN_GROUP,
         lf = ORG_LABEL_FILE

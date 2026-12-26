@@ -33,7 +33,8 @@ impl Fx {
     }
     fn user(&self, tag: &str) -> String {
         let n = self.account(tag);
-        sh(&format!("useradd -m -s /bin/bash {n} && echo '{n}:Pw-secret-1' | chpasswd"));
+        // some images give a new home no files of its own
+        sh(&format!("useradd -m -s /bin/bash {n} && echo '{n}:Pw-secret-1' | chpasswd && : > /home/{n}/.profile && chown {n} /home/{n}/.profile"));
         n
     }
     fn account(&self, tag: &str) -> String {
@@ -99,10 +100,11 @@ fn start() -> Option<Fx> {
     for attempt in 1..=5 {
         let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
         let pen = common::loopback_exemption();
+        let inc = common::include_line(&d);
         std::fs::write(
             format!("{d}/sshd_config"),
             format!(
-                "Include {d}/sshd_config.d/*.conf\nPort {port}\n{pen}ListenAddress 127.0.0.1\nHostKey {d}/host_key\nPidFile {d}/sshd.pid\n\
+                "{inc}Port {port}\n{pen}ListenAddress 127.0.0.1\nHostKey {d}/host_key\nPidFile {d}/sshd.pid\n\
                  PasswordAuthentication no\nPubkeyAuthentication yes\nUsePAM no\nStrictModes yes\nLogLevel ERROR\n\
                  Subsystem sftp /usr/lib/openssh/sftp-server\n"
             ),

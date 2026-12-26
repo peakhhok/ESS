@@ -18,3 +18,38 @@ pub fn openssh_at_least(major: u32, minor: u32) -> bool {
 pub fn loopback_exemption() -> &'static str {
     if openssh_at_least(9, 8) { "PerSourcePenaltyExemptList 127.0.0.0/8,::1\n" } else { "" }
 }
+
+/// The test sshd's `Include` of its drop-in folder (with its newline), on the versions that have it. OpenSSH before 8.2
+/// does not (CentOS 7, Ubuntu 18.04, Debian 10): the app writes into the main file there.
+pub fn include_line(dir: &str) -> String {
+    let line = format!("Include {dir}/sshd_config.d/*.conf\n");
+    let probe = format!("{dir}/include-probe");
+    if std::fs::write(&probe, &line).is_err() {
+        return line;
+    }
+    let out = Command::new("/usr/sbin/sshd").args(["-t", "-f", &probe]).output();
+    let unknown = out.is_ok_and(|o| String::from_utf8_lossy(&o.stderr).contains("Bad configuration option: Include"));
+    if unknown { String::new() } else { line }
+}
+
+/// What the app has written into the test sshd's configuration: its drop-in file, or (a sshd without `Include`) its
+/// blocks inside the main file.
+pub fn ess_written(conf: &str, dropin_dir: &str) -> std::io::Result<String> {
+    let dropin = std::fs::read_to_string(format!("{dropin_dir}/00-ess.conf"));
+    if dropin.is_ok() {
+        return dropin;
+    }
+    let (mut inside, mut out) = (false, String::new());
+    for l in std::fs::read_to_string(conf)?.lines() {
+        match l {
+            "# ESS-INLINE-BEGIN" | "# ESS-INLINE-TAIL-BEGIN" => inside = true,
+            "# ESS-INLINE-END" | "# ESS-INLINE-TAIL-END" => inside = false,
+            _ if inside => {
+                out.push_str(l);
+                out.push('\n');
+            }
+            _ => {}
+        }
+    }
+    if out.is_empty() { dropin } else { Ok(out) }
+}

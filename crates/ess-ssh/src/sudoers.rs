@@ -20,8 +20,9 @@ use serde::{Deserialize, Serialize};
 /// First line of every file the app writes.
 pub const RULE_MARK: &str = "# Managed by ESS-RULES (EasySecureSSH). Edited from the app; manual changes are overwritten.";
 const FILE_PREFIX: &str = "essrule-";
-const SUDOERS: &str = "/etc/sudoers";
 const DIR: &str = "/etc/sudoers.d";
+/// `$M` = the main file `sudo` reads. SUSE keeps the vendor's under `/usr/etc`, read while `/etc/sudoers` is absent.
+const MAIN_FILE: &str = "M=/etc/sudoers; [ -e \"$M\" ] || [ ! -e /usr/etc/sudoers ] || M=/usr/etc/sudoers";
 const BACKUP_DIR: &str = "/var/backups/ess-sudoers";
 
 /// One rule the app can write: `who ALL=(run_as) [NOPASSWD:] [NOEXEC:] commands`.
@@ -478,7 +479,8 @@ PATH="$PATH:/usr/sbin:/sbin:/usr/local/sbin"
 echo "ESS_UID=$(id -u)"
 echo "ESS_LOGIN={login}"
 command -v visudo >/dev/null 2>&1 && echo ESS_VISUDO_OK
-grep -qsE '^[[:space:]]*[#@]includedir[[:space:]]+{DIR}' {SUDOERS} && echo ESS_INCLUDE_OK
+{MAIN_FILE}
+grep -qsE '^[[:space:]]*[#@]includedir[[:space:]]+{DIR}' "$M" && echo ESS_INCLUDE_OK
 # `visudo -c` also exits 1 for a file that is merely not mode 0440 / not owned by root. That is a
 # warning, not a broken configuration (sudo still reads it): only other complaints count as broken.
 vc() {{
@@ -496,7 +498,7 @@ if command -v visudo >/dev/null 2>&1; then
   fi
 fi
 show() {{ echo "ESS_FILE_META $1 $(stat -c '%a %u %g' "$1" 2>/dev/null)"; echo "ESS_FILE_BEGIN $1"; cat "$1" 2>/dev/null; echo ESS_FILE_END; }}
-[ -f {SUDOERS} ] && show {SUDOERS}
+[ -f "$M" ] && show "$M"
 for f in {DIR}/*; do
   [ -f "$f" ] || continue
   b=$(basename "$f")
@@ -522,8 +524,9 @@ fn guard_payload(login: &str) -> String {
 PATH="$PATH:/usr/sbin:/sbin:/usr/local/sbin"
 SD='{DIR}'; BK='{BACKUP_DIR}'; LU='{login}'
 command -v visudo >/dev/null 2>&1 || {{ echo ESS_ERR_NOVISUDO; exit 0; }}
-[ -f '{SUDOERS}' ] && [ -d "$SD" ] || {{ echo ESS_ERR_NOSUDOERS; exit 0; }}
-grep -qsE '^[[:space:]]*[#@]includedir[[:space:]]+{DIR}' '{SUDOERS}' || {{ echo ESS_ERR_NOINCLUDE; exit 0; }}
+{MAIN_FILE}
+[ -f "$M" ] && [ -d "$SD" ] || {{ echo ESS_ERR_NOSUDOERS; exit 0; }}
+grep -qsE '^[[:space:]]*[#@]includedir[[:space:]]+{DIR}' "$M" || {{ echo ESS_ERR_NOINCLUDE; exit 0; }}
 # `visudo -c` also exits 1 for a file that is merely not mode 0440 / not owned by root. That is a
 # warning, not a broken configuration (sudo still reads it): only other complaints count as broken.
 vc() {{
