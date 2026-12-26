@@ -941,8 +941,7 @@ mod tests {
         for pm in ["apt", "dnf", "yum", "zypper", "pacman", "apk"] {
             let sc = changelog_script(pm, "openssl");
             assert!(sc.contains("P='openssl'") && sc.contains("ESS_END") && sc.contains("grep -vE"), "{sc}");
-            let o = std::process::Command::new("sh").arg("-n").arg("-c").arg(&sc).output().unwrap();
-            assert!(o.status.success(), "{pm}: {}", String::from_utf8_lossy(&o.stderr));
+            assert!(crate::sh_syntax_ok(&sc).unwrap(), "{pm}: {sc}");
         }
         let ok = parse_changelog("ESS_RC=0\nESS_TEXT\nopenssl (3.0.15-1) unstable; urgency=high\n  * CVE-2024-1\nESS_END\n");
         assert!(ok.ok && ok.text.starts_with("openssl (3.0.15-1)") && ok.text.contains("CVE-2024-1"));

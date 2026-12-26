@@ -50,7 +50,7 @@ for hw in /sys/class/hwmon/hwmon*; do
   done
 done
 df -PT -B1 2>/dev/null | tail -n +2 | sed 's/^/D /'
-{ ps -eo pid=,user:24=,args= 2>/dev/null || ps -o pid=,user=,args= 2>/dev/null; } | cut -c1-200 | sed 's/^ *//; s/^/A /'
+{ ps -e -o pid= -o user:24= -o args= 2>/dev/null || ps -o pid= -o user= -o args= 2>/dev/null; } | cut -c1-200 | sed 's/^ *//; s/^/A /'
 echo ESS_END
 "#;
 

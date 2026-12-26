@@ -206,8 +206,7 @@ mod tests {
     fn the_script_is_valid_posix_sh() {
         for kind in [SearchKind::Name, SearchKind::Content] {
             let s = script("/home/x", "a'b", kind);
-            let st = std::process::Command::new("sh").arg("-n").arg("-c").arg(&s).status().unwrap();
-            assert!(st.success(), "syntax error in:\n{s}");
+            assert!(crate::sh_syntax_ok(&s).unwrap(), "syntax error in:\n{s}");
         }
     }
 

@@ -172,8 +172,7 @@ mod tests {
     use super::*;
 
     fn sh_syntax_ok(script: &str) {
-        let st = std::process::Command::new("sh").arg("-n").arg("-c").arg(script).status().unwrap();
-        assert!(st.success(), "syntax error in:\n{script}");
+        assert!(crate::sh_syntax_ok(script).unwrap(), "syntax error in:\n{script}");
     }
 
     #[test]

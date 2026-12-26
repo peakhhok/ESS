@@ -242,8 +242,7 @@ fn the_shown_commands_can_be_pasted() {
         let run = command.split(" # ").next().unwrap();
         assert!(run.is_ascii(), "a note is written into the command: {command}");
         assert!(!command.contains("awk") && !command.contains('~'), "{command}");
-        let ok = std::process::Command::new("sh").arg("-n").arg("-c").arg(&command).output().expect("sh");
-        assert!(ok.status.success(), "not valid shell: {command}");
+        assert!(crate::sh_syntax_ok(&command).expect("sh"), "not valid shell: {command}");
         seen += 1;
     }
     assert_eq!(seen, 66, "one command for every item but the updates");

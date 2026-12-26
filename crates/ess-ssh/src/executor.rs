@@ -412,8 +412,7 @@ mod tests {
         let a = authorize_script("from=\"1.2.3.4\" ssh-ed25519 AAAAC3Nza c", "AAAAC3Nza").unwrap();
         let r = revoke_script("AAAAC3Nza").unwrap();
         for s in [a, r] {
-            let st = std::process::Command::new("sh").arg("-n").arg("-c").arg(&s).status().unwrap();
-            assert!(st.success(), "syntax error in:\n{s}");
+            assert!(crate::sh_syntax_ok(&s).unwrap(), "syntax error in:\n{s}");
         }
     }
 }

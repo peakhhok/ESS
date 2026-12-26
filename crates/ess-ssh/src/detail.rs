@@ -744,7 +744,7 @@ echo ESS_FDS; ls -l $d/fd 2>/dev/null | tail -n +2 | sed 's/.* //' | head -n 25
 echo ESS_PARENTS
 pp=$(sed -n 's/^PPid:[[:space:]]*\([0-9][0-9]*\).*/\1/p' $d/status 2>/dev/null); n=0
 while [ -n "$pp" ] && [ "$pp" -gt 0 ] && [ $n -lt 8 ]; do echo "$pp $(cat /proc/$pp/comm 2>/dev/null)"; pp=$(sed -n 's/^PPid:[[:space:]]*\([0-9][0-9]*\).*/\1/p' /proc/$pp/status 2>/dev/null); n=$((n+1)); done
-echo ESS_CHILDREN; {{ ps -eo pid=,ppid=,comm= 2>/dev/null || ps -o pid=,ppid=,comm= 2>/dev/null; }} | while read -r cp pp2 cc _; do [ "$pp2" = "$P" ] && echo "$cp $cc"; done | head -n 20
+echo ESS_CHILDREN; {{ ps -e -o pid= -o ppid= -o comm= 2>/dev/null || ps -o pid= -o ppid= -o comm= 2>/dev/null; }} | while read -r cp pp2 cc _; do [ "$pp2" = "$P" ] && echo "$cp $cc"; done | head -n 20
 echo ESS_NET; if command -v ss >/dev/null 2>&1; then ss -tunap 2>/dev/null | grep "pid=$P," | head -n 30; else netstat -tunap 2>/dev/null | while read -r p rq sq l f st rest; do
   case " $st $rest" in *" $P/"*) ;; *) continue ;; esac
   case "$p" in tcp*) ;; *) st=UNCONN ;; esac

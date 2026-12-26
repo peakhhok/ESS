@@ -21,7 +21,7 @@ for b in $R/usr/lib/postgresql/*/bin/postgres $R/usr/pgsql-*/bin/postgres $R/usr
   [ -x "$b" ] && DBB="$DBB
 ESS_DB_BIN=postgres ${b#"$R"}"
 done
-DBP=$( { ps -eo user:24=,comm= 2>/dev/null || ps -o user=,comm= 2>/dev/null; } | while read -r _u _c _; do
+DBP=$( { ps -e -o user:24= -o comm= 2>/dev/null || ps -o user= -o comm= 2>/dev/null; } | while read -r _u _c _; do
   case "$_c" in
     (mysqld|mariadbd) echo "ESS_DB_PROC=mysql $_u";;
     (postgres) echo "ESS_DB_PROC=postgres $_u";;

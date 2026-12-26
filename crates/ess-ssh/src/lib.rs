@@ -32,6 +32,17 @@ pub mod wslsetup;
 mod search;
 #[cfg(all(test, unix))]
 mod testsh;
+
+/// Is `script` valid for `sh`? It is fed on stdin: the dash of older distributions ignores `-n` next to `-c`
+/// and runs the script instead of reading it.
+#[cfg(test)]
+fn sh_syntax_ok(script: &str) -> std::io::Result<bool> {
+    use std::io::Write;
+    let mut c = std::process::Command::new("sh").arg("-n").stdin(std::process::Stdio::piped()).spawn()?;
+    // a shell that stops at the first mistake closes its end early
+    let _ = c.stdin.take().expect("piped").write_all(script.as_bytes());
+    Ok(c.wait()?.success())
+}
 mod sshd;
 mod sudo;
 pub use sudo::forget_sudo;

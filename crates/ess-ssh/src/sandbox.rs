@@ -883,9 +883,8 @@ mod tests {
         for bad in ["ssh-ed25519 A';rm -rf /;'", "ssh-ed25519 A\nB", "rsa AAA", ""] {
             assert!(setup_script(22201, bad).is_err(), "{bad:?}");
         }
-        let o = std::process::Command::new("sh").arg("-n").arg("-c").arg(&s).status();
-        if let Ok(st) = o {
-            assert!(st.success(), "setup script is not valid sh");
+        if let Ok(ok) = crate::sh_syntax_ok(&s) {
+            assert!(ok, "setup script is not valid sh");
         }
     }
 

@@ -378,8 +378,11 @@ mod tests {
         for id in &ids {
             assert!(script.contains(&format!("ESS_LAB_PRESENT {id}")) && script.contains(&format!("ESS_LAB_FIXED {id}")));
         }
-        if let Ok(st) = std::process::Command::new("sh").arg("-n").arg("-c").arg(&script).status() {
-            assert!(st.success(), "check script is not valid sh");
+        // fed on stdin: older dash ignores `-n` next to `-c` and runs the script
+        let child = std::process::Command::new("sh").arg("-n").stdin(std::process::Stdio::piped()).spawn();
+        if let Ok(mut c) = child {
+            let _ = std::io::Write::write_all(&mut c.stdin.take().expect("piped"), script.as_bytes());
+            assert!(c.wait().expect("sh").success(), "check script is not valid sh");
         }
     }
 

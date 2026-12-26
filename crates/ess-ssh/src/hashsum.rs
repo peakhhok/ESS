@@ -121,8 +121,7 @@ mod tests {
         let s = script("/home/o'brien", &names);
         assert!(s.starts_with("cd -- '/home/o'\\''brien' || exit 3"));
         assert!(s.contains("sha256sum -- './-rf'") && s.contains("sha256sum -- './-'"));
-        let st = std::process::Command::new("sh").arg("-n").arg("-c").arg(&s).status().unwrap();
-        assert!(st.success(), "syntax error in:\n{s}");
+        assert!(crate::sh_syntax_ok(&s).unwrap(), "syntax error in:\n{s}");
     }
 
     #[test]

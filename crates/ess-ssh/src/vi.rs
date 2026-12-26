@@ -233,8 +233,7 @@ mod tests {
     #[test]
     fn scripts_are_valid_sh() {
         for s in [probe_script(), create_script(), remove_script()] {
-            let st = Command::new("sh").arg("-n").arg("-c").arg(&s).status().unwrap();
-            assert!(st.success(), "syntax error in:\n{s}");
+            assert!(crate::sh_syntax_ok(&s).unwrap(), "syntax error in:\n{s}");
         }
     }
 

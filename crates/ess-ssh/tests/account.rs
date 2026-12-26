@@ -34,7 +34,8 @@ impl Fx {
     fn user(&self, tag: &str) -> String {
         let n = self.account(tag);
         // some images give a new home no files of its own
-        sh(&format!("useradd -m -s /bin/bash {n} && echo '{n}:Pw-secret-1' | chpasswd && : > /home/{n}/.profile && chown {n} /home/{n}/.profile"));
+        sh(&format!("useradd -m -s /bin/bash {n} && echo '{n}:Pw-secret-1' | chpasswd"));
+        sh(&format!("[ -n \"$(ls -A /home/{n})\" ] || {{ : > /home/{n}/.profile && chown {n} /home/{n}/.profile && touch -d '2000-01-01 00:00:00' /home/{n}/.profile; }}"));
         n
     }
     fn account(&self, tag: &str) -> String {

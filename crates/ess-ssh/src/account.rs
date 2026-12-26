@@ -156,7 +156,8 @@ end
 sec failed; lastb -n 5 "$A" 2>/dev/null | grep -v '^$' | grep -v '^btmp' | head -5; end
 sec who; who 2>/dev/null | while IFS= read -r line; do set -- $line; [ "$1" = "$A" ] && echo "$line"; done; end
 sec procs
-ps -u "$A" -o pid=,etime=,args= 2>/dev/null | head -20
+if ps -u 0 -o pid= >/dev/null 2>&1; then ps -u "$A" -o pid= -o etime= -o args= 2>/dev/null | head -20
+else au=$(id -u "$A" 2>/dev/null); for d in /proc/[0-9]*; do [ "$(sed -n 's/^Uid:[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$d/status" 2>/dev/null)" = "$au" ] && echo "${d#/proc/} $(tr '\0' ' ' < "$d/cmdline" 2>/dev/null | cut -c1-150)"; done | head -20; fi
 echo "ESS_AI_PROCS=$(c=0; au=$(id -u "$A" 2>/dev/null); for d in /proc/[0-9]*; do pu=$(sed -n 's/^Uid:[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$d/status" 2>/dev/null); [ "$pu" = "$au" ] && c=$((c+1)); done; echo $c)"
 [ -e "/var/lib/systemd/linger/$A" ] && echo "로그아웃 후에도 사용자 서비스가 유지되도록 설정되어 있습니다(linger)"
 end
