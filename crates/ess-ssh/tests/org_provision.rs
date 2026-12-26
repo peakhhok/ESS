@@ -447,6 +447,8 @@ fn a_server_with_its_own_allowusers_still_lets_the_organizations_accounts_in_and
     sh("groupdel ess-members 2>/dev/null; true");
     // The server only lets its own admin in (and its AllowGroups would shut everybody else out as well).
     let main = format!("{}/sshd_config", fx.d());
+    // (SLES 12/15 put a new account into the shared group `users`, not into a group of its own name)
+    sh(&format!("(getent group {a} >/dev/null || groupadd {a}) && usermod -g {a} {a}", a = fx.admin));
     sh(&format!("printf 'AllowUsers {}\\nAllowGroups {}\\n' >> {main}", fx.admin, fx.admin));
     sh(&format!("kill -HUP $(cat {}/sshd.pid)", fx.d()));
     fx.settle();
