@@ -114,6 +114,8 @@ fn start_sshd_conf(initial_pub: &str, extra: &str) -> Option<Sshd> {
             .stderr(Stdio::null())
             .spawn()
             .unwrap();
+        // some distributions' sshd keeps no pid file when run with -D (SUSE), and the reload reads this one
+        std::fs::write(format!("{d}/sshd.pid"), child.id().to_string()).unwrap();
         for _ in 0..100 {
             if let Ok(Some(status)) = child.try_wait() {
                 eprintln!("sshd exited early ({status}) on port {port}, attempt {attempt}: port was taken, retrying");

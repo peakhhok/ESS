@@ -118,6 +118,8 @@ other_admins() {{
 why_not() {{
   if [ "$uid" = 0 ]; then echo "root(UID 0) 계정은 건드릴 수 없습니다"; return; fi
   if [ "$uid" -lt "$umin" ] 2>/dev/null; then echo "시스템 계정입니다(UID $uid)"; return; fi
+  # nobody sits far above the ordinary numbers, and services run as it
+  case "$A:$uid" in nobody:*|nfsnobody:*|*:65534|*:65535) echo "시스템 계정입니다(UID $uid)"; return;; esac
   if [ "$A" = "$LOGIN" ]; then echo "지금 ESS 가 이 서버에 접속하는 데 쓰는 계정입니다"; return; fi
   if is_admin && [ -z "$(other_admins)" ]; then echo "sudo(관리자 권한)를 쓸 수 있는 마지막 일반 계정입니다 — 지우거나 잠그면 서버를 관리할 수 없게 됩니다"; return; fi
   if [ "$1" = delete ]; then

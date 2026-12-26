@@ -209,9 +209,12 @@ fn the_accounts_that_must_stay_are_refused_by_the_server_itself() {
     assert!(root.block_lock.as_deref().is_some_and(|r| r.contains("root")), "{root:?}");
     let r = fx.act("root", AccountAction::Delete { home: HomeAction::Remove });
     assert!(!r.ok && passwd_entry("root").is_some(), "{r:?}");
-    let sys = if passwd_entry("daemon").is_some() { "daemon" } else { "nobody" };
-    let r = fx.act(sys, AccountAction::Delete { home: HomeAction::Keep });
-    assert!(!r.ok && r.message.contains("시스템 계정") && passwd_entry(sys).is_some(), "{r:?}");
+    // nobody has a number far above the ordinary accounts, and is a system account all the same
+    for sys in ["daemon", "nobody"].into_iter().filter(|n| passwd_entry(n).is_some()) {
+        assert!(fx.info(sys).block_lock.as_deref().is_some_and(|r| r.contains("시스템 계정")), "{sys}");
+        let r = fx.act(sys, AccountAction::Delete { home: HomeAction::Keep });
+        assert!(!r.ok && r.message.contains("시스템 계정") && passwd_entry(sys).is_some(), "{sys}: {r:?}");
+    }
     // a name that is not an account name never reaches the server
     let bad = rt().block_on(account_act(&fx.server, &fx.key, &[], Some(SUDO_PW), "x;id", AccountAction::Lock, Timeouts::default()));
     assert!(bad.is_err());
