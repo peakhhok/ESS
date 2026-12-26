@@ -472,8 +472,8 @@ async fn file_fix(server: &Server, key: &KeyEntry, via: &[Hop], sudo_password: O
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn file_fix_on<H: russh::client::Handler>(
-    a: &russh::client::Handle<H>,
+async fn file_fix_on(
+    a: &crate::conn::Session,
     server: &Server,
     key: &KeyEntry,
     via: &[Hop],

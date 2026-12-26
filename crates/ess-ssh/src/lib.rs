@@ -33,6 +33,8 @@ mod search;
 #[cfg(all(test, unix))]
 mod testsh;
 mod sshd;
+mod sudo;
+pub use sudo::forget_sudo;
 mod sudoers;
 mod detail;
 mod disk;

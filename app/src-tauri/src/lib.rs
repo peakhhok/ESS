@@ -2897,6 +2897,12 @@ fn rejected_sudo() -> &'static std::sync::Mutex<std::collections::HashMap<(Strin
     R.get_or_init(Default::default)
 }
 
+/// The user saved or typed a password themselves: it gets another try, whatever the server said before.
+fn try_again(server_id: &str) {
+    rejected_sudo().lock().unwrap().retain(|(id, _), _| id != server_id);
+    ess_ssh::forget_sudo(server_id);
+}
+
 fn fingerprint(password: &str) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -2927,6 +2933,9 @@ async fn batch_admin_check(state: State<'_, AppState>, server_id: String, passwo
     let (server, key, via) = state.svc.terminal_target(&server_id).map_err(e)?;
     let typed = password.filter(|p| !p.is_empty());
     let was_typed = typed.is_some();
+    if was_typed {
+        try_again(&server_id);
+    }
     let pw = pick_sudo(&state.svc, &server_id, &key, typed, true);
     let admin = ess_ssh::admin_probe(&server, &key, &via, pw.as_deref(), ess_ssh::Timeouts::default()).await.map_err(e)?;
     match (&admin, pw.as_deref()) {
@@ -3547,6 +3556,9 @@ async fn sshd_register_sudo(
 ) -> R<ess_ssh::SshdStatus> {
     let (server, key, via) = state.svc.terminal_target(&server_id).map_err(e)?;
     let typed = sudo_password.filter(|p| !p.is_empty());
+    if typed.is_some() {
+        try_again(&server_id);
+    }
     let pw = zeroize::Zeroizing::new(match (&typed, use_login_password && key.is_password()) {
         (Some(t), _) => Some(t.clone()),
         (None, true) => Some(key.private_openssh.expose().to_string()),
@@ -3566,6 +3578,7 @@ async fn sshd_register_sudo(
 #[tauri::command]
 fn set_sudo(state: State<AppState>, server_id: String, password: Option<String>) -> R<()> {
     let pw = password.filter(|p| !p.is_empty());
+    try_again(&server_id);
     state.svc.set_sudo_password(&server_id, pw.as_deref()).map_err(e)
 }
 

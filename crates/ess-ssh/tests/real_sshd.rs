@@ -3666,3 +3666,90 @@ fn an_account_whose_sudo_needs_no_password_is_read_with_administrator_rights() {
     let st = rt().block_on(ess_ssh::sshd_status(&fx.server, &fx.key, &[], None, tm)).unwrap();
     assert!(st.effective.is_some(), "{:?}", st.admin);
 }
+
+/// Failed logins `pam_faillock` has on record for `user`.
+fn failures(user: &str) -> usize {
+    let out = Command::new("faillock").args(["--user", user]).output().unwrap();
+    String::from_utf8_lossy(&out.stdout).lines().filter(|l| l.trim_end().ends_with(" V")).count()
+}
+
+struct PamService(String);
+
+impl Drop for PamService {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(format!("/etc/pam.d/{}", self.0));
+    }
+}
+
+/// One wrong `sudo` password is one failed login, however many parts of an operation want it, and no password is none.
+/// The account gets a PAM service of its own that counts with `pam_faillock`; nothing else of the system changes.
+fn counts_once(extra_rule: &str) {
+    let Some(fx) = change_fixture() else { return };
+    let user = fx.sshd.user.clone();
+    let service = PamService(format!("ess-test-{user}"));
+    let has_faillock = Command::new("sh").args(["-c", "command -v faillock >/dev/null"]).status().unwrap().success();
+    if !has_faillock {
+        eprintln!("SKIP: no faillock here");
+        return;
+    }
+    std::fs::write(
+        format!("/etc/pam.d/{}", service.0),
+        "auth required pam_faillock.so preauth deny=50\nauth [success=1 default=ignore] pam_unix.so\nauth [default=die] pam_faillock.so authfail deny=50\n\
+         auth sufficient pam_faillock.so authsucc deny=50\naccount required pam_unix.so\nsession required pam_limits.so\n",
+    )
+    .unwrap();
+    let rules = format!("/etc/sudoers.d/ess-test-{user}");
+    std::fs::write(&rules, format!("{user} ALL=(ALL) ALL\nDefaults:{user} pam_service={}\n{}", service.0, extra_rule.replace("{u}", &user))).unwrap();
+    if !Command::new("visudo").args(["-c", "-q", "-f", &rules]).status().is_ok_and(|s| s.success()) {
+        eprintln!("SKIP: this sudo does not know the settings of the test");
+        return;
+    }
+    let tm = Timeouts::default();
+    let rt = rt();
+    let (server, key) = (&fx.server, &fx.key);
+
+    // no password: nothing is sent that could count, whatever is asked
+    rt.block_on(ess_ssh::firewall_status(server, key, &[], None, tm)).unwrap();
+    rt.block_on(ess_ssh::sshd_status(server, key, &[], None, tm)).unwrap();
+    rt.block_on(ess_ssh::account_list(server, key, &[], None, tm)).unwrap();
+    assert_eq!(rt.block_on(ess_ssh::admin_probe(server, key, &[], None, tm)).unwrap(), ess_ssh::Admin::NeedPassword);
+    rt.block_on(ess_ssh::account_create(server, key, &[], "essnever", None, tm)).unwrap();
+    let items = [("root".to_string(), "x".to_string())];
+    assert!(rt.block_on(ess_ssh::verify_account_passwords(server, key, &[], &items, None, tm)).unwrap().is_none());
+    assert!(rt.block_on(ess_ssh::account_login_rules(server, key, &[], &["root".to_string()], None, tm)).unwrap().is_none());
+    assert_eq!(failures(&user), 0, "without a password");
+
+    // a wrong one: the report runs three things at once, and the server hears it once
+    let report = rt.block_on(ess_ssh::security_report(server, key, &[], Some("Wrong-pass-1"), tm)).unwrap();
+    assert!(!report.privileged, "{:?}", report.admin);
+    assert_eq!(report.admin, ess_ssh::Admin::WrongPassword);
+    assert_eq!(failures(&user), 1, "the report");
+
+    // and it is not sent again
+    assert_eq!(rt.block_on(ess_ssh::admin_probe(server, key, &[], Some("Wrong-pass-1"), tm)).unwrap(), ess_ssh::Admin::WrongPassword);
+    assert_eq!(rt.block_on(ess_ssh::sshd_status(server, key, &[], Some("Wrong-pass-1"), tm)).unwrap().admin, ess_ssh::Admin::WrongPassword);
+    rt.block_on(ess_ssh::account_create(server, key, &[], "essnever", Some("Wrong-pass-1"), tm)).unwrap();
+    assert!(rt.block_on(ess_ssh::verify_account_passwords(server, key, &[], &items, Some("Wrong-pass-1"), tm)).unwrap().is_none());
+    assert_eq!(failures(&user), 1, "the same one again");
+
+    // another wrong one is another single failure
+    rt.block_on(ess_ssh::account_list(server, key, &[], Some("Wrong-pass-2"), tm)).unwrap();
+    assert_eq!(failures(&user), 2, "another one");
+    assert!(!Command::new("id").arg("essnever").output().unwrap().status.success());
+
+    // the right one still works, and records nothing (a success clears the record)
+    let list = rt.block_on(ess_ssh::account_list(server, key, &[], Some(SUDO_PW), tm)).unwrap();
+    assert!(list.privileged, "{:?}", list.admin);
+    assert_eq!(failures(&user), 0, "the right one");
+}
+
+#[test]
+fn a_wrong_sudo_password_is_one_failed_login() {
+    counts_once("");
+}
+
+/// The same where `sudo` insists on a terminal.
+#[test]
+fn a_wrong_sudo_password_on_a_terminal_is_one_failed_login() {
+    counts_once("Defaults:{u} requiretty\n");
+}

@@ -423,7 +423,7 @@ pub(crate) async fn apply(server: &Server, key: &KeyEntry, via: &[Hop], sudo_pas
     r
 }
 
-async fn apply_on<H: russh::client::Handler>(a: &russh::client::Handle<H>, server: &Server, key: &KeyEntry, via: &[Hop], sudo_password: Option<&str>, script: &str, timeouts: Timeouts) -> Result<ChangeReport> {
+async fn apply_on(a: &crate::conn::Session, server: &Server, key: &KeyEntry, via: &[Hop], sudo_password: Option<&str>, script: &str, timeouts: Timeouts) -> Result<ChangeReport> {
     // installing a package or searching the disks takes a while
     let limit = timeouts.command.max(Duration::from_secs(300));
     let out = match run_root(a, script, sudo_password, limit).await? {

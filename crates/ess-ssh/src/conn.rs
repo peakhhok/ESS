@@ -76,6 +76,19 @@ fn explain(server: &Server, seen: &Seen, e: russh::Error) -> Error {
 pub(crate) struct Session {
     handle: Handle<Pinned>,
     _hops: Vec<Handle<Pinned>>,
+    /// Server id and login account, on lines of their own: what `sudo` answered is remembered by this.
+    identity: String,
+    login_is_root: bool,
+}
+
+impl Session {
+    pub(crate) fn identity(&self) -> &str {
+        &self.identity
+    }
+
+    pub(crate) fn login_is_root(&self) -> bool {
+        self.login_is_root
+    }
 }
 
 impl std::ops::Deref for Session {
@@ -264,7 +277,8 @@ pub(crate) async fn connect(
     let hops = open_hops(via, connect_timeout, keepalive).await?;
     let prev = hops.last().zip(via.last()).map(|(h, s)| (h, &s.server));
     let handle = connect_one(server, key, prev, connect_timeout, keepalive).await?;
-    Ok(Session { handle, _hops: hops })
+    let identity = format!("{}\n{}@{}:{}", server.id, server.user, server.host, server.port);
+    Ok(Session { handle, _hops: hops, identity, login_is_root: server.user == "root" })
 }
 
 /// Connect to `host:port` (through `via`) without authenticating and report its host key.

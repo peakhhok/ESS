@@ -12,6 +12,7 @@
 use crate::conn::connect;
 use crate::executor::run;
 use crate::sshd::{admin_text, classify_sudo_error, report, valid_login_name, Admin, ChangeOutcome, ChangeReport};
+use crate::conn::Session;
 use crate::Timeouts;
 use ess_core::model::{Hop, KeyEntry, Secret, Server};
 use ess_core::{Error, Result};
@@ -22,6 +23,7 @@ use zeroize::Zeroizing;
 const SCRIPT: &str = r#"IFS= read -r p; IFS= read -r l
 if [ "$(id -u)" = 0 ]; then printf '%s\n' "$l" | chpasswd 2>&1
 elif sudo -n true 2>/dev/null; then printf '%s\n' "$l" | sudo -n chpasswd 2>&1
+elif [ -z "$p" ]; then printf '%s\n' "$l" | sudo -n chpasswd 2>&1
 else printf '%s\n%s\n' "$p" "$l" | sudo -S -k -p "
 " chpasswd 2>&1
 fi
@@ -45,18 +47,21 @@ enum Step {
 }
 
 /// Run `chpasswd` for `user` as root over `handle`.
-async fn set_on<H: russh::client::Handler>(handle: &russh::client::Handle<H>, user: &str, password: &str, sudo_password: Option<&str>, timeout: Duration) -> Result<Step> {
+async fn set_on(handle: &Session, user: &str, password: &str, sudo_password: Option<&str>, timeout: Duration) -> Result<Step> {
+    let checked = crate::sudo::checked(handle, sudo_password, timeout).await;
     let mut stdin = Zeroizing::new(Vec::<u8>::new());
-    stdin.extend_from_slice(sudo_password.unwrap_or("").as_bytes());
+    stdin.extend_from_slice(checked.password.unwrap_or("").as_bytes());
     stdin.push(b'\n');
     stdin.extend_from_slice(format!("{user}:{password}\n").as_bytes());
     let out = run(handle, &crate::sshd::sh_c(SCRIPT), &stdin, timeout).await?;
     let rc = out.stdout.lines().rev().find_map(|l| l.strip_prefix("ESS_RC=")).and_then(|v| v.trim().parse::<i32>().ok());
     if rc == Some(0) {
+        // a password just changed: what the server said about the old and the new one no longer holds
+        crate::sudo::forget_sudo(handle.identity().split('\n').next().unwrap_or(""));
         return Ok(Step::Done);
     }
     let text: String = out.stdout.lines().filter(|l| !l.starts_with("ESS_RC=")).collect::<Vec<_>>().join("\n");
-    let given = sudo_password.is_some_and(|p| !p.is_empty());
+    let given = checked.password.is_some() || checked.rejected;
     Ok(Step::Refused(match classify_sudo_error(&text, given) {
         Admin::Failed(m) => format!("서버가 비밀번호 변경을 받아들이지 않았습니다: {m}"),
         other => admin_text(&other),
@@ -142,13 +147,15 @@ pub async fn change_login_password(
 const HASH_SCRIPT: &str = r#"IFS= read -r p; IFS= read -r u
 if [ "$(id -u)" = 0 ]; then getent shadow "$u" 2>/dev/null
 elif sudo -n true 2>/dev/null; then sudo -n getent shadow "$u" 2>/dev/null
+elif [ -z "$p" ]; then sudo -n getent shadow "$u" 2>/dev/null
 else printf '%s\n' "$p" | sudo -S -k -p "" getent shadow "$u" 2>/dev/null
 fi | head -n 1 | cut -d: -f2
 echo "ESS_END""#;
 
-async fn hash_of<H: russh::client::Handler>(handle: &russh::client::Handle<H>, user: &str, sudo_password: Option<&str>, timeout: Duration) -> Result<Option<String>> {
+async fn hash_of(handle: &Session, user: &str, sudo_password: Option<&str>, timeout: Duration) -> Result<Option<String>> {
+    let checked = crate::sudo::checked(handle, sudo_password, timeout).await;
     let mut stdin = Zeroizing::new(Vec::<u8>::new());
-    stdin.extend_from_slice(sudo_password.unwrap_or("").as_bytes());
+    stdin.extend_from_slice(checked.password.unwrap_or("").as_bytes());
     stdin.push(b'\n');
     stdin.extend_from_slice(format!("{user}\n").as_bytes());
     let out = run(handle, &crate::sshd::sh_c(HASH_SCRIPT), &stdin, timeout).await?;

@@ -99,6 +99,14 @@ sed -n "/^# ESS-ADVANCED-BEGIN/,/^# ESS-ADVANCED-END/p" /etc/ssh/sshd_config.d/0
 echo ESS_A_END
 "#;
 
+/// Without a password `sudo -S` would read the end of its input as a wrong one, so it is asked with `-n` then.
+fn status_script(with_password: bool) -> String {
+    if with_password {
+        return STATUS_SCRIPT.to_string();
+    }
+    STATUS_SCRIPT.replace("sudo -S -k -p \"\n\"", "sudo -n")
+}
+
 /// `sh -c '<script>'`, quoted so it survives the remote login shell.
 pub(crate) fn sh_c(script: &str) -> String {
     format!("sh -c '{}'", script.replace('\'', r"'\''"))
@@ -415,18 +423,19 @@ pub async fn sshd_status(
     timeouts: Timeouts,
 ) -> Result<SshdStatus> {
     let h = connect(server, key, via, timeouts.connect, false).await?;
+    let checked = crate::sudo::checked(&h, sudo_password, timeouts.command).await;
     let mut stdin = Zeroizing::new(Vec::<u8>::new());
-    if let Some(p) = sudo_password.filter(|p| !p.is_empty()) {
+    if let Some(p) = checked.password {
         stdin.extend_from_slice(p.as_bytes());
         stdin.push(b'\n');
     }
-    let out = run(&h, &sh_c(STATUS_SCRIPT), &stdin, timeouts.command).await;
+    let out = run(&h, &sh_c(&status_script(!stdin.is_empty())), &stdin, timeouts.command).await;
     let _ = h.disconnect(russh::Disconnect::ByApplication, "", "en").await;
     let out = out?;
     if out.stdout.trim().is_empty() {
         return Err(Error::Remote(format!("sshd status: no answer from the server ({})", out.stderr.trim())));
     }
-    Ok(parse_status(&out.stdout, !stdin.is_empty()))
+    Ok(parse_status(&out.stdout, !stdin.is_empty() || checked.rejected))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1250,13 +1259,14 @@ pub(crate) enum RootRun {
     NoAdmin(Admin),
 }
 
-pub(crate) async fn run_root<H: russh::client::Handler>(
-    handle: &russh::client::Handle<H>,
+pub(crate) async fn run_root(
+    handle: &crate::conn::Session,
     payload: &str,
     sudo_password: Option<&str>,
     timeout: std::time::Duration,
 ) -> Result<RootRun> {
-    let (command, stdin) = root_command(payload, sudo_password);
+    let checked = crate::sudo::checked(handle, sudo_password, timeout).await;
+    let (command, stdin) = root_command(payload, checked.password);
     let mut out = run(handle, &command, &stdin, timeout).await?;
     out.stdout = payload_output(&out.stdout).to_string();
     let rc = out.stdout.lines().rev().find_map(|l| l.strip_prefix("ESS_RC=")).and_then(|v| v.trim().parse::<i32>().ok());
@@ -1265,7 +1275,7 @@ pub(crate) async fn run_root<H: russh::client::Handler>(
         return Ok(RootRun::Output(out.stdout));
     }
     let text: String = out.stdout.lines().filter(|l| !l.starts_with("ESS_RC=")).collect::<Vec<_>>().join("\n");
-    Ok(RootRun::NoAdmin(classify_sudo_error(&text, !stdin.is_empty())))
+    Ok(RootRun::NoAdmin(classify_sudo_error(&text, !stdin.is_empty() || checked.rejected)))
 }
 
 /// The command and its input that run `payload` as root: what [`run_root`] sends.
@@ -1492,7 +1502,7 @@ pub async fn sshd_change_with(
 
 #[allow(clippy::too_many_arguments)]
 async fn run_change(
-    a: &russh::client::Handle<crate::conn::Pinned>,
+    a: &crate::conn::Session,
     paths: &Paths,
     server: &Server,
     key: &KeyEntry,
