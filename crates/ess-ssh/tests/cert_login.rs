@@ -556,7 +556,14 @@ fn algorithm_ed25519_user_certificates_work_ecdsa_is_checked_too() {
     // `authenticate_openssh_cert` (RSA is deliberately not used: it would sign with ssh-rsa/SHA-1).
     let Some(s) = start(&unrelated_pub(), "alice\n", "ERROR", "") else { return };
     let d = s.d();
-    sh(&format!("ssh-keygen -q -t ecdsa -b 256 -N '' -f {d}/ec"));
+    // The key library cannot read about 1 in 200 of the ECDSA private keys ssh-keygen writes (`Encoding(Length)`).
+    // ESS itself only makes ed25519 keys; what is tested here is the login, so make another key in that case.
+    loop {
+        sh(&format!("rm -f {d}/ec {d}/ec.pub && ssh-keygen -q -t ecdsa -b 256 -N '' -f {d}/ec"));
+        if PrivateKey::from_openssh(std::fs::read_to_string(format!("{d}/ec")).unwrap()).is_ok() {
+            break;
+        }
+    }
     sh(&format!("ssh-keygen -q -s {d}/ca -I alice#ec -z 6001 -n alice -V +8h {d}/ec.pub"));
     let cert = std::fs::read_to_string(format!("{d}/ec-cert.pub")).unwrap();
     let key = std::fs::read_to_string(format!("{d}/ec")).unwrap();
