@@ -122,7 +122,7 @@ r##"LC_ALL=C; export LC_ALL
 PATH="$PATH:/usr/sbin:/sbin:/usr/local/sbin:/usr/local/bin"
 have() { command -v "$1" >/dev/null 2>&1; }
 # a command that hangs (a slow journal, a stuck mount, systemd still starting) must not stop the whole check
-if have timeout; then T="timeout 20"; else T=; fi
+if timeout 1 true >/dev/null 2>&1; then T="timeout 20"; elif timeout -t 1 true >/dev/null 2>&1; then T="timeout -t 20"; else T=; fi
 echo "ESS_UID=$(id -u)"
 echo ESS_BEGIN
 if [ -r /etc/os-release ]; then ( . /etc/os-release 2>/dev/null; echo "ESS_OS=${PRETTY_NAME:-$NAME}"; echo "ESS_OSID=$ID"; echo "ESS_OSVER=$VERSION_ID" )
@@ -331,7 +331,7 @@ done
     esac
   done
 done | head -10
-if have timeout; then T="timeout 20"; else T=; fi
+if timeout 1 true >/dev/null 2>&1; then T="timeout 20"; elif timeout -t 1 true >/dev/null 2>&1; then T="timeout -t 20"; else T=; fi
 { { $T find / -xdev -type f -perm -4000 2>/dev/null; case $? in 124|127|143) echo ESS_SUID_PARTIAL=1 >&3 ;; esac; } | grep -vE '^/(usr/)?(s?bin|lib(exec|64)?)/|^/usr/lib' | head -10 | sed 's/^/ESS_SUID_ODD=/'; } 3>&1
 
 echo ESS_STAGE=permissions

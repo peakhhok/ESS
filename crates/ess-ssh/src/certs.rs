@@ -68,10 +68,11 @@ while IFS= read -r f; do
   echo ESS_ONE
 done < "$tmp"
 rm -f "$tmp"
+if timeout 1 true >/dev/null 2>&1; then TS="timeout 6"; elif timeout -t 1 true >/dev/null 2>&1; then TS="timeout -t 6"; else TS=; fi
 for p in 443 8443 9443 993 995 465 636 5986; do
   if (ss -ltn 2>/dev/null || netstat -ltn 2>/dev/null) | grep -qE "[:.]$p[[:space:]]"; then
     echo "ESS_PORT	$p"
-    echo | timeout 6 openssl s_client -connect 127.0.0.1:$p -servername localhost 2>/dev/null | openssl x509 -noout -enddate -subject -issuer -ext subjectAltName 2>/dev/null
+    echo | $TS openssl s_client -connect 127.0.0.1:$p -servername localhost 2>/dev/null | openssl x509 -noout -enddate -subject -issuer -ext subjectAltName 2>/dev/null
     echo ESS_ONE
   fi
 done

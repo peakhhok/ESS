@@ -84,8 +84,7 @@ IFS= read -r ESS_Q <<'ESS_EOF'
 {needle}
 ESS_EOF
 export ESS_DIR ESS_Q
-T=""
-if command -v timeout >/dev/null 2>&1; then T="timeout {limit}"; fi
+if timeout 1 true >/dev/null 2>&1; then T="timeout {limit}"; elif timeout -t 1 true >/dev/null 2>&1; then T="timeout -t {limit}"; else T=; fi
 {body}
 exit 0
 "#,

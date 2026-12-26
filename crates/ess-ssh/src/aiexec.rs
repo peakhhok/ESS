@@ -40,7 +40,7 @@ fn payload(command: &str, secs: u64) -> String {
     format!(
         r#"t=$(mktemp) || exit 1
 r=$(mktemp) || exit 1
-if command -v timeout >/dev/null 2>&1; then T="timeout {secs}"; else T=""; fi
+if timeout 1 true >/dev/null 2>&1; then T="timeout {secs}"; elif timeout -t 1 true >/dev/null 2>&1; then T="timeout -t {secs}"; else T=; fi
 t0=$(date +%s)
 {{ $T {inner} </dev/null 2>&1; rc=$?; [ "$rc" = 143 ] && [ $(($(date +%s) - t0)) -ge {secs} ] && rc=124; echo "$rc" > "$r"; }} 2>&1 | head -c {CAP_BYTES} > "$t"
 s=$(wc -c < "$t")

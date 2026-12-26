@@ -342,7 +342,7 @@ pub(crate) fn exec_command(node: &str, line: &str, vtysh: bool) -> String {
 
 pub(crate) fn exec_payload(node: &str, line: &str, vtysh: bool) -> String {
     format!(
-        "{HEAD}docker inspect {p}{node} >/dev/null 2>&1 || {{ echo ESS_LAB_FAIL=nonode; exit 0; }}\nT=; command -v timeout >/dev/null 2>&1 && T='timeout 25'\no=$($T {cmd} 2>&1 </dev/null); rc=$?\necho ESS_LAB_OUT_BEGIN\nprintf '%s\\n' \"$o\" | head -c 30000\necho ESS_LAB_OUT_END\necho \"ESS_LAB_RC=$rc\"\n",
+        "{HEAD}docker inspect {p}{node} >/dev/null 2>&1 || {{ echo ESS_LAB_FAIL=nonode; exit 0; }}\nif timeout 1 true >/dev/null 2>&1; then T='timeout 25'; elif timeout -t 1 true >/dev/null 2>&1; then T='timeout -t 25'; else T=; fi\no=$($T {cmd} 2>&1 </dev/null); rc=$?\necho ESS_LAB_OUT_BEGIN\nprintf '%s\\n' \"$o\" | head -c 30000\necho ESS_LAB_OUT_END\necho \"ESS_LAB_RC=$rc\"\n",
         p = PREFIX,
         cmd = exec_command(node, line, vtysh)
     )
@@ -392,7 +392,7 @@ pub struct LabCheckResult {
 }
 
 pub(crate) fn check_payload(t: &LabTemplate) -> String {
-    let mut s = format!("{HEAD}T=; command -v timeout >/dev/null 2>&1 && T='timeout 8'\n");
+    let mut s = format!("{HEAD}if timeout 1 true >/dev/null 2>&1; then T='timeout 8'; elif timeout -t 1 true >/dev/null 2>&1; then T='timeout -t 8'; else T=; fi\n");
     for (i, c) in t.checks.iter().enumerate() {
         let run = format!("o=$($T docker exec {p}{node} sh -c {cmd} 2>&1 </dev/null); rc=$?", p = PREFIX, node = c.node, cmd = sq(&c.cmd));
         let want = if c.expect_ok { "[ $rc -eq 0 ]" } else { "[ $rc -ne 0 ]" };

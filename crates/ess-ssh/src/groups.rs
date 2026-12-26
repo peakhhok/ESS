@@ -376,7 +376,7 @@ PATH="$PATH:/usr/sbin:/sbin"
 D={d}
 cd -- "$D" 2>/dev/null || {{ echo "ESS_D_ERR=열 수 없는 폴더입니다"; echo ESS_D_END; exit 0; }}
 T=""
-command -v timeout >/dev/null 2>&1 && T="timeout 25"
+if timeout 1 true >/dev/null 2>&1; then T="timeout 25"; elif timeout -t 1 true >/dev/null 2>&1; then T="timeout -t 25"; else T=; fi
 for e in ./* ./.[!.]* ./..?*; do
   [ -e "$e" ] || [ -L "$e" ] || continue
   if [ -L "$e" ]; then echo "ESS_D_SZ=0	$e"; continue; fi

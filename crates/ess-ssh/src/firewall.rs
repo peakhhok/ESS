@@ -396,7 +396,7 @@ for _m in $(managers_on); do echo "ESS_MGR=$_m"; done
 for _t in shorewall csf apf awall ferm firehol arno-iptables-firewall SuSEfirewall2; do command -v $_t >/dev/null 2>&1 && echo "ESS_HAVE=$_t"; done
 if command -v firewall-cmd >/dev/null 2>&1; then
   # firewall-cmd talks to a daemon and can hang (still booting, a stuck D-Bus): the other tools must still be read
-  if timeout 1 true >/dev/null 2>&1; then _t="timeout 15"; else _t=; fi
+  if timeout 1 true >/dev/null 2>&1; then _t="timeout 15"; elif timeout -t 1 true >/dev/null 2>&1; then _t="timeout -t 15"; else _t=; fi
   _st=$($_t firewall-cmd --state 2>&1); _rc=$?
   echo "ESS_FWD_STATE=$(printf '%s\n' "$_st" | head -n 1)"
   if [ $_rc != 124 ] && [ $_rc != 143 ]; then

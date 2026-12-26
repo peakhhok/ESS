@@ -487,7 +487,7 @@ fn changelog_script(pm: &str, pkg: &str) -> String {
         _ => "OUT=$(run apk info -a \"$P\" 2>&1); RC=$?; [ -n \"$OUT\" ] && RC=0; echo \"$OUT\"; (exit $RC)",
     };
     format!(
-        "export LC_ALL=C PAGER=cat DEBIAN_FRONTEND=noninteractive\nsan() {{ sed 's/^ESS_/ESS-/' | cut -c1-400 | head -n 150; }}\nrun() {{ if command -v timeout >/dev/null 2>&1; then timeout 30 \"$@\" </dev/null; else \"$@\" </dev/null; fi; }}\nP='{pkg}'\nOUT=$({body} 2>&1); RC=$?\necho \"ESS_RC=$RC\"\necho ESS_TEXT\nprintf '%s\\n' \"$OUT\" | grep -vE '^(Get:[0-9]+ |Fetched [0-9])' | san\necho ESS_END\n"
+        "export LC_ALL=C PAGER=cat DEBIAN_FRONTEND=noninteractive\nsan() {{ sed 's/^ESS_/ESS-/' | cut -c1-400 | head -n 150; }}\nrun() {{ if timeout 1 true >/dev/null 2>&1; then timeout 30 \"$@\" </dev/null; elif timeout -t 1 true >/dev/null 2>&1; then timeout -t 30 \"$@\" </dev/null; else \"$@\" </dev/null; fi; }}\nP='{pkg}'\nOUT=$({body} 2>&1); RC=$?\necho \"ESS_RC=$RC\"\necho ESS_TEXT\nprintf '%s\\n' \"$OUT\" | grep -vE '^(Get:[0-9]+ |Fetched [0-9])' | san\necho ESS_END\n"
     )
 }
 

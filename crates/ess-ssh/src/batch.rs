@@ -327,7 +327,7 @@ fn script_for(spec: &BatchSpec, run_id: &str, staged: Option<&str>) -> Result<St
         let go = spec.cwd.as_ref().map(|c| format!("cd {} 2>/dev/null || {{ echo ESS_FAIL=cwd; echo ESS_END; cd /; rm -rf \"$ESS_D\" \"$ESS_D.out\"; exit 0; }}\n", sq(c))).unwrap_or_default();
         s.push_str(&go);
         s.push_str(&format!(
-            "ESS_T0=$(date +%s)\nif command -v timeout >/dev/null 2>&1; then timeout -k 5 {secs} {interp} {path} </dev/null >\"$ESS_D.out\" 2>&1; else {interp} {path} </dev/null >\"$ESS_D.out\" 2>&1; fi\nESS_RC=$?\n"
+            "if timeout -k 5 1 true >/dev/null 2>&1; then TO=\"timeout -k 5 {secs}\"; elif timeout 1 true >/dev/null 2>&1; then TO=\"timeout {secs}\"; elif timeout -t 1 true >/dev/null 2>&1; then TO=\"timeout -t {secs}\"; else TO=; fi\nESS_T0=$(date +%s)\n$TO {interp} {path} </dev/null >\"$ESS_D.out\" 2>&1\nESS_RC=$?\n"
         ));
         // busybox's timeout reports the signal it sent (143) where GNU's reports 124: the clock tells them apart
         s.push_str(&format!("[ \"$ESS_RC\" = 143 ] && [ $(($(date +%s) - ESS_T0)) -ge {secs} ] && ESS_RC=124\ncd \"$ESS_D\"\n"));

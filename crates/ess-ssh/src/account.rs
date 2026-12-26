@@ -136,7 +136,7 @@ why_not() {{
 fn info_payload(name: &str, login: &str) -> String {
     let mut s = prelude(name, login);
     s.push_str(
-        r#"T() { if command -v timeout >/dev/null 2>&1; then timeout 20 "$@"; else "$@"; fi; }
+        r#"T() { if timeout 1 true >/dev/null 2>&1; then timeout 20 "$@"; elif timeout -t 1 true >/dev/null 2>&1; then timeout -t 20 "$@"; else "$@"; fi; }
 sec() { echo "ESS_AI_BEGIN $1"; }
 end() { echo ESS_AI_END; }
 echo "ESS_AI_UID=$uid"; echo "ESS_AI_GID=$gid"; echo "ESS_AI_HOME=$home"; echo "ESS_AI_SHELL=$shell"; echo "ESS_AI_COMMENT=$comment"

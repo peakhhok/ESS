@@ -115,7 +115,7 @@ PAGER=cat; MANPAGER=cat; GIT_PAGER=cat; export PAGER MANPAGER GIT_PAGER
 L=$(locale -a 2>/dev/null | grep -iE '^ko_KR\.utf-?8$' | head -n 1)
 if [ -n "$L" ]; then LANG="$L"; LC_ALL="$L"; LANGUAGE=ko; export LANG LC_ALL LANGUAGE; fi
 c={name}
-T=""; if command -v timeout >/dev/null 2>&1; then T="timeout 8"; fi
+if timeout 1 true >/dev/null 2>&1; then T="timeout 8"; elif timeout -t 1 true >/dev/null 2>&1; then T="timeout -t 8"; else T=; fi
 if command -v bash >/dev/null 2>&1; then
   k=$(bash -c 'type -t "$1"' _ "$c" 2>/dev/null </dev/null)
   if [ "$k" = builtin ] || [ "$k" = keyword ]; then

@@ -51,7 +51,7 @@ pub fn vimrc_text() -> String {
 pub(crate) fn probe_script() -> String {
     r###"if ! command -v vi >/dev/null 2>&1; then echo ESS_VI_MISSING; echo ESS_OK; exit 0; fi
 T=""
-if command -v timeout >/dev/null 2>&1; then T="timeout 2"; fi
+if timeout 1 true >/dev/null 2>&1; then T="timeout 2"; elif timeout -t 1 true >/dev/null 2>&1; then T="timeout -t 2"; else T=; fi
 o=$(mktemp 2>/dev/null || echo "/tmp/.ess-vi.$$")
 TERM=dumb $T vi -n --not-a-term -c "redir! > $o" -c 'set cp?' -c 'redir END' -c 'qa!' </dev/null >/dev/null 2>&1
 r=$(tr -d ' \r\n' < "$o" 2>/dev/null)

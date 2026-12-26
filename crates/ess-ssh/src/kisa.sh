@@ -9,7 +9,7 @@
 LC_ALL=C; export LC_ALL
 PATH="$PATH:/usr/sbin:/sbin:/usr/local/sbin:/usr/local/bin"
 have() { command -v "$1" >/dev/null 2>&1; }
-if have timeout; then T="timeout 20"; TF="timeout 90"; else T=; TF=; fi
+if timeout 1 true >/dev/null 2>&1; then T="timeout 20"; TF="timeout 90"; elif timeout -t 1 true >/dev/null 2>&1; then T="timeout -t 20"; TF="timeout -t 90"; else T=; TF=; fi
 TAB=$(printf '\t')
 
 cmd() { printf '$ %s\n' "$1"; }

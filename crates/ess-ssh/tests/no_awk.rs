@@ -44,3 +44,26 @@ fn no_script_sent_to_a_server_calls_awk() {
     }
     assert!(bad.is_empty(), "awk is called in a server script (use sed/grep/cut or a shell loop):\n{}", bad.join("\n"));
 }
+
+/// busybox before 1.30 has a `timeout` that only takes `timeout -t SECONDS`: a script that asks whether there is one, and
+/// then calls it the usual way, fails in every command it wraps. Ask which form runs (`timeout 1 true`) instead.
+#[test]
+fn no_script_takes_a_timeout_command_on_trust() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let mut files = Vec::new();
+    for c in ["ess-ssh", "ess-core", "ess-host"] {
+        let d = root.join(c).join("src");
+        if d.exists() {
+            rs_files(&d, &mut files);
+        }
+    }
+    let mut bad = Vec::new();
+    for f in files {
+        for (i, line) in std::fs::read_to_string(&f).unwrap().lines().enumerate() {
+            if line.contains("command -v timeout") || line.contains("have timeout") {
+                bad.push(format!("{}:{}", f.strip_prefix(&root).unwrap().display(), i + 1));
+            }
+        }
+    }
+    assert!(bad.is_empty(), "use `if timeout 1 true >/dev/null 2>&1; then … elif timeout -t 1 true …`:\n{}", bad.join("\n"));
+}
