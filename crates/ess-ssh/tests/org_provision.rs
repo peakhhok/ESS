@@ -279,8 +279,13 @@ fn plant_key(account: &str, key: &KeyEntry) {
 
 fn live_processes(account: &str) -> usize {
     // Not counting zombies (killed, waiting for a parent that does not reap, e.g. PID 1 in a container).
-    let out = Command::new("ps").args(["-u", account, "-o", "stat="]).output().unwrap();
-    String::from_utf8_lossy(&out.stdout).lines().filter(|l| !l.trim().starts_with('Z') && !l.trim().is_empty()).count()
+    // Read from /proc: busybox's `ps` has no `-u`.
+    let uid = String::from_utf8_lossy(&Command::new("id").args(["-u", account]).output().unwrap().stdout).trim().to_string();
+    let owned_and_alive = |status: String| {
+        let field = |name: &str| status.lines().find_map(|l| l.strip_prefix(name)).and_then(|v| v.split_whitespace().next()).map(str::to_string);
+        !uid.is_empty() && field("Uid:").as_deref() == Some(uid.as_str()) && field("State:").as_deref() != Some("Z")
+    };
+    std::fs::read_dir("/proc").unwrap().flatten().filter(|e| std::fs::read_to_string(e.path().join("status")).is_ok_and(owned_and_alive)).count()
 }
 
 #[test]
