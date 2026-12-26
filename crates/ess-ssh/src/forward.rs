@@ -160,7 +160,8 @@ fn explain_connect(err: Error, server: &Server) -> Error {
 fn explain_open(e: &russh::Error, dest: &str) -> String {
     match e {
         russh::Error::ChannelOpenFailure(russh::ChannelOpenFailure::AdministrativelyProhibited) => {
-            "이 서버가 포트 포워딩을 허용하지 않습니다. 서버 sshd 의 AllowTcpForwarding 또는 키의 permitopen 설정을 확인하세요.".to_string()
+            // old sshd (7.4 and before) answers this way for a destination it could not reach, too
+            format!("서버가 {dest} 로의 연결을 거부했습니다. 서버 sshd 의 AllowTcpForwarding 이나 키의 permitopen 설정이 막고 있는지 확인하세요. OpenSSH 7.4 이하 서버는 그 주소에서 기다리는 프로그램이 없을 때도 같은 답을 합니다.")
         }
         russh::Error::ChannelOpenFailure(russh::ChannelOpenFailure::ConnectFailed) => {
             format!("서버에서 {dest} 에 연결하지 못했습니다. 그 주소와 포트에서 기다리는 프로그램이 없거나 연결이 거부되었습니다.")

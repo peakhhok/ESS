@@ -1757,6 +1757,11 @@ mod tests {
         std::process::Command::new("ssh-keygen").args(["-q", "-t", "ed25519", "-N", "", "-f", &format!("{p}/hk")]).status().unwrap();
         let conf = format!("{p}/sshd_config");
         std::fs::write(&conf, format!("Include {p}/sshd_config.d/*.conf\nPort 2222\nHostKey {p}/hk\nPidFile {p}/pid\n")).unwrap();
+        let probe = std::process::Command::new("sh").arg("-c").arg(format!("PATH=$PATH:/usr/sbin:/sbin; \"$(command -v sshd)\" -t -f {conf} 2>&1")).output().unwrap();
+        if String::from_utf8_lossy(&probe.stdout).contains("Bad configuration option: Include") {
+            eprintln!("skipped: this sshd does not know Include");
+            return;
+        }
         let sleeper = std::process::Command::new("sleep").arg("120").spawn();
         let mut sleeper = sleeper.unwrap();
         std::fs::write(format!("{p}/sshd.pid"), sleeper.id().to_string()).unwrap();

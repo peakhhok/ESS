@@ -2706,7 +2706,7 @@ fn forward_explains_a_server_that_forbids_forwarding_and_bad_logins() {
     // sshd with AllowTcpForwarding no.
     if let Some((_sshd, data, sid)) = fixture_conf(None, "AllowTcpForwarding no") {
         let err = start_fwd(&rt, &data, &sid, &fwd(free_port(), "127.0.0.1", echo)).err().expect("must fail").to_string();
-        assert!(err.contains("포트 포워딩을 허용하지 않습니다"), "{err}");
+        assert!(err.contains("AllowTcpForwarding"), "{err}");
     }
 
     let Some((_sshd, mut data, sid)) = fixture(None) else { return };

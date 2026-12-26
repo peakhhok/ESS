@@ -279,6 +279,11 @@ fn what_the_server_cannot_vouch_for_is_never_touched() {
     let broken = format!("/etc/sudoers.d/zz-essbroken-{}", pid());
     std::fs::write(&broken, "this is not sudoers syntax ((\n").unwrap();
     sh(&format!("chmod 440 {broken}"));
+    // sudo 1.8 stops working altogether on such a file: ESS can then only pass sudo's own words on
+    if !std::process::Command::new("sudo").args(["-n", "true"]).status().is_ok_and(|s| s.success()) {
+        let _ = std::fs::remove_file(&broken);
+        return;
+    }
     let rep = fx.save(&r);
     let after = Path::new(&rule_path(&r)).exists();
     let st = fx.status();

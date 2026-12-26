@@ -169,6 +169,7 @@ fi
 if [ -z "$SH" ]; then echo ESS_NOROOT; exit 0; fi
 if command -v perl >/dev/null 2>&1; then T=perl
 elif command -v python3 >/dev/null 2>&1 && python3 -c 'import ctypes,ctypes.util;ctypes.CDLL(ctypes.util.find_library("crypt") or "libcrypt.so.2").crypt' >/dev/null 2>&1; then T=py
+elif command -v python >/dev/null 2>&1 && python -c 'import crypt' >/dev/null 2>&1; then T=py2
 elif command -v cryptpw >/dev/null 2>&1; then T=bb
 else echo ESS_NOTOOL; exit 0; fi
 while IFS= read -r l; do
@@ -188,6 +189,12 @@ h=sys.stdin.buffer.readline().rstrip(b"\n");p=sys.stdin.buffer.readline().rstrip
 c=ctypes.CDLL(ctypes.util.find_library("crypt") or "libcrypt.so.2").crypt
 c.restype=ctypes.c_char_p;c.argtypes=[ctypes.c_char_p,ctypes.c_char_p];o=c(p,h)
 print("ERR" if not o or o.startswith(b"*") else "OK" if o==h else "NO")' 2>/dev/null)
+  elif [ "$T" = py2 ]; then
+    # CentOS and RHEL 7: Python 2 only, without perl on a minimal image
+    r=$(printf '%s\n%s\n' "$h" "$pw" | python -c 'import sys,crypt
+h=sys.stdin.readline().rstrip("\n");p=sys.stdin.readline().rstrip("\n")
+o=crypt.crypt(p,h)
+print("ERR" if not o or o.startswith("*") else "OK" if o==h else "NO")' 2>/dev/null)
   else
     # busybox (Alpine without perl and python): it knows the md5/sha records, nothing else
     case "$h" in '$6$'*) m=sha512;; '$5$'*) m=sha256;; '$1$'*) m=md5;; *) m=;; esac
