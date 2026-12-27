@@ -125,7 +125,22 @@ two firewalld the_firewalld_firewall ess-ssh+real_sshd
 skip=; case " $(. /etc/os-release 2>/dev/null; echo "$ID $ID_LIKE") " in *suse*|*sles*) skip="--skip vi_compatible_mode" ;; esac
 two sshdall "" ess-ssh+real_sshd "$skip"
 case " $(. /etc/os-release; echo "$ID$VERSION_ID") " in *rhel10*) { uname -r; rpm -q kernel-modules-extra; dnf install -y "kernel-modules-extra-$(uname -r)" 2>&1 | tail -4; } >> rerun.txt 2>&1;; esac
-grep -q '^== [a-z]* rc=[1-9]' rerun.txt && { echo "selinux at the end: $(getenforce 2>/dev/null)"; grep -a 'avc:.*denied' /var/log/audit/audit.log 2>/dev/null | grep -a sshd | tail -n 5 | cut -c1-300; } >> rerun.txt
+# when a test failed: does sshd come back from a reload here, both one of our own and the system's?
+grep -q '^== [a-z]* rc=[1-9]' rerun.txt && {
+  echo "selinux at the end: $(getenforce 2>/dev/null)"; grep -a 'avc:.*denied' /var/log/audit/audit.log 2>/dev/null | grep -a sshd | tail -n 5 | cut -c1-300
+  d=$(mktemp -d); ssh-keygen -q -t ed25519 -N '' -f $d/k
+  printf 'Port 2999\nListenAddress 127.0.0.1\nHostKey %s/k\nPidFile %s/p\nUsePAM no\n' $d $d > $d/c
+  /usr/sbin/sshd -D -e -f $d/c > $d/log 2>&1 & s=$!
+  sleep 2
+  for n in 1 2 3 4 5 6; do
+    a=$(date +%s%N); kill -HUP $s 2>/dev/null; t=0
+    sleep 0.2; while [ $t -lt 100 ] && ! (exec 2>/dev/null; bash -c 'exec 3<>/dev/tcp/127.0.0.1/2999') ; do sleep 0.2; t=$((t+1)); done
+    echo "own sshd, reload $n: alive=$(kill -0 $s 2>/dev/null && echo yes || echo no) back_after_ms=$((($(date +%s%N)-a)/1000000))"
+  done
+  cut -c1-200 $d/log | tail -n 8; kill $s 2>/dev/null
+  systemctl reload sshd 2>&1 || systemctl reload ssh 2>&1; sleep 5
+  echo "system sshd after reload: $(systemctl is-active sshd 2>/dev/null || systemctl is-active ssh 2>/dev/null)"
+} >> rerun.txt 2>&1
 echo "tools: $(for c in nft iptables vim; do command -v $c; done 2>/dev/null | tr '\n' ' ') nft=$(nft --version 2>/dev/null)" >> rerun.txt
 # the report once more, now that nft and iptables are there
 for who in root essp; do
