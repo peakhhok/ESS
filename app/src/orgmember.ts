@@ -34,7 +34,6 @@ export async function paintMember(page: HTMLElement, st: MemberStatus, repaint: 
   window.dispatchEvent(new CustomEvent("ess-member-state", { detail: st.configured && st.signed_in && st.stage === "ready" }));
   page.append(
     h("h1", {}, t("🏢 조직")),
-    h("div", { class: "sub" }, t("조직의 관리자가 허락한 서버에, 개인 키 없이 짧게 쓰고 사라지는 인증서로 접속합니다.")),
   );
   // the menu (with its "new version" button) is hidden until somebody has signed in, so a new version is announced here
   if (!st.configured || !st.signed_in) page.append(updateBanner());
@@ -77,9 +76,8 @@ function paintPair(page: HTMLElement, repaint: () => Promise<void>, back: (() =>
   for (const i of [host, port, user]) i.addEventListener("keydown", (e) => { if ((e as KeyboardEvent).key === "Enter") void go(); });
   page.append(h("div", { class: "card org-form" },
     h("h2", {}, t("호스트에 연결")),
-    h("p", { class: "hint" }, t("관리자에게서 받은 호스트 주소와 사용자 이름을 입력하세요. 처음 연결한 호스트는 기억해 두고, 이후에는 같은 호스트일 때만 연결합니다.")),
     field(t("호스트 주소"), host, t("호스트 PC 의 IP 주소나 이름")),
-    field(t("포트"), port, t("호스트가 알려 준 포트입니다. 따로 정하지 않았다면 8443 입니다.")),
+    field(t("포트"), port),
     field(t("내 사용자 이름"), user),
     h("div", { class: "actions" }, connect, back ? h("button", { class: "btn ghost", onclick: back }, t("뒤로")) : null)));
   host.focus();
@@ -92,7 +90,7 @@ function paintSignIn(page: HTMLElement, st: MemberStatus, repaint: () => Promise
   const pw = h("input", { type: "password", autocomplete: "current-password" });
   const code = h("input", { type: "text", inputmode: "numeric", autocomplete: "one-time-code", maxlength: "20", placeholder: t("인증 앱의 6자리 코드") });
   // the code box only appears once the name and password were right and the host asks for a code
-  const codeRow = field(t("인증 코드"), code, t("인증 앱(Google Authenticator)의 6자리 코드입니다. 복구 코드를 쓰면 한 번만 들어가고, 바로 인증 앱을 다시 설정해야 합니다."));
+  const codeRow = field(t("인증 코드"), code);
   codeRow.style.display = "none";
   let signing = false; // Enter pressed twice must not send the same one-time code twice
   const go = async () => {
@@ -163,7 +161,7 @@ function paintChangePassword(page: HTMLElement, st: MemberStatus, repaint: () =>
 
 // ---- step 4: the second factor (made here, shown once) ---------------------------------------------------
 
-function paintTotpSetup(page: HTMLElement, st: MemberStatus, repaint: () => Promise<void>) {
+function paintTotpSetup(page: HTMLElement, _st: MemberStatus, repaint: () => Promise<void>) {
   const body = h("div", { class: "card org-form" }, h("h2", {}, t("2/2 · 2단계 인증 설정")));
   page.append(body);
   const start = h("button", { class: "btn primary", onclick: async () => {
@@ -173,9 +171,7 @@ function paintTotpSetup(page: HTMLElement, st: MemberStatus, repaint: () => Prom
       showSetup(body, r, repaint);
     } catch (e) { toast(errText(e), "err"); start.disabled = false; }
   } }, t("시작"));
-  body.append(
-    h("p", { class: "hint" }, st.org ? t("로그인할 때마다 인증 앱(Google Authenticator, Microsoft Authenticator 등)의 6자리 코드가 필요합니다. 비밀키와 복구 코드는 이 PC 에서 만들어 지금 한 번만 보여 주며, 관리자도 볼 수 없습니다.") : ""),
-    h("div", { class: "actions" }, start, logoutButton(repaint)));
+  body.append(h("div", { class: "actions" }, start, logoutButton(repaint)));
 }
 
 function showSetup(body: HTMLElement, r: { secret: string; uri: string; recovery_codes: string[] }, repaint: () => Promise<void>) {
@@ -297,8 +293,7 @@ async function paintTeam(box: HTMLElement) {
   let filter: string | null = null;
   const again = () => paintTeam(box);
   box.append(h("div", { class: "org-edit-head" }, h("h3", {}, t("우리 조직")),
-    h("button", { type: "button", class: "btn small primary", "data-add-user": "1", onclick: () => void addUser(team, again) }, t("＋ 사용자"))),
-  h("p", { class: "hint" }, t("내가 맡은 사용자와 그들이 접속할 수 있는 서버입니다. 다른 부서의 사람은 보이지 않습니다.")));
+    h("button", { type: "button", class: "btn small primary", "data-add-user": "1", onclick: () => void addUser(team, again) }, t("＋ 사용자"))));
   if (team.pending?.length) {
     box.append(h("div", { class: "callout warn", "data-pending": "1" }, t("서버에 반영하는 중입니다: {0}", team.pending.map((p) => p.error ? `${p.name} (${p.error})` : p.name).join(", ")),
       h("button", { type: "button", class: "btn small ghost", onclick: () => void again() }, t("새로 고침"))));
@@ -374,8 +369,7 @@ async function teamAct(args: Record<string, unknown>, again: () => Promise<void>
 
 async function showInitial(username: string, password: string, title: string) {
   const row = h("div", { class: "org-kv" }, h("span", { class: "k" }, t("처음 비밀번호")), h("code", { class: "v" }, password), h("button", { class: "btn small", onclick: () => void copySecret(password) }, t("복사")));
-  await modal(title, h("div", {}, h("p", {}, t("{0} 님에게 아래 정보를 안전하게 전달하세요. 이 창을 닫으면 다시 볼 수 없습니다.", username)), row,
-    h("p", { class: "hint" }, t("본인이 첫 로그인에서 비밀번호를 바꾸고, 2단계 인증을 직접 등록합니다."))), [{ label: t("전달했습니다"), kind: "primary" }]);
+  await modal(title, h("div", {}, h("p", {}, t("{0} 님에게 아래 정보를 안전하게 전달하세요. 이 창을 닫으면 다시 볼 수 없습니다.", username)), row), [{ label: t("전달했습니다"), kind: "primary" }]);
 }
 
 async function addUser(team: Team, again: () => Promise<void>) {
@@ -386,11 +380,10 @@ async function addUser(team: Team, again: () => Promise<void>) {
   try { last = localStorage.getItem("ess.org.lastNet") ?? ""; } catch { /* ignore */ }
   const ip = h("input", { type: "text", "data-f": "ip", spellcheck: false, value: last, placeholder: t("예: 203.0.113.7 또는 10.0.0.0/24") }) as HTMLInputElement;
   const pick = await modal(t("사용자 추가"), h("div", {},
-    field(t("표시 이름"), shown, t("화면에 보이는 이름입니다. 나중에 언제든 바꿀 수 있습니다.")),
+    field(t("표시 이름"), shown),
     field(t("계정명"), name, t("서버에서 이 이름으로 계정이 만들어지고 로그인에도 씁니다. 영문 소문자·숫자·_·- 만 쓰며, 만든 뒤에는 바꿀 수 없습니다.")),
     field(t("태그"), tags, t("부서 같은 꼬리표입니다. 쉼표로 나누어 적습니다.")),
-    field(team.ip_optional ? t("로그인할 수 있는 IP (선택)") : t("로그인할 수 있는 IP (필수)"), ip, team.ip_optional ? t("비워 두면 어디에서든 로그인할 수 있습니다(여러 PC 에서 같은 계정을 쓸 수 있습니다). 정하면 그 주소에서만 로그인할 수 있습니다. IP 주소 하나(203.0.113.7)나 대역 하나(10.0.0.0/24)만 적습니다.") : t("이 사람은 이 주소에서만 호스트에 로그인할 수 있습니다. IP 주소 하나(203.0.113.7)나 대역 하나(10.0.0.0/24)만 적습니다.")),
-    h("p", { class: "hint" }, t("새 사용자는 내가 접속할 수 있는 서버를 기본으로 이어받습니다."))), [{ label: t("취소"), kind: "ghost" }, { label: t("추가"), kind: "primary" }]);
+    field(team.ip_optional ? t("로그인할 수 있는 IP (선택)") : t("로그인할 수 있는 IP (필수)"), ip, team.ip_optional ? t("비워 두면 어디에서든 로그인할 수 있습니다(여러 PC 에서 같은 계정을 쓸 수 있습니다). 정하면 그 주소에서만 로그인할 수 있습니다. IP 주소 하나(203.0.113.7)나 대역 하나(10.0.0.0/24)만 적습니다.") : t("이 사람은 이 주소에서만 호스트에 로그인할 수 있습니다. IP 주소 하나(203.0.113.7)나 대역 하나(10.0.0.0/24)만 적습니다."))), [{ label: t("취소"), kind: "ghost" }, { label: t("추가"), kind: "primary" }]);
   if (pick !== 1) return;
   const r = await teamAct({ act: "add_user", username: name.value.trim(), display_name: shown.value.trim(), tags: splitTags(tags.value), allowed_ip: ip.value.trim() }, again);
   if (!r) return;
@@ -439,7 +432,7 @@ async function editUser(u: TeamPerson, team: Team, again: () => Promise<void>) {
       ...(u.servers.length ? u.servers.map((s) => h("div", { class: "org-edit-row", "data-srv": s.name },
         h("div", { class: "org-edit-text" }, h("b", {}, s.name), h("span", { class: "hint" }, s.inherited ? t("내 서버를 이어받음 (이어받기는 조직 관리자가 끌 수 있습니다)") : [t("직접 부여"), s.expires_at ? t("권한 만료 {0}", fmtDateTime(s.expires_at)) : ""].filter(Boolean).join(" · "))),
         s.inherited ? null : h("button", { type: "button", class: "btn small", "data-revoke": s.name, onclick: (e: Event) => closeWith(e, async () => { await api.org("m_team_act", { act: "revoke", user_id: u.id, server_id: s.id }); toast(t("접속 권한을 회수했습니다")); }) }, t("회수")))) : [h("span", { class: "hint" }, t("접속 가능한 서버 없음"))]),
-      grantable.length ? h("div", { class: "org-edit-row" }, h("div", { class: "org-edit-text" }, h("b", {}, t("서버 허용")), h("span", { class: "hint" }, t("내가 접속할 수 있는 서버만 줄 수 있습니다. sudo 권한은 조직 관리자만 줍니다."))),
+      grantable.length ? h("div", { class: "org-edit-row" }, h("div", { class: "org-edit-text" }, h("b", {}, t("서버 허용"))),
         h("div", { class: "org-grant-add" }, pickSrv, days, h("span", { class: "hint" }, t("일")),
           h("button", { type: "button", class: "btn small primary", "data-grant": "1", onclick: (e: Event) => closeWith(e, async () => { await api.org("m_team_act", { act: "grant", user_id: u.id, server_id: pickSrv.value, days: days.value ? Number(days.value) : null }); toast(t("접속을 허용했습니다")); }) }, t("허용")))) : null,
     ].filter((x): x is HTMLElement => x !== null)),

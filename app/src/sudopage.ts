@@ -49,7 +49,7 @@ export function renderSudo(container: HTMLElement, ov: Overview) {
   clear(container);
   const servers = [...ov.servers].sort((a, b) => Number(a.jump_only) - Number(b.jump_only) || a.name.localeCompare(b.name));
   if (!servers.length) {
-    container.append(h("div", { class: "page" }, h("h1", {}, t("🔑 sudo 권한")), h("div", { class: "sub" }, t("서버를 먼저 추가하세요. 서버를 고르면 그 서버의 sudo 규칙을 보고 바꿀 수 있습니다."))));
+    container.append(h("div", { class: "page" }, h("h1", {}, t("🔑 sudo 권한")), h("div", { class: "sub" }, t("서버를 먼저 추가하세요."))));
     return;
   }
   const listEl = h("div", { class: "lg-servers" });
@@ -136,7 +136,6 @@ export function renderSudo(container: HTMLElement, ov: Overview) {
 
     // ---- everything else, read-only ----
     statusEl.append(h("div", { class: "fw-sec", style: "margin-top:10px" }, t("서버의 모든 sudo 파일 (읽기 전용)")));
-    statusEl.append(h("div", { class: "muted", style: "font-size:12px" }, t("여기에 나오는 파일은 이 앱이 바꾸지 않습니다. sudo 는 /etc/sudoers 를 먼저 읽고, 이어서 /etc/sudoers.d 안의 파일을 이름 순서(숫자·영문 순)로 읽습니다. 같은 계정에 규칙이 여러 개면 나중에 읽은 규칙이 이깁니다. 그래서 파일 이름 앞에 90- 같은 숫자를 붙여 순서를 정하기도 합니다. 규칙 줄마다 무슨 뜻인지 풀어 적었습니다. Defaults 같은 설정 줄은 규칙이 아니라서 '규칙 n줄'에 세지 않고, '원문 보기'에서 볼 수 있습니다.")));
     for (const f of st.files) statusEl.append(fileBox(f));
     statusEl.append(h("div", { class: "muted", style: "font-size:12px;margin-top:6px" }, t("안전 장치: {0}", SAFE)));
 
@@ -199,7 +198,7 @@ export function renderSudo(container: HTMLElement, ov: Overview) {
           h("label", { class: "ssh-check" }, all, t(" 모든 명령 (ALL) — 사실상 관리자 권한"))),
         field(t("비밀번호"), pass, t("'비밀번호 없이'는 이 계정에 접속할 수 있는 사람이 비밀번호 없이 그 명령을 실행하게 합니다.")),
         h("label", { class: "ssh-check" }, noexec, t(" NOEXEC — 허용한 프로그램이 다른 프로그램(쉘 등)을 실행하지 못하게 함")),
-        field(t("어느 권한으로 실행"), runas, t("보통 ALL(모든 권한) 이나 root. 특정 계정(예: www-data)으로만 실행하게 할 수도 있습니다.")),
+        field(t("어느 권한으로 실행"), runas),
         field(t("메모"), note), preview);
       let report = null as SudoReport | null;
       const pick = await modal(existing ? t("sudo 규칙 고치기") : t("sudo 규칙 추가"), form, [

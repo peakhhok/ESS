@@ -94,7 +94,6 @@ export async function sshdDialog(server: Server, loginIsPassword: boolean, onCha
     if (isPw) {
       actions.append(h("div", { class: "callout" },
         h("div", {}, h("b", {}, t("이 서버는 비밀번호로 접속 중입니다."))),
-        h("div", { class: "muted", style: "margin:4px 0 8px" }, t("키로 바꾸면 비밀번호 추측 공격이 통하지 않고 키 회전도 쓸 수 있습니다.")),
         h("button", { class: "btn small primary", type: "button", onclick: () => void convert() }, t("🔑 키로 전환…"))));
     }
     if (!st || !st.effective) return;
@@ -105,7 +104,6 @@ export async function sshdDialog(server: Server, loginIsPassword: boolean, onCha
     if (btns.length) {
       actions.append(h("div", { class: "callout" },
         h("div", {}, h("b", {}, t("설정 바꾸기"))),
-        h("div", { class: "muted", style: "font-size:12px;margin:4px 0 8px" }, t("바꾸기 전 백업 → 새 접속 확인 → 실패하면 자동 복구")),
         h("div", { style: "display:flex;gap:8px;flex-wrap:wrap" }, ...btns)));
     }
   };
@@ -127,7 +125,6 @@ export async function sshdDialog(server: Server, loginIsPassword: boolean, onCha
     } }, t("반영"));
     return h("details", { open: st.advanced.trim() !== "" },
       h("summary", { class: "muted", style: "cursor:pointer" }, t("고급: 직접 입력")),
-      h("div", { class: "muted", style: "font-size:12px;margin:4px 0" }, t("위 목록에 없는 설정을 한 줄에 하나씩 직접 적습니다. 위의 값과 따로 저장되고, 비우고 반영하면 지워집니다. 반영 뒤 새 접속 확인은 {0} 계정으로 합니다.", server.user)),
       ta, h("div", { style: "margin-top:6px" }, go));
   };
 
@@ -194,7 +191,6 @@ export async function sshdDialog(server: Server, loginIsPassword: boolean, onCha
     }
     if (st.effective) {
       result.append(h("details", {}, h("summary", { class: "muted", style: "cursor:pointer" }, t("실제 적용된 설정 전체 ({0}개)", st.effective.length)),
-        h("div", { class: "muted", style: "font-size:11px;margin:4px 0" }, t("읽기 전용입니다. 바꿀 수 있는 항목은 위 '현재 설정값'의 ✎ 편집에서 바꿉니다.")),
         h("pre", { class: "mono snippet" }, st.effective.map(([k, v]) => `${k} ${v}`).join("\n"))));
     }
     if (st.lines.length) {

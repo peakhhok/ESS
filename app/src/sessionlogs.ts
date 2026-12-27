@@ -45,8 +45,7 @@ export function renderSessionLogs(container: HTMLElement, ov: Overview, tabs: HT
       h("span", { class: "muted lg-info" }, t("{0}개 · {1}", logs.length, fmtBytes(total))),
       h("span", { style: "flex:1" }),
       chosen && logs.length ? h("button", { class: "btn small danger", type: "button", onclick: () => void deleteAll(chosen!, logs.length) }, t("이 서버의 기록 모두 삭제")) : null);
-    mainEl.append(head,
-      h("div", { class: "muted lg-info" }, t("암호화되어 이 PC 에만 저장되며, 볼트를 열었을 때만 읽을 수 있습니다. 기록을 켠 서버만 저장합니다.")));
+    mainEl.append(head);
     const srv = chosen ? servers.find((s) => s.id === chosen) : undefined;
     if (!logs.length) {
       // one button flips the recording of this server (the same switch as in the server edit dialog)

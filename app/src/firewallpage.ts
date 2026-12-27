@@ -73,7 +73,7 @@ export function renderFirewall(container: HTMLElement, ov: Overview) {
   clear(container);
   const servers = [...ov.servers].sort((a, b) => Number(a.jump_only) - Number(b.jump_only) || a.name.localeCompare(b.name));
   if (!servers.length) {
-    container.append(h("div", { class: "page" }, h("h1", {}, t("🛡 방화벽")), h("div", { class: "sub" }, t("서버를 먼저 추가하세요. 서버를 고르면 그 서버의 방화벽을 보고 설정할 수 있습니다."))));
+    container.append(h("div", { class: "page" }, h("h1", {}, t("🛡 방화벽")), h("div", { class: "sub" }, t("서버를 먼저 추가하세요."))));
     return;
   }
   const listEl = h("div", { class: "lg-servers" });
@@ -115,7 +115,6 @@ export function renderFirewall(container: HTMLElement, ov: Overview) {
       }
       histEl.append(box);
     }
-    histEl.append(h("div", { class: "muted", style: "font-size:12px" }, t("이 PC 의 앱에서 바꾼 것만 기록됩니다(서버에서 직접 바꾼 것은 기록되지 않습니다). 기록은 암호화된 볼트 안에 보관되며 서버마다 최근 1000건까지 남습니다.")));
   }
 
   async function openServer(id: string, message: HTMLElement | null = null) {
@@ -187,12 +186,8 @@ export function renderFirewall(container: HTMLElement, ov: Overview) {
     if (sshNote) statusEl.append(h("div", { class: "muted", style: "font-size:12px" }, `${sshNote}${st.active ? t(" — 이 포트의 허용 규칙을 지우면 접속이 막힐 수 있습니다.") : t(" — 켤 때 자동으로 허용됩니다.")}`));
     if (managed) {
       statusEl.append(h("div", { class: "callout warn" }, t("이 서버의 방화벽 규칙은 {0} 쪽에 있습니다. 여기서 바꾸면 적용되지 않거나 다시 사라질 수 있어 ESS 는 읽기만 합니다. 설정은 {0} 에서 바꾸세요.", managed)));
-    } else if (st.backend === "ufw") {
-      statusEl.append(h("div", { class: "muted", style: "font-size:12px" }, t("새 규칙은 목록 맨 위에 놓여 먼저 적용됩니다(나중에 만든 규칙이 우선).")));
-    } else if (rawBased) {
-      statusEl.append(h("div", { class: "muted", style: "font-size:12px" }, st.active
-        ? t("이 서버는 {0} 를 직접 쓰고 있습니다. 새 규칙은 목록 맨 위에 놓여 먼저 적용됩니다(나중에 만든 규칙이 우선).", backendName)
-        : t("이 서버는 {0} 를 직접 쓰고 있으며 들어오는 연결 기본이 '허용'입니다. 지금은 아래에 '차단' 규칙이 있을 때 그것만 적용됩니다. '켜기'를 누르면 SSH 포트와 기본 통신(이미 맺은 연결·loopback·ping·DHCP)을 먼저 허용한 뒤 기본을 '차단'으로 바꿉니다. 새 규칙은 목록 맨 위에 놓여 먼저 적용됩니다.", backendName)));
+    } else if (rawBased && st.backend !== "ufw" && !st.active) {
+      statusEl.append(h("div", { class: "muted", style: "font-size:12px" }, t("이 서버는 {0} 를 직접 쓰고 있으며 들어오는 연결 기본이 '허용'입니다. 지금은 아래에 '차단' 규칙이 있을 때 그것만 적용됩니다. '켜기'를 누르면 SSH 포트와 기본 통신(이미 맺은 연결·loopback·ping·DHCP)을 먼저 허용한 뒤 기본을 '차단'으로 바꿉니다. 새 규칙은 목록 맨 위에 놓여 먼저 적용됩니다.", backendName)));
     }
     statusEl.append(result);
 
@@ -268,7 +263,7 @@ export function renderFirewall(container: HTMLElement, ov: Overview) {
       };
       const paintBar = () => {
         clear(bar);
-        if (!dirty()) { bar.append(h("div", { class: "muted fw-hint" }, t("위에서부터 차례로 검사해 처음 맞는 규칙이 적용됩니다. ⠿ 를 끌거나 ▲▼ 로 순서(우선순위)를 바꾼 뒤 '변경 저장'을 누르세요."))); return; }
+        if (!dirty()) return;
         bar.append(h("div", { class: "callout fw-dirty" },
           h("span", {}, t("순서를 바꿨습니다. 아직 서버에는 적용되지 않았습니다.")), h("span", { class: "spacer" }),
           h("button", { class: "btn small ghost", type: "button", onclick: () => { order = [...groups]; paint(); } }, t("되돌리기")),
@@ -351,8 +346,7 @@ export function renderFirewall(container: HTMLElement, ov: Overview) {
         h("div", { class: "fw-sec" }, t("규칙 추가")),
         h("div", { class: "lg-bar" }, verb, port, proto, from, h("button", { class: "btn primary small", type: "button", onclick: go }, t("추가"))),
         h("div", { class: "lg-chips" }, h("span", { class: "muted" }, t("자주 쓰는 포트:")),
-          ...PRESETS.map(([label, p, pr]) => h("button", { class: "pill lg-chip", type: "button", onclick: () => { port.value = p; proto.value = pr; port.focus(); } }, label))),
-        h("div", { class: "muted", style: "font-size:12px" }, t("출발지를 적으면 그 주소(또는 네트워크)에서 오는 연결에만 적용됩니다. 예) 내부망만 DB 포트를 열 때: 3306 · TCP · 192.168.0.0/24"))));
+          ...PRESETS.map(([label, p, pr]) => h("button", { class: "pill lg-chip", type: "button", onclick: () => { port.value = p; proto.value = pr; port.focus(); } }, label)))));
     }
     if (rawBased && st.raw) {
       const raw = st.raw;

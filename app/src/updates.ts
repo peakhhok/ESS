@@ -54,7 +54,6 @@ export async function updateDialog(info: UpdateInfo, atLockScreen = false): Prom
     h("p", {}, `v${info.current_version} → `, h("b", {}, `v${info.version}`)),
     notes,
     atLockScreen ? null : h("div", { class: "callout warn" }, t("업데이트하면 볼트가 잠기고 열린 터미널 연결이 끊긴 뒤 앱이 다시 시작됩니다. 키 회전 중이라면 끝난 뒤에 하세요.")),
-    h("div", { class: "muted", style: "font-size:12px" }, t("다운로드한 파일은 앱에 내장된 공개키로 서명을 검증하며, 검증에 실패하면 설치하지 않습니다.")),
     bar, status);
 
   const unlisten = events.onUpdateProgress((p) => {

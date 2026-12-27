@@ -6,7 +6,6 @@ import { t } from "./i18n";
 export function backupSection(reload: () => Promise<void>): HTMLElement {
   return h("div", { style: "max-width:620px" },
     statusBox(),
-    h("p", { class: "muted", style: "margin-top:0" }, t("서버 목록과 설정을 암호화된 파일 하나로 내보내고, 다른 PC 나 다시 설치한 ESS 에서 불러올 수 있습니다. 불러올 때는 없는 것만 더하고, 있는 것은 바꾸지 않습니다.")),
     h("div", { class: "toolbar" },
       h("button", { class: "btn", onclick: () => void exportDialog() }, t("백업 파일 만들기…")),
       h("button", { class: "btn", onclick: () => void importFlow(reload) }, t("백업 파일 불러오기…"))));
@@ -25,7 +24,7 @@ function statusBox(): HTMLElement {
       h("div", { style: "margin-top:6px" }, h("b", {}, t("마지막 백업")), " ",
         days === null ? t("키를 포함한 백업을 아직 만든 적이 없습니다. 아래에서 ‘키와 비밀번호 포함’으로 한 번 만들어 두세요.")
           : t("{0} ({1}일 전)", fmtDate(i.last_backup_at), days) + (old ? " — " + t("오래됐습니다. 키를 추가하거나 회전했다면 새로 만들어 두세요.") : "")),
-      h("div", { class: "muted", style: "margin-top:6px;font-size:12px" }, t("볼트 파일 또는 키를 포함한 백업 파일과, 마스터 비밀번호·복구 키를 따로 보관하세요. 키는 평문 파일로 꺼낼 수 없어서, 이 둘을 모두 잃으면 서버에 들어갈 방법이 없습니다.")));
+      h("div", { class: "muted", style: "margin-top:6px;font-size:12px" }, t("마스터 비밀번호와 복구 키를 모두 잃으면 되찾을 수 없습니다.")));
   }).catch(() => box.remove());
   return box;
 }
@@ -51,7 +50,7 @@ async function exportDialog() {
   const p1 = h("input", { type: "password", autocomplete: "new-password" });
   const p2 = h("input", { type: "password", autocomplete: "new-password" });
   const body = h("div", {},
-    h("div", { class: "callout" }, t("서버 목록과 설정은 항상 들어갑니다. 파일은 아래에 정하는 백업 비밀번호로 암호화되며, 마스터 비밀번호와는 별개입니다. 백업 비밀번호를 잊으면 파일을 열 수 없습니다.")),
+    h("div", { class: "callout" }, t("백업 비밀번호를 잊으면 파일을 열 수 없습니다.")),
     keys.row, sudo.row, hist.row, chats.row, ...(orgOn ? [org.row] : []),
     field(t("마스터 비밀번호 (확인용)"), master),
     field(t("백업 비밀번호"), p1),
@@ -102,7 +101,6 @@ async function importFlow(reload: () => Promise<void>) {
       line(t("변경 기록"), sum.history, inc.history),
       line(t("대화 기록"), sum.chats, inc.chats),
       ...(sum.org ? [h("li", {}, t("조직: 들어 있음 (이 PC 에 조직이 없을 때만 복원)"))] : [])),
-    h("div", { class: "muted", style: "font-size:12px;margin-bottom:10px" }, t("이미 있는 서버·키는 그대로 두고, 없는 것만 더합니다.")),
     settings.row);
   let done = false;
   await modal(t("백업 불러오기"), body, [

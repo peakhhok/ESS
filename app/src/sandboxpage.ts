@@ -89,7 +89,6 @@ export function renderSandbox(container: HTMLElement, overview: Overview, onRelo
     const ready = wsl?.state === "ready";
     top.append(
       h("h2", {}, t("🧪 샌드박스")),
-      h("div", { class: "muted" }, t("이 PC 안에 연습용 리눅스를 만들어 두고 마음껏 설정하고 부숴 볼 수 있습니다. 실제 서버에는 영향이 없습니다.")),
       h("div", { class: "sbx-actions" },
         h("button", { class: "btn primary", disabled: !ready, title: ready ? (building ? t("지금 만드는 것이 끝나면 이어서 만듭니다 (대기열)") : "") : t("먼저 WSL 이 준비되어야 합니다"), onclick: () => void createDialog() }, t("＋ 새 샌드박스")),
         wsl?.state === "ready" ? h("span", { class: "chip", title: wsl.detail }, wsl.version ? `WSL ${wsl.version}` : "WSL") : null,
@@ -382,8 +381,7 @@ async function createDialog() {
   const paintScen = () => {
     scenBtn.textContent = chosen.size ? t("연습 문제 심기 ({0}개 선택)", chosen.size) : t("연습 문제 심기… (선택 사항)");
     clear(scenBox);
-    scenBox.append(h("div", { class: "muted small" }, t("고른 문제가 만들 때 심어집니다. 아무것도 고르지 않으면 설치 직후의 상태 그대로 시작합니다.")),
-      h("div", { class: "sbx-scenbar" },
+    scenBox.append(h("div", { class: "sbx-scenbar" },
         h("button", { class: "btn small ghost", type: "button", onclick: () => { for (const s of scen) if (s.available) chosen.add(s.id); paintScen(); } }, t("모두 선택")),
         h("button", { class: "btn small ghost", type: "button", onclick: () => { chosen.clear(); paintScen(); } }, t("모두 해제"))));
     for (const s of scen) {
@@ -411,8 +409,7 @@ async function createDialog() {
       h("label", { class: "sbx-src" }, online, h("span", {}, t("Microsoft 목록에서 고르기")), distroSel), onlineNote,
       h("label", { class: "sbx-src" }, fromFile, h("span", {}, t("파일에서 가져오기")), fileBtn, fileName),
       h("div", { class: "hint" }, t("이미지에는 sshd 와 sudo 가 들어 있어야 합니다. 목록에서 고르면 WSL 이 내려받습니다."))),
-    h("div", { class: "field" }, h("span", { class: "label" }, t("연습용 취약 설정")), scenBtn, scenBox),
-    h("div", { class: "hint" }, t("만들어진 샌드박스는 이 PC 에서만 접속되며(127.0.0.1), Windows 드라이브와 프로그램에는 접근하지 못합니다. 접속은 키로만 합니다.")));
+    h("div", { class: "field" }, h("span", { class: "label" }, t("연습용 취약 설정")), scenBtn, scenBox));
 
   await modal(t("새 샌드박스"), body, [
     { label: t("취소"), kind: "ghost" },

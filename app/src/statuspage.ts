@@ -83,7 +83,7 @@ export function renderStatus(container: HTMLElement, ov: Overview) {
   if (timer !== null) { window.clearInterval(timer); timer = null; }
   const servers = [...ov.servers].sort((a, b) => Number(a.jump_only) - Number(b.jump_only) || a.name.localeCompare(b.name));
   if (!servers.length) {
-    container.append(h("div", { class: "page" }, h("h1", {}, t("📊 서버 상태")), h("div", { class: "sub" }, t("서버를 먼저 추가하세요. 서버를 고르면 CPU·메모리·온도·디스크·프로세스를 한눈에 볼 수 있습니다."))));
+    container.append(h("div", { class: "page" }, h("h1", {}, t("📊 서버 상태")), h("div", { class: "sub" }, t("서버를 먼저 추가하세요."))));
     return;
   }
   const listEl = h("div", { class: "lg-servers" });
@@ -244,7 +244,7 @@ export function renderStatus(container: HTMLElement, ov: Overview) {
           saveShown(shown); applyShown();
         } }), cardName(c))),
         h("span", { class: "spacer" }),
-        h("span", { class: "muted" }, stacked() ? t("창이 좁아 카드를 한 줄로 쌓아 보여 줍니다") : t("✕ 로 카드를 빼고 위 체크로 다시 넣습니다. 옮기기·크기 조절은 평소에도 됩니다")),
+        ...(stacked() ? [h("span", { class: "muted" }, t("창이 좁아 카드를 한 줄로 쌓아 보여 줍니다"))] : []),
         h("button", { class: "btn small ghost", type: "button", onclick: () => { resetLayout(); layout = loadLayout(); relayout(); } }, t("배치 초기화")));
     }
     // the cards stay out of sight until the first reading is in (they keep their width, which the layout is worked out from)
@@ -363,5 +363,5 @@ export function renderStatus(container: HTMLElement, ov: Overview) {
 
   paintList();
   if (chosen && servers.some((s) => s.id === chosen)) open(chosen);
-  else mainEl.append(h("div", { class: "muted lg-pad" }, t("왼쪽에서 서버를 고르면 실시간 상태가 나옵니다. (읽기 전용 · 약 1초 동안 두 번 읽어 속도를 계산합니다)")));
+  else mainEl.append(h("div", { class: "muted lg-pad" }, t("왼쪽에서 서버를 고르세요.")));
 }

@@ -65,7 +65,7 @@ export function renderLogs(container: HTMLElement, ov: Overview, mode: "server" 
   if (tabs && logTab === "sessions") return renderSessionLogs(container, ov, tabs);
   const servers = [...ov.servers].sort((a, b) => Number(a.jump_only) - Number(b.jump_only) || a.name.localeCompare(b.name));
   if (!servers.length) {
-    container.append(h("div", { class: "page" }, h("h1", {}, title), h("div", { class: "sub" }, t("서버를 먼저 추가하세요. 서버를 고르면 그 서버의 로그를 바로 볼 수 있습니다."))));
+    container.append(h("div", { class: "page" }, h("h1", {}, title), h("div", { class: "sub" }, t("서버를 먼저 추가하세요."))));
     return;
   }
   const listEl = h("div", { class: "lg-servers" });
@@ -272,8 +272,6 @@ export function renderLogs(container: HTMLElement, ov: Overview, mode: "server" 
           noteEl.replaceChildren(...(cNote ? [h("div", { class: "callout warn lg-note" }, cNote)] : []));
           view$.replaceChildren(hasAny ? h("div", { class: "muted lg-pad" }, t("이 폴더에서 읽을 수 있는 파일이 없습니다."))
             : h("div", { class: "lg-pad lg-empty" },
-              h("div", {}, t("이 서버에만 있는 프로그램의 로그를 미리 골라 두면 여기서 바로 열 수 있습니다.")),
-              h("div", { class: "muted" }, t("서버의 폴더를 보면서 로그 파일이나 로그가 쌓이는 폴더를 고르세요. 폴더를 고르면 그 안의 최신 파일부터 보여 줍니다.")),
               h("button", { class: "btn primary", type: "button", onclick: () => void addCustom() }, t("서버의 폴더에서 고르기…"))));
           info.textContent = "";
           return;
@@ -340,5 +338,5 @@ export function renderLogs(container: HTMLElement, ov: Overview, mode: "server" 
 
   paintList();
   if (chosen && servers.some((s) => s.id === chosen)) void openServer(chosen);
-  else mainEl.append(h("div", { class: "muted lg-pad" }, t("왼쪽에서 서버를 고르면 그 서버의 로그가 나옵니다. 조회만 하며 서버의 어떤 것도 바꾸지 않습니다.")));
+  else mainEl.append(h("div", { class: "muted lg-pad" }, t("왼쪽에서 서버를 고르세요.")));
 }

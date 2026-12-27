@@ -53,10 +53,10 @@ export async function forwardDialog(server: Server, existing: Forward | undefine
   const body = h("div", {},
     field(t("이름"), name),
     h("div", { class: "row" },
-      field(t("출발지 포트"), local, t("이 PC 의 127.0.0.1 에서만 열리므로 이 PC 안의 프로그램만 쓸 수 있습니다.")),
+      field(t("출발지 포트"), local),
       field(t("목적지 포트"), dest)),
     low,
-    field(t("목적지 주소"), host, t("서버에서 본 주소입니다. 서버 자신이면 127.0.0.1 입니다.")),
+    field(t("목적지 주소"), host),
     err);
   for (const el of [name, local, host, dest]) el.addEventListener("keydown", (e) => e.stopPropagation());
   let saved = false;
@@ -216,10 +216,7 @@ export function forwardsEntry(server: Server): MenuCustom {
         const rows = list.length
           ? h("div", { class: "ssh-list" }, ...list.map(row))
           : say("muted", t("저장된 포워딩이 없습니다. '추가…'로 만드세요."));
-        body.replaceChildren(
-          h("div", { class: "muted", style: "font-size:11px;margin-bottom:6px" },
-            t("이 PC 의 127.0.0.1 포트로 들어온 연결을 이 서버를 거쳐 목적지로 보냅니다(ssh -L). 켜 둔 동안만 열리고, 볼트를 잠그거나 앱을 끄면 닫힙니다.")),
-          rows,
+        body.replaceChildren(rows,
           h("div", { class: "ssh-foot" },
             h("button", { class: "btn small primary", type: "button", onclick: () => void edit(undefined) }, t("추가…"))));
         fit();

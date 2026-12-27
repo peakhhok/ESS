@@ -25,7 +25,7 @@ let onlyMissing = false;
 export function renderTools(container: HTMLElement, ov: Overview) {
   clear(container);
   if (!ov.servers.length) {
-    container.append(h("div", { class: "page" }, h("h1", {}, t("🧰 운용 도구")), h("div", { class: "sub" }, t("서버를 먼저 추가하세요. 서버를 고르면 그 서버에 없는 도구를 한 번에 설치할 수 있습니다."))));
+    container.append(h("div", { class: "page" }, h("h1", {}, t("🧰 운용 도구")), h("div", { class: "sub" }, t("서버를 먼저 추가하세요."))));
     return;
   }
   if (!chosen || !ov.servers.some((s) => s.id === chosen)) chosen = activeServerId() ?? ov.servers[0].id;
@@ -169,11 +169,6 @@ export function renderTools(container: HTMLElement, ov: Overview) {
     busy = false;
     selected.clear();
     const box = h("div", { class: `callout ${r.ok ? "" : "warn"}` }, h("b", {}, r.ok ? "✓ " : "! "), r.detail);
-    if (r.have.length) {
-      const first = r.have.find((c) => COMMAND_MAP.has(c)) ?? r.have[0];
-      box.append(h("div", { class: "muted", style: "margin-top:6px" },
-        t("터미널에서 {0} 를 입력하면 도우미가 사용법을 보여 줍니다.", first)));
-    }
     if (r.log) box.append(h("details", { class: "tl-log" }, h("summary", {}, t("설치 기록 보기")), h("pre", { class: "mono" }, r.log)));
     status.replaceChildren(box);
     try { info = await fetchTools(chosen!); } catch { /* keep what we had */ }
@@ -189,7 +184,6 @@ export function renderTools(container: HTMLElement, ov: Overview) {
   container.append(h("div", { class: "page tl" },
     h("h1", {}, t("🧰 운용 도구")),
     isAirgap() ? h("div", { class: "callout warn" }, t("폐쇄망 모드: 설치 버튼은 꺼져 있습니다. 서버에 이미 있는 도구가 무엇인지는 볼 수 있습니다.")) : null,
-    h("div", { class: "sub" }, t("서버에 기본으로 없는 편리한 프로그램들입니다. [설치]를 누르면 그 서버의 패키지 관리자(apt·dnf 등)에 맞는 명령으로 설치합니다. 설치한 뒤에는 터미널 아래 도우미가 그 명령의 사용법을 설명합니다.")),
     head, status, list));
   void check();
 }

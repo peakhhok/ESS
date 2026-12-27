@@ -17,7 +17,7 @@ let showAllGroups = false;
 let groupQuery = "";
 
 export function renderGroups(container: HTMLElement, ov: Overview) {
-  frame(container, ov, "groups", t("👥 그룹 관리"), t("왼쪽에서 서버를 고르면 그룹과 구성원을 읽어 옵니다."), (f, s) => {
+  frame(container, ov, "groups", t("👥 그룹 관리"), t("왼쪽에서 서버를 고르세요."), (f, s) => {
     let rep: GroupsReport | null = null;
 
     const act = (title: string, body: Node, confirm: string, danger: boolean, action: Parameters<typeof api.groupAct>[1]) =>
@@ -139,7 +139,7 @@ export function resetDisks() {
 }
 
 export function renderDisks(container: HTMLElement, ov: Overview) {
-  frame(container, ov, "disks", t("💽 디스크 관리"), t("왼쪽에서 서버를 고르면 폴더와 용량을 봅니다. 파일을 이름으로 찾고 고칠 수 있습니다."), (f, s) => {
+  frame(container, ov, "disks", t("💽 디스크 관리"), t("왼쪽에서 서버를 고르세요."), (f, s) => {
     void diskPage(f.main, f.server, s, ov);
   });
 }

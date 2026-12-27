@@ -267,8 +267,7 @@ export function renderAcctAll(container: HTMLElement, ov: Overview, hooks: OsHoo
   const table = h("div", { class: "aa-result" });
   const main = h("div", { class: "lg-main aa-page aa-main" });
   container.append(h("div", { class: "lg" }, side, main));
-  main.append(h("div", { class: "fw-title" }, windows ? t("📋 계정 통합 — Windows") : t("📋 계정 통합 — Linux")),
-    h("div", { class: "sub" }, t("왼쪽에서 고른 서버의 계정과 권한을 모아 봅니다. '갱신'을 눌렀을 때만 서버에 접속하며 읽기만 합니다. 읽은 결과는 암호화해 저장해 두고 다시 보여 줍니다.")));
+  main.append(h("div", { class: "fw-title" }, windows ? t("📋 계정 통합 — Windows") : t("📋 계정 통합 — Linux")));
   if (!servers.length) {
     if (windows) {
       main.append(h("p", { class: "muted" }, t("저장된 Windows 서버가 없습니다. 주소와 관리자 계정을 넣으면 설치 없이 읽어 옵니다.")),

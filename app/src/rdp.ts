@@ -61,10 +61,10 @@ export async function rdpEdit(x: RdpHost | undefined, done: RdpDone) {
   const body = h("div", {},
     field(t("이름"), name),
     field(t("주소"), host, t("호스트 이름이나 IP 주소입니다.")),
-    field(t("포트"), port, t("원격 화면 포트이며 기본값은 3389 입니다. 상태·계정 조회는 WinRM(5985)을 씁니다.")),
+    field(t("포트"), port),
     field(t("도메인"), domain, t("회사 도메인 계정이면 도메인 이름을, PC 의 로컬 계정이면 비워 두거나 PC 이름을 넣습니다.")),
     field(t("계정"), user),
-    field(t("비밀번호"), pw, t("금고에 암호화해 저장하고, 화면에는 다시 보여 주지 않습니다.")),
+    field(t("비밀번호"), pw),
     x?.has_password ? h("label", { class: "check", style: "display:flex;gap:6px;align-items:center;margin:2px 0 8px" }, clearBox, t("저장된 비밀번호 지우기")) : null,
     field(t("메모"), note));
   await modal(x ? t("Windows 서버·PC 편집") : t("Windows 서버·PC 추가"), body, [

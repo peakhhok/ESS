@@ -97,7 +97,6 @@ export function renderEssLog(container: HTMLElement) {
 
   container.append(h("div", { class: "page al" },
     h("h1", {}, t("📋 ESS 로그")),
-    h("div", { class: "sub" }, t("ESS 에서 한 일(볼트 열기, 서버 추가, 접속, 파일 전송, 서버 설정 변경 …)을 시간순으로 남깁니다. 비밀번호·키·파일 내용·명령 출력은 기록하지 않으며, 이 PC 에 암호화되어 저장되고 볼트를 열었을 때만 읽을 수 있습니다. 오래된 기록은 용량이 차면 자동으로 정리됩니다.")),
     chips,
     h("div", { class: "lg-bar" }, search, count, h("span", { style: "flex:1" }),
       h("button", { class: "btn small", type: "button", onclick: () => void load() }, t("새로 고침")),

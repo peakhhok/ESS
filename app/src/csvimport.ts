@@ -122,7 +122,6 @@ export async function importServersCsv(deps: ImportDeps): Promise<void> {
     h("label", { class: "check wiz-check" }, keepPw, h("span", {}, t("파일의 비밀번호를 볼트에 저장 "), h("span", { class: "muted" }, t("(기본: 저장 안 함 — 키만 남깁니다)")))));
 
   const body = h("div", { class: "wiz csv" },
-    h("div", { class: "callout" }, t("비밀번호로 접속하던 서버를 한꺼번에 ESS 로 옮깁니다. 서버마다 전용 키를 ESS 가 만들어 서버에 등록하고, 키로 로그인되는지 확인한 뒤 키 접속으로 바꿉니다. 파일은 이 PC 안에서만 읽으며 어디로도 전송되지 않습니다.")),
     h("div", { class: "row csv-pick" },
       h("button", { class: "btn small", type: "button", onclick: () => void saveTemplate() }, t("틀 CSV 받기")),
       h("button", { class: "btn small primary", type: "button", onclick: () => void pickFile() }, t("CSV 파일 선택…")),

@@ -49,7 +49,7 @@ export async function serverWizard(deps: WizardDeps, preset: { via?: string } = 
   let mode: Mode = "auto";
   const modeBox = h("div", { class: "wiz-modes" });
   const autoBox = h("div", { class: "wiz-sec" },
-    field(t("서버 로그인 비밀번호"), password, t("이 서버에 지금 로그인할 때 쓰는 비밀번호입니다. 키를 서버에 등록하는 데에만 쓰고, 아래에서 고르지 않으면 저장하지 않습니다.")),
+    field(t("서버 로그인 비밀번호"), password),
     h("label", { class: "check wiz-check" }, keepPw, h("span", {}, t("이 비밀번호를 볼트에 저장 "), h("span", { class: "muted" }, t("(기본: 저장 안 함 — 키만 남깁니다)")))),
     h("label", { class: "check wiz-check" }, disablePw, h("span", {}, t("키로 바뀐 뒤 서버의 비밀번호 로그인 끄기 "), h("span", { class: "muted" }, t("(권장 — 비밀번호 추측 공격이 통하지 않게 됩니다)")))),
     field(t("sudo 비밀번호 (선택)"), sudoPw, t("비밀번호 로그인을 끄려면 관리자 권한이 필요합니다. root 로 접속하거나 로그인 비밀번호가 sudo 비밀번호와 같으면 비워 두세요.")));
@@ -59,7 +59,7 @@ export async function serverWizard(deps: WizardDeps, preset: { via?: string } = 
       ? h("div", { class: "callout warn" }, t("쓸 수 있는 키나 비밀번호 항목이 없습니다(다른 서버가 쓰는 것은 고를 수 없습니다). 위의 다른 방법을 고르세요."))
       : h("div", {},
         field(t("접속에 쓸 키 / 비밀번호"), existingKey),
-        field(t("sudo 비밀번호 (선택)"), existingSudo, t("도구 설치·SSH 설정 변경처럼 관리자 권한이 필요한 일에 씁니다. 입력하면 암호화된 볼트에 이 서버용으로만 보관됩니다. root 로 접속하거나 sudo 가 비밀번호를 요구하지 않으면 필요 없습니다."))));
+        field(t("sudo 비밀번호 (선택)"), existingSudo)));
   // Each section opens and closes smoothly (grid row 0fr ↔ 1fr).
   const fold = (box: HTMLElement) => h("div", { class: "wiz-fold" }, h("div", { class: "wiz-fold-in" }, box));
   const nologinBox = h("div", { class: "wiz-sec callout" }, t("계정이나 키를 저장하지 않습니다. 연결할 때마다 계정과 비밀번호를 입력하고, 터미널만 쓸 수 있습니다(보안 리포트·방화벽 같은 자동 기능은 쓸 수 없습니다)."));
@@ -82,7 +82,6 @@ export async function serverWizard(deps: WizardDeps, preset: { via?: string } = 
   paintModes();
 
   const body = h("div", { class: "wiz" },
-    h("div", { class: "callout" }, t("서버 전용 SSH 키를 ESS 가 만들어 서버에 등록합니다. 이 화면이 끝나면 비밀번호 없이 키로 접속하는 서버가 됩니다.")),
     h("div", { class: "row" }, field(t("이름"), name), field(t("사용자"), user)),
     h("div", { class: "row" }, field(t("호스트"), host), h("div", { class: "narrow" }, field(t("포트"), port))),
     modeBox, folds.auto, folds.manual, folds.existing,

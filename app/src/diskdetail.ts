@@ -67,8 +67,7 @@ export function renderDiskDetail(container: HTMLElement, server: Server, back: (
     body.replaceChildren(...[
       h("div", { class: "st-card" }, h("div", { class: "st-ct" }, t("요약")), find),
       h("div", { class: "st-card" }, h("div", { class: "st-ct" }, t("구조 (디스크 → 파티션 → 마운트)")), h("div", { class: "st-scroll" }, tree)),
-      h("div", { class: "st-card" }, h("div", { class: "st-ct" }, t("용량")), h("div", { class: "st-scroll" }, fs),
-        h("div", { class: "muted st-sub" }, t("inode 는 파일 하나마다 쓰는 번호표입니다. 공간이 남아도 inode 가 다 차면 새 파일을 만들 수 없습니다."))),
+      h("div", { class: "st-card" }, h("div", { class: "st-ct" }, t("용량")), h("div", { class: "st-scroll" }, fs)),
       r.raid.length ? h("div", { class: "st-card" }, h("div", { class: "st-ct" }, t("소프트웨어 RAID")), h("pre", { class: "dk-pre mono" }, r.raid.join("\n"))) : null,
       h("div", { class: "st-card" }, h("div", { class: "st-ct" }, t("건강 상태 (SMART)")), smart, smartNote ? h("div", { class: "muted st-sub" }, smartNote) : null)].filter((x) => x !== null) as HTMLElement[]);
   };

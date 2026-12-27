@@ -16,7 +16,7 @@ const parentOf = (p: string) => (p.replace(/\/+$/, "").replace(/\/[^/]*$/, "") |
  * Open the picker for `serverId`. Resolves with the chosen file or folder (and the name the user gave it),
  * or null when cancelled. `title` and `okLabel` say what the choice is for.
  */
-export async function pickServerPath(serverId: string, serverName: string, opts: { title: string; okLabel: string; start?: string }): Promise<Picked | null> {
+export async function pickServerPath(serverId: string, _serverName: string, opts: { title: string; okLabel: string; start?: string }): Promise<Picked | null> {
   let browser: { id: string; home: string } | null = null;
   let cwd = "/";
   let entries: FileEntry[] = [];
@@ -86,7 +86,6 @@ export async function pickServerPath(serverId: string, serverName: string, opts:
   pathBox.addEventListener("keydown", (ev) => { if (ev.key === "Enter") { ev.preventDefault(); void go(pathBox.value.trim() || "/"); } });
 
   const body = h("div", { class: "dp" },
-    h("div", { class: "muted dp-sub" }, t("{0} 의 폴더입니다. 폴더를 눌러 고르거나 › 로 안으로 들어가고, 파일을 눌러 고르세요. 서버에는 아무것도 바꾸지 않습니다.", serverName)),
     h("div", { class: "dp-bar" },
       h("button", { class: "btn small", type: "button", onclick: () => void go(parentOf(cwd)) }, t("↑ 위로")),
       h("button", { class: "btn small", type: "button", onclick: () => browser && void go(browser.home) }, t("홈")),

@@ -139,7 +139,7 @@ let svcFilter = "all";
 let svcQuery = "";
 
 export function renderServices(container: HTMLElement, ov: Overview) {
-  frame(container, ov, "services", t("🧩 서비스"), t("왼쪽에서 서버를 고르면 서비스(systemd·OpenRC) 목록을 읽어 옵니다. (읽기만 합니다)"), (f, s) => {
+  frame(container, ov, "services", t("🧩 서비스"), t("왼쪽에서 서버를 고르세요."), (f, s) => {
     const body = h("div", { class: "ops-body" });
     let rep: ServicesReport | null = null;
     const paintBody = () => {
@@ -210,7 +210,7 @@ export function renderServices(container: HTMLElement, ov: Overview) {
 // ---- 컨테이너 ------------------------------------------------------------------------------------------------------
 
 export function renderContainers(container: HTMLElement, ov: Overview) {
-  frame(container, ov, "containers", t("🐳 컨테이너"), t("왼쪽에서 서버를 고르면 Docker·Podman 컨테이너 목록을 읽어 옵니다. (읽기만 합니다)"), (f, s) => {
+  frame(container, ov, "containers", t("🐳 컨테이너"), t("왼쪽에서 서버를 고르세요."), (f, s) => {
     let rep: ContainersReport | null = null;
     let asAdmin = false; // the login account may not see the containers: they are read (and changed) with administrator rights
     const admin = () => asAdmin;
@@ -276,7 +276,7 @@ export function renderContainers(container: HTMLElement, ov: Overview) {
 // ---- 업데이트 ------------------------------------------------------------------------------------------------------
 
 export function renderUpdates(container: HTMLElement, ov: Overview) {
-  frame(container, ov, "updates", t("⬆ 업데이트"), t("왼쪽에서 서버를 고르면 설치할 수 있는 업데이트 목록을 읽어 옵니다. 처음에는 모두 선택되어 있고, 빼고 싶은 것만 체크를 풀면 됩니다."), (f, s) => {
+  frame(container, ov, "updates", t("⬆ 업데이트"), t("왼쪽에서 서버를 고르세요."), (f, s) => {
     let rep: UpdatesReport | null = null;
     const off = new Set<string>(); // unchecked ones
     const load = async (refresh: boolean) => {
@@ -311,7 +311,7 @@ export function renderUpdates(container: HTMLElement, ov: Overview) {
         const r = await api.updatesChangelog(s.id, pm, p.name);
         const asText = pm === "apt" || pm === "dnf" || pm === "yum";
         body.replaceChildren(
-          r.ok ? h("div", { class: "muted", style: "margin-bottom:6px" }, asText ? t("배포판이 이 패키지에 적어 둔 변경 이력입니다. 맨 위가 가장 최근 것입니다.") : t("이 패키지 관리자는 변경 이력 대신 패키지 설명을 보여 줍니다.")) : h("div", { class: "callout warn" }, t("변경 내용을 가져오지 못했습니다. 서버가 인터넷에 접속하지 못하거나, 저장소가 이 패키지의 변경 이력을 제공하지 않는 경우입니다.")),
+          ...(r.ok ? (asText ? [] : [h("div", { class: "muted", style: "margin-bottom:6px" }, t("이 패키지 관리자는 변경 이력 대신 패키지 설명을 보여 줍니다."))]) : [h("div", { class: "callout warn" }, t("변경 내용을 가져오지 못했습니다. 서버가 인터넷에 접속하지 못하거나, 저장소가 이 패키지의 변경 이력을 제공하지 않는 경우입니다."))]),
           foldedPre(r.text || t("(출력 없음)"), "mono ops-out"));
       } catch (e) {
         body.replaceChildren(h("div", { class: "callout bad" }, t("서버에 연결하지 못했습니다: {0}", errText(e))));
@@ -364,7 +364,7 @@ export function renderUpdates(container: HTMLElement, ov: Overview) {
 // ---- 예약 작업 ------------------------------------------------------------------------------------------------------
 
 export function renderSchedules(container: HTMLElement, ov: Overview) {
-  frame(container, ov, "schedules", t("⏰ 예약 작업"), t("왼쪽에서 서버를 고르면 cron·systemd 타이머·at 로 예약된 작업을 읽어 옵니다. (읽기만 합니다)"), (f, s) => {
+  frame(container, ov, "schedules", t("⏰ 예약 작업"), t("왼쪽에서 서버를 고르세요."), (f, s) => {
     const load = async () => {
       if (f.server()?.id !== s.id) return; // another server was picked: this one's screen is no longer wanted
       f.main.replaceChildren(head(t("⏰ 예약 작업"), s, btn(t("새로 고침"), () => void load())), waiting(t("서버에 연결해 읽는 중…")));
@@ -397,7 +397,7 @@ const certWhen = (days: number | null) => (days === null ? t("날짜를 읽지 �
 
 export function renderCerts(container: HTMLElement, ov: Overview) {
   let soonOnly = false;
-  frame(container, ov, "certs", t("🔐 인증서"), t("왼쪽에서 서버를 고르면 그 서버의 TLS 인증서(웹 서버·메일·Let's Encrypt 등)와 만료일을 읽어 옵니다. (읽기만 하며, 개인키는 열지 않습니다)"), (f, s) => {
+  frame(container, ov, "certs", t("🔐 인증서"), t("왼쪽에서 서버를 고르세요."), (f, s) => {
     const load = async () => {
       if (f.server()?.id !== s.id) return;
       f.main.replaceChildren(head(t("🔐 인증서"), s, btn(t("새로 고침"), () => void load())), waiting(t("서버에 연결해 읽는 중… (몇십 초 걸릴 수 있습니다)")));
@@ -453,7 +453,6 @@ export function renderCerts(container: HTMLElement, ov: Overview) {
               h("div", {}, c.issuer ? t("발급: {0}", c.issuer) : ""))));
         }
         out.push(table);
-        out.push(h("div", { class: "muted small", style: "margin-top:8px" }, t("남은 일수는 서버의 시계를 기준으로 계산했습니다. 파일로 있는 인증서가 실제로 쓰이는지는 '서비스 중' 표시(열린 포트가 내놓는 인증서)로 확인하세요. 자동 갱신(certbot 등)이 있다면 만료 전에 알아서 바뀔 수 있습니다.")));
       }
       f.main.replaceChildren(...out);
     };
@@ -473,7 +472,7 @@ export function openAccountOn(serverId: string, name: string | null) {
 }
 
 export function renderAccounts(container: HTMLElement, ov: Overview, onReload: () => Promise<void> = async () => {}) {
-  frame(container, ov, "accounts", t("👤 계정 관리"), t("왼쪽에서 서버를 고르면 계정 목록을 읽어 옵니다. 계정 한 줄에서 비밀번호·키·sudo 권한을 보고 바꿀 수 있고, 줄을 누르면 기록을 보고 잠그거나 삭제할 수 있습니다(관리자 권한으로 읽었을 때)."), (f, s) => {
+  frame(container, ov, "accounts", t("👤 계정 관리"), t("왼쪽에서 서버를 고르세요."), (f, s) => {
     let open: string | null = wanted?.server === s.id ? wanted.name : null;
     let scrollTo = open;
     wanted = null;
@@ -586,7 +585,7 @@ const ago = (unix: number): string => {
 };
 
 export function renderVulns(container: HTMLElement, ov: Overview, toUpdates: (serverId: string) => void) {
-  frame(container, ov, "vulns", t("🛡 취약점"), t("왼쪽에서 서버를 고르면 마지막으로 조회한 결과를 보여 줍니다. 조회한 적이 없으면 서버의 패키지 목록을 읽어 공개 취약점 DB에 물어 봅니다. 새로 조회하려면 ‘다시 조회’를 누르세요."), (f, s) => {
+  frame(container, ov, "vulns", t("🛡 취약점"), t("왼쪽에서 서버를 고르세요."), (f, s) => {
     const title = t("🛡 취약점");
     const mine = () => f.server()?.id === s.id;
     let view: VulnView | null = null;
@@ -680,7 +679,7 @@ export function renderVulns(container: HTMLElement, ov: Overview, toUpdates: (se
       const actions: { label: string; kind?: "primary" | "ghost" | "danger"; run?: () => Promise<void> }[] = [{ label: t("저장"), kind: "primary", run: async () => { await api.setReportNote(s.id, SECTION, key, status, reason.value); } }];
       if (cur) actions.push({ label: t("표시 지우기"), kind: "danger", run: async () => { await api.setReportNote(s.id, SECTION, key, "", ""); } });
       actions.push({ label: t("취소"), kind: "ghost" });
-      const i = await modal(t("{0} · 항목 표시", `${g.package} ${it.cve}`), h("div", { class: "sr-markbox" }, ...radios, reason, h("div", { class: "muted", style: "font-size:12px" }, t("이 표시는 이 PC 의 볼트에만 저장되며 서버는 바꾸지 않습니다."))), actions);
+      const i = await modal(t("{0} · 항목 표시", `${g.package} ${it.cve}`), h("div", { class: "sr-markbox" }, ...radios, reason), actions);
       if (i < 0 || i === actions.length - 1) return;
       await loadNotes();
       if (mine()) paint();
@@ -769,8 +768,7 @@ export function renderVulns(container: HTMLElement, ov: Overview, toUpdates: (se
       const chips = GRADES.map((g) => h("button", { class: `vt-chip ${g}${hidden.has(g) ? " off" : ""}`, type: "button", title: t("누르면 이 등급을 숨기거나 다시 보입니다"), onclick: () => { if (hidden.has(g)) hidden.delete(g); else hidden.add(g); paint(); } }, `${GRADE_LABEL[g]()} ${counts[g]}`));
       bar.push(h("div", { class: "vt-sum" },
         h("div", { class: "vt-total" }, total ? t("패치가 나온 취약점 {0}건", total) : t("✓ 지금 패치할 수 있는 취약점이 없습니다"), h("span", { class: "muted" }, t(" · 패키지 {0}개에 해당", v.groups.filter((g) => g.fix > 0).length))),
-        h("div", { class: "vt-chips" }, ...chips),
-        v.unpatched ? h("div", { class: "muted vt-meta" }, t("패치가 아직 없거나 영향이 낮다고 판단된 {0}건은 아래 ‘패치 없음’ 에 따로 모았습니다.", v.unpatched)) : null));
+        h("div", { class: "vt-chips" }, ...chips)));
       bar.push(h("div", { class: "vt-filters" },
         h("label", {}, h("input", { type: "checkbox", checked: hideMarked, onchange: (e: Event) => { hideMarked = (e.target as HTMLInputElement).checked; paint(); } }), " ", t("표시한 항목 숨기기"))));
       const rows: Node[] = [];
@@ -793,7 +791,7 @@ export function renderVulns(container: HTMLElement, ov: Overview, toUpdates: (se
       else if (total) bar.push(h("div", { class: "muted lg-pad" }, t("조건에 맞는 항목이 없습니다.")));
       if (v.unpatched) {
         const det = h("details", { class: "vt-unpatched" }, h("summary", {}, t("패치 없음 · 영향 낮음 — {0}건", v.unpatched), h("span", { class: "muted" }, t(" (패치가 아직 없거나 배포판이 급하지 않다고 본 항목)")))) as HTMLDetailsElement;
-        const fill = () => { det.querySelector(".vt-ubody")?.remove(); if (det.open) det.append(h("div", { class: "vt-ubody" }, h("div", { class: "muted vt-limits" }, t("지금 할 수 있는 조치가 없는 항목입니다. 배포판이 패치를 내면 다음 조회부터 위 목록에 나타납니다. 심각도는 참고용입니다.")), unpatchedBody(v))); };
+        const fill = () => { det.querySelector(".vt-ubody")?.remove(); if (det.open) det.append(h("div", { class: "vt-ubody" }, unpatchedBody(v))); };
         det.open = unpatchedOpen;
         det.addEventListener("toggle", () => { if (unpatchedOpen !== det.open) { unpatchedOpen = det.open; fill(); } });
         fill();

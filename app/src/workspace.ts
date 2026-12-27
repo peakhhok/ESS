@@ -801,10 +801,7 @@ function renderEmptyHint() {
   panes.querySelector(".empty")?.remove();
   if (sessions.size === 0) {
     panes.append(h("div", { class: "empty" }, h("div", {},
-      h("p", {}, h("b", {}, t("서버의 '연결' 버튼")), t("을 누르거나 더블클릭하면 접속합니다.")),
-      h("p", { class: "muted" }, t("서버를 우클릭하면 세션을 더 열거나 복제하고, 하나씩 종료할 수 있습니다.")),
-      h("p", {}, t("접속한 터미널에 파일이나 폴더를 끌어다 놓으면 SFTP로 업로드합니다.")),
-      h("p", { class: "muted" }, t("접속은 이 앱 안에서 이뤄지며, 개인키는 앱 밖으로 나가지 않습니다.")))));
+      h("p", {}, h("b", {}, t("서버의 '연결' 버튼")), t("을 누르거나 더블클릭하면 접속합니다.")))));
   }
 }
 
@@ -1734,7 +1731,7 @@ function viSection(server: Server): HTMLElement {
 /** Check or undo the two automatic server setups (they are installed on their own when connecting). */
 async function autoSetupDialog(server: Server) {
   await modal(t("자동 설정 관리 · {0}", server.name), h("div", {},
-    h("div", { class: "muted", style: "font-size:12px" }, t("아래 두 가지는 접속할 때 알아서 설치·수정됩니다. 이 서버는 건드리지 않게 하고 싶을 때 '제거'·'되돌리기'를 누르면 다시 자동으로 하지 않습니다.")),
+    h("div", { class: "muted", style: "font-size:12px" }, t("접속할 때 자동으로 적용됩니다.")),
     trackingSection(server), viSection(server)), [{ label: t("닫기"), kind: "primary" }]);
 }
 

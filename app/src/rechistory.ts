@@ -201,8 +201,6 @@ export function renderRecHistory(container: HTMLElement, server: Server, back: (
       h("div", { class: "st-ct" }, t("로그가 꺼져 있습니다")),
       h("p", {}, t("서버 상태는 지금 이 순간을 보여 줍니다. 로그를 켜면 서버가 1분마다 스스로 수치를 적어 두고, 여기서 지난 며칠의 그래프와 ‘언제 CPU가 튀었는지, 디스크가 며칠 뒤 가득 차는지’ 같은 요약을 볼 수 있습니다.")),
       h("ul", { class: "rh-list" },
-        h("li", {}, t("에이전트가 아니라 서버에 놓이는 작은 스크립트와 1분 타이머입니다. 열린 포트도, 바깥으로 보내는 데이터도 없습니다.")),
-        h("li", {}, t("프로그램 이름만 적습니다(명령줄·내용은 적지 않음). 14일만 보관하고 하루 약 300KB 입니다.")),
         h("li", {}, t("설치와 제거에는 sudo 권한이 필요합니다."))),
       can
         ? h("div", {}, h("button", { class: "btn primary", type: "button", onclick: () => void turnOn(st) }, t("📈 로그 켜기…")), h("span", { class: "muted" }, t("  이 서버는 {0} 로 돌립니다.", st.can === "systemd" ? "systemd 타이머" : "cron")))

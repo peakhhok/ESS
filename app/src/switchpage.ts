@@ -82,9 +82,7 @@ function hint() {
   panes.querySelector(".empty")?.remove();
   if (sessions.size > 0) return;
   panes.append(h("div", { class: "empty" }, h("div", {},
-    h("p", {}, h("b", {}, t("왼쪽에서 포트를 고르고 '연결'")), t("을 누르면 바로 접속합니다. 장비를 미리 등록할 필요는 없습니다.")),
-    h("p", { class: "muted" }, t("PuTTY 의 Serial 접속과 같은 방식입니다 (보통 9600 bps). 자주 쓰는 설정만 ＋ 로 저장해 두면 됩니다.")),
-    h("p", { class: "muted" }, t("시스코 장비를 고르면 입력 중인 명령어를 설명해 주는 도우미가 아래에 나타납니다.")))));
+    h("p", {}, h("b", {}, t("왼쪽에서 포트를 고르고 '연결'")), t("을 누르면 바로 접속합니다. 장비를 미리 등록할 필요는 없습니다.")))));
 }
 
 function activate(id: string) {

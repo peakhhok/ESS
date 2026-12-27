@@ -13,7 +13,6 @@ export function renderKeys(container: HTMLElement, overview: Overview, onReload:
   const retired = ov.keys.filter((k) => k.retired_at !== null);
   const page = h("div", { class: "page" },
     h("h1", {}, t("🗝 키 보관함")),
-    h("div", { class: "sub" }, t("키는 마스터 비밀번호로 암호화되어 이 PC에만 저장됩니다. 회전하면 새 키를 고른 서버에 배포·검증한 뒤에야 옛 키를 지웁니다.")),
     h("div", { class: "toolbar" },
       back ? h("button", { class: "btn", onclick: back }, t("← 계정 관리")) : null,
       h("button", { class: "btn primary", onclick: () => void generateDialog() }, t("＋ 새 키 생성")),
@@ -70,9 +69,8 @@ async function retiredDialog() {
   const days = h("input", { type: "number", min: "0", max: "3650", value: String(cur), style: "width:110px" });
   const preset = (d: number, label: string) => h("button", { class: "btn small ghost", type: "button", onclick: () => { days.value = String(d); } }, label);
   const body = h("div", {},
-    field(t("퇴역한 지 며칠 뒤에 자동 삭제할까요?"), days, t("0 = 자동 삭제 안 함 (직접 삭제할 때까지 보관). 삭제는 되돌릴 수 없으니, 회전한 뒤 문제가 없는지 확인할 기간을 넉넉히 잡으세요.")),
-    h("div", { style: "display:flex;gap:6px;flex-wrap:wrap;margin:-4px 0 12px" }, preset(0, t("자동 삭제 안 함")), preset(7, t("7일")), preset(30, t("30일")), preset(90, t("90일"))),
-    h("div", { class: "callout" }, t("자동 삭제 대상은 '퇴역'한 키뿐이며, 서버가 아직 쓰고 있거나 서버에 옛 키가 남아 있는 키는 기간이 지나도 지우지 않습니다. 지우는 시점은 앱을 쓰는 중에 확인됩니다.")));
+    field(t("퇴역한 지 며칠 뒤에 자동 삭제할까요?"), days, t("0 = 자동 삭제 안 함. 삭제는 되돌릴 수 없습니다.")),
+    h("div", { style: "display:flex;gap:6px;flex-wrap:wrap;margin:-4px 0 12px" }, preset(0, t("자동 삭제 안 함")), preset(7, t("7일")), preset(30, t("30일")), preset(90, t("90일"))));
   await modal(t("퇴역 키 보관 설정"), body, [{ label: t("취소"), kind: "ghost" }, { label: t("저장"), kind: "primary", run: async () => {
     const n = Math.max(0, Math.min(3650, Math.floor(Number(days.value) || 0)));
     try {
@@ -127,7 +125,7 @@ function card(k: KeyInfo): HTMLElement {
 
 async function generateDialog() {
   const label = h("input", { type: "text", placeholder: t("예: prod-fleet"), value: "" });
-  const choice = await modal(t("새 Ed25519 키 생성"), h("div", {}, field(t("이름"), label, t("서버를 추가할 때 이 이름으로 고릅니다. 공개키를 서버의 authorized_keys 에 직접 넣어야 접속할 수 있습니다."))),
+  const choice = await modal(t("새 Ed25519 키 생성"), h("div", {}, field(t("이름"), label, t("공개키는 서버의 authorized_keys 에 직접 넣어야 합니다."))),
     [{ label: t("취소"), kind: "ghost" }, { label: t("생성"), kind: "primary", run: async () => {
       try { await api.generateKey(label.value); await reload(); toast(t("키를 만들었습니다")); } catch (e) { toast(errText(e), "err"); return false; }
     } }]);
@@ -142,7 +140,7 @@ async function importDialog() {
   const body = h("div", {},
     field(t("이름"), label),
     field(t("개인키 파일 선택"), file),
-    field(t("또는 붙여넣기"), text, t("가져온 키는 암호화된 볼트 안에만 저장됩니다. 가져온 뒤 원본 파일은 직접 안전하게 삭제하세요.")),
+    field(t("또는 붙여넣기"), text),
     field(t("키 암호 (선택)"), pass));
   await modal(t("기존 키 가져오기"), body, [{ label: t("취소"), kind: "ghost" }, { label: t("가져오기"), kind: "primary", run: async () => {
     try {
@@ -158,7 +156,7 @@ async function passwordDialog() {
   const pass = h("input", { type: "password", autocomplete: "off" });
   await modal(t("비밀번호 등록"), h("div", {},
     field(t("이름"), label, t("서버를 추가할 때 이 이름으로 고릅니다.")),
-    field(t("계정 비밀번호"), pass, t("서버 계정의 로그인 비밀번호입니다. 마스터 비밀번호로 암호화된 볼트 안에만 저장되고, 화면에는 다시 표시되지 않습니다. 서버 설정에 따라 일반 비밀번호 방식 또는 키보드 입력(PAM) 방식으로 로그인합니다."))),
+    field(t("계정 비밀번호"), pass)),
     [{ label: t("취소"), kind: "ghost" }, { label: t("저장"), kind: "primary", run: async () => {
       try { await api.addPassword(label.value, pass.value); pass.value = ""; await reload(); toast(t("비밀번호를 등록했습니다")); } catch (e) { toast(errText(e), "err"); return false; }
     } }]);
@@ -185,7 +183,7 @@ async function revealDialog(k: KeyInfo) {
     h("code", { class: "mono", style: "user-select:all;word-break:break-all;flex:1" }, value),
     h("button", { class: "btn small", type: "button", onclick: () => void copySecret(value) }, t("복사")));
   await modal(t("'{0}' 비밀번호 보기", k.label), h("div", {},
-    field(t("마스터 비밀번호"), master, t("볼트를 연 비밀번호를 한 번 더 입력해야 보여 줍니다. 값은 30초 뒤에 다시 가려집니다.")),
+    field(t("마스터 비밀번호"), master),
     shown),
     [{ label: t("닫기"), kind: "ghost" }, { label: t("보기"), kind: "primary", run: async () => {
       try {
@@ -222,7 +220,7 @@ async function rotatePasswordDialog(k: KeyInfo) {
     field(t("대상 서버 {0}대", servers.length), h("div", { class: "hint" }, names)),
     field(t("길이"), len),
     field(t("들어갈 글자"), h("div", {}, up.el, lo.el, di.el, sy.el, am.el)),
-    field(t("회전 권장 주기(일)"), age, t("0 = 알리지 않음. 이 기간이 지나면 이 항목에 '회전 권장'이 표시됩니다.")),
+    field(t("회전 권장 주기(일)"), age, t("0 = 알리지 않음")),
     result);
   const render = (r: PasswordRotationReport) => {
     clear(result);
@@ -325,14 +323,13 @@ async function rotateDialog(only: string[] | null = null, resume: Record<string,
     ...targets.map((k) => h("option", { value: k.id }, t("기존 키로 바꾸기: {0} ({1} · {2})", k.label, fmtDate(k.created_at), k.fingerprint.slice(0, 16))))) as HTMLSelectElement;
   const body = h("div", {},
     h("p", {}, t("새 키로 바꿀 서버를 고르세요. 서버마다 새 키를 만들어 등록하고, 새 키로 로그인되는지 확인한 서버에서만 옛 키를 지웁니다.")),
-    only ? null : field(t("바꿀 키"), target, t("이미 있는 키를 고르면 새 키를 만들지 않고 고른 서버를 그 키로 옮깁니다. 그 키를 서버에 등록하고, 로그인되는지 확인한 서버에서만 옛 키를 지웁니다.")),
+    only ? null : field(t("바꿀 키"), target),
     h("div", { class: "rotbar" }, rows.length > 8 ? q : null,
       h("button", { class: "btn small", onclick: () => setAll(() => true) }, t("전체 선택")),
       h("button", { class: "btn small", onclick: () => setAll((r) => r.k.due_for_rotation) }, t("회전 권장만")),
       h("button", { class: "btn small", onclick: () => setAll(() => false) }, t("모두 해제")),
       count),
     list, note,
-    h("div", { class: "callout" }, t("중간에 실패해도 해당 서버의 옛 키는 그대로 남아 접속이 끊기지 않습니다.")),
     bar, status);
   refresh();
   let base = 0;

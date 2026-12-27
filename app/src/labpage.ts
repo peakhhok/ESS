@@ -263,7 +263,6 @@ export function renderLinuxLab(container: HTMLElement, ov: Overview, go: () => v
     clear(body);
     const boxes = others();
     const mine = own();
-    body.append(h("div", { class: "muted" }, t("샌드박스 리눅스 안에 도커 컨테이너로 진짜 네트워크를 만들어 연습합니다. 라우터는 실제 라우팅 프로그램(FRRouting)이고, 흉내 낸 것이 아닙니다. 인터넷이 되는 곳에서만 쓸 수 있습니다.")));
     if (!mine && canAuto) {
       // nothing to choose: ESS makes its own light Linux for the lab, once
       body.append(h("div", { class: "nl-card lab-setup", "data-lab": "prepare" },

@@ -23,7 +23,7 @@ export interface AcctRow { tr: HTMLElement; srv: ServerAccount | null; name: str
 async function askMaster(title: string): Promise<string | null> {
   const master = h("input", { type: "password", autocomplete: "off", placeholder: t("마스터 비밀번호") }) as HTMLInputElement;
   let out: string | null = null;
-  await modal(title, field(t("마스터 비밀번호"), master, t("볼트를 연 비밀번호를 한 번 더 입력해야 보여 줍니다.")),
+  await modal(title, field(t("마스터 비밀번호"), master),
     [{ label: t("취소"), kind: "ghost" }, { label: t("보기"), kind: "primary", run: () => {
       if (!master.value) { toast(t("마스터 비밀번호를 입력하세요"), "err"); return false; }
       out = master.value;
@@ -41,7 +41,7 @@ function policyForm(p0: PasswordPolicy) {
   const up = box(t("대문자"), p0.upper), lo = box(t("소문자"), p0.lower), di = box(t("숫자"), p0.digit), sy = box(t("기호"), p0.symbol), am = box(t("헷갈리는 글자(0 O 1 l I |) 빼기"), p0.no_ambiguous);
   const age = h("input", { type: "number", min: "0", max: "3650", value: String(p0.max_age_days), style: "width:80px" }) as HTMLInputElement;
   const get = (): PasswordPolicy => ({ min_len: Math.floor(Number(len.value) || 16), upper: up.c.checked, lower: lo.c.checked, digit: di.c.checked, symbol: sy.c.checked, no_ambiguous: am.c.checked, max_age_days: Math.max(0, Math.floor(Number(age.value) || 0)) });
-  return { get, len: field(t("길이"), len), kinds: field(t("들어갈 글자"), h("div", {}, up.el, lo.el, di.el, sy.el, am.el)), age: field(t("교체 알림 주기(일)"), age, t("0 = 알리지 않음. 이 기간이 지나면 '교체 권장'이 표시됩니다.")) };
+  return { get, len: field(t("길이"), len), kinds: field(t("들어갈 글자"), h("div", {}, up.el, lo.el, di.el, sy.el, am.el)), age: field(t("교체 알림 주기(일)"), age, t("0 = 알리지 않음")) };
 }
 
 /** Two boxes on one line: what the account may do with sudo. Neither ticked = no sudo; ticking one unticks the other. */
@@ -123,7 +123,7 @@ export function accountsCtl(ov: Overview, server: Server, onReload: () => Promis
       h("div", { class: "callout warn" }, t("서버에 새 계정을 실제로 만듭니다. ESS 가 접속 계정({0})으로 들어가 관리자 권한으로 만들고, 비밀번호는 볼트에 보관합니다. 이미 있는 계정을 ESS 에 올리려면 목록에서 [ESS에 등록] 을 쓰세요.", server.user)),
       field(t("계정 이름"), name), field(t("비밀번호"), pw), pf.len, pf.kinds, pf.age,
       field(t("sudo 권한"), sudo.el),
-      h("label", { style: "display:flex;gap:8px;margin:8px 0" }, withKey, h("span", {}, t("이 계정의 키도 함께 만들어 넣기"), h("div", { class: "hint" }, t("계정 전용 키를 새로 만들어 서버에 넣고, 개인키는 볼트에 보관합니다.")))),
+      h("label", { style: "display:flex;gap:8px;margin:8px 0" }, withKey, h("span", {}, t("이 계정의 키도 함께 만들어 넣기"))),
       result),
       [{ label: t("닫기"), kind: "ghost" }, { label: t("계정 만들기"), kind: "primary", run: async () => {
         if (!name.value.trim()) { toast(t("계정 이름을 입력하세요"), "err"); return false; }
@@ -262,11 +262,10 @@ export function accountsCtl(ov: Overview, server: Server, onReload: () => Promis
         t("지금은 이 계정으로 로그인할 방법이 없습니다(비밀번호가 잠겨 있고 키도 없음). 고르지 않으면 만들지 않습니다."))
       : field(t("비밀번호 보관"), keepPw, t("적으면 ESS 의 볼트에 보관만 합니다(서버는 바꾸지 않음). 나중에 여기서 보거나 새로 바꿀 수 있습니다."));
     await modal(t("'{0}' 계정 편집", name), h("div", {},
-      !a ? h("div", { class: "callout" }, t("이 계정은 아직 ESS 에 등록되어 있지 않습니다. 여기서 무언가 설정하면 자동으로 ESS 에 등록됩니다. 아무것도 바꾸지 않고 닫으면 그대로입니다.")) : null,
       field(t("메모"), note), pf.age, wayField,
-      field(t("sudo 권한"), sudo.el, known ? (viaGroup ? t("이 계정은 서버의 관리자 그룹(sudo·wheel)에도 들어 있습니다. 둘 다 끄더라도 그 그룹의 권한은 ESS 가 바꾸지 않습니다.") : t("서버에 규칙 파일(essrule-acct-…)을 써서 정합니다. 둘 다 끄면 ESS 가 준 규칙을 지웁니다.")) : t("관리자 권한으로 읽어야 바꿀 수 있습니다.")),
+      field(t("sudo 권한"), sudo.el, known ? (viaGroup ? t("이 계정은 서버의 관리자 그룹(sudo·wheel)에도 들어 있습니다. 둘 다 끄더라도 그 그룹의 권한은 ESS 가 바꾸지 않습니다.") : undefined) : t("관리자 권한으로 읽어야 바꿀 수 있습니다.")),
       field(t("로그인 방식"), lm.el, canLogin
-        ? t("둘 다 켜면 둘 중 하나로 로그인할 수 있습니다. 하나는 꼭 켜 두세요. 바꾸면 이 계정에만 적용되는 설정을 서버에 씁니다 (검사하고, 로그인이 되는지 확인한 뒤 확정하며, 실패하면 되돌립니다).")
+        ? undefined
         : t("이 서버의 로그인 설정을 읽지 못했거나 로그인할 수 없는 계정이라 바꿀 수 없습니다.")),
       a ? h("div", { style: "margin-top:10px" }, h("button", { class: "btn small danger", type: "button", onclick: async (ev: Event) => {
         if (!confirm(t("'{0}' 계정을 ESS 의 목록에서 뺄까요? 서버의 계정은 그대로 두고, 볼트에 보관한 비밀번호와 ESS 가 만든 키만 지웁니다.", name))) return;

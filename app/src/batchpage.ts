@@ -270,10 +270,7 @@ async function start(idsIn: string[]) {
     form.script.on && form.script.script ? h("div", { class: "muted" }, t("스크립트 {0} (SHA-256 {1}…)", form.script.script.name, form.script.script.sha256.slice(0, 12))) : null,
     fetch.length ? h("pre", { class: "bt-cmd" }, fetch.slice(0, 8).join("\n")) : null,
     rot ? null : h("div", { class: "callout" }, t("관리자(root) 권한으로 합니다.")),
-    left ? h("div", { class: "muted" }, t("sudo 를 쓸 수 없는 {0}대는 빼고 합니다.", left)) : null,
-    rot ? h("div", { class: "callout" }, t("키는 서버마다 새 키를 따로 만들어 넣고, 새 키로 로그인되는 것을 확인한 뒤에 옛 키를 지웁니다. 비밀번호는 새 값을 서버에 적용해 확인한 뒤에야 볼트에 기록합니다. 실패하면 옛 값이 그대로 남습니다.")) : null,
-    form.canary && ids.length > 1 ? h("div", { class: "muted" }, t("먼저 1대만 실행하고, 결과를 보여 드린 뒤 계속할지 묻습니다.")) : null,
-    h("div", { class: "muted bt-note" }, t("실행한 내용은 ESS 로그에 파일 이름·크기·스크립트 해시만 남습니다. 명령 내용과 파일 내용은 남기지 않습니다.")));
+    left ? h("div", { class: "muted" }, t("sudo 를 쓸 수 없는 {0}대는 빼고 합니다.", left)) : null);
   const i = await modal(t("일괄 작업 시작"), body, [{ label: t("취소"), kind: "ghost" }, { label: t("시작"), kind: form.run.on || form.script.on ? "danger" : "primary" }]);
   if (i !== 1) return;
   // every chosen server is tried once; if even one cannot be logged in to, nothing is started
@@ -384,7 +381,6 @@ function paintForm(main: HTMLElement, servers: Server[], repaint: () => void) {
     return ta;
   };
 
-  const saveHint = () => h("div", { class: "muted bt-hint" }, t("시작할 때 이 PC의 저장 폴더를 고릅니다. 그 안에 일괄실행/날짜-시간/서버이름-주소/ 로 저장됩니다."));
 
   const runBody = () => {
     const r = form.run;
@@ -392,14 +388,14 @@ function paintForm(main: HTMLElement, servers: Server[], repaint: () => void) {
     ta.value = r.command;
     ta.addEventListener("input", () => (r.command = ta.value));
     return h("div", {},
-      field(t("명령 입력"), ta, t("서버에 있는 스크립트는 경로를 적어 실행합니다. PC의 스크립트를 올려 돌리려면 [스크립트 작업]을 쓰세요.")),
+      field(t("명령 입력"), ta),
       field(t("실행 위치 (서버의 폴더)"), textInput(() => r.cwd, (v) => (r.cwd = v), t("비워 두면 서버의 임시 폴더에서 실행하고 끝나면 지웁니다")), t("예: /opt/chk")),
       h("div", { class: "bt-cols" }, minutes(r)));
   };
 
   const getBody = () => h("div", {},
     field(t("가져올 파일 (한 줄에 하나, * ? 사용 가능)"), pathsInput(form.get, "/opt/chk/*.txt\n/var/log/audit/summary.log"), t("절대 경로만. 크기 제한은 없습니다")),
-    saveHint());
+    );
 
   const scriptBody = () => {
     const s = form.script;
@@ -422,8 +418,7 @@ function paintForm(main: HTMLElement, servers: Server[], repaint: () => void) {
         } }, t("같이 쓸 파일 추가…")), h("span", { class: "muted" }, t("스크립트가 쓰는 설정·목록 파일 (선택)"))),
       fileList(s.helpers, (f) => { s.helpers = s.helpers.filter((x) => x !== f); void api.batchUnstage([f.id]); fix(); }),
       h("div", { class: "bt-cols" }, minutes(s)),
-      h("div", { class: "muted bt-hint" }, t("서버의 임시 폴더에 올려 실행합니다. 스크립트가 그 폴더에 새로 만들거나 고친 파일은 알아서 가져오고, 끝나면 폴더를 지웁니다. 다른 폴더에 만든 파일은 가져오지도 지우지도 않습니다.")),
-      saveHint());
+      );
   };
 
   /** 일괄 회전: the keys and passwords ESS manages on the chosen servers, with who uses them and when they were changed. */
@@ -466,11 +461,10 @@ function paintForm(main: HTMLElement, servers: Server[], repaint: () => void) {
         h("button", { class: "btn small ghost", type: "button", id: "bt-r-due", onclick: () => { r.sel = new Set(items.filter((i) => i.eligible && i.due).map((i) => i.key)); fix(); } }, t("교체 권장만 고르기")),
         h("button", { class: "btn small ghost", type: "button", id: "bt-r-all", onclick: () => { const all = items.filter((i) => i.eligible); const every = all.every((i) => r.sel.has(i.key)); for (const i of all) { if (every) r.sel.delete(i.key); else r.sel.add(i.key); } fix(); } }, t("전체 선택/해제"))),
       r.error ? h("div", { class: "callout bad" }, r.error) : null,
-      !picked!.size ? h("div", { class: "muted lg-pad" }, t("왼쪽에서 서버를 고르면 ESS 가 관리하는 키와 비밀번호가 나옵니다."))
+      !picked!.size ? h("div", { class: "muted lg-pad" }, t("왼쪽에서 서버를 고르세요."))
         : !loadedAll ? h("div", { class: "muted lg-pad" }, t("목록을 읽는 중…"))
         : !items.length ? h("div", { class: "muted lg-pad" }, t("선택한 서버에서 회전할 항목이 없습니다. (비밀번호 항목은 [계정 관리]에서 ESS 에 등록한 계정만 나옵니다.)"))
-        : h("div", { class: "sr-acct-wrap" }, h("table", { class: "sr-acct bt-rtable" }, h("thead", {}, h("tr", {}, ...["", t("서버"), t("계정"), t("종류"), t("마지막 변경")].map((c) => h("th", {}, c)))), h("tbody", {}, ...sorted.map(rowEl)))),
-      h("div", { class: "muted bt-hint", style: "margin-top:8px" }, t("키는 서버마다 새 키를 따로 만듭니다(키 하나를 여러 서버가 나눠 쓰지 않습니다). 비밀번호는 계정의 교체 규칙대로 새로 만들어 서버에 적용합니다.")));
+        : h("div", { class: "sr-acct-wrap" }, h("table", { class: "sr-acct bt-rtable" }, h("thead", {}, h("tr", {}, ...["", t("서버"), t("계정"), t("종류"), t("마지막 변경")].map((c) => h("th", {}, c)))), h("tbody", {}, ...sorted.map(rowEl)))));
   };
 
   if (form.task === null) {
@@ -479,7 +473,6 @@ function paintForm(main: HTMLElement, servers: Server[], repaint: () => void) {
         h("span", { class: "bt-tile-i" }, icon), h("span", { class: "bt-tile-t" }, title), h("span", { class: "muted bt-tile-d" }, desc));
     clear(main);
     main.append(h("div", { class: "page bt-page" }, h("h1", {}, t("📜 일괄 작업")),
-      h("div", { class: "sub" }, t("서버 여러 대에 할 일을 고르세요. 서버는 왼쪽에서 고릅니다. 회전을 뺀 작업은 sudo(관리자 권한)를 쓸 수 있는 서버에서만 되고 root 권한으로 합니다.")),
       h("div", { class: "bt-tiles" },
         tile("send", "📤", t("파일 보내기"), t("PC의 파일을 서버의 원하는 폴더에 올립니다")),
         tile("run", "▶", t("명령 실행"), t("명령을 적어 서버에서 실행합니다")),

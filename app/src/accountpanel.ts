@@ -78,7 +78,7 @@ export function accountPanel(serverId: string, name: string, done: () => void): 
           try { history = await api.accountHistory(serverId, name); } catch (e) { b.disabled = false; failed(e); return; }
           show();
         });
-        box.replaceChildren(b, h("span", { class: "muted", style: "margin-left:8px;font-size:11px" }, t("명령 기록에는 비밀번호 같은 민감한 내용이 섞여 있을 수 있어 눌렀을 때만 읽습니다.")));
+        box.replaceChildren(b);
         return;
       }
       box.replaceChildren(...history.map((s) => h("div", { class: "acp-sec" }, h("div", { class: "acp-sec-h" }, tr(s.title)),

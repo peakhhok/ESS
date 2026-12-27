@@ -447,7 +447,6 @@ function paintSetup(into: HTMLElement, installed: boolean) {
   if (setupNote) action.push(h("div", { class: "callout warn" }, setupNote));
   into.append(head(), h("div", { class: "ai-body" },
     h("div", { class: "callout warn" }, installed ? t("Claude Code 는 설치돼 있지만 아직 로그인하지 않았습니다.") : t("이 PC에서 Claude Code 를 찾지 못했습니다.")),
-    h("p", { class: "muted", style: "font-size:13px" }, t("ESS 는 내 PC의 Claude Code 를 그대로 실행할 뿐, 로그인과 요금은 Claude 쪽에서 처리됩니다. 아래 버튼으로 바로 진행하거나, 명령을 터미널(PowerShell)에서 직접 실행해도 됩니다.")),
     ...action,
     h("div", { class: "muted", style: "font-size:12px;margin:10px 0 2px" }, t("직접 하려면")),
     ...rows,
@@ -591,8 +590,7 @@ function paintMsgs(stick = true) {
   clear(el);
   if (!cur.messages.length) {
     el.append(h("div", { class: "ai-empty muted" },
-      h("div", {}, t("무엇이든 물어보세요.")),
-      h("div", { style: "font-size:12px;margin-top:6px" }, t("예: “이 서버 보안 리포트에서 가장 급한 것부터 알려줘” — 보안 리포트·로그 화면의 ‘Claude Code 에게 묻기’ 로 내용을 붙일 수 있어요."))));
+      h("div", {}, t("무엇이든 물어보세요."))));
     return;
   }
   for (const m of cur.messages) el.append(msgNode(m));
@@ -671,7 +669,6 @@ function paintExec() {
   const list = execChoices();
   execShown = list.map((x) => x.id).join(",") + "|" + aiView;
   if (!list.length) {
-    if (aiView === "sandbox") execEl.append(h("div", { class: "muted small" }, t("샌드박스를 시작하면 여기서 Claude Code 가 그 샌드박스에서 명령을 실행하게 할 수 있습니다.")));
     return;
   }
   if (!list.some((x) => x.id === execTarget)) execTarget = list.find((x) => x.id === activeServerId())?.id ?? list[0].id;

@@ -725,7 +725,6 @@ function render() {
     }
     serverPane.append(list);
     restoreScroll(st, list);
-    serverPane.append(h("div", { class: "ffoot muted" }, t("더블클릭: 열기/편집 · 우클릭: 받기, 폴더 열기")));
     refocusSearch(searchIn);
     return;
   }
@@ -1146,7 +1145,6 @@ function renderCmpBar() {
   const notes = h("div", { class: "cmp-notes" });
   if (!clockNoteSeen()) {
     notes.append(h("div", { class: "cmp-note cmp-clock" },
-      h("span", {}, t("PC와 서버의 시계가 다를 수 있어 수정 시각 차이는 참고용입니다 (2초를 넘게 다르면 '다름'으로 봅니다).")),
       h("button", { class: "btn small ghost", title: t("다시 보지 않기"), onclick: () => { markClockNoteSeen(); renderCmpBar(); } }, "✕")));
   }
   if (cmp.notDone.size > 0) {

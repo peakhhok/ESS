@@ -63,7 +63,7 @@ async function withSudo<T>(label: string, run: (s: Sudo) => Promise<T>, needsAsk
     if (!msg || !wants(msg)) return result as T;
     if (attempt === 2) throw new Error(t("sudo 비밀번호가 맞지 않거나 이 계정에 sudo 권한이 없습니다. 서버에서 확인한 뒤 다시 하세요."));
     const pw = h("input", { type: "password", autocomplete: "off", placeholder: t("sudo 비밀번호") });
-    const body = h("div", {}, h("p", { class: "hint" }, `${label}: ${msg}`), field(t("서버 관리자(sudo) 비밀번호"), pw, t("이번 작업에만 쓰고 저장하지 않습니다. 서버 설정에 sudo 비밀번호를 저장해 두었다면 묻지 않습니다.")));
+    const body = h("div", {}, h("p", { class: "hint" }, `${label}: ${msg}`), field(t("서버 관리자(sudo) 비밀번호"), pw));
     const pick = await modal(t("관리자 권한이 필요합니다"), body, [{ label: t("취소"), kind: "ghost" }, { label: t("계속"), kind: "primary" }]);
     if (pick !== 1 || !pw.value) return null;
     sudo = { sudo_password: pw.value, use_login_password: false };
@@ -117,7 +117,6 @@ export async function renderOrg(container: HTMLElement, ov: Overview, openServer
 function intro(page: HTMLElement) {
   page.append(
     h("h1", {}, t("🏢 조직")),
-    h("div", { class: "sub" }, t("이 PC 를 조직의 중심으로 삼아, 사람마다 서버에 접속할 권한을 주고 거둡니다. 사용자는 서버에 개인 키를 두지 않고, 짧게 쓰고 사라지는 SSH 인증서로 들어갑니다.")),
     h("div", { class: "org-beta" }, t("베타 기능입니다. 호스트(이 PC)에서 조직·구성원·서버·권한을 관리하고, 구성원이 자기 PC 에서 로그인해 접속하는 부분까지 만들어져 있습니다. 테스트 중이니 중요한 서버에는 아직 쓰지 마세요.")),
   );
 }
@@ -142,7 +141,6 @@ function paintCreate(page: HTMLElement, repaint: () => Promise<void>, back?: () 
     h("h2", {}, t("조직 만들기")),
     field(t("조직 이름"), name),
     field(t("나(root)의 사용자 이름"), user, t("조직의 최고 관리자입니다. 'root' 같은 시스템 이름은 쓸 수 없습니다.")),
-    h("p", { class: "hint" }, t("조직은 이 금고가 지킵니다. 금고를 열면 조직도 열리고, 따로 비밀번호를 묻지 않습니다. 다른 PC 로 옮기려면 설정의 백업 파일에 조직을 포함하세요.")),
     h("div", { class: "actions" }, go, back ? h("button", { class: "btn ghost", onclick: back }, t("뒤로")) : null)));
 }
 
@@ -192,14 +190,13 @@ function paintSettings(body: HTMLElement, v: OrgView, repaint: () => Promise<voi
   body.append(
     h("div", { class: "card org-form" },
       h("h2", {}, t("사용자 기본 비밀번호")),
-      h("p", { class: "hint" }, t("새 구성원은 모두 이 비밀번호로 처음 로그인하고, 그때 본인만 아는 비밀번호로 바꿉니다. 정해 두어야 구성원을 추가할 수 있습니다. 구성원이 첫 로그인을 하기 전에는 이 비밀번호를 아는 사람이 그 계정으로 들어올 수 있으니, 추가한 뒤 바로 알려 주고 로그인하게 하세요.")),
+      h("p", { class: "hint" }, t("첫 로그인 전에는 이 비밀번호를 아는 사람이 들어올 수 있습니다.")),
       h("div", { class: "field" }, h("span", { class: "label" }, t("기본 비밀번호")),
         h("div", { class: "org-inline" }, pw, h("button", { class: "btn primary", onclick: busy(async () => {
           await api.org("settings_set", { default_password: pw.value }); toast(t("저장했습니다")); await repaint();
         }) }, t("저장"))), hint)),
     h("div", { class: "card org-form" },
       h("h2", {}, t("조직 OTP")),
-      h("p", { class: "hint" }, t("켜면 그 순간부터 로그인할 때 인증 앱(Google Authenticator)의 6자리 코드가 필요합니다. 구성원은 다음 로그인 때 QR 코드로 인증 앱을 등록합니다. 꺼 두면 이름과 비밀번호만으로 로그인합니다.")),
       h("div", { class: "org-inline" }, h("label", { class: "check", style: "flex:1" }, otp, " ", t("조직 OTP 사용")),
         h("button", { class: "btn primary", onclick: busy(async () => {
           await api.org("settings_set", { otp_required: otp.checked }); toast(otp.checked ? t("OTP 를 켰습니다") : t("OTP 를 껐습니다")); await repaint();
@@ -209,9 +206,8 @@ function paintSettings(body: HTMLElement, v: OrgView, repaint: () => Promise<voi
   bind.checked = v.settings.cert_bind_ip;
   body.append(h("div", { class: "card org-form" },
     h("h2", {}, t("접속 인증서")),
-    h("p", { class: "hint" }, t("구성원이 서버에 들어갈 때 받는 인증서의 유효 시간입니다(1~24시간). 짧을수록 권한을 거둔 뒤 서버에 닿지 못했을 때의 위험이 줄고, 길수록 이 PC 가 꺼져 있어도 오래 쓸 수 있습니다. 바꾼 뒤 새로 받는 인증서부터 적용됩니다.")),
     h("div", { class: "field" }, h("span", { class: "label" }, t("유효 시간")), h("div", { class: "org-inline" }, hours, h("span", {}, t("시간")))),
-    h("p", { class: "hint" }, t("서버에서도 구성원의 허용 IP 에서만 쓰이게 하려면 아래를 켜세요. 서버가 보는 주소와 호스트가 보는 주소가 다른 환경(공유기 뒤, VPN 등)에서는 켜면 로그인이 막힐 수 있으니 확인한 뒤에 켜세요.")),
+    h("p", { class: "hint" }, t("공유기·VPN 뒤의 서버에서는 켜면 로그인이 막힐 수 있습니다.")),
     h("div", { class: "org-inline" }, h("label", { class: "check", style: "flex:1" }, bind, " ", t("인증서도 허용 IP 에서만 쓰게 하기")),
       h("button", { class: "btn primary", onclick: busy(async () => {
         await api.org("cert_policy_set", { hours: Number(hours.value), bind_ip: bind.checked }); toast(t("저장했습니다")); await repaint();
@@ -220,7 +216,7 @@ function paintSettings(body: HTMLElement, v: OrgView, repaint: () => Promise<voi
   ipOpt.checked = v.settings.ip_optional;
   body.append(h("div", { class: "card org-form" },
     h("h2", {}, t("로그인 IP 제한")),
-    h("p", { class: "hint" }, t("기본은 구성원마다 로그인할 수 있는 IP 를 꼭 정하는 방식입니다. 이동이 잦거나 휴대폰에서 쓰는 사람, 여러 PC 에서 같은 계정을 쓰는 사람이 있다면 켜서 그 사람의 IP 칸을 비워 둘 수 있게 하세요. IP 제한이 없는 구성원은 아이디·비밀번호만으로 어디에서든 들어올 수 있으니, 보안이 중요하면 조직 설정에서 인증 앱 코드(2단계 인증)를 켜세요. 처음 보는 주소에서의 로그인은 감사 로그에 남습니다. 호스트의 접속 포트는 어디에서나 닿는 상태가 됩니다.")),
+    h("p", { class: "hint" }, t("IP 제한이 없는 구성원은 어디에서든 로그인할 수 있습니다.")),
     h("div", { class: "org-inline" }, h("label", { class: "check", style: "flex:1" }, ipOpt, " ", t("구성원의 IP 제한을 선택 사항으로 하기")),
       h("button", { class: "btn primary", onclick: busy(async () => {
         await api.org("ip_optional_set", { on: ipOpt.checked }); toast(t("저장했습니다")); await repaint();
@@ -228,7 +224,7 @@ function paintSettings(body: HTMLElement, v: OrgView, repaint: () => Promise<voi
   const lockMin = h("input", { type: "number", min: "0", max: "240", step: "1", value: String(v.settings.member_lock_minutes), style: "width:5em" }) as HTMLInputElement;
   body.append(h("div", { class: "card org-form" },
     h("h2", {}, t("구성원 자동 잠금")),
-    h("p", { class: "hint" }, t("구성원이 이 시간(분) 동안 아무것도 하지 않으면 조직에서 로그아웃되고 열려 있던 터미널이 닫힙니다. 0 이면 강제하지 않고 각자의 설정을 따릅니다. 구성원은 이보다 짧게는 바꿀 수 있지만 길게는 못 바꿉니다. 이미 로그인한 구성원은 다음 로그인부터 적용됩니다.")),
+    h("p", { class: "hint" }, t("잠기면 열려 있던 터미널도 닫힙니다.")),
     h("div", { class: "field" }, h("span", { class: "label" }, t("아무 조작이 없으면")), h("div", { class: "org-inline" }, lockMin, h("span", {}, t("분 뒤 잠금 (0~240, 0 은 강제 안 함)")),
       h("button", { class: "btn primary", onclick: busy(async () => {
         await api.org("member_lock_set", { minutes: Number(lockMin.value) }); toast(t("저장했습니다")); await repaint();
@@ -240,15 +236,13 @@ function paintSettings(body: HTMLElement, v: OrgView, repaint: () => Promise<voi
   const recDays = h("input", { type: "number", min: "1", max: "3650", step: "1", value: String(v.settings.record_days), style: "width:5em" }) as HTMLInputElement;
   body.append(h("div", { class: "card org-form" },
     h("h2", {}, t("구성원 터미널 기록")),
-    h("p", { class: "hint" }, t("켜면 구성원이 조직 서버에서 연 터미널에 나온 내용(입력한 명령은 서버가 되돌려 보여 주는 것까지)이 이 PC 에 암호화되어 저장되고, '세션 기록'에서 볼 수 있습니다. 비밀번호처럼 화면에 나오지 않는 입력은 남지 않고, vim·top 같은 전체 화면 프로그램의 화면은 처음 256 KiB 까지만 남습니다. 구성원에게는 로그인할 때와 터미널을 열 때마다 기록된다고 알립니다. 터미널을 새로 열 때부터 적용됩니다.")),
     h("div", { class: "org-inline" }, h("label", { class: "check", style: "flex:1" }, recOn, " ", t("구성원 터미널 기록하기"))),
     h("div", { class: "field" }, h("span", { class: "label" }, t("보관 기간")), h("div", { class: "org-inline" }, recDays, h("span", {}, t("일 (지나면 자동으로 지웁니다)")))),
     h("div", { class: "org-inline" }, h("label", { class: "check", style: "flex:1" }, recReq, " ", t("기록할 수 없으면 터미널을 열지 못하게 하기")),
       h("button", { class: "btn primary", onclick: busy(async () => {
         await api.org("record_set", { on: recOn.checked, days: Number(recDays.value), required: recReq.checked }); toast(t("저장했습니다")); await repaint();
       }) }, t("저장"))),
-    h("p", { class: "hint" }, t("기록은 이 PC(호스트)가 켜져 있고 구성원 PC 와 연결되어 있어야 남습니다. 마지막 항목을 켜면 호스트에 닿지 못할 때 구성원이 서버에 접속하지 못하고, 접속 중에 1분 넘게 기록을 보내지 못하면 그 터미널이 닫힙니다. 이 항목은 구성원이 ESS 의 터미널로 접속할 때만 적용되고, 앱 밖에서 직접 ssh 로 접속하는 것까지 막지는 못합니다. 그런 접속은 서버의 감사 로그(auditd)로 확인하세요. 저장 공간(구성원당 100 MB, 전체 500 MB)이 차면 새 기록을 만들지 않으니 오래된 기록을 지우세요.")),
-    h("p", { class: "hint" }, t("이 PC 에서 직접(관리자 제품으로) 연 터미널은 이 기록에 들어가지 않습니다. 서버의 sshd 접속 기록과는 별개입니다."))));
+    h("p", { class: "hint" }, t("'열지 못하게 하기'를 켜면 호스트에 닿지 못할 때 구성원이 접속할 수 없습니다."))));
   paintSyslog(body, v, repaint);
   paintRetired(body, v, repaint);
   // the organization file itself: CA, backup, its password
@@ -279,7 +273,7 @@ function paintSyslog(body: HTMLElement, v: OrgView, repaint: () => Promise<void>
   };
   body.append(h("div", { class: "card org-form" },
     h("h2", {}, t("감사 기록 전달 (syslog)")),
-    h("p", { class: "hint" }, t("감사 기록에 한 줄이 생길 때마다 syslog 수집 서버로도 보냅니다(RFC 5424, 시설 13). 수집 서버에 따로 쌓이면 이 PC 의 파일이 지워져도 사본이 남습니다. 주소를 비워 저장하면 전달을 끕니다. 보내지 못해도 감사 기록 자체는 정상으로 남고, 전달 결과는 아래에 표시됩니다. UDP 는 도착을 확인하지 않고, TCP 는 한 줄에 한 메시지로 보냅니다. 암호화는 하지 않으니 같은 사내망의 수집 서버에만 보내세요.")),
+    h("p", { class: "hint" }, t("암호화하지 않으므로 사내망의 수집 서버에만 보내세요.")),
     h("div", { class: "field" }, h("span", { class: "label" }, t("수신 서버")), h("div", { class: "org-inline" }, host, h("span", {}, ":"), port, proto)),
     h("div", { class: "actions" },
       h("button", { class: "btn primary", onclick: run(async () => { await api.org("syslog_set", { host: host.value, port: Number(port.value), tcp: proto.value === "tcp" }); toast(t("저장했습니다")); await repaint(); }) }, t("저장")),
@@ -340,7 +334,7 @@ export function orgDoorCard(cls = "card org-form"): HTMLElement {
     const apply = busy(async () => { await api.org("link_start", { port: Number(port.value) }); await draw(); });
     box.append(
       h("h2", {}, t("구성원 접속"), " ", h("span", { class: `pill ${l.listening ? "ok" : "warn"}` }, l.listening ? t("켜짐") : t("꺼짐"))),
-      h("p", { class: "hint" }, t("조직 파일이 열려 있는 동안 구성원이 자기 PC 에서 이 PC 로 로그인해 접속 인증서를 받습니다. 이 프로그램을 끄면 접속도 끝나고, 금고를 잠가도 접속은 계속됩니다. 처음 열 때 Windows 방화벽이 허용 여부를 물으면 허용해야 구성원이 들어올 수 있습니다.")),
+      h("p", { class: "hint" }, t("Windows 방화벽이 물으면 허용하세요.")),
       ...(l.error ? [h("p", { class: "err" }, l.error)] : []),
       ...(l.ips.length ? l.ips.map((ip) => h("div", { class: "org-kv" }, h("span", { class: "k" }, t("호스트 주소")), h("code", { class: "v" }, `${ip}:${l.port}`), h("button", { class: "btn small", onclick: () => void copyText(`${ip}:${l.port}`) }, t("복사")))) : [h("div", { class: "hint" }, t("이 PC 의 주소를 알아내지 못했습니다. 직접 알려 주세요."))]),
       h("div", { class: "actions" }, h("span", { class: "hint", style: "align-self:center" }, t("포트")), port,
@@ -388,8 +382,7 @@ async function showNewMember(m: OrgNewMember, title: string) {
   const row = (label: string, value: string) => h("div", { class: "org-kv" }, h("span", { class: "k" }, label), h("code", { class: "v" }, value), h("button", { class: "btn small", onclick: () => void copySecret(value) }, t("복사")));
   const body = h("div", {},
     h("p", {}, t("{0} 님에게 아래 정보를 안전하게 전달하세요. 이 창을 닫으면 다시 볼 수 없습니다.", m.username)),
-    row(t("처음 비밀번호"), m.initial_password),
-    h("p", { class: "hint" }, t("조직의 기본 비밀번호입니다. 본인이 첫 로그인에서 비밀번호를 바꿉니다. 조직 OTP 를 쓰는 경우 그다음에 인증 앱을 직접 등록하며, 관리자는 인증 비밀키와 복구 코드를 볼 수 없습니다.")));
+    row(t("처음 비밀번호"), m.initial_password));
   await modal(title, body, [{ label: t("전달했습니다"), kind: "primary" }], { wide: true });
 }
 
@@ -493,11 +486,11 @@ function memberTools(m: OrgMember, repaint: () => Promise<void>, all: OrgMember[
           field(t("태그"), tagsIn, t("부서 같은 꼬리표. 쉼표로 나눔"))),
         field(t("로그인할 수 있는 IP"), ipIn, m.allowed_ip ? t("IP 주소 하나나 대역 하나만 적습니다. 바꾸면 지금 열려 있는 로그인은 끝납니다.") : ipOptional ? t("비워 두면 어디에서든 로그인할 수 있습니다(등록된 PC 에서만).") : t("아직 정하지 않았습니다. 정해야 로그인할 수 있습니다."))));
     }
-    const about: Record<string, [string, string]> = {
+    const about: Record<string, [string, string?]> = {
       [t("비활성화")]: [t("로그인 막기"), t("이 사람의 로그인을 막고 서버 접속 권한도 멈춥니다. 언제든 다시 활성화할 수 있습니다.")],
       [t("활성화")]: [t("다시 켜기"), t("로그인과 서버 접속 권한을 다시 열어 줍니다.")],
       [t("초기화")]: [t("비밀번호·2단계 인증 초기화"), t("처음 비밀번호와 2단계 인증을 새로 만듭니다. 이전 값은 쓸 수 없게 됩니다.")],
-      [t("옮기기")]: [t("다른 관리자 아래로 옮기기"), t("구성원 화면에서 사용자 상자를 끌어 놓아도 됩니다.")],
+      [t("옮기기")]: [t("다른 관리자 아래로 옮기기")],
       [t("삭제")]: [t("조직에서 삭제"), t("맡은 서버의 계정을 잠그고 접속을 끊습니다.")],
     };
     const rowFor = (a: ReturnType<typeof act>) => {
@@ -616,13 +609,11 @@ function accessPanel(m: OrgMember, v: OrgView, repaint: () => Promise<void>): HT
   } else if (m.role === "subadmin") {
     const mine = uniq(v.grants.filter((g) => g.user_id === m.id && !g.inherited));
     if (!mine.length) box.append(h("p", { class: "hint" }, t("아직 맡은 서버가 없습니다. '접속 권한' 탭에서 서버를 맡기면 아래 사용자도 기본으로 받습니다.")));
-    else box.append(h("div", { class: "org-srv-list" }, ...mine.map((g) => h("div", { class: "org-srv ro" }, h("span", {}, g.server_name), g.sudo ? h("span", { class: "pill warn" }, "sudo") : null, g.expires_at ? h("span", { class: "hint" }, t("기한 {0}", fmtDate(g.expires_at))) : null))),
-      h("p", { class: "hint" }, t("여기 있는 서버는 이 관리자 아래 사용자 모두가 기본으로 받습니다. 맡기거나 빼는 것은 '접속 권한' 탭에서 합니다.")));
+    else box.append(h("div", { class: "org-srv-list" }, ...mine.map((g) => h("div", { class: "org-srv ro" }, h("span", {}, g.server_name), g.sudo ? h("span", { class: "pill warn" }, "sudo") : null, g.expires_at ? h("span", { class: "hint" }, t("기한 {0}", fmtDate(g.expires_at))) : null))));
   }
   if (admin && own.length) {
     box.append(h("h4", {}, t("직접 준 권한")),
-      h("div", { class: "org-srv-list" }, ...own.map((g) => h("div", { class: "org-srv ro" }, h("span", {}, g.server_name), g.sudo ? h("span", { class: "pill warn" }, "sudo") : null, g.expires_at ? h("span", { class: "hint" }, t("기한 {0}", fmtDate(g.expires_at))) : null))),
-      h("p", { class: "hint" }, t("직접 준 권한은 '접속 권한' 탭에서 바꿉니다. sudo 는 상속되지 않고 거기서 따로 줍니다.")));
+      h("div", { class: "org-srv-list" }, ...own.map((g) => h("div", { class: "org-srv ro" }, h("span", {}, g.server_name), g.sudo ? h("span", { class: "pill warn" }, "sudo") : null, g.expires_at ? h("span", { class: "hint" }, t("기한 {0}", fmtDate(g.expires_at))) : null))));
   }
   return box;
 }
@@ -757,10 +748,10 @@ function paintMembers(body: HTMLElement, v: OrgView, repaint: () => Promise<void
     try { last = localStorage.getItem("ess.org.lastNet") ?? ""; } catch { /* ignore */ }
     const ip = h("input", { type: "text", spellcheck: false, value: last, placeholder: t("예: 203.0.113.7 또는 10.0.0.0/24") });
     const fields = [
-      field(t("표시 이름"), shown, t("화면에 보이는 이름입니다. 나중에 언제든 바꿀 수 있습니다.")),
+      field(t("표시 이름"), shown),
       field(t("계정명"), name, t("서버에서 이 이름으로 계정이 만들어지고 로그인에도 씁니다. 영문 소문자·숫자·_·- 만 쓰며, 만든 뒤에는 바꿀 수 없습니다.")),
     ];
-    if (role === "user") fields.push(field(t("속할 관리자"), parent, t("이 관리자가 가진 서버는 기본으로 모두 이 사용자에게도 열립니다. 만든 뒤 사람별·서버별로 끌 수 있습니다.")));
+    if (role === "user") fields.push(field(t("속할 관리자"), parent));
     fields.push(field(t("태그"), tagsIn, t("부서 같은 꼬리표입니다. 쉼표로 나누어 적습니다.")));
     fields.push(field(v.settings.ip_optional ? t("로그인할 수 있는 IP (선택)") : t("로그인할 수 있는 IP (필수)"), ip, v.settings.ip_optional ? t("비워 두면 어디에서든 로그인할 수 있습니다(여러 PC 에서 같은 계정을 쓸 수 있습니다). 정하면 그 주소에서만 로그인할 수 있습니다. IP 주소 하나(203.0.113.7)나 대역 하나(10.0.0.0/24)만 적습니다.") : t("이 사람은 이 주소에서만 호스트에 로그인할 수 있습니다. IP 주소 하나(203.0.113.7)나 대역 하나(10.0.0.0/24)만 적습니다. 보통 조직의 사내망 대역을 적습니다.")));
     const pick = await modal(role === "subadmin" ? t("관리자 추가") : t("사용자 추가"), h("div", {}, tagList("org-tag-list", v.members), ...fields), [{ label: t("취소"), kind: "ghost" }, { label: t("추가"), kind: "primary" }]);
@@ -775,8 +766,7 @@ function paintMembers(body: HTMLElement, v: OrgView, repaint: () => Promise<void
   body.append(h("div", { class: "org-bar" },
     h("button", { class: "btn primary", onclick: () => void add("subadmin") }, t("＋ 관리자")),
     h("button", { class: "btn primary", onclick: () => void add("user") }, t("＋ 사용자")),
-    h("span", { class: "spacer" }),
-    h("span", { class: "hint" }, t("사용자 상자를 끌어 다른 관리자 위에 놓으면 옮겨집니다. 휠로 확대·축소, 빈 곳을 끌면 이동합니다."))));
+    h("span", { class: "spacer" })));
   // Tags: pressing one makes the people who have it stand out (a class change only: the diagram is not drawn again).
   const allTags = [...new Set(v.members.flatMap((m) => m.tags))].sort();
   if (tagFilter && !allTags.includes(tagFilter)) tagFilter = null;
@@ -811,7 +801,6 @@ function paintMembers(body: HTMLElement, v: OrgView, repaint: () => Promise<void
       }
     } else {
       lastOpened = null;
-      detailHost.append(h("p", { class: "hint" }, t("상자를 누르면 그 사람의 정보가 아래에 나옵니다. 관리자를 누르면 그 아래 사용자의 정보도 함께 나옵니다.")));
     }
   };
   const pick = (id: string) => {
@@ -872,7 +861,6 @@ function paintMembers(body: HTMLElement, v: OrgView, repaint: () => Promise<void
 
   showDetail();
   body.append(detailHost);
-  body.append(h("p", { class: "hint" }, t("root 는 모든 서버에 들어갈 수 있고, 관리자는 자기 아래 사용자만 관리합니다. 사용자는 반드시 관리자 아래에 있으며, 관리자가 가진 서버는 기본으로 아래 사용자 모두에게 열립니다(사람별·서버별로 끌 수 있음).")));
 }
 
 /** Servers where a removed member's account was seen again by the last look on this screen (kept until the page is left). */
@@ -938,7 +926,6 @@ function paintRetired(body: HTMLElement, v: OrgView, repaint: () => Promise<void
   };
   body.append(h("div", { class: "card org-form" },
     h("h2", {}, t("삭제한 구성원")),
-    h("p", { class: "hint" }, t("삭제한 구성원의 이름은 서버에 남은 계정과 파일을 보호하려고 바로 다시 쓸 수 없습니다. 서버를 확인해 계정이 없는 것이 확인되면 다시 쓸 수 있습니다. ● 표시는 그 구성원이 접속할 수 있던 서버입니다.")),
     h("div", { class: "org-tree" }, ...v.retired.map(row)),
     h("div", { class: "actions" }, h("button", { class: "btn", disabled: servers.length === 0, onclick: busy(check) }, t("서버에서 확인")))));
 }
@@ -1022,9 +1009,7 @@ function emergencyPanel(v: OrgView, repaint: () => Promise<void>): HTMLElement {
         const pick = await modal(t("비상 키 만들기"), h("div", {},
           h("p", {}, t("조직의 모든 서버에 '호스트 전용' 비상 열쇠를 하나 넣어 둡니다. 서버를 조직 전용으로 잠가도, 이 PC에서 암호를 한 번 더 입력하면 이 열쇠로 조직 관리 계정에 들어갈 수 있습니다.")),
           h("ul", { class: "org-list" },
-            h("li", {}, t("열쇠의 공개 부분만 서버에 놓이고, 개인 부분은 조직 파일 안에 이 암호로 잠겨 보관됩니다")),
-            h("li", {}, t("이 암호는 조직 파일을 여는 비밀번호와 별개입니다. 잊으면 열쇠를 열 수 없습니다 — 그때는 새로 만들어 서버에 다시 넣어야 합니다")),
-            h("li", {}, t("이미 등록된 서버에는 지금 바로 넣고, 앞으로 등록하는 서버에는 등록할 때 함께 넣습니다"))),
+            h("li", {}, t("이 암호는 조직 파일을 여는 비밀번호와 별개입니다. 잊으면 열쇠를 열 수 없습니다 — 그때는 새로 만들어 서버에 다시 넣어야 합니다"))),
           field(t("암호"), p1), field(t("암호 확인"), p2)), [{ label: t("취소"), kind: "ghost" }, { label: t("만들기"), kind: "primary" }]);
         if (pick !== 1) return;
         if (p1.value.length < 10) { toast(t("비상 키 암호는 10자 이상이어야 합니다"), "err"); return; }
@@ -1072,7 +1057,6 @@ function paintServers(body: HTMLElement, v: OrgView, ov: Overview, repaint: () =
   const used = new Set(v.servers.map((s) => s.vault_server_id));
   const candidates = ov.servers.filter((s) => !used.has(s.id) && !s.jump_only && !s.id.startsWith("org:"));
   if (!v.servers.length && !candidates.length) body.append(h("p", { class: "hint" }, t("금고에 등록된 서버가 없습니다. 먼저 '서버' 메뉴에서 서버를 추가하세요.")));
-  else body.append(h("p", { class: "hint" }, t("금고의 서버가 모두 보입니다. 흐린 서버는 '조직 서버로 등록'을 누르면 이 조직의 인증서를 믿도록 설정되어 조직에 등록됩니다.")));
   if (v.servers.length) body.append(emergencyPanel(v, repaint));
   const prepareModal = (name: string, host = "", viaHop = false) => modal(t("조직 서버로 등록"), h("div", {}, h("p", {}, t("{0} 서버가 이 조직의 인증서를 믿도록 설정합니다.", name)), addressWarning(host, viaHop), h("ul", { class: "org-list" }, h("li", {}, t("CA 공개키 파일(/etc/ssh/ess_ca.pub)과 접속 허용 목록 폴더(/etc/ssh/auth_principals)를 만듭니다")), h("li", {}, t("sshd 설정(00-ess.conf)에 두 줄을 더합니다. 서버가 AllowUsers·AllowGroups 로 접속을 제한하고 있어도 이 조직의 계정(ess-members 그룹)은 들어올 수 있도록 표시된 Match 블록도 더합니다")), h("li", {}, t("조직 전용 관리 계정 '{0}' 을 만듭니다. 인증서로만 로그인하고(비밀번호 없음) 비밀번호 없이 sudo 를 쓰며, 이후 권한 관리는 이 계정으로 합니다 — 그 뒤로는 sudo 비밀번호를 묻지 않습니다", v.admin_account)), h("li", {}, t("기존 키·비밀번호 로그인은 그대로입니다")))), [{ label: t("취소"), kind: "ghost" }, { label: t("조직 서버로 등록"), kind: "primary" }]);
   const enrollNow = async (serverId: string, name: string) => {
@@ -1115,7 +1099,7 @@ function paintServers(body: HTMLElement, v: OrgView, ov: Overview, repaint: () =
     const checkable = s.installed.filter((u) => v.members.some((m) => m.username === u));
     if (enrolled && checkable.length) actions.push(act(t("접속 확인"), async () => {
       const sel = h("select", {}, ...checkable.map((u) => h("option", { value: v.members.find((m) => m.username === u)!.id }, u))) as HTMLSelectElement;
-      const pick = await modal(t("접속 확인"), h("div", {}, h("p", { class: "hint" }, t("그 사용자 이름으로 5분짜리 인증서를 만들어 서버에 실제로 접속해 보고, 곧바로 끊습니다. 발급 기록에 남습니다.")), field(t("사용자"), sel)), [{ label: t("취소"), kind: "ghost" }, { label: t("확인"), kind: "primary" }]);
+      const pick = await modal(t("접속 확인"), h("div", {}, field(t("사용자"), sel)), [{ label: t("취소"), kind: "ghost" }, { label: t("확인"), kind: "primary" }]);
       if (pick !== 1) return;
       const r = await api.org<{ ok: boolean; message: string }>("check", { user_id: sel.value, server_id: s.id });
       toast(r.message, r.ok ? "ok" : "err");
@@ -1348,7 +1332,7 @@ async function paintRecordings(body: HTMLElement, v: OrgView) {
       if (line) tb.append(h("tr", {}, h("td", { colspan: "6", class: "hint mono", style: "padding-top:0" }, `↳ ${line}`)));
     }
     table.append(tb);
-    list.append(table, h("p", { class: "hint" }, t("줄을 누르면 내용을 볼 수 있습니다. 기록은 {0}일 뒤 자동으로 지워집니다.", v.settings.record_days)));
+    list.append(table);
   };
 
   const load = async () => {
@@ -1389,7 +1373,6 @@ async function paintAudit(body: HTMLElement) {
     for (const e of r.recent) tb.append(h("tr", {}, h("td", {}, fmtDateTime(e.t)), h("td", {}, e.who), h("td", {}, t(AUDIT_LABELS[e.what] ?? e.what)), h("td", { class: "hint" }, e.detail)));
     box.append(h("div", { style: "max-height:260px;overflow:auto" }, h("table", { class: "org-table" }, h("thead", {}, h("tr", {}, ...[t("시각"), t("사람"), t("한 일"), t("상세 내용")].map((x) => h("th", {}, x)))), tb)));
   }
-  box.append(h("p", { class: "hint" }, t("기록은 앞 항목과 해시로 이어져 있고, 끝 위치는 암호화된 조직 파일에도 적혀 있어 일부를 고치거나 끝을 잘라 내면 위 표시가 바뀝니다. 다만 조직 비밀번호를 아는 사람이 파일과 조직 파일을 함께 고치는 것까지는 막지 못합니다. 기록 본문을 검색한 글자는 남기지 않고 검색했다는 사실만 남깁니다.")));
 }
 
 /** The audit tab: what the administrator did (hash-chained), who signed in to the servers, and the latest certificates. */
@@ -1407,8 +1390,7 @@ function paintIssued(body: HTMLElement, v: OrgView) {
   const tb = h("tbody", {});
   for (const c of all) tb.append(h("tr", {}, h("td", {}, String(c.serial)), h("td", {}, c.username), h("td", {}, fmtDateTime(c.issued_at)), h("td", {}, fmtDateTime(c.valid_before)), h("td", {}, c.servers.join(", ")), h("td", {}, h("code", {}, c.key_id))));
   box.append(
-    h("div", { style: "max-height:300px;overflow:auto" }, h("table", { class: "org-table" }, h("thead", {}, h("tr", {}, ...[t("번호"), t("사용자"), t("발급"), t("만료 시각"), t("서버"), t("키 ID")].map((x) => h("th", {}, x)))), tb)),
-    h("p", { class: "hint" }, t("서버의 sshd 로그에는 같은 키 ID 로 남아, 누가 언제 들어왔는지 위의 서버 접속 기록과 맞춰 볼 수 있습니다.")));
+    h("div", { style: "max-height:300px;overflow:auto" }, h("table", { class: "org-table" }, h("thead", {}, h("tr", {}, ...[t("번호"), t("사용자"), t("발급"), t("만료 시각"), t("서버"), t("키 ID")].map((x) => h("th", {}, x)))), tb)));
 }
 
 function paintServerAccess(body: HTMLElement, v: OrgView) {
@@ -1447,17 +1429,14 @@ function paintServerAccess(body: HTMLElement, v: OrgView) {
   }) }, t("기록 불러오기"));
   body.append(h("div", { class: "card org-form" },
     h("h2", {}, t("서버 접속 기록")),
-    h("p", { class: "hint" }, t("'세션 기록' 탭의 터미널 기록(터미널에 나온 내용)과 다른 것입니다. 서버가 남긴 로그에서 조직 인증서로 접속한 시각·사용자·주소만 보여 줍니다.")),
     h("div", { class: "org-bar" }, field(t("서버"), srv), field(t("기간"), days), field(t("사용자"), who), load),
-    out,
-    h("p", { class: "hint" }, t("서버의 로그(journald 또는 /var/log/auth.log)에서 읽어 오므로 서버가 로그를 보관하는 기간까지만 보입니다. 서버의 관리자 권한(sudo)이 필요하며, 이 기록은 조직 파일에 저장하지 않습니다. 접속 시각은 서버가 남긴 그대로입니다."))));
+    out));
 }
 
 function paintFile(body: HTMLElement, v: OrgView) {
   body.append(
     h("div", { class: "card org-form" },
       h("h2", {}, t("조직 CA")),
-      h("p", { class: "hint" }, t("이 조직의 인증서를 발급하는 열쇠의 공개키입니다. 서버는 이것을 믿도록 설정되어, 이 CA 가 서명한 인증서만 받아 줍니다. 비밀키는 조직 파일 안에만 있습니다.")),
       h("div", { class: "org-kv" }, h("span", { class: "k" }, t("지문")), h("code", { class: "v" }, v.ca_fingerprint), h("button", { class: "btn small", onclick: () => void copyText(v.ca_fingerprint) }, t("복사"))),
       h("div", { class: "org-kv" }, h("span", { class: "k" }, t("공개키")), h("code", { class: "v" }, v.ca_public), h("button", { class: "btn small", onclick: () => void copyText(v.ca_public) }, t("복사"))),
       h("div", { class: "org-kv" }, h("span", { class: "k" }, t("파일")), h("code", { class: "v" }, v.path))),

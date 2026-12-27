@@ -114,8 +114,7 @@ export function renderFleet(container: HTMLElement, ov: Overview, go: (serverId:
   clear(container);
   const servers = ov.servers.filter((s) => !s.jump_only).sort((a, b) => a.name.localeCompare(b.name));
   const title = h("div", { class: "db-titlebar" }, h("h1", {}, t("🧭 일괄 점검")), h("span", { class: "spacer" }));
-  const page = h("div", { class: "page fl-page" }, title,
-    h("div", { class: "sub" }, t("서버 여러 대를 차례로 점검해서 한 화면에 모아 봅니다. 읽기만 하며 서버를 바꾸지 않습니다. 고치는 것은 서버를 눌러 그 서버의 리포트에서 합니다.")));
+  const page = h("div", { class: "page fl-page" }, title);
   container.append(page);
   if (!servers.length) {
     page.append(h("div", { class: "muted" }, t("서버를 먼저 추가하세요.")));
@@ -180,8 +179,7 @@ export function renderFleet(container: HTMLElement, ov: Overview, go: (serverId:
       batch ? t("점검 중… {0}/{1}", batch.done, batch.total) : t("선택한 {0}대 점검 시작", picked!.size));
     const stop = batch ? h("button", { class: "btn ghost", type: "button", disabled: stopRequested, onclick: () => { stopRequested = true; paintControls(); } }, stopRequested ? t("멈추는 중…") : t("중지")) : null;
     const bar = batch ? h("div", { class: "fl-bar", title: `${batch.done}/${batch.total}` }, h("div", { class: "fl-bar-in", style: `width:${Math.round((batch.done / batch.total) * 100)}%` })) : null;
-    controls.append(h("div", { class: "fl-picks" }, ...boxes), h("div", { class: "fl-actions" }, ...[all, start, stop].filter((x): x is HTMLButtonElement => !!x)), ...(bar ? [bar] : []),
-      h("div", { class: "muted fl-note" }, t("서버마다 접속 한 번으로 읽고 {0}대씩 동시에 점검합니다. sudo 권한이 없는 서버는 관리자 권한이 필요한 항목이 '확인 못 함'으로 나옵니다. 결과는 '저장된 리포트'에도 남습니다.", PARALLEL)));
+    controls.append(h("div", { class: "fl-picks" }, ...boxes), h("div", { class: "fl-actions" }, ...[all, start, stop].filter((x): x is HTMLButtonElement => !!x)), ...(bar ? [bar] : []));
   };
 
   const paintTiles = () => {
@@ -209,7 +207,7 @@ export function renderFleet(container: HTMLElement, ov: Overview, go: (serverId:
     clear(matrix);
     const rs = [...results.values()];
     const cols = columns(rs);
-    matrix.append(h("div", { class: "db-card-h" }, t("서버 × 점검 영역")), h("div", { class: "muted fl-note" }, t("칸의 숫자는 문제·주의·확인 못 한 항목 수입니다. 칸을 누르면 그 서버의 리포트가 열립니다. 오탐·위험 감수로 표시한 항목은 뺍니다.")));
+    matrix.append(h("div", { class: "db-card-h" }, t("서버 × 점검 영역")));
     const head = h("tr", {}, h("th", {}, t("서버")), h("th", {}, t("점수")), ...cols.map((c) => h("th", {}, tr(c.title))), h("th", {}, t("점검")));
     const body = servers.map((s) => {
       const r = results.get(s.id);
@@ -258,7 +256,7 @@ export function renderFleet(container: HTMLElement, ov: Overview, go: (serverId:
       }
     }
     const list = [...groups.values()].sort((a, b) => GRADE_RANK[a.grade] - GRADE_RANK[b.grade] || b.servers.length - a.servers.length || a.title.localeCompare(b.title));
-    common.append(h("div", { class: "db-card-h" }, t("서버마다 나온 문제")), h("div", { class: "muted fl-note" }, t("같은 문제가 몇 대에서 나왔는지 모았습니다. 많은 서버에 공통인 것부터 보면 한 번에 줄일 수 있습니다.")));
+    common.append(h("div", { class: "db-card-h" }, t("서버마다 나온 문제")));
     if (!results.size) {
       common.append(h("div", { class: "muted fl-pad" }, t("점검한 서버가 없습니다. 위에서 서버를 고르고 점검을 시작하세요.")));
       return;

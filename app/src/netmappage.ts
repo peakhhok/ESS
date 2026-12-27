@@ -75,7 +75,7 @@ function build(page: HTMLElement, nav: NetmapNav) {
   };
   const panel = h("div", { class: "nm-panel" });
   const bar = h("div", { class: "nm-bar" });
-  page.append(h("div", { class: "nm-head" }, h("h2", {}, t("🗺 구성도")), h("div", { class: "muted" }, t("우리 기관의 네트워크 장비를 미리 그려 두는 화면입니다. 블록을 끌어다 놓고, 누르면 IP·메모를 적을 수 있습니다. 빈 곳을 끌면 여러 블록을 한꺼번에 고르고, 빈 곳을 우클릭한 채 끌면 화면이 움직이며, 블록을 우클릭한 채 다른 블록으로 끌면(또는 두 블록을 차례로 우클릭하면) 선이 이어집니다. 그림일 뿐 장비에는 아무것도 보내지 않습니다."))), bar, h("div", { class: "nm-main" }, canvas, panel));
+  page.append(h("div", { class: "nm-head" }, h("h2", {}, t("🗺 구성도"))), bar, h("div", { class: "nm-main" }, canvas, panel));
 
   // undo / redo: every change takes a snapshot of the drawing; quick successive changes (typing, nudging) share one step
   const snapState = () => JSON.stringify({ nodes: d.nodes, links: d.links });
@@ -507,8 +507,7 @@ function build(page: HTMLElement, nav: NetmapNav) {
       panel.append(h("button", { class: "btn small ghost nm-back", type: "button", onclick: () => { sel = null; multi = []; paint(); } }, t("← 장비 목록")), n.kind === "zone" ? zoneHead(n) : h("div", { class: "nm-p-h" }, h("b", {}, `${k.icon} ${t(k.label)}`)));
       if (n.kind === "label" || n.kind === "zone") {
         if (n.kind === "label") panel.append(text(t("글"), n.name, (v) => { n.name = v; }));
-        if (n.kind === "zone") panel.append(h("div", { class: "muted small" }, t("구역은 오른쪽 아래 모서리를 끌어서 크기를 바꿉니다. 층·전산실 같은 묶음을 표시할 때 씁니다.")),
-          zoneMembers(n),
+        if (n.kind === "zone") panel.append(zoneMembers(n),
           h("label", { class: "nm-sync", title: t("켜면 이 구역 안의 장비 위치에 구역 이름이 자동으로 들어갑니다. 장비를 밖으로 옮기면 빠집니다.") },
             h("input", { type: "checkbox", "data-act": "sync", checked: n.sync_location, onchange: (e: Event) => { n.sync_location = (e.target as HTMLInputElement).checked; changed(); paint(); } }),
             h("span", {}, t("구역 동기화 — 안의 장비 위치에 이 구역 이름 넣기"))));

@@ -8,7 +8,6 @@
 
 import { probeAdmin } from "./admin";
 import { bgRun } from "./bgtasks";
-import { isAirgap } from "./airgap";
 import { api, errText, type AccountKey, type SecurityRemedy, type SecurityRemedyParam, type ChangeReport, type Grade, type KeyInfo, type Overview, type ReportNote, type SecurityBaseline, type SavedReportInfo, type SecurityCheck, type SecurityEvidence, type SecurityReport, type ServerAccount } from "./api";
 import { adminProblem } from "./sshd";
 import { attachToAi } from "./aichat";
@@ -206,7 +205,7 @@ export function renderSecurity(container: HTMLElement, ov: Overview, go: (page: 
   if (!servers.some((s) => s.id === chosen)) chosen = lastPick[win ? "windows" : "linux"];
   if (!servers.length) {
     const page = h("div", { class: "page" }, ov.workspace ? null : osTabs(ov, hooks.repaint), h("h1", {}, title),
-      h("div", { class: "sub" }, win ? t("저장된 Windows 서버가 없습니다. 주소와 관리자 계정을 넣으면 설치 없이 점검합니다.") : t("서버를 먼저 추가하세요. 서버를 고르면 방화벽·SSH·계정·로그인 보호·업데이트·열린 포트를 한 번에 점검합니다.")),
+      h("div", { class: "sub" }, win ? t("저장된 Windows 서버가 없습니다. 주소와 관리자 계정을 넣으면 설치 없이 점검합니다.") : t("서버를 먼저 추가하세요.")),
       win ? h("button", { class: "btn small primary", type: "button", onclick: () => winEdit(undefined) }, t("Windows 서버 추가")) : null);
     container.append(page);
     return;
@@ -233,7 +232,7 @@ export function renderSecurity(container: HTMLElement, ov: Overview, go: (page: 
   };
   paintList();
   if (chosen && servers.some((s) => s.id === chosen)) void (savedMode ? openSaved(chosen) : open(chosen));
-  else mainEl.append(h("div", { class: "muted lg-pad" }, savedMode ? t("왼쪽에서 서버를 고르면 그 서버의 저장된 리포트 목록이 나옵니다. 점검할 때마다 자동으로 저장됩니다.") : win ? t("왼쪽에서 서버를 고르면 바로 점검합니다. KISA 2026 상세가이드의 Windows 서버 64개 항목을 읽기만 합니다.") : t("왼쪽에서 서버를 고르면 바로 점검합니다. (읽기만 하며 서버를 바꾸지 않습니다. KISA 항목을 확인하느라 디스크를 훑어보므로 몇 분 걸릴 수 있습니다)")));
+  else mainEl.append(h("div", { class: "muted lg-pad" }, savedMode ? t("왼쪽에서 서버를 고르세요.") : win ? t("왼쪽에서 서버를 고르세요.") : t("왼쪽에서 서버를 고르세요.")));
 
   /** Show the cached report if there is one, else run the check. */
   /** The account whose panel is open (kept open when the report is checked again after a change). */
@@ -268,8 +267,7 @@ export function renderSecurity(container: HTMLElement, ov: Overview, go: (page: 
     };
     mainEl.append(h("div", { class: "fw-head" },
       h("div", { class: "fw-title" }, t("{0} 의 저장된 리포트", server.name), h("span", { class: "muted" }, ` · ${t("{0}건", list.length)}`)),
-      h("span", { class: "spacer" }), list.length ? h("button", { class: "btn small danger", type: "button", onclick: () => void wipe() }, t("모두 지우기")) : null),
-      h("div", { class: "muted sr-saved-sub" }, t("서버를 점검할 때마다 그때의 점검표가 암호화되어 이 PC 에 저장됩니다(서버당 최대 300건, 넘으면 오래된 것부터 지움). 눌러서 그때의 점검표를 그대로 다시 봅니다.")));
+      h("span", { class: "spacer" }), list.length ? h("button", { class: "btn small danger", type: "button", onclick: () => void wipe() }, t("모두 지우기")) : null));
     if (!list.length) {
       mainEl.append(h("div", { class: "empty" }, h("div", {}, h("p", {}, h("b", {}, t("아직 저장된 리포트가 없습니다"))), h("p", {}, t("'보안 리포트 > 점검' 에서 이 서버를 점검하면 여기에 쌓입니다.")))));
       return;
@@ -680,8 +678,7 @@ export function renderSecurity(container: HTMLElement, ov: Overview, go: (page: 
           ...(["bad", "warn", "unknown", "info", "good"] as Grade[]).map((g) => h("span", { class: `pill ${g === "bad" ? "bad" : g === "warn" ? "warn" : g === "good" ? "ok" : ""}` }, `${GRADE[g].label} ${r[g]}`)),
           adj.waived ? h("span", { class: "pill sr-waived-pill" }, t("오탐·감수 {0}", adj.waived)) : null,
           h("label", { class: "sr-only muted" }, only, t(" 문제·주의·확인 못 한 것만 보기"))),
-        h("div", { class: "muted", style: "font-size:12px" }, r.standard ? t("점수는 판정한 항목 중 양호한 비율입니다. '직접 확인'(ℹ)과 확인 못 한 것은 넣지 않습니다. U- 번호가 붙은 항목은 KISA 2026 상세가이드의 Unix 서버 기준이며, 스스로 점검하는 용도이고 공식 평가 결과를 대신하지 않습니다.") + (ro ? "" : ` ${t("주의·문제 항목의 표시(⚠ ✕ ?)를 누르면 조치 완료·오탐·위험 감수로 표시하고 사유를 남길 수 있습니다.")}`) : r.ratio ? t("점수는 판정한 항목 중 양호한 비율입니다. '직접 확인'(ℹ)과 확인 못 한 것은 넣지 않습니다. KISA 2026 상세가이드의 W-01~W-64 기준이며 읽기만 합니다(Windows 가 보안 정책을 파일로만 내보내므로 서버의 임시 폴더에 잠깐 만들고 바로 지웁니다).") : ro ? t("점수는 문제 −12, 주의 −4 로 계산한 참고용 값입니다. 서버의 용도에 따라 '주의'가 괜찮은 경우도 있으니 항목별 설명을 읽어 보세요.") : t("점수는 문제 −12, 주의 −4 로 계산한 참고용 값입니다. 서버의 용도에 따라 '주의'가 괜찮은 경우도 있으니 항목별 설명을 읽어 보세요. 주의·문제 항목의 표시(⚠ ✕ ?)를 누르면 조치 완료·오탐·위험 감수로 표시하고 사유를 남길 수 있습니다."),
-          adj.waived ? h("span", { class: "sr-waived-note" }, t(" 오탐·위험 감수로 표시한 {0}개는 점수에서 뺐습니다 (원래 {1}점).", adj.waived, r.score)) : null)));
+        adj.waived ? h("div", { class: "muted sr-waived-note", style: "font-size:12px" }, t(" 오탐·위험 감수로 표시한 {0}개는 점수에서 뺐습니다 (원래 {1}점).", adj.waived, r.score)) : null));
     if (ro) mainEl.append(h("div", { class: "callout sr-saved-banner" }, t("🗂 저장된 리포트입니다 — {0} 에 점검한 그때의 모습이며, 지금 서버 상태와 다를 수 있습니다. 표시(조치 완료·오탐)나 계정 작업은 새로 점검한 화면에서 하세요.", new Date(at).toLocaleString())));
     if (confirmed.length) mainEl.append(h("div", { class: "callout ok sr-confirmed" }, t("✔ 조치 완료로 표시했던 {0}개가 이번 점검에서 더 이상 나오지 않습니다: {1}", confirmed.length, confirmed.map((n) => tr(n.title)).join(" · "))));
 
@@ -722,7 +719,6 @@ export function renderSecurity(container: HTMLElement, ov: Overview, go: (page: 
           h("div", { class: "sr-card-h" }, h("span", { class: `sr-dot ${worst}` }, GRADE[worst].icon), h("b", {}, tr(s.title)), h("span", { class: "muted" }, t(" {0}개 항목", s.checks.length))));
         if (!checks.length) card.append(h("div", { class: "muted sr-none" }, t("표시할 문제가 없습니다.")));
         for (const c of checks) card.append(row(c, s.id));
-        if (s.id === "updates" && !ro && !isAirgap()) card.append(h("div", { class: "muted sr-none" }, t("🛡 알려진 취약점(CVE)은 보안 리포트 → 🛡 취약점 메뉴에서 따로 조회합니다. 이 리포트는 인터넷에 접속하지 않습니다.")));
         body.append(card);
         if (s.id === "accounts" && (r.accounts ?? []).length) body.append(accountsCard(r.accounts, r, id, !!ro));
       }
@@ -809,8 +805,7 @@ export function renderSecurity(container: HTMLElement, ov: Overview, go: (page: 
       const reason = h("textarea", { class: "sr-reason", rows: 3, maxLength: 500, placeholder: t("사유 (예: 경유 서버라서 포트 전달이 필요함 · PostgreSQL 패키지 계정)") }) as HTMLTextAreaElement;
       reason.value = cur?.reason ?? "";
       const content = h("div", { class: "sr-markbox" },
-        h("div", { class: `sr-mark-t ${c.grade}` }, `${GRADE[c.grade].icon} ${tr(c.title)}`), ...radios, reason,
-        h("div", { class: "muted", style: "font-size:12px" }, t("이 표시는 이 PC 의 볼트에만 저장되며 서버는 바꾸지 않습니다. 항목 제목이 바뀌면(예: 새 계정이 생김) 새 항목으로 다시 나타납니다.")));
+        h("div", { class: `sr-mark-t ${c.grade}` }, `${GRADE[c.grade].icon} ${tr(c.title)}`), ...radios, reason);
       const actions: ModalAction[] = [{ label: t("저장"), kind: "primary", run: async () => { await api.setReportNote(id, sec, c.title, status, reason.value); } }];
       if (cur) actions.push({ label: t("표시 지우기"), kind: "danger", run: async () => { await api.setReportNote(id, sec, c.title, "", ""); } });
       actions.push({ label: t("취소"), kind: "ghost" });
@@ -865,8 +860,7 @@ export function renderSecurity(container: HTMLElement, ov: Overview, go: (page: 
           h("span", { class: `sr-ic ${BL[b.state].cls}${st ? ` noted ${st.cls}` : ""}` }, st ? st.icon : BL[b.state].icon),
           h("span", {}, tr(b.label), b.note ? h("span", { class: "muted" }, ` — ${tr(b.note)}`) : null, st ? h("span", { class: `sr-tag ${st.cls}` }, st.label) : null),
           go ? h("span", { class: "sr-go" }, "›") : null);
-      })),
-      h("div", { class: "muted sr-base-foot" }, t("이것만으로 완벽해지지는 않지만, 모두 ✓ 이면 흔한 공격 대부분은 막을 수 있는 기본 상태입니다. ? 는 문제가 없다는 뜻이 아니라 읽지 못했다는 뜻입니다.")));
+      })));
   }
 
   /** Scroll to the check (or account row) behind a checklist item and make it blink once. */
@@ -922,8 +916,7 @@ export function renderSecurity(container: HTMLElement, ov: Overview, go: (page: 
     const flagged = accts.filter((a) => a.flags.length).length;
     return h("div", { class: "sr-card sr-accts" },
       h("div", { class: "sr-card-h" }, h("span", { class: `sr-dot ${flagged ? "warn" : "good"}` }, flagged ? "⚠" : "✓"), h("b", {}, t("👤 계정 현황")), h("span", { class: "muted" }, t(" {0}개 · root, 일반 계정, 로그인 셸이 있는 계정", accts.length))),
-      h("div", { class: "sr-acct-wrap" }, h("table", { class: "sr-acct" }, h("thead", {}, head), h("tbody", {}, ...rows))),
-      h("div", { class: "muted sr-base-foot" }, r.privileged && !ro ? t("계정을 누르면 비고와 기록(로그인·프로세스·예약 작업·sudo·파일 등)이 펼쳐지고, 직접 판단해 잠그거나 삭제할 수 있습니다. ") : t("계정을 누르면 비고가 펼쳐집니다. "), t("모르는 계정이 있다면 직접 만든 것인지 꼭 확인하세요. 마지막 로그인은 터미널 접속만 기록됩니다(ESS 의 점검·파일 작업은 남지 않음). 키에 마우스를 올리면 지문(SHA256)이 보입니다.")));
+      h("div", { class: "sr-acct-wrap" }, h("table", { class: "sr-acct" }, h("thead", {}, head), h("tbody", {}, ...rows))));
   }
 }
 

@@ -173,7 +173,7 @@ export function createWinFirewall(hooks: { edit: (x: RdpHost) => void }) {
     rulesTable(x, e, d, table);
     const history = historyBox(e);
     if (history) el.append(history);
-    el.append(h("div", { class: "muted small" }, t("안전 장치: {0}", SAFE()), " ", t("Windows 가 원래 가진 규칙은 지우지 않고 끄고 켜기만 합니다. 나가는 연결 규칙은 다루지 않습니다.")));
+    el.append(h("div", { class: "muted small" }, t("안전 장치: {0}", SAFE()), " "));
   }
 
   return {
