@@ -868,7 +868,7 @@ fn whoami_via(j: &Jump, id: &str) -> Result<String, Error> {
 #[test]
 fn terminal_through_a_jump_host_reaches_the_target() {
     // The bastion only lets this key tunnel to the target's port and gives it no shell.
-    let Some(j) = jump(|port| Some(format!("restrict,port-forwarding,permitopen=\"127.0.0.1:{port}\"")), "") else { return };
+    let Some(j) = jump(|port| Some(format!("no-pty,no-X11-forwarding,no-agent-forwarding,permitopen=\"127.0.0.1:{port}\"")), "") else { return };
     assert_eq!(whoami_via(&j, &j.tid).unwrap(), j.target.user, "the shell must be the TARGET's user");
 }
 
@@ -893,7 +893,7 @@ fn a_jump_host_that_forbids_forwarding_gives_a_clear_error() {
 #[test]
 fn permitopen_on_the_jump_host_limits_where_the_key_can_go() {
     // Only some OTHER port is allowed: the tunnel to the target must be refused by the bastion.
-    let Some(j) = jump(|port| Some(format!("restrict,port-forwarding,permitopen=\"127.0.0.1:{}\"", port.wrapping_add(1))), "") else { return };
+    let Some(j) = jump(|port| Some(format!("no-pty,no-X11-forwarding,no-agent-forwarding,permitopen=\"127.0.0.1:{}\"", port.wrapping_add(1))), "") else { return };
     let err = whoami_via(&j, &j.tid).unwrap_err().to_string();
     assert!(err.contains("열어 주지 않았습니다"), "{err}");
 }
@@ -1807,7 +1807,9 @@ fn password_login_and_root_login_can_be_switched_back_on() {
     let r = go(SshdChange::RootLoginKeyOnly);
     assert_eq!(r.outcome, ChangeOutcome::Applied, "{r:?}");
     let conf = dropin(&fx);
-    assert!(conf.contains("PermitRootLogin prohibit-password") && !conf.contains("PermitRootLogin no"), "{conf}");
+    // (OpenSSH before 7.0 is written the old name)
+    let key_only = conf.contains("PermitRootLogin prohibit-password") || conf.contains("PermitRootLogin without-password");
+    assert!(key_only && !conf.contains("PermitRootLogin no"), "{conf}");
 }
 
 /// The recorder behind "기록 켜기": refused without administrator rights, installed with a first line written by its

@@ -485,14 +485,18 @@ fn take_value(t: &[&str], i: &mut usize) -> String {
     if t.get(*i) == Some(&"{") {
         let mut parts = Vec::new();
         *i += 1;
-        while *i < t.len() && t[*i] != "}" {
-            let w = t[*i].trim_matches(',');
+        while *i < t.len() {
+            // nft before 0.8 closes the brace right after the last word: `{ 80, 443}`
+            let last = t[*i].ends_with('}');
+            let w = t[*i].trim_end_matches('}').trim_matches(',');
             if !w.is_empty() {
                 parts.push(w.to_string());
             }
             *i += 1;
+            if last {
+                break;
+            }
         }
-        *i += 1;
         parts.join(",")
     } else {
         let v = t.get(*i).map(|w| w.trim_matches(',').to_string()).unwrap_or_default();
@@ -1012,7 +1016,7 @@ const IPT_REORDER_FN: &str = r#"reorder_ipt() {
 const NFT_REORDER_FN: &str = r#"reorder_nft() {
   _raw=$(command nft -a list chain $F $T $C 2>/dev/null | grep -v '^[[:space:]]*chain ')
   _want=" $* "
-  _slots=$(printf '%s\n' "$_raw" | sed -nE 's/.* # handle ([0-9]+)$/\1/p' | while read -r _h; do case "$_want" in *" $_h "*) echo "$_h";; esac; done)
+  _slots=$(printf '%s\n' "$_raw" | sed -nE 's/.* # handle ([0-9]+)$/\1/p' | while read -r _h; do case "$_want" in (*" $_h "*) echo "$_h";; esac; done)
   _n=0; for _slot in $_slots; do _n=$((_n+1)); done
   [ "$_n" = "$#" ] || fail ESS_ERR_CHANGED
   : > "$B/reorder.nft"
@@ -1511,7 +1515,8 @@ else on=1; fi
 saved=0
 if [ -n "$conf" ] && [ "$on" = 1 ]; then
   { echo '#!/usr/sbin/nft -f'; echo; echo 'flush ruleset'; echo; nft list ruleset; } > "$B/nft.persist" 2>/dev/null
-  if nft -c -f "$B/nft.persist" >/dev/null 2>&1; then
+  # nft before 0.8 has no -c (check only): the file is tried by loading it into an empty network of its own
+  if nft -c -f "$B/nft.persist" >/dev/null 2>&1 || { ! nft --help 2>&1 | grep -q -- --check && command -v unshare >/dev/null 2>&1 && unshare -n nft -f "$B/nft.persist" >/dev/null 2>&1; }; then
     [ -f "$conf.ess-bak" ] || cp -p "$conf" "$conf.ess-bak" 2>/dev/null
     if cat "$B/nft.persist" > "$conf" 2>/dev/null; then saved=1; echo "ESS_PERSISTED $conf"; fi
   fi
@@ -1891,6 +1896,9 @@ mod tests {
         assert_eq!(r("nft:17").action, "ALLOW");
         assert!(r("nft:17").to.contains("eth1"));
         assert!(!st.rules.iter().any(|r| r.text.contains("type filter")), "the chain's own lines are not rules");
+        // nft before 0.8 closes a set right after its last word: the rule was missing from the list
+        let old = parse_nft_rule("ip saddr 203.0.113.9 tcp dport { 80, 443} counter packets 0 bytes 0 drop # handle 5").unwrap();
+        assert_eq!((old.to.as_str(), old.action.as_str(), old.from.as_str()), ("80,443/tcp", "DENY", "203.0.113.9"));
     }
 
     #[test]
@@ -2127,8 +2135,8 @@ mod tests {
             eprintln!("skipped: needs root, unshare(2) and nft/iptables");
             return;
         }
-        // nft before 0.8 has no -c (check only): there the boot configuration is left as it is, and that is said
-        let keeps = sh("nft --help 2>&1").contains("check");
+        // nft before 0.8 has no -c (check only): there the file is tried in an empty network, which needs `unshare`
+        let keeps = sh("nft --help 2>&1").contains("check") || sh("command -v unshare").contains("unshare");
         let b = boxed(3);
         let etc = format!("{}/etc/nftables.conf", b.dir.path().display());
         std::fs::write(&etc, "#!/usr/sbin/nft -f\nflush ruleset\n").unwrap();

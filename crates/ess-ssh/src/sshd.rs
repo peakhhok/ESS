@@ -284,7 +284,8 @@ pub(crate) fn assess(eff: &[(String, String)]) -> Vec<Finding> {
         ));
     }
     if let Some(m) = first(eff, "authenticationmethods") {
-        if m != "any" {
+        // every way in asks for two or more (`publickey password` — either one — is not a combination)
+        if m != "any" && m.split_whitespace().all(|l| l.contains(',')) {
             out.push(f(Level::Info, "인증 방식을 조합해서 요구함", &format!("AuthenticationMethods {m} — 한 가지만으로는 들어올 수 없습니다.")));
         }
     }
@@ -577,11 +578,24 @@ impl LoginMethod {
         t.push_str(&format!("# ess-login-end {user}\n"));
         t
     }
+    /// The `AuthenticationMethods` that mean what `any` means for this method, for an sshd without `any`.
+    fn instead_of_any(self) -> &'static str {
+        match self {
+            LoginMethod::Key => "publickey",
+            LoginMethod::Password => "password",
+            LoginMethod::Either => "publickey password",
+            LoginMethod::Both => "publickey,password",
+        }
+    }
     /// What `sshd -T -C user=…` must print afterwards (`grep -ixE` patterns).
     fn expected(self) -> Vec<String> {
         self.directives()
             .iter()
-            .map(|(k, v)| format!("{} {}", k.to_ascii_lowercase(), ere_escape(v)))
+            .map(|(k, v)| match (*k, *v) {
+                // before OpenSSH 7.4 the file names the methods instead (see `OLD_ANY_FN`)
+                ("AuthenticationMethods", "any") => format!("authenticationmethods (any|{})", self.instead_of_any()),
+                _ => format!("{} {}", k.to_ascii_lowercase(), ere_escape(v)),
+            })
             .collect()
     }
     /// Can the login the app itself uses (`with_key`: a key, otherwise the password) still get in?
@@ -593,6 +607,21 @@ impl LoginMethod {
             LoginMethod::Both => false,
         }
     }
+}
+
+/// OpenSSH before 7.4 has no `AuthenticationMethods any`: in the accounts' blocks it becomes the list that
+/// means the same (space-separated methods are alternatives).
+fn old_any_lines() -> String {
+    let arms: String = [LoginMethod::Key, LoginMethod::Password, LoginMethod::Either].iter().map(|m| format!("{}) _a='{}';; ", m.word(), m.instead_of_any())).collect();
+    format!(
+        r##"case "$("$S" -V 2>&1)" in *OpenSSH_[1-6].*|*OpenSSH_7.[0-3]*)
+  _m=; while IFS= read -r _l || [ -n "$_l" ]; do
+    case "$_l" in "# ess-login-end "*) _m=;; "# ess-login "*) _m=${{_l##* }};; "    AuthenticationMethods any") _a=any; case "$_m" in {arms}esac; _l="    AuthenticationMethods $_a";; esac
+    printf '%s\n' "$_l"
+  done < "$F.new" > "$F.tmp" && mv "$F.tmp" "$F.new";;
+esac
+"##
+    )
 }
 
 /// The group every account ESS makes for the organization joins. A server that limits logins with
@@ -1114,6 +1143,7 @@ fn apply_payload(paths: &Paths, user: &str, change: &Plan) -> String {
     } else {
         ""
     };
+    let old_any = old_any_lines();
     let lock_tail = r#"if [ -s "$F.lock" ]; then { head -n 1 "$F.new"; echo '# ESS-LOCK-BEGIN'; cat "$F.lock"; echo '# ESS-LOCK-END'; tail -n +2 "$F.new"; } > "$F.tmp"; mv "$F.tmp" "$F.new"; fi
 rm -f "$F.lock"
 "#;
@@ -1138,7 +1168,9 @@ org_split() {{ sed -e '/^# ESS-ORG-BEGIN/,/^# ESS-ORG-END/d' "$F.new" > "$F.tmp"
 lock_split() {{ sed -e '/^# ESS-LOCK-BEGIN/,/^# ESS-LOCK-END/d' "$F.new" > "$F.tmp"; sed -n '/^# ESS-LOCK-BEGIN/,/^# ESS-LOCK-END/p' "$F.new" | sed -e '1d;$d' > "$F.lock"; mv "$F.tmp" "$F.new"; }}
 login_split() {{ sed -e '/^# ESS-LOGIN-BEGIN/,/^# ESS-LOGIN-END/d' "$F.new" > "$F.tmp"; sed -n '/^# ESS-LOGIN-BEGIN/,/^# ESS-LOGIN-END/p' "$F.new" | sed -e '1d;$d' > "$F.login"; mv "$F.tmp" "$F.new"; }}
 login_drop() {{ [ -f "$F.login" ] || return 0; _skip=0; : > "$F.login.t"; while IFS= read -r _l || [ -n "$_l" ]; do case "$_l" in "# ess-login $1 "*) _skip=1;; esac; [ "$_skip" = 1 ] || printf '%s\n' "$_l" >> "$F.login.t"; case "$_l" in "# ess-login-end $1") _skip=0;; esac; done < "$F.login"; mv "$F.login.t" "$F.login"; }}
-{login_guard}{STRIP_LIST_FN}{adv_head}{org_head}{lock_head}{login_head}{set}{lock_tail}{adv_tail}chmod 644 "$F.new"
+{login_guard}{STRIP_LIST_FN}{adv_head}{org_head}{lock_head}{login_head}{set}{lock_tail}{adv_tail}{old_any}# OpenSSH before 7.0 knows prohibit-password only by its old name
+case "$("$S" -V 2>&1)" in *OpenSSH_[1-6].*) sed 's/^\([[:space:]]*PermitRootLogin[[:space:]]*\)prohibit-password/\1without-password/' "$F.new" > "$F.tmp" && mv "$F.tmp" "$F.new";; esac
+chmod 644 "$F.new"
 mv "$F.new" "$F"
 "##
         )
