@@ -380,6 +380,8 @@ export interface Overview {
   servers: Server[];
   /** Ids of servers whose sudo password is kept in the vault. */
   sudo_servers: string[];
+  /** Servers whose root password is stored (for a `sudo` that asks for it). */
+  root_servers?: string[];
   keys: KeyInfo[];
   settings: Settings;
   /** 커스텀 명령어, in the order shown. */
@@ -792,6 +794,8 @@ export interface SecurityReport {
   kernel: string | null;
   /** Set when the release no longer gets security updates (absent on reports saved before this). */
   eol?: string;
+  /** `sudo` on this server asks for root's password (openSUSE, SLES). */
+  asks_root?: boolean;
   score: number;
   /** The score is the share of judged items that pass (a Windows report), not points taken off. */
   ratio?: boolean;
@@ -1152,6 +1156,7 @@ export const api = {
   sshdRegisterSudo: (serverId: string, sudoPassword: string | null, useLoginPassword: boolean) =>
     invoke<SshdStatus>("sshd_register_sudo", { serverId, sudoPassword, useLoginPassword }),
   setSudo: (serverId: string, password: string | null) => invoke<void>("set_sudo", { serverId, password }),
+  setRoot: (serverId: string, password: string | null) => invoke<void>("set_root", { serverId, password }),
   sshdForgetSudo: (serverId: string) => invoke<void>("sshd_forget_sudo", { serverId }),
   accountInfo: (serverId: string, name: string) => invoke<AccountInfo>("account_info", { serverId, name, sudoPassword: null }),
   accountHistory: (serverId: string, name: string) => invoke<AccountInfoSection[]>("account_history", { serverId, name, sudoPassword: null }),

@@ -373,6 +373,10 @@ pub struct VaultData {
     /// never sent to the UI).
     #[serde(default)]
     pub sudo: std::collections::HashMap<String, Secret>,
+    /// Root passwords the user chose to keep, by server id: given only where `sudo` asks for root's password
+    /// (openSUSE, SLES). Never sent to the UI.
+    #[serde(default)]
+    pub root: std::collections::HashMap<String, Secret>,
     /// Accounts the user registered per server (id → accounts), with their passwords. Encrypted with the vault,
     /// never sent to the UI as a value.
     #[serde(default)]
@@ -765,6 +769,7 @@ impl VaultData {
             return Err(Error::NotFound(format!("server {id}")));
         }
         self.sudo.remove(id);
+        self.root.remove(id);
         self.accounts.remove(id);
         self.report_notes.retain(|n| n.server_id != id);
         self.vuln_reports.retain(|r| r.server_id != id);

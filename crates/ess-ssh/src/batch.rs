@@ -601,7 +601,7 @@ pub async fn batch_run(server: &Server, key: &KeyEntry, via: &[Hop], sudo: Optio
         let script = crate::cwd::lf(&script_for(spec, run_id, staged.as_deref())?);
         let mut reader = Reader::new(save, spec.admin);
         let gave = if spec.admin {
-            let (command, stdin) = root_command(&script, password);
+            let (command, stdin) = root_command(&script, password.as_ref().map(|p| p.as_str()));
             run_into(&h, &command, &stdin, idle, &mut reader).await?;
             !stdin.is_empty()
         } else {

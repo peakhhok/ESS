@@ -134,7 +134,7 @@ impl Backup {
             servers: d.servers.len(),
             keys: d.keys.iter().filter(|k| k.is_key()).count(),
             passwords: d.keys.iter().filter(|k| k.is_password()).count(),
-            sudo: d.sudo.len(),
+            sudo: d.sudo.len() + d.root.len(),
             accounts: d.accounts.values().map(Vec::len).sum(),
             history: d.history.len(),
             report_notes: d.report_notes.len(),
@@ -177,6 +177,7 @@ fn build(data: &VaultData, opts: BackupOptions, org: Option<OrgBlob>, password: 
     }
     if opts.sudo {
         part.sudo = data.sudo.clone();
+        part.root = data.root.clone();
         // the passwords of accounts registered on servers go with the stored `sudo` passwords (the same "saved passwords" choice)
         part.accounts = data.accounts.clone();
     }
@@ -324,6 +325,12 @@ pub fn merge(vault: &mut VaultData, backup: Backup, opts: MergeOptions) -> Merge
     for (id, pw) in b.sudo {
         if known_servers.contains(&id) && !vault.sudo.contains_key(&id) {
             vault.sudo.insert(id, pw);
+            r.sudo_added += 1;
+        }
+    }
+    for (id, pw) in b.root {
+        if known_servers.contains(&id) && !vault.root.contains_key(&id) {
+            vault.root.insert(id, pw);
             r.sudo_added += 1;
         }
     }
@@ -502,6 +509,15 @@ mod tests {
         assert_eq!((s.servers, s.keys, s.sudo, s.history), (1, 1, 1, 1));
         let s = open(&create_with_params(&d, BackupOptions { keys: true, ..Default::default() }, "pw", 1, fast()).unwrap(), "pw").unwrap().summary();
         assert_eq!((s.keys, s.sudo, s.history), (1, 0, 0));
+        // a root password goes along with the saved passwords, and only then
+        d.root.insert(sid.clone(), Secret::new("r00t-s3cret"));
+        let with = open(&create_with_params(&d, all, "pw", 1, fast()).unwrap(), "pw").unwrap();
+        assert_eq!(with.summary().sudo, 2);
+        let mut fresh = VaultData::default();
+        merge(&mut fresh, with, MergeOptions { settings: false });
+        assert_eq!(fresh.root.get(&sid).map(|p| p.expose()), Some("r00t-s3cret"));
+        let without = open(&create_with_params(&d, BackupOptions { keys: true, ..Default::default() }, "pw", 1, fast()).unwrap(), "pw").unwrap();
+        assert_eq!(without.summary().sudo, 0);
     }
 
     #[test]

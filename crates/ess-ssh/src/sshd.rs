@@ -1327,7 +1327,7 @@ pub(crate) async fn run_root(
         Gate::Run(p) => p,
         Gate::Blocked(a) => return Ok(RootRun::NoAdmin(a)),
     };
-    let (command, stdin) = root_command(payload, password);
+    let (command, stdin) = root_command(payload, password.as_ref().map(|p| p.as_str()));
     let mut out = run(handle, &command, &stdin, timeout).await?;
     out.stdout = payload_output(&out.stdout).to_string();
     let rc = out.stdout.lines().rev().find_map(|l| l.strip_prefix("ESS_RC=")).and_then(|v| v.trim().parse::<i32>().ok());

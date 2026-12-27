@@ -3814,3 +3814,57 @@ fn a_wrong_sudo_password_is_one_failed_login() {
 fn a_wrong_sudo_password_on_a_terminal_is_one_failed_login() {
     counts_once("Defaults:{u} requiretty\n");
 }
+
+/// Puts root's password entry back as it was, however the test ends.
+struct RootPassword(String);
+
+impl RootPassword {
+    fn set(password: &str) -> Self {
+        let out = Command::new("getent").args(["shadow", "root"]).output().unwrap();
+        let before = String::from_utf8(out.stdout).unwrap().split(':').nth(1).unwrap_or("*").to_string();
+        sh(&format!("echo 'root:{password}' | chpasswd"));
+        RootPassword(before)
+    }
+}
+
+impl Drop for RootPassword {
+    fn drop(&mut self) {
+        let _ = Command::new("usermod").args(["-p", &self.0, "root"]).status();
+    }
+}
+
+/// openSUSE and SLES: `sudo` asks for root's password, not the account's own.
+#[test]
+fn a_sudo_that_asks_for_roots_password_gets_the_kept_root_password() {
+    const ROOT_PW: &str = "Root-pass-9";
+    let Some(fx) = change_fixture() else { return };
+    let rule = format!("/etc/sudoers.d/ess-test-{}", fx.sshd.user);
+    std::fs::write(&rule, format!("Defaults:{u} rootpw\n{u} ALL=(ALL) ALL\n", u = fx.sshd.user)).unwrap();
+    let _root = RootPassword::set(ROOT_PW);
+    let id = fx.server.id.clone();
+    let probe = |typed: Option<&str>, root: Option<&str>| {
+        ess_ssh::forget_sudo(&id);
+        ess_ssh::set_root_password(&id, root);
+        rt().block_on(ess_ssh::admin_probe(&fx.server, &fx.key, &[], typed, Timeouts::default())).unwrap()
+    };
+    assert_eq!(probe(Some(SUDO_PW), None), ess_ssh::Admin::WrongPassword, "the account's own is not what is asked for");
+    assert!(ess_ssh::sudo_asks_root(&id));
+    assert_eq!(probe(Some(SUDO_PW), Some(ROOT_PW)), ess_ssh::Admin::Sudo, "the kept root password goes to the root question");
+    assert_eq!(probe(None, Some(ROOT_PW)), ess_ssh::Admin::Sudo, "no password of its own is needed");
+    assert_eq!(probe(None, None), ess_ssh::Admin::NeedPassword);
+    assert_eq!(probe(Some(ROOT_PW), None), ess_ssh::Admin::Sudo, "root's password kept as the sudo password keeps working");
+    assert_eq!(probe(None, Some("Wrong-pass-9")), ess_ssh::Admin::WrongPassword);
+
+    // the report is made with administrator rights, and says whose password this server wants
+    ess_ssh::forget_sudo(&id);
+    ess_ssh::set_root_password(&id, Some(ROOT_PW));
+    let report = rt().block_on(ess_ssh::security_report(&fx.server, &fx.key, &[], None, Timeouts::default())).unwrap();
+    assert!(report.privileged, "{:?} {:?}", report.admin, report.notes);
+    assert!(report.asks_root);
+
+    // where `sudo` asks for the account's own password, a root password is never sent
+    std::fs::write(&rule, format!("{u} ALL=(ALL) ALL\n", u = fx.sshd.user)).unwrap();
+    assert_eq!(probe(Some(SUDO_PW), Some("Wrong-pass-9")), ess_ssh::Admin::Sudo);
+    assert!(!ess_ssh::sudo_asks_root(&id));
+    ess_ssh::set_root_password(&id, None);
+}

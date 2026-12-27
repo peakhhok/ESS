@@ -13,6 +13,7 @@ fn report_of(sections: Vec<(&str, Vec<Check>)>) -> SecurityReport {
         privileged: true,
         os: None,
         kernel: None,
+        asks_root: false,
         eol: None,
         score: 0,
         ratio: false,

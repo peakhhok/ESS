@@ -196,6 +196,8 @@ pub struct Overview {
     pub servers: Vec<Server>,
     /// Ids of servers whose `sudo` password is stored (the password itself never leaves the vault).
     pub sudo_servers: Vec<String>,
+    /// Ids of servers whose root password is stored.
+    pub root_servers: Vec<String>,
     pub keys: Vec<KeyInfo>,
     pub settings: Settings,
     /// 커스텀 명령어, in the order shown.
@@ -685,6 +687,7 @@ impl Service {
             self.activity_in(v, "vault", "볼트를 잠갔습니다", None);
         }
         g.vault = None; // Vault's Drop zeroizes the data-encryption key and secrets
+        ess_ssh::forget_root_passwords();
         g.backup_file = None;
         g.backup_open = None;
         g.lock_requested = false;
@@ -809,7 +812,7 @@ impl Service {
             drop(conns);
             org.sort_by(|a, b| a.name.cmp(&b.name));
             servers.extend(org);
-            Ok(Overview { servers, sudo_servers: servers_with_sudo_password(&v.data), keys, settings: v.data.settings.clone(), commands: v.data.commands.clone(), consoles: v.data.consoles.clone(), rdp: v.data.rdp_infos(), sandboxes: v.data.sandboxes.clone(), workspace: v.is_ephemeral() })
+            Ok(Overview { servers, sudo_servers: servers_with_sudo_password(&v.data), root_servers: v.data.root.keys().cloned().collect(), keys, settings: v.data.settings.clone(), commands: v.data.commands.clone(), consoles: v.data.consoles.clone(), rdp: v.data.rdp_infos(), sandboxes: v.data.sandboxes.clone(), workspace: v.is_ephemeral() })
         })
     }
 
@@ -2231,7 +2234,7 @@ impl Service {
     /// passwords of password-type entries. (Private keys are caught by their own armour.)
     pub fn ai_secrets(&self) -> Result<zeroize::Zeroizing<Vec<String>>> {
         self.with_vault(|v| {
-            let mut out: Vec<String> = v.data.sudo.values().map(|p| p.expose().to_string()).collect();
+            let mut out: Vec<String> = v.data.sudo.values().chain(v.data.root.values()).map(|p| p.expose().to_string()).collect();
             out.extend(v.data.keys.iter().filter(|k| k.is_password()).map(|k| k.private_openssh.expose().to_string()));
             // registered accounts' passwords (the sudo password is the login account's own) and the ones waiting to be applied
             for a in v.data.accounts.values().flatten() {
@@ -2272,6 +2275,29 @@ impl Service {
             }
             v.save(&self.path)
         })
+    }
+
+    /// The kept root password of a server: for a `sudo` that asks for root's password.
+    pub fn root_password(&self, server_id: &str) -> Result<Option<zeroize::Zeroizing<String>>> {
+        self.with_vault(|v| Ok(v.data.root.get(server_id).map(|p| zeroize::Zeroizing::new(p.expose().to_string()))))
+    }
+
+    /// Keep (`Some`) or forget (`None`) a server's root password.
+    pub fn set_root_password(&self, server_id: &str, password: Option<&str>) -> Result<()> {
+        let password = password.filter(|p| !p.is_empty());
+        let r = self.with_vault_mut(|v| {
+            v.data.server(server_id)?;
+            match password {
+                Some(p) => {
+                    v.data.root.insert(server_id.to_string(), ess_core::model::Secret::new(p));
+                }
+                None => {
+                    v.data.root.remove(server_id);
+                }
+            }
+            v.save(&self.path)
+        });
+        self.logged(r, "server", if password.is_some() { "root 비밀번호를 저장했습니다" } else { "저장해 둔 root 비밀번호를 지웠습니다" }, Some(server_id))
     }
 
     pub fn set_sudo_password(&self, server_id: &str, password: Option<&str>) -> Result<()> {
@@ -3809,6 +3835,15 @@ mod tests {
         let ov = s.overview().unwrap();
         assert_eq!(ov.sudo_servers, vec![a.clone()]);
         assert!(!serde_json::to_string(&ov).unwrap().contains("sudo-pw"), "never sent to the UI");
+        assert!(s.set_root_password("nope", Some("x")).is_err());
+        s.set_root_password(&a, Some("root-pw-9")).unwrap();
+        let with_root = s.overview().unwrap();
+        assert_eq!(with_root.root_servers, vec![a.clone()]);
+        assert!(!serde_json::to_string(&with_root).unwrap().contains("root-pw-9"), "never sent to the UI");
+        assert!(s.ai_secrets().unwrap().iter().any(|x| x == "root-pw-9"), "never sent to an AI");
+        assert_eq!(s.root_password(&a).unwrap().as_deref().map(String::as_str), Some("root-pw-9"));
+        s.set_root_password(&a, None).unwrap();
+        assert!(s.root_password(&a).unwrap().is_none() && s.overview().unwrap().root_servers.is_empty());
         // survives lock/unlock
         s.lock().unwrap();
         s.unlock("a-long-password").unwrap();

@@ -78,6 +78,9 @@ pub struct SecurityReport {
     /// Set when the release no longer gets security updates: shown at the top of the report.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub eol: Option<String>,
+    /// `sudo` on this server asks for root's password, not the account's own (openSUSE, SLES).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub asks_root: bool,
     /// 0..=100, rough: Bad −12, Warn −4. Only a guide to what to look at first.
     pub score: u8,
     /// The score is the share of judged items that pass (the Windows report), not points taken off.
@@ -437,6 +440,11 @@ if ! have apt-get; then
     _repos=$($T zypper --no-refresh -q lr -E 2>/dev/null | grep -c '^ *[0-9]')
     [ "$_repos" -gt 0 ] && _o=$($T zypper --no-refresh -q list-updates 2>/dev/null) && _n=$(printf '%s\n' "$_o" | grep -c '^v ')
     if [ -n "$_n" ]; then _o=$($T zypper --no-refresh -q list-patches --category security 2>/dev/null) && _s=$(printf '%s\n' "$_o" | grep -c '| security '); fi
+    # repositories without any security patch information (an unregistered SLES) can not say there is none to install
+    if [ "$_s" = 0 ] && [ "$_n" != 0 ]; then
+      _o=$($T zypper --no-refresh -q patches 2>/dev/null)
+      printf '%s\n' "$_o" | grep -q '| security ' || _s=
+    fi
   elif have pacman; then
     if ls /var/lib/pacman/sync/*.db >/dev/null 2>&1; then _n=$($T pacman -Qu 2>/dev/null | grep -c .); fi
   elif have apk; then
@@ -2557,6 +2565,7 @@ pub(crate) fn build_report(
         privileged,
         os: facts.os.clone(),
         kernel: facts.kernel.clone(),
+        asks_root: false,
         eol: facts.os_id.as_deref().zip(facts.os_version.as_deref()).and_then(|(id, v)| eol_note(id, v)).map(str::to_string),
         score,
         ratio: false,
@@ -2649,7 +2658,8 @@ pub async fn security_report(
     let mut notes = Vec::new();
     if !privileged {
         notes.push(match &admin {
-            Admin::NeedPassword => "관리자 권한 없이 읽을 수 있는 것만 점검했습니다. 계정 관리에서 접속 계정의 비밀번호를 보관해 두면 방화벽·계정·sudo 설정·로그까지 전체를 점검합니다.".to_string(),
+            Admin::NeedPassword if crate::sudo::sudo_asks_root(&server.id) => "관리자 권한 없이 읽을 수 있는 것만 점검했습니다. 이 서버의 sudo 는 root 비밀번호를 요구합니다. 서버 편집에서 root 비밀번호를 보관해 두면 방화벽·계정·sudo 설정·로그까지 전체를 점검합니다.".to_string(),
+            Admin::NeedPassword => "관리자 권한 없이 읽을 수 있는 것만 점검했습니다. 서버 편집에서 sudo 비밀번호를 보관해 두면 방화벽·계정·sudo 설정·로그까지 전체를 점검합니다.".to_string(),
             a => format!("{} 관리자 권한 없이 읽을 수 있는 것만 점검했습니다.", admin_text(a)),
         });
     }
@@ -2672,6 +2682,7 @@ pub async fn security_report(
         notes.push("KISA 항목(U-01~U-67)은 점검 스크립트가 끝까지 돌지 않아 이번에는 빠졌습니다. 다시 점검해 보세요.".to_string());
     }
     let mut report = build_report(&parse_facts(&out), ssh.as_ref(), fw.as_ref(), admin, privileged, &server.user, notes);
+    report.asks_root = crate::sudo::sudo_asks_root(&server.id);
     crate::merge::put_together(&mut report, kisa);
     without_sudo(&mut report, &parse_facts(&out));
     Ok(report)
@@ -3705,12 +3716,31 @@ ESS_REPOSIG=deb [trusted=yes] http://x.example/repo ./\nESS_AUDITD=missing\nESS_
         assert!(!p.detail.contains("BEGIN"), "key content is never shown");
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn zypper_without_patch_information_does_not_say_no_security_update_waits() {
+        let block = &SCRIPT[SCRIPT.find("if ! have apt-get; then\n").unwrap()..SCRIPT.find("# package sources that are used without").unwrap()];
+        let security = |patches: &str, needed: &str| {
+            let fake = format!(
+                "T=; have() {{ [ \"$1\" = zypper ]; }}\nzypper() {{ case \"$*\" in *' lr '*) echo '1 | repo';; *list-updates*) echo 'v | repo | pkg';; *list-patches*) printf '%s' '{needed}';; *' patches') printf '%s' '{patches}';; esac; }}\n"
+            );
+            let out = std::process::Command::new("sh").arg("-c").arg(fake + block).output().unwrap();
+            let out = String::from_utf8_lossy(&out.stdout).into_owned();
+            assert!(out.contains("ESS_UPG_N=1"), "{out}");
+            out.lines().find_map(|l| l.strip_prefix("ESS_UPG_SEC=")).map(str::to_string)
+        };
+        assert_eq!(security("", ""), None, "an unregistered SLES: nothing to tell them apart by");
+        assert_eq!(security("repo | p-1 | recommended | low", ""), None);
+        assert_eq!(security("repo | p-1 | security | low | --- | applied", "").as_deref(), Some("0"));
+        assert_eq!(security("", "repo | p-2 | security | important | --- | needed").as_deref(), Some("1"));
+    }
+
     #[test]
     fn end_of_life_systems_are_named_and_supported_ones_are_left_alone() {
-        for (id, v) in [("ubuntu", "18.04"), ("ubuntu", "23.10"), ("debian", "10"), ("debian", "11"), ("centos", "7"), ("centos", "8"), ("rhel", "7.9"), ("fedora", "38"), ("fedora", "43"), ("ubuntu", "25.10"), ("ol", "7.9"), ("amzn", "2"), ("amzn", "2018.03"), ("opensuse-leap", "15.6"), ("alpine", "3.21.4")] {
+        for (id, v) in [("ubuntu", "18.04"), ("ubuntu", "23.10"), ("debian", "10"), ("debian", "11"), ("centos", "7"), ("centos", "8"), ("rhel", "7.9"), ("fedora", "38"), ("fedora", "43"), ("ubuntu", "25.10"), ("ol", "7.9"), ("amzn", "2"), ("amzn", "2018.03"), ("opensuse-leap", "15.6"), ("alpine", "3.21.4"), ("sles", "12.5"), ("sles", "15.6"), ("sles", "15"), ("sles_sap", "15.5")] {
             assert!(eol_note(id, v).is_some(), "{id} {v}");
         }
-        for (id, v) in [("ubuntu", "22.04"), ("ubuntu", "24.04"), ("debian", "12"), ("debian", "13"), ("centos", "9"), ("rhel", "8.10"), ("rhel", "9.4"), ("fedora", "44"), ("arch", ""), ("alpine", "3.22.1"), ("alpine", ""), ("ol", "8.10"), ("amzn", "2023"), ("opensuse-leap", "16.0"), ("ubuntu", "")] {
+        for (id, v) in [("ubuntu", "22.04"), ("ubuntu", "24.04"), ("debian", "12"), ("debian", "13"), ("centos", "9"), ("rhel", "8.10"), ("rhel", "9.4"), ("fedora", "44"), ("arch", ""), ("alpine", "3.22.1"), ("alpine", ""), ("ol", "8.10"), ("amzn", "2023"), ("opensuse-leap", "16.0"), ("ubuntu", ""), ("sles", "15.7"), ("sles", "16.0"), ("sles", "")] {
             assert!(eol_note(id, v).is_none(), "{id} {v}");
         }
         assert!(eol_note("ubuntu", "20.04").unwrap().contains("ESM"));

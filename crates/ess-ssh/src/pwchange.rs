@@ -53,7 +53,7 @@ async fn set_on(handle: &Session, user: &str, password: &str, sudo_password: Opt
         Gate::Blocked(a) => return Ok(Step::Refused(admin_text(&a))),
     };
     let mut stdin = Zeroizing::new(Vec::<u8>::new());
-    stdin.extend_from_slice(admin.unwrap_or("").as_bytes());
+    stdin.extend_from_slice(admin.as_ref().map_or("", |p| p.as_str()).as_bytes());
     stdin.push(b'\n');
     stdin.extend_from_slice(format!("{user}:{password}\n").as_bytes());
     let out = run(handle, &crate::sshd::sh_c(SCRIPT), &stdin, timeout).await?;
@@ -160,7 +160,7 @@ async fn hash_of(handle: &Session, user: &str, sudo_password: Option<&str>, time
         Gate::Blocked(_) => return Ok(None),
     };
     let mut stdin = Zeroizing::new(Vec::<u8>::new());
-    stdin.extend_from_slice(admin.unwrap_or("").as_bytes());
+    stdin.extend_from_slice(admin.as_ref().map_or("", |p| p.as_str()).as_bytes());
     stdin.push(b'\n');
     stdin.extend_from_slice(format!("{user}\n").as_bytes());
     let out = run(handle, &crate::sshd::sh_c(HASH_SCRIPT), &stdin, timeout).await?;

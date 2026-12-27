@@ -1291,6 +1291,7 @@ fn report(f: &Facts, fw: Option<&FirewallStatus>, admin: Admin, privileged: bool
         privileged,
         os: f.os.clone(),
         kernel: f.kernel.clone(),
+        asks_root: false,
         eol: None,
         score,
         ratio: true,

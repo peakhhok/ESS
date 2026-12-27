@@ -1263,7 +1263,7 @@ function closeSession(id: string) {
 // ---- context menus (multi-session) -------------------------------------------------------
 
 /** A server that came from an organization login (memory only, never in the vault). */
-const isOrgServer = (s: Server) => s.id.startsWith("org:");
+export const isOrgServer = (s: Server) => s.id.startsWith("org:");
 
 /** The collapsed "SSH 설정" entry shared by the server and tab menus. */
 function sshEntry(server: Server, back: () => void, startOpen = false) {
@@ -1767,12 +1767,48 @@ export async function serverDialog(existing?: Server, preset: { jumpOnly?: boole
   const fixedVia = !existing && !isJump ? preset.via ?? null : null;
   const viaName = fixedVia ? ov.servers.find((x) => x.id === fixedVia)?.name ?? "" : "";
 
+  // Passwords ESS keeps for administrator work. The stored values never come back to the screen.
+  const keptSudo = !!existing && ov.sudo_servers.includes(existing.id);
+  const keptRoot = !!existing && !!ov.root_servers?.includes(existing.id);
+  const sudoPw = h("input", { type: "password", autocomplete: "off", id: "srv-sudo-pw" }) as HTMLInputElement;
+  const rootPw = h("input", { type: "password", autocomplete: "off", id: "srv-root-pw", placeholder: keptRoot ? t("저장돼 있음 — 바꿀 때만 입력") : t("비워도 됩니다") }) as HTMLInputElement;
+  const rootClear = h("input", { type: "checkbox", id: "srv-root-clear" }) as HTMLInputElement;
+  const sudoHint = () => { sudoPw.placeholder = keptSudo ? t("저장돼 있음 — 바꿀 때만 입력") : activeKeys.find((k) => k.id === key.value)?.kind === "password" ? t("비워 두면 로그인 비밀번호를 씁니다") : t("이 계정의 비밀번호"); };
+  sudoHint();
+  key.addEventListener("change", sudoHint);
+  const passwords = existing?.ask_login ? null : h("div", {},
+    h("div", { class: "row" },
+      field(t("계정 비밀번호 (sudo)"), sudoPw, t("관리자 작업(sudo)에 씁니다. 서버의 비밀번호를 바꾸는 것이 아니라 ESS 가 암호화해 보관하는 것입니다.")),
+      field(t("root 비밀번호 (선택)"), rootPw, t("openSUSE·SLES 처럼 sudo 가 root 비밀번호를 요구하는 서버에서만 씁니다."))),
+    keptRoot ? h("label", { class: "check", style: "display:flex;gap:8px;margin:-4px 0 10px" }, rootClear, h("span", {}, t("저장한 root 비밀번호 지우기"))) : null);
+  const keepPasswords = async (id: string) => {
+    try {
+      if (sudoPw.value) await api.setSudo(id, sudoPw.value);
+      if (rootPw.value) await api.setRoot(id, rootPw.value);
+      else if (rootClear.checked) await api.setRoot(id, null);
+    } catch (e) { toast(t("서버는 저장했지만 비밀번호는 저장하지 못했습니다: {0}", errText(e)), "err"); }
+    sudoPw.value = "";
+    rootPw.value = "";
+  };
+
+  // The key belongs to the account, so an existing server only shows it: it is replaced in 계정 관리 → 키 관리, which puts
+  // the new one on the server first. Picking another one here stays possible (a server that was set up again).
+  const keyField = field(t("접속에 쓸 키 / 비밀번호"), key);
+  const current = existing ? activeKeys.find((k) => k.id === existing.key_id) : undefined;
+  const fixedKey = current ? h("div", { class: "srv-key", style: "margin-bottom:10px" },
+    h("div", {}, h("b", {}, current.kind === "password" ? t("비밀번호 로그인") : t("접속 키")), " · ", current.label),
+    h("div", { class: "muted small" }, current.kind === "password" ? t("저장해 둔 비밀번호로 접속합니다.") : t("새 키로 교체하는 것은 계정 관리의 '키 관리'에서 합니다.")),
+    h("button", { class: "btn small ghost", type: "button", id: "srv-key-change", onclick: () => { keyField.style.display = ""; fixedKey?.remove(); } }, t("다른 것으로 바꾸기…"))) : null;
+  if (fixedKey) keyField.style.display = "none";
+
   const body = h("div", {},
     h("div", { class: "row" }, field(t("이름"), name), existing?.ask_login ? null : field(t("사용자"), user)),
     h("div", { class: "row" }, field(t("호스트"), host), h("div", { class: "narrow" }, field(t("포트"), port))),
+    passwords,
     fixedVia ? h("div", { class: "callout", style: "margin-bottom:10px" }, t("🚪 {0} 안에 추가합니다. 이 서버에는 {0}에 먼저 접속한 뒤 거기서 이어집니다(ssh -J와 같음). 위의 호스트·포트는 {0}에서 본 주소입니다(예: {0} 자신이면 127.0.0.1). 경유 서버의 키는 이 서버로 전달되지 않습니다.", viaName)) : null,
     existing && !isJump ? field(t("들어 있는 경유 서버"), via, t("경유 서버 안에 넣어 둔 서버만 고를 수 있습니다. 고르면 그 서버에 먼저 접속한 뒤 거기서 이 서버로 이어집니다(ssh -J와 같음). 이때 위의 호스트·포트는 경유 서버에서 본 주소입니다(예: 경유 서버 자신이면 127.0.0.1). 경유 서버의 키는 이 서버로 전달되지 않습니다. '없음'을 고르면 단독 서버가 됩니다.")) : null,
-    existing?.ask_login ? null : field(t("접속에 쓸 키 / 비밀번호"), key),
+    existing?.ask_login ? null : fixedKey,
+    existing?.ask_login ? null : keyField,
     field(t("태그"), tags),
     existing?.ask_login ? null : field(t("서버 측 제한 (authorized_keys 옵션)"), opts, t('키를 회전할 때 서버에 함께 심어집니다. 예: from="10.0.0.0/16" → 허용 IP 밖에서는 키가 유출돼도 쓸 수 없음')),
     field(t("메모"), note),
@@ -1798,6 +1834,7 @@ export async function serverDialog(existing?: Server, preset: { jumpOnly?: boole
       try {
         const id = existing ? existing.id : await api.addServer(collect());
         if (existing) await api.updateServer(id, collect());
+        await keepPasswords(id);
         await reload();
       } catch (e) { toast(errText(e), "err"); return false; }
     } },

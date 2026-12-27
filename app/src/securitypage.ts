@@ -23,6 +23,7 @@ import { t, tr } from "./i18n";
 import { osKind, osTabs, useOsHooks, winEdit, type OsHooks } from "./winpage";
 import { winFailure } from "./winmanage";
 import { waiting } from "./waiting";
+import { isOrgServer, serverDialog } from "./workspace";
 type Target = "firewall" | "tools" | "updates";
 
 const GRADE: Record<Grade, { icon: string; label: string }> = {
@@ -699,7 +700,12 @@ export function renderSecurity(container: HTMLElement, ov: Overview, go: (page: 
     // Without administrator rights half of the facts are hidden: say so.
     if (!r.privileged && !ro) {
       const problem = adminProblem(r.admin);
-      mainEl.append(h("div", { class: "callout warn" }, isWin ? t("접속 계정이 관리자 권한을 받지 못해, 읽을 수 있는 것만 점검했습니다. 서버의 Administrator 계정을 저장해 주세요.") : t("관리자 권한 없이 읽을 수 있는 것만 점검했습니다.{0}", problem && r.admin !== "need_password" ? " " + problem : "")));
+      // no password, or one the server turned down: the server dialog is where it is put
+      const server = isWin ? undefined : ov.servers.find((x) => x.id === id);
+      const editable = server && !server.ask_login && !isOrgServer(server) && (r.admin === "need_password" || r.admin === "wrong_password") ? server : undefined;
+      const how = !editable ? null : r.asks_root ? t(" 이 서버의 sudo 는 root 비밀번호를 요구합니다. 서버 편집에 root 비밀번호를 저장하고 다시 점검하세요.") : t(" 서버 편집에 계정 비밀번호를 저장하고 다시 점검하세요.");
+      mainEl.append(h("div", { class: "callout warn sr-noadmin" }, isWin ? t("접속 계정이 관리자 권한을 받지 못해, 읽을 수 있는 것만 점검했습니다. 서버의 Administrator 계정을 저장해 주세요.") : t("관리자 권한 없이 읽을 수 있는 것만 점검했습니다.{0}", problem && r.admin !== "need_password" ? " " + problem : ""), how,
+        editable ? h("div", {}, h("button", { class: "btn small", type: "button", onclick: () => void serverDialog(editable) }, t("✎ 서버 편집"))) : null));
     }
     for (const n of r.notes) if (ro || r.privileged || !n.includes("관리자 권한")) mainEl.append(h("div", { class: "callout warn" }, tr(n)));
     mainEl.append(body);

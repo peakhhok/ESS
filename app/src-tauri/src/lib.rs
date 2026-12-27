@@ -2005,6 +2005,7 @@ struct PasswordRotationReport {
 
 /// The sudo password to use on one server: typed, else the one kept for the server, else the login password.
 fn rotation_sudo(svc: &service::Service, server_id: &str, typed: Option<&str>, login: &str) -> zeroize::Zeroizing<String> {
+    offer_root(svc, server_id, typed.is_some_and(|t| !t.is_empty()));
     if let Some(t) = typed.filter(|t| !t.is_empty()) {
         return zeroize::Zeroizing::new(t.to_string());
     }
@@ -2879,7 +2880,9 @@ fn pick_sudo(
     typed: Option<String>,
     use_login_password: bool,
 ) -> zeroize::Zeroizing<Option<String>> {
-    if let Some(t) = typed.filter(|t| !t.is_empty()) {
+    let typed = typed.filter(|t| !t.is_empty());
+    offer_root(svc, server_id, typed.is_some());
+    if let Some(t) = typed {
         return zeroize::Zeroizing::new(Some(t));
     }
     // a server that turned the login password down (SUSE asks for root's) gets the kept `sudo` password instead
@@ -2888,6 +2891,23 @@ fn pick_sudo(
     }
     let kept = svc.sudo_password(server_id).ok().flatten().map(|p| p.to_string()).filter(|p| !was_rejected(server_id, p));
     zeroize::Zeroizing::new(kept)
+}
+
+/// Hand the kept root password over for a `sudo` that asks for root's (openSUSE, SLES). What the user just typed goes
+/// first, so nothing is handed over then.
+fn offer_root(svc: &service::Service, server_id: &str, typed: bool) {
+    let kept = if typed { None } else { svc.root_password(server_id).ok().flatten().filter(|p| !was_rejected(server_id, p)) };
+    ess_ssh::set_root_password(server_id, kept.as_deref().map(String::as_str));
+}
+
+/// Keep a typed password the server has taken: as the root password where `sudo` asks for root's, so that it never
+/// ends up as the login account's own password.
+fn keep_typed(svc: &service::Service, server_id: &str, password: &str) -> ess_core::Result<()> {
+    if ess_ssh::sudo_asks_root(server_id) {
+        svc.set_root_password(server_id, Some(password))
+    } else {
+        svc.set_sudo_password(server_id, Some(password))
+    }
 }
 
 /// Kept passwords a server has just turned down (only a fingerprint, only in memory, for ten minutes): pages do not send
@@ -2940,9 +2960,12 @@ async fn batch_admin_check(state: State<'_, AppState>, server_id: String, passwo
     let admin = ess_ssh::admin_probe(&server, &key, &via, pw.as_deref(), ess_ssh::Timeouts::default()).await.map_err(e)?;
     match (&admin, pw.as_deref()) {
         (ess_ssh::Admin::WrongPassword, Some(p)) => {
-            rejected_sudo().lock().unwrap().insert((server_id.clone(), fingerprint(p)), std::time::Instant::now());
+            // where `sudo` asked for root's, it is the kept root password that was turned down
+            let root = state.svc.root_password(&server_id).ok().flatten().filter(|_| !was_typed && ess_ssh::sudo_asks_root(&server_id));
+            let refused = root.as_deref().map_or(p, String::as_str);
+            rejected_sudo().lock().unwrap().insert((server_id.clone(), fingerprint(refused)), std::time::Instant::now());
         }
-        (ess_ssh::Admin::Sudo, Some(p)) if was_typed => state.svc.set_sudo_password(&server_id, Some(p)).map_err(e)?,
+        (ess_ssh::Admin::Sudo, Some(p)) if was_typed => keep_typed(&state.svc, &server_id, p).map_err(e)?,
         _ => {}
     }
     Ok(admin)
@@ -3564,9 +3587,12 @@ async fn sshd_register_sudo(
         (None, true) => Some(key.private_openssh.expose().to_string()),
         (None, false) => None,
     });
+    offer_root(&state.svc, &server_id, typed.is_some());
     let st = ess_ssh::sshd_status(&server, &key, &via, pw.as_deref(), ess_ssh::Timeouts::default()).await.map_err(e)?;
     if matches!(st.admin, ess_ssh::Admin::Sudo) {
-        if let Some(p) = pw.as_deref() {
+        if let Some(t) = typed.as_deref() {
+            keep_typed(&state.svc, &server_id, t).map_err(e)?;
+        } else if let Some(p) = pw.as_deref().filter(|_| !ess_ssh::sudo_asks_root(&server_id)) {
             state.svc.set_sudo_password(&server_id, Some(p)).map_err(e)?;
         }
     }
@@ -3580,6 +3606,15 @@ fn set_sudo(state: State<AppState>, server_id: String, password: Option<String>)
     let pw = password.filter(|p| !p.is_empty());
     try_again(&server_id);
     state.svc.set_sudo_password(&server_id, pw.as_deref()).map_err(e)
+}
+
+/// Keep or forget the root password of a server (for a `sudo` that asks for it).
+#[tauri::command]
+fn set_root(state: State<AppState>, server_id: String, password: Option<String>) -> R<()> {
+    let pw = password.filter(|p| !p.is_empty());
+    try_again(&server_id);
+    ess_ssh::set_root_password(&server_id, None);
+    state.svc.set_root_password(&server_id, pw.as_deref()).map_err(e)
 }
 
 /// Forget the kept `sudo` password of a server.
@@ -4294,6 +4329,7 @@ pub fn run() {
             sshd_register_sudo,
             sshd_forget_sudo,
             set_sudo,
+            set_root,
             sshd_change,
             sshd_set,
             groups_list,

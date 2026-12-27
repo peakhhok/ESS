@@ -60,7 +60,7 @@ pub async fn account_key_set(server: &Server, login_key: &KeyEntry, via: &[Hop],
             Gate::Blocked(adm) => return Ok(report(ChangeOutcome::NotApplied, admin_text(&adm))),
         };
         let mut stdin = Zeroizing::new(Vec::<u8>::new());
-        stdin.extend_from_slice(password.unwrap_or("").as_bytes());
+        stdin.extend_from_slice(password.as_ref().map_or("", |p| p.as_str()).as_bytes());
         stdin.push(b'\n');
         stdin.extend_from_slice(format!("{target}\n{new_pub}\n{}\n", old_public.map(str::trim).unwrap_or("")).as_bytes());
         let out = run(&a, &crate::sshd::sh_c(KEY_SCRIPT), &stdin, limit).await?;
@@ -128,7 +128,7 @@ pub async fn account_create(server: &Server, login_key: &KeyEntry, via: &[Hop], 
             Gate::Blocked(adm) => return Ok(report(ChangeOutcome::NotApplied, admin_text(&adm))),
         };
         let mut stdin = Zeroizing::new(Vec::<u8>::new());
-        stdin.extend_from_slice(password.unwrap_or("").as_bytes());
+        stdin.extend_from_slice(password.as_ref().map_or("", |p| p.as_str()).as_bytes());
         stdin.push(b'\n');
         stdin.extend_from_slice(format!("{name}\n").as_bytes());
         let out = run(&a, &crate::sshd::sh_c(CREATE_SCRIPT), &stdin, limit).await?;
@@ -230,7 +230,7 @@ pub async fn verify_account_passwords(server: &Server, login_key: &KeyEntry, via
             Gate::Blocked(_) => return Ok(None),
         };
         let mut stdin = Zeroizing::new(Vec::<u8>::new());
-        stdin.extend_from_slice(password.unwrap_or("").as_bytes());
+        stdin.extend_from_slice(password.as_ref().map_or("", |p| p.as_str()).as_bytes());
         stdin.push(b'\n');
         for (u, p) in items {
             stdin.extend_from_slice(format!("{u}:{p}\n").as_bytes());
@@ -287,7 +287,7 @@ pub async fn account_login_rules(server: &Server, login_key: &KeyEntry, via: &[H
             Gate::Blocked(_) => return Ok(None),
         };
         let mut stdin = Zeroizing::new(Vec::<u8>::new());
-        stdin.extend_from_slice(password.unwrap_or("").as_bytes());
+        stdin.extend_from_slice(password.as_ref().map_or("", |p| p.as_str()).as_bytes());
         stdin.push(b'\n');
         for u in users {
             stdin.extend_from_slice(format!("{u}\n").as_bytes());

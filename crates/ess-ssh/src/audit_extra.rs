@@ -813,6 +813,12 @@ pub(crate) fn eol_note(id: &str, ver: &str) -> Option<&'static str> {
         // Amazon Linux: "2" ended 2026-06-30, the first one has year numbers ("2018.03")
         "amzn" => major(ver).filter(|m| *m == 2 || (2000..2023).contains(m)).map(|_| "보안 업데이트가 끝났습니다."),
         "opensuse-leap" => major(ver).filter(|m| *m == 15 || *m == 42).map(|_| "보안 업데이트가 끝났습니다."),
+        // SLES 12 and older, and 15 up to SP6 ("15.6", ended 2025-12-31); 15 SP7 and 16 are still supported
+        "sles" | "sles_sap" | "sled" => {
+            let mut p = ver.split('.').map(|x| x.parse::<u32>().ok());
+            let (maj, sp) = (p.next().flatten()?, p.next().flatten().unwrap_or(0));
+            (maj <= 14 && maj != 0 || maj == 15 && sp <= 6).then_some("일반 보안 업데이트가 끝났습니다(유료 연장 지원 제외).")
+        }
         "alpine" => {
             let mut p = ver.split('.').map(|x| x.parse::<u32>().ok());
             let (maj, min) = (p.next().flatten()?, p.next().flatten()?);

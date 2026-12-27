@@ -45,7 +45,7 @@ fn sh_syntax_ok(script: &str) -> std::io::Result<bool> {
 }
 mod sshd;
 mod sudo;
-pub use sudo::forget_sudo;
+pub use sudo::{forget_root_passwords, forget_sudo, set_root_password, sudo_asks_root};
 mod sudoers;
 mod detail;
 mod disk;
