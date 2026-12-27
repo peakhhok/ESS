@@ -3833,16 +3833,33 @@ impl Drop for RootPassword {
     }
 }
 
+/// A sudoers file of the test's own that is read after every other one (the SUSE test machines switch `targetpw` off
+/// for the other tests in a file of theirs, which would win over an earlier one).
+struct LastSudoRule(String);
+
+impl LastSudoRule {
+    fn write(&self, text: &str) {
+        std::fs::write(&self.0, text).unwrap();
+        sh(&format!("chmod 440 {}", self.0));
+    }
+}
+
+impl Drop for LastSudoRule {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
 /// openSUSE and SLES: `sudo` asks for root's password, not the account's own.
 #[test]
 fn a_sudo_that_asks_for_roots_password_gets_the_kept_root_password() {
     const ROOT_PW: &str = "Root-pass-9";
     let Some(fx) = change_fixture() else { return };
-    let rule = format!("/etc/sudoers.d/ess-test-{}", fx.sshd.user);
     let _root = RootPassword::set(ROOT_PW);
+    let flags = LastSudoRule(format!("/etc/sudoers.d/zzz-ess-test-{}", fx.sshd.user));
     // `targetpw` is what SUSE ships; `rootpw` asks the same of the person
     for flag in ["rootpw", "targetpw"] {
-        std::fs::write(&rule, format!("Defaults:{u} {flag}\n{u} ALL=(ALL) ALL\n", u = fx.sshd.user)).unwrap();
+        flags.write(&format!("Defaults:{} {flag}\n", fx.sshd.user));
         let id = fx.server.id.clone();
         let probe = |typed: Option<&str>, root: Option<&str>| {
             ess_ssh::forget_sudo(&id);
@@ -3872,7 +3889,7 @@ fn a_sudo_that_asks_for_roots_password_gets_the_kept_root_password() {
         rt().block_on(ess_ssh::admin_probe(&fx.server, &fx.key, &[], typed, Timeouts::default())).unwrap()
     };
     // where `sudo` asks for the account's own password, a root password is never sent
-    std::fs::write(&rule, format!("{u} ALL=(ALL) ALL\n", u = fx.sshd.user)).unwrap();
+    drop(flags);
     assert_eq!(probe(Some(SUDO_PW), Some("Wrong-pass-9")), ess_ssh::Admin::Sudo);
     assert!(!ess_ssh::sudo_asks_root(&id));
     ess_ssh::set_root_password(&id, None);
