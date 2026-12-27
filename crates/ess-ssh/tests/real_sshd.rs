@@ -2965,8 +2965,10 @@ fn an_upload_starts_over_when_the_end_of_the_part_on_the_server_differs() {
     let part = home(&u).join(".t.bin.ess-part");
     let len = file_len(&part);
     assert!(len > 70_000);
-    // damage one byte inside the last 64 KiB (as root, bypassing the login user)
-    sh(&format!("printf 'Z' | dd of='{}' bs=1 seek={} conv=notrunc 2>/dev/null", part.display(), len - 100));
+    // damage one byte inside the last 64 KiB (as root, bypassing the login user); the file is random, so the byte
+    // written is one that is not already there
+    let other = if std::fs::read(&f).unwrap()[(len - 100) as usize] == b'Z' { 'Y' } else { 'Z' };
+    sh(&format!("printf '{other}' | dd of='{}' bs=1 seek={} conv=notrunc 2>/dev/null", part.display(), len - 100));
 
     let r = up_with(&u, &f, Overwrite::Skip, &AtomicBool::new(false), &mut |_| {});
     assert_eq!((r.uploaded, r.resumed, r.notes.len()), (1, 0, 1), "{r:?}");
