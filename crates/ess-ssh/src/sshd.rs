@@ -992,7 +992,12 @@ const RELOAD_FN: &str = r#"reload_sshd() {
   if command -v systemctl >/dev/null 2>&1; then
     for u in ssh sshd; do
       case "$(systemctl is-active "$u" 2>/dev/null)" in
-        active) if systemctl reload "$u"; then sleep 1; systemctl is-active --quiet "$u" || systemctl restart "$u"; return; fi ;;
+        active)
+          _r=0; systemctl reload "$u" || _r=$?
+          sleep 1
+          # the reload may report either way when sshd went away, so look at the service itself
+          systemctl is-active --quiet "$u" || { systemctl restart "$u"; return; }
+          [ $_r = 0 ] && return 0 ;;
         failed|activating) systemctl restart "$u" && return 0 ;;
       esac
     done
@@ -1665,11 +1670,12 @@ mod tests {
         // the state of the unit "sshd" is in a file; a reload leaves it as `after` says
         std::fs::write(
             format!("{d}/systemctl"),
-            format!("#!/bin/sh\nfor a in \"$@\"; do u=$a; done\necho \"$*\" >> {d}/calls\n[ \"$u\" = sshd ] || {{ [ \"$1\" = is-active ] && echo inactive; exit 3; }}\ncase \"$1\" in\n  is-active) s=$(cat {d}/state); [ \"$2\" = --quiet ] || echo $s; [ $s = active ] ;;\n  reload) cat {d}/after > {d}/state ;;\n  restart) echo active > {d}/state ;;\nesac\n"),
+            format!("#!/bin/sh\nfor a in \"$@\"; do u=$a; done\necho \"$*\" >> {d}/calls\n[ \"$u\" = sshd ] || {{ [ \"$1\" = is-active ] && echo inactive; exit 3; }}\ncase \"$1\" in\n  is-active) s=$(cat {d}/state); [ \"$2\" = --quiet ] || echo $s; [ $s = active ] ;;\n  reload) cat {d}/after > {d}/state; exit $(cat {d}/rc) ;;\n  restart) echo active > {d}/state ;;\nesac\n"),
         )
         .unwrap();
         std::fs::set_permissions(format!("{d}/systemctl"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-        let run = |state: &str, after: &str| {
+        let run = |state: &str, after: &str, rc: u8| {
+            std::fs::write(format!("{d}/rc"), rc.to_string()).unwrap();
             std::fs::write(format!("{d}/state"), state).unwrap();
             std::fs::write(format!("{d}/after"), after).unwrap();
             let _ = std::fs::remove_file(format!("{d}/calls"));
@@ -1678,13 +1684,14 @@ mod tests {
             assert!(!String::from_utf8_lossy(&out.stdout).contains("FAILED"), "{state} {after}");
             std::fs::read_to_string(format!("{d}/calls")).unwrap()
         };
-        let calls = run("active", "active");
+        let calls = run("active", "active", 0);
         assert!(calls.contains("reload sshd") && !calls.contains("restart"), "{calls}");
-        for after in ["activating", "failed"] {
-            let calls = run("active", after);
+        // Oracle Linux 7 was seen both ways: the reload says it worked, or it says it failed
+        for (after, rc) in [("activating", 0), ("failed", 0), ("failed", 1), ("activating", 1)] {
+            let calls = run("active", after, rc);
             assert!(calls.contains("reload sshd") && calls.contains("restart sshd"), "{after}: {calls}");
         }
-        let calls = run("failed", "active");
+        let calls = run("failed", "active", 0);
         assert!(calls.contains("restart sshd") && !calls.contains("reload"), "already gone: {calls}");
     }
 
