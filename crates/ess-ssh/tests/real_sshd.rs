@@ -3894,3 +3894,48 @@ fn a_sudo_that_asks_for_roots_password_gets_the_kept_root_password() {
     assert!(!ess_ssh::sudo_asks_root(&id));
     ess_ssh::set_root_password(&id, None);
 }
+
+/// The server dialog keeps a new password only when this says the server has it.
+#[test]
+fn a_new_password_is_taken_only_when_the_server_has_it() {
+    const ROOT_PW: &str = "Root-pass-9";
+    let Some(fx) = change_fixture() else { return };
+    let test = |user: Option<&str>, root: Option<&str>, kept: Option<&str>, kept_root: Option<&str>| {
+        rt().block_on(ess_ssh::check_new_passwords(&fx.server, &fx.key, &[], user, root, kept, kept_root, Timeouts::default())).unwrap()
+    };
+    let _root = RootPassword::set(ROOT_PW);
+    let flags = LastSudoRule(format!("/etc/sudoers.d/zzz-ess-test-{}", fx.sshd.user));
+    // `sudo` asks for the account's own, for none at all, or for root's
+    for rule in ["own", "nopasswd", "targetpw"] {
+        match rule {
+            "nopasswd" => flags.write(&format!("{} ALL=(ALL) NOPASSWD: ALL\n", fx.sshd.user)),
+            "targetpw" => flags.write(&format!("Defaults:{u} targetpw\n{u} ALL=(ALL) ALL\n", u = fx.sshd.user)),
+            _ => flags.write(&format!("Defaults:{} !targetpw\n", fx.sshd.user)),
+        }
+        let kept_root = (rule == "targetpw").then_some(ROOT_PW);
+        let r = test(Some(SUDO_PW), Some(ROOT_PW), None, None);
+        assert!(r.user.is_none() && r.root.is_none(), "{rule}: both right: {r:?}");
+        let r = test(Some("Wrong-pass-9"), None, Some(SUDO_PW), kept_root);
+        assert!(r.user.is_some(), "{rule}: a wrong account password: {r:?}");
+        let r = test(None, Some("Wrong-pass-9"), Some(SUDO_PW), kept_root);
+        assert!(r.root.is_some(), "{rule}: a wrong root password: {r:?}");
+        let r = test(Some(SUDO_PW), None, Some("Old-pass-9"), kept_root);
+        assert!(r.user.is_none(), "{rule}: the right one replaces a kept one that no longer works: {r:?}");
+    }
+    drop(flags);
+    // an account without a password (root on Ubuntu as installed) has no right one
+    sh("usermod -p '!' root");
+    let r = test(None, Some(ROOT_PW), Some(SUDO_PW), None);
+    assert!(r.root.is_some(), "root has no password: {r:?}");
+    // signed in to with a password, which was then changed on the server: the new one still gets in to be tested
+    let mut password_login = fx.key.clone();
+    password_login.kind = ess_core::model::CredKind::Password;
+    password_login.private_openssh = ess_core::model::Secret::new(SUDO_PW);
+    sh(&format!("echo '{}:New-pass-9' | chpasswd", fx.sshd.user));
+    let r = rt().block_on(ess_ssh::check_new_passwords(&fx.server, &password_login, &[], Some("New-pass-9"), None, Some(SUDO_PW), None, Timeouts::default())).unwrap();
+    assert!(r.user.is_none(), "password login, changed on the server: {r:?}");
+    // a server that cannot be reached says so, instead of judging the password
+    let mut gone = fx.server.clone();
+    gone.port = 1;
+    assert!(rt().block_on(ess_ssh::check_new_passwords(&gone, &fx.key, &[], Some(SUDO_PW), None, None, None, Timeouts::default())).is_err());
+}

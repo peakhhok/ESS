@@ -206,6 +206,8 @@ body.tab-dragging { user-select: none; cursor: grabbing; }
 .toast.show { opacity: 1; transform: none; }
 .toast.err { border-color: var(--t-line-7f1d1d); color: var(--t-fg-fecaca); }
 progress { width: 100%; height: 10px; accent-color: var(--accent); }
+.srv-pubkey { background: var(--t-bg-0d1424); border: 1px solid var(--line); border-radius: 8px; padding: 9px 10px; font-size: 11.5px; letter-spacing: -.1px; white-space: nowrap; overflow-x: auto; user-select: all; }
+.modal:has(.srv-pubkey) { max-width: 640px; }
 table.report { width: 100%; border-collapse: collapse; font-size: 13px; }
 table.report td, table.report th { text-align: left; padding: 5px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
 

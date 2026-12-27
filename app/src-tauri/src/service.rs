@@ -176,11 +176,76 @@ fn account_secret<'a>(d: &'a ess_core::VaultData, s: &ess_core::model::Server) -
     registered.or_else(|| d.keys.iter().find(|k| k.id == s.key_id && k.is_password()).map(|k| k.private_openssh.expose()))
 }
 
-/// A separate per-server `sudo` password is dropped once the login account's own password changes (it would be stale).
+/// A separate per-server `sudo` password is dropped once the login account's own password changes (it would be stale);
+/// so is a root password kept apart from the `root` account.
 fn forget_separate_sudo(d: &mut ess_core::VaultData, server_id: &str, user: &str) {
     if d.server(server_id).map(|s| s.user == user).unwrap_or(false) {
         d.sudo.remove(server_id);
     }
+    if user == ROOT {
+        d.root.remove(server_id);
+    }
+}
+
+const ROOT: &str = "root";
+
+/// The root password of a server as far as the vault knows it: the one of its registered `root` account (one kept
+/// apart, where that account cannot be registered, goes first).
+fn root_secret<'a>(d: &'a ess_core::VaultData, server_id: &str) -> Option<&'a str> {
+    let apart = d.root.get(server_id).map(|p| p.expose());
+    apart.or_else(|| d.accounts.get(server_id).and_then(|l| l.iter().find(|a| a.user == ROOT && !a.password.expose().is_empty())).map(|a| a.password.expose()))
+}
+
+/// Keep a root password as the password of the server's `root` account, registering it when it is not yet. Where ESS
+/// signs in as root with a password, that account is managed on the keys page: the value is kept apart.
+fn keep_root_password(d: &mut ess_core::VaultData, server_id: &str, password: &str) -> Result<()> {
+    let srv = d.server(server_id)?;
+    let (login, key_id) = (srv.user.clone(), srv.key_id.clone());
+    if login == ROOT && d.key(&key_id).map(|k| k.is_password()).unwrap_or(false) {
+        d.root.insert(server_id.to_string(), ess_core::model::Secret::new(password));
+        return Ok(());
+    }
+    d.root.remove(server_id);
+    let list = d.accounts.entry(server_id.to_string()).or_default();
+    match list.iter_mut().find(|a| a.user == ROOT) {
+        Some(a) => {
+            if a.password.expose() != password {
+                a.password = ess_core::model::Secret::new(password);
+                a.next_password = None;
+            }
+        }
+        None => list.push(ess_core::ManagedAccount {
+            id: ess_core::model::new_id(),
+            user: ROOT.to_string(),
+            note: String::new(),
+            created_at: now(),
+            changed_at: None,
+            policy: None,
+            password: ess_core::model::Secret::new(password),
+            next_password: None,
+            key_id: None,
+        }),
+    }
+    Ok(())
+}
+
+/// Forget a server's root password. A registration that holds something else (a key, a note, rules) stays without one.
+fn forget_root_password(d: &mut ess_core::VaultData, server_id: &str) -> Result<()> {
+    d.root.remove(server_id);
+    let Some(list) = d.accounts.get_mut(server_id) else { return Ok(()) };
+    let Some(i) = list.iter().position(|a| a.user == ROOT) else { return Ok(()) };
+    if list[i].next_password.is_some() {
+        return Err(Error::Invalid("root 계정의 비밀번호 회전이 끝나지 않았습니다. 계정 관리에서 마친 뒤에 지워 주세요.".into()));
+    }
+    if list[i].key_id.is_none() && list[i].note.is_empty() && list[i].policy.is_none() {
+        list.remove(i);
+    } else {
+        list[i].password = ess_core::model::Secret::new("");
+    }
+    if list.is_empty() {
+        d.accounts.remove(server_id);
+    }
+    Ok(())
 }
 
 /// Delete a vault key nothing uses any more (no server, no account, not kept as a stale authorization).
@@ -812,7 +877,7 @@ impl Service {
             drop(conns);
             org.sort_by(|a, b| a.name.cmp(&b.name));
             servers.extend(org);
-            Ok(Overview { servers, sudo_servers: servers_with_sudo_password(&v.data), root_servers: v.data.root.keys().cloned().collect(), keys, settings: v.data.settings.clone(), commands: v.data.commands.clone(), consoles: v.data.consoles.clone(), rdp: v.data.rdp_infos(), sandboxes: v.data.sandboxes.clone(), workspace: v.is_ephemeral() })
+            Ok(Overview { servers, sudo_servers: servers_with_sudo_password(&v.data), root_servers: v.data.servers.iter().filter(|s| root_secret(&v.data, &s.id).is_some()).map(|s| s.id.clone()).collect(), keys, settings: v.data.settings.clone(), commands: v.data.commands.clone(), consoles: v.data.consoles.clone(), rdp: v.data.rdp_infos(), sandboxes: v.data.sandboxes.clone(), workspace: v.is_ephemeral() })
         })
     }
 
@@ -978,6 +1043,7 @@ impl Service {
         if !server_id.starts_with(ORG_CONN_PREFIX) {
             // best effort: a failure to save must not hide the list
             let _ = self.migrate_sudo_password(server_id);
+            let _ = self.migrate_root_password(server_id);
         }
         self.with_vault(|v| {
             v.data.server(server_id)?;
@@ -1017,6 +1083,18 @@ impl Service {
                 key_id: None,
             });
             v.data.sudo.remove(server_id);
+            v.save(&self.path)
+        })
+    }
+
+    /// 1.33.0 kept the root password apart from the account list: move it onto the `root` account.
+    fn migrate_root_password(&self, server_id: &str) -> Result<()> {
+        if !self.with_vault(|v| Ok(v.data.root.contains_key(server_id)))? {
+            return Ok(());
+        }
+        self.with_vault_mut(|v| {
+            let Some(pw) = v.data.root.get(server_id).map(|p| zeroize::Zeroizing::new(p.expose().to_string())) else { return Ok(()) };
+            keep_root_password(&mut v.data, server_id, &pw)?;
             v.save(&self.path)
         })
     }
@@ -1116,6 +1194,9 @@ impl Service {
             let a = list.remove(i);
             if list.is_empty() {
                 v.data.accounts.remove(server_id);
+            }
+            if a.user == ROOT {
+                v.data.root.remove(server_id);
             }
             if let Some(k) = &a.key_id {
                 drop_key_if_unused(&mut v.data, k);
@@ -2279,7 +2360,7 @@ impl Service {
 
     /// The kept root password of a server: for a `sudo` that asks for root's password.
     pub fn root_password(&self, server_id: &str) -> Result<Option<zeroize::Zeroizing<String>>> {
-        self.with_vault(|v| Ok(v.data.root.get(server_id).map(|p| zeroize::Zeroizing::new(p.expose().to_string()))))
+        self.with_vault(|v| Ok(root_secret(&v.data, server_id).map(|p| zeroize::Zeroizing::new(p.to_string()))))
     }
 
     /// Keep (`Some`) or forget (`None`) a server's root password.
@@ -2288,12 +2369,8 @@ impl Service {
         let r = self.with_vault_mut(|v| {
             v.data.server(server_id)?;
             match password {
-                Some(p) => {
-                    v.data.root.insert(server_id.to_string(), ess_core::model::Secret::new(p));
-                }
-                None => {
-                    v.data.root.remove(server_id);
-                }
+                Some(p) => keep_root_password(&mut v.data, server_id, p)?,
+                None => forget_root_password(&mut v.data, server_id)?,
             }
             v.save(&self.path)
         });
@@ -2345,6 +2422,45 @@ impl Service {
             }
             v.save(&self.path)
         })
+    }
+
+    /// A password typed in the server dialog that the server has been shown to have: keep it. On a server ESS signs
+    /// in to with a password it is the login password from now on (unless other servers share that entry).
+    pub fn keep_verified_password(&self, server_id: &str, password: &str) -> Result<()> {
+        let adopted = self.with_vault_mut(|v| {
+            let kid = v.data.server(server_id)?.key_id.clone();
+            let shared = v.data.servers.iter().any(|s| s.id != server_id && s.key_id == kid);
+            let Some(k) = v.data.keys.iter_mut().find(|k| k.id == kid) else { return Ok(false) };
+            if !k.is_password() || shared || k.next_password.is_some() {
+                return Ok(false);
+            }
+            k.private_openssh = ess_core::model::Secret::new(password);
+            v.data.sudo.remove(server_id);
+            v.save(&self.path)?;
+            Ok(true)
+        })?;
+        if !adopted {
+            return self.set_sudo_password(server_id, Some(password));
+        }
+        self.activity("server", "접속 비밀번호 기록을 바꿨습니다", Some(server_id));
+        Ok(())
+    }
+
+    /// The password box of the server dialog was erased: forget the kept `sudo` password and the one registered for the
+    /// login account (the registration itself stays). A password the server is logged in with is not touched.
+    pub fn erase_sudo_password(&self, server_id: &str) -> Result<()> {
+        let r = self.with_vault_mut(|v| {
+            let user = v.data.server(server_id)?.user.clone();
+            if let Some(a) = v.data.accounts.get_mut(server_id).and_then(|l| l.iter_mut().find(|a| a.user == user)) {
+                if a.next_password.is_some() {
+                    return Err(Error::Invalid("이 계정의 비밀번호 회전이 끝나지 않았습니다. 계정 관리에서 마친 뒤에 지워 주세요.".into()));
+                }
+                a.password = ess_core::model::Secret::new("");
+            }
+            v.data.sudo.remove(server_id);
+            v.save(&self.path)
+        });
+        self.logged(r, "server", "저장해 둔 sudo 비밀번호를 지웠습니다", Some(server_id))
     }
 
     /// Should connecting to this server install folder tracking if it is missing?
@@ -3820,6 +3936,61 @@ mod tests {
     }
 
     #[test]
+    fn a_verified_password_becomes_the_login_password_where_one_signs_in_with_it() {
+        let (s, _d) = svc();
+        s.create("a-long-password").unwrap();
+        s.add_password("login", "old-pw-1").unwrap();
+        let kid = s.with_vault(|v| Ok(v.data.keys.iter().find(|k| k.label == "login").unwrap().id.clone())).unwrap();
+        let a = s.add_server(ServerInput { user: "ops".into(), ..input(&kid) }).unwrap();
+        s.keep_verified_password(&a, "new-pw-2").unwrap();
+        let login = s.with_vault(|v| Ok(v.data.key(&kid).unwrap().private_openssh.expose().to_string())).unwrap();
+        assert_eq!(login, "new-pw-2");
+        assert_eq!(s.sudo_password(&a).unwrap().as_deref().map(String::as_str), Some("new-pw-2"));
+    }
+
+    #[test]
+    fn the_root_password_is_the_root_accounts_own() {
+        let (s, _d) = svc();
+        s.create("a-long-password").unwrap();
+        s.generate_key("k").unwrap();
+        let kid = s.overview().unwrap().keys[0].id.clone();
+        let c = s.add_server(ServerInput { user: "ops".into(), ..input(&kid) }).unwrap();
+        assert!(s.set_root_password("nope", Some("x")).is_err());
+        s.set_root_password(&c, Some("root-pw-9")).unwrap();
+        let with_root = s.overview().unwrap();
+        assert_eq!(with_root.root_servers, vec![c.clone()]);
+        assert!(!serde_json::to_string(&with_root).unwrap().contains("root-pw-9"), "never sent to the UI");
+        assert!(s.ai_secrets().unwrap().iter().any(|x| x == "root-pw-9"), "never sent to an AI");
+        assert_eq!(s.root_password(&c).unwrap().as_deref().map(String::as_str), Some("root-pw-9"));
+        s.set_root_password(&c, None).unwrap();
+        assert!(s.root_password(&c).unwrap().is_none() && s.overview().unwrap().root_servers.is_empty());
+        let root_row = |s: &Service| s.accounts_list(&c).unwrap().into_iter().find(|x| x.user == "root");
+        assert!(root_row(&s).is_none(), "nothing else was kept for it: off the list again");
+        // the root password is the `root` account's own: kept in the server dialog, listed with the accounts
+        s.set_root_password(&c, Some("root-pw-1")).unwrap();
+        let row = root_row(&s).expect("registered by keeping the password");
+        assert_eq!(s.account_reveal(&c, &row.id, "a-long-password").unwrap().0.as_str(), "root-pw-1");
+        // ... and changing it there changes what `sudo` is given
+        s.account_set_password(&c, &row.id, "root-pw-2").unwrap();
+        assert_eq!(s.root_password(&c).unwrap().as_deref().map(String::as_str), Some("root-pw-2"));
+        s.account_rotation_start(&c, &row.id, None).unwrap();
+        assert!(s.set_root_password(&c, None).is_err(), "the new password of a rotation under way is not thrown away");
+        s.account_rotation_finish(&c, &row.id, true).unwrap();
+        assert_ne!(s.root_password(&c).unwrap().as_deref().map(String::as_str), Some("root-pw-2"));
+        // with rules kept, forgetting the password leaves the registration
+        s.set_root_password(&c, None).unwrap();
+        assert!(root_row(&s).is_some() && s.root_password(&c).unwrap().is_none());
+        s.account_remove(&c, &row.id).unwrap();
+        // what 1.33.0 kept apart moves onto the account when the list is opened
+        s.with_vault_mut(|v| { v.data.root.insert(c.clone(), ess_core::model::Secret::new("kept-apart")); v.save(&s.path) }).unwrap();
+        let row = root_row(&s).expect("moved onto the list");
+        assert!(s.with_vault(|v| Ok(v.data.root.is_empty())).unwrap());
+        assert_eq!(s.root_password(&c).unwrap().as_deref().map(String::as_str), Some("kept-apart"));
+        s.account_remove(&c, &row.id).unwrap();
+        assert!(s.root_password(&c).unwrap().is_none(), "taken off the list: forgotten");
+    }
+
+    #[test]
     fn a_kept_sudo_password_stays_in_the_vault_and_goes_with_its_server() {
         let (s, _d) = svc();
         s.create("a-long-password").unwrap();
@@ -3835,15 +4006,6 @@ mod tests {
         let ov = s.overview().unwrap();
         assert_eq!(ov.sudo_servers, vec![a.clone()]);
         assert!(!serde_json::to_string(&ov).unwrap().contains("sudo-pw"), "never sent to the UI");
-        assert!(s.set_root_password("nope", Some("x")).is_err());
-        s.set_root_password(&a, Some("root-pw-9")).unwrap();
-        let with_root = s.overview().unwrap();
-        assert_eq!(with_root.root_servers, vec![a.clone()]);
-        assert!(!serde_json::to_string(&with_root).unwrap().contains("root-pw-9"), "never sent to the UI");
-        assert!(s.ai_secrets().unwrap().iter().any(|x| x == "root-pw-9"), "never sent to an AI");
-        assert_eq!(s.root_password(&a).unwrap().as_deref().map(String::as_str), Some("root-pw-9"));
-        s.set_root_password(&a, None).unwrap();
-        assert!(s.root_password(&a).unwrap().is_none() && s.overview().unwrap().root_servers.is_empty());
         // survives lock/unlock
         s.lock().unwrap();
         s.unlock("a-long-password").unwrap();
@@ -3853,6 +4015,10 @@ mod tests {
         s.set_sudo_password(&a, None).unwrap();
         let reg = s.accounts_list(&a).unwrap();
         assert_eq!(reg.len(), 1, "the login account was registered by keeping the password");
+        assert!(s.sudo_password(&a).unwrap().is_some(), "forgetting the separate one leaves the account's own");
+        s.erase_sudo_password(&a).unwrap();
+        assert!(s.sudo_password(&a).unwrap().is_none(), "erased in the server dialog");
+        assert_eq!(s.accounts_list(&a).unwrap().len(), 1, "the registration stays");
         s.account_remove(&a, &reg[0].id).unwrap();
         assert!(s.sudo_password(&a).unwrap().is_none());
         s.set_sudo_password(&b, Some("pw2")).unwrap();

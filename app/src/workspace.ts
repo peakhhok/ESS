@@ -1752,7 +1752,7 @@ export async function serverDialog(existing?: Server, preset: { jumpOnly?: boole
   const note = h("input", { type: "text", value: existing?.note ?? "" });
   const sessLog = h("input", { type: "checkbox", checked: existing?.session_log ?? false });
   const color = h("select", {},
-    h("option", { value: "", selected: !existing?.color }, t("자동 (prod 태그면 빨강)")),
+    h("option", { value: "", selected: !existing?.color }, t("자동")),
     h("option", { value: "none", selected: existing?.color === "none" }, t("표시 안 함")),
     ...Object.keys(SERVER_COLORS).map((c) => h("option", { value: c, selected: existing?.color === c }, colorLabel(c)))) as HTMLSelectElement;
   // Only 경유 서버 (groups) can be gone through (an existing link to another server stays selectable, so editing never silently drops it).
@@ -1770,52 +1770,76 @@ export async function serverDialog(existing?: Server, preset: { jumpOnly?: boole
   // Passwords ESS keeps for administrator work. The stored values never come back to the screen.
   const keptSudo = !!existing && ov.sudo_servers.includes(existing.id);
   const keptRoot = !!existing && !!ov.root_servers?.includes(existing.id);
-  const sudoPw = h("input", { type: "password", autocomplete: "off", id: "srv-sudo-pw" }) as HTMLInputElement;
-  const rootPw = h("input", { type: "password", autocomplete: "off", id: "srv-root-pw", placeholder: keptRoot ? t("저장돼 있음 — 바꿀 때만 입력") : t("비워도 됩니다") }) as HTMLInputElement;
-  const rootClear = h("input", { type: "checkbox", id: "srv-root-clear" }) as HTMLInputElement;
-  const sudoHint = () => { sudoPw.placeholder = keptSudo ? t("저장돼 있음 — 바꿀 때만 입력") : activeKeys.find((k) => k.id === key.value)?.kind === "password" ? t("비워 두면 로그인 비밀번호를 씁니다") : t("이 계정의 비밀번호"); };
-  sudoHint();
-  key.addEventListener("change", sudoHint);
+  // A saved one shows as dots: untouched it stays, erased it is forgotten, typed over it is replaced. The first change of
+  // any kind empties the box, so that dots never end up as part of a password.
+  const secretBox = (id: string, kept: boolean) => {
+    const input = h("input", { type: "password", autocomplete: "off", id, value: kept ? "••••••••" : "" }) as HTMLInputElement;
+    let changed = false;
+    input.addEventListener("focus", () => { if (!changed) input.select(); });
+    input.addEventListener("beforeinput", () => { if (!changed) input.value = ""; changed = true; });
+    /** `undefined`: nothing to do; `null`: forget the saved one. */
+    return { input, value: (): string | null | undefined => (!changed ? undefined : input.value || (kept ? null : undefined)) };
+  };
+  const sudoPw = secretBox("srv-sudo-pw", keptSudo);
+  const rootPw = secretBox("srv-root-pw", keptRoot);
   const passwords = existing?.ask_login ? null : h("div", {},
-    h("div", { class: "row" },
-      field(t("계정 비밀번호 (sudo)"), sudoPw, t("관리자 작업(sudo)에 씁니다. 서버의 비밀번호를 바꾸는 것이 아니라 ESS 가 암호화해 보관하는 것입니다.")),
-      field(t("root 비밀번호 (선택)"), rootPw, t("openSUSE·SLES 처럼 sudo 가 root 비밀번호를 요구하는 서버에서만 씁니다."))),
-    keptRoot ? h("label", { class: "check", style: "display:flex;gap:8px;margin:-4px 0 10px" }, rootClear, h("span", {}, t("저장한 root 비밀번호 지우기"))) : null);
+    field(t("사용자 비밀번호"), sudoPw.input),
+    field(t("root 비밀번호"), rootPw.input));
+  // A password that a rotation made exists nowhere else: ask before a saved one of that kind is erased.
+  const mayLosePasswords = async () => {
+    const erased = [keptSudo && sudoPw.value() === null ? existing!.user : null, keptRoot && rootPw.value() === null ? "root" : null].filter(Boolean);
+    if (!erased.length) return true;
+    const list = await api.vaultAcctList(existing!.id);
+    return !list.some((a) => erased.includes(a.user) && a.changed_at) || confirm(t("계정 관리에서 회전으로 만든 비밀번호입니다. 지우면 ESS 에서 다시 볼 수 없습니다. 계속할까요?"));
+  };
+  // A new password is kept only when the server is shown to have it; otherwise the saved one stays as it was.
   const keepPasswords = async (id: string) => {
+    const sudo = sudoPw.value(), root = rootPw.value();
     try {
-      if (sudoPw.value) await api.setSudo(id, sudoPw.value);
-      if (rootPw.value) await api.setRoot(id, rootPw.value);
-      else if (rootClear.checked) await api.setRoot(id, null);
-    } catch (e) { toast(t("서버는 저장했지만 비밀번호는 저장하지 못했습니다: {0}", errText(e)), "err"); }
-    sudoPw.value = "";
-    rootPw.value = "";
+      if (sudo === null) await api.setSudo(id, null);
+      if (root === null) await api.setRoot(id, null);
+      if (!sudo && !root) return true;
+      // testing needs a connection: a server never connected to gets its fingerprint confirmed first
+      await reload();
+      const server = ov.servers.find((x) => x.id === id);
+      for (const s of server ? [...routeOf(server), server] : []) {
+        if (!s.host_key_fingerprint && !(await confirmHostKey(s))) {
+          toast(t("비밀번호를 바꾸지 않았습니다 — {0}", t("서버 지문을 확인하지 않았습니다")), "err");
+          return false;
+        }
+      }
+      toast(t("서버에서 비밀번호를 확인하는 중…"));
+      const r = await api.savePasswords(id, sudo || null, root || null);
+      const why = [r.user ? t("사용자 비밀번호: {0}", r.user) : "", r.root ? t("root 비밀번호: {0}", r.root) : ""].filter(Boolean);
+      if (!why.length) return true;
+      toast(t("비밀번호를 바꾸지 않았습니다 — {0}", why.join(" / ")), "err");
+    } catch (e) { toast(t("비밀번호를 바꾸지 않았습니다 — {0}", errText(e)), "err"); }
+    return false;
   };
 
-  // The key belongs to the account, so an existing server only shows it: it is replaced in 계정 관리 → 키 관리, which puts
-  // the new one on the server first. Picking another one here stays possible (a server that was set up again).
+  // The key belongs to the account, so an existing server only shows its public key: it is replaced in 계정 관리 → 키 관리,
+  // which puts the new one on the server first. A key is chosen here only when the server has none that still works.
   const keyField = field(t("접속에 쓸 키 / 비밀번호"), key);
   const current = existing ? activeKeys.find((k) => k.id === existing.key_id) : undefined;
-  const fixedKey = current ? h("div", { class: "srv-key", style: "margin-bottom:10px" },
-    h("div", {}, h("b", {}, current.kind === "password" ? t("비밀번호 로그인") : t("접속 키")), " · ", current.label),
-    h("div", { class: "muted small" }, current.kind === "password" ? t("저장해 둔 비밀번호로 접속합니다.") : t("새 키로 교체하는 것은 계정 관리의 '키 관리'에서 합니다.")),
-    h("button", { class: "btn small ghost", type: "button", id: "srv-key-change", onclick: () => { keyField.style.display = ""; fixedKey?.remove(); } }, t("다른 것으로 바꾸기…"))) : null;
+  // one unbroken line: type and key, without the trailing comment
+  const fixedKey = !current ? null : current.kind === "password" ? field(t("접속 방식"), h("div", {}, t("비밀번호 로그인")))
+    : field(t("공개키"), h("div", { class: "srv-pubkey mono" }, current.public_openssh.trim().split(/\s+/).slice(0, 2).join(" ")));
   if (fixedKey) keyField.style.display = "none";
 
   const body = h("div", {},
-    h("div", { class: "row" }, field(t("이름"), name), existing?.ask_login ? null : field(t("사용자"), user)),
+    h("div", { class: "row" }, field(t("이름"), name), field(t("태그"), tags)),
     h("div", { class: "row" }, field(t("호스트"), host), h("div", { class: "narrow" }, field(t("포트"), port))),
+    existing?.ask_login ? null : field(t("사용자"), user),
     passwords,
-    fixedVia ? h("div", { class: "callout", style: "margin-bottom:10px" }, t("🚪 {0} 안에 추가합니다. 이 서버에는 {0}에 먼저 접속한 뒤 거기서 이어집니다(ssh -J와 같음). 위의 호스트·포트는 {0}에서 본 주소입니다(예: {0} 자신이면 127.0.0.1). 경유 서버의 키는 이 서버로 전달되지 않습니다.", viaName)) : null,
-    existing && !isJump ? field(t("들어 있는 경유 서버"), via, t("경유 서버 안에 넣어 둔 서버만 고를 수 있습니다. 고르면 그 서버에 먼저 접속한 뒤 거기서 이 서버로 이어집니다(ssh -J와 같음). 이때 위의 호스트·포트는 경유 서버에서 본 주소입니다(예: 경유 서버 자신이면 127.0.0.1). 경유 서버의 키는 이 서버로 전달되지 않습니다. '없음'을 고르면 단독 서버가 됩니다.")) : null,
+    fixedVia ? h("div", { class: "callout", style: "margin-bottom:10px" }, t("🚪 {0} 안에 추가합니다.", viaName)) : null,
+    existing && !isJump ? field(t("경유 서버"), via) : null,
     existing?.ask_login ? null : fixedKey,
     existing?.ask_login ? null : keyField,
-    field(t("태그"), tags),
-    existing?.ask_login ? null : field(t("서버 측 제한 (authorized_keys 옵션)"), opts, t('키를 회전할 때 서버에 함께 심어집니다. 예: from="10.0.0.0/16" → 허용 IP 밖에서는 키가 유출돼도 쓸 수 없음')),
+    existing?.ask_login ? null : field(t("서버 측 제한 (authorized_keys 옵션)"), opts),
     field(t("메모"), note),
-    isJump ? null : field(t("색 표시"), color, t("이 서버의 탭과 터미널 위쪽에 띠로 표시됩니다. 운영 서버를 다른 서버와 헷갈리지 않게 합니다.")),
+    isJump ? null : field(t("색 표시"), color),
     isJump || existing?.ask_login ? null : h("label", { class: "check", style: "display:flex;gap:8px;align-items:flex-start;margin:8px 0" }, sessLog,
-      h("span", {}, h("b", {}, t("세션 기록 저장")), h("span", { class: "muted", style: "display:block;font-size:12px" },
-        t("이 서버에 접속한 터미널의 화면 내용을 암호화해 이 PC 에 남깁니다(로그 메뉴 → 세션 기록에서 봄). 서버가 화면에 보여 준 것은 비밀 값도 그대로 기록됩니다. 입력해도 화면에 안 나오는 비밀번호는 기록되지 않고, vim 같은 전체 화면 프로그램 동안은 기록하지 않습니다.")))),
+      h("b", { title: t("이 서버에 접속한 터미널의 화면 내용을 암호화해 이 PC 에 남깁니다(로그 메뉴 → 세션 기록에서 봄). 서버가 화면에 보여 준 것은 비밀 값도 그대로 기록됩니다. 입력해도 화면에 안 나오는 비밀번호는 기록되지 않고, vim 같은 전체 화면 프로그램 동안은 기록하지 않습니다.") }, t("세션 기록 저장"))),
     // Folder tracking and the vi fix are automatic (on by default, see 설정), so only a button for
     // checking or undoing them on this one server is shown (not in the right-click menu: rarely needed).
     existing && !existing.ask_login ? h("div", { style: "margin-top:10px" }, h("button", { class: "btn small ghost", type: "button", onclick: () => void autoSetupDialog(existing) }, t("⚙ 자동 설정 관리…"))) : null,
@@ -1832,10 +1856,13 @@ export async function serverDialog(existing?: Server, preset: { jumpOnly?: boole
     { label: t("취소"), kind: "ghost" as const },
     { label: existing ? t("저장") : t("추가"), kind: "primary" as const, run: async () => {
       try {
+        if (!(await mayLosePasswords())) return false;
         const id = existing ? existing.id : await api.addServer(collect());
         if (existing) await api.updateServer(id, collect());
-        await keepPasswords(id);
+        const kept = await keepPasswords(id);
         await reload();
+        // stay open for another try (a server just added is closed: saving again would add it twice)
+        if (!kept && existing) return false;
       } catch (e) { toast(errText(e), "err"); return false; }
     } },
   ];

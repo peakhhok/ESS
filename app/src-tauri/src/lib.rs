@@ -3605,7 +3605,10 @@ async fn sshd_register_sudo(
 fn set_sudo(state: State<AppState>, server_id: String, password: Option<String>) -> R<()> {
     let pw = password.filter(|p| !p.is_empty());
     try_again(&server_id);
-    state.svc.set_sudo_password(&server_id, pw.as_deref()).map_err(e)
+    match pw.as_deref() {
+        Some(pw) => state.svc.set_sudo_password(&server_id, Some(pw)).map_err(e),
+        None => state.svc.erase_sudo_password(&server_id).map_err(e),
+    }
 }
 
 /// Keep or forget the root password of a server (for a `sudo` that asks for it).
@@ -3615,6 +3618,38 @@ fn set_root(state: State<AppState>, server_id: String, password: Option<String>)
     try_again(&server_id);
     ess_ssh::set_root_password(&server_id, None);
     state.svc.set_root_password(&server_id, pw.as_deref()).map_err(e)
+}
+
+/// Passwords typed in the server dialog: each is kept only when the server is shown to have it, and what comes back says
+/// why one was not. A server that cannot be reached changes nothing.
+#[tauri::command]
+async fn server_passwords_save(state: State<'_, AppState>, server_id: String, sudo: Option<String>, root: Option<String>) -> R<ess_ssh::PasswordTest> {
+    let sudo = zeroize::Zeroizing::new(sudo.filter(|p| !p.is_empty()));
+    let root = zeroize::Zeroizing::new(root.filter(|p| !p.is_empty()));
+    let svc = state.svc.clone();
+    let (server, key, via) = svc.terminal_target(&server_id).map_err(e)?;
+    let kept = svc.sudo_password(&server_id).map_err(e)?;
+    let kept_root = svc.root_password(&server_id).map_err(e)?;
+    try_again(&server_id);
+    let test = ess_ssh::check_new_passwords(
+        &server,
+        &key,
+        &via,
+        sudo.as_deref(),
+        root.as_deref(),
+        kept.as_deref().map(String::as_str),
+        kept_root.as_deref().map(String::as_str),
+        ess_ssh::Timeouts::default(),
+    )
+    .await
+    .map_err(|err| ess_ssh::login_failure_reason(&err))?;
+    if let (Some(p), None) = (sudo.as_deref(), &test.user) {
+        svc.keep_verified_password(&server_id, p).map_err(e)?;
+    }
+    if let (Some(p), None) = (root.as_deref(), &test.root) {
+        svc.set_root_password(&server_id, Some(p)).map_err(e)?;
+    }
+    Ok(test)
 }
 
 /// Forget the kept `sudo` password of a server.
@@ -4330,6 +4365,7 @@ pub fn run() {
             sshd_forget_sudo,
             set_sudo,
             set_root,
+            server_passwords_save,
             sshd_change,
             sshd_set,
             groups_list,
