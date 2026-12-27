@@ -100,6 +100,8 @@ esac
   elif command -v pacman >/dev/null 2>&1; then yes | pacman -S --needed iptables-nft; pacman -S --noconfirm --needed nftables vim
   fi; } > more.log 2>&1
 : > rerun.txt
+# SELinux must not be enforcing for the tests' own sshd on a free port (a reload would not get the port back)
+command -v getenforce >/dev/null 2>&1 && { setenforce 0 2>> rerun.txt; echo "selinux for the tests: $(getenforce) (set in /etc/selinux/config: $(sed -n 's/^SELINUX=//p' /etc/selinux/config 2>/dev/null))" >> rerun.txt; }
 two() { # label filter crate+binary
   cd /root/ess/crates/${3%+*}; ESS_REQUIRE_REAL=1 timeout 900 $W/t/$3 "$2" $4 --test-threads=1 --show-output > $W/one.log 2>&1 </dev/null; rc=$?; cd $W
   { echo "== $1 rc=$rc $(grep '^test result' one.log | awk '{print "passed=" $4, "failed=" $6}')"
@@ -123,6 +125,7 @@ two firewalld the_firewalld_firewall ess-ssh+real_sshd
 skip=; case " $(. /etc/os-release 2>/dev/null; echo "$ID $ID_LIKE") " in *suse*|*sles*) skip="--skip vi_compatible_mode" ;; esac
 two sshdall "" ess-ssh+real_sshd "$skip"
 case " $(. /etc/os-release; echo "$ID$VERSION_ID") " in *rhel10*) { uname -r; rpm -q kernel-modules-extra; dnf install -y "kernel-modules-extra-$(uname -r)" 2>&1 | tail -4; } >> rerun.txt 2>&1;; esac
+grep -q '^== [a-z]* rc=[1-9]' rerun.txt && { echo "selinux at the end: $(getenforce 2>/dev/null)"; grep -a 'avc:.*denied' /var/log/audit/audit.log 2>/dev/null | grep -a sshd | tail -n 5 | cut -c1-300; } >> rerun.txt
 echo "tools: $(for c in nft iptables vim; do command -v $c; done 2>/dev/null | tr '\n' ' ') nft=$(nft --version 2>/dev/null)" >> rerun.txt
 # the report once more, now that nft and iptables are there
 for who in root essp; do
