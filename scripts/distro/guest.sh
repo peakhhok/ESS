@@ -100,8 +100,6 @@ esac
   elif command -v pacman >/dev/null 2>&1; then yes | pacman -S --needed iptables-nft; pacman -S --noconfirm --needed nftables vim
   fi; } > more.log 2>&1
 : > rerun.txt
-# SELinux must not be enforcing for the tests' own sshd on a free port (a reload would not get the port back)
-command -v getenforce >/dev/null 2>&1 && { setenforce 0 2>> rerun.txt; echo "selinux for the tests: $(getenforce) (set in /etc/selinux/config: $(sed -n 's/^SELINUX=//p' /etc/selinux/config 2>/dev/null))" >> rerun.txt; }
 two() { # label filter crate+binary
   cd /root/ess/crates/${3%+*}; ESS_REQUIRE_REAL=1 timeout 900 $W/t/$3 "$2" $4 --test-threads=1 --show-output > $W/one.log 2>&1 </dev/null; rc=$?; cd $W
   { echo "== $1 rc=$rc $(grep '^test result' one.log | awk '{print "passed=" $4, "failed=" $6}')"
@@ -127,21 +125,9 @@ mkdir -p /tmp/sshdlogs; export ESS_TEST_SSHD_LOG=/tmp/sshdlogs
 two sshdall "" ess-ssh+real_sshd "$skip"
 unset ESS_TEST_SSHD_LOG
 case " $(. /etc/os-release; echo "$ID$VERSION_ID") " in *rhel10*) { uname -r; rpm -q kernel-modules-extra; dnf install -y "kernel-modules-extra-$(uname -r)" 2>&1 | tail -4; } >> rerun.txt 2>&1;; esac
-# when a test failed: does sshd come back from a reload here, both one of our own and the system's?
+# when a test failed: what the tests' own sshd said, and whether SELinux had a say
 grep -q '^== [a-z]* rc=[1-9]' rerun.txt && {
-  echo "selinux at the end: $(getenforce 2>/dev/null)"; grep -a 'avc:.*denied' /var/log/audit/audit.log 2>/dev/null | grep -a sshd | tail -n 5 | cut -c1-300
-  d=$(mktemp -d); ssh-keygen -q -t ed25519 -N '' -f $d/k
-  printf 'Port 2999\nListenAddress 127.0.0.1\nHostKey %s/k\nPidFile %s/p\nUsePAM no\n' $d $d > $d/c
-  /usr/sbin/sshd -D -e -f $d/c > $d/log 2>&1 & s=$!
-  sleep 2
-  for n in 1 2 3 4 5 6; do
-    a=$(date +%s%N); kill -HUP $s 2>/dev/null; t=0
-    sleep 0.2; while [ $t -lt 100 ] && ! (exec 2>/dev/null; bash -c 'exec 3<>/dev/tcp/127.0.0.1/2999') ; do sleep 0.2; t=$((t+1)); done
-    echo "own sshd, reload $n: alive=$(kill -0 $s 2>/dev/null && echo yes || echo no) back_after_ms=$((($(date +%s%N)-a)/1000000))"
-  done
-  cut -c1-200 $d/log | tail -n 8; kill $s 2>/dev/null
-  systemctl reload sshd 2>&1 || systemctl reload ssh 2>&1; sleep 5
-  echo "system sshd after reload: $(systemctl is-active sshd 2>/dev/null || systemctl is-active ssh 2>/dev/null)"
+  echo "selinux: $(getenforce 2>/dev/null)"; grep -a 'avc:.*denied' /var/log/audit/audit.log 2>/dev/null | grep -a sshd | tail -n 5 | cut -c1-300
   echo "what the tests' own sshd complained about:"
   cat /tmp/sshdlogs/* 2>/dev/null | grep -iE 'error|fatal|fail|cannot|bad |denied' | sed 's/ port [0-9]*/ port N/; s/tmp\.[A-Za-z0-9]*/tmp.X/g' | sort | uniq -c | sort -rn | head -n 14 | cut -c1-220
 } >> rerun.txt 2>&1
