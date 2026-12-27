@@ -56,7 +56,7 @@ jobs:
           path: serve
       - run: |
           sudo apt-get update -q
-          sudo apt-get install -y -q qemu-system-x86 qemu-utils cloud-image-utils lvm2
+          sudo apt-get install -y -q qemu-system-x86 qemu-utils cloud-image-utils
       - run: |
           mkdir vm && cd vm
           sudo sh ../scripts/distro/run-vm.sh "${{ matrix.label }}" ../serve
