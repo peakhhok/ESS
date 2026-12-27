@@ -1,0 +1,72 @@
+# The server-side features, tried for real on many Linux distributions: each job boots the distribution's own cloud
+# image as a virtual machine (KVM) on the runner and runs the tests inside it. Started by hand only.
+name: Distro test
+
+on:
+  workflow_dispatch:
+    inputs:
+      only:
+        description: "Labels from scripts/distro/images.txt, space separated (empty: all)"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build the test programs
+    runs-on: ubuntu-latest
+    outputs:
+      labels: ${{ steps.pick.outputs.labels }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: pick
+        env:
+          ONLY: ${{ github.event.inputs.only }}
+        run: |
+          all=$(grep -v '^#' scripts/distro/images.txt | cut -d' ' -f1)
+          for l in $ONLY; do echo "$all" | grep -qx -- "$l" || { echo "unknown label: $l"; exit 1; }; done
+          json=$(printf '%s\n' ${ONLY:-$all} | jq -R . | jq -sc .)
+          echo "labels=$json" >> "$GITHUB_OUTPUT"
+      - run: |
+          sudo mkdir -p /root/ess
+          sudo cp -a . /root/ess/
+          sudo sh scripts/distro/build.sh "$PWD/serve"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: distro-pack
+          path: serve/
+          retention-days: 1
+
+  vm:
+    name: ${{ matrix.label }}
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        label: ${{ fromJson(needs.build.outputs.labels) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: distro-pack
+          path: serve
+      - run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q qemu-system-x86 qemu-utils cloud-image-utils
+      - run: |
+          mkdir vm && cd vm
+          sudo sh ../scripts/distro/run-vm.sh "${{ matrix.label }}" ../serve
+      - run: python3 -I scripts/distro/collect.py vm/console.log result "${{ matrix.label }}"
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: result-${{ matrix.label }}
+          path: |
+            result/
+            vm/console.log
+          retention-days: 7
+          if-no-files-found: ignore

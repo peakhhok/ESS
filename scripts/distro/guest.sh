@@ -1,0 +1,166 @@
+#!/bin/sh
+# ESS feature run on a throw-away virtual machine (cloud-init user data, see run-vm.sh). Results go to the serial
+# console, which the runner keeps; the machine turns itself off when done. Changes users, sshd, sudo and the firewall:
+# never run it on a machine you care about.
+( sleep 5700; poweroff -f 2>/dev/null || /sbin/poweroff ) >/dev/null 2>&1 &
+PATH=$PATH:/usr/sbin:/sbin:/usr/local/sbin:/usr/local/bin
+export HOME=/root
+# the runner, as seen from inside QEMU's user-mode network
+B=10.0.2.2
+dmesg -n 1 2>/dev/null
+out() { echo "$*" > /dev/ttyS0 2>/dev/null || echo "$*" > /dev/console; }
+send() { # name file
+  out "ESSB $1"
+  gzip -9c "$2" | base64 | tr -d '\n' | fold -w 180 > /tmp/ess.chunks; echo >> /tmp/ess.chunks
+  n=0
+  while IFS= read -r piece; do [ -n "$piece" ] || continue; n=$((n+1)); out "ESSD $1 $n $piece"; done < /tmp/ess.chunks
+  out "ESSE $1 $n"
+}
+fetch() { if command -v curl >/dev/null 2>&1; then curl -sf -m 300 -o "$1" http://$B:8000/"$1"; else wget -q -T 300 -O "$1" http://$B:8000/"$1"; fi; }
+out "ESSSTART $(. /etc/os-release 2>/dev/null; echo "$PRETTY_NAME")"
+W=/root/essc; mkdir -p $W; cd $W
+i=0
+while [ $i -lt 150 ]; do fetch pack.tgz && fetch src.tgz && break; rm -f pack.tgz; i=$((i+1)); sleep 10; done
+[ -s pack.tgz ] || { out "ESSFAIL no binaries"; sleep 300; poweroff; exit 1; }
+command -v tar >/dev/null 2>&1 && command -v gzip >/dev/null 2>&1 || { dnf install -y tar gzip || yum install -y tar gzip || zypper --non-interactive install tar gzip; } > tar.log 2>&1
+tar xzf pack.tgz; mkdir -p /root/ess; tar xzf src.tgz -C /root/ess
+# what the tests (not the product) need
+{
+  if command -v apt-get >/dev/null 2>&1; then apt-get update; DEBIAN_FRONTEND=noninteractive apt-get install -y python3 openssh-server openssh-client sudo
+  elif command -v dnf >/dev/null 2>&1; then dnf install -y python3 openssh-server openssh-clients sudo shadow-utils procps-ng
+  elif command -v yum >/dev/null 2>&1; then yum install -y python3 openssh-server openssh-clients sudo shadow-utils procps-ng
+  elif command -v zypper >/dev/null 2>&1; then zypper -n refresh; zypper -n install python3 openssh sudo shadow procps
+  elif command -v apk >/dev/null 2>&1; then apk update; apk add bash shadow sudo python3 openssh runuser
+  elif command -v pacman >/dev/null 2>&1; then pacman -Sy --noconfirm python openssh sudo
+  fi
+} > prep.log 2>&1
+PW=Es$(head -c 12 /dev/urandom | od -An -tx1 | tr -d ' \n')Qz9
+home_of() { while IFS=: read -r u _ _ _ _ h _; do [ "$u" = "$1" ] && echo "$h"; done < /etc/passwd; }
+mkuser() {
+  useradd -m -s /bin/sh "$1" >/dev/null 2>&1 || adduser -D -s /bin/sh "$1" >/dev/null 2>&1
+  echo "$1:$PW" | chpasswd >/dev/null 2>&1
+  h=$(home_of "$1"); mkdir -p "$h/.ssh"; cp pub.line "$h/.ssh/authorized_keys"; chmod 700 "$h/.ssh"; chmod 600 "$h/.ssh/authorized_keys"; chown -R "$1" "$h/.ssh"
+}
+./bin/report_dump prepare $W/key.json > pub.line || out "ESSFAIL prepare"
+mkdir -p /root/.ssh; chmod 700 /root/.ssh; cp pub.line /root/.ssh/authorized_keys; chmod 600 /root/.ssh/authorized_keys
+mkuser essu; mkuser essp; mkuser essn
+grep -q '^root:!' /etc/shadow && sed -i 's/^root:![^:]*:/root:*:/' /etc/shadow
+case "$(sshd -T 2>/dev/null | grep -i '^permitrootlogin')" in *" no") sed -i '1i PermitRootLogin prohibit-password' /etc/ssh/sshd_config; (systemctl reload sshd || systemctl reload ssh || rc-service sshd reload) >/dev/null 2>&1;; esac
+mkdir -p /etc/sudoers.d
+echo 'essu ALL=(ALL) NOPASSWD: ALL' > /etc/sudoers.d/90-essu; echo 'essp ALL=(ALL) ALL' > /etc/sudoers.d/90-essp; chmod 440 /etc/sudoers.d/90-ess*
+count() { if command -v faillock >/dev/null 2>&1; then faillock --user essp | grep -c ' V$'; else echo none; fi; }
+logs() { if command -v journalctl >/dev/null 2>&1; then journalctl -q --no-pager -S "$1" 2>/dev/null | grep -iE 'sudo' | grep -iE 'fail|incorrect|auth' | grep -v ' sshd' | sed 's/^.*\(sudo[^:]*:\)/\1/' | cut -c1-200; fi; }
+
+# ---------------- 1. the product, on the system as it came ----------------
+{
+  echo "sshd: $(sshd -V 2>&1 | grep -m1 OpenSSH) | sudo: $(sudo -V 2>&1 | head -n 1) | sh: $(readlink -f /bin/sh) | selinux: $(command -v getenforce >/dev/null 2>&1 && getenforce || echo none) | faillock: $(command -v faillock >/dev/null 2>&1 && grep -lE '^auth.*pam_faillock' /etc/pam.d/* 2>/dev/null | tr '\n' ' ' || echo none) | targetpw: $(sudo -n -l 2>/dev/null | grep -c targetpw; grep -rhc '^Defaults[[:space:]]*targetpw' /etc/sudoers /usr/etc/sudoers 2>/dev/null | head -n 1)"
+  for who in root essu essp essn; do
+    a=""; [ $who = essp ] && a="22 $PW"
+    s0=$(date +%s); timeout 420 ./bin/report_dump run $W/key.json $who $a > $who.full 2>&1; rc=$?
+    echo "== report $who rc=$rc secs=$(($(date +%s)-s0)) G=$(grep -c '^G ' $who.full) B=$(grep -c '^B ' $who.full) W=$(grep -c '^W ' $who.full)"
+    grep -E '^(NOTE|FAILED|accounts=)|^## |panicked|error' $who.full | cut -c1-300 | tr '\n' ' '; echo
+  done
+  command -v faillock >/dev/null 2>&1 && faillock --user essp --reset
+  t0="$(date '+%Y-%m-%d %H:%M:%S')"; sleep 1
+  echo "== wrong password, system as it came"
+  timeout 420 ./bin/report_dump run $W/key.json essp 22 Wrong-pass-zz > wrong.full 2>&1
+  grep -E '^(NOTE|FAILED)' wrong.full | cut -c1-200
+  sleep 2; echo "faillock-records=$(count)"; logs "$t0"
+  command -v faillock >/dev/null 2>&1 && faillock --user essp --reset
+} > product.txt 2>&1
+send product product.txt
+# ---------------- 2. every integration test, on this system's sshd and tools ----------------
+command -v setenforce >/dev/null 2>&1 && setenforce 0 2>/dev/null
+# SUSE asks for root's password by default; the tests' account uses its own
+[ -d /etc/sudoers.d ] && grep -qrE '^Defaults[[:space:]]+targetpw' /etc/sudoers /usr/etc/sudoers 2>/dev/null && printf 'Defaults !targetpw\n' > /etc/sudoers.d/zz-ess-test
+# the tests name Debian's sftp-server
+if [ ! -x /usr/lib/openssh/sftp-server ]; then
+  for f in /usr/libexec/openssh/sftp-server /usr/lib/ssh/sftp-server /usr/libexec/ssh/sftp-server /usr/lib64/ssh/sftp-server /usr/libexec/sftp-server; do
+    [ -x $f ] && { mkdir -p /usr/lib/openssh; ln -s $f /usr/lib/openssh/sftp-server; break; }
+  done
+fi
+mkdir -p /run/sshd /var/empty
+# the firewall tests set up their own; a firewalld already running would be read instead
+systemctl stop firewalld >/dev/null 2>&1 || true
+# Ubuntu 14.04 has no runuser, which the tests call
+command -v runuser >/dev/null 2>&1 || { printf '#!/bin/sh\nu=$2; shift 3; exec sudo -u "$u" -- "$@"\n' > /usr/local/bin/runuser; chmod 755 /usr/local/bin/runuser; }
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin LANG=C.UTF-8 USER=root LOGNAME=root
+# releases whose package mirrors are gone: the archive mirrors have the same packages
+case " $(. /etc/os-release 2>/dev/null; echo "$ID$VERSION_ID") " in
+  " centos7 ") sed -i 's/^mirrorlist=/#mirrorlist=/; s|^#[[:space:]]*baseurl=http://mirror.centos.org|baseurl=http://vault.centos.org|' /etc/yum.repos.d/CentOS-*.repo; yum clean all >/dev/null 2>&1 ;;
+  " debian9 ") echo 'deb http://archive.debian.org/debian stretch main' > /etc/apt/sources.list; rm -f /etc/apt/sources.list.d/*; apt-get -o Acquire::Check-Valid-Until=false update > repo.log 2>&1 ;;
+  " debian10 ") echo 'deb http://archive.debian.org/debian buster main' > /etc/apt/sources.list; rm -f /etc/apt/sources.list.d/*; apt-get -o Acquire::Check-Valid-Until=false update > repo.log 2>&1 ;;
+esac
+{ if command -v apt-get >/dev/null 2>&1; then for p in nftables iptables vim; do DEBIAN_FRONTEND=noninteractive apt-get install -y --allow-unauthenticated $p; done
+  elif command -v dnf >/dev/null 2>&1; then dnf install -y nftables vim-enhanced; dnf install -y iptables || dnf install -y iptables-nft
+    case " $(. /etc/os-release; echo "$VERSION_ID") " in " 10"*) dnf install -y "kernel-modules-extra-$(uname -r)";; esac
+  elif command -v yum >/dev/null 2>&1; then yum install -y vim-enhanced; yum install -y iptables; yum install -y nftables
+  elif command -v zypper >/dev/null 2>&1; then zypper -n install nftables; zypper -n install iptables; zypper -n install vim
+  elif command -v apk >/dev/null 2>&1; then apk add nftables iptables vim
+  elif command -v pacman >/dev/null 2>&1; then yes | pacman -S --needed iptables-nft; pacman -S --noconfirm --needed nftables vim
+  fi; } > more.log 2>&1
+: > rerun.txt
+two() { # label filter crate+binary
+  cd /root/ess/crates/${3%+*}; ESS_REQUIRE_REAL=1 timeout 900 $W/t/$3 "$2" --test-threads=1 --show-output > $W/one.log 2>&1 </dev/null; rc=$?; cd $W
+  { echo "== $1 rc=$rc $(grep '^test result' one.log | awk '{print "passed=" $4, "failed=" $6}')"
+    grep '^test ' one.log | grep '\.\.\.' | grep -E 'FAILED|for_real|every_scenario|vi::|old_nft|without_not|stand|firewall_is|keeps_changes|vi_compatible'
+    grep -i '^skip' one.log | sort | uniq -c
+    grep -A3 'panicked at' one.log | grep -vE '^(note:|--$|$)' | cut -c1-220 | head -24
+  } >> rerun.txt
+}
+two fw firewall::tests ess-ssh+lib
+two vilib vi::tests ess-ssh+lib
+two visshd vi_compatible_mode ess-ssh+real_sshd
+two scenarios every_scenario ess-ssh+scenarios
+case " $(. /etc/os-release 2>/dev/null; echo "$ID $ID_LIKE") " in *suse*|*sles*)
+  for f in /etc/bash.bashrc /usr/etc/bash.bashrc; do [ -f $f ] && mv $f /root/; done
+  [ -e /etc/sudoers ] || cp -p /usr/etc/sudoers /etc/sudoers
+  for f in /etc/sudoers /usr/etc/sudoers; do [ -f $f ] && sed -i 's/^ALL[[:space:]][[:space:]]*ALL=(ALL)[[:space:]].*/# &/' $f; done ;;
+esac
+two ufw the_ufw_firewall_is_read ess-ssh+real_sshd
+two firewalld the_firewalld_firewall ess-ssh+real_sshd
+two sshdall "" ess-ssh+real_sshd
+case " $(. /etc/os-release; echo "$ID$VERSION_ID") " in *rhel10*) { uname -r; rpm -q kernel-modules-extra; dnf install -y "kernel-modules-extra-$(uname -r)" 2>&1 | tail -4; } >> rerun.txt 2>&1;; esac
+echo "tools: $(for c in nft iptables vim; do command -v $c; done 2>/dev/null | tr '\n' ' ') nft=$(nft --version 2>/dev/null)" >> rerun.txt
+# the report once more, now that nft and iptables are there
+for who in root essp; do
+  a=""; [ $who = essp ] && a="22 $PW"
+  timeout 420 ./bin/report_dump run $W/key.json $who $a > $who.full 2>&1; rc=$?
+  echo "== report2 $who rc=$rc G=$(grep -c '^G ' $who.full) B=$(grep -c '^B ' $who.full) W=$(grep -c '^W ' $who.full) sections=$(grep -c '^## ' $who.full)" >> rerun.txt
+  grep -E '^(FAILED)|panicked' $who.full | cut -c1-200 >> rerun.txt
+done
+send rerun rerun.txt
+# ---------------- 3. the ufw commands the app sends, on this system's own ufw ----------------
+{
+  if command -v apt-get >/dev/null 2>&1; then DEBIAN_FRONTEND=noninteractive apt-get install -y --allow-unauthenticated ufw
+  elif command -v dnf >/dev/null 2>&1; then dnf install -y ufw
+  elif command -v apk >/dev/null 2>&1; then apk add ufw
+  elif command -v pacman >/dev/null 2>&1; then pacman -S --noconfirm --needed ufw
+  elif command -v zypper >/dev/null 2>&1; then zypper -n install ufw
+  fi
+} > ufw.log 2>&1
+if command -v ufw >/dev/null 2>&1; then
+  sed -n '/^const UFW_FIRST_FN: &str = r#"/,/^}"#;/p' /root/ess/crates/ess-ssh/src/firewall.rs | sed '1s/.*r#"//; s/^}"#;$/}/' > ufwfn.sh
+  cat > ufwrun.sh <<'ESS_U'
+. ./ufwfn.sh
+UFWDIR=/etc/ufw
+UFWRULES=/etc/ufw; [ -f /etc/ufw/user.rules ] || UFWRULES=/lib/ufw
+ufw --force reset >/dev/null; ufw --force enable >/dev/null || echo ENABLE_FAIL
+step() { echo "+ $*"; "$@" 2>&1; echo "rc=$?"; }
+step ufw_first 0 allow 22/tcp
+step ufw_first 0 allow 80/tcp
+step ufw_first 0 deny from 203.0.113.9 to any port 80 proto tcp
+step ufw_first 1 deny from 2001:db8::9 to any port 80 proto tcp
+step ufw_first 0 deny 22/tcp
+step ufw_first 0 allow 22/tcp
+step ufw_first 0 deny 443
+step ufw_first 0 allow 443
+echo "--- result"; ufw status numbered
+ufw --force reset >/dev/null; ufw disable >/dev/null
+ESS_U
+  { echo "ufw: $(ufw version 2>&1 | head -n 1) ipv6=$(grep -c '^IPV6=yes' /etc/default/ufw)"; unshare -n sh ufwrun.sh; } > ufwreal.txt 2>&1
+else echo "no ufw" > ufwreal.txt; fi
+send ufwreal ufwreal.txt
+out "ESSDONE"
+sleep 10
+poweroff
