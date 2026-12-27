@@ -58,6 +58,21 @@ fn restore_secs() -> u32 {
 }
 
 /// `extra` is appended to sshd_config (e.g. `AllowTcpForwarding no`).
+/// A port for a test sshd. Not one the system hands out by itself (32768 and up on Linux): a reload closes the
+/// listening socket and opens it again, and in between such a port can be taken by an outgoing connection
+/// (seen on Oracle Linux 7: "Bind to port … failed: Address already in use", and sshd is gone).
+fn free_port_outside_the_ephemeral_range() -> u16 {
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    for _ in 0..10_000 {
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let port = 20000 + (std::process::id().wrapping_mul(131).wrapping_add(n * 7) % 10_000) as u16;
+        if TcpListener::bind(("127.0.0.1", port)).is_ok() {
+            return port;
+        }
+    }
+    panic!("no free port between 20000 and 29999");
+}
+
 fn start_sshd_conf(initial_pub: &str, extra: &str) -> Option<Sshd> {
     if !Path::new("/usr/sbin/sshd").exists() || Command::new("id").arg("-u").output().ok()?.stdout != b"0\n" {
         if std::env::var_os("ESS_REQUIRE_REAL").is_some() {
@@ -99,10 +114,7 @@ fn start_sshd_conf(initial_pub: &str, extra: &str) -> Option<Sshd> {
     static STARTUP: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _guard = STARTUP.lock().unwrap_or_else(|e| e.into_inner());
     for attempt in 1..=5 {
-        let port = {
-            let l = TcpListener::bind("127.0.0.1:0").unwrap();
-            l.local_addr().unwrap().port()
-        };
+        let port = free_port_outside_the_ephemeral_range();
         let pen = common::loopback_exemption();
         let inc = common::include_line(&d);
         std::fs::write(

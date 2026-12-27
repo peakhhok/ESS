@@ -1761,6 +1761,7 @@ mod tests {
         FwAction::Allow { port: port.into(), proto: proto.into(), from: from.map(String::from) }
     }
 
+    #[cfg(unix)] // the lines are run by sh with real paths
     #[test]
     fn the_ufw_rule_files_are_found_where_the_package_keeps_them() {
         let t = tempfile::tempdir().unwrap();
