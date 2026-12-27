@@ -30,6 +30,11 @@ for line in rerun.splitlines():
         problems.append(f"{m.group(1)} rc={m.group(2)}{m.group(3)}")
     if re.match(r"== report2? \w+ rc=[1-9]", line):
         problems.append(line.strip("= "))
+ufw = files.get("ufwreal", "")
+if ufw.startswith("ufw:"):
+    check = re.search(r"^UFWCHECK (.*)$", ufw, re.M)
+    if not check or not check.group(1).startswith("ok"):
+        problems.append("real ufw: " + (check.group(1).strip() if check else "the check did not run"))
 for name in ("product", "rerun", "ufwreal"):
     print(f"::group::{name}\n{files.get(name, '(none)')}\n::endgroup::")
 verdict = "; ".join(problems) if problems else "ok"

@@ -460,7 +460,7 @@ fn config_files(section: &str, title: &str, f: &Facts, ssh: Option<&SshdStatus>,
         }
         "firewall" => match fw.and_then(|x| x.backend) {
             Some(crate::firewall::FwBackend::Firewalld) => many(&["/etc/firewalld/firewalld.conf", "/etc/firewalld/zones/*.xml"]),
-            _ => many(&["/etc/default/ufw", "/etc/ufw/user.rules", "/etc/ufw/user6.rules", "/etc/ufw/before.rules"]),
+            _ => many(&["/etc/default/ufw", "/etc/ufw/user.rules", "/etc/ufw/user6.rules", "/var/lib/ufw/user.rules", "/var/lib/ufw/user6.rules", "/etc/ufw/before.rules"]),
         },
         "accounts" => {
             let t = title;

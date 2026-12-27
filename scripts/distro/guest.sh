@@ -143,7 +143,8 @@ send rerun rerun.txt
 # ---------------- 3. the ufw commands the app sends, on this system's own ufw ----------------
 {
   if command -v apt-get >/dev/null 2>&1; then DEBIAN_FRONTEND=noninteractive apt-get install -y --allow-unauthenticated ufw
-  elif command -v dnf >/dev/null 2>&1; then dnf install -y ufw
+  elif command -v dnf >/dev/null 2>&1; then # RHEL and its relatives have it in EPEL only
+    dnf install -y ufw || { dnf install -y epel-release || dnf install -y "https://dl.fedoraproject.org/pub/epel/epel-release-latest-$(rpm -E %rhel).noarch.rpm"; dnf install -y ufw; }
   elif command -v apk >/dev/null 2>&1; then apk add ufw
   elif command -v pacman >/dev/null 2>&1; then pacman -S --noconfirm --needed ufw
   elif command -v zypper >/dev/null 2>&1; then zypper -n install ufw
@@ -151,10 +152,11 @@ send rerun rerun.txt
 } > ufw.log 2>&1
 if command -v ufw >/dev/null 2>&1; then
   sed -n '/^const UFW_FIRST_FN: &str = r#"/,/^}"#;/p' /root/ess/crates/ess-ssh/src/firewall.rs | sed '1s/.*r#"//; s/^}"#;$/}/' > ufwfn.sh
+  sed -n '/^UFWRULES="\$UFWDIR"$/,/^fi$/p' /root/ess/crates/ess-ssh/src/firewall.rs > ufwdir.sh
   cat > ufwrun.sh <<'ESS_U'
 . ./ufwfn.sh
 UFWDIR=/etc/ufw
-UFWRULES=/etc/ufw; [ -f /etc/ufw/user.rules ] || UFWRULES=/lib/ufw
+. ./ufwdir.sh
 ufw --force reset >/dev/null; ufw --force enable >/dev/null || echo ENABLE_FAIL
 step() { echo "+ $*"; "$@" 2>&1; echo "rc=$?"; }
 step ufw_first 0 allow 22/tcp
@@ -165,7 +167,17 @@ step ufw_first 0 deny 22/tcp
 step ufw_first 0 allow 22/tcp
 step ufw_first 0 deny 443
 step ufw_first 0 allow 443
-echo "--- result"; ufw status numbered
+echo "--- result"; ufw status numbered | tee st.txt
+# our deny rules are above our allow rules in both families, ours are above what was there, and the rules are in the
+# folder the app backs up
+line() { grep -nE "$1" st.txt | head -n 1 | cut -d: -f1; }
+a=$(line '203\.0\.113\.9'); b=$(line '\] 80/tcp +ALLOW IN'); c=$(line '2001:db8::9'); d=$(line '\] 80/tcp \(v6\) +ALLOW IN')
+bad=
+[ -n "$a" ] && [ -n "$b" ] && [ "$a" -lt "$b" ] || bad="$bad v4-deny-not-above-allow"
+[ -n "$c" ] && [ -n "$d" ] && [ "$c" -lt "$d" ] || bad="$bad v6-deny-not-above-allow"
+grep -E '\(v6\)|::' st.txt | head -n 1 | grep -q '443 (v6)' || bad="$bad v6-not-first"
+grep -q '203.0.113.9' "$UFWRULES/user.rules" 2>/dev/null || bad="$bad rules-not-in-$UFWRULES"
+echo "UFWCHECK ${bad:-ok (rules in $UFWRULES)}"
 ufw --force reset >/dev/null; ufw disable >/dev/null
 ESS_U
   { echo "ufw: $(ufw version 2>&1 | head -n 1) ipv6=$(grep -c '^IPV6=yes' /etc/default/ufw)"; unshare -n sh ufwrun.sh; } > ufwreal.txt 2>&1

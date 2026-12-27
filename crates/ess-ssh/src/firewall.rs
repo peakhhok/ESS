@@ -963,8 +963,12 @@ fi
 const PRELUDE: &str = r#"LC_ALL=C; export LC_ALL
 PATH="@BIN@$PATH:/usr/sbin:/sbin:/usr/local/sbin"; export PATH
 B='@BACKUP@'; UFWDIR='@UFWDIR@'; DELAY='@DELAY@'; SSHPORTS='@SSHPORTS@'
-# ufw before 0.35 (Ubuntu 14.04) keeps the rule files in /lib/ufw
-UFWRULES="$UFWDIR"; [ -f "$UFWDIR/user.rules" ] || { [ "$UFWDIR" = /etc/ufw ] && [ -f /lib/ufw/user.rules ] && UFWRULES=/lib/ufw; }
+# The rule files are not always in /etc/ufw: Fedora's and EPEL's ufw keep them in /var/lib/ufw, ufw before 0.35
+# (Ubuntu 14.04) in /lib/ufw. The backup, the rollback and the rule positions all need the real place.
+UFWRULES="$UFWDIR"
+if [ ! -f "$UFWDIR/user.rules" ] && [ "$UFWDIR" = /etc/ufw ]; then
+  for _d in /var/lib/ufw /lib/ufw; do [ -f "$_d/user.rules" ] && { UFWRULES=$_d; break; }; done
+fi
 @NFTNUMERIC@
 @SSHPORTSFN@
 "#;
@@ -1755,6 +1759,31 @@ mod tests {
 
     fn allow(port: &str, proto: &str, from: Option<&str>) -> FwAction {
         FwAction::Allow { port: port.into(), proto: proto.into(), from: from.map(String::from) }
+    }
+
+    #[test]
+    fn the_ufw_rule_files_are_found_where_the_package_keeps_them() {
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path().display().to_string();
+        let from = PRELUDE.find("UFWRULES=\"$UFWDIR\"").expect("start");
+        let to = from + PRELUDE[from..].find("\nfi\n").expect("end") + 4;
+        let lines = PRELUDE[from..to].replace("/etc/ufw", &format!("{root}/etc")).replace("/var/lib/ufw", &format!("{root}/var")).replace(" /lib/ufw", &format!(" {root}/lib"));
+        let found = |have: &[&str]| {
+            for d in ["etc", "var", "lib"] {
+                let _ = std::fs::remove_dir_all(t.path().join(d));
+                std::fs::create_dir_all(t.path().join(d)).unwrap();
+            }
+            for d in have {
+                std::fs::write(t.path().join(d).join("user.rules"), "").unwrap();
+            }
+            let script = format!("UFWDIR='{root}/etc'\n{lines}echo \"$UFWRULES\"");
+            String::from_utf8_lossy(&std::process::Command::new("sh").arg("-c").arg(script).output().unwrap().stdout).trim().replace(&format!("{root}/"), "")
+        };
+        assert_eq!(found(&["etc"]), "etc");
+        assert_eq!(found(&["var"]), "var", "Fedora and EPEL");
+        assert_eq!(found(&["lib"]), "lib", "Ubuntu 14.04");
+        assert_eq!(found(&["etc", "var"]), "etc");
+        assert_eq!(found(&[]), "etc", "nothing anywhere");
     }
 
     #[test]
