@@ -1,7 +1,8 @@
 # label  cloud image (official, x86_64). A URL ending in SHA256SUMS means: the file it names.
+# After the URL, when the image needs it: cpu=MODEL (default: the runner's own) and disk=scsi (default: virtio).
 # RHEL and SLES have no freely downloadable image: Alma, Rocky, Stream, Oracle and openSUSE stand in for them.
-ubuntu1404 https://cloud-images.ubuntu.com/releases/14.04/release/ubuntu-14.04-server-cloudimg-amd64-disk1.img
-ubuntu1604 https://cloud-images.ubuntu.com/releases/16.04/release/ubuntu-16.04-server-cloudimg-amd64-disk1.img
+ubuntu1404 https://cloud-images.ubuntu.com/releases/14.04/release/ubuntu-14.04-server-cloudimg-amd64-disk1.img cpu=kvm64
+ubuntu1604 https://cloud-images.ubuntu.com/releases/16.04/release/ubuntu-16.04-server-cloudimg-amd64-disk1.img cpu=kvm64
 ubuntu1804 https://cloud-images.ubuntu.com/releases/18.04/release/ubuntu-18.04-server-cloudimg-amd64.img
 ubuntu2004 https://cloud-images.ubuntu.com/releases/20.04/release/ubuntu-20.04-server-cloudimg-amd64.img
 ubuntu2204 https://cloud-images.ubuntu.com/releases/22.04/release/ubuntu-22.04-server-cloudimg-amd64.img
@@ -21,9 +22,9 @@ alma10 https://repo.almalinux.org/almalinux/10/cloud/x86_64/images/AlmaLinux-10-
 rocky8 https://dl.rockylinux.org/pub/rocky/8/images/x86_64/Rocky-8-GenericCloud-Base.latest.x86_64.qcow2
 rocky9 https://dl.rockylinux.org/pub/rocky/9/images/x86_64/Rocky-9-GenericCloud-Base.latest.x86_64.qcow2
 rocky10 https://dl.rockylinux.org/pub/rocky/10/images/x86_64/Rocky-10-GenericCloud-Base.latest.x86_64.qcow2
-oracle7 https://yum.oracle.com/templates/OracleLinux/OL7/u9/x86_64/OL7U9_x86_64-kvm-b257.qcow2
-oracle8 https://yum.oracle.com/templates/OracleLinux/OL8/u10/x86_64/OL8U10_x86_64-kvm-b287.qcow2
-oracle9 https://yum.oracle.com/templates/OracleLinux/OL9/u8/x86_64/OL9U8_x86_64-kvm-b293.qcow2
+oracle7 https://yum.oracle.com/templates/OracleLinux/OL7/u9/x86_64/OL7U9_x86_64-kvm-b257.qcow2 disk=scsi
+oracle8 https://yum.oracle.com/templates/OracleLinux/OL8/u10/x86_64/OL8U10_x86_64-kvm-b287.qcow2 disk=scsi
+oracle9 https://yum.oracle.com/templates/OracleLinux/OL9/u8/x86_64/OL9U8_x86_64-kvm-b293.qcow2 disk=scsi
 al2 https://cdn.amazonlinux.com/os-images/latest/kvm/SHA256SUMS
 al2023 https://cdn.amazonlinux.com/al2023/os-images/latest/kvm/SHA256SUMS
 fedora https://download.fedoraproject.org/pub/fedora/linux/releases/44/Cloud/x86_64/images/Fedora-Cloud-Base-Generic-44-1.7.x86_64.qcow2

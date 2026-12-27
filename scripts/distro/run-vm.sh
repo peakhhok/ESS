@@ -4,8 +4,18 @@
 set -e
 here=$(cd "$(dirname "$0")" && pwd)
 label=$1; serve=$2
-url=$(sed -n "s/^$label  *//p" "$here/images.txt")
-[ -n "$url" ] || { echo "no image for $label"; exit 2; }
+line=$(sed -n "s/^$label  *//p" "$here/images.txt")
+[ -n "$line" ] || { echo "no image for $label"; exit 2; }
+url=${line%% *}
+cpu=host; disk="-drive file=disk.qcow2,if=virtio"
+for o in ${line#"$url"}; do
+  case "$o" in
+    # Linux 3.13 and 4.4 stop at boot (BUG in text_poke) with the runner's own CPU model
+    cpu=*) cpu=${o#cpu=} ;;
+    # Oracle's images only find their root volume behind a SCSI controller
+    disk=scsi) disk="-device virtio-scsi-pci,id=scsi0 -drive file=disk.qcow2,if=none,id=root -device scsi-hd,drive=root,bootindex=1" ;;
+  esac
+done
 get() { curl -fsSL --retry 5 --retry-delay 10 --retry-all-errors "$@"; }
 case "$url" in *SHA256SUMS)
   real=$(get -o sums -w '%{url_effective}' "$url")
@@ -21,8 +31,8 @@ cloud-localds seed.iso user-data meta-data
 python3 -m http.server 8000 --directory "$serve" >/dev/null 2>&1 &
 web=$!
 : > console.log
-qemu-system-x86_64 -enable-kvm -cpu host -smp 2 -m 4096 -display none -monitor none -serial file:console.log \
-  -drive file=disk.qcow2,if=virtio -drive file=seed.iso,if=virtio,format=raw \
+qemu-system-x86_64 -enable-kvm -cpu "$cpu" -smp 2 -m 4096 -display none -monitor none -serial file:console.log \
+  $disk -drive file=seed.iso,if=virtio,format=raw \
   -netdev user,id=n0 -device virtio-net-pci,netdev=n0 &
 vm=$!
 t=0

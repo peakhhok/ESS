@@ -101,7 +101,7 @@ esac
   fi; } > more.log 2>&1
 : > rerun.txt
 two() { # label filter crate+binary
-  cd /root/ess/crates/${3%+*}; ESS_REQUIRE_REAL=1 timeout 900 $W/t/$3 "$2" --test-threads=1 --show-output > $W/one.log 2>&1 </dev/null; rc=$?; cd $W
+  cd /root/ess/crates/${3%+*}; ESS_REQUIRE_REAL=1 timeout 900 $W/t/$3 "$2" $4 --test-threads=1 --show-output > $W/one.log 2>&1 </dev/null; rc=$?; cd $W
   { echo "== $1 rc=$rc $(grep '^test result' one.log | awk '{print "passed=" $4, "failed=" $6}')"
     grep '^test ' one.log | grep '\.\.\.' | grep -E 'FAILED|for_real|every_scenario|vi::|old_nft|without_not|stand|firewall_is|keeps_changes|vi_compatible'
     grep -i '^skip' one.log | sort | uniq -c
@@ -119,7 +119,9 @@ case " $(. /etc/os-release 2>/dev/null; echo "$ID $ID_LIKE") " in *suse*|*sles*)
 esac
 two ufw the_ufw_firewall_is_read ess-ssh+real_sshd
 two firewalld the_firewalld_firewall ess-ssh+real_sshd
-two sshdall "" ess-ssh+real_sshd
+# (on SUSE the vi test needs the shell files moved away above; it has run as "visshd" before that)
+skip=; case " $(. /etc/os-release 2>/dev/null; echo "$ID $ID_LIKE") " in *suse*|*sles*) skip="--skip vi_compatible_mode" ;; esac
+two sshdall "" ess-ssh+real_sshd "$skip"
 case " $(. /etc/os-release; echo "$ID$VERSION_ID") " in *rhel10*) { uname -r; rpm -q kernel-modules-extra; dnf install -y "kernel-modules-extra-$(uname -r)" 2>&1 | tail -4; } >> rerun.txt 2>&1;; esac
 echo "tools: $(for c in nft iptables vim; do command -v $c; done 2>/dev/null | tr '\n' ' ') nft=$(nft --version 2>/dev/null)" >> rerun.txt
 # the report once more, now that nft and iptables are there
