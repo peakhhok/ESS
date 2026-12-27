@@ -46,6 +46,11 @@ npx tauri signer generate -w ~/.tauri/ess-updater.key
 
 ## 2. 새 버전 내기
 
+릴리즈 전에 두 가지를 봅니다.
+
+- **Actions → Distro → Run workflow** 를 입력 없이 실행해 리눅스 배포판 전체(`scripts/distro/images.txt`)가 통과하는지 확인합니다. 공개 저장소라 비용이 없습니다.
+- 지원 종료(EOS) 목록(`crates/ess-ssh/src/audit_extra.rs` 의 `eol_note`)에 그 사이 지원이 끝난 배포판이 있으면 넣습니다. 날짜가 코드에 고정돼 있습니다.
+
 ```bash
 node scripts/bump-version.mjs 0.2.0
 ```
