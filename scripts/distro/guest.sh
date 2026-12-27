@@ -123,7 +123,9 @@ two ufw the_ufw_firewall_is_read ess-ssh+real_sshd
 two firewalld the_firewalld_firewall ess-ssh+real_sshd
 # (on SUSE the vi test needs the shell files moved away above; it has run as "visshd" before that)
 skip=; case " $(. /etc/os-release 2>/dev/null; echo "$ID $ID_LIKE") " in *suse*|*sles*) skip="--skip vi_compatible_mode" ;; esac
+mkdir -p /tmp/sshdlogs; export ESS_TEST_SSHD_LOG=/tmp/sshdlogs
 two sshdall "" ess-ssh+real_sshd "$skip"
+unset ESS_TEST_SSHD_LOG
 case " $(. /etc/os-release; echo "$ID$VERSION_ID") " in *rhel10*) { uname -r; rpm -q kernel-modules-extra; dnf install -y "kernel-modules-extra-$(uname -r)" 2>&1 | tail -4; } >> rerun.txt 2>&1;; esac
 # when a test failed: does sshd come back from a reload here, both one of our own and the system's?
 grep -q '^== [a-z]* rc=[1-9]' rerun.txt && {
@@ -140,6 +142,8 @@ grep -q '^== [a-z]* rc=[1-9]' rerun.txt && {
   cut -c1-200 $d/log | tail -n 8; kill $s 2>/dev/null
   systemctl reload sshd 2>&1 || systemctl reload ssh 2>&1; sleep 5
   echo "system sshd after reload: $(systemctl is-active sshd 2>/dev/null || systemctl is-active ssh 2>/dev/null)"
+  echo "what the tests' own sshd complained about:"
+  cat /tmp/sshdlogs/* 2>/dev/null | grep -iE 'error|fatal|fail|cannot|bad |denied' | sed 's/ port [0-9]*/ port N/; s/tmp\.[A-Za-z0-9]*/tmp.X/g' | sort | uniq -c | sort -rn | head -n 14 | cut -c1-220
 } >> rerun.txt 2>&1
 echo "tools: $(for c in nft iptables vim; do command -v $c; done 2>/dev/null | tr '\n' ' ') nft=$(nft --version 2>/dev/null)" >> rerun.txt
 # the report once more, now that nft and iptables are there

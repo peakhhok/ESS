@@ -117,7 +117,11 @@ fn start_sshd_conf(initial_pub: &str, extra: &str) -> Option<Sshd> {
         let mut child = Command::new("/usr/sbin/sshd")
             .args(["-D", "-e", "-f", &format!("{d}/sshd_config")])
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            // what this sshd says is kept where ESS_TEST_SSHD_LOG names a folder (to see why one went away)
+            .stderr(match std::env::var_os("ESS_TEST_SSHD_LOG") {
+                Some(to) => std::fs::File::create(Path::new(&to).join(format!("sshd-{port}.log"))).map(Stdio::from).unwrap(),
+                None => Stdio::null(),
+            })
             .spawn()
             .unwrap();
         // SUSE's sshd removes its pid file on every reload and, under -D, writes none back: the reload reads one of our own
