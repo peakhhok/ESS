@@ -35,7 +35,10 @@ if ufw.startswith("ufw:"):
     check = re.search(r"^UFWCHECK (.*)$", ufw, re.M)
     if not check or not check.group(1).startswith("ok"):
         problems.append("real ufw: " + (check.group(1).strip() if check else "the check did not run"))
-for name in ("product", "rerun", "ufwreal"):
+check = re.search(r"^RELOADCHECK (.*)$", files.get("reload", ""), re.M)
+if "ESSDONE" in log and (not check or not check.group(1).startswith("ok")):
+    problems.append("system sshd reload: " + (check.group(1).strip() if check else "the check did not run"))
+for name in ("product", "rerun", "reload", "ufwreal"):
     print(f"::group::{name}\n{files.get(name, '(none)')}\n::endgroup::")
 verdict = "; ".join(problems) if problems else "ok"
 print(f"RESULT {label}: {verdict}")

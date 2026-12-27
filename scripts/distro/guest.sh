@@ -156,6 +156,30 @@ for who in root essp; do
   grep -E '^(FAILED)|panicked' $who.full | cut -c1-200 >> rerun.txt
 done
 send rerun rerun.txt
+# ---------------- the app's own reload, on the system's sshd, while people are logged in ----------------
+{
+  rm -f reload_key reload_key.pub; ssh-keygen -q -t ed25519 -N '' -f reload_key
+  cat reload_key.pub >> "$(home_of essn)/.ssh/authorized_keys"
+  login() { ssh -i $W/reload_key -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=5 -o LogLevel=ERROR essn@127.0.0.1 "$@" </dev/null; }
+  sed -n '/^const RELOAD_FN: &str = r#"/,/^}$/p' /root/ess/crates/ess-ssh/src/sshd.rs | sed '1s/.*r#"//' > reload.sh
+  held=; for i in 1 2 3; do login 'sleep 900' >/dev/null 2>&1 & held="$held $!"; done
+  sleep 3
+  if ! login true; then echo "RELOADCHECK FAIL no login before any reload"; else
+    . ./reload.sh; PIDFILE=
+    n=0; bad=
+    while [ $n -lt 40 ] && [ -z "$bad" ]; do
+      n=$((n+1))
+      login true >/dev/null 2>&1 & # a login in flight, as a monitoring job or another person would have
+      reload_sshd || bad="reload $n failed"
+      ok=; for t in 1 2 3 4 5; do login true >/dev/null 2>&1 && { ok=1; break; }; sleep 0.6; done
+      [ -n "$ok" ] || bad="${bad:-no new login after reload $n}"
+    done
+    echo "RELOADCHECK ${bad:-ok} ($n reloads, three sessions held open)"
+    [ -z "$bad" ] || { journalctl -q --no-pager -u sshd -u ssh -n 15 2>/dev/null | cut -c1-200; ss -tanp 2>/dev/null | grep ':22 ' | cut -c1-200; }
+  fi
+  kill $held 2>/dev/null
+} > reload.txt 2>&1
+send reload reload.txt
 # ---------------- 3. the ufw commands the app sends, on this system's own ufw ----------------
 {
   if command -v apt-get >/dev/null 2>&1; then DEBIAN_FRONTEND=noninteractive apt-get install -y --allow-unauthenticated ufw
