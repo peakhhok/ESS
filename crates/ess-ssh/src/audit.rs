@@ -252,7 +252,12 @@ while IFS=: read -r u _p _uid _g _c h _sh; do
     [ -n "$h" ] && [ -f "$k" ] || continue
     if [ -r "$k" ]; then
       echo "ESS_AKFILE=$u|ok"
-      if have ssh-keygen; then ssh-keygen -lf "$k" 2>/dev/null | sed "s/^/ESS_AK=$u|/"; fi
+      _kl=; have ssh-keygen && _kl=$(ssh-keygen -lf "$k" 2>/dev/null)
+      # before OpenSSH 6.8 it prints MD5 (and only the first key): then the lines themselves are read here
+      case "$_kl" in
+        (*' SHA256:'*) printf '%s\n' "$_kl" | sed "s/^/ESS_AK=$u|/" ;;
+        (*) grep -v -e '^[[:space:]]*#' -e '^[[:space:]]*$' "$k" 2>/dev/null | head -n 100 | sed "s/^/ESS_AKL=$u|/" ;;
+      esac
     else
       echo "ESS_AKFILE=$u|unreadable"
     fi
@@ -763,6 +768,48 @@ pub(crate) struct Facts {
 }
 
 /// `path mode owner:group` (as the script's `stat -c` prints it; the path may hold spaces).
+/// One `authorized_keys` line as `ssh-keygen -l` of a current OpenSSH shows it (SHA256), worked out here so that a
+/// server with an old ssh-keygen gives the same answer. Options before the key type are passed over.
+fn account_key(line: &str) -> Option<AccountKey> {
+    use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD};
+    use base64::Engine;
+    use sha2::{Digest, Sha256};
+    /// The length-prefixed fields of a public key blob.
+    fn fields(mut b: &[u8]) -> Vec<&[u8]> {
+        let mut out = Vec::new();
+        while b.len() >= 4 {
+            let n = u32::from_be_bytes([b[0], b[1], b[2], b[3]]) as usize;
+            let Some(f) = b[4..].get(..n) else { break };
+            out.push(f);
+            b = &b[4 + n..];
+        }
+        out
+    }
+    let t: Vec<&str> = line.split_whitespace().collect();
+    let (at, blob) = (1..t.len()).find_map(|i| {
+        let blob = STANDARD.decode(t[i]).ok()?;
+        (fields(&blob).first().copied() == Some(t[i - 1].as_bytes())).then_some((i, blob))
+    })?;
+    let parts = fields(&blob);
+    // the size of a number: its bits without the leading zeros
+    let width = |n: Option<&&[u8]>| {
+        let n: Vec<u8> = n.map(|n| n.iter().copied().skip_while(|b| *b == 0).collect()).unwrap_or_default();
+        n.first().map_or(0, |top| n.len() as u32 * 8 - top.leading_zeros())
+    };
+    let (kind, bits) = match t[at - 1] {
+        "ssh-ed25519" => ("ED25519", 256),
+        "sk-ssh-ed25519@openssh.com" => ("ED25519-SK", 256),
+        "sk-ecdsa-sha2-nistp256@openssh.com" => ("ECDSA-SK", 256),
+        "ssh-rsa" => ("RSA", width(parts.get(2))),
+        "ssh-dss" => ("DSA", width(parts.get(1))),
+        "ecdsa-sha2-nistp256" => ("ECDSA", 256),
+        "ecdsa-sha2-nistp384" => ("ECDSA", 384),
+        "ecdsa-sha2-nistp521" => ("ECDSA", 521),
+        _ => return None,
+    };
+    Some(AccountKey { bits, kind: kind.to_string(), fingerprint: format!("SHA256:{}", STANDARD_NO_PAD.encode(Sha256::digest(&blob))), comment: t[at + 1..].join(" ") })
+}
+
 fn perm_triplet(v: &str) -> Option<(String, u32, String)> {
     let mut it = v.rsplitn(3, ' ');
     let owner = it.next()?;
@@ -998,6 +1045,11 @@ pub(crate) fn parse_facts(out: &str) -> Facts {
                         let comment = t[2..t.len() - 1].join(" ");
                         f.akeys.push((u.to_string(), AccountKey { bits: t[0].parse().unwrap_or(0), kind, fingerprint: t[1].to_string(), comment: if comment == "no comment" { String::new() } else { comment } }));
                     }
+                }
+            }
+            "ESS_AKL" => {
+                if let Some((u, k)) = v.split_once('|').and_then(|(u, l)| Some((u, account_key(l)?))) {
+                    f.akeys.push((u.to_string(), k));
                 }
             }
             "ESS_SUDOLOG" => f.sudo_log.push(v),
@@ -3357,6 +3409,29 @@ ESS_LAST=hhok|hhok     pts/0        192.168.0.10     Tue Nov  3 21:10   still lo
 ESS_HOMEBIRTH=claude 999900000\n\
 ESS_AKFILE=hhok|ok\nESS_AK=hhok|256 SHA256:abcDEF hhok@pc (ED25519)\nESS_AK=hhok|1024 SHA256:old no comment (RSA)\nESS_AKFILE=claude|unreadable\n\
 ESS_WHO=hhok (192.168.0.10)\nESS_END\n";
+
+    #[test]
+    fn a_key_line_reads_the_same_as_a_current_ssh_keygen_shows_it() {
+        let dir = tempfile::tempdir().unwrap();
+        for (kind, extra) in [("ed25519", vec![]), ("rsa", vec!["-b", "3072"]), ("ecdsa", vec!["-b", "384"])] {
+            let path = dir.path().join(kind);
+            let made = std::process::Command::new("ssh-keygen").args(["-q", "-t", kind, "-N", "", "-C", "two words", "-f"]).arg(&path).args(&extra).status();
+            if !made.is_ok_and(|s| s.success()) {
+                eprintln!("skipped: no ssh-keygen");
+                return;
+            }
+            let public = std::fs::read_to_string(path.with_extension("pub")).unwrap();
+            let out = std::process::Command::new("ssh-keygen").args(["-l", "-E", "sha256", "-f"]).arg(path.with_extension("pub")).output().unwrap();
+            let shown = String::from_utf8(out.stdout).unwrap();
+            if !out.status.success() {
+                eprintln!("skipped: this ssh-keygen has no -E");
+                return;
+            }
+            let k = account_key(&format!("command=\"ssh-add -l\",no-pty {}", public.trim())).unwrap();
+            assert_eq!(format!("{} {} {} ({})", k.bits, k.fingerprint, k.comment, k.kind), shown.trim());
+        }
+        assert!(account_key("ssh-ed25519 not-a-key x").is_none() && account_key("").is_none());
+    }
 
     #[test]
     fn the_account_inventory_shows_who_can_do_what() {

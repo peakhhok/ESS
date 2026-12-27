@@ -181,7 +181,10 @@ fn scan_reports_the_same_fingerprint_as_ssh_keygen() {
     )
     .unwrap();
     let fp = data.servers[0].host_key_fingerprint.clone().unwrap();
-    assert!(expected.contains(&fp), "ssh-keygen says {expected}, we say {fp}");
+    // (ssh-keygen before OpenSSH 6.8 only prints MD5, which there is nothing to compare with)
+    if expected.contains("SHA256:") {
+        assert!(expected.contains(&fp), "ssh-keygen says {expected}, we say {fp}");
+    }
 }
 
 #[test]

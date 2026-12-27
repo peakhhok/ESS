@@ -497,6 +497,10 @@ fn take_value(t: &[&str], i: &mut usize) -> String {
                 break;
             }
         }
+        // (old nft lists a set in any order: ports read the same way every time)
+        if parts.iter().all(|p| p.parse::<u16>().is_ok()) {
+            parts.sort_by_key(|p| p.parse::<u16>().ok());
+        }
         parts.join(",")
     } else {
         let v = t.get(*i).map(|w| w.trim_matches(',').to_string()).unwrap_or_default();
@@ -959,6 +963,8 @@ fi
 const PRELUDE: &str = r#"LC_ALL=C; export LC_ALL
 PATH="@BIN@$PATH:/usr/sbin:/sbin:/usr/local/sbin"; export PATH
 B='@BACKUP@'; UFWDIR='@UFWDIR@'; DELAY='@DELAY@'; SSHPORTS='@SSHPORTS@'
+# ufw before 0.35 (Ubuntu 14.04) keeps the rule files in /lib/ufw
+UFWRULES="$UFWDIR"; [ -f "$UFWDIR/user.rules" ] || { [ "$UFWDIR" = /etc/ufw ] && [ -f /lib/ufw/user.rules ] && UFWRULES=/lib/ufw; }
 @NFTNUMERIC@
 @SSHPORTSFN@
 "#;
@@ -966,7 +972,7 @@ B='@BACKUP@'; UFWDIR='@UFWDIR@'; DELAY='@DELAY@'; SSHPORTS='@SSHPORTS@'
 /// The nftables rule with that handle must still read the way it was shown.
 fn nft_still_reads(handle: u64, expect: &str) -> String {
     format!(
-        "cur=$(nft -a list chain $F $T $C 2>&1 | grep -E ' # handle {handle}$' | grep -v '^[[:space:]]*chain ' | head -n 1 | sed -E 's/ # handle [0-9]+$//; s/counter packets [0-9]+ bytes [0-9]+/counter/' | tr -s '[:space:]' ' ' | sed -E 's/^ //; s/ $//')\n[ \"$cur\" = '{expect}' ] || fail ESS_ERR_CHANGED"
+        "cur=$(nft -a list chain $F $T $C 2>&1 | grep -E ' # handle {handle}$' | grep -v '^[[:space:]]*chain ' | head -n 1 | sed -E 's/ # handle [0-9]+$//; s/counter packets [0-9]+ bytes [0-9]+/counter/' | tr -s '[:space:]' ' ' | sed -E 's/^ //; s/ $//')\n[ \"$cur\" = '{expect}' ] || {{ case \"$cur\" in (*'{{'*) [ \"$(nft_canon \"$cur\")\" = \"$(nft_canon '{expect}')\" ];; (*) false;; esac; }} || fail ESS_ERR_CHANGED"
     )
 }
 
@@ -991,19 +997,23 @@ fn numbered(items: &[FwDeleteItem], prefix: &str) -> Result<Vec<(u64, String)>> 
 }
 
 /// `reorder_ipt SAVED RESTORE n…`: the rules numbered n… (of `-A INPUT`) take each other's positions in the
-/// order given. One `iptables-restore --noflush` transaction replaces only those positions, so no moment
-/// exists with half the order, and nothing outside INPUT is touched.
+/// order given. One `iptables-restore --noflush` transaction empties INPUT and writes all its rules again, so no
+/// moment exists with half the order, and nothing outside INPUT is touched. (Several `-R` in one transaction
+/// lose rules on iptables 1.8.2, Debian 10.)
 const IPT_REORDER_FN: &str = r#"reorder_ipt() {
   _saved=$1; _restore=$2; shift 2
   _slots=$(printf '%s\n' "$@" | sort -n)
+  _all=$(grep '^-A INPUT ' "$_saved")
+  _total=$(printf '%s\n' "$_all" | grep -c .)
   {
     echo '*filter'
-    for _slot in $_slots; do
-      _new=$1; shift
-      [ "$_slot" = "$_new" ] && continue
-      _spec=$(grep '^-A INPUT ' "$_saved" | sed -n "${_new}p")
-      [ -n "$_spec" ] || continue
-      printf -- '-R INPUT %s %s\n' "$_slot" "${_spec#-A INPUT }"
+    echo '-F INPUT'
+    _i=1
+    while [ $_i -le $_total ]; do
+      _src=$_i; _j=1
+      for _slot in $_slots; do [ "$_slot" = "$_i" ] && eval "_src=\${$_j}"; _j=$((_j+1)); done
+      printf '%s\n' "$_all" | sed -n "${_src}p"
+      _i=$((_i+1))
     done
     echo COMMIT
   } > "$B/reorder.ipt"
@@ -1032,16 +1042,23 @@ const NFT_REORDER_FN: &str = r#"reorder_nft() {
 }"#;
 
 /// `ufw_first V6ONLY verb rule…`: adds a ufw rule in front of the others. ufw skips a new rule when the same
-/// traffic already has one with another action, so that one goes first. ufw before 0.36 has no `prepend`: the
-/// rule is inserted at the first place of its family (IPv6 rules are numbered after the IPv4 ones), and where
-/// ufw refuses that place (nothing there yet) it is simply added.
-const UFW_FIRST_FN: &str = r#"ufw_first() {
+/// traffic already has one with another action, so that one goes first. `prepend` is tried as it is (ufw 0.36 of
+/// Ubuntu 18.04 and 20.04 has it without saying so in its help). Before 0.36 the rule is inserted at the first
+/// place of its family (IPv6 rules are numbered after the IPv4 ones), where ufw refuses that place (nothing there
+/// yet) it is simply added; a rule for both families goes in as its two halves, or the IPv6 one would end up last.
+const UFW_FIRST_FN: &str = r#"ufw_at() { _at=$1; shift; _w=$1; shift; ufw insert $_at $_w "$@" 2>/dev/null || ufw $_w "$@"; }
+ufw_v6pos() { _n=$(grep -c '^### tuple ###' "$UFWRULES/user.rules" 2>/dev/null); echo $((${_n:-0}+1)); }
+ufw_first() {
   _six=$1; _v=$2; shift 2
   for _o in allow deny reject limit; do [ "$_o" = "$_v" ] || ufw delete $_o "$@" >/dev/null 2>&1; done
-  if ufw --help 2>&1 | grep -q 'prepend RULE'; then ufw prepend $_v "$@"; return; fi
-  _pos=1
-  if [ "$_six" = 1 ]; then _n=$(grep -c '^### tuple ###' "$UFWDIR/user.rules" 2>/dev/null); _pos=$((${_n:-0}+1)); fi
-  ufw insert $_pos $_v "$@" || ufw $_v "$@"
+  _said=$(ufw prepend $_v "$@" 2>&1); _rc=$?
+  case "$_said" in (*'Invalid syntax'*) ;; (*) printf '%s\n' "$_said"; return $_rc;; esac
+  if [ "$_six" = 1 ]; then ufw_at "$(ufw_v6pos)" $_v "$@"; return; fi
+  if [ $# != 1 ]; then ufw_at 1 $_v "$@"; return; fi
+  case "$1" in (*/*) set -- to any port "${1%/*}" proto "${1#*/}";; (*) set -- to any port "$1";; esac
+  ufw_at 1 $_v from 0.0.0.0/0 "$@" || return
+  grep -qi '^IPV6="*yes' "${UFWDIR%/*}/default/ufw" 2>/dev/null || return 0
+  ufw_at "$(ufw_v6pos)" $_v from ::/0 "$@"
 }"#;
 
 /// Shell lines for one action, plus whether it needs the SSH ports to exist.
@@ -1215,10 +1232,10 @@ fn commands(backend: FwBackend, action: &FwAction) -> Result<Vec<String>> {
             );
             let list = |r: &[(u32, u32, String)]| r.iter().map(|x| x.1.to_string()).collect::<Vec<_>>().join(" ");
             if moved(&r4) {
-                v.push(format!("reorder \"$UFWDIR/user.rules\" '{}' {a}", list(&r4)));
+                v.push(format!("reorder \"$UFWRULES/user.rules\" '{}' {a}", list(&r4)));
             }
             if moved(&r6) {
-                v.push(format!("reorder \"$UFWDIR/user6.rules\" '{}' {b}", list(&r6)));
+                v.push(format!("reorder \"$UFWRULES/user6.rules\" '{}' {b}", list(&r6)));
             }
             v.push(run("ufw --force reload".into()));
             // What ufw lists now must be exactly what was asked for.
@@ -1397,15 +1414,16 @@ fn commands(backend: FwBackend, action: &FwAction) -> Result<Vec<String>> {
 fn rollback_body(backend: FwBackend) -> &'static str {
     match backend {
         FwBackend::Ufw => {
-            r#"if [ "${1:-}" = delayed ]; then sleep "$DELAY"; [ -f "$B/pending" ] || exit 0; fi
+            r#"if [ "${1:-}" = delayed ]; then sleep "$DELAY"; [ "$(cat "$B/pending" 2>/dev/null)" = "$2" ] || exit 0; fi
 if [ -d "$B/ufw" ]; then cp -a "$B/ufw/." "$UFWDIR/"; fi
+if [ -d "$B/ufw-rules" ]; then cp -a "$B/ufw-rules/." "$UFWRULES/"; fi
 if [ "$(cat "$B/was" 2>/dev/null)" = active ]; then ufw --force reload >/dev/null 2>&1; else ufw --force disable >/dev/null 2>&1; fi
 rm -f "$B/pending"
 echo ESS_ROLLED_BACK
 "#
         }
         FwBackend::Nftables => {
-            r#"if [ "${1:-}" = delayed ]; then sleep "$DELAY"; [ -f "$B/pending" ] || exit 0; fi
+            r#"if [ "${1:-}" = delayed ]; then sleep "$DELAY"; [ "$(cat "$B/pending" 2>/dev/null)" = "$2" ] || exit 0; fi
 read F T C mode < "$B/nft.meta" 2>/dev/null
 if [ "$mode" = new ]; then nft delete table "$F" "$T" >/dev/null 2>&1; else nft -f "$B/nft.rules" >/dev/null 2>&1; fi
 rm -f "$B/pending"
@@ -1413,7 +1431,7 @@ echo ESS_ROLLED_BACK
 "#
         }
         FwBackend::Iptables => {
-            r#"if [ "${1:-}" = delayed ]; then sleep "$DELAY"; [ -f "$B/pending" ] || exit 0; fi
+            r#"if [ "${1:-}" = delayed ]; then sleep "$DELAY"; [ "$(cat "$B/pending" 2>/dev/null)" = "$2" ] || exit 0; fi
 if [ -s "$B/ipt4.rules" ]; then iptables-restore < "$B/ipt4.rules" >/dev/null 2>&1; fi
 if [ -s "$B/ipt6.rules" ]; then ip6tables-restore < "$B/ipt6.rules" >/dev/null 2>&1; fi
 rm -f "$B/pending"
@@ -1422,7 +1440,7 @@ echo ESS_ROLLED_BACK
         }
         // Runtime changes vanish on a reload; a service we started is stopped again.
         FwBackend::Firewalld => {
-            r#"if [ "${1:-}" = delayed ]; then sleep "$DELAY"; [ -f "$B/pending" ] || exit 0; fi
+            r#"if [ "${1:-}" = delayed ]; then sleep "$DELAY"; [ "$(cat "$B/pending" 2>/dev/null)" = "$2" ] || exit 0; fi
 case "$(cat "$B/was" 2>/dev/null)" in
   running) firewall-cmd --reload >/dev/null 2>&1 ;;
   *) systemctl disable --now firewalld >/dev/null 2>&1 ;;
@@ -1442,7 +1460,8 @@ fn apply_payload(paths: &FwPaths, backend: FwBackend, action: &FwAction) -> Resu
             r#"command -v ufw >/dev/null 2>&1 || { echo ESS_ERR_NOTOOL; exit 0; }
 was=inactive; ufw status 2>&1 | head -n 1 | grep -qi '^Status: active' && was=active
 echo "$was" > "$B/was"
-rm -rf "$B/ufw"; cp -a "$UFWDIR" "$B/ufw"
+rm -rf "$B/ufw" "$B/ufw-rules"; cp -a "$UFWDIR" "$B/ufw"
+if [ "$UFWRULES" != "$UFWDIR" ]; then mkdir -p "$B/ufw-rules" && cp -a "$UFWRULES/user.rules" "$UFWRULES/user6.rules" "$B/ufw-rules/"; fi
 "#
         }
         FwBackend::Firewalld => {
@@ -1456,7 +1475,15 @@ echo "$was" > "$B/was"
 @MANAGERSFN@
 _m=$(managers_on); [ -z "$_m" ] || { echo ESS_ERR_MANAGED; echo "$_m"; exit 0; }
 @NFTTARGET@
-nft_has() { nft list chain $F $T $C 2>/dev/null | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//; s/([^ ])[}]/\1 }/g; s/iif "lo"/iif lo/; s/ counter packets [0-9]+ bytes [0-9]+//' | grep -qxF -- "$1"; }
+# old nft lists the words of a `{ … }` set in any order: such rules are compared word by word, sorted
+nft_canon() { printf '%s\n' "$1" | tr -s ' ,{}' '\n\n\n\n' | sort | tr '\n' ' '; }
+nft_lines() { nft list chain $F $T $C 2>/dev/null | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//; s/([^ ])[}]/\1 }/g; s/iif "lo"/iif lo/; s/ counter packets [0-9]+ bytes [0-9]+//'; }
+nft_has() {
+  nft_lines | grep -qxF -- "$1" && return 0
+  case "$1" in (*'{'*) ;; (*) return 1;; esac
+  _w=$(nft_canon "$1")
+  nft_lines | grep -F '{' | while IFS= read -r _r; do [ "$(nft_canon "$_r")" = "$_w" ] && echo same; done | grep -q same
+}
 set -- $(nft_target); F=$1; T=$2; C=$3
 if [ -n "$C" ]; then
   { echo "add table $F $T"; echo "delete table $F $T"; nft list table "$F" "$T"; } > "$B/nft.rules" 2>/dev/null || { echo ESS_ERR_CMD "could not read the nftables rules"; exit 0; }
@@ -1485,17 +1512,18 @@ if [ "$HAS6" = 1 ]; then ip6tables-save -t filter > "$B/ipt6.rules" 2>/dev/null 
     let body = format!(
         r#"{PRELUDE}{STALE_PENDING}mkdir -p "$B"; chmod 700 "$B"
 {snapshot}{{
-  printf "B='%s'\nUFWDIR='%s'\nDELAY='%s'\nPATH='%s'\n" "$B" "$UFWDIR" "$DELAY" "$PATH"
+  printf "B='%s'\nUFWDIR='%s'\nUFWRULES='%s'\nDELAY='%s'\nPATH='%s'\n" "$B" "$UFWDIR" "$UFWRULES" "$DELAY" "$PATH"
   cat <<'ESS_RB'
 {rollback}ESS_RB
 }} > "$B/rollback.sh"
 chmod 700 "$B/rollback.sh"
 fail() {{ sh "$B/rollback.sh" >/dev/null 2>&1; echo "$1"; [ -n "$2" ] && echo "$2"; exit 0; }}
 {cmds}
-touch "$B/pending"
+# the timer undoes only the change it was started for: one started by an earlier change must not undo this one
+_tk="$$-$(date +%s)"; echo "$_tk" > "$B/pending"
 if command -v setsid >/dev/null 2>&1; then SS=setsid; else SS=; fi
 if command -v nohup >/dev/null 2>&1; then NH=nohup; else NH=; fi
-$NH $SS sh "$B/rollback.sh" delayed </dev/null >/dev/null 2>&1 &
+$NH $SS sh "$B/rollback.sh" delayed "$_tk" </dev/null >/dev/null 2>&1 &
 echo ESS_APPLIED
 "#,
         rollback = rollback_body(backend)
@@ -1807,14 +1835,14 @@ mod tests {
         let (a6, b6) = ((4, "22/tcp (v6) ALLOW IN Anywhere (v6)"), (5, "80/tcp (v6) ALLOW IN Anywhere (v6)"));
         let act = |v4: Vec<FwDeleteItem>, v6: Vec<FwDeleteItem>| commands(FwBackend::Ufw, &FwAction::Reorder { v4, v6 });
         let s = act(v4(&[c, a, b]), v4(&[a6, b6])).unwrap().join("\n");
-        assert!(s.contains("reorder \"$UFWDIR/user.rules\" '3 1 2' 3"), "{s}");
+        assert!(s.contains("reorder \"$UFWRULES/user.rules\" '3 1 2' 3"), "{s}");
         assert!(!s.contains("user6.rules"), "an unchanged family is left alone: {s}");
         assert!(s.contains("[ \"$c4\" = '3' ] && [ \"$c6\" = '2' ]"), "{s}");
         assert!(s.contains("[ \"$cur\" = '3306/tcp DENY IN 10.0.0.9' ] || fail ESS_ERR_CHANGED"), "{s}");
         assert!(s.contains("ufw --force reload"), "{s}");
         // IPv6 rows are positions inside user6.rules, not their shown numbers.
         let s = act(v4(&[a, b, c]), v4(&[b6, a6])).unwrap().join("\n");
-        assert!(s.contains("reorder \"$UFWDIR/user6.rules\" '2 1' 2") && !s.contains("user.rules\" '"), "{s}");
+        assert!(s.contains("reorder \"$UFWRULES/user6.rules\" '2 1' 2") && !s.contains("user.rules\" '"), "{s}");
         // Nothing moved, a row missing, a number twice, a stray number, odd text: all refused.
         assert!(act(v4(&[a, b, c]), v4(&[a6, b6])).is_err());
         assert!(act(v4(&[c, a]), v4(&[a6, b6])).is_err());
@@ -2301,7 +2329,8 @@ mod tests {
             nft add rule ip filter input ct state established,related accept; nft 'add rule ip filter input tcp dport 80 accept'");
         let st = status(&b);
         assert_eq!(st.backend, Some(FwBackend::Nftables), "{st:?}");
-        let texts = |st: &FirewallStatus| st.rules.iter().map(|r| r.text.clone()).collect::<Vec<_>>();
+        // (old nft lists a set's words in any order)
+        let texts = |st: &FirewallStatus| st.rules.iter().map(|r| r.text.replace("{ 443, 80}", "{ 80, 443}")).collect::<Vec<_>>();
         let was = texts(&st);
         assert_eq!(was.len(), 4, "{was:?}");
 
@@ -2402,13 +2431,31 @@ mod tests {
         let p = FwPaths::default();
         let s = apply_payload(&p, FwBackend::Ufw, &allow("80", "tcp", None)).unwrap();
         assert!(s.contains("sh \"$B/rollback.sh\" delayed"), "{s}");
-        assert!(s.find("ufw_first 0 allow 80/tcp 2>&1").unwrap() < s.find("touch \"$B/pending\"").unwrap());
+        assert!(s.find("ufw_first 0 allow 80/tcp 2>&1").unwrap() < s.find("> \"$B/pending\"").unwrap());
         assert!(s.contains("B='/var/lib/ess-fw'") && s.contains("DELAY='90'"));
         assert!(confirm_payload(&p, FwBackend::Firewalld, &allow("80", "tcp", None)).contains("--runtime-to-permanent"));
         assert!(!confirm_payload(&p, FwBackend::Firewalld, &FwAction::Disable).contains("--runtime-to-permanent"));
         assert!(!confirm_payload(&p, FwBackend::Ufw, &FwAction::Enable).contains("--runtime-to-permanent"));
         assert!(FwPaths { backup_dir: "/x'y".into(), ..FwPaths::default() }.check().is_err());
         assert!(FwPaths { ssh_ports: "22; id".into(), ..FwPaths::default() }.check().is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_timer_left_from_an_earlier_change_does_not_undo_the_next_one() {
+        let dir = std::env::temp_dir().join(format!("ess-fwtimer-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let b = dir.display();
+        for backend in [FwBackend::Ufw, FwBackend::Firewalld, FwBackend::Nftables, FwBackend::Iptables] {
+            std::fs::write(dir.join("pending"), "new\n").unwrap();
+            // (nothing to restore here: what matters is whether the script goes past the waiting part at all)
+            let script = format!("B='{b}'; UFWDIR='{b}/none'; UFWRULES='{b}/none'; DELAY=0\n{}", rollback_body(backend));
+            std::fs::write(dir.join("rollback.sh"), script).unwrap();
+            let o = std::process::Command::new("/bin/sh").arg(dir.join("rollback.sh")).args(["delayed", "old"]).output().unwrap();
+            assert!(!String::from_utf8_lossy(&o.stdout).contains("ESS_ROLLED_BACK") && dir.join("pending").exists(), "{backend:?}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Run the "stale pending" fragment for real in a temp folder: a marker the timer left behind long ago is undone and

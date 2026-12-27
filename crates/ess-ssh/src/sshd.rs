@@ -1055,7 +1055,7 @@ fn rollback_body() -> String {
     format!(
         r#"{RELOAD_FN}F="$D/00-ess.conf"
 PATH="$PATH:/usr/sbin:/sbin:/usr/local/sbin"
-if [ "${{1:-}}" = delayed ]; then sleep "$DELAY"; [ -f "$B/pending" ] || exit 0; fi
+if [ "${{1:-}}" = delayed ]; then sleep "$DELAY"; [ "$(cat "$B/pending" 2>/dev/null)" = "$2" ] || exit 0; fi
 for m in "$B"/lists/*.path; do [ -f "$m" ] || continue; n=$(basename "$m" .path); cat "$B/lists/$n" > "$(cat "$m")"; done
 if [ -f "$B/inline" ]; then cat "$B/sshd_config.orig" > "$CONF"
 elif [ -f "$B/00-ess.conf.orig" ]; then cp -p "$B/00-ess.conf.orig" "$F"; else rm -f "$F"; fi
@@ -1227,10 +1227,10 @@ if [ -f "$F" ]; then cp -p "$F" "$B/00-ess.conf.orig"; else rm -f "$B/00-ess.con
 chmod 700 "$B/rollback.sh"
 {write_change}{inline_publish}if ! o=$("$S" -t $SARGS 2>&1); then sh "$B/rollback.sh" >/dev/null 2>&1; echo ESS_ERR_INVALID; echo "$o"; exit 0; fi
 eff=$("$S" -T $SARGS -C "user=$USERNAME,host=localhost,addr=127.0.0.1" 2>&1)
-{checks}{login_checks}touch "$B/pending"
+{checks}{login_checks}_tk="$$-$(date +%s)"; echo "$_tk" > "$B/pending"
 if command -v setsid >/dev/null 2>&1; then SS=setsid; else SS=; fi
 if command -v nohup >/dev/null 2>&1; then NH=nohup; else NH=; fi
-$NH $SS sh "$B/rollback.sh" delayed </dev/null >/dev/null 2>&1 &
+$NH $SS sh "$B/rollback.sh" delayed "$_tk" </dev/null >/dev/null 2>&1 &
 if ! reload_sshd; then sh "$B/rollback.sh" >/dev/null 2>&1; echo ESS_ERR_RELOAD; exit 0; fi
 echo ESS_APPLIED
 "#,
