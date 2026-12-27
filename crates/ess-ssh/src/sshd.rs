@@ -987,9 +987,14 @@ impl Paths {
 
 const RELOAD_FN: &str = r#"reload_sshd() {
   if [ -n "$PIDFILE" ]; then kill -HUP "$(cat "$PIDFILE")"; return; fi
+  # OpenSSH 7.x can lose its port while it re-reads the config, when a login arrives at that very moment: it exits
+  # ("Address already in use"). So look again afterwards, and start it if it went away (sessions stay).
   if command -v systemctl >/dev/null 2>&1; then
     for u in ssh sshd; do
-      if systemctl is-active --quiet "$u" 2>/dev/null; then systemctl reload "$u" && return 0; fi
+      case "$(systemctl is-active "$u" 2>/dev/null)" in
+        active) if systemctl reload "$u"; then sleep 1; systemctl is-active --quiet "$u" || systemctl restart "$u"; return; fi ;;
+        failed|activating) systemctl restart "$u" && return 0 ;;
+      esac
     done
   fi
   if command -v service >/dev/null 2>&1; then
@@ -1652,6 +1657,37 @@ pub async fn sshd_apply_unconfirmed(
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)] // runs the lines with a stand-in systemctl
+    #[test]
+    fn sshd_that_goes_away_on_a_reload_is_started_again() {
+        let t = tempfile::tempdir().unwrap();
+        let d = t.path().display().to_string();
+        // the state of the unit "sshd" is in a file; a reload leaves it as `after` says
+        std::fs::write(
+            format!("{d}/systemctl"),
+            format!("#!/bin/sh\nfor a in \"$@\"; do u=$a; done\necho \"$*\" >> {d}/calls\n[ \"$u\" = sshd ] || {{ [ \"$1\" = is-active ] && echo inactive; exit 3; }}\ncase \"$1\" in\n  is-active) s=$(cat {d}/state); [ \"$2\" = --quiet ] || echo $s; [ $s = active ] ;;\n  reload) cat {d}/after > {d}/state ;;\n  restart) echo active > {d}/state ;;\nesac\n"),
+        )
+        .unwrap();
+        std::fs::set_permissions(format!("{d}/systemctl"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        let run = |state: &str, after: &str| {
+            std::fs::write(format!("{d}/state"), state).unwrap();
+            std::fs::write(format!("{d}/after"), after).unwrap();
+            let _ = std::fs::remove_file(format!("{d}/calls"));
+            let script = format!("PATH={d}:$PATH; PIDFILE=\n{}reload_sshd || echo FAILED", super::RELOAD_FN);
+            let out = std::process::Command::new("sh").arg("-c").arg(script).output().unwrap();
+            assert!(!String::from_utf8_lossy(&out.stdout).contains("FAILED"), "{state} {after}");
+            std::fs::read_to_string(format!("{d}/calls")).unwrap()
+        };
+        let calls = run("active", "active");
+        assert!(calls.contains("reload sshd") && !calls.contains("restart"), "{calls}");
+        for after in ["activating", "failed"] {
+            let calls = run("active", after);
+            assert!(calls.contains("reload sshd") && calls.contains("restart sshd"), "{after}: {calls}");
+        }
+        let calls = run("failed", "active");
+        assert!(calls.contains("restart sshd") && !calls.contains("reload"), "already gone: {calls}");
+    }
+
     #[test]
     fn a_setting_that_should_be_none_may_also_be_missing() {
         let passes = |eff: &str| {

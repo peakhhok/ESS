@@ -3125,7 +3125,15 @@ fn a_download_starts_over_when_the_end_of_the_local_part_differs() {
     let len = file_len(&part);
     assert!(len > 70_000);
     // a half-flushed file after a crash looks like this: the end is not what the server has
-    sh(&format!("printf 'Z' | dd of='{}' bs=1 seek={} conv=notrunc 2>/dev/null", part.display(), len - 100));
+    {
+        use std::io::{Read, Seek, SeekFrom, Write};
+        let mut f = std::fs::File::options().read(true).write(true).open(&part).unwrap();
+        let mut byte = [0u8];
+        f.seek(SeekFrom::Start(len - 100)).unwrap();
+        f.read_exact(&mut byte).unwrap();
+        f.seek(SeekFrom::Start(len - 100)).unwrap();
+        f.write_all(&[!byte[0]]).unwrap(); // always another value than the random one that was there
+    }
     let r = down_with(&u, &["t.bin"], local.path(), Overwrite::Skip, &AtomicBool::new(false), &mut |_| {});
     assert_eq!((r.downloaded, r.resumed, r.notes.len()), (1, 0, 1), "{r:?}");
     assert!(r.notes[0].contains("끝이 원본과 달라서"), "{:?}", r.notes);

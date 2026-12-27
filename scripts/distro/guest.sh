@@ -167,14 +167,16 @@ send rerun rerun.txt
   if ! login true; then echo "RELOADCHECK FAIL no login before any reload"; else
     . ./reload.sh; PIDFILE=
     n=0; bad=
-    while [ $n -lt 40 ] && [ -z "$bad" ]; do
+    while [ $n -lt 60 ] && [ -z "$bad" ]; do
       n=$((n+1))
       login true >/dev/null 2>&1 & # a login in flight, as a monitoring job or another person would have
       reload_sshd || bad="reload $n failed"
       ok=; for t in 1 2 3 4 5; do login true >/dev/null 2>&1 && { ok=1; break; }; sleep 0.6; done
       [ -n "$ok" ] || bad="${bad:-no new login after reload $n}"
     done
-    echo "RELOADCHECK ${bad:-ok} ($n reloads, three sessions held open)"
+    lost=$(journalctl -q --no-pager -u sshd -u ssh 2>/dev/null | grep -c 'Bind to port 22 on 0.0.0.0 failed')
+    echo "RELOADCHECK ${bad:-ok} ($n reloads, three sessions held open; sshd lost its port $lost times)"
+    command -v systemctl >/dev/null 2>&1 && systemctl show sshd ssh -p Id -p Restart -p RestartUSec -p KillMode 2>/dev/null | tr '\n' ' '; echo
     [ -z "$bad" ] || { journalctl -q --no-pager -u sshd -u ssh -n 15 2>/dev/null | cut -c1-200; ss -tanp 2>/dev/null | grep ':22 ' | cut -c1-200; }
   fi
   kill $held 2>/dev/null
