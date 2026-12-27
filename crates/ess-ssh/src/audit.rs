@@ -75,6 +75,9 @@ pub struct SecurityReport {
     pub privileged: bool,
     pub os: Option<String>,
     pub kernel: Option<String>,
+    /// Set when the release no longer gets security updates: shown at the top of the report.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub eol: Option<String>,
     /// 0..=100, rough: Bad −12, Warn −4. Only a guide to what to look at first.
     pub score: u8,
     /// The score is the share of judged items that pass (the Windows report), not points taken off.
@@ -2554,6 +2557,7 @@ pub(crate) fn build_report(
         privileged,
         os: facts.os.clone(),
         kernel: facts.kernel.clone(),
+        eol: facts.os_id.as_deref().zip(facts.os_version.as_deref()).and_then(|(id, v)| eol_note(id, v)).map(str::to_string),
         score,
         ratio: false,
         standard: None,
@@ -3703,10 +3707,10 @@ ESS_REPOSIG=deb [trusted=yes] http://x.example/repo ./\nESS_AUDITD=missing\nESS_
 
     #[test]
     fn end_of_life_systems_are_named_and_supported_ones_are_left_alone() {
-        for (id, v) in [("ubuntu", "18.04"), ("ubuntu", "23.10"), ("debian", "10"), ("debian", "11"), ("centos", "7"), ("centos", "8"), ("rhel", "7.9"), ("fedora", "38")] {
+        for (id, v) in [("ubuntu", "18.04"), ("ubuntu", "23.10"), ("debian", "10"), ("debian", "11"), ("centos", "7"), ("centos", "8"), ("rhel", "7.9"), ("fedora", "38"), ("fedora", "43"), ("ubuntu", "25.10"), ("ol", "7.9"), ("amzn", "2"), ("amzn", "2018.03"), ("opensuse-leap", "15.6"), ("alpine", "3.21.4")] {
             assert!(eol_note(id, v).is_some(), "{id} {v}");
         }
-        for (id, v) in [("ubuntu", "22.04"), ("ubuntu", "24.04"), ("debian", "12"), ("debian", "13"), ("centos", "9"), ("rhel", "8.10"), ("rhel", "9.4"), ("fedora", "43"), ("arch", ""), ("alpine", "3.19.1"), ("ubuntu", "")] {
+        for (id, v) in [("ubuntu", "22.04"), ("ubuntu", "24.04"), ("debian", "12"), ("debian", "13"), ("centos", "9"), ("rhel", "8.10"), ("rhel", "9.4"), ("fedora", "44"), ("arch", ""), ("alpine", "3.22.1"), ("alpine", ""), ("ol", "8.10"), ("amzn", "2023"), ("opensuse-leap", "16.0"), ("ubuntu", "")] {
             assert!(eol_note(id, v).is_none(), "{id} {v}");
         }
         assert!(eol_note("ubuntu", "20.04").unwrap().contains("ESM"));

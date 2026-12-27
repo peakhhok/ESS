@@ -69,6 +69,7 @@ body{font:14px/1.55 "Malgun Gothic","Apple SD Gothic Neo",system-ui,sans-serif;c
 .page{max-width:1040px;margin:0 auto;padding:28px 32px;background:#fff}
 h1{font-size:22px;margin:0 0 4px} h2{font-size:16px;margin:26px 0 8px;border-bottom:2px solid #1b2430;padding-bottom:4px}
 .meta{display:grid;grid-template-columns:120px 1fr;gap:2px 12px;margin:12px 0;font-size:13px} .meta dt{color:#5b6677} .meta dd{margin:0}
+.eol{border:1px solid #c98a00;background:#fff6e0;border-radius:6px;padding:8px 12px}
 .score{display:flex;gap:16px;align-items:center;margin:10px 0} .score b{font-size:34px}
 .pill{display:inline-block;padding:1px 8px;border-radius:10px;font-size:12px;font-weight:600;border:1px solid}
 .g-bad{color:#b42318;border-color:#b42318;background:#fef3f2}.g-warn{color:#b54708;border-color:#b54708;background:#fffaeb}
@@ -97,6 +98,7 @@ export function reportHtml(i: ExportInput): string {
     + (r.os ? `<dt>${esc(t("운영체제"))}</dt><dd>${esc(r.os)}${r.kernel ? ` · ${esc(r.kernel)}` : ""}</dd>` : "")
     + `<dt>${esc(t("점검 방식"))}</dt><dd>${esc(r.privileged ? t("관리자 권한으로 읽기만 함 (서버를 바꾸지 않음)") : t("관리자 권한 없이 읽기만 함 — 일부 항목은 확인하지 못했습니다"))}</dd>`
     + `<dt>${esc(t("점검 도구"))}</dt><dd>EasySecureSSH ${esc(i.version)}</dd></dl>`);
+  if (r.eol) o.push(`<p class="eol"><b>${esc(t("⚠ 지원 종료(EOS) 운영체제입니다."))}</b> ${esc(tr(r.eol))} ${esc(t("점검은 그대로 했지만, 새로 발견되는 취약점은 고쳐지지 않습니다."))}</p>`);
   o.push(`<div class="score"><b>${i.score}</b><span>/100</span><span>${[...ORDER].map((g) => `<span class="pill g-${g}">${esc(G[g])} ${g === "bad" ? r.bad : g === "warn" ? r.warn : g === "unknown" ? r.unknown : g === "info" ? r.info : r.good}</span>`).join(" ")}</span></div>`);
   if (r.standard) o.push(`<p class="cmd">${esc(t("점수는 판정한 항목 중 양호한 비율입니다. '직접 확인' 항목과 확인하지 못한 항목은 넣지 않았습니다. U- 번호가 붙은 항목은 KISA 2026 상세가이드의 Unix 서버 기준입니다. 스스로 점검한 결과이며 공식 평가 결과가 아닙니다."))}</p>`);
   else if (r.ratio) o.push(`<p class="cmd">${esc(t("점수는 판정한 항목 중 양호한 비율입니다. '직접 확인' 항목과 확인하지 못한 항목은 넣지 않았습니다. 기준: KISA 2026 상세가이드 W-01~W-64."))}</p>`);

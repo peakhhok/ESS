@@ -794,11 +794,12 @@ pub(crate) fn plain_key_check(f: &Facts, c: &mut Vec<Check>) {
 // ---- operating system and package sources ---------------------------------------------------
 
 /// A release that no longer gets security updates (as far as the free channels go).
+/// The dates are fixed here (checked 2026-12-27), so look them over before each release.
 pub(crate) fn eol_note(id: &str, ver: &str) -> Option<&'static str> {
     let major = |s: &str| s.split('.').next().and_then(|x| x.parse::<u32>().ok());
     match id {
         "ubuntu" => {
-            let eol = ["12.04", "14.04", "16.04", "18.04", "20.04", "20.10", "21.04", "21.10", "22.10", "23.04", "23.10", "24.10", "25.04"];
+            let eol = ["12.04", "14.04", "16.04", "18.04", "20.04", "20.10", "21.04", "21.10", "22.10", "23.04", "23.10", "24.10", "25.04", "25.10"];
             if !eol.contains(&ver) {
                 return None;
             }
@@ -807,7 +808,16 @@ pub(crate) fn eol_note(id: &str, ver: &str) -> Option<&'static str> {
         "debian" => major(ver).filter(|m| *m <= 11).map(|_| "보안 업데이트가 끝났습니다."),
         "centos" => major(ver).filter(|m| *m <= 8).map(|_| "보안 업데이트가 끝났습니다."),
         "rhel" => major(ver).filter(|m| *m <= 7).map(|_| "일반 보안 업데이트가 끝났습니다(유료 연장 지원 제외)."),
-        "fedora" => major(ver).filter(|m| *m <= 42).map(|_| "보안 업데이트가 끝났습니다."),
+        "fedora" => major(ver).filter(|m| *m <= 43).map(|_| "보안 업데이트가 끝났습니다."),
+        "ol" => major(ver).filter(|m| *m <= 7).map(|_| "일반 보안 업데이트가 끝났습니다(유료 연장 지원 제외)."),
+        // Amazon Linux: "2" ended 2026-06-30, the first one has year numbers ("2018.03")
+        "amzn" => major(ver).filter(|m| *m == 2 || (2000..2023).contains(m)).map(|_| "보안 업데이트가 끝났습니다."),
+        "opensuse-leap" => major(ver).filter(|m| *m == 15 || *m == 42).map(|_| "보안 업데이트가 끝났습니다."),
+        "alpine" => {
+            let mut p = ver.split('.').map(|x| x.parse::<u32>().ok());
+            let (maj, min) = (p.next().flatten()?, p.next().flatten()?);
+            (maj < 3 || (maj == 3 && min <= 21)).then_some("보안 업데이트가 끝났습니다.")
+        }
         _ => None,
     }
 }

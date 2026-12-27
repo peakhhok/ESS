@@ -782,6 +782,7 @@ pub fn judge(facts: &Value) -> SecurityReport {
         privileged: admin,
         os: os["caption"].as_str().map(String::from),
         kernel: os["version"].as_str().map(String::from),
+        eol: None,
         score,
         ratio: true,
         standard: None,

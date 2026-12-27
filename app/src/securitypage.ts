@@ -147,7 +147,7 @@ const lastText = (a: ServerAccount) => a.last_login ?? (a.last_checked ? t("기�
 
 /** The report as plain text (to paste into a note or a chat). */
 export function reportText(name: string, r: SecurityReport, at: number, keys: KeyInfo[] = [], notes: NoteMap = new Map()): string {
-  const lines = [t("보안 리포트 — {0}{1}", name, r.os ? ` (${r.os})` : ""), t("점검 시각: {0}", new Date(at).toLocaleString()), t("점수 {0}/100 ({1}) — 문제 {2} · 주의 {3} · 확인 못 함 {4} · 참고 {5} · 양호 {6}", r.score, scoreLabel(r.score), r.bad, r.warn, r.unknown, r.info, r.good), ""];
+  const lines = [t("보안 리포트 — {0}{1}", name, r.os ? ` (${r.os})` : ""), t("점검 시각: {0}", new Date(at).toLocaleString()), ...(r.eol ? [t("⚠ 지원 종료(EOS) 운영체제 — {0}", tr(r.eol))] : []), t("점수 {0}/100 ({1}) — 문제 {2} · 주의 {3} · 확인 못 함 {4} · 참고 {5} · 양호 {6}", r.score, scoreLabel(r.score), r.bad, r.warn, r.unknown, r.info, r.good), ""];
   const bl = r.baseline ?? [];
   if (bl.length) {
     const counted = bl.filter((b) => b.state !== "na");
@@ -672,6 +672,7 @@ export function renderSecurity(container: HTMLElement, ov: Overview, go: (page: 
         h("div", { class: "fw-title" }, t("{0} 의 보안 리포트", server.name), r.os ? h("span", { class: "muted" }, ` · ${r.os}`) : null),
         h("span", { class: "spacer" }), h("span", { class: "muted", style: "font-size:12px" }, ro ? t("{0} 에 점검", new Date(at).toLocaleString()) : t("{0} 점검", ago(at))), ask, copy, exportBtn,
         h("button", { class: "btn small", type: "button", "data-act": "compare", title: t("지난번에 점검한 결과와 나란히 놓고 달라진 것만 봅니다"), onclick: () => void compare(id, r, at, ro) }, t("지난 결과와 비교")), rerun),
+      ...(r.eol ? [h("div", { class: "callout warn sr-eol" }, h("b", {}, t("⚠ 지원 종료(EOS) 운영체제입니다.")), " ", tr(r.eol), " ", t("점검은 그대로 했지만, 새로 발견되는 취약점은 고쳐지지 않습니다."))] : []),
       h("div", { class: "sr-score" },
         h("div", { class: `sr-num ${scoreClass(adj.score)}` }, h("b", {}, String(adj.score)), h("span", {}, `/100 ${scoreLabel(adj.score)}`)),
         h("div", { class: "sr-counts" },

@@ -790,6 +790,8 @@ export interface SecurityReport {
   privileged: boolean;
   os: string | null;
   kernel: string | null;
+  /** Set when the release no longer gets security updates (absent on reports saved before this). */
+  eol?: string;
   score: number;
   /** The score is the share of judged items that pass (a Windows report), not points taken off. */
   ratio?: boolean;
