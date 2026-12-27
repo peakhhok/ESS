@@ -1981,6 +1981,14 @@ ST='@ST@'
 rules="$ST/rules"; active="$ST/active"
 [ -f "$rules" ] || : > "$rules"
 if [ "$1" = --force ]; then shift; fi
+# the words of a rule -> $to and $src, as the listing shows them
+line() {
+  proto=; src=Anywhere
+  if [ "$1" = proto ]; then proto=$2; shift; shift; fi
+  if [ "$1" = from ]; then src=$2; port=$6
+  else spec=$1; port=${spec%/*}; case "$spec" in */*) proto=${spec#*/} ;; esac; fi
+  if [ -n "$proto" ]; then to="$port/$proto"; else to="$port"; fi
+}
 case "$1" in
   status)
     if [ -f "$active" ]; then st=active; else st=inactive; fi
@@ -1991,16 +1999,22 @@ case "$1" in
         n=0; while IFS='|' read -r to act from; do n=$((n+1)); printf '[%2d] %-26s %-11s %s\n' "$n" "$to" "$act" "$from"; done < "$rules"
       elif [ "$2" = verbose ]; then echo "Logging: on (low)"; echo "Default: deny (incoming), allow (outgoing), disabled (routed)"; fi
     fi ;;
-  allow|deny)
-    verb=$1; shift; proto=; src=Anywhere
-    if [ "$1" = proto ]; then proto=$2; shift; shift; fi
-    if [ "$1" = from ]; then src=$2; port=$6
-    else spec=$1; port=${spec%/*}; case "$spec" in */*) proto=${spec#*/} ;; esac; fi
-    if [ -n "$proto" ]; then to="$port/$proto"; else to="$port"; fi
+  --help) echo " prepend RULE                    prepend RULE" ;;
+  allow|deny|prepend)
+    first=; if [ "$1" = prepend ]; then first=1; shift; fi
+    verb=$1; shift; line "$@"
     if [ "$verb" = allow ]; then act="ALLOW IN"; else act="DENY IN"; fi
-    grep -qxF "$to|$act|$src" "$rules" || echo "$to|$act|$src" >> "$rules"
-    echo "Rule added" ;;
+    if grep -q "^$to|[A-Z]* IN|$src\$" "$rules"; then echo "Skipping adding existing rule"
+    elif [ -n "$first" ]; then { echo "$to|$act|$src"; cat "$rules"; } > "$rules.new"; cat "$rules.new" > "$rules"; echo "Rule inserted"
+    else echo "$to|$act|$src" >> "$rules"; echo "Rule added"; fi ;;
   delete)
+    case "$2" in
+      allow|deny|reject|limit)
+        act=$(echo "$2" | tr a-z A-Z); shift 2; line "$@"
+        if grep -qxF "$to|$act IN|$src" "$rules"; then grep -vxF "$to|$act IN|$src" "$rules" > "$rules.new"; cat "$rules.new" > "$rules"; echo "Rule deleted"
+        else echo "Could not delete non-existent rule"; fi
+        exit 0 ;;
+    esac
     n=$2; total=$(wc -l < "$rules")
     if [ "$n" -lt 1 ] || [ "$n" -gt "$total" ]; then echo "ERROR: Could not find rule '$n'"; exit 1; fi
     sed -i "${n}d" "$rules"; echo "Rule deleted" ;;

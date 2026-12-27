@@ -116,9 +116,10 @@ pub enum FwAction {
     Allow { port: String, proto: String, from: Option<String> },
     Deny { port: String, proto: String, from: Option<String> },
     Delete { items: Vec<FwDeleteItem> },
-    /// ufw only: put the rules in a new order (the first rule that matches wins, so the order is the
-    /// priority). `v4` / `v6` list every rule of that family — its number and text as shown — in the
-    /// order wanted. The whole listing must be given, so a list that changed meanwhile is refused.
+    /// Put rules in a new order (the first rule that matches wins, so the order is the priority).
+    /// `v4` / `v6` list the rules of that family — number (or nft handle) and text as shown — in the order
+    /// wanted; nftables has one list, in `v4`. ufw needs the whole listing; with iptables and nftables the
+    /// listed rules swap places among themselves. firewalld has no rule order.
     Reorder { v4: Vec<FwDeleteItem>, v6: Vec<FwDeleteItem> },
     /// Turn the firewall on, after allowing the ports sshd listens on.
     Enable,
@@ -958,6 +959,87 @@ B='@BACKUP@'; UFWDIR='@UFWDIR@'; DELAY='@DELAY@'; SSHPORTS='@SSHPORTS@'
 @SSHPORTSFN@
 "#;
 
+/// The nftables rule with that handle must still read the way it was shown.
+fn nft_still_reads(handle: u64, expect: &str) -> String {
+    format!(
+        "cur=$(nft -a list chain $F $T $C 2>&1 | grep -E ' # handle {handle}$' | grep -v '^[[:space:]]*chain ' | head -n 1 | sed -E 's/ # handle [0-9]+$//; s/counter packets [0-9]+ bytes [0-9]+/counter/' | tr -s '[:space:]' ' ' | sed -E 's/^ //; s/ $//')\n[ \"$cur\" = '{expect}' ] || fail ESS_ERR_CHANGED"
+    )
+}
+
+/// The rules of a new order as `(number or handle, text shown)`, ids starting with `prefix`, none twice.
+fn numbered(items: &[FwDeleteItem], prefix: &str) -> Result<Vec<(u64, String)>> {
+    if items.len() >= 1_000 {
+        return Err(Error::Invalid("too many rules to reorder".into()));
+    }
+    let mut v: Vec<(u64, String)> = Vec::new();
+    for it in items {
+        let n: u64 = it.id.strip_prefix(prefix).and_then(|n| n.parse().ok()).filter(|n| *n >= 1).ok_or_else(|| Error::Invalid("bad rule id".into()))?;
+        let expect = squeeze(&it.expect);
+        if !quote_ok(&expect) {
+            return Err(Error::Invalid("unusual characters in the rule text".into()));
+        }
+        if v.iter().any(|x| x.0 == n) {
+            return Err(Error::Invalid("a rule is listed twice".into()));
+        }
+        v.push((n, expect));
+    }
+    Ok(v)
+}
+
+/// `reorder_ipt SAVED RESTORE n…`: the rules numbered n… (of `-A INPUT`) take each other's positions in the
+/// order given. One `iptables-restore --noflush` transaction replaces only those positions, so no moment
+/// exists with half the order, and nothing outside INPUT is touched.
+const IPT_REORDER_FN: &str = r#"reorder_ipt() {
+  _saved=$1; _restore=$2; shift 2
+  _slots=$(printf '%s\n' "$@" | sort -n)
+  {
+    echo '*filter'
+    for _slot in $_slots; do
+      _new=$1; shift
+      [ "$_slot" = "$_new" ] && continue
+      _spec=$(grep '^-A INPUT ' "$_saved" | sed -n "${_new}p")
+      [ -n "$_spec" ] || continue
+      printf -- '-R INPUT %s %s\n' "$_slot" "${_spec#-A INPUT }"
+    done
+    echo COMMIT
+  } > "$B/reorder.ipt"
+  o=$($_restore --noflush < "$B/reorder.ipt" 2>&1) || fail ESS_ERR_CMD "$o"
+}"#;
+
+/// `reorder_nft handle…`: the same for an nftables chain. Each position that changes gets a copy of its new
+/// rule put in front of the old one, which is then deleted; `nft -f` does it all in one transaction.
+/// (`position` is what every nft version understands; the rule text is read without `-nn`, as nft wrote it.)
+const NFT_REORDER_FN: &str = r#"reorder_nft() {
+  _raw=$(command nft -a list chain $F $T $C 2>/dev/null | grep -v '^[[:space:]]*chain ')
+  _want=" $* "
+  _slots=$(printf '%s\n' "$_raw" | sed -nE 's/.* # handle ([0-9]+)$/\1/p' | while read -r _h; do case "$_want" in *" $_h "*) echo "$_h";; esac; done)
+  _n=0; for _slot in $_slots; do _n=$((_n+1)); done
+  [ "$_n" = "$#" ] || fail ESS_ERR_CHANGED
+  : > "$B/reorder.nft"
+  for _slot in $_slots; do
+    _new=$1; shift
+    [ "$_slot" = "$_new" ] && continue
+    _rule=$(printf '%s\n' "$_raw" | grep -E " # handle $_new\$" | head -n 1 | sed -E 's/^[[:space:]]+//; s/ # handle [0-9]+$//')
+    printf 'insert rule %s %s %s position %s %s\n' "$F" "$T" "$C" "$_slot" "$_rule" >> "$B/reorder.nft"
+    printf 'delete rule %s %s %s handle %s\n' "$F" "$T" "$C" "$_slot" >> "$B/reorder.nft"
+  done
+  [ -s "$B/reorder.nft" ] || fail ESS_ERR_CMD "the order is unchanged"
+  o=$(nft -f "$B/reorder.nft" 2>&1) || fail ESS_ERR_CMD "$o"
+}"#;
+
+/// `ufw_first V6ONLY verb rule…`: adds a ufw rule in front of the others. ufw skips a new rule when the same
+/// traffic already has one with another action, so that one goes first. ufw before 0.36 has no `prepend`: the
+/// rule is inserted at the first place of its family (IPv6 rules are numbered after the IPv4 ones), and where
+/// ufw refuses that place (nothing there yet) it is simply added.
+const UFW_FIRST_FN: &str = r#"ufw_first() {
+  _six=$1; _v=$2; shift 2
+  for _o in allow deny reject limit; do [ "$_o" = "$_v" ] || ufw delete $_o "$@" >/dev/null 2>&1; done
+  if ufw --help 2>&1 | grep -q 'prepend RULE'; then ufw prepend $_v "$@"; return; fi
+  _pos=1
+  if [ "$_six" = 1 ]; then _n=$(grep -c '^### tuple ###' "$UFWDIR/user.rules" 2>/dev/null); _pos=$((${_n:-0}+1)); fi
+  ufw insert $_pos $_v "$@" || ufw $_v "$@"
+}"#;
+
 /// Shell lines for one action, plus whether it needs the SSH ports to exist.
 fn commands(backend: FwBackend, action: &FwAction) -> Result<Vec<String>> {
     let mut v: Vec<String> = Vec::new();
@@ -974,14 +1056,19 @@ fn commands(backend: FwBackend, action: &FwAction) -> Result<Vec<String>> {
             }
             match backend {
                 FwBackend::Ufw => {
+                    // Put first, as with iptables and nftables: a new rule appended at the end would do nothing
+                    // where an earlier rule already covers the same traffic.
                     let verb = if allow { "allow" } else { "deny" };
                     let range = match hi { Some(h) => format!("{lo}:{h}"), None => lo.to_string() };
-                    v.push(run(match (&src, proto) {
-                        (None, "any") => format!("ufw {verb} {range}"),
-                        (None, p) => format!("ufw {verb} {range}/{p}"),
-                        (Some((s, _)), "any") => format!("ufw {verb} from {s} to any port {range}"),
-                        (Some((s, _)), p) => format!("ufw {verb} proto {p} from {s} to any port {range}"),
-                    }));
+                    let spec = match (&src, proto) {
+                        (None, "any") => range,
+                        (None, p) => format!("{range}/{p}"),
+                        (Some((s, _)), "any") => format!("from {s} to any port {range}"),
+                        (Some((s, _)), p) => format!("proto {p} from {s} to any port {range}"),
+                    };
+                    let v6only = matches!(src, Some((_, true)));
+                    v.push(UFW_FIRST_FN.to_string());
+                    v.push(run(format!("ufw_first {} {verb} {spec}", u8::from(v6only))));
                 }
                 FwBackend::Nftables => {
                     let range = match hi { Some(h) => format!("{lo}-{h}"), None => lo.to_string() };
@@ -1180,10 +1267,7 @@ fn commands(backend: FwBackend, action: &FwAction) -> Result<Vec<String>> {
                 if !quote_ok(&expect) {
                     return Err(Error::Invalid("unusual characters in the rule text".into()));
                 }
-                // The rule with that handle must still read the way it was shown.
-                v.push(format!(
-                    "cur=$(nft -a list chain $F $T $C 2>&1 | grep -E ' # handle {handle}$' | grep -v '^[[:space:]]*chain ' | head -n 1 | sed -E 's/ # handle [0-9]+$//; s/counter packets [0-9]+ bytes [0-9]+/counter/' | tr -s '[:space:]' ' ' | sed -E 's/^ //; s/ $//')\n[ \"$cur\" = '{expect}' ] || fail ESS_ERR_CHANGED"
-                ));
+                v.push(nft_still_reads(handle, &expect));
                 v.push(run(format!("nft delete rule $F $T $C handle {handle}")));
             }
         }
@@ -1256,8 +1340,45 @@ fn commands(backend: FwBackend, action: &FwAction) -> Result<Vec<String>> {
             v.push(run("ufw --force enable".into()));
         }
         (FwBackend::Ufw, FwAction::Disable) => v.push(run("ufw --force disable".into())),
-        (_, FwAction::Reorder { .. }) => {
-            return Err(Error::Invalid("only ufw rules can be reordered here".into()));
+        (FwBackend::Iptables, FwAction::Reorder { v4, v6 }) => {
+            // Only the rules named here swap places among the positions they hold now; rules that are
+            // not listed (and every other chain) stay where they are.
+            let (r4, r6) = (numbered(v4, "v4:")?, numbered(v6, "v6:")?);
+            let moved = |r: &[(u64, String)]| r.windows(2).any(|w| w[0].0 > w[1].0);
+            if !moved(&r4) && !moved(&r6) {
+                return Err(Error::Invalid("the order is unchanged".into()));
+            }
+            v.push(IPT_REORDER_FN.to_string());
+            for (rows, f, saved, restore) in [(&r4, "i4", "ipt4.rules", "iptables-restore"), (&r6, "i6", "ipt6.rules", "ip6tables-restore")] {
+                if !moved(rows) {
+                    continue;
+                }
+                for (n, expect) in rows {
+                    v.push(format!(
+                        "cur=$({f} -S INPUT 2>&1 | grep '^-A INPUT ' | sed -n '{n}p' | sed 's/^-A INPUT //' | tr -s '[:space:]' ' ' | sed -E 's/^ //; s/ $//')\n[ \"$cur\" = '{expect}' ] || fail ESS_ERR_CHANGED"
+                    ));
+                }
+                let order: Vec<String> = rows.iter().map(|r| r.0.to_string()).collect();
+                v.push(format!("reorder_ipt \"$B/{saved}\" {restore} {}", order.join(" ")));
+            }
+        }
+        (FwBackend::Nftables, FwAction::Reorder { v4, v6 }) => {
+            if !v6.is_empty() {
+                return Err(Error::Invalid("bad rule id".into()));
+            }
+            let rows = numbered(v4, "nft:")?;
+            if rows.len() < 2 {
+                return Err(Error::Invalid("nothing to reorder".into()));
+            }
+            for (handle, expect) in &rows {
+                v.push(nft_still_reads(*handle, expect));
+            }
+            let order: Vec<String> = rows.iter().map(|r| r.0.to_string()).collect();
+            v.push(NFT_REORDER_FN.to_string());
+            v.push(format!("reorder_nft {}", order.join(" ")));
+        }
+        (FwBackend::Firewalld, FwAction::Reorder { .. }) => {
+            return Err(Error::Invalid("firewalld has no rule order: a block always wins over an allow".into()));
         }
         (FwBackend::Firewalld, FwAction::Enable) => {
             v.push("ports=$(ssh_ports); [ -n \"$ports\" ] || fail ESS_ERR_NOSSHPORT".into());
@@ -1628,10 +1749,10 @@ mod tests {
     #[test]
     fn ufw_and_firewalld_commands_are_built_from_checked_parts() {
         let c = |b, a: &FwAction| commands(b, a).unwrap().join("\n");
-        assert!(c(FwBackend::Ufw, &allow("80", "tcp", None)).contains("ufw allow 80/tcp 2>&1"));
-        assert!(c(FwBackend::Ufw, &allow("80", "any", None)).contains("ufw allow 80 2>&1"));
-        assert!(c(FwBackend::Ufw, &allow("22", "tcp", Some("10.0.0.0/8"))).contains("ufw allow proto tcp from 10.0.0.0/8 to any port 22"));
-        assert!(c(FwBackend::Ufw, &FwAction::Deny { port: "6000-6007".into(), proto: "udp".into(), from: None }).contains("ufw deny 6000:6007/udp"));
+        assert!(c(FwBackend::Ufw, &allow("80", "tcp", None)).contains("ufw_first 0 allow 80/tcp 2>&1"));
+        assert!(c(FwBackend::Ufw, &allow("80", "any", None)).contains("ufw_first 0 allow 80 2>&1"));
+        assert!(c(FwBackend::Ufw, &allow("22", "tcp", Some("10.0.0.0/8"))).contains("ufw_first 0 allow proto tcp from 10.0.0.0/8 to any port 22"));
+        assert!(c(FwBackend::Ufw, &FwAction::Deny { port: "6000-6007".into(), proto: "udp".into(), from: None }).contains("ufw_first 0 deny 6000:6007/udp"));
         assert!(c(FwBackend::Firewalld, &allow("443", "tcp", None)).contains("firewall-cmd --add-port=443/tcp"));
         let both = c(FwBackend::Firewalld, &allow("53", "any", None));
         assert!(both.contains("--add-port=53/tcp") && both.contains("--add-port=53/udp"));
@@ -2152,6 +2273,99 @@ mod tests {
         assert!(!sh("ip6tables -S INPUT").contains("8080"));
     }
 
+    /// The listed rules as they would be sent after dragging: `order` names them by their position in the listing.
+    fn reordered(st: &FirewallStatus, v6: bool, order: &[usize]) -> Vec<FwDeleteItem> {
+        let of: Vec<&FwRule> = st.rules.iter().filter(|r| r.v6 == v6).collect();
+        order.iter().map(|&i| FwDeleteItem { id: of[i].id.clone(), expect: of[i].text.clone() }).collect()
+    }
+
+    #[test]
+    fn nftables_rules_are_put_in_a_new_order_for_real() {
+        if netns().is_none() {
+            eprintln!("skipped: needs root, unshare(2) and nft/iptables");
+            return;
+        }
+        let b = boxed(3);
+        // a rule without a verdict (only a counter) is not listed: it must stay where it is
+        sh("nft add table ip filter; nft 'add chain ip filter input { type filter hook input priority 0; policy accept; }'; \
+            nft add rule ip filter input tcp dport 22 accept; nft add rule ip filter input counter; \
+            nft 'add rule ip filter input ip saddr 203.0.113.9 tcp dport { 80, 443 } counter drop'; \
+            nft add rule ip filter input ct state established,related accept; nft 'add rule ip filter input tcp dport 80 accept'");
+        let st = status(&b);
+        assert_eq!(st.backend, Some(FwBackend::Nftables), "{st:?}");
+        let texts = |st: &FirewallStatus| st.rules.iter().map(|r| r.text.clone()).collect::<Vec<_>>();
+        let was = texts(&st);
+        assert_eq!(was.len(), 4, "{was:?}");
+
+        // the last rule (allow 80) goes above the block
+        let want = vec![was[0].clone(), was[3].clone(), was[1].clone(), was[2].clone()];
+        let act = FwAction::Reorder { v4: reordered(&st, false, &[0, 3, 1, 2]), v6: vec![] };
+        let (a, c) = change(&b, FwBackend::Nftables, &act);
+        assert!(has(&a, "ESS_APPLIED") && has(&c, "ESS_CONFIRMED"), "{a}{c}");
+        let st = status(&b);
+        assert_eq!(texts(&st), want);
+        let listing = sh("nft list chain ip filter input");
+        let lines: Vec<&str> = listing.lines().map(str::trim).filter(|l| l.ends_with("accept") || l.ends_with("drop") || l.starts_with("counter")).collect();
+        assert!(lines.len() == 5 && lines[1].starts_with("counter"), "the unlisted rule kept its place: {listing}");
+
+        // the same listing again is stale now (the handles moved): refused, nothing changes
+        let (a, _) = change(&b, FwBackend::Nftables, &act);
+        assert!(has(&a, "ESS_ERR_CHANGED"), "{a}");
+        assert_eq!(texts(&status(&b)), want);
+
+        // not confirmed: the server puts the old order back by itself
+        let st = status(&b);
+        let a = sh(&apply_payload(&b.paths, FwBackend::Nftables, &FwAction::Reorder { v4: reordered(&st, false, &[3, 2, 1, 0]), v6: vec![] }).unwrap());
+        assert!(has(&a, "ESS_APPLIED"), "{a}");
+        assert_eq!(texts(&status(&b)), want.iter().rev().cloned().collect::<Vec<_>>());
+        std::thread::sleep(std::time::Duration::from_secs(5));
+        assert_eq!(texts(&status(&b)), want);
+    }
+
+    #[test]
+    fn iptables_rules_are_put_in_a_new_order_for_real() {
+        if netns().is_none() {
+            eprintln!("skipped: needs root, unshare(2) and nft/iptables");
+            return;
+        }
+        let b = boxed(3);
+        let saved_file = format!("{}/etc/sysconfig/iptables", b.dir.path().display());
+        std::fs::write(&saved_file, "").unwrap();
+        // a chain of its own, a comment with spaces and a rule without a verdict (not listed: stays put)
+        for f in ["iptables", "ip6tables"] {
+            sh(&format!("{f} -N mine; {f} -A mine -j RETURN; {f} -A INPUT -p tcp --dport 22 -j ACCEPT; {f} -A INPUT -p udp --dport 9; \
+                {f} -A INPUT -p tcp --dport 80 -m comment --comment 'web  site; \"old\"' -j DROP 2>/dev/null || {f} -A INPUT -p tcp --dport 80 -j DROP; \
+                {f} -A INPUT -j mine; {f} -A INPUT -p tcp --dport 80 -j ACCEPT"));
+        }
+        let st = status(&b);
+        assert_eq!(st.backend, Some(FwBackend::Iptables), "{st:?}");
+        let input = |f: &str| sh(&format!("{f} -S INPUT"));
+        let (was4, was6) = (input("iptables"), input("ip6tables"));
+        let lines = |t: &str| t.lines().filter(|l| l.starts_with("-A ")).map(str::to_string).collect::<Vec<_>>();
+        let permuted = |t: &str, order: [usize; 5]| order.iter().map(|&i| lines(t)[i].clone()).collect::<Vec<_>>();
+
+        // IPv4 only: allow 80 above its block
+        let act = FwAction::Reorder { v4: reordered(&st, false, &[0, 3, 1, 2]), v6: reordered(&st, true, &[0, 1, 2, 3]) };
+        let (a, c) = change(&b, FwBackend::Iptables, &act);
+        assert!(has(&a, "ESS_APPLIED") && has(&c, "ESS_CONFIRMED") && c.contains("ESS_PERSISTED"), "{a}{c}");
+        assert_eq!(lines(&input("iptables")), permuted(&was4, [0, 1, 4, 2, 3]));
+        assert_eq!(input("ip6tables"), was6);
+        assert!(std::fs::read_to_string(&saved_file).unwrap().contains("-A mine -j RETURN"), "other chains are kept");
+
+        // stale listing: refused
+        assert!(has(&change(&b, FwBackend::Iptables, &act).0, "ESS_ERR_CHANGED"));
+
+        // not confirmed: both families go back
+        let st = status(&b);
+        let now4 = input("iptables");
+        let a = sh(&apply_payload(&b.paths, FwBackend::Iptables, &FwAction::Reorder { v4: reordered(&st, false, &[3, 2, 1, 0]), v6: reordered(&st, true, &[3, 2, 1, 0]) }).unwrap());
+        assert!(has(&a, "ESS_APPLIED"), "{a}");
+        assert_ne!(input("iptables"), now4);
+        assert_ne!(input("ip6tables"), was6);
+        std::thread::sleep(std::time::Duration::from_secs(5));
+        assert_eq!((input("iptables"), input("ip6tables")), (now4, was6));
+    }
+
     #[test]
     fn rules_are_not_kept_for_the_next_boot_when_the_server_has_no_way_to() {
         if netns().is_none() {
@@ -2180,7 +2394,7 @@ mod tests {
         let p = FwPaths::default();
         let s = apply_payload(&p, FwBackend::Ufw, &allow("80", "tcp", None)).unwrap();
         assert!(s.contains("sh \"$B/rollback.sh\" delayed"), "{s}");
-        assert!(s.find("ufw allow 80/tcp").unwrap() < s.find("touch \"$B/pending\"").unwrap());
+        assert!(s.find("ufw_first 0 allow 80/tcp 2>&1").unwrap() < s.find("touch \"$B/pending\"").unwrap());
         assert!(s.contains("B='/var/lib/ess-fw'") && s.contains("DELAY='90'"));
         assert!(confirm_payload(&p, FwBackend::Firewalld, &allow("80", "tcp", None)).contains("--runtime-to-permanent"));
         assert!(!confirm_payload(&p, FwBackend::Firewalld, &FwAction::Disable).contains("--runtime-to-permanent"));
