@@ -137,6 +137,13 @@ mkdir -p /tmp/sshdlogs; export ESS_TEST_SSHD_LOG=/tmp/sshdlogs
     done
   done ) & watcher=$!
 two sshdall "" ess-ssh+real_sshd "$skip"
+# OpenSSH 7.x can lose its port on a reload, and nothing starts the tests' own sshd again (for the system's sshd the
+# app and systemd do, checked below). Only when the log says so: the failed tests once more, and the result says it.
+if [ $rc != 0 ] && grep -qs 'Cannot bind any address' /tmp/sshdlogs/*.log; then
+  again=$(sed -n 's/^test \([^ ]*\) \.\.\. FAILED$/\1/p' one.log); ok=${again:+1}
+  for t in $again; do two again "$t" ess-ssh+real_sshd --exact; grep -q '^test result: ok. 1 passed' one.log || ok=; done
+  [ -n "$ok" ] && sed -i "s/^== sshdall rc=[0-9]*\(.*\)/== sshdall rc=0\1 (test sshd lost its port; passed when run again: $(echo $again))/" rerun.txt
+fi
 unset ESS_TEST_SSHD_LOG
 kill $watcher 2>/dev/null
 case " $(. /etc/os-release; echo "$ID$VERSION_ID") " in *rhel10*) { uname -r; rpm -q kernel-modules-extra; dnf install -y "kernel-modules-extra-$(uname -r)" 2>&1 | tail -4; } >> rerun.txt 2>&1;; esac
