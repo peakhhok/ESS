@@ -122,13 +122,29 @@ two firewalld the_firewalld_firewall ess-ssh+real_sshd
 # (on SUSE the vi test needs the shell files moved away above; it has run as "visshd" before that)
 skip=; case " $(. /etc/os-release 2>/dev/null; echo "$ID $ID_LIKE") " in *suse*|*sles*) skip="--skip vi_compatible_mode" ;; esac
 mkdir -p /tmp/sshdlogs; export ESS_TEST_SSHD_LOG=/tmp/sshdlogs
+# when a test sshd cannot take its port back, note at once who has it (the log file is named after the port)
+: > holders.txt
+( seen=" "
+  while sleep 0.05; do
+    for f in /tmp/sshdlogs/*.log; do
+      case "$seen" in (*" $f "*) continue ;; esac
+      grep -qs 'Cannot bind any address' "$f" || continue
+      seen="$seen$f "; p=${f##*-}; p=${p%.log}
+      { echo "-- port $p at $(date +%T)"; ss -tanp 2>&1 | grep ":$p " | cut -c1-240
+        for h in $(ss -tanp 2>/dev/null | grep ":$p " | grep -o 'pid=[0-9]*' | cut -d= -f2 | sort -u); do
+          echo "pid $h ppid=$(sed -n 's/^PPid:[[:space:]]*//p' /proc/$h/status) cmd: $(tr '\0' ' ' < /proc/$h/cmdline | cut -c1-160)"
+        done; } >> holders.txt
+    done
+  done ) & watcher=$!
 two sshdall "" ess-ssh+real_sshd "$skip"
 unset ESS_TEST_SSHD_LOG
+kill $watcher 2>/dev/null
 case " $(. /etc/os-release; echo "$ID$VERSION_ID") " in *rhel10*) { uname -r; rpm -q kernel-modules-extra; dnf install -y "kernel-modules-extra-$(uname -r)" 2>&1 | tail -4; } >> rerun.txt 2>&1;; esac
 # when a test failed: what the tests' own sshd said, and whether SELinux had a say
 grep -q '^== [a-z]* rc=[1-9]' rerun.txt && {
   echo "selinux: $(getenforce 2>/dev/null)"; grep -a 'avc:.*denied' /var/log/audit/audit.log 2>/dev/null | grep -a sshd | tail -n 5 | cut -c1-300
   echo "what the tests' own sshd complained about:"
+  echo "who had the port:"; head -n 40 holders.txt
   cat /tmp/sshdlogs/* 2>/dev/null | grep -iE 'error|fatal|fail|cannot|bad |denied' | sed 's/ port [0-9]*/ port N/; s/tmp\.[A-Za-z0-9]*/tmp.X/g' | sort | uniq -c | sort -rn | head -n 14 | cut -c1-220
 } >> rerun.txt 2>&1
 echo "tools: $(for c in nft iptables vim; do command -v $c; done 2>/dev/null | tr '\n' ' ') nft=$(nft --version 2>/dev/null)" >> rerun.txt
