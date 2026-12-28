@@ -1368,7 +1368,7 @@ body.airgap .nav .logo b { color: var(--warn); }
 /* server path picker (dirpicker.ts) */
 .dp { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
 .dp-sub { font-size: 12.5px; }
-.dp-bar { display: flex; gap: 6px; align-items: center; }
+.dp-bar { display: flex; gap: 6px; align-items: stretch; }
 .dp-bar .btn { white-space: nowrap; }
 .dp-path { flex: 1; min-width: 0; }
 .dp-list { border: 1px solid var(--line); border-radius: 8px; height: 300px; overflow: auto; background: var(--panel-2); }
