@@ -137,7 +137,7 @@ pub(crate) fn classify_sudo_error(msg: &str, gave_password: bool) -> Admin {
     // sudo-rs (the default sudo of Ubuntu 25.10 and later) words it differently: "Authentication failed, try again."
     if m.contains("incorrect password") || m.contains("sorry, try again") || m.contains("authentication failed") {
         Admin::WrongPassword
-    } else if ["not in the sudoers", "may not run sudo", "not allowed to execute", "sudo: not found", "command not found", "sudo: command"]
+    } else if ["not in the sudoers", "may not run sudo", "not allowed to execute", "afraid i can't", "sudo: not found", "command not found", "sudo: command"]
         .iter()
         .any(|p| m.contains(p))
     {
@@ -2073,6 +2073,7 @@ mod tests {
         // sudo-rs
         assert_eq!(case("sudo: Authentication failed, try again.\n\nsudo: Authentication required but not attempted", true), Admin::WrongPassword);
         assert_eq!(case("sudo: Authentication required but not attempted", false), Admin::NeedPassword);
+        assert_eq!(case("sudo: I'm sorry essn. I'm afraid I can't do that", false), Admin::NoSudo);
         assert_eq!(case("sudo: interactive authentication is required", false), Admin::NeedPassword);
         assert_eq!(case("hhok is not in the sudoers file.", true), Admin::NoSudo);
         assert_eq!(case("sh: 5: sudo: not found", false), Admin::NoSudo);
