@@ -2011,11 +2011,17 @@ body.srv-sorting { cursor: grabbing; user-select: none; }
 .va-table { table-layout: auto; width: 100%; }
 /* 계정 | 권한 | 계정정보 | 비밀번호 | 로그인 방식 | 변경일 | (버튼). Every column is as wide as its longest value and stays
    on one line; the room that is left over goes after the buttons, so nothing is spread out. When the panel gets narrower the table
-   does not rearrange itself at all: its right end slides out of sight, like a sliding door (buttons first, then changed date,
-   login method, password). */
+   does not rearrange itself at all: its right end slides out of sight, like a sliding door (changed date first, then login
+   method, password). */
 .va-table th, .va-table td { width: 1%; white-space: nowrap; padding-left: 8px; padding-right: 8px; }
 .va-table th:last-child, .va-table td:last-child { width: auto; }
 .sr-acct-wrap:has(.va-table) { overflow: hidden; }
+/* … except the buttons: they stay at the right edge of what is seen, and the other columns slide under them. The short fade
+   is as wide as a cell's padding, so it covers nothing while the whole table fits. */
+.va-table tr { --va-bg: var(--bg); }
+.va-table tr.flag { --va-bg: color-mix(in srgb, rgb(251, 191, 36) 6%, var(--bg)); }
+.va-table th:last-child, .va-table.va-table td.va-act { position: sticky; right: 0; z-index: 1; background: var(--va-bg); }
+.va-table th:last-child::before, .va-table td.va-act::before { content: ""; position: absolute; top: 0; bottom: 0; right: 100%; width: 8px; background: linear-gradient(to right, transparent, var(--va-bg)); pointer-events: none; }
 .va-table td:nth-child(2) { min-width: 0; }
 .va-name > b { white-space: nowrap; }
 .va-roles { display: flex; flex-wrap: nowrap; align-items: center; gap: 4px; }
