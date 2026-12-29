@@ -67,6 +67,13 @@ fn local(cmd: &str) -> bool {
     Command::new("sh").args(["-c", cmd]).status().is_ok_and(|s| s.success())
 }
 
+fn over_ssh(command: &str) -> String {
+    format!(
+        "ssh -i {} -p {} -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR root@{} '{command}'",
+        env("ESS_VAR_KEY"), env("ESS_VAR_PORT"), env("ESS_VAR_HOST")
+    )
+}
+
 fn reload_firewall(command: &str) -> (bool, String) {
     match Command::new("timeout").args(["90", "sh", "-c", command]).output() {
         Ok(o) => (o.status.success(), one_line(&format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)))),
@@ -483,14 +490,15 @@ async fn fw_mode(key: &KeyEntry, pw: &str, fp: &str) {
     step(&n("read"), status.admin == Admin::Sudo, format!("backend={backend:?} active={} manager={:?} tools={:?} note={:?}", status.active, status.manager, status.tools, status.note));
     let toggles = matches!(backend, FwBackend::Ufw | FwBackend::Firewalld);
     // what reads the saved rules again follows the tool the app picked, which need not be the one the run is named after
+    // (asked over SSH: under SELinux on RHEL 7 and 8 firewalld's answer never gets back to cloud-init)
     let reload_cmd = match (env("ESS_VAR_RELOAD").trim().is_empty(), backend) {
-        (false, FwBackend::Ufw) => "nsenter -t 1 -n ufw reload",
-        (false, FwBackend::Firewalld) => "nsenter -t 1 -n firewall-cmd --reload",
-        _ => "",
+        (false, FwBackend::Ufw) => over_ssh("ufw reload"),
+        (false, FwBackend::Firewalld) => over_ssh("firewall-cmd --reload"),
+        _ => String::new(),
     };
     // can the server read its firewall again before anything was changed? (firewalld on Debian 10 sometimes can not)
     // only one that is running: there is nothing to read again in a firewall that is off
-    let own = if toggles && status.active && !reload_cmd.is_empty() { reload_firewall(reload_cmd) } else { (true, String::new()) };
+    let own = if toggles && status.active && !reload_cmd.is_empty() { reload_firewall(&reload_cmd) } else { (true, String::new()) };
     if !own.0 && backend == FwBackend::Firewalld {
         // a reload that failed leaves this firewalld unusable: put it back as it was before going on
         // (a restart alone keeps the half-written rules it trips over)
@@ -557,7 +565,7 @@ async fn fw_mode(key: &KeyEntry, pw: &str, fp: &str) {
     };
     // what was saved, read again (as after a reboot): the way in must still be there
     if toggles && !reload_cmd.is_empty() {
-        let (ran, said) = reload_firewall(reload_cmd);
+        let (ran, said) = reload_firewall(&reload_cmd);
         let r = check_login(&root, key, &[], t()).await;
         if !ran && !own.0 && r.is_ok() {
             println!("V REFUSED {} :: the server can not reload it even before any change: {}", n("reload-broken"), own.1);

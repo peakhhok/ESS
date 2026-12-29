@@ -41,12 +41,13 @@ fn after_begins(out: &[u8]) -> Option<usize> {
 }
 
 /// A new session channel. A server that allows one per connection (`MaxSessions 1`, on hardened servers) frees the
-/// place of the channel just closed a moment after the next one is asked for: asked again, it is given.
+/// place of the channel just closed a moment after the next one is asked for: asked again, it is given. One that was
+/// closed while its command still ran (a wrong `sudo` password on CentOS 7) is freed only when that command has gone.
 pub(crate) async fn open_session<H>(handle: &Handle<H>) -> std::result::Result<russh::Channel<russh::client::Msg>, russh::Error>
 where
     H: russh::client::Handler,
 {
-    for wait in [20, 50, 100, 200, 400] {
+    for wait in [20, 50, 100, 200, 400, 800, 1600, 3200, 6400] {
         match handle.channel_open_session().await {
             Err(russh::Error::ChannelOpenFailure(_)) => tokio::time::sleep(std::time::Duration::from_millis(wait)).await,
             other => return other,
