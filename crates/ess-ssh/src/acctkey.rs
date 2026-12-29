@@ -167,10 +167,11 @@ elif [ -z "$p" ]; then SH=$(sudo -n sh -c "$RD" 2>/dev/null)
 else SH=$(printf '%s\n' "$p" | sudo -S -k -p "" sh -c "$RD" 2>/dev/null)
 fi
 if [ -z "$SH" ]; then echo ESS_NOROOT; exit 0; fi
-# RHEL 8 and its relatives may have neither perl nor a `python3` command: the system's own Python then
+# RHEL 8 and its relatives may have neither perl nor a `python3` command: the system's own Python then (on RHEL 7
+# that one is Python 2, which `sys.stdin.buffer` below turns away)
 PY=python3; command -v python3 >/dev/null 2>&1 || PY=/usr/libexec/platform-python
 if command -v perl >/dev/null 2>&1; then T=perl
-elif command -v "$PY" >/dev/null 2>&1 && "$PY" -c 'import ctypes,ctypes.util;ctypes.CDLL(ctypes.util.find_library("crypt") or "libcrypt.so.2").crypt' >/dev/null 2>&1; then T=py
+elif command -v "$PY" >/dev/null 2>&1 && "$PY" -c 'import sys,ctypes,ctypes.util;sys.stdin.buffer;ctypes.CDLL(ctypes.util.find_library("crypt") or "libcrypt.so.2").crypt' >/dev/null 2>&1; then T=py
 elif command -v python >/dev/null 2>&1 && python -c 'import crypt' >/dev/null 2>&1; then T=py2
 elif command -v cryptpw >/dev/null 2>&1; then T=bb
 else echo ESS_NOTOOL; exit 0; fi
