@@ -482,11 +482,16 @@ async fn fw_mode(key: &KeyEntry, pw: &str, fp: &str) {
     };
     step(&n("read"), status.admin == Admin::Sudo, format!("backend={backend:?} active={} manager={:?} tools={:?} note={:?}", status.active, status.manager, status.tools, status.note));
     let toggles = matches!(backend, FwBackend::Ufw | FwBackend::Firewalld);
+    // what reads the saved rules again follows the tool the app picked, which need not be the one the run is named after
+    let reload_cmd = match (env("ESS_VAR_RELOAD").trim().is_empty(), backend) {
+        (false, FwBackend::Ufw) => "nsenter -t 1 -n ufw reload",
+        (false, FwBackend::Firewalld) => "nsenter -t 1 -n firewall-cmd --reload",
+        _ => "",
+    };
     // can the server read its firewall again before anything was changed? (firewalld on Debian 10 sometimes can not)
-    let reload_first = env("ESS_VAR_RELOAD");
     // only one that is running: there is nothing to read again in a firewall that is off
-    let own = if toggles && status.active && !reload_first.trim().is_empty() { reload_firewall(&reload_first) } else { (true, String::new()) };
-    if !own.0 && which.starts_with("firewalld") {
+    let own = if toggles && status.active && !reload_cmd.is_empty() { reload_firewall(reload_cmd) } else { (true, String::new()) };
+    if !own.0 && backend == FwBackend::Firewalld {
         // a reload that failed leaves this firewalld unusable: put it back as it was before going on
         // (a restart alone keeps the half-written rules it trips over)
         let _ = Command::new("sh").args(["-c", "systemctl stop firewalld; nsenter -t 1 -n sh -c 'iptables -F; iptables -X; nft flush ruleset'; systemctl start firewalld; sleep 10"]).output();
@@ -551,9 +556,8 @@ async fn fw_mode(key: &KeyEntry, pw: &str, fp: &str) {
         Err(e) => step(&n("gone"), false, e),
     };
     // what was saved, read again (as after a reboot): the way in must still be there
-    let reload = env("ESS_VAR_RELOAD");
-    if toggles && !reload.is_empty() {
-        let (ran, said) = reload_firewall(&reload);
+    if toggles && !reload_cmd.is_empty() {
+        let (ran, said) = reload_firewall(reload_cmd);
         let r = check_login(&root, key, &[], t()).await;
         if !ran && !own.0 && r.is_ok() {
             println!("V REFUSED {} :: the server can not reload it even before any change: {}", n("reload-broken"), own.1);

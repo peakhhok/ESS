@@ -1418,6 +1418,8 @@ fn commands(backend: FwBackend, action: &FwAction) -> Result<Vec<String>> {
         (FwBackend::Firewalld, FwAction::Enable) => {
             v.push("ports=$(ssh_ports); [ -n \"$ports\" ] || fail ESS_ERR_NOSSHPORT".into());
             v.push(run("systemctl enable --now firewalld".into()));
+            // Debian 9 says it has started before it can be asked anything
+            v.push("_n=0; until firewall-cmd --state >/dev/null 2>&1 || [ \"$_n\" -ge 30 ]; do sleep 1; _n=$((_n+1)); done".into());
             v.push(format!("for p in $ports; do {}; done", run("firewall-cmd --add-port=\"$p/tcp\"".into())));
         }
         (FwBackend::Firewalld, FwAction::Disable) => v.push(run("systemctl disable --now firewalld".into())),

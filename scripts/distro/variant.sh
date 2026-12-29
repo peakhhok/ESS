@@ -473,7 +473,7 @@ if command -v firewall-cmd >/dev/null 2>&1; then
   # a server reached on another port has it open in the firewall its administrator runs
   # (Debian and Ubuntu start it as soon as it is installed: what is written offline is read when it starts again)
   [ $PORT = 22 ] || { stop_firewalld; firewall-offline-cmd --add-port=$PORT/tcp > offline.log 2>&1; }
-  timeout 90 systemctl start firewalld >/dev/null 2>&1 || rc-service firewalld start >/dev/null 2>&1; sleep 5
+  timeout 90 systemctl start firewalld >/dev/null 2>&1 || rc-service firewalld start >/dev/null 2>&1 || service firewalld start >/dev/null 2>&1; sleep 5
   # asked over SSH, the way the app reaches it: under SELinux on RHEL 7 and 8 the answer never gets back to cloud-init
   fwstate() { timeout 90 $IN ssh -i $W/id -p $PORT -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR root@$HOST 'firewall-cmd --state' > fwstate.log 2>&1 </dev/null; }
   fwstate; rc=$?
