@@ -167,8 +167,10 @@ elif [ -z "$p" ]; then SH=$(sudo -n sh -c "$RD" 2>/dev/null)
 else SH=$(printf '%s\n' "$p" | sudo -S -k -p "" sh -c "$RD" 2>/dev/null)
 fi
 if [ -z "$SH" ]; then echo ESS_NOROOT; exit 0; fi
+# RHEL 8 and its relatives may have neither perl nor a `python3` command: the system's own Python then
+PY=python3; command -v python3 >/dev/null 2>&1 || PY=/usr/libexec/platform-python
 if command -v perl >/dev/null 2>&1; then T=perl
-elif command -v python3 >/dev/null 2>&1 && python3 -c 'import ctypes,ctypes.util;ctypes.CDLL(ctypes.util.find_library("crypt") or "libcrypt.so.2").crypt' >/dev/null 2>&1; then T=py
+elif command -v "$PY" >/dev/null 2>&1 && "$PY" -c 'import ctypes,ctypes.util;ctypes.CDLL(ctypes.util.find_library("crypt") or "libcrypt.so.2").crypt' >/dev/null 2>&1; then T=py
 elif command -v python >/dev/null 2>&1 && python -c 'import crypt' >/dev/null 2>&1; then T=py2
 elif command -v cryptpw >/dev/null 2>&1; then T=bb
 else echo ESS_NOTOOL; exit 0; fi
@@ -184,7 +186,7 @@ while IFS= read -r l; do
     r=$(printf '%s\n%s\n' "$h" "$pw" | perl -e '$h=<STDIN>;$p=<STDIN>;chomp($h,$p);print((crypt($p,$h) eq $h)?"OK":"NO")' 2>/dev/null)
   elif [ "$T" = py ]; then
     # the C library's crypt(): Python 3.13 dropped its own `crypt` module
-    r=$(printf '%s\n%s\n' "$h" "$pw" | python3 -c 'import sys,ctypes,ctypes.util
+    r=$(printf '%s\n%s\n' "$h" "$pw" | "$PY" -c 'import sys,ctypes,ctypes.util
 h=sys.stdin.buffer.readline().rstrip(b"\n");p=sys.stdin.buffer.readline().rstrip(b"\n")
 c=ctypes.CDLL(ctypes.util.find_library("crypt") or "libcrypt.so.2").crypt
 c.restype=ctypes.c_char_p;c.argtypes=[ctypes.c_char_p,ctypes.c_char_p];o=c(p,h)
