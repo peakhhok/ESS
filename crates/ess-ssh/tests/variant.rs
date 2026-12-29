@@ -483,7 +483,10 @@ async fn fw_mode(key: &KeyEntry, pw: &str, fp: &str) {
             Ok(s) => step(&n("unchanged"), s.active == status.active && s.rules.len() == status.rules.len(), format!("active={}->{} rules={}->{} {}", status.active, s.active, status.rules.len(), s.rules.len(), s.rules.iter().take(12).map(|r| format!("[{} {} {}]", r.to, r.action, r.from)).collect::<Vec<_>>().join(""))),
             Err(e) => step(&n("unchanged"), false, e),
         };
-        return;
+        // one that was on already (the switch refused, not the firewall) still takes rules
+        if !status.active {
+            return;
+        }
     }
     act(n("allow"), FwAction::Allow { port: "8080".into(), proto: "tcp".into(), from: None }).await;
     act(n("deny"), FwAction::Deny { port: "8081".into(), proto: "tcp".into(), from: Some("203.0.113.9".into()) }).await;

@@ -213,7 +213,9 @@ fw() {
     else say "V INFO fw-$1-left :: $(diff rules.before rules.after | grep '^[<>]' | head -n 12 | tr '\n' ' ' | cut -c1-600)"; fi
   fi
 }
-systemctl stop firewalld >/dev/null 2>&1
+# without systemd (Alpine, Ubuntu 14.04) it has to be stopped its own way, or the tests after it would still find it running
+stop_firewalld() { timeout 90 systemctl stop firewalld >/dev/null 2>&1 || rc-service firewalld stop >/dev/null 2>&1 || service firewalld stop >/dev/null 2>&1; }
+stop_firewalld
 pkg firewalld > firewalld.log 2>&1
 out "ESSNOTE firewalld package step done at $(cut -d. -f1 /proc/uptime)s"
 if command -v firewall-cmd >/dev/null 2>&1; then
@@ -237,7 +239,7 @@ if command -v firewall-cmd >/dev/null 2>&1; then
     out "ESSNOTE firewalld pid=$f wchan=$(cat /proc/$f/wchan 2>/dev/null) children=$(ps --ppid ${f:-1} -o args= 2>/dev/null | head -n 4 | tr '\n' ';')"
     journalctl -u firewalld --no-pager 2>/dev/null | tail -n 8 | cut -c1-200 | while IFS= read -r line; do out "ESSNOTE $line"; done
     say "V SKIP fw-firewalld-read :: firewalld does not start on this system (firewall-cmd --state rc=$rc: $(head -c 160 fwstate.log))"; fi
-  timeout 90 systemctl stop firewalld >/dev/null 2>&1
+  stop_firewalld
 else say "V SKIP fw-firewalld-read :: firewalld is not in this distribution"; fi
 nft flush ruleset >/dev/null 2>&1
 if command -v nft >/dev/null 2>&1; then
