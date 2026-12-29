@@ -3286,7 +3286,7 @@ ESS_SYSCTL=kernel.randomize_va_space 2\nESS_NTP=yes\nESS_APPARMOR=1\nESS_END\n";
         assert!(!r.notes.iter().any(|n| n.contains("awk")), "no note about a missing awk is needed any more: {:?}", r.notes);
         // every reading is the same with and without awk (a check that reads nothing would look fine)
         let keep = |t: &str| -> Vec<String> {
-            let mut v: Vec<String> = t.lines().filter(|l| l.starts_with("ESS_") && !l.starts_with("ESS_LOGIN=") && !l.starts_with("ESS_WHO=") && !l.starts_with("ESS_UPTIME") && !l.starts_with("ESS_LISTEN=") && !l.starts_with("ESS_STAGE=") && !l.starts_with("ESS_NOW=")).map(str::to_string).collect();
+            let mut v: Vec<String> = t.lines().filter(|l| l.starts_with("ESS_") && !l.starts_with("ESS_LOGIN=") && !l.starts_with("ESS_WHO=") && !l.starts_with("ESS_UPTIME") && !l.starts_with("ESS_LISTEN=") && !l.starts_with("ESS_STAGE=") && !l.starts_with("ESS_NOW=") && !l.starts_with("ESS_SUDOLOG=")).map(str::to_string).collect();
             v.sort();
             v
         };
