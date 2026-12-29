@@ -325,6 +325,9 @@ fi
 if [ "$ESSCOND" = stuck ]; then
   mkuser essvar1
   i=0; : > /root/essfile; while [ $i -lt 200 ]; do echo "keep this line $i" >> /root/essfile; i=$((i+1)); done
+  # what sshd and sudo already say about their files, before anything is done to them
+  mkdir -p /run/sshd; { $(command -v sshd || echo /usr/sbin/sshd) -t; visudo -c; } > conf.before 2>&1
+  cp conf.before /root/conf.before
   # the test's own files must not need the disk that gets filled
   mkdir -p /mnt/essw && mount -t tmpfs -o size=1g tmpfs /mnt/essw && mkdir /mnt/essw/t && cp -p t/ess-ssh+variant /mnt/essw/t/ && cp -p id id.pub hook.sh base.c variant.txt /mnt/essw/ && W=/mnt/essw && cd $W || say "V FAIL stuck-setup :: no tmpfs"
   stopfwd() { timeout 90 systemctl stop firewalld >/dev/null 2>&1 || rc-service firewalld stop >/dev/null 2>&1 || service firewalld stop >/dev/null 2>&1; }
@@ -367,7 +370,7 @@ if [ "$ESSCOND" = stuck ]; then
   settle() {
     was=; same=0; n=0
     while [ $same -lt 2 ] && [ $n -lt 24 ]; do
-      now=$(nft list ruleset 2>/dev/null | grep -v ' counter ' | md5sum); if [ "$now" = "$was" ]; then same=$((same+1)); else same=0; fi
+      now=$(nft list ruleset 2>/dev/null | sed 's/counter packets [0-9]* bytes [0-9]*//' | md5sum); if [ "$now" = "$was" ]; then same=$((same+1)); else same=0; fi
       was=$now; n=$((n+1)); sleep 5
     done
   }
@@ -406,7 +409,11 @@ if [ "$ESSCOND" = stuck ]; then
   # after all of it, what sshd and sudo read is still whole
   S=$(command -v sshd || echo /usr/sbin/sshd); mkdir -p /run/sshd
   if $S -t > conf.log 2>&1 && visudo -c >> conf.log 2>&1; then say "V OK stuck-config-valid :: sshd -t, visudo -c"
-  else say "V FAIL stuck-config-valid :: $(grep -v 'parsed OK$' conf.log | tail -n 4 | tr '\n' ' ' | cut -c1-300)"; fi
+  else
+    new=$(grep -v 'parsed OK$' conf.log | grep -vxF -f /root/conf.before)
+    if [ -z "$new" ]; then say "V OK stuck-config-valid :: as before the test: $(grep -v 'parsed OK$' conf.log | tail -n 2 | tr '\n' ' ' | cut -c1-200)"
+    else say "V FAIL stuck-config-valid :: $(echo "$new" | tail -n 4 | tr '\n' ' ' | cut -c1-300)"; fi
+  fi
   say "V DONE"
   send variant variant.txt
   out "ESSDONE"

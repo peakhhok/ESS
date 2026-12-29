@@ -694,7 +694,7 @@ async fn files_mode(key: &KeyEntry, pw: &str, fp: &str) {
 /// was touched.
 fn snapshot() -> String {
     let out = Command::new("sh")
-        .args(["-c", "for f in /etc/ssh/sshd_config /etc/ssh/sshd_config.d/* /etc/passwd /etc/shadow /etc/group /etc/gshadow /etc/sudoers /etc/sudoers.d/* /etc/ufw/*.rules /etc/ufw/ufw.conf /etc/default/ufw /etc/firewalld/firewalld.conf /etc/firewalld/zones/* /etc/nftables.conf /etc/sysconfig/nftables.conf /etc/sysconfig/iptables /etc/iptables/* /root/essfile /home/ess*/.ssh/authorized_keys /home/ess*/essfile; do [ -f \"$f\" ] && sha256sum \"$f\"; done; nsenter -t 1 -n iptables -S 2>/dev/null; nsenter -t 1 -n nft list ruleset 2>/dev/null | grep -v ' handle \\| counter '"])
+        .args(["-c", "for f in /etc/ssh/sshd_config /etc/ssh/sshd_config.d/* /etc/passwd /etc/shadow /etc/group /etc/gshadow /etc/sudoers /etc/sudoers.d/* /etc/ufw/*.rules /etc/ufw/ufw.conf /etc/default/ufw /etc/firewalld/firewalld.conf /etc/firewalld/zones/* /etc/nftables.conf /etc/sysconfig/nftables.conf /etc/sysconfig/iptables /etc/iptables/* /root/essfile /home/ess*/.ssh/authorized_keys /home/ess*/essfile; do [ -f \"$f\" ] && sha256sum \"$f\"; done; nsenter -t 1 -n iptables -S 2>/dev/null; nsenter -t 1 -n nft list ruleset 2>/dev/null | grep -v ' handle ' | sed 's/counter packets [0-9]* bytes [0-9]*//'"])
         .output()
         .expect("snapshot");
     String::from_utf8_lossy(&out.stdout).to_string()
