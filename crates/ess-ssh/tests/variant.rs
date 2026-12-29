@@ -107,7 +107,10 @@ fn stable(v: &impl serde::Serialize) -> String {
 }
 
 async fn report_of(who: &str, server: &Server, key: &KeyEntry, sudo: Option<&str>, want_root: bool) -> Option<SecurityReport> {
-    match security_report(server, key, &[], sudo, t()).await {
+    let began = std::time::Instant::now();
+    let report = security_report(server, key, &[], sudo, t()).await;
+    println!("V INFO took report-{who} {}s", began.elapsed().as_secs());
+    match report {
         Ok(r) => {
             let good = r.sections.len() >= 10 && r.os.is_some() && (!want_root || r.privileged);
             step(

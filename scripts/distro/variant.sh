@@ -397,6 +397,11 @@ if [ "$ESSCOND" = stuck ]; then
     usermod -U essvar1 >/dev/null 2>&1
     hold $phase
     one $phase read ""
+    # DIAG (temporary): why the report stopped at the package section on CentOS 7 with a full disk
+    if [ $phase = full ] && command -v yum >/dev/null 2>&1 && ! command -v dnf >/dev/null 2>&1; then
+      for c in repolist check-update "updateinfo list security"; do t0=$(date +%s); timeout 20 yum -q -C $c >diag.out 2>&1; rc=$?; say "V INFO diag-yum :: $c rc=$rc $(( $(date +%s) - t0 ))s $(tail -n 2 diag.out | tr '\n' ' ' | cut -c1-200)"; done
+      say "V INFO diag-ps :: $(ps -eo pid,etimes,stat,args | grep -i '[y]um' | head -5 | tr '\n' ';' | cut -c1-300)"
+    fi
     grep '^C ' last.txt | sort > var.c
     say "V INFO $phase-compare :: plain=$(grep -c . base.c) with=$(grep -c . var.c) lines"
     diff base.c var.c | grep '^[<>]' | head -n 20 | sed 's/^/V DIFF /' >> variant.txt
