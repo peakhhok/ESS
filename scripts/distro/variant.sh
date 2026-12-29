@@ -240,6 +240,11 @@ if command -v firewall-cmd >/dev/null 2>&1; then
   timeout 90 systemctl start firewalld >/dev/null 2>&1 || rc-service firewalld start >/dev/null 2>&1; sleep 5
   timeout 90 firewall-cmd --state > fwstate.log 2>&1; rc=$?
   out "ESSNOTE firewall-cmd --state rc=$rc $(head -c 200 fwstate.log) at $(cut -d. -f1 /proc/uptime)s"
+  if [ $rc != 0 ]; then # just installed, and D-Bus or polkit do not know it yet: what a reboot would do
+    timeout 90 systemctl reload dbus >/dev/null 2>&1; timeout 90 systemctl restart polkit >/dev/null 2>&1; timeout 90 systemctl restart firewalld >/dev/null 2>&1; sleep 10
+    timeout 90 firewall-cmd --state > fwstate.log 2>&1; rc=$?
+    out "ESSNOTE firewall-cmd --state after a restart of its helpers rc=$rc"
+  fi
   if [ $rc = 0 ]; then
     fw firewalld
   else say "V SKIP fw-firewalld-read :: firewalld does not start on this system (firewall-cmd --state rc=$rc: $(head -c 160 fwstate.log))"; fi
