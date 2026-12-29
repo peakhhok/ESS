@@ -103,7 +103,8 @@ reload >/dev/null
 
 run() { # mode label
   ESS_VAR_MODE=$1 ESS_VAR_KEY=$W/id ESS_VAR_PW=$PW ESS_VAR_HOOK=$W/hook.sh ESS_VAR_FW=$2 timeout 1500 ./t/ess-ssh+variant features_under_a_condition --exact --ignored --nocapture --test-threads=1 > one.log 2>&1 </dev/null; rc=$?
-  grep -a -E '^(V|C) ' one.log > last.txt
+  # the test runner puts 'test NAME ... ' in front of the first line a test prints: without this that step would be lost
+  sed 's/^test [a-z_]* \.\.\. //' one.log | grep -a -E '^(V|C) ' > last.txt
   # progress on the serial line, so that a machine that is stopped early still says how far it got
   out "ESSNOTE $1$2 rc=$rc at $(cut -d. -f1 /proc/uptime)s"; grep -a -E '^V (FAIL|REFUSED)' last.txt | while IFS= read -r line; do out "ESSNOTE $line"; done
   grep -q '^V DONE' last.txt || { say "V FAIL $1$2-run :: the test program did not finish (rc=$rc)"; grep -a -A4 'panicked' one.log | head -n 12 | sed 's/^/V INFO /' >> variant.txt; }
