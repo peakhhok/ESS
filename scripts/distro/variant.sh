@@ -212,6 +212,11 @@ fw() {
     if cmp -s rules.before rules.after; then say "V OK fw-$1-rules-untouched :: the same lines before and after"
     else say "V INFO fw-$1-left :: $(diff rules.before rules.after | grep '^[<>]' | head -n 12 | tr '\n' ' ' | cut -c1-600)"; fi
   fi
+  # a switch-off that was refused: still running, and still starting at boot
+  if [ $1 = firewalld ] && grep -q "^V REFUSED fw-$1-disable" last.txt && ! grep -q "^V REFUSED fw-$1-enable" last.txt; then
+    s="$(systemctl is-active firewalld 2>&1) $(systemctl is-enabled firewalld 2>&1 | tail -n 1)"
+    if [ "$s" = "active enabled" ]; then say "V OK fw-$1-still-on :: $s"; else say "V FAIL fw-$1-still-on :: after the refused switch-off: $s"; fi
+  fi
 }
 # without systemd (Alpine, Ubuntu 14.04) it has to be stopped its own way, or the tests after it would still find it running
 stop_firewalld() { timeout 90 systemctl stop firewalld >/dev/null 2>&1 || rc-service firewalld stop >/dev/null 2>&1 || service firewalld stop >/dev/null 2>&1; }

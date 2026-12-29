@@ -1454,12 +1454,20 @@ rm -f "$B/pending"
 echo ESS_ROLLED_BACK
 "#
         }
-        // Runtime changes vanish on a reload; a service we started is stopped again.
+        // Runtime changes vanish on a reload. The service and its start at boot go back to how they were: a disable that
+        // fails half way (Debian 9, Ubuntu 16.04) has already taken the start at boot away.
         FwBackend::Firewalld => {
             r#"if [ "${1:-}" = delayed ]; then sleep "$DELAY"; [ "$(cat "$B/pending" 2>/dev/null)" = "$2" ] || exit 0; fi
+boot=$(cat "$B/boot" 2>/dev/null)
 case "$(cat "$B/was" 2>/dev/null)" in
-  running) firewall-cmd --reload >/dev/null 2>&1 ;;
-  *) systemctl disable --now firewalld >/dev/null 2>&1 ;;
+  running)
+    if [ "$boot" = enabled ]; then systemctl enable firewalld >/dev/null 2>&1; fi
+    if [ "$boot" = disabled ]; then systemctl disable firewalld >/dev/null 2>&1; fi
+    if command -v systemctl >/dev/null 2>&1; then systemctl start firewalld >/dev/null 2>&1; fi
+    firewall-cmd --reload >/dev/null 2>&1 ;;
+  *)
+    systemctl stop firewalld >/dev/null 2>&1
+    if [ "$boot" = enabled ]; then systemctl enable firewalld >/dev/null 2>&1; else systemctl disable firewalld >/dev/null 2>&1; fi ;;
 esac
 rm -f "$B/pending"
 echo ESS_ROLLED_BACK
@@ -1485,6 +1493,8 @@ if [ "$UFWRULES" != "$UFWDIR" ]; then mkdir -p "$B/ufw-rules" && cp -a "$UFWRULE
             r#"command -v firewall-cmd >/dev/null 2>&1 || { echo ESS_ERR_NOTOOL; exit 0; }
 was=stopped; [ "$(firewall-cmd --state 2>/dev/null)" = running ] && was=running
 echo "$was" > "$B/was"
+boot=; command -v systemctl >/dev/null 2>&1 && boot=$(systemctl is-enabled firewalld 2>/dev/null)
+echo "$boot" > "$B/boot"
 "#
         }
         FwBackend::Nftables => {
@@ -1844,6 +1854,25 @@ mod tests {
         let en = c(FwBackend::Ufw, &FwAction::Enable);
         assert!(en.find("ufw allow \"$p/tcp\"").unwrap() < en.find("ufw --force enable").unwrap(), "{en}");
         assert!(c(FwBackend::Firewalld, &FwAction::Enable).contains("systemctl enable --now firewalld"));
+        // taking a change back restores the service and its start at boot
+        let d = std::env::temp_dir().join(format!("ess-fwd-rb-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        for (was, boot, want) in [
+            ("running", "enabled", "enable firewalld\nstart firewalld\nfirewall-cmd --reload\n"),
+            ("running", "disabled", "disable firewalld\nstart firewalld\nfirewall-cmd --reload\n"),
+            ("stopped", "disabled", "stop firewalld\ndisable firewalld\n"),
+            ("stopped", "enabled", "stop firewalld\nenable firewalld\n"),
+        ] {
+            std::fs::write(d.join("was"), was).unwrap();
+            std::fs::write(d.join("boot"), boot).unwrap();
+            std::fs::write(d.join("log"), "").unwrap();
+            let fakes = "systemctl() { echo \"$*\" >> \"$B/log\"; }\nfirewall-cmd() { echo \"firewall-cmd $*\" >> \"$B/log\"; }\n";
+            let script = format!("B='{}'\n{fakes}{}", d.display(), rollback_body(FwBackend::Firewalld));
+            // bash: a plain POSIX shell takes no function named `firewall-cmd`
+            assert!(std::process::Command::new("bash").args(["-c", &script]).status().unwrap().success());
+            assert_eq!(std::fs::read_to_string(d.join("log")).unwrap(), want, "{was} {boot}");
+        }
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
