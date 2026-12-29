@@ -217,7 +217,14 @@ systemctl stop firewalld >/dev/null 2>&1
 pkg firewalld > firewalld.log 2>&1
 out "ESSNOTE firewalld package step done at $(cut -d. -f1 /proc/uptime)s"
 if command -v firewall-cmd >/dev/null 2>&1; then
-  command -v rc-service >/dev/null 2>&1 && rc-service dbus start >/dev/null 2>&1 # firewalld talks over it; Alpine does not start it by itself
+  if command -v apk >/dev/null 2>&1; then # firewalld talks over D-Bus: Alpine neither has the service scripts nor starts it
+    apk add dbus dbus-openrc firewalld-openrc > dbus.log 2>&1
+    mkdir -p /run/openrc /run/dbus; [ -e /run/openrc/softlevel ] || touch /run/openrc/softlevel
+    rc-service dbus start >> dbus.log 2>&1
+    [ -S /run/dbus/system_bus_socket ] || { dbus-uuidgen --ensure; dbus-daemon --system --fork; } >> dbus.log 2>&1
+    rc-service firewalld start >> dbus.log 2>&1
+    out "ESSNOTE alpine dbus and firewalld: $(tail -n 8 dbus.log | tr '\n' ';' | cut -c1-500)"
+  fi
   timeout 90 systemctl start firewalld >/dev/null 2>&1 || rc-service firewalld start >/dev/null 2>&1; sleep 5
   # asked over SSH, the way the app reaches it: under SELinux on RHEL 7 and 8 the answer never gets back to cloud-init
   fwstate() { timeout 90 ssh -i $W/id -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR root@127.0.0.1 'firewall-cmd --state' > fwstate.log 2>&1 </dev/null; }
