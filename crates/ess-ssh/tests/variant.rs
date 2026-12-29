@@ -707,6 +707,12 @@ async fn files_mode(key: &KeyEntry, pw: &str, fp: &str) {
 /// The files a change may write, and what the packet filter holds: the same text before and after means that nothing
 /// was touched.
 fn snapshot() -> String {
+    // A full disk does not stay full (journald drops old logs to make room): take what came free before each change.
+    if std::path::Path::new("/ess-fill").exists() {
+        let _ = Command::new("sh")
+            .args(["-c", "n=$$.$(date +%s); timeout 20 dd if=/dev/zero of=/ess-fill.t$n bs=64k 2>/dev/null; timeout 10 dd if=/dev/zero of=/ess-fill.u$n bs=1k 2>/dev/null; true"])
+            .status();
+    }
     let out = Command::new("sh")
         .args(["-c", "for f in /etc/ssh/sshd_config /etc/ssh/sshd_config.d/* /etc/passwd /etc/shadow /etc/group /etc/gshadow /etc/sudoers /etc/sudoers.d/* /etc/ufw/*.rules /etc/ufw/ufw.conf /etc/default/ufw /etc/firewalld/firewalld.conf /etc/firewalld/zones/* /etc/nftables.conf /etc/sysconfig/nftables.conf /etc/sysconfig/iptables /etc/iptables/* /root/essfile /home/ess*/.ssh/authorized_keys /home/ess*/essfile; do [ -f \"$f\" ] && sha256sum \"$f\"; done; nsenter -t 1 -n iptables -S 2>/dev/null; nsenter -t 1 -n nft list ruleset 2>/dev/null | grep -v ' handle ' | sed 's/counter packets [0-9]* bytes [0-9]*//'"])
         .output()
