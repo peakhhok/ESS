@@ -1473,8 +1473,9 @@ case "$(cat "$B/was" 2>/dev/null)" in
   running)
     if [ "$boot" = enabled ]; then systemctl enable firewalld >/dev/null 2>&1; fi
     if [ "$boot" = disabled ]; then systemctl disable firewalld >/dev/null 2>&1; fi
+    up=; [ -f "$B/keep-runtime" ] && [ "$(firewall-cmd --state 2>/dev/null)" = running ] && up=1
     if command -v systemctl >/dev/null 2>&1; then systemctl start firewalld >/dev/null 2>&1; fi
-    firewall-cmd --reload >/dev/null 2>&1 ;;
+    [ -n "$up" ] || firewall-cmd --reload >/dev/null 2>&1 ;;
   *)
     systemctl stop firewalld >/dev/null 2>&1
     if [ "$boot" = enabled ]; then systemctl enable firewalld >/dev/null 2>&1; else systemctl disable firewalld >/dev/null 2>&1; fi ;;
@@ -1495,6 +1496,15 @@ fn apply_payload(paths: &FwPaths, backend: FwBackend, action: &FwAction) -> Resu
     } else {
         ""
     };
+    // firewalld changes are kept by writing its own configuration: where that can not be written (chattr +i), a change
+    // would last only until the next reload, and take with it the rule that lets SSH in
+    let writable = if backend == FwBackend::Firewalld && !matches!(action, FwAction::Disable) {
+        "_z='@ETC@/firewalld'; [ -d \"$_z/zones\" ] && _z=\"$_z/zones\"\nif [ -d \"$_z\" ]; then _p=$(mktemp \"$_z/.ess-probe.XXXXXX\" 2>/dev/null) || { echo ESS_ERR_READONLY; exit 0; }; rm -f \"$_p\"; fi\n"
+    } else {
+        ""
+    };
+    // a switch-off that fails leaves firewalld running: reading its configuration again would drop unsaved rules
+    let keep_runtime = if backend == FwBackend::Firewalld && matches!(action, FwAction::Disable) { ": >\"$B/keep-runtime\"\n" } else { "rm -f \"$B/keep-runtime\"\n" };
     // A disable/enable that was started stopped must also be undone when firewalld was off before.
     let snapshot = match backend {
         FwBackend::Ufw => {
@@ -1555,7 +1565,7 @@ if [ "$HAS6" = 1 ]; then ip6tables-save -t filter > "$B/ipt6.rules" 2>/dev/null 
     };
     let body = format!(
         r#"{PRELUDE}{STALE_PENDING}mkdir -p "$B"; chmod 700 "$B"
-{service}{snapshot}{{
+{service}{writable}{keep_runtime}{snapshot}{{
   printf "B='%s'\nUFWDIR='%s'\nUFWRULES='%s'\nDELAY='%s'\nPATH='%s'\n" "$B" "$UFWDIR" "$UFWRULES" "$DELAY" "$PATH"
   cat <<'ESS_RB'
 {rollback}ESS_RB
@@ -1622,7 +1632,7 @@ fn confirm_payload(paths: &FwPaths, backend: FwBackend, action: &FwAction) -> St
     // firewalld changes were made to the running state only: keep them for good now.
     let keep = match (backend, action) {
         (FwBackend::Firewalld, FwAction::Disable) => "",
-        (FwBackend::Firewalld, _) => "firewall-cmd --runtime-to-permanent >/dev/null 2>&1\n",
+        (FwBackend::Firewalld, _) => "firewall-cmd --runtime-to-permanent >/dev/null 2>&1 || echo ESS_NOT_SAVED\n",
         (FwBackend::Nftables, _) => PERSIST_NFT,
         (FwBackend::Iptables, _) => PERSIST_IPT,
         _ => "",
@@ -1653,6 +1663,9 @@ fn after(out: &str, marker: &str) -> String {
 }
 
 fn refusal(out: &str) -> Option<String> {
+    if has(out, "ESS_ERR_READONLY") {
+        return Some("firewalld 설정 폴더에 쓸 수 없어 바꾸지 않았습니다(파일 잠금 chattr +i, 읽기 전용, 디스크 가득 참). 바꿔도 방화벽을 다시 읽거나 재부팅하면 사라집니다.".into());
+    }
     if has(out, "ESS_ERR_NOSERVICE") {
         return Some("이 서버에는 systemd 가 없어 firewalld 를 여기서 켜거나 끌 수 없습니다. 바뀐 것은 없습니다. 서버에서 직접(예: rc-service firewalld start·stop) 하세요.".into());
     }
@@ -1766,6 +1779,8 @@ pub async fn firewall_change_with(
                     let mut text = String::from("새로 접속해서 확인했고, 변경을 확정했습니다.");
                     if let Some(file) = o.lines().find_map(|l| l.trim().strip_prefix("ESS_PERSISTED ")) {
                         text.push_str(&format!(" 재부팅 뒤에도 유지되도록 저장했습니다({}).", file.trim()));
+                    } else if has(&o, "ESS_NOT_SAVED") {
+                        text.push_str(" 다만 firewalld 의 저장 설정에는 쓰지 못해, 방화벽을 다시 읽거나 재부팅하면 이 변경은 사라집니다.");
                     } else if has(&o, "ESS_NOT_PERSISTED") {
                         text.push_str(" 다만 이 서버에는 규칙을 부팅 때 다시 불러오는 설정(iptables-persistent·iptables-services·nftables 서비스 등)이 없어 재부팅하면 이 변경은 사라집니다.");
                     }

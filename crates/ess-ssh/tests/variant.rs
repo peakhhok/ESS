@@ -67,6 +67,13 @@ fn local(cmd: &str) -> bool {
     Command::new("sh").args(["-c", cmd]).status().is_ok_and(|s| s.success())
 }
 
+fn reload_firewall(command: &str) -> (bool, String) {
+    match Command::new("sh").args(["-c", command]).output() {
+        Ok(o) => (o.status.success(), one_line(&format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)))),
+        Err(e) => (false, e.to_string()),
+    }
+}
+
 fn reset_faillock() {
     local("command -v faillock >/dev/null 2>&1 && for u in essp essn; do faillock --user $u --reset; done; true");
 }
@@ -475,6 +482,9 @@ async fn fw_mode(key: &KeyEntry, pw: &str, fp: &str) {
     };
     step(&n("read"), status.admin == Admin::Sudo, format!("backend={backend:?} active={} manager={:?} tools={:?} note={:?}", status.active, status.manager, status.tools, status.note));
     let toggles = matches!(backend, FwBackend::Ufw | FwBackend::Firewalld);
+    // can the server read its firewall again before anything was changed? (firewalld on Debian 10 sometimes can not)
+    let reload_first = env("ESS_VAR_RELOAD");
+    let own = if toggles && !reload_first.trim().is_empty() { reload_firewall(&reload_first) } else { (true, String::new()) };
     // a refusal that leaves the server as it was is an answer, not a failure: it is printed with its reason
     let root = server_for("root", key, fp);
     let act = |label: String, action: FwAction| {
@@ -537,12 +547,13 @@ async fn fw_mode(key: &KeyEntry, pw: &str, fp: &str) {
     // what was saved, read again (as after a reboot): the way in must still be there
     let reload = env("ESS_VAR_RELOAD");
     if toggles && !reload.is_empty() {
-        let (ran, said) = match Command::new("sh").args(["-c", &reload]).output() {
-            Ok(o) => (o.status.success(), one_line(&format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)))),
-            Err(e) => (false, e.to_string()),
-        };
+        let (ran, said) = reload_firewall(&reload);
         let r = check_login(&root, key, &[], t()).await;
-        step(&n("reachable-after-reload"), ran && r.is_ok(), format!("reload={ran} {} {}", r.err().unwrap_or_default(), if ran { "" } else { &said }));
+        if !ran && !own.0 && r.is_ok() {
+            println!("V REFUSED {} :: the server can not reload it even before any change: {}", n("reload-broken"), own.1);
+        } else {
+            step(&n("reachable-after-reload"), ran && r.is_ok(), format!("reload={ran} {} {}", r.err().unwrap_or_default(), if ran { "" } else { &said }));
+        }
     }
     if toggles {
         act(n("disable"), FwAction::Disable).await;
@@ -688,7 +699,7 @@ fn snapshot() -> String {
 fn differs(before: &str, after: &str) -> String {
     let a: std::collections::BTreeSet<&str> = before.lines().collect();
     let b: std::collections::BTreeSet<&str> = after.lines().collect();
-    a.symmetric_difference(&b).take(6).map(|l| format!("{}{}", if a.contains(l) { "-" } else { "+" }, l.split_whitespace().last().unwrap_or(""))).collect::<Vec<_>>().join(" ")
+    a.symmetric_difference(&b).take(6).map(|l| format!("{}{}", if a.contains(l) { "-" } else { "+" }, l.trim().chars().take(70).collect::<String>())).collect::<Vec<_>>().join(" ; ")
 }
 
 /// One change on a server that cannot take it. Done, or refused with nothing touched: both are fine. A refusal that
