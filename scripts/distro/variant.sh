@@ -349,18 +349,27 @@ if [ "$ESSCOND" = stuck ]; then
       tune2fs -m 0 $ROOTDEV >/dev/null 2>&1
       dd if=/dev/zero of=/ess-fill bs=1M >/dev/null 2>&1; dd if=/dev/zero of=/ess-fill2 bs=1k >/dev/null 2>&1; sync
       # XFS still has room after the first pass: fill until a write really comes up short
-      for n in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
-        head -c 100000 /dev/zero > /etc/ess-probe 2>/dev/null
-        [ "$(wc -c < /etc/ess-probe)" -lt 100000 ] && break
+      n=0
+      while :; do
+        head -c 100000 /dev/zero > /etc/ess-probe 2>/dev/null; got=$(wc -c < /etc/ess-probe 2>/dev/null)
+        [ "${got:-0}" -lt 100000 ] && break
+        n=$((n+1)); [ $n -le 20 ] || { say "V FAIL $1-setup :: the disk did not fill"; break; }
         # XFS gives back what it had set aside for a file once that file is closed: keep filling with small writes
         rm -f /etc/ess-probe; sync; sleep 2; dd if=/dev/zero of=/ess-fill.$n bs=1k >/dev/null 2>&1; sync
       done
-      [ "$(wc -c < /etc/ess-probe)" -lt 100000 ] || say "V FAIL $1-setup :: the disk did not fill"
     fi
   }
   release() {
     if [ $1 = immutable ]; then for f in $FROZEN; do [ -e $f ] && chattr -R -i $f >> chattr.log 2>&1; done
     else rm -f /ess-fill /ess-fill2 /ess-fill.* /etc/ess-probe; sync; fi
+  }
+  # firewalld loads its rules for a while after it says it runs: what is compared must have come to rest
+  settle() {
+    was=; same=0; n=0
+    while [ $same -lt 2 ] && [ $n -lt 24 ]; do
+      now=$(nft list ruleset 2>/dev/null | grep -v ' counter ' | md5sum); if [ "$now" = "$was" ]; then same=$((same+1)); else same=0; fi
+      was=$now; n=$((n+1)); sleep 5
+    done
   }
   one() { # phase mode firewall
     run $2 $3
@@ -386,9 +395,9 @@ if [ "$ESSCOND" = stuck ]; then
           ufw) command -v ufw || continue; ufw --force reset; ufw disable ;;
         esac
       } >> fwpkg.log 2>&1
-      # firewalld loads its rules for a while after it says it runs: what is compared must have come to rest
-      was=; for n in 1 2 3 4 5 6 7 8 9 10; do now=$(nft list ruleset 2>/dev/null | grep -v ' counter ' | md5sum); [ "$now" = "$was" ] && break; was=$now; sleep 5; done
+      settle
       hold $phase
+      settle
       one $phase stuck $b
       release $phase
       { [ $b != firewalld ] || stopfwd; [ $b != ufw ] || { ufw disable; ufw --force reset; }; iptables -F; nft flush ruleset; } >> fwpkg.log 2>&1
