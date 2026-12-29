@@ -91,6 +91,7 @@ echo 'essu ALL=(ALL) NOPASSWD: ALL' > /etc/sudoers.d/90-essu; echo 'essp ALL=(AL
 if grep -qrE '^Defaults[[:space:]]+targetpw' /etc/sudoers /usr/etc/sudoers 2>/dev/null; then
   for f in /etc/sudoers /usr/etc/sudoers; do [ -f $f ] && sed -i '/^ALL[[:space:]][[:space:]]*ALL=/d' $f; done
   printf 'Defaults !targetpw\n' > /etc/sudoers.d/zz-ess-test
+  chmod 440 /etc/sudoers.d/zz-ess-test
 fi
 # Ubuntu 24.04 starts sshd on the first connection only: without this folder `sshd -T` below says nothing
 mkdir -p /run/sshd
