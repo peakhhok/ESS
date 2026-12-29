@@ -306,7 +306,7 @@ elif [ "$ESSCOND" = hard ]; then
   um=$(probe essp umask); ex=$(probe essp 'cp /bin/true /tmp/ess-x && /tmp/ess-x && echo ran; rm -f /tmp/ess-x'); su=$(probe essp 'sudo -n true')
   say "V INFO condition :: umask=$um | /tmp: $ex | sudo: $su"
   # an sshd without PAM (Alpine) gives a command no other umask than its own
-  case "$um" in *077) ;; *) if [ -f /etc/pam.d/sshd ] || [ -f /usr/lib/pam.d/sshd ]; then say "V FAIL condition :: the umask did not take: $um"; else say "V INFO condition-umask :: $um (sshd without PAM)"; fi ;; esac
+  case "$um" in *077) ;; *) if $(command -v sshd || echo /usr/sbin/sshd) -T 2>/dev/null | grep -qi '^usepam yes'; then say "V FAIL condition :: the umask did not take: $um"; else say "V INFO condition-umask :: $um (sshd without PAM)"; fi ;; esac
   [ "$ex" != ran ] || say "V FAIL condition :: /tmp still runs programs"
   command -v faillock >/dev/null 2>&1 && faillock --user essp --reset
 elif [ "$ESSCOND" = noisy ]; then
@@ -334,7 +334,8 @@ if [ "$ESSCOND" = stuck ]; then
     pkg ufw || { command -v dnf >/dev/null 2>&1 && { pkg epel-release || dnf install -y "https://dl.fedoraproject.org/pub/epel/epel-release-latest-$(rpm -E %rhel).noarch.rpm"; pkg ufw; }; }
     command -v ufw && { ufw --force reset; ufw disable; }
     stopfwd
-    nft flush ruleset
+    # what a package left filtering (no nft on Ubuntu 14.04): the app's side of the wire must get through
+    nft flush ruleset; iptables -P INPUT ACCEPT; iptables -F
   } > fwpkg.log 2>&1
   out "ESSNOTE stuck packages done at $(cut -d. -f1 /proc/uptime)s"
   FROZEN="/etc/ssh /usr/etc/ssh /etc/passwd /etc/shadow /etc/group /etc/gshadow /etc/sudoers /etc/sudoers.d /root/essfile $(home_of essvar1)/.ssh /etc/ufw /etc/default/ufw /etc/firewalld /etc/nftables.conf /etc/nftables /etc/sysconfig /etc/iptables"
@@ -346,13 +347,18 @@ if [ "$ESSCOND" = stuck ]; then
     else
       tune2fs -m 0 $ROOTDEV >/dev/null 2>&1
       dd if=/dev/zero of=/ess-fill bs=1M >/dev/null 2>&1; dd if=/dev/zero of=/ess-fill2 bs=1k >/dev/null 2>&1; sync
-      head -c 100000 /dev/zero > /etc/ess-probe 2>/dev/null
+      # XFS still has room after the first pass: fill until a write really comes up short
+      for n in 1 2 3 4 5 6; do
+        head -c 100000 /dev/zero > /etc/ess-probe 2>/dev/null
+        [ "$(wc -c < /etc/ess-probe)" -lt 100000 ] && break
+        rm -f /etc/ess-probe; sync; sleep 2; dd if=/dev/zero of=/ess-fill.$n bs=4k >/dev/null 2>&1; sync
+      done
       [ "$(wc -c < /etc/ess-probe)" -lt 100000 ] || say "V FAIL $1-setup :: the disk did not fill"
     fi
   }
   release() {
     if [ $1 = immutable ]; then for f in $FROZEN; do [ -e $f ] && chattr -R -i $f >> chattr.log 2>&1; done
-    else rm -f /ess-fill /ess-fill2 /etc/ess-probe; sync; fi
+    else rm -f /ess-fill /ess-fill2 /ess-fill.* /etc/ess-probe; sync; fi
   }
   one() { # phase mode firewall
     run $2 $3
@@ -378,6 +384,8 @@ if [ "$ESSCOND" = stuck ]; then
           ufw) command -v ufw || continue; ufw --force reset; ufw disable ;;
         esac
       } >> fwpkg.log 2>&1
+      # firewalld loads its rules for a while after it says it runs: what is compared must have come to rest
+      was=; for n in 1 2 3 4 5 6 7 8 9 10; do now=$(nft list ruleset 2>/dev/null | grep -v ' counter ' | md5sum); [ "$now" = "$was" ] && break; was=$now; sleep 5; done
       hold $phase
       one $phase stuck $b
       release $phase

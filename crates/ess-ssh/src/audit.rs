@@ -359,7 +359,8 @@ if have fail2ban-client; then
 fi
 src=""
 t=$(mktemp 2>/dev/null || echo /tmp/ess_fl.$$)
-: > "$t"
+# not `: >`: where the file cannot be made (a full disk), `sh` leaves altogether after a failed redirection of `:`
+true > "$t" 2>/dev/null
 if have journalctl; then
   $T journalctl -u ssh -u sshd --since "-1 day" --no-pager -o cat > "$t" 2>/dev/null
   if [ -s "$t" ]; then src=journal; fi

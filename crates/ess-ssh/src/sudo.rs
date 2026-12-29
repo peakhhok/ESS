@@ -209,7 +209,10 @@ async fn attempt(h: &Session, password: Option<&str>, root: Option<&str>, termin
                         ended = true;
                         let _ = ch.signal(russh::Sig::KILL).await;
                         if let Some(pid) = process_of(&String::from_utf8_lossy(&said)) {
-                            end(h, pid, limit).await;
+                            if !end(h, pid, limit).await {
+                                let _ = ch.close().await;
+                                break;
+                            }
                         }
                     }
                 }
@@ -272,6 +275,8 @@ async fn attempt(h: &Session, password: Option<&str>, root: Option<&str>, termin
                 if !end(h, pid, limit).await {
                     let _ = tokio::time::timeout(Duration::from_secs(3), async { while !matches!(ch.wait().await, Some(ChannelMsg::Close) | None) {} }).await;
                     let _ = ch.close().await;
+                    // nothing more arrives for a channel that was closed from here: waiting would outlive the connection
+                    break;
                 }
             }
         }

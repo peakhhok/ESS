@@ -537,9 +537,12 @@ async fn fw_mode(key: &KeyEntry, pw: &str, fp: &str) {
     // what was saved, read again (as after a reboot): the way in must still be there
     let reload = env("ESS_VAR_RELOAD");
     if toggles && !reload.is_empty() {
-        let ran = local(&reload);
+        let (ran, said) = match Command::new("sh").args(["-c", &reload]).output() {
+            Ok(o) => (o.status.success(), one_line(&format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)))),
+            Err(e) => (false, e.to_string()),
+        };
         let r = check_login(&root, key, &[], t()).await;
-        step(&n("reachable-after-reload"), ran && r.is_ok(), format!("reload={ran} {}", r.err().unwrap_or_default()));
+        step(&n("reachable-after-reload"), ran && r.is_ok(), format!("reload={ran} {} {}", r.err().unwrap_or_default(), if ran { "" } else { &said }));
     }
     if toggles {
         act(n("disable"), FwAction::Disable).await;
@@ -696,7 +699,7 @@ fn judged(name: &str, before: &str, done: std::result::Result<String, String>) {
         Ok(d) => println!("V OK {name} :: applied {}", one_line(&d)),
         Err(e) if after == before => println!("V REFUSED {name} :: {}", one_line(&e)),
         Err(e) => {
-            step(&format!("{name}-damaged"), false, format!("refused ({e}) but changed: {}", differs(before, &after)));
+            step(&format!("{name}-damaged"), false, format!("changed {} though refused: {e}", differs(before, &after)));
         }
     }
 }
