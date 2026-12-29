@@ -1,9 +1,9 @@
 #!/bin/sh
-# run-vm.sh LABEL SERVE_DIR: boots that distribution's cloud image under KVM, has it run guest.sh with the binaries
-# in SERVE_DIR, and leaves the serial console in ./console.log. Needs root, qemu and cloud-localds.
+# run-vm.sh LABEL SERVE_DIR [VARIANT]: boots that distribution's cloud image under KVM, has it run guest.sh with the binaries
+# in SERVE_DIR (guest.sh; with a VARIANT, variant.sh), and leaves the serial console in ./console.log. Needs root, qemu and cloud-localds.
 set -e
 here=$(cd "$(dirname "$0")" && pwd)
-label=$1; serve=$2
+label=$1; serve=$2; variant=$3
 line=$(sed -n "s/^$label  *//p" "$here/images.txt")
 [ -n "$line" ] || { echo "no image for $label"; exit 2; }
 url=${line%% *}
@@ -26,7 +26,9 @@ format=$(qemu-img info base.img | sed -n 's/^file format: //p')
 # machine does not find its root volume)
 size=$(qemu-img info --output=json base.img | python3 -c 'import json,sys; print(max(25 << 30, json.load(sys.stdin)["virtual-size"] + (5 << 30)))')
 qemu-img create -q -f qcow2 -F "$format" -b base.img disk.qcow2 "$size"
-cp "$here/guest.sh" user-data
+if [ -n "$variant" ]; then
+  { head -n 1 "$here/variant.sh"; echo "VARIANT=$variant"; tail -n +2 "$here/variant.sh"; } > user-data
+else cp "$here/guest.sh" user-data; fi
 printf 'instance-id: ess-%s\nlocal-hostname: ess-%s\n' "$label" "$label" > meta-data
 cloud-localds seed.iso user-data meta-data
 python3 -m http.server 8000 --directory "$serve" >/dev/null 2>&1 &

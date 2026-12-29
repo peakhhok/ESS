@@ -21,6 +21,22 @@ problems += sorted(set(re.findall(r"ESSFAIL [^\r\n]*", log)))
 if "ESSDONE" not in log:
     problems.append("the machine did not finish")
     print("\n".join(log.splitlines()[-60:]))
+variant = files.get("variant")
+if variant is not None:  # a run under a condition (variant.sh): its lines say all of it
+    print(variant)
+    problems += [line[2:] for line in variant.splitlines() if line.startswith("V FAIL")]
+    if "V DONE" not in variant:
+        problems.append("the variant script did not finish")
+    skipped = [line for line in variant.splitlines() if line.startswith("V SKIP condition")]
+    verdict = "; ".join(problems) if problems else (skipped[0][2:] if skipped else "ok")
+    diffs = sum(line.startswith("V DIFF") for line in variant.splitlines())
+    print(f"RESULT {label}: {verdict} (diff lines: {diffs})")
+    if os.environ.get("GITHUB_STEP_SUMMARY"):
+        with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f:
+            f.write(f"**{label}**: {verdict} (diff lines: {diffs})\n")
+    if problems:
+        print(f"::error title={label}::{len(problems)} problem(s)")
+    sys.exit(1 if problems else 0)
 rerun = files.get("rerun", "")
 if "ESSDONE" in log and not rerun:
     problems.append("no test results")

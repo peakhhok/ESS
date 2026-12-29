@@ -1,0 +1,215 @@
+#!/bin/sh
+# A server with a condition that could upset the app: Korean as its language (VARIANT=ko), or accounts whose login shell
+# is tcsh (VARIANT=csh) or fish (VARIANT=fish). cloud-init user data on a throw-away virtual machine, like guest.sh
+# (run-vm.sh puts the VARIANT= line in). The app's features run once on the plain system and once under the condition
+# (crates/ess-ssh/tests/variant.rs), then account, SSH and firewall changes. Changes users, sshd, sudo and the
+# firewall: never run it on a machine you care about.
+( sleep 5700; poweroff -f 2>/dev/null || /sbin/poweroff ) >/dev/null 2>&1 &
+PATH=$PATH:/usr/sbin:/sbin:/usr/local/sbin:/usr/local/bin
+export HOME=/root DEBIAN_FRONTEND=noninteractive
+B=10.0.2.2
+dmesg -n 1 2>/dev/null
+out() { echo "$*" > /dev/ttyS0 2>/dev/null || echo "$*" > /dev/console; }
+send() { # name file
+  out "ESSB $1"
+  gzip -9c "$2" | base64 | tr -d '\n' | fold -w 180 > /tmp/ess.chunks; echo >> /tmp/ess.chunks
+  n=0
+  while IFS= read -r piece; do [ -n "$piece" ] || continue; n=$((n+1)); out "ESSD $1 $n $piece"; done < /tmp/ess.chunks
+  out "ESSE $1 $n"
+}
+fetch() { if command -v curl >/dev/null 2>&1; then curl -sf -m 300 -o "$1" http://$B:8000/"$1"; else wget -q -T 300 -O "$1" http://$B:8000/"$1"; fi; }
+. /etc/os-release 2>/dev/null
+out "ESSSTART $PRETTY_NAME ($VARIANT)"
+W=/root/essc; mkdir -p $W; cd $W
+i=0
+while [ $i -lt 150 ]; do fetch pack.tgz && break; rm -f pack.tgz; i=$((i+1)); sleep 10; done
+[ -s pack.tgz ] || { out "ESSFAIL no binaries"; sleep 300; poweroff; exit 1; }
+command -v tar >/dev/null 2>&1 && command -v gzip >/dev/null 2>&1 || { dnf install -y tar gzip || yum install -y tar gzip || zypper --non-interactive install tar gzip; } > tar.log 2>&1
+tar xzf pack.tgz
+: > variant.txt
+say() { echo "$*" >> variant.txt; }
+
+# releases whose package mirrors are gone: the archive mirrors have the same packages
+case "$ID$VERSION_ID" in
+  centos7) sed -i 's/^mirrorlist=/#mirrorlist=/; s|^#[[:space:]]*baseurl=http://mirror.centos.org|baseurl=http://vault.centos.org|' /etc/yum.repos.d/CentOS-*.repo; yum clean all >/dev/null 2>&1 ;;
+  debian9) echo 'deb http://archive.debian.org/debian stretch main' > /etc/apt/sources.list; rm -f /etc/apt/sources.list.d/*; echo 'Acquire::Check-Valid-Until "false";' > /etc/apt/apt.conf.d/99ess ;;
+  debian10) echo 'deb http://archive.debian.org/debian buster main' > /etc/apt/sources.list; rm -f /etc/apt/sources.list.d/*; echo 'Acquire::Check-Valid-Until "false";' > /etc/apt/apt.conf.d/99ess ;;
+esac
+pkg() { # packages, one at a time: a name that does not exist here must not stop the others
+  for p in "$@"; do
+    if command -v apt-get >/dev/null 2>&1; then apt-get install -y --allow-unauthenticated "$p"
+    elif command -v dnf >/dev/null 2>&1; then dnf install -y "$p"
+    elif command -v yum >/dev/null 2>&1; then yum install -y "$p"
+    elif command -v zypper >/dev/null 2>&1; then zypper -n install "$p"
+    elif command -v apk >/dev/null 2>&1; then apk add "$p"
+    elif command -v pacman >/dev/null 2>&1; then yes | pacman -S --needed "$p"
+    fi
+  done
+}
+{
+  if command -v apt-get >/dev/null 2>&1; then apt-get update; pkg openssh-server openssh-client sudo nftables iptables
+  elif command -v dnf >/dev/null 2>&1; then pkg openssh-server openssh-clients sudo shadow-utils procps-ng nftables iptables iptables-nft
+    case "$VERSION_ID" in 10*) dnf install -y "kernel-modules-extra-$(uname -r)";; esac
+  elif command -v yum >/dev/null 2>&1; then pkg openssh-server openssh-clients sudo shadow-utils procps-ng nftables iptables
+  elif command -v zypper >/dev/null 2>&1; then zypper -n refresh; pkg openssh sudo shadow procps nftables iptables
+  elif command -v apk >/dev/null 2>&1; then apk update; pkg bash shadow sudo openssh nftables iptables
+  elif command -v pacman >/dev/null 2>&1; then pacman -Sy; pkg openssh sudo iptables-nft nftables
+  fi
+} > prep.log 2>&1
+systemctl stop firewalld >/dev/null 2>&1
+
+PW=Es$(head -c 12 /dev/urandom | od -An -tx1 | tr -d ' \n')Qz9
+ssh-keygen -q -t ed25519 -N '' -f $W/id || say "V FAIL setup-key :: ssh-keygen"
+home_of() { while IFS=: read -r u _ _ _ _ h _; do [ "$u" = "$1" ] && echo "$h"; done < /etc/passwd; }
+keyfor() { h=$(home_of "$1"); mkdir -p "$h/.ssh"; cat $W/id.pub >> "$h/.ssh/authorized_keys"; chmod 700 "$h/.ssh"; chmod 600 "$h/.ssh/authorized_keys"; chown -R "$1" "$h/.ssh"; }
+mkuser() {
+  useradd -m -s /bin/sh "$1" >/dev/null 2>&1 || adduser -D -s /bin/sh "$1" >/dev/null 2>&1
+  echo "$1:$PW" | chpasswd >/dev/null 2>&1
+  keyfor "$1"
+}
+mkuser essu; mkuser essp; mkuser essn
+rm -f /root/.ssh/authorized_keys; keyfor root
+grep -q '^root:!' /etc/shadow && sed -i 's/^root:![^:]*:/root:*:/' /etc/shadow
+mkdir -p /etc/sudoers.d
+echo 'essu ALL=(ALL) NOPASSWD: ALL' > /etc/sudoers.d/90-essu; echo 'essp ALL=(ALL) ALL' > /etc/sudoers.d/90-essp; chmod 440 /etc/sudoers.d/90-ess*
+# SUSE asks for root's password by default; the tests' account uses its own
+grep -qrE '^Defaults[[:space:]]+targetpw' /etc/sudoers /usr/etc/sudoers 2>/dev/null && printf 'Defaults !targetpw\n' > /etc/sudoers.d/zz-ess-test
+# the usual way in for the checks: root with a key, accounts with a key or the password
+reload() { systemctl reload sshd 2>/dev/null || systemctl reload ssh 2>/dev/null || service ssh reload 2>/dev/null || service sshd reload 2>/dev/null || rc-service sshd reload 2>/dev/null; sleep 2; }
+top() { # a line put first in sshd_config wins over what follows
+  sed -i "1i $1" /etc/ssh/sshd_config
+}
+top 'PasswordAuthentication yes'
+case "$(sshd -T 2>/dev/null | grep -i '^permitrootlogin')" in *" no") top 'PermitRootLogin prohibit-password' ;; esac
+reload >/dev/null
+
+run() { # mode label
+  ESS_VAR_MODE=$1 ESS_VAR_KEY=$W/id ESS_VAR_PW=$PW ESS_VAR_HOOK=$W/hook.sh ESS_VAR_FW=$2 timeout 1500 ./t/ess-ssh+variant features_under_a_condition --exact --ignored --nocapture --test-threads=1 > one.log 2>&1 </dev/null; rc=$?
+  grep -a -E '^(V|C) ' one.log > last.txt
+  grep -q '^V DONE' last.txt || { say "V FAIL $1$2-run :: the test program did not finish (rc=$rc)"; grep -a -A4 'panicked' one.log | head -n 12 | sed 's/^/V INFO /' >> variant.txt; }
+}
+
+: > $W/hook.sh; chmod 755 $W/hook.sh
+say "V INFO system :: $PRETTY_NAME | sshd: $(sshd -V 2>&1 | grep -m1 OpenSSH) | sudo: $(sudo -V 2>&1 | head -n 1) | selinux: $(command -v getenforce >/dev/null 2>&1 && getenforce || echo none)"
+
+# ---------------- the plain system, to compare with ----------------
+run read ""
+grep '^C ' last.txt | sort > base.c
+grep '^V FAIL' last.txt | sed 's/^V FAIL /V INFO plain-system-fail /' >> variant.txt
+say "V INFO plain :: ok=$(grep -c '^V OK' last.txt) fail=$(grep -c '^V FAIL' last.txt)"
+
+# ---------------- the condition ----------------
+ENVF='LANG=ko_KR.UTF-8
+LC_ALL=ko_KR.UTF-8
+LANGUAGE=ko_KR:ko'
+case "$VARIANT" in
+  ko)
+    {
+      if command -v apt-get >/dev/null 2>&1; then
+        pkg locales
+        if [ "$ID" = ubuntu ]; then pkg language-pack-ko language-pack-ko-base; locale-gen ko_KR.UTF-8
+        else sed -i 's/^#[[:space:]]*ko_KR.UTF-8/ko_KR.UTF-8/' /etc/locale.gen; locale-gen; fi
+        echo 'LANG=ko_KR.UTF-8' > /etc/default/locale
+      elif command -v dnf >/dev/null 2>&1; then pkg glibc-langpack-ko
+      elif command -v yum >/dev/null 2>&1; then sed -i '/^override_install_langs/d' /etc/yum.conf; rm -f /etc/rpm/macros.image-language-conf; yum reinstall -y glibc-common sudo passwd coreutils shadow-utils
+      elif command -v zypper >/dev/null 2>&1; then pkg glibc-locale glibc-locale-base
+      elif command -v apk >/dev/null 2>&1; then pkg musl-locales
+      elif command -v pacman >/dev/null 2>&1; then sed -i 's/^#[[:space:]]*ko_KR.UTF-8/ko_KR.UTF-8/' /etc/locale.gen; locale-gen
+      fi
+      echo 'LANG=ko_KR.UTF-8' > /etc/locale.conf
+    } > cond.log 2>&1
+    cat > $W/hook.sh <<ESS_H
+#!/bin/sh
+h=\$(while IFS=: read -r u _ _ _ _ d _; do [ "\$u" = "\$1" ] && echo "\$d"; done < /etc/passwd)
+mkdir -p "\$h/.ssh" && printf '%s\n' '$(echo "$ENVF" | sed -n 1p)' '$(echo "$ENVF" | sed -n 2p)' '$(echo "$ENVF" | sed -n 3p)' > "\$h/.ssh/environment" && chown -R "\$1" "\$h/.ssh"
+ESS_H
+    top 'PermitUserEnvironment yes'
+    ;;
+  csh|fish)
+    name=fish; [ "$VARIANT" = csh ] && name=tcsh
+    {
+      pkg $name
+      if ! command -v $name; then # RHEL and its relatives have it in EPEL only
+        case "$ID$VERSION_ID" in
+          ol7*) pkg oracle-epel-release-el7 ;;
+          ol*) pkg "oracle-epel-release-el${VERSION_ID%%.*}" ;;
+          amzn2) amazon-linux-extras install -y epel ;;
+          centos7) printf '[ess-epel]\nname=epel archive\nbaseurl=https://archives.fedoraproject.org/pub/archive/epel/7/x86_64/\ngpgcheck=0\nenabled=1\n' > /etc/yum.repos.d/ess-epel.repo ;;
+          *) pkg epel-release || dnf install -y "https://dl.fedoraproject.org/pub/epel/epel-release-latest-$(rpm -E %rhel).noarch.rpm" ;;
+        esac
+        pkg $name
+      fi
+    } > cond.log 2>&1
+    SH=$(command -v $name)
+    if [ -z "$SH" ]; then
+      say "V SKIP condition :: $name is not in this distribution's repositories: $(tail -n 3 cond.log | tr '\n' ' ' | cut -c1-200)"
+      say "V DONE"; send variant variant.txt; out ESSDONE; sleep 10; poweroff; exit 0
+    fi
+    grep -qx "$SH" /etc/shells 2>/dev/null || echo "$SH" >> /etc/shells
+    printf '#!/bin/sh\nusermod -s %s "$1"\n' "$SH" > $W/hook.sh
+    ;;
+  *) say "V FAIL condition :: unknown variant $VARIANT" ;;
+esac
+for who in root essu essp essn; do $W/hook.sh $who || say "V FAIL condition-$who :: could not be applied"; done
+reload >/dev/null
+# what a login really gets, so that a condition that did not take is not reported as passed
+probe() { ssh -i $W/id -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR "$1@127.0.0.1" "$2" 2>&1 </dev/null | head -n 1 | cut -c1-120; }
+if [ "$VARIANT" = ko ]; then
+  seen="ls: $(probe essu 'ls /nonexistent-ess') | sudo: $(probe essp 'sudo -n true') | passwd: $(probe essu 'passwd -S essu')"
+  say "V INFO condition :: LANG=$(probe essu 'printenv LANG') $seen"
+  if printf '%s' "$seen" | LC_ALL=C grep -q '[^ -~]'; then say "V INFO messages :: korean"; else say "V INFO messages :: english (no Korean translation on this system)"; fi
+  [ "$(probe essu 'printenv LANG')" = ko_KR.UTF-8 ] || say "V FAIL condition :: LANG did not reach the session"
+  command -v faillock >/dev/null 2>&1 && faillock --user essp --reset
+else
+  got=$(probe essp 'echo $SHELL')
+  say "V INFO condition :: login shell of essp: $got"
+  [ "$got" = "$SH" ] || say "V FAIL condition :: the login shell did not take: $got"
+fi
+
+run read ""
+grep '^C ' last.txt | sort > var.c
+grep '^V ' last.txt | grep -v '^V DONE' >> variant.txt
+say "V INFO compare :: plain=$(grep -c . base.c) with=$(grep -c . var.c) lines"
+diff base.c var.c | grep '^[<>]' | head -n 60 | sed 's/^/V DIFF /' >> variant.txt
+
+# ---------------- changes: accounts and SSH settings ----------------
+run change ""
+grep '^V ' last.txt | grep -v '^V DONE' >> variant.txt
+
+# ---------------- changes: each firewall that can be had here, one at a time ----------------
+fw() { run fw $1; grep '^V ' last.txt | grep -v '^V DONE' >> variant.txt; }
+systemctl stop firewalld >/dev/null 2>&1
+if command -v nft >/dev/null 2>&1; then
+  { nft flush ruleset; nft add table inet filter; nft add chain inet filter input '{ type filter hook input priority 0 ; policy accept ; }'; nft add rule inet filter input tcp dport 22 accept; } > nft.log 2>&1
+  fw nft
+  nft flush ruleset >/dev/null 2>&1
+else say "V SKIP fw-nft-read :: nft is not in this distribution"; fi
+if command -v iptables >/dev/null 2>&1; then
+  iptables -F >/dev/null 2>&1; iptables -A INPUT -p tcp --dport 22 -j ACCEPT >/dev/null 2>&1
+  fw ipt
+  iptables -F >/dev/null 2>&1; nft flush ruleset >/dev/null 2>&1
+else say "V SKIP fw-ipt-read :: iptables is not in this distribution"; fi
+{
+  if command -v dnf >/dev/null 2>&1; then pkg ufw || { pkg epel-release || dnf install -y "https://dl.fedoraproject.org/pub/epel/epel-release-latest-$(rpm -E %rhel).noarch.rpm"; pkg ufw; }
+  else pkg ufw; fi
+} > ufw.log 2>&1
+if command -v ufw >/dev/null 2>&1; then
+  ufw --force reset >/dev/null 2>&1; ufw disable >/dev/null 2>&1
+  fw ufw
+  ufw disable >/dev/null 2>&1; ufw --force reset >/dev/null 2>&1; nft flush ruleset >/dev/null 2>&1
+  { apt-get remove -y ufw || dnf remove -y ufw || zypper -n remove ufw || apk del ufw || pacman -R --noconfirm ufw; } >> ufw.log 2>&1
+else say "V SKIP fw-ufw-read :: ufw is not in this distribution"; fi
+pkg firewalld > firewalld.log 2>&1
+if command -v firewall-cmd >/dev/null 2>&1; then
+  systemctl start firewalld >/dev/null 2>&1 || rc-service firewalld start >/dev/null 2>&1; sleep 5
+  if firewall-cmd --state >/dev/null 2>&1; then
+    fw firewalld
+  else say "V SKIP fw-firewalld-read :: firewalld does not start on this system"; fi
+  systemctl stop firewalld >/dev/null 2>&1
+else say "V SKIP fw-firewalld-read :: firewalld is not in this distribution"; fi
+
+say "V DONE"
+send variant variant.txt
+out "ESSDONE"
+sleep 10
+poweroff
