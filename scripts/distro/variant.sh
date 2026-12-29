@@ -350,7 +350,10 @@ if [ "$ESSCOND" = stuck ]; then
       (: >> /etc/passwd) 2>/dev/null && say "V FAIL $1-setup :: /etc/passwd can still be written: $(tail -n 2 chattr.log | tr '\n' ' ')"
     else
       tune2fs -m 0 $ROOTDEV >/dev/null 2>&1
-      dd if=/dev/zero of=/ess-fill bs=1M >/dev/null 2>&1; dd if=/dev/zero of=/ess-fill2 bs=1k >/dev/null 2>&1; sync
+      # btrfs takes forever over small writes on a full disk: every fill has its time limit
+      timeout 300 dd if=/dev/zero of=/ess-fill bs=1M >/dev/null 2>&1; out "ESSNOTE filled with 1M at $(cut -d. -f1 /proc/uptime)s"
+      timeout 60 dd if=/dev/zero of=/ess-fill2 bs=4k >/dev/null 2>&1; timeout 60 dd if=/dev/zero of=/ess-fill3 bs=1k >/dev/null 2>&1; timeout 60 sync
+      out "ESSNOTE filled with small writes at $(cut -d. -f1 /proc/uptime)s"
       # XFS still has room after the first pass: fill until a write really comes up short
       n=0
       while :; do
@@ -358,13 +361,14 @@ if [ "$ESSCOND" = stuck ]; then
         [ "${got:-0}" -lt 100000 ] && break
         n=$((n+1)); [ $n -le 20 ] || { say "V FAIL $1-setup :: the disk did not fill"; break; }
         # XFS gives back what it had set aside for a file once that file is closed: keep filling with small writes
-        rm -f /etc/ess-probe; sync; sleep 2; dd if=/dev/zero of=/ess-fill.$n bs=1k >/dev/null 2>&1; sync
+        rm -f /etc/ess-probe; timeout 60 sync; sleep 2; timeout 30 dd if=/dev/zero of=/ess-fill.$n bs=1k >/dev/null 2>&1; timeout 60 sync
       done
+      out "ESSNOTE disk held after $n more passes at $(cut -d. -f1 /proc/uptime)s"
     fi
   }
   release() {
     if [ $1 = immutable ]; then for f in $FROZEN; do [ -e $f ] && chattr -R -i $f >> chattr.log 2>&1; done
-    else rm -f /ess-fill /ess-fill2 /ess-fill.* /etc/ess-probe; sync; fi
+    else rm -f /ess-fill /ess-fill2 /ess-fill3 /ess-fill.* /etc/ess-probe; timeout 60 sync; out "ESSNOTE disk released at $(cut -d. -f1 /proc/uptime)s"; fi
   }
   # firewalld loads its rules for a while after it says it runs: what is compared must have come to rest
   settle() {
