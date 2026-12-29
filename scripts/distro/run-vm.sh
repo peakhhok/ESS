@@ -27,7 +27,7 @@ format=$(qemu-img info base.img | sed -n 's/^file format: //p')
 size=$(qemu-img info --output=json base.img | python3 -c 'import json,sys; print(max(25 << 30, json.load(sys.stdin)["virtual-size"] + (5 << 30)))')
 qemu-img create -q -f qcow2 -F "$format" -b base.img disk.qcow2 "$size"
 if [ -n "$variant" ]; then
-  { head -n 1 "$here/variant.sh"; echo "VARIANT=$variant"; tail -n +2 "$here/variant.sh"; } > user-data
+  { head -n 1 "$here/variant.sh"; echo "ESSCOND=$variant"; tail -n +2 "$here/variant.sh"; } > user-data
 else cp "$here/guest.sh" user-data; fi
 printf 'instance-id: ess-%s\nlocal-hostname: ess-%s\n' "$label" "$label" > meta-data
 cloud-localds seed.iso user-data meta-data
@@ -39,7 +39,9 @@ qemu-system-x86_64 -enable-kvm -cpu "$cpu" -smp 2 -m 4096 -display none -monitor
   -netdev user,id=n0 -device virtio-net-pci,netdev=n0 &
 vm=$!
 t=0
-while [ $t -lt 2700 ] && kill -0 $vm 2>/dev/null; do
+# a run under a condition does the reads twice and every change: it gets twice the time
+wait=2700; [ -n "$variant" ] && wait=5400
+while [ $t -lt $wait ] && kill -0 $vm 2>/dev/null; do
   grep -aq ESSDONE console.log && break
   # a machine that has not even started the script after 10 minutes is not going to
   [ $t -ge 600 ] && ! grep -aq ESSSTART console.log && break

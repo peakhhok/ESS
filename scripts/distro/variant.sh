@@ -1,7 +1,7 @@
 #!/bin/sh
-# A server with a condition that could upset the app: Korean as its language (VARIANT=ko), or accounts whose login shell
-# is tcsh (VARIANT=csh) or fish (VARIANT=fish). cloud-init user data on a throw-away virtual machine, like guest.sh
-# (run-vm.sh puts the VARIANT= line in). The app's features run once on the plain system and once under the condition
+# A server with a condition that could upset the app: Korean as its language (ESSCOND=ko), or accounts whose login shell
+# is tcsh (ESSCOND=csh) or fish (ESSCOND=fish). cloud-init user data on a throw-away virtual machine, like guest.sh
+# (run-vm.sh puts the ESSCOND= line in). The app's features run once on the plain system and once under the condition
 # (crates/ess-ssh/tests/variant.rs), then account, SSH and firewall changes. Changes users, sshd, sudo and the
 # firewall: never run it on a machine you care about.
 ( sleep 5700; poweroff -f 2>/dev/null || /sbin/poweroff ) >/dev/null 2>&1 &
@@ -19,7 +19,7 @@ send() { # name file
 }
 fetch() { if command -v curl >/dev/null 2>&1; then curl -sf -m 300 -o "$1" http://$B:8000/"$1"; else wget -q -T 300 -O "$1" http://$B:8000/"$1"; fi; }
 . /etc/os-release 2>/dev/null
-out "ESSSTART $PRETTY_NAME ($VARIANT)"
+out "ESSSTART $PRETTY_NAME ($ESSCOND)"
 W=/root/essc; mkdir -p $W; cd $W
 i=0
 while [ $i -lt 150 ]; do fetch pack.tgz && break; rm -f pack.tgz; i=$((i+1)); sleep 10; done
@@ -34,6 +34,7 @@ case "$ID$VERSION_ID" in
   centos7) sed -i 's/^mirrorlist=/#mirrorlist=/; s|^#[[:space:]]*baseurl=http://mirror.centos.org|baseurl=http://vault.centos.org|' /etc/yum.repos.d/CentOS-*.repo; yum clean all >/dev/null 2>&1 ;;
   debian9) echo 'deb http://archive.debian.org/debian stretch main' > /etc/apt/sources.list; rm -f /etc/apt/sources.list.d/*; echo 'Acquire::Check-Valid-Until "false";' > /etc/apt/apt.conf.d/99ess ;;
   debian10) echo 'deb http://archive.debian.org/debian buster main' > /etc/apt/sources.list; rm -f /etc/apt/sources.list.d/*; echo 'Acquire::Check-Valid-Until "false";' > /etc/apt/apt.conf.d/99ess ;;
+  debian11) printf 'deb http://archive.debian.org/debian bullseye main\ndeb http://archive.debian.org/debian-security bullseye-security main\n' > /etc/apt/sources.list; rm -f /etc/apt/sources.list.d/*; echo 'Acquire::Check-Valid-Until "false";' > /etc/apt/apt.conf.d/99ess ;;
 esac
 pkg() { # packages, one at a time: a name that does not exist here must not stop the others
   for p in "$@"; do
@@ -59,7 +60,9 @@ pkg() { # packages, one at a time: a name that does not exist here must not stop
 systemctl stop firewalld >/dev/null 2>&1
 
 PW=Es$(head -c 12 /dev/urandom | od -An -tx1 | tr -d ' \n')Qz9
-ssh-keygen -q -t ed25519 -N '' -f $W/id || say "V FAIL setup-key :: ssh-keygen"
+# made in ~/.ssh and copied: under SELinux ssh-keygen may write nowhere else in root's home
+mkdir -p /root/.ssh && chmod 700 /root/.ssh
+ssh-keygen -q -t ed25519 -N '' -f /root/.ssh/essid && cp /root/.ssh/essid $W/id && cp /root/.ssh/essid.pub $W/id.pub && chmod 600 $W/id || say "V FAIL setup-key :: ssh-keygen"
 home_of() { while IFS=: read -r u _ _ _ _ h _; do [ "$u" = "$1" ] && echo "$h"; done < /etc/passwd; }
 keyfor() { h=$(home_of "$1"); mkdir -p "$h/.ssh"; cat $W/id.pub >> "$h/.ssh/authorized_keys"; chmod 700 "$h/.ssh"; chmod 600 "$h/.ssh/authorized_keys"; chown -R "$1" "$h/.ssh"; }
 mkuser() {
@@ -75,7 +78,13 @@ grep -q '^root:!' /etc/shadow && sed -i 's/^root:![^:]*:/root:*:/' /etc/shadow
 mkdir -p /etc/sudoers.d
 echo 'essu ALL=(ALL) NOPASSWD: ALL' > /etc/sudoers.d/90-essu; echo 'essp ALL=(ALL) ALL' > /etc/sudoers.d/90-essp; chmod 440 /etc/sudoers.d/90-ess*
 # SUSE asks for root's password by default; the tests' account uses its own
-grep -qrE '^Defaults[[:space:]]+targetpw' /etc/sudoers /usr/etc/sudoers 2>/dev/null && printf 'Defaults !targetpw\n' > /etc/sudoers.d/zz-ess-test
+# (with that, the rule that lets everybody run sudo with root's password goes too, or essn would have sudo)
+if grep -qrE '^Defaults[[:space:]]+targetpw' /etc/sudoers /usr/etc/sudoers 2>/dev/null; then
+  for f in /etc/sudoers /usr/etc/sudoers; do [ -f $f ] && sed -i '/^ALL[[:space:]][[:space:]]*ALL=/d' $f; done
+  printf 'Defaults !targetpw\n' > /etc/sudoers.d/zz-ess-test
+fi
+# Ubuntu 24.04 starts sshd on the first connection only: without this folder `sshd -T` below says nothing
+mkdir -p /run/sshd
 # the usual way in for the checks: root with a key, accounts with a key or the password
 reload() { systemctl reload sshd 2>/dev/null || systemctl reload ssh 2>/dev/null || service ssh reload 2>/dev/null || service sshd reload 2>/dev/null || rc-service sshd reload 2>/dev/null; sleep 2; }
 top() { # a line put first in sshd_config wins over what follows
@@ -93,6 +102,8 @@ reload >/dev/null
 run() { # mode label
   ESS_VAR_MODE=$1 ESS_VAR_KEY=$W/id ESS_VAR_PW=$PW ESS_VAR_HOOK=$W/hook.sh ESS_VAR_FW=$2 timeout 1500 ./t/ess-ssh+variant features_under_a_condition --exact --ignored --nocapture --test-threads=1 > one.log 2>&1 </dev/null; rc=$?
   grep -a -E '^(V|C) ' one.log > last.txt
+  # progress on the serial line, so that a machine that is stopped early still says how far it got
+  out "ESSNOTE $1$2 rc=$rc at $(cut -d. -f1 /proc/uptime)s"; grep -a -E '^V (FAIL|REFUSED)' last.txt | while IFS= read -r line; do out "ESSNOTE $line"; done
   grep -q '^V DONE' last.txt || { say "V FAIL $1$2-run :: the test program did not finish (rc=$rc)"; grep -a -A4 'panicked' one.log | head -n 12 | sed 's/^/V INFO /' >> variant.txt; }
 }
 
@@ -109,7 +120,7 @@ say "V INFO plain :: ok=$(grep -c '^V OK' last.txt) fail=$(grep -c '^V FAIL' las
 ENVF='LANG=ko_KR.UTF-8
 LC_ALL=ko_KR.UTF-8
 LANGUAGE=ko_KR:ko'
-case "$VARIANT" in
+case "$ESSCOND" in
   ko)
     {
       if command -v apt-get >/dev/null 2>&1; then
@@ -121,7 +132,7 @@ case "$VARIANT" in
       elif command -v yum >/dev/null 2>&1; then sed -i '/^override_install_langs/d' /etc/yum.conf; rm -f /etc/rpm/macros.image-language-conf; yum reinstall -y glibc-common sudo passwd coreutils shadow-utils
       elif command -v zypper >/dev/null 2>&1; then pkg glibc-locale glibc-locale-base
       elif command -v apk >/dev/null 2>&1; then pkg musl-locales
-      elif command -v pacman >/dev/null 2>&1; then sed -i 's/^#[[:space:]]*ko_KR.UTF-8/ko_KR.UTF-8/' /etc/locale.gen; locale-gen
+      elif command -v pacman >/dev/null 2>&1; then sed -i '/^NoExtract/d' /etc/pacman.conf; pacman -S --noconfirm glibc; sed -i 's/^#[[:space:]]*ko_KR.UTF-8/ko_KR.UTF-8/' /etc/locale.gen; locale-gen
       fi
       echo 'LANG=ko_KR.UTF-8' > /etc/locale.conf
     } > cond.log 2>&1
@@ -133,7 +144,7 @@ ESS_H
     top 'PermitUserEnvironment yes'
     ;;
   csh|fish)
-    name=fish; [ "$VARIANT" = csh ] && name=tcsh
+    name=fish; [ "$ESSCOND" = csh ] && name=tcsh
     {
       pkg $name
       if ! command -v $name; then # RHEL and its relatives have it in EPEL only
@@ -155,13 +166,19 @@ ESS_H
     grep -qx "$SH" /etc/shells 2>/dev/null || echo "$SH" >> /etc/shells
     printf '#!/bin/sh\nusermod -s %s "$1"\n' "$SH" > $W/hook.sh
     ;;
-  *) say "V FAIL condition :: unknown variant $VARIANT" ;;
+  *) say "V FAIL condition :: unknown variant $ESSCOND" ;;
+esac
+# the history file of the shell in question, which the account screen shows
+h=$(home_of essu)
+case "$ESSCOND" in
+  csh) printf 'ls -l\n' > "$h/.history"; chown essu "$h/.history" ;;
+  fish) mkdir -p "$h/.local/share/fish"; printf -- '- cmd: ls -l\n  when: 1700000000\n' > "$h/.local/share/fish/fish_history"; chown -R essu "$h/.local" ;;
 esac
 for who in root essu essp essn; do $W/hook.sh $who || say "V FAIL condition-$who :: could not be applied"; done
 reload >/dev/null
 # what a login really gets, so that a condition that did not take is not reported as passed
 probe() { ssh -i $W/id -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR "$1@127.0.0.1" "$2" 2>&1 </dev/null | head -n 1 | cut -c1-120; }
-if [ "$VARIANT" = ko ]; then
+if [ "$ESSCOND" = ko ]; then
   seen="ls: $(probe essu 'ls /nonexistent-ess') | sudo: $(probe essp 'sudo -n true') | passwd: $(probe essu 'passwd -S essu')"
   say "V INFO condition :: LANG=$(probe essu 'printenv LANG') $seen"
   if printf '%s' "$seen" | LC_ALL=C grep -q '[^ -~]'; then say "V INFO messages :: korean"; else say "V INFO messages :: english (no Korean translation on this system)"; fi
