@@ -68,7 +68,7 @@ fn local(cmd: &str) -> bool {
 }
 
 fn reload_firewall(command: &str) -> (bool, String) {
-    match Command::new("sh").args(["-c", command]).output() {
+    match Command::new("timeout").args(["90", "sh", "-c", command]).output() {
         Ok(o) => (o.status.success(), one_line(&format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)))),
         Err(e) => (false, e.to_string()),
     }
@@ -484,10 +484,12 @@ async fn fw_mode(key: &KeyEntry, pw: &str, fp: &str) {
     let toggles = matches!(backend, FwBackend::Ufw | FwBackend::Firewalld);
     // can the server read its firewall again before anything was changed? (firewalld on Debian 10 sometimes can not)
     let reload_first = env("ESS_VAR_RELOAD");
-    let own = if toggles && !reload_first.trim().is_empty() { reload_firewall(&reload_first) } else { (true, String::new()) };
+    // one that is off is left alone: asking a stopped firewalld anything would start it through D-Bus
+    let own = if toggles && status.active && !reload_first.trim().is_empty() { reload_firewall(&reload_first) } else { (true, String::new()) };
     if !own.0 && which.starts_with("firewalld") {
         // a reload that failed leaves this firewalld unusable: put it back as it was before going on
-        let _ = Command::new("sh").args(["-c", "systemctl restart firewalld; sleep 10"]).output();
+        // (a restart alone keeps the half-written rules it trips over)
+        let _ = Command::new("sh").args(["-c", "systemctl stop firewalld; nsenter -t 1 -n sh -c 'iptables -F; iptables -X; nft flush ruleset'; systemctl start firewalld; sleep 10"]).output();
     }
     // a refusal that leaves the server as it was is an answer, not a failure: it is printed with its reason
     let root = server_for("root", key, fp);
