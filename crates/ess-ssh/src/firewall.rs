@@ -1475,7 +1475,8 @@ case "$(cat "$B/was" 2>/dev/null)" in
     if [ "$boot" = disabled ]; then systemctl disable firewalld >/dev/null 2>&1; fi
     up=; [ -f "$B/keep-runtime" ] && [ "$(firewall-cmd --state 2>/dev/null)" = running ] && up=1
     if command -v systemctl >/dev/null 2>&1; then systemctl start firewalld >/dev/null 2>&1; fi
-    [ -n "$up" ] || firewall-cmd --reload >/dev/null 2>&1 ;;
+    # a reload that fails (Debian 10) leaves firewalld unusable: start it over
+    [ -n "$up" ] || firewall-cmd --reload >/dev/null 2>&1 || systemctl restart firewalld >/dev/null 2>&1 ;;
   *)
     systemctl stop firewalld >/dev/null 2>&1
     if [ "$boot" = enabled ]; then systemctl enable firewalld >/dev/null 2>&1; else systemctl disable firewalld >/dev/null 2>&1; fi ;;

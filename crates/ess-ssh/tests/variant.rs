@@ -485,6 +485,10 @@ async fn fw_mode(key: &KeyEntry, pw: &str, fp: &str) {
     // can the server read its firewall again before anything was changed? (firewalld on Debian 10 sometimes can not)
     let reload_first = env("ESS_VAR_RELOAD");
     let own = if toggles && !reload_first.trim().is_empty() { reload_firewall(&reload_first) } else { (true, String::new()) };
+    if !own.0 && which.starts_with("firewalld") {
+        // a reload that failed leaves this firewalld unusable: put it back as it was before going on
+        let _ = Command::new("sh").args(["-c", "systemctl restart firewalld; sleep 10"]).output();
+    }
     // a refusal that leaves the server as it was is an answer, not a failure: it is printed with its reason
     let root = server_for("root", key, fp);
     let act = |label: String, action: FwAction| {
