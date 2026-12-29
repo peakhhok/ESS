@@ -39,9 +39,9 @@ qemu-system-x86_64 -enable-kvm -cpu "$cpu" -smp 2 -m 4096 -display none -monitor
   -netdev user,id=n0 -device virtio-net-pci,netdev=n0 &
 vm=$!
 t=0
-# a run under a condition takes 5 to 20 minutes, and says every few minutes how far it is (ESSNOTE lines): silent for
+# a run under a condition takes 5 to 30 minutes, and says every few minutes how far it is (ESSNOTE lines): silent for
 # 8 minutes, it has hung
-wait=2700; [ -n "$variant" ] && wait=1500
+wait=2700; [ -n "$variant" ] && wait=2100
 notes=0; heard=0
 while [ $t -lt $wait ] && kill -0 $vm 2>/dev/null; do
   grep -aq ESSDONE console.log && break

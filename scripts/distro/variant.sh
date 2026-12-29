@@ -1,6 +1,8 @@
 #!/bin/sh
-# A server with a condition that could upset the app: Korean as its language (ESSCOND=ko), or accounts whose login shell
-# is tcsh (ESSCOND=csh) or fish (ESSCOND=fish). cloud-init user data on a throw-away virtual machine, like guest.sh
+# A server with a condition that could upset the app: Korean as its language (ESSCOND=ko), accounts whose login shell
+# is tcsh (csh) or fish (fish), sshd on port 2222 (port), umask 077 with a noexec /tmp, strict sudo and one session per
+# connection (hard), a login that prints text (noisy), or files that cannot be written (stuck: chattr +i, then a full
+# disk). For port, hard, noisy and stuck the app connects from outside: its own network namespace, over a veth pair. cloud-init user data on a throw-away virtual machine, like guest.sh
 # (run-vm.sh puts the ESSCOND= line in). The app's features run once on the plain system and once under the condition
 # (crates/ess-ssh/tests/variant.rs), then account, SSH and firewall changes. Changes users, sshd, sudo and the
 # firewall: never run it on a machine you care about.
@@ -36,7 +38,11 @@ case "$ID$VERSION_ID" in
   debian10) echo 'deb http://archive.debian.org/debian buster main' > /etc/apt/sources.list; rm -f /etc/apt/sources.list.d/*; echo 'Acquire::Check-Valid-Until "false";' > /etc/apt/apt.conf.d/99ess ;;
   debian11) printf 'deb http://archive.debian.org/debian bullseye main\ndeb http://archive.debian.org/debian-security bullseye-security main\n' > /etc/apt/sources.list; rm -f /etc/apt/sources.list.d/*; echo 'Acquire::Check-Valid-Until "false";' > /etc/apt/apt.conf.d/99ess ;;
 esac
+NOEXEC=
+unlock() { [ -z "$NOEXEC" ] || { mount -o remount,exec /tmp; mount -o remount,exec /var/tmp; }; }
+lock() { [ -z "$NOEXEC" ] || { mount -o remount,noexec /tmp; mount -o remount,noexec /var/tmp; }; }
 pkg() { # packages, one at a time: a name that does not exist here must not stop the others
+  unlock
   for p in "$@"; do
     if command -v apt-get >/dev/null 2>&1; then apt-get install -y --allow-unauthenticated "$p"
     elif command -v dnf >/dev/null 2>&1; then dnf install -y "$p"
@@ -45,7 +51,10 @@ pkg() { # packages, one at a time: a name that does not exist here must not stop
     elif command -v apk >/dev/null 2>&1; then apk add "$p"
     elif command -v pacman >/dev/null 2>&1; then yes | pacman -S --needed "$p"
     fi
+    rc=$?
   done
+  lock
+  return $rc
 }
 {
   if command -v apt-get >/dev/null 2>&1; then apt-get update; pkg openssh-server openssh-client sudo nftables iptables
@@ -101,8 +110,9 @@ fi
 case "$(sshd -T 2>/dev/null | grep -i '^permitrootlogin')" in *" no") top 'PermitRootLogin prohibit-password' ;; esac
 reload >/dev/null
 
+HOST=127.0.0.1; PORT=22; IN=; RELOAD=
 run() { # mode label
-  ESS_VAR_MODE=$1 ESS_VAR_KEY=$W/id ESS_VAR_PW=$PW ESS_VAR_HOOK=$W/hook.sh ESS_VAR_FW=$2 timeout 1500 ./t/ess-ssh+variant features_under_a_condition --exact --ignored --nocapture --test-threads=1 > one.log 2>&1 </dev/null; rc=$?
+  ESS_VAR_MODE=$1 ESS_VAR_KEY=$W/id ESS_VAR_PW=$PW ESS_VAR_HOOK=$W/hook.sh ESS_VAR_FW=$2 ESS_VAR_HOST=$HOST ESS_VAR_PORT=$PORT ESS_VAR_RELOAD=$RELOAD $IN timeout 1500 ./t/ess-ssh+variant features_under_a_condition --exact --ignored --nocapture --test-threads=1 > one.log 2>&1 </dev/null; rc=$?
   # the test runner puts 'test NAME ... ' in front of the first line a test prints: without this that step would be lost
   sed 's/^test [a-z_]* \.\.\. //' one.log | grep -a -E '^(V|C) ' > last.txt
   # progress on the serial line, so that a machine that is stopped early still says how far it got
@@ -144,6 +154,13 @@ if [ "$ESSCOND" = speed ]; then
   poweroff
   exit 0
 fi
+# the app's side of the wire: another network, so that what a firewall drops is really dropped
+case "$ESSCOND" in port|hard|noisy|stuck)
+  command -v apk >/dev/null 2>&1 && apk add iproute2 > netns.log 2>&1
+  { ip netns add essout && ip link add essv0 type veth peer name essv1 && ip link set essv1 netns essout && ip addr add 10.99.0.1/24 dev essv0 && ip link set essv0 up \
+    && ip netns exec essout ip addr add 10.99.0.2/24 dev essv1 && ip netns exec essout ip link set essv1 up && ip netns exec essout ip link set lo up; } >> netns.log 2>&1 \
+    && { HOST=10.99.0.1; IN="ip netns exec essout"; } || say "V FAIL outside-network :: $(tail -n 3 netns.log | tr '\n' ' ' | cut -c1-300)" ;;
+esac
 say "V INFO system :: $PRETTY_NAME | sshd: $(sshd -V 2>&1 | grep -m1 OpenSSH) | sudo: $(sudo -V 2>&1 | head -n 1) | selinux: $(command -v getenforce >/dev/null 2>&1 && getenforce || echo none)"
 
 # ---------------- the plain system, to compare with ----------------
@@ -151,6 +168,11 @@ run read ""
 grep '^C ' last.txt | sort > base.c
 grep '^V FAIL' last.txt | sed 's/^V FAIL /V INFO plain-system-fail /' >> variant.txt
 say "V INFO plain :: ok=$(grep -c '^V OK' last.txt) fail=$(grep -c '^V FAIL' last.txt)"
+case "$ESSCOND" in port|hard|noisy|stuck)
+  run files ""
+  grep '^V FAIL' last.txt | sed 's/^V FAIL /V INFO plain-system-fail /' >> variant.txt
+  say "V INFO plain-files :: ok=$(grep -c '^V OK' last.txt) fail=$(grep -c '^V FAIL' last.txt)" ;;
+esac
 
 # ---------------- the condition ----------------
 ENVF='LANG=ko_KR.UTF-8
@@ -202,6 +224,57 @@ ESS_H
     grep -qx "$SH" /etc/shells 2>/dev/null || echo "$SH" >> /etc/shells
     printf '#!/bin/sh\nusermod -s %s "$1"\n' "$SH" > $W/hook.sh
     ;;
+  port)
+    PORT=2222
+    {
+      if command -v getenforce >/dev/null 2>&1 && [ "$(getenforce)" = Enforcing ]; then # what an administrator does before moving sshd
+        command -v semanage || pkg policycoreutils-python-utils || pkg policycoreutils-python
+        semanage port -a -t ssh_port_t -p tcp 2222 || semanage port -m -t ssh_port_t -p tcp 2222
+      fi
+      sed -i '/^[[:space:]]*Port[[:space:]]/d' /etc/ssh/sshd_config /etc/ssh/sshd_config.d/*.conf
+      top 'Port 2222'
+      systemctl daemon-reload
+      systemctl is-active ssh.socket && systemctl restart ssh.socket
+      systemctl restart sshd || systemctl restart ssh || service ssh restart || service sshd restart || rc-service sshd restart
+      sleep 3
+    } > cond.log 2>&1
+    printf '#!/bin/sh\nexit 0\n' > $W/hook.sh
+    ;;
+  hard)
+    grep -q '^UMASK' /etc/login.defs 2>/dev/null && sed -i 's/^UMASK.*/UMASK 077/' /etc/login.defs || echo 'UMASK 077' >> /etc/login.defs
+    mkdir -p /etc/profile.d; echo 'umask 077' > /etc/profile.d/zz-ess.sh
+    for f in /etc/profile /etc/bashrc /etc/bash.bashrc; do [ -f $f ] && echo 'umask 077' >> $f; done
+    [ -f /etc/pam.d/sshd ] && echo 'session optional pam_umask.so umask=077' >> /etc/pam.d/sshd
+    n=0
+    for o in requiretty use_pty timestamp_timeout=0; do
+      n=$((n+1)); echo "Defaults $o" > /etc/sudoers.d/zz-ess-$n; chmod 440 /etc/sudoers.d/zz-ess-$n
+      visudo -cf /etc/sudoers.d/zz-ess-$n > visudo.log 2>&1 || { rm -f /etc/sudoers.d/zz-ess-$n; say "V INFO sudo :: this sudo does not take $o"; }
+    done
+    top 'MaxSessions 1'
+    for d in /tmp /var/tmp; do mount -t tmpfs -o noexec,nosuid,nodev,mode=1777 tmpfs $d; command -v restorecon >/dev/null 2>&1 && restorecon $d; done
+    NOEXEC=1
+    # sshd without PAM (Alpine) takes the umask from the account's own startup file
+    cat > $W/hook.sh <<ESS_H
+#!/bin/sh
+usermod -s $(command -v bash) "\$1"
+h=\$(while IFS=: read -r u _ _ _ _ d _; do [ "\$u" = "\$1" ] && echo "\$d"; done < /etc/passwd)
+{ echo 'umask 077'; cat "\$h/.bashrc" 2>/dev/null; } > "\$h/.bashrc.ess"
+cat "\$h/.bashrc.ess" > "\$h/.bashrc"; rm -f "\$h/.bashrc.ess"; chown "\$1" "\$h/.bashrc"
+ESS_H
+    ;;
+  noisy)
+    echo 'ESS-NOISE banner: authorized use only' > /etc/issue.net
+    top 'Banner /etc/issue.net'
+    echo 'echo "ESS-NOISE profile: all sessions are recorded"' >> /etc/profile
+    cat > $W/hook.sh <<ESS_H
+#!/bin/sh
+usermod -s $(command -v bash) "\$1"
+h=\$(while IFS=: read -r u _ _ _ _ d _; do [ "\$u" = "\$1" ] && echo "\$d"; done < /etc/passwd)
+{ echo 'echo "ESS-NOISE bashrc: authorized use only"'; cat "\$h/.bashrc" 2>/dev/null; } > "\$h/.bashrc.ess"
+cat "\$h/.bashrc.ess" > "\$h/.bashrc"; rm -f "\$h/.bashrc.ess"; chown "\$1" "\$h/.bashrc"
+ESS_H
+    ;;
+  stuck) printf '#!/bin/sh\nexit 0\n' > $W/hook.sh ;;
   *) say "V FAIL condition :: unknown variant $ESSCOND" ;;
 esac
 # the history file of the shell in question, which the account screen shows
@@ -213,24 +286,117 @@ esac
 for who in root essu essp essn; do $W/hook.sh $who || say "V FAIL condition-$who :: could not be applied"; done
 reload >/dev/null
 # what a login really gets, so that a condition that did not take is not reported as passed
-probe() { ssh -i $W/id -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR "$1@127.0.0.1" "$2" 2>&1 </dev/null | head -n 1 | cut -c1-120; }
+probe() { $IN ssh -i $W/id -p $PORT -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR "$1@$HOST" "$2" 2>&1 </dev/null | head -n 1 | cut -c1-120; }
 if [ "$ESSCOND" = ko ]; then
   seen="ls: $(probe essu 'ls /nonexistent-ess') | sudo: $(probe essp 'sudo -n true') | passwd: $(probe essu 'passwd -S essu')"
   say "V INFO condition :: LANG=$(probe essu 'printenv LANG') $seen"
   if printf '%s' "$seen" | LC_ALL=C grep -q '[^ -~]'; then say "V INFO messages :: korean"; else say "V INFO messages :: english (no Korean translation on this system)"; fi
   [ "$(probe essu 'printenv LANG')" = ko_KR.UTF-8 ] || say "V FAIL condition :: LANG did not reach the session: $(tail -n 4 cond.log | tr '\n' ' ' | cut -c1-300)"
   command -v faillock >/dev/null 2>&1 && faillock --user essp --reset
+elif [ "$ESSCOND" = port ]; then
+  say "V INFO condition :: $(probe essp 'echo connected') | listening: $( (ss -ltn 2>/dev/null || netstat -ltn) | grep -E ':(22|2222) ' | awk '{print $4}' | tr '\n' ' ')"
+  [ "$(probe essp 'echo connected')" = connected ] || say "V FAIL condition :: no login on 2222: $(tail -n 4 cond.log | tr '\n' ' ' | cut -c1-300)"
+  (ss -ltn 2>/dev/null || netstat -ltn) | grep -qE ':22 ' && say "V FAIL condition :: something still listens on 22"
+elif [ "$ESSCOND" = hard ]; then
+  um=$(probe essp umask); ex=$(probe essp 'cp /bin/true /tmp/ess-x && /tmp/ess-x && echo ran; rm -f /tmp/ess-x'); su=$(probe essp 'sudo -n true')
+  say "V INFO condition :: umask=$um | /tmp: $ex | sudo: $su"
+  case "$um" in *077) ;; *) say "V FAIL condition :: the umask did not take: $um" ;; esac
+  [ "$ex" != ran ] || say "V FAIL condition :: /tmp still runs programs"
+  command -v faillock >/dev/null 2>&1 && faillock --user essp --reset
+elif [ "$ESSCOND" = noisy ]; then
+  got=$($IN ssh -i $W/id -p $PORT -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "essp@$HOST" 'echo end' 2>&1 </dev/null | tr '\n' '|' | cut -c1-300)
+  say "V INFO condition :: $got"
+  case "$got" in *ESS-NOISE\ bashrc*) ;; *ESS-NOISE*) say "V INFO condition-bashrc :: this bash does not read .bashrc for a command" ;; *) say "V FAIL condition :: the login prints nothing" ;; esac
+elif [ "$ESSCOND" = stuck ]; then :
 else
   got=$(probe essp 'echo $SHELL')
   say "V INFO condition :: login shell of essp: $got"
   [ "$got" = "$SH" ] || say "V FAIL condition :: the login shell did not take: $got"
 fi
 
+# ---------------- ESSCOND=stuck: files that cannot be written, first by chattr +i, then by a full disk ----------------
+if [ "$ESSCOND" = stuck ]; then
+  mkuser essvar1
+  i=0; : > /root/essfile; while [ $i -lt 200 ]; do echo "keep this line $i" >> /root/essfile; i=$((i+1)); done
+  # the test's own files must not need the disk that gets filled
+  mkdir -p /mnt/essw && mount -t tmpfs -o size=1g tmpfs /mnt/essw && mkdir /mnt/essw/t && cp -p t/ess-ssh+variant /mnt/essw/t/ && cp -p id id.pub hook.sh base.c variant.txt /mnt/essw/ && W=/mnt/essw && cd $W || say "V FAIL stuck-setup :: no tmpfs"
+  stopfwd() { timeout 90 systemctl stop firewalld >/dev/null 2>&1 || rc-service firewalld stop >/dev/null 2>&1 || service firewalld stop >/dev/null 2>&1; }
+  {
+    stopfwd
+    pkg firewalld
+    command -v apk >/dev/null 2>&1 && { apk add -u libexpat dbus dbus-openrc firewalld-openrc; mkdir -p /run/openrc /run/dbus; touch /run/openrc/softlevel; rc-service dbus start; }
+    pkg ufw || { command -v dnf >/dev/null 2>&1 && { pkg epel-release || dnf install -y "https://dl.fedoraproject.org/pub/epel/epel-release-latest-$(rpm -E %rhel).noarch.rpm"; pkg ufw; }; }
+    command -v ufw && { ufw --force reset; ufw disable; }
+    stopfwd
+    nft flush ruleset
+  } > fwpkg.log 2>&1
+  out "ESSNOTE stuck packages done at $(cut -d. -f1 /proc/uptime)s"
+  FROZEN="/etc/ssh /usr/etc/ssh /etc/passwd /etc/shadow /etc/group /etc/gshadow /etc/sudoers /etc/sudoers.d /root/essfile $(home_of essvar1)/.ssh /etc/ufw /etc/default/ufw /etc/firewalld /etc/nftables.conf /etc/nftables /etc/sysconfig /etc/iptables"
+  ROOTDEV=$(df -P / | awk 'NR==2{print $1}')
+  hold() { # phase
+    if [ $1 = immutable ]; then
+      for f in $FROZEN; do [ -e $f ] && chattr -R +i $f >> chattr.log 2>&1; done
+      (: >> /etc/passwd) 2>/dev/null && say "V FAIL $1-setup :: /etc/passwd can still be written: $(tail -n 2 chattr.log | tr '\n' ' ')"
+    else
+      tune2fs -m 0 $ROOTDEV >/dev/null 2>&1
+      dd if=/dev/zero of=/ess-fill bs=1M >/dev/null 2>&1; dd if=/dev/zero of=/ess-fill2 bs=1k >/dev/null 2>&1; sync
+      head -c 100000 /dev/zero > /etc/ess-probe 2>/dev/null
+      [ "$(wc -c < /etc/ess-probe)" -lt 100000 ] || say "V FAIL $1-setup :: the disk did not fill"
+    fi
+  }
+  release() {
+    if [ $1 = immutable ]; then for f in $FROZEN; do [ -e $f ] && chattr -R -i $f >> chattr.log 2>&1; done
+    else rm -f /ess-fill /ess-fill2 /etc/ess-probe; sync; fi
+  }
+  one() { # phase mode firewall
+    run $2 $3
+    grep '^V ' last.txt | grep -v '^V DONE' | sed "s/^V \([A-Z]*\) /V \1 $1:/" >> variant.txt
+    grep -q '^V DONE' last.txt || say "V FAIL $1:$2$3-run :: the test program did not finish"
+  }
+  for phase in immutable full; do
+    id essvar1 >/dev/null 2>&1 || mkuser essvar1
+    usermod -U essvar1 >/dev/null 2>&1
+    hold $phase
+    one $phase read ""
+    grep '^C ' last.txt | sort > var.c
+    say "V INFO $phase-compare :: plain=$(grep -c . base.c) with=$(grep -c . var.c) lines"
+    diff base.c var.c | grep '^[<>]' | head -n 20 | sed 's/^/V DIFF /' >> variant.txt
+    one $phase stuck ""
+    release $phase
+    for b in firewalld nft ipt ufw; do
+      {
+        case $b in
+          firewalld) command -v firewall-cmd || continue; timeout 90 systemctl start firewalld || rc-service firewalld start; sleep 5 ;;
+          nft) command -v nft || continue; nft flush ruleset; nft add table inet filter; nft add chain inet filter input '{ type filter hook input priority 0 ; policy accept ; }'; nft add rule inet filter input tcp dport 22 accept ;;
+          ipt) command -v iptables || continue; nft flush ruleset; iptables -F; iptables -A INPUT -p tcp --dport 22 -j ACCEPT ;;
+          ufw) command -v ufw || continue; ufw --force reset; ufw disable ;;
+        esac
+      } >> fwpkg.log 2>&1
+      hold $phase
+      one $phase stuck $b
+      release $phase
+      { [ $b != firewalld ] || stopfwd; [ $b != ufw ] || { ufw disable; ufw --force reset; }; iptables -F; nft flush ruleset; } >> fwpkg.log 2>&1
+    done
+  done
+  say "V DONE"
+  send variant variant.txt
+  out "ESSDONE"
+  sleep 10
+  poweroff
+  exit 0
+fi
 run read ""
 grep '^C ' last.txt | sort > var.c
 grep '^V ' last.txt | grep -v '^V DONE' >> variant.txt
 say "V INFO compare :: plain=$(grep -c . base.c) with=$(grep -c . var.c) lines"
 diff base.c var.c | grep '^[<>]' | head -n 60 | sed 's/^/V DIFF /' >> variant.txt
+
+case "$ESSCOND" in port|hard|noisy)
+  run files ""
+  grep '^V ' last.txt | grep -v '^V DONE' >> variant.txt
+  command -v faillock >/dev/null 2>&1 && faillock --user essp --reset
+  RELOAD="nsenter -t 1 -n" ;;
+esac
 
 # ---------------- changes: accounts and SSH settings ----------------
 run change ""
@@ -240,6 +406,8 @@ grep '^V ' last.txt | grep -v '^V DONE' >> variant.txt
 # what the packet filter and ufw hold, to show that a change the app took back left nothing behind
 rules() { { iptables -S 2>/dev/null; ip6tables -S 2>/dev/null; command -v ufw >/dev/null 2>&1 && { ufw status 2>/dev/null | head -n 1; ufw show added 2>/dev/null; }; } | sort; }
 fw() {
+  # what reads the saved rules again (the reload check of port, hard and noisy)
+  if [ -n "$RELOAD" ]; then case "$1" in ufw) RELOAD="nsenter -t 1 -n ufw reload" ;; firewalld) RELOAD="nsenter -t 1 -n firewall-cmd --reload" ;; *) RELOAD=" " ;; esac; fi
   rules > rules.before; run fw $1; grep '^V ' last.txt | grep -v '^V DONE' >> variant.txt
   if grep -q "^V REFUSED fw-$1-enable" last.txt; then
     rules > rules.after
@@ -268,7 +436,7 @@ if command -v firewall-cmd >/dev/null 2>&1; then
   fi
   timeout 90 systemctl start firewalld >/dev/null 2>&1 || rc-service firewalld start >/dev/null 2>&1; sleep 5
   # asked over SSH, the way the app reaches it: under SELinux on RHEL 7 and 8 the answer never gets back to cloud-init
-  fwstate() { timeout 90 ssh -i $W/id -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR root@127.0.0.1 'firewall-cmd --state' > fwstate.log 2>&1 </dev/null; }
+  fwstate() { timeout 90 $IN ssh -i $W/id -p $PORT -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR root@$HOST 'firewall-cmd --state' > fwstate.log 2>&1 </dev/null; }
   fwstate; rc=$?
   out "ESSNOTE firewall-cmd --state over ssh rc=$rc $(head -c 200 fwstate.log) at $(cut -d. -f1 /proc/uptime)s"
   if [ $rc = 0 ]; then
@@ -282,12 +450,12 @@ if command -v firewall-cmd >/dev/null 2>&1; then
 else say "V SKIP fw-firewalld-read :: firewalld is not in this distribution"; fi
 nft flush ruleset >/dev/null 2>&1
 if command -v nft >/dev/null 2>&1; then
-  { nft flush ruleset; nft add table inet filter; nft add chain inet filter input '{ type filter hook input priority 0 ; policy accept ; }'; nft add rule inet filter input tcp dport 22 accept; } > nft.log 2>&1
+  { nft flush ruleset; nft add table inet filter; nft add chain inet filter input '{ type filter hook input priority 0 ; policy accept ; }'; nft add rule inet filter input tcp dport $PORT accept; } > nft.log 2>&1
   fw nft
   nft flush ruleset >/dev/null 2>&1
 else say "V SKIP fw-nft-read :: nft is not in this distribution"; fi
 if command -v iptables >/dev/null 2>&1; then
-  iptables -F >/dev/null 2>&1; iptables -A INPUT -p tcp --dport 22 -j ACCEPT >/dev/null 2>&1
+  iptables -F >/dev/null 2>&1; iptables -A INPUT -p tcp --dport $PORT -j ACCEPT >/dev/null 2>&1
   fw ipt
   iptables -F >/dev/null 2>&1; nft flush ruleset >/dev/null 2>&1
 else say "V SKIP fw-ipt-read :: iptables is not in this distribution"; fi
