@@ -15,6 +15,19 @@ use zeroize::Zeroizing;
 
 const OK_MARK: &str = "ESS_OK";
 
+/// For a script that hides `sudo`'s messages: with `requiretty`, `sudo` says so on the error output, which [`run`]
+/// must see to run the script again on a terminal. Stands after the line that reads the password into `p`.
+macro_rules! tty_probe {
+    () => {
+        r#"if [ "$(id -u)" != 0 ]; then
+  if [ -z "$p" ]; then e=$(LC_ALL=C sudo -n true 2>&1); else e=$(printf '%s\n' "$p" | LC_ALL=C sudo -S -k -p "" true 2>&1); fi
+  case "$e" in *"sudo: sorry, you must have a tty"*) echo "sudo: sorry, you must have a tty to run sudo"; exit 1;; esac
+fi
+"#
+    };
+}
+pub(crate) use tty_probe;
+
 /// Printed by the server just before our command's own output. What the account's startup files wrote first (a notice in
 /// `.bashrc`, which bash reads for a command sent over SSH) ends there, or it would be taken for the answer.
 const BEGINS: &str = "ESS-OUT-BEGINS";
@@ -317,12 +330,13 @@ fn safe_blob(blob: &str) -> Result<&str> {
 /// rewritten in place via `cat >`). `grep -v` exits 1 when nothing is left; that is fine.
 fn strip_lines(blob: &str) -> String {
     format!(
-        r#"f="$HOME/.ssh/authorized_keys"
+        r#"{OVER}f="$HOME/.ssh/authorized_keys"
 t="$f.ess-tmp.$$"
 grep -vF -- "{blob}" "$f" > "$t" || [ $? -eq 1 ]
-cat "$t" > "$f"
+ess_over "$t" "$f"
 rm -f "$t"
-"#
+"#,
+        OVER = crate::sshd::OVER
     )
 }
 
@@ -340,14 +354,17 @@ mkdir -p "$d"
 chmod 700 "$d"
 touch "$f"
 chmod 600 "$f"
-if [ -s "$f" ] && [ -n "$(tail -c 1 "$f")" ]; then echo >> "$f"; fi
-{strip}IFS= read -r line <<'ESS_EOF'
+{over}t="$f.ess-tmp.$$"
+trap 'rm -f "$t"' EXIT
+grep -vF -- "{new_blob}" "$f" > "$t" || [ $? -eq 1 ]
+IFS= read -r line <<'ESS_EOF'
 {line}
 ESS_EOF
-printf '%s\n' "$line" >> "$f"
+printf '%s\n' "$line" >> "$t"
+ess_over "$t" "$f"
 echo {OK_MARK}
 "#,
-        strip = strip_lines(new_blob)
+        over = crate::sshd::OVER
     ))
 }
 

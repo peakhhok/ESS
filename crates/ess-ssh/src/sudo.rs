@@ -207,6 +207,7 @@ async fn attempt(h: &Session, password: Option<&str>, root: Option<&str>, termin
                     None => {
                         asked = true;
                         ended = true;
+                        let _ = ch.signal(russh::Sig::KILL).await;
                         if let Some(pid) = process_of(&String::from_utf8_lossy(&said)) {
                             end(h, pid, limit).await;
                         }
@@ -263,8 +264,15 @@ async fn attempt(h: &Session, password: Option<&str>, root: Option<&str>, termin
         if wrong || empty_handed {
             ended = true;
             rejected = wrong;
+            // the server ends what runs in this session (OpenSSH 7.9 on) …
+            let _ = ch.signal(russh::Sig::KILL).await;
+            // … and `kill` does it on an older one. Where neither can (one session per connection), closing is left:
+            // `sudo` counts one more wrong password, and the session is free again
             if let Some(pid) = process_of(text) {
-                end(h, pid, limit).await;
+                if !end(h, pid, limit).await {
+                    let _ = tokio::time::timeout(Duration::from_secs(3), async { while !matches!(ch.wait().await, Some(ChannelMsg::Close) | None) {} }).await;
+                    let _ = ch.close().await;
+                }
             }
         }
     }
@@ -308,7 +316,7 @@ fn process_of(text: &str) -> Option<u32> {
 }
 
 /// End the waiting `sudo`. It runs for the login account (its real user id), which may therefore end it.
-async fn end(h: &Session, pid: u32, limit: Duration) {
+async fn end(h: &Session, pid: u32, limit: Duration) -> bool {
     let kill = async {
         let mut ch = crate::executor::open_session(h).await?;
         ch.exec(true, format!("kill -9 {pid}")).await?;
@@ -319,7 +327,7 @@ async fn end(h: &Session, pid: u32, limit: Duration) {
         }
         Ok::<_, russh::Error>(())
     };
-    let _ = tokio::time::timeout(limit, kill).await;
+    matches!(tokio::time::timeout(limit, kill).await, Ok(Ok(())))
 }
 
 #[cfg(test)]

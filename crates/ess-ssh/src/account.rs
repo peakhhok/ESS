@@ -214,6 +214,7 @@ echo ESS_AI_DONE
 
 fn action_payload(name: &str, login: &str, action: AccountAction) -> String {
     let mut s = prelude(name, login);
+    s.push_str(crate::sshd::ROOM);
     s.push_str(
         r#"say() { echo "ESS_AI_$1=$2"; }
 setexp() { if command -v chage >/dev/null 2>&1; then chage -E "$1" "$A"; else usermod -e "$([ "$1" = 0 ] && echo 1 || echo "$1")" "$A"; fi; }

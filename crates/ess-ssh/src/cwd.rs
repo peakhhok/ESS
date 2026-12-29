@@ -63,18 +63,24 @@ fi
 pub(crate) fn install_script() -> String {
     format!(
         r###"set -e
-BEGIN='{BEGIN}'
+{over}BEGIN='{BEGIN}'
 NEW=0
 add_block() {{
   f="$1"
   if [ -f "$f" ] && grep -qF -- "$BEGIN" "$f"; then return 0; fi
+  t="$f.ess-new.$$"
+  trap 'rm -f "$t"' EXIT
+  : > "$t"
   if [ -f "$f" ]; then
     [ -e "$f.ess-backup" ] || cp -p "$f" "$f.ess-backup"
-    if [ -s "$f" ] && [ -n "$(tail -c 1 "$f")" ]; then echo >> "$f"; fi
+    cat "$f" >> "$t"
+    if [ -s "$f" ] && [ -n "$(tail -c 1 "$f")" ]; then echo >> "$t"; fi
   fi
-  cat >> "$f" <<'ESS_BLOCK'
+  cat >> "$t" <<'ESS_BLOCK'
 {snippet}
 ESS_BLOCK
+  # a file that exists keeps its owner and mode; a full disk leaves it as it was
+  if [ -f "$f" ]; then ess_over "$t" "$f"; rm -f "$t"; else mv "$t" "$f"; fi
   NEW=1
 }}
 add_block "$HOME/.bashrc"
@@ -82,14 +88,15 @@ if [ -f "$HOME/.zshrc" ]; then add_block "$HOME/.zshrc"; fi
 if [ "$NEW" = 1 ]; then echo ESS_NEW; else echo ESS_HAVE; fi
 echo ESS_OK
 "###,
-        snippet = snippet()
+        snippet = snippet(),
+        over = crate::sshd::OVER
     )
 }
 
 pub(crate) fn remove_script() -> String {
     format!(
         r###"set -e
-for f in "$HOME/.bashrc" "$HOME/.zshrc"; do
+{over}for f in "$HOME/.bashrc" "$HOME/.zshrc"; do
   [ -f "$f" ] || continue
   grep -qF -- '{BEGIN}' "$f" || continue
   t="$f.ess-tmp.$$"
@@ -99,11 +106,12 @@ for f in "$HOME/.bashrc" "$HOME/.zshrc"; do
     [ "$skip" = 1 ] || printf '%s\n' "$l"
     case "$l" in *'{END}'*) skip=0;; esac
   done < "$f" > "$t"
-  cat "$t" > "$f"
+  ess_over "$t" "$f"
   rm -f "$t"
 done
 echo ESS_OK
-"###
+"###,
+        over = crate::sshd::OVER
     )
 }
 

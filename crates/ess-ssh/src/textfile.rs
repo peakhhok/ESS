@@ -3,12 +3,12 @@
 //! Guard rails: only regular UTF-8 text up to [`MAX_EDIT_BYTES`] is opened (a file in another
 //! encoding would be silently damaged by a save); the save refuses when the file changed on the
 //! server since it was opened; the file is rewritten in place so owner, group, mode and links stay
-//! as they were; a one-deep backup (`name.ess-bak`, same mode) can be kept next to it.
+//! as they were, and only when a copy beside it has shown there is room; a one-deep backup (`name.ess-bak`, same mode) can be kept next to it.
 
 use crate::browse::{check_name, Browser};
 use crate::sftp::{join, sftp_err};
 use ess_core::{Error, Result};
-use russh_sftp::protocol::{FileAttributes, OpenFlags};
+use russh_sftp::protocol::{FileAttributes, OpenFlags, StatusCode};
 use serde::Serialize;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -148,6 +148,9 @@ impl Browser {
             _ => {}
         }
 
+        // The file is emptied before it is rewritten, so a full disk would leave half a file. A copy beside it shows
+        // first that there is room (a folder where none can be made is left to the write itself).
+        let room = join(dir, &format!(".ess-room.{:x}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0)));
         let mut backup_name = None;
         if let (true, Some(m)) = (backup, &current) {
             let bak = format!("{name}.ess-bak");
@@ -157,20 +160,27 @@ impl Browser {
             if original.len() as u64 > MAX_EDIT_BYTES * 2 {
                 return Err(edit_err("백업을 만들기에는 파일이 너무 커졌습니다"));
             }
-            // Never write through a leftover link or file: remove it, then create exclusively with the
-            // original's mode (a 0600 secret must not get a world-readable copy).
-            if self.sftp.symlink_metadata(bak_path.clone()).await.is_ok() {
-                self.sftp.remove_file(bak_path.clone()).await.map_err(|e| Error::Remote(format!("백업 파일을 갱신하지 못했습니다: {e}")))?;
-            }
+            // The backup is written beside the old one and only then takes its name: a failed write keeps the old
+            // backup. A new file with the original's mode is created exclusively (never written through a leftover
+            // link; a 0600 secret must not get a world-readable copy).
             let attrs = FileAttributes { permissions: m.permissions.map(|p| p & 0o777), ..Default::default() };
-            let mut f = self
-                .sftp
-                .open_with_flags_and_attributes(bak_path.clone(), OpenFlags::CREATE | OpenFlags::EXCLUDE | OpenFlags::WRITE, attrs)
-                .await
-                .map_err(|e| Error::Remote(format!("백업 파일을 만들지 못했습니다 ({bak}): {e}")))?;
-            f.write_all(&original).await.map_err(sftp_err)?;
-            f.shutdown().await.map_err(sftp_err)?;
+            self.write_new(&room, &original, attrs).await.map_err(|e| Error::Remote(format!("백업 파일을 만들지 못했습니다 ({bak}): {e}. 파일은 바꾸지 않았습니다")))?;
+            if !matches!(self.sftp.posix_rename(room.clone(), bak_path.clone()).await, Ok(true)) {
+                if self.sftp.symlink_metadata(bak_path.clone()).await.is_ok() {
+                    self.sftp.remove_file(bak_path.clone()).await.map_err(|e| Error::Remote(format!("백업 파일을 갱신하지 못했습니다: {e}")))?;
+                }
+                self.sftp.rename(room.clone(), bak_path.clone()).await.map_err(|e| Error::Remote(format!("백업 파일을 갱신하지 못했습니다: {e}")))?;
+            }
             backup_name = Some(bak);
+        }
+
+        let attrs = FileAttributes { permissions: Some(0o600), ..Default::default() };
+        match self.write_new(&room, &bytes, attrs).await {
+            Ok(()) => {
+                let _ = self.sftp.remove_file(room.clone()).await;
+            }
+            Err(russh_sftp::client::error::Error::Status(s)) if s.status_code == StatusCode::PermissionDenied => {}
+            Err(e) => return Err(Error::Remote(format!("저장하지 못했습니다: 서버에 쓸 공간이 없는 것 같습니다 ({e}). 파일은 바꾸지 않았습니다"))),
         }
 
         let mut flags = OpenFlags::WRITE | OpenFlags::TRUNCATE;
@@ -189,5 +199,20 @@ impl Browser {
         }
         let after = self.sftp.metadata(path).await.map_err(sftp_err)?;
         Ok(SaveOutcome { saved: true, conflict: false, size: after.len(), mtime: after.mtime, backup: backup_name })
+    }
+
+    /// Write `bytes` to a file that does not exist yet; nothing is left behind when that fails.
+    async fn write_new(&self, path: &str, bytes: &[u8], attrs: FileAttributes) -> std::result::Result<(), russh_sftp::client::error::Error> {
+        let mut f = self.sftp.open_with_flags_and_attributes(path.to_string(), OpenFlags::CREATE | OpenFlags::EXCLUDE | OpenFlags::WRITE, attrs).await?;
+        let wrote = async {
+            f.write_all(bytes).await?;
+            f.shutdown().await
+        }
+        .await;
+        if let Err(e) = wrote {
+            let _ = self.sftp.remove_file(path.to_string()).await;
+            return Err(russh_sftp::client::error::Error::IO(e.to_string()));
+        }
+        Ok(())
     }
 }

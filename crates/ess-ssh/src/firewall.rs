@@ -1488,6 +1488,13 @@ echo ESS_ROLLED_BACK
 
 fn apply_payload(paths: &FwPaths, backend: FwBackend, action: &FwAction) -> Result<String> {
     let cmds = commands(backend, action)?.join("\n");
+    // Without systemd (Alpine) the service cannot be switched from here. Said before anything is armed: undoing a
+    // failed switch reloads firewalld, which drops the rules that were never saved.
+    let service = if backend == FwBackend::Firewalld && matches!(action, FwAction::Enable | FwAction::Disable) {
+        "command -v systemctl >/dev/null 2>&1 || { echo ESS_ERR_NOSERVICE; exit 0; }\n"
+    } else {
+        ""
+    };
     // A disable/enable that was started stopped must also be undone when firewalld was off before.
     let snapshot = match backend {
         FwBackend::Ufw => {
@@ -1548,7 +1555,7 @@ if [ "$HAS6" = 1 ]; then ip6tables-save -t filter > "$B/ipt6.rules" 2>/dev/null 
     };
     let body = format!(
         r#"{PRELUDE}{STALE_PENDING}mkdir -p "$B"; chmod 700 "$B"
-{snapshot}{{
+{service}{snapshot}{{
   printf "B='%s'\nUFWDIR='%s'\nUFWRULES='%s'\nDELAY='%s'\nPATH='%s'\n" "$B" "$UFWDIR" "$UFWRULES" "$DELAY" "$PATH"
   cat <<'ESS_RB'
 {rollback}ESS_RB
@@ -1646,6 +1653,9 @@ fn after(out: &str, marker: &str) -> String {
 }
 
 fn refusal(out: &str) -> Option<String> {
+    if has(out, "ESS_ERR_NOSERVICE") {
+        return Some("이 서버에는 systemd 가 없어 firewalld 를 여기서 켜거나 끌 수 없습니다. 바뀐 것은 없습니다. 서버에서 직접(예: rc-service firewalld start·stop) 하세요.".into());
+    }
     if has(out, "ESS_ERR_NOTOOL") {
         return Some("이 서버에는 그 방화벽 프로그램이 없습니다.".into());
     }
@@ -1714,7 +1724,7 @@ pub async fn firewall_change_with(
     let apply = apply_payload(paths, backend, action)?;
     let a = connect(server, key, via, timeouts.connect, false).await?;
     let limit = timeouts.command.max(Duration::from_secs(60));
-    let out = match run_root(&a, &apply, sudo_password, limit).await {
+    let out = match run_root(&a, &format!("{}{apply}", crate::sshd::ROOM), sudo_password, limit).await {
         Ok(RootRun::NoAdmin(adm)) => {
             let _ = a.disconnect(russh::Disconnect::ByApplication, "", "en").await;
             return Ok(report(ChangeOutcome::NotApplied, admin_text(&adm)));

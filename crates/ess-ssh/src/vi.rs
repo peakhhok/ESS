@@ -109,8 +109,11 @@ fn create_script() -> String {
         r###"set -e
 f="$HOME/.vimrc"
 if [ -e "$f" ] || [ -e "$HOME/.vim/vimrc" ]; then echo ESS_VIMRC_EXISTS; echo ESS_OK; exit 0; fi
-cat > "$f" <<'ESS_VIMRC'
+t="$f.ess-new.$$"
+trap 'rm -f "$t"' EXIT
+cat > "$t" <<'ESS_VIMRC'
 {text}ESS_VIMRC
+mv "$t" "$f"
 echo ESS_VIMRC_CREATED
 echo ESS_OK
 "###,

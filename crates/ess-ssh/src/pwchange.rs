@@ -9,6 +9,7 @@
 //! Neither password is ever put on a command line: the script reads them from stdin, so they show
 //! up in no process list and no shell history.
 
+use crate::executor::tty_probe;
 use crate::conn::connect;
 use crate::executor::run;
 use crate::sshd::{admin_text, classify_sudo_error, report, valid_login_name, Admin, ChangeOutcome, ChangeReport};
@@ -147,12 +148,11 @@ pub async fn change_login_password(
 
 /// stdin: line 1 = sudo password (may be empty), line 2 = user name. Prints the account's shadow hash (nothing when it
 /// cannot be read) so a change can be proven by the hash changing.
-const HASH_SCRIPT: &str = r#"IFS= read -r p; IFS= read -r u
-if [ "$(id -u)" = 0 ]; then getent shadow "$u" 2>/dev/null
+const HASH_SCRIPT: &str = concat!("IFS= read -r p; IFS= read -r u\n", tty_probe!(), r#"if [ "$(id -u)" = 0 ]; then getent shadow "$u" 2>/dev/null
 elif [ -z "$p" ]; then sudo -n getent shadow "$u" 2>/dev/null
 else printf '%s\n' "$p" | sudo -S -k -p "" getent shadow "$u" 2>/dev/null
 fi | head -n 1 | cut -d: -f2
-echo "ESS_END""#;
+echo "ESS_END""#);
 
 async fn hash_of(handle: &Session, user: &str, sudo_password: Option<&str>, timeout: Duration) -> Result<Option<String>> {
     let admin = match gate(handle, sudo_password, timeout).await {
@@ -164,7 +164,8 @@ async fn hash_of(handle: &Session, user: &str, sudo_password: Option<&str>, time
     stdin.push(b'\n');
     stdin.extend_from_slice(format!("{user}\n").as_bytes());
     let out = run(handle, &crate::sshd::sh_c(HASH_SCRIPT), &stdin, timeout).await?;
-    let h = out.stdout.lines().find(|l| !l.is_empty() && *l != "ESS_END").map(|l| l.trim().to_string());
+    // (on a terminal, what `sudo` warns about arrives among the output: only a password record counts)
+    let h = out.stdout.lines().map(str::trim).find(|l| l.starts_with(['$', '!', '*'])).map(str::to_string);
     Ok(h)
 }
 

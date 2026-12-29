@@ -696,7 +696,7 @@ pub async fn sudo_status(server: &Server, key: &KeyEntry, via: &[Hop], sudo_pass
 
 async fn change(server: &Server, key: &KeyEntry, via: &[Hop], sudo_password: Option<&str>, payload: String, rule: Option<&SudoRule>, timeouts: Timeouts) -> Result<SudoReport> {
     let h = connect(server, key, via, timeouts.connect, false).await?;
-    let r = run_root(&h, &payload, sudo_password, timeouts.command.max(std::time::Duration::from_secs(60))).await;
+    let r = run_root(&h, &format!("{}{payload}", crate::sshd::ROOM), sudo_password, timeouts.command.max(std::time::Duration::from_secs(60))).await;
     let _ = h.disconnect(russh::Disconnect::ByApplication, "", "en").await;
     // the rules may have changed what `sudo` asks of this account
     crate::sudo::forget_sudo(&server.id);

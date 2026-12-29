@@ -426,7 +426,7 @@ pub(crate) async fn apply(server: &Server, key: &KeyEntry, via: &[Hop], sudo_pas
 async fn apply_on(a: &crate::conn::Session, server: &Server, key: &KeyEntry, via: &[Hop], sudo_password: Option<&str>, script: &str, timeouts: Timeouts) -> Result<ChangeReport> {
     // installing a package or searching the disks takes a while
     let limit = timeouts.command.max(Duration::from_secs(300));
-    let out = match run_root(a, script, sudo_password, limit).await? {
+    let out = match run_root(a, &format!("{}{script}", crate::sshd::ROOM), sudo_password, limit).await? {
         RootRun::NoAdmin(adm) => return Ok(report(ChangeOutcome::NotApplied, admin_text(&adm))),
         RootRun::Output(o) => o,
     };

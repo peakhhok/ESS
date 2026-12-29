@@ -175,6 +175,7 @@ in_group() {{ id -nG "$2" 2>/dev/null | tr ' ' '\n' | grep -qx "$1"; }}
 
 fn action_payload(action: &GroupAction, login: &str) -> String {
     let mut s = prelude(login);
+    s.push_str(crate::sshd::ROOM);
     match action {
         GroupAction::AddMember { group, user } => {
             s.push_str(&format!(

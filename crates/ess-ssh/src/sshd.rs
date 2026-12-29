@@ -1276,6 +1276,24 @@ fn rollback_payload(paths: &Paths, user: &str) -> String {
 /// glued itself to the first line of the answer.
 pub(crate) const ROOT_OUT: &str = "ESS_ROOTOUT";
 
+/// Printed by a script that did not start because nothing could be written (a full disk, a read-only file system).
+const FULL: &str = "ESS_ERR_FULL";
+
+/// Put first in a script that changes things in several steps: without room to write, none of them is started.
+pub(crate) const ROOM: &str = r#"for _d in /etc /var/lib; do
+  _p=$(mktemp "$_d/.ess-room.XXXXXX" 2>/dev/null) && dd if=/dev/zero of="$_p" bs=1024 count=512 >/dev/null 2>&1 || { [ -z "${_p:-}" ] || rm -f "$_p"; echo ESS_ERR_FULL; exit 0; }
+  rm -f "$_p"; _p=
+done
+"#;
+
+/// `ess_over NEW REAL` puts NEW's content into REAL, which keeps its owner, mode and label. REAL is only emptied once a
+/// copy beside it has shown that there is room, so a full disk leaves it as it was.
+pub(crate) const OVER: &str = r#"ess_over() {
+  if [ -w "${2%/*}" ]; then cp "$1" "$2.ess-room" 2>/dev/null; _r=$?; rm -f "$2.ess-room"; [ "$_r" = 0 ] || return 1; fi
+  cat "$1" > "$2"
+}
+"#;
+
 /// The payload's own output (everything when the marker is not there, i.e. `sudo` refused).
 fn payload_output(stdout: &str) -> &str {
     let mut at = 0;
@@ -1299,13 +1317,23 @@ fn as_root(payload: &str, with_password: bool) -> String {
     let payload = &crate::cwd::lf(payload);
     assert!(!payload.contains("ESS_PAYLOAD\n"), "payload must not contain the heredoc terminator");
     // `run` hands this to `sh` over stdin: it is never an argument of a program, which may hold 128 KiB only
+    // The script is kept in a file that root reads: in /tmp, or in memory when the disk has no room for it (a full
+    // disk is just when somebody wants to look at a server). A half-written script is never run.
     format!(
-        r#"t=$(mktemp) || exit 1
-cat > "$t" <<'ESS_PAYLOAD'
+        r#"ess_body() {{ cat <<'ESS_PAYLOAD'
 {payload}ESS_PAYLOAD
+}}
+t=; x=
+for d in "${{TMPDIR:-/tmp}}" /dev/shm /run; do
+  t=$(mktemp "$d/ess.XXXXXX" 2>/dev/null) || {{ t=; continue; }}
+  if [ "$d" != "${{TMPDIR:-/tmp}}" ]; then x=$d; TMPDIR=$d; export TMPDIR; fi
+  ess_body > "$t" 2>/dev/null && break
+  rm -f "$t"; t=
+done
+if [ -z "$t" ]; then echo {FULL}; exit 0; fi
 if [ "$(id -u)" = 0 ]; then echo {ROOT_OUT}; sh "$t" </dev/null 2>&1
 elif ! command -v sudo >/dev/null 2>&1 && command -v doas >/dev/null 2>&1; then doas -n sh -c 'echo; echo {ROOT_OUT}; exec sh "$1" </dev/null' sh "$t" 2>&1
-else LC_ALL=C LANGUAGE=C {sudo} sh -c 'echo; echo {ROOT_OUT}; LC_ALL=$2; LANGUAGE=$3; export LC_ALL LANGUAGE; exec sh "$1" </dev/null' sh "$t" "${{LC_ALL-}}" "${{LANGUAGE-}}" 2>&1; fi
+else LC_ALL=C LANGUAGE=C {sudo} sh -c 'echo; echo {ROOT_OUT}; LC_ALL=$2; LANGUAGE=$3; export LC_ALL LANGUAGE; [ -z "$4" ] || export TMPDIR="$4"; exec sh "$1" </dev/null' sh "$t" "${{LC_ALL-}}" "${{LANGUAGE-}}" "$x" 2>&1; fi
 echo "ESS_RC=$?"
 rm -f "$t"
 "#
@@ -1331,6 +1359,9 @@ pub(crate) async fn run_root(
     let (command, stdin) = root_command(payload, password.as_ref().map(|p| p.as_str()));
     let mut out = run(handle, &command, &stdin, timeout).await?;
     out.stdout = payload_output(&out.stdout).to_string();
+    if has(&out.stdout, FULL) {
+        return Err(Error::Remote("서버의 디스크가 가득 찼거나 파일을 쓸 수 없어 실행하지 않았습니다. 바뀐 것은 없습니다.".into()));
+    }
     let rc = out.stdout.lines().rev().find_map(|l| l.strip_prefix("ESS_RC=")).and_then(|v| v.trim().parse::<i32>().ok());
     let has_marker = out.stdout.lines().any(|l| l.starts_with("ESS_") && !l.starts_with("ESS_RC="));
     if rc == Some(0) || has_marker {
@@ -1570,7 +1601,7 @@ async fn run_change(
     timeouts: Timeouts,
 ) -> Result<ChangeReport> {
     let limit = timeouts.command.max(std::time::Duration::from_secs(60));
-    let out = match run_root(a, &apply_payload(paths, user, change), sudo_password, limit).await? {
+    let out = match run_root(a, &format!("{ROOM}{}", apply_payload(paths, user, change)), sudo_password, limit).await? {
         RootRun::NoAdmin(adm) => return Ok(report(ChangeOutcome::NotApplied, admin_text(&adm))),
         RootRun::Output(o) => o,
     };
@@ -1650,7 +1681,7 @@ pub async fn sshd_apply_unconfirmed(
     let change: Plan = change.into();
     paths.check()?;
     let a = connect(server, key, via, timeouts.connect, false).await?;
-    let out = run_root(&a, &apply_payload(paths, &server.user, &change), sudo_password, timeouts.command.max(std::time::Duration::from_secs(60))).await;
+    let out = run_root(&a, &format!("{ROOM}{}", apply_payload(paths, &server.user, &change)), sudo_password, timeouts.command.max(std::time::Duration::from_secs(60))).await;
     let _ = a.disconnect(russh::Disconnect::ByApplication, "", "en").await;
     Ok(match out? {
         RootRun::NoAdmin(adm) => report(ChangeOutcome::NotApplied, admin_text(&adm)),
@@ -1772,6 +1803,18 @@ mod tests {
         assert!(!Plan::org_lock("/etc/ssh/ess-emergency").unwrap().expected.iter().any(|e| e.starts_with("challengeresponse")));
     }
     use super::*;
+
+    /// As root, or with a `sudo` that asks for nothing: elsewhere there is nothing to see.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_script_reaches_root_when_tmp_cannot_be_written() {
+        let (command, _) = root_command("echo ESS_HELLO\necho \"dir=$(dirname \"$0\")\"\n", None);
+        let out = std::process::Command::new("sh").arg("-c").arg(command).env("TMPDIR", "/nonexistent").output().unwrap();
+        let out = String::from_utf8_lossy(&out.stdout);
+        if out.contains(ROOT_OUT) {
+            assert!(out.contains("ESS_HELLO") && out.contains("dir=/dev/shm") && !out.contains(FULL), "{out}");
+        }
+    }
 
     #[test]
     fn whatever_sudo_prints_before_the_payload_is_cut_away() {

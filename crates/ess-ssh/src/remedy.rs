@@ -483,7 +483,7 @@ async fn file_fix_on(
     verify: bool,
 ) -> Result<ChangeReport> {
     let limit = timeouts.command.max(Duration::from_secs(60));
-    let out = match run_root(a, apply, sudo_password, limit).await? {
+    let out = match run_root(a, &format!("{}{apply}", crate::sshd::ROOM), sudo_password, limit).await? {
         RootRun::NoAdmin(adm) => return Ok(report(ChangeOutcome::NotApplied, admin_text(&adm))),
         RootRun::Output(o) => o,
     };

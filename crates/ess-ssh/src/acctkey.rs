@@ -12,6 +12,7 @@ use crate::sshd::{admin_text, classify_sudo_error, report, valid_login_name, Adm
 use crate::Timeouts;
 use ess_core::model::{Hop, KeyEntry, Server};
 use ess_core::{Error, Result};
+use crate::executor::tty_probe;
 use std::time::Duration;
 use zeroize::Zeroizing;
 
@@ -23,8 +24,16 @@ if [ -z "$home" ] || [ ! -d "$home" ]; then echo ESS_ERR_NOHOME; exit 3; fi
 d="$home/.ssh"; f="$d/authorized_keys"
 if [ ! -d "$d" ]; then mkdir -p "$d" && chown "$u": "$d" && chmod 700 "$d" || { echo ESS_ERR_DIR; exit 4; }; fi
 if [ ! -e "$f" ]; then : > "$f" && chown "$u": "$f" && chmod 600 "$f" || { echo ESS_ERR_FILE; exit 5; }; fi
-if [ -n "$o" ]; then grep -vxF -- "$o" "$f" > "$f.ess-new" || true; cat "$f.ess-new" > "$f"; rm -f "$f.ess-new"; fi
-grep -qxF -- "$n" "$f" || printf "%s\n" "$n" >> "$f"
+fail() { rm -f "$f.ess-new"; echo ESS_ERR_WRITE; exit 6; }
+if [ -n "$o" ]; then grep -vxF -- "$o" "$f" > "$f.ess-new"; [ $? -le 1 ]; else cat "$f" > "$f.ess-new"; fi || fail
+if [ -s "$f.ess-new" ] && [ -n "$(tail -c 1 "$f.ess-new")" ]; then echo >> "$f.ess-new" || fail; fi
+grep -qxF -- "$n" "$f.ess-new" || printf "%s\n" "$n" >> "$f.ess-new" || fail
+# the file is emptied only when the new content surely fits: a full disk leaves it as it was
+if [ "$(cat "$f.ess-new"; echo .)" != "$(cat "$f"; echo .)" ]; then
+  cp "$f.ess-new" "$f.ess-room" 2>/dev/null || { rm -f "$f.ess-room"; fail; }
+  rm -f "$f.ess-room"; cat "$f.ess-new" > "$f" || fail
+fi
+rm -f "$f.ess-new"
 if command -v restorecon >/dev/null 2>&1; then restorecon -R "$d" >/dev/null 2>&1 || true; fi
 if grep -qxF -- "$n" "$f"; then echo ESS_KEY_OK; else echo ESS_ERR_WRITE; exit 6; fi'
 if [ "$(id -u)" = 0 ]; then sh -c "$INNER" sh "$u" "$n" "$o" 2>&1
@@ -159,8 +168,7 @@ pub async fn account_create(server: &Server, login_key: &KeyEntry, via: &[Hop], 
 /// stdin: line 1 = sudo password (may be empty), then one `account:password` line per account to check. The accounts'
 /// password hashes are read once as root; each stored password is hashed the same way (`crypt` of the system, through
 /// perl or python) and compared. Passwords and hashes only travel through pipes and shell variables.
-const VERIFY_SCRIPT: &str = r#"IFS= read -r p
-# musl's getent lists nothing for `shadow` (and says it succeeded): the file itself then
+const VERIFY_SCRIPT: &str = concat!("IFS= read -r p\n", tty_probe!(), r#"# musl's getent lists nothing for `shadow` (and says it succeeded): the file itself then
 RD='x=$(getent shadow 2>/dev/null); if [ -n "$x" ]; then printf "%s\n" "$x"; else cat /etc/shadow; fi'
 if [ "$(id -u)" = 0 ]; then SH=$(sh -c "$RD" 2>/dev/null)
 elif [ -z "$p" ]; then SH=$(sudo -n sh -c "$RD" 2>/dev/null)
@@ -208,7 +216,7 @@ print("ERR" if not o or o.startswith("*") else "OK" if o==h else "NO")' 2>/dev/n
   fi
   echo "ESS_V $u ${r:-ERR}"
 done
-echo ESS_DONE"#;
+echo ESS_DONE"#);
 
 /// What the server says about one stored password.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
@@ -303,8 +311,7 @@ pub async fn account_login_rules(server: &Server, login_key: &KeyEntry, via: &[H
     r
 }
 
-const RULES_SCRIPT: &str = r#"IFS= read -r p
-S=
+const RULES_SCRIPT: &str = concat!("IFS= read -r p\n", tty_probe!(), r#"S=
 for d in /usr/sbin /usr/local/sbin /sbin /usr/bin; do [ -x "$d/sshd" ] && { S="$d/sshd"; break; }; done
 [ -z "$S" ] && S=$(command -v sshd 2>/dev/null)
 if [ -z "$S" ]; then echo ESS_NOSSHD; exit 0; fi
@@ -327,7 +334,7 @@ while IFS= read -r u; do
   echo "ESS_U $u"
   printf '%s\n' "$o"
 done
-echo ESS_DONE"#;
+echo ESS_DONE"#);
 
 fn parse_rules(out: &str) -> Option<Vec<LoginRules>> {
     if out.contains("ESS_NOSSHD") || out.contains("ESS_NOROOT") || !out.contains("ESS_DONE") {
