@@ -1372,6 +1372,7 @@ fn commands(backend: FwBackend, action: &FwAction) -> Result<Vec<String>> {
         (FwBackend::Ufw, FwAction::Enable) => {
             v.push("ports=$(ssh_ports); [ -n \"$ports\" ] || fail ESS_ERR_NOSSHPORT".into());
             v.push(format!("for p in $ports; do {}; done", run("ufw allow \"$p/tcp\"".into())));
+            v.push(UFW_LEFTOVERS.into());
             v.push(run("ufw --force enable".into()));
         }
         (FwBackend::Ufw, FwAction::Disable) => v.push(run("ufw --force disable".into())),
@@ -1417,15 +1418,31 @@ fn commands(backend: FwBackend, action: &FwAction) -> Result<Vec<String>> {
         }
         (FwBackend::Firewalld, FwAction::Enable) => {
             v.push("ports=$(ssh_ports); [ -n \"$ports\" ] || fail ESS_ERR_NOSSHPORT".into());
-            v.push(run("systemctl enable --now firewalld".into()));
+            // two steps: old systemd (Debian 9) ignores `--now` for a service that also has a SysV script
+            v.push(run("systemctl enable firewalld".into()));
+            v.push(run("systemctl start firewalld".into()));
             // Debian 9 says it has started before it can be asked anything
             v.push("_n=0; until firewall-cmd --state >/dev/null 2>&1 || [ \"$_n\" -ge 30 ]; do sleep 1; _n=$((_n+1)); done".into());
             v.push(format!("for p in $ports; do {}; done", run("firewall-cmd --add-port=\"$p/tcp\"".into())));
         }
-        (FwBackend::Firewalld, FwAction::Disable) => v.push(run("systemctl disable --now firewalld".into())),
+        (FwBackend::Firewalld, FwAction::Disable) => {
+            v.push(run("systemctl disable firewalld".into()));
+            v.push(run("systemctl stop firewalld".into()));
+        }
     }
     Ok(v)
 }
+
+/// ufw chains left without the jumps to them (after `iptables -F`): ufw takes them to mean it is up already, sets the
+/// default to drop and adds no way in, so that nothing gets in. They are removed, and ufw builds them afresh.
+const UFW_LEFTOVERS: &str = r#"for _x in iptables:ufw ip6tables:ufw6; do
+  _t=${_x%:*}; _u=${_x#*:}
+  if $_t -S "$_u-before-input" >/dev/null 2>&1 && ! $_t -S INPUT 2>/dev/null | grep -q -e "-j $_u-before-input"; then
+    _c=$($_t -S 2>/dev/null | while read -r _a _n _; do [ "$_a" != -N ] || case "$_n" in ("$_u"-*) echo "$_n";; esac; done)
+    for _n in $_c; do $_t -F "$_n"; done
+    for _n in $_c; do $_t -X "$_n"; done
+  fi
+done >/dev/null 2>&1"#;
 
 fn rollback_body(backend: FwBackend) -> &'static str {
     match backend {
@@ -1891,7 +1908,7 @@ mod tests {
         // enabling allows sshd's ports first
         let en = c(FwBackend::Ufw, &FwAction::Enable);
         assert!(en.find("ufw allow \"$p/tcp\"").unwrap() < en.find("ufw --force enable").unwrap(), "{en}");
-        assert!(c(FwBackend::Firewalld, &FwAction::Enable).contains("systemctl enable --now firewalld"));
+        assert!(c(FwBackend::Firewalld, &FwAction::Enable).contains("systemctl start firewalld"));
         // taking a change back restores the service and its start at boot (a server script: run where there is a shell for it)
         if cfg!(unix) {
             let d = std::env::temp_dir().join(format!("ess-fwd-rb-{}", std::process::id()));
