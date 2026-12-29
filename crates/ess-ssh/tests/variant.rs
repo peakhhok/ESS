@@ -484,7 +484,7 @@ async fn fw_mode(key: &KeyEntry, pw: &str, fp: &str) {
     let toggles = matches!(backend, FwBackend::Ufw | FwBackend::Firewalld);
     // can the server read its firewall again before anything was changed? (firewalld on Debian 10 sometimes can not)
     let reload_first = env("ESS_VAR_RELOAD");
-    // one that is off is left alone: asking a stopped firewalld anything would start it through D-Bus
+    // only one that is running: there is nothing to read again in a firewall that is off
     let own = if toggles && status.active && !reload_first.trim().is_empty() { reload_firewall(&reload_first) } else { (true, String::new()) };
     if !own.0 && which.starts_with("firewalld") {
         // a reload that failed leaves this firewalld unusable: put it back as it was before going on
