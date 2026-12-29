@@ -218,13 +218,10 @@ pkg firewalld > firewalld.log 2>&1
 out "ESSNOTE firewalld package step done at $(cut -d. -f1 /proc/uptime)s"
 if command -v firewall-cmd >/dev/null 2>&1; then
   timeout 90 systemctl start firewalld >/dev/null 2>&1 || rc-service firewalld start >/dev/null 2>&1; sleep 5
-  timeout 90 firewall-cmd --state > fwstate.log 2>&1; rc=$?
-  out "ESSNOTE firewall-cmd --state rc=$rc $(head -c 200 fwstate.log) at $(cut -d. -f1 /proc/uptime)s"
-  if [ $rc != 0 ]; then # just installed, and D-Bus or polkit do not know it yet: what a reboot would do
-    timeout 90 systemctl reload dbus >/dev/null 2>&1; timeout 90 systemctl restart polkit >/dev/null 2>&1; timeout 90 systemctl restart firewalld >/dev/null 2>&1; sleep 10
-    timeout 90 firewall-cmd --state > fwstate.log 2>&1; rc=$?
-    out "ESSNOTE firewall-cmd --state after a restart of its helpers rc=$rc"
-  fi
+  # asked over SSH, the way the app reaches it: under SELinux on RHEL 7 and 8 the answer never gets back to cloud-init
+  fwstate() { timeout 90 ssh -i $W/id -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR root@127.0.0.1 'firewall-cmd --state' > fwstate.log 2>&1 </dev/null; }
+  fwstate; rc=$?
+  out "ESSNOTE firewall-cmd --state over ssh rc=$rc $(head -c 200 fwstate.log) at $(cut -d. -f1 /proc/uptime)s"
   if [ $rc = 0 ]; then
     fw firewalld
   else
