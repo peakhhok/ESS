@@ -2093,14 +2093,14 @@ case "$1" in
 esac
 "#;
 
+// `enable` and `disable` only change the start at boot: on Debian 9 `--now` does nothing for firewalld.
 const FAKE_SYSTEMCTL: &str = r#"#!/bin/sh
 ST='@ST@'
-if [ "$2" = --now ] && [ "$3" = firewalld ]; then
-  case "$1" in
-    enable) : > "$ST/running"; [ -d "$ST/perm" ] && for f in services ports rich; do cp "$ST/perm/$f" "$ST/run/$f" 2>/dev/null; done; exit 0 ;;
-    disable) rm -f "$ST/running"; exit 0 ;;
-  esac
-fi
+[ "$2" = firewalld ] || exit 0
+case "$1" in
+  start) if [ ! -f "$ST/running" ]; then : > "$ST/running"; for f in services ports rich; do cp "$ST/perm/$f" "$ST/run/$f" 2>/dev/null; done; fi ;;
+  stop) rm -f "$ST/running" ;;
+esac
 exit 0
 "#;
 
