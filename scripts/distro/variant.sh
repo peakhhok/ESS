@@ -132,7 +132,7 @@ case "$ESSCOND" in
       elif command -v yum >/dev/null 2>&1; then sed -i '/^override_install_langs/d' /etc/yum.conf; rm -f /etc/rpm/macros.image-language-conf; yum reinstall -y glibc-common sudo passwd coreutils shadow-utils
       elif command -v zypper >/dev/null 2>&1; then pkg glibc-locale glibc-locale-base
       elif command -v apk >/dev/null 2>&1; then pkg musl-locales
-      elif command -v pacman >/dev/null 2>&1; then sed -i '/^NoExtract/d' /etc/pacman.conf; pacman -S --noconfirm glibc; sed -i 's/^#[[:space:]]*ko_KR.UTF-8/ko_KR.UTF-8/' /etc/locale.gen; locale-gen
+      elif command -v pacman >/dev/null 2>&1; then sed -i '/^NoExtract/d' /etc/pacman.conf; pacman -S --noconfirm glibc; sed -i 's/^#[[:space:]]*ko_KR.UTF-8/ko_KR.UTF-8/' /etc/locale.gen; locale-gen; locale -a | grep -qi '^ko_KR' || localedef -i ko_KR -f UTF-8 ko_KR.UTF-8
       fi
       echo 'LANG=ko_KR.UTF-8' > /etc/locale.conf
     } > cond.log 2>&1
@@ -182,7 +182,7 @@ if [ "$ESSCOND" = ko ]; then
   seen="ls: $(probe essu 'ls /nonexistent-ess') | sudo: $(probe essp 'sudo -n true') | passwd: $(probe essu 'passwd -S essu')"
   say "V INFO condition :: LANG=$(probe essu 'printenv LANG') $seen"
   if printf '%s' "$seen" | LC_ALL=C grep -q '[^ -~]'; then say "V INFO messages :: korean"; else say "V INFO messages :: english (no Korean translation on this system)"; fi
-  [ "$(probe essu 'printenv LANG')" = ko_KR.UTF-8 ] || say "V FAIL condition :: LANG did not reach the session"
+  [ "$(probe essu 'printenv LANG')" = ko_KR.UTF-8 ] || say "V FAIL condition :: LANG did not reach the session: $(tail -n 4 cond.log | tr '\n' ' ' | cut -c1-300)"
   command -v faillock >/dev/null 2>&1 && faillock --user essp --reset
 else
   got=$(probe essp 'echo $SHELL')
@@ -201,7 +201,16 @@ run change ""
 grep '^V ' last.txt | grep -v '^V DONE' >> variant.txt
 
 # ---------------- changes: each firewall that can be had here, one at a time ----------------
-fw() { run fw $1; grep '^V ' last.txt | grep -v '^V DONE' >> variant.txt; }
+# what the packet filter and ufw hold, to show that a change the app took back left nothing behind
+rules() { { iptables -S 2>/dev/null; ip6tables -S 2>/dev/null; command -v ufw >/dev/null 2>&1 && { ufw status 2>/dev/null | head -n 1; ufw show added 2>/dev/null; }; } | sort; }
+fw() {
+  rules > rules.before; run fw $1; grep '^V ' last.txt | grep -v '^V DONE' >> variant.txt
+  if grep -q "^V REFUSED fw-$1-enable" last.txt; then
+    rules > rules.after
+    if cmp -s rules.before rules.after; then say "V OK fw-$1-rules-untouched :: the same lines before and after"
+    else say "V INFO fw-$1-left :: $(diff rules.before rules.after | grep '^[<>]' | head -n 12 | tr '\n' ' ' | cut -c1-600)"; fi
+  fi
+}
 systemctl stop firewalld >/dev/null 2>&1
 if command -v nft >/dev/null 2>&1; then
   { nft flush ruleset; nft add table inet filter; nft add chain inet filter input '{ type filter hook input priority 0 ; policy accept ; }'; nft add rule inet filter input tcp dport 22 accept; } > nft.log 2>&1

@@ -464,7 +464,7 @@ async fn fw_mode(key: &KeyEntry, pw: &str, fp: &str) {
     };
     if toggles && !act(n("enable"), FwAction::Enable).await {
         match firewall_status(&essp, key, &[], sudo, t()).await {
-            Ok(s) => step(&n("unchanged"), s.active == status.active && s.rules.len() == status.rules.len(), format!("active={} rules={}", s.active, s.rules.len())),
+            Ok(s) => step(&n("unchanged"), s.active == status.active && s.rules.len() == status.rules.len(), format!("active={}->{} rules={}->{} {}", status.active, s.active, status.rules.len(), s.rules.len(), s.rules.iter().take(12).map(|r| format!("[{} {} {}]", r.to, r.action, r.from)).collect::<Vec<_>>().join(""))),
             Err(e) => step(&n("unchanged"), false, e),
         };
         return;
