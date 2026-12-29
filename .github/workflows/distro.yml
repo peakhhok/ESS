@@ -51,8 +51,8 @@ jobs:
     name: ${{ matrix.label }} ${{ matrix.variant }}
     needs: build
     runs-on: ubuntu-latest
-    # a job under a condition takes 5 to 10 minutes: one that is far over it has hung
-    timeout-minutes: ${{ matrix.variant && 20 || 60 }}
+    # run-vm.sh stops a hung machine under a condition after 8 silent minutes, or 25 in all
+    timeout-minutes: ${{ matrix.variant && 32 || 60 }}
     strategy:
       fail-fast: false
       matrix:

@@ -466,7 +466,10 @@ async fn fw_mode(key: &KeyEntry, pw: &str, fp: &str) {
     let act = |label: String, action: FwAction| {
         let essp = essp.clone();
         async move {
-            match firewall_change(&essp, key, &[], sudo, backend, &action, t()).await {
+            let began = std::time::Instant::now();
+            let done = firewall_change(&essp, key, &[], sudo, backend, &action, t()).await;
+            println!("V INFO took {label} {}s", began.elapsed().as_secs());
+            match done {
                 Ok(c) if c.outcome == ChangeOutcome::Applied => step(&label, true, c.detail),
                 // taken back by the app: the server is as it was (checked below for the switch)
                 Ok(c) if c.outcome != ChangeOutcome::Applied => {

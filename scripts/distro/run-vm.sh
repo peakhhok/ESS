@@ -39,13 +39,21 @@ qemu-system-x86_64 -enable-kvm -cpu "$cpu" -smp 2 -m 4096 -display none -monitor
   -netdev user,id=n0 -device virtio-net-pci,netdev=n0 &
 vm=$!
 t=0
-# a run under a condition ends within 10 minutes: past 15 it has hung
-wait=2700; [ -n "$variant" ] && wait=900
+# a run under a condition takes 5 to 20 minutes, and says every few minutes how far it is (ESSNOTE lines): silent for
+# 8 minutes, it has hung
+wait=2700; [ -n "$variant" ] && wait=1500
+notes=0; heard=0
 while [ $t -lt $wait ] && kill -0 $vm 2>/dev/null; do
   grep -aq ESSDONE console.log && break
   # a machine that has not even started the script after 10 minutes is not going to
   [ $t -ge 600 ] && ! grep -aq ESSSTART console.log && break
+  if [ -n "$variant" ]; then
+    n=$(grep -ac 'ESSSTART\|ESSNOTE' console.log || true)
+    if [ "$n" != "$notes" ]; then notes=$n; heard=$t
+    elif [ $((t-heard)) -ge 480 ] && [ "$notes" != 0 ]; then echo "stalled: nothing new for 480 seconds"; break; fi
+  fi
   sleep 10; t=$((t+10))
 done
+grep -a -o 'ESSNOTE .*' console.log | cut -c1-160 | tail -n 12 || true
 kill $vm $web 2>/dev/null || true
 echo "ran $t seconds"
