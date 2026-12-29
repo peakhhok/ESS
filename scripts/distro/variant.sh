@@ -157,6 +157,11 @@ fi
 # the app's side of the wire: another network, so that what a firewall drops is really dropped
 case "$ESSCOND" in port|hard|noisy|stuck)
   command -v apk >/dev/null 2>&1 && apk add iproute2 > netns.log 2>&1
+  # util-linux before 2.23 (Ubuntu 14.04) has no nsenter: the two forms used here, done by ip netns
+  command -v nsenter >/dev/null 2>&1 || {
+    mkdir -p /var/run/netns; ln -sf /proc/1/ns/net /var/run/netns/esshost
+    printf '#!/bin/sh\ncase "$1" in -t) shift 3; exec ip netns exec esshost "$@" ;; *) shift; exec ip netns exec essout "$@" ;; esac\n' > /usr/local/bin/nsenter
+    chmod 755 /usr/local/bin/nsenter; }
   { ip netns add essout && ip link add essv0 type veth peer name essv1 && ip link set essv1 netns essout && ip addr add 10.99.0.1/24 dev essv0 && ip link set essv0 up \
     && nsenter -n/var/run/netns/essout ip addr add 10.99.0.2/24 dev essv1 && nsenter -n/var/run/netns/essout ip link set essv1 up && nsenter -n/var/run/netns/essout ip link set lo up; } >> netns.log 2>&1 \
     && { HOST=10.99.0.1; IN="nsenter -n/var/run/netns/essout"; } || say "V FAIL outside-network :: $(tail -n 3 netns.log | tr '\n' ' ' | cut -c1-300)" ;;
