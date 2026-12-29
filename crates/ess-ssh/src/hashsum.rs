@@ -85,7 +85,7 @@ impl Browser {
         let mut hashed: std::collections::HashMap<String, HashResult> = std::collections::HashMap::new();
         if !take.is_empty() {
             let script = crate::cwd::lf(&script(&root, &take));
-            let out = crate::executor::run(&*self.session, "sh -s", script.as_bytes(), Duration::from_secs(LIMIT_SECS)).await?;
+            let out = crate::executor::run(&**self.commands(), "sh -s", script.as_bytes(), Duration::from_secs(LIMIT_SECS)).await?;
             if out.code == Some(4) {
                 return Err(Error::Invalid("이 서버에는 sha256sum 명령이 없어 내용을 비교할 수 없습니다".into()));
             }

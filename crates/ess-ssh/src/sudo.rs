@@ -179,7 +179,7 @@ async fn give(ch: &mut Channel<russh::client::Msg>, password: &str) -> Result<()
 }
 
 async fn attempt(h: &Session, password: Option<&str>, root: Option<&str>, terminal: bool, limit: Duration) -> Result<Answer> {
-    let mut ch = h.channel_open_session().await.map_err(remote)?;
+    let mut ch = crate::executor::open_session(h).await.map_err(remote)?;
     if terminal {
         use russh::Pty::*;
         let raw = [ECHO, ICANON, ISIG, IEXTEN, IXON, ICRNL, INLCR, IGNCR, ISTRIP, OPOST].map(|m| (m, 0));
@@ -231,9 +231,10 @@ async fn attempt(h: &Session, password: Option<&str>, root: Option<&str>, termin
         if ended {
             continue;
         }
-        let text = String::from_utf8_lossy(&said);
-        let wrong = sent && asks_again(&text);
-        if let Some(user) = prompted(&text).filter(|_| !wrong && !asked) {
+        let all = String::from_utf8_lossy(&said);
+        let text = own(&all);
+        let wrong = sent && asks_again(text);
+        if let Some(user) = prompted(text).filter(|_| !wrong && !asked) {
             asked = true;
             let server_id = h.identity().split('\n').next().unwrap_or("").to_string();
             if user == "root" {
@@ -262,15 +263,16 @@ async fn attempt(h: &Session, password: Option<&str>, root: Option<&str>, termin
         if wrong || empty_handed {
             ended = true;
             rejected = wrong;
-            if let Some(pid) = process_of(&text) {
+            if let Some(pid) = process_of(text) {
                 end(h, pid, limit).await;
             }
         }
     }
-    let text = String::from_utf8_lossy(&said);
+    let all = String::from_utf8_lossy(&said);
+    let text = own(&all);
     let needs_terminal = !terminal && text.lines().any(|l| l.starts_with("sudo: sorry, you must have a tty"));
     let has_password = sent || password.is_some();
-    let said = judge(&text, code, has_password, asked, sent, rejected);
+    let said = judge(text, code, has_password, asked, sent, rejected);
     Ok(Answer { said: said.filter(|_| !needs_terminal || said == Some(Said::Rejected) || !has_password && asked), needs_terminal: needs_terminal && !rejected && !(!has_password && asked), as_root })
 }
 
@@ -290,6 +292,12 @@ fn judge(text: &str, code: Option<u32>, has_password: bool, asked: bool, sent: b
     }
 }
 
+/// Our command's part of what the server printed: a notice written by the account's startup files comes before it, and
+/// its words ("incorrect password attempts are logged") must not read as an answer of `sudo`.
+fn own(text: &str) -> &str {
+    text.find("ESS-SUDO-PID=").map_or(text, |i| &text[i..])
+}
+
 fn asks_again(text: &str) -> bool {
     let low = text.to_lowercase();
     text.matches(PROMPT).count() >= 2 || AGAIN.iter().any(|w| low.contains(w))
@@ -302,7 +310,7 @@ fn process_of(text: &str) -> Option<u32> {
 /// End the waiting `sudo`. It runs for the login account (its real user id), which may therefore end it.
 async fn end(h: &Session, pid: u32, limit: Duration) {
     let kill = async {
-        let mut ch = h.channel_open_session().await?;
+        let mut ch = crate::executor::open_session(h).await?;
         ch.exec(true, format!("kill -9 {pid}")).await?;
         while let Some(msg) = ch.wait().await {
             if matches!(msg, ChannelMsg::Close) {
@@ -317,6 +325,13 @@ async fn end(h: &Session, pid: u32, limit: Duration) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_notice_printed_at_login_is_not_read_as_an_answer_of_sudo() {
+        let text = "incorrect password attempts are logged, try again later\nESS-SUDO-PID=12\n";
+        assert!(!asks_again(own(text)));
+        assert!(asks_again(own("ESS-SUDO-PID=12\nSorry, try again.\n")));
+    }
 
     #[test]
     fn a_second_question_or_a_refusal_means_wrong() {

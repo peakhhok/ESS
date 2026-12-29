@@ -158,8 +158,8 @@ fi
 case "$ESSCOND" in port|hard|noisy|stuck)
   command -v apk >/dev/null 2>&1 && apk add iproute2 > netns.log 2>&1
   { ip netns add essout && ip link add essv0 type veth peer name essv1 && ip link set essv1 netns essout && ip addr add 10.99.0.1/24 dev essv0 && ip link set essv0 up \
-    && ip netns exec essout ip addr add 10.99.0.2/24 dev essv1 && ip netns exec essout ip link set essv1 up && ip netns exec essout ip link set lo up; } >> netns.log 2>&1 \
-    && { HOST=10.99.0.1; IN="ip netns exec essout"; } || say "V FAIL outside-network :: $(tail -n 3 netns.log | tr '\n' ' ' | cut -c1-300)" ;;
+    && nsenter -n/var/run/netns/essout ip addr add 10.99.0.2/24 dev essv1 && nsenter -n/var/run/netns/essout ip link set essv1 up && nsenter -n/var/run/netns/essout ip link set lo up; } >> netns.log 2>&1 \
+    && { HOST=10.99.0.1; IN="nsenter -n/var/run/netns/essout"; } || say "V FAIL outside-network :: $(tail -n 3 netns.log | tr '\n' ' ' | cut -c1-300)" ;;
 esac
 say "V INFO system :: $PRETTY_NAME | sshd: $(sshd -V 2>&1 | grep -m1 OpenSSH) | sudo: $(sudo -V 2>&1 | head -n 1) | selinux: $(command -v getenforce >/dev/null 2>&1 && getenforce || echo none)"
 
@@ -300,7 +300,8 @@ elif [ "$ESSCOND" = port ]; then
 elif [ "$ESSCOND" = hard ]; then
   um=$(probe essp umask); ex=$(probe essp 'cp /bin/true /tmp/ess-x && /tmp/ess-x && echo ran; rm -f /tmp/ess-x'); su=$(probe essp 'sudo -n true')
   say "V INFO condition :: umask=$um | /tmp: $ex | sudo: $su"
-  case "$um" in *077) ;; *) say "V FAIL condition :: the umask did not take: $um" ;; esac
+  # an sshd without PAM (Alpine) gives a command no other umask than its own
+  case "$um" in *077) ;; *) if [ -f /etc/pam.d/sshd ] || [ -f /usr/lib/pam.d/sshd ]; then say "V FAIL condition :: the umask did not take: $um"; else say "V INFO condition-umask :: $um (sshd without PAM)"; fi ;; esac
   [ "$ex" != ran ] || say "V FAIL condition :: /tmp still runs programs"
   command -v faillock >/dev/null 2>&1 && faillock --user essp --reset
 elif [ "$ESSCOND" = noisy ]; then

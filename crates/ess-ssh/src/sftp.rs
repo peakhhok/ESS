@@ -240,6 +240,62 @@ pub struct UploadRequest<'a> {
 }
 
 /// Connect (through `via`) and start the SFTP subsystem.
+/// The SFTP stream of a server whose startup files print text (a notice in `.bashrc`, which bash also reads for the
+/// `sftp-server` that sshd starts through it). The text arrives before the first reply; that reply starts with its
+/// length, whose first byte is zero, which text never holds. Everything before it is thrown away, once.
+pub(crate) struct SkipNotice<S> {
+    inner: S,
+    started: bool,
+    dropped: usize,
+}
+
+impl<S> SkipNotice<S> {
+    pub(crate) fn new(inner: S) -> Self {
+        Self { inner, started: false, dropped: 0 }
+    }
+}
+
+impl<S: tokio::io::AsyncRead + Unpin> tokio::io::AsyncRead for SkipNotice<S> {
+    fn poll_read(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>, buf: &mut tokio::io::ReadBuf<'_>) -> std::task::Poll<std::io::Result<()>> {
+        use std::task::{ready, Poll};
+        loop {
+            let before = buf.filled().len();
+            ready!(std::pin::Pin::new(&mut self.inner).poll_read(cx, buf))?;
+            if self.started || buf.filled().len() == before {
+                return Poll::Ready(Ok(()));
+            }
+            match buf.filled()[before..].iter().position(|&b| b == 0) {
+                Some(n) => {
+                    self.started = true;
+                    let end = buf.filled().len();
+                    buf.filled_mut().copy_within(before + n..end, before);
+                    buf.set_filled(end - n);
+                    return Poll::Ready(Ok(()));
+                }
+                None => {
+                    self.dropped += buf.filled().len() - before;
+                    buf.set_filled(before);
+                    if self.dropped > 64 * 1024 {
+                        return Poll::Ready(Err(std::io::Error::other("the server keeps sending text where SFTP replies belong")));
+                    }
+                }
+            }
+        }
+    }
+}
+
+impl<S: tokio::io::AsyncWrite + Unpin> tokio::io::AsyncWrite for SkipNotice<S> {
+    fn poll_write(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>, data: &[u8]) -> std::task::Poll<std::io::Result<usize>> {
+        std::pin::Pin::new(&mut self.inner).poll_write(cx, data)
+    }
+    fn poll_flush(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.inner).poll_flush(cx)
+    }
+    fn poll_shutdown(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.inner).poll_shutdown(cx)
+    }
+}
+
 pub(crate) async fn open_sftp(
     server: &Server,
     key: &KeyEntry,
@@ -247,11 +303,11 @@ pub(crate) async fn open_sftp(
     timeouts: Timeouts,
 ) -> Result<(crate::conn::Session, SftpSession)> {
     let session = connect(server, key, via, timeouts.connect, true).await?;
-    let channel = session.channel_open_session().await.map_err(remote)?;
+    let channel = crate::executor::open_session(&session).await.map_err(remote)?;
     channel.request_subsystem(true, "sftp").await.map_err(|_| {
         Error::Remote("이 서버는 SFTP를 지원하지 않습니다 (sshd 설정의 `Subsystem sftp`를 확인하세요)".into())
     })?;
-    let sftp = SftpSession::new(channel.into_stream()).await.map_err(sftp_err)?;
+    let sftp = SftpSession::new(SkipNotice::new(channel.into_stream())).await.map_err(sftp_err)?;
     sftp.set_timeout(60);
     Ok((session, sftp))
 }
@@ -532,6 +588,22 @@ async fn keep_remote_part(sftp: &SftpSession, part: &str, side: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn text_before_the_first_reply_is_thrown_away() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let (mut server, client) = tokio::io::duplex(64);
+        let mut read = SkipNotice::new(client);
+        let sent = tokio::spawn(async move {
+            server.write_all(b"authorized use only\n").await.unwrap();
+            server.write_all(b"second line\n\0\0\0\x05\x02").await.unwrap();
+            server.write_all(b"text\0 and more").await.unwrap();
+        });
+        let mut got = Vec::new();
+        read.read_to_end(&mut got).await.unwrap();
+        sent.await.unwrap();
+        assert_eq!(got, b"\0\0\0\x05\x02text\0 and more");
+    }
 
     #[test]
     fn dest_resolution() {

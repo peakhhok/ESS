@@ -103,6 +103,8 @@ pub struct Browser {
     names: tokio::sync::OnceCell<Names>,
     // Declared after `sftp`: the SFTP channel goes first, then the connection (and jump hosts).
     pub(crate) session: Session,
+    /// A second connection for commands, on a server that allows one session per connection: SFTP holds the first one's.
+    side: Option<Session>,
 }
 
 #[derive(Default)]
@@ -162,7 +164,20 @@ impl Browser {
     pub async fn open(server: &Server, key: &KeyEntry, via: &[Hop], timeouts: Timeouts) -> Result<Browser> {
         let (session, sftp) = open_sftp(server, key, via, timeouts).await?;
         let home = sftp.canonicalize(".").await.map_err(sftp_err)?;
-        Ok(Browser { sftp, home, names: tokio::sync::OnceCell::new(), session })
+        let side = match session.channel_open_session().await {
+            Ok(ch) => {
+                let _ = ch.close().await;
+                None
+            }
+            Err(russh::Error::ChannelOpenFailure(_)) => crate::conn::connect(server, key, via, timeouts.connect, true).await.ok(),
+            Err(_) => None,
+        };
+        Ok(Browser { sftp, home, names: tokio::sync::OnceCell::new(), session, side })
+    }
+
+    /// The connection commands run on.
+    pub(crate) fn commands(&self) -> &Session {
+        self.side.as_ref().unwrap_or(&self.session)
     }
 
     /// The login directory.
@@ -173,6 +188,9 @@ impl Browser {
     pub async fn close(self) {
         let _ = self.sftp.close().await;
         let _ = self.session.disconnect(russh::Disconnect::ByApplication, "", "en").await;
+        if let Some(side) = self.side {
+            let _ = side.disconnect(russh::Disconnect::ByApplication, "", "en").await;
+        }
     }
 
     /// List `path` (`~`, `~/x`, relative to home, or absolute). Symlinks to folders are shown as
@@ -181,7 +199,7 @@ impl Browser {
         let want = resolve_dest(&self.home, path)?;
         let abs = self.sftp.canonicalize(want.clone()).await.map_err(sftp_err)?;
         let dir = self.sftp.read_dir(abs.clone()).await.map_err(sftp_err)?;
-        let names = self.names.get_or_init(|| fetch_names(&self.session)).await;
+        let names = self.names.get_or_init(|| fetch_names(self.commands())).await;
         let mut entries = Vec::new();
         let mut hidden = 0usize;
         for e in dir {

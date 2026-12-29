@@ -15,6 +15,33 @@ use zeroize::Zeroizing;
 
 const OK_MARK: &str = "ESS_OK";
 
+/// Printed by the server just before our command's own output. What the account's startup files wrote first (a notice in
+/// `.bashrc`, which bash reads for a command sent over SSH) ends there, or it would be taken for the answer.
+const BEGINS: &str = "ESS-OUT-BEGINS";
+/// Give up waiting for that line after this much text: something ignores our command line (a forced command).
+const NOTICE_LIMIT: usize = 64 * 1024;
+
+/// Where the command's own output starts: after the [`BEGINS`] line. `None` while that line has not arrived.
+fn after_begins(out: &[u8]) -> Option<usize> {
+    let at = out.windows(BEGINS.len()).position(|w| w == BEGINS.as_bytes())? + BEGINS.len();
+    out[at..].iter().position(|&b| b == b'\n').map(|n| at + n + 1)
+}
+
+/// A new session channel. A server that allows one per connection (`MaxSessions 1`, on hardened servers) frees the
+/// place of the channel just closed a moment after the next one is asked for: asked again, it is given.
+pub(crate) async fn open_session<H>(handle: &Handle<H>) -> std::result::Result<russh::Channel<russh::client::Msg>, russh::Error>
+where
+    H: russh::client::Handler,
+{
+    for wait in [20, 50, 100, 200, 400] {
+        match handle.channel_open_session().await {
+            Err(russh::Error::ChannelOpenFailure(_)) => tokio::time::sleep(std::time::Duration::from_millis(wait)).await,
+            other => return other,
+        }
+    }
+    handle.channel_open_session().await
+}
+
 /// Synchronous facade over an internal tokio runtime, so it plugs into the
 /// thread-based rotation engine. Call it from a blocking context (e.g. Tauri's
 /// `spawn_blocking`), never from inside an async task.
@@ -91,7 +118,7 @@ where
     use tokio::io::AsyncReadExt;
     let late = || Error::Remote("upload timed out".into());
     let mut source = tokio::fs::File::open(file).await.map_err(|x| Error::Invalid(format!("{}: {x}", file.display())))?;
-    let ch = tokio::time::timeout(idle, handle.channel_open_session()).await.map_err(|_| late())?.map_err(remote)?;
+    let ch = tokio::time::timeout(idle, open_session(handle)).await.map_err(|_| late())?.map_err(remote)?;
     ch.exec(true, command).await.map_err(remote)?;
     let (mut from, to) = ch.split();
     // the server's messages are read while the file goes out, so that neither side waits for the other
@@ -176,14 +203,15 @@ where
 {
     let streaming = sink.is_some();
     let work = async {
-        let mut ch = handle.channel_open_session().await.map_err(remote)?;
+        let mut ch = open_session(handle).await.map_err(remote)?;
         if terminal {
             // raw: nothing is echoed back (the password) or translated (line ends, control characters)
             use russh::Pty::*;
             let raw = [ECHO, ICANON, ISIG, IEXTEN, IXON, ICRNL, INLCR, IGNCR, ISTRIP, OPOST].map(|m| (m, 0));
             ch.request_pty(false, "dumb", 80, 24, 0, 0, &raw).await.map_err(remote)?;
         }
-        ch.exec(true, command).await.map_err(remote)?;
+        // every login shell reads this the same way, csh and fish too
+        ch.exec(true, format!("echo {BEGINS}; {command}")).await.map_err(remote)?;
         if !stdin.is_empty() {
             ch.data(stdin).await.map_err(remote)?;
         }
@@ -193,11 +221,24 @@ where
         }
         let (mut out, mut err, mut code) = (Vec::new(), Vec::new(), None);
         let mut end = Vec::<u8>::new();
+        // what came before the command's own output, held back from the sink until the line that ends it
+        let mut held = streaming.then(Vec::<u8>::new);
         loop {
             let msg = if streaming { tokio::time::timeout(timeout, ch.wait()).await.map_err(|_| Error::Remote("command timed out".into()))? } else { ch.wait().await };
             let Some(msg) = msg else { break };
             match msg {
                 ChannelMsg::Data { data } if streaming => {
+                    let data = match held.as_mut() {
+                        Some(h) => {
+                            h.extend_from_slice(&data);
+                            match after_begins(h) {
+                                Some(n) => held.take().map(|h| h[n..].to_vec()).unwrap_or_default(),
+                                None if h.len() > NOTICE_LIMIT => held.take().unwrap_or_default(),
+                                None => continue,
+                            }
+                        }
+                        None => data.to_vec(),
+                    };
                     if let Some(s) = sink.as_mut() {
                         s.data(&data);
                     }
@@ -220,6 +261,21 @@ where
             }
         }
         out.extend_from_slice(&end);
+        match held {
+            // the line never came: all there is to show
+            Some(h) => {
+                if let Some(s) = sink.as_mut() {
+                    s.data(&h);
+                }
+                out = h;
+            }
+            None if !streaming => {
+                if let Some(n) = after_begins(&out) {
+                    out.drain(..n);
+                }
+            }
+            None => {}
+        }
         Ok::<_, Error>(Output {
             code,
             stdout: String::from_utf8_lossy(&out).into_owned(),
@@ -344,6 +400,15 @@ impl RemoteExecutor for SshExecutor {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn text_printed_at_login_ends_where_the_commands_output_begins() {
+        let cut = |s: &str| super::after_begins(s.as_bytes()).map(|n| s[n..].to_string());
+        assert_eq!(cut("ESS-OUT-BEGINS\nhello\n"), Some("hello\n".into()));
+        assert_eq!(cut("authorized use only\nwelcome\nESS-OUT-BEGINS\r\nhello"), Some("hello".into()));
+        assert_eq!(cut("ESS-OUT-BEGINS"), None, "the line is not whole yet");
+        assert_eq!(cut("a notice\n"), None);
+    }
+
     #[test]
     fn the_command_line_reads_the_same_in_every_login_shell() {
         let (line, input) = super::portable("if true; then\n  echo 'a'\nfi\n", b"pw\n", false);

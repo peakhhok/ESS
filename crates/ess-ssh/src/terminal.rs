@@ -102,7 +102,7 @@ pub async fn open_terminal_with(
     let session = connect(server, key, via, timeouts.connect, true).await?;
     let tracking = if options.ensure_tracking { ensure_installed(&session).await } else { Tracking::Skipped };
     let vi = if options.probe_vi { probe_vi(&session, options.fix_vi).await } else { ViState::Skipped };
-    let mut ch = session.channel_open_session().await.map_err(remote)?;
+    let mut ch = crate::executor::open_session(&session).await.map_err(remote)?;
     ch.request_pty(true, "xterm-256color", cols as u32, rows as u32, 0, 0, &[]).await.map_err(remote)?;
     ch.request_shell(true).await.map_err(remote)?;
 

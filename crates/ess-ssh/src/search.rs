@@ -168,7 +168,7 @@ impl Browser {
         let needle = if kind == SearchKind::Name { format!("*{needle}*") } else { needle };
         let script = crate::cwd::lf(&script(&root, &needle, kind));
         let started = Instant::now();
-        let out = crate::executor::run(&*self.session, "sh -s", script.as_bytes(), Duration::from_secs(SERVER_LIMIT_SECS + 10)).await?.stdout;
+        let out = crate::executor::run(&**self.commands(), "sh -s", script.as_bytes(), Duration::from_secs(SERVER_LIMIT_SECS + 10)).await?.stdout;
         let out = out.as_bytes();
         let timed_out = started.elapsed() >= Duration::from_secs(SERVER_LIMIT_SECS - 1);
         let mut hits = match kind {

@@ -634,7 +634,7 @@ async fn files_mode(key: &KeyEntry, pw: &str, fp: &str) {
     let src = local_dir.join("up.txt");
     std::fs::write(&src, "ess-first\n").expect("up.txt");
     let cancel = std::sync::atomic::AtomicBool::new(false);
-    let plan = plan_local(&[src.clone()]).expect("plan");
+    let plan = plan_local(std::slice::from_ref(&src)).expect("plan");
     match upload(&essp, key, &[], &UploadRequest { plan: &plan, dest: &dir, policy: Overwrite::Replace, timeouts: t() }, &cancel, &mut |_| {}).await {
         Ok(r) => step("files-upload", r.uploaded == 1 && r.failed.is_empty(), format!("uploaded={} failed={}", r.uploaded, r.failed.iter().map(|f| f.error.clone()).collect::<Vec<_>>().join(";"))),
         Err(e) => step("files-upload", false, e),
