@@ -218,7 +218,7 @@ pkg firewalld > firewalld.log 2>&1
 out "ESSNOTE firewalld package step done at $(cut -d. -f1 /proc/uptime)s"
 if command -v firewall-cmd >/dev/null 2>&1; then
   if command -v apk >/dev/null 2>&1; then # firewalld talks over D-Bus: Alpine neither has the service scripts nor starts it
-    apk add dbus dbus-openrc firewalld-openrc > dbus.log 2>&1
+    apk add -u libexpat dbus dbus-openrc firewalld-openrc > dbus.log 2>&1 # -u: the image's libexpat is older than the new dbus needs
     mkdir -p /run/openrc /run/dbus; [ -e /run/openrc/softlevel ] || touch /run/openrc/softlevel
     rc-service dbus start >> dbus.log 2>&1
     [ -S /run/dbus/system_bus_socket ] || { dbus-uuidgen --ensure; dbus-daemon --system --fork; } >> dbus.log 2>&1
