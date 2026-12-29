@@ -513,6 +513,15 @@ else say "V SKIP fw-ipt-read :: iptables is not in this distribution"; fi
 } > ufw.log 2>&1
 if command -v ufw >/dev/null 2>&1; then
   ufw --force reset >/dev/null 2>&1; ufw disable >/dev/null 2>&1
+  # DIAG (temporary): why is port 2222 cut off when ufw is switched on a second time
+  if [ "$ESSCOND" = port ]; then
+    diag() { say "V INFO diag-$1 :: $( { iptables -V; iptables -S; echo '# v6'; ip6tables -S | grep -e '^-P' -e ' INPUT '; echo '# user.rules'; grep dport /etc/ufw/user.rules; sshd -T 2>/dev/null | grep '^port '; } 2>&1 | tr '\n' ';' | cut -c1-3500)"; }
+    diag before
+    say "V INFO diag-enable :: $( { ufw allow $PORT/tcp; ufw --force enable; } 2>&1 | tr '\n' ';')"
+    say "V INFO diag-probe :: $(timeout 30 $IN ssh -i $W/id -p $PORT -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "essp@$HOST" 'echo ok' 2>&1 </dev/null | tail -n 1)"
+    diag enabled
+    ufw disable >/dev/null 2>&1; ufw --force reset >/dev/null 2>&1
+  fi
   fw ufw
   ufw disable >/dev/null 2>&1; ufw --force reset >/dev/null 2>&1; nft flush ruleset >/dev/null 2>&1
   { apt-get remove -y ufw || dnf remove -y ufw || zypper -n remove ufw || apk del ufw || pacman -R --noconfirm ufw; } >> ufw.log 2>&1
