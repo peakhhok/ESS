@@ -1854,25 +1854,27 @@ mod tests {
         let en = c(FwBackend::Ufw, &FwAction::Enable);
         assert!(en.find("ufw allow \"$p/tcp\"").unwrap() < en.find("ufw --force enable").unwrap(), "{en}");
         assert!(c(FwBackend::Firewalld, &FwAction::Enable).contains("systemctl enable --now firewalld"));
-        // taking a change back restores the service and its start at boot
-        let d = std::env::temp_dir().join(format!("ess-fwd-rb-{}", std::process::id()));
-        std::fs::create_dir_all(&d).unwrap();
-        for (was, boot, want) in [
-            ("running", "enabled", "enable firewalld\nstart firewalld\nfirewall-cmd --reload\n"),
-            ("running", "disabled", "disable firewalld\nstart firewalld\nfirewall-cmd --reload\n"),
-            ("stopped", "disabled", "stop firewalld\ndisable firewalld\n"),
-            ("stopped", "enabled", "stop firewalld\nenable firewalld\n"),
-        ] {
-            std::fs::write(d.join("was"), was).unwrap();
-            std::fs::write(d.join("boot"), boot).unwrap();
-            std::fs::write(d.join("log"), "").unwrap();
-            let fakes = "systemctl() { echo \"$*\" >> \"$B/log\"; }\nfirewall-cmd() { echo \"firewall-cmd $*\" >> \"$B/log\"; }\n";
-            let script = format!("B='{}'\n{fakes}{}", d.display(), rollback_body(FwBackend::Firewalld));
-            // bash: a plain POSIX shell takes no function named `firewall-cmd`
-            assert!(std::process::Command::new("bash").args(["-c", &script]).status().unwrap().success());
-            assert_eq!(std::fs::read_to_string(d.join("log")).unwrap(), want, "{was} {boot}");
+        // taking a change back restores the service and its start at boot (a server script: run where there is a shell for it)
+        if cfg!(unix) {
+            let d = std::env::temp_dir().join(format!("ess-fwd-rb-{}", std::process::id()));
+            std::fs::create_dir_all(&d).unwrap();
+            for (was, boot, want) in [
+                ("running", "enabled", "enable firewalld\nstart firewalld\nfirewall-cmd --reload\n"),
+                ("running", "disabled", "disable firewalld\nstart firewalld\nfirewall-cmd --reload\n"),
+                ("stopped", "disabled", "stop firewalld\ndisable firewalld\n"),
+                ("stopped", "enabled", "stop firewalld\nenable firewalld\n"),
+            ] {
+                std::fs::write(d.join("was"), was).unwrap();
+                std::fs::write(d.join("boot"), boot).unwrap();
+                std::fs::write(d.join("log"), "").unwrap();
+                let fakes = "systemctl() { echo \"$*\" >> \"$B/log\"; }\nfirewall-cmd() { echo \"firewall-cmd $*\" >> \"$B/log\"; }\n";
+                let script = format!("B='{}'\n{fakes}{}", d.display(), rollback_body(FwBackend::Firewalld));
+                // bash: a plain POSIX shell takes no function named `firewall-cmd`
+                assert!(std::process::Command::new("bash").args(["-c", &script]).status().unwrap().success());
+                assert_eq!(std::fs::read_to_string(d.join("log")).unwrap(), want, "{was} {boot}");
+            }
+            let _ = std::fs::remove_dir_all(&d);
         }
-        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
