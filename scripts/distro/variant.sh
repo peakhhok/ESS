@@ -395,7 +395,7 @@ if [ "$ESSCOND" = stuck ]; then
   # after all of it, what sshd and sudo read is still whole
   S=$(command -v sshd || echo /usr/sbin/sshd); mkdir -p /run/sshd
   if $S -t > conf.log 2>&1 && visudo -c >> conf.log 2>&1; then say "V OK stuck-config-valid :: sshd -t, visudo -c"
-  else say "V FAIL stuck-config-valid :: $(tail -n 3 conf.log | tr '\n' ' ' | cut -c1-300)"; fi
+  else say "V FAIL stuck-config-valid :: $(grep -v 'parsed OK$' conf.log | tail -n 4 | tr '\n' ' ' | cut -c1-300)"; fi
   say "V DONE"
   send variant variant.txt
   out "ESSDONE"
