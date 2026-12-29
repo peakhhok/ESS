@@ -350,7 +350,15 @@ if [ "$ESSCOND" = stuck ]; then
       (: >> /etc/passwd) 2>/dev/null && say "V FAIL $1-setup :: /etc/passwd can still be written: $(tail -n 2 chattr.log | tr '\n' ' ')"
     else
       tune2fs -m 0 $ROOTDEV >/dev/null 2>&1
-      # btrfs takes forever over small writes on a full disk: every fill has its time limit
+      # btrfs takes forever over writes on a full disk (Fedora): take its space without writing first, in ever smaller files
+      if [ "$(stat -f -c %T / 2>/dev/null)" = btrfs ]; then
+        for size in 1G 256M 64M 16M 4M 1M 128K; do
+          k=0; while [ $k -lt 40 ] && timeout 30 fallocate -l $size /ess-fill.$size.$k 2>/dev/null; do k=$((k+1)); done
+          rm -f /ess-fill.$size.$k
+        done
+        out "ESSNOTE space taken at $(cut -d. -f1 /proc/uptime)s"
+      fi
+      # every fill has its time limit
       timeout 300 dd if=/dev/zero of=/ess-fill bs=1M >/dev/null 2>&1; out "ESSNOTE filled with 1M at $(cut -d. -f1 /proc/uptime)s"
       timeout 60 dd if=/dev/zero of=/ess-fill2 bs=4k >/dev/null 2>&1; timeout 60 dd if=/dev/zero of=/ess-fill3 bs=1k >/dev/null 2>&1; timeout 60 sync
       out "ESSNOTE filled with small writes at $(cut -d. -f1 /proc/uptime)s"
@@ -360,6 +368,7 @@ if [ "$ESSCOND" = stuck ]; then
         head -c 100000 /dev/zero > /etc/ess-probe 2>/dev/null; got=$(wc -c < /etc/ess-probe 2>/dev/null)
         [ "${got:-0}" -lt 100000 ] && break
         n=$((n+1)); [ $n -le 20 ] || { say "V FAIL $1-setup :: the disk did not fill"; break; }
+        out "ESSNOTE filling, pass $n at $(cut -d. -f1 /proc/uptime)s"
         # XFS gives back what it had set aside for a file once that file is closed: keep filling with small writes
         rm -f /etc/ess-probe; timeout 60 sync; sleep 2; timeout 30 dd if=/dev/zero of=/ess-fill.$n bs=1k >/dev/null 2>&1; timeout 60 sync
       done
