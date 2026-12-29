@@ -39,8 +39,8 @@ qemu-system-x86_64 -enable-kvm -cpu "$cpu" -smp 2 -m 4096 -display none -monitor
   -netdev user,id=n0 -device virtio-net-pci,netdev=n0 &
 vm=$!
 t=0
-# a run under a condition does the reads twice and every change: it gets twice the time
-wait=2700; [ -n "$variant" ] && wait=5400
+# a run under a condition ends within 10 minutes: past 15 it has hung
+wait=2700; [ -n "$variant" ] && wait=900
 while [ $t -lt $wait ] && kill -0 $vm 2>/dev/null; do
   grep -aq ESSDONE console.log && break
   # a machine that has not even started the script after 10 minutes is not going to

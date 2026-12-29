@@ -51,7 +51,8 @@ jobs:
     name: ${{ matrix.label }} ${{ matrix.variant }}
     needs: build
     runs-on: ubuntu-latest
-    timeout-minutes: ${{ matrix.variant && 110 || 60 }}
+    # a job under a condition takes 5 to 10 minutes: one that is far over it has hung
+    timeout-minutes: ${{ matrix.variant && 20 || 60 }}
     strategy:
       fail-fast: false
       matrix:
@@ -63,7 +64,8 @@ jobs:
         with:
           name: distro-pack
           path: serve
-      - run: |
+      - timeout-minutes: 6 # the runner's mirror now and then stops answering
+        run: |
           sudo apt-get update -q
           sudo apt-get install -y -q qemu-system-x86 qemu-utils cloud-image-utils
       - run: |
