@@ -135,6 +135,8 @@ if [ "$ESSCOND" = speed ]; then
   measure installed-never-started
   systemctl start firewalld >/dev/null 2>&1; sleep 5; systemctl stop firewalld >/dev/null 2>&1
   measure started-then-stopped
+  systemctl start firewalld >/dev/null 2>&1; sleep 5
+  measure running
   say "V DONE"
   send variant variant.txt
   out "ESSDONE"

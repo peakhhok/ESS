@@ -406,14 +406,24 @@ fi
 for _m in $(managers_on); do echo "ESS_MGR=$_m"; done
 for _t in shorewall csf apf awall ferm firehol arno-iptables-firewall SuSEfirewall2; do command -v $_t >/dev/null 2>&1 && echo "ESS_HAVE=$_t"; done
 if command -v firewall-cmd >/dev/null 2>&1; then
-  # firewall-cmd talks to a daemon and can hang (still booting, a stuck D-Bus): the other tools must still be read
-  if timeout 1 true >/dev/null 2>&1; then _t="timeout 15"; elif timeout -t 1 true >/dev/null 2>&1; then _t="timeout -t 15"; else _t=; fi
-  _st=$($_t firewall-cmd --state 2>&1); _rc=$?
-  echo "ESS_FWD_STATE=$(printf '%s\n' "$_st" | head -n 1)"
-  if [ $_rc != 124 ] && [ $_rc != 143 ]; then
-    echo ESS_FWD_SERVICES; $_t firewall-cmd --list-services 2>&1
-    echo ESS_FWD_PORTS; $_t firewall-cmd --list-ports 2>&1
-    echo ESS_FWD_RICH; $_t firewall-cmd --list-rich-rules 2>&1
+  # A stopped firewalld: on Fedora, Arch and EL10 each firewall-cmd call then waits 10 s for a daemon that is not there.
+  # systemd knows at once; a firewalld started by hand (systemd calls it off) is found by its process.
+  _off=
+  if command -v systemctl >/dev/null 2>&1; then
+    case "$(systemctl is-active firewalld 2>/dev/null)" in inactive|failed) grep -qsx firewalld /proc/[0-9]*/comm || _off=1 ;; esac
+  fi
+  if [ -n "$_off" ]; then
+    echo 'ESS_FWD_STATE=not running'
+  else
+    # firewall-cmd talks to a daemon and can hang (still booting, a stuck D-Bus): the other tools must still be read
+    if timeout 1 true >/dev/null 2>&1; then _t="timeout 15"; elif timeout -t 1 true >/dev/null 2>&1; then _t="timeout -t 15"; else _t=; fi
+    _st=$($_t firewall-cmd --state 2>&1); _rc=$?
+    echo "ESS_FWD_STATE=$(printf '%s\n' "$_st" | head -n 1)"
+    if [ $_rc != 124 ] && [ $_rc != 143 ]; then
+      echo ESS_FWD_SERVICES; $_t firewall-cmd --list-services 2>&1
+      echo ESS_FWD_PORTS; $_t firewall-cmd --list-ports 2>&1
+      echo ESS_FWD_RICH; $_t firewall-cmd --list-rich-rules 2>&1
+    fi
   fi
   echo ESS_FWD_END
 fi
@@ -2171,6 +2181,24 @@ mod tests {
     fn sh(script: &str) -> String {
         let o = std::process::Command::new("sh").arg("-c").arg(script).output().unwrap();
         String::from_utf8_lossy(&o.stdout).to_string() + &String::from_utf8_lossy(&o.stderr)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_stopped_firewalld_is_not_asked_over_dbus() {
+        // each call to a stopped firewalld takes 10 s on Fedora, Arch and EL10
+        let b = boxed(90);
+        let bin = b.paths.bin_dir.clone();
+        std::fs::write(format!("{bin}/firewall-cmd"), "#!/bin/sh\necho \"$1\" >> \"$(dirname \"$0\")/asked\"\necho running\n").unwrap();
+        for (unit, asked) in [("inactive", false), ("failed", false), ("active", true), ("activating", true), ("", true)] {
+            std::fs::write(format!("{bin}/systemctl"), format!("#!/bin/sh\n[ \"$1\" = is-active ] && echo {unit}\nexit 0\n")).unwrap();
+            std::process::Command::new("chmod").args(["+x", &format!("{bin}/firewall-cmd"), &format!("{bin}/systemctl")]).status().unwrap();
+            let _ = std::fs::remove_file(format!("{bin}/asked"));
+            let out = sh(&status_script(&b.paths));
+            assert_eq!(std::path::Path::new(&format!("{bin}/asked")).exists(), asked, "{unit}: {out}");
+            let state = if asked { "ESS_FWD_STATE=running" } else { "ESS_FWD_STATE=not running" };
+            assert!(out.lines().any(|l| l == state) && out.lines().any(|l| l == "ESS_FWD_END"), "{unit}: {out}");
+        }
     }
 
     // the script runs on Linux servers only; a Windows git-bash cannot take a drive path (`D:\...`) in PATH, so stub commands are not found there

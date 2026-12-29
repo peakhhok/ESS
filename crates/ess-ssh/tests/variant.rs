@@ -536,6 +536,9 @@ async fn speed_mode(key: &KeyEntry, pw: &str, fp: &str) {
             Err(e) => println!("V INFO took {which}-read{i} {took:.1}s error: {}", one_line(&e.to_string())),
         }
     }
+    let began = std::time::Instant::now();
+    let r = security_report(&essp, key, &[], Some(pw), t()).await;
+    println!("V INFO took {which}-report {:.1}s ok={}", began.elapsed().as_secs_f32(), r.is_ok());
 }
 
 #[tokio::test(flavor = "multi_thread")]

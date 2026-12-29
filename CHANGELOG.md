@@ -10,6 +10,7 @@
 - 방화벽 `ufw` 켜기가 실패해 되돌릴 때(일부 커널 모듈이 없는 서버, 예: Oracle Linux 9) ufw 의 빈 체인이 iptables 에 남던 것을 지웁니다.
 - `perl`·`python3` 가 없는 RHEL 8 계열(Rocky 8, Oracle Linux 8)에서도 보관한 비밀번호를 확인할 수 있습니다.
 - firewalld 끄기가 중간에 실패해도(Debian 9, Ubuntu 16.04) 부팅 시 자동 시작 설정이 꺼진 채 남지 않고 원래대로 되돌립니다.
+- firewalld 가 설치돼 있고 꺼진 서버(Fedora, Arch, Rocky 10 등)에서 방화벽 화면과 보안 리포트가 약 40초 늦던 문제를 고쳤습니다.
 - 로그인 셸이 csh/tcsh 인 계정도 계정 정보의 명령 기록(`~/.history`)이 보입니다.
 
 ## 1.34.1 (계정 표 버튼과 sudo-rs 안내 수정)
