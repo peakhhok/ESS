@@ -88,7 +88,9 @@ mkdir -p /run/sshd
 # the usual way in for the checks: root with a key, accounts with a key or the password
 reload() { systemctl reload sshd 2>/dev/null || systemctl reload ssh 2>/dev/null || service ssh reload 2>/dev/null || service sshd reload 2>/dev/null || rc-service sshd reload 2>/dev/null; sleep 2; }
 top() { # a line put first in sshd_config wins over what follows
-  sed -i "1i $1" /etc/ssh/sshd_config
+  # openSUSE Leap 16 keeps its sshd_config in /usr/etc: a drop-in of our own there
+  if [ -f /etc/ssh/sshd_config ]; then sed -i "1i $1" /etc/ssh/sshd_config
+  else mkdir -p /etc/ssh/sshd_config.d && echo "$1" >> /etc/ssh/sshd_config.d/99-ess-test.conf; fi
 }
 # password logins on, as on a server that allows them: in the lines that say otherwise, so that the app's own setting
 # can still override it (cloud images switch them off)

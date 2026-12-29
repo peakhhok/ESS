@@ -308,6 +308,24 @@ fn applied(name: &str, r: ess_core::Result<ChangeReport>) -> bool {
     }
 }
 
+async fn ssh_settings(essp: &Server, key: &KeyEntry, pw: &str, sudo: Option<&str>, name: &str, fp: &str) {
+    applied("ssh-login-method-key", sshd_login_method(essp, key, &[], sudo, name, Some(LoginMethod::Key), t()).await);
+    applied("ssh-login-method-undo", sshd_login_method(essp, key, &[], sudo, name, None, t()).await);
+    applied("ssh-set", sshd_set(essp, key, &[], sudo, &[("MaxAuthTries".to_string(), "5".to_string())], t()).await);
+    match sshd_status(essp, key, &[], sudo, t()).await {
+        Ok(s) => step("ssh-set-took", s.effective.iter().flatten().any(|(k, v)| k == "maxauthtries" && v == "5"), "maxauthtries"),
+        Err(e) => step("ssh-set-took", false, e),
+    };
+    applied("ssh-password-off", sshd_change(essp, key, &[], sudo, SshdChange::PasswordLoginOff, t()).await);
+    let pwkey = new_password_entry("pw", pw, 1_700_000_000).expect("password entry");
+    step("ssh-password-off-took", check_login(&server_for("essp", &pwkey, fp), &pwkey, &[], t()).await.is_err(), "password login refused");
+    reset_faillock();
+    applied("ssh-password-on", sshd_change(essp, key, &[], sudo, SshdChange::PasswordLoginOn, t()).await);
+    let r = check_login(&server_for("essp", &pwkey, fp), &pwkey, &[], t()).await;
+    step("ssh-password-on-took", r.is_ok(), r.err().unwrap_or_default());
+    applied("ssh-revert", sshd_change(essp, key, &[], sudo, SshdChange::Revert, t()).await);
+}
+
 async fn change_mode(key: &KeyEntry, pw: &str, fp: &str) {
     let essp = server_for("essp", key, fp);
     let name = "essvar1";
@@ -386,22 +404,20 @@ async fn change_mode(key: &KeyEntry, pw: &str, fp: &str) {
     };
 
     // ---- SSH settings (the account's login method is one of them)
-    applied("ssh-login-method-key", sshd_login_method(&essp, key, &[], sudo, name, Some(LoginMethod::Key), t()).await);
-    applied("ssh-login-method-undo", sshd_login_method(&essp, key, &[], sudo, name, None, t()).await);
-    applied("ssh-set", sshd_set(&essp, key, &[], sudo, &[("MaxAuthTries".to_string(), "5".to_string())], t()).await);
-    match sshd_status(&essp, key, &[], sudo, t()).await {
-        Ok(s) => step("ssh-set-took", s.effective.iter().flatten().any(|(k, v)| k == "maxauthtries" && v == "5"), "maxauthtries"),
-        Err(e) => step("ssh-set-took", false, e),
-    };
-    applied("ssh-password-off", sshd_change(&essp, key, &[], sudo, SshdChange::PasswordLoginOff, t()).await);
-    let pwkey = new_password_entry("pw", pw, 1_700_000_000).expect("password entry");
-    step("ssh-password-off-took", check_login(&server_for("essp", &pwkey, fp), &pwkey, &[], t()).await.is_err(), "password login refused");
-    reset_faillock();
-    applied("ssh-password-on", sshd_change(&essp, key, &[], sudo, SshdChange::PasswordLoginOn, t()).await);
-    let r = check_login(&server_for("essp", &pwkey, fp), &pwkey, &[], t()).await;
-    step("ssh-password-on-took", r.is_ok(), r.err().unwrap_or_default());
-    applied("ssh-revert", sshd_change(&essp, key, &[], sudo, SshdChange::Revert, t()).await);
-
+    if std::path::Path::new("/etc/ssh/sshd_config").exists() {
+        ssh_settings(&essp, key, pw, sudo, name, fp).await;
+    } else {
+        // openSUSE Leap 16 (/usr/etc/ssh): the app must say so and leave the server alone
+        match sshd_set(&essp, key, &[], sudo, &[("MaxAuthTries".to_string(), "5".to_string())], t()).await {
+            Ok(c) if c.outcome == ChangeOutcome::NotApplied => {
+                println!("V REFUSED ssh-settings :: {}", one_line(&c.detail));
+                step("ssh-unchanged", !local("ls /etc/ssh/sshd_config.d/00-ess.conf >/dev/null 2>&1"), "nothing written");
+            }
+            other => {
+                step("ssh-settings", false, format!("{:?}", other.map(|c| c.detail)));
+            }
+        }
+    }
     // ---- lock, unlock, delete
     let _ = &target;
     for (label, action, login) in [
