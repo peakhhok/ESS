@@ -77,7 +77,7 @@ pub struct SshdStatus {
 }
 
 /// Everything is read-only. No single quote may appear (the script is passed as `sh -c '...'`).
-const STATUS_SCRIPT: &str = r#"LC_ALL=C; export LC_ALL
+const STATUS_SCRIPT: &str = r#"LC_ALL=C; LANGUAGE=C; export LC_ALL LANGUAGE
 PATH="$PATH:/usr/sbin:/sbin:/usr/local/sbin"
 S=$(command -v sshd 2>/dev/null)
 if [ -z "$S" ]; then echo ESS_NO_SSHD; exit 0; fi
@@ -1013,7 +1013,7 @@ const RELOAD_FN: &str = r#"reload_sshd() {
 "#;
 
 /// Common start of every root payload.
-const PRELUDE: &str = r#"LC_ALL=C; export LC_ALL
+const PRELUDE: &str = r#"LC_ALL=C; LANGUAGE=C; export LC_ALL LANGUAGE
 PATH="$PATH:/usr/sbin:/sbin:/usr/local/sbin"
 CONF='@CONF@'; D='@DIR@'; B='@BACKUP@'; SARGS='@SARGS@'; PIDFILE='@PIDFILE@'; DELAY='@DELAY@'
 USERNAME='@USER@'
@@ -1292,6 +1292,7 @@ fn payload_output(stdout: &str) -> &str {
 /// With a password `sudo -S` reads it from stdin. Without one `sudo -n` is used: it works where sudo asks for nothing and
 /// otherwise fails at once, without ever counting as a wrong password (pam_faillock would lock the account after a few).
 fn as_root(payload: &str, with_password: bool) -> String {
+    // `sudo` itself speaks C (its refusals are told apart by their words); the payload gets the server's language back
     let sudo = if with_password { r#"sudo -S -k -p """# } else { "sudo -n" };
     // The scripts that are compiled in with `include_str!` keep the line ends of the checkout. On a Windows checkout
     // that is `\r\n`, and a shell on the server then fails on every line ("$'\r': command not found", "syntax error near `do\r`").
@@ -1304,7 +1305,7 @@ cat > "$t" <<'ESS_PAYLOAD'
 {payload}ESS_PAYLOAD
 if [ "$(id -u)" = 0 ]; then echo {ROOT_OUT}; sh "$t" </dev/null 2>&1
 elif ! command -v sudo >/dev/null 2>&1 && command -v doas >/dev/null 2>&1; then doas -n sh -c 'echo; echo {ROOT_OUT}; exec sh "$1" </dev/null' sh "$t" 2>&1
-else {sudo} sh -c 'echo; echo {ROOT_OUT}; exec sh "$1" </dev/null' sh "$t" 2>&1; fi
+else LC_ALL=C LANGUAGE=C {sudo} sh -c 'echo; echo {ROOT_OUT}; LC_ALL=$2; LANGUAGE=$3; export LC_ALL LANGUAGE; exec sh "$1" </dev/null' sh "$t" "${{LC_ALL-}}" "${{LANGUAGE-}}" 2>&1; fi
 echo "ESS_RC=$?"
 rm -f "$t"
 "#

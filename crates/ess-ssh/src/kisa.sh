@@ -6,7 +6,7 @@
 #   =key value   a fact for the judgement
 # and `=ok 1` is printed only when the item ran to its end.
 # Plain sh (dash, bash, busybox ash), no awk: a minimal image may not have it.
-LC_ALL=C; export LC_ALL
+LC_ALL=C; LANGUAGE=C; export LC_ALL LANGUAGE
 PATH="$PATH:/usr/sbin:/sbin:/usr/local/sbin:/usr/local/bin"
 have() { command -v "$1" >/dev/null 2>&1; }
 if timeout 1 true >/dev/null 2>&1; then T="timeout 20"; TF="timeout 90"; elif timeout -t 1 true >/dev/null 2>&1; then T="timeout -t 20"; TF="timeout -t 90"; else T=; TF=; fi

@@ -368,7 +368,7 @@ pub fn firewall_script_by_hand() -> String {
 
 fn status_script(paths: &FwPaths) -> String {
     paths.fill(
-        r#"LC_ALL=C; export LC_ALL
+        r#"LC_ALL=C; LANGUAGE=C; export LC_ALL LANGUAGE
 PATH="@BIN@$PATH:/usr/sbin:/sbin:/usr/local/sbin"; export PATH
 SSHPORTS='@SSHPORTS@'
 @NFTNUMERIC@
@@ -960,7 +960,7 @@ const STALE_PENDING: &str = r#"if [ -f "$B/pending" ]; then
 fi
 "#;
 
-const PRELUDE: &str = r#"LC_ALL=C; export LC_ALL
+const PRELUDE: &str = r#"LC_ALL=C; LANGUAGE=C; export LC_ALL LANGUAGE
 PATH="@BIN@$PATH:/usr/sbin:/sbin:/usr/local/sbin"; export PATH
 B='@BACKUP@'; UFWDIR='@UFWDIR@'; DELAY='@DELAY@'; SSHPORTS='@SSHPORTS@'
 # The rule files are not always in /etc/ufw: Fedora's and EPEL's ufw keep them in /var/lib/ufw, ufw before 0.35

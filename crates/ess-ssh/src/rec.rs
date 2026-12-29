@@ -22,7 +22,7 @@ pub(crate) const DATA: &str = "/var/lib/ess-rec";
 pub const KEEP_DAYS: u64 = 14;
 
 /// What a server can do and what is already there (read as the login user).
-const STATUS: &str = r#"export LC_ALL=C
+const STATUS: &str = r#"export LC_ALL=C LANGUAGE=C
 echo "ESS_NOW=$(date +%s 2>/dev/null)"
 [ -x /usr/local/bin/ess-rec ] && echo ESS_REC_INSTALLED=1
 id ess-rec >/dev/null 2>&1 && echo ESS_REC_USER=1
@@ -125,7 +125,7 @@ pub struct RecChange {
 pub(crate) fn install_payload() -> String {
     assert!(!REC_SH.contains("ESS_REC_SH_EOF"));
     format!(
-        r##"export LC_ALL=C
+        r##"export LC_ALL=C LANGUAGE=C
 PATH="$PATH:/usr/sbin:/sbin:/usr/local/sbin"
 echo ESS_BEGIN
 RUN=$( {{ ps -eo comm= 2>/dev/null || ps -o comm= 2>/dev/null; }} | grep -cE '^(cron|crond|fcron|dcron)$')
@@ -194,7 +194,7 @@ echo "ESS_REC_DONE=$SCHED"
 /// The shell that removes the recorder (and its data unless `keep_data`). Safe to run twice.
 pub(crate) fn remove_payload(keep_data: bool) -> String {
     format!(
-        r##"export LC_ALL=C
+        r##"export LC_ALL=C LANGUAGE=C
 PATH="$PATH:/usr/sbin:/sbin:/usr/local/sbin"
 echo ESS_BEGIN
 if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then

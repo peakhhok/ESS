@@ -2,7 +2,7 @@
 # Everything that is changed is first noted in an undo list, so that the whole change can be taken back.
 # Plain sh (dash, bash, busybox ash), no awk. Markers: ESS_DID what changed, ESS_SKIP what was left alone,
 # ESS_APPLIED + ESS_TXN <folder> (waiting for ESS to confirm), ESS_NOTHING, ESS_ERR_BACKUP.
-LC_ALL=C; export LC_ALL
+LC_ALL=C; LANGUAGE=C; export LC_ALL LANGUAGE
 PATH="$PATH:/usr/sbin:/sbin:/usr/local/sbin:/usr/local/bin"
 umask 022
 have() { command -v "$1" >/dev/null 2>&1; }

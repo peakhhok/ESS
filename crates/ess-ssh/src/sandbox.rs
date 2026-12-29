@@ -335,7 +335,7 @@ pub fn setup_script(port: u16, public_key: &str) -> Result<String> {
         return Err(Error::Invalid("unusable public key".into()));
     }
     Ok(format!(
-        r##"LC_ALL=C; export LC_ALL
+        r##"LC_ALL=C; LANGUAGE=C; export LC_ALL LANGUAGE
 PORT={port}; U={SANDBOX_USER}; KEY='{public_key}'
 pm() {{ if command -v apt-get >/dev/null 2>&1; then echo apt; elif command -v dnf >/dev/null 2>&1; then echo dnf; elif command -v yum >/dev/null 2>&1; then echo yum; elif command -v apk >/dev/null 2>&1; then echo apk; elif command -v zypper >/dev/null 2>&1; then echo zypper; elif command -v pacman >/dev/null 2>&1; then echo pacman; else echo none; fi; }}
 LOG=/tmp/ess-setup.log; : > "$LOG" 2>/dev/null

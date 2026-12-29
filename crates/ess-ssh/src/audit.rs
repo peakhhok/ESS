@@ -124,7 +124,7 @@ pub fn facts_script() -> &'static str {
 }
 
 pub(crate) const SCRIPT: &str = concat!(
-r##"LC_ALL=C; export LC_ALL
+r##"LC_ALL=C; LANGUAGE=C; export LC_ALL LANGUAGE
 PATH="$PATH:/usr/sbin:/sbin:/usr/local/sbin:/usr/local/bin"
 have() { command -v "$1" >/dev/null 2>&1; }
 # a command that hangs (a slow journal, a stuck mount, systemd still starting) must not stop the whole check

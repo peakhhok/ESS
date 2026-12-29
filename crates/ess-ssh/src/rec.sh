@@ -9,7 +9,7 @@
 # cpu_* and rx/tx are running totals (the reader works out rates from two lines). disks = mount:used_kb:total_kb;...
 # top_cpu = name:percent (100 = one core, over the last run), top_mem = name:MB. Names only, never command lines.
 # The variables below are overridden by the tests only.
-export LC_ALL=C
+export LC_ALL=C LANGUAGE=C
 P=${ESS_REC_PROC:-/proc}
 S=${ESS_REC_SYS:-/sys}
 D=${ESS_REC_DIR:-/var/lib/ess-rec}

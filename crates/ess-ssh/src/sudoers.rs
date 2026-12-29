@@ -474,7 +474,7 @@ fn parse_status(out: &str) -> SudoStatus {
 
 fn status_payload(login: &str) -> String {
     format!(
-        r#"LC_ALL=C; export LC_ALL
+        r#"LC_ALL=C; LANGUAGE=C; export LC_ALL LANGUAGE
 PATH="$PATH:/usr/sbin:/sbin:/usr/local/sbin"
 echo "ESS_UID=$(id -u)"
 echo "ESS_LOGIN={login}"
@@ -520,7 +520,7 @@ echo ESS_DONE
 /// Shared first part of every change: the setup must be usable and valid before we touch it.
 fn guard_payload(login: &str) -> String {
     format!(
-        r#"LC_ALL=C; export LC_ALL
+        r#"LC_ALL=C; LANGUAGE=C; export LC_ALL LANGUAGE
 PATH="$PATH:/usr/sbin:/sbin:/usr/local/sbin"
 SD='{DIR}'; BK='{BACKUP_DIR}'; LU='{login}'
 command -v visudo >/dev/null 2>&1 || {{ echo ESS_ERR_NOVISUDO; exit 0; }}

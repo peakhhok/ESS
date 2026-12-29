@@ -107,7 +107,7 @@ fn num(s: &str) -> Option<u64> {
 
 // ---- CPU -------------------------------------------------------------------------------------------
 
-const CPU_SCRIPT: &str = r#"LC_ALL=C; export LC_ALL
+const CPU_SCRIPT: &str = r#"LC_ALL=C; LANGUAGE=C; export LC_ALL LANGUAGE
 echo ESS_LSCPU; lscpu 2>/dev/null
 echo ESS_CPUINFO; grep -E '^(model name|cpu MHz|Hardware|Model)' /proc/cpuinfo 2>/dev/null | head -n 400
 echo ESS_LOADAVG; cat /proc/loadavg 2>/dev/null
@@ -245,7 +245,7 @@ pub(crate) fn parse_cpu(out: &str) -> DetailReport {
 
 // ---- memory ----------------------------------------------------------------------------------------
 
-const MEM_SCRIPT: &str = r#"LC_ALL=C; export LC_ALL
+const MEM_SCRIPT: &str = r#"LC_ALL=C; LANGUAGE=C; export LC_ALL LANGUAGE
 echo ESS_MEMINFO; cat /proc/meminfo 2>/dev/null
 echo ESS_SWAPS; cat /proc/swaps 2>/dev/null
 echo ESS_PSI; cat /proc/pressure/memory 2>/dev/null
@@ -432,7 +432,7 @@ pub(crate) fn parse_mem(out: &str) -> DetailReport {
 
 // ---- temperatures ----------------------------------------------------------------------------------
 
-const TEMP_SCRIPT: &str = r#"LC_ALL=C; export LC_ALL
+const TEMP_SCRIPT: &str = r#"LC_ALL=C; LANGUAGE=C; export LC_ALL LANGUAGE
 echo ESS_HWMON
 for h in /sys/class/hwmon/hwmon*; do
   [ -d "$h" ] || continue
@@ -536,7 +536,7 @@ pub(crate) fn parse_temp(out: &str) -> DetailReport {
 
 // ---- network ---------------------------------------------------------------------------------------
 
-const NET_SCRIPT: &str = r#"LC_ALL=C; export LC_ALL
+const NET_SCRIPT: &str = r#"LC_ALL=C; LANGUAGE=C; export LC_ALL LANGUAGE
 PATH="$PATH:/usr/sbin:/sbin"; export PATH
 echo ESS_IFACES
 for d in /sys/class/net/*; do
@@ -727,7 +727,7 @@ fn port_of(addr: &str) -> u32 {
 
 fn process_script(pid: u32) -> String {
     format!(
-        r#"LC_ALL=C; export LC_ALL
+        r#"LC_ALL=C; LANGUAGE=C; export LC_ALL LANGUAGE
 PATH="$PATH:/usr/sbin:/sbin"; export PATH
 P={pid}; d=/proc/$P
 [ -d "$d" ] || {{ echo ESS_GONE; exit 0; }}

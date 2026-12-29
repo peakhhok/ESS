@@ -68,6 +68,8 @@ mkuser() {
   keyfor "$1"
 }
 mkuser essu; mkuser essp; mkuser essn
+# something to show in the account's history
+printf 'ls -l\nuname -a\n' > "$(home_of essu)/.bash_history"; chown essu "$(home_of essu)/.bash_history"
 rm -f /root/.ssh/authorized_keys; keyfor root
 grep -q '^root:!' /etc/shadow && sed -i 's/^root:![^:]*:/root:*:/' /etc/shadow
 mkdir -p /etc/sudoers.d
@@ -79,7 +81,12 @@ reload() { systemctl reload sshd 2>/dev/null || systemctl reload ssh 2>/dev/null
 top() { # a line put first in sshd_config wins over what follows
   sed -i "1i $1" /etc/ssh/sshd_config
 }
-top 'PasswordAuthentication yes'
+# password logins on, as on a server that allows them: in the lines that say otherwise, so that the app's own setting
+# can still override it (cloud images switch them off)
+if ! sshd -T 2>/dev/null | grep -qix 'passwordauthentication yes'; then
+  sed -i 's/^[[:space:]]*PasswordAuthentication[[:space:]].*/PasswordAuthentication yes/' /etc/ssh/sshd_config /etc/ssh/sshd_config.d/*.conf 2>/dev/null
+  sshd -T 2>/dev/null | grep -qix 'passwordauthentication yes' || top 'PasswordAuthentication yes'
+fi
 case "$(sshd -T 2>/dev/null | grep -i '^permitrootlogin')" in *" no") top 'PermitRootLogin prohibit-password' ;; esac
 reload >/dev/null
 

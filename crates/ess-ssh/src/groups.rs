@@ -52,7 +52,7 @@ pub struct GroupsReport {
     pub first_normal: u32,
 }
 
-const GROUPS_SCRIPT: &str = r#"export LC_ALL=C
+const GROUPS_SCRIPT: &str = r#"export LC_ALL=C LANGUAGE=C
 PATH="$PATH:/usr/sbin:/sbin"
 san() { sed 's/^ESS_/ESS-/' | cut -c1-4000 | head -n 20000; }
 echo ESS_GROUPS
@@ -157,7 +157,7 @@ impl GroupAction {
 /// Shell text shared by every action: who is who, and what is refused.
 fn prelude(login: &str) -> String {
     format!(
-        r#"export LC_ALL=C
+        r#"export LC_ALL=C LANGUAGE=C
 PATH="$PATH:/usr/sbin:/sbin"
 LOGIN={login}
 gent() {{ getent group "$1" 2>/dev/null || grep "^$1:" /etc/group 2>/dev/null | head -1; }}
@@ -315,7 +315,7 @@ pub struct FsMount {
     pub percent: u32,
 }
 
-const DF_SCRIPT: &str = r#"export LC_ALL=C
+const DF_SCRIPT: &str = r#"export LC_ALL=C LANGUAGE=C
 PATH="$PATH:/usr/sbin:/sbin"
 echo ESS_DF
 df -kP 2>/dev/null | head -n 400 | cut -c1-600
@@ -371,7 +371,7 @@ pub struct DirSizes {
 
 fn dir_script(dir: &str) -> String {
     format!(
-        r#"export LC_ALL=C
+        r#"export LC_ALL=C LANGUAGE=C
 PATH="$PATH:/usr/sbin:/sbin"
 D={d}
 cd -- "$D" 2>/dev/null || {{ echo "ESS_D_ERR=열 수 없는 폴더입니다"; echo ESS_D_END; exit 0; }}

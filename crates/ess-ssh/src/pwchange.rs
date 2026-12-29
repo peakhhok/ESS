@@ -23,8 +23,8 @@ use zeroize::Zeroizing;
 /// stdin: line 1 = sudo password (may be empty), line 2 = `user:password`.
 const SCRIPT: &str = r#"IFS= read -r p; IFS= read -r l
 if [ "$(id -u)" = 0 ]; then printf '%s\n' "$l" | chpasswd 2>&1
-elif [ -z "$p" ]; then printf '%s\n' "$l" | sudo -n chpasswd 2>&1
-else printf '%s\n%s\n' "$p" "$l" | sudo -S -k -p "
+elif [ -z "$p" ]; then printf '%s\n' "$l" | LC_ALL=C LANGUAGE=C sudo -n chpasswd 2>&1
+else printf '%s\n%s\n' "$p" "$l" | LC_ALL=C LANGUAGE=C sudo -S -k -p "
 " chpasswd 2>&1
 fi
 echo "ESS_RC=$?""#;

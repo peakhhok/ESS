@@ -18,7 +18,7 @@ pub(crate) fn sq(s: &str) -> String {
 }
 
 /// The common start of every payload.
-const HEAD: &str = r#"export LC_ALL=C
+const HEAD: &str = r#"export LC_ALL=C LANGUAGE=C
 PATH="$PATH:/usr/sbin:/sbin:/usr/local/sbin:/usr/local/bin"
 echo ESS_BEGIN
 "#;

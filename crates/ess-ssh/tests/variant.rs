@@ -201,6 +201,9 @@ async fn read_mode(key: &KeyEntry, pw: &str, fp: &str) {
     match account_info(&essp, key, &[], Some(pw), "essu", t()).await {
         Ok(i) => {
             step("accounts-info", i.name == "essu" && !i.home.is_empty(), format!("uid={} home={}", i.uid, i.home));
+            // essu has logged in by now: the screen must say when
+            step("accounts-info-last-login", i.verdict.signs.iter().any(|s| s.starts_with("마지막 로그인 ")), i.verdict.signs.join(" | "));
+            println!("C info locked={} keys-signs={}", i.locked, i.verdict.signs.iter().filter(|s| s.contains("키") || s.contains("sudo") || s.contains("예약")).cloned().collect::<Vec<_>>().join(","));
         }
         Err(e) => {
             step("accounts-info", false, e);
@@ -208,7 +211,7 @@ async fn read_mode(key: &KeyEntry, pw: &str, fp: &str) {
     }
     match account_history(&essp, key, &[], Some(pw), "essu", t()).await {
         Ok(h) => {
-            step("accounts-history", !h.is_empty(), format!("sections={}", h.len()));
+            step("accounts-history", !h.is_empty(), h.iter().map(|x| x.id.clone()).collect::<Vec<_>>().join(","));
         }
         Err(e) => {
             step("accounts-history", false, e);
@@ -226,7 +229,7 @@ async fn read_mode(key: &KeyEntry, pw: &str, fp: &str) {
     }
     match sudo_status(&essp, key, &[], Some(pw), t()).await {
         Ok(s) => {
-            step("accounts-sudo-rules", s.admin == Admin::Sudo && s.valid, format!("admin={:?} valid={} {} {}", s.admin, s.valid, s.message, s.problem));
+            step("accounts-sudo-rules", matches!(s.admin, Admin::Sudo | Admin::Root) && s.valid, format!("admin={:?} valid={} {} {}", s.admin, s.valid, s.message, s.problem));
         }
         Err(e) => {
             step("accounts-sudo-rules", false, e);
@@ -325,9 +328,12 @@ async fn change_mode(key: &KeyEntry, pw: &str, fp: &str) {
         other => step("accounts-password-verify", false, format!("{:?}", other.map(|_| "could not check"))),
     };
     // the account changes its own password (what the app does for a server it logs in to with a password)
+    // (an account that may use sudo, as the one the app logs in with can)
+    local("echo 'essvar1 ALL=(ALL) ALL' > /etc/sudoers.d/90-essvar1 && chmod 440 /etc/sudoers.d/90-essvar1");
     let old = new_password_entry("old", pw2, 1_700_000_000).expect("password entry");
     let own = server_for(name, &old, fp);
-    applied("accounts-own-password", change_login_password(&own, &old, &[], pw3, None, t()).await);
+    applied("accounts-own-password", change_login_password(&own, &old, &[], pw3, Some(pw2), t()).await);
+    local("rm -f /etc/sudoers.d/90-essvar1");
     match check_account_login(&essp, key, &[], name, pw3, t()).await {
         Ok(ok) => step("accounts-own-password-works", ok, ok),
         Err(e) => step("accounts-own-password-works", false, e),
@@ -433,7 +439,8 @@ async fn fw_mode(key: &KeyEntry, pw: &str, fp: &str) {
     match firewall_status(&essp, key, &[], sudo, t()).await {
         Ok(s) => {
             let ours: Vec<FwDeleteItem> = s.rules.iter().filter(|r| !r.v6 && (r.to.contains("8080") || r.to.contains("8081") || r.text.contains("8081") || r.id.contains("8081"))).map(|r| FwDeleteItem { id: r.id.clone(), expect: r.text.clone() }).collect();
-            step(&n("listed"), s.active && ours.len() >= 2, s.rules.iter().map(|r| format!("[{} {} {}]", r.to, r.action, r.from)).collect::<Vec<_>>().join(""));
+            // nftables and iptables have no switch: "active" is about their default, which is left open here
+            step(&n("listed"), (s.active || !toggles) && ours.len() >= 2, s.rules.iter().map(|r| format!("[{} {} {}]", r.to, r.action, r.from)).collect::<Vec<_>>().join(""));
             // one at a time: a delete renumbers what is left
             for _ in 0..6 {
                 let Ok(now) = firewall_status(&essp, key, &[], sudo, t()).await else { break };

@@ -15,7 +15,7 @@ use serde::Serialize;
 use std::collections::HashMap;
 use std::time::Duration;
 
-const SCRIPT: &str = r#"export LC_ALL=C
+const SCRIPT: &str = r#"export LC_ALL=C LANGUAGE=C
 sample() {
   echo "ESS_S$1"
   grep '^cpu' /proc/stat 2>/dev/null | sed 's/^/C /'

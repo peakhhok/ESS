@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 use zeroize::Zeroizing;
 
 /// Says its process id and becomes `sudo` (every login shell reads this line the same way).
-const CHECK: &str = r#"sh -c 'LC_ALL=C; export LC_ALL; echo ESS-SUDO-PID=$$; exec sudo -S -k -p "ESS-SUDO-PW %p: " true'"#;
+const CHECK: &str = r#"sh -c 'LC_ALL=C; LANGUAGE=C; export LC_ALL LANGUAGE; echo ESS-SUDO-PID=$$; exec sudo -S -k -p "ESS-SUDO-PW %p: " true'"#;
 const PROMPT: &str = "ESS-SUDO-PW";
 /// The words of `sudo` itself for a wrong password, for a server whose PAM module words its own prompt.
 const AGAIN: [&str; 2] = ["try again", "incorrect password"];

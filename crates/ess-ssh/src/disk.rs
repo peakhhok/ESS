@@ -16,7 +16,7 @@ use ess_core::Result;
 use serde::Serialize;
 use std::time::Duration;
 
-const BASE: &str = r#"export LC_ALL=C
+const BASE: &str = r#"export LC_ALL=C LANGUAGE=C
 echo ESS_LSBLK
 lsblk -b -P -o NAME,KNAME,PKNAME,TYPE,SIZE,MODEL,ROTA,FSTYPE,LABEL,MOUNTPOINT,RO 2>/dev/null || { echo ESS_NOLSBLK; tail -n +3 /proc/partitions 2>/dev/null | sed 's/^/PT /'; }
 echo ESS_DF

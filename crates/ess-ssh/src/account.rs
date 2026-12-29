@@ -151,8 +151,8 @@ case "$spw" in '!'*|'*'*) echo ESS_AI_PWLOCKED=1;; esac
 passwd -S "$A" 2>/dev/null; chage -l "$A" 2>/dev/null | head -8
 end
 sec logins
-ll=$(lastlog -u "$A" 2>/dev/null | tail -1)
-case "$ll" in *"Never logged in"*) echo ESS_AI_NEVER=1;; *) lt=$(echo "$ll" | cut -c44-); [ -n "$lt" ] && echo "ESS_AI_LASTTS=$(date -d "$lt" +%s 2>/dev/null)";; esac
+ll=$(LC_ALL=C LANGUAGE=C lastlog -u "$A" 2>/dev/null | tail -1)
+case "$ll" in *"Never logged in"*) echo ESS_AI_NEVER=1;; *) lt=$(echo "$ll" | cut -c44-); [ -n "$lt" ] && echo "ESS_AI_LASTTS=$(LC_ALL=C date -d "$lt" +%s 2>/dev/null)";; esac
 last -n 8 -F "$A" 2>/dev/null | grep -v '^$' | grep -v '^wtmp' | head -8
 end
 sec failed; lastb -n 5 "$A" 2>/dev/null | grep -v '^$' | grep -v '^btmp' | head -5; end
@@ -203,7 +203,7 @@ echo ESS_AI_DONE
 fn history_payload(name: &str, login: &str) -> String {
     let mut s = prelude(name, login);
     s.push_str(
-        r#"for f in "$home/.bash_history" "$home/.zsh_history" "$home/.local/share/fish/fish_history"; do
+        r#"for f in "$home/.bash_history" "$home/.zsh_history" "$home/.local/share/fish/fish_history" "$home/.history"; do
   [ -f "$f" ] && { echo "ESS_AI_BEGIN $(basename "$f")"; tail -n 15 "$f" 2>/dev/null; echo ESS_AI_END; }
 done
 echo ESS_AI_DONE

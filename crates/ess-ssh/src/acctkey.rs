@@ -28,8 +28,8 @@ grep -qxF -- "$n" "$f" || printf "%s\n" "$n" >> "$f"
 if command -v restorecon >/dev/null 2>&1; then restorecon -R "$d" >/dev/null 2>&1 || true; fi
 if grep -qxF -- "$n" "$f"; then echo ESS_KEY_OK; else echo ESS_ERR_WRITE; exit 6; fi'
 if [ "$(id -u)" = 0 ]; then sh -c "$INNER" sh "$u" "$n" "$o" 2>&1
-elif [ -z "$p" ]; then sudo -n sh -c "$INNER" sh "$u" "$n" "$o" 2>&1
-else printf '%s\n' "$p" | sudo -S -k -p "
+elif [ -z "$p" ]; then LC_ALL=C LANGUAGE=C sudo -n sh -c "$INNER" sh "$u" "$n" "$o" 2>&1
+else printf '%s\n' "$p" | LC_ALL=C LANGUAGE=C sudo -S -k -p "
 " sh -c "$INNER" sh "$u" "$n" "$o" 2>&1
 fi
 echo "ESS_RC=$?""#;
@@ -109,8 +109,8 @@ elif command -v adduser >/dev/null 2>&1; then adduser -D -s /bin/sh "$1" || exit
 else echo ESS_NOTOOL; exit 4; fi
 id "$1" >/dev/null 2>&1 && echo ESS_CREATED || exit 5'
 if [ "$(id -u)" = 0 ]; then sh -c "$INNER" sh "$u" 2>&1
-elif [ -z "$p" ]; then sudo -n sh -c "$INNER" sh "$u" 2>&1
-else printf '%s\n' "$p" | sudo -S -k -p "
+elif [ -z "$p" ]; then LC_ALL=C LANGUAGE=C sudo -n sh -c "$INNER" sh "$u" 2>&1
+else printf '%s\n' "$p" | LC_ALL=C LANGUAGE=C sudo -S -k -p "
 " sh -c "$INNER" sh "$u" 2>&1
 fi
 echo "ESS_RC=$?""#;

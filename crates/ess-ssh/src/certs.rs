@@ -47,7 +47,7 @@ pub struct CertsOutcome {
 }
 
 /// Where certificates are usually kept. Every path is only read.
-const SCRIPT: &str = r#"export LC_ALL=C
+const SCRIPT: &str = r#"export LC_ALL=C LANGUAGE=C
 PATH="$PATH:/usr/sbin:/sbin:/usr/local/bin"
 echo "ESS_NOW=$(date +%s 2>/dev/null)"
 if ! command -v openssl >/dev/null 2>&1; then echo ESS_NO_OPENSSL; echo ESS_END; exit 0; fi

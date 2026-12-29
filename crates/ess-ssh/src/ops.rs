@@ -113,7 +113,7 @@ pub struct ServicesReport {
     pub units: Vec<ServiceUnit>,
 }
 
-const SERVICES_SCRIPT: &str = r#"export LC_ALL=C
+const SERVICES_SCRIPT: &str = r#"export LC_ALL=C LANGUAGE=C
 san() { sed 's/^ESS_/ESS-/' | cut -c1-1500 | head -n 20000; }
 PATH="$PATH:/usr/sbin:/sbin"
 if ! command -v systemctl >/dev/null 2>&1 || [ ! -d /run/systemd/system ]; then
@@ -241,7 +241,7 @@ fn service_name(n: &str) -> Result<()> {
 pub async fn service_status(server: &Server, key: &KeyEntry, via: &[Hop], name: &str, timeouts: Timeouts) -> Result<String> {
     service_name(name)?;
     let script = format!(
-        "export LC_ALL=C\nPATH=\"$PATH:/usr/sbin:/sbin\"\nif [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1; then\nsystemctl status --no-pager -l -n 0 -- '{n}' 2>&1 | head -40\necho ESS_LOG\n(journalctl -u '{n}' -n 60 --no-pager 2>&1 | tail -60)\nelse\nrc-service '{n}' status 2>&1 | head -40\necho ESS_LOG\n(tail -n 500 /var/log/messages 2>&1 | grep -F -- '{n}' | tail -60)\nfi\necho ESS_END\n",
+        "export LC_ALL=C LANGUAGE=C\nPATH=\"$PATH:/usr/sbin:/sbin\"\nif [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1; then\nsystemctl status --no-pager -l -n 0 -- '{n}' 2>&1 | head -40\necho ESS_LOG\n(journalctl -u '{n}' -n 60 --no-pager 2>&1 | tail -60)\nelse\nrc-service '{n}' status 2>&1 | head -40\necho ESS_LOG\n(tail -n 500 /var/log/messages 2>&1 | grep -F -- '{n}' | tail -60)\nfi\necho ESS_END\n",
         n = name
     );
     match exec(server, key, via, None, false, &script, Duration::from_secs(40).max(timeouts.command), timeouts).await? {
@@ -268,7 +268,7 @@ pub async fn service_action(server: &Server, key: &KeyEntry, via: &[Hop], sudo: 
         a => format!("rc-service '{name}' {a}"),
     };
     let script = format!(
-        "export LC_ALL=C\nPATH=\"$PATH:/usr/sbin:/sbin\"\nif [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1; then\nsystemctl {action} -- '{name}' 2>&1; RC=$?\nA=$(systemctl is-active -- '{name}' 2>&1 | head -1)\nE=$(systemctl is-enabled -- '{name}' 2>&1 | head -1)\nelse\n{rc_cmd} 2>&1; RC=$?\nA=$(rc-service '{name}' status 2>&1 | head -1)\nE=\nfi\necho \"ESS_ACTION_RC=$RC\"\necho \"ESS_ACTIVE=$A\"\necho \"ESS_ENABLED=$E\"\necho ESS_DONE\n"
+        "export LC_ALL=C LANGUAGE=C\nPATH=\"$PATH:/usr/sbin:/sbin\"\nif [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1; then\nsystemctl {action} -- '{name}' 2>&1; RC=$?\nA=$(systemctl is-active -- '{name}' 2>&1 | head -1)\nE=$(systemctl is-enabled -- '{name}' 2>&1 | head -1)\nelse\n{rc_cmd} 2>&1; RC=$?\nA=$(rc-service '{name}' status 2>&1 | head -1)\nE=\nfi\necho \"ESS_ACTION_RC=$RC\"\necho \"ESS_ACTIVE=$A\"\necho \"ESS_ENABLED=$E\"\necho ESS_DONE\n"
     );
     Ok(match exec(server, key, via, sudo, true, &script, Duration::from_secs(120).max(timeouts.command), timeouts).await? {
         Ran::NoAdmin(a) => no_admin(a),
@@ -308,7 +308,7 @@ pub struct ContainersReport {
     pub admin: Option<Admin>,
 }
 
-const CONTAINERS_SCRIPT: &str = r#"export LC_ALL=C
+const CONTAINERS_SCRIPT: &str = r#"export LC_ALL=C LANGUAGE=C
 san() { sed 's/^ESS_/ESS-/' | cut -c1-1500 | head -n 20000; }
 PATH="$PATH:/usr/sbin:/sbin:/usr/local/bin"
 E=""
@@ -379,7 +379,7 @@ fn container_id(n: &str) -> Result<()> {
 pub async fn container_logs(server: &Server, key: &KeyEntry, via: &[Hop], sudo: Option<&str>, as_admin: bool, engine: &str, id: &str, timeouts: Timeouts) -> Result<String> {
     engine_ok(engine)?;
     container_id(id)?;
-    let script = format!("export LC_ALL=C\nPATH=\"$PATH:/usr/local/bin\"\n{engine} logs --tail 300 '{id}' 2>&1 | tail -300\necho ESS_END\n");
+    let script = format!("export LC_ALL=C LANGUAGE=C\nPATH=\"$PATH:/usr/local/bin\"\n{engine} logs --tail 300 '{id}' 2>&1 | tail -300\necho ESS_END\n");
     Ok(match exec(server, key, via, sudo, as_admin, &script, Duration::from_secs(40).max(timeouts.command), timeouts).await? {
         Ran::Out(o) => tail(&o, 300),
         Ran::NoAdmin(a) => admin_text(&a),
@@ -395,7 +395,7 @@ pub async fn container_action(server: &Server, key: &KeyEntry, via: &[Hop], sudo
     if !CONTAINER_ACTIONS.contains(&action) {
         return Err(Error::Invalid("unknown container action".into()));
     }
-    let script = format!("export LC_ALL=C\nPATH=\"$PATH:/usr/local/bin\"\n{engine} {action} '{id}' 2>&1\necho \"ESS_ACTION_RC=$?\"\necho ESS_DONE\n");
+    let script = format!("export LC_ALL=C LANGUAGE=C\nPATH=\"$PATH:/usr/local/bin\"\n{engine} {action} '{id}' 2>&1\necho \"ESS_ACTION_RC=$?\"\necho ESS_DONE\n");
     Ok(match exec(server, key, via, sudo, as_admin, &script, Duration::from_secs(120).max(timeouts.command), timeouts).await? {
         Ran::NoAdmin(a) => no_admin(a),
         Ran::Out(o) => {
@@ -432,7 +432,7 @@ pub struct UpdatesReport {
     pub refreshed: bool,
 }
 
-const UPDATES_SCRIPT: &str = r#"export LC_ALL=C DEBIAN_FRONTEND=noninteractive
+const UPDATES_SCRIPT: &str = r#"export LC_ALL=C LANGUAGE=C DEBIAN_FRONTEND=noninteractive
 san() { sed 's/^ESS_/ESS-/' | cut -c1-1500 | head -n 20000; }
 PATH="$PATH:/usr/sbin:/sbin:/usr/local/sbin:/usr/local/bin"
 PM=""
@@ -487,7 +487,7 @@ fn changelog_script(pm: &str, pkg: &str) -> String {
         _ => "OUT=$(run apk info -a \"$P\" 2>&1); RC=$?; [ -n \"$OUT\" ] && RC=0; echo \"$OUT\"; (exit $RC)",
     };
     format!(
-        "export LC_ALL=C PAGER=cat DEBIAN_FRONTEND=noninteractive\nsan() {{ sed 's/^ESS_/ESS-/' | cut -c1-400 | head -n 150; }}\nrun() {{ if timeout 1 true >/dev/null 2>&1; then timeout 30 \"$@\" </dev/null; elif timeout -t 1 true >/dev/null 2>&1; then timeout -t 30 \"$@\" </dev/null; else \"$@\" </dev/null; fi; }}\nP='{pkg}'\nOUT=$({body} 2>&1); RC=$?\necho \"ESS_RC=$RC\"\necho ESS_TEXT\nprintf '%s\\n' \"$OUT\" | grep -vE '^(Get:[0-9]+ |Fetched [0-9])' | san\necho ESS_END\n"
+        "export LC_ALL=C LANGUAGE=C PAGER=cat DEBIAN_FRONTEND=noninteractive\nsan() {{ sed 's/^ESS_/ESS-/' | cut -c1-400 | head -n 150; }}\nrun() {{ if timeout 1 true >/dev/null 2>&1; then timeout 30 \"$@\" </dev/null; elif timeout -t 1 true >/dev/null 2>&1; then timeout -t 30 \"$@\" </dev/null; else \"$@\" </dev/null; fi; }}\nP='{pkg}'\nOUT=$({body} 2>&1); RC=$?\necho \"ESS_RC=$RC\"\necho ESS_TEXT\nprintf '%s\\n' \"$OUT\" | grep -vE '^(Get:[0-9]+ |Fetched [0-9])' | san\necho ESS_END\n"
     )
 }
 
@@ -629,7 +629,7 @@ pub async fn updates_apply(server: &Server, key: &KeyEntry, via: &[Hop], sudo: O
     let cmd = update_command(pm, packages)?;
     // HUP and PIPE are ignored (the setting is inherited by the package tools): if the connection drops half way the
     // upgrade finishes instead of being killed in the middle of dpkg / rpm, which leaves the server half configured
-    let script = format!("export LC_ALL=C DEBIAN_FRONTEND=noninteractive\ntrap '' HUP PIPE\nPATH=\"$PATH:/usr/sbin:/sbin:/usr/local/sbin\"\necho ESS_BEGIN\n{cmd} 2>&1\necho \"ESS_APPLY_RC=$?\"\n[ -f /var/run/reboot-required ] && echo ESS_REBOOT=1\necho ESS_DONE\n");
+    let script = format!("export LC_ALL=C LANGUAGE=C DEBIAN_FRONTEND=noninteractive\ntrap '' HUP PIPE\nPATH=\"$PATH:/usr/sbin:/sbin:/usr/local/sbin\"\necho ESS_BEGIN\n{cmd} 2>&1\necho \"ESS_APPLY_RC=$?\"\n[ -f /var/run/reboot-required ] && echo ESS_REBOOT=1\necho ESS_DONE\n");
     Ok(match exec(server, key, via, sudo, true, &script, Duration::from_secs(1800), timeouts).await? {
         Ran::NoAdmin(a) => no_admin(a),
         Ran::Out(o) => {
@@ -643,7 +643,7 @@ pub async fn updates_apply(server: &Server, key: &KeyEntry, via: &[Hop], sudo: O
 
 // ---- scheduled jobs ----------------------------------------------------------------------------------------
 
-const SCHEDULE_SCRIPT: &str = r#"export LC_ALL=C
+const SCHEDULE_SCRIPT: &str = r#"export LC_ALL=C LANGUAGE=C
 san() { sed 's/^ESS_/ESS-/' | cut -c1-1500 | head -n 20000; }
 PATH="$PATH:/usr/sbin:/sbin"
 echo "ESS_WHOAMI=$(id -un)"
@@ -1060,7 +1060,7 @@ pub struct VulnInventory {
     pub os: String,
 }
 
-const VULN_SCRIPT: &str = r#"export LC_ALL=C
+const VULN_SCRIPT: &str = r#"export LC_ALL=C LANGUAGE=C
 PATH="$PATH:/usr/sbin:/sbin:/usr/local/sbin:/usr/local/bin"
 OSID=$(grep -m1 '^ID=' /etc/os-release 2>/dev/null | cut -d= -f2- | tr -d '"')
 OSVER=$(grep -m1 '^VERSION_ID=' /etc/os-release 2>/dev/null | cut -d= -f2- | tr -d '"')
