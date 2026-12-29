@@ -436,7 +436,7 @@ grep '^V ' last.txt | grep -v '^V DONE' >> variant.txt
 rules() { { iptables -S 2>/dev/null; ip6tables -S 2>/dev/null; command -v ufw >/dev/null 2>&1 && { ufw status 2>/dev/null | head -n 1; ufw show added 2>/dev/null; }; } | sort; }
 fw() {
   # what reads the saved rules again (the reload check of port, hard and noisy)
-  if [ -n "$RELOAD" ]; then case "$1" in ufw) RELOAD="nsenter -t 1 -n ufw reload" ;; firewalld) RELOAD="nsenter -t 1 -n firewall-cmd --reload" ;; *) RELOAD=" " ;; esac; fi
+  if [ -n "$RELOAD" ]; then case "$1" in ufw) RELOAD="nsenter -t 1 -n ufw reload" ;; firewalld*) RELOAD="nsenter -t 1 -n firewall-cmd --reload" ;; *) RELOAD=" " ;; esac; fi
   rules > rules.before; run fw $1; grep '^V ' last.txt | grep -v '^V DONE' >> variant.txt
   if grep -q "^V REFUSED fw-$1-enable" last.txt; then
     rules > rules.after
@@ -463,6 +463,8 @@ if command -v firewall-cmd >/dev/null 2>&1; then
     rc-service firewalld start >> dbus.log 2>&1
     out "ESSNOTE alpine dbus and firewalld: $(tail -n 8 dbus.log | tr '\n' ';' | cut -c1-500)"
   fi
+  # a server reached on another port has it open in the firewall its administrator runs
+  [ $PORT = 22 ] || firewall-offline-cmd --add-port=$PORT/tcp > offline.log 2>&1
   timeout 90 systemctl start firewalld >/dev/null 2>&1 || rc-service firewalld start >/dev/null 2>&1; sleep 5
   # asked over SSH, the way the app reaches it: under SELinux on RHEL 7 and 8 the answer never gets back to cloud-init
   fwstate() { timeout 90 $IN ssh -i $W/id -p $PORT -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR root@$HOST 'firewall-cmd --state' > fwstate.log 2>&1 </dev/null; }
@@ -470,6 +472,11 @@ if command -v firewall-cmd >/dev/null 2>&1; then
   out "ESSNOTE firewall-cmd --state over ssh rc=$rc $(head -c 200 fwstate.log) at $(cut -d. -f1 /proc/uptime)s"
   if [ $rc = 0 ]; then
     fw firewalld
+    if [ $PORT != 22 ]; then
+      # and one that is off and knows nothing of that port: switching it on has to open it
+      stop_firewalld; firewall-offline-cmd --remove-port=$PORT/tcp >> offline.log 2>&1
+      fw firewalld-off
+    fi
   else
     f=$(pgrep -f 'sbin/firewalld' | head -n 1)
     out "ESSNOTE firewalld pid=$f wchan=$(cat /proc/$f/wchan 2>/dev/null) children=$(ps --ppid ${f:-1} -o args= 2>/dev/null | head -n 4 | tr '\n' ';')"
