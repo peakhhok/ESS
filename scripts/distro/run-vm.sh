@@ -54,6 +54,6 @@ while [ $t -lt $wait ] && kill -0 $vm 2>/dev/null; do
   fi
   sleep 10; t=$((t+10))
 done
-grep -a -o 'ESSNOTE .*' console.log | cut -c1-160 | tail -n 12 || true
+grep -a -o 'ESSNOTE .*' console.log | cut -c1-200 | tail -n 40 || true
 kill $vm $web 2>/dev/null || true
 echo "ran $t seconds"

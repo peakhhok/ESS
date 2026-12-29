@@ -521,6 +521,23 @@ async fn fw_mode(key: &KeyEntry, pw: &str, fp: &str) {
     }
 }
 
+/// Where the firewall page spends its time: the app's read, timed; and the script it sends, left for `variant.sh` to
+/// trace line by line.
+async fn speed_mode(key: &KeyEntry, pw: &str, fp: &str) {
+    let essp = server_for("essp", key, fp);
+    let which = env("ESS_VAR_FW");
+    std::fs::write("status.sh", firewall_script_by_hand()).expect("status.sh");
+    for i in 1..=2 {
+        let began = std::time::Instant::now();
+        let r = firewall_status(&essp, key, &[], Some(pw), t()).await;
+        let took = began.elapsed().as_secs_f32();
+        match r {
+            Ok(s) => println!("V INFO took {which}-read{i} {took:.1}s backend={:?} active={} tools={:?}", s.backend, s.active, s.tools),
+            Err(e) => println!("V INFO took {which}-read{i} {took:.1}s error: {}", one_line(&e.to_string())),
+        }
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "changes accounts, sshd and the firewall of this machine; see scripts/distro/variant.sh"]
 async fn features_under_a_condition() {
@@ -531,6 +548,7 @@ async fn features_under_a_condition() {
         "read" => read_mode(&key, &pw, &host.fingerprint).await,
         "change" => change_mode(&key, &pw, &host.fingerprint).await,
         "fw" => fw_mode(&key, &pw, &host.fingerprint).await,
+        "speed" => speed_mode(&key, &pw, &host.fingerprint).await,
         other => panic!("ESS_VAR_MODE={other}"),
     }
     println!("V DONE fails={}", FAILS.load(Ordering::SeqCst));

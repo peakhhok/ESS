@@ -35,7 +35,7 @@ jobs:
           for l in $ONLY; do echo "$all" | grep -qx -- "$l" || { echo "unknown label: $l"; exit 1; }; done
           json=$(printf '%s\n' ${ONLY:-$all} | jq -R . | jq -sc .)
           echo "labels=$json" >> "$GITHUB_OUTPUT"
-          for v in $VARIANTS; do case "$v" in ko|csh|fish) ;; *) echo "unknown variant: $v"; exit 1 ;; esac; done
+          for v in $VARIANTS; do case "$v" in ko|csh|fish|speed) ;; *) echo "unknown variant: $v"; exit 1 ;; esac; done
           echo "variants=$(printf '%s\n' "${VARIANTS:-}" | tr ' ' '\n' | jq -R . | jq -sc .)" >> "$GITHUB_OUTPUT"
       - run: |
           sudo mkdir -p /root/ess

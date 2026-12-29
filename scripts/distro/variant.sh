@@ -110,6 +110,37 @@ run() { # mode label
 }
 
 : > $W/hook.sh; chmod 755 $W/hook.sh
+
+# ---------------- ESSCOND=speed: how long the firewall page's read takes, and on which line ----------------
+if [ "$ESSCOND" = speed ]; then
+  measure() { # label
+    nft flush ruleset >/dev/null 2>&1
+    nft add table inet filter; nft add chain inet filter input '{ type filter hook input priority 0 ; policy accept ; }'; nft add rule inet filter input tcp dport 22 accept
+    run speed "$1"
+    grep -a '^V INFO took' last.txt | while IFS= read -r line; do say "$line"; out "ESSNOTE $line"; done
+    # the same script over SSH, traced: a line that took over a second is named
+    # PS4 is set inside: a root bash does not take it from the environment
+    { echo "PS4='+ \${EPOCHREALTIME} '; set -x"; cat status.sh; } | ssh -i $W/id -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR root@127.0.0.1 'timeout 300 bash -s' > /dev/null 2> trace.txt
+    awk '/^\++ [0-9]/ { t = $2 + 0; if (at && t - at > 1) printf "V INFO slow %s %.1fs :: %s\n", l, t - at, substr(prev, 1, 160); at = t; prev = $0 }' l="$1" trace.txt > slow.txt
+    head -n 20 slow.txt | while IFS= read -r line; do say "$line"; out "ESSNOTE $line"; done
+    say "V INFO trace $1 lines=$(grep -c . trace.txt) slow=$(grep -c . slow.txt)"
+  }
+  systemctl stop firewalld >/dev/null 2>&1
+  command -v firewall-cmd >/dev/null 2>&1 && say "V INFO firewalld was in the image"
+  measure without-firewalld
+  pkg firewalld > firewalld.log 2>&1
+  systemctl stop firewalld >/dev/null 2>&1
+  say "V INFO firewalld $(systemctl is-active firewalld 2>&1) $(systemctl is-enabled firewalld 2>&1)"
+  measure installed-never-started
+  systemctl start firewalld >/dev/null 2>&1; sleep 5; systemctl stop firewalld >/dev/null 2>&1
+  measure started-then-stopped
+  say "V DONE"
+  send variant variant.txt
+  out "ESSDONE"
+  sleep 10
+  poweroff
+  exit 0
+fi
 say "V INFO system :: $PRETTY_NAME | sshd: $(sshd -V 2>&1 | grep -m1 OpenSSH) | sudo: $(sudo -V 2>&1 | head -n 1) | selinux: $(command -v getenforce >/dev/null 2>&1 && getenforce || echo none)"
 
 # ---------------- the plain system, to compare with ----------------
