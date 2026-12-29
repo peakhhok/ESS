@@ -1422,6 +1422,18 @@ fn rollback_body(backend: FwBackend) -> &'static str {
 if [ -d "$B/ufw" ]; then cp -a "$B/ufw/." "$UFWDIR/"; fi
 if [ -d "$B/ufw-rules" ]; then cp -a "$B/ufw-rules/." "$UFWRULES/"; fi
 if [ "$(cat "$B/was" 2>/dev/null)" = active ]; then ufw --force reload >/dev/null 2>&1; else ufw --force disable >/dev/null 2>&1; fi
+# an enable that failed half way (a kernel without some module) leaves ufw's chains hooked in: there were none before
+if [ -f "$B/nochains" ]; then
+  for t in iptables ip6tables; do
+    command -v $t >/dev/null 2>&1 || continue
+    for c in INPUT OUTPUT FORWARD; do
+      $t -S $c 2>/dev/null | sed -n 's/^-A \(.* -j ufw.*\)$/\1/p' | while read -r r; do $t -D $r >/dev/null 2>&1; done
+    done
+    chains=$($t -S 2>/dev/null | sed -n 's/^-N \(ufw.*\)$/\1/p')
+    for c in $chains; do $t -F "$c" >/dev/null 2>&1; done
+    for c in $chains; do $t -X "$c" >/dev/null 2>&1; done
+  done
+fi
 rm -f "$B/pending"
 echo ESS_ROLLED_BACK
 "#
@@ -1464,6 +1476,7 @@ fn apply_payload(paths: &FwPaths, backend: FwBackend, action: &FwAction) -> Resu
             r#"command -v ufw >/dev/null 2>&1 || { echo ESS_ERR_NOTOOL; exit 0; }
 was=inactive; ufw status 2>&1 | head -n 1 | grep -qi '^Status: active' && was=active
 echo "$was" > "$B/was"
+rm -f "$B/nochains"; if [ "$was" = inactive ] && ! iptables -S 2>/dev/null | grep -q '^-N ufw'; then : > "$B/nochains"; fi
 rm -rf "$B/ufw" "$B/ufw-rules"; cp -a "$UFWDIR" "$B/ufw"
 if [ "$UFWRULES" != "$UFWDIR" ]; then mkdir -p "$B/ufw-rules" && cp -a "$UFWRULES/user.rules" "$UFWRULES/user6.rules" "$B/ufw-rules/"; fi
 "#
