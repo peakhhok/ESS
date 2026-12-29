@@ -521,6 +521,10 @@ if command -v ufw >/dev/null 2>&1; then
     say "V INFO diag-probe :: $(timeout 30 $IN ssh -i $W/id -p $PORT -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "essp@$HOST" 'echo ok' 2>&1 </dev/null | tail -n 1)"
     diag enabled
     ufw disable >/dev/null 2>&1; ufw --force reset >/dev/null 2>&1
+    if command -v firewall-cmd >/dev/null 2>&1; then
+      say "V INFO diag-fwd-enable :: $( { systemctl enable firewalld; echo rc=$?; systemctl start firewalld; echo rc=$?; sleep 3; systemctl is-enabled firewalld; systemctl is-active firewalld; } 2>&1 | tr '\n' ';' | cut -c1-900)"
+      say "V INFO diag-fwd-disable :: $( { systemctl disable firewalld; echo rc=$?; systemctl is-enabled firewalld; systemctl stop firewalld; echo rc=$?; systemctl is-active firewalld; } 2>&1 | tr '\n' ';' | cut -c1-900)"
+    fi
   fi
   fw ufw
   ufw disable >/dev/null 2>&1; ufw --force reset >/dev/null 2>&1; nft flush ruleset >/dev/null 2>&1
