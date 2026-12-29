@@ -235,12 +235,15 @@ if command -v ufw >/dev/null 2>&1; then
   { apt-get remove -y ufw || dnf remove -y ufw || zypper -n remove ufw || apk del ufw || pacman -R --noconfirm ufw; } >> ufw.log 2>&1
 else say "V SKIP fw-ufw-read :: ufw is not in this distribution"; fi
 pkg firewalld > firewalld.log 2>&1
+out "ESSNOTE firewalld package step done at $(cut -d. -f1 /proc/uptime)s"
 if command -v firewall-cmd >/dev/null 2>&1; then
-  systemctl start firewalld >/dev/null 2>&1 || rc-service firewalld start >/dev/null 2>&1; sleep 5
-  if firewall-cmd --state >/dev/null 2>&1; then
+  timeout 90 systemctl start firewalld >/dev/null 2>&1 || rc-service firewalld start >/dev/null 2>&1; sleep 5
+  timeout 90 firewall-cmd --state > fwstate.log 2>&1; rc=$?
+  out "ESSNOTE firewall-cmd --state rc=$rc $(head -c 200 fwstate.log) at $(cut -d. -f1 /proc/uptime)s"
+  if [ $rc = 0 ]; then
     fw firewalld
-  else say "V SKIP fw-firewalld-read :: firewalld does not start on this system"; fi
-  systemctl stop firewalld >/dev/null 2>&1
+  else say "V SKIP fw-firewalld-read :: firewalld does not start on this system (firewall-cmd --state rc=$rc: $(head -c 160 fwstate.log))"; fi
+  timeout 90 systemctl stop firewalld >/dev/null 2>&1
 else say "V SKIP fw-firewalld-read :: firewalld is not in this distribution"; fi
 
 say "V DONE"
