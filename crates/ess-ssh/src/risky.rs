@@ -240,11 +240,13 @@ fn parse(out: &str, entries: &[&'static Entry]) -> Result<RiskyReport> {
         }
         sources.sort();
         sources.dedup();
+        // mrsh is rsh signed with MUNGE, used to start jobs across computing clusters: look before switching it off
+        let cluster_rsh = e.id == "rsh" && packages.iter().map(|p| p.as_str()).chain(procs.iter().copied()).chain(own_units.iter().map(|u| u.name.as_str())).any(|n| n.starts_with("mrsh") || n.starts_with("mrlogin"));
         let svc = RiskyService {
             id: e.id.to_string(),
             label: e.label.to_string(),
             item: e.item.to_string(),
-            check_use: e.check_use,
+            check_use: e.check_use || cluster_rsh,
             processes: e.procs.iter().filter(|p| procs.contains(p)).map(|p| p.to_string()).collect(),
             ports: e.tcp.iter().map(|p| format!("tcp/{p}")).chain(e.udp.iter().map(|p| format!("udp/{p}"))).filter(|p| listen.contains(&p.as_str())).collect(),
             connections: conns.iter().filter(|c| c.parse::<u16>().is_ok_and(|c| e.tcp.contains(&c))).count() as u32,
@@ -431,6 +433,14 @@ mod tests {
         // a unit file alone (disabled, no package in the list) is nothing to act on
         assert!(!r.services.iter().any(|s| s.id == "nfs" || s.id == "rsh"));
         assert!(parse("ESS_INIT=systemd\nESS_PROCS\n", &all()).is_err());
+    }
+
+    #[test]
+    fn mrsh_is_marked_to_be_looked_at_and_plain_rsh_is_not() {
+        let out = |pkg: &str| format!("ESS_INIT=systemd\nESS_PROCS\nESS_LISTEN\nESS_CONN\nESS_UNITS\nESS_PM=rpm\nESS_PKGS\n{pkg} {pkg}-1.0-1.src.rpm\nESS_INETD\nESS_END\n");
+        let rsh = |pkg: &str| parse(&out(pkg), &all()).unwrap().services.into_iter().find(|s| s.id == "rsh").unwrap().check_use;
+        assert!(rsh("mrsh-server") && rsh("mrsh-rsh-server-compat"));
+        assert!(!rsh("rsh-server"));
     }
 
     /// The inetd part of the script, run by a real shell against a settings file of this test's own.
