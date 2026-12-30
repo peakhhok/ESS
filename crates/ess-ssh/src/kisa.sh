@@ -697,14 +697,16 @@ u64() {
     _sec=$(printf '%s\n' "$_o" | grep -ciE 'security')
   elif have dnf || have yum; then
     if have dnf; then _m=dnf; else _m=yum; fi
-    _all=$($TF $_m -q -C check-update 2>/dev/null); _rc=$?; case $_rc in 0|100) _ok=1 ;; esac
+    # Amazon Linux's release notice plugin asks cdn.amazonlinux.com even with -C (cache only)
+    _np=; ls /usr/lib/python3*/site-packages/dnf-plugins/*release*notification* >/dev/null 2>&1 && _np=--disableplugin=release-notification
+    _all=$($TF $_m -q -C $_np check-update 2>/dev/null); _rc=$?; case $_rc in 0|100) _ok=1 ;; esac
     _o=$(printf '%s\n' "$_all" | sed -n '/^Obsoleting/q; /^[^ ][^ ]*\.[^ ][^ ]*[[:space:]]/p'); fact "pm $_m"
     # it hung and had to be stopped: the two questions below would only hang the same way
     case $_rc in
       124|137|143) _sec=0 ;;
       # no repository at all (an unregistered RHEL): it cannot know
-      *) [ -n "$($TF $_m -q -C repolist 2>/dev/null | grep -vE '^(repo id|repolist)')" ] || _ok=
-         _sec=$($TF $_m -q -C updateinfo list security 2>/dev/null | grep -iE 'sec' | sed -n 's/.*[[:space:]]\([^[:space:]]*\)-[^-[:space:]]*-[^-[:space:]]*\.[A-Za-z0-9_]*[[:space:]]*$/\1/p' | sort -u | grep -c .) ;;
+      *) [ -n "$($TF $_m -q -C $_np repolist 2>/dev/null | grep -vE '^(repo id|repolist)')" ] || _ok=
+         _sec=$($TF $_m -q -C $_np updateinfo list security 2>/dev/null | grep -iE 'sec' | sed -n 's/.*[[:space:]]\([^[:space:]]*\)-[^-[:space:]]*-[^-[:space:]]*\.[A-Za-z0-9_]*[[:space:]]*$/\1/p' | sort -u | grep -c .) ;;
     esac
   elif have apk; then
     ls /var/cache/apk/APKINDEX* /etc/apk/cache/APKINDEX* >/dev/null 2>&1 && _ok=1

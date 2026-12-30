@@ -85,6 +85,10 @@ fi
 # a server's own name is in its hosts file; without it every sudo would ask the DNS for it
 grep -qw "$(hostname)" /etc/hosts || echo "127.0.1.1 $(hostname)" >> /etc/hosts
 mkdir -p /run/sshd
+# older sshd looks the client's address up in the DNS at every login, whoever the client is. That is the server's own
+# setting, not something ESS asks for, and it would hide the lookups that are (which `UseDNS no` leaves visible)
+if [ -f /etc/ssh/sshd_config ]; then sed -i '1i UseDNS no' /etc/ssh/sshd_config
+else mkdir -p /etc/ssh/sshd_config.d && echo 'UseDNS no' >> /etc/ssh/sshd_config.d/99-ess-test.conf; fi
 ssh-keygen -A > /dev/null 2>&1
 if ! sshd -T 2>/dev/null | grep -qix 'permitrootlogin without-password\|permitrootlogin prohibit-password\|permitrootlogin yes'; then
   if [ -f /etc/ssh/sshd_config ]; then sed -i '1i PermitRootLogin prohibit-password' /etc/ssh/sshd_config
@@ -92,6 +96,9 @@ if ! sshd -T 2>/dev/null | grep -qix 'permitrootlogin without-password\|permitro
 fi
 
 # ---------------- the closed network ----------------
+# under an enforcing SELinux `ip netns exec` cannot set the namespace up (not on every release), and an sshd put into
+# one by hand can run no command. Permissive blocks nothing, so whatever would try to leave still does
+command -v getenforce >/dev/null 2>&1 && [ "$(getenforce)" = Enforcing ] && setenforce 0 && say "V INFO selinux :: permissive for this measurement"
 IN="ip netns exec essoff"
 # (what goes wrong is collected through a pipe: under SELinux `ip` may not write into a file in /root)
 make_netns() {
@@ -118,9 +125,6 @@ echo 'nameserver 10.99.9.53' > $W/resolv.conf
 chmod 644 $W/resolv.conf $W/nsswitch.conf
 command -v chcon >/dev/null 2>&1 && chcon -t net_conf_t $W/resolv.conf $W/nsswitch.conf 2>/dev/null
 command -v nscd >/dev/null 2>&1 && { systemctl stop nscd nscd.socket >/dev/null 2>&1; rm -f /run/nscd/socket /var/run/nscd/socket; }
-# an sshd put into a namespace by hand can run no command under an enforcing SELinux. Permissive blocks nothing, so
-# whatever would try to leave still does
-command -v getenforce >/dev/null 2>&1 && [ "$(getenforce)" = Enforcing ] && setenforce 0 && say "V INFO selinux :: permissive for this measurement"
 SSHD=$(command -v sshd || echo /usr/sbin/sshd)
 LOG=/var/log/ess-off-sshd.log
 if command -v nsenter >/dev/null 2>&1 && command -v unshare >/dev/null 2>&1; then
@@ -161,6 +165,17 @@ kill $beat 2>/dev/null
 [ -z "${tracer:-}" ] || { kill -INT $tracer 2>/dev/null; sleep 3; }
 sed 's/^test [a-z_]* \.\.\. //' one.log | grep -a -E '^V ' | grep -a -v '^V DONE' >> variant.txt
 grep -q '^V DONE' one.log || grep -a -q ' V DONE\|V DONE' one.log || { say "V FAIL run :: the test program did not finish (rc=$rc)"; grep -a -A4 'panicked' one.log | head -n 12 | sed 's/^/V INFO /' >> variant.txt; grep -a . $LOG | tail -n 8 | sed 's/^/V INFO sshd /' >> variant.txt; }
+# commands the report runs that might look a name up by themselves, one at a time (strace cannot say on old releases)
+sent() { $IN cat /proc/net/dev | while IFS=': ' read -r n _ _ _ _ _ _ _ _ _ p _; do [ "$n" = off0 ] && echo "$p"; done; }
+alone() { # name command: run as the sshd of the test sees the machine
+  before=$(sent)
+  unshare -m sh -c "mount --bind $W/resolv.conf /etc/resolv.conf && mount --bind $W/nsswitch.conf /etc/nsswitch.conf && exec nsenter -n/var/run/netns/essoff sh -c '$2'" >/dev/null 2>&1 </dev/null
+  sleep 2
+  say "V INFO alone :: $1 :: packets=$(($(sent) - before))"
+}
+command -v sendmail >/dev/null 2>&1 && alone 'sendmail -bt -d0' 'echo "\$Z" | timeout 60 sendmail -bt -d0'
+command -v sudo >/dev/null 2>&1 && alone 'sudo -n true' 'timeout 60 sudo -n true'
+command -v named >/dev/null 2>&1 && alone 'named -v' 'timeout 60 named -v'
 # for every program that sent to the name server: what it was started as (or what its parent was)
 awk '/(clone|fork)/ && / = [0-9]+$/ { p[$NF] = $1 }
   /execve\(/ { a[$1] = substr($0, index($0, "execve(")) }

@@ -427,13 +427,15 @@ if ! have apt-get; then
   _n=; _s=
   if have dnf || have yum; then
     if have dnf; then _m=dnf; else _m=yum; fi
+    # Amazon Linux's release notice plugin asks cdn.amazonlinux.com even with -C (cache only)
+    _np=; ls /usr/lib/python3*/site-packages/dnf-plugins/*release*notification* >/dev/null 2>&1 && _np=--disableplugin=release-notification
     # a server with no repository at all (an unregistered RHEL) "has no updates" only because it cannot know
-    _repos=$($T $_m -q -C repolist 2>/dev/null | grep -vE '^(repo id|repolist)' | grep -c .)
-    _o=$($T $_m -q -C check-update 2>/dev/null)
+    _repos=$($T $_m -q -C $_np repolist 2>/dev/null | grep -vE '^(repo id|repolist)' | grep -c .)
+    _o=$($T $_m -q -C $_np check-update 2>/dev/null)
     _r=$?; [ "$_repos" -gt 0 ] || _r=1
     case $_r in 0|100) _n=$(printf '%s\n' "$_o" | sed -n '/^Obsoleting/q; /^[^ ][^ ]*\.[^ ][^ ]*[[:space:]]/p' | grep -c .) ;; esac
     if [ -n "$_n" ]; then
-      if _o=$($T $_m -q -C updateinfo list security 2>/dev/null); then
+      if _o=$($T $_m -q -C $_np updateinfo list security 2>/dev/null); then
         # one line per advisory and package: a package named by five advisories is still one update
         _c=$(printf '%s\n' "$_o" | grep -iE 'sec' | sed -n 's/.*[[:space:]]\([^[:space:]]*\)-[^-[:space:]]*-[^-[:space:]]*\.[A-Za-z0-9_]*[[:space:]]*$/\1/p' | sort -u | grep -c .)
         _id=$( . /etc/os-release 2>/dev/null; echo "$ID")
