@@ -713,7 +713,8 @@ fn snapshot() -> String {
     // A full disk does not stay full (journald drops old logs to make room): take what came free before each change.
     if std::path::Path::new("/ess-fill").exists() {
         let _ = Command::new("sh")
-            .args(["-c", "n=$$.$(date +%s); timeout 20 dd if=/dev/zero of=/ess-fill.t$n bs=64k 2>/dev/null; timeout 10 dd if=/dev/zero of=/ess-fill.u$n bs=1k 2>/dev/null; true"])
+            // ext4 frees what it set aside for bookkeeping once the data is written back: sync, and fill again.
+            .args(["-c", "n=$$.$(date +%s); for i in 1 2 3; do timeout 5 dd if=/dev/zero of=/ess-fill.t$n.$i bs=64k 2>/dev/null; timeout 5 dd if=/dev/zero of=/ess-fill.u$n.$i bs=1k 2>/dev/null; timeout 10 sync; done; true"])
             .status();
     }
     let out = Command::new("sh")
