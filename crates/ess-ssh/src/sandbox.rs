@@ -377,8 +377,9 @@ command -v sudo >/dev/null 2>&1 || need sudo
 command -v sudo >/dev/null 2>&1 || {{ echo ESS_ERR_NOSUDO; exit 1; }}
 id "$U" >/dev/null 2>&1 || useradd -m -s /bin/bash "$U" >/dev/null 2>&1 || adduser -D -s /bin/sh "$U" >/dev/null 2>&1 || adduser --disabled-password --gecos '' "$U" >/dev/null 2>&1
 id "$U" >/dev/null 2>&1 || {{ echo ESS_ERR_NOUSER; exit 1; }}
-# No password can ever match "*", and unlike a locked account ("!") sshd without PAM (openSUSE, Alpine, Arch…) still lets a key in
-usermod -p '*' "$U" >/dev/null 2>&1 || sed -i "s/^$U:[^:]*:/$U:*:/" /etc/shadow 2>/dev/null || passwd -l "$U" >/dev/null 2>&1 || true
+# No password can ever match "*ESS*", and unlike a locked account ("!") sshd without PAM (openSUSE, Alpine, Arch…) still
+# lets a key in. Not a lone "*", which musl's crypt() answers to an over-long password (CVE-2026-123158)
+usermod -p '*ESS*' "$U" >/dev/null 2>&1 || sed -i "s/^$U:[^:]*:/$U:*ESS*:/" /etc/shadow 2>/dev/null || passwd -l "$U" >/dev/null 2>&1 || true
 H=$(getent passwd "$U" | cut -d: -f6); [ -n "$H" ] || H=/home/$U
 mkdir -p "$H/.ssh" && printf '%s\n' "$KEY" > "$H/.ssh/authorized_keys" && chmod 700 "$H/.ssh" && chmod 600 "$H/.ssh/authorized_keys" && chown -R "$U" "$H/.ssh" 2>/dev/null
 mkdir -p /etc/sudoers.d && printf '%s ALL=(ALL) NOPASSWD: ALL\n' "$U" > /etc/sudoers.d/90-ess-lab && chmod 440 /etc/sudoers.d/90-ess-lab
@@ -860,7 +861,7 @@ mod tests {
         let s = setup_script(22201, "ssh-ed25519 AAAAC3Nza lab@x").unwrap();
         assert!(s.contains("pacman-key --init") && s.contains("pacman-key --populate archlinux"), "Arch needs its keyring set up first");
         assert!(s.contains("apk|pacman) need openssh ;;"), "Arch calls its SSH server package openssh, not openssh-server");
-        assert!(s.contains("usermod -p '*'") && !s.contains("\npasswd -l \"$U\""), "a locked account (!) is refused by sshd without PAM: openSUSE, Alpine, Arch");
+        assert!(s.contains("usermod -p '*ESS*'") && !s.contains("\npasswd -l \"$U\""), "a locked account (!) is refused by sshd without PAM: openSUSE, Alpine, Arch");
         let dir = std::env::temp_dir().join(format!("ess-setup-sh-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let f = dir.join("setup.sh");

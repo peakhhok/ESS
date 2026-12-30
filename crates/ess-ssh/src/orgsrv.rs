@@ -313,9 +313,10 @@ ess_shadow_set() {
   done < /etc/shadow > "$t" 2>/dev/null \
     && [ "$(wc -l < "$t")" = "$(wc -l < /etc/shadow)" ] && mv -f "$t" /etc/shadow || { rm -f "${t:?}"; return 1; }
 }
-# "*": no password at all, yet sshd (UsePAM no) does not treat the account as locked.
-# (never `passwd -d`: that would leave an empty password)
-ess_nopass() { if command -v usermod >/dev/null 2>&1; then usermod -p '*' "$1" >/dev/null 2>&1; else ess_shadow_set "$1" 2 '*'; fi; }
+# "*ESS*": no password at all (no hash equals it), yet sshd (UsePAM no) does not treat the account as locked.
+# Not a lone "*": musl's crypt() answers "*" to a password over 256 bytes, so an sshd without PAM on Alpine that is
+# not patched for CVE-2026-123158 would let that password in. (never `passwd -d`: that would leave an empty password)
+ess_nopass() { if command -v usermod >/dev/null 2>&1; then usermod -p '*ESS*' "$1" >/dev/null 2>&1; else ess_shadow_set "$1" 2 '*ESS*'; fi; }
 ess_expire() {
   if command -v usermod >/dev/null 2>&1; then
     if [ "$2" = on ]; then usermod -e 1 "$1" >/dev/null 2>&1; else usermod -e '' "$1" >/dev/null 2>&1; fi
@@ -385,7 +386,7 @@ if [ "$ok" = 1 ]; then
   ess_mark "$A"
   # Every time, not only when the account is new: a half-made account or a locked one (after Deny) is repaired here.
   ess_nopass "$A"; ess_expire "$A" off; ess_shell "$A" on
-  if [ "$(ess_field "$A" 2)" != '*' ] || [ -n "$(ess_field "$A" 8)" ]; then echo "ESS_ACCT_FAIL $A"; ok=0; fi
+  if [ "$(ess_field "$A" 2)" != '*ESS*' ] || [ -n "$(ess_field "$A" 8)" ]; then echo "ESS_ACCT_FAIL $A"; ok=0; fi
 fi
 if [ "$ok" = 1 ]; then
   # In the organization's group, so a server's own AllowUsers / AllowGroups does not shut the account out.
