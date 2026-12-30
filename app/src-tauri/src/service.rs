@@ -609,8 +609,16 @@ impl Service {
         if self.inner().vault.is_some() {
             return Err(Error::Invalid("a vault is already open".into()));
         }
-        self.install(Vault::workspace()?);
+        let mut vault = Vault::workspace()?;
+        vault.data.settings.airgap = self.workspace_airgap_mark().exists();
+        self.install(vault);
         Ok(())
+    }
+
+    /// The one thing of the workspace that is kept: that this PC is in closed-network mode. A new workspace starts
+    /// with default settings, and the app would otherwise look for updates again after every restart.
+    fn workspace_airgap_mark(&self) -> PathBuf {
+        self.path.with_file_name("closed-network")
     }
 
 
@@ -1954,6 +1962,14 @@ impl Service {
             return Err(Error::Invalid("모델 이름은 영문·숫자와 . _ - : 만 쓸 수 있습니다.".into()));
         }
         let r = self.with_vault_mut(|v| {
+            if v.is_ephemeral() {
+                let mark = self.workspace_airgap_mark();
+                if settings.airgap {
+                    std::fs::write(&mark, b"")?;
+                } else if mark.exists() {
+                    std::fs::remove_file(&mark)?;
+                }
+            }
             v.data.settings = settings;
             v.save(&self.path)
         });
@@ -2923,6 +2939,25 @@ mod tests {
         s.create("a-long-password").unwrap();
         assert!(s.workspace_open().is_err());
         assert!(!s.overview().unwrap().workspace);
+    }
+
+    #[test]
+    fn a_workspace_stays_in_closed_network_mode_after_a_restart() {
+        let (s, d) = svc();
+        s.workspace_open().unwrap();
+        let mut set = s.settings().unwrap();
+        assert!(!set.airgap);
+        set.airgap = true;
+        s.update_settings(set.clone()).unwrap();
+        s.lock().unwrap();
+        s.workspace_open().unwrap();
+        assert!(s.settings().unwrap().airgap, "the choice is kept");
+        set.airgap = false;
+        s.update_settings(set).unwrap();
+        s.lock().unwrap();
+        s.workspace_open().unwrap();
+        assert!(!s.settings().unwrap().airgap);
+        assert_eq!(std::fs::read_dir(d.path()).unwrap().count(), 0, "off again: nothing is left behind");
     }
 
     #[test]

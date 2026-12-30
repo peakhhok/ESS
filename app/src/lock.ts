@@ -13,6 +13,8 @@ export function rememberCheckUpdates(on: boolean) { try { localStorage.setItem(C
 // on a closed network, and that setting can only be read once it is open.
 const checkWanted = () => { if (airgapRemembered()) return false; try { return localStorage.getItem(CHECK_KEY) === "1"; } catch { return false; } };
 let lastCheck = 0;
+/** The vault was made in this run: the closed-network switch has not been in front of the user yet. */
+export let justCreated = false;
 
 export function updateBanner(): HTMLElement {
   const box = h("div", { class: "callout lock-update", hidden: true });
@@ -92,6 +94,7 @@ function renderCreate(root: HTMLElement, onUnlocked: () => void) {
       const recovery = await api.create(pw.value);
       pw.value = pw2.value = "";
       await showRecoveryKey(recovery, t("볼트가 만들어졌습니다"));
+      justCreated = true;
       onUnlocked();
     } catch (ex) {
       err.textContent = errText(ex);

@@ -1400,7 +1400,10 @@ body.airgap .nav .logo b { color: var(--warn); }
 
 /* Organization-member mode before the login: no menu, only the login screen in the middle */
 .shell.ws-login { grid-template-columns: 1fr; }
-.shell.ws-login .nav, .shell.ws-login .ai { display: none; }
+.shell.ws-login .ai { display: none; }
+/* of the menu only the logo and the closed-network switch stay: it has to be reachable before anybody signs in */
+.shell.ws-login .nav { position: fixed; top: 0; left: 0; z-index: 2; width: auto; height: auto; overflow: visible; background: none; border: 0; }
+.shell.ws-login .nav > :not(.logo-row) { display: none; }
 .shell.ws-login .main { margin: 0 auto; max-width: 560px; width: 100%; padding-top: 10vh; }
 
 /* sudo 권한 */

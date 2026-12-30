@@ -18,7 +18,7 @@ import { renderLogs } from "./logpage";
 import { renderEssLog } from "./esslogpage";
 import { chooseStatusServer, renderStatus } from "./statuspage";
 import { osKind, osPage, setOsKind, chooseWinServer } from "./winpage";
-import { rememberCheckUpdates, showLock } from "./lock";
+import { justCreated, rememberCheckUpdates, showLock } from "./lock";
 import { renderSettings } from "./settings";
 import { orgIsHost, refreshOrgHost, renderOrg, setOrgTab } from "./orgpage";
 import { edition, loadEdition } from "./edition";
@@ -538,10 +538,13 @@ async function showApp() {
     // the administrator's product with no organization yet starts where one is made
     view = "org";
   }
+  // no automatic update check before the closed-network switch has been in front of the user: right after a vault is
+  // made, and on a member PC that is not connected to its organization yet
+  const fresh = justCreated || (workspace && !(await api.org<{ configured: boolean }>("m_status").then((m) => m.configured).catch(() => false)));
+  if (overview) rememberCheckUpdates(!fresh && overview.settings.check_updates);
   paintNav();
   paintContent();
-  if (overview) rememberCheckUpdates(overview.settings.check_updates);
-  if (overview?.settings.check_updates && !isAirgap()) void checkSilently();
+  if (!fresh && overview?.settings.check_updates && !isAirgap()) void checkSilently();
 }
 
 // A vault that stays unlocked for hours would never notice a release made in the meantime: look again every hour.
