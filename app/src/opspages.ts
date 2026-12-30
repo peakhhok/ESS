@@ -624,7 +624,7 @@ function riskyCard(f: Frame, s: Server, cves: (x: RiskyService) => number): { el
     el.replaceChildren(h("div", { class: "sr-card-h" }, h("b", {}, t("끄는 것이 권장되는 서비스")), rep ? h("span", { class: "pill" }, String(rep.services.length)) : null, btn(t("새로 고침"), () => void load(), "ghost")),
       err ? h("div", { class: "lg-pad bad" }, errText(err))
       : !rep ? h("div", { class: "lg-pad muted" }, t("서버에 연결해 읽는 중…"))
-      : rep.services.length ? h("div", {}, ...rep.services.map(row))
+      : rep.services.length ? h("div", {}, rep.init ? null : h("div", { class: "lg-pad muted" }, t("이 서버는 systemd·OpenRC 를 쓰지 않아 끄기는 지원하지 않습니다.")), ...rep.services.map(row))
       : h("div", { class: "lg-pad muted" }, t("해당하는 서비스가 없습니다.")));
   };
   const load = async () => {

@@ -76,7 +76,8 @@ installed() {
   case $PM in
     apk) apk info -e "$1" >/dev/null 2>&1 && echo "$1 $1" ;;
     rpm) _s=$(rpm -q --qf '%{SOURCERPM}\n' "$1" 2>/dev/null) && echo "$1 $(printf '%s\n' "$_s" | head -n 1)" ;;
-    dpkg) _s=$(dpkg-query -W -f='${db:Status-Status} ${source:Package}\n' "$1" 2>/dev/null) && case "$_s" in "installed "*) echo "$1 ${_s#installed }" | head -n 1 ;; esac ;;
+    # ${Status}: dpkg 1.17.5 (Ubuntu 14.04) has no ${db:Status-Status}
+    dpkg) _s=$(dpkg-query -W -f='${Status}|${source:Package}\n' "$1" 2>/dev/null) && case "$_s" in *" installed|"*) _s=${_s#* installed|}; echo "$1 $_s" | head -n 1 ;; esac ;;
     pacman) pacman -Qq "$1" >/dev/null 2>&1 && echo "$1 $1" ;;
   esac
 }

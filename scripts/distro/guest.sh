@@ -258,10 +258,16 @@ R="timeout 420 ./bin/report_dump"
   $R risky $W/key.json root > after.txt 2>&1; cat after.txt
 } > risky.txt 2>&1
 why=
+# without systemd or OpenRC (Upstart) ESS does not offer to switch off: listing and removal are what is checked
+offer=1; grep -q '^RISKYLIST init= ' before.txt && offer=
 for id in ftp snmp; do
-  grep -E "^RISKY $id " before.txt | grep -qE 'units=[^ ]*:AE' || why="$why $id:not-seen-running-and-enabled"
-  grep -q "^RISKYRESULT $id off ok=true" risky.txt || why="$why $id:off"
-  grep -E "^RISKY $id " off.txt | grep -qE 'units=[^ ]*:(A|-E)|procs=[a-z]' && why="$why $id:still-on"
+  if [ -n "$offer" ]; then
+    grep -E "^RISKY $id " before.txt | grep -qE 'units=[^ ]*:AE' || why="$why $id:not-seen-running-and-enabled"
+    grep -q "^RISKYRESULT $id off ok=true" risky.txt || why="$why $id:off"
+    grep -E "^RISKY $id " off.txt | grep -qE 'units=[^ ]*:(A|-E)|procs=[a-z]' && why="$why $id:still-on"
+  else
+    grep -E "^RISKY $id " before.txt | grep -qE 'procs=[a-z]' || why="$why $id:not-seen-running"
+  fi
   grep -E "^RISKY $id " off.txt | grep -qE 'pkgs=[a-z]' || why="$why $id:package-not-listed"
   grep -q "^RISKYRESULT $id remove ok=true" risky.txt || why="$why $id:remove"
   grep -q "^RISKY $id " after.txt && why="$why $id:still-listed"
