@@ -307,7 +307,10 @@ pub(crate) async fn open_sftp(
     channel.request_subsystem(true, "sftp").await.map_err(|_| {
         Error::Remote("이 서버는 SFTP를 지원하지 않습니다 (sshd 설정의 `Subsystem sftp`를 확인하세요)".into())
     })?;
-    let sftp = SftpSession::new(SkipNotice::new(channel.into_stream())).await.map_err(sftp_err)?;
+    let sftp = match SftpSession::new(SkipNotice::new(channel.into_stream())).await {
+        Ok(s) => s,
+        Err(e) => return Err(crate::executor::why_refused(&session).await.unwrap_or_else(|| sftp_err(e))),
+    };
     sftp.set_timeout(60);
     Ok((session, sftp))
 }

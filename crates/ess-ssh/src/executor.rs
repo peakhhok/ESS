@@ -81,6 +81,26 @@ pub(crate) struct Output {
     pub(crate) stderr: String,
 }
 
+/// What sshd says, in words of its own that are not translated, when it runs nothing because the account's password has expired.
+const EXPIRED_MARK: &str = "Password change required but no TTY available.";
+const EXPIRED: &str = "이 계정의 비밀번호가 만료되어 서버가 명령을 실행하지 않습니다. 터미널로 접속해 비밀번호를 바꾼 뒤 다시 시도하세요. 바꾼 비밀번호를 ESS 접속에 쓴다면 서버 편집에도 저장하세요.";
+
+/// The error for it, if `said` (what a refused command left behind) says so.
+pub(crate) fn expired_password(said: &[u8]) -> Option<Error> {
+    String::from_utf8_lossy(said).contains(EXPIRED_MARK).then(|| Error::Remote(EXPIRED.into()))
+}
+
+/// Asked of a server that just refused something without saying why: is it because the password has expired?
+pub(crate) async fn why_refused<H>(handle: &Handle<H>) -> Option<Error>
+where
+    H: russh::client::Handler,
+{
+    match run(handle, "true", b"", std::time::Duration::from_secs(20)).await {
+        Err(Error::Remote(m)) if m == EXPIRED => Some(Error::Remote(m)),
+        _ => None,
+    }
+}
+
 const MAX_OUTPUT: usize = 16 * 1024 * 1024;
 const LARGE: usize = 64 * 1024;
 /// With a [`Sink`], only this much of the output is also kept in memory (enough to see why nothing started).
@@ -164,7 +184,7 @@ where
     if code == Some(0) {
         sent
     } else {
-        Err(Error::Remote(format!("upload failed: {}", String::from_utf8_lossy(&err).trim())))
+        Err(expired_password(&err).unwrap_or_else(|| Error::Remote(format!("upload failed: {}", String::from_utf8_lossy(&err).trim()))))
     }
 }
 
@@ -273,6 +293,11 @@ where
                 ChannelMsg::ExitStatus { exit_status } => code = Some(exit_status),
                 _ => {}
             }
+        }
+        // our command never started: nothing it could have printed is mistaken for this
+        let started = held.is_none() && (streaming || after_begins(&out).is_some());
+        if let Some(e) = expired_password(&err).filter(|_| !started) {
+            return Err(e);
         }
         out.extend_from_slice(&end);
         match held {

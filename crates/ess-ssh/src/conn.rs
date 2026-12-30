@@ -54,8 +54,41 @@ pub(crate) fn client_config(keepalive: bool) -> Arc<client::Config> {
         keepalive_interval: if keepalive { Some(Duration::from_secs(30)) } else { None },
         keepalive_max: 4,
         nodelay: true,
+        preferred: preferred(),
         ..Default::default()
     })
+}
+
+/// The library's algorithms, and after them what it leaves out that hardened servers insist on: a server limited to the
+/// NIST curves for the key exchange, or to `aes128-gcm`. Added at the end, so a server that could be reached before
+/// still agrees on what it did.
+fn preferred() -> russh::Preferred {
+    use russh::{cipher, kex};
+    let mut p = russh::Preferred::DEFAULT;
+    let mut k = p.kex.to_vec();
+    k.extend([kex::ECDH_SHA2_NISTP256, kex::ECDH_SHA2_NISTP384, kex::ECDH_SHA2_NISTP521]);
+    p.kex = k.into();
+    let mut c = p.cipher.to_vec();
+    c.push(cipher::AES_128_GCM);
+    p.cipher = c.into();
+    p
+}
+
+/// A handshake that failed, in words the user can act on where there is something to do about it.
+fn handshake_failed(e: russh::Error) -> Error {
+    let russh::Error::NoCommonAlgo { kind, theirs, .. } = &e else { return remote(e) };
+    use russh::AlgorithmKind as K;
+    let (what, option, ours) = match kind {
+        K::Kex => ("키 교환", "KexAlgorithms", "curve25519-sha256 · ecdh-sha2-nistp256"),
+        K::Key => ("서버 호스트 키", "HostKeyAlgorithms", "ssh-ed25519 · ecdsa-sha2-nistp256 · rsa-sha2-256"),
+        K::Cipher => ("암호화", "Ciphers", "aes256-gcm@openssh.com · aes256-ctr"),
+        K::Mac => ("무결성 확인", "MACs", "hmac-sha2-256-etm@openssh.com · hmac-sha2-512-etm@openssh.com"),
+        K::Compression => ("압축", "Compression", "none"),
+    };
+    Error::Remote(format!(
+        "서버와 {what} 방식이 하나도 겹치지 않아 접속할 수 없습니다. 서버가 허용하는 방식: {}. 서버의 sshd 설정 {option} 에 {ours} 중 하나를 추가해야 합니다.",
+        theirs.join(", ")
+    ))
 }
 
 /// Translate a failed handshake into an actionable error.
@@ -66,7 +99,7 @@ fn explain(server: &Server, seen: &Seen, e: russh::Error) -> Error {
              connection refused.",
             server.name
         )),
-        _ => remote(e),
+        _ => handshake_failed(e),
     }
 }
 
@@ -131,13 +164,21 @@ where
     match via {
         None => client::connect(client_config(keepalive), (host, port), handler).await.map_err(DialError::Ssh),
         Some((hop, hop_server)) => {
-            let ch = hop.channel_open_direct_tcpip(host.clone(), port as u32, "127.0.0.1", 0).await.map_err(|e| {
-                DialError::Tunnel(Error::Remote(format!(
-                    "경유 서버 '{}'가 {host}:{port} 로의 연결을 열어 주지 않았습니다 \
-                     (그 서버의 sshd 포트 전달이 막혀 있거나 허용 대상이 아닙니다): {e}",
-                    hop_server.name
-                )))
-            })?;
+            let ch = match hop.channel_open_direct_tcpip(host.clone(), port as u32, "127.0.0.1", 0).await {
+                Ok(ch) => ch,
+                Err(e) => {
+                    // sshd forwards nothing for an account whose password has expired
+                    let why = match crate::executor::why_refused(hop).await {
+                        Some(Error::Remote(m)) => format!("경유 서버 '{}': {m}", hop_server.name),
+                        _ => format!(
+                            "경유 서버 '{}'가 {host}:{port} 로의 연결을 열어 주지 않았습니다 \
+                             (그 서버의 sshd 포트 전달이 막혀 있거나 허용 대상이 아닙니다): {e}",
+                            hop_server.name
+                        ),
+                    };
+                    return Err(DialError::Tunnel(Error::Remote(why)));
+                }
+            };
             client::connect_stream(client_config(keepalive), ch.into_stream(), handler).await.map_err(DialError::Ssh)
         }
     }
@@ -297,7 +338,7 @@ pub(crate) async fn scan(
         .map_err(|_| Error::Remote(format!("connection to {host}:{port} timed out")))?
         .map_err(|e| match e {
             DialError::Tunnel(e) => e,
-            DialError::Ssh(e) => remote(e),
+            DialError::Ssh(e) => handshake_failed(e),
         })?;
     let _ = session.disconnect(russh::Disconnect::ByApplication, "", "en").await;
     let s = seen.lock().unwrap();

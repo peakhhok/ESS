@@ -281,6 +281,10 @@ async fn attempt(h: &Session, password: Option<&str>, root: Option<&str>, termin
             }
         }
     }
+    // an expired password: sshd ran nothing of ours, so there is nothing to conclude about `sudo` (or to remember)
+    if let Some(e) = crate::executor::expired_password(&said).filter(|_| !String::from_utf8_lossy(&said).contains("ESS-SUDO-PID=")) {
+        return Err(e);
+    }
     let all = String::from_utf8_lossy(&said);
     let text = own(&all);
     let needs_terminal = !terminal && text.lines().any(|l| l.starts_with("sudo: sorry, you must have a tty"));

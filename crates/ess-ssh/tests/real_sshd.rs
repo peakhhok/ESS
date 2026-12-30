@@ -3939,3 +3939,78 @@ fn a_new_password_is_taken_only_when_the_server_has_it() {
     gone.port = 1;
     assert!(rt().block_on(ess_ssh::check_new_passwords(&gone, &fx.key, &[], Some(SUDO_PW), None, None, None, Timeouts::default())).is_err());
 }
+
+// ---- hardened algorithm lists, and an expired password --------------------------------------
+
+#[test]
+fn servers_limited_to_the_nist_curves_or_aes128_gcm_are_reached() {
+    for extra in ["KexAlgorithms ecdh-sha2-nistp256", "KexAlgorithms ecdh-sha2-nistp384", "KexAlgorithms ecdh-sha2-nistp521", "Ciphers aes128-gcm@openssh.com"] {
+        let Some((_sshd, data, _)) = fixture_conf(None, &format!("{extra}\n")) else { return };
+        let (server, key) = (data.servers[0].clone(), data.keys[0].clone());
+        rt().block_on(cwd_tracking_installed(&server, &key, &[], Timeouts::default())).unwrap_or_else(|e| panic!("{extra}: {e}"));
+    }
+}
+
+#[test]
+fn a_server_with_no_algorithm_in_common_is_explained() {
+    let key = generate_key("it", 1_700_000_000).unwrap();
+    for (extra, option, theirs) in [("Ciphers aes128-cbc", "Ciphers", "aes128-cbc"), ("Ciphers aes128-ctr\nMACs hmac-sha1", "MACs", "hmac-sha1")] {
+        let Some(sshd) = start_sshd_conf(&key.public_openssh, &format!("{extra}\n")) else { return };
+        let e = rt().block_on(scan_host_key(&[], "127.0.0.1", sshd.port, Duration::from_secs(10))).map(|_| ()).unwrap_err().to_string();
+        assert!(e.contains("겹치지 않아") && e.contains(option) && e.contains(theirs), "{extra}: {e}");
+    }
+}
+
+/// What `passwd -e` leaves: the password has to be changed before anything else.
+fn expire_password(user: &str) {
+    sh(&format!("chage -d 0 {user} 2>/dev/null || sed -i 's/^\\({user}:[^:]*\\):[^:]*:/\\1:0:/' /etc/shadow"));
+}
+
+/// A server's sshd enforces an expired password on a key login through PAM; one built without PAM (Alpine) does not.
+fn sshd_has_pam() -> bool {
+    !Command::new("/usr/sbin/sshd").args(["-T", "-o", "UsePAM=yes"]).output().is_ok_and(|o| String::from_utf8_lossy(&o.stderr).contains("Unsupported option UsePAM"))
+}
+
+fn says_expired<T>(what: &str, r: Result<T, Error>) {
+    let m = r.map(|_| ()).expect_err(what).to_string();
+    assert!(m.contains("비밀번호가 만료되어"), "{what}: {m}");
+}
+
+#[test]
+fn an_expired_password_is_said_in_plain_words() {
+    let Some((sshd, data, _)) = fixture_conf(None, "UsePAM yes\n") else { return };
+    if !sshd_has_pam() {
+        return;
+    }
+    let (server, key) = (data.servers[0].clone(), data.keys[0].clone());
+    expire_password(&sshd.user);
+    let (rt, t) = (rt(), Timeouts::default());
+    says_expired("a command", rt.block_on(cwd_tracking_installed(&server, &key, &[], t)));
+    says_expired("the report", rt.block_on(ess_ssh::security_report(&server, &key, &[], None, t)));
+    says_expired("the report with sudo", rt.block_on(ess_ssh::security_report(&server, &key, &[], Some("not-it"), t)));
+    says_expired("the file screen", rt.block_on(Browser::open(&server, &key, &[], t)));
+    let via = vec![ess_core::model::Hop { server: server.clone(), key: key.clone() }];
+    says_expired("through it as a jump host", rt.block_on(cwd_tracking_installed(&server, &key, &via, t)));
+    // the terminal is where it is changed: the server asks there
+    rt.block_on(async {
+        let (handle, mut rx) = open_terminal(&server, &key, &[], 80, 24, t).await.expect("terminal");
+        let mut out = String::new();
+        read_until(&mut rx, &mut out, "expired").await;
+        handle.close().await;
+    });
+}
+
+#[test]
+fn an_expired_password_is_said_when_the_password_is_what_logs_in() {
+    let Some((sshd, mut data, sid)) = fixture_conf(None, "PasswordAuthentication yes\n") else { return };
+    let password = "Kd8!vQ2#mZ7pLx4w";
+    sh(&format!("echo '{}:{password}' | chpasswd", sshd.user));
+    let entry = ess_core::keys::new_password_entry("pw", password, 1_700_000_000).unwrap();
+    let kid = data.add_key(entry);
+    data.server_mut(&sid).unwrap().key_id = kid.clone();
+    let (server, key) = (data.servers[0].clone(), data.key(&kid).unwrap().clone());
+    let (rt, t) = (rt(), Timeouts::default());
+    rt.block_on(cwd_tracking_installed(&server, &key, &[], t)).expect("before it expires");
+    expire_password(&sshd.user);
+    says_expired("password login", rt.block_on(cwd_tracking_installed(&server, &key, &[], t)));
+}
