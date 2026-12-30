@@ -283,9 +283,9 @@ async fn two_servers_three_member_pcs_each_from_its_own_address() {
     assert!(dx(a.container, "sudo -l -U bob").contains("not allowed"));
     say!("bob 의 sudo: A 에는 없음, B 에는 NOPASSWD: ALL (서버마다 따로 관리됨)");
     for n in [&a, &b] {
-        assert_eq!(dx(n.container, "getent shadow alice bob carol | cut -d: -f2 | sort -u | tr '\\n' ' '").trim(), "*", "no password on any account");
+        assert_eq!(dx(n.container, "getent shadow alice bob carol | cut -d: -f2 | sort -u | tr '\\n' ' '").trim(), "*ESS*", "no password on any account");
     }
-    say!("모든 계정의 비밀번호 필드가 '*' (비밀번호 로그인 불가)");
+    say!("모든 계정의 비밀번호 필드가 '*ESS*' (비밀번호 로그인 불가)");
 
     // ---- 4. the host listens; every PC comes from its own address ------------------------------------------------
     step!("4. 호스트가 구성원 접속을 받고, 각 PC 는 자기 주소에서 접속한다");

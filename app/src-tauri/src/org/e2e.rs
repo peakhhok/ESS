@@ -326,7 +326,7 @@ async fn from_creating_the_organization_to_a_member_logging_in_and_being_shut_ou
     for a in [&alice, &bob] {
         let line = shadow(a);
         let pw = line.split(':').nth(1).unwrap_or("?").to_string();
-        assert_eq!(pw, "*", "no password at all");
+        assert_eq!(pw, "*ESS*", "no password at all");
         say!("{a}: 비밀번호 필드 '{pw}' (비밀번호가 아예 없음 → 비밀번호 로그인 불가), 홈 {}", sh_out(&format!("getent passwd {a} | cut -d: -f6")).trim());
         let principals = std::fs::read_to_string(format!("{}/{a}", fx.paths.principals_dir)).unwrap();
         assert!(principals.lines().any(|l| l == a));
@@ -467,7 +467,7 @@ async fn from_creating_the_organization_to_a_member_logging_in_and_being_shut_ou
     let plain = generate_key("plain", now()).unwrap();
     assert!(fx.login(&srv, &plain, &alice).await.is_err());
     say!("인증서 없이 평범한 ssh 키로 {alice} 계정 접속: 거부 (계정에 authorized_keys 가 없음)");
-    assert_eq!(shadow(&alice).split(':').nth(1).unwrap(), "*");
+    assert_eq!(shadow(&alice).split(':').nth(1).unwrap(), "*ESS*");
     say!("비밀번호 로그인: 계정에 비밀번호가 없고 서버도 PasswordAuthentication no");
     let sl = sh_out(&format!("sudo -l -U {alice}"));
     assert!(sl.contains("not allowed"), "{sl}");
