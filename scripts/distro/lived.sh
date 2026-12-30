@@ -42,7 +42,15 @@ case "$ID" in
     for p in openssh-server sudo curl nginx mariadb-server fail2ban golang-github-prometheus-node-exporter podman slirp4netns cronie rsync docker-ce docker-ce-cli containerd.io; do
       timeout 400 dnf install -y $p >> prep.log 2>&1; step "install-$p" $?
     done
-    DB=mariadb ;;
+    DB=mariadb
+    # no package for it here: the released binary with a unit of its own, as administrators install it
+    if ! command -v node_exporter >/dev/null 2>&1; then
+      NE=node_exporter-1.8.2.linux-amd64; REL=https://github.com/prometheus/node_exporter/releases/download/v1.8.2
+      { curl -sfL -m 200 -O $REL/$NE.tar.gz && curl -sfL -m 60 -O $REL/sha256sums.txt && grep " $NE.tar.gz\$" sha256sums.txt | sha256sum -c - &&
+        tar xzf $NE.tar.gz && install -m 755 $NE/node_exporter /usr/local/bin/node_exporter && useradd -r -M -s /sbin/nologin node_exporter &&
+        printf '[Service]\nUser=node_exporter\nExecStart=/usr/local/bin/node_exporter\n[Install]\nWantedBy=multi-user.target\n' > /etc/systemd/system/node_exporter.service &&
+        restorecon /usr/local/bin/node_exporter && systemctl daemon-reload; } >> prep.log 2>&1; step node_exporter-binary $?
+    fi ;;
 esac
 for s in nginx $DB fail2ban prometheus-node-exporter node_exporter docker cron crond; do
   systemctl cat $s >/dev/null 2>&1 && { systemctl enable $s >/dev/null 2>&1; timeout 120 systemctl restart $s >/dev/null 2>&1; step "start-$s" $?; }
