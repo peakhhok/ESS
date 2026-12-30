@@ -63,6 +63,11 @@ mkdir -p /var/backups/app
 printf '#!/bin/sh\numask 077\ntar czf /var/backups/app/etc-$(date +%%F).tgz /etc 2>/dev/null\n' > /usr/local/bin/backup.sh; chmod 750 /usr/local/bin/backup.sh
 echo '15 3 * * * root /usr/local/bin/backup.sh' > /etc/cron.d/app-backup; /usr/local/bin/backup.sh
 
+# things moved to another disk and linked back, all of them closed properly: none of this may be reported
+mkdir -p /data; useradd -M -d /home/moved -s /bin/bash moved; mkdir /data/moved; chown moved: /data/moved; chmod 700 /data/moved; ln -s /data/moved /home/moved
+mv /etc/services /data/services; ln -s /data/services /etc/services
+[ -x "$(command -v restorecon)" ] && restorecon /etc/services /data/services 2>/dev/null
+
 PW=Es$(head -c 12 /dev/urandom | od -An -tx1 | tr -d ' \n')Qz9
 ./bin/report_dump prepare $W/key.json > pub.line || say "V FAIL setup-key"
 mkdir -p /root/.ssh; chmod 700 /root/.ssh; cat pub.line >> /root/.ssh/authorized_keys; chmod 600 /root/.ssh/authorized_keys
@@ -74,6 +79,23 @@ out "ESSNOTE report"
 ESS_DUMP_ALL=1 timeout 420 ./bin/report_dump run $W/key.json essp 22 $PW > report.txt 2>&1; say "V SETUP report rc=$?"
 grep -q '^## ' report.txt || say "V FAIL report :: $(head -n 5 report.txt | tr '\n' ' ' | cut -c1-300)"
 send report report.txt
+
+# ---- real problems of the kinds that were false alarms: they must still be found ----
+mv report.txt report.first
+if [ "$DB" = mariadb ]; then
+  mysql -e 'create database esstest; create table esstest.t(a int)'; step plant-table $?
+  chmod 755 /var/lib/mysql/esstest; chmod 644 /var/lib/mysql/esstest/*
+fi
+chmod 777 /data/moved; chmod 666 /data/services
+ESS_DUMP_ALL=1 timeout 420 ./bin/report_dump run $W/key.json essp 22 $PW > planted.txt 2>&1
+want() { grep -qE "$2" planted.txt && say "V PASS planted $1" || say "V FAIL planted $1 is not reported"; }
+want linked-home '^[WB] .*홈'
+want linked-file '^[WB] U-22'
+[ "$DB" = mariadb ] && want database-file '^[WB] .*데이터 폴더를 다른 사용자도'
+wrong=$(sed -n '/^[WB] /,/^[GI] /{/^[GI] /!p;}' report.first | grep -E '^[WB] U-22|^[WB] .*데이터 폴더를|/data/|/home/moved|[^a-z]moved([^a-z]|$)' | head -n 3 | tr '\n' ' ' | cut -c1-300)
+[ -z "$wrong" ] && say "V PASS closed linked things are not reported" || say "V FAIL closed linked things reported: $wrong"
+send planted planted.txt
+chmod 700 /data/moved; chmod 644 /data/services
 
 # ---- what the machine itself says, gathered without ESS ----
 t() { echo "### $1"; shift; timeout 120 sh -c "$*" 2>&1 | head -n "${N:-60}"; }
