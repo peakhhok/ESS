@@ -90,6 +90,7 @@ case " $(. /etc/os-release 2>/dev/null; echo "$ID$VERSION_ID") " in
   " centos7 ") sed -i 's/^mirrorlist=/#mirrorlist=/; s|^#[[:space:]]*baseurl=http://mirror.centos.org|baseurl=http://vault.centos.org|' /etc/yum.repos.d/CentOS-*.repo; yum clean all >/dev/null 2>&1 ;;
   " debian9 ") echo 'deb http://archive.debian.org/debian stretch main' > /etc/apt/sources.list; rm -f /etc/apt/sources.list.d/*; apt-get -o Acquire::Check-Valid-Until=false update > repo.log 2>&1 ;;
   " debian10 ") echo 'deb http://archive.debian.org/debian buster main' > /etc/apt/sources.list; rm -f /etc/apt/sources.list.d/*; apt-get -o Acquire::Check-Valid-Until=false update > repo.log 2>&1 ;;
+  " debian11 ") printf '%s\n' 'deb http://deb.debian.org/debian bullseye main' 'deb http://archive.debian.org/debian-security bullseye-security main' > /etc/apt/sources.list; rm -f /etc/apt/sources.list.d/*; apt-get -o Acquire::Check-Valid-Until=false update > repo.log 2>&1 ;;
 esac
 { if command -v apt-get >/dev/null 2>&1; then for p in nftables iptables vim; do DEBIAN_FRONTEND=noninteractive apt-get install -y --allow-unauthenticated $p; done
   elif command -v dnf >/dev/null 2>&1; then dnf install -y nftables vim-enhanced; dnf install -y iptables || dnf install -y iptables-nft
