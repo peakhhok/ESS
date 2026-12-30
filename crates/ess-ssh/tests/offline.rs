@@ -92,6 +92,13 @@ async fn nothing_leaves_a_server_in_closed_network_mode() {
     let root = server_for("root", &key, &host.fingerprint);
     let (s, k) = (&essp, &key);
 
+    // what the server sends by itself on any login (Ubuntu's login message looks for a new release, once a day):
+    // a plain ssh, without ESS, so that it is not taken for something ESS does
+    let before = sent();
+    sh(&format!("rm -f /var/lib/ubuntu-release-upgrader/release-upgrade-available; ssh -i {} -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null essp@{} true </dev/null >/dev/null 2>&1", env("ESS_OFF_KEY"), env("ESS_OFF_HOST")));
+    tokio::time::sleep(Duration::from_secs(20)).await;
+    println!("V INFO plain-ssh-login :: packets={} {}", sent() - before, one_line(&captured()));
+
     // the measure itself: a command that asks for a name must be counted, or every zero below means nothing
     let control = BatchSpec {
         script: Some(("control.sh".into(), b"getent hosts ess-control.invalid; ping -c 1 -W 1 192.0.2.9; true\n".to_vec())),
@@ -105,10 +112,10 @@ async fn nothing_leaves_a_server_in_closed_network_mode() {
     };
     let _ = captured();
     let before = sent();
-    let ran = batch_run(s, k, &[], None, &control, "esscontrol", None, t()).await;
+    let ran = batch_run(s, k, &[], None, &control, "0ff11e", None, t()).await;
     settle().await;
     let n = sent() - before;
-    println!("V {} control :: packets={n} ran={} :: {}", if n > 0 && ran.is_ok() { "OK" } else { "FAIL" }, ran.is_ok(), one_line(&captured()));
+    println!("V {} control :: packets={n} ran={} :: {}", if n > 0 && ran.as_ref().is_ok() { "OK" } else { "FAIL" }, ran.map(|_| "yes".to_string()).unwrap_or_else(|e| one_line(&e.to_string())), one_line(&captured()));
     step("quiet", async { tokio::time::sleep(Duration::from_secs(20)).await; Ok::<(), ess_core::Error>(()) }).await;
 
     // ---- everything that only reads
@@ -141,7 +148,7 @@ async fn nothing_leaves_a_server_in_closed_network_mode() {
     let names: Vec<String> = ["ls", "vim", "docker", "nginx"].iter().map(|n| n.to_string()).collect();
     step("tools", probe_tools(s, k, &[], &names, t())).await;
     step("command-help", command_help(s, k, &[], "ls", t())).await;
-    for what in ["users", "groups"] {
+    for what in ["user", "group"] {
         step(&format!("names-{what}"), account_names(s, k, &[], what, t())).await;
     }
     step("groups", groups_list(s, k, &[], t())).await;

@@ -50,13 +50,13 @@ pkg() { # packages, one at a time: a name that does not exist here must not stop
   done
 }
 {
-  if command -v apt-get >/dev/null 2>&1; then apt-get update; pkg openssh-server openssh-client sudo nftables iptables iproute2 tcpdump ufw
-  elif command -v dnf >/dev/null 2>&1; then pkg openssh-server openssh-clients sudo shadow-utils procps-ng nftables iptables iptables-nft iproute tcpdump firewalld
+  if command -v apt-get >/dev/null 2>&1; then apt-get update; pkg openssh-server openssh-client sudo nftables iptables iproute2 tcpdump strace ufw
+  elif command -v dnf >/dev/null 2>&1; then pkg openssh-server openssh-clients sudo shadow-utils procps-ng nftables iptables iptables-nft iproute tcpdump strace firewalld
     case "$VERSION_ID" in 10*) dnf install -y "kernel-modules-extra-$(uname -r)";; esac
-  elif command -v yum >/dev/null 2>&1; then pkg openssh-server openssh-clients sudo shadow-utils procps-ng nftables iptables iproute tcpdump firewalld
-  elif command -v zypper >/dev/null 2>&1; then zypper -n refresh; pkg openssh sudo shadow procps nftables iptables iproute2 tcpdump firewalld
-  elif command -v apk >/dev/null 2>&1; then apk update; pkg bash shadow sudo openssh nftables iptables iproute2 tcpdump ufw
-  elif command -v pacman >/dev/null 2>&1; then pacman -Sy; pkg openssh sudo iptables-nft nftables iproute2 tcpdump ufw
+  elif command -v yum >/dev/null 2>&1; then pkg openssh-server openssh-clients sudo shadow-utils procps-ng nftables iptables iproute tcpdump strace firewalld
+  elif command -v zypper >/dev/null 2>&1; then zypper -n refresh; pkg openssh sudo shadow procps nftables iptables iproute2 tcpdump strace firewalld
+  elif command -v apk >/dev/null 2>&1; then apk update; pkg bash shadow sudo openssh nftables iptables iproute2 tcpdump strace ufw
+  elif command -v pacman >/dev/null 2>&1; then pacman -Sy; pkg openssh sudo iptables-nft nftables iproute2 tcpdump strace ufw
   fi
 } > prep.log 2>&1
 out "ESSNOTE base packages at $(cut -d. -f1 /proc/uptime)s"
@@ -101,6 +101,7 @@ IN="ip netns exec essoff"
   $IN ip addr add 10.88.0.2/24 dev essa0 && $IN ip link set essa0 up && $IN ip link set lo up &&
   # the way out: it ends on this machine, which passes nothing on
   ip link add off1 type veth peer name off0 && ip link set off0 netns essoff &&
+  { echo 1 > /proc/sys/net/ipv6/conf/off1/disable_ipv6 || true; } &&
   ip addr add 10.88.1.1/24 dev off1 && ip link set off1 up &&
   { $IN sh -c 'echo 1 > /proc/sys/net/ipv6/conf/off0/disable_ipv6' || true; } &&
   $IN ip addr add 10.88.1.2/24 dev off0 && $IN ip link set off0 up &&
@@ -115,15 +116,32 @@ chmod 644 $W/resolv.conf $W/nsswitch.conf
 command -v chcon >/dev/null 2>&1 && chcon -t net_conf_t $W/resolv.conf $W/nsswitch.conf 2>/dev/null
 command -v nscd >/dev/null 2>&1 && { systemctl stop nscd nscd.socket >/dev/null 2>&1; rm -f /run/nscd/socket /var/run/nscd/socket; }
 SSHD=$(command -v sshd || echo /usr/sbin/sshd)
+LOG=/var/log/ess-off-sshd.log
 if command -v nsenter >/dev/null 2>&1 && command -v unshare >/dev/null 2>&1; then
-  unshare -m sh -c "mount --bind $W/resolv.conf /etc/resolv.conf && { [ ! -e /etc/nsswitch.conf ] || mount --bind $W/nsswitch.conf /etc/nsswitch.conf; } && exec nsenter -n/var/run/netns/essoff $SSHD -D -o PidFile=/run/ess-off-sshd.pid -E $W/sshd.log" > sshd-start.log 2>&1 &
+  cat > /usr/local/sbin/ess-off-sshd <<ESS_S
+#!/bin/sh
+exec unshare -m sh -c "mount --bind $W/resolv.conf /etc/resolv.conf && { [ ! -e /etc/nsswitch.conf ] || mount --bind $W/nsswitch.conf /etc/nsswitch.conf; } && exec nsenter -n/var/run/netns/essoff $SSHD -D -o PidFile=/run/ess-off-sshd.pid -E $LOG"
+ESS_S
+  chmod 755 /usr/local/sbin/ess-off-sshd
+  command -v restorecon >/dev/null 2>&1 && restorecon /usr/local/sbin/ess-off-sshd
+  # started by systemd, so that it runs as sshd does under SELinux (started from here it could run no command)
+  if [ -d /run/systemd/system ]; then systemd-run --unit=ess-off-sshd /usr/local/sbin/ess-off-sshd > sshd-start.log 2>&1
+  else /usr/local/sbin/ess-off-sshd > sshd-start.log 2>&1 & fi
 else
   mkdir -p /etc/netns/essoff; cp $W/resolv.conf $W/nsswitch.conf /etc/netns/essoff/
-  $IN $SSHD -D -o PidFile=/run/ess-off-sshd.pid -E $W/sshd.log > sshd-start.log 2>&1 &
+  $IN $SSHD -D -o PidFile=/run/ess-off-sshd.pid -E $LOG > sshd-start.log 2>&1 &
 fi
 : > dump.txt
-command -v tcpdump >/dev/null 2>&1 && { $IN tcpdump -i off0 -n -l -tt > $W/dump.txt 2>/dev/null & }
+command -v tcpdump >/dev/null 2>&1 && { $IN tcpdump -Q out -i off0 -n -l -tt > $W/dump.txt 2>/dev/null & }
 sleep 5
+# which program asked: every exec and every send under that sshd (only where strace can filter in the kernel;
+# otherwise it slows the server too much)
+: > strace.txt
+if strace --seccomp-bpf -f -e trace=execve true >/dev/null 2>&1; then
+  strace --seccomp-bpf -f -e trace=execve,connect,sendto,sendmsg,sendmmsg,clone,clone3,fork,vfork -s 120 -o $W/strace.txt -p "$(cat /run/ess-off-sshd.pid)" >/dev/null 2>&1 &
+  tracer=$!
+  sleep 2
+fi
 say "V INFO system :: $PRETTY_NAME | sshd: $(sshd -V 2>&1 | grep -m1 OpenSSH) | tcpdump: $(command -v tcpdump >/dev/null 2>&1 && echo yes || echo no)"
 say "V INFO present :: $(for c in ufw firewall-cmd nft iptables docker podman sendmail vsftpd snmpd named nginx fail2ban-client auditctl crontab at; do command -v $c >/dev/null 2>&1 && printf '%s ' $c; done)"
 
@@ -133,8 +151,14 @@ beat=$!
 ESS_OFF_KEY=$W/id ESS_OFF_PW=$PW ESS_OFF_HOST=10.88.0.2 ESS_OFF_COUNT="ip netns exec essoff cat /proc/net/dev" ESS_OFF_DUMP=$W/dump.txt \
   timeout 1800 ./t/ess-ssh+offline nothing_leaves_a_server_in_closed_network_mode --exact --ignored --nocapture --test-threads=1 > one.log 2>&1 </dev/null; rc=$?
 kill $beat 2>/dev/null
+[ -z "${tracer:-}" ] || { kill -INT $tracer 2>/dev/null; sleep 3; }
 sed 's/^test [a-z_]* \.\.\. //' one.log | grep -a -E '^V ' | grep -a -v '^V DONE' >> variant.txt
-grep -q '^V DONE' one.log || grep -a -q ' V DONE\|V DONE' one.log || { say "V FAIL run :: the test program did not finish (rc=$rc)"; grep -a -A4 'panicked' one.log | head -n 12 | sed 's/^/V INFO /' >> variant.txt; grep -a . sshd.log | tail -n 8 | sed 's/^/V INFO sshd /' >> variant.txt; }
+grep -q '^V DONE' one.log || grep -a -q ' V DONE\|V DONE' one.log || { say "V FAIL run :: the test program did not finish (rc=$rc)"; grep -a -A4 'panicked' one.log | head -n 12 | sed 's/^/V INFO /' >> variant.txt; grep -a . $LOG | tail -n 8 | sed 's/^/V INFO sshd /' >> variant.txt; }
+# for every program that sent to the name server: what it was started as (or what its parent was)
+awk '/(clone|fork)/ && / = [0-9]+$/ { p[$NF] = $1 }
+  /execve\(/ { a[$1] = substr($0, index($0, "execve(")) }
+  /10\.99\.9\.53/ && /(connect|sendto|sendm)/ { x = $1; n = 0; while (!(x in a) && (x in p) && n++ < 20) x = p[x]; y = p[x]; m = 0; while (!(y in a) && (y in p) && m++ < 20) y = p[y]
+    line = substr(a[x], 1, 140) " <- " substr(a[y], 1, 100); if (!(line in seen)) { seen[line] = 1; print line } }' strace.txt | head -n 20 | sed 's/^/V INFO asked-by :: /' >> variant.txt
 say "V INFO packets :: $(grep -c . dump.txt) recorded"
 head -n 60 dump.txt | cut -c1-200 | sed 's/^/V INFO packet :: /' >> variant.txt
 end
