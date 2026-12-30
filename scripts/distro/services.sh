@@ -158,6 +158,15 @@ inetd_restart() {
   elif [ -n "$ORC" ]; then for s in openbsd-inetd inetutils-inetd inetd xinetd; do [ -x /etc/init.d/$s ] && { rc-update add $s default 2>/dev/null; rc-service $s restart; }; done
   else for s in openbsd-inetd inetutils-inetd inetd xinetd; do [ -x /etc/init.d/$s ] && service $s restart; done; fi
 }
+# the units whose state tells whether the service is on (nfs-utils also carries the client's)
+server_units() { # id package
+  [ -n "$SYSD" ] || return 0
+  for _s in $(kind_units "$1" "$2"); do
+    case "$1:$_s" in nfs:nfs-server.service|nfs:nfs-kernel-server.service|nfs:nfsserver.service) ;; nfs:*) continue ;; esac
+    echo "$_s"
+  done
+}
+active_units() { for _a in $(server_units "$1" "$2"); do [ "$(systemctl is-active "$_a" 2>/dev/null)" = active ] && printf '%s ' "$_a"; done; }
 # start what the package brought: sockets first, and not the service a socket stands for
 switch_on() { # id pkg
   command -v rpcinfo >/dev/null 2>&1 && { [ -n "$SYSD" ] && timeout 60 systemctl start rpcbind; [ -n "$ORC" ] && rc-service rpcbind start; }
@@ -169,6 +178,7 @@ switch_on() { # id pkg
          modprobe nfsd 2>/dev/null ;;
   esac
   if command -v update-inetd >/dev/null 2>&1 && [ -n "$(inetd_names "$1")" ]; then update-inetd --enable "$(inetd_names "$1" | tr ' ' ',')"; fi
+  [ "$2" = tftpd ] && [ -f /etc/inetd.conf ] && sed -i 's/^#\(tftp[[:space:]]\)/\1/' /etc/inetd.conf
   if [ -n "$SYSD" ]; then
     systemctl daemon-reload
     _u=$(kind_units $1 "$2")
@@ -187,10 +197,12 @@ switch_on() { # id pkg
     [ "$1" = nfs ] && for u in nfs-server nfs-kernel-server nfsserver; do systemctl cat $u.service >/dev/null 2>&1 && { systemctl enable $u; timeout 90 systemctl restart $u; break; }; done
   elif [ -n "$ORC" ]; then
     inst "$2-openrc" >/dev/null 2>&1
-    if [ "$1" = nfs ]; then rc-update add nfs default; timeout 90 rc-service nfs restart
+    if [ "$1" = nfs ]; then rc-update add nfs default
+      timeout 90 rc-service nfs restart || { timeout 60 rc-service rpc.statd start; echo 'rc_need="!rpc.statd"' >> /etc/conf.d/nfs; timeout 90 rc-service nfs restart; }
     else for s in $(inits_of "$2") $(inits_of "$2-openrc"); do rc-update add $s default; timeout 90 rc-service $s restart; done; fi
   else
     for s in $(inits_of "$2"); do timeout 90 service "$s" restart; done
+    for s in $(files_of "$2" | sed -n 's|^/etc/init/\(.*\)\.conf$|\1|p'); do timeout 60 initctl start "$s"; done
   fi
   # xinetd ships its services switched off
   for n in $(inetd_names "$1"); do
@@ -223,7 +235,7 @@ judge() { # id label pkg: from the listing to the removal
   truth="ports=$(open_ports $id)procs=$(running $id)"
   if [ -z "$l" ]; then say "V FAIL $id $name :: not listed ($truth) $(grep -E '^FAILED' before.txt | cut -c1-200)"; return; fi
   say "V LIST $id $name :: $l | truth $truth"
-  on=; [ -n "$(open_ports $id)$(running $id)" ] && on=1
+  on=; [ -n "$(open_ports $id)$(running $id)$(active_units $id "$pkg")" ] && on=1
   [ -n "$on" ] || say "V NOTE $id $name :: could not be started on this system: listing and removal only"
   if [ -n "$on" ]; then
     if [ -z "$(field "$l" procs)$(field "$l" ports)" ] && [ "$(field "$l" inetd)" = 0 ]; then case "$l" in *:A*) ;; *) bad="$bad running-but-shown-as-off" ;; esac; fi
@@ -239,10 +251,10 @@ judge() { # id label pkg: from the listing to the removal
     sleep 2
     [ -z "$(open_ports $id)" ] || bad="$bad port-still-open[$(open_ports $id)]"
     [ -z "$(running $id)" ] || bad="$bad still-running[$(running $id)]"
-    if [ -n "$SYSD" ]; then for u in $(kind_units $id "$pkg"); do
-      case "$id:$u" in nfs:nfs-server.service|nfs:nfs-kernel-server.service|nfs:nfsserver.service) ;; nfs:*) continue ;; esac
+    [ -z "$(active_units $id "$pkg")" ] || bad="$bad still-active[$(active_units $id "$pkg")]"
+    for u in $(server_units $id "$pkg"); do
       case "$(systemctl is-enabled $u 2>/dev/null)" in enabled|enabled-runtime) bad="$bad still-enabled[$u]" ;; esac
-    done; fi
+    done
     $R risky $W/key.json root > mid.txt 2>&1
     m=$(line_of $id mid.txt)
     case "$m" in *:A*|*:-E*) bad="$bad listed-as-on-after-off[$m]" ;; esac
@@ -296,7 +308,7 @@ case_pkg() { # id package
   fi
   say "V FILES $1 $2 :: $(files_of $2 2>/dev/null | grep -E '/(s?bin|libexec)/[^/]+$|/systemd/system/|etc/(init\.d|xinetd\.d)/' | sed 's|.*/||' | tr '\n' ' ' | cut -c1-400)"
   switch_on "$1" "$2" > on.log 2>&1
-  if [ -z "$(open_ports $1)$(running $1)" ]; then
+  if [ -z "$(open_ports $1)$(running $1)$(active_units $1 $2)" ]; then
     say "V LOG $1 $2 :: $(tail -n 6 on.log | tr '\n' ' ' | cut -c1-500)"
     [ -n "$SYSD" ] && say "V LOG $1 $2 :: units: $(for u in $(kind_units $1 $2); do echo "$u=$(systemctl is-active $u) $(journalctl -u $u -n 4 --no-pager -o cat 2>/dev/null | tr '\n' ' ' | cut -c1-200)"; done | tr '\n' ' ' | cut -c1-500)"
     [ -f /etc/inetd.conf ] && say "V LOG $1 $2 :: inetd.conf: $(grep -E '(telnet|shell|login|talk|tftp|finger|rusersd|rstatd|walld)' /etc/inetd.conf | tr '\n' ';' | cut -c1-300)"
@@ -304,7 +316,7 @@ case_pkg() { # id package
   judge "$1" "$2" "$2"
   # leave nothing of this case behind (never what was there before the test)
   [ -n "$was" ] || purge "$2" >/dev/null 2>&1
-  [ $PM = apt ] && apt-get purge -y openbsd-inetd inetutils-inetd xinetd </dev/null >/dev/null 2>&1
+  [ $PM = apt ] && { apt-get purge -y openbsd-inetd inetutils-inetd xinetd </dev/null >/dev/null 2>&1; rm -f /etc/inetd.conf; }
   inetd_restart >/dev/null 2>&1
 }
 
