@@ -113,7 +113,13 @@ reload >/dev/null
 
 HOST=127.0.0.1; PORT=22; IN=; RELOAD=
 run() { # mode label
+  # a slow step (a report against a hung package manager takes minutes) must not look like a dead machine:
+  # say how far it got, only while it is still getting somewhere
+  : > one.log
+  ( seen=0; while sleep 60; do n=$(grep -a -c 'V ' one.log); [ "$n" = "$seen" ] || { seen=$n; out "ESSNOTE $1$2 running: $n lines at $(cut -d. -f1 /proc/uptime)s"; }; done ) &
+  beat=$!
   ESS_VAR_MODE=$1 ESS_VAR_KEY=$W/id ESS_VAR_PW=$PW ESS_VAR_HOOK=$W/hook.sh ESS_VAR_FW=$2 ESS_VAR_HOST=$HOST ESS_VAR_PORT=$PORT ESS_VAR_RELOAD=$RELOAD $IN timeout 1500 ./t/ess-ssh+variant features_under_a_condition --exact --ignored --nocapture --test-threads=1 > one.log 2>&1 </dev/null; rc=$?
+  kill $beat 2>/dev/null
   # the test runner puts 'test NAME ... ' in front of the first line a test prints: without this that step would be lost
   sed 's/^test [a-z_]* \.\.\. //' one.log | grep -a -E '^(V|C) ' > last.txt
   # progress on the serial line, so that a machine that is stopped early still says how far it got
