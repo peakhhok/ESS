@@ -65,18 +65,33 @@ function sentSince(from, exe) {
 
 let child = null;
 async function start(exe) {
-  child = spawn(exe, [], { env: { ...process.env, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${PORT}` }, stdio: "ignore" });
-  for (let i = 0; i < 60; i++) {
+  let exited = null, why = "nothing listened on the debugging port";
+  child = spawn(exe, [], { env: { ...process.env, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${PORT}` }, stdio: ["ignore", "pipe", "pipe"] });
+  let output = "";
+  child.stdout.on("data", (d) => (output += d));
+  child.stderr.on("data", (d) => (output += d));
+  child.on("exit", (code) => (exited = code));
+  for (let i = 0; i < 90; i++) {
     await sleep(1000);
+    if (exited !== null) { why = `the app ended with code ${exited}`; break; }
+    let browser = null;
     try {
-      const browser = await chromium.connectOverCDP(`http://127.0.0.1:${PORT}`);
-      const page = browser.contexts()[0].pages()[0];
-      if (!page) { await browser.close(); continue; }
-      await page.waitForSelector("#app > *, body .shell, body .center-screen", { timeout: 30000 });
+      browser = await chromium.connectOverCDP(`http://127.0.0.1:${PORT}`);
+      const page = browser.contexts()[0].pages().find((p) => p.url() !== "about:blank");
+      if (!page) { why = "connected, but no page"; await browser.close(); continue; }
+      await page.locator(".center-screen, .shell").first().waitFor({ state: "attached", timeout: 20000 });
       return { browser, page };
-    } catch { /* not up yet */ }
+    } catch (e) {
+      why = e.message.split("\n")[0];
+      if (browser) {
+        const p = browser.contexts()[0].pages()[0];
+        if (p) why += ` | page ${p.url()} : ${(await p.content().catch(() => "")).slice(0, 300)}`;
+        await browser.close().catch(() => {});
+      }
+    }
   }
-  throw new Error(`${exe}: no window to drive`);
+  const procs = ps("Get-CimInstance Win32_Process | Where-Object { $_.Name -match 'ess-|webview2' } | Select-Object -First 4 -ExpandProperty CommandLine");
+  throw new Error(`${exe}: no window to drive: ${why}\n${output.slice(0, 500)}\n${procs.slice(0, 1500)}`);
 }
 
 async function stop(app) {

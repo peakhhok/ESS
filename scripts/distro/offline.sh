@@ -118,6 +118,7 @@ command -v nscd >/dev/null 2>&1 && { systemctl stop nscd nscd.socket >/dev/null 
 SSHD=$(command -v sshd || echo /usr/sbin/sshd)
 LOG=/var/log/ess-off-sshd.log
 if command -v nsenter >/dev/null 2>&1 && command -v unshare >/dev/null 2>&1; then
+  mkdir -p /usr/local/sbin
   cat > /usr/local/sbin/ess-off-sshd <<ESS_S
 #!/bin/sh
 exec unshare -m sh -c "mount --bind $W/resolv.conf /etc/resolv.conf && { [ ! -e /etc/nsswitch.conf ] || mount --bind $W/nsswitch.conf /etc/nsswitch.conf; } && exec nsenter -n/var/run/netns/essoff $SSHD -D -o PidFile=/run/ess-off-sshd.pid -E $LOG"
