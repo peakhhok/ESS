@@ -399,17 +399,7 @@ if [ "$ESSCOND" = stuck ]; then
     id essvar1 >/dev/null 2>&1 || mkuser essvar1
     usermod -U essvar1 >/dev/null 2>&1
     hold $phase
-    # DIAG (temporary): what a report hangs in on a full disk
-    ( while :; do sleep 40; ps -eo etimes=,ppid=,pid=,stat=,wchan:24=,args= 2>/dev/null | awk '$1 > 30 && $1 < 900' | grep -v -e '\[' -e ' sleep ' -e variant -e run-vm | grep -e rpm -e yum -e 'sh ' -e find -e systemctl -e journalctl -e sshd: -e sudo | tail -n 7 | while read -r l; do out "ESSNOTE ps $l"; done; done ) &
-    watch=$!
     one $phase read ""
-    kill $watch 2>/dev/null
-    # DIAG (temporary): why the report stopped at the package section on CentOS 7 with a full disk
-    if [ $phase = full ] && command -v yum >/dev/null 2>&1 && ! command -v dnf >/dev/null 2>&1; then
-      for c in repolist check-update "updateinfo list security"; do t0=$(date +%s); timeout 20 yum -q -C $c >diag.out 2>&1; rc=$?; say "V INFO diag-yum :: $c rc=$rc $(( $(date +%s) - t0 ))s $(tail -n 2 diag.out | tr '\n' ' ' | cut -c1-200)"; done
-      t0=$(date +%s); timeout 20 rpm -q yum-cron >diag.out 2>&1; say "V INFO diag-rpm :: rc=$? $(( $(date +%s) - t0 ))s $(tail -n 2 diag.out | tr '\n' ' ' | cut -c1-200)"
-      say "V INFO diag-ps :: $(ps -eo pid,etimes,stat,args | grep -i -e '[y]um' -e '[r]pm' | head -5 | tr '\n' ';' | cut -c1-300)"
-    fi
     grep '^C ' last.txt | sort > var.c
     say "V INFO $phase-compare :: plain=$(grep -c . base.c) with=$(grep -c . var.c) lines"
     diff base.c var.c | grep '^[<>]' | head -n 20 | sed 's/^/V DIFF /' >> variant.txt
