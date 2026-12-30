@@ -87,7 +87,7 @@ hunt() {
   # without find, "nothing found" would be a lie
   have find || { echo "=partial 1"; return; }
   for _m in $MOUNTS; do
-    $TF find "$_m" -xdev \( -path /proc -o -path /sys -o -path /dev -o -path /var/lib/docker -o -path /var/lib/containers -o -path /var/lib/lxd -o -path /var/lib/lxc -o -path /snap \) -prune -o "$@" 2>/dev/null
+    $TF find "$_m" -xdev \( -path /proc -o -path /sys -o -path /dev -o -path /snap -o -path /var/lib/docker -o -path /var/lib/containers -o -path /var/lib/containerd -o -path /var/lib/lxd -o -path /var/lib/lxc -o -path /var/snap/lxd -o -path '*/overlay2/*/diff' -o -path '*/containers/storage/overlay/*/diff' -o -path '*/containers/storage/vfs/dir' -o -path '*/docker/vfs/dir' -o -path '*/io.containerd.snapshotter.v1.overlayfs/snapshots' \) -prune -o "$@" 2>/dev/null
     case $? in 124|137|143) echo "=partial 1" ;; esac
   done | head -n "$_max"
 }

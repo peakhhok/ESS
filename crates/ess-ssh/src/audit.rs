@@ -343,7 +343,8 @@ done
   done
 done | head -10
 if timeout -k 10 1 true >/dev/null 2>&1; then T="timeout -k 10 20"; elif timeout 1 true >/dev/null 2>&1; then T="timeout 20"; elif timeout -t 1 true >/dev/null 2>&1; then T="timeout -t 20"; else T=; fi
-{ { $T find / -xdev -type f -perm -4000 2>/dev/null; case $? in 124|127|137|143) echo ESS_SUID_PARTIAL=1 >&3 ;; esac; } | grep -vE '^/(usr/)?(s?bin|lib(exec|64)?)/|^/usr/lib' | head -10 | sed 's/^/ESS_SUID_ODD=/'; } 3>&1
+# files inside container images and system containers are not this server's programs
+{ { $T find / -xdev \( -path /var/lib/docker -o -path /var/lib/containers -o -path /var/lib/containerd -o -path /var/lib/lxd -o -path /var/lib/lxc -o -path /var/snap/lxd -o -path '*/overlay2/*/diff' -o -path '*/containers/storage/overlay/*/diff' -o -path '*/containers/storage/vfs/dir' -o -path '*/docker/vfs/dir' -o -path '*/io.containerd.snapshotter.v1.overlayfs/snapshots' \) -prune -o -type f -perm -4000 -print 2>/dev/null; case $? in 124|127|137|143) echo ESS_SUID_PARTIAL=1 >&3 ;; esac; } | grep -vE '^/(usr/)?(s?bin|lib(exec|64)?)/|^/usr/lib' | head -10 | sed 's/^/ESS_SUID_ODD=/'; } 3>&1
 
 echo ESS_STAGE=permissions
 # --- login protection ---
