@@ -3286,8 +3286,10 @@ ESS_SYSCTL=kernel.randomize_va_space 2\nESS_NTP=yes\nESS_APPARMOR=1\nESS_END\n";
         let r = build_report(&f, None, None, Admin::Root, f.root, "root", vec![]);
         assert!(!r.notes.iter().any(|n| n.contains("awk")), "no note about a missing awk is needed any more: {:?}", r.notes);
         // every reading is the same with and without awk (a check that reads nothing would look fine)
+        // the SUID search stops at its time limit: how far each run got is not about awk (a CI runner with many images)
+        let cut = [&with, &without].iter().any(|t| t.lines().any(|l| l == "ESS_SUID_PARTIAL=1"));
         let keep = |t: &str| -> Vec<String> {
-            let mut v: Vec<String> = t.lines().filter(|l| l.starts_with("ESS_") && !l.starts_with("ESS_LOGIN=") && !l.starts_with("ESS_WHO=") && !l.starts_with("ESS_UPTIME") && !l.starts_with("ESS_LISTEN=") && !l.starts_with("ESS_STAGE=") && !l.starts_with("ESS_NOW=") && !l.starts_with("ESS_SUDOLOG=")).map(str::to_string).collect();
+            let mut v: Vec<String> = t.lines().filter(|l| !(cut && l.starts_with("ESS_SUID"))).filter(|l| l.starts_with("ESS_") && !l.starts_with("ESS_LOGIN=") && !l.starts_with("ESS_WHO=") && !l.starts_with("ESS_UPTIME") && !l.starts_with("ESS_LISTEN=") && !l.starts_with("ESS_STAGE=") && !l.starts_with("ESS_NOW=") && !l.starts_with("ESS_SUDOLOG=")).map(str::to_string).collect();
             v.sort();
             v
         };
