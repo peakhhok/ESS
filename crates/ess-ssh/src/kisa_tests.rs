@@ -264,18 +264,19 @@ fn the_script_runs_here() {
 
 #[cfg(unix)]
 #[test]
-fn the_sendmail_version_is_read_without_running_sendmail() {
-    assert!(!KISA_SCRIPT.contains("$T sendmail"), "running sendmail looks names up in the DNS");
-    let from = &KISA_SCRIPT[KISA_SCRIPT.find("sm_version() {").unwrap()..];
-    let function = &from[..from.find("\n}\n").unwrap() + 3];
-    let ask = |rpm: &str| {
-        let script = format!("T=\nrpm() {{ {rpm}; }}\n{function}sm_version");
-        let out = std::process::Command::new("sh").args(["-c", &script]).env("PATH", "/nonexistent:/bin:/usr/bin").output().unwrap();
+fn mail_server_versions_are_read_without_running_the_server() {
+    for run in ["$T sendmail", "$T exim"] {
+        assert!(!KISA_SCRIPT.contains(run), "{run}: running it looks names up in the DNS");
+    }
+    let from = &KISA_SCRIPT[KISA_SCRIPT.find("pkg_version() {").unwrap()..KISA_SCRIPT.find("exim_conf() {").unwrap()];
+    let ask = |rpm: &str, what: &str| {
+        let script = format!("T=\nrpm() {{ {rpm}; }}\n{from}{what}");
+        let out = std::process::Command::new("sh").args(["-c", &script]).env("PATH", "/nonexistent:/bin").output().unwrap();
         String::from_utf8_lossy(&out.stdout).trim().to_string()
     };
-    assert_eq!(ask("printf 8.18.1"), "Version 8.18.1");
-    // not installed as a package (this machine has no sendmail either): nothing is claimed, not rpm's complaint
-    let none = ask("echo 'package sendmail is not installed'; return 1");
+    assert_eq!(ask("printf 8.18.1", "sm_version"), "Version 8.18.1");
+    assert_eq!(ask("printf 4.98", "pkg_version exim exim4-base"), "4.98");
+    // not installed as a package: nothing is claimed, least of all rpm's complaint
+    let none = ask("echo 'package exim is not installed'; return 1", "pkg_version ess-no-such ess-no-such");
     assert!(!none.contains("not installed"), "{none}");
 }
-

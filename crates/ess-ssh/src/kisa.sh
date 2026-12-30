@@ -499,20 +499,27 @@ MTA=
 mta_fact() { [ -n "$MTA" ] && { fact "mta $MTA"; line "메일 서비스: $MTA"; }; }
 pc() { have postconf && $T postconf -h "$1" 2>/dev/null | tr '\n' ' '; }
 sm_opt() { grep -E "^O[[:space:]]+$1=" /etc/mail/sendmail.cf 2>/dev/null | tail -n 1 | sed 's/^[^=]*=//'; }
-# sendmail's version without running it: even asked only for that, it looks its host name and addresses up in the DNS
+# a mail server's version from its package, without running it: sendmail and exim look their own host name up in the
+# DNS even to print their version
+pkg_version() { # name for rpm, pacman and apk; name for dpkg
+  _v=$($T rpm -q --qf '%{VERSION}' "$1" 2>/dev/null) || _v=$($T dpkg-query -W -f '${Version}' "$2" 2>/dev/null)
+  [ -n "$_v" ] || _v=$($T pacman -Q "$1" 2>/dev/null | sed 's/^[^ ]* //')
+  [ -n "$_v" ] || _v=$($T apk list -I "$1" 2>/dev/null | sed -n "s/^$1-\([0-9][^ ]*\) .*/\1/p" | head -n 1)
+  printf '%s' "$_v"
+}
 sm_version() {
-  _v=$($T rpm -q --qf '%{VERSION}' sendmail 2>/dev/null) || _v=$($T dpkg-query -W -f '${Version}' sendmail-bin 2>/dev/null)
+  _v=$(pkg_version sendmail sendmail-bin)
   [ -n "$_v" ] || _v=$(sed -n 's/^DZ//p' /etc/mail/sendmail.cf 2>/dev/null | head -n 1)
   [ -z "$_v" ] || echo "Version $_v"
 }
 exim_conf() { cat /etc/exim/exim.conf /etc/exim4/exim4.conf /etc/exim4/exim4.conf.template /etc/exim4/update-exim4.conf.conf /etc/exim4/conf.d/*/* 2>/dev/null; }
 
 u45() {
-  cmd 'postconf mail_version; rpm -q sendmail || dpkg -l sendmail-bin; exim -bV'
+  cmd 'postconf mail_version; rpm -q sendmail exim || dpkg -l sendmail-bin exim4-base'
   mta_fact
   case "$MTA" in
     postfix) _v=$(pc mail_version); line "postfix $_v"; fact "version $_v" ;;
-    exim) _v=$($T exim -bV 2>/dev/null | head -n 1); [ -n "$_v" ] || _v=$($T exim4 -bV 2>/dev/null | head -n 1); line "$_v"; fact "version $_v" ;;
+    exim) _v=$(pkg_version exim exim4-base); line "exim $_v"; fact "version $_v" ;;
     sendmail) _v=$(sm_version); line "sendmail $_v"; fact "version $_v" ;;
   esac
 }
@@ -705,6 +712,8 @@ u64() {
     if have dnf; then _m=dnf; else _m=yum; fi
     # Amazon Linux's release notice plugin asks cdn.amazonlinux.com even with -C (cache only)
     _np=; ls /usr/lib/python3*/site-packages/dnf-plugins/*release*notification* >/dev/null 2>&1 && _np=--disableplugin=release-notification
+    # ... and Amazon Linux 2's updateinfo asks the instance metadata address. A query of the cache needs no network at all
+    _dead=http://127.0.0.1:9
     _all=$($TF $_m -q -C $_np check-update 2>/dev/null); _rc=$?; case $_rc in 0|100) _ok=1 ;; esac
     _o=$(printf '%s\n' "$_all" | sed -n '/^Obsoleting/q; /^[^ ][^ ]*\.[^ ][^ ]*[[:space:]]/p'); fact "pm $_m"
     # it hung and had to be stopped: the two questions below would only hang the same way
@@ -712,7 +721,7 @@ u64() {
       124|137|143) _sec=0 ;;
       # no repository at all (an unregistered RHEL): it cannot know
       *) [ -n "$($TF $_m -q -C $_np repolist 2>/dev/null | grep -vE '^(repo id|repolist)')" ] || _ok=
-         _sec=$($TF $_m -q -C $_np updateinfo list security 2>/dev/null | grep -iE 'sec' | sed -n 's/.*[[:space:]]\([^[:space:]]*\)-[^-[:space:]]*-[^-[:space:]]*\.[A-Za-z0-9_]*[[:space:]]*$/\1/p' | sort -u | grep -c .) ;;
+         _sec=$(http_proxy=$_dead https_proxy=$_dead $TF $_m -q -C $_np updateinfo list security 2>/dev/null | grep -iE 'sec' | sed -n 's/.*[[:space:]]\([^[:space:]]*\)-[^-[:space:]]*-[^-[:space:]]*\.[A-Za-z0-9_]*[[:space:]]*$/\1/p' | sort -u | grep -c .) ;;
     esac
   elif have apk; then
     ls /var/cache/apk/APKINDEX* /etc/apk/cache/APKINDEX* >/dev/null 2>&1 && _ok=1
