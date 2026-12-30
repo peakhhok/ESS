@@ -1273,6 +1273,8 @@ button.sr-base-i:hover { background: var(--panel-2); }
 .risky-row { display: grid; grid-template-columns: minmax(160px, 240px) 1fr auto; gap: 10px; align-items: center; padding: 7px 12px; border-bottom: 1px solid var(--line); font-size: 13px; }
 .risky-row:last-child { border-bottom: 0; }
 .risky-pills { display: flex; flex-wrap: wrap; gap: 4px; }
+.risky-acts { display: grid; grid-template-columns: 52px 52px; gap: 6px; }
+.risky .sr-card-h .btn { margin-left: auto; }
 .ops-dot { width: 10px; height: 10px; border-radius: 50%; background: var(--muted); display: inline-block; }
 .ops-dot.active { background: var(--accent); }
 .ops-dot.failed { background: var(--danger); }

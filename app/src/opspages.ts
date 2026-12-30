@@ -616,12 +616,12 @@ function riskyCard(f: Frame, s: Server, cves: (x: RiskyService) => number): { el
         on ? null : pill(t("꺼짐 · 설치돼 있음"), "ok"),
         x.check_use ? pill(t("사용 확인 필요")) : null,
         n ? pill(t("CVE {0}건", n), "bad") : null),
-      slots(2,
-        rep!.init && x.units.some((u) => u.active || u.enabled) ? btn(t("끄기"), () => act(x, false), "danger") : null,
-        x.packages.length ? h("button", { class: "btn small danger", type: "button", title: x.packages.join(", "), onclick: () => act(x, true) }, t("삭제")) : null));
+      h("span", { class: "risky-acts" },
+        rep!.init && x.units.some((u) => u.active || u.enabled) ? btn(t("끄기"), () => act(x, false), "danger") : h("span", {}),
+        x.packages.length ? h("button", { class: "btn small danger", type: "button", title: x.packages.join(", "), onclick: () => act(x, true) }, t("삭제")) : h("span", {})));
   };
   const paint = () => {
-    el.replaceChildren(h("div", { class: "sr-card-h" }, h("b", {}, t("끄는 것이 권장되는 서비스")), rep ? h("span", { class: "pill" }, String(rep.services.length)) : null, h("span", { class: "spacer" }), btn(t("새로 고침"), () => void load(), "ghost")),
+    el.replaceChildren(h("div", { class: "sr-card-h" }, h("b", {}, t("끄는 것이 권장되는 서비스")), rep ? h("span", { class: "pill" }, String(rep.services.length)) : null, btn(t("새로 고침"), () => void load(), "ghost")),
       err ? h("div", { class: "lg-pad bad" }, errText(err))
       : !rep ? h("div", { class: "lg-pad muted" }, t("서버에 연결해 읽는 중…"))
       : rep.services.length ? h("div", {}, ...rep.services.map(row))
