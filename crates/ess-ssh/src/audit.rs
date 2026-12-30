@@ -2293,15 +2293,28 @@ fn ports_section(f: &Facts, fw: Option<&FirewallStatus>) -> Section {
         }
     }
     let exposed: Vec<(&(String, u16), &Exposure)> = map.iter().filter(|(k, v)| v.0 != Scope::Loopback && !(k.0 == "udp" && UDP_QUIET.contains(&k.1))).collect();
-    let mut risky_seen = false;
-    for ((proto, port), (_, _)) in &exposed {
-        let Some(r) = RISKY.iter().find(|r| r.port == *port) else { continue };
-        if proto == "udp" && !matches!(*port, 111 | 2049) {
+    // one line per port: rpcbind and NFS answer on TCP and on UDP, and the more open of the two counts
+    let openness = |c: Cover| match c {
+        Cover::Closed => 0,
+        Cover::Limited => 1,
+        Cover::Unknown => 2,
+        Cover::Open => 3,
+    };
+    let mut risky: BTreeMap<u16, Cover> = BTreeMap::new();
+    for ((proto, port), _) in &exposed {
+        if !RISKY.iter().any(|r| r.port == *port) || (proto == "udp" && !matches!(*port, 111 | 2049)) {
             continue;
         }
-        risky_seen = true;
+        let here = cover(fw, *port, proto);
+        let worst = risky.entry(*port).or_insert(here);
+        if openness(here) > openness(*worst) {
+            *worst = here;
+        }
+    }
+    for (port, covered) in &risky {
+        let Some(r) = RISKY.iter().find(|r| r.port == *port) else { continue };
         let title = format!("{}({port})이(가) 서버 밖에서 접근할 수 있게 열려 있습니다", r.name);
-        match cover(fw, *port, proto) {
+        match *covered {
             Cover::Closed => c.push(check(Grade::Info, format!("{}({port})은(는) 열려 있지만 방화벽이 막고 있습니다", r.name), "프로그램은 모든 곳에서 받도록 되어 있지만 방화벽이 바깥 연결을 막습니다. 방화벽을 끄면 곧바로 노출됩니다.")),
             Cover::Limited => c.push(check(Grade::Info, format!("{}({port})은(는) 특정 주소에서만 접근할 수 있습니다", r.name), "방화벽이 일부 주소만 허용합니다.")),
             Cover::Unknown => c.push(check(Grade::Warn, title, "방화벽이 막고 있는지 확인하지 못했습니다(관리자 권한 필요, 또는 규칙을 해석하지 못함).").fix("프로그램이 이 서버 안에서만 받도록 설정하세요(예: 127.0.0.1 로 바인드). 방화벽 메뉴에서 규칙도 확인하세요.").page("firewall")),
@@ -2312,7 +2325,7 @@ fn ports_section(f: &Facts, fw: Option<&FirewallStatus>) -> Section {
             ),
         }
     }
-    if !risky_seen {
+    if risky.is_empty() {
         c.push(check(Grade::Good, "위험하다고 알려진 서비스(DB·Redis·Telnet·FTP 등)가 바깥에 열려 있지 않습니다", ""));
     }
     let mut names: Vec<String> = exposed
@@ -3116,6 +3129,20 @@ ESS_SYSCTL=kernel.randomize_va_space 2\nESS_NTP=yes\nESS_APPARMOR=1\nESS_END\n";
         assert!(find(&r, "login", "faillock").unwrap().grade == Grade::Info, "key-only SSH: faillock matters little");
         assert!(!r.sections.iter().any(|s| s.id == "password"), "key-only SSH: no password policy section");
         assert!(find(&r, "login", "fail2ban 이 동작").unwrap().detail.contains("sshd"));
+    }
+
+    #[test]
+    fn a_port_open_on_both_tcp_and_udp_is_one_warning() {
+        let both = "ESS_UID=0\nESS_BEGIN\n\
+ESS_LISTEN=udp UNCONN 0 0 0.0.0.0:111 0.0.0.0:* users:((\"rpcbind\",pid=1,fd=5))\n\
+ESS_LISTEN=tcp LISTEN 0 128 0.0.0.0:111 0.0.0.0:* users:((\"rpcbind\",pid=1,fd=4))\nESS_END\n";
+        let rpc = |fw: Option<&FirewallStatus>| {
+            ports_section(&parse_facts(both), fw).checks.into_iter().filter(|c| c.title.contains("(111)")).map(|c| c.grade).collect::<Vec<_>>()
+        };
+        assert_eq!(rpc(Some(&fw(false, "allow", vec![]))), [Grade::Warn]);
+        // closed for TCP, still open for UDP: the open one is what is reported
+        assert_eq!(rpc(Some(&fw(true, "deny", vec![rule("111/udp", "ALLOW IN", "Anywhere")]))), [Grade::Warn]);
+        assert_eq!(rpc(Some(&fw(true, "deny", vec![]))), [Grade::Info]);
     }
 
     #[test]

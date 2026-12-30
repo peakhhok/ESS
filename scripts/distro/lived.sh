@@ -86,6 +86,8 @@ sleep 20
 out "ESSNOTE report"
 ESS_DUMP_ALL=1 timeout 420 ./bin/report_dump run $W/key.json essp 22 $PW > report.txt 2>&1; say "V SETUP report rc=$?"
 grep -q '^## ' report.txt || say "V FAIL report :: $(head -n 5 report.txt | tr '\n' ' ' | cut -c1-300)"
+twice=$(grep -E '^(B|W) ' report.txt | sed 's/ :: .*//' | sort | uniq -d | tr '\n' ';' | cut -c1-200)
+if [ -z "$twice" ]; then say "V PASS no warning is listed twice"; else say "V FAIL listed twice :: $twice"; fi
 send report report.txt
 
 # ---- real problems of the kinds that were false alarms: they must still be found ----
