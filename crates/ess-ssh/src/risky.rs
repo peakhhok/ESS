@@ -293,6 +293,7 @@ elif command -v rc-service >/dev/null 2>&1; then
   done
 fi
 sleep 1
+echo
 echo ESS_AFTER
 "#,
         units = e.units.join(" "),
@@ -317,8 +318,11 @@ pub async fn risky_off(server: &Server, key: &KeyEntry, via: &[Hop], sudo: Optio
         Ran::NoAdmin(a) => no_admin(a),
         Ran::Out(o) => {
             let (log, after) = o.split_once("\nESS_AFTER\n").unwrap_or((&o, ""));
-            let report = parse(after, &[e])?;
-            let (ok, detail) = off_result(e.label, report.services.first());
+            // the change has been made by now: a reading that fails is said, with what the service printed
+            let (ok, detail) = match parse(after, &[e]) {
+                Ok(report) => off_result(e.label, report.services.first()),
+                Err(_) => (false, format!("{}: 끄는 명령은 실행했지만 결과를 확인하지 못했습니다. 새로 고침해 확인하세요.", e.label)),
+            };
             OpResult { ok, admin: Admin::Sudo, output: tail(log, 20), detail, reboot_required: false }
         }
     })
@@ -341,7 +345,9 @@ case $PM in
   dpkg) dpkg --remove $P 2>&1 </dev/null ;;
   pacman) pacman -R --noconfirm $P 2>&1 </dev/null ;;
 esac
-echo "ESS_RC=$?"
+rc=$?
+echo
+echo "ESS_RC=$rc"
 LEFT=
 for x in $P; do [ -n "$(installed "$x")" ] && LEFT="$LEFT $x"; done
 echo "ESS_LEFT=$LEFT"
