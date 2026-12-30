@@ -1,0 +1,47 @@
+# Closed-network mode on a real Windows machine: builds the personal and member apps, drives them and records what
+# their processes (WebView2 included) send out. Started by hand only. The server side is measured by distro.yml with
+# the "offline" variant.
+name: Closed network test
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  pc:
+    name: What the Windows app sends
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      - name: Build the personal and member apps
+        working-directory: app
+        shell: bash
+        run: |
+          npm ci
+          npx tauri build --no-bundle
+          cp ../target/release/ess-app.exe "$RUNNER_TEMP/ess-personal.exe"
+          npx tauri build --no-bundle --config src-tauri/tauri.member.conf.json --features member
+          cp ../target/release/ess-app.exe "$RUNNER_TEMP/ess-member.exe"
+      - name: Drive them and record what leaves
+        shell: bash
+        run: |
+          mkdir "$RUNNER_TEMP/drive" && cp scripts/airgap/pc-test.cjs "$RUNNER_TEMP/drive/"
+          cd "$RUNNER_TEMP/drive" && npm install --no-save playwright-core@1 >/dev/null
+          node pc-test.cjs "$RUNNER_TEMP/ess-personal.exe" "$RUNNER_TEMP/ess-member.exe" "$RUNNER_TEMP/airgap"
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: airgap-result
+          path: ${{ runner.temp }}/airgap/
+          if-no-files-found: ignore
+          retention-days: 7

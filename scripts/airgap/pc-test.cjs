@@ -1,0 +1,207 @@
+// Closed-network mode on a real Windows PC: what do the app and its WebView2 send out of the machine?
+// Run by .github/workflows/airgap.yml on a throw-away runner: it turns on Windows' connection auditing and the DNS
+// client log, drives the built app over WebView2's debugging port, and reads the logs back per phase.
+//   node pc-test.cjs <personal exe> <member exe> <out dir>
+const { spawn, execFileSync } = require("child_process");
+const fs = require("fs");
+const path = require("path");
+const { chromium } = require("playwright-core");
+
+const [personal, member, outDir] = process.argv.slice(2);
+fs.mkdirSync(outDir, { recursive: true });
+const PORT = 9222;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const minutes = Number(process.env.ESS_IDLE_MINUTES || 11);
+
+const ps = (script) => execFileSync("powershell", ["-NoProfile", "-NonInteractive", "-Command", script], { encoding: "utf8", maxBuffer: 256 * 1024 * 1024 });
+
+function auditOn() {
+  // by GUID, so that the runner's language does not matter: connections, and process creation for the family tree
+  for (const id of ["{0CCE9226-69AE-11D9-BED3-505054503030}", "{0CCE922B-69AE-11D9-BED3-505054503030}"])
+    execFileSync("auditpol", ["/set", `/subcategory:${id}`, "/success:enable", "/failure:enable"]);
+  execFileSync("wevtutil", ["sl", "Security", "/ms:1073741824"]);
+  execFileSync("wevtutil", ["sl", "Microsoft-Windows-DNS-Client/Operational", "/e:true", "/ms:104857600"]);
+}
+
+/** Events of one log since `from`, each as its data fields. */
+function events(log, ids, from) {
+  const out = ps(`$ErrorActionPreference='SilentlyContinue'
+    Get-WinEvent -FilterHashtable @{LogName='${log}'; Id=${ids.join(",")}; StartTime=[datetime]'${from.toISOString()}'} | ForEach-Object {
+      $x=[xml]$_.ToXml(); $h=[ordered]@{Id=$_.Id; Pid=$_.ProcessId}
+      foreach($d in $x.Event.EventData.Data){ $h[$d.Name]=[string]$d.'#text' }
+      $h | ConvertTo-Json -Compress }`);
+  return out.split(/\r?\n/).filter(Boolean).map((l) => JSON.parse(l));
+}
+
+const loopback = (a) => /^127\./.test(a) || a === "::1" || a === "0.0.0.0" || a === "::";
+
+/** What the app's processes (the exe and everything started under it) sent out since `from`. */
+function sentSince(from, exe) {
+  const base = path.basename(exe).toLowerCase();
+  const family = new Map(); // pid -> image name
+  const made = events("Security", [4688], from).reverse();
+  for (const e of made) {
+    const name = path.win32.basename(e.NewProcessName || "").toLowerCase();
+    const pid = Number(e.NewProcessId), parent = Number(e.ProcessId);
+    if (name === base || family.has(parent)) family.set(pid, name);
+  }
+  const conns = new Map();
+  for (const e of events("Security", [5156, 5157], from)) {
+    const pid = Number(e.ProcessID);
+    if (!family.has(pid) || e.Direction !== "%%14593" || loopback(e.DestAddress)) continue;
+    const proto = e.Protocol === "6" ? "tcp" : e.Protocol === "17" ? "udp" : `ip${e.Protocol}`;
+    const key = `${family.get(pid)} -> ${e.DestAddress}:${e.DestPort}/${proto}${e.Id === 5157 ? " (blocked)" : ""}`;
+    conns.set(key, (conns.get(key) || 0) + 1);
+  }
+  const names = new Map();
+  for (const e of events("Microsoft-Windows-DNS-Client/Operational", [3006, 3008], from)) {
+    const pid = Number(e.Pid);
+    if (!family.has(pid) || !e.QueryName || /^(localhost|ipc\.localhost|tauri\.localhost)$/i.test(e.QueryName)) continue;
+    const key = `${family.get(pid)} asks for ${e.QueryName}`;
+    names.set(key, (names.get(key) || 0) + 1);
+  }
+  return { processes: [...new Set(family.values())], connections: [...conns], lookups: [...names] };
+}
+
+let child = null;
+async function start(exe) {
+  child = spawn(exe, [], { env: { ...process.env, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${PORT}` }, stdio: "ignore" });
+  for (let i = 0; i < 60; i++) {
+    await sleep(1000);
+    try {
+      const browser = await chromium.connectOverCDP(`http://127.0.0.1:${PORT}`);
+      const page = browser.contexts()[0].pages()[0];
+      if (!page) { await browser.close(); continue; }
+      await page.waitForSelector("#app > *, body .shell, body .center-screen", { timeout: 30000 });
+      return { browser, page };
+    } catch { /* not up yet */ }
+  }
+  throw new Error(`${exe}: no window to drive`);
+}
+
+async function stop(app) {
+  await app.browser.close().catch(() => {});
+  try { execFileSync("taskkill", ["/PID", String(child.pid), "/T", "/F"], { stdio: "ignore" }); } catch { /* gone */ }
+  await sleep(5000);
+}
+
+const invoke = (page, cmd, args = {}) =>
+  page.evaluate(([c, a]) => window.__TAURI_INTERNALS__.invoke(c, a).then((v) => ({ ok: true, v }), (e) => ({ ok: false, e: String(e) })), [cmd, args]);
+
+/** Every page of the menu, one after the other. */
+async function tour(page, log) {
+  const seen = new Set();
+  for (let round = 0; round < 4; round++) {
+    const views = await page.$$eval(".nav [data-view]", (els) => els.map((e) => e.getAttribute("data-view")));
+    for (const v of views) {
+      if (seen.has(v)) continue;
+      const el = page.locator(`.nav [data-view="${v}"]`).first();
+      if (!(await el.isVisible().catch(() => false))) continue;
+      seen.add(v);
+      await el.click({ timeout: 5000 }).catch((e) => log(`could not open ${v}: ${e.message.split("\n")[0]}`));
+      await page.waitForTimeout(2500);
+    }
+  }
+  log(`pages opened: ${[...seen].join(" ")}`);
+}
+
+const lines = [];
+const say = (s) => { console.log(s); lines.push(s); };
+let failed = false;
+
+function report(name, from, exe, expectNothing) {
+  const r = sentSince(from, exe);
+  say(`== ${name}`);
+  say(`   processes: ${r.processes.join(", ")}`);
+  for (const [k, n] of r.connections) say(`   ${k}  x${n}`);
+  for (const [k, n] of r.lookups) say(`   ${k}  x${n}`);
+  const total = r.connections.length + r.lookups.length;
+  if (!r.processes.length) { failed = true; say("   FAIL: the app's processes were not seen; nothing is measured"); }
+  else if (expectNothing === true) { if (total) failed = true; say(total ? "   FAIL: something left the machine" : "   OK: nothing left the machine"); }
+  else if (expectNothing === false) { if (!total) failed = true; say(total ? "   OK: the control was seen" : "   FAIL: the control was not seen; a zero above proves nothing"); }
+  else say(total ? `   NOTE: ${total} kinds of traffic (the mode is not on yet)` : "   NOTE: nothing left the machine (the mode is not on yet)");
+}
+
+const PW = "Airgap-test-" + Math.random().toString(36).slice(2) + "9!";
+
+async function runPersonal() {
+  // ---- first run: a new vault, then the switch. Nothing is in closed-network mode before the click.
+  let from = new Date();
+  let app = await start(personal);
+  let { page } = app;
+  const pws = page.locator("input[type=password]");
+  await pws.nth(0).fill(PW);
+  await pws.nth(1).fill(PW);
+  await page.locator("button[type=submit]").click();
+  await page.locator("#saved").check({ timeout: 60000 });
+  await page.locator(".modal-actions .btn.primary").click();
+  await page.locator(".airgap-switch").click({ timeout: 30000 });
+  await page.locator(".airgap-switch.on").waitFor({ timeout: 10000 });
+  await sleep(30000);
+  await stop(app);
+  report("personal: first run, up to the moment the switch is turned on", from, personal, null);
+
+  // ---- closed: start, wait on the lock screen past its 10-minute recheck, unlock, open every page
+  from = new Date();
+  app = await start(personal);
+  page = app.page;
+  await sleep(minutes * 60000);
+  await page.locator("input[type=password]").first().fill(PW);
+  await page.locator("button[type=submit]").click();
+  await page.locator(".airgap-switch.on").waitFor({ timeout: 60000 });
+  await tour(page, (m) => say(`   ${m}`));
+  for (const cmd of ["check_update", "install_update", "ai_status"]) {
+    const r = await invoke(page, cmd);
+    say(`   ${cmd}: ${r.ok ? "answered without going out" : `refused (${r.e.slice(0, 60)})`}`);
+  }
+  await sleep(3 * 60000);
+  await stop(app);
+  report("personal: closed-network mode", from, personal, true);
+
+  // ---- control: the switch off and one update check, to see that the measure sees it
+  from = new Date();
+  app = await start(personal);
+  page = app.page;
+  await page.locator("input[type=password]").first().fill(PW);
+  await page.locator("button[type=submit]").click();
+  await page.locator(".airgap-switch.on").click({ timeout: 60000 });
+  await sleep(3000);
+  const r = await invoke(page, "check_update");
+  say(`   control check_update: ${r.ok ? "answered" : r.e.slice(0, 120)}`);
+  await sleep(15000);
+  await stop(app);
+  report("personal: control (mode off, one update check)", from, personal, false);
+}
+
+async function runMember() {
+  let from = new Date();
+  let app = await start(member);
+  await app.page.locator(".airgap-switch").click({ timeout: 60000 });
+  await app.page.locator(".airgap-switch.on").waitFor({ timeout: 10000 });
+  await sleep(20000);
+  await stop(app);
+  report("member: first run, up to the moment the switch is turned on", from, member, null);
+
+  from = new Date();
+  app = await start(member);
+  const kept = await app.page.locator(".airgap-switch.on").waitFor({ timeout: 30000 }).then(() => true, () => false);
+  say(`   switch still on after a restart: ${kept}`);
+  if (!kept) failed = true;
+  await sleep(minutes * 60000);
+  await stop(app);
+  report("member: closed-network mode after a restart", from, member, true);
+}
+
+(async () => {
+  auditOn();
+  try {
+    await runPersonal();
+    await runMember();
+  } catch (e) {
+    failed = true;
+    say(`FAIL: ${e.stack || e}`);
+  }
+  fs.writeFileSync(path.join(outDir, "airgap.txt"), lines.join("\n") + "\n");
+  if (process.env.GITHUB_STEP_SUMMARY) fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, "```\n" + lines.join("\n") + "\n```\n");
+  process.exit(failed ? 1 : 0);
+})();
