@@ -618,7 +618,9 @@ function riskyCard(f: Frame, s: Server, cves: (x: RiskyService) => number): { el
         n ? pill(t("CVE {0}건", n), "bad") : null),
       h("span", { class: "risky-acts" },
         rep!.init && x.units.some((u) => u.active || u.enabled) ? btn(t("끄기"), () => act(x, false), "danger") : h("span", {}),
-        x.packages.length ? h("button", { class: "btn small danger", type: "button", title: x.packages.join(", "), onclick: () => act(x, true) }, t("삭제")) : h("span", {})));
+        x.packages.length ? h("button", { class: "btn small danger", type: "button", title: x.packages.join(", "), onclick: () => act(x, true) }, t("삭제")) : h("span", {})),
+      // inetd opens these itself: there is no service to stop, only a line to take out
+      x.inetd.length ? h("div", { class: "risky-note muted" }, t("끄려면 {0} 의 해당 줄을 주석 처리(xinetd 는 disable = yes)한 뒤 inetd 를 다시 시작하세요.", [...new Set(x.inetd.map((l) => l.split(":")[0]))].join(", "))) : null);
   };
   const paint = () => {
     el.replaceChildren(h("div", { class: "sr-card-h" }, h("b", {}, t("끄는 것이 권장되는 서비스")), rep ? h("span", { class: "pill" }, String(rep.services.length)) : null, btn(t("새로 고침"), () => void load(), "ghost")),

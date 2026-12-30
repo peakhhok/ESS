@@ -1274,6 +1274,7 @@ button.sr-base-i:hover { background: var(--panel-2); }
 .risky-row:last-child { border-bottom: 0; }
 .risky-pills { display: flex; flex-wrap: wrap; gap: 4px; }
 .risky-acts { display: grid; grid-template-columns: 52px 52px; gap: 6px; }
+.risky-note { grid-column: 2 / -1; font-size: 12px; }
 .risky .sr-card-h .btn { margin-left: auto; }
 .ops-dot { width: 10px; height: 10px; border-radius: 50%; background: var(--muted); display: inline-block; }
 .ops-dot.active { background: var(--accent); }

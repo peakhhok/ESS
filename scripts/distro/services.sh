@@ -131,6 +131,13 @@ ports_of() {
 open_ports() { for _p in $(ports_of "$1"); do listening "${_p#*:}" "${_p%:*}" && printf '%s ' "$_p"; done; }
 # the unit and init script names a package brings, whatever ESS calls them
 units_of() { files_of "$1" 2>/dev/null | grep -E '/systemd/system/[^/]+\.(service|socket)$' | sed 's|.*/||' | grep -v '@' | sort -u; }
+# one package can bring the daemons of several kinds (inetutils on Arch): only the units of the kind being tested
+kind_units() { # id package
+  case $1 in
+    telnet) units_of "$2" | grep telnet ;; rsh) units_of "$2" | grep -E '^(rsh|rlogin|rexec|mrsh|mrlogin)' ;;
+    tftp) units_of "$2" | grep -E 'tftp|talk' ;; finger) units_of "$2" | grep finger ;; *) units_of "$2" ;;
+  esac
+}
 inits_of() { files_of "$1" 2>/dev/null | grep -E '^/?etc/init\.d/[^/]+$' | sed 's|.*/||' | sort -u; }
 procs_of() {
   case $1 in
@@ -144,7 +151,8 @@ running() { _c=" $(cat /proc/[0-9]*/comm 2>/dev/null | sort -u | tr '\n' ' ') ";
 inetd_names() { case $1 in telnet) echo telnet ;; rsh) echo shell login exec ;; tftp) echo tftp talk ntalk ;; finger) echo finger ;; simple) echo echo discard daytime chargen ;; esac; }
 inetd_restart() {
   if [ -n "$SYSD" ]; then for s in openbsd-inetd inetutils-inetd inetd xinetd; do systemctl cat $s >/dev/null 2>&1 && { systemctl enable $s; timeout 60 systemctl restart $s; }; done
-  else for s in openbsd-inetd inetutils-inetd inetd xinetd; do [ -x /etc/init.d/$s ] && { rc-update add $s default 2>/dev/null; rc-service $s restart; }; done; fi
+  elif [ -n "$ORC" ]; then for s in openbsd-inetd inetutils-inetd inetd xinetd; do [ -x /etc/init.d/$s ] && { rc-update add $s default 2>/dev/null; rc-service $s restart; }; done
+  else for s in openbsd-inetd inetutils-inetd inetd xinetd; do [ -x /etc/init.d/$s ] && service $s restart; done; fi
 }
 # start what the package brought: sockets first, and not the service a socket stands for
 switch_on() { # id pkg
@@ -157,7 +165,7 @@ switch_on() { # id pkg
   esac
   if [ -n "$SYSD" ]; then
     systemctl daemon-reload
-    _u=$(units_of "$2")
+    _u=$(kind_units $1 "$2")
     for u in $_u; do
       case "$u" in
         *.socket) systemctl enable "$u"; timeout 60 systemctl start "$u" ;;
@@ -221,7 +229,7 @@ judge() { # id label pkg: from the listing to the removal
     sleep 2
     [ -z "$(open_ports $id)" ] || bad="$bad port-still-open[$(open_ports $id)]"
     [ -z "$(running $id)" ] || bad="$bad still-running[$(running $id)]"
-    if [ -n "$SYSD" ]; then for u in $(units_of "$pkg"); do
+    if [ -n "$SYSD" ]; then for u in $(kind_units $id "$pkg"); do
       case "$id:$u" in nfs:nfs-server.service|nfs:nfs-kernel-server.service|nfs:nfsserver.service) ;; nfs:*) continue ;; esac
       case "$(systemctl is-enabled $u 2>/dev/null)" in enabled|enabled-runtime) bad="$bad still-enabled[$u]" ;; esac
     done; fi
@@ -229,6 +237,11 @@ judge() { # id label pkg: from the listing to the removal
     m=$(line_of $id mid.txt)
     case "$m" in *:A*|*:-E*) bad="$bad listed-as-on-after-off[$m]" ;; esac
     echo "$m" | grep -qE 'procs=[a-z]|ports=[a-z]|inetd=[1-9]' && bad="$bad listed-as-on-after-off[$m]"
+  fi
+  if [ -n "$on" ] && [ -z "$OFFER" ] && [ "$(field "$l" inetd)" != 0 ]; then
+    follow_inetd $id
+    [ -z "$(open_ports $id)" ] || bad="$bad port-still-open-after-guidance[$(open_ports $id)]"
+    say "V INFO $id $name :: inetd guidance followed"
   fi
   all_pkgs > p0.txt
   $R risky $W/key.json root > mid.txt 2>&1
@@ -262,6 +275,8 @@ judge() { # id label pkg: from the listing to the removal
 case_pkg() { # id package
   out "ESSNOTE $1 $2"
   if have_pkg "$2"; then was=1; else was=; fi
+  # the daemons without a service of their own need an inetd that reads /etc/inetd.conf (apt may pick xinetd)
+  if [ $PM = apt ]; then case "$1:$2" in telnet:*|rsh:*|finger:*|rpc:*|tftp:*talkd|tftp:tftpd) inst openbsd-inetd >/dev/null 2>&1 ;; esac; fi
   if ! inst "$2" > inst.log 2>&1 || ! have_pkg "$2"; then
     say "V NOPKG $1 $2 :: $(grep -E '^(E:|Error|error|dpkg:|No match|Unable)|virtual|instead' inst.log | head -n 3 | tr '\n' ' ' | cut -c1-220)"
     [ $PM = apt ] && { [ -n "$was" ] || dpkg --purge --force-remove-reinstreq "$2"; dpkg --configure -a; apt-get -f install -y </dev/null; } >/dev/null 2>&1
@@ -273,6 +288,7 @@ case_pkg() { # id package
   judge "$1" "$2" "$2"
   # leave nothing of this case behind (never what was there before the test)
   [ -n "$was" ] || purge "$2" >/dev/null 2>&1
+  [ $PM = apt ] && apt-get purge -y openbsd-inetd inetutils-inetd xinetd </dev/null >/dev/null 2>&1
   inetd_restart >/dev/null 2>&1
 }
 
@@ -309,7 +325,7 @@ case $PM in
   dnf|yum|zypper)
     case_pkg telnet telnet-server
     case_pkg rsh rsh-server
-    [ $PM = zypper ] && case_pkg rsh mrsh-rsh-server-compat
+    [ $PM = zypper ] && case_pkg rsh mrsh-server
     case_pkg tftp tftp-server
     [ $PM = zypper ] && case_pkg tftp tftp
     case_pkg tftp talk-server
@@ -352,6 +368,8 @@ case $PM in
     case_pkg nfs nfs-utils ;;
   pacman)
     case_pkg telnet inetutils
+    case_pkg rsh inetutils
+    case_pkg tftp inetutils
     case_pkg tftp tftp-hpa
     if inst xinetd > inst.log 2>&1 && have_pkg xinetd; then
       mkdir -p /etc/xinetd.d; grep -q includedir /etc/xinetd.conf || echo 'includedir /etc/xinetd.d' >> /etc/xinetd.conf
