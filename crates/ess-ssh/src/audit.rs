@@ -20,7 +20,7 @@ use crate::Timeouts;
 use ess_core::model::{Hop, KeyEntry, Server};
 use ess_core::Result;
 use serde::Serialize;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
@@ -567,6 +567,14 @@ else
       done; } < /proc/net/$p 2>/dev/null
   done
 fi
+# A port that Docker (or rootful Podman) publishes is handed to the container before the firewall's own input rules are
+# looked at. `docker ps` is only asked when the daemon already runs (asking a socket-activated one would start it).
+if [ "$(id -u)" = 0 ]; then
+  if have docker && { pgrep -x dockerd || pidof dockerd; } >/dev/null 2>&1; then $T docker ps --format 'ESS_CPORTS={{.Ports}}' 2>/dev/null | head -100; fi
+  if have podman && [ -d /var/lib/containers/storage ]; then $T podman ps --format 'ESS_CPORTS={{.Ports}}' 2>/dev/null | head -100; fi
+  if have iptables; then $T iptables -S DOCKER-USER 2>/dev/null | grep '^-A' | grep -v -e '-j RETURN$' | head -1 | sed 's/^/ESS_DOCKERUSER=/'; fi
+  if grep -qsE '"iptables"[[:space:]]*:[[:space:]]*false' /etc/docker/daemon.json; then echo ESS_DOCKERNOFW=1; fi
+fi
 echo ESS_STAGE=ports
 
 # the database part runs as a program of its own: whatever goes wrong inside it (and what it said) must not stop the rest of the check
@@ -697,6 +705,14 @@ pub(crate) struct Facts {
     pub unatt_on: bool,
     pub listens: Vec<Listen>,
     pub listens_known: bool,
+    /// `(proto, port)` published by a container engine: redirected past the host firewall's input rules.
+    pub container_ports: BTreeSet<(String, u16)>,
+    /// Ports `docker ps` / `podman ps` list as published: `(proto, host address, port)`.
+    pub published: Vec<(String, String, u16)>,
+    /// The `DOCKER-USER` chain has rules of its own (they are applied to published ports).
+    pub docker_user_rules: bool,
+    /// Docker was told not to touch the firewall (`"iptables": false`): its ports are filtered like any other.
+    pub docker_no_fw: bool,
     pub sysctl: BTreeMap<String, String>,
     pub selinux: Option<String>,
     pub apparmor: bool,
@@ -863,6 +879,59 @@ fn scope_of(addr: &str) -> Scope {
 }
 
 /// `users:(("sshd",pid=614,fd=3))` -> `sshd`
+/// The host side of `0.0.0.0:3306->3306/tcp, :::8000-8002->8000-8002/tcp, 80/tcp`: `(proto, address, port)`.
+fn published_ports(list: &str) -> Vec<(String, String, u16)> {
+    let mut out = Vec::new();
+    for item in list.split(',') {
+        let Some((host, inside)) = item.trim().split_once("->") else { continue };
+        let Some((_, proto)) = inside.rsplit_once('/') else { continue };
+        let Some((addr, ports)) = host.rsplit_once(':') else { continue };
+        let (lo, hi) = ports.split_once('-').unwrap_or((ports, ports));
+        let (Ok(lo), Ok(hi)) = (lo.parse::<u16>(), hi.parse::<u16>()) else { continue };
+        for port in (lo..=hi).take(100) {
+            out.push((proto.to_string(), addr.trim_matches(|c| c == '[' || c == ']').to_string(), port));
+        }
+    }
+    out
+}
+
+/// Which listening ports belong to a container engine that redirects them itself. With Docker's proxy switched off
+/// (`"userland-proxy": false`) nothing listens for a published port, so those are added from `docker ps`.
+fn mark_container_ports(f: &mut Facts) {
+    if f.docker_no_fw {
+        return;
+    }
+    let loopback = |a: &str| a.starts_with("127.") || a == "::1";
+    for (proto, addr, port) in f.published.clone() {
+        if loopback(&addr) {
+            continue;
+        }
+        if !f.listens.iter().any(|l| l.proto == proto && l.port == port && l.scope != Scope::Loopback) {
+            let v6 = addr.contains(':');
+            let scope = if addr == "0.0.0.0" || addr == "::" { Scope::Wild } else { Scope::Specific };
+            f.listens.push(Listen { proto: proto.clone(), scope, port, process: Some("docker".into()), v6, addr });
+            f.listens_known = true;
+        }
+        f.container_ports.insert((proto, port));
+    }
+    // without `docker ps` (not on the PATH) the engine's own listener still shows what it is (netstat cuts the name short)
+    for l in &f.listens {
+        if l.scope != Scope::Loopback && l.process.as_deref().is_some_and(|p| p.starts_with("docker-pr") || p == "conmon") {
+            f.container_ports.insert((l.proto.clone(), l.port));
+        }
+    }
+}
+
+/// [`cover`], knowing that a container's published port is not stopped by what the firewall says about incoming
+/// connections. The second value is true when that changed the answer.
+fn cover_port(f: &Facts, fw: Option<&FirewallStatus>, port: u16, proto: &str) -> (Cover, bool) {
+    let here = cover(fw, port, proto);
+    if !matches!(here, Cover::Closed | Cover::Limited) || !f.container_ports.contains(&(proto.to_string(), port)) {
+        return (here, false);
+    }
+    (if f.docker_user_rules { Cover::Unknown } else { Cover::Open }, true)
+}
+
 fn process_of(text: &str) -> Option<String> {
     let i = text.find("((\"")?;
     let rest = &text[i + 3..];
@@ -1170,6 +1239,9 @@ pub(crate) fn parse_facts(out: &str) -> Facts {
             "ESS_APT_STAMP" => f.apt_stamp = num(&v),
             "ESS_UNATT_BIN" => f.unatt_bin = true,
             "ESS_UNATT_ON" => f.unatt_on = true,
+            "ESS_CPORTS" => f.published.extend(published_ports(&v)),
+            "ESS_DOCKERUSER" => f.docker_user_rules = true,
+            "ESS_DOCKERNOFW" => f.docker_no_fw = true,
             "ESS_LISTEN" => {
                 // ss: Netid State Recv-Q Send-Q Local:Port Peer:Port [Process]
                 let p: Vec<&str> = v.split_whitespace().collect();
@@ -1243,6 +1315,7 @@ pub(crate) fn parse_facts(out: &str) -> Facts {
             _ => {}
         }
     }
+    mark_container_ports(&mut f);
     f
 }
 
@@ -2300,21 +2373,25 @@ fn ports_section(f: &Facts, fw: Option<&FirewallStatus>) -> Section {
         Cover::Unknown => 2,
         Cover::Open => 3,
     };
-    let mut risky: BTreeMap<u16, Cover> = BTreeMap::new();
+    let mut risky: BTreeMap<u16, (Cover, bool)> = BTreeMap::new();
     for ((proto, port), _) in &exposed {
         if !RISKY.iter().any(|r| r.port == *port) || (proto == "udp" && !matches!(*port, 111 | 2049)) {
             continue;
         }
-        let here = cover(fw, *port, proto);
-        let worst = risky.entry(*port).or_insert(here);
-        if openness(here) > openness(*worst) {
-            *worst = here;
+        let here = cover_port(f, fw, *port, proto);
+        let in_container = f.container_ports.contains(&(proto.clone(), *port));
+        let worst = risky.entry(*port).or_insert((here.0, in_container));
+        if openness(here.0) > openness(worst.0) {
+            *worst = (here.0, in_container);
         }
     }
-    for (port, covered) in &risky {
+    for (port, (covered, in_container)) in &risky {
         let Some(r) = RISKY.iter().find(|r| r.port == *port) else { continue };
         let title = format!("{}({port})이(가) 서버 밖에서 접근할 수 있게 열려 있습니다", r.name);
+        let keep_local = format!("컨테이너를 127.0.0.1 에만 열거나(-p 127.0.0.1:{port}:…), 서버 바깥 방화벽에서 막으세요. 서버 방화벽으로는 막히지 않습니다.");
         match *covered {
+            Cover::Unknown if *in_container && f.docker_user_rules && fw.is_some() => c.push(check(Grade::Warn, title, "컨테이너가 연 포트입니다. DOCKER-USER 규칙이 있어 막히는지는 확인하지 못했습니다.").fix("서버에서 sudo iptables -S DOCKER-USER 로 이 포트를 막는 규칙이 있는지 확인하세요.")),
+            Cover::Open if *in_container => c.push(check(if r.severe { Grade::Bad } else { Grade::Warn }, title, "컨테이너(Docker·Podman)가 연 포트라 서버 방화벽(ufw·firewalld 등)의 차단 규칙이 적용되지 않습니다.").fix(&keep_local)),
             Cover::Closed => c.push(check(Grade::Info, format!("{}({port})은(는) 열려 있지만 방화벽이 막고 있습니다", r.name), "프로그램은 모든 곳에서 받도록 되어 있지만 방화벽이 바깥 연결을 막습니다. 방화벽을 끄면 곧바로 노출됩니다.")),
             Cover::Limited => c.push(check(Grade::Info, format!("{}({port})은(는) 특정 주소에서만 접근할 수 있습니다", r.name), "방화벽이 일부 주소만 허용합니다.")),
             Cover::Unknown => c.push(check(Grade::Warn, title, "방화벽이 막고 있는지 확인하지 못했습니다(관리자 권한 필요, 또는 규칙을 해석하지 못함).").fix("프로그램이 이 서버 안에서만 받도록 설정하세요(예: 127.0.0.1 로 바인드). 방화벽 메뉴에서 규칙도 확인하세요.").page("firewall")),
@@ -2372,8 +2449,11 @@ fn ports_section(f: &Facts, fw: Option<&FirewallStatus>) -> Section {
         let mut addrs: Vec<String> = mine.iter().map(|l| l.addr.clone()).filter(|a| !a.is_empty()).collect();
         addrs.dedup();
         let v6 = mine.iter().any(|l| l.v6);
-        let (rank, fwtext) = match cover(fw, *port, proto) {
+        let (covered, passes) = cover_port(f, fw, *port, proto);
+        let (rank, fwtext) = match covered {
             _ if fw.is_none() => (2, "방화벽: 확인 못 함 (관리자 권한 필요)".to_string()),
+            Cover::Open if passes => (0, "방화벽: 컨테이너가 연 포트라 서버 방화벽을 지나감 → 어디서나 접속 가능".to_string()),
+            Cover::Unknown if passes => (2, "방화벽: 컨테이너가 연 포트 · DOCKER-USER 규칙은 직접 확인".to_string()),
             Cover::Unknown if fw.is_some_and(raw_firewall) => (2, "방화벽: nftables/iptables 로 직접 관리 중이라 ESS 가 읽지 못해 확인 못 함".to_string()),
             Cover::Open if fw.is_some_and(|x| x.backend.is_none() || !switched_on(x)) => (0, "방화벽: 없음/꺼짐 → 어디서나 접속 가능".to_string()),
             Cover::Open => (0, "방화벽: 허용 → 어디서나 접속 가능".to_string()),
@@ -3989,5 +4069,34 @@ ESS_REPOSIG=deb [trusted=yes] http://x.example/repo ./\nESS_AUDITD=missing\nESS_
         assert_eq!(grade(&run("ESS_LOGDIR=1777 root:root\n"), "로그 폴더(/var/log)"), Some(Grade::Good));
         assert_eq!(grade(&run("ESS_LOGGING=volatile\n"), "재부팅"), Some(Grade::Info));
         assert!(grade(&run("ESS_LOGGING=journal\n"), "재부팅").is_none());
+    }
+
+    #[test]
+    fn a_container_port_is_not_stopped_by_the_host_firewall() {
+        let ufw = fw(true, "deny", vec![]);
+        let listen = "ESS_UID=0\nESS_LISTEN=tcp LISTEN 0 4096 0.0.0.0:3306 0.0.0.0:* users:((\"docker-proxy\",pid=7,fd=9))\n\
+ESS_LISTEN=tcp LISTEN 0 128 0.0.0.0:6379 0.0.0.0:* users:((\"redis-server\",pid=8,fd=4))\n";
+        let section = |extra: &str| ports_section(&parse_facts(&format!("{listen}{extra}")), Some(&ufw));
+        let of = |s: &Section, port: &str| s.checks.iter().find(|c| c.title.contains(port)).map(|c| (c.grade, c.title.clone(), c.detail.clone())).unwrap();
+        // Docker's port gets past ufw, the program of the server itself does not
+        let s = section("");
+        let (grade, _, detail) = of(&s, "(3306)");
+        assert_eq!(grade, Grade::Bad, "{:?}", s.checks);
+        assert!(detail.contains("적용되지 않습니다"), "{detail}");
+        assert_eq!(of(&s, "(6379)").0, Grade::Info);
+        assert!(s.checks.iter().any(|c| c.detail.contains("컨테이너가 연 포트라 서버 방화벽을 지나감")), "{:?}", s.checks);
+        // rules of its own in DOCKER-USER may stop it: say that it is not known
+        let s = section("ESS_DOCKERUSER=-A DOCKER-USER -p tcp -j DROP\n");
+        assert_eq!(of(&s, "(3306)").0, Grade::Warn);
+        assert!(of(&s, "(3306)").2.contains("DOCKER-USER"));
+        // Docker told to leave the firewall alone: an ordinary port again
+        assert_eq!(of(&section("ESS_DOCKERNOFW=1\n"), "(3306)").0, Grade::Info);
+        // no proxy process ("userland-proxy": false): the port is only known from `docker ps`
+        let f = parse_facts("ESS_UID=0\nESS_CPORTS=0.0.0.0:5432->5432/tcp, :::5432->5432/tcp, 127.0.0.1:6379->6379/tcp, 80/tcp\n");
+        assert_eq!(f.container_ports.iter().collect::<Vec<_>>(), vec![&("tcp".to_string(), 5432)]);
+        let s = ports_section(&f, Some(&ufw));
+        assert_eq!(of(&s, "(5432)").0, Grade::Bad, "{:?}", s.checks);
+        assert!(!s.checks.iter().any(|c| c.title.contains("(6379)")), "published on the server itself only");
+        assert_eq!(published_ports("0.0.0.0:8000-8002->8000-8002/tcp, [::]:53->53/udp").len(), 4);
     }
 }

@@ -369,7 +369,14 @@ fn ports_evidence(f: &Facts, c: &Check) -> Option<Evidence> {
         lines.extend(f.raw.get("LISTEN").into_iter().flatten().filter(|l| l.contains('[') || l.contains(" *:")).cloned());
         text(f, "grep ^IPV6 /etc/default/ufw; sudo ss -tulnp || sudo netstat -tulnp", lines)
     } else if let Some(p) = port_of(t) {
-        listening(f, Some(p))
+        let mut e = listening(f, Some(p));
+        // a container's port: what was published, and the chain that could still stop it
+        if f.container_ports.contains(&("tcp".to_string(), p)) && f.raw.contains_key("CPORTS") {
+            e.command.push_str("; sudo docker ps --format '{{.Ports}}'; sudo iptables -S DOCKER-USER");
+            e.lines.extend(f.raw.get("CPORTS").into_iter().flatten().filter(|l| l.contains(&format!(":{p}->"))).take(4).cloned());
+            e.lines.extend(f.raw.get("DOCKERUSER").into_iter().flatten().cloned());
+        }
+        e
     } else {
         listening(f, None)
     })
