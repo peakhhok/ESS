@@ -10,7 +10,7 @@ on:
         required: false
         default: ""
       variants:
-        description: "Conditions to test instead of the plain run: ko csh fish port hard noisy stuck services lived, space separated (empty: the plain run)"
+        description: "Conditions to test instead of the plain run: ko csh fish port hard noisy stuck services lived offline, space separated (empty: the plain run)"
         required: false
         default: ""
 
@@ -35,7 +35,7 @@ jobs:
           for l in $ONLY; do echo "$all" | grep -qx -- "$l" || { echo "unknown label: $l"; exit 1; }; done
           json=$(printf '%s\n' ${ONLY:-$all} | jq -R . | jq -sc .)
           echo "labels=$json" >> "$GITHUB_OUTPUT"
-          for v in $VARIANTS; do case "$v" in ko|csh|fish|speed|port|hard|noisy|stuck|services|lived) ;; *) echo "unknown variant: $v"; exit 1 ;; esac; done
+          for v in $VARIANTS; do case "$v" in ko|csh|fish|speed|port|hard|noisy|stuck|services|lived|offline) ;; *) echo "unknown variant: $v"; exit 1 ;; esac; done
           echo "variants=$(printf '%s\n' "${VARIANTS:-}" | tr ' ' '\n' | jq -R . | jq -sc .)" >> "$GITHUB_OUTPUT"
       - run: |
           sudo mkdir -p /root/ess

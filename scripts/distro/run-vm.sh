@@ -27,7 +27,7 @@ format=$(qemu-img info base.img | sed -n 's/^file format: //p')
 size=$(qemu-img info --output=json base.img | python3 -c 'import json,sys; print(max(25 << 30, json.load(sys.stdin)["virtual-size"] + (5 << 30)))')
 qemu-img create -q -f qcow2 -F "$format" -b base.img disk.qcow2 "$size"
 if [ -n "$variant" ]; then
-  # "services" and "lived" have scripts of their own; every other condition is variant.sh's
+  # "services", "lived" and "offline" have scripts of their own; every other condition is variant.sh's
   script=$here/variant.sh; [ -f "$here/$variant.sh" ] && script=$here/$variant.sh
   { head -n 1 "$script"; echo "ESSCOND=$variant"; tail -n +2 "$script"; } > user-data
 else cp "$here/guest.sh" user-data; fi
