@@ -24,6 +24,9 @@ if "ESSDONE" not in log:
 variant = files.get("variant")
 if variant is not None:  # a run under a condition (variant.sh): its lines say all of it
     print(variant)
+    for name in ("report", "truth"):
+        if name in files:
+            print(f"::group::{name}\n{files[name]}\n::endgroup::")
     problems += [line[2:] for line in variant.splitlines() if line.startswith("V FAIL")]
     if "V DONE" not in variant:
         problems.append("the variant script did not finish")

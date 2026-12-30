@@ -104,6 +104,20 @@ async fn run(keyfile: &str, user: &str, port: u16, sudo_pw: Option<&str>) {
         println!("## {} ({})", s.id, s.checks.len());
         for c in &s.checks {
             let grade = format!("{:?}", c.grade);
+            // ESS_DUMP_ALL=1: everything behind a line that is not good, to compare it with the server by hand
+            if std::env::var_os("ESS_DUMP_ALL").is_some() && matches!(grade.as_str(), "Warn" | "Bad" | "Unknown") {
+                println!("{} {} :: {}", &grade[..1], c.title, cut(&c.detail, 600));
+                if let Some(e) = &c.evidence {
+                    println!("  $ {}", cut(&e.command, 200));
+                    for l in e.lines.iter().take(25) {
+                        println!("  | {}", cut(l, 220));
+                    }
+                    if let Some(n) = &e.note {
+                        println!("  note {}", cut(n, 300));
+                    }
+                }
+                continue;
+            }
             // good lines say little: the title is enough to know the item is there
             let quiet = grade == "Good";
             let ev = c.evidence.as_ref().map(|e| {

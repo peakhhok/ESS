@@ -135,7 +135,7 @@ case $PM in apk) L="{apk}" ;; rpm) L="{rpm}" ;; dpkg) L="{deb}" ;; pacman) L="{p
 for x in $L; do installed "$x"; done
 echo ESS_INETD
 case " $(cat /proc/[0-9]*/comm 2>/dev/null | sort -u | tr '\n' ' ') " in
-  *" inetd "*|*" xinetd "*|*" openbsd-inetd "*|*" inetutils-inet "*)
+  *" inetd "*|*" xinetd "*|*" openbsd-inetd "*|*" inetutils-inetd "*)
     for n in {inetd}; do
       grep -E "^[[:space:]]*$n[[:space:]]" /etc/inetd.conf 2>/dev/null | head -n 3 | sed "s|^|$n\|/etc/inetd.conf: |"
       for f in /etc/xinetd.d/*; do
