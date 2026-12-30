@@ -35,7 +35,10 @@ fn step(name: &str, good: bool, detail: impl std::fmt::Display) -> bool {
     if !good {
         FAILS.fetch_add(1, Ordering::SeqCst);
     }
-    println!("V {} {name} :: {}", if good { "OK" } else { "FAIL" }, one_line(&detail.to_string()));
+    let detail = detail.to_string();
+    // a failure is printed whole: its cause is at the end
+    let shown = if good { one_line(&detail) } else { detail.replace(['\n', '\r'], " / ").chars().take(1500).collect() };
+    println!("V {} {name} :: {shown}", if good { "OK" } else { "FAIL" });
     good
 }
 
