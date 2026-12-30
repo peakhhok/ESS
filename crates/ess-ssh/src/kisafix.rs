@@ -73,6 +73,9 @@ const FIXES: &[Fix] = &[
     ("U-67", &[], "fix_logs"),
 ];
 
+/// Added to a fix's arguments when no package may be downloaded.
+pub const OFFLINE_ARG: &str = "OFFLINE=1";
+
 /// The whole script of one fix, from `[code, NAME=value…]`. Anything not on the list is refused.
 pub(crate) fn script(args: &[String]) -> Result<String> {
     let bad = |m: &str| Error::Invalid(format!("fix: {m}"));
@@ -80,7 +83,12 @@ pub(crate) fn script(args: &[String]) -> Result<String> {
     let (_, takes, call) = FIXES.iter().find(|f| f.0 == code).ok_or_else(|| bad("unknown item"))?;
     let mut head = String::new();
     let mut seen: Vec<&str> = Vec::new();
-    for a in &args[1..] {
+    // `OFFLINE=1` (closed-network mode) goes with any item: nothing is downloaded then
+    let offline = args[1..].iter().any(|a| a == OFFLINE_ARG);
+    if offline {
+        head.push_str("ESS_OFFLINE=1\n");
+    }
+    for a in args[1..].iter().filter(|a| *a != OFFLINE_ARG) {
         let (name, value) = a.split_once('=').ok_or_else(|| bad("not NAME=value"))?;
         let (name, allow) = takes.iter().find(|t| t.0 == name).ok_or_else(|| bad("unknown value"))?;
         if seen.contains(name) {

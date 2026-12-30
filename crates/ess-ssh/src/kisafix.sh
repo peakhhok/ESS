@@ -103,6 +103,7 @@ pw_files() {
 }
 apt_install() {
   have apt-get || return 1
+  [ "${ESS_OFFLINE:-}" = 1 ] && return 1
   DEBIAN_FRONTEND=noninteractive apt-get install -y -q "$1" >"$B/apt.log" 2>&1 </dev/null && return 0
   DEBIAN_FRONTEND=noninteractive apt-get update -q >>"$B/apt.log" 2>&1 </dev/null
   DEBIAN_FRONTEND=noninteractive apt-get install -y -q "$1" >>"$B/apt.log" 2>&1 </dev/null
@@ -138,7 +139,9 @@ fix_password_rules() {
   else
     if ! pam_module pam_pwquality.so && by_pamauth && have apt-get; then
       keep /etc/pam.d/common-password
-      if apt_install libpam-pwquality; then did "libpam-pwquality 패키지를 설치했습니다"; else skip "libpam-pwquality 패키지를 설치하지 못했습니다"; fi
+      if apt_install libpam-pwquality; then did "libpam-pwquality 패키지를 설치했습니다"
+      elif [ "${ESS_OFFLINE:-}" = 1 ]; then skip "폐쇄망 모드라 libpam-pwquality 패키지를 설치하지 않았습니다. 직접 설치한 뒤 다시 누르세요"
+      else skip "libpam-pwquality 패키지를 설치하지 못했습니다"; fi
     fi
     if pam_module pam_pwquality.so; then
       _c=/etc/security/pwquality.conf
@@ -152,7 +155,7 @@ fix_password_rules() {
       conf_set $_c lcredit -1
       conf_set $_c ocredit -1
       # without cracklib's dictionary every password is refused, and with this line root could not change one either
-      if ! has_dictionary && have dnf; then dnf install -y -q cracklib-dicts >"$B/dnf.log" 2>&1 </dev/null && did "cracklib-dicts 패키지를 설치했습니다"; fi
+      if ! has_dictionary && have dnf && [ "${ESS_OFFLINE:-}" != 1 ]; then dnf install -y -q cracklib-dicts >"$B/dnf.log" 2>&1 </dev/null && did "cracklib-dicts 패키지를 설치했습니다"; fi
       if has_dictionary; then conf_set $_c enforce_for_root
       else skip "cracklib 사전이 없어 root 적용(enforce_for_root)은 넣지 않았습니다. 사전(cracklib-dicts)을 설치한 뒤 다시 누르세요"; fi
       # a value written on the PAM line itself wins over the file

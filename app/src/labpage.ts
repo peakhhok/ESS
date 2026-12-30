@@ -4,7 +4,7 @@
 // Nothing here is simulated: a ping that arrives, arrived through a real kernel. The backend (`ess-ssh` lab) builds and
 // checks the lab over SSH; this page only drives it.
 import { api, errText, type LabCheckResult, type LabNodeState, type LabStatus, type LabTemplate, type Overview, type Sandbox } from "./api";
-import { isAirgap } from "./airgap";
+import { isAirgap, needsInternet } from "./airgap";
 import { LAB_BOX, pickLabDistro } from "./labbox";
 import { labMap, route, type Packet } from "./labmap";
 import { t } from "./i18n";
@@ -268,7 +268,7 @@ export function renderLinuxLab(container: HTMLElement, ov: Overview, go: () => v
       body.append(h("div", { class: "nl-card lab-setup", "data-lab": "prepare" },
         h("b", {}, t("연습용 리눅스를 준비합니다")),
         h("div", { class: "muted small" }, t("스위치 연습에 쓸 가벼운 리눅스({0})를 ESS가 알아서 만들고, 그 안에 도커를 설치합니다. 처음 한 번만 하면 되고, 인터넷이 필요하며 몇 분 걸립니다. 🐧 리눅스 목록에는 나오지 않습니다.", autoDistro)),
-        h("button", { class: "btn primary", "data-act": "prepare", disabled: !!busy, onclick: () => void prepare() }, t("준비하기"))));
+        needsInternet(h("button", { class: "btn primary", "data-act": "prepare", disabled: !!busy, onclick: () => void prepare() }, t("준비하기")))));
       if (busy) body.append(h("div", { class: "lab-busy", "data-busy": "1" }, `⏳ ${busy}`));
       return;
     }

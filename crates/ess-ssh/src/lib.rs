@@ -94,6 +94,7 @@ pub use acctkey::{account_create, account_key_set, account_login_rules, verify_a
 pub use pwchange::{change_account_password, change_login_password, check_account_login, check_login, login_failure_reason};
 pub use pwtest::{check_new_passwords, PasswordTest};
 pub use sshd::valid_login_name;
+pub use kisa::fix::OFFLINE_ARG as FIX_OFFLINE_ARG;
 pub use remedy::{fix_apply, Remedy};
 pub use certs::{certs_list, CertInfo, CertsOutcome, CertsReport};
 pub use risky::{risky_off, risky_remove, risky_services, RiskyReport, RiskyService, RiskyUnit};

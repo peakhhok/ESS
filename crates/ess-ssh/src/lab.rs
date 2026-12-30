@@ -235,7 +235,7 @@ pub(crate) fn apply_payload(t: &LabTemplate) -> String {
     s.push_str("command -v docker >/dev/null 2>&1 || { echo ESS_LAB_FAIL=nodocker; exit 0; }\nstart_docker || { echo ESS_LAB_FAIL=nodaemon; exit 0; }\ndestroy_lab\n");
     for img in t.images() {
         s.push_str(&format!(
-            "docker image inspect {i} >/dev/null 2>&1 || docker pull -q {i} >/dev/null 2>/tmp/ess-lab.err || {{ echo ESS_LAB_FAIL=pull; echo \"ESS_LAB_DETAIL={i}: $(tail -n 1 /tmp/ess-lab.err | cut -c1-160)\"; exit 0; }}\n",
+            "docker image inspect {i} >/dev/null 2>&1 || {{ if [ \"${{ESS_OFFLINE:-}}\" = 1 ]; then echo '폐쇄망 모드라 이미지를 내려받지 않습니다' >/tmp/ess-lab.err; false; else docker pull -q {i} >/dev/null 2>/tmp/ess-lab.err; fi; }} || {{ echo ESS_LAB_FAIL=pull; echo \"ESS_LAB_DETAIL={i}: $(tail -n 1 /tmp/ess-lab.err | cut -c1-160)\"; exit 0; }}\n",
             i = sq(&img)
         ));
     }
@@ -302,8 +302,9 @@ pub(crate) fn apply_payload(t: &LabTemplate) -> String {
 }
 
 /// Build the lab of `t` (first time: pulls the images, which takes a while).
-pub async fn lab_apply(server: &Server, key: &KeyEntry, via: &[Hop], t: &LabTemplate, sudo_password: Option<&str>, timeouts: Timeouts) -> Result<LabChange> {
-    Ok(match as_root(server, key, via, sudo_password, &apply_payload(t), timeouts, Duration::from_secs(900)).await? {
+pub async fn lab_apply(server: &Server, key: &KeyEntry, via: &[Hop], t: &LabTemplate, offline: bool, sudo_password: Option<&str>, timeouts: Timeouts) -> Result<LabChange> {
+    let payload = format!("{}{}", if offline { "ESS_OFFLINE=1\n" } else { "" }, apply_payload(t));
+    Ok(match as_root(server, key, via, sudo_password, &payload, timeouts, Duration::from_secs(900)).await? {
         RootRun::NoAdmin(a) => no_admin(a),
         RootRun::Output(out) => result(&out, "ESS_LAB_UP=", "랩을 켰습니다."),
     })
@@ -562,5 +563,20 @@ mod tests {
         assert!(!r[1].pass && r[1].hint.contains("DNS") && r[1].detail.contains("bad address"));
         let none = parse_checks(&t, "ESS_BEGIN\n");
         assert!(none.iter().all(|x| !x.pass && x.hint.contains("읽지 못했습니다")));
+    }
+
+    /// Closed-network mode: an image that is not there is reported, never pulled.
+    #[cfg(unix)]
+    #[test]
+    fn offline_a_lab_never_pulls_an_image() {
+        let payload = apply_payload(&template("pair").unwrap());
+        let line = payload.lines().find(|l| l.starts_with("docker image inspect")).unwrap();
+        let run = |offline: &str| {
+            let script = format!("docker() {{ [ \"$1\" = pull ] && echo PULLED; return 1; }}\n{offline}{line}\n");
+            String::from_utf8_lossy(&std::process::Command::new("sh").arg("-c").arg(script.replace(">/dev/null 2>/tmp/ess-lab.err", "")).output().unwrap().stdout).into_owned()
+        };
+        assert!(run("").contains("PULLED"), "online it pulls");
+        let out = run("ESS_OFFLINE=1\n");
+        assert!(!out.contains("PULLED") && out.contains("ESS_LAB_FAIL=pull"), "{out}");
     }
 }

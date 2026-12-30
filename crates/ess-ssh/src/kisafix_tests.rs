@@ -7,6 +7,24 @@ fn args(a: &[&str]) -> Vec<String> {
     a.iter().map(|s| s.to_string()).collect()
 }
 
+/// Closed-network mode: the fix still changes settings, but asks no package manager for anything.
+#[cfg(unix)]
+#[test]
+fn offline_a_fix_installs_nothing() {
+    let a = ["U-02", "MINLEN=10", "MAXDAYS=60", "MINDAYS=1", "REMEMBER=4"];
+    let off = script(&args(&[&a[..], &[OFFLINE_ARG]].concat())).unwrap();
+    assert!(off.starts_with("ESS_OFFLINE=1\nMINLEN='10'\n"), "{}", &off[..80]);
+    let from = off.find("apt_install() {").unwrap();
+    let install = &off[from..from + off[from..].find("\n}\n").unwrap() + 3];
+    let run = |offline: &str| {
+        // a stand-in `apt-get` on the PATH (`sh` allows no function of that name)
+        let sh = format!("B=$(mktemp -d); printf '#!/bin/sh\\necho APT \"$@\" >>%s/seen\\n' \"$B\" >\"$B/apt-get\"; chmod 755 \"$B/apt-get\"; PATH=$B:$PATH; have() {{ return 0; }}\n{install}{offline}apt_install libpam-pwquality; cat \"$B/seen\" 2>/dev/null; rm -rf \"$B\"\n");
+        String::from_utf8_lossy(&std::process::Command::new("sh").arg("-c").arg(sh).output().unwrap().stdout).into_owned()
+    };
+    assert!(run("").contains("APT install"), "{}", run(""));
+    assert_eq!(run("ESS_OFFLINE=1\n").trim(), "");
+}
+
 #[test]
 fn only_listed_fixes_with_checked_values_become_a_script() {
     let ok = script(&args(&["U-02", "MINLEN=10", "MAXDAYS=60", "MINDAYS=1", "REMEMBER=4"])).unwrap();

@@ -660,8 +660,10 @@ struct AiCancels(std::sync::Mutex<std::collections::HashMap<String, Arc<tokio::s
 
 /// Is Claude Code installed and logged in on this PC? (Costs no usage.)
 #[tauri::command]
-async fn ai_status() -> ess_ai::AiStatus {
-    ess_ai::status(ess_ai::find_claude().as_deref()).await
+async fn ai_status(state: State<'_, AppState>) -> R<ess_ai::AiStatus> {
+    // closed-network mode: Claude Code is not even started (asking it for its version may already reach out)
+    let cli = if state.svc.settings().map_err(e)?.airgap { None } else { ess_ai::find_claude() };
+    Ok(ess_ai::status(cli.as_deref()).await)
 }
 
 fn require_ai_on(state: &AppState) -> R<()> {
@@ -1759,7 +1761,7 @@ async fn sandbox_create_run(app: AppHandle, state: &AppState, name: String, sour
     let public_key = key.public_openssh.clone();
 
     let (d, dr, a2) = (distro.clone(), dir.clone(), app.clone());
-    let made = wsl_blocking(move |r| ess_ssh::sandbox::create(r, &d, &dr, &src, port, &public_key, &mut |s, p| sandbox_progress(&a2, s, p))).await;
+    let made = wsl_blocking(move |r| ess_ssh::sandbox::create_with(r, &d, &dr, &src, port, &public_key, airgap, &mut |s, p| sandbox_progress(&a2, s, p))).await;
     made?;
 
     // From here a half-made sandbox is taken apart again on any failure.
@@ -3084,6 +3086,7 @@ async fn lab_status(state: State<'_, AppState>, sandbox_id: String) -> R<ess_ssh
 
 #[tauri::command]
 async fn lab_install_docker(state: State<'_, AppState>, sandbox_id: String) -> R<ess_ssh::LabChange> {
+    require_online(&state)?;
     let (server, key, via, name) = lab_target(&state, &sandbox_id)?;
     let what = format!("리눅스 랩 도커 설치: {name}");
     let r = logged_error(&state, &what, ess_ssh::lab_install_docker(&server, &key, &via, None, ess_ssh::Timeouts::default()).await.map_err(e))?;
@@ -3104,7 +3107,7 @@ async fn lab_apply(state: State<'_, AppState>, sandbox_id: String, template: Str
     let t = ess_core::lab::template(&template).ok_or("알 수 없는 실습입니다")?;
     let (server, key, via, name) = lab_target(&state, &sandbox_id)?;
     let what = format!("리눅스 랩 켜기: {} ({name})", t.title);
-    let r = logged_error(&state, &what, ess_ssh::lab_apply(&server, &key, &via, &t, None, ess_ssh::Timeouts::default()).await.map_err(e))?;
+    let r = logged_error(&state, &what, ess_ssh::lab_apply(&server, &key, &via, &t, state.svc.settings().map_err(e)?.airgap, None, ess_ssh::Timeouts::default()).await.map_err(e))?;
     if r.ok {
         state.svc.activity("sandbox", &format!("{what} — 성공"), Some(&sandbox_server(&state, &sandbox_id)));
     } else {
@@ -3189,9 +3192,13 @@ async fn security_report(state: State<'_, AppState>, server_id: String, sudo_pas
 /// One fix offered by the security report (see `ess_ssh::fix_apply`): change, check that a new login
 /// still works, undo when it does not. The result is written to the change history.
 #[tauri::command]
-async fn report_fix(state: State<'_, AppState>, server_id: String, kind: String, args: Vec<String>, label: String, sudo_password: Option<String>, use_login_password: bool) -> R<ess_ssh::ChangeReport> {
+async fn report_fix(state: State<'_, AppState>, server_id: String, kind: String, mut args: Vec<String>, label: String, sudo_password: Option<String>, use_login_password: bool) -> R<ess_ssh::ChangeReport> {
     let (server, key, via) = state.svc.terminal_target(&server_id).map_err(e)?;
     let pw = pick_sudo(&state.svc, &server_id, &key, sudo_password, use_login_password);
+    // closed-network mode: a fix may change settings, but not fetch a package
+    if kind == "kisa" && state.svc.settings().map_err(e)?.airgap {
+        args.push(ess_ssh::FIX_OFFLINE_ARG.into());
+    }
     let r = ess_ssh::fix_apply(&server, &key, &via, pw.as_deref(), &kind, &args, ess_ssh::Timeouts::default()).await;
     let label: String = label.chars().filter(|c| !c.is_control()).take(80).collect();
     logged(&state.svc, &server_id, "fix", &format!("보안 리포트에서 고침: {label}"), r)

@@ -9,7 +9,9 @@ import { t } from "./i18n";
  *  The "check for updates" setting lives inside the vault, so its last value is mirrored in localStorage. */
 const CHECK_KEY = "ess.checkUpdates";
 export function rememberCheckUpdates(on: boolean) { try { localStorage.setItem(CHECK_KEY, on ? "1" : "0"); } catch { /* not saved */ } }
-const checkWanted = () => { if (airgapRemembered()) return false; try { return localStorage.getItem(CHECK_KEY) !== "0"; } catch { return true; } };
+// Nothing remembered (first start, or a vault copied to another PC) = no check before the vault is opened: the PC may be
+// on a closed network, and that setting can only be read once it is open.
+const checkWanted = () => { if (airgapRemembered()) return false; try { return localStorage.getItem(CHECK_KEY) === "1"; } catch { return false; } };
 let lastCheck = 0;
 
 export function updateBanner(): HTMLElement {

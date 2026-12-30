@@ -358,6 +358,7 @@ need_once() {{
 }}
 # A mirror that is slow or has just moved on ("Cannot download …rpm: All mirrors were tried") often works a moment later with fresh metadata: try three times
 need() {{
+  [ "${{ESS_OFFLINE:-}}" = 1 ] && {{ echo "closed-network mode: nothing is downloaded" >>"$LOG"; return 1; }}
   n=1
   while [ "$n" -le 3 ]; do
     need_once "$@" && return 0
@@ -453,10 +454,17 @@ pub struct Created {
 /// Make the distro: put the image under the sandbox's own name, set it up, and keep a copy of how it is then (for 초기화).
 /// `progress` gets a short step name before each long step (and, while an image downloads, its percentage). On any failure the half-made distro is removed again.
 pub fn create(r: &dyn Runner, distro: &str, dir: &Path, source: &Source, port: u16, public_key: &str, progress: &mut dyn FnMut(&str, Option<f32>)) -> Result<Created> {
+    create_with(r, distro, dir, source, port, public_key, false, progress)
+}
+
+/// [`create`]; `offline` (closed-network mode) keeps the new distro from downloading what its image lacks.
+#[allow(clippy::too_many_arguments)]
+pub fn create_with(r: &dyn Runner, distro: &str, dir: &Path, source: &Source, port: u16, public_key: &str, offline: bool, progress: &mut dyn FnMut(&str, Option<f32>)) -> Result<Created> {
     if !distro_name_ok(distro) {
         return Err(Error::Invalid("invalid distro name".into()));
     }
     let script = setup_script(port, public_key)?;
+    let script = if offline { format!("ESS_OFFLINE=1\n{script}") } else { script };
     std::fs::create_dir_all(dir).map_err(|e| Error::Invalid(format!("cannot create {}: {e}", dir.display())))?;
     let install_dir = dir.join("distro");
     let snap = dir.join("base.tar");
@@ -971,5 +979,20 @@ mod tests {
         let r = parse_scenario_run("noise\nESS_LAB_APPLY ssh-root-login\nESS_LAB_APPLY weak-umask\nESS_LAB_FAILED weak-umask\nESS_LAB_APPLY path-dot\nESS_RC=0\n");
         assert_eq!(r.applied, ["ssh-root-login", "path-dot"]);
         assert_eq!(r.failed, ["weak-umask"]);
+    }
+
+    /// Closed-network mode: a sandbox made from an image file installs nothing from the internet.
+    #[cfg(unix)]
+    #[test]
+    fn offline_the_setup_downloads_nothing() {
+        let s = setup_script(22201, "ssh-ed25519 AAAAC3Nza lab@x").unwrap();
+        let from = s.find("need() {").unwrap();
+        let need = &s[from..from + s[from..].find("\n}\n").unwrap() + 3];
+        let run = |offline: &str| {
+            let script = format!("LOG=/dev/null; pm() {{ echo apt; }}; need_once() {{ echo INSTALL \"$@\"; }}\n{need}{offline}need openssh-server || echo REFUSED\n");
+            String::from_utf8_lossy(&std::process::Command::new("sh").arg("-c").arg(script).output().unwrap().stdout).into_owned()
+        };
+        assert_eq!(run("").trim(), "INSTALL openssh-server");
+        assert_eq!(run("ESS_OFFLINE=1\n").trim(), "REFUSED");
     }
 }
