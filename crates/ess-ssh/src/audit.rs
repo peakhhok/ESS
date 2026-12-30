@@ -128,7 +128,7 @@ r##"LC_ALL=C; LANGUAGE=C; export LC_ALL LANGUAGE
 PATH="$PATH:/usr/sbin:/sbin:/usr/local/sbin:/usr/local/bin"
 have() { command -v "$1" >/dev/null 2>&1; }
 # a command that hangs (a slow journal, a stuck mount, systemd still starting) must not stop the whole check
-if timeout 1 true >/dev/null 2>&1; then T="timeout 20"; elif timeout -t 1 true >/dev/null 2>&1; then T="timeout -t 20"; else T=; fi
+if timeout -k 10 1 true >/dev/null 2>&1; then T="timeout -k 10 20"; elif timeout 1 true >/dev/null 2>&1; then T="timeout 20"; elif timeout -t 1 true >/dev/null 2>&1; then T="timeout -t 20"; else T=; fi
 echo "ESS_UID=$(id -u)"
 echo ESS_BEGIN
 if [ -r /etc/os-release ]; then ( . /etc/os-release 2>/dev/null; echo "ESS_OS=${PRETTY_NAME:-$NAME}"; echo "ESS_OSID=$ID"; echo "ESS_OSVER=$VERSION_ID" )
@@ -342,8 +342,8 @@ done
     esac
   done
 done | head -10
-if timeout 1 true >/dev/null 2>&1; then T="timeout 20"; elif timeout -t 1 true >/dev/null 2>&1; then T="timeout -t 20"; else T=; fi
-{ { $T find / -xdev -type f -perm -4000 2>/dev/null; case $? in 124|127|143) echo ESS_SUID_PARTIAL=1 >&3 ;; esac; } | grep -vE '^/(usr/)?(s?bin|lib(exec|64)?)/|^/usr/lib' | head -10 | sed 's/^/ESS_SUID_ODD=/'; } 3>&1
+if timeout -k 10 1 true >/dev/null 2>&1; then T="timeout -k 10 20"; elif timeout 1 true >/dev/null 2>&1; then T="timeout 20"; elif timeout -t 1 true >/dev/null 2>&1; then T="timeout -t 20"; else T=; fi
+{ { $T find / -xdev -type f -perm -4000 2>/dev/null; case $? in 124|127|137|143) echo ESS_SUID_PARTIAL=1 >&3 ;; esac; } | grep -vE '^/(usr/)?(s?bin|lib(exec|64)?)/|^/usr/lib' | head -10 | sed 's/^/ESS_SUID_ODD=/'; } 3>&1
 
 echo ESS_STAGE=permissions
 # --- login protection ---
@@ -399,7 +399,8 @@ if have apt-get; then
   grep -rhE '^[[:space:]]*[^#/[:space:]].*Unattended-Upgrade[[:space:]]+"1"' /etc/apt/apt.conf.d 2>/dev/null | head -1 | sed 's/^/ESS_UNATT_ON=/'
 elif have dnf; then
   echo ESS_PM=dnf
-  if rpm -q dnf-automatic >/dev/null 2>&1; then
+  # the file first and a time limit on rpm: a hung package manager keeps its database locked and rpm waits without end
+  if [ -f /etc/dnf/automatic.conf ] || $T rpm -q dnf-automatic >/dev/null 2>&1; then
     echo ESS_UNATT_BIN=1
     # the install timer applies updates itself; the plain one only does so when automatic.conf says apply_updates = yes
     if $T systemctl is-enabled dnf-automatic-install.timer >/dev/null 2>&1; then echo ESS_UNATT_ON=install-timer
@@ -407,7 +408,7 @@ elif have dnf; then
   fi
 elif have yum; then
   echo ESS_PM=yum
-  if rpm -q yum-cron >/dev/null 2>&1; then
+  if [ -f /etc/yum/yum-cron.conf ] || $T rpm -q yum-cron >/dev/null 2>&1; then
     echo ESS_UNATT_BIN=1
     # yum-cron only installs what it downloads when yum-cron.conf says apply_updates = yes (the service must be on, too)
     if $T systemctl is-enabled yum-cron >/dev/null 2>&1 && grep -qiE '^[[:space:]]*apply_updates[[:space:]]*=[[:space:]]*(yes|true|1)' /etc/yum/yum-cron.conf 2>/dev/null; then echo ESS_UNATT_ON=yum-cron; fi

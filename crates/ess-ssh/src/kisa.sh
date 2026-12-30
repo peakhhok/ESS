@@ -9,7 +9,8 @@
 LC_ALL=C; LANGUAGE=C; export LC_ALL LANGUAGE
 PATH="$PATH:/usr/sbin:/sbin:/usr/local/sbin:/usr/local/bin"
 have() { command -v "$1" >/dev/null 2>&1; }
-if timeout 1 true >/dev/null 2>&1; then T="timeout 20"; TF="timeout 90"; elif timeout -t 1 true >/dev/null 2>&1; then T="timeout -t 20"; TF="timeout -t 90"; else T=; TF=; fi
+# -k: a hung package manager may ignore the first signal and would keep its database locked for everything after it
+if timeout -k 10 1 true >/dev/null 2>&1; then T="timeout -k 10 20"; TF="timeout -k 10 90"; elif timeout 1 true >/dev/null 2>&1; then T="timeout 20"; TF="timeout 90"; elif timeout -t 1 true >/dev/null 2>&1; then T="timeout -t 20"; TF="timeout -t 90"; else T=; TF=; fi
 TAB=$(printf '\t')
 
 cmd() { printf '$ %s\n' "$1"; }
@@ -87,7 +88,7 @@ hunt() {
   have find || { echo "=partial 1"; return; }
   for _m in $MOUNTS; do
     $TF find "$_m" -xdev \( -path /proc -o -path /sys -o -path /dev -o -path /var/lib/docker -o -path /var/lib/containers -o -path /var/lib/lxd -o -path /var/lib/lxc -o -path /snap \) -prune -o "$@" 2>/dev/null
-    case $? in 124|143) echo "=partial 1" ;; esac
+    case $? in 124|137|143) echo "=partial 1" ;; esac
   done | head -n "$_max"
 }
 # cut a long result short without losing what decides the answer: decisive_first <max> <result> <pattern> [-v]
@@ -696,11 +697,15 @@ u64() {
     _sec=$(printf '%s\n' "$_o" | grep -ciE 'security')
   elif have dnf || have yum; then
     if have dnf; then _m=dnf; else _m=yum; fi
-    _all=$($TF $_m -q -C check-update 2>/dev/null); case $? in 0|100) _ok=1 ;; esac
-    # no repository at all (an unregistered RHEL): it cannot know
-    [ -n "$($TF $_m -q -C repolist 2>/dev/null | grep -vE '^(repo id|repolist)')" ] || _ok=
+    _all=$($TF $_m -q -C check-update 2>/dev/null); _rc=$?; case $_rc in 0|100) _ok=1 ;; esac
     _o=$(printf '%s\n' "$_all" | sed -n '/^Obsoleting/q; /^[^ ][^ ]*\.[^ ][^ ]*[[:space:]]/p'); fact "pm $_m"
-    _sec=$($TF $_m -q -C updateinfo list security 2>/dev/null | grep -ciE 'sec')
+    # it hung and had to be stopped: the two questions below would only hang the same way
+    case $_rc in
+      124|137|143) _sec=0 ;;
+      # no repository at all (an unregistered RHEL): it cannot know
+      *) [ -n "$($TF $_m -q -C repolist 2>/dev/null | grep -vE '^(repo id|repolist)')" ] || _ok=
+         _sec=$($TF $_m -q -C updateinfo list security 2>/dev/null | grep -ciE 'sec') ;;
+    esac
   elif have apk; then
     ls /var/cache/apk/APKINDEX* /etc/apk/cache/APKINDEX* >/dev/null 2>&1 && _ok=1
     _o=$($TF apk version -l '<' 2>/dev/null | grep -v '^Installed'); fact 'pm apk'
