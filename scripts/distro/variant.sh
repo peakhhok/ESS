@@ -328,6 +328,9 @@ if [ "$ESSCOND" = stuck ]; then
   # what sshd and sudo already say about their files, before anything is done to them
   mkdir -p /run/sshd; { $(command -v sshd || echo /usr/sbin/sshd) -t; visudo -c; } > conf.before 2>&1
   cp conf.before /root/conf.before
+  # a logger on a full disk drops old logs to make room, and a change then goes through: keep logs off that disk
+  { mkdir -p /etc/systemd/journald.conf.d && printf '[Journal]\nStorage=volatile\n' > /etc/systemd/journald.conf.d/zz-ess.conf && timeout 30 systemctl restart systemd-journald
+    timeout 30 systemctl stop syslog.socket rsyslog; command -v rc-service && rc-service syslog stop; } > logs.log 2>&1
   # the test's own files must not need the disk that gets filled
   mkdir -p /mnt/essw && mount -t tmpfs -o size=1g tmpfs /mnt/essw && mkdir /mnt/essw/t && cp -p t/ess-ssh+variant /mnt/essw/t/ && cp -p id id.pub hook.sh base.c variant.txt /mnt/essw/ && W=/mnt/essw && cd $W || say "V FAIL stuck-setup :: no tmpfs"
   stopfwd() { timeout 90 systemctl stop firewalld >/dev/null 2>&1 || rc-service firewalld stop >/dev/null 2>&1 || service firewalld stop >/dev/null 2>&1; }

@@ -838,6 +838,8 @@ async fn stuck_mode(key: &KeyEntry, pw: &str, fp: &str) {
         let cancel = std::sync::atomic::AtomicBool::new(false);
         let plan = plan_local(&[std::path::PathBuf::from("local/essfile")]).expect("plan");
         let b = snapshot();
+        let free = Command::new("sh").args(["-c", "df -Pk /root | tail -n 1"]).output().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
+        println!("V INFO free-before-upload :: {free}");
         judged("stuck-file-upload", &b, match upload(&root, key, &[], &UploadRequest { plan: &plan, dest: "/root", policy: Overwrite::Replace, timeouts: t() }, &cancel, &mut |_| {}).await {
             Ok(r) if r.uploaded == 1 && kept() == "y".repeat(200_000) => Ok("uploaded".into()),
             Ok(r) => Err(format!("uploaded={} {}", r.uploaded, r.failed.iter().map(|f| f.error.clone()).collect::<Vec<_>>().join(";"))),
