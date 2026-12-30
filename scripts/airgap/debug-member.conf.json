@@ -8,7 +8,7 @@
         "height": 740,
         "minWidth": 860,
         "minHeight": 540,
-        "additionalBrowserArgs": "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --remote-debugging-port=9222"
+        "additionalBrowserArgs": "--remote-debugging-port=9222"
       }
     ]
   }

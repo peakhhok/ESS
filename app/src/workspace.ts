@@ -1001,7 +1001,7 @@ let linkHintShown = false;
 
 /** A link in the terminal was clicked. Plain clicks only select text, so they do nothing (one hint per run);
  *  Ctrl/⌘+click shows the address and opens it in the browser if the user agrees. */
-async function openTerminalLink(ev: MouseEvent, uri: string): Promise<void> {
+export async function openTerminalLink(ev: MouseEvent, uri: string): Promise<void> {
   if (!(ev.ctrlKey || ev.metaKey)) {
     if (!linkHintShown) { linkHintShown = true; toast(t("링크는 Ctrl 키를 누른 채 클릭하면 엽니다")); }
     return;

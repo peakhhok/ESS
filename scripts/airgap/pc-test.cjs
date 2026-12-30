@@ -165,10 +165,24 @@ async function runPersonal() {
   await page.locator("button[type=submit]").click();
   await page.locator(".airgap-switch.on").waitFor({ timeout: 60000 });
   await tour(page, (m) => say(`   ${m}`));
+  // what the user sees (WebView2 showing a warning bar over the page would not be in a page screenshot)
+  try {
+    ps(`Add-Type -AssemblyName System.Windows.Forms,System.Drawing
+      $b=[System.Windows.Forms.SystemInformation]::VirtualScreen; $m=New-Object System.Drawing.Bitmap $b.Width,$b.Height
+      [System.Drawing.Graphics]::FromImage($m).CopyFromScreen($b.Location,[System.Drawing.Point]::Empty,$b.Size); $m.Save('${path.join(outDir, "screen.png")}')`);
+  } catch (e) { say(`   no screen picture: ${e.message.split("\n")[0]}`); }
   for (const cmd of ["check_update", "install_update", "ai_status"]) {
     const r = await invoke(page, cmd);
     say(`   ${cmd}: ${r.ok ? "answered without going out" : `refused (${r.e.slice(0, 60)})`}`);
   }
+  // the window itself must have no way out either (WebView2 flags), whatever the page asked for
+  const out = await page.evaluate(() => new Promise((r) => { const i = new Image(); i.onload = () => r("loaded"); i.onerror = () => r("refused"); i.src = "https://example.com/favicon.ico"; setTimeout(() => r("no answer"), 8000); }));
+  say(`   an image from the internet, asked for by the page: ${out}`);
+  if (out === "loaded") failed = true;
+  // a second window, which WebView2 only makes when its arguments match the first one's
+  const second = await invoke(page, "open_window");
+  say(`   second window: ${second.ok ? second.v : second.e.slice(0, 120)}`);
+  if (!second.ok) failed = true;
   await sleep(3 * 60000);
   await stop(app);
   report("personal: closed-network mode", from, personal, true);
@@ -192,7 +206,9 @@ async function runMember() {
   let from = new Date();
   let app = await start(member);
   await app.page.locator(".airgap-switch").click({ timeout: 60000 });
-  await app.page.locator(".airgap-switch.on").waitFor({ timeout: 10000 });
+  await app.page.locator(".airgap-switch.on").waitFor({ timeout: 10000 }).catch(async (e) => {
+    throw new Error(`${e.message.split("\n")[0]} | on screen: ${(await app.page.locator("body").innerText()).slice(0, 400)}`);
+  });
   await sleep(20000);
   await stop(app);
   report("member: first run, up to the moment the switch is turned on", from, member, null);

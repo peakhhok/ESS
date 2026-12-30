@@ -1965,6 +1965,10 @@ impl Service {
             if v.is_ephemeral() {
                 let mark = self.workspace_airgap_mark();
                 if settings.airgap {
+                    // a member PC just installed has no data folder yet: nothing else writes there before the login
+                    if let Some(dir) = mark.parent() {
+                        std::fs::create_dir_all(dir)?;
+                    }
                     std::fs::write(&mark, b"")?;
                 } else if mark.exists() {
                     std::fs::remove_file(&mark)?;
@@ -2958,6 +2962,19 @@ mod tests {
         s.workspace_open().unwrap();
         assert!(!s.settings().unwrap().airgap);
         assert_eq!(std::fs::read_dir(d.path()).unwrap().count(), 0, "off again: nothing is left behind");
+    }
+
+    #[test]
+    fn closed_network_mode_can_be_chosen_on_a_pc_with_no_data_folder_yet() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = Service::new(dir.path().join("not-made-yet").join("vault.ess"));
+        s.workspace_open().unwrap();
+        let mut set = s.settings().unwrap();
+        set.airgap = true;
+        s.update_settings(set).unwrap();
+        s.lock().unwrap();
+        s.workspace_open().unwrap();
+        assert!(s.settings().unwrap().airgap);
     }
 
     #[test]

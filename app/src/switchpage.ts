@@ -10,6 +10,7 @@ import { WebLinksAddon } from "@xterm/addon-web-links";
 import { WebglAddon } from "@xterm/addon-webgl";
 import "@xterm/xterm/css/xterm.css";
 import type { UnlistenFn } from "@tauri-apps/api/event";
+import { openTerminalLink } from "./workspace";
 import { api, errText, events, type Console, type DiagNode, type Overview, type SerialPortEntry } from "./api";
 import { createCiscoHelper } from "./ciscohelper";
 import { diagram, forgetDiagram, loadDiagram } from "./netdiagram";
@@ -180,12 +181,13 @@ async function connect(device: Console) {
   panes.querySelector(".empty")?.remove();
   for (const o of sessions.values()) { o.pane.classList.add("hidden"); o.tab.classList.remove("active"); }
   panes.append(pane);
-  const term = new Terminal({ cursorBlink: true, fontFamily: look.fontFamily, fontSize: look.fontSize, cursorStyle: look.cursorStyle, scrollback: look.scrollback, theme: look.theme, allowProposedApi: true, convertEol: false });
+  const term = new Terminal({ cursorBlink: true, fontFamily: look.fontFamily, fontSize: look.fontSize, cursorStyle: look.cursorStyle, scrollback: look.scrollback, theme: look.theme, allowProposedApi: true, convertEol: false, linkHandler: { activate: (ev, uri) => void openTerminalLink(ev, uri), allowNonHttpProtocols: false } });
   pane.style.background = look.theme.background ?? "";
   const fit = new FitAddon();
   term.loadAddon(fit);
   term.open(pane);
-  term.loadAddon(new WebLinksAddon());
+  // the same Ctrl+click and confirmation as a server's terminal: the web view itself cannot open a page
+  term.loadAddon(new WebLinksAddon((ev, uri) => void openTerminalLink(ev, uri)));
   try {
     const gl = new WebglAddon();
     gl.onContextLoss(() => gl.dispose());

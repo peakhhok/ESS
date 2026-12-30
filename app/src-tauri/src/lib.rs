@@ -1909,6 +1909,14 @@ struct TermOwners(std::sync::Mutex<std::collections::HashMap<String, String>>);
 
 static WINDOW_SEQ: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(2);
 
+/// What WebView2 is started with. The windows only ever show the program's own files (everything that does go out,
+/// like the update check, is done by the Rust side), so the web view gets no way out: no host name resolves, no proxy
+/// is looked for (WPAD), and its own background requests are off. Without this it calls Microsoft even in
+/// closed-network mode. The first switch is what wry passes by itself, which naming any argument replaces.
+const WEBVIEW_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --no-proxy-server \
+--host-resolver-rules=\"MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE *.localhost\" --disable-background-networking \
+--disable-component-update --disable-domain-reliability --disable-sync --no-pings";
+
 /// 멀티: another window of the same program. It shares the unlocked vault and every setting; each window has its
 /// own tabs and terminals.
 #[tauri::command]
@@ -1930,6 +1938,8 @@ async fn open_window(app: AppHandle) -> R<String> {
         .title(format!("ESS_멀티_{k:02}"))
         .inner_size(1180.0, 740.0)
         .min_inner_size(860.0, 540.0)
+        // WebView2 refuses a second window whose arguments differ from the first one's
+        .additional_browser_args(app.config().app.windows.first().and_then(|w| w.additional_browser_args.as_deref()).unwrap_or(WEBVIEW_ARGS))
         .build()
         .map_err(|e| e.to_string())?;
     Ok(label)
@@ -4074,6 +4084,13 @@ async fn install_update(app: AppHandle, state: State<'_, AppState>, pending: Sta
 // ---- app ----------------------------------------------------------------------------
 
 pub fn run() {
+    let mut context = tauri::generate_context!();
+    for w in &mut context.config_mut().app.windows {
+        // arguments a build's own config names (the closed-network test's debugging port) come after ours
+        let own = w.additional_browser_args.take().unwrap_or_default();
+        w.additional_browser_args = Some(format!("{WEBVIEW_ARGS} {own}").trim_end().to_string());
+    }
+
     tauri::Builder::default()
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_dialog::init())
@@ -4487,7 +4504,7 @@ pub fn run() {
             forward_stop,
             forward_states,
         ])
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("error while building EasySecureSSH")
         .run(|app, event| {
             // Quitting while an AI answer or login is still running: stop that `claude` process too, so it does not
