@@ -9,6 +9,7 @@
 - sudo 설정 여러 파일에 같은 계정이 있어도 이름을 한 번만 적습니다.
 - '끄는 것이 권장되는 서비스'에서 일부 패키지를 다른 패키지가 필요로 하면(NIS 의 ypbind 등) 나머지는 지우고, 무엇이 남았는지 알려 줍니다.
 - openSUSE 의 rsh 서버(mrsh)를 조회·삭제 대상에 넣고, GNU inetutils 의 inetd 설정도 읽습니다. Arch 의 TFTP(`tftpd.socket`)를 끌 수 있게 했습니다.
+- inetd 로 열리는 rusers·rwall·rstat(Debian·Ubuntu 기본 방식)이 꺼져 있다고 보이던 것을 고쳤습니다.
 - inetd·xinetd 로 열리는 서비스는 끄기 버튼이 없어 방법을 알 수 없던 것을, 목록에 끄는 방법을 적도록 고쳤습니다.
 
 ## 1.35.0 (끄는 것이 권장되는 서비스 정리·컨테이너 오탐 수정)

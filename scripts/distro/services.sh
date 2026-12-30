@@ -124,7 +124,11 @@ listening() { # port tcp|udp
 }
 ports_of() {
   case $1 in
-    telnet) echo tcp:23 ;; rsh) echo tcp:512 tcp:513 tcp:514 ;; tftp) echo udp:69 udp:517 udp:518 ;; finger) echo tcp:79 ;;
+    telnet) echo tcp:23 ;;
+    # mrsh (openSUSE) listens where its own socket units say, not on the old ports
+    rsh) echo tcp:512 tcp:513 tcp:514; cat /usr/lib/systemd/system/mrshd.socket /usr/lib/systemd/system/mrlogind.socket 2>/dev/null | sed -n 's/^ListenStream=\([0-9]*\)$/tcp:\1/p' ;;
+    # RPC services have no fixed port: ask rpcbind where rstat, rusers and rwall are registered
+    rpc) rpcinfo -p 127.0.0.1 2>/dev/null | sed -n 's/^ *1000\(01\|02\|08\) \+[0-9]* \+\(udp\|tcp\) \+\([0-9]*\).*/\2:\3/p' | sort -u ;; tftp) echo udp:69 udp:517 udp:518 ;; finger) echo tcp:79 ;;
     simple) echo tcp:7 tcp:9 tcp:13 tcp:19 udp:7 udp:9 udp:13 udp:19 ;; nfs) echo tcp:2049 ;;
   esac
 }
@@ -148,7 +152,7 @@ procs_of() {
   esac
 }
 running() { _c=" $(cat /proc/[0-9]*/comm 2>/dev/null | sort -u | tr '\n' ' ') "; for _p in $(procs_of "$1"); do case "$_c" in *" $_p "*) printf '%s ' "$_p" ;; esac; done; }
-inetd_names() { case $1 in telnet) echo telnet ;; rsh) echo shell login exec ;; tftp) echo tftp talk ntalk ;; finger) echo finger ;; simple) echo echo discard daytime chargen ;; esac; }
+inetd_names() { case $1 in telnet) echo telnet ;; rsh) echo shell login exec ;; tftp) echo tftp talk ntalk ;; finger) echo finger ;; simple) echo echo discard daytime chargen ;; rpc) echo rusersd rstatd walld ;; esac; }
 inetd_restart() {
   if [ -n "$SYSD" ]; then for s in openbsd-inetd inetutils-inetd inetd xinetd; do systemctl cat $s >/dev/null 2>&1 && { systemctl enable $s; timeout 60 systemctl restart $s; }; done
   elif [ -n "$ORC" ]; then for s in openbsd-inetd inetutils-inetd inetd xinetd; do [ -x /etc/init.d/$s ] && { rc-update add $s default 2>/dev/null; rc-service $s restart; }; done
@@ -159,10 +163,12 @@ switch_on() { # id pkg
   command -v rpcinfo >/dev/null 2>&1 && { [ -n "$SYSD" ] && timeout 60 systemctl start rpcbind; [ -n "$ORC" ] && rc-service rpcbind start; }
   case $1 in
     nis) domainname esstest 2>/dev/null; echo esstest > /etc/defaultdomain; [ -f /etc/sysconfig/network ] && echo NISDOMAIN=esstest >> /etc/sysconfig/network
-         [ -f /etc/yp.conf ] && echo 'domain esstest server 127.0.0.1' >> /etc/yp.conf ;;
+         [ -f /etc/yp.conf ] && echo 'domain esstest server 127.0.0.1' >> /etc/yp.conf
+         mkdir -p /var/yp/esstest; [ -f /etc/default/nis ] && sed -i 's/^NISSERVER=.*/NISSERVER=master/' /etc/default/nis ;;
     nfs) mkdir -p /srv/essnfs; grep -q essnfs /etc/exports 2>/dev/null || echo '/srv/essnfs 127.0.0.1(ro,no_subtree_check)' >> /etc/exports
          modprobe nfsd 2>/dev/null ;;
   esac
+  if command -v update-inetd >/dev/null 2>&1 && [ -n "$(inetd_names "$1")" ]; then update-inetd --enable "$(inetd_names "$1" | tr ' ' ',')"; fi
   if [ -n "$SYSD" ]; then
     systemctl daemon-reload
     _u=$(kind_units $1 "$2")
@@ -177,10 +183,14 @@ switch_on() { # id pkg
         systemctl enable "$u"; timeout 90 systemctl restart "$u" ;;
       esac
     done
+    [ -z "$_u" ] && for s in $(inits_of "$2"); do systemctl enable "$s"; timeout 90 systemctl restart "$s"; done
     [ "$1" = nfs ] && for u in nfs-server nfs-kernel-server nfsserver; do systemctl cat $u.service >/dev/null 2>&1 && { systemctl enable $u; timeout 90 systemctl restart $u; break; }; done
   elif [ -n "$ORC" ]; then
     inst "$2-openrc" >/dev/null 2>&1
-    for s in $(inits_of "$2") $(inits_of "$2-openrc"); do rc-update add $s default; timeout 90 rc-service $s restart; done
+    if [ "$1" = nfs ]; then rc-update add nfs default; timeout 90 rc-service nfs restart
+    else for s in $(inits_of "$2") $(inits_of "$2-openrc"); do rc-update add $s default; timeout 90 rc-service $s restart; done; fi
+  else
+    for s in $(inits_of "$2"); do timeout 90 service "$s" restart; done
   fi
   # xinetd ships its services switched off
   for n in $(inetd_names "$1"); do
@@ -194,7 +204,7 @@ switch_on() { # id pkg
 # what ESS's message asks the person to do
 follow_inetd() { # id
   for n in $(inetd_names "$1"); do
-    [ -f /etc/inetd.conf ] && sed -i "s/^[[:space:]]*$n[[:space:]]/#&/" /etc/inetd.conf
+    [ -f /etc/inetd.conf ] && sed -i -E "s|^[[:space:]]*$n(/[0-9-]+)?[[:space:]]|#&|" /etc/inetd.conf
     for f in /etc/xinetd.d/*; do
       [ -f "$f" ] && grep -qE "^[[:space:]]*service[[:space:]]+$n([[:space:]{]|$)" "$f" || continue
       if grep -qE '^[[:space:]]*disable[[:space:]]*=' "$f"; then sed -i 's/^\([[:space:]]*disable[[:space:]]*=[[:space:]]*\).*/\1yes/' "$f"; else sed -i 's/{/{\n disable = yes/' "$f"; fi
@@ -286,7 +296,11 @@ case_pkg() { # id package
   fi
   say "V FILES $1 $2 :: $(files_of $2 2>/dev/null | grep -E '/(s?bin|libexec)/[^/]+$|/systemd/system/|etc/(init\.d|xinetd\.d)/' | sed 's|.*/||' | tr '\n' ' ' | cut -c1-400)"
   switch_on "$1" "$2" > on.log 2>&1
-  [ -n "$(open_ports $1)$(running $1)" ] || say "V LOG $1 $2 :: $(tail -n 6 on.log | tr '\n' ' ' | cut -c1-500)"
+  if [ -z "$(open_ports $1)$(running $1)" ]; then
+    say "V LOG $1 $2 :: $(tail -n 6 on.log | tr '\n' ' ' | cut -c1-500)"
+    [ -n "$SYSD" ] && say "V LOG $1 $2 :: units: $(for u in $(kind_units $1 $2); do echo "$u=$(systemctl is-active $u) $(journalctl -u $u -n 4 --no-pager -o cat 2>/dev/null | tr '\n' ' ' | cut -c1-200)"; done | tr '\n' ' ' | cut -c1-500)"
+    [ -f /etc/inetd.conf ] && say "V LOG $1 $2 :: inetd.conf: $(grep -E '(telnet|shell|login|talk|tftp|finger|rusersd|rstatd|walld)' /etc/inetd.conf | tr '\n' ';' | cut -c1-300)"
+  fi
   judge "$1" "$2" "$2"
   # leave nothing of this case behind (never what was there before the test)
   [ -n "$was" ] || purge "$2" >/dev/null 2>&1
@@ -345,7 +359,7 @@ case $PM in
     for p in ypserv ypbind; do case_pkg nis $p; done
     # both on one server: the binder is needed by the client commands, the server package is not
     if inst ypserv ypbind > inst.log 2>&1 && have_pkg ypserv && have_pkg ypbind; then
-      switch_on nis ypserv > on.log 2>&1; judge nis ypserv+ypbind ypserv; purge ypserv >/dev/null 2>&1; purge yp-tools >/dev/null 2>&1; purge ypbind >/dev/null 2>&1
+      switch_on nis ypserv > on.log 2>&1; switch_on nis ypbind >> on.log 2>&1; judge nis ypserv+ypbind ypserv; purge ypserv >/dev/null 2>&1; purge yp-tools >/dev/null 2>&1; purge ypbind >/dev/null 2>&1
     fi ;;
   apk)
     if inst busybox-extras > inst.log 2>&1; then

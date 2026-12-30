@@ -49,7 +49,7 @@ const CATALOG: &[Entry] = &[
     // nfs-utils (rpm, apk, pacman) is the client too: switched off, never removed there
     Entry { id: "nfs", label: "NFS 서버", item: "U-39", check_use: true, procs: &["nfsd", "rpc.mountd"], tcp: &[2049], units: &["nfs-server.service", "nfs-kernel-server.service", "nfsserver.service"], openrc: &["nfs"], deb: &["nfs-kernel-server"], rpm: &["nfs-kernel-server"], ..NONE },
     // rpcbind and rpc.statd belong to the NFS client and are not listed
-    Entry { id: "rpc", label: "rusers · rwall · rstat", item: "U-42", procs: &["rusersd", "rpc.rusersd", "walld", "rpc.rwalld", "sprayd", "rpc.sprayd", "rstatd", "rpc.rstatd", "rexd", "rpc.rexd", "sadmind"], units: &["rstatd.service", "rusersd.service", "rwalld.service"], deb: &["rstatd", "rusersd", "rwalld"], rpm: &["rusers-server", "rwall-server"], ..NONE },
+    Entry { id: "rpc", label: "rusers · rwall · rstat", item: "U-42", procs: &["rusersd", "rpc.rusersd", "walld", "rpc.rwalld", "sprayd", "rpc.sprayd", "rstatd", "rpc.rstatd", "rexd", "rpc.rexd", "sadmind"], inetd: &["rstatd", "rusersd", "walld", "sprayd", "rexd"], units: &["rstatd.service", "rusersd.service", "rwalld.service"], deb: &["rstatd", "rusersd", "rwalld"], rpm: &["rusers-server", "rwall-server"], ..NONE },
     Entry { id: "nis", label: "NIS", item: "U-43", check_use: true, procs: &["ypserv", "ypbind", "ypxfrd", "rpc.yppasswdd", "yppasswdd", "rpc.ypxfrd"], units: &["ypserv.service", "ypbind.service", "ypxfrd.service", "yppasswdd.service", "nis.service"], openrc: &["ypserv", "ypbind"], deb: &["nis", "ypserv", "ypbind-mt"], rpm: &["ypserv", "ypbind"], ..NONE },
     // the Perl binding needs the daemon package (openSUSE installs it along): left out, rpm would refuse to remove
     Entry { id: "snmp", label: "SNMP", item: "U-59", check_use: true, procs: &["snmpd"], udp: &[161], units: &["snmpd.service"], openrc: &["snmpd"], deb: &["snmpd"], rpm: &["net-snmp", "perl-SNMP", "net-snmp-perl"], apk: &["net-snmp"], pacman: &["net-snmp"], ..NONE },
@@ -137,7 +137,7 @@ echo ESS_INETD
 case " $(cat /proc/[0-9]*/comm 2>/dev/null | sort -u | tr '\n' ' ') " in
   *" inetd "*|*" xinetd "*|*" openbsd-inetd "*|*" inetutils-inetd "*)
     for n in {inetd}; do
-      grep -E "^[[:space:]]*$n[[:space:]]" /etc/inetd.conf 2>/dev/null | head -n 3 | sed "s|^|$n\|/etc/inetd.conf: |"
+      grep -E "^[[:space:]]*$n(/[0-9-]+)?[[:space:]]" /etc/inetd.conf 2>/dev/null | head -n 3 | sed "s|^|$n\|/etc/inetd.conf: |"
       for f in /etc/xinetd.d/*; do
         [ -f "$f" ] || continue
         grep -qE "^[[:space:]]*service[[:space:]]+$n([[:space:]{{]|$)" "$f" 2>/dev/null || continue
@@ -431,6 +431,26 @@ mod tests {
         // a unit file alone (disabled, no package in the list) is nothing to act on
         assert!(!r.services.iter().any(|s| s.id == "nfs" || s.id == "rsh"));
         assert!(parse("ESS_INIT=systemd\nESS_PROCS\n", &all()).is_err());
+    }
+
+    /// The inetd part of the script, run by a real shell against a settings file of this test's own.
+    #[cfg(unix)]
+    #[test]
+    fn rpc_services_inetd_opens_are_read_with_their_versions() {
+        let dir = std::env::temp_dir().join(format!("ess-risky-inetd-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let conf = dir.join("inetd.conf");
+        std::fs::write(&conf, "rusersd/2-3 dgram rpc/udp wait nobody /usr/sbin/tcpd /usr/sbin/rpc.rusersd\n#<off># walld/1 dgram rpc/udp wait nobody /usr/sbin/rpc.rwalld\nrstatd/1-5\tdgram\trpc/udp\twait\troot\t/usr/sbin/rpc.rstatd\n").unwrap();
+        let script = read_script(&all());
+        let body = script.split("echo ESS_INETD").nth(1).unwrap().split("echo ESS_END").next().unwrap();
+        // pretend inetd is running, and read this file instead of the server's
+        let body = body.replace("$(cat /proc/[0-9]*/comm 2>/dev/null | sort -u | tr '\\n' ' ')", "inetd").replace("/etc/inetd.conf 2>", &format!("{} 2>", conf.display()));
+        let out = std::process::Command::new("sh").arg("-c").arg(format!("san() {{ cat; }}\n{body}")).output().unwrap();
+        let out = String::from_utf8_lossy(&out.stdout);
+        std::fs::remove_dir_all(&dir).ok();
+        assert!(out.contains("rusersd|/etc/inetd.conf: rusersd/2-3"), "{out}");
+        assert!(out.contains("rstatd|/etc/inetd.conf: rstatd/1-5"), "{out}");
+        assert!(!out.contains("walld/1"), "a commented line is off: {out}");
     }
 
     #[test]
