@@ -51,7 +51,8 @@ const CATALOG: &[Entry] = &[
     // rpcbind and rpc.statd belong to the NFS client and are not listed
     Entry { id: "rpc", label: "rusers · rwall · rstat", item: "U-42", procs: &["rusersd", "rpc.rusersd", "walld", "rpc.rwalld", "sprayd", "rpc.sprayd", "rstatd", "rpc.rstatd", "rexd", "rpc.rexd", "sadmind"], units: &["rstatd.service", "rusersd.service", "rwalld.service"], deb: &["rstatd", "rusersd", "rwalld"], rpm: &["rusers-server", "rwall-server"], ..NONE },
     Entry { id: "nis", label: "NIS", item: "U-43", check_use: true, procs: &["ypserv", "ypbind", "ypxfrd", "rpc.yppasswdd", "yppasswdd", "rpc.ypxfrd"], units: &["ypserv.service", "ypbind.service", "ypxfrd.service", "yppasswdd.service", "nis.service"], openrc: &["ypserv", "ypbind"], deb: &["nis", "ypserv", "ypbind-mt"], rpm: &["ypserv", "ypbind"], ..NONE },
-    Entry { id: "snmp", label: "SNMP", item: "U-59", check_use: true, procs: &["snmpd"], udp: &[161], units: &["snmpd.service"], openrc: &["snmpd"], deb: &["snmpd"], rpm: &["net-snmp"], apk: &["net-snmp"], pacman: &["net-snmp"], ..NONE },
+    // the Perl binding needs the daemon package (openSUSE installs it along): left out, rpm would refuse to remove
+    Entry { id: "snmp", label: "SNMP", item: "U-59", check_use: true, procs: &["snmpd"], udp: &[161], units: &["snmpd.service"], openrc: &["snmpd"], deb: &["snmpd"], rpm: &["net-snmp", "perl-SNMP", "net-snmp-perl"], apk: &["net-snmp"], pacman: &["net-snmp"], ..NONE },
 ];
 
 fn entry(id: &str) -> Result<&'static Entry> {
