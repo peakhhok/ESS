@@ -3430,6 +3430,25 @@ async fn service_action(
     r.map_err(e)
 }
 
+/// The services the guide says to switch off, as far as this server has them (read-only).
+#[tauri::command]
+async fn risky_services(state: State<'_, AppState>, server_id: String) -> R<ess_ssh::RiskyReport> {
+    let (server, key, via) = state.svc.terminal_target(&server_id).map_err(e)?;
+    ess_ssh::risky_services(&server, &key, &via, ess_ssh::Timeouts::default()).await.map_err(e)
+}
+
+/// Switch one of them off (`remove` false) or remove its server packages (`remove` true), with administrator rights.
+#[tauri::command]
+async fn risky_action(state: State<'_, AppState>, server_id: String, id: String, remove: bool, sudo_password: Option<String>, use_login_password: bool) -> R<ess_ssh::OpResult> {
+    let (server, key, via) = state.svc.terminal_target(&server_id).map_err(e)?;
+    let pw = pick_sudo(&state.svc, &server_id, &key, sudo_password, use_login_password);
+    let t = ess_ssh::Timeouts::default();
+    let r = if remove { ess_ssh::risky_remove(&server, &key, &via, pw.as_deref(), &id, t).await } else { ess_ssh::risky_off(&server, &key, &via, pw.as_deref(), &id, t).await };
+    let what = if remove { "삭제" } else { "끄기" };
+    state.svc.activity("change", &format!("권장 정리 서비스 {id}: {what} — {}", change_outcome(&r)), Some(&server_id));
+    r.map_err(e)
+}
+
 /// The containers of a server (Docker or Podman). `as_admin` reads them with administrator rights.
 #[tauri::command]
 async fn containers_list(state: State<'_, AppState>, server_id: String, as_admin: bool, sudo_password: Option<String>, use_login_password: bool) -> R<ess_ssh::ContainersReport> {
@@ -4244,6 +4263,8 @@ pub fn run() {
             services_list,
             service_status,
             service_action,
+            risky_services,
+            risky_action,
             containers_list,
             container_logs,
             container_action,

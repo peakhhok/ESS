@@ -4,7 +4,7 @@
 // are written to the ESS 로그. Nothing here is done by itself.
 
 import { bgEnd, bgRun, bgSet, bgStart } from "./bgtasks";
-import { api, errText, events, type VulnGrade, type VulnGroup, type VulnItem, type VulnOutcome, type VulnProgress, type VulnView, type ReportNote, type AccountListReport, type CertsReport, type ContainersReport, type OpResult, type Overview, type PkgUpdate, type Server, type ServerAccount, type ServiceUnit, type ServicesReport, type ServiceAccount, type SshdAdmin, type UpdatesReport } from "./api";
+import { api, errText, events, type VulnGrade, type VulnGroup, type VulnItem, type VulnOutcome, type VulnProgress, type VulnView, type ReportNote, type RiskyReport, type RiskyService, type AccountListReport, type CertsReport, type ContainersReport, type OpResult, type Overview, type PkgUpdate, type Server, type ServerAccount, type ServiceUnit, type ServicesReport, type ServiceAccount, type SshdAdmin, type UpdatesReport } from "./api";
 import { adminProblem } from "./sshd";
 import { isAdmin, lacksAdmin, noteAdmin, probeAdmin } from "./admin";
 import { accountPanel, accountNotes, accountMark } from "./accountpanel";
@@ -584,6 +584,60 @@ const ago = (unix: number): string => {
   return t("{0}일 전", Math.floor(m / 1440));
 };
 
+/** Above the vulnerability list: the services the guide says to switch off, as far as this server has them. */
+function riskyCard(f: Frame, s: Server, cves: (x: RiskyService) => number): { el: HTMLElement; paint: () => void } {
+  const el = h("div", { class: "sr-card risky" });
+  let rep: RiskyReport | null = null;
+  let err: unknown = null;
+  const act = (x: RiskyService, remove: boolean) => {
+    const label = remove ? t("삭제") : t("끄기");
+    const on = x.units.filter((u) => u.active || u.enabled).map((u) => u.name);
+    const body = h("div", {},
+      h("div", {}, remove ? t("다음 서버 패키지를 지웁니다. 설정 파일은 남기고, 다른 패키지가 필요로 하면 지우지 않습니다.") : t("지금 멈추고, 부팅할 때 시작되지 않게 합니다. 아무것도 지우지 않습니다.")),
+      h("div", { class: "mono", style: "margin-top:6px" }, (remove ? x.packages : on).join(", ")),
+      x.check_use ? h("div", { class: "callout warn", style: "margin-top:8px" }, x.id === "nis" ? t("NIS 로 로그인하는 계정은 접속하지 못하게 됩니다. 쓰고 있지 않은지 먼저 확인하세요.") : t("업무에 쓰는 경우가 있는 서비스입니다. 쓰고 있지 않은지 먼저 확인하세요.")) : null,
+      x.connections ? h("div", { class: "callout bad", style: "margin-top:8px" }, t("지금 접속이 {0}건 있습니다.", x.connections)) : null);
+    void change(f, s, `${x.label} — ${label}`, body, label, remove || x.check_use || x.connections > 0, (pw) => api.riskyAction(s.id, x.id, remove, pw), () => void load());
+  };
+  const row = (x: RiskyService) => {
+    const running = x.processes.length > 0 || x.units.some((u) => u.active);
+    const boot = x.units.some((u) => u.enabled);
+    const n = cves(x);
+    const pill = (text: string, tone = "") => h("span", { class: `pill ${tone}`.trim() }, text);
+    const on = running || boot || x.ports.length > 0 || x.inetd.length > 0;
+    return h("div", { class: "risky-row" },
+      h("div", { class: "ops-name" }, h("b", {}, x.label), " ", h("span", { class: "muted" }, x.item)),
+      h("div", { class: "risky-pills" },
+        running ? pill(t("실행 중"), "warn") : null,
+        boot ? pill(t("자동 시작"), "warn") : null,
+        ...x.ports.map((p) => pill(p)),
+        x.connections ? pill(t("접속 {0}건", x.connections), "bad") : null,
+        x.inetd.length ? h("span", { class: "pill warn", title: x.inetd.join("\n") }, t("inetd 설정")) : null,
+        on ? null : pill(t("꺼짐 · 설치돼 있음"), "ok"),
+        x.check_use ? pill(t("사용 확인 필요")) : null,
+        n ? pill(t("CVE {0}건", n), "bad") : null),
+      slots(2,
+        rep!.init && x.units.some((u) => u.active || u.enabled) ? btn(t("끄기"), () => act(x, false), "danger") : null,
+        x.packages.length ? h("button", { class: "btn small danger", type: "button", title: x.packages.join(", "), onclick: () => act(x, true) }, t("삭제")) : null));
+  };
+  const paint = () => {
+    el.replaceChildren(h("div", { class: "sr-card-h" }, h("b", {}, t("끄는 것이 권장되는 서비스")), rep ? h("span", { class: "pill" }, String(rep.services.length)) : null, h("span", { class: "spacer" }), btn(t("새로 고침"), () => void load(), "ghost")),
+      err ? h("div", { class: "lg-pad bad" }, errText(err))
+      : !rep ? h("div", { class: "lg-pad muted" }, t("서버에 연결해 읽는 중…"))
+      : rep.services.length ? h("div", {}, ...rep.services.map(row))
+      : h("div", { class: "lg-pad muted" }, t("해당하는 서비스가 없습니다.")));
+  };
+  const load = async () => {
+    if (f.server()?.id !== s.id) return;
+    rep = null; err = null;
+    paint();
+    try { rep = await api.riskyServices(s.id); } catch (e) { err = e; }
+    paint();
+  };
+  void load();
+  return { el, paint };
+}
+
 export function renderVulns(container: HTMLElement, ov: Overview, toUpdates: (serverId: string) => void) {
   frame(container, ov, "vulns", t("🛡 취약점"), t("왼쪽에서 서버를 고르세요."), (f, s) => {
     const title = t("🛡 취약점");
@@ -596,6 +650,9 @@ export function renderVulns(container: HTMLElement, ov: Overview, toUpdates: (se
     const off = isAirgap();
     const enabled = ov.settings.vuln_check === true && !off;
     const nkey = (pkg: string, cve: string) => `${pkg} ${cve}`;
+    const risky = riskyCard(f, s, (x) => (view?.groups ?? []).filter((g) => x.packages.includes(g.package) || x.sources.includes(g.package)).reduce((n, g) => n + g.items.length, 0));
+    /** Every state of the page keeps the card under the title. */
+    const show = (...nodes: Node[]) => f.main.replaceChildren(...nodes.slice(0, 1), risky.el, ...nodes.slice(1));
 
     const loadNotes = async () => {
       notes.clear();
@@ -622,7 +679,7 @@ export function renderVulns(container: HTMLElement, ov: Overview, toUpdates: (se
       const timeEl = h("div", { class: "muted vt-time" });
       const t0 = Date.now();
       const tick = window.setInterval(() => { timeEl.textContent = t("{0}초 지남 · 서버 한 대에 보통 1~2분 걸립니다", Math.round((Date.now() - t0) / 1000)); }, 500);
-      f.main.replaceChildren(head(title, s), h("div", { class: "vt-progress" }, stageEl, bar, timeEl));
+      show(head(title, s), h("div", { class: "vt-progress" }, stageEl, bar, timeEl));
       const un = await events.onVulnProgress((p: VulnProgress) => {
         if (!mine()) return;
         const [a, b] = weights[p.stage] ?? [0, 99];
@@ -652,10 +709,10 @@ export function renderVulns(container: HTMLElement, ov: Overview, toUpdates: (se
       window.clearInterval(tick);
       un();
       if (!mine()) return;
-      if (err) { f.main.replaceChildren(head(title, s), failed(err, () => void scan(false))); return; }
+      if (err) { show(head(title, s), failed(err, () => void scan(false))); return; }
       if (r && r.kind === "ok" && r.view) { view = r.view; await loadNotes(); paint(); return; }
-      if (r && r.kind === "unsupported") { f.main.replaceChildren(head(title, s), h("div", { class: "callout warn lg-pad" }, tr(r.message)), h("div", { class: "muted lg-pad" }, r.os ? t("읽은 배포판: {0}", r.os) : "")); return; }
-      f.main.replaceChildren(head(title, s), h("div", { class: "callout bad lg-pad" }, tr(r?.message ?? "")),
+      if (r && r.kind === "unsupported") { show(head(title, s), h("div", { class: "callout warn lg-pad" }, tr(r.message)), h("div", { class: "muted lg-pad" }, r.os ? t("읽은 배포판: {0}", r.os) : "")); return; }
+      show(head(title, s), h("div", { class: "callout bad lg-pad" }, tr(r?.message ?? "")),
         h("div", { class: "lg-pad muted" }, t("서버에서 읽은 패키지 {0}개의 목록은 그대로 남아 있습니다. 연결을 확인한 뒤 다시 시도하면 서버에 다시 접속하지 않고 이어서 조회합니다.", r?.installed ?? 0)),
         h("div", { class: "lg-pad" }, scanBtn(t("다시 시도"), true)));
     };
@@ -745,7 +802,7 @@ export function renderVulns(container: HTMLElement, ov: Overview, toUpdates: (se
       const w = why();
       bar.push(head(title, s, rep ? h("span", { class: "pill" }, rep.os) : null));
       if (w) bar.push(h("div", { class: "callout warn" }, w));
-      if (!v || !rep) { f.main.replaceChildren(...bar, h("div", { class: "muted lg-pad" }, t("아직 조회한 결과가 없습니다.")), h("div", { class: "lg-pad" }, scanBtn(t("지금 조회")))); return; }
+      if (!v || !rep) { show(...bar, h("div", { class: "muted lg-pad" }, t("아직 조회한 결과가 없습니다.")), h("div", { class: "lg-pad" }, scanBtn(t("지금 조회")))); return; }
       // right under the title: how old this result is, and the button that makes a new one
       bar.push(h("div", { class: "vt-fresh" },
         h("span", {}, t("🕒 {0} 조회한 결과입니다 — 다시 조회하기 전까지는 이 결과를 그대로 보여 줍니다.", ago(rep.at))),
@@ -800,17 +857,17 @@ export function renderVulns(container: HTMLElement, ov: Overview, toUpdates: (se
       bar.push(h("div", { class: "muted vt-limits" },
         t("확인 대상: 배포판 저장소로 설치한 패키지({0}개 중 {1}개 조회). 직접 빌드한 소프트웨어, 컨테이너 안의 프로그램, pip·npm 패키지는 포함되지 않습니다. 같은 패키지가 여러 버전 설치된 경우(커널 등)는 가장 새 버전만 확인합니다. 심각도는 CVSS 점수이며, 점수 없이 배포판 등급만 있으면 점수 칸이 비어 있습니다.", rep.installed, rep.asked)));
       if (v.history.length > 1) bar.push(h("details", { class: "vt-hist" }, h("summary", {}, t("이전 조회 기록")), ...[...v.history].reverse().map((p) => h("div", { class: "muted" }, `${fmtDateTime(p.at)} — ${t("패치가 나온 취약점 {0}건 (위험 {1} · 높음 {2})", p.total, p.critical, p.high)}`))));
-      f.main.replaceChildren(...bar);
+      show(...bar);
     };
 
     // show what was saved; with nothing saved yet the lookup starts by itself (when it is switched on)
-    f.main.replaceChildren(head(title, s), waiting(t("저장된 결과를 읽는 중…")));
+    show(head(title, s), waiting(t("저장된 결과를 읽는 중…")));
     void (async () => {
       try {
         view = await api.vulnLatest(s.id);
         await loadNotes();
       } catch (e) {
-        if (mine()) f.main.replaceChildren(head(title, s), failed(e, () => void 0));
+        if (mine()) show(head(title, s), failed(e, () => void 0));
         return;
       }
       if (!mine()) return;

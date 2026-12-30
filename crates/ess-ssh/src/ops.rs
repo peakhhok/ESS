@@ -31,7 +31,7 @@ fn marker(out: &str, name: &str) -> Option<String> {
 
 /// The LAST `NAME=value` line. The script prints its own result lines after the program's output, so a
 /// program (or a package script) that prints a look-alike line earlier cannot overrule the real one.
-fn marker_last(out: &str, name: &str) -> Option<String> {
+pub(crate) fn marker_last(out: &str, name: &str) -> Option<String> {
     out.lines().rev().find_map(|l| l.trim_end().strip_prefix(name).and_then(|r| r.strip_prefix('=')).map(|v| v.trim().to_string()))
 }
 
@@ -80,12 +80,12 @@ pub struct OpResult {
     pub reboot_required: bool,
 }
 
-fn no_admin(a: Admin) -> OpResult {
+pub(crate) fn no_admin(a: Admin) -> OpResult {
     OpResult { ok: false, detail: admin_text(&a), admin: a, output: String::new(), reboot_required: false }
 }
 
 /// The end of a program's output, one line at most 1500 characters (hostile text can not blow up the screen).
-fn tail(s: &str, n: usize) -> String {
+pub(crate) fn tail(s: &str, n: usize) -> String {
     let v: Vec<&str> = s.lines().filter(|l| !l.starts_with("ESS_")).collect();
     v[v.len().saturating_sub(n)..].iter().map(|l| l.chars().take(1500).collect::<String>()).collect::<Vec<_>>().join("\n").trim().to_string()
 }

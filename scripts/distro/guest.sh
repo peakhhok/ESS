@@ -232,6 +232,44 @@ ESS_U
   { echo "ufw: $(ufw version 2>&1 | head -n 1) ipv6=$(grep -c '^IPV6=yes' /etc/default/ufw)"; unshare -n sh ufwrun.sh; } > ufwreal.txt 2>&1
 else echo "no ufw" > ufwreal.txt; fi
 send ufwreal ufwreal.txt
+# ---------------- 4. the services the guide says to switch off: found, switched off, removed ----------------
+# vsftpd and snmpd stand for the list: both are in every distribution's own repositories
+{
+  if command -v apt-get >/dev/null 2>&1; then DEBIAN_FRONTEND=noninteractive apt-get install -y --allow-unauthenticated vsftpd snmpd
+  elif command -v dnf >/dev/null 2>&1; then dnf install -y vsftpd net-snmp
+  elif command -v yum >/dev/null 2>&1; then yum install -y vsftpd net-snmp
+  elif command -v zypper >/dev/null 2>&1; then zypper -n install vsftpd net-snmp
+  elif command -v apk >/dev/null 2>&1; then apk add vsftpd net-snmp; command -v rc-service >/dev/null 2>&1 && apk add vsftpd-openrc net-snmp-openrc
+  elif command -v pacman >/dev/null 2>&1; then pacman -S --noconfirm --needed vsftpd net-snmp
+  fi
+  for s in vsftpd snmpd; do
+    if [ -d /run/systemd/system ]; then systemctl enable $s; systemctl restart $s
+    else rc-update add $s default; rc-service $s restart; fi
+  done
+} > svc.log 2>&1
+sleep 3
+R="timeout 420 ./bin/report_dump"
+{
+  $R risky $W/key.json root > before.txt 2>&1; cat before.txt
+  # off with a sudo password, removal with sudo that asks for none
+  $R risky-off $W/key.json essp 22 ftp $PW 2>&1; $R risky-off $W/key.json root 22 snmp 2>&1
+  $R risky $W/key.json root > off.txt 2>&1; cat off.txt
+  $R risky-remove $W/key.json essu 22 ftp 2>&1; $R risky-remove $W/key.json essp 22 snmp $PW 2>&1
+  $R risky $W/key.json root > after.txt 2>&1; cat after.txt
+} > risky.txt 2>&1
+why=
+for id in ftp snmp; do
+  grep -E "^RISKY $id " before.txt | grep -qE 'units=[^ ]*:AE' || why="$why $id:not-seen-running-and-enabled"
+  grep -q "^RISKYRESULT $id off ok=true" risky.txt || why="$why $id:off"
+  grep -E "^RISKY $id " off.txt | grep -qE 'units=[^ ]*:(A|-E)|procs=[a-z]' && why="$why $id:still-on"
+  grep -E "^RISKY $id " off.txt | grep -qE 'pkgs=[a-z]' || why="$why $id:package-not-listed"
+  grep -q "^RISKYRESULT $id remove ok=true" risky.txt || why="$why $id:remove"
+  grep -q "^RISKY $id " after.txt && why="$why $id:still-listed"
+done
+grep -q '^RISKYLIST' after.txt || why="$why no-final-list"
+echo "RISKYCHECK ${why:-ok}" >> risky.txt
+[ -z "$why" ] || { echo "-- install and start:"; tail -n 25 svc.log | cut -c1-200; } >> risky.txt
+send risky risky.txt
 out "ESSDONE"
 sleep 10
 poweroff
