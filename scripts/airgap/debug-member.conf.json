@@ -1,0 +1,15 @@
+{
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "EasySecureSSH — 조직 구성원",
+        "width": 1180,
+        "height": 740,
+        "minWidth": 860,
+        "minHeight": 540,
+        "additionalBrowserArgs": "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --remote-debugging-port=9222"
+      }
+    ]
+  }
+}

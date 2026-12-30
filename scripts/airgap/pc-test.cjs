@@ -1,6 +1,6 @@
 // Closed-network mode on a real Windows PC: what do the app and its WebView2 send out of the machine?
 // Run by .github/workflows/airgap.yml on a throw-away runner: it turns on Windows' connection auditing and the DNS
-// client log, drives the built app over WebView2's debugging port, and reads the logs back per phase.
+// client log, drives the built app over WebView2's debugging port (debug-*.conf.json), and reads the logs back per phase.
 //   node pc-test.cjs <personal exe> <member exe> <out dir>
 const { spawn, execFileSync } = require("child_process");
 const fs = require("fs");
@@ -66,7 +66,7 @@ function sentSince(from, exe) {
 let child = null;
 async function start(exe) {
   let exited = null, why = "nothing listened on the debugging port";
-  child = spawn(exe, [], { env: { ...process.env, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${PORT}` }, stdio: ["ignore", "pipe", "pipe"] });
+  child = spawn(exe, [], { stdio: ["ignore", "pipe", "pipe"] });
   let output = "";
   child.stdout.on("data", (d) => (output += d));
   child.stderr.on("data", (d) => (output += d));

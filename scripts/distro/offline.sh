@@ -115,6 +115,9 @@ echo 'nameserver 10.99.9.53' > $W/resolv.conf
 chmod 644 $W/resolv.conf $W/nsswitch.conf
 command -v chcon >/dev/null 2>&1 && chcon -t net_conf_t $W/resolv.conf $W/nsswitch.conf 2>/dev/null
 command -v nscd >/dev/null 2>&1 && { systemctl stop nscd nscd.socket >/dev/null 2>&1; rm -f /run/nscd/socket /var/run/nscd/socket; }
+# an sshd put into a namespace by hand can run no command under an enforcing SELinux. Permissive blocks nothing, so
+# whatever would try to leave still does
+command -v getenforce >/dev/null 2>&1 && [ "$(getenforce)" = Enforcing ] && setenforce 0 && say "V INFO selinux :: permissive for this measurement"
 SSHD=$(command -v sshd || echo /usr/sbin/sshd)
 LOG=/var/log/ess-off-sshd.log
 if command -v nsenter >/dev/null 2>&1 && command -v unshare >/dev/null 2>&1; then
@@ -160,6 +163,7 @@ awk '/(clone|fork)/ && / = [0-9]+$/ { p[$NF] = $1 }
   /execve\(/ { a[$1] = substr($0, index($0, "execve(")) }
   /10\.99\.9\.53/ && /(connect|sendto|sendm)/ { x = $1; n = 0; while (!(x in a) && (x in p) && n++ < 20) x = p[x]; y = p[x]; m = 0; while (!(y in a) && (y in p) && m++ < 20) y = p[y]
     line = substr(a[x], 1, 140) " <- " substr(a[y], 1, 100); if (!(line in seen)) { seen[line] = 1; print line } }' strace.txt | head -n 20 | sed 's/^/V INFO asked-by :: /' >> variant.txt
+! grep -q '^V FAIL control' variant.txt || tail -n 12 $LOG | cut -c1-200 | sed 's/^/V INFO sshd-log :: /' >> variant.txt
 say "V INFO packets :: $(grep -c . dump.txt) recorded"
 head -n 60 dump.txt | cut -c1-200 | sed 's/^/V INFO packet :: /' >> variant.txt
 end

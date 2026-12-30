@@ -25,14 +25,16 @@ jobs:
           node-version: 22
           cache: npm
           cache-dependency-path: app/package-lock.json
+      # the only difference from what is released: a debugging port to drive the window with (WebView2 ignores the
+      # environment variable for it in an elevated process, which everything on this runner is)
       - name: Build the personal and member apps
         working-directory: app
         shell: bash
         run: |
           npm ci
-          npx tauri build --no-bundle
+          npx tauri build --no-bundle --config ../scripts/airgap/debug-personal.conf.json
           cp ../target/release/ess-app.exe "$RUNNER_TEMP/ess-personal.exe"
-          npx tauri build --no-bundle --config src-tauri/tauri.member.conf.json --features member
+          npx tauri build --no-bundle --config src-tauri/tauri.member.conf.json --config ../scripts/airgap/debug-member.conf.json --features member
           cp ../target/release/ess-app.exe "$RUNNER_TEMP/ess-member.exe"
       - name: Drive them and record what leaves
         shell: bash
