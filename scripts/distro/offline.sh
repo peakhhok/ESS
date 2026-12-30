@@ -93,7 +93,9 @@ fi
 
 # ---------------- the closed network ----------------
 IN="ip netns exec essoff"
-{
+# (what goes wrong is collected through a pipe: under SELinux `ip` may not write into a file in /root)
+make_netns() {
+  set -x
   ip netns add essoff &&
   # the app's side
   ip link add essa1 type veth peer name essa0 && ip link set essa0 netns essoff &&
@@ -108,7 +110,8 @@ IN="ip netns exec essoff"
   $IN ip route add default via 10.88.1.1 &&
   $IN ip neigh add 10.88.1.1 lladdr "$(cat /sys/class/net/off1/address)" dev off0 nud permanent &&
   echo 0 > /proc/sys/net/ipv4/ip_forward
-} > netns.log 2>&1 || { say "V FAIL setup-netns :: $(tail -n 3 netns.log | tr '\n' ' ' | cut -c1-300)"; end; }
+}
+told=$( (make_netns) 2>&1 ) || { say "V FAIL setup-netns :: $(echo "$told" | tail -n 4 | tr '\n' ' ' | cut -c1-300)"; end; }
 # name lookups must go out as packets, not to a resolver daemon over a local socket
 echo 'nameserver 10.99.9.53' > $W/resolv.conf
 { grep -v '^hosts:' /etc/nsswitch.conf 2>/dev/null; echo 'hosts: files dns'; } > $W/nsswitch.conf
