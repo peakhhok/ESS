@@ -77,6 +77,8 @@ pub(crate) struct DbFacts {
     pub unreadable: Vec<(Engine, String)>,
     /// data folders: (engine, mode, owner:group, path)
     pub dirs: Vec<(Engine, u32, String, String)>,
+    /// files inside a data folder that any account can read
+    pub open: Vec<(Engine, u32, String, String)>,
     pub my: Vec<Setting>,
     pub pg: Vec<Setting>,
     /// pg_hba.conf rules: (file, line, rule text)
@@ -133,6 +135,7 @@ pub(crate) fn parse_line(d: &mut DbFacts, key: &str, v: &str) {
         }
         "ESS_DB_FILE" => d.files.extend(engine_perm(v)),
         "ESS_DB_DIR" => d.dirs.extend(engine_perm(v)),
+        "ESS_DB_OPEN" => d.open.extend(engine_perm(v)),
         "ESS_DB_UNREADABLE" => {
             if let Some((e, p)) = v.split_once(' ') {
                 if let Some(e) = Engine::from_key(e) {
@@ -315,7 +318,15 @@ pub(crate) fn db_section(f: &Facts) -> Option<Section> {
             if m & 0o002 != 0 {
                 c.push(with_evidence(check(Grade::Bad, format!("{label} 데이터 폴더를 누구나 고칠 수 있습니다"), format!("{path} 의 권한이 {} ({owner}) 입니다. 아무 계정이나 데이터를 바꾸거나 지울 수 있습니다.", mode_text(*m))).fix(&format!("sudo chmod o-rwx {path}")), &format!("stat -c '%a %U:%G %n' {path}"), vec![format!("{} {owner} {path}", mode_text(*m))], Vec::new(), None));
             } else if m & 0o005 != 0 {
-                c.push(with_evidence(check(Grade::Warn, format!("{label} 데이터 폴더를 다른 사용자도 열어 볼 수 있습니다"), format!("{path} 의 권한이 {} ({owner}) 입니다. 같은 서버의 다른 계정이 데이터 파일을 읽을 수 있습니다.", mode_text(*m))).fix(&format!("sudo chmod o-rwx {path}  (데이터 폴더의 주인이 DB 계정인지 먼저 확인하세요)")), &format!("stat -c '%a %U:%G %n' {path}"), vec![format!("{} {owner} {path}", mode_text(*m))], Vec::new(), None));
+                let dir_line = format!("{} {owner} {path}", mode_text(*m));
+                let cmd = format!("stat -c '%a %U:%G %n' {path}; sudo find {path}/ -maxdepth 3 -type f -perm -004");
+                let open: Vec<String> = d.open.iter().filter(|x| x.0 == e && x.3.starts_with(&format!("{path}/"))).map(|x| format!("{} {} {}", mode_text(x.1), x.2, x.3)).collect();
+                if m & 0o001 != 0 && !open.is_empty() {
+                    let lines = std::iter::once(dir_line).chain(open).collect();
+                    c.push(with_evidence(check(Grade::Warn, format!("{label} 데이터 폴더를 다른 사용자도 열어 볼 수 있습니다"), format!("{path} 의 권한이 {} ({owner}) 이고, 안에 누구나 읽을 수 있는 파일이 있습니다.", mode_text(*m))).fix(&format!("sudo chmod o-rwx {path}  (데이터 폴더의 주인이 DB 계정인지 먼저 확인하세요)")), &cmd, lines, Vec::new(), None));
+                } else if m & 0o004 != 0 {
+                    c.push(with_evidence(check(Grade::Info, format!("{label} 데이터 폴더의 목록이 다른 계정에게 보입니다"), format!("{path} 의 권한이 {} ({owner}) 입니다. 이름은 보이지만 데이터 파일은 읽을 수 없습니다.", mode_text(*m))), &cmd, vec![dir_line], Vec::new(), None));
+                }
             }
         }
         // --- files that could not be read ---
@@ -801,9 +812,13 @@ ESS_DB_DIR=postgres 700 postgres:postgres /var/lib/postgresql/16/main\n",
 
     #[test]
     fn data_folder_permissions_and_root_processes() {
-        let s = sec(&facts("ESS_DB_PROC=mysql root\nESS_DB_FILE=mysql 644 root:root /etc/my.cnf\nESS_DB_DIR=mysql 755 mysql:mysql /var/lib/mysql\n"));
+        let s = sec(&facts("ESS_DB_PROC=mysql root\nESS_DB_FILE=mysql 644 root:root /etc/my.cnf\nESS_DB_DIR=mysql 755 mysql:mysql /var/lib/mysql\nESS_DB_OPEN=mysql 644 mysql:mysql /var/lib/mysql/app/t.ibd\n"));
         assert_eq!(grade(&s, "root 권한으로"), Some(Grade::Warn));
         assert_eq!(grade(&s, "데이터 폴더를 다른 사용자도"), Some(Grade::Warn));
+        // the usual MariaDB folder: others may list it, its files are the database's alone
+        let s = sec(&facts("ESS_DB_PROC=mysql mysql\nESS_DB_DIR=mysql 755 mysql:mysql /var/lib/mysql\n"));
+        assert!(find(&s, "데이터 폴더를 다른 사용자도").is_none());
+        assert_eq!(grade(&s, "목록이 다른 계정에게 보입니다"), Some(Grade::Info));
         let s = sec(&facts("ESS_DB_PROC=redis redis\nESS_DB_FILE=redis 640 redis:redis /etc/redis/redis.conf\nESS_DB_DIR=redis 777 redis:redis /var/lib/redis\n"));
         assert_eq!(grade(&s, "데이터 폴더를 누구나 고칠"), Some(Grade::Bad));
         let s = sec(&facts("ESS_DB_PROC=postgres root\nESS_DB_FILE=postgres 640 postgres:postgres /etc/postgresql/16/main/pg_hba.conf\n"));
@@ -904,6 +919,32 @@ ESS_DB_DIR=postgres 700 postgres:postgres /var/lib/postgresql/16/main\n",
             assert_eq!(grade(&s, "다른 컴퓨터에서 오는 접속을 비밀번호 없이"), Some(Grade::Bad));
             assert!(f.db.hba.iter().any(|h| h.2 == "host all all 10.0.0.0 255.0.0.0 md5"), "{:?}", f.db.hba);
             assert_eq!(grade(&s, "오래된 비밀번호 방식"), Some(Grade::Info));
+        }
+
+        #[test]
+        fn only_files_another_account_can_reach_count_as_open_even_behind_a_linked_folder() {
+            let root = std::env::temp_dir().join(format!("ess-dbopen-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&root);
+            let chmod = |rel: &str, m: u32| std::fs::set_permissions(root.join(rel), std::fs::Permissions::from_mode(m)).unwrap();
+            put(&root, "etc/passwd", "mysql:x:110:110::/nonexistent:/bin/false\n", 0o644);
+            put(&root, "etc/my.cnf", "[mysqld]\n", 0o644);
+            // the data folder was moved to another disk and linked back
+            put(&root, "data/mysql/ibdata1", "", 0o660);
+            put(&root, "data/mysql/debian-10.11.flag", "", 0o644);
+            put(&root, "data/mysql/app/t.ibd", "", 0o644);
+            chmod("data/mysql/app", 0o700);
+            chmod("data/mysql", 0o755);
+            std::fs::create_dir_all(root.join("var/lib")).unwrap();
+            std::os::unix::fs::symlink(root.join("data/mysql"), root.join("var/lib/mysql")).unwrap();
+            let out = run_gnu(&root);
+            assert!(out.contains("ESS_DB_DIR=mysql 755 "), "the folder's own mode, not the link's 777: {out}");
+            assert!(!out.contains("ESS_DB_OPEN"), "{out}");
+            // the real problem of the same kind: the database's folder is opened up
+            chmod("data/mysql/app", 0o755);
+            let out = run_gnu(&root);
+            assert!(out.contains("ESS_DB_OPEN=mysql 644 ") && out.contains("/var/lib/mysql/app/t.ibd"), "{out}");
+            assert_eq!(grade(&sec(&facts(&out)), "데이터 폴더를 다른 사용자도"), Some(Grade::Warn));
+            let _ = std::fs::remove_dir_all(&root);
         }
 
         #[test]

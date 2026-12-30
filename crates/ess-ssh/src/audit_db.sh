@@ -35,7 +35,7 @@ if [ -n "$DBA$DBB$DBP" ]; then
   for f in $(ls -1 $R/etc/my.cnf $R/etc/mysql/my.cnf $R/etc/mysql/*.cnf $R/etc/mysql/*/*.cnf $R/etc/my.cnf.d/*.cnf 2>/dev/null | sort -u); do
     [ -f "$f" ] || continue
     if [ ! -r "$f" ]; then echo "ESS_DB_UNREADABLE=mysql ${f#"$R"}"; continue; fi
-    echo "ESS_DB_FILE=mysql $(stat -c '%a %U:%G' "$f" 2>/dev/null) ${f#"$R"}"
+    echo "ESS_DB_FILE=mysql $(stat -L -c '%a %U:%G' "$f" 2>/dev/null) ${f#"$R"}"
     _ff=${f#"$R"}; _n=0; _sec=""
     tr -d '\r' < "$f" 2>/dev/null | while IFS= read -r _l || [ -n "$_l" ]; do
       _n=$((_n+1)); ess_trim "$_l"
@@ -55,11 +55,11 @@ if [ -n "$DBA$DBB$DBP" ]; then
   # PostgreSQL: the data folder holds PG_VERSION; the settings sit there or (Debian) under /etc/postgresql
   for d in $(ls -d $R/etc/postgresql/*/* $R/var/lib/pgsql/data $R/var/lib/pgsql/*/data $R/var/lib/postgresql/data $R/var/lib/postgresql/*/data $R/var/lib/postgresql/*/main 2>/dev/null | sort -u); do
     [ -d "$d" ] || continue
-    [ -f "$d/PG_VERSION" ] && echo "ESS_DB_DIR=postgres $(stat -c '%a %U:%G' "$d" 2>/dev/null) ${d#"$R"}"
+    [ -f "$d/PG_VERSION" ] && echo "ESS_DB_DIR=postgres $(stat -L -c '%a %U:%G' "$d" 2>/dev/null) ${d#"$R"}"
     for cf in postgresql.conf pg_hba.conf; do
       [ -e "$d/$cf" ] || continue
       if [ ! -r "$d/$cf" ]; then echo "ESS_DB_UNREADABLE=postgres ${d#"$R"}/$cf"; continue; fi
-      echo "ESS_DB_FILE=postgres $(stat -c '%a %U:%G' "$d/$cf" 2>/dev/null) ${d#"$R"}/$cf"
+      echo "ESS_DB_FILE=postgres $(stat -L -c '%a %U:%G' "$d/$cf" 2>/dev/null) ${d#"$R"}/$cf"
     done
     if [ -r "$d/postgresql.conf" ]; then
       _ff=${d#"$R"}/postgresql.conf; _n=0
@@ -89,7 +89,7 @@ if [ -n "$DBA$DBB$DBP" ]; then
   for f in $(ls -1 $R/etc/redis/redis.conf $R/etc/redis.conf $R/etc/redis/*.conf $R/etc/valkey/valkey.conf $R/etc/valkey/*.conf 2>/dev/null | sort -u); do
     [ -f "$f" ] || continue
     if [ ! -r "$f" ]; then echo "ESS_DB_UNREADABLE=redis ${f#"$R"}"; continue; fi
-    echo "ESS_DB_FILE=redis $(stat -c '%a %U:%G' "$f" 2>/dev/null) ${f#"$R"}"
+    echo "ESS_DB_FILE=redis $(stat -L -c '%a %U:%G' "$f" 2>/dev/null) ${f#"$R"}"
     _ff=${f#"$R"}; _n=0
     tr -d '\r' < "$f" 2>/dev/null | while IFS= read -r _l || [ -n "$_l" ]; do
       _n=$((_n+1)); ess_trim "$_l"
@@ -108,7 +108,7 @@ if [ -n "$DBA$DBB$DBP" ]; then
   for f in $R/etc/mongod.conf $R/etc/mongodb.conf; do
     [ -f "$f" ] || continue
     if [ ! -r "$f" ]; then echo "ESS_DB_UNREADABLE=mongo ${f#"$R"}"; continue; fi
-    echo "ESS_DB_FILE=mongo $(stat -c '%a %U:%G' "$f" 2>/dev/null) ${f#"$R"}"
+    echo "ESS_DB_FILE=mongo $(stat -L -c '%a %U:%G' "$f" 2>/dev/null) ${f#"$R"}"
     _ff=${f#"$R"}; _n=0
     tr -d '\r' < "$f" 2>/dev/null | while IFS= read -r _l || [ -n "$_l" ]; do
       _n=$((_n+1)); ess_trim "$_l"
@@ -128,7 +128,12 @@ if [ -n "$DBA$DBB$DBP" ]; then
   done
   for p in mysql:/var/lib/mysql mysql:/var/lib/mariadb redis:/var/lib/redis redis:/var/lib/valkey mongo:/var/lib/mongodb mongo:/var/lib/mongo; do
     e=${p%%:*}; d=${p#*:}
-    [ -d "$R$d" ] && echo "ESS_DB_DIR=$e $(stat -c '%a %U:%G' "$R$d" 2>/dev/null) $d"
+    [ -d "$R$d" ] || continue
+    echo "ESS_DB_DIR=$e $(stat -L -c '%a %U:%G' "$R$d" 2>/dev/null) $d"
+    # a folder others may enter says little: the files inside usually stay the database account's alone
+    find "$R$d/" -mindepth 1 -maxdepth 3 \( -type d ! -perm -001 -prune \) -o \( -type f -perm -004 ! -name '*.flag' ! -name '*upgrade_info' ! -name '*.pid' ! -name 'ca*.pem' ! -name '*-cert.pem' ! -name 'public_key.pem' -print \) 2>/dev/null | head -n 3 | while IFS= read -r f; do
+      echo "ESS_DB_OPEN=$e $(stat -L -c '%a %U:%G' "$f" 2>/dev/null) ${f#"$R"}"
+    done
   done
   # backups: a job that dumps, and the newest dump file in the usual folders
   grep -rlE 'mysqldump|mariadb-dump|pg_dump|pg_basebackup|mongodump|mariabackup|xtrabackup|pgbackrest|barman|automysqlbackup|redis-cli.*(bgsave|save)' $R/etc/cron.d $R/etc/cron.daily $R/etc/cron.weekly $R/etc/cron.monthly $R/etc/crontab $R/var/spool/cron $R/etc/systemd/system 2>/dev/null | head -3 | sed "s|^$R||;s/^/ESS_DB_BACKUPJOB=/"

@@ -190,12 +190,12 @@ if [ -n "$SUDR" ]; then
 fi
 for dd in $SUDD; do
   [ -d "$dd" ] || continue
-  stat -c "ESS_SUDOERSD=%n %a %U:%G" "$dd" 2>/dev/null
+  stat -L -c "ESS_SUDOERSD=%n %a %U:%G" "$dd" 2>/dev/null
   for f in "$dd"/*; do
     [ -f "$f" ] || continue
     b=${f##*/}
     case "$b" in *.*|*~) continue;; esac
-    stat -c "ESS_SUDOERSD=%n %a %U:%G" "$f" 2>/dev/null
+    stat -L -c "ESS_SUDOERSD=%n %a %U:%G" "$f" 2>/dev/null
   done | head -40
 done
 
@@ -301,31 +301,31 @@ fi
 echo ESS_STAGE=password
 # --- file permissions ---
 for f in /etc/passwd /etc/shadow /etc/gshadow /etc/group /etc/sudoers /etc/ssh/sshd_config /etc/hosts /etc/services /etc/rsyslog.conf; do
-  if [ -e "$f" ]; then stat -c "ESS_PERM=%n %a %U:%G" "$f" 2>/dev/null; fi
+  if [ -e "$f" ]; then stat -L -c "ESS_PERM=%n %a %U:%G" "$f" 2>/dev/null; fi
 done
 $T find /etc -xdev -type f -perm -0002 2>/dev/null | head -5 | sed 's/^/ESS_WW=/'
 { echo "root:/root"; ess_users; } | while IFS=: read u h; do
   [ -n "$h" ] && [ -d "$h/.ssh" ] || continue
-  d=$(stat -c %a "$h/.ssh" 2>/dev/null)
+  d=$(stat -L -c %a "$h/.ssh" 2>/dev/null)
   m=-; n=0
   if [ -f "$h/.ssh/authorized_keys" ]; then
-    m=$(stat -c %a "$h/.ssh/authorized_keys" 2>/dev/null)
+    m=$(stat -L -c %a "$h/.ssh/authorized_keys" 2>/dev/null)
     if [ -r "$h/.ssh/authorized_keys" ]; then n=$(grep -cE '^[[:space:]]*(ssh-|ecdsa-|sk-)' "$h/.ssh/authorized_keys" 2>/dev/null); else n="?"; fi
   fi
   echo "ESS_SSHDIR=$u ${d:--} ${m:--} $n"
 done
 for f in /etc/ssh/ssh_host_*_key; do
-  [ -f "$f" ] && stat -c "ESS_HOSTKEY=%n %a %U:%G" "$f" 2>/dev/null
+  [ -f "$f" ] && stat -L -c "ESS_HOSTKEY=%n %a %U:%G" "$f" 2>/dev/null
 done
 if [ -d /etc/ssh/sshd_config.d ]; then
-  stat -c "ESS_SSHCONFD=%n %a %U:%G" /etc/ssh/sshd_config.d 2>/dev/null
+  stat -L -c "ESS_SSHCONFD=%n %a %U:%G" /etc/ssh/sshd_config.d 2>/dev/null
   for f in /etc/ssh/sshd_config.d/*.conf; do
-    [ -f "$f" ] && stat -c "ESS_SSHCONFD=%n %a %U:%G" "$f" 2>/dev/null
+    [ -f "$f" ] && stat -L -c "ESS_SSHCONFD=%n %a %U:%G" "$f" 2>/dev/null
   done
 fi
 ess_users | while IFS=: read u h; do
   [ -n "$h" ] && [ -d "$h" ] || continue
-  m=$(stat -c %a "$h" 2>/dev/null)
+  m=$(stat -L -c %a "$h" 2>/dev/null)
   [ -n "$m" ] && echo "ESS_HOMEPERM=$u $m"
 done
 # private keys lying on the server without a passphrase: only the first 200 bytes of a file are read, never shown
@@ -434,7 +434,8 @@ if ! have apt-get; then
     case $_r in 0|100) _n=$(printf '%s\n' "$_o" | sed -n '/^Obsoleting/q; /^[^ ][^ ]*\.[^ ][^ ]*[[:space:]]/p' | grep -c .) ;; esac
     if [ -n "$_n" ]; then
       if _o=$($T $_m -q -C updateinfo list security 2>/dev/null); then
-        _c=$(printf '%s\n' "$_o" | grep -ciE 'sec')
+        # one line per advisory and package: a package named by five advisories is still one update
+        _c=$(printf '%s\n' "$_o" | grep -iE 'sec' | sed -n 's/.*[[:space:]]\([^[:space:]]*\)-[^-[:space:]]*-[^-[:space:]]*\.[A-Za-z0-9_]*[[:space:]]*$/\1/p' | sort -u | grep -c .)
         _id=$( . /etc/os-release 2>/dev/null; echo "$ID")
         if [ "$_c" -gt 0 ]; then _s=$_c; else case "$_id" in rhel|rocky|almalinux|ol|fedora|amzn) _s=0 ;; esac; fi
       fi
@@ -485,7 +486,7 @@ else
   echo ESS_AT=missing
 fi
 for f in /etc/at.allow /etc/at.deny; do
-  [ -e "$f" ] && echo "ESS_ATFILE=$(stat -c '%n %a %U:%G' "$f" 2>/dev/null) $(grep -c '[^[:space:]]' "$f" 2>/dev/null)"
+  [ -e "$f" ] && echo "ESS_ATFILE=$(stat -L -c '%n %a %U:%G' "$f" 2>/dev/null) $(grep -c '[^[:space:]]' "$f" 2>/dev/null)"
 done
 # more items the usual hardening lists ask about: idle timeout, su, PATH, orphans, trust files, login files, /dev, logs
 ca=$(grep -hsiE '^[[:space:]]*ClientAliveInterval[[:space:]]+[0-9]+' /etc/ssh/sshd_config /etc/ssh/sshd_config.d/*.conf 2>/dev/null | head -1 | { read -r _k _v _; echo "$_v"; })
@@ -525,21 +526,21 @@ for f in /root/.bash_profile /root/.bashrc /root/.profile /etc/profile; do
     case ":$_v:" in *:.:*|*::*) echo "ESS_PATHDOT=$f:$_ln: $_l";; esac
   done < "$f"; }
 done | head -4
-stat -c "ESS_ROOTHOME=%a %U:%G" /root 2>/dev/null
+stat -L -c "ESS_ROOTHOME=%a %U:%G" /root 2>/dev/null
 [ -f /etc/hosts.equiv ] && echo "ESS_RHOSTS=/etc/hosts.equiv $(grep -c '^[[:space:]]*[^#[:space:]]' /etc/hosts.equiv 2>/dev/null)"
 { echo "root:/root"; ess_users; } | while IFS=: read u h; do
   [ -n "$h" ] || continue
   [ -f "$h/.rhosts" ] && echo "ESS_RHOSTS=$h/.rhosts $(grep -c '^[[:space:]]*[^#[:space:]]' "$h/.rhosts" 2>/dev/null)"
   for f in .profile .bash_profile .bash_login .bashrc .bash_logout .zshrc .zprofile .kshrc .cshrc .login; do
     if [ -f "$h/$f" ]; then
-      m=$(stat -c %a "$h/$f" 2>/dev/null)
+      m=$(stat -L -c %a "$h/$f" 2>/dev/null)
       [ -n "$m" ] && [ $(( 0$m & 022 )) -ne 0 ] && echo "ESS_ENVPERM=$h/$f $m"
     fi
   done
 done | head -8
 $T find /dev -xdev -type f 2>/dev/null | head -5 | sed 's/^/ESS_DEVFILE=/'
 $T find /var/log -xdev -type f -perm -0002 2>/dev/null | head -5 | sed 's/^/ESS_LOGWW=/'
-stat -c "ESS_LOGDIR=%a %U:%G" /var/log 2>/dev/null
+stat -L -c "ESS_LOGDIR=%a %U:%G" /var/log 2>/dev/null
 if ($T systemctl is-active rsyslog >/dev/null 2>&1) || pgrep -x rsyslogd >/dev/null 2>&1 || pgrep -x syslog-ng >/dev/null 2>&1; then echo ESS_LOGGING=syslog
 elif [ -d /var/log/journal ]; then echo ESS_LOGGING=journal
 elif [ -d /run/systemd/system ]; then echo ESS_LOGGING=volatile
@@ -3689,6 +3690,13 @@ ESS_REPOSIG=deb [trusted=yes] http://x.example/repo ./\nESS_AUDITD=missing\nESS_
     }
 
     #[test]
+    fn an_account_written_in_two_sudo_files_is_named_once() {
+        let c = account_checks_of("ESS_SUDORULE=rocky\tALL=(ALL)\tNOPASSWD: ALL\nESS_SUDORULE=rocky ALL=(ALL) NOPASSWD:ALL\n");
+        let x = c.iter().find(|x| x.title.contains("비밀번호 없이 모든 명령")).unwrap_or_else(|| panic!("{c:?}"));
+        assert!(x.title.ends_with(": rocky"), "{}", x.title);
+    }
+
+    #[test]
     fn sudo_that_never_asks_is_bad_when_global_and_a_warning_when_scoped() {
         let c = account_checks_of("ESS_SUDO_NOAUTH=Defaults !authenticate\n");
         assert_eq!(c.len(), 1, "no 'nothing without password' praise next to it: {c:?}");
@@ -3738,6 +3746,16 @@ ESS_REPOSIG=deb [trusted=yes] http://x.example/repo ./\nESS_AUDITD=missing\nESS_
         assert_eq!(security("repo | p-1 | recommended | low", ""), None);
         assert_eq!(security("repo | p-1 | security | low | --- | applied", "").as_deref(), Some("0"));
         assert_eq!(security("", "repo | p-2 | security | important | --- | needed").as_deref(), Some("1"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dnf_security_updates_are_counted_by_package_not_by_advisory() {
+        let block = &SCRIPT[SCRIPT.find("if ! have apt-get; then\n").unwrap()..SCRIPT.find("# package sources that are used without").unwrap()];
+        let fake = "T=; have() { [ \"$1\" = dnf ]; }\ndnf() { case \"$*\" in *repolist*) echo 'baseos x';; *check-update*) printf 'openssl.x86_64 1:3.0.7-28.el9 baseos\\nkernel.x86_64 5.14.0-9.el9 baseos\\n'; return 100;; *updateinfo*) printf 'RLSA-1 Important/Sec. openssl-1:3.0.7-27.el9.x86_64\\nRLSA-2 Moderate/Sec.  openssl-1:3.0.7-28.el9.x86_64\\nRLSA-3 Important/Sec. kernel-5.14.0-9.el9.x86_64\\nSecurity: kernel-5.14.0-8.el9.x86_64 is the currently running version\\n';; esac; }\n";
+        let out = std::process::Command::new("sh").arg("-c").arg(fake.to_string() + block).output().unwrap();
+        let out = String::from_utf8_lossy(&out.stdout).into_owned();
+        assert!(out.contains("ESS_UPG_N=2") && out.contains("ESS_UPG_SEC=2"), "{out}");
     }
 
     #[test]

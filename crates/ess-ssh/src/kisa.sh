@@ -704,7 +704,7 @@ u64() {
       124|137|143) _sec=0 ;;
       # no repository at all (an unregistered RHEL): it cannot know
       *) [ -n "$($TF $_m -q -C repolist 2>/dev/null | grep -vE '^(repo id|repolist)')" ] || _ok=
-         _sec=$($TF $_m -q -C updateinfo list security 2>/dev/null | grep -ciE 'sec') ;;
+         _sec=$($TF $_m -q -C updateinfo list security 2>/dev/null | grep -iE 'sec' | sed -n 's/.*[[:space:]]\([^[:space:]]*\)-[^-[:space:]]*-[^-[:space:]]*\.[A-Za-z0-9_]*[[:space:]]*$/\1/p' | sort -u | grep -c .) ;;
     esac
   elif have apk; then
     ls /var/cache/apk/APKINDEX* /etc/apk/cache/APKINDEX* >/dev/null 2>&1 && _ok=1

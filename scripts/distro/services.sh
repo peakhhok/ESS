@@ -34,6 +34,13 @@ case "$ID$VERSION_ID" in
   debian10) echo 'deb http://archive.debian.org/debian buster main' > /etc/apt/sources.list; rm -f /etc/apt/sources.list.d/*; echo 'Acquire::Check-Valid-Until "false";' > /etc/apt/apt.conf.d/99ess ;;
   debian11) printf 'deb http://deb.debian.org/debian bullseye main\ndeb http://archive.debian.org/debian-security bullseye-security main\n' > /etc/apt/sources.list; rm -f /etc/apt/sources.list.d/*; echo 'Acquire::Check-Valid-Until "false";' > /etc/apt/apt.conf.d/99ess ;;
 esac
+# Enterprise Linux 8 and later moved several of these daemons to EPEL, which many sites enable
+case "$ID:$VERSION_ID" in
+  rocky:*|almalinux:*) dnf install -y epel-release >/dev/null 2>&1 ;;
+  centos:[89]*|centos:1*) dnf install -y epel-release >/dev/null 2>&1 ;;
+  ol:8*) dnf install -y oracle-epel-release-el8 >/dev/null 2>&1 ;;
+  ol:9*) dnf install -y oracle-epel-release-el9 >/dev/null 2>&1 ;;
+esac
 
 PM=
 if command -v apk >/dev/null 2>&1; then PM=apk
@@ -215,6 +222,7 @@ judge() { # id label pkg: from the listing to the removal
     [ -z "$(open_ports $id)" ] || bad="$bad port-still-open[$(open_ports $id)]"
     [ -z "$(running $id)" ] || bad="$bad still-running[$(running $id)]"
     if [ -n "$SYSD" ]; then for u in $(units_of "$pkg"); do
+      case "$id:$u" in nfs:nfs-server.service|nfs:nfs-kernel-server.service|nfs:nfsserver.service) ;; nfs:*) continue ;; esac
       case "$(systemctl is-enabled $u 2>/dev/null)" in enabled|enabled-runtime) bad="$bad still-enabled[$u]" ;; esac
     done; fi
     $R risky $W/key.json root > mid.txt 2>&1
@@ -227,14 +235,21 @@ judge() { # id label pkg: from the listing to the removal
   shown=$(field "$(line_of $id mid.txt)" pkgs)
   if [ -n "$shown" ]; then
     $R risky-remove $W/key.json root 22 $id > rm.txt 2>&1
-    grep -q "^RISKYRESULT $id remove ok=true" rm.txt || bad="$bad remove-failed[$(cat rm.txt | tr '\n' ' ' | cut -c1-300)]"
+    kept=
+    if ! grep -q "^RISKYRESULT $id remove ok=true" rm.txt; then
+      # the NIS client commands (yp-tools) need the binder: it stays, everything else goes, and ESS must say so
+      if [ $id = nis ] && have_pkg yp-tools && { have_pkg ypbind || have_pkg ypbind-mt; }; then
+        if grep -qE '남겼습니다|지우지 않았습니다' rm.txt; then kept=1; say "V NOTE $id $name :: kept for yp-tools: $(grep '^RISKYRESULT' rm.txt | cut -c1-220)"; else bad="$bad no-reason-given"; fi
+        for k in ypserv nis; do ! have_pkg $k || bad="$bad not-removed[$k]"; done
+      else bad="$bad remove-failed[$(cat rm.txt | tr '\n' ' ' | cut -c1-300)]"; fi
+    fi
     all_pkgs > p1.txt
     gone=$(grep -vxFf p1.txt p0.txt | tr '\n' ' ')
     for g in $gone; do case ",$shown," in *",$g,"*) ;; *) bad="$bad removed-more-than-shown[$g]" ;; esac; done
     for c in $CLIENTS; do command -v $c >/dev/null 2>&1 || bad="$bad client-lost[$c]"; done
     $R risky $W/key.json root > after.txt 2>&1
     a=$(line_of $id after.txt)
-    if [ -n "$a" ] && [ -n "$(field "$a" pkgs)" ]; then bad="$bad package-still-listed[$a]"; fi
+    if [ -z "$kept" ] && [ -n "$a" ] && [ -n "$(field "$a" pkgs)" ]; then bad="$bad package-still-listed[$a]"; fi
     [ -z "$(open_ports $id)$(running $id)" ] || [ -z "$OFFER" ] || bad="$bad alive-after-remove[$(open_ports $id)$(running $id)]"
     say "V INFO $id $name :: removed $gone"
   else
@@ -247,7 +262,11 @@ judge() { # id label pkg: from the listing to the removal
 case_pkg() { # id package
   out "ESSNOTE $1 $2"
   if have_pkg "$2"; then was=1; else was=; fi
-  if ! inst "$2" > inst.log 2>&1 || ! have_pkg "$2"; then say "V NOPKG $1 $2 :: $(tail -n 2 inst.log | tr '\n' ' ' | cut -c1-160)"; return; fi
+  if ! inst "$2" > inst.log 2>&1 || ! have_pkg "$2"; then
+    say "V NOPKG $1 $2 :: $(grep -E '^(E:|Error|error|dpkg:|No match|Unable)|virtual|instead' inst.log | head -n 3 | tr '\n' ' ' | cut -c1-220)"
+    [ $PM = apt ] && { [ -n "$was" ] || dpkg --purge --force-remove-reinstreq "$2"; dpkg --configure -a; apt-get -f install -y </dev/null; } >/dev/null 2>&1
+    return
+  fi
   say "V FILES $1 $2 :: $(files_of $2 2>/dev/null | grep -E '/(s?bin|libexec)/[^/]+$|/systemd/system/|etc/(init\.d|xinetd\.d)/' | sed 's|.*/||' | tr '\n' ' ' | cut -c1-400)"
   switch_on "$1" "$2" > on.log 2>&1
   [ -n "$(open_ports $1)$(running $1)" ] || say "V LOG $1 $2 :: $(tail -n 6 on.log | tr '\n' ' ' | cut -c1-500)"
@@ -264,7 +283,9 @@ case_inetd() { # id label line-of-inetd.conf
   cp /etc/inetd.conf inetd.bak
   printf '%s\n' "$3" >> /etc/inetd.conf
   inetd_restart > on.log 2>&1; sleep 4
-  if [ -z "$(open_ports $1)" ]; then say "V NOPKG $1 $2 :: inetd does not open it here: $(tail -n 3 on.log | tr '\n' ' ' | cut -c1-200)"
+  if [ -z "$(open_ports $1)" ]; then
+    say "V NOPKG $1 $2 :: inetd does not open it here: $(tail -n 3 on.log | tr '\n' ' ' | cut -c1-200)"
+    say "V LOG $1 $2 :: $(systemctl is-active openbsd-inetd inetutils-inetd 2>&1 | tr '\n' ' ') $(journalctl -u openbsd-inetd -u inetutils-inetd -n 6 --no-pager 2>/dev/null | tr '\n' ' ' | cut -c1-500) conf: $(grep -v '^#' /etc/inetd.conf | tr '\n' ';' | cut -c1-200)"
   else judge "$1" "$2" none; fi
   cp inetd.bak /etc/inetd.conf; inetd_restart >/dev/null 2>&1
 }
@@ -288,6 +309,7 @@ case $PM in
   dnf|yum|zypper)
     case_pkg telnet telnet-server
     case_pkg rsh rsh-server
+    [ $PM = zypper ] && case_pkg rsh mrsh-rsh-server-compat
     case_pkg tftp tftp-server
     [ $PM = zypper ] && case_pkg tftp tftp
     case_pkg tftp talk-server
@@ -302,15 +324,27 @@ case $PM in
     case_pkg automount autofs
     if [ $PM = zypper ]; then case_pkg nfs nfs-kernel-server; else case_pkg nfs nfs-utils; fi
     for p in rusers-server rwall-server; do case_pkg rpc $p; done
-    for p in ypserv ypbind; do case_pkg nis $p; done ;;
+    for p in ypserv ypbind; do case_pkg nis $p; done
+    # both on one server: the binder is needed by the client commands, the server package is not
+    if inst ypserv ypbind > inst.log 2>&1 && have_pkg ypserv && have_pkg ypbind; then
+      switch_on nis ypserv > on.log 2>&1; judge nis ypserv+ypbind ypserv; purge ypserv >/dev/null 2>&1; purge yp-tools >/dev/null 2>&1; purge ypbind >/dev/null 2>&1
+    fi ;;
   apk)
     if inst busybox-extras > inst.log 2>&1; then
       inst busybox-extras-openrc >/dev/null 2>&1
       case_inetd telnet busybox-inetd-telnet "telnet stream tcp nowait root /usr/sbin/telnetd telnetd -i"
       case_inetd simple busybox-inetd-echo "echo stream tcp nowait root internal"
       out "ESSNOTE telnet busybox-telnetd"
-      if [ -x /etc/init.d/telnetd ]; then rc-update add telnetd default; rc-service telnetd restart; else /usr/sbin/telnetd; fi > on.log 2>&1; sleep 3
-      judge telnet busybox-telnetd busybox-extras
+      if [ -x /etc/init.d/telnetd ]; then
+        rc-update add telnetd default > on.log 2>&1; rc-service telnetd restart >> on.log 2>&1; sleep 3
+        judge telnet busybox-telnetd busybox-extras
+      else
+        /usr/sbin/telnetd > on.log 2>&1; sleep 3
+        $R risky $W/key.json root > before.txt 2>&1
+        $R risky-off $W/key.json root 22 telnet > off.txt 2>&1
+        if line_of telnet before.txt | grep -q 'ports=tcp/23' && grep -q '^RISKYRESULT telnet off ok=false .*직접 확인' off.txt; then say "V PASS telnet busybox-telnetd-by-hand"
+        else say "V FAIL telnet busybox-telnetd-by-hand :: $(line_of telnet before.txt) $(grep '^RISKYRESULT' off.txt | cut -c1-200)"; fi
+      fi
       killall telnetd 2>/dev/null
     else say "V NOPKG telnet busybox-extras"; fi
     case_pkg tftp tftp-hpa

@@ -41,7 +41,7 @@ const CATALOG: &[Entry] = &[
     Entry { id: "telnet", label: "Telnet", item: "U-52", procs: &["telnetd", "in.telnetd"], tcp: &[23], inetd: &["telnet"], units: &["telnet.socket", "telnetd.socket", "telnet.service", "telnetd.service", "inetutils-telnetd.service"], openrc: &["telnetd"], deb: &["telnetd", "inetutils-telnetd", "telnetd-ssl"], rpm: &["telnet-server"], ..NONE },
     Entry { id: "ftp", label: "FTP", item: "U-54", check_use: true, procs: &["vsftpd", "proftpd", "pure-ftpd"], tcp: &[21], inetd: &["ftp"], units: &["vsftpd.socket", "vsftpd.service", "proftpd.service", "pure-ftpd.service"], openrc: &["vsftpd", "proftpd", "pure-ftpd"], deb: &["vsftpd", "proftpd-basic", "proftpd-core", "proftpd", "pure-ftpd"], rpm: &["vsftpd", "proftpd", "pure-ftpd"], apk: &["vsftpd", "proftpd", "pure-ftpd"], pacman: &["vsftpd", "pure-ftpd"], ..NONE },
     // udp/514 is syslog: rsh is TCP only
-    Entry { id: "rsh", label: "rsh · rlogin · rexec", item: "U-36", procs: &["rshd", "rlogind", "rexecd", "in.rshd", "in.rlogind", "in.rexecd"], tcp: &[512, 513, 514], inetd: &["shell", "login", "exec"], units: &["rsh.socket", "rlogin.socket", "rexec.socket"], deb: &["rsh-server", "rsh-redone-server"], rpm: &["rsh-server"], ..NONE },
+    Entry { id: "rsh", label: "rsh · rlogin · rexec", item: "U-36", procs: &["rshd", "rlogind", "rexecd", "in.rshd", "in.rlogind", "in.rexecd", "mrshd", "mrlogind"], tcp: &[512, 513, 514], inetd: &["shell", "login", "exec"], units: &["rsh.socket", "rlogin.socket", "rexec.socket", "mrshd.socket", "mrlogind.socket"], deb: &["rsh-server", "rsh-redone-server"], rpm: &["rsh-server", "mrsh-server", "mrsh-rsh-server-compat"], ..NONE },
     Entry { id: "tftp", label: "TFTP · talk", item: "U-44", check_use: true, procs: &["tftpd", "in.tftpd", "atftpd", "talkd", "in.talkd", "ntalkd", "in.ntalkd"], udp: &[69, 517, 518], inetd: &["tftp", "talk", "ntalk"], units: &["tftp.socket", "tftp.service", "tftpd-hpa.service", "atftpd.socket", "atftpd.service", "talk.socket", "ntalk.socket"], openrc: &["in.tftpd", "atftpd"], deb: &["tftpd-hpa", "atftpd", "tftpd", "talkd", "inetutils-talkd"], rpm: &["tftp-server", "talk-server"], apk: &["tftp-hpa"], pacman: &["tftp-hpa"], ..NONE },
     Entry { id: "finger", label: "finger", item: "U-34", procs: &["fingerd", "in.fingerd", "cfingerd", "efingerd"], tcp: &[79], inetd: &["finger"], units: &["finger.socket", "cfingerd.service", "efingerd.service"], deb: &["fingerd", "efingerd", "cfingerd", "inetutils-fingerd"], rpm: &["finger-server"], ..NONE },
     Entry { id: "simple", label: "echo · discard · daytime · chargen", item: "U-38", tcp: &[7, 9, 13, 19], udp: &[7, 9, 13, 19], inetd: &["echo", "discard", "daytime", "chargen"], units: &["echo.socket", "discard.socket", "daytime.socket", "chargen.socket"], ..NONE },
@@ -348,6 +348,14 @@ case $PM in
   pacman) pacman -R --noconfirm $P 2>&1 </dev/null ;;
 esac
 rc=$?
+# rpm and pacman remove all or nothing: one package something else needs must not keep the others. Each alone,
+# twice (one of them may need another); every try still refuses to take anything along.
+for n in 1 2; do
+  for x in $P; do
+    [ -n "$(installed "$x")" ] || continue
+    case $PM in rpm) rpm -e "$x" 2>&1 </dev/null ;; pacman) pacman -R --noconfirm "$x" 2>&1 </dev/null ;; esac
+  done
+done
 echo
 echo "ESS_RC=$rc"
 LEFT=
@@ -376,10 +384,14 @@ fn remove_result(label: &str, out: &str) -> (bool, String) {
         return (false, format!("{label}: 삭제가 끝났는지 확인하지 못했습니다. 다시 조회해 확인하세요."));
     }
     let left = marker_last(out, "ESS_LEFT").unwrap_or_default();
-    if left.is_empty() {
-        (true, format!("{label}: 패키지를 지웠습니다({}). 설정 파일은 남겨 둡니다.", want.split_whitespace().collect::<Vec<_>>().join(", ")))
-    } else {
+    let kept: Vec<&str> = left.split_whitespace().collect();
+    let gone: Vec<&str> = want.split_whitespace().filter(|x| !kept.contains(x)).collect();
+    if kept.is_empty() {
+        (true, format!("{label}: 패키지를 지웠습니다({}). 설정 파일은 남겨 둡니다.", gone.join(", ")))
+    } else if gone.is_empty() {
         (false, format!("{label}: 지우지 않았습니다. 다른 패키지가 필요로 하거나 패키지 관리자가 거절했습니다. 아래 기록을 확인하세요."))
+    } else {
+        (false, format!("{label}: {} 은(는) 지웠고, {} 은(는) 다른 패키지가 필요로 해 남겼습니다.", gone.join(", "), kept.join(", ")))
     }
 }
 
@@ -432,6 +444,9 @@ mod tests {
         assert!(!remove_result("FTP", "ESS_WANT=\n").0);
         assert!(remove_result("FTP", "ESS_WANT= vsftpd\nESS_BEGIN\nESS_RC=0\nESS_LEFT=\nESS_DONE\n").0);
         assert!(!remove_result("FTP", "ESS_WANT= vsftpd\nESS_BEGIN\nESS_RC=1\nESS_LEFT= vsftpd\nESS_DONE\n").0);
+        // a client tool needs one of them: the others are gone, and the message says which is which
+        let (ok, text) = remove_result("NIS", "ESS_WANT= ypserv ypbind\nESS_BEGIN\nESS_RC=1\nESS_LEFT= ypbind\nESS_DONE\n");
+        assert!(!ok && text.contains("ypserv 은(는) 지웠고") && text.contains("ypbind 은(는)") && !text.contains("지우지 않았습니다"), "{text}");
         assert!(!remove_result("FTP", "ESS_WANT= vsftpd\nESS_BEGIN\n").0);
     }
 

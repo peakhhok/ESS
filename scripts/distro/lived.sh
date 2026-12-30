@@ -99,6 +99,8 @@ t() { echo "### $1"; shift; timeout 120 sh -c "$*" 2>&1 | head -n "${N:-60}"; }
   t k3s 'command -v k3s && k3s kubectl get pods -A; ls -l /etc/rancher/k3s/'
   t db 'ss -lntp | grep -E "3306|5432"; command -v psql; command -v mysql'
   t logging 'systemctl is-active rsyslog auditd systemd-journald; ls -ld /var/log/journal; timedatectl show -p NTPSynchronized; systemctl is-active chronyd systemd-timesyncd'
+  t datadir 'ls -ld /var/lib/mysql; ls -l /var/lib/mysql; find /var/lib/mysql /var/lib/mariadb /var/lib/pgsql /var/lib/postgresql -maxdepth 3 -type f -perm -004 2>/dev/null'
+  t secupd 'command -v dnf || exit 0; echo upgradable $(dnf -q check-update | grep -c "^[^ ]*\.[^ ]* "); echo advisory-lines $(dnf -q updateinfo list security | grep -c .); echo packages $(dnf -q updateinfo list security | sed "s/.* //;s/-[^-]*-[^-]*$//" | sort -u | grep -c .)'
   t perms 'stat -c "%a %U %G %n" /etc/passwd /etc/shadow /etc/group /etc/hosts /etc/services /etc/ssh/sshd_config /etc/crontab /etc/cron.d /etc/cron.d/* /etc/rsyslog.conf /etc/at.deny /etc/cron.deny /usr/bin/crontab /usr/bin/at /etc/profile /root /home/*'
 } > truth.txt 2>&1
 send truth truth.txt

@@ -250,7 +250,13 @@ pub(crate) fn nopasswd_checks(f: &Facts, c: &mut Vec<Check>) {
     let narrow: Vec<&SudoRule> = rules.iter().filter(|r| !r.all && !r.cmds.iter().any(|c| escapes(c))).collect();
     let lines = |rs: &[&SudoRule]| rs.iter().map(|r| format!("{}\n  → {}", r.line, explain(r))).collect::<Vec<_>>().join("\n");
     if !all.is_empty() {
-        let who: Vec<String> = all.iter().map(|r| r.who.clone()).collect();
+        // one account is often written in two files (the cloud image's and the administrator's): named once
+        let mut who: Vec<String> = Vec::new();
+        for r in &all {
+            if !who.contains(&r.who) {
+                who.push(r.who.clone());
+            }
+        }
         c.push(
             check(Grade::Warn, format!("비밀번호 없이 모든 명령을 sudo 로 실행할 수 있습니다: {}", list(&who, 5)), lines(&all))
                 .fix("이 계정(또는 그 SSH 키)이 털리면 곧바로 root 권한까지 넘어갑니다. 꼭 필요한 명령만 적거나(예: NOPASSWD: /usr/sbin/ufw), NOPASSWD: 를 지워 비밀번호를 묻게 하세요. 파일은 보통 /etc/sudoers.d/ 아래에 있고, sudo visudo -f 파일 로 고칩니다."),
