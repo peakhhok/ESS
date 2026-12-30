@@ -268,7 +268,9 @@ judge() { # id label pkg: from the listing to the removal
   else
     say "V NOTE $id $name :: nothing ESS would remove (package $pkg)"
   fi
-  if [ -n "$bad" ]; then say "V FAIL $id $name ::$bad"
+  if [ -n "$bad" ]; then
+    say "V LOG $id $name :: holders: $( (ss -lntup 2>/dev/null || netstat -lntup 2>/dev/null) | grep -E ':(7|9|13|19|23|69|79|512|513|514|517|518|2049) ' | tr -s ' ' | tr '\n' ';' | cut -c1-400) conf: $(cat /etc/inetd.conf 2>/dev/null | grep -v '^#' | grep . | tr '\n' ';' | cut -c1-300)"
+    say "V FAIL $id $name ::$bad"
   else say "V PASS $id $name"; fi
 }
 
@@ -336,7 +338,7 @@ case $PM in
       inetd_restart > on.log 2>&1; sleep 4
       if [ -n "$(open_ports simple)" ]; then judge simple xinetd-echo none; else say "V NOPKG simple xinetd-echo :: $(tail -n 3 on.log | tr '\n' ' ' | cut -c1-200)"; fi
       rm -f /etc/xinetd.d/essecho; inetd_restart >/dev/null 2>&1
-    else say "V NOPKG simple xinetd"; fi
+    else say "V NOPKG simple xinetd :: $(grep -E '^(Error|No match|Unable)' inst.log | head -n 2 | tr '\n' ' ' | cut -c1-200)"; fi
     case_pkg automount autofs
     if [ $PM = zypper ]; then case_pkg nfs nfs-kernel-server; else case_pkg nfs nfs-utils; fi
     for p in rusers-server rwall-server; do case_pkg rpc $p; done
