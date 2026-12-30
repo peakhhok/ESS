@@ -499,15 +499,21 @@ MTA=
 mta_fact() { [ -n "$MTA" ] && { fact "mta $MTA"; line "메일 서비스: $MTA"; }; }
 pc() { have postconf && $T postconf -h "$1" 2>/dev/null | tr '\n' ' '; }
 sm_opt() { grep -E "^O[[:space:]]+$1=" /etc/mail/sendmail.cf 2>/dev/null | tail -n 1 | sed 's/^[^=]*=//'; }
+# sendmail's version without running it: even asked only for that, it looks its host name and addresses up in the DNS
+sm_version() {
+  _v=$($T rpm -q --qf '%{VERSION}' sendmail 2>/dev/null) || _v=$($T dpkg-query -W -f '${Version}' sendmail-bin 2>/dev/null)
+  [ -n "$_v" ] || _v=$(sed -n 's/^DZ//p' /etc/mail/sendmail.cf 2>/dev/null | head -n 1)
+  [ -z "$_v" ] || echo "Version $_v"
+}
 exim_conf() { cat /etc/exim/exim.conf /etc/exim4/exim4.conf /etc/exim4/exim4.conf.template /etc/exim4/update-exim4.conf.conf /etc/exim4/conf.d/*/* 2>/dev/null; }
 
 u45() {
-  cmd 'postconf mail_version; echo '\''$Z'\'' | sendmail -bt -d0; exim -bV'
+  cmd 'postconf mail_version; rpm -q sendmail || dpkg -l sendmail-bin; exim -bV'
   mta_fact
   case "$MTA" in
     postfix) _v=$(pc mail_version); line "postfix $_v"; fact "version $_v" ;;
     exim) _v=$($T exim -bV 2>/dev/null | head -n 1); [ -n "$_v" ] || _v=$($T exim4 -bV 2>/dev/null | head -n 1); line "$_v"; fact "version $_v" ;;
-    sendmail) _v=$(echo \$Z | $T sendmail -bt -d0 2>/dev/null | head -n 1); line "$_v"; fact "version $_v" ;;
+    sendmail) _v=$(sm_version); line "sendmail $_v"; fact "version $_v" ;;
   esac
 }
 u46() {

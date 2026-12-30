@@ -152,6 +152,11 @@ if strace --seccomp-bpf -f -e trace=execve true >/dev/null 2>&1; then
   strace --seccomp-bpf -f -e trace=execve,connect,sendto,sendmsg,sendmmsg,clone,clone3,fork,vfork -s 120 -o $W/strace.txt -p "$(cat /run/ess-off-sshd.pid)" >/dev/null 2>&1 &
   tracer=$!
   sleep 2
+elif [ "$ID$VERSION_ID" = debian9 ] || [ "$ID$VERSION_ID" = amzn2 ]; then
+  # no filtering in the kernel here: much slower, only for the two releases where something is still being looked for
+  strace -f -e trace=process,network -s 120 -o $W/strace.txt -p "$(cat /run/ess-off-sshd.pid)" >/dev/null 2>&1 &
+  tracer=$!
+  sleep 2
 fi
 say "V INFO system :: $PRETTY_NAME | sshd: $(sshd -V 2>&1 | grep -m1 OpenSSH) | tcpdump: $(command -v tcpdump >/dev/null 2>&1 && echo yes || echo no)"
 say "V INFO present :: $(for c in ufw firewall-cmd nft iptables docker podman sendmail vsftpd snmpd named nginx fail2ban-client auditctl crontab at; do command -v $c >/dev/null 2>&1 && printf '%s ' $c; done)"
@@ -179,7 +184,7 @@ command -v named >/dev/null 2>&1 && alone 'named -v' 'timeout 60 named -v'
 # for every program that sent to the name server: what it was started as (or what its parent was)
 awk '/(clone|fork)/ && / = [0-9]+$/ { p[$NF] = $1 }
   /execve\(/ { a[$1] = substr($0, index($0, "execve(")) }
-  /10\.99\.9\.53/ && /(connect|sendto|sendm)/ { x = $1; n = 0; while (!(x in a) && (x in p) && n++ < 20) x = p[x]; y = p[x]; m = 0; while (!(y in a) && (y in p) && m++ < 20) y = p[y]
+  /(10\.99\.9\.53|169\.254\.169\.254)/ && /(connect|sendto|sendm)/ { x = $1; n = 0; while (!(x in a) && (x in p) && n++ < 20) x = p[x]; y = p[x]; m = 0; while (!(y in a) && (y in p) && m++ < 20) y = p[y]
     line = substr(a[x], 1, 140) " <- " substr(a[y], 1, 100); if (!(line in seen)) { seen[line] = 1; print line } }' strace.txt | head -n 20 | sed 's/^/V INFO asked-by :: /' >> variant.txt
 ! grep -q '^V FAIL control' variant.txt || tail -n 12 $LOG | cut -c1-200 | sed 's/^/V INFO sshd-log :: /' >> variant.txt
 say "V INFO packets :: $(grep -c . dump.txt) recorded"

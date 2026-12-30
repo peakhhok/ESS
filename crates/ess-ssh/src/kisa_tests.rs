@@ -261,3 +261,21 @@ fn the_script_runs_here() {
     assert!(undone.is_empty(), "items that did not finish: {undone:?}");
     assert!(f.items.values().all(|i| !i.command.is_empty()));
 }
+
+#[cfg(unix)]
+#[test]
+fn the_sendmail_version_is_read_without_running_sendmail() {
+    assert!(!KISA_SCRIPT.contains("$T sendmail"), "running sendmail looks names up in the DNS");
+    let from = &KISA_SCRIPT[KISA_SCRIPT.find("sm_version() {").unwrap()..];
+    let function = &from[..from.find("\n}\n").unwrap() + 3];
+    let ask = |rpm: &str| {
+        let script = format!("T=\nrpm() {{ {rpm}; }}\n{function}sm_version");
+        let out = std::process::Command::new("sh").args(["-c", &script]).env("PATH", "/nonexistent:/bin:/usr/bin").output().unwrap();
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    };
+    assert_eq!(ask("printf 8.18.1"), "Version 8.18.1");
+    // not installed as a package (this machine has no sendmail either): nothing is claimed, not rpm's complaint
+    let none = ask("echo 'package sendmail is not installed'; return 1");
+    assert!(!none.contains("not installed"), "{none}");
+}
+
