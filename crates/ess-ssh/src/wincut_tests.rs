@@ -171,7 +171,13 @@ impl Win {
 fn every_cut(relay: &Relay, reset: impl Fn(), change: impl Fn() -> Result<ChangeReport, String>, judge: impl Fn(&Result<ChangeReport, String>) -> (String, Option<&'static str>)) {
     let mut wrong = Vec::new();
     let mut cuts = 0;
-    for at in [At::Before, At::After] {
+    // one half per CI job (ESS_CUT_AT): a cut request can leave the client waiting its full three minutes
+    let halves: &[At] = match std::env::var("ESS_CUT_AT").as_deref() {
+        Ok("before") => &[At::Before],
+        Ok("after") => &[At::After],
+        _ => &[At::Before, At::After],
+    };
+    for &at in halves {
         for k in 1..40 {
             reset();
             relay.arm(k, at);

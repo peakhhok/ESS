@@ -6,14 +6,20 @@ on:
 
 jobs:
   cut:
-    name: ${{ matrix.image }} / ${{ matrix.test }}
+    name: ${{ matrix.image }} / ${{ matrix.test }} ${{ matrix.at }}
     runs-on: ${{ matrix.image }}
-    timeout-minutes: 90
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
         image: [windows-2022, windows-2025]
-        test: [a_windows_server_finishes_the_script, a_connection_lost_during_a_windows_firewall_change, a_connection_lost_during_a_windows_report_fix]
+        test: [a_connection_lost_during_a_windows_firewall_change, a_connection_lost_during_a_windows_report_fix]
+        at: [before, after]
+        include:
+          - image: windows-2022
+            test: a_windows_server_finishes_the_script
+          - image: windows-2025
+            test: a_windows_server_finishes_the_script
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -36,4 +42,5 @@ jobs:
       - name: Cut the connection
         env:
           ESS_WINRM_TEST_FIX: "1"
+          ESS_CUT_AT: ${{ matrix.at }}
         run: cargo test -p ess-ssh --lib ${{ matrix.test }} -- --ignored --nocapture --test-threads=1
