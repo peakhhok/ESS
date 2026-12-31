@@ -11,7 +11,7 @@ export function passwdLine(a: { name: string; uid: number; gid: number; comment:
   return h("div", { class: "va-pw-id", title: `${a.name}:x:${a.uid}:${a.gid}:${a.comment}:${a.home}:${a.shell}` },
     f("pw-n", a.name, t("계정 이름")), sep(), f("pw-x", "x", t("비밀번호는 /etc/shadow 에 따로 있습니다")), sep(),
     f("pw-u", String(a.uid), t("UID (사용자 번호)")), sep(), f("pw-g", String(a.gid), t("GID (기본 그룹 번호)")), sep(),
-    f("pw-c", a.comment, t("설명(GECOS)")), sep(), f("pw-h", a.home, t("홈 폴더")), sep(), f("pw-s", a.shell, t("로그인 셸")));
+    f("pw-c", a.comment, `${t("설명(GECOS)")}: ${a.comment}`), sep(), f("pw-h", a.home, `${t("홈 폴더")}: ${a.home}`), sep(), f("pw-s", a.shell, t("로그인 셸")));
 }
 
 export interface LoginBlockInfo {

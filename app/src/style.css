@@ -112,6 +112,11 @@ textarea { resize: vertical; min-height: 90px; }
 .server .addr { color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .server .via { color: var(--muted); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; opacity: .85; }
 .server .meta { min-width: 0; flex: 1; }
+/* a narrow list (small window, servers inside a bastion): the buttons go under the name instead of squeezing it to nothing */
+.slist .server { flex-wrap: wrap; }
+.slist .server .meta { flex: 1 1 64px; }
+.slist .server .actions { margin-left: auto; }
+.slist .server .tag { white-space: nowrap; max-width: 100%; overflow: hidden; text-overflow: ellipsis; box-sizing: border-box; vertical-align: top; }
 .server .edit { opacity: 0; }
 .server:hover .edit { opacity: 1; }
 .tag { display: inline-block; font-size: 11px; background: var(--t-bg-1e293b); border: 1px solid var(--line); border-radius: 10px; padding: 0 7px; margin-right: 4px; color: var(--muted); }
@@ -565,7 +570,7 @@ ol.steps { margin: 8px 0 8px 18px; padding: 0; font-size: 13px; line-height: 1.6
 .fw-status { display: flex; flex-direction: column; gap: 8px; }
 .fw-hist { display: flex; flex-direction: column; gap: 6px; margin-top: 14px; padding-top: 10px; border-top: 1px solid var(--line); }
 .fw-histlist { max-height: 260px; overflow: auto; }
-.fw-hrow { display: grid; grid-template-columns: 150px 124px 1fr 84px; gap: 10px; align-items: center; padding: 6px 10px; border-bottom: 1px solid var(--line); font-size: 13px; }
+.fw-hrow { display: grid; grid-template-columns: minmax(0, 150px) minmax(0, 124px) minmax(60px, 1fr) 84px; gap: 10px; align-items: center; padding: 6px 10px; border-bottom: 1px solid var(--line); font-size: 13px; }
 /* the two labels are table-like cells: one line, centred, same width in every row */
 .fw-hrow .pill { display: block; text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .fw-hrow:last-child { border-bottom: 0; }
@@ -574,10 +579,12 @@ ol.steps { margin: 8px 0 8px 18px; padding: 0; font-size: 13px; line-height: 1.6
 .fw-head .spacer { flex: 1; }
 .fw-title { font-weight: 700; font-size: 16px; }
 .fw-rules { border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
-.fw-row { display: grid; grid-template-columns: 1.4fr 70px 1.6fr 44px; gap: 10px; align-items: center; padding: 6px 10px; border-bottom: 1px solid var(--line); font-size: 13px; }
+.fw-row { display: grid; grid-template-columns: minmax(0, 1.4fr) 70px minmax(0, 1.6fr) 44px; gap: 10px; align-items: center; padding: 6px 10px; border-bottom: 1px solid var(--line); font-size: 13px; }
 .fw-row:last-child { border-bottom: 0; }
 .fw-th { color: var(--muted); font-size: 12px; background: var(--panel-2); }
-.fw-ord { grid-template-columns: 24px 28px 1.4fr 70px 1.6fr 112px; }
+.fw-ord { grid-template-columns: 20px 24px minmax(0, 1.4fr) 44px minmax(0, 1.6fr) 112px; column-gap: 8px; }
+.fw-row > * { min-width: 0; overflow-wrap: anywhere; }
+.fw-row .pill { white-space: nowrap; }
 .fw-grip { cursor: grab; color: var(--muted); user-select: none; touch-action: none; text-align: center; font-size: 16px; }
 .fw-btns { display: flex; gap: 2px; justify-content: flex-end; }
 .fw-lift { position: relative; z-index: 5; background: var(--panel-2); box-shadow: 0 4px 14px rgba(0,0,0,.35); cursor: grabbing; }
@@ -1139,6 +1146,9 @@ button.sr-base-i:hover { background: var(--panel-2); }
 .org-srow { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 4px; }
 .org-table { border-collapse: collapse; width: 100%; max-width: 760px; margin-bottom: 12px; }
 .org-table th, .org-table td { text-align: left; padding: 6px 10px; border-bottom: 1px solid var(--line); font-size: 13px; }
+/* long names and addresses wrap inside their cell; a heading is never broken letter by letter */
+.org-table th { white-space: nowrap; }
+.org-table td { overflow-wrap: anywhere; }
 .org-table td.r { text-align: right; }
 /* the revoke button and the "inherited" label of a grant row share one box, so they sit on the same centre line */
 .org-table td.r .grant-act { display: inline-block; min-width: 52px; box-sizing: border-box; text-align: center; }
@@ -1407,9 +1417,10 @@ body.airgap .nav .logo b { color: var(--warn); }
 .shell.ws-login .main { margin: 0 auto; max-width: 560px; width: 100%; padding-top: 10vh; }
 
 /* sudo 권한 */
-.sd-rules .sd-row, .sd-row { display: grid; grid-template-columns: 1.1fr 1fr 150px 2fr 76px; gap: 10px; align-items: center; padding: 8px 10px; border-bottom: 1px solid var(--line); font-size: 13px; }
+.sd-rules .sd-row, .sd-row { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr) minmax(0, 1.2fr) minmax(0, 2fr) 76px; gap: 10px; align-items: center; padding: 8px 10px; border-bottom: 1px solid var(--line); font-size: 13px; }
 .sd-row:last-child { border-bottom: 0; }
-.sd-row.sd-ro { grid-template-columns: 1fr 90px 190px 2.4fr; }
+.sd-row.sd-ro { grid-template-columns: minmax(0, 1fr) minmax(0, 0.7fr) minmax(0, 1.3fr) minmax(0, 2.4fr); }
+.sd-row > * { min-width: 0; overflow-wrap: anywhere; }
 .sd-note { font-size: 11px; margin-top: 2px; }
 .sd-cmds { display: flex; flex-wrap: wrap; gap: 4px; }
 .sd-cmd { background: var(--panel-2); border: 1px solid var(--line); border-radius: 5px; padding: 1px 6px; font-size: 12px; word-break: break-all; }
@@ -1815,14 +1826,15 @@ pre.folded { max-height: none !important; overflow: hidden !important; }
 .sbx-check.no { color: var(--warn, var(--t-fg-d29922)); }
 
 /* 인증서 */
-.cert-row { display: grid; grid-template-columns: 118px minmax(0, 1fr) auto; gap: 12px; align-items: center; padding: 9px 12px; border-bottom: 1px solid var(--line); font-size: 13px; }
+.cert-row { display: grid; grid-template-columns: 118px minmax(0, 1fr) minmax(0, 240px); gap: 12px; align-items: center; padding: 9px 12px; border-bottom: 1px solid var(--line); font-size: 13px; }
 .cert-row:last-child { border-bottom: 0; }
 .cert-row:hover { background: var(--panel-2); }
 .cert-row.bad { background: rgba(220, 38, 38, 0.06); }
 .cert-when { display: block; text-align: center; white-space: nowrap; }
-.cert-end { text-align: right; white-space: nowrap; }
+.cert-end { text-align: right; overflow-wrap: anywhere; }
+.cert-row .ops-name { overflow-wrap: anywhere; }
 .ops-sum { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 8px 0; }
-@media (max-width: 760px) { .cert-row { grid-template-columns: 1fr; } .cert-end { text-align: left; } }
+@container (max-width: 560px) { .cert-row { grid-template-columns: minmax(0, 1fr); } .cert-end { text-align: left; } .cert-row .cert-when { justify-self: start; } }
 .nm-sizer { position: relative; }
 .nm-world { transform-origin: 0 0; }
 .kind-tabs { display: flex; gap: 6px; padding: 8px 12px 0; }
@@ -2025,7 +2037,9 @@ body.srv-sorting { cursor: grabbing; user-select: none; }
    method, password). */
 .va-table th, .va-table td { width: 1%; white-space: nowrap; padding-left: 8px; padding-right: 8px; }
 .va-table th:last-child, .va-table td:last-child { width: auto; }
-.sr-acct-wrap:has(.va-table) { overflow: hidden; }
+.sr-acct-wrap:has(.va-table) { overflow-x: auto; overflow-y: hidden; }
+/* one long comment or home folder must not push the other columns out of sight: cut with … (full value in the tooltip) */
+.va-table .va-pw-id .pw-n, .va-table .va-pw-id .pw-c, .va-table .va-pw-id .pw-h { display: inline-block; max-width: 20ch; overflow: hidden; text-overflow: ellipsis; vertical-align: bottom; }
 /* … except the buttons: they stay at the right edge of what is seen, and the other columns slide under them. The short fade
    is as wide as a cell's padding, so it covers nothing while the whole table fits. */
 .va-table tr { --va-bg: var(--bg); }
@@ -2160,6 +2174,10 @@ body.srv-sorting { cursor: grabbing; user-select: none; }
 .gd-table th:nth-child(2), .gd-table th:nth-child(3), .gd-table th:nth-child(5) { width: 1%; }
 .gd-table th:nth-child(4) { width: 18%; }
 .gd-table th, .gd-table td:not(:first-child) { white-space: nowrap; }
+/* long owner:group names wrap instead of pushing the last columns out of the card, and the name stays readable */
+.gd-table td:first-child { min-width: 16ch; }
+.gd-table:not(.gd-hits) td:nth-child(3):not(.wd td) { white-space: normal; min-width: 14ch; }
+.sr-card:has(> .gd-table) { overflow-x: auto; }
 /* 컨테이너: 상태와 포트 칸을 넓게 */
 .ops-row.ops-ct { grid-template-columns: 14px minmax(180px, 1.4fr) minmax(130px, 1fr) minmax(150px, 1fr) auto; }
 @container (max-width: 860px) { .ops-row.ops-ct { grid-template-columns: 14px 1fr; } }
@@ -2274,8 +2292,8 @@ body.card-dragging, body.card-dragging * { cursor: grabbing !important; user-sel
 .wm-cmd { display: flex; align-items: flex-start; gap: 8px; margin: 0 0 10px; }
 .wm-cmd pre { flex: 1; min-width: 0; margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .wm-partial { margin-bottom: 10px; color: var(--warn); }
-.cert-row { display: grid; grid-template-columns: 110px minmax(0, 1fr); gap: 10px; margin: 6px 0; }
-.cert-row .mono { overflow-wrap: anywhere; }
+.rdp-cert-row { display: grid; grid-template-columns: 110px minmax(0, 1fr); gap: 10px; margin: 6px 0; }
+.rdp-cert-row .mono { overflow-wrap: anywhere; }
 
 /* 계정·권한 > 통합 */
 .aa-main { overflow: auto; }
@@ -2315,13 +2333,14 @@ body.card-dragging, body.card-dragging * { cursor: grabbing !important; user-sel
 .aa-filter { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; cursor: pointer; }
 .aa-result .sr-card { margin-bottom: 10px; }
 /* 서버마다 표가 따로라, 열 너비를 고정해 위아래 카드의 열이 맞도록 한다 */
-.sr-acct.aa-table { width: 100%; table-layout: fixed; }
+.sr-acct.aa-table { width: 100%; min-width: 600px; table-layout: fixed; }
+.aa-table .lg-blocks { flex-wrap: wrap; }
 .sr-acct.aa-table th, .sr-acct.aa-table td { min-width: 0; white-space: normal; overflow-wrap: anywhere; vertical-align: middle; }
-.aa-table th:nth-child(1) { width: 15%; }
-.aa-table th:nth-child(2) { width: 42%; }
+.aa-table th:nth-child(1) { width: 14%; }
+.aa-table th:nth-child(2) { width: 38%; }
 .aa-table th:nth-child(3) { width: 17%; }
-.aa-table th:nth-child(4) { width: 16%; }
-.aa-table th:nth-child(5) { width: 10%; }
+.aa-table th:nth-child(4) { width: 18%; }
+.aa-table th:nth-child(5) { width: 13%; }
 .aa-win th:nth-child(1) { width: 15%; }
 .aa-win th:nth-child(2) { width: 25%; }
 .aa-win th:nth-child(3) { width: 26%; }

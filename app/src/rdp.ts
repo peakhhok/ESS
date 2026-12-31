@@ -14,7 +14,7 @@ export async function rdpCertOk(x: RdpHost): Promise<boolean> {
   const c = await api.rdpCertCheck(x.id);
   if (c.state === "trusted" || c.state === "unchecked") return true;
   const changed = c.state === "changed";
-  const row = (label: string, value: string, mono = false) => h("div", { class: "cert-row" }, h("span", { class: "muted" }, label), h("span", { class: mono ? "mono" : "" }, value));
+  const row = (label: string, value: string, mono = false) => h("div", { class: "rdp-cert-row" }, h("span", { class: "muted" }, label), h("span", { class: mono ? "mono" : "" }, value));
   const body = h("div", {},
     h("p", {}, changed
       ? t("저장해 둔 인증서와 다릅니다. Windows 를 다시 설치했거나 인증서를 새로 만들었다면 정상이지만, 그런 적이 없다면 다른 PC 가 가로채고 있을 수 있습니다. 확실하지 않으면 취소하세요.")
