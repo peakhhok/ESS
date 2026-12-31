@@ -2818,25 +2818,35 @@ pub struct AccountList {
     pub os: Option<String>,
 }
 
+/// What the account page runs: the first part of the check, up to the account table, and who is logged in now. The rest
+/// (a search of the whole disk, the package manager trying an upgrade) shows nothing there and took most of the wait.
+fn account_script() -> String {
+    const UPTO: &str = "echo ESS_STAGE=inventory\n";
+    let end = SCRIPT.find(UPTO).map_or(SCRIPT.len(), |at| at + UPTO.len());
+    let who = SCRIPT[end..].lines().find(|l| l.contains("echo \"ESS_WHO=")).unwrap_or_default();
+    format!("{}{who}\n", &SCRIPT[..end])
+}
+
 pub async fn account_list(server: &Server, key: &KeyEntry, via: &[Hop], sudo_password: Option<&str>, timeouts: Timeouts) -> Result<AccountList> {
     let want_root = server.user == "root" || sudo_password.is_some_and(|p| !p.is_empty());
     let h = connect(server, key, via, timeouts.connect, false).await?;
     let long = Duration::from_secs(240).max(timeouts.command);
+    let script = account_script();
     let res: Result<(String, bool, Admin)> = async {
         // An account whose sudo needs no password (a sandbox, a lab box) is read with administrator rights without asking
         // for one.
         let passwordless = !want_root && matches!(crate::sudo::gate(&h, None, timeouts.command).await, crate::sudo::Gate::Run(_));
         if want_root || passwordless {
             let pw = if want_root { sudo_password } else { None };
-            match run_root(&h, SCRIPT, pw, long).await? {
+            match run_root(&h, &script, pw, long).await? {
                 RootRun::Output(out) => return Ok((out, true, if server.user == "root" { Admin::Root } else { Admin::Sudo })),
                 RootRun::NoAdmin(a) => {
-                    let o = run(&h, "sh -s", lf(SCRIPT).as_bytes(), long).await?;
+                    let o = run(&h, "sh -s", lf(&script).as_bytes(), long).await?;
                     return Ok((o.stdout, false, a));
                 }
             }
         }
-        let o = run(&h, "sh -s", lf(SCRIPT).as_bytes(), long).await?;
+        let o = run(&h, "sh -s", lf(&script).as_bytes(), long).await?;
         Ok((o.stdout, false, Admin::NeedPassword))
     }
     .await;
@@ -2886,6 +2896,16 @@ ESS_SYSCTL=kernel.randomize_va_space 1\nESS_SYSCTL=net.ipv4.ip_forward 1\nESS_NT
 
     fn find<'a>(r: &'a SecurityReport, section: &str, needle: &str) -> Option<&'a Check> {
         r.sections.iter().find(|s| s.id == section)?.checks.iter().find(|c| c.title.contains(needle))
+    }
+
+    #[test]
+    fn the_account_page_runs_only_the_account_part_of_the_check() {
+        let s = account_script();
+        assert!(s.ends_with("echo \"ESS_WHO=$_w ${_r##* }\"; done\n"), "{}", &s[s.len() - 200..]);
+        assert!(s.contains("ESS_ACCT=") && s.contains("ESS_SH=") && s.contains("ESS_AKFILE=") && s.contains("ESS_SUDORULE="));
+        for left_out in ["ESS_SUID_ODD", "ESS_UPG_N", "ESS_LISTEN", "ESS_DBSCRIPT", "find / "] {
+            assert!(!s.contains(left_out), "{left_out}");
+        }
     }
 
     #[test]
