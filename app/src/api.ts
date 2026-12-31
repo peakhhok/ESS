@@ -688,6 +688,8 @@ export interface FirewallStatus {
   raw: string | null;
   /** The tool that writes the rules (Shorewall, CSF, …): ESS then only reads. */
   manager: string | null;
+  /** Ports Docker/Podman publishes (`8080/tcp`): the rules here do not stop them. */
+  docker_ports: string[];
 }
 export type FwAction =
   | { kind: "allow" | "deny"; port: string; proto: "tcp" | "udp" | "any"; from: string | null }

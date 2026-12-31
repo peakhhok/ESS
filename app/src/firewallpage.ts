@@ -21,6 +21,15 @@ function ruleText(allow: boolean, port: string, src: string | null, onTop = fals
     + (src || onTop ? "" : t("\n\n⚠ 차단 규칙은 이미 허용한 규칙보다 뒤에 놓일 수 있어 효과가 없을 수 있습니다."));
 }
 
+/** The published container ports a "deny" of this port and protocol would be expected to close. */
+function dockerHit(published: string[], port: string, proto: string): string[] {
+  const [lo, hi] = port.split(/[-:]/).map(Number);
+  return published.filter((x) => {
+    const [n, p] = x.split("/");
+    return Number(n) >= lo && Number(n) <= (hi ?? lo) && (proto === "any" || proto === p);
+  });
+}
+
 const PRESETS: [string, string, "tcp" | "udp"][] = [
   [t("웹 HTTP 80"), "80", "tcp"], [t("웹 HTTPS 443"), "443", "tcp"], ["MySQL 3306", "3306", "tcp"],
   ["PostgreSQL 5432", "5432", "tcp"], ["Redis 6379", "6379", "tcp"], ["SSH 22", "22", "tcp"],
@@ -189,6 +198,7 @@ export function renderFirewall(container: HTMLElement, ov: Overview) {
     } else if (rawBased && st.backend !== "ufw" && !st.active) {
       statusEl.append(h("div", { class: "muted", style: "font-size:12px" }, t("이 서버는 {0} 를 직접 쓰고 있으며 들어오는 연결 기본이 '허용'입니다. 지금은 아래에 '차단' 규칙이 있을 때 그것만 적용됩니다. '켜기'를 누르면 SSH 포트와 기본 통신(이미 맺은 연결·loopback·ping·DHCP)을 먼저 허용한 뒤 기본을 '차단'으로 바꿉니다. 새 규칙은 목록 맨 위에 놓여 먼저 적용됩니다.", backendName)));
     }
+    if (st.docker_ports.length) statusEl.append(h("div", { class: "callout warn", "data-docker": "1" }, t("Docker 로 연 포트({0})는 방화벽 규칙으로 막히지 않습니다.", st.docker_ports.join(", "))));
     statusEl.append(result);
 
     if (!st.backend) {
@@ -338,8 +348,10 @@ export function renderFirewall(container: HTMLElement, ov: Overview) {
         if (!p) { toast(t("포트를 입력하세요"), "err"); return; }
         if (/[-:]/.test(p) && proto.value === "any") { toast(t("포트 범위는 TCP 또는 UDP 를 골라야 합니다"), "err"); return; }
         const src = from.value.trim() || null;
+        const past = verb.value === "deny" ? dockerHit(st.docker_ports, p, proto.value) : [];
+        const dockerNote = past.length ? "\n\n" + t("⚠ {0} 은 Docker 로 연 포트라 이 규칙으로 막히지 않습니다.", past.join(", ")) : "";
         void apply({ kind: verb.value as "allow" | "deny", port: p, proto: proto.value as "tcp" | "udp" | "any", from: src },
-          ruleText(verb.value === "allow", p + (proto.value === "any" ? "" : "/" + proto.value), src, rawBased));
+          ruleText(verb.value === "allow", p + (proto.value === "any" ? "" : "/" + proto.value), src, rawBased) + dockerNote);
       };
       for (const el of [port, from]) el.addEventListener("keydown", (e) => { if ((e as KeyboardEvent).key === "Enter") go(); });
       statusEl.append(h("div", { class: "fw-add" },

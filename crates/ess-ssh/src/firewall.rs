@@ -97,6 +97,9 @@ pub struct FirewallStatus {
     /// Tools that only shut out addresses that attacked (fail2ban, …).
     #[serde(skip)]
     pub bans: Vec<String>,
+    /// Ports Docker (or rootful Podman) publishes to the network, as `8080/tcp`: the engine hands those to the container
+    /// before the firewall's rules for incoming connections are looked at, so a rule made here does not stop them.
+    pub docker_ports: Vec<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -377,6 +380,11 @@ SSHPORTS='@SSHPORTS@'
 @MANAGERSFN@
 for t in ufw firewall-cmd nft iptables; do command -v $t >/dev/null 2>&1 && echo "ESS_TOOL=$t"; done
 for p in $(ssh_ports); do echo "ESS_SSHPORT=$p"; done
+# `docker ps` only when the daemon already runs (asking a socket-activated one would start it)
+_to=; if command -v timeout >/dev/null 2>&1 && timeout 1 true >/dev/null 2>&1; then _to='timeout 10'; fi
+if command -v docker >/dev/null 2>&1 && { pgrep -x dockerd || pidof dockerd; } >/dev/null 2>&1; then $_to docker ps --format 'ESS_CPORTS={{.Ports}}' 2>/dev/null | head -n 100; fi
+if command -v podman >/dev/null 2>&1 && [ -d /var/lib/containers/storage ]; then $_to podman ps --format 'ESS_CPORTS={{.Ports}}' 2>/dev/null | head -n 100; fi
+if grep -qsE '"iptables"[[:space:]]*:[[:space:]]*false' /etc/docker/daemon.json; then echo ESS_DOCKERNOFW=1; fi
 if command -v ufw >/dev/null 2>&1; then
   echo ESS_UFW_BEGIN; ufw status numbered 2>&1; echo ESS_UFW_END
   echo ESS_UFWV_BEGIN; ufw status verbose 2>&1; echo ESS_UFWV_END
@@ -763,7 +771,18 @@ fn rich_fields(text: &str) -> (String, String, String) {
 }
 
 pub(crate) fn parse_status(out: &str, admin: Admin) -> FirewallStatus {
-    let mut st = FirewallStatus { admin, tools: vec![], backend: None, active: false, default_in: None, ssh_ports: vec![], rules: vec![], note: None, raw: None, input4: vec![], input6: vec![], table4: vec![], table6: vec![], card: None, manager: None, in_use: vec![], idle: vec![], bans: vec![] };
+    let mut st = FirewallStatus { admin, tools: vec![], backend: None, active: false, default_in: None, ssh_ports: vec![], rules: vec![], note: None, raw: None, input4: vec![], input6: vec![], table4: vec![], table6: vec![], card: None, manager: None, in_use: vec![], idle: vec![], bans: vec![], docker_ports: vec![] };
+    // (with `"iptables": false` Docker writes no rules of its own, and the firewall does apply)
+    if !out.lines().any(|l| l == "ESS_DOCKERNOFW=1") {
+        for l in out.lines().filter_map(|l| l.strip_prefix("ESS_CPORTS=")) {
+            for (proto, addr, port) in crate::audit::published_ports(l) {
+                let entry = format!("{port}/{proto}");
+                if !addr.starts_with("127.") && addr != "::1" && !st.docker_ports.contains(&entry) {
+                    st.docker_ports.push(entry);
+                }
+            }
+        }
+    }
     for l in out.lines() {
         if let Some(t) = l.strip_prefix("ESS_TOOL=") {
             st.tools.push(t.trim().to_string());
@@ -954,7 +973,7 @@ pub async fn firewall_status_with(paths: &FwPaths, server: &Server, key: &KeyEnt
         RootRun::Output(o) => parse_status(&o, if server.user == "root" { Admin::Root } else { Admin::Sudo }),
         RootRun::NoAdmin(a) => {
             let note = Some(admin_text(&a));
-            FirewallStatus { admin: a, tools: vec![], backend: None, active: false, default_in: None, ssh_ports: vec![], rules: vec![], note, raw: None, input4: vec![], input6: vec![], table4: vec![], table6: vec![], card: None, manager: None, in_use: vec![], idle: vec![], bans: vec![] }
+            FirewallStatus { admin: a, tools: vec![], backend: None, active: false, default_in: None, ssh_ports: vec![], rules: vec![], note, raw: None, input4: vec![], input6: vec![], table4: vec![], table6: vec![], card: None, manager: None, in_use: vec![], idle: vec![], bans: vec![], docker_ports: vec![] }
         }
     })
 }
@@ -1982,6 +2001,14 @@ mod tests {
         assert!(commands(FwBackend::Firewalld, &FwAction::Reorder { v4: v4(&[c, a, b]), v6: vec![] }).is_err());
         let sum = FwAction::Reorder { v4: v4(&[c, a, b]), v6: v4(&[a6, b6]) }.summary();
         assert_eq!(sum, "규칙 순서 변경: 3306/tcp DENY IN 10.0.0.9 → 22/tcp ALLOW IN Anywhere → 80/tcp ALLOW IN Anywhere", "{sum}");
+    }
+
+    #[test]
+    fn ports_docker_publishes_are_named_unless_docker_leaves_the_firewall_alone() {
+        let ps = "ESS_TOOL=ufw\nESS_CPORTS=0.0.0.0:8080->80/tcp, :::8080->80/tcp, 127.0.0.1:6379->6379/tcp, 9000/tcp\nESS_CPORTS=0.0.0.0:53->53/udp\n";
+        assert_eq!(parse_status(ps, Admin::Root).docker_ports, ["8080/tcp", "53/udp"]);
+        assert!(parse_status(&format!("{ps}ESS_DOCKERNOFW=1\n"), Admin::Root).docker_ports.is_empty());
+        assert!(parse_status("ESS_TOOL=ufw\n", Admin::Root).docker_ports.is_empty());
     }
 
     const UFW_ON: &str = "ESS_TOOL=ufw\nESS_TOOL=iptables\nESS_SSHPORT=22\nESS_SSHPORT=2222\nESS_UFW_BEGIN\nStatus: active\n\n     To                         Action      From\n     --                         ------      ----\n[ 1] 22/tcp                     ALLOW IN    Anywhere\n[ 2] 80/tcp                     ALLOW IN    192.168.0.0/24\n[ 3] 22/tcp (v6)                ALLOW IN    Anywhere (v6)\n[ 4] 53                         DENY IN     10.0.0.5\nESS_UFW_END\nESS_UFWV_BEGIN\nStatus: active\nLogging: on (low)\nDefault: deny (incoming), allow (outgoing), disabled (routed)\nNew profiles: skip\nESS_UFWV_END\n";

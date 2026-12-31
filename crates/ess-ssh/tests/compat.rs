@@ -99,7 +99,7 @@ fn features_work_on_this_distribution() {
 
     // firewall
     match rt.block_on(firewall_status(&server, &key, &[], sudo, t)) {
-        Ok(f) => say(format!("firewall: tools={:?} backend={:?} active={} rules={} ssh_ports={:?} note={:?}", f.tools, f.backend, f.active, f.rules.len(), f.ssh_ports, f.note)),
+        Ok(f) => say(format!("firewall: tools={:?} backend={:?} active={} rules={} ssh_ports={:?} docker_ports={:?} note={:?}", f.tools, f.backend, f.active, f.rules.len(), f.ssh_ports, f.docker_ports, f.note)),
         Err(e) => problems.push(format!("firewall failed: {e}")),
     }
 
