@@ -6,7 +6,7 @@
 import { accessLegend } from "./accesscolor";
 import { isAdmin, probeAdmin } from "./admin";
 import { api, errText, type DirSizes, type FileEntry, type FsMount, type GroupInfo, type GroupsReport, type Listing, type Overview, type SearchHit, type Server } from "./api";
-import { btn, change, failed, frame, head, waiting } from "./opspages";
+import { btn, change, failed, frame, head, loading, settled, waiting } from "./opspages";
 import { t } from "./i18n";
 import { fmtBytes } from "./transfers";
 import { clear, fmtDateTime, h, modal, toast } from "./util";
@@ -95,11 +95,14 @@ export function renderGroups(container: HTMLElement, ov: Overview) {
 
     const load = async () => {
       if (f.server()?.id !== s.id) return;
-      f.main.replaceChildren(head(t("👥 그룹 관리"), s), f.sudo.el, waiting(t("서버에 연결해 읽는 중…")));
+      loading(f, head(t("👥 그룹 관리"), s), f.sudo.el, waiting(t("서버에 연결해 읽는 중…")));
       try {
         rep = await api.groupsList(s.id);
+        if (f.server()?.id !== s.id) return;
+        settled(f);
         paint();
       } catch (e) {
+        if (f.server()?.id === s.id) settled(f, false);
         if (f.server()?.id === s.id) f.main.replaceChildren(head(t("👥 그룹 관리"), s), f.sudo.el, failed(e, () => void load()));
       }
     };

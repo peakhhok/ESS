@@ -77,6 +77,7 @@ export function frame(container: HTMLElement, ov: Overview, page: OpsPage, title
   const f: Frame = { page, main, server, sudo, repaint: paintList };
   const start = (s: Server) => {
     clear(main);
+    settled(f, false);
     sudo.paint(s);
     load(f, s);
   };
@@ -84,6 +85,16 @@ export function frame(container: HTMLElement, ov: Overview, page: OpsPage, title
   const cur = server();
   if (cur) start(cur);
   else main.append(h("div", { class: "page-head" }, h("h2", {}, title)), h("div", { class: "muted lg-pad" }, sub));
+}
+
+/** Reading again what is already on screen keeps it (dimmed) until the answer is there: no blank page, no jump to the top. */
+export function loading(f: Frame, ...view: Node[]): void {
+  if (f.main.dataset.shown) f.main.classList.add("reloading");
+  else f.main.replaceChildren(...view);
+}
+export function settled(f: Frame, ok = true): void {
+  f.main.classList.remove("reloading");
+  if (ok) f.main.dataset.shown = "1"; else delete f.main.dataset.shown;
 }
 
 /** Words from the server that may become a style name on the screen; anything else is shown as "unknown". */
@@ -191,15 +202,16 @@ export function renderServices(container: HTMLElement, ov: Overview) {
     };
     const load = async () => {
       if (f.server()?.id !== s.id) return; // another server was picked: this one's screen is no longer wanted
-      clear(f.main);
-      f.main.append(head(t("🧩 서비스"), s, btn(t("새로 고침"), () => void load()), ), f.sudo.el, waiting(t("서버에 연결해 읽는 중…")));
+      loading(f, head(t("🧩 서비스"), s, btn(t("새로 고침"), () => void load())), f.sudo.el, waiting(t("서버에 연결해 읽는 중…")));
       try {
         rep = await api.servicesList(s.id);
         if (f.server()?.id !== s.id) return;
+        settled(f);
         f.main.replaceChildren(head(t("🧩 서비스"), s, btn(t("새로 고침"), () => void load())), f.sudo.el, body);
         paintBody();
       } catch (e) {
         if (f.server()?.id !== s.id) return;
+        settled(f, false);
         f.main.replaceChildren(head(t("🧩 서비스"), s), failed(e, () => void load()));
       }
     };
@@ -216,7 +228,7 @@ export function renderContainers(container: HTMLElement, ov: Overview) {
     const admin = () => asAdmin;
     const load = async () => {
       if (f.server()?.id !== s.id) return; // another server was picked: this one's screen is no longer wanted
-      f.main.replaceChildren(head(t("🐳 컨테이너"), s, btn(t("새로 고침"), () => void load())), f.sudo.el, waiting(t("서버에 연결해 읽는 중…")));
+      loading(f, head(t("🐳 컨테이너"), s, btn(t("새로 고침"), () => void load())), f.sudo.el, waiting(t("서버에 연결해 읽는 중…")));
       try {
         // as the login account first (a member of the docker group, or its own rootless containers), else as administrator
         asAdmin = false;
@@ -230,9 +242,11 @@ export function renderContainers(container: HTMLElement, ov: Overview) {
           }
         }
         if (f.server()?.id !== s.id) return;
+        settled(f);
         paint();
       } catch (e) {
         if (f.server()?.id !== s.id) return;
+        settled(f, false);
         f.main.replaceChildren(head(t("🐳 컨테이너"), s), failed(e, () => void load()));
       }
     };
@@ -281,7 +295,8 @@ export function renderUpdates(container: HTMLElement, ov: Overview) {
     const off = new Set<string>(); // unchecked ones
     const load = async (refresh: boolean) => {
       if (f.server()?.id !== s.id) return; // another server was picked: this one's screen is no longer wanted
-      f.main.replaceChildren(head(t("⬆ 업데이트"), s), f.sudo.el, waiting(refresh ? t("새 업데이트를 확인하는 중… (몇십 초 걸릴 수 있습니다)") : t("서버에 연결해 읽는 중…")));
+      if (refresh) settled(f, false);
+      loading(f, head(t("⬆ 업데이트"), s), f.sudo.el, waiting(refresh ? t("새 업데이트를 확인하는 중… (몇십 초 걸릴 수 있습니다)") : t("서버에 연결해 읽는 중…")));
       try {
         const listing = api.updatesList(s.id, refresh, null);
         const r = await (refresh ? bgRun(`ops:updates-check:${s.id}`, "updates", t("새 업데이트 확인 — {0}", s.name), listing) : listing);
@@ -290,9 +305,11 @@ export function renderUpdates(container: HTMLElement, ov: Overview) {
         if (refresh && typeof r.admin === "string" && r.admin !== "sudo" && r.admin !== "root") toast(adminText(r.admin), "err");
         rep = r;
         off.clear();
+        settled(f);
         paint();
       } catch (e) {
         if (f.server()?.id !== s.id) return;
+        settled(f, false);
         f.main.replaceChildren(head(t("⬆ 업데이트"), s), failed(e, () => void load(refresh)));
       }
     };
@@ -367,18 +384,20 @@ export function renderSchedules(container: HTMLElement, ov: Overview) {
   frame(container, ov, "schedules", t("⏰ 예약 작업"), t("왼쪽에서 서버를 고르세요."), (f, s) => {
     const load = async () => {
       if (f.server()?.id !== s.id) return; // another server was picked: this one's screen is no longer wanted
-      f.main.replaceChildren(head(t("⏰ 예약 작업"), s, btn(t("새로 고침"), () => void load())), waiting(t("서버에 연결해 읽는 중…")));
+      loading(f, head(t("⏰ 예약 작업"), s, btn(t("새로 고침"), () => void load())), waiting(t("서버에 연결해 읽는 중…")));
       try {
         // with administrator rights every account's crontab is read too, without them what the login account can see
         await probeAdmin(s);
         const r = await api.schedulesList(s.id, !lacksAdmin(s), null);
         if (f.server()?.id !== s.id) return;
         note(f, s, r.admin);
+        settled(f);
         f.main.replaceChildren(head(t("⏰ 예약 작업"), s, btn(t("새로 고침"), () => void load())),
           h("div", { class: "muted ops-desc" }, DESC.schedules()),
           ...reportEls(r.report));
       } catch (e) {
         if (f.server()?.id !== s.id) return;
+        settled(f, false);
         f.main.replaceChildren(head(t("⏰ 예약 작업"), s), failed(e, () => void load()));
       }
     };
@@ -400,15 +419,17 @@ export function renderCerts(container: HTMLElement, ov: Overview) {
   frame(container, ov, "certs", t("🔐 인증서"), t("왼쪽에서 서버를 고르세요."), (f, s) => {
     const load = async () => {
       if (f.server()?.id !== s.id) return;
-      f.main.replaceChildren(head(t("🔐 인증서"), s, btn(t("새로 고침"), () => void load())), waiting(t("서버에 연결해 읽는 중… (몇십 초 걸릴 수 있습니다)")));
+      loading(f, head(t("🔐 인증서"), s, btn(t("새로 고침"), () => void load())), waiting(t("서버에 연결해 읽는 중… (몇십 초 걸릴 수 있습니다)")));
       try {
         await probeAdmin(s);
         const o = await api.certsList(s.id, !lacksAdmin(s), null);
         if (f.server()?.id !== s.id) return;
         note(f, s, o.admin);
+        settled(f);
         paint(o.report, o.admin);
       } catch (e) {
         if (f.server()?.id !== s.id) return;
+        settled(f, false);
         f.main.replaceChildren(head(t("🔐 인증서"), s), failed(e, () => void load()));
       }
     };
@@ -482,7 +503,7 @@ export function renderAccounts(container: HTMLElement, ov: Overview, onReload: (
     const top = (...more: (Node | null)[]) => [head(t("👤 계정 관리"), s, ...more, ctl ? ctl.createButton() : null)];
     const load = async () => {
       if (f.server()?.id !== s.id) return; // another server was picked: this one's screen is no longer wanted
-      f.main.replaceChildren(...top(), f.sudo.el, waiting(t("서버에 연결해 읽는 중…")));
+      loading(f, ...top(), f.sudo.el, waiting(t("서버에 연결해 읽는 중…")));
       if (ctl) await ctl.load();
       try {
         await probeAdmin(s);
@@ -490,10 +511,12 @@ export function renderAccounts(container: HTMLElement, ov: Overview, onReload: (
         if (f.server()?.id !== s.id) return;
         last = r;
         if (ctl) ctl.loadRules(r.accounts, r.privileged);
+        settled(f);
         paint(r);
       } catch (e) {
         if (f.server()?.id !== s.id) return;
         last = null;
+        settled(f, false);
         const mine = ctl ? ctl.rows([], false) : [];
         f.main.replaceChildren(...top(), f.sudo.el, failed(e, () => void load()),
           ...(mine.length && ctl ? [h("div", { class: "sr-card sr-accts va-card" }, h("div", { class: "sr-acct-wrap" }, h("table", { class: "sr-acct va-table" }, h("thead", {}, ctl.head()), h("tbody", {}, ...mine.map((x) => x.tr)))))] : []));

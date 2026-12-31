@@ -582,9 +582,9 @@ ol.steps { margin: 8px 0 8px 18px; padding: 0; font-size: 13px; line-height: 1.6
 .fw-row { display: grid; grid-template-columns: minmax(0, 1.4fr) 70px minmax(0, 1.6fr) 44px; gap: 10px; align-items: center; padding: 6px 10px; border-bottom: 1px solid var(--line); font-size: 13px; }
 .fw-row:last-child { border-bottom: 0; }
 .fw-th { color: var(--muted); font-size: 12px; background: var(--panel-2); }
-.fw-ord { grid-template-columns: 20px 24px minmax(0, 1.4fr) 44px minmax(0, 1.6fr) 112px; column-gap: 8px; }
+.fw-ord { grid-template-columns: 20px 24px minmax(78px, 1.4fr) 44px minmax(0, 1.6fr) 112px; column-gap: 8px; }
 .fw-row > * { min-width: 0; overflow-wrap: anywhere; }
-.fw-row .pill { white-space: nowrap; }
+.fw-row .pill { white-space: nowrap; margin-left: 0; }
 .fw-grip { cursor: grab; color: var(--muted); user-select: none; touch-action: none; text-align: center; font-size: 16px; }
 .fw-btns { display: flex; gap: 2px; justify-content: flex-end; }
 .fw-lift { position: relative; z-index: 5; background: var(--panel-2); box-shadow: 0 4px 14px rgba(0,0,0,.35); cursor: grabbing; }
@@ -1270,6 +1270,8 @@ button.sr-base-i:hover { background: var(--panel-2); }
 
 /* ---- 서버 운영 (서비스·컨테이너·업데이트·예약 작업·계정 목록) ---- */
 .ops-main { padding-bottom: 24px; }
+/* reading again: what was there stays, dimmed only if the server takes a moment */
+.ops-main.reloading > * { opacity: .55; pointer-events: none; transition: opacity .15s .2s; }
 .ops-sudo { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 6px 0 10px; font-size: 12px; }
 .ops-sudo input { min-width: 240px; }
 .ops-table { display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); overflow: hidden; margin-top: 8px; }
