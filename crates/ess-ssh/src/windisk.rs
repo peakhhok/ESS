@@ -72,7 +72,7 @@ pub fn windows_volumes(host: &str, user: &str, password: &str) -> Result<Value, 
 }
 
 pub fn windows_folder(host: &str, user: &str, password: &str, path: &str, measure: bool) -> Result<Value, WinError> {
-    let script = folder_script(path, measure).map_err(|message| WinError { kind: "other", message })?;
+    let script = folder_script(path, measure).map_err(|message| WinError { kind: "other", message, sent: false })?;
     run_script(host, user, password, &script).map_err(|e| {
         let message = if e.message.contains("ESS-NOFOLDER") {
             "그런 폴더가 없습니다".into()
@@ -81,7 +81,7 @@ pub fn windows_folder(host: &str, user: &str, password: &str, path: &str, measur
         } else {
             e.message
         };
-        WinError { kind: e.kind, message }
+        WinError { message, ..e }
     })
 }
 

@@ -57,10 +57,14 @@ pub struct WinError {
     /// "unreachable" | "untrusted" | "denied" | "timeout" | "unsupported" | "other"
     pub kind: &'static str,
     pub message: String,
+    /// The script had been handed to the server when this went wrong. It may have run, all of it (the server finishes a
+    /// script even when the connection is lost).
+    #[serde(skip)]
+    pub sent: bool,
 }
 
 fn fail(kind: &'static str, message: impl Into<String>) -> WinError {
-    WinError { kind, message: message.into() }
+    WinError { kind, message: message.into(), sent: false }
 }
 
 /// Runs on this PC. Only single quotes: it is one argument of `powershell.exe -Command`.
@@ -73,8 +77,12 @@ try {
   foreach ($c in ([string]$in.password).ToCharArray()) { $sec.AppendChar($c) }
   $cred = New-Object Management.Automation.PSCredential -ArgumentList ([string]$in.user), $sec
   $opt = New-PSSessionOption -OpenTimeout 20000 -OperationTimeout 120000 -CancelTimeout 5000
-  $r = Invoke-Command -ComputerName ([string]$in.host) -Port ([int]$in.port) -Credential $cred -Authentication Negotiate -SessionOption $opt -ScriptBlock ([ScriptBlock]::Create([string]$in.script))
-  Out-Line ('ESSWIN-OK ' + [string]($r | Select-Object -Last 1))
+  $s = New-PSSession -ComputerName ([string]$in.host) -Port ([int]$in.port) -Credential $cred -Authentication Negotiate -SessionOption $opt
+  try {
+    Out-Line ('ESSWIN-SENT' + [char]10)
+    $r = Invoke-Command -Session $s -ScriptBlock ([ScriptBlock]::Create([string]$in.script))
+    Out-Line ('ESSWIN-OK ' + [string]($r | Select-Object -Last 1) + [char]10)
+  } finally { Remove-PSSession -Session $s -ErrorAction SilentlyContinue }
 } catch {
   $e = $_
   $o = @{ id = [string]$e.FullyQualifiedErrorId; code = 0; message = [string]$e.Exception.Message }
@@ -145,22 +153,28 @@ fn classify(id: &str, code: i64, message: &str) -> WinError {
     fail(kind, if kind == "other" { format!("{text} [{id}]") } else { text })
 }
 
-/// The marked line in what PowerShell printed.
-fn read_answer(out: &str) -> Result<Value, WinError> {
-    for line in out.lines() {
-        let line = line.trim_start_matches('\u{feff}').trim();
-        if let Some(json) = line.strip_prefix("ESSWIN-OK ") {
-            return serde_json::from_str::<Value>(json)
-                .ok()
-                .filter(Value::is_object)
-                .ok_or_else(|| fail("other", "서버의 응답을 읽지 못했습니다"));
+/// The marked lines in what PowerShell printed. `timed_out`: it had to be stopped.
+fn read_answer(out: &str, timed_out: bool) -> Result<Value, WinError> {
+    let mut sent = false;
+    let answer = || -> Option<Result<Value, WinError>> {
+        for line in out.lines() {
+            let line = line.trim_start_matches('\u{feff}').trim();
+            if line == "ESSWIN-SENT" {
+                sent = true;
+            } else if let Some(json) = line.strip_prefix("ESSWIN-OK ") {
+                return Some(serde_json::from_str::<Value>(json).ok().filter(Value::is_object).ok_or_else(|| fail("other", "서버의 응답을 읽지 못했습니다")));
+            } else if let Some(json) = line.strip_prefix("ESSWIN-ERR ") {
+                return Some(Err(match serde_json::from_str::<Value>(json) {
+                    Ok(v) => classify(v["id"].as_str().unwrap_or(""), v["code"].as_i64().unwrap_or(0), v["message"].as_str().unwrap_or("")),
+                    Err(_) => fail("other", "PowerShell 의 오류를 읽지 못했습니다"),
+                }));
+            }
         }
-        if let Some(json) = line.strip_prefix("ESSWIN-ERR ") {
-            let v: Value = serde_json::from_str(json).map_err(|_| fail("other", "PowerShell 의 오류를 읽지 못했습니다"))?;
-            return Err(classify(v["id"].as_str().unwrap_or(""), v["code"].as_i64().unwrap_or(0), v["message"].as_str().unwrap_or("")));
-        }
-    }
-    Err(fail("other", "PowerShell 이 답을 주지 않았습니다"))
+        None
+    }();
+    answer
+        .unwrap_or_else(|| Err(if timed_out { fail("timeout", "시간 안에 끝나지 않았습니다") } else { fail("other", "PowerShell 이 답을 주지 않았습니다") }))
+        .map_err(|e| WinError { sent, ..e })
 }
 
 /// Is something listening there? Says so quickly and plainly, before PowerShell spends its own long time-outs.
@@ -187,8 +201,9 @@ fn powershell_path() -> String {
     format!("{root}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe")
 }
 
-/// Run PowerShell with `script`, hand it `input` and wait at most `limit`. Returns (exit ok, stdout).
-fn powershell(script: &str, input: &[u8], limit: Duration) -> Result<(bool, String), WinError> {
+/// Run PowerShell with `script`, hand it `input` and wait at most `limit`. Returns (exit ok, stdout); the first is
+/// `None` when it had to be stopped, and then stdout holds what it had printed until then.
+fn powershell(script: &str, input: &[u8], limit: Duration) -> Result<(Option<bool>, String), WinError> {
     let mut cmd = Command::new(powershell_path());
     cmd.args(["-NoProfile", "-NonInteractive", "-Command", script]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
     #[cfg(windows)]
@@ -211,18 +226,18 @@ fn powershell(script: &str, input: &[u8], limit: Duration) -> Result<(bool, Stri
     let start = Instant::now();
     let status = loop {
         match child.try_wait() {
-            Ok(Some(s)) => break s,
+            Ok(Some(s)) => break Some(s.success()),
             Ok(None) if start.elapsed() < limit => std::thread::sleep(Duration::from_millis(50)),
             _ => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err(fail("timeout", "시간 안에 끝나지 않았습니다"));
+                break None;
             }
         }
     };
     let out = reader.join().unwrap_or_default();
     written.map_err(|e| fail("other", format!("PowerShell 에 값을 넘기지 못했습니다: {e}")))?;
-    Ok((status.success(), String::from_utf8_lossy(&out).into_owned()))
+    Ok((status, String::from_utf8_lossy(&out).into_owned()))
 }
 
 fn run_on(host: &str, port: u16, user: &str, password: &str, script: &str) -> Result<Value, WinError> {
@@ -237,8 +252,8 @@ fn run_on(host: &str, port: u16, user: &str, password: &str, script: &str) -> Re
         serde_json::json!({ "host": win_host(host), "port": port, "user": user, "password": password, "script": script }).to_string(),
     );
     let input = Zeroizing::new(B64.encode(request.as_bytes()));
-    let (_, out) = powershell(BOOTSTRAP, input.as_bytes(), Duration::from_secs(180))?;
-    read_answer(&out)
+    let (status, out) = powershell(BOOTSTRAP, input.as_bytes(), Duration::from_secs(180))?;
+    read_answer(&out, status.is_none())
 }
 
 /// Read `q` from the Windows server at `host` with a local account of that server.
@@ -290,7 +305,7 @@ pub fn trust_host(host: &str) -> Result<(), WinError> {
         B64.encode(utf16)
     );
     match powershell(&start, b"", Duration::from_secs(180))? {
-        (true, _) => Ok(()),
+        (Some(true), _) => Ok(()),
         _ => Err(fail("other", "신뢰 대상에 등록하지 못했습니다. 관리자 승인 창에서 '예'를 눌렀는지 확인해 주세요.")),
     }
 }
@@ -308,12 +323,21 @@ mod tests {
 
     #[test]
     fn answers_and_errors_are_read_from_the_marked_line() {
-        let ok = read_answer("WARNING: noise\r\nESSWIN-OK {\"accounts\":[],\"errors\":[]}\r\n").unwrap();
+        let ok = read_answer("WARNING: noise\r\nESSWIN-SENT\nESSWIN-OK {\"accounts\":[],\"errors\":[]}\r\n", false).unwrap();
         assert!(ok["accounts"].is_array());
-        assert_eq!(read_answer("ESSWIN-OK not json").unwrap_err().kind, "other");
-        assert_eq!(read_answer("").unwrap_err().kind, "other");
+        assert_eq!(read_answer("ESSWIN-OK not json", false).unwrap_err().kind, "other");
+        assert_eq!(read_answer("", false).unwrap_err().kind, "other");
+        // whether the script had reached the server decides what may be said about a change
+        let e = read_answer("", true).unwrap_err();
+        assert_eq!((e.kind, e.sent), ("timeout", false));
+        let e = read_answer("ESSWIN-SENT\n", true).unwrap_err();
+        assert_eq!((e.kind, e.sent), ("timeout", true));
+        let lost = read_answer("ESSWIN-SENT\nESSWIN-ERR {\"id\":\"CannotConnect\",\"code\":1,\"message\":\"x\"}", false).unwrap_err();
+        assert_eq!((lost.kind, lost.sent), ("unreachable", true));
+        // the answer counts even when closing the session afterwards hangs
+        assert!(read_answer("ESSWIN-SENT\nESSWIN-OK {}\n", true).is_ok());
         let e = |id: &str, code: i64, msg: &str| {
-            read_answer(&format!("ESSWIN-ERR {}", serde_json::json!({ "id": id, "code": code, "message": msg }))).unwrap_err()
+            read_answer(&format!("ESSWIN-ERR {}", serde_json::json!({ "id": id, "code": code, "message": msg })), false).unwrap_err()
         };
         assert_eq!(e("AccessDenied,PSSessionStateBroken", 5, "액세스가 거부되었습니다").kind, "denied");
         assert_eq!(e("LogonFailure,PSSessionStateBroken", 1326, "x").kind, "denied");

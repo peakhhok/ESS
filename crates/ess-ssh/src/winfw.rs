@@ -215,10 +215,6 @@ pub fn windows_firewall(host: &str, user: &str, password: &str) -> Result<Value,
     run_script(host, user, password, LIST)
 }
 
-fn not_sent(e: &WinError) -> bool {
-    matches!(e.kind, "unreachable" | "untrusted" | "denied" | "unsupported")
-}
-
 /// Why it failed, in the user's words.
 fn reason(message: &str) -> String {
     if message == "ESS-PENDING" {
@@ -251,7 +247,7 @@ pub(crate) fn change_on(port: u16, host: &str, user: &str, password: &str, actio
     let script = change_script(&checked(action)?);
     let answer = match run_script(&script) {
         Ok(a) => a,
-        Err(e) if not_sent(&e) => return Ok(report(ChangeOutcome::NotApplied, format!("접속하지 못해 바꾸지 않았습니다. {}", e.message))),
+        Err(e) if !e.sent => return Ok(report(ChangeOutcome::NotApplied, format!("접속하지 못해 바꾸지 않았습니다. {}", e.message))),
         Err(e) => return Ok(report(ChangeOutcome::AutoRestorePending, format!("서버의 답을 받지 못했습니다. 바뀌었다면 서버가 약 2분 뒤 스스로 되돌립니다. {}", e.message))),
     };
     if answer["ok"] != true {
@@ -269,7 +265,10 @@ pub(crate) fn change_on(port: u16, host: &str, user: &str, password: &str, actio
     Ok(match run_script(&format!("$id = '{id}'\n{KEEP}")) {
         Ok(k) if k["ok"] == true => report(ChangeOutcome::Applied, done_text(action, answer["said"].as_str().unwrap_or(""))),
         Ok(_) => report(ChangeOutcome::RolledBack, "확인이 늦어 서버가 이미 바꾸기 전 상태로 되돌렸습니다."),
-        Err(e) => report(ChangeOutcome::RolledBack, format!("바꾼 뒤 새로 접속할 수 없었습니다. 서버가 약 2분 뒤 스스로 되돌립니다. {}", e.message)),
+        // the confirmation never left this PC: the restore is still armed
+        Err(e) if !e.sent => report(ChangeOutcome::RolledBack, format!("바꾼 뒤 새로 접속할 수 없었습니다. 서버가 약 2분 뒤 스스로 되돌립니다. {}", e.message)),
+        // it may have reached the server, which then keeps the change
+        Err(e) => report(ChangeOutcome::AutoRestorePending, format!("확정 응답을 받지 못했습니다. 확정 전에 끊겼다면 약 2분 뒤 서버가 원래 설정으로 되돌립니다. 방화벽을 다시 확인하세요. {}", e.message)),
     })
 }
 

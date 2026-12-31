@@ -533,7 +533,7 @@ pub(crate) fn fix_on(port: u16, host: &str, user: &str, password: &str, args: &[
     Ok(match ess_core::winrm::run_script_on(host, port, user, password, &script) {
         Ok(answer) => outcome(code, &answer),
         // nothing was sent: the server was not reached, or did not let us in
-        Err(e) if matches!(e.kind, "unreachable" | "untrusted" | "denied" | "unsupported") => report(ChangeOutcome::NotApplied, format!("접속하지 못해 바꾸지 않았습니다. {}", e.message)),
+        Err(e) if !e.sent => report(ChangeOutcome::NotApplied, format!("접속하지 못해 바꾸지 않았습니다. {}", e.message)),
         Err(e) => report(ChangeOutcome::AutoRestorePending, format!("서버의 답을 받지 못해 바뀌었는지 확인하지 못했습니다. 다시 점검해 주세요. {}", e.message)),
     })
 }
