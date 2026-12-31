@@ -1,13 +1,13 @@
 // Closed-network mode on a real Windows PC: what do the app and its WebView2 send out of the machine?
 // Run by .github/workflows/airgap.yml on a throw-away runner: it turns on Windows' connection auditing and the DNS
 // client log, drives the built app over WebView2's debugging port (debug-*.conf.json), and reads the logs back per phase.
-//   node pc-test.cjs <personal exe> <member exe> <out dir>
+//   node pc-test.cjs <personal exe> <member exe> <organization admin exe> <out dir>
 const { spawn, execFileSync } = require("child_process");
 const fs = require("fs");
 const path = require("path");
 const { chromium } = require("playwright-core");
 
-const [personal, member, outDir] = process.argv.slice(2);
+const [personal, member, host, outDir] = process.argv.slice(2);
 fs.mkdirSync(outDir, { recursive: true });
 const PORT = 9222;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -205,10 +205,11 @@ function report(name, from, exe, expectNothing) {
 
 const PW = "Airgap-test-" + Math.random().toString(36).slice(2) + "9!";
 
-async function runPersonal() {
+/** A product with a vault of its own: the personal app, and the organization admin app, which also makes an organization. */
+async function runVault(label, exe, organization) {
   // ---- first run: a new vault, then the switch. Nothing is in closed-network mode before the click.
   let from = new Date();
-  let app = await start(personal);
+  let app = await start(exe);
   let { page } = app;
   const pws = page.locator("input[type=password]");
   await pws.nth(0).fill(PW);
@@ -220,16 +221,25 @@ async function runPersonal() {
   await page.locator(".airgap-switch.on").waitFor({ timeout: 10000 });
   await sleep(30000);
   await stop(app);
-  report("personal: first run, up to the moment the switch is turned on", from, personal, null);
+  report(`${label}: first run, up to the moment the switch is turned on`, from, exe, null);
 
   // ---- closed: start, wait on the lock screen past its 10-minute recheck, unlock, open every page
   from = new Date();
-  app = await start(personal);
+  app = await start(exe);
   page = app.page;
   await sleep(minutes * 60000);
   await page.locator("input[type=password]").first().fill(PW);
   await page.locator("button[type=submit]").click();
   await page.locator(".airgap-switch.on").waitFor({ timeout: 60000 });
+  if (organization) {
+    // an organization starts taking members' sign-ins as soon as it is made: that listens, and must send nothing
+    const made = await invoke(page, "org_call", { op: "create", args: { name: "airgap", root_username: "airgapadmin" } });
+    const link = made.ok ? await invoke(page, "org_call", { op: "link_status", args: {} }) : made;
+    say(`   organization: ${made.ok ? "made" : made.e.slice(0, 120)}, listening on ${link.ok ? link.v.listening : "?"}`);
+    if (!link.ok || !link.v.listening) failed = true;
+    await page.reload();
+    await page.locator(".shell").first().waitFor({ timeout: 60000 });
+  }
   await tour(page, (m) => say(`   ${m}`));
   // what the user sees (WebView2 showing a warning bar over the page would not be in a page screenshot)
   try {
@@ -245,18 +255,18 @@ async function runPersonal() {
   const out = await page.evaluate(() => new Promise((r) => { const i = new Image(); i.onload = () => r("loaded"); i.onerror = () => r("refused"); i.src = "https://example.com/favicon.ico"; setTimeout(() => r("no answer"), 8000); }));
   say(`   an image from the internet, asked for by the page: ${out}`);
   if (out === "loaded") failed = true;
-  await twice(personal);
+  await twice(exe);
   // a second window, which WebView2 only makes when its arguments match the first one's
   const second = await invoke(page, "open_window");
   say(`   second window: ${second.ok ? second.v : second.e.slice(0, 120)}`);
   if (!second.ok) failed = true;
   await sleep(3 * 60000);
   await stop(app);
-  report("personal: closed-network mode", from, personal, true);
+  report(`${label}: closed-network mode`, from, exe, true);
 
   // ---- control: the switch off and one update check, to see that the measure sees it
   from = new Date();
-  app = await start(personal);
+  app = await start(exe);
   page = app.page;
   await page.locator("input[type=password]").first().fill(PW);
   await page.locator("button[type=submit]").click();
@@ -266,7 +276,7 @@ async function runPersonal() {
   say(`   control check_update: ${r.ok ? "answered" : r.e.slice(0, 120)}`);
   await sleep(15000);
   await stop(app);
-  report("personal: control (mode off, one update check)", from, personal, false);
+  report(`${label}: control (mode off, one update check)`, from, exe, false);
 }
 
 async function runMember() {
@@ -294,10 +304,10 @@ async function runMember() {
 (async () => {
   auditOn();
   try {
-    await together(personal);
-    await together(member);
-    await runPersonal();
+    for (const exe of [personal, member, host]) await together(exe);
+    await runVault("personal", personal, false);
     await runMember();
+    await runVault("organization admin", host, true);
   } catch (e) {
     failed = true;
     say(`FAIL: ${e.stack || e}`);
