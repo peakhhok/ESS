@@ -1664,7 +1664,9 @@ pre.folded { max-height: none !important; overflow: hidden !important; }
 .nm-resize.nm-resize-b { bottom: -6px; left: 20px; right: 20px; height: 12px; width: auto; background: none; cursor: ns-resize; }
 .nm-resize-r::before, .nm-resize-b::before { display: none; }
 .nm-ghost { position: fixed; z-index: 9999; pointer-events: none; padding: 4px 8px; border: 1px solid var(--accent, var(--t-line-4c8dff)); border-radius: 6px; background: var(--panel, var(--t-bg-161b22)); font-size: 12px; }
-.nm-empty { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); text-align: center; color: var(--muted, var(--t-fg-8b93a1)); pointer-events: none; }
+.nm-canvas { container-type: inline-size; }
+/* centred on what is seen (the drawing area is wider than a small window) */
+.nm-empty { position: absolute; left: 50cqw; width: max-content; max-width: 90cqw; top: 50%; transform: translate(-50%, -50%); text-align: center; color: var(--muted, var(--t-fg-8b93a1)); pointer-events: none; }
 .nm-panel { width: 280px; flex: none; border: 1px solid var(--border, var(--t-line-3a3f4b)); border-radius: 8px; padding: 10px 12px; overflow: auto; display: flex; flex-direction: column; gap: 8px; }
 .nm-f { display: flex; flex-direction: column; gap: 2px; }
 .nm-f input, .nm-f textarea { width: 100%; box-sizing: border-box; }
@@ -2178,8 +2180,8 @@ body.srv-sorting { cursor: grabbing; user-select: none; }
 .gd-table th, .gd-table td:not(:first-child) { white-space: nowrap; }
 /* long owner:group names wrap instead of pushing the last columns out of the card, and the name stays readable */
 .gd-table td:first-child { min-width: 16ch; }
-.gd-table:not(.gd-hits) td:nth-child(3):not(.wd td) { white-space: normal; min-width: 14ch; }
-.sr-card:has(> .gd-table) { overflow-x: auto; }
+.sr-card:has(> .gd-table) { overflow-x: auto; container-type: inline-size; }
+@container (max-width: 900px) { .gd-table:not(.gd-hits) td:nth-child(3):not(.wd td) { white-space: normal; min-width: 14ch; } }
 /* 컨테이너: 상태와 포트 칸을 넓게 */
 .ops-row.ops-ct { grid-template-columns: 14px minmax(180px, 1.4fr) minmax(130px, 1fr) minmax(150px, 1fr) auto; }
 @container (max-width: 860px) { .ops-row.ops-ct { grid-template-columns: 14px 1fr; } }
