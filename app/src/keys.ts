@@ -5,45 +5,9 @@ import { t } from "./i18n";
 let ov: Overview;
 let reload: () => Promise<void>;
 
-export function renderKeys(container: HTMLElement, overview: Overview, onReload: () => Promise<void>, back?: () => void) {
-  ov = overview;
-  reload = onReload;
-  clear(container);
-  const active = ov.keys.filter((k) => k.retired_at === null);
-  const retired = ov.keys.filter((k) => k.retired_at !== null);
-  const page = h("div", { class: "page" },
-    h("h1", {}, t("🗝 키 보관함")),
-    h("div", { class: "toolbar" },
-      back ? h("button", { class: "btn", onclick: back }, t("← 계정 관리")) : null,
-      h("button", { class: "btn primary", onclick: () => void generateDialog() }, t("＋ 새 키 생성")),
-      h("button", { class: "btn", onclick: () => void importDialog() }, t("기존 키 가져오기")),
-      h("button", { class: "btn", onclick: () => void passwordDialog() }, t("＋ 비밀번호 등록")),
-      h("button", { class: "btn", title: t("서버를 골라 새 키로 교체합니다"), onclick: () => void rotateDialog() }, t("🔄 키 회전…")),
-      h("button", { class: "btn", title: t("회전하고 남은 옛 키를 며칠 보관한 뒤 지울지"), onclick: () => void retiredDialog() }, t("🗄 퇴역 키 보관 설정")),
-    ),
-    active.length === 0 ? h("div", { class: "callout" }, t("아직 키가 없습니다. 새로 만들거나, 서버에서 이미 쓰고 있는 키를 가져오세요 (현재 Ed25519 키만 지원).")) : null,
-    keySearch(),
-    ...active.map(card),
-    retired.length ? h("h3", { style: "margin:22px 0 10px" }, t("퇴역한 키")) : null,
-    retired.length ? h("div", { class: "sub" }, retentionText()) : null,
-    ...retired.map(card),
-  );
-  container.append(page);
-}
-
 /** The reveal / rotate dialogs of a password entry, for the screens that show it next to a server (계정 목록). */
 export function passwordEntryActions(k: KeyInfo, overview: Overview, onReload: () => Promise<void>) {
   return { reveal: () => { ov = overview; reload = onReload; return revealDialog(k); }, rotate: () => { ov = overview; reload = onReload; return rotatePasswordDialog(k); } };
-}
-
-/** A filter box, shown once the list is long enough to need one (per-server keys add up). */
-function keySearch(): HTMLElement | null {
-  if (ov.keys.length < 8) return null;
-  const q = h("input", { type: "search", placeholder: t("키 이름·지문으로 찾기"), class: "keysearch", oninput: () => {
-    const v = q.value.trim().toLowerCase();
-    document.querySelectorAll<HTMLElement>(".keycard").forEach((el) => { el.style.display = !v || (el.dataset.q ?? "").includes(v) ? "" : "none"; });
-  } }) as HTMLInputElement;
-  return h("div", { class: "keysearch-row" }, q, h("span", { class: "hint" }, t("키 {0}개", ov.keys.length)));
 }
 
 const DAY = 86_400;
@@ -123,15 +87,6 @@ function card(k: KeyInfo): HTMLElement {
     canDelete ? icon("🗑", t("삭제"), "danger", () => void deleteDialog(k)) : null);
 }
 
-async function generateDialog() {
-  const label = h("input", { type: "text", placeholder: t("예: prod-fleet"), value: "" });
-  const choice = await modal(t("새 Ed25519 키 생성"), h("div", {}, field(t("이름"), label, t("공개키는 서버의 authorized_keys 에 직접 넣어야 합니다."))),
-    [{ label: t("취소"), kind: "ghost" }, { label: t("생성"), kind: "primary", run: async () => {
-      try { await api.generateKey(label.value); await reload(); toast(t("키를 만들었습니다")); } catch (e) { toast(errText(e), "err"); return false; }
-    } }]);
-  void choice;
-}
-
 async function importDialog() {
   const label = h("input", { type: "text", placeholder: t("예: legacy-deploy") });
   const text = h("textarea", { placeholder: "-----BEGIN OPENSSH PRIVATE KEY-----\n…", spellcheck: false, class: "mono", rows: 6 });
@@ -149,17 +104,6 @@ async function importDialog() {
       await reload(); toast(t("키를 가져왔습니다"));
     } catch (e) { toast(errText(e), "err"); return false; }
   } }]);
-}
-
-async function passwordDialog() {
-  const label = h("input", { type: "text", placeholder: t("예: 사무실 NAS 비밀번호") });
-  const pass = h("input", { type: "password", autocomplete: "off" });
-  await modal(t("비밀번호 등록"), h("div", {},
-    field(t("이름"), label, t("서버를 추가할 때 이 이름으로 고릅니다.")),
-    field(t("계정 비밀번호"), pass)),
-    [{ label: t("취소"), kind: "ghost" }, { label: t("저장"), kind: "primary", run: async () => {
-      try { await api.addPassword(label.value, pass.value); pass.value = ""; await reload(); toast(t("비밀번호를 등록했습니다")); } catch (e) { toast(errText(e), "err"); return false; }
-    } }]);
 }
 
 async function changePasswordDialog(k: KeyInfo) {

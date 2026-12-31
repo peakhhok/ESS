@@ -17,6 +17,7 @@ use ess_core::model::{Hop, KeyEntry, Server};
 use ess_core::{Error, Result};
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
+use crate::ops::block;
 
 /// Groups whose members may use `sudo` on almost every distribution.
 const ADMIN_GROUPS: [&str; 3] = ["sudo", "wheel", "admin"];
@@ -65,12 +66,6 @@ if [ -r /etc/login.defs ]; then while read -r k v _; do [ "$k" = GID_MIN ] && um
 echo "$umin"
 echo ESS_END
 "#;
-
-fn block<'a>(out: &'a str, name: &str) -> Vec<&'a str> {
-    let mut it = out.lines().skip_while(|l| l.trim_end() != name);
-    it.next();
-    it.take_while(|l| !l.starts_with("ESS_")).collect()
-}
 
 fn is_login_shell(shell: &str) -> bool {
     let s = shell.trim();

@@ -251,10 +251,6 @@ export function contextMenu(x: number, y: number, entries: MenuEntry[]): void {
   buttons.find((b) => !b.disabled)?.focus();
 }
 
-export function closeContextMenu() {
-  closeMenu?.();
-}
-
 /** A block of text from a server: the first lines, then "나머지 N줄 보기" that opens the rest (nothing is cut off). */
 export function foldedPre(text: string, cls: string, keep = 5): HTMLElement {
   const lines = text.split("\n");
@@ -285,4 +281,13 @@ export function foldedLines(lines: string[], cls: string, keep = 5): HTMLElement
     btn.textContent = open ? t("접기") : t("나머지 {0}줄 보기", rows.length - keep);
   });
   return h("div", { class: "fold-wrap" }, box, btn);
+}
+
+/** "3일 전" style age of a unix time. */
+export function ago(unix: number): string {
+  const s = Math.max(0, Math.floor(Date.now() / 1000) - unix);
+  if (s < 60) return t("방금");
+  if (s < 3600) return t("{0}분 전", Math.floor(s / 60));
+  if (s < 86400) return t("{0}시간 전", Math.floor(s / 3600));
+  return t("{0}일 전", Math.floor(s / 86400));
 }

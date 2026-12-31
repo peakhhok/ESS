@@ -960,7 +960,6 @@ export interface OrgNewMember { username: string; initial_password: string }
 export interface OrgAccess { account: string; ok: boolean; created: boolean; message: string }
 export interface AffectedServer { id: string; name: string }
 export interface OrgSync { results: OrgAccess[]; in_line: boolean; leftovers?: string[]; ready?: string[]; note?: string | null }
-export type OrgSudo = { sudo_password?: string | null; use_login_password?: boolean };
 
 export const api = {
   /** Which product this is: "personal", "host" (organization administrator) or "member" (organization client). */
@@ -990,7 +989,6 @@ export const api = {
   addPassword: (label: string, password: string) => invoke<void>("add_password", { label, password }),
   setPassword: (id: string, password: string) => invoke<void>("set_password", { id, password }),
   passwordRotate: (keyId: string, policy: PasswordPolicy, sudoPassword: string | null) => invoke<PasswordRotationReport>("password_rotate", { keyId, policy, sudoPassword }),
-  passwordPolicySet: (keyId: string, policy: PasswordPolicy | null) => invoke<void>("password_policy_set", { keyId, policy }),
   vaultAcctList: (serverId: string) => invoke<VaultAccount[]>("vaultacct_list", { serverId }),
   vaultAcctAddKeyOnly: (serverId: string, user: string, policy: PasswordPolicy | null) => invoke<VaultAccount>("vaultacct_add_keyonly", { serverId, user, policy }),
   vaultAcctAdd: (serverId: string, user: string, password: string, note: string, policy: PasswordPolicy | null) => invoke<VaultAccount>("vaultacct_add", { serverId, user, password, note, policy }),
@@ -1076,9 +1074,6 @@ export const api = {
   netlabGraph: () => invoke<NetlabGraph>("netlab_graph"),
   netlabPing: (from: string, to: string) => invoke<NetlabPing>("netlab_ping", { from, to }),
   netlabSolution: () => invoke<{ device: string; commands: string[] }[]>("netlab_solution"),
-  consoleSave: (device: Console) => invoke<Console[]>("console_save", { device }),
-  consoleDelete: (id: string) => invoke<Console[]>("console_delete", { id }),
-  consoleOpen: (sessionId: string, consoleId: string) => invoke<void>("console_open", { sessionId, consoleId }),
   consoleOpenNow: (sessionId: string, device: Console) => invoke<void>("console_open_now", { sessionId, device }),
   terminalBreak: (id: string) => invoke<void>("terminal_break", { id }),
   sandboxStatus: () => invoke<WslStatus>("sandbox_status"),

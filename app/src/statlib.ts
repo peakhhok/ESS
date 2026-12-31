@@ -55,7 +55,3 @@ export function bar(pct: number, cls = grade(pct), label?: string): HTMLElement 
   return h("div", { class: `st-bar ${cls}`, title: label ?? fmtPct(pct) }, h("div", { class: "fill", style: `width:${Math.max(0, Math.min(100, pct)).toFixed(1)}%` }));
 }
 
-export function card(title: string, ...kids: (Node | null)[]): HTMLElement {
-  return h("div", { class: "st-card" }, h("div", { class: "st-ct" }, title), ...kids);
-}
-

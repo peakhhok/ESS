@@ -1610,7 +1610,6 @@ dependencies = [
  "serde_json",
  "sha1 0.10.7",
  "sha2 0.10.9",
- "ssh-key 0.6.7",
  "tauri",
  "tauri-build",
  "tauri-plugin-dialog",
@@ -1709,7 +1708,6 @@ dependencies = [
  "serialport",
  "sha2 0.10.9",
  "tempfile",
- "thiserror 1.0.69",
  "tokio",
  "zeroize",
 ]

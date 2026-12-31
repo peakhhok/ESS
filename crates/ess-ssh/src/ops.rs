@@ -36,7 +36,7 @@ pub(crate) fn marker_last(out: &str, name: &str) -> Option<String> {
 }
 
 /// Lines between a `ESS_X` marker line and the next `ESS_` marker line.
-fn block<'a>(out: &'a str, name: &str) -> Vec<&'a str> {
+pub(crate) fn block<'a>(out: &'a str, name: &str) -> Vec<&'a str> {
     let mut it = out.lines().skip_while(|l| l.trim_end() != name);
     it.next();
     it.take_while(|l| !l.starts_with("ESS_")).collect()

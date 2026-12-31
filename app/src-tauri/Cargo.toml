@@ -49,7 +49,6 @@ tokio = { version = "1", features = ["net", "io-util", "macros", "rt-multi-threa
 tempfile = "3"
 data-encoding = "2"
 rcgen = { version = "0.13", default-features = false, features = ["ring", "pem"] }
-ssh-key = "0.6"
 
 # Lock when Windows locks the screen or sleeps (src/winlock.rs).
 [target.'cfg(windows)'.dependencies]

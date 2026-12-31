@@ -7,7 +7,7 @@ import { createBoard, type Card } from "./board";
 import { band, distChart, trendChart } from "./dashcharts";
 import { edition } from "./edition";
 import { loadOrgForDashboard, orgDoorCard, orgGoTab, orgIsHost, orgIssuedCard, orgTodoItems } from "./orgpage";
-import { clear, fmtDate, h } from "./util";
+import { ago, clear, fmtDate, h } from "./util";
 import { fmtUptime } from "./statlib";
 import { t, tr } from "./i18n";
 
@@ -24,15 +24,6 @@ const OLD_BACKUP_DAYS = 30;
 
 const scoreClass = (n: number) => (n >= 90 ? "good" : n >= 70 ? "info" : n >= 40 ? "warn" : "bad");
 const scoreLabel = (n: number) => (n >= 90 ? t("양호") : n >= 70 ? t("보통") : n >= 40 ? t("주의") : t("위험"));
-
-/** "3일 전" style age of a unix time. */
-function ago(unix: number): string {
-  const s = Math.max(0, Math.floor(Date.now() / 1000) - unix);
-  if (s < 60) return t("방금");
-  if (s < 3600) return t("{0}분 전", Math.floor(s / 60));
-  if (s < DAY) return t("{0}시간 전", Math.floor(s / 3600));
-  return t("{0}일 전", Math.floor(s / DAY));
-}
 
 function hhmm(unix: number): string {
   const d = new Date(unix * 1000);

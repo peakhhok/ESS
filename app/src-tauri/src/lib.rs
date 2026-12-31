@@ -1191,16 +1191,6 @@ fn diagram_save(state: State<AppState>, diagram: ess_core::Diagram) -> R<ess_cor
 }
 
 #[tauri::command]
-fn console_save(state: State<AppState>, device: ess_core::Console) -> R<Vec<ess_core::Console>> {
-    state.svc.save_console(&device).map_err(e)
-}
-
-#[tauri::command]
-fn console_delete(state: State<AppState>, id: String) -> R<Vec<ess_core::Console>> {
-    state.svc.delete_console(&id).map_err(e)
-}
-
-#[tauri::command]
 fn rdp_save(state: State<AppState>, host: ess_core::RdpInput) -> R<Vec<ess_core::RdpInfo>> {
     let list = state.svc.save_rdp(&host).map_err(e)?;
     state.svc.activity("rdp", &format!("원격 데스크톱 항목을 저장했습니다: {}", host.name.trim().chars().take(80).collect::<String>()), None);
@@ -1513,15 +1503,6 @@ fn rdp_window_grow(window: tauri::Window, width: i32, height: i32) -> R<()> {
 async fn rdp_embed_close_window(app: AppHandle, window: tauri::Window) -> R<()> {
     let label = window.label().to_string();
     on_ui(&app, move || rdp_embed::close_window(&label)).await
-}
-
-/// Open the serial port of a console device in a terminal. Same event stream (`terminal-<id>`) and same
-/// `terminal_write` / `terminal_close` as an SSH terminal; nothing is recorded or installed on the device.
-#[tauri::command]
-async fn console_open(app: AppHandle, window: tauri::Window, state: State<'_, AppState>, session_id: String, console_id: String) -> R<()> {
-    let dev = state.svc.console(&console_id).map_err(e)?;
-    own_terminal(&app, &window, &session_id);
-    open_console(app, state.svc.clone(), session_id, dev).await
 }
 
 /// Connect to a serial port straight away from the settings typed in the quick-connect box; nothing is saved.
@@ -2126,13 +2107,6 @@ async fn password_rotate(
         blocking(move || s.password_rotation_finish(&id, None)).await?;
     }
     Ok(PasswordRotationReport { ok: false, resumed: plan.resumed, servers: rows, pending: !drop_pending })
-}
-
-/// The rules of a password entry (`None` removes them).
-#[tauri::command]
-async fn password_policy_set(state: State<'_, AppState>, key_id: String, policy: Option<ess_core::pwpolicy::PasswordPolicy>) -> R<()> {
-    let svc = state.svc.clone();
-    blocking(move || svc.password_policy_set(&key_id, policy)).await
 }
 
 #[derive(serde::Serialize)]
@@ -4343,7 +4317,6 @@ pub fn run() {
             serial_ports,
             diagram_get,
             diagram_save,
-            console_save,
             netlab_list,
             netlab_start,
             netlab_exec,
@@ -4353,7 +4326,6 @@ pub fn run() {
             netlab_solution,
             netlab_graph,
             netlab_ping,
-            console_delete,
             rdp_save,
             rdp_delete,
             rdp_connect,
@@ -4374,7 +4346,6 @@ pub fn run() {
             win_folder,
             win_firewall,
             win_firewall_change,
-            console_open,
             console_open_now,
             terminal_break,
             sandbox_status,
@@ -4447,7 +4418,6 @@ pub fn run() {
             dir_sizes,
             vaultacct_login_method,
             password_rotate,
-            password_policy_set,
             password_reveal,
             vaultacct_list,
             vaultacct_add,

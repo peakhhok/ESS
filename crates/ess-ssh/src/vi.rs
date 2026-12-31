@@ -6,8 +6,7 @@
 //! This module detects that state (read-only) and can create a tiny `~/.vimrc` that leaves
 //! compatible mode. It never overwrites an existing config.
 
-use crate::conn::connect;
-use crate::cwd::lf;
+use crate::cwd::{exec, lf};
 use crate::executor::{check_ok, run, Output};
 use crate::Timeouts;
 use ess_core::model::{Hop, KeyEntry, Server};
@@ -150,13 +149,6 @@ pub enum VimrcOutcome {
     Absent,
     /// The file exists but is not exactly what we created: left alone.
     ChangedByUser,
-}
-
-async fn exec(server: &Server, key: &KeyEntry, via: &[Hop], script: &str, timeouts: Timeouts) -> Result<Output> {
-    let h = connect(server, key, via, timeouts.connect, false).await?;
-    let out = run(&h, "sh -s", lf(script).as_bytes(), timeouts.command).await;
-    let _ = h.disconnect(russh::Disconnect::ByApplication, "", "en").await;
-    out
 }
 
 fn outcome(out: Output, what: &str, map: &[(&str, VimrcOutcome)]) -> Result<VimrcOutcome> {

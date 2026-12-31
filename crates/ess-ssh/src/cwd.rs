@@ -123,7 +123,7 @@ if [ -f "$f" ] && grep -qF -- '{BEGIN}' "$f"; then echo ESS_YES; else echo ESS_N
     )
 }
 
-async fn exec(server: &Server, key: &KeyEntry, via: &[Hop], script: &str, timeouts: Timeouts) -> Result<Output> {
+pub(crate) async fn exec(server: &Server, key: &KeyEntry, via: &[Hop], script: &str, timeouts: Timeouts) -> Result<Output> {
     let h = connect(server, key, via, timeouts.connect, false).await?;
     let out = run(&h, "sh -s", lf(script).as_bytes(), timeouts.command).await;
     let _ = h.disconnect(russh::Disconnect::ByApplication, "", "en").await;

@@ -63,9 +63,6 @@ export function setSandboxMenuOn(on: boolean) {
   window.dispatchEvent(new Event("ess-menu-changed"));
 }
 
-/** How many sandboxes are running, for the language-change and quit warnings. */
-export const sandboxRunning = () => installed.filter((i) => i.running).length;
-
 async function refreshState() {
   try { wsl = await api.sandboxStatus(); } catch { wsl = { state: "error", version: "", can_name_install: false, detail: "", windows: true }; }
   try { installed = wsl.state === "ready" ? await api.sandboxInstalled() : []; } catch { installed = []; }

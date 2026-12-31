@@ -10,17 +10,14 @@ import { t } from "./i18n";
 export const AIRGAP_KEY = "ess.airgap";
 export const airgapRemembered = () => { try { return localStorage.getItem(AIRGAP_KEY) === "1"; } catch { return false; } };
 let on = false;
-const listeners: Array<() => void> = [];
 
 export const isAirgap = () => on;
-export const onAirgapChange = (f: () => void) => void listeners.push(f);
 
 export function setAirgap(v: boolean) {
   if (on === v) return;
   on = v;
   try { localStorage.setItem(AIRGAP_KEY, v ? "1" : "0"); } catch { /* not saved */ }
   document.body.classList.toggle("airgap", v);
-  listeners.forEach((f) => f());
 }
 
 export const airgapTip = () => t("폐쇄망 모드가 켜져 있어 쓸 수 없습니다 (인터넷이 필요한 기능)");

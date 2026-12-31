@@ -108,7 +108,7 @@ pub(crate) fn sh_c(script: &str) -> String {
     format!("sh -c '{}'", script.replace('\'', r"'\''"))
 }
 
-fn between<'a>(text: &'a str, begin: &str, end: &str) -> Vec<&'a str> {
+pub(crate) fn between<'a>(text: &'a str, begin: &str, end: &str) -> Vec<&'a str> {
     let mut inside = false;
     let mut out = Vec::new();
     for l in text.lines() {

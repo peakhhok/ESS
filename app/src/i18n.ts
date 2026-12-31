@@ -48,9 +48,6 @@ export function t(ko: string, ...args: (string | number)[]): string {
   return args.length === 0 ? s : s.replace(/\{(\d+)\}/g, (m, i) => (args[Number(i)] !== undefined ? String(args[Number(i)]) : m));
 }
 
-/** Korean sentences used with `t()` that are not translated yet (for the check script and the console). */
-export const untranslated = (ko: string): boolean => !(ko in EN);
-
 // ---- text made by the backend ----------------------------------------------------------------------
 // The Rust side builds sentences such as `format!("{} 외 {}개", …)` and sends them to the screen. Their
 // Korean templates are in `i18n-en.ts` too (generated from app/i18n/en/rust.json), with `{0}`, `{1}` …

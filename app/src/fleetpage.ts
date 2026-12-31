@@ -5,7 +5,7 @@
 import { createBoard, type Card } from "./board";
 import { api, errText, type Grade, type Overview, type ReportNote, type SecurityReport, type Server } from "./api";
 import { adjusted, nkey, primeSecurityReport, problem, waives, type NoteMap } from "./securitypage";
-import { clear, fmtDateTime, h } from "./util";
+import { ago, clear, fmtDateTime, h } from "./util";
 import { t, tr } from "./i18n";
 
 /** How many servers are read at the same time. */
@@ -28,14 +28,6 @@ const DAY = 86400;
 
 /** A grade counted in the picture: findings the user marked as false alarms or accepted risks are left out. */
 const counts = (r: Result, sectionId: string, title: string, grade: Grade) => !(problem(grade) && waives(r.notes.get(nkey(sectionId, title))));
-
-function ago(unix: number): string {
-  const s = Math.max(0, Math.floor(Date.now() / 1000) - unix);
-  if (s < 60) return t("방금");
-  if (s < 3600) return t("{0}분 전", Math.floor(s / 60));
-  if (s < DAY) return t("{0}시간 전", Math.floor(s / 3600));
-  return t("{0}일 전", Math.floor(s / DAY));
-}
 
 const notesOf = async (id: string): Promise<NoteMap> => {
   try {

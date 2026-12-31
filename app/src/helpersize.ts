@@ -5,7 +5,6 @@ import { t } from "./i18n";
 
 const KEY = "ess.helperHeight";
 export const HELPER_MIN = 90;
-export const HELPER_STD = 142;
 
 const read = (): number | null => {
   try { const v = Number(localStorage.getItem(KEY)); return Number.isFinite(v) && v >= HELPER_MIN ? v : null; } catch { return null; }

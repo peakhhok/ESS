@@ -37,7 +37,6 @@ export interface EditorTarget {
 /** Discards the open editor without asking (the vault locked, or the server connection is gone). */
 let closeNow: (() => void) | null = null;
 export const discardEditor = () => closeNow?.();
-export const editorOpen = () => closeNow !== null;
 
 // ---- language by file name -------------------------------------------------------------------
 

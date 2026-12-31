@@ -16,6 +16,7 @@ use ess_core::model::{Hop, KeyEntry, Server};
 use ess_core::{Error, Result};
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
+use crate::sshd::{after, between};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -437,22 +438,6 @@ if command -v firewall-cmd >/dev/null 2>&1; then
 fi
 "#,
     )
-}
-
-fn between<'a>(text: &'a str, begin: &str, end: &str) -> Vec<&'a str> {
-    let mut inside = false;
-    let mut out = Vec::new();
-    for l in text.lines() {
-        let t = l.trim_end();
-        if t == begin {
-            inside = true;
-        } else if t == end {
-            inside = false;
-        } else if inside {
-            out.push(l);
-        }
-    }
-    out
 }
 
 /// A table / chain name as nft prints it (no quoting needed, nothing a shell would treat specially).
@@ -1693,12 +1678,6 @@ fn rollback_payload(paths: &FwPaths) -> String {
 
 fn has(out: &str, marker: &str) -> bool {
     out.lines().any(|l| l.trim() == marker)
-}
-
-fn after(out: &str, marker: &str) -> String {
-    let mut it = out.lines().skip_while(|l| l.trim() != marker);
-    it.next();
-    it.filter(|l| !l.starts_with("ESS_")).collect::<Vec<_>>().join("\n").trim().to_string()
 }
 
 fn refusal(out: &str) -> Option<String> {

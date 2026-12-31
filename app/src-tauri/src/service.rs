@@ -1009,25 +1009,6 @@ impl Service {
         Ok(())
     }
 
-    /// Save (or, with `None`, remove) the rules a password entry follows.
-    pub fn password_policy_set(&self, id: &str, policy: Option<ess_core::pwpolicy::PasswordPolicy>) -> Result<()> {
-        if let Some(p) = &policy {
-            p.validate()?;
-        }
-        let label = self.with_vault_mut(|v| {
-            let k = v.data.keys.iter_mut().find(|k| k.id == id).ok_or_else(|| Error::NotFound(format!("key {id}")))?;
-            if !k.is_password() {
-                return Err(Error::Invalid("this entry is a key, not a password".into()));
-            }
-            k.policy = policy;
-            let label = k.label.clone();
-            v.save(&self.path)?;
-            Ok(label)
-        })?;
-        self.activity("key", &format!("비밀번호 규칙을 저장했습니다: {label}"), None);
-        Ok(())
-    }
-
     /// Show a stored password: only after the vault (master) password is typed again. Returns the current password
     /// and, when a rotation was interrupted, the pending one. The value is never written to the activity log.
     pub fn password_reveal(&self, id: &str, master_password: &str) -> Result<(zeroize::Zeroizing<String>, Option<zeroize::Zeroizing<String>>)> {
@@ -2167,27 +2148,6 @@ impl Service {
     }
 
     // ---- 스위치 (console devices) --------------------------------------------------------
-
-    pub fn console(&self, id: &str) -> Result<ess_core::Console> {
-        self.with_vault(|v| v.data.console(id).cloned().ok_or_else(|| Error::NotFound("console device".into())))
-    }
-
-    /// Add (empty `id`) or change a console device. Returns the whole list.
-    pub fn save_console(&self, c: &ess_core::Console) -> Result<Vec<ess_core::Console>> {
-        self.with_vault_mut(|v| {
-            v.data.save_console(c)?;
-            v.save(&self.path)?;
-            Ok(v.data.consoles.clone())
-        })
-    }
-
-    pub fn delete_console(&self, id: &str) -> Result<Vec<ess_core::Console>> {
-        self.with_vault_mut(|v| {
-            v.data.delete_console(id);
-            v.save(&self.path)?;
-            Ok(v.data.consoles.clone())
-        })
-    }
 
     // ---- 원격 데스크톱 (mstsc) -----------------------------------------------------------
 

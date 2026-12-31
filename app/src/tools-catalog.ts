@@ -115,4 +115,3 @@ export const TOOL_GROUPS: { title: string; tools: Tool[] }[] = [
   ] },
 ];
 
-export const TOOL_COMMANDS: string[] = TOOL_GROUPS.flatMap((g) => g.tools.map((t) => t.cmd));
