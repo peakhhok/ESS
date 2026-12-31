@@ -9,7 +9,7 @@
 
 use crate::sshd::{report, ChangeOutcome, ChangeReport};
 use base64::{engine::general_purpose::STANDARD as B64, Engine};
-use ess_core::winrm::{run_script, WinError, WINRM_PORT};
+use ess_core::winrm::{run_script, run_script_on, WinError, WINRM_PORT};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::net::IpAddr;
@@ -243,8 +243,13 @@ fn done_text(action: &WinFwAction, said: &str) -> String {
 
 /// Make one change and confirm it over a new connection.
 pub fn windows_firewall_change(host: &str, user: &str, password: &str, action: &WinFwAction) -> Result<ChangeReport, String> {
+    change_on(WINRM_PORT, host, user, password, action)
+}
+
+pub(crate) fn change_on(port: u16, host: &str, user: &str, password: &str, action: &WinFwAction) -> Result<ChangeReport, String> {
+    let run_script = |script: &str| run_script_on(host, port, user, password, script);
     let script = change_script(&checked(action)?);
-    let answer = match run_script(host, user, password, &script) {
+    let answer = match run_script(&script) {
         Ok(a) => a,
         Err(e) if not_sent(&e) => return Ok(report(ChangeOutcome::NotApplied, format!("접속하지 못해 바꾸지 않았습니다. {}", e.message))),
         Err(e) => return Ok(report(ChangeOutcome::AutoRestorePending, format!("서버의 답을 받지 못했습니다. 바뀌었다면 서버가 약 2분 뒤 스스로 되돌립니다. {}", e.message))),
@@ -261,7 +266,7 @@ pub fn windows_firewall_change(host: &str, user: &str, password: &str, action: &
     if id.is_empty() || !id.chars().all(|c| c.is_ascii_hexdigit()) {
         return Ok(report(ChangeOutcome::AutoRestorePending, "서버의 답을 읽지 못했습니다. 서버가 약 2분 뒤 스스로 되돌립니다."));
     }
-    Ok(match run_script(host, user, password, &format!("$id = '{id}'\n{KEEP}")) {
+    Ok(match run_script(&format!("$id = '{id}'\n{KEEP}")) {
         Ok(k) if k["ok"] == true => report(ChangeOutcome::Applied, done_text(action, answer["said"].as_str().unwrap_or(""))),
         Ok(_) => report(ChangeOutcome::RolledBack, "확인이 늦어 서버가 이미 바꾸기 전 상태로 되돌렸습니다."),
         Err(e) => report(ChangeOutcome::RolledBack, format!("바꾼 뒤 새로 접속할 수 없었습니다. 서버가 약 2분 뒤 스스로 되돌립니다. {}", e.message)),

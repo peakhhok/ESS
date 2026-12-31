@@ -520,13 +520,17 @@ fn outcome(code: &str, answer: &Value) -> ChangeReport {
 
 /// Apply one fix offered by the report. `args` = the remedy's `args` with the chosen values.
 pub fn windows_fix(host: &str, user: &str, password: &str, args: &[String]) -> Result<ChangeReport, String> {
+    fix_on(ess_core::winrm::WINRM_PORT, host, user, password, args)
+}
+
+pub(crate) fn fix_on(port: u16, host: &str, user: &str, password: &str, args: &[String]) -> Result<ChangeReport, String> {
     let script = script(args)?;
     let code = args[0].as_str();
     // turning NetBIOS off would cut a connection that finds the server by its NetBIOS name
     if code == "W-20" && !(host.contains('.') || host.contains(':')) {
         return Ok(report(ChangeOutcome::NotApplied, "ESS 가 이 서버를 짧은 이름으로 접속하고 있어, NetBIOS 를 끄면 접속이 끊길 수 있습니다. 서버 편집에서 IP 주소로 바꾼 뒤 다시 해 주세요."));
     }
-    Ok(match ess_core::winrm::run_script(host, user, password, &script) {
+    Ok(match ess_core::winrm::run_script_on(host, port, user, password, &script) {
         Ok(answer) => outcome(code, &answer),
         // nothing was sent: the server was not reached, or did not let us in
         Err(e) if matches!(e.kind, "unreachable" | "untrusted" | "denied" | "unsupported") => report(ChangeOutcome::NotApplied, format!("접속하지 못해 바꾸지 않았습니다. {}", e.message)),

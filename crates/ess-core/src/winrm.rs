@@ -252,6 +252,12 @@ pub fn run_script(host: &str, user: &str, password: &str, script: &str) -> Resul
     run_on(host, WINRM_PORT, user, password, script)
 }
 
+/// [`run_script`] on another port: the tests put a relay that breaks the connection in front of WinRM.
+#[doc(hidden)]
+pub fn run_script_on(host: &str, port: u16, user: &str, password: &str, script: &str) -> Result<Value, WinError> {
+    run_on(host, port, user, password, script)
+}
+
 /// The script that adds one server to this PC's `TrustedHosts`, keeping what is there. `host` has passed
 /// [`host_is_sane`], so it cannot end the quotes around it.
 fn trust_script(host: &str) -> String {

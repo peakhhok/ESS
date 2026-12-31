@@ -1,0 +1,39 @@
+name: Windows connection cuts
+
+# Changes a Windows server (the throw-away runner) while the connection is broken at each step. Slow, so run by hand.
+on:
+  workflow_dispatch:
+
+jobs:
+  cut:
+    name: ${{ matrix.image }} / ${{ matrix.test }}
+    runs-on: ${{ matrix.image }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [windows-2022, windows-2025]
+        test: [a_windows_server_finishes_the_script, a_connection_lost_during_a_windows_firewall_change, a_connection_lost_during_a_windows_report_fix]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Turn on WinRM and make a test account
+        shell: powershell
+        run: |
+          Enable-PSRemoting -SkipNetworkProfileCheck -Force
+          New-ItemProperty -Path HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System -Name LocalAccountTokenFilterPolicy -Value 1 -PropertyType DWord -Force | Out-Null
+          Set-Item WSMan:\localhost\Client\TrustedHosts -Value '' -Force
+          $password = 'Ess!' + [guid]::NewGuid().ToString('N').Substring(0, 10)
+          Write-Output "::add-mask::$password"
+          New-LocalUser -Name esstest -Password (ConvertTo-SecureString $password -AsPlainText -Force) | Out-Null
+          Add-LocalGroupMember -SID 'S-1-5-32-544' -Member esstest
+          $route = Get-NetRoute -DestinationPrefix '0.0.0.0/0' | Sort-Object RouteMetric | Select-Object -First 1
+          $addr = (Get-NetIPAddress -InterfaceIndex $route.InterfaceIndex -AddressFamily IPv4 | Select-Object -First 1).IPAddress
+          "ESS_WINRM_TEST_ADDR=$addr" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "ESS_WINRM_TEST_USER=esstest" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "ESS_WINRM_TEST_PASSWORD=$password" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+      - name: Cut the connection
+        env:
+          ESS_WINRM_TEST_FIX: "1"
+        run: cargo test -p ess-ssh --lib ${{ matrix.test }} -- --ignored --nocapture --test-threads=1

@@ -129,3 +129,6 @@ impl Default for Timeouts {
         Self { connect: Duration::from_secs(10), command: Duration::from_secs(30) }
     }
 }
+
+#[cfg(test)]
+mod wincut_tests;
