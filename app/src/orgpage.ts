@@ -1284,7 +1284,7 @@ async function paintRecordings(body: HTMLElement, v: OrgView) {
     };
     needleBox.addEventListener("input", paint);
     paint();
-    const pick = await modal(`${res.member} · ${res.server_name} · ${fmtDateTime(res.started)}`, h("div", { style: "min-width:min(720px,80vw)" },
+    const pick = await modal(`${res.member} · ${res.server_name} · ${fmtDateTime(res.started)}`, h("div", {},
       h("p", { class: "hint" }, [
         t("접속 주소: {0}", res.source || "-"),
         t("인증서 일련번호: {0}", res.cert_serial != null ? String(res.cert_serial) : "-"),
@@ -1292,7 +1292,7 @@ async function paintRecordings(body: HTMLElement, v: OrgView) {
       ].join(" · ")),
       res.cut ? h("p", { class: "hint" }, t("기록이 커서 앞부분만 보여 줍니다. ‘텍스트로 내보내기’에는 전체가 들어갑니다.")) : null,
       h("div", { class: "rotbar" }, needleBox, count), pre),
-      [{ label: t("삭제"), kind: "danger" }, { label: t("복사"), kind: "ghost" }, { label: t("텍스트로 내보내기…"), kind: "ghost" }, { label: t("닫기"), kind: "primary" }]);
+      [{ label: t("삭제"), kind: "danger" }, { label: t("복사"), kind: "ghost" }, { label: t("텍스트로 내보내기…"), kind: "ghost" }, { label: t("닫기"), kind: "primary" }], { wide: true });
     if (pick === 1) return void (await copyText(res.text, t("기록을 복사했습니다")));
     if (pick === 2) return void (await exportRec(r));
     if (pick === 0) {
