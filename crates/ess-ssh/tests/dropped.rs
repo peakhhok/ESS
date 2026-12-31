@@ -393,6 +393,9 @@ fn a_connection_lost_while_saving_a_sudo_rule_leaves_sudo_sound_and_tells_the_tr
     let id = format!("tcut{}", std::process::id() % 100000);
     let rule = SudoRule { id: id.clone(), who: fx.sshd.user.clone(), run_as: "root".into(), nopasswd: false, noexec: false, commands: vec!["/usr/bin/id".into()], note: String::new() };
     let file = format!("/etc/sudoers.d/essrule-{id}");
+    // some machines (CI runners) already have a file that `visudo -c` complains about: only a change for the worse counts
+    let visudo = |args: &[&str]| Command::new("visudo").args(args).output().unwrap().status.success();
+    let was_sound = visudo(&["-c"]);
     let mut wrong = Vec::new();
     let mut cuts = 0;
     for at in cut::ALL {
@@ -405,7 +408,7 @@ fn a_connection_lost_while_saving_a_sudo_rule_leaves_sudo_sound_and_tells_the_tr
             }
             cuts += 1;
             let there = std::path::Path::new(&file).exists();
-            let sound = Command::new("visudo").arg("-c").output().unwrap().status.success();
+            let sound = visudo(&["-c"]) == was_sound && (!there || visudo(&["-cf", &file]));
             let truthful = match r.as_ref().map(|r| r.outcome) {
                 Ok(ChangeOutcome::Applied) => there,
                 Ok(ChangeOutcome::NotApplied | ChangeOutcome::RolledBack) => !there,
