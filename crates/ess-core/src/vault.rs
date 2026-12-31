@@ -18,6 +18,7 @@
 use crate::crypto::{self, derive_kek, KdfParams, RecoveryKey, Sealed, SecretKey, SALT_LEN};
 use crate::error::{Error, Result};
 use crate::model::VaultData;
+use crate::newer::Newer;
 use base64::{engine::general_purpose::STANDARD as B64, Engine};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -64,6 +65,8 @@ pub struct Vault {
     pub data: VaultData,
     /// A workspace vault lives in memory only: it never reaches the disk and has no password to change.
     ephemeral: bool,
+    /// Fields a newer version stored that this one does not have: written back on save (see [`crate::newer`]).
+    newer: Option<Newer>,
 }
 
 impl Vault {
@@ -137,6 +140,7 @@ impl Vault {
             },
             data: VaultData::default(),
             ephemeral: false,
+            newer: None,
         };
         Ok((vault, recovery.to_display()))
     }
@@ -157,7 +161,12 @@ impl Vault {
         let body_aad = aad(&file.meta.magic, file.meta.version, &file.meta.kdf, "body");
         let plain = crypto::open(&dek, &body_aad, &file.body)?;
         let data: VaultData = serde_json::from_slice(&plain).map_err(|e| Error::Format(format!("vault data unreadable (line {}, column {}, {:?})", e.line(), e.column(), e.classify())))?; // never the serde text: it can quote values
-        Ok(Self { dek, meta: file.meta, data, ephemeral: false })
+        // (what this version writes for what it read is only compared against, never kept unless there is a difference)
+        let newer = match (serde_json::from_slice(&plain), serde_json::to_value(&data)) {
+            (Ok(read), Ok(known)) => Newer::find(read, known),
+            _ => None,
+        };
+        Ok(Self { dek, meta: file.meta, data, ephemeral: false, newer })
     }
 
     pub fn open(bytes: &[u8], password: &str) -> Result<Self> {
@@ -186,7 +195,14 @@ impl Vault {
         if self.ephemeral {
             return Err(Error::Invalid("the temporary workspace is not saved".into()));
         }
-        let plain = crypto::json_zeroizing(&self.data)?;
+        let plain = match &self.newer {
+            None => crypto::json_zeroizing(&self.data)?,
+            Some(newer) => {
+                let mut now = serde_json::to_value(&self.data)?;
+                newer.restore(&mut now);
+                crypto::json_zeroizing(&now)?
+            }
+        };
         let body_aad = aad(&self.meta.magic, self.meta.version, &self.meta.kdf, "body");
         let body = crypto::seal(&self.dek, &body_aad, &plain)?;
         Ok(serde_json::to_vec_pretty(&FileRepr { meta: self.meta.clone(), body })?)
@@ -410,5 +426,43 @@ mod tests {
     #[test]
     fn empty_password_rejected() {
         assert!(Vault::create_with_params("", KdfParams::insecure_fast_for_tests()).is_err());
+    }
+
+    /// A vault saved by a newer version keeps what this one does not know, through changes and saves.
+    #[test]
+    fn what_a_newer_version_stored_survives_saving_here() {
+        let (mut v, _) = Vault::create_with_params("a-long-password", KdfParams::insecure_fast_for_tests()).unwrap();
+        for name in ["one", "two"] {
+            v.data.add_ask_login_server(name, "10.0.0.1", 22, vec![]).unwrap();
+        }
+        let line = |at| crate::model::ChangeRecord { at, server_id: "s".into(), server_name: "s".into(), kind: "sshd".into(), summary: "x".into(), outcome: "applied".into(), detail: String::new(), revert: None };
+        v.data.history = vec![line(1), line(2)];
+        // write it the way a newer version would: extra fields at the top, in the settings, on servers and on a history line
+        let mut newer = serde_json::to_value(&v.data).unwrap();
+        newer["snippets"] = serde_json::json!([{"id": "n1"}]);
+        newer["settings"]["density"] = "compact".into();
+        newer["servers"][0]["icon"] = "db".into();
+        newer["servers"][1]["icon"] = "web".into();
+        newer["history"][1]["by"] = "kim".into();
+        v.data = VaultData::default();
+        let body_aad = aad(&v.meta.magic, v.meta.version, &v.meta.kdf, "body");
+        let body = crypto::seal(&v.dek, &body_aad, &serde_json::to_vec(&newer).unwrap()).unwrap();
+        let file = serde_json::to_vec(&FileRepr { meta: v.meta.clone(), body }).unwrap();
+
+        let mut here = Vault::open(&file, "a-long-password").unwrap();
+        here.data.servers.remove(0); // removed here: its extra field must not bring it back
+        here.data.servers[0].name = "renamed".into();
+        here.data.history.push(line(3));
+        here.data.settings.auto_lock_secs = 60;
+        let saved = Vault::open(&here.to_bytes().unwrap(), "a-long-password").unwrap();
+        let plain = crypto::open(&saved.dek, &body_aad, &Vault::parse(&here.to_bytes().unwrap()).unwrap().body).unwrap();
+        let got: serde_json::Value = serde_json::from_slice(&plain).unwrap();
+        assert_eq!(got["snippets"], newer["snippets"]);
+        assert_eq!(got["settings"]["density"], "compact");
+        assert_eq!(got["settings"]["auto_lock_secs"], 60);
+        assert_eq!(got["servers"].as_array().unwrap().len(), 1);
+        assert_eq!((got["servers"][0]["name"].as_str(), got["servers"][0]["icon"].as_str()), (Some("renamed"), Some("web")));
+        assert_eq!(got["history"][1]["by"], "kim");
+        assert_eq!(got["history"].as_array().unwrap().len(), 3);
     }
 }

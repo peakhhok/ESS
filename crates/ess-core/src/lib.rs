@@ -26,6 +26,7 @@ pub mod sandbox;
 pub mod scenarios;
 pub mod sesslog;
 pub mod vault;
+mod newer;
 pub mod vuln;
 pub mod winrm;
 
