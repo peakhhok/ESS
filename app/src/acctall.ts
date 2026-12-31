@@ -14,7 +14,7 @@ import { loginMethodsOf, slimRules, type LoginMethods } from "./loginmethods";
 import { openAccountOn } from "./opspages";
 import { chooseWinServer, osKind, osTabs, useOsHooks, winEdit, type OsHooks, type OsKind } from "./winpage";
 import { roleTags, sudoModeOfRoles } from "./roles";
-import { clear, fmtDateTime, h, toast } from "./util";
+import { clear, fmtDateTime, h, toast, drawInParts } from "./util";
 import { t, tr } from "./i18n";
 
 /** How many servers are read at the same time. */
@@ -428,7 +428,7 @@ export function renderAcctAll(container: HTMLElement, ov: Overview, hooks: OsHoo
       cards: all.flatMap(({ s, e, rows }) => {
         const mine = rows.filter(matches);
         if (!mine.length) return [];
-        return [card(s.name, detailOf(e.os ?? s.host, mine.length, e.at), "",
+        return [() => card(s.name, detailOf(e.os ?? s.host, mine.length, e.at), "",
           [t("계정"), t("계정정보"), t("sudo · 권한"), t("로그인 방식"), t("마지막 로그인")],
           mine.map((r) => clickRow(s.name, r.name, !!r.flags.length, () => { openAccountOn(s.id, r.system ? null : r.name); gotoAccounts(); },
             [h("span", {}, h("b", {}, r.name), flagMark(r.flags)), infoCell(r), roleCell(r), loginCell(r, ov.keys), lastCell(r)])))];
@@ -447,14 +447,19 @@ export function renderAcctAll(container: HTMLElement, ov: Overview, hooks: OsHoo
       cards: all.flatMap(({ s, e, rows }) => {
         const mine = rows.filter(winMatches);
         if (!mine.length) return [];
-        return [card(s.name, detailOf(s.host, mine.length, e.at), " aa-win",
+        return [() => card(s.name, detailOf(s.host, mine.length, e.at), " aa-win",
           [t("계정"), t("설명"), t("그룹·권한"), t("상태"), t("암호"), t("마지막 로그인")],
           mine.map((r) => clickRow(s.name, r.a.name, !!r.flags.length, () => { chooseWinServer(s.id); gotoAccounts(); }, winCells(r))))];
       }),
     };
   };
 
+  // one card per server, drawn as the list is scrolled (hundreds of servers at once held the window for a second)
+  const CARDS = 20;
+  let drawn = () => 0;
   const paintTable = () => {
+    const before = drawn();
+    drawn = () => 0;
     clear(table);
     const { any, cards } = windows ? windowsCards() : linuxCards();
     if (!any) {
@@ -465,7 +470,8 @@ export function renderAcctAll(container: HTMLElement, ov: Overview, hooks: OsHoo
       table.append(h("div", { class: "muted lg-pad" }, queryFingerprint ? t("이 공개키가 등록된 계정을 읽은 범위에서는 찾지 못했습니다. (지문 {0})", queryFingerprint) : t("조건에 맞는 계정이 없습니다.")));
       return;
     }
-    table.append(...cards);
+    // drawn again (a scan under way, a filter): as many as before, so the list stays where it was scrolled to
+    drawn = drawInParts(table, cards, (card) => card(), CARDS, Math.max(CARDS, before));
   };
 
   const paint = () => { paintControls(); paintSide(); paintFilters(); paintTable(); };

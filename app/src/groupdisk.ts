@@ -9,7 +9,7 @@ import { api, errText, type DirSizes, type FileEntry, type FsMount, type GroupIn
 import { btn, change, failed, frame, head, loading, settled, waiting } from "./opspages";
 import { t } from "./i18n";
 import { fmtBytes } from "./transfers";
-import { clear, fmtDateTime, h, modal, toast } from "./util";
+import { clear, fmtDateTime, h, modal, toast, drawInParts } from "./util";
 
 // ---- 그룹 관리 -----------------------------------------------------------------------------------------------------
 
@@ -250,6 +250,8 @@ async function diskPage(main: HTMLElement, current: () => Server | null, s: Serv
 
   const th = (label: string, key: SortKey, cls = "") => h("th", { class: `gd-th ${cls}`, onclick: () => { chosen = true; if (sort === key) desc = !desc; else { sort = key; desc = key !== "name"; } paintTable(); } }, label + (sort === key ? (desc ? " ▼" : " ▲") : ""));
 
+  const ROWS = 500;
+  let drawnView = "", drawn = () => 0;
   const paintTable = () => {
     if (!listing || finding) return;
     const m = measured.get(cwd);
@@ -265,7 +267,7 @@ async function diskPage(main: HTMLElement, current: () => Server | null, s: Serv
     rows.sort((a, b) => (sort === "name" && !desc ? Number(b.is_dir) - Number(a.is_dir) : 0) || (desc ? -cmp(a, b) : cmp(a, b)));
     const max = Math.max(1, ...rows.map((e) => sizeOf(e) ?? 0));
     const total = rows.reduce((n, e) => n + (sizeOf(e) ?? 0), 0);
-    const tr = rows.map((e) => {
+    const rowOf = (e: FileEntry): HTMLElement => {
       const canOpen = e.is_dir && e.access !== "none";
       const canEdit = !e.is_dir && !e.is_symlink && e.access !== "none" && e.size <= MAX_EDIT;
       const label = `${e.is_dir ? "📁" : e.is_symlink ? "🔗" : "📄"} ${e.name}`;
@@ -282,12 +284,19 @@ async function diskPage(main: HTMLElement, current: () => Server | null, s: Serv
         h("td", { class: "mono" }, owner || group ? `${owner}:${group}` : ""),
         h("td", { class: "gd-sz" }, h("div", { class: "gd-szbar", style: `width:${sz === null ? 0 : Math.max(1, Math.round((sz / max) * 100))}%` }), h("span", { class: `mono${partial.has(e.name) ? " warn" : ""}`, title: partial.has(e.name) ? t("읽을 수 없는 부분이 있어 실제보다 적게 나올 수 있습니다") : "" }, szText)),
         h("td", { class: "muted small" }, e.modified ? fmtDateTime(e.modified) : ""));
-    });
+    };
+    // the same folder in the same order: draw as many rows as before, so the list stays where it was scrolled to
+    const view = `${cwd} ${sort} ${desc}`;
+    const marked = mark ? rows.findIndex((e) => e.name === mark) + 1 : 0;
+    const first = Math.max(ROWS, marked, view === drawnView ? drawn() : 0);
+    const tbody = h("tbody", {}, ...(rows.length ? [] : [h("tr", {}, h("td", { colspan: "5", class: "muted lg-pad" }, t("비어 있습니다")))]));
+    drawnView = view;
+    drawn = drawInParts(tbody, rows, rowOf, ROWS, first);
     table.replaceChildren(
       h("div", { class: "muted small gd-sum" }, t("{0}개 항목", rows.length), sizes.size ? ` · ${t("합계 {0}", fmtBytes(total))}` : "", listing.hidden ? ` · ${t("{0}개는 너무 많아 보이지 않습니다", listing.hidden)}` : ""),
       h("div", { class: "sr-card" }, h("table", { class: "gd-table" },
         h("thead", {}, h("tr", {}, th(t("이름"), "name"), h("th", {}, t("권한")), h("th", {}, t("소유자:그룹")), th(t("용량"), "size"), th(t("수정"), "mtime"))),
-        h("tbody", {}, ...(tr.length ? tr : [h("tr", {}, h("td", { colspan: "5", class: "muted lg-pad" }, t("비어 있습니다")))])))));
+        tbody)));
   };
 
   const showFolder = (on: boolean) => { crumbs.classList.toggle("hidden", !on); tools.classList.toggle("hidden", !on); };

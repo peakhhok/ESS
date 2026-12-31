@@ -1,7 +1,7 @@
 // 디스크 관리 of a Windows server: volumes, physical disks and a walk through the folders (owner, access, size),
 // read over WinRM with the account saved for the entry. Reading only, like the Linux page.
 import { api, errText, type RdpHost, type WinError, type WinFolder, type WinFolderEntry, type WinVolumes } from "./api";
-import { clear, fmtDateTime, h } from "./util";
+import { clear, fmtDateTime, h, drawInParts } from "./util";
 import { fmtBytes } from "./transfers";
 import { winFailure } from "./winmanage";
 import { t } from "./i18n";
@@ -142,6 +142,8 @@ export function createWinDisk(hooks: { edit: (x: RdpHost) => void }) {
     return disks ? [bars, disks] : [bars];
   }
 
+  const ROWS = 500;
+  let drawnView = "", drawn = () => 0;
   function folderView(x: RdpHost, e: Entry): HTMLElement[] {
     if (!e.folder && !e.reading && !e.folderError) return [];
     const crumbs = h("div", { class: "gd-crumbs" });
@@ -177,11 +179,17 @@ export function createWinDisk(hooks: { edit: (x: RdpHost) => void }) {
         h("td", { class: "gd-sz" }, h("div", { class: "gd-szbar", style: `width:${r.size === null ? 0 : Math.max(1, Math.round((r.size / max) * 100))}%` }), h("span", { class: `mono${r.partial ? " warn" : ""}`, title: r.partial ? t("읽을 수 없는 부분이 있어 실제보다 적게 나올 수 있습니다") : "" }, r.size === null ? (r.dir && e.sizing ? "…" : "—") : `${r.partial ? "≥ " : ""}${fmtBytes(r.size)}`)),
         h("td", { class: "muted small" }, r.modified > 0 ? fmtDateTime(r.modified) : ""));
     };
+    // the same folder in the same order: draw as many rows as before, so the list stays where it was scrolled to
+    const view = `${x.id} ${e.path} ${e.sort}`;
+    const tbody = h("tbody", {}, ...(rows.length ? [] : [h("tr", {}, h("td", { colspan: "5", class: "muted lg-pad" }, t("비어 있습니다")))]));
+    const first = Math.max(ROWS, view === drawnView ? drawn() : 0);
+    drawnView = view;
+    drawn = drawInParts(tbody, rows, tr, ROWS, first);
     out.push(
       h("div", { class: "muted small gd-sum" }, t("{0}개 항목", rows.length), f.more ? ` · ${t("{0}개는 너무 많아 보이지 않습니다", f.more)}` : ""),
       h("div", { class: "sr-card wd-scroll" }, h("table", { class: "gd-table" },
         h("thead", {}, h("tr", {}, th(t("이름"), "name"), h("th", {}, t("소유자")), h("th", {}, t("권한")), th(t("용량"), "size"), th(t("수정"), "modified"))),
-        h("tbody", {}, ...(rows.length ? rows.map(tr) : [h("tr", {}, h("td", { colspan: "5", class: "muted lg-pad" }, t("비어 있습니다")))])))));
+        tbody)));
     return out;
   }
 

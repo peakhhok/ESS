@@ -1,5 +1,5 @@
 import { api, errText, type FileEntry, type Listing, type LocalListing, type LocalRoots, type SearchResult } from "./api";
-import { clear, contextMenu, field, h, modal, toast, type MenuEntry } from "./util";
+import { clear, drawInParts, contextMenu, field, h, modal, toast, type MenuEntry } from "./util";
 import { fmtBytes, startDownload, startPanelUpload } from "./transfers";
 import { applyHashes, byName, compareLists, countVerdicts, hashCandidates, listSig, type CmpEntry, type Counts, type Verdict } from "./foldercmp";
 
@@ -728,8 +728,8 @@ function render() {
     refocusSearch(searchIn);
     return;
   }
-  for (const item of mergeRows(entries, cmp?.ghostsServer)) {
-    if ("ghost" in item) { list.append(ghostRow(item.ghost)); continue; }
+  const rowOf = (item: Row<FileEntry>): HTMLElement => {
+    if ("ghost" in item) return ghostRow(item.ghost);
     const e = item.e;
     const cv = cmp?.verdicts.get(e.name);
     const row = h("div", {
@@ -752,8 +752,9 @@ function render() {
       h("span", { class: "fsize muted" }, cmpMark(cv, "server"), e.is_dir ? "" : fmtBytes(e.size)),
       showPerms ? h("span", { class: "fsub muted mono", title: e.mode !== null ? t("권한 {0}", e.mode.toString(8).padStart(3, "0")) : "" },
         h("span", { class: "fmode" }, modeText(e)), " ", h("span", { class: "fowner" }, ownerText(e)), " ", h("span", { class: "ftime" }, fmtTime(e.modified))) : null);
-    list.append(row);
-  }
+    return row;
+  };
+  serverDrawn = drawRows(list, mergeRows(entries, cmp?.ghostsServer), rowOf, serverDrawn, scrollKey(st));
   if (!st.loading && entries.length === 0 && !st.error) list.append(h("div", { class: "fmsg muted" }, t("비어 있는 폴더입니다. 파일을 끌어다 놓으면 올라갑니다.")));
   serverPane.append(list);
   restoreScroll(st, list);
@@ -763,6 +764,15 @@ function render() {
     h("span", {}, st.loading ? t("불러오는 중…") : t("{0}개 항목{1}{2} · 끌어다 놓으면 업로드", entries.length, st.listing?.hidden ? t(" (+{0}개 생략)", st.listing.hidden) : "", sel.length ? t(" · {0}개 선택", sel.length) : ""))));
   if (dropHint !== null) serverPane.classList.add("dropping");
   refocusSearch(searchIn);
+}
+
+/** Rows of a folder, in parts. The same folder drawn again keeps as many rows as before (and so the scroll position). */
+const ROWS = 500;
+type Drawn = { key: string; count: () => number };
+let serverDrawn: Drawn = { key: "", count: () => 0 };
+let localDrawn: Drawn = { key: "", count: () => 0 };
+function drawRows<T>(list: HTMLElement, rows: T[], make: (row: T) => Node, last: Drawn, key: string): Drawn {
+  return { key, count: drawInParts(list, rows, make, ROWS, key === last.key ? Math.max(ROWS, last.count()) : ROWS) };
 }
 
 /** Same folder (or same search) as the last drawing: keep the scroll position; somewhere else: start at the top. */
@@ -977,8 +987,9 @@ function renderLocal() {
       else if (e.key === "Backspace" && l?.parent) { e.preventDefault(); void localGo(l.parent); }
       else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "a") { e.preventDefault(); local.selected = new Set((l?.entries ?? []).map((x) => x.name)); renderLocal(); }
     } });
-  for (const item of mergeRows(localSorted(), cmp?.ghostsLocal, local.desc)) {
-    if ("ghost" in item) { list.append(ghostRow(item.ghost)); continue; }
+  const rows = mergeRows(localSorted(), cmp?.ghostsLocal, local.desc);
+  const rowOf = (item: (typeof rows)[number]): HTMLElement => {
+    if ("ghost" in item) return ghostRow(item.ghost);
     const e = item.e;
     const cv = cmp?.verdicts.get(e.name);
     const row = h("div", {
@@ -999,8 +1010,9 @@ function renderLocal() {
       h("span", { class: "ficon" }, e.is_dir ? "📁" : e.is_symlink ? "🔗" : "📄"),
       h("span", { class: "fname" }, e.name),
       h("span", { class: "fsize muted" }, cmpMark(cv, "local"), e.is_dir ? "" : fmtBytes(e.size)));
-    list.append(row);
-  }
+    return row;
+  };
+  localDrawn = drawRows(list, rows, rowOf, localDrawn, l?.path ?? "");
   if (!local.loading && l && l.entries.length === 0 && !local.error) list.append(h("div", { class: "fmsg muted" }, t("비어 있는 폴더입니다.")));
   if (!l && !local.loading && !local.error) {
     list.append(h("div", { class: "fmsg muted" }, h("button", { class: "btn small", onclick: () => void showLocal() }, t("로컬 폴더 불러오기"))));

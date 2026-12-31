@@ -291,3 +291,26 @@ export function ago(unix: number): string {
   if (s < 86400) return t("{0}시간 전", Math.floor(s / 3600));
   return t("{0}일 전", Math.floor(s / 86400));
 }
+
+/** A long list drawn in parts: `first` entries at once, the next `step` as the end of what is drawn comes near.
+ *  Ten thousand rows at once held the window for seconds, again on every click. `box` gets nothing after the
+ *  entries. Returns how many are drawn, so a redraw can draw as many again and keep the scroll position. */
+export function drawInParts<T>(box: Element, items: readonly T[], make: (item: T) => Node, step: number, first = step): () => number {
+  let drawn = 0;
+  const more = (count: number) => {
+    const part = document.createDocumentFragment();
+    for (const end = Math.min(items.length, drawn + count); drawn < end; drawn++) part.append(make(items[drawn]));
+    box.append(part);
+    const last = box.lastElementChild;
+    if (drawn >= items.length || !last) return;
+    // `scrollMargin` reaches into the box that scrolls, so the next part is there before the end is
+    const near = new IntersectionObserver((seen) => {
+      if (!seen.some((e) => e.isIntersecting)) return;
+      near.disconnect();
+      more(step);
+    }, { rootMargin: "800px", scrollMargin: "800px" } as IntersectionObserverInit);
+    near.observe(last);
+  };
+  more(first);
+  return () => drawn;
+}
