@@ -439,7 +439,7 @@ async fn rotate_one_item(svc: &Arc<Service>, it: &crate::service::RotateItem, su
             Err(m) => (false, m),
         },
         ("key", Some(aid)) => match crate::account_key_flow(svc, &it.server_id, aid, sudo).await {
-            Ok((ok, d)) => (ok, d),
+            Ok((ok, _, d)) => (ok, d),
             Err(m) => (false, m),
         },
         ("key", None) => {

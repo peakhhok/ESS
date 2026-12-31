@@ -227,7 +227,7 @@ async function rotatePasswordDialog(k: KeyInfo) {
     const label = (o: string) => ({ applied: t("바뀜"), not_applied: t("바꾸지 않음"), rolled_back: t("원래대로 되돌림"), error: t("오류"), revert_failed: t("되돌리지 못함"), skipped: t("건드리지 않음"), auto_restore_pending: t("확인 필요") } as Record<string, string>)[o] ?? o;
     result.append(h("div", { class: `callout ${r.ok ? "" : "warn"}` }, r.ok
       ? t("모든 서버의 비밀번호를 바꾸고 새 비밀번호로 로그인되는 것을 확인했습니다. 볼트에도 저장했습니다.")
-      : r.pending ? t("회전을 끝내지 못했고, 일부 서버를 원래대로 되돌리지 못했습니다. 아래를 확인하고, 다시 회전하면 이어서 진행합니다.") : t("회전하지 못했습니다. 서버와 볼트의 비밀번호는 원래대로입니다.")),
+      : r.pending ? t("회전을 끝내지 못했습니다. 아래를 확인하고, 다시 회전하면 이어서 진행합니다.") : t("회전하지 못했습니다. 서버와 볼트의 비밀번호는 원래대로입니다.")),
       ...r.servers.map((s) => h("div", { class: "hint", style: "margin:4px 0" }, `${s.outcome === "applied" ? "✔" : s.outcome === "skipped" ? "–" : "✕"} ${s.name} — ${label(s.outcome)}: ${s.detail}`)));
   };
   await modal(t("'{0}' 비밀번호 회전", k.label), body, [{ label: t("닫기"), kind: "ghost" }, { label: t("회전 실행"), kind: "primary", run: async () => {

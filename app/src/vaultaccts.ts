@@ -155,7 +155,7 @@ export function accountsCtl(ov: Overview, server: Server, onReload: () => Promis
           clear(result);
           result.append(h("div", { class: `callout ${r.outcome === "applied" ? "" : "warn"}` }, r.outcome === "applied" ? `✔ ${r.detail}` : `✕ ${r.detail}`,
             r.pending ? h("div", { class: "hint" }, t("새 비밀번호가 볼트에 남아 있습니다. 다시 회전하면 이어서 진행합니다.")) : null,
-            r.outcome === "applied" ? null : h("div", { class: "hint" }, t("서버와 볼트의 비밀번호는 바뀌지 않았습니다."))));
+            r.outcome === "applied" || r.pending ? null : h("div", { class: "hint" }, t("서버와 볼트의 비밀번호는 바뀌지 않았습니다."))));
           again();
         } catch (e) { clear(result); toast(errText(e), "err"); }
         return false;

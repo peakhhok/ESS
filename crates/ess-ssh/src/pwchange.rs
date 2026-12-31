@@ -45,31 +45,55 @@ enum Step {
     Done,
     /// Nothing changed; why.
     Refused(String),
+    /// The command went out and no answer came back: the password may or may not have changed.
+    Unknown(String),
+}
+
+/// The connection was lost around the change. The new password has to be kept: the server may be using it.
+fn unsure(user: &str, why: &str) -> ChangeReport {
+    report(ChangeOutcome::AutoRestorePending, format!("연결이 끊겨 {user} 계정의 비밀번호가 바뀌었는지 확인하지 못했습니다. 새 비밀번호를 보관해 두었으니 다시 회전해 주세요. ({why})"))
+}
+
+async fn can_log_in(server: &Server, key: &KeyEntry, via: &[Hop], timeouts: Timeouts) -> bool {
+    match connect(server, key, via, timeouts.connect, false).await {
+        Ok(b) => {
+            let _ = b.disconnect(russh::Disconnect::ByApplication, "", "en").await;
+            true
+        }
+        Err(_) => false,
+    }
 }
 
 /// Run `chpasswd` for `user` as root over `handle`.
-async fn set_on(handle: &Session, user: &str, password: &str, sudo_password: Option<&str>, timeout: Duration) -> Result<Step> {
+async fn set_on(handle: &Session, user: &str, password: &str, sudo_password: Option<&str>, timeout: Duration) -> Step {
     let admin = match gate(handle, sudo_password, timeout).await {
         Gate::Run(p) => p,
-        Gate::Blocked(a) => return Ok(Step::Refused(admin_text(&a))),
+        Gate::Blocked(a) => return Step::Refused(admin_text(&a)),
     };
     let mut stdin = Zeroizing::new(Vec::<u8>::new());
     stdin.extend_from_slice(admin.as_ref().map_or("", |p| p.as_str()).as_bytes());
     stdin.push(b'\n');
     stdin.extend_from_slice(format!("{user}:{password}\n").as_bytes());
-    let out = run(handle, &crate::sshd::sh_c(SCRIPT), &stdin, timeout).await?;
+    let out = match run(handle, &crate::sshd::sh_c(SCRIPT), &stdin, timeout).await {
+        Ok(out) => out,
+        Err(e) => return Step::Unknown(e.to_string()),
+    };
+    // (the script always ends by saying how `chpasswd` went: without that line the answer was lost on the way)
+    if !out.stdout.lines().any(|l| l.starts_with("ESS_RC=")) {
+        return Step::Unknown("서버의 응답을 끝까지 받지 못했습니다".into());
+    }
     let rc = out.stdout.lines().rev().find_map(|l| l.strip_prefix("ESS_RC=")).and_then(|v| v.trim().parse::<i32>().ok());
     if rc == Some(0) {
         // a password just changed: what the server said about the old and the new one no longer holds
         crate::sudo::forget_sudo(handle.identity().split('\n').next().unwrap_or(""));
-        return Ok(Step::Done);
+        return Step::Done;
     }
     let text: String = out.stdout.lines().filter(|l| !l.starts_with("ESS_RC=")).collect::<Vec<_>>().join("\n");
     let given = admin.is_some();
-    Ok(Step::Refused(match classify_sudo_error(&text, given) {
+    Step::Refused(match classify_sudo_error(&text, given) {
         Admin::Failed(m) => format!("서버가 비밀번호 변경을 받아들이지 않았습니다: {m}"),
         other => admin_text(&other),
-    }))
+    })
 }
 
 /// Change the password of `server.user` from `old` to `new_password`.
@@ -110,8 +134,15 @@ pub async fn change_login_password(
     };
     let limit = timeouts.command.max(Duration::from_secs(30));
     let r = async {
-        match set_on(&a, &server.user, new_password, sudo_password, limit).await? {
+        match set_on(&a, &server.user, new_password, sudo_password, limit).await {
             Step::Refused(why) => return Ok(report(ChangeOutcome::NotApplied, why)),
+            Step::Unknown(why) => {
+                return Ok(if can_log_in(server, &new_key, via, timeouts).await {
+                    report(ChangeOutcome::Applied, format!("{} 계정의 비밀번호를 바꿨고, 새 비밀번호로 로그인되는 것을 확인했습니다.", server.user))
+                } else {
+                    unsure(&server.user, &why)
+                });
+            }
             Step::Done => {}
         }
         // a brand-new login with the new password (the server may need a moment)
@@ -132,11 +163,12 @@ pub async fn change_login_password(
         let old_pw = old.private_openssh.expose();
         let back_sudo = if sudo_password == Some(old_pw) { new_password } else { sudo_password.unwrap_or("") };
         let why = last.map(|e| e.to_string()).unwrap_or_default();
-        match set_on(&a, &server.user, old_pw, Some(back_sudo), limit).await? {
+        match set_on(&a, &server.user, old_pw, Some(back_sudo), limit).await {
             Step::Done => Ok(report(ChangeOutcome::RolledBack, format!("새 비밀번호로 로그인되지 않아 옛 비밀번호로 되돌렸습니다. ({why})"))),
-            Step::Refused(m) => Err(Error::Remote(format!(
-                "새 비밀번호로 로그인되지 않았고, 옛 비밀번호로 되돌리지도 못했습니다. 서버의 비밀번호가 지금 어느 쪽인지 직접 확인하세요. ({why}) ({m})"
-            ))),
+            Step::Refused(m) | Step::Unknown(m) => Ok(report(
+                ChangeOutcome::AutoRestorePending,
+                format!("새 비밀번호로 로그인되지 않았고, 옛 비밀번호로 되돌렸는지도 확인하지 못했습니다. 새 비밀번호를 보관해 두었으니 서버의 비밀번호가 어느 쪽인지 확인하세요. ({why}) ({m})"),
+            )),
         }
     }
     .await;
@@ -194,29 +226,31 @@ pub async fn change_account_password(
     let limit = timeouts.command.max(Duration::from_secs(30));
     let r = async {
         let before = hash_of(&a, target, sudo_password, limit).await?;
-        match set_on(&a, target, new_password, sudo_password, limit).await? {
+        let mut as_target = server.clone();
+        as_target.user = target.to_string();
+        let mut k = login_key.clone();
+        k.kind = ess_core::model::CredKind::Password;
+        k.private_openssh = Secret::new(new_password);
+        match set_on(&a, target, new_password, sudo_password, limit).await {
             Step::Refused(why) => return Ok(report(ChangeOutcome::NotApplied, why)),
+            Step::Unknown(why) => {
+                return Ok(if can_log_in(&as_target, &k, via, timeouts).await {
+                    report(ChangeOutcome::Applied, format!("{target} 계정의 비밀번호를 바꿨고, 새 비밀번호로 로그인되는 것을 확인했습니다."))
+                } else {
+                    unsure(target, &why)
+                });
+            }
             Step::Done => {}
         }
-        let after = hash_of(&a, target, sudo_password, limit).await?;
+        // the change is made: failing to read the record now only means it cannot be shown
+        let after = hash_of(&a, target, sudo_password, limit).await.unwrap_or(None);
         let proven = match (&before, &after) {
             (Some(b), Some(n)) if b == n => return Ok(report(ChangeOutcome::NotApplied, format!("{target} 계정의 비밀번호가 바뀌지 않았습니다(서버의 비밀번호 기록이 그대로입니다)."))),
             (Some(_), Some(_)) => true,
             _ => false,
         };
         // a bonus check: a brand-new login as the account
-        let mut as_target = server.clone();
-        as_target.user = target.to_string();
-        let mut k = login_key.clone();
-        k.kind = ess_core::model::CredKind::Password;
-        k.private_openssh = Secret::new(new_password);
-        let login_ok = match connect(&as_target, &k, via, timeouts.connect, false).await {
-            Ok(b) => {
-                let _ = b.disconnect(russh::Disconnect::ByApplication, "", "en").await;
-                true
-            }
-            Err(_) => false,
-        };
+        let login_ok = can_log_in(&as_target, &k, via, timeouts).await;
         let detail = match (proven, login_ok) {
             (_, true) => format!("{target} 계정의 비밀번호를 바꾸고, 새 비밀번호로 로그인되는 것까지 확인했습니다."),
             (true, false) => format!("{target} 계정의 비밀번호를 바꿨고 서버의 비밀번호 기록이 달라진 것을 확인했습니다. (이 계정은 비밀번호로 로그인할 수 없게 막혀 있어 로그인 시험은 하지 않았습니다.)"),

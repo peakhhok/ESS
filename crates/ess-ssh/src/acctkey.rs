@@ -72,10 +72,12 @@ pub async fn account_key_set(server: &Server, login_key: &KeyEntry, via: &[Hop],
         stdin.extend_from_slice(password.as_ref().map_or("", |p| p.as_str()).as_bytes());
         stdin.push(b'\n');
         stdin.extend_from_slice(format!("{target}\n{new_pub}\n{}\n", old_public.map(str::trim).unwrap_or("")).as_bytes());
-        let out = run(&a, &crate::sshd::sh_c(KEY_SCRIPT), &stdin, limit).await?;
-        let rc = out.stdout.lines().rev().find_map(|l| l.strip_prefix("ESS_RC=")).and_then(|v| v.trim().parse::<i32>().ok());
-        if rc != Some(0) || !out.stdout.contains("ESS_KEY_OK") {
-            let text = out.stdout.lines().filter(|l| !l.starts_with("ESS_RC=")).collect::<Vec<_>>().join("\n");
+        // without the last line the connection went before the answer arrived: the key may well be there
+        let out = run(&a, &crate::sshd::sh_c(KEY_SCRIPT), &stdin, limit).await.map(|o| o.stdout).unwrap_or_default();
+        let rc = out.lines().rev().find_map(|l| l.strip_prefix("ESS_RC=")).and_then(|v| v.trim().parse::<i32>().ok());
+        let wrote = out.contains("ESS_KEY_OK");
+        if rc.is_some_and(|c| c != 0 || !wrote) {
+            let text = out.lines().filter(|l| !l.starts_with("ESS_RC=")).collect::<Vec<_>>().join("\n");
             let why = if text.contains("ESS_ERR_NOHOME") {
                 format!("{target} 계정의 홈 폴더를 찾지 못했습니다.")
             } else if text.contains("ESS_ERR_") {
@@ -98,6 +100,9 @@ pub async fn account_key_set(server: &Server, login_key: &KeyEntry, via: &[Hop],
             }
             Err(_) => false,
         };
+        if !login_ok && !wrote {
+            return Ok(report(ChangeOutcome::AutoRestorePending, format!("연결이 끊겨 {target} 계정의 키가 바뀌었는지 확인하지 못했습니다. 새 키는 키 목록에 남겨 두었습니다. 키를 다시 바꾸면 마무리됩니다.")));
+        }
         let detail = if login_ok {
             format!("{target} 계정에 새 키를 넣고, 그 키로 로그인되는 것까지 확인했습니다.")
         } else {
@@ -140,17 +145,20 @@ pub async fn account_create(server: &Server, login_key: &KeyEntry, via: &[Hop], 
         stdin.extend_from_slice(password.as_ref().map_or("", |p| p.as_str()).as_bytes());
         stdin.push(b'\n');
         stdin.extend_from_slice(format!("{name}\n").as_bytes());
-        let out = run(&a, &crate::sshd::sh_c(CREATE_SCRIPT), &stdin, limit).await?;
-        if out.stdout.contains("ESS_EXISTS") {
+        let out = run(&a, &crate::sshd::sh_c(CREATE_SCRIPT), &stdin, limit).await.map(|o| o.stdout).unwrap_or_default();
+        if out.contains("ESS_EXISTS") {
             return Ok(report(ChangeOutcome::NotApplied, format!("{name} 계정이 서버에 이미 있습니다.")));
         }
-        if out.stdout.contains("ESS_NOTOOL") {
+        if out.contains("ESS_NOTOOL") {
             return Ok(report(ChangeOutcome::NotApplied, "이 서버에는 계정을 만드는 도구(useradd·adduser)가 없습니다."));
         }
-        if out.stdout.contains("ESS_CREATED") {
+        if out.contains("ESS_CREATED") {
             return Ok(report(ChangeOutcome::Applied, format!("{name} 계정을 만들었습니다.")));
         }
-        let text = out.stdout.lines().filter(|l| !l.starts_with("ESS_RC=")).collect::<Vec<_>>().join("\n");
+        if !out.lines().any(|l| l.starts_with("ESS_RC=")) {
+            return Ok(report(ChangeOutcome::AutoRestorePending, format!("연결이 끊겨 {name} 계정이 만들어졌는지 확인하지 못했습니다. 계정 목록을 새로 읽어 확인하세요.")));
+        }
+        let text = out.lines().filter(|l| !l.starts_with("ESS_RC=")).collect::<Vec<_>>().join("\n");
         let given = password.is_some();
         Ok(report(
             ChangeOutcome::NotApplied,

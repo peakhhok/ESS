@@ -381,7 +381,7 @@ SSHPORTS='@SSHPORTS@'
 for t in ufw firewall-cmd nft iptables; do command -v $t >/dev/null 2>&1 && echo "ESS_TOOL=$t"; done
 for p in $(ssh_ports); do echo "ESS_SSHPORT=$p"; done
 # `docker ps` only when the daemon already runs (asking a socket-activated one would start it)
-_to=; if command -v timeout >/dev/null 2>&1 && timeout 1 true >/dev/null 2>&1; then _to='timeout 10'; fi
+if timeout 1 true >/dev/null 2>&1; then _to='timeout 10'; elif timeout -t 1 true >/dev/null 2>&1; then _to='timeout -t 10'; else _to=; fi
 if command -v docker >/dev/null 2>&1 && { pgrep -x dockerd || pidof dockerd; } >/dev/null 2>&1; then $_to docker ps --format 'ESS_CPORTS={{.Ports}}' 2>/dev/null | head -n 100; fi
 if command -v podman >/dev/null 2>&1 && [ -d /var/lib/containers/storage ]; then $_to podman ps --format 'ESS_CPORTS={{.Ports}}' 2>/dev/null | head -n 100; fi
 if grep -qsE '"iptables"[[:space:]]*:[[:space:]]*false' /etc/docker/daemon.json; then echo ESS_DOCKERNOFW=1; fi
@@ -1828,7 +1828,7 @@ pub async fn firewall_change_with(
                 Ok(RootRun::Output(o)) if has(&o, "ESS_ERR_ROLLED_BACK") => report(ChangeOutcome::RolledBack, "확인이 너무 오래 걸려 서버가 스스로 원래 설정으로 되돌렸습니다. 다시 시도하세요."),
                 _ => report(
                     ChangeOutcome::AutoRestorePending,
-                    format!("변경은 적용됐지만 확정하지 못했습니다. 약 {}초 뒤 서버가 스스로 원래 설정으로 되돌립니다. 다시 시도하세요.", paths.restore_after_secs),
+                    format!("변경은 적용됐지만 확정 응답을 받지 못했습니다. 확정 전에 끊겼다면 약 {}초 뒤 서버가 원래 설정으로 되돌립니다. 지금 설정을 다시 확인하세요.", paths.restore_after_secs),
                 ),
             }
         }

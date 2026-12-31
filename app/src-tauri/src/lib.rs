@@ -2052,6 +2052,8 @@ async fn password_rotate(
     let mut rows: Vec<PasswordServerResult> = Vec::new();
     let mut done: Vec<(String, zeroize::Zeroizing<String>)> = Vec::new(); // (server id, sudo password used)
     let mut failed = false;
+    // a server that may or may not have the new password: it must not be thrown away
+    let mut unsure = false;
     let label = format!("비밀번호 회전: {}", plan.label);
     for (sid, name) in &plan.servers {
         let mut row = PasswordServerResult { server_id: sid.clone(), name: name.clone(), outcome: "skipped".into(), detail: "앞의 서버에서 멈춰서 건드리지 않았습니다.".into() };
@@ -2069,6 +2071,7 @@ async fn password_rotate(
                     done.push((sid.clone(), sudo));
                 }
                 Ok(rep) => {
+                    unsure |= rep.outcome == ess_ssh::ChangeOutcome::AutoRestorePending;
                     row.outcome = outcome_key(rep.outcome).into();
                     row.detail = rep.detail.clone();
                     failed = true;
@@ -2117,7 +2120,7 @@ async fn password_rotate(
     }
     // A resumed rotation may have changed servers in an earlier run that we did not reach this time, so its new
     // password stays in the vault until the user finishes it.
-    let drop_pending = all_back && !plan.resumed;
+    let drop_pending = all_back && !unsure && !plan.resumed;
     if drop_pending {
         let (s, id) = (svc.clone(), key_id.clone());
         blocking(move || s.password_rotation_finish(&id, None)).await?;
@@ -2240,7 +2243,7 @@ pub(crate) async fn account_password_flow(svc: &std::sync::Arc<service::Service>
     svc.record_change(server_id, "password", &label, outcome, &detail);
     // A resumed rotation may already have changed the server in the earlier run, so its new password stays until the
     // user decides (another try, or typing the real one); a fresh one that failed leaves nothing behind.
-    let drop_pending = !applied && !plan.resumed;
+    let drop_pending = !applied && !plan.resumed && outcome != outcome_key(ess_ssh::ChangeOutcome::AutoRestorePending);
     let keep = applied || drop_pending;
     if keep {
         let (s, sid, aid) = (svc.clone(), server_id.to_string(), account_id.to_string());
@@ -2296,7 +2299,8 @@ struct AccountActionReport {
 
 /// Give a registered account a key of its own (or a new one): the key is made and kept first, installed in the account's
 /// `authorized_keys`, and only then recorded as the account's key.
-pub(crate) async fn account_key_flow(svc: &std::sync::Arc<service::Service>, server_id: &str, account_id: &str, sudo_password: Option<&str>) -> R<(bool, String)> {
+/// `(applied, unsure, detail)`: unsure = the answer was lost, so the server may or may not have the new key.
+pub(crate) async fn account_key_flow(svc: &std::sync::Arc<service::Service>, server_id: &str, account_id: &str, sudo_password: Option<&str>) -> R<(bool, bool, String)> {
     let plan = {
         let (s, sid, aid) = (svc.clone(), server_id.to_string(), account_id.to_string());
         blocking(move || s.account_key_begin(&sid, &aid)).await?
@@ -2314,17 +2318,20 @@ pub(crate) async fn account_key_flow(svc: &std::sync::Arc<service::Service>, ser
         Err(err) => ("error", err.to_string(), false),
     };
     svc.record_change(server_id, "key", &label, outcome, &detail);
-    {
+    // unsure: the new key stays in the vault. An account that had no key points to it; one that had keeps the old one.
+    let unsure = matches!(&r, Ok(rep) if rep.outcome == ess_ssh::ChangeOutcome::AutoRestorePending);
+    if !unsure || plan.old_public.is_none() {
         let (s, sid, aid, kid) = (svc.clone(), server_id.to_string(), account_id.to_string(), new_id);
-        blocking(move || s.account_key_finish(&sid, &aid, &kid, applied)).await?;
+        blocking(move || s.account_key_finish(&sid, &aid, &kid, applied || unsure)).await?;
     }
-    Ok((applied, detail))
+    Ok((applied, unsure, detail))
 }
 
 #[tauri::command]
 async fn vaultacct_key_set(state: State<'_, AppState>, server_id: String, account_id: String, sudo_password: Option<String>) -> R<AccountActionReport> {
-    let (applied, detail) = account_key_flow(&state.svc, &server_id, &account_id, sudo_password.as_deref()).await?;
-    Ok(AccountActionReport { outcome: if applied { "applied" } else { "not_applied" }.into(), detail })
+    let (applied, unsure, detail) = account_key_flow(&state.svc, &server_id, &account_id, sudo_password.as_deref()).await?;
+    let outcome = if applied { "applied" } else if unsure { "auto_restore_pending" } else { "not_applied" };
+    Ok(AccountActionReport { outcome: outcome.into(), detail })
 }
 
 /// The rule name of an account's sudo permission: `acct-<name>` (lowercase letters, digits, `_` and `-`).
@@ -2419,7 +2426,8 @@ async fn vaultacct_create(
         Ok(r) => (r.outcome == ess_ssh::ChangeOutcome::Applied, r.detail.clone()),
         Err(err) => (false, err.to_string()),
     };
-    svc.record_change(&server_id, "account", &format!("계정 만들기: {name}"), if ok { "applied" } else { "not_applied" }, &detail);
+    let outcome = made.as_ref().map_or("not_applied", |r| outcome_key(r.outcome));
+    svc.record_change(&server_id, "account", &format!("계정 만들기: {name}"), outcome, &detail);
     step("계정 만들기", ok, detail);
     if !ok {
         return Ok(AccountCreateReport { created: false, steps });
@@ -2437,11 +2445,11 @@ async fn vaultacct_create(
         }
     };
     let set = ess_ssh::change_account_password(&server, &key, &via, &name, &pw, Some(&sudo), ess_ssh::Timeouts::default()).await;
-    let (ok, detail) = match &set {
-        Ok(r) => (r.outcome == ess_ssh::ChangeOutcome::Applied, r.detail.clone()),
-        Err(err) => (false, err.to_string()),
+    let (ok, outcome, detail) = match &set {
+        Ok(r) => (r.outcome == ess_ssh::ChangeOutcome::Applied, outcome_key(r.outcome), r.detail.clone()),
+        Err(err) => (false, "not_applied", err.to_string()),
     };
-    svc.record_change(&server_id, "password", &format!("새 계정의 비밀번호 설정: {name}"), if ok { "applied" } else { "not_applied" }, &detail);
+    svc.record_change(&server_id, "password", &format!("새 계정의 비밀번호 설정: {name}"), outcome, &detail);
     step("비밀번호 설정", ok, if ok { detail } else { format!("{detail} 계정 목록의 ⟳ 로 다시 설정할 수 있습니다.") });
     if sudo_mode != "none" {
         match account_sudo_flow(&svc, &server_id, &name, &sudo_mode, sudo_password.as_deref()).await {
@@ -2451,7 +2459,7 @@ async fn vaultacct_create(
     }
     if with_key {
         match account_key_flow(&svc, &server_id, &account_id, sudo_password.as_deref()).await {
-            Ok((ok, d)) => step("키 만들기", ok, d),
+            Ok((ok, _, d)) => step("키 만들기", ok, d),
             Err(err) => step("키 만들기", false, err),
         }
     }
@@ -2497,11 +2505,15 @@ async fn vaultacct_adopt(
             Ok((server, key, via)) => ess_ssh::change_account_password(&server, &key, &via, &name, &pw, Some(&sudo), ess_ssh::Timeouts::default()).await,
             Err(err) => Err(err),
         };
-        let (ok, detail) = match &r {
-            Ok(rep) => (rep.outcome == ess_ssh::ChangeOutcome::Applied, rep.detail.clone()),
-            Err(err) => (false, err.to_string()),
+        let (ok, outcome, detail) = match &r {
+            Ok(rep) => (rep.outcome == ess_ssh::ChangeOutcome::Applied, outcome_key(rep.outcome), rep.detail.clone()),
+            Err(err) => (false, "not_applied", err.to_string()),
         };
-        svc.record_change(&server_id, "password", &format!("잠긴 계정 등록·비밀번호 설정: {name}"), if ok { "applied" } else { "not_applied" }, &detail);
+        svc.record_change(&server_id, "password", &format!("잠긴 계정 등록·비밀번호 설정: {name}"), outcome, &detail);
+        // the answer was lost: the server may have this password, so the registration that holds it stays
+        if matches!(&r, Ok(rep) if rep.outcome == ess_ssh::ChangeOutcome::AutoRestorePending) {
+            return Ok(AccountRotationReport { outcome: outcome.into(), detail, pending: false });
+        }
         if !ok {
             remove(svc.clone(), server_id.clone(), info.id.clone()).await;
             return Ok(AccountRotationReport { outcome: "not_applied".into(), detail, pending: false });
@@ -2510,8 +2522,13 @@ async fn vaultacct_adopt(
     }
     if want_key {
         match account_key_flow(&svc, &server_id, &info.id, sudo_password.as_deref()).await {
-            Ok((true, d)) => details.push(d),
-            Ok((false, d)) => {
+            Ok((true, _, d)) => details.push(d),
+            // the answer was lost: the registration and its new key stay
+            Ok((false, true, d)) => {
+                details.push(d);
+                return Ok(AccountRotationReport { outcome: "auto_restore_pending".into(), detail: details.join(" "), pending: false });
+            }
+            Ok((false, false, d)) => {
                 if want_pw {
                     // the password is on the server already: the account stays registered with it, without a key
                     details.push(format!("키는 만들지 못했습니다: {d}"));

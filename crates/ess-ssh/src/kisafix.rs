@@ -476,7 +476,7 @@ async fn apply_on(a: &crate::conn::Session, server: &Server, key: &KeyEntry, via
             return Ok(match run_root(a, &confirm, sudo_password, timeouts.command).await {
                 Ok(RootRun::Output(o)) if has(&o, "ESS_CONFIRMED") => report(ChangeOutcome::Applied, format!("고친 뒤 새로 접속해서 로그인이 되는 것을 확인했습니다.\n{text}\n바꾸기 전 파일: {dir}")),
                 Ok(RootRun::Output(o)) if has(&o, "ESS_ROLLED") => report(ChangeOutcome::RolledBack, "확인이 늦어 서버가 스스로 원래대로 되돌렸습니다. 다시 시도해 보세요."),
-                _ => report(ChangeOutcome::AutoRestorePending, format!("고친 뒤 관리자 권한을 다시 확인하지 못했습니다. 서버가 3분 안에 스스로 원래대로 되돌립니다.\n{text}")),
+                _ => report(ChangeOutcome::AutoRestorePending, format!("고친 뒤 확정 응답을 받지 못했습니다. 확정 전에 끊겼다면 서버가 3분 안에 스스로 원래대로 되돌립니다. 다시 점검해 확인하세요.\n{text}")),
             });
         }
         Err(e) => e.to_string(),

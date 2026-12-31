@@ -1315,6 +1315,25 @@ fn as_root(payload: &str, with_password: bool) -> String {
     // The scripts that are compiled in with `include_str!` keep the line ends of the checkout. On a Windows checkout
     // that is `\r\n`, and a shell on the server then fails on every line ("$'\r': command not found", "syntax error near `do\r`").
     let payload = &crate::cwd::lf(payload);
+    // A script that changes things (it starts with `ROOM`) keeps what it says in a file until it is done. Writing to a
+    // connection that has gone would end it halfway: some things changed, and the timer that takes them back not yet set.
+    let whole = payload.starts_with(&crate::cwd::lf(ROOM));
+    // (a function, so that its redirection is undone by the shell itself: a handle saved by hand would be inherited by
+    // the timer the script leaves behind, and hold the command open until that timer ends)
+    let (open, send) = if whole {
+        (
+            "ess_go() {",
+            // (the files are gone before anything is sent: sending may be what ends this shell)
+            r#"}
+o=$(mktemp "${t%/*}/ess.XXXXXX" 2>/dev/null) || o=
+if [ -z "$o" ]; then ess_go; r=$?
+else ess_go >"$o" 2>&1; r=$?; exec 3<"$o"; rm -f "$t" "$o"; cat <&3; exec 3<&-
+fi
+echo "ESS_RC=$r""#,
+        )
+    } else {
+        ("", r#"echo "ESS_RC=$?""#)
+    };
     assert!(!payload.contains("ESS_PAYLOAD\n"), "payload must not contain the heredoc terminator");
     // `run` hands this to `sh` over stdin: it is never an argument of a program, which may hold 128 KiB only
     // The script is kept in a file that root reads: in /tmp, or in memory when the disk has no room for it (a full
@@ -1331,10 +1350,11 @@ for d in "${{TMPDIR:-/tmp}}" /dev/shm /run; do
   rm -f "$t"; t=
 done
 if [ -z "$t" ]; then echo {FULL}; exit 0; fi
+{open}
 if [ "$(id -u)" = 0 ]; then echo {ROOT_OUT}; sh "$t" </dev/null 2>&1
 elif ! command -v sudo >/dev/null 2>&1 && command -v doas >/dev/null 2>&1; then doas -n sh -c 'echo; echo {ROOT_OUT}; exec sh "$1" </dev/null' sh "$t" 2>&1
 else LC_ALL=C LANGUAGE=C {sudo} sh -c 'echo; echo {ROOT_OUT}; LC_ALL=$2; LANGUAGE=$3; export LC_ALL LANGUAGE; [ -z "$4" ] || export TMPDIR="$4"; exec sh "$1" </dev/null' sh "$t" "${{LC_ALL-}}" "${{LANGUAGE-}}" "$x" 2>&1; fi
-echo "ESS_RC=$?"
+{send}
 rm -f "$t"
 "#
     )
@@ -1358,6 +1378,7 @@ pub(crate) async fn run_root(
     };
     let (command, stdin) = root_command(payload, password.as_ref().map(|p| p.as_str()));
     let mut out = run(handle, &command, &stdin, timeout).await?;
+    let began = out.stdout.trim().is_empty() || out.stdout.lines().any(|l| l.trim_end() == ROOT_OUT);
     out.stdout = payload_output(&out.stdout).to_string();
     if has(&out.stdout, FULL) {
         return Err(Error::Remote("서버의 디스크가 가득 찼거나 파일을 쓸 수 없어 실행하지 않았습니다. 바뀐 것은 없습니다.".into()));
@@ -1366,6 +1387,11 @@ pub(crate) async fn run_root(
     let has_marker = out.stdout.lines().any(|l| l.starts_with("ESS_") && !l.starts_with("ESS_RC="));
     if rc == Some(0) || has_marker {
         return Ok(RootRun::Output(out.stdout));
+    }
+    // The command always ends by printing its exit code. Without that the answer was lost on the way: this is not
+    // "you may not do that", and it must not be told as "nothing changed".
+    if rc.is_none() && began {
+        return Err(Error::Remote("연결이 끊겨 서버의 응답을 받지 못했습니다. 실행됐을 수 있으니 지금 상태를 다시 확인하세요.".into()));
     }
     let text: String = out.stdout.lines().filter(|l| !l.starts_with("ESS_RC=")).collect::<Vec<_>>().join("\n");
     Ok(RootRun::NoAdmin(classify_sudo_error(&text, !stdin.is_empty())))
@@ -1642,7 +1668,7 @@ async fn run_change(
                 )),
                 _ => Ok(report(
                     ChangeOutcome::AutoRestorePending,
-                    format!("변경은 적용됐지만 확정하지 못했습니다. 약 {}초 뒤 서버가 스스로 원래 설정으로 되돌립니다. 다시 시도하세요.", paths.restore_after_secs),
+                    format!("변경은 적용됐지만 확정 응답을 받지 못했습니다. 확정 전에 끊겼다면 약 {}초 뒤 서버가 원래 설정으로 되돌립니다. 지금 설정을 다시 확인하세요.", paths.restore_after_secs),
                 )),
             }
         }
@@ -1814,6 +1840,26 @@ mod tests {
         if out.contains(ROOT_OUT) {
             assert!(out.contains("ESS_HELLO") && out.contains("dir=/dev/shm") && !out.contains(FULL), "{out}");
         }
+    }
+
+    /// A change script leaves a timer behind that takes the change back. The command must end without waiting for it,
+    /// also when the login is root itself and nothing in between closes what the timer would inherit.
+    #[cfg(unix)]
+    #[test]
+    fn a_timer_left_behind_does_not_hold_the_command_open() {
+        use std::io::Write as _;
+        use std::process::{Command, Stdio};
+        if Command::new("id").arg("-u").output().is_ok_and(|o| o.stdout != b"0\n") {
+            return;
+        }
+        let script = as_root(&format!("{ROOM}sleep 20 </dev/null >/dev/null 2>&1 &\necho done\n"), false);
+        let started = std::time::Instant::now();
+        let mut child = Command::new("sh").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+        child.stdin.take().unwrap().write_all(script.as_bytes()).unwrap();
+        let out = child.wait_with_output().unwrap();
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(text.contains("done") && text.contains("ESS_RC=0"), "{text}");
+        assert!(started.elapsed() < std::time::Duration::from_secs(10), "the command waited {:?} for the timer", started.elapsed());
     }
 
     #[test]
