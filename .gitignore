@@ -3,6 +3,8 @@
 *.bak
 *.essbackup
 *.esslog
+# made-up data the version tests read
+!crates/ess-core/tests/fixtures/**
 *.tmp
 .env
 node_modules/
