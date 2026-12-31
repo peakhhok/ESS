@@ -100,6 +100,36 @@ async function stop(app) {
   await sleep(5000);
 }
 
+const running = (exe) => Number(ps(`@(Get-Process -Name '${path.basename(exe, ".exe")}' -ErrorAction SilentlyContinue).Count`).trim());
+const WIN32 = `Add-Type -Namespace W -Name U -MemberDefinition '[DllImport("user32.dll")] public static extern bool IsIconic(System.IntPtr h); [DllImport("user32.dll")] public static extern bool ShowWindowAsync(System.IntPtr h, int c);'`;
+const minimized = () => ps(`${WIN32}; [W.U]::IsIconic((Get-Process -Id ${child.pid}).MainWindowHandle)`).trim() === "True";
+
+/** Starting the app again must end the new process at once and bring the running window back. */
+async function twice(exe) {
+  ps(`${WIN32}; $null = [W.U]::ShowWindowAsync((Get-Process -Id ${child.pid}).MainWindowHandle, 6)`);
+  await sleep(2000);
+  const before = minimized();
+  const again = spawn(exe, [], { stdio: "ignore" });
+  const code = await new Promise((r) => { again.on("exit", r); setTimeout(() => r("still running"), 30000); });
+  await sleep(2000);
+  const count = running(exe), after = minimized(), alive = child.exitCode === null;
+  const ok = code === 0 && count === 1 && alive && before && !after;
+  say(`   started again: the second ended with ${code}, processes ${count}, first alive ${alive}, window minimized ${before} -> ${after}: ${ok ? "OK" : "FAIL"}`);
+  if (!ok) failed = true;
+  if (code === "still running") again.kill();
+}
+
+/** Two starts at the same moment (a double click that fired twice) must leave one. */
+async function together(exe) {
+  const both = [spawn(exe, [], { stdio: "ignore" }), spawn(exe, [], { stdio: "ignore" })];
+  await sleep(20000);
+  const count = running(exe);
+  say(`   two started at once: processes ${count}: ${count === 1 ? "OK" : "FAIL"}`);
+  if (count !== 1) failed = true;
+  for (const c of both) try { execFileSync("taskkill", ["/PID", String(c.pid), "/T", "/F"], { stdio: "ignore" }); } catch { /* gone */ }
+  await sleep(5000);
+}
+
 const invoke = (page, cmd, args = {}) =>
   page.evaluate(([c, a]) => window.__TAURI_INTERNALS__.invoke(c, a).then((v) => ({ ok: true, v }), (e) => ({ ok: false, e: String(e) })), [cmd, args]);
 
@@ -183,6 +213,7 @@ async function runPersonal() {
   const second = await invoke(page, "open_window");
   say(`   second window: ${second.ok ? second.v : second.e.slice(0, 120)}`);
   if (!second.ok) failed = true;
+  await twice(personal);
   await sleep(3 * 60000);
   await stop(app);
   report("personal: closed-network mode", from, personal, true);
@@ -218,6 +249,7 @@ async function runMember() {
   const kept = await app.page.locator(".airgap-switch.on").waitFor({ timeout: 30000 }).then(() => true, () => false);
   say(`   switch still on after a restart: ${kept}`);
   if (!kept) failed = true;
+  await twice(member);
   await sleep(minutes * 60000);
   await stop(app);
   report("member: closed-network mode after a restart", from, member, true);
@@ -226,6 +258,8 @@ async function runMember() {
 (async () => {
   auditOn();
   try {
+    await together(personal);
+    await together(member);
     await runPersonal();
     await runMember();
   } catch (e) {

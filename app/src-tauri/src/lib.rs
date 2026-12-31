@@ -4091,7 +4091,18 @@ pub fn run() {
         w.additional_browser_args = Some(format!("{WEBVIEW_ARGS} {own}").trim_end().to_string());
     }
 
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    // One process per product: two would each hold the whole vault in memory, and whichever saved last would take the
+    // other's changes (a rotated key among them) off the disk. Must be the first plugin. 멀티 windows are the same process.
+    #[cfg(windows)]
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+        if let Some(w) = app.get_webview_window("main").or_else(|| app.webview_windows().into_values().next()) {
+            let _ = w.unminimize();
+            let _ = w.show();
+            let _ = w.set_focus();
+        }
+    }));
+    builder
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_dialog::init())
         .manage(PendingUpdate::default())
