@@ -25,11 +25,14 @@ function auditOn() {
 
 /** Events of one log since `from`, each as its data fields. */
 function events(log, ids, from) {
-  const out = ps(`$ErrorActionPreference='SilentlyContinue'
-    Get-WinEvent -FilterHashtable @{LogName='${log}'; Id=${ids.join(",")}; StartTime=[datetime]'${from.toISOString()}'} | ForEach-Object {
-      $x=[xml]$_.ToXml(); $h=[ordered]@{Id=$_.Id; Pid=$_.ProcessId}
-      foreach($d in $x.Event.EventData.Data){ $h[$d.Name]=[string]$d.'#text' }
-      $h | ConvertTo-Json -Compress }`);
+  const out = ps(`$ErrorActionPreference='Stop'
+    try {
+      Get-WinEvent -FilterHashtable @{LogName='${log}'; Id=${ids.join(",")}; StartTime=[datetime]'${from.toISOString()}'} | ForEach-Object {
+        $x=[xml]$_.ToXml(); $h=[ordered]@{Id=$_.Id; Pid=$_.ProcessId}
+        foreach($d in $x.Event.EventData.Data){ $h[$d.Name]=[string]$d.'#text' }
+        $h | ConvertTo-Json -Compress }
+    } catch { if ($_.FullyQualifiedErrorId -notlike 'NoMatchingEventsFound*') { throw } }
+    exit 0`);
   return out.split(/\r?\n/).filter(Boolean).map((l) => JSON.parse(l));
 }
 
@@ -101,20 +104,53 @@ async function stop(app) {
 }
 
 const running = (exe) => Number(ps(`@(Get-Process -Name '${path.basename(exe, ".exe")}' -ErrorAction SilentlyContinue).Count`).trim());
-const WIN32 = `Add-Type -Namespace W -Name U -MemberDefinition '[DllImport("user32.dll")] public static extern bool IsIconic(System.IntPtr h); [DllImport("user32.dll")] public static extern bool ShowWindowAsync(System.IntPtr h, int c);'`;
-const minimized = () => ps(`${WIN32}; [W.U]::IsIconic((Get-Process -Id ${child.pid}).MainWindowHandle)`).trim() === "True";
+// The app's own windows, found by title: .NET's MainWindowHandle may be any of the process's windows, the single-instance
+// helper's invisible one among them.
+const WINDOWS_PS1 = String.raw`param([int]$ProcId, [switch]$Minimize)
+Add-Type -TypeDefinition @'
+using System; using System.Text; using System.Collections.Generic; using System.Runtime.InteropServices;
+public static class AppWindows {
+  delegate bool Each(IntPtr h, IntPtr l);
+  [DllImport("user32.dll")] static extern bool EnumWindows(Each e, IntPtr l);
+  [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+  [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr h, StringBuilder s, int n);
+  [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
+  [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr h, int how);
+  public static List<IntPtr> Of(uint wanted) {
+    var found = new List<IntPtr>();
+    EnumWindows((h, l) => {
+      uint pid; GetWindowThreadProcessId(h, out pid);
+      var title = new StringBuilder(256); GetWindowText(h, title, 256);
+      if (pid == wanted && IsWindowVisible(h) && title.ToString().StartsWith("EasySecureSSH", StringComparison.Ordinal)) found.Add(h);
+      return true;
+    }, IntPtr.Zero);
+    return found;
+  }
+}
+'@
+foreach ($h in [AppWindows]::Of($ProcId)) {
+  if ($Minimize) { $null = [AppWindows]::ShowWindowAsync($h, 6); Start-Sleep -Seconds 2 }
+  "$h $([AppWindows]::IsIconic($h))"
+}
+`;
+function windows(minimize) {
+  const file = path.join(outDir, "windows.ps1");
+  fs.writeFileSync(file, WINDOWS_PS1);
+  const args = ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", file, "-ProcId", String(child.pid)];
+  if (minimize) args.push("-Minimize");
+  return execFileSync("powershell", args, { encoding: "utf8" }).split(/\r?\n/).filter(Boolean).map((l) => l.endsWith("True"));
+}
 
 /** Starting the app again must end the new process at once and bring the running window back. */
 async function twice(exe) {
-  ps(`${WIN32}; $null = [W.U]::ShowWindowAsync((Get-Process -Id ${child.pid}).MainWindowHandle, 6)`);
-  await sleep(2000);
-  const before = minimized();
+  const before = windows(true); // one app window at this point, minimized
   const again = spawn(exe, [], { stdio: "ignore" });
   const code = await new Promise((r) => { again.on("exit", r); setTimeout(() => r("still running"), 30000); });
   await sleep(2000);
-  const count = running(exe), after = minimized(), alive = child.exitCode === null;
-  const ok = code === 0 && count === 1 && alive && before && !after;
-  say(`   started again: the second ended with ${code}, processes ${count}, first alive ${alive}, window minimized ${before} -> ${after}: ${ok ? "OK" : "FAIL"}`);
+  const count = running(exe), after = windows(false), alive = child.exitCode === null;
+  const ok = code === 0 && count === 1 && alive && before.length === 1 && before[0] && after.length === 1 && !after[0];
+  say(`   started again: the second ended with ${code}, processes ${count}, first alive ${alive}, windows minimized [${before}] -> [${after}]: ${ok ? "OK" : "FAIL"}`);
   if (!ok) failed = true;
   if (code === "still running") again.kill();
 }
@@ -209,11 +245,11 @@ async function runPersonal() {
   const out = await page.evaluate(() => new Promise((r) => { const i = new Image(); i.onload = () => r("loaded"); i.onerror = () => r("refused"); i.src = "https://example.com/favicon.ico"; setTimeout(() => r("no answer"), 8000); }));
   say(`   an image from the internet, asked for by the page: ${out}`);
   if (out === "loaded") failed = true;
+  await twice(personal);
   // a second window, which WebView2 only makes when its arguments match the first one's
   const second = await invoke(page, "open_window");
   say(`   second window: ${second.ok ? second.v : second.e.slice(0, 120)}`);
   if (!second.ok) failed = true;
-  await twice(personal);
   await sleep(3 * 60000);
   await stop(app);
   report("personal: closed-network mode", from, personal, true);
