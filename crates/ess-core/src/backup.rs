@@ -259,7 +259,8 @@ fn server_is_sane(s: &Server) -> bool {
     clean_text(&s.id, 100)
         && clean_text(&s.name, 200)
         && crate::model::valid_host(&s.host)
-        && crate::model::valid_user(&s.user)
+        // "계정 없이 연결": no account is stored for it, so its user name is empty
+        && (if s.ask_login { s.user.is_empty() } else { crate::model::valid_user(&s.user) })
         && s.port != 0
         && s.tags.len() <= 50
         && s.authorized_options.as_deref().map_or(true, |o| crate::model::validate_authorized_options(o).is_ok())
@@ -456,6 +457,17 @@ mod tests {
 
     fn fast() -> KdfParams {
         KdfParams::insecure_fast_for_tests()
+    }
+
+    #[test]
+    fn a_server_without_a_stored_account_is_loaded_too() {
+        let (mut d, _, _) = data_with_server();
+        d.add_ask_login_server("ask", "10.0.0.7", 22, vec![]).unwrap();
+        let file = open(&create_with_params(&d, BackupOptions::default(), "backup-password-1", 1, fast()).unwrap(), "backup-password-1").unwrap();
+        let mut into = VaultData::default();
+        let report = merge(&mut into, file, MergeOptions::default());
+        assert_eq!(report.servers_invalid, 0, "{report:?}");
+        assert!(into.servers.iter().any(|s| s.name == "ask" && s.ask_login && s.user.is_empty() && s.key_id.is_empty()));
     }
 
     fn data_with_server() -> (VaultData, String, String) {

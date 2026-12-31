@@ -1,0 +1,415 @@
+{
+  "servers": [
+    {
+      "id": "srv1",
+      "name": "서버 1",
+      "host": "10.0.0.1",
+      "port": 22,
+      "user": "user1",
+      "key_id": "key1",
+      "tags": [
+        "prod",
+        "db"
+      ],
+      "host_key_fingerprint": "SHA256:hostkey1",
+      "authorized_options": "from=\"10.0.0.0/16\"",
+      "stale_key_ids": [
+        "key2"
+      ],
+      "note": "메모 note",
+      "auto_tracking_off": true,
+      "vi_hint_off": true,
+      "via": null,
+      "jump_only": false,
+      "forwards": [
+        {
+          "id": "fw1",
+          "name": "db",
+          "local_port": 15432,
+          "dest_host": "127.0.0.1",
+          "dest_port": 5432
+        }
+      ],
+      "session_log": true,
+      "color": "blue",
+      "custom_logs": [
+        {
+          "id": "cl1",
+          "label": "app",
+          "path": "/var/log/app.log",
+          "dir": false
+        }
+      ],
+      "import_error": ""
+    },
+    {
+      "id": "srv2",
+      "name": "서버 2",
+      "host": "10.0.0.2",
+      "port": 2222,
+      "user": "user2",
+      "key_id": "key3",
+      "tags": [
+        "prod",
+        "db"
+      ],
+      "host_key_fingerprint": "SHA256:hostkey2",
+      "authorized_options": "from=\"10.0.0.0/16\"",
+      "stale_key_ids": [
+        "key2"
+      ],
+      "note": "메모 note",
+      "auto_tracking_off": true,
+      "vi_hint_off": true,
+      "via": "srv1",
+      "jump_only": false,
+      "forwards": [
+        {
+          "id": "fw2",
+          "name": "db",
+          "local_port": 15432,
+          "dest_host": "127.0.0.1",
+          "dest_port": 5432
+        }
+      ],
+      "session_log": true,
+      "color": "blue",
+      "custom_logs": [
+        {
+          "id": "cl2",
+          "label": "app",
+          "path": "/var/log/app.log",
+          "dir": false
+        }
+      ],
+      "import_error": ""
+    },
+    {
+      "id": "srv3",
+      "name": "서버 3",
+      "host": "10.0.0.3",
+      "port": 22,
+      "user": "user3",
+      "key_id": "key1",
+      "tags": [
+        "prod",
+        "db"
+      ],
+      "host_key_fingerprint": "SHA256:hostkey3",
+      "authorized_options": "from=\"10.0.0.0/16\"",
+      "stale_key_ids": [
+        "key2"
+      ],
+      "note": "메모 note",
+      "auto_tracking_off": true,
+      "vi_hint_off": true,
+      "via": null,
+      "jump_only": true,
+      "forwards": [
+        {
+          "id": "fw3",
+          "name": "db",
+          "local_port": 15432,
+          "dest_host": "127.0.0.1",
+          "dest_port": 5432
+        }
+      ],
+      "session_log": true,
+      "color": "blue",
+      "custom_logs": [
+        {
+          "id": "cl3",
+          "label": "app",
+          "path": "/var/log/app.log",
+          "dir": false
+        }
+      ],
+      "import_error": ""
+    },
+    {
+      "id": "srv4",
+      "name": "서버 4",
+      "host": "10.0.0.4",
+      "port": 22,
+      "user": "user4",
+      "key_id": "key4",
+      "tags": [
+        "prod",
+        "db"
+      ],
+      "host_key_fingerprint": "SHA256:hostkey4",
+      "authorized_options": "from=\"10.0.0.0/16\"",
+      "stale_key_ids": [],
+      "note": "메모 note",
+      "auto_tracking_off": true,
+      "vi_hint_off": true,
+      "via": null,
+      "jump_only": false,
+      "forwards": [
+        {
+          "id": "fw4",
+          "name": "db",
+          "local_port": 15432,
+          "dest_host": "127.0.0.1",
+          "dest_port": 5432
+        }
+      ],
+      "session_log": true,
+      "color": "blue",
+      "custom_logs": [
+        {
+          "id": "cl4",
+          "label": "app",
+          "path": "/var/log/app.log",
+          "dir": false
+        }
+      ],
+      "import_error": ""
+    }
+  ],
+  "keys": [
+    {
+      "id": "key1",
+      "label": "키 1",
+      "kind": "key",
+      "algorithm": "ssh-ed25519",
+      "private_openssh": "test-private-1",
+      "public_openssh": "ssh-ed25519 TESTPUBLIC1 test1",
+      "fingerprint": "SHA256:testfingerprint1",
+      "created_at": 1700000001,
+      "retired_at": null
+    },
+    {
+      "id": "key2",
+      "label": "키 2",
+      "kind": "key",
+      "algorithm": "ssh-ed25519",
+      "private_openssh": "test-private-2",
+      "public_openssh": "ssh-ed25519 TESTPUBLIC2 test2",
+      "fingerprint": "SHA256:testfingerprint2",
+      "created_at": 1700000002,
+      "retired_at": 1700000500
+    },
+    {
+      "id": "key3",
+      "label": "키 3",
+      "kind": "password",
+      "algorithm": "password",
+      "private_openssh": "pw-server-2",
+      "public_openssh": "",
+      "fingerprint": "",
+      "created_at": 1700000003,
+      "retired_at": null,
+      "policy": {
+        "min_len": 14,
+        "upper": true,
+        "lower": true,
+        "digit": true,
+        "symbol": true,
+        "no_ambiguous": true,
+        "max_age_days": 90
+      },
+      "changed_at": 1700000900,
+      "next_password": "pw-next"
+    },
+    {
+      "id": "key4",
+      "label": "키 4",
+      "kind": "key",
+      "algorithm": "ssh-ed25519",
+      "private_openssh": "test-private-4",
+      "public_openssh": "ssh-ed25519 TESTPUBLIC4 test4",
+      "fingerprint": "SHA256:testfingerprint4",
+      "created_at": 1700000004,
+      "retired_at": null
+    }
+  ],
+  "settings": {
+    "auto_lock_secs": 600,
+    "rotation_reminder_days": 30,
+    "default_authorized_options": "no-agent-forwarding",
+    "check_updates": false,
+    "auto_cwd_tracking": false,
+    "auto_fix_vi": false,
+    "retired_key_days": 45,
+    "ai_enabled": true,
+    "ai_model": "opus",
+    "ai_save_history": false,
+    "ai_ack_enable": 3,
+    "ai_ack_exec": 2,
+    "session_log_days": 33,
+    "term_font_size": 16,
+    "term_font": "Consolas",
+    "term_theme": "dracula",
+    "term_cursor": "bar",
+    "term_scrollback": 5000,
+    "airgap": true,
+    "vuln_check": true
+  },
+  "sudo": {
+    "srv1": "sudo-pw-1"
+  },
+  "history": [
+    {
+      "at": 1700000010,
+      "server_id": "srv1",
+      "server_name": "서버 1",
+      "kind": "sshd",
+      "summary": "PermitRootLogin no",
+      "outcome": "applied",
+      "detail": "적용",
+      "revert": [
+        [
+          "permitrootlogin",
+          "yes"
+        ]
+      ]
+    }
+  ],
+  "chats": [
+    {
+      "id": "chat1",
+      "title": "대화",
+      "created": 1,
+      "updated": 2,
+      "messages": [
+        {
+          "role": "user",
+          "text": "안녕",
+          "at": 1,
+          "attachments": [
+            "화면"
+          ],
+          "input_tokens": 5,
+          "output_tokens": 6,
+          "kind": "exec"
+        }
+      ]
+    }
+  ],
+  "report_notes": [
+    {
+      "server_id": "srv1",
+      "section": "SSH",
+      "title": "root 로그인",
+      "status": "accepted",
+      "reason": "사유",
+      "at": 5
+    }
+  ],
+  "vuln_reports": [
+    {
+      "id": "v1",
+      "server_id": "srv1",
+      "server_name": "서버 1",
+      "at": 6,
+      "os": "Ubuntu 24.04",
+      "installed": 100,
+      "asked": 90,
+      "findings": [
+        {
+          "id": "USN-1",
+          "cves": [
+            "CVE-2024-1"
+          ],
+          "package": "openssl",
+          "installed": "3.0",
+          "fixed": "3.1",
+          "score": 7.5,
+          "grade": "high",
+          "vector": "CVSS:3.1/AV:N",
+          "summary": "s",
+          "published": "2024-01-01",
+          "url": "https://example.com"
+        }
+      ],
+      "cut": true
+    }
+  ],
+  "commands": [
+    {
+      "id": "cmd1",
+      "name": "디스크",
+      "command": "df -h"
+    }
+  ],
+  "consoles": [
+    {
+      "id": "con1",
+      "name": "스위치",
+      "port": "COM3",
+      "baud": 115200,
+      "data_bits": 7,
+      "parity": "even",
+      "stop_bits": 2,
+      "flow": "hardware",
+      "vendor": "cisco",
+      "note": "랙 1"
+    }
+  ],
+  "diagram": {
+    "nodes": [
+      {
+        "id": "n1",
+        "kind": "server",
+        "x": 10.0,
+        "y": 20.0,
+        "w": 100.0,
+        "h": 50.0,
+        "name": "a",
+        "ip": "10.0.0.1",
+        "model": "m",
+        "location": "l",
+        "note": "n",
+        "port": "COM1",
+        "baud": 9600
+      },
+      {
+        "id": "n2",
+        "kind": "switch",
+        "x": 1.0,
+        "y": 2.0,
+        "w": 0.0,
+        "h": 0.0,
+        "name": "b",
+        "ip": "",
+        "model": "",
+        "location": "",
+        "note": "",
+        "port": "",
+        "baud": 0
+      }
+    ],
+    "links": [
+      {
+        "id": "l1",
+        "a": "n1",
+        "b": "n2",
+        "a_port": "1",
+        "b_port": "2",
+        "note": "x"
+      }
+    ],
+    "migrated": true
+  },
+  "sandboxes": [
+    {
+      "id": "sb1",
+      "name": "연습",
+      "engine": "wsl",
+      "distro": "ess-lab-a1",
+      "base": "Ubuntu-24.04",
+      "port": 2201,
+      "user": "lab",
+      "server_id": "srv4",
+      "key_id": "key4",
+      "created_at": 7,
+      "scenarios": [
+        "x"
+      ],
+      "note": "n"
+    }
+  ],
+  "last_backup_at": 1700000100,
+  "org_key": "test-org-key"
+}
