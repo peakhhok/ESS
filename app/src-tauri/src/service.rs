@@ -754,7 +754,7 @@ impl Service {
     pub fn lock(&self) -> Result<()> {
         let mut g = self.inner();
         if g.rotating {
-            return Err(Error::Invalid("a key rotation is running; wait until it finishes".into()));
+            return Err(Error::Invalid("키를 교체하는 중에는 잠글 수 없습니다. 끝난 뒤에 눌러 주세요.".into()));
         }
         if let Some(v) = g.vault.as_ref() {
             self.activity_in(v, "vault", "볼트를 잠갔습니다", None);
@@ -796,6 +796,7 @@ impl Service {
         self.activity_in(v, "vault", if requested { "화면 잠금·절전으로 볼트를 잠갔습니다" } else { "사용이 없어 볼트를 자동으로 잠갔습니다" }, None);
         g.lock_requested = false;
         g.vault = None;
+        ess_ssh::forget_root_passwords();
         g.backup_file = None;
         g.backup_open = None;
         self.ai_exec.lock().unwrap_or_else(|e| e.into_inner()).clear();
@@ -2557,6 +2558,11 @@ impl Service {
 
     pub async fn forget_terminal(&self, id: &str) {
         self.terminals.lock().await.remove(id);
+    }
+
+    /// Terminals (serial consoles too) and port forwards that are on now, over all windows: what a lock cuts off.
+    pub async fn open_connections(&self) -> usize {
+        self.terminals.lock().await.len() + self.forwards.lock().await.len()
     }
 
     /// Close every terminal, folder panel and port forward (lock, quit, auto-lock).

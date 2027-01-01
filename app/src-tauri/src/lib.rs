@@ -185,7 +185,22 @@ async fn lock(app: AppHandle, state: State<'_, AppState>) -> R<()> {
     #[cfg(any(feature = "host", feature = "member"))]
     state.org.vault_locked();
     state.svc.close_all_terminals().await;
+    // every window of this program goes to the lock screen, not only the one that asked
+    let _ = app.emit("locked", "manual");
     Ok(())
+}
+
+/// What locking now would cut off, over all windows (asked before the "lock" button locks).
+#[derive(serde::Serialize)]
+struct OpenWork {
+    connections: usize,
+    transfers: usize,
+}
+
+#[tauri::command]
+async fn open_work(app: AppHandle, state: State<'_, AppState>) -> R<OpenWork> {
+    let screens = on_ui(&app, rdp_embed::count).await?;
+    Ok(OpenWork { connections: state.svc.open_connections().await + screens, transfers: state.svc.active_transfers() })
 }
 
 #[tauri::command]
@@ -4248,6 +4263,7 @@ pub fn run() {
             open_window,
             window_count,
             lock,
+            open_work,
             change_password,
             new_recovery_key,
             overview,

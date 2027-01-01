@@ -25,7 +25,7 @@ import { edition, loadEdition } from "./edition";
 import { chooseToolsServer, focusTool, renderTools } from "./toolspage";
 import { checkManually, checkSilently, clearAvailableUpdate, getAvailableUpdate, onUpdateChange, updateDialog } from "./updates";
 import { isAirgap, needsInternet, setAirgap } from "./airgap";
-import { clear, h, toast } from "./util";
+import { clear, h, modal, toast } from "./util";
 import { bindWorkspace, disposeAllSessions, openServerNow, renderWorkspace } from "./workspace";
 import { connectNode, disposeSwitchSessions, renderSwitch } from "./switchpage";
 import { renderNetmap } from "./netmappage";
@@ -403,9 +403,31 @@ function paintNav() {
     nav.append(h("button", { class: "btn primary", style: "margin-bottom:8px", title: t("새 버전이 있습니다"), onclick: () => void updateDialog(upd) }, t("⬆ 새 버전 v{0}", upd.version)));
   }
   // Claude Code sits right above the version button so it opens the same way from every page
-  nav.append(h("button", { class: "btn nav-multi", "data-act": "multi", title: t("같은 금고로 ESS 창을 하나 더 엽니다. 서버를 나란히 두고 쓰거나 모니터를 나눠 쓸 때 편하고, 동시 입력은 창을 넘어서도 됩니다"), onclick: () => void api.openWindow().catch((e) => toast(errText(e), "err")) }, t("🪟 멀티")));
+  const multi = h("button", { class: "btn nav-multi", "data-act": "multi", title: t("같은 금고로 ESS 창을 하나 더 엽니다. 서버를 나란히 두고 쓰거나 모니터를 나눠 쓸 때 편하고, 동시 입력은 창을 넘어서도 됩니다"), onclick: () => void api.openWindow().catch((e) => toast(errText(e), "err")) }, t("🪟 멀티"));
+  // the member program has no vault of its own: there the way out is the organization's 로그아웃
+  if (edition === "member" || workspace) nav.append(multi);
+  else nav.append(h("div", { class: "nav-row" }, multi,
+    h("button", { class: "btn", "data-act": "lock", title: t("지금 잠급니다. 열린 연결은 끊깁니다"), onclick: () => void lockNow() }, t("🔒 잠금"))));
   nav.append(needsInternet(h("button", { class: `btn ai-toggle nav-ai ${aiIsOpen() ? "on" : ""}`, title: t("Claude Code 창 열기·닫기 (내 PC의 Claude Code 로 질문). 지금 보고 있는 화면을 함께 보냅니다"), onclick: () => toggleAi() }, "Claude Code")));
   nav.append(needsInternet(h("button", { class: "btn ver", title: t("눌러서 새 버전이 있는지 확인합니다 (우클릭: 프로젝트 페이지 열기)"), onclick: () => void checkManually(), oncontextmenu: (e: Event) => { e.preventDefault(); void api.openProjectPage().catch((er) => toast(String(er), "err")); } }, `ESS v${appVersion}`)));
+}
+
+/** The lock button: asks first only when locking would cut something off. */
+async function lockNow() {
+  try {
+    const open = await api.openWork();
+    const jobs = bgActive().length;
+    const lost = [
+      open.connections ? t("열린 연결 {0}개가 끊깁니다.", open.connections) : "",
+      open.transfers ? t("파일 전송 {0}개가 취소됩니다.", open.transfers) : "",
+      jobs ? t("진행 중인 작업 {0}개의 결과를 못 볼 수 있습니다.", jobs) : "",
+    ].filter(Boolean);
+    if (lost.length) {
+      const ok = await modal(t("잠그기"), h("p", { style: "margin:0;white-space:pre-line" }, lost.join("\n")), [{ label: t("취소"), kind: "ghost" }, { label: t("잠그기"), kind: "primary" }]);
+      if (ok !== 1) return;
+    }
+    await api.lock();
+  } catch (e) { toast(errText(e), "err"); }
 }
 
 /** The slide switch next to the logo: normal mode (left) or closed-network mode (right). */
@@ -583,12 +605,12 @@ async function boot() {
   appVersion = await api.appVersion().catch(() => "?");
   await loadEdition();
   await events.onUnlocked((from) => { if (lockShown && from !== winLabel()) void showApp(); });
-  await events.onLocked(() => {
+  await events.onLocked((why) => {
     forgetAdmin();
     forgetAcctAll();
     // the workspace has nothing to unlock: after the idle lock it asks for the organization login again
     if (workspace) { disposeAllSessions(); resetDisks(); disposeSwitchSessions(); resetAi(); overview = null; void enterWorkspace(t("일정 시간 사용이 없어 조직에서 로그아웃되었습니다.")).then((ok) => { if (!ok) void lockedScreen(); }); return; }
-    void lockedScreen(t("일정 시간 사용이 없어 자동으로 잠겼습니다."));
+    void lockedScreen(why === "manual" ? undefined : t("일정 시간 사용이 없어 자동으로 잠겼습니다."));
   });
   const st = await api.status();
   if (st.unlocked) await showApp();

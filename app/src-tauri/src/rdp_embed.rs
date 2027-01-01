@@ -83,7 +83,7 @@ impl Area {
 }
 
 #[cfg(windows)]
-pub use win::{close, close_all, close_window, open, place, state};
+pub use win::{close, close_all, close_window, count, open, place, state};
 
 #[cfg(not(windows))]
 mod other {
@@ -102,9 +102,12 @@ mod other {
     pub fn close(_window: &str, _id: &str) {}
     pub fn close_window(_window: &str) {}
     pub fn close_all() {}
+    pub fn count() -> usize {
+        0
+    }
 }
 #[cfg(not(windows))]
-pub use other::{close, close_all, close_window, open, place, state};
+pub use other::{close, close_all, close_window, count, open, place, state};
 
 #[cfg(windows)]
 mod win {
@@ -420,6 +423,11 @@ mod win {
 
     pub fn close_all() {
         close_where(|_| true);
+    }
+
+    /// How many remote screens are open (main thread only, like everything here).
+    pub fn count() -> usize {
+        SESSIONS.with(|m| m.borrow().len())
     }
 }
 

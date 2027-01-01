@@ -979,6 +979,8 @@ export const api = {
   unlockWithRecovery: (recoveryKey: string, newPassword: string) =>
     invoke<string>("unlock_with_recovery", { recoveryKey, newPassword }),
   lock: () => invoke<void>("lock"),
+  /** What locking now would cut off, over all windows. */
+  openWork: () => invoke<{ connections: number; transfers: number }>("open_work"),
   changePassword: (current: string, next: string) => invoke<void>("change_password", { current, new: next }),
   newRecoveryKey: (currentPassword: string) => invoke<string>("new_recovery_key", { currentPassword }),
   overview: () => invoke<Overview>("overview"),
@@ -1296,7 +1298,8 @@ export const events = {
   onBatchFinished: (f: (p: { batch_id: string; stopped: boolean }) => void): Promise<UnlistenFn> => listen<{ batch_id: string; stopped: boolean }>("batch-finished", (e) => f(e.payload)),
   onVulnProgress: (f: (p: VulnProgress) => void): Promise<UnlistenFn> => listen<VulnProgress>("vuln-progress", (e) => f(e.payload)),
   onUnlocked: (f: (from: string) => void): Promise<UnlistenFn> => listen<{ from: string }>("unlocked", (e) => f(e.payload?.from ?? "")),
-  onLocked: (f: () => void): Promise<UnlistenFn> => listen("locked", f),
+  /** `why` is "manual" for the lock button, empty for the idle or screen lock. */
+  onLocked: (f: (why: string) => void): Promise<UnlistenFn> => listen<string | null>("locked", (e) => f(e.payload ?? "")),
   onTransferProgress: (f: (p: { id: string; progress: TransferProgress }) => void): Promise<UnlistenFn> =>
     listen<{ id: string; progress: TransferProgress }>("transfer-progress", (e) => f(e.payload)),
   /** OS-level file drag & drop over the window (Tauri delivers real file paths). */

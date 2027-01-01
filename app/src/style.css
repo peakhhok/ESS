@@ -1650,6 +1650,8 @@ pre.folded { max-height: none !important; overflow: hidden !important; }
 .nm-p-act { margin-top: auto; display: flex; justify-content: flex-end; }
 .nm-l-row { text-align: left; justify-content: flex-start; }
 .nav .nav-multi { margin-bottom: 6px; }
+.nav .nav-row { display: flex; gap: 6px; margin-bottom: 6px; }
+.nav .nav-row > .btn { flex: 1; min-width: 0; margin: 0; white-space: nowrap; }
 
 /* 🛡 취약점 — columns never wrap (only the description may); a narrow window scrolls sideways instead */
 .vt-scroll { overflow-x: auto; margin-top: 8px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); }
