@@ -561,6 +561,13 @@ fn activity_error_count(state: State<AppState>, since: u64) -> R<u32> {
     Ok(list.iter().filter(|x| x.kind == "error" && x.at > since).count() as u32)
 }
 
+/// An error a server answered with, as the screen saw it (a failed connection …): a line of the ESS 로그, so that it can
+/// still be read after the message is gone. `server_id` may be any id; one that is not a server names nothing.
+#[tauri::command]
+fn activity_server_error(state: State<AppState>, server_id: Option<String>, text: String) {
+    state.svc.activity("error", &text, server_id.as_deref());
+}
+
 #[tauri::command]
 fn activity_clear(state: State<AppState>) -> R<()> {
     state.svc.activity_clear().map_err(e)
@@ -4324,6 +4331,7 @@ pub fn run() {
             report_saved_delete_server,
             activity_clear,
             activity_error_count,
+            activity_server_error,
             remove_server,
             update_settings,
             scan_server_host_key,

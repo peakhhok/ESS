@@ -3,7 +3,7 @@ import { forgetAdmin } from "./admin";
 import "./style.css";
 import "./themes.css";
 import { applyAppTheme } from "./theme";
-import { api, errText, events, winLabel, type Overview } from "./api";
+import { api, errText, events, setPageProvider, winLabel, type Overview, type ServerError } from "./api";
 import { aiIsOpen, mountAi, resetAi, setAiView, toggleAi } from "./aichat";
 import { chooseFirewallServer, renderFirewall } from "./firewallpage";
 import { renderDisks, renderGroups, resetDisks } from "./groupdisk";
@@ -270,7 +270,7 @@ function errSeenAt(): number {
 }
 function markErrSeen() {
   try { localStorage.setItem(ERR_SEEN_KEY, String(Math.floor(Date.now() / 1000))); } catch { /* the mark just stays */ }
-  if (errUnseen !== 0) { errUnseen = 0; paintNav(); }
+  if (errUnseen !== 0 || alerts.size) { errUnseen = 0; alerts.clear(); paintNav(); }
 }
 let errBusy = false;
 async function refreshErrBadge() {
@@ -285,6 +285,39 @@ async function refreshErrBadge() {
 let errSoon: number | undefined;
 window.addEventListener("ess-cmd-failed", () => { window.clearTimeout(errSoon); errSoon = window.setTimeout(() => void refreshErrBadge(), 700); });
 window.setInterval(() => void refreshErrBadge(), 30_000);
+
+// A page where a server error happened: its menu icon blinks red until that menu is clicked (or the ESS 로그 is opened).
+const alerts = new Map<string, string>(); // page -> the last error there
+const logged = new Map<string, number>(); // "page|server|error" -> when it was last seen
+/** What the user asked for by hand: every failed try is written. Anything else that keeps failing (a page that
+ *  refreshes itself) is written, and blinks, once, until it has been quiet for 90 seconds. */
+const BY_HAND = new Set(["open_terminal", "rdp_connect"]);
+setPageProvider(() => view);
+window.addEventListener("ess-server-error", (e) => {
+  const { cmd, server, message, view: at } = (e as CustomEvent<ServerError>).detail;
+  // a connection is made from the server list, whichever page the button was on
+  const page = BY_HAND.has(cmd) ? "servers" : PERM_VIEWS.includes(at as View) ? "accounts" : at;
+  if (page === "esslog") return;
+  const key = `${page}|${server}|${message}`;
+  const again = Date.now() - (logged.get(key) ?? 0) < 90_000;
+  logged.set(key, Date.now());
+  if (again && !BY_HAND.has(cmd)) return;
+  const name = BY_HAND.has(cmd) ? t("접속") : (nav.querySelector(`button[data-view="${page}"] > span`)?.textContent ?? "").trim();
+  if (page) alerts.set(page, message);
+  paintAlerts();
+  void api.activityServerError(server, `${name ? `${name} — ` : ""}${t("실패")}: ${errText(message).split("\n")[0].slice(0, 300)}`).then(() => refreshErrBadge()).catch(() => { /* locked: nothing is written */ });
+});
+
+/** Put the blinking mark on the buttons of `alerts`; a folded group's header carries it for its pages. */
+function paintAlerts() {
+  nav.querySelectorAll(".nav-alert").forEach((e) => { e.classList.remove("nav-alert"); e.removeAttribute("title"); });
+  const heads = [...nav.querySelectorAll<HTMLElement>("button.nav-head[data-members]")];
+  for (const [v, message] of alerts) {
+    const btn = nav.querySelector(`button.item.sub[data-view="${v}"], button.item.nav-unit[data-view="${v}"]`) ?? heads.find((x) => (x.dataset.members ?? "").split(",").includes(v));
+    btn?.classList.add("nav-alert");
+    btn?.setAttribute("title", errText(message));
+  }
+}
 
 /** Thin progress bars under the pages whose long jobs are still running (see bgtasks.ts): drawn in place, no repaint of the menu. */
 function paintBg() {
@@ -325,7 +358,7 @@ function paintNav() {
   const due = overview.keys.filter((k) => k.due_for_rotation).length;
   clear(nav);
   nav.append(h("div", { class: "logo-row" }, h("div", { class: "logo" }, "Easy", h("b", {}, "Secure"), "SSH"), airgapSwitch()));
-  const go = (v: View) => { if (navDragged) return; view = v; paintContent(); paintNav(); };
+  const go = (v: View) => { if (navDragged) return; alerts.delete(v); view = v; paintContent(); paintNav(); };
   const item = (v: View, label: string, badge = 0, sub = false) =>
     h("button", { class: `item ${sub ? "sub" : "nav-unit"} ${view === v || (v === "accounts" && PERM_VIEWS.includes(view)) ? "active" : ""}`, "data-view": v, onclick: () => go(v) }, h("span", {}, label), badge ? h("span", { class: "badge", title: t("회전 권장 키 {0}개 — 눌러서 일괄 회전에서 확인", badge), onclick: (ev: Event) => { ev.stopPropagation(); if (navDragged) return; presetRotateDue(); view = "batch"; paintContent(); paintNav(); } }, String(badge)) : null);
   // 서버: clicking the header folds / unfolds the pages below it (unfolding from another page also opens the server list).
@@ -398,6 +431,7 @@ function paintNav() {
   }
   scroller.scrollTop = keepScroll;
   paintBg();
+  paintAlerts();
   const upd = isAirgap() ? null : getAvailableUpdate();
   if (upd) {
     nav.append(h("button", { class: "btn primary", style: "margin-bottom:8px", title: t("새 버전이 있습니다"), onclick: () => void updateDialog(upd) }, t("⬆ 새 버전 v{0}", upd.version)));

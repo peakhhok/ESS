@@ -9,6 +9,29 @@ const AS_IS = new Set(["batch_stage", "batch_unstage", "batch_start", "batch_sta
 /** Commands that change which passwords or accounts ESS keeps for a server. */
 const CREDS = /^(vaultacct_(add|adopt|update|remove|rotate|create|set_password|sudo_set|key_set|login_method)|add_server|update_server|set_password|set_sudo|set_root|server_passwords_save|sshd_(register|forget)_sudo|sudo_rule_(save|delete)|account_act|group_act|convert_to_key|rotate_key|rotate_batch_start|password_rotate|backup_load|unlock)/;
 
+// ---- errors from servers: written to the ESS 로그, and the menu icon of the page that asked blinks (see main.ts)
+
+/** Which page is open: main.ts says. Read when a command starts, as the user may have moved on when it fails. */
+let pageNow: () => string = () => "";
+export function setPageProvider(f: () => string) { pageNow = f; }
+
+export interface ServerError { cmd: string; server: string | null; message: string; view: string }
+/** The connection to a server (or to the organization's host) failed, or the server refused or did not finish something. */
+const FROM_SERVER = /^(remote error|host key problem):/;
+/** Not faults: a first connection asks to trust the fingerprint, and a sudo password is asked for when needed. */
+const EXPECTED = /not trusted yet|아직 확인하지 않았|sudo.*(비밀번호|password)|(비밀번호|password).*sudo|취소/i;
+/** Looking around a folder or asking the helper: only a lost connection counts there, not "no such file". */
+const LOOKING = /^(browser_|command_help|netlab_|lab_|ai_)/;
+const LOST = /timed out|refused|unreachable|no route|disconnect|reset|닿을 수 없/i;
+const serverOf = (args?: Record<string, unknown>): string | null => {
+  const v = args?.serverId ?? args?.server_id ?? args?.id;
+  return typeof v === "string" ? v : null;
+};
+function serverError(cmd: string, args: Record<string, unknown> | undefined, message: string, view: string) {
+  if (EXPECTED.test(message) || (LOOKING.test(cmd) && !LOST.test(message))) return;
+  window.dispatchEvent(new CustomEvent<ServerError>("ess-server-error", { detail: { cmd, server: serverOf(args), message, view } }));
+}
+
 /** Where the remote screen goes in this page: CSS pixels, and the page's pixel ratio. */
 export interface RdpArea { x: number; y: number; width: number; height: number; ratio: number; fixedWidth?: number; fixedHeight?: number }
 
@@ -16,13 +39,19 @@ export interface RdpArea { x: number; y: number; width: number; height: number; 
 async function invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
   // Errors are passed on as they are (the screens show them through `errText`, which translates).
   let r: T;
+  const view = pageNow();
   try {
     r = await tauriInvoke<T>(cmd, args);
   } catch (err) {
+    const msg = typeof err === "string" ? err : "";
+    if (FROM_SERVER.test(msg)) serverError(cmd, args, msg, view);
     // a command that failed may have written an error to the ESS 로그: let the menu look again
     if (cmd !== "activity_error_count") window.dispatchEvent(new Event("ess-cmd-failed"));
     throw err;
   }
+  // a Windows server's failure comes back inside the answer
+  const win = (r as { error?: { kind?: string; message?: string } } | null)?.error;
+  if (cmd.startsWith("win_") && win?.message && ["unreachable", "timeout", "denied", "other"].includes(win.kind ?? "")) serverError(cmd, args, win.message, view);
   // the passwords or accounts ESS keeps may have changed: what a server answered about administrator rights is asked again
   if (CREDS.test(cmd)) window.dispatchEvent(new Event("ess-creds-changed"));
   return AS_IS.has(cmd) ? r : trDeep(r);
@@ -1216,6 +1245,7 @@ export const api = {
   reportSavedDeleteServer: (serverId: string) => invoke<number>("report_saved_delete_server", { serverId }),
   activityList: (limit?: number) => invoke<ActivityEntry[]>("activity_list", { limit: limit ?? null }),
   activityClear: () => invoke<void>("activity_clear"),
+  activityServerError: (serverId: string | null, text: string) => invoke<void>("activity_server_error", { serverId, text }),
   activityErrorCount: (since: number) => invoke<number>("activity_error_count", { since }),
   setSessionLog: (serverId: string, on: boolean) => invoke<void>("set_session_log", { serverId, on }),
   sessionLogList: (serverId: string | null) => invoke<SessionLogInfo[]>("session_log_list", { serverId }),
