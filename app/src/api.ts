@@ -28,8 +28,11 @@ const serverOf = (args?: Record<string, unknown>): string | null => {
   return typeof v === "string" ? v : null;
 };
 function serverError(cmd: string, args: Record<string, unknown> | undefined, message: string, view: string) {
-  if (EXPECTED.test(message) || (LOOKING.test(cmd) && !LOST.test(message))) return;
-  window.dispatchEvent(new CustomEvent<ServerError>("ess-server-error", { detail: { cmd, server: serverOf(args), message, view } }));
+  // a terminal that dropped says so itself; its typing and resizing are not another error
+  if (cmd.startsWith("terminal_") || EXPECTED.test(message) || (LOOKING.test(cmd) && !LOST.test(message))) return;
+  // a member asks the organization's host by itself, from whatever page is open: that is about 조직
+  const about = cmd === "org_call" && String(args?.op ?? "").startsWith("m_") ? "org" : view;
+  window.dispatchEvent(new CustomEvent<ServerError>("ess-server-error", { detail: { cmd, server: serverOf(args), message, view: about } }));
 }
 
 /** Where the remote screen goes in this page: CSS pixels, and the page's pixel ratio. */
