@@ -7,6 +7,19 @@
 
 > 상태: **1.x** (정식 공개). 설치 파일은 GitHub Actions 가 빌드·서명하고, 앱은 서명이 맞는 업데이트만 받습니다. 코어와 SSH 계층은 실제 `sshd` 대상 통합 테스트를 거칩니다. 문제는 앱 설정의 **문제 신고**로 알려 주세요.
 
+![서버에 접속한 화면: 서버 목록, 터미널, 디렉토리 패널, 리눅스 명령 도우미](docs/images/terminal.png)
+
+<details>
+<summary><b>화면 더 보기</b> — 대시보드 · 보안 리포트 · 계정 통합</summary>
+
+![대시보드](docs/images/dashboard.png)
+![KISA 기준 보안 리포트](docs/images/security-report.png)
+![여러 서버의 계정·권한 통합 보기](docs/images/accounts.png)
+
+</details>
+
+화면의 서버·계정은 모두 예시입니다.
+
 ## 핵심
 
 - **키는 ESS 밖으로 나가지 않습니다.** 개인키는 암호화 볼트(Argon2id + XChaCha20-Poly1305)에만 있고, 접속은 앱 안의 SSH 로 합니다. ssh-agent 도, 임시 키 파일도, 평문 내보내기도 없습니다.
