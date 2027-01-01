@@ -52,5 +52,8 @@
  "창이 좁아 카드를 한 줄로 쌓아 보여 줍니다": "The window is narrow, so the cards are stacked in one column",
  "배치 초기화": "Reset layout",
  "보고 싶은 카드를 고르고 배치를 초기화합니다 (카드는 편집을 켜지 않아도 끌어서 옮기고 테두리로 크기를 바꿀 수 있습니다)": "Choose which cards to show and reset the layout (cards can be dragged and resized by their edges without turning on editing)",
- "카드를 끌어 옮기고, 오른쪽·아래 테두리나 모서리를 끌어 크기를 바꿉니다": "Drag a card to move it, and drag its right or bottom edge or its corner to resize it"
+ "카드를 끌어 옮기고, 오른쪽·아래 테두리나 모서리를 끌어 크기를 바꿉니다": "Drag a card to move it, and drag its right or bottom edge or its corner to resize it",
+ "메모리를 많이 쓰는 프로그램": "Programs using the most memory",
+ "카드를 빼거나 더하고 배치를 초기화합니다. 옮기기는 카드를 꾹 눌러 끌고, 크기는 오른쪽 아래 모서리를 끌면 됩니다(편집을 켜지 않아도 됩니다).": "Remove or add cards and reset the layout. Hold a card and drag to move it, drag the bottom right corner to resize it (no edit mode needed).",
+ "서버가 1분마다 적어 둔 로그로 지난 며칠의 그래프와 요약을 봅니다 (서버에 로그 수집기를 켜야 합니다)": "Graphs and summaries of past days from records the server takes every minute (the recorder must be on)"
 }

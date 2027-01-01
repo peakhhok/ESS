@@ -165,6 +165,9 @@ function helperPane(dev: string, input: HTMLInputElement) {
   const box = h("div", { class: "helper nl-helper", "data-helper": "1" }, h("div", { class: "muted small" }, t("불러오는 중…")));
   void api.netlabCommands(dev).then((c) => {
     clear(box);
+    // the placeholders in a usage line (<포트>, <주소>) are words, not commands: shown in the language in use
+    const word = (x: string) => { const w = t(x); return /^[A-Z][a-z]/.test(w) ? w.toLowerCase() : w; };
+    for (const i of c.items) i.usage = i.usage.replace(/<([^>]+)>/g, (_, x: string) => `<${word(x)}>`);
     const list = h("div", { class: "hp-list" });
     const fill = () => {
       clear(list);

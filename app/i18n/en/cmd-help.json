@@ -1326,5 +1326,18 @@
  "패키지": "Packages",
  "개발": "Dev",
  "보안": "Security",
- "셸": "Shell"
+ "셸": "Shell",
+ ".rpm 패키지 도구": ".rpm package tool",
+ ".rpm 파일 설치": "Install an .rpm file",
+ "패키지 설치·관리 (Alpine)": "Install and manage packages (Alpine)",
+ "설치된 패키지와 정보": "Installed packages and information",
+ "패키지 설치·관리 (Arch)": "Install and manage packages (Arch)",
+ "전체 업그레이드": "Upgrade everything",
+ "패키지 설치·관리 (openSUSE/SLES)": "Install and manage packages (openSUSE/SLES)",
+ "서비스 시작·중지·상태 (Alpine, OpenRC)": "Start, stop and check services (Alpine, OpenRC)",
+ "부팅 때 켤 서비스 정하기 (Alpine, OpenRC)": "Choose services to start at boot (Alpine, OpenRC)",
+ "부팅 때 켜기": "Start at boot",
+ "부팅 때 켜지 않기": "Do not start at boot",
+ "부팅 때 켜는 목록": "List of boot services",
+ "관리자(root) 권한으로 실행 (sudo 대신)": "Run with administrator (root) rights (instead of sudo)"
 }

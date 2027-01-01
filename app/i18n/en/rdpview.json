@@ -1,0 +1,16 @@
+{
+ "창에 맞춤": "Fit to window",
+ "연결이 끊어졌습니다.": "Disconnected.",
+ "연결하지 못했습니다. 주소·계정·비밀번호를 확인하세요.": "Could not connect. Check the address, account and password.",
+ " (코드 {0})": " (code {0})",
+ "모니터보다 큼": "Larger than the monitor",
+ "왼쪽에서 Windows PC 를 고르세요": "Select a Windows PC on the left",
+ "계정 없음": "No account",
+ "연결 해제": "Disconnect",
+ "원격 화면의 해상도": "Resolution of the remote screen",
+ "해상도": "Resolution",
+ "Windows 원격 데스크톱(mstsc) 창을 따로 엽니다": "Opens Windows Remote Desktop (mstsc) in its own window",
+ "새 창으로": "In a new window",
+ "메뉴나 팝업이 떠 있는 동안에는 원격 화면을 잠시 숨깁니다.": "The remote screen is hidden for a moment while a menu or popup is open.",
+ "‘연결’ 을 누르면 이 자리에 원격 화면이 나옵니다.": "Press ‘Connect’ and the remote screen appears here."
+}

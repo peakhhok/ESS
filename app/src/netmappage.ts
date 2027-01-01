@@ -2,7 +2,7 @@
 // canvas, joined by cables, and each one carries notes (IP, model, place, memo) and, for a switch, the COM settings
 // its "연결" button opens in the 스위치 page. It is only a drawing: nothing here talks to a device.
 import { api, type DiagKind, type DiagLink, type DiagNode, type Overview } from "./api";
-import { t } from "./i18n";
+import { lang, t } from "./i18n";
 import { changed as saveSoon, diagram, flushDiagram, loadDiagram, newId } from "./netdiagram";
 import { clear, h } from "./util";
 
@@ -22,6 +22,8 @@ const KINDS: { kind: DiagKind; icon: string; label: string }[] = [
   { kind: "label", icon: "🏷", label: "글상자" },
   { kind: "zone", icon: "⬚", label: "구역" },
 ];
+/** The word for a kind of device. One device here, so "Switch", though the menu of the same Korean name says "Switches". */
+const kindName = (kind: DiagKind) => (kind === "switch" && lang() === "en" ? "Switch" : t(KINDS.find((k) => k.kind === kind)?.label ?? KINDS[0].label));
 const info = (k: DiagKind) => KINDS.find((x) => x.kind === k) ?? KINDS[6];
 
 type Sel = { type: "node"; id: string } | { type: "link"; id: string } | null;
@@ -148,7 +150,7 @@ function build(page: HTMLElement, nav: NetmapNav) {
   const toolbar = () => {
     clear(bar);
     for (const k of KINDS) {
-      const b = h("button", { class: "btn small nm-pal", type: "button", "data-kind": k.kind, title: t("끌어다 놓거나 눌러서 추가합니다. 구역을 고른 채 누르면 그 구역 안에 들어갑니다") }, `${k.icon} ${t(k.label)}`);
+      const b = h("button", { class: "btn small nm-pal", type: "button", "data-kind": k.kind, title: t("끌어다 놓거나 눌러서 추가합니다. 구역을 고른 채 누르면 그 구역 안에 들어갑니다") }, `${k.icon} ${kindName(k.kind)}`);
       b.addEventListener("pointerdown", (ev) => paletteDrag(ev as PointerEvent, k.kind));
       bar.append(b);
     }
@@ -163,7 +165,7 @@ function build(page: HTMLElement, nav: NetmapNav) {
     const sx = ev.clientX, sy = ev.clientY;
     let ghost: HTMLElement | null = null;
     const move = (e: PointerEvent) => {
-      if (!ghost && Math.hypot(e.clientX - sx, e.clientY - sy) > 6) { ghost = h("div", { class: "nm-ghost" }, `${info(kind).icon} ${t(info(kind).label)}`); document.body.append(ghost); }
+      if (!ghost && Math.hypot(e.clientX - sx, e.clientY - sy) > 6) { ghost = h("div", { class: "nm-ghost" }, `${info(kind).icon} ${kindName(kind)}`); document.body.append(ghost); }
       if (ghost) { ghost.style.left = `${e.clientX + 8}px`; ghost.style.top = `${e.clientY + 8}px`; }
     };
     const up = (e: PointerEvent) => {
@@ -206,7 +208,7 @@ function build(page: HTMLElement, nav: NetmapNav) {
     const s = size(n);
     const body = n.kind === "label" ? h("div", { class: "nm-label-t" }, n.name)
       : n.kind === "zone" ? h("div", { class: "nm-zone-t" }, n.name)
-      : h("div", { class: "nm-n-in" }, h("div", { class: "nm-n-ic" }, info(n.kind).icon), h("div", { class: "nm-n-name" }, n.name || t(info(n.kind).label)), n.ip ? h("div", { class: "nm-n-ip mono" }, n.ip) : null);
+      : h("div", { class: "nm-n-in" }, h("div", { class: "nm-n-ic" }, info(n.kind).icon), h("div", { class: "nm-n-name" }, n.name || kindName(n.kind)), n.ip ? h("div", { class: "nm-n-ip mono" }, n.ip) : null);
     const el = h("div", { class: `nm-node k-${n.kind}${picked(n.id) ? " sel" : ""}${linkFrom === n.id ? " from" : ""}`, "data-id": n.id, "data-name": n.name, style: `left:${n.x}px;top:${n.y}px;width:${s.w}px;${n.kind === "label" ? "" : `height:${s.h}px`}` }, body);
     if (n.kind === "zone") el.append(h("div", { class: "nm-resize nm-resize-r" }), h("div", { class: "nm-resize nm-resize-b" }), h("div", { class: "nm-resize", title: t("끌어서 크기 조절") }));
     el.addEventListener("pointerdown", (ev) => nodePointer(ev as PointerEvent, n, el));
@@ -453,7 +455,7 @@ function build(page: HTMLElement, nav: NetmapNav) {
     if (!inside.length) box.append(h("div", { class: "muted small nm-li" }, t("아직 없습니다. 장비를 구역 안으로 끌어다 놓으세요.")));
     for (const n of inside) {
       box.append(h("button", { class: "nm-li", type: "button", "data-id": n.id, title: t("누르면 그 위치로 이동합니다"), onclick: () => { sel = { type: "node", id: n.id }; multi = []; linkFrom = null; paint(); focusNode(n); } },
-        h("span", { class: "nm-li-ic" }, info(n.kind).icon), h("span", { class: "nm-li-n" }, n.name || t(info(n.kind).label)), n.ip ? h("span", { class: "muted small mono nm-li-ip" }, n.ip) : null));
+        h("span", { class: "nm-li-ic" }, info(n.kind).icon), h("span", { class: "nm-li-n" }, n.name || kindName(n.kind)), n.ip ? h("span", { class: "muted small mono nm-li-ip" }, n.ip) : null));
     }
     return box;
   };
@@ -467,16 +469,16 @@ function build(page: HTMLElement, nav: NetmapNav) {
     if (el) { el.classList.remove("flash"); void (el as HTMLElement).offsetWidth; el.classList.add("flash"); setTimeout(() => el.classList.remove("flash"), 1800); }
   };
   const deviceList = () => {
-    const all = d.nodes.filter((n) => n.kind !== "label").sort((a, b) => (a.name || t(info(a.kind).label)).localeCompare(b.name || t(info(b.kind).label)));
+    const all = d.nodes.filter((n) => n.kind !== "label").sort((a, b) => (a.name || kindName(a.kind)).localeCompare(b.name || kindName(b.kind)));
     const box = h("div", { class: "nm-list" });
     const paintRows = () => {
       for (const r of [...box.querySelectorAll(".nm-li")]) r.remove();
       const q = listFilter.trim().toLowerCase();
-      const rows = all.filter((n) => !q || `${n.name} ${n.ip} ${t(info(n.kind).label)}`.toLowerCase().includes(q));
+      const rows = all.filter((n) => !q || `${n.name} ${n.ip} ${kindName(n.kind)}`.toLowerCase().includes(q));
       if (!rows.length) box.append(h("div", { class: "muted small nm-li" }, t("맞는 장비가 없습니다")));
       for (const n of rows) {
         box.append(h("button", { class: "nm-li", type: "button", "data-id": n.id, title: t("누르면 그 위치로 이동합니다"), onclick: () => { sel = { type: "node", id: n.id }; multi = []; linkFrom = null; paint(); focusNode(n); } },
-          h("span", { class: "nm-li-ic" }, info(n.kind).icon), h("span", { class: "nm-li-n" }, n.name || t(info(n.kind).label)), n.ip ? h("span", { class: "muted small mono nm-li-ip" }, n.ip) : null));
+          h("span", { class: "nm-li-ic" }, info(n.kind).icon), h("span", { class: "nm-li-n" }, n.name || kindName(n.kind)), n.ip ? h("span", { class: "muted small mono nm-li-ip" }, n.ip) : null));
       }
     };
     box.append(h("div", { class: "nm-p-sub muted small" }, t("장비 목록 ({0})", all.length)));
@@ -495,7 +497,7 @@ function build(page: HTMLElement, nav: NetmapNav) {
       const devs = picked.filter((n) => isDevice(n));
       panel.append(h("div", { class: "nm-p-h" }, h("b", {}, t("{0}개 선택됨", picked.length))),
         h("div", { class: "muted small" }, t("선택한 블록 중 하나를 끌면 함께 움직입니다.")),
-        h("div", { class: "nm-p-names small" }, picked.map((n) => n.name || t(info(n.kind).label)).join(" · ")));
+        h("div", { class: "nm-p-names small" }, picked.map((n) => n.name || kindName(n.kind)).join(" · ")));
       if (devs.length === 2) panel.append(h("button", { class: "btn small", type: "button", "data-act": "link-two", onclick: () => { connectNodes(devs[0].id, devs[1].id); paint(); } }, t("🔗 두 장비 선으로 잇기")));
       panel.append(h("div", { class: "nm-p-act" },
         h("button", { class: "btn small ghost", type: "button", onclick: () => { multi = []; paint(); } }, t("선택 해제")),
@@ -504,7 +506,7 @@ function build(page: HTMLElement, nav: NetmapNav) {
       const n = nodeById(sel.id);
       if (!n) { sel = null; return paintPanel(); }
       const k = info(n.kind);
-      panel.append(h("button", { class: "btn small ghost nm-back", type: "button", onclick: () => { sel = null; multi = []; paint(); } }, t("← 장비 목록")), n.kind === "zone" ? zoneHead(n) : h("div", { class: "nm-p-h" }, h("b", {}, `${k.icon} ${t(k.label)}`)));
+      panel.append(h("button", { class: "btn small ghost nm-back", type: "button", onclick: () => { sel = null; multi = []; paint(); } }, t("← 장비 목록")), n.kind === "zone" ? zoneHead(n) : h("div", { class: "nm-p-h" }, h("b", {}, `${k.icon} ${kindName(k.kind)}`)));
       if (n.kind === "label" || n.kind === "zone") {
         if (n.kind === "label") panel.append(text(t("글"), n.name, (v) => { n.name = v; }));
         if (n.kind === "zone") panel.append(zoneMembers(n),
@@ -523,7 +525,7 @@ function build(page: HTMLElement, nav: NetmapNav) {
         if (mine.length) {
           panel.append(h("div", { class: "nm-p-sub muted small" }, t("연결된 선")), ...mine.map((l) => {
             const other = nodeById(l.a === n.id ? l.b : l.a);
-            return h("button", { class: "btn small ghost nm-l-row", type: "button", onclick: () => { sel = { type: "link", id: l.id }; paint(); } }, `↔ ${other?.name || t(info(other?.kind ?? "other").label)}${(l.a === n.id ? l.a_port : l.b_port) ? ` · ${l.a === n.id ? l.a_port : l.b_port}` : ""}`);
+            return h("button", { class: "btn small ghost nm-l-row", type: "button", onclick: () => { sel = { type: "link", id: l.id }; paint(); } }, `↔ ${other?.name || kindName(other?.kind ?? "other")}${(l.a === n.id ? l.a_port : l.b_port) ? ` · ${l.a === n.id ? l.a_port : l.b_port}` : ""}`);
           }));
         }
       }
@@ -532,9 +534,9 @@ function build(page: HTMLElement, nav: NetmapNav) {
       const l = d.links.find((x) => x.id === sel!.id);
       const a = l && nodeById(l.a), b = l && nodeById(l.b);
       if (!l || !a || !b) { sel = null; return paintPanel(); }
-      panel.append(h("div", { class: "nm-p-h" }, h("b", {}, t("🔗 선"))), h("div", { class: "muted small" }, `${a.name || t(info(a.kind).label)} ↔ ${b.name || t(info(b.kind).label)}`),
-        text(t("{0} 쪽 포트", a.name || t(info(a.kind).label)), l.a_port, (v) => { l.a_port = v; }, { mono: true, ph: "Gi0/24", max: 40 }),
-        text(t("{0} 쪽 포트", b.name || t(info(b.kind).label)), l.b_port, (v) => { l.b_port = v; }, { mono: true, ph: "Gi0/1", max: 40 }),
+      panel.append(h("div", { class: "nm-p-h" }, h("b", {}, t("🔗 선"))), h("div", { class: "muted small" }, `${a.name || kindName(a.kind)} ↔ ${b.name || kindName(b.kind)}`),
+        text(t("{0} 쪽 포트", a.name || kindName(a.kind)), l.a_port, (v) => { l.a_port = v; }, { mono: true, ph: "Gi0/24", max: 40 }),
+        text(t("{0} 쪽 포트", b.name || kindName(b.kind)), l.b_port, (v) => { l.b_port = v; }, { mono: true, ph: "Gi0/1", max: 40 }),
         text(t("메모"), l.note, (v) => { l.note = v; }, { ph: t("예) 광 10G, 이중화 1번") }),
         h("div", { class: "nm-p-act" }, h("button", { class: "btn small danger", type: "button", "data-act": "delete", onclick: () => { d.links = d.links.filter((x) => x !== l); sel = null; changed(); paint(); } }, t("🗑 선 삭제"))));
       // the labels beside the line follow what is typed

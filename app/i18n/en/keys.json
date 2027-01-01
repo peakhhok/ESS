@@ -157,5 +157,9 @@
  "회전하지 못했습니다. 서버와 볼트의 비밀번호는 원래대로입니다.": "The rotation did not happen. The passwords on the servers and in the vault are unchanged.",
  "'{0}' 비밀번호 회전": "Rotate password '{0}'",
  "회전 실행": "Rotate now",
- "서버마다 바꾸고 새 비밀번호로 로그인해 확인하는 중입니다…": "Changing each server and checking the new login…"
+ "서버마다 바꾸고 새 비밀번호로 로그인해 확인하는 중입니다…": "Changing each server and checking the new login…",
+ "0 = 자동 삭제 안 함. 삭제는 되돌릴 수 없습니다.": "0 = never delete automatically. Deletion cannot be undone.",
+ "퇴역한 키가 없습니다.": "No retired keys.",
+ "0 = 알리지 않음": "0 = no reminder",
+ "회전을 끝내지 못했습니다. 아래를 확인하고, 다시 회전하면 이어서 진행합니다.": "The rotation did not finish. Check below; rotating again continues where it stopped."
 }

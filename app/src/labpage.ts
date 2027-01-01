@@ -274,7 +274,7 @@ export function renderLinuxLab(container: HTMLElement, ov: Overview, go: () => v
     }
     if (!mine && canAuto === null) { body.append(h("div", { class: "muted" }, t("연습용 리눅스를 만들 수 있는지 확인하는 중…"))); return; }
     if (mine) {
-      body.append(h("div", { class: "nl-bar" }, h("span", { class: "muted small" }, t("연습용 리눅스")), h("b", {}, `${mine.name} (${mine.base})`),
+      body.append(h("div", { class: "nl-bar" }, h("span", { class: "muted small" }, t("연습용 리눅스")), h("b", {}, `${mine.name === LAB_BOX ? t("🔀 스위치 랩") : mine.name} (${mine.base})`),
         h("button", { class: "btn small ghost", "data-act": "refresh", disabled: !!busy, onclick: () => void refresh() }, t("↻ 새로고침")),
         h("button", { class: "btn small ghost", "data-act": "drop-box", disabled: !!busy, title: t("이 연습용 리눅스를 통째로 지웁니다. 다시 준비할 수 있습니다."), onclick: () => void dropBox(mine) }, t("연습용 리눅스 지우기"))));
     } else {

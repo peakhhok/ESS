@@ -223,7 +223,7 @@ export function simMap(devices: NetlabStarted["devices"], graph: NetlabGraph, o:
       const edge = Math.min(ux ? 50 / Math.abs(ux) : Infinity, uy ? 24 / Math.abs(uy) : Infinity);
       const x = p.x + ux * (edge + 56), y = p.y + uy * (edge + 56);
       svg.append(s("text", { x, y: y - 3, class: "lab-ip", "text-anchor": "middle" }, port));
-      if (note) svg.append(s("text", { x, y: y + 10, class: `lab-sub${note === "꺼짐" ? " lab-off" : ""}`, "text-anchor": "middle" }, note));
+      if (note) svg.append(s("text", { x, y: y + 10, class: `lab-sub${note === t("꺼짐") ? " lab-off" : ""}`, "text-anchor": "middle" }, note));
     };
     end(a, b, l.ap, l.a_note);
     end(b, a, l.bp, l.b_note);

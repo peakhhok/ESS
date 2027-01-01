@@ -1,0 +1,5 @@
+{
+ "sudo 가 ESS 에 보관한 비밀번호를 받지 않았습니다. 계정 관리에서 접속 계정의 비밀번호를 확인해 주세요.": "sudo did not accept the password stored in ESS. Check the login account's password under Accounts.",
+ "접속 계정에 sudo 권한이 없습니다. 관리자 권한이 필요한 항목은 '확인 못 함'으로 나오고 서버를 바꾸는 작업은 할 수 없습니다.": "The login account has no sudo rights. Items that need administrator rights show as 'not checked', and nothing on the server can be changed.",
+ "sudo 에 비밀번호가 필요한데 ESS 에 보관한 것이 없습니다. 계정 관리에서 접속 계정을 [편집]해 비밀번호를 보관해 주세요.": "sudo asks for a password and none is stored in ESS. Use [Edit] on the login account under Accounts to store it."
+}

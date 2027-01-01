@@ -1,10 +1,30 @@
 import { invoke as tauriInvoke } from "@tauri-apps/api/core";
-import { tr, trDeep } from "./i18n";
+import { tr, trDeep, trFields } from "./i18n";
 import { emit as tauriEmit, listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 
 /** Commands whose answer is data (logs, files, chats) or is translated where it is drawn (the security report). */
-const AS_IS = new Set(["batch_stage", "batch_unstage", "batch_start", "batch_state", "batch_output", "batch_continue", "batch_stop", "batch_export_csv", "save_export", "batch_open_folder", "vuln_scan", "vuln_latest", "open_window", "window_count", "diagram_get", "diagram_save", "lab_templates", "lab_status", "lab_exec", "lab_check", "netlab_list", "netlab_start", "netlab_exec", "netlab_complete", "netlab_commands", "netlab_test", "netlab_solution", "netlab_graph", "netlab_ping", "security_report", "win_security_report", "win_volumes", "win_folder", "win_firewall", "certs_list", "report_notes", "fetch_logs", "log_sources", "custom_log_list", "custom_log_files", "browser_list", "local_list", "local_roots", "browser_read_text", "browser_search", "chat_get", "chat_list", "ai_ask", "overview", "forward_list", "command_help", "terminal_write", "account_names", "account_history", "session_log_read", "session_log_list", "activity_list", "report_saved_list", "report_saved_latest", "services_list", "service_status", "risky_services", "groups_list", "fs_usage", "dir_sizes", "containers_list", "container_logs", "updates_list", "account_list", "acct_overview_get", "report_saved_read", "command_save", "command_delete", "command_order", "org_call", "serial_ports", "console_save", "console_delete", "rdp_save", "rdp_delete", "rdp_connect", "rdp_cert_check"]);
+const AS_IS = new Set(["batch_stage", "batch_unstage", "batch_start", "batch_state", "batch_output", "batch_continue", "batch_stop", "batch_export_csv", "save_export", "batch_open_folder", "vuln_scan", "vuln_latest", "open_window", "window_count", "diagram_get", "diagram_save", "lab_exec", "security_report", "win_security_report", "win_volumes", "win_folder", "win_firewall", "certs_list", "report_notes", "fetch_logs", "log_sources", "custom_log_list", "custom_log_files", "browser_list", "local_list", "local_roots", "browser_read_text", "browser_search", "chat_get", "chat_list", "ai_ask", "overview", "forward_list", "command_help", "terminal_write", "account_names", "account_history", "session_log_read", "session_log_list", "activity_list", "report_saved_list", "report_saved_latest", "services_list", "service_status", "risky_services", "groups_list", "fs_usage", "dir_sizes", "containers_list", "container_logs", "updates_list", "account_list", "acct_overview_get", "report_saved_read", "command_save", "command_delete", "command_order", "org_call", "serial_ports", "console_save", "console_delete", "rdp_save", "rdp_delete", "rdp_connect", "rdp_cert_check", "vaultacct_list", "vaultacct_add", "vaultacct_add_keyonly", "sudo_reveal", "backup_export", "backup_pick", "csv_save_template", "sandbox_pick_msi", "sandbox_pick_image", "session_log_export", "drop_info", "vi_vimrc_text", "vault_info"]);
+/** Of those, the fields that hold a sentence ESS wrote: they are translated, the rest stays as it came. */
+const SENTENCES: Record<string, readonly string[]> = {
+  batch_state: ["message", "summary"], lab_exec: ["detail"], custom_log_files: ["note"], dir_sizes: ["error"],
+  risky_services: ["label"], overview: ["import_error"], win_volumes: ["message"], win_folder: ["message"], win_firewall: ["message"],
+  org_call: ["message", "detail", "note", "error", "link_error"],
+  csv_pick_servers: ["message"], ai_exec_plan: ["reason"],
+  // a rule's `text` is sent back to find the rule again, so it stays as the server wrote it
+  firewall_status: ["note", "to", "from", "action", "default_in", "tools"],
+};
+
+// The practice network's devices are looked up by name. A Korean name is shown in the language in use
+// everywhere (also inside composed lines) and turned back when it is sent to the backend again.
+const SIM_NAMES = ["PC-영업1", "PC-영업2", "PC-경리", "서버1", "서버2"];
+const simReal = (shown: string) => SIM_NAMES.find((n) => tr(n) === shown) ?? shown;
+function simShown<T>(v: T): T {
+  if (typeof v === "string") return SIM_NAMES.reduce<string>((s, n) => s.split(n).join(tr(n)), v) as unknown as T;
+  if (Array.isArray(v)) return v.map(simShown) as unknown as T;
+  if (v && typeof v === "object") return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, simShown(x)])) as T;
+  return v;
+}
 
 /** Commands that change which passwords or accounts ESS keeps for a server. */
 const CREDS = /^(vaultacct_(add|adopt|update|remove|rotate|create|set_password|sudo_set|key_set|login_method)|add_server|update_server|set_password|set_sudo|set_root|server_passwords_save|sshd_(register|forget)_sudo|sudo_rule_(save|delete)|account_act|group_act|convert_to_key|rotate_key|rotate_batch_start|password_rotate|backup_load|unlock)/;
@@ -57,7 +77,9 @@ async function invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T
   if (cmd.startsWith("win_") && win?.message && ["unreachable", "timeout", "denied", "other"].includes(win.kind ?? "")) serverError(cmd, args, win.message, view);
   // the passwords or accounts ESS keeps may have changed: what a server answered about administrator rights is asked again
   if (CREDS.test(cmd)) window.dispatchEvent(new Event("ess-creds-changed"));
-  return AS_IS.has(cmd) ? r : trDeep(r);
+  if (SENTENCES[cmd]) return trFields(r, SENTENCES[cmd]);
+  if (AS_IS.has(cmd)) return r;
+  return cmd.startsWith("netlab_") ? simShown(trDeep(r)) : trDeep(r);
 }
 
 // 📜 일괄 작업
@@ -1106,7 +1128,7 @@ export const api = {
   netlabCommands: (device: string) => invoke<NetlabCommands>("netlab_commands", { device }),
   netlabTest: () => invoke<NetlabGoalResult[]>("netlab_test"),
   netlabGraph: () => invoke<NetlabGraph>("netlab_graph"),
-  netlabPing: (from: string, to: string) => invoke<NetlabPing>("netlab_ping", { from, to }),
+  netlabPing: (from: string, to: string) => invoke<NetlabPing>("netlab_ping", { from: simReal(from), to: simReal(to) }),
   netlabSolution: () => invoke<{ device: string; commands: string[] }[]>("netlab_solution"),
   consoleOpenNow: (sessionId: string, device: Console) => invoke<void>("console_open_now", { sessionId, device }),
   terminalBreak: (id: string) => invoke<void>("terminal_break", { id }),
@@ -1126,7 +1148,7 @@ export const api = {
   sandboxCheck: (id: string) => invoke<{ present: string[]; fixed: string[] }>("sandbox_check", { id }),
   sandboxReset: (id: string) => invoke<{ applied: string[]; failed: string[] }>("sandbox_reset", { id }),
   sandboxDelete: (id: string, force: boolean) => invoke<void>("sandbox_delete", { id, force }),
-  onSandboxProgress: (f: (step: string, pct: number | null) => void): Promise<UnlistenFn> => listen<{ step: string; pct?: number | null }>("sandbox-progress", (e) => f(e.payload.step, e.payload.pct ?? null)),
+  onSandboxProgress: (f: (step: string, pct: number | null) => void): Promise<UnlistenFn> => listen<{ step: string; pct?: number | null }>("sandbox-progress", (e) => f(tr(e.payload.step), e.payload.pct ?? null)),
   dropInfo: (paths: string[]) => invoke<DropInfo>("drop_info", { paths }),
   sftpUpload: (transferId: string, serverId: string, paths: string[], dest: string, replace: boolean) =>
     invoke<UploadReport>("sftp_upload", { transferId, serverId, paths, dest, replace }),
@@ -1326,7 +1348,7 @@ export const winEvents = {
 };
 
 export const events = {
-  onBatchProgress: (f: (p: { batch_id: string; result: BatchServerResult }) => void): Promise<UnlistenFn> => listen<{ batch_id: string; result: BatchServerResult }>("batch-progress", (e) => f(e.payload)),
+  onBatchProgress: (f: (p: { batch_id: string; result: BatchServerResult }) => void): Promise<UnlistenFn> => listen<{ batch_id: string; result: BatchServerResult }>("batch-progress", (e) => f(trFields(e.payload, ["message"]))),
   onBatchCanary: (f: (p: { batch_id: string; ok: boolean }) => void): Promise<UnlistenFn> => listen<{ batch_id: string; ok: boolean }>("batch-canary", (e) => f(e.payload)),
   onBatchFinished: (f: (p: { batch_id: string; stopped: boolean }) => void): Promise<UnlistenFn> => listen<{ batch_id: string; stopped: boolean }>("batch-finished", (e) => f(e.payload)),
   onVulnProgress: (f: (p: VulnProgress) => void): Promise<UnlistenFn> => listen<VulnProgress>("vuln-progress", (e) => f(e.payload)),

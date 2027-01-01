@@ -64,7 +64,7 @@ jobs:
           npm run build
       - name: Release scripts
         run: node --test scripts/release.test.mjs
-      - name: English texts file matches its JSON (English is frozen; new Korean text needs no translation)
+      - name: English texts file matches its JSON
         run: |
           node scripts/i18n-build.mjs
           git diff --exit-code app/src/i18n-en.ts

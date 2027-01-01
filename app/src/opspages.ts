@@ -438,7 +438,7 @@ export function renderCerts(container: HTMLElement, ov: Overview) {
       for (const c of r.certs) rows.push([s.name, tr(c.source), c.names.join(" "), c.issuer, c.expires ? new Date(c.expires * 1000).toISOString().slice(0, 10) : "", c.days_left === null ? "" : String(c.days_left), certWhen(c.days_left)].map(csvField).join(","));
       const d = new Date();
       const p2 = (n: number) => String(n).padStart(2, "0");
-      const name = `인증서-${s.name.replace(/[^\p{L}\p{N}_-]+/gu, "_").slice(0, 40)}-${d.getFullYear()}${p2(d.getMonth() + 1)}${p2(d.getDate())}.csv`;
+      const name = t("인증서-{0}-{1}.csv", s.name.replace(/[^\p{L}\p{N}_-]+/gu, "_").slice(0, 40), `${d.getFullYear()}${p2(d.getMonth() + 1)}${p2(d.getDate())}`);
       try {
         const saved = await api.saveExport(t("인증서 목록 저장"), name, "CSV", "csv", rows.join("\r\n") + "\r\n", true, t("인증서 만료 목록을 CSV 로 내보냈습니다 ({0})", s.name), s.id);
         if (saved) toast(t("저장했습니다: {0}", saved));

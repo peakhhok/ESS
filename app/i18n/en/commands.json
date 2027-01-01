@@ -20,5 +20,6 @@
  "커스텀 명령어 추가": "Add custom command",
  "커스텀 명령어 편집": "Edit custom command",
  "한 줄로 씁니다. 쓸 때마다 달라지는 곳은 {포트} 처럼 중괄호로 적으면 누를 때 물어봅니다. Enter 는 자동으로 누르지 않습니다.": "One line. Write the part that changes each time in braces, like {port}, and you are asked for it when you click. Enter is never pressed for you.",
- "📋 복사": "📋 Copy"
+ "📋 복사": "📋 Copy",
+ "＋ 추가": "＋ Add"
 }

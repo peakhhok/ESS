@@ -1732,6 +1732,7 @@ pre.folded { max-height: none !important; overflow: hidden !important; }
 .bt-task-h { display: flex; align-items: center; gap: 12px; margin: 12px 0 0; }
 .bt-task .bt-card-b { border-top: 0; padding-top: 14px; }
 .bt-safe { display: flex; flex-direction: column; gap: 6px; margin: 10px 2px; }
+.bt-safe .bt-radio { white-space: normal; }
 .bt-go { margin: 12px 0 28px; }
 .bt-confirm { margin: 8px 0; padding-left: 20px; }
 .bt-cmd { max-height: 160px; overflow: auto; background: var(--panel-2); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }

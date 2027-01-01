@@ -162,7 +162,7 @@ export async function sshdDialog(server: Server, loginIsPassword: boolean, onCha
         if (why) btn.title = why;
         return h("div", { class: "sshd-hrow", title: r.detail },
           h("span", { class: "mono muted" }, fmtDateTime(r.at)),
-          h("span", { class: "sshd-hsum" }, r.summary.replace(/^SSH 설정 변경: /, "")),
+          h("span", { class: "sshd-hsum" }, r.summary.replace(/^(SSH 설정 변경|SSH settings change): /, "")),
           h("span", { class: `pill ${r.outcome === "applied" ? "" : "warn"}` }, HIST[r.outcome] ?? r.outcome),
           btn);
       }));

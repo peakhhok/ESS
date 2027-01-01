@@ -83,5 +83,7 @@
  "(없음)": "(none)",
  "이 변경을 되돌립니다.\n\n{0}\n\n{1}\n\n계속할까요?": "This undoes the change.\n\n{0}\n\n{1}\n\nContinue?",
  "ESS가 바꾼 기록": "Changes made by ESS",
- "이 계정은 sudo(관리자 권한)를 쓸 수 없어서 서버의 실제 설정을 읽을 수 없습니다. sudo 가 설치되어 있지 않은 서버(예: Alpine)는 서버에 sudo 를 설치하면 모든 기능을 쓸 수 있습니다.": "This account cannot use sudo (administrator rights), so the server's actual settings cannot be read. On a server without sudo installed (e.g. Alpine), install sudo on the server to use every feature."
+ "이 계정은 sudo(관리자 권한)를 쓸 수 없어서 서버의 실제 설정을 읽을 수 없습니다. sudo 가 설치되어 있지 않은 서버(예: Alpine)는 서버에 sudo 를 설치하면 모든 기능을 쓸 수 있습니다.": "This account cannot use sudo (administrator rights), so the server's actual settings cannot be read. On a server without sudo installed (e.g. Alpine), install sudo on the server to use every feature.",
+ "Arch 등은 여러 번 틀리면 계정이 잠시 잠겨 맞는 비밀번호도 거절합니다.": "Arch and others lock an account for a while after several wrong tries and then refuse even the right password.",
+ "선택하면 서버의 비밀번호 로그인도 끕니다. (관리자 권한 필요, 위의 안전 절차 적용)": "If selected, password login on the server is turned off too. (needs administrator rights; the safe procedure above applies)"
 }

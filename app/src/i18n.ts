@@ -101,6 +101,10 @@ export function tr(text: string): string {
     const parts = text.split(/(?<=[.!?。])\s+/);
     if (parts.length > 1) out = parts.map(tr).join(" ");
   }
+  if (out === null && text.includes(" · ")) {
+    // "파일 3개 보내기 · 명령 실행": parts the backend strung together
+    out = text.split(" · ").map(tr).join(" · ");
+  }
   if (out === null) {
     // "[ufw] 방화벽 켜기": a tag in front of a sentence
     const m = /^(\[[^\]]{1,40}\]\s*)([\s\S]+)$/.exec(text);
@@ -115,6 +119,21 @@ export function tr(text: string): string {
   if (memo.size > 5000) memo.clear();
   memo.set(text, out);
   return out;
+}
+
+/** `tr()` for the named fields only: for an answer that also holds text from a server or the person. */
+export function trFields<T>(v: T, fields: readonly string[]): T {
+  if (!isEn) return v;
+  if (Array.isArray(v)) return v.map((x) => trFields(x, fields)) as unknown as T;
+  if (v && typeof v === "object") {
+    const o: Record<string, unknown> = {};
+    for (const [k, x] of Object.entries(v)) {
+      const named = fields.includes(k);
+      o[k] = named && typeof x === "string" ? tr(x) : named && Array.isArray(x) && x.every((y) => typeof y === "string") ? x.map((y) => tr(y as string)) : trFields(x, fields);
+    }
+    return o as T;
+  }
+  return v;
 }
 
 /** `tr()` for every string inside a value received from the backend (objects and lists are walked). */

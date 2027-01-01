@@ -1,0 +1,4 @@
+{
+ "비밀번호 없이 sudo 를 쓸 수 있습니다 (NOPASSWD)": "Can use sudo without a password (NOPASSWD)",
+ "sudo 를 쓸 때 비밀번호를 묻습니다": "sudo asks for a password"
+}

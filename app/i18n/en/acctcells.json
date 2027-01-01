@@ -1,0 +1,17 @@
+{
+ "계정 이름": "Account name",
+ "비밀번호는 /etc/shadow 에 따로 있습니다": "The password is kept separately in /etc/shadow",
+ "UID (사용자 번호)": "UID (user number)",
+ "GID (기본 그룹 번호)": "GID (primary group number)",
+ "설명(GECOS)": "Description (GECOS)",
+ "만료된 계정이라 로그인할 수 없습니다.": "The account has expired and cannot log in.",
+ "관리자 권한으로 읽으면 보입니다": "Visible when read with administrator rights",
+ "키로 로그인할 수 있습니다": "Can log in with a key",
+ "비밀번호로 로그인할 수 있습니다": "Can log in with a password",
+ "키 로그인 여부를 확인하지 못했습니다": "Could not check key login",
+ "비밀번호 로그인 여부를 확인하지 못했습니다": "Could not check password login",
+ "비밀번호가 비어 있습니다.": "The password is empty.",
+ "비밀번호 없음!": "No password!",
+ "비밀번호 ?": "Password ?",
+ "두 가지를 차례로 모두 통과해야 로그인됩니다 (서버 설정 AuthenticationMethods).": "Both must pass, one after the other, to log in (server setting AuthenticationMethods)."
+}

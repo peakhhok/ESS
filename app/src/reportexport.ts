@@ -159,7 +159,7 @@ export async function exportReport(i: Omit<ExportInput, "version">, kind: "html"
 }
 
 async function exportWith(i: ExportInput, kind: "html" | "csv"): Promise<void> {
-  const base = `보안점검-${safeName(i.name)}-${stamp(i.at)}`;
+  const base = t("보안점검-{0}-{1}", safeName(i.name), stamp(i.at));
   try {
     const name = kind === "html"
       ? await api.saveExport(t("보안 점검 결과 저장"), `${base}.html`, "HTML", "html", reportHtml(i), false, t("보안 리포트를 HTML 파일로 내보냈습니다 ({0})", i.name), i.serverId)

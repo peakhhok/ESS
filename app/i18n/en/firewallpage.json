@@ -92,5 +92,14 @@
  "위로": "Move up",
  "아래로": "Move down",
  "🩹 보안 리포트": "🩹 Security report",
- "🔄 비밀번호 회전": "🔄 Password rotation"
+ "🔄 비밀번호 회전": "🔄 Password rotation",
+ "모든 포트": "All ports",
+ "{0} 의 들어오는 연결 기본을 '허용'으로 바꿉니다. 규칙은 그대로 두며, 막는 규칙이 있다면 그것만 적용됩니다.": "Changes the default for incoming connections on {0} to 'allow'. Rules are kept; if there are blocking rules, only those apply.",
+ "이 서버의 방화벽 규칙은 {0} 쪽에 있습니다. 여기서 바꾸면 적용되지 않거나 다시 사라질 수 있어 ESS 는 읽기만 합니다. 설정은 {0} 에서 바꾸세요.": "This server's firewall rules are managed by {0}. Changes made here would not apply or could be lost again, so ESS only reads them. Change the settings in {0}.",
+ "이 서버는 {0} 를 직접 쓰고 있으며 들어오는 연결 기본이 '허용'입니다. 지금은 아래에 '차단' 규칙이 있을 때 그것만 적용됩니다. '켜기'를 누르면 SSH 포트와 기본 통신(이미 맺은 연결·loopback·ping·DHCP)을 먼저 허용한 뒤 기본을 '차단'으로 바꿉니다. 새 규칙은 목록 맨 위에 놓여 먼저 적용됩니다.": "This server uses {0} directly and its default for incoming connections is 'allow'. For now only the 'block' rules below take effect. 'Turn on' first allows the SSH port and basic traffic (established connections, loopback, ping, DHCP) and then changes the default to 'block'. New rules go to the top of the list and apply first.",
+ "Docker 로 연 포트({0})는 방화벽 규칙으로 막히지 않습니다.": "Ports opened by Docker ({0}) are not blocked by firewall rules.",
+ "서버의 규칙 (읽기 전용)": "Rules on the server (read only)",
+ "\n\n⚠ 차단 도구({0})로 넘기는 규칙보다 위로 올라간 허용 규칙이 있습니다. 그 포트에는 차단 목록이 적용되지 않습니다.": "\n\n⚠ There are allow rules placed above the rule that hands traffic to the blocking tool ({0}). The block list does not apply to those ports.",
+ "⚠ {0} 은 Docker 로 연 포트라 이 규칙으로 막히지 않습니다.": "⚠ {0} is a port opened by Docker, so this rule does not block it.",
+ "서버가 출력한 원본 보기 (nft list ruleset / iptables -S)": "Show the server's raw output (nft list ruleset / iptables -S)"
 }

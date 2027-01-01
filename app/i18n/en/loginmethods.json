@@ -1,0 +1,21 @@
+{
+ "로그인 셸이 없는 계정입니다 (서비스용). 로그인할 수 없습니다.": "This account has no login shell (a service account). It cannot log in.",
+ "서버 설정(DenyUsers)이 이 계정의 로그인을 막고 있습니다.": "A server setting (DenyUsers) blocks this account from logging in.",
+ "서버 설정(AllowUsers)에 이 계정이 없어 로그인할 수 없습니다.": "This account is not in the server's AllowUsers, so it cannot log in.",
+ "서버에 AllowGroups/DenyGroups 설정이 있어, 계정이 속한 그룹에 따라 로그인이 막힐 수 있습니다 (ESS 는 그룹까지는 따지지 않았습니다).": "The server has AllowGroups/DenyGroups settings, so login may be blocked depending on the account's groups (ESS did not evaluate groups).",
+ "서버가 키 로그인을 끄고 있습니다 (PubkeyAuthentication no).": "The server has key login turned off (PubkeyAuthentication no).",
+ "서버가 비밀번호 로그인을 끄고 있습니다 (PasswordAuthentication no).": "The server has password login turned off (PasswordAuthentication no).",
+ "서버 설정(PermitRootLogin no)이 root 의 로그인을 막고 있습니다.": "A server setting (PermitRootLogin no) blocks root from logging in.",
+ "root 는 비밀번호로 로그인할 수 없습니다 (PermitRootLogin {0}).": "root cannot log in with a password (PermitRootLogin {0}).",
+ "root 는 정해진 명령만 실행하는 키로만 들어올 수 있습니다 (PermitRootLogin forced-commands-only).": "root can only get in with a key that runs a fixed command (PermitRootLogin forced-commands-only).",
+ "root 는 비밀번호로 로그인할 수 없습니다 (PermitRootLogin forced-commands-only).": "root cannot log in with a password (PermitRootLogin forced-commands-only).",
+ "서버의 AuthenticationMethods 에 키 로그인이 없습니다.": "The server's AuthenticationMethods has no key login.",
+ "서버의 AuthenticationMethods 에 비밀번호 로그인이 없습니다.": "The server's AuthenticationMethods has no password login.",
+ "이 계정의 authorized_keys 에 키가 없습니다.": "This account's authorized_keys has no key.",
+ "비밀번호가 비어 있는데 서버가 빈 비밀번호를 허용합니다!": "The password is empty and the server allows empty passwords!",
+ "비밀번호가 비어 있고 서버는 빈 비밀번호를 허용하지 않습니다.": "The password is empty and the server does not allow empty passwords.",
+ "이 계정에는 로그인에 쓸 비밀번호가 없습니다 (잠겨 있음).": "This account has no password to log in with (locked).",
+ "키와 비밀번호를 둘 다 요구하는 설정인데 한쪽이 없습니다.": "The setting requires both a key and a password, but one is missing.",
+ "키만": "Key only",
+ "비밀번호만": "Password only"
+}

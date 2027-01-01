@@ -41,5 +41,6 @@
  "받던 파일 {0}개는 받는 폴더에 숨김 임시 파일(.이름.ess-part)로 남아 있습니다. 같은 파일을 다시 받으면 이어서 받습니다.": "{0} unfinished file(s) were kept in the destination folder as hidden temporary files (.name.ess-part). Downloading the same file again continues where it stopped.",
  "이어받기 가능": "Can be resumed",
  "남은 임시 파일을 확인하고 이어서 받습니다 (원본이 바뀌었으면 처음부터)": "Checks the leftover temporary file and continues (starts over if the original changed)",
- "이어받기": "Resume download"
+ "이어받기": "Resume download",
+ "📁 현재 폴더를 알 수 없음 — 업로드는 홈(~)으로 올라갑니다. (이 서버에서 폴더 추적을 제거했다면 서버 편집 → 자동 설정 관리에서 설치하세요)": "📁 Current folder unknown — uploads go to home (~). (If folder tracking was removed from this server, install it under Server settings → Automatic setup)"
 }

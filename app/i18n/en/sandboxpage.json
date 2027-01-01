@@ -1,0 +1,23 @@
+{
+ "지금 만드는 것이 끝나면 이어서 만듭니다 (대기열)": "It is created after the current one finishes (queued)",
+ "이미지를 내려받는 중… {0}%": "Downloading the image… {0}%",
+ "{0}/{1} 단계": "Step {0}/{1}",
+ "대기 중 — {0}번째 (앞의 것이 끝나면 이어서 만듭니다)": "Waiting — number {0} (created after the ones ahead finish)",
+ "대기 취소": "Cancel waiting",
+ "＋ 새 샌드박스로 연습용 리눅스를 만드세요. 처음에는 깨끗한 상태로 시작하고, 원하면 만들 때 연습 문제를 심을 수도 있습니다.": "Create a practice Linux with ＋ New sandbox. It starts clean, and you can plant practice problems when creating it.",
+ "해결됨": "Solved",
+ "아직 남아 있음": "Still there",
+ "심어 둔 문제가 서버에서 아직 남아 있는지 확인합니다 (읽기만 하고 아무것도 바꾸지 않습니다)": "Checks whether the planted problems are still on the server (read only, nothing is changed)",
+ "✅ 해결 확인": "✅ Check the fixes",
+ "아직 {0}개가 남아 있습니다 (해결 {1}개) · {2}": "{0} still remaining ({1} solved) · {2}",
+ "✔ 심어 둔 문제를 모두 해결했습니다 · {0}": "✔ All planted problems are solved · {0}",
+ "{0} 실행 중": "{0} running",
+ "{0} 켜졌습니다": "{0} started",
+ "샌드박스 {0}": "Sandbox {0}",
+ "연습 문제 심기 ({0}개 선택)": "Plant practice problems ({0} selected)",
+ "연습 문제 심기… (선택 사항)": "Plant practice problems… (optional)",
+ "연습용 취약 설정": "Weak settings for practice",
+ "대기열에 넣었습니다 — 앞의 것이 끝나면 이어서 만듭니다 ({0}번째 대기)": "Queued — created after the ones ahead finish (number {0} in line)",
+ "샌드박스 만드는 중 — {0}": "Creating sandbox — {0}",
+ "확인하지 못했습니다": "Could not check"
+}

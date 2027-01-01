@@ -42,7 +42,7 @@ export function winFailure(x: RdpHost, err: WinError, hooks: { edit: (x: RdpHost
     say(t("주소가 맞고 서버가 켜져 있다면, 서버에서 원격 관리(WinRM)가 꺼져 있거나 방화벽이 5985 포트를 막고 있을 수 있습니다. 서버의 관리자 PowerShell 에서 켭니다:"));
     box.append(command("Enable-PSRemoting -SkipNetworkProfileCheck -Force"));
     say(t("서버의 네트워크가 ‘공용’ 이면 같은 대역에서만 접속됩니다. 다른 대역이면 이 PC 의 IP 만 허용해 주세요:"));
-    box.append(command("Set-NetFirewallRule -Name 'WINRM-HTTP-In-TCP-PUBLIC' -RemoteAddress <이 PC 의 IP>"));
+    box.append(command(`Set-NetFirewallRule -Name 'WINRM-HTTP-In-TCP-PUBLIC' -RemoteAddress <${t("이 PC 의 IP")}>`));
   } else if (err.kind === "denied") {
     title(t("서버가 접속을 거절했습니다"));
     say(t("계정과 비밀번호를 확인해 주세요. Administrator 가 아닌 관리자 계정은 서버에서 아래 설정을 한 번 해야 원격으로 관리할 수 있습니다(그 서버의 로컬 관리자 계정 전체에 원격 관리자 권한을 허용하는 설정입니다):"));

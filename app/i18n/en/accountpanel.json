@@ -1,0 +1,3 @@
+{
+ "사유: sudo 권한이 없습니다 (sudo 에 비밀번호가 필요한데 저장된 것이 없습니다. 계정 관리에서 접속 계정의 비밀번호를 등록해 두세요)": "Reason: no sudo rights (sudo asks for a password and none is stored. Register the login account's password under Accounts)"
+}

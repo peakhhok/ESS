@@ -65,5 +65,9 @@
  "'{0}' 을(를) 커스텀 로그 목록에서 뺍니다. 서버의 파일은 그대로 둡니다.": "'{0}' will be removed from your list of custom logs. The file on the server is left alone.",
  "🗂 커스텀 로그": "🗂 Custom logs",
  "이 서버에서 읽을 수 있는 기본 로그가 없습니다. 서버에만 있는 프로그램의 로그는 '커스텀 로그' 메뉴에서 직접 골라 보세요.": "This server has no standard logs to read. For the log of a program that exists only on this server, pick it yourself in the 'Custom logs' menu.",
- "감사 로그 (누가 무엇을 실행했는지)": "Audit log (who ran what)"
+ "감사 로그 (누가 무엇을 실행했는지)": "Audit log (who ran what)",
+ "이 서버의 패키지 관리자를 알 수 없어 여기서 설치할 수 없습니다. 직접 설치하세요.": "The package manager of this server is unknown, so it cannot be installed from here. Install it yourself.",
+ "'{0}' 으로 {1} 를 설치합니다. (관리자 권한 필요)\n\n계속할까요?": "Installs {1} with '{0}'. (administrator rights needed)\n\nContinue?",
+ "✓ {0} 를 설치했습니다.": "✓ Installed {0}.",
+ "auditd 설치": "Install auditd"
 }

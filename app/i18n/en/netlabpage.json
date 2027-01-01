@@ -1,0 +1,21 @@
+{
+ "{0} → {1} 도착했고 답이 돌아왔습니다": "{0} → {1} arrived and got a reply",
+ "{0} → {1} 에서 막혔습니다 ({2}): {3}": "{0} → {1} blocked at ({2}): {3}",
+ "Tab: 명령 완성 · ?: 다음에 올 수 있는 것 · ↑↓: 이전 명령 · 줄여 써도 됩니다 (예: conf t, sh vlan br)": "Tab: complete the command · ?: what can come next · ↑↓: previous commands · abbreviations work (e.g. conf t, sh vlan br)",
+ "맞는 명령이 없습니다": "No matching command",
+ "누르면 입력창에 넣습니다": "Click to put it in the input box",
+ "명령 찾기": "Find a command",
+ "도우미 숨기기": "Hide the helper",
+ "IOS 시뮬레이션": "IOS simulation",
+ "Cisco 스위치·라우터 명령을 입력하는 연습용 모델 (인터넷·도커 필요 없음)": "A practice model for Cisco switch and router commands (no internet or Docker needed)",
+ "리눅스 랩 (도커)": "Linux lab (Docker)",
+ "샌드박스 안에 진짜 컨테이너와 라우터(FRRouting)로 만드는 실제 네트워크": "A real network built inside the sandbox from real containers and routers (FRRouting)",
+ "흉내가 아니라 진짜 리눅스 컨테이너입니다": "Real Linux containers, not an imitation",
+ "실제 컨테이너": "Real containers",
+ "실제 장비가 아니라 동작을 흉내 낸 모델입니다": "Not real equipment but a model that imitates its behaviour",
+ "시뮬레이션": "Simulation",
+ "이 연습을 끝내고 연습 목록으로 돌아갑니다": "End this practice and go back to the list",
+ "📖 명령어 도우미 숨기기": "📖 Hide command helper",
+ "📖 명령어 도우미 보기": "📖 Show command helper",
+ "(회신) {0}": "(reply) {0}"
+}

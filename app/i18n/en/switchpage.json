@@ -98,5 +98,12 @@
  "라우팅": "Routing",
  "관리": "Management",
  "콘솔 선택 ({0})": "Console selection ({0})",
- "콘솔 화면 ({0})": "Console screen ({0})"
+ "콘솔 화면 ({0})": "Console screen ({0})",
+ "왼쪽에서 포트를 고르고 '연결'": "Pick a port on the left and press 'Connect'",
+ "을 누르면 바로 접속합니다. 장비를 미리 등록할 필요는 없습니다.": "to connect at once. Devices need not be registered first.",
+ "연결된 시리얼 포트가 없습니다. USB-시리얼 케이블을 꽂았는지 확인하세요.": "No serial port is connected. Check that the USB-serial cable is plugged in.",
+ "포트(COM)를 고르세요": "Select a port (COM)",
+ "포트 목록을 다시 찾습니다": "Search the port list again",
+ "구성도의 장비": "Devices on the network map",
+ "더블클릭: 연결": "Double-click: connect"
 }

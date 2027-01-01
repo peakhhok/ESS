@@ -74,5 +74,17 @@
  "목록이 비어 있습니다": "The list is empty",
  "눌러서 이어 쓰기 — 자리표시자(GROUP)는 실제 그룹 이름으로 바꿔 입력하는 것입니다": "Click to continue typing — a placeholder such as GROUP stands for a real group name",
  "눌러서 이어 쓰기": "Click to continue typing",
- "실제 값으로 바꿔 입력하는 자리입니다": "Replace this with a real value"
+ "실제 값으로 바꿔 입력하는 자리입니다": "Replace this with a real value",
+ "\n⚠ 이 서버에는 없는 명령입니다. 대신: {0}": "\n⚠ This command is not on this server. Use instead: {0}",
+ "\nEPEL 저장소가 필요합니다. 꺼져 있으면 먼저: {0}": "\nThe EPEL repository is needed. If it is off, first: {0}",
+ "⚠ 이 서버에는 없는 명령입니다 — 대신: {0}": "⚠ This command is not on this server — use instead: {0}",
+ " (EPEL 저장소 필요)": " (EPEL repository needed)",
+ " — 이 배포판 저장소에는 없습니다": " — not in this distribution's repositories",
+ "{0}\n클릭하면 입력됩니다": "{0}\nClick to type it",
+ " — 이 서버에는 없는 명령입니다": " — this command is not on this server",
+ "대신": "Instead",
+ "이 배포판 저장소에는 없습니다": "Not in this distribution's repositories",
+ "EPEL 저장소가 꺼져 있으면 ① 먼저": "If the EPEL repository is off, ① first",
+ "① 저장소": "① Repository",
+ "② 설치": "② Install"
 }

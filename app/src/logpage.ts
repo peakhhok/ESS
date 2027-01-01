@@ -10,7 +10,7 @@ import { pickServerPath } from "./dirpicker";
 import { paintServerList } from "./serverlist";
 import { logTab, logTabs, renderSessionLogs } from "./sessionlogs";
 
-import { t } from "./i18n";
+import { t, tr } from "./i18n";
 import { fetchTools } from "./workspace";
 import { packageFor } from "./install-help";
 import { needsInternet } from "./airgap";
@@ -287,7 +287,7 @@ export function renderLogs(container: HTMLElement, ov: Overview, mode: "server" 
         last = r;
         const bad = r.admin === "wrong_password" || r.admin === "need_password" || r.admin === "no_sudo" || typeof r.admin === "object";
         const noAudit = !!r.note && r.note.startsWith("이 서버에는 감사(auditd)가 설치되어 있지 않습니다");
-        noteEl.replaceChildren(...(r.note ? [h("div", { class: `callout ${bad ? "bad" : "warn"} lg-note` }, r.note, noAudit ? installAudit(id) : null)] : []));
+        noteEl.replaceChildren(...(r.note ? [h("div", { class: `callout ${bad ? "bad" : "warn"} lg-note` }, tr(r.note), noAudit ? installAudit(id) : null)] : []));
         paintLines(scroll);
       } catch (e) {
         if (my !== token || chosen !== id) return;
